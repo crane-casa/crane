@@ -223,3 +223,70 @@ test "the [SameObject] keys a realm's reads made are kept while the realm lives 
     second_ended = true;
     try testing.expectEqual(with_first - (kept - before), page.keyCount());
 }
+
+test "past the kept keys' cap a realm's reads make their keys each time and still draw each edge once" {
+    const page = try Page.open();
+    defer page.close();
+    try page.expect(make_doc, "ok");
+    // Room for one more pair than the realm has kept (make_doc read
+    // `implementation`, a [SameObject] attribute of Document).
+    const cap = page.keyCount() + 1;
+    ffi.v8_Isolate_SetSameObjectKeysCap(page.isolate(), cap);
+    try page.expect("void new AbortController().signal; 'ok'", "ok");
+    std.debug.print("keys kept: {d} after the document, {d} after a signal read (cap {d})\n", .{ cap - 1, page.keyCount(), cap });
+    try testing.expectEqual(cap, page.keyCount());
+    // Two pairs past the cap: no key kept, each read makes its keys - the
+    // path every read took before the keys were kept - and each edge is
+    // still drawn once, and kept.
+    const before = page.edgeWrites();
+    try page.expect(
+        \\globalThis.t = Symbol.for('gebn1');
+        \\globalThis.el = doc.createElement('div');
+        \\for (let k = 0; k < 100; k++) { void el.classList; void el.style; }
+        \\el.classList[t] = 1; el.style[t] = 2;
+        \\'ok'
+    , "ok");
+    try testing.expectEqual(cap, page.keyCount());
+    try testing.expectEqual(@as(u64, 4), page.edgeWrites() - before);
+    try page.collect();
+    try page.expect("[el.classList[t], el.style[t], el.classList === el.classList, el.style === el.style].join()", "1,2,true,true");
+}
+
+/// The Crane id of `realm`'s context (v8_Context_GetRawAddress: what the
+/// realm map and the kept [SameObject] keys are keyed by).
+fn realmId(realm: runtime.Context, agent: *protocol.Agent) !usize {
+    const Read = struct {
+        isolate: *ffi.Isolate,
+        id: usize = 0,
+
+        fn steps(data: ?*anyopaque) void {
+            const self: *@This() = @ptrCast(@alignCast(data.?));
+            const context = ffi.v8_Isolate_GetCurrentContext(self.isolate) orelse return;
+            defer ffi.v8_Context_Dispose(context);
+            self.id = @intFromPtr(ffi.v8_Context_GetRawAddress(context));
+        }
+    };
+    var read: Read = .{ .isolate = @ptrCast(@alignCast(agent)) };
+    try protocol.runInRealm(realm, Read.steps, &read);
+    if (read.id == 0) return error.NoRealmId;
+    return read.id;
+}
+
+test "a realm made after another ended has a new, larger id: no key kept for one realm is ever another's" {
+    const page = try Page.open();
+    defer page.close();
+    const page_id = try realmId(page.realm, page.agent);
+    const first = try windowRealm(page.agent);
+    const first_id = try realmId(first, page.agent);
+    try Page.expectIn(first, "void new AbortController().signal; 'ok'", "ok");
+    protocol.destroyWindowRealm(first, .global_detached);
+    const second = try windowRealm(page.agent);
+    defer protocol.destroyWindowRealm(second, .global_detached);
+    const second_id = try realmId(second, page.agent);
+    // Ids are drawn from one counter for the whole process, in order, and
+    // never given back (CraneContextIdOf): a key kept for a realm - one
+    // whose end never reached removeContextByKey included - can match no
+    // realm made after it.
+    try testing.expect(first_id > page_id);
+    try testing.expect(second_id > first_id);
+}

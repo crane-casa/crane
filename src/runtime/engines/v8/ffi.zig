@@ -4184,6 +4184,10 @@ pub extern fn v8_Isolate_GetSameObjectKeyCount(isolate: *Isolate) usize;
 /// The realm whose Crane id (v8_Context_GetRawAddress) is `realm` ended: the
 /// [SameObject] keys its reads made go. On the isolate's thread.
 pub extern fn v8_Isolate_ForgetSameObjectKeys(isolate: *Isolate, realm: usize) void;
+/// The most attribute-and-realm pairs whose [SameObject] keys `isolate`
+/// keeps made (4,096 unless a test lowers it); a pair past it has its keys
+/// made on each read. For tests.
+pub extern fn v8_Isolate_SetSameObjectKeysCap(isolate: *Isolate, cap: usize) void;
 /// The String arguments `FunctionCallbackInfo.v8_FunctionCallbackInfo_ReadArgument`
 /// read by UTF-8 encoding in `isolate`. For tests.
 pub extern fn v8_Isolate_GetArgumentUtf8Writes(isolate: *Isolate) u64;

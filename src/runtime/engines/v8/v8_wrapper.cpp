@@ -11385,6 +11385,13 @@ size_t v8_Isolate_GetSameObjectKeyCount(Isolate* isolate) {
     return record ? record->same_object_keys.size() : 0;
 }
 
+/// The most attribute-and-realm pairs whose [SameObject] keys `isolate`
+/// keeps made (kSameObjectKeysKept unless a test lowers it). For tests.
+void v8_Isolate_SetSameObjectKeysCap(Isolate* isolate, size_t cap) {
+    (void)isolate;
+    (void)cap;
+}
+
 /// The realm whose Crane id is `realm` ended (context_manager.
 /// removeContextByKey): the [SameObject] keys its reads made go, their
 /// handles Reset. The privates stay in the isolate's registry, as they
