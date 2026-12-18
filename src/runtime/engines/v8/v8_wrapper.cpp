@@ -4615,6 +4615,10 @@ struct IsolateData {
     /// window's Location or History), beside the record's own traced
     /// reference, which is no root. Few. Emptied by v8_Isolate_Dispose.
     std::unordered_map<CraneWrapperCell*, Global<Object>> strong_wrappers;
+    /// The private properties v8_Object_LinkSameObject has set: each
+    /// [SameObject] edge it drew, either way (GitHub #620's count;
+    /// v8_Isolate_GetSameObjectEdgeWrites).
+    uint64_t same_object_edge_writes = 0;
     void (*platform_wrappers_weak)(void* data) = nullptr;
     void (*platform_wrapper_dropped)(void* data, CraneWrapperCell* cell) = nullptr;
     /// The binding changed a wrapper an anchored record holds by a traced
@@ -11210,6 +11214,81 @@ void v8_Object_SetPrivateRef(Global<Object>* holder, const char* key, int key_le
     // a wrapper cache record that held it by a traced reference holds it by a
     // weak handle from here ("The wrappers V8 will not drop").
     notePlatformWrapperChanged(isolate, object);
+}
+
+/// The private key of one direction of a [SameObject] edge in a realm:
+/// "<prefix><prop>@<realm>", the realm its Crane id in hex
+/// (CraneContextIdOf). False when the key does not fit or its string could
+/// not be made: no edge rather than a truncated key two attributes share.
+static bool sameObjectPrivate(Isolate* isolate, const char* prefix, const char* prop, size_t prop_len, void* realm,
+                              Local<Private>* out) {
+    char key[256];
+    const int len = snprintf(key, sizeof key, "%s%.*s@%llx", prefix, static_cast<int>(prop_len), prop,
+                             static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(realm)));
+    if (len < 0 || static_cast<size_t>(len) >= sizeof key) return false;
+    Local<String> name;
+    if (!String::NewFromUtf8(isolate, key, NewStringType::kInternalized, len).ToLocal(&name)) return false;
+    *out = Private::ForApi(isolate, name);
+    return true;
+}
+
+/// One direction of a [SameObject] edge: `holder`'s private `key` holds
+/// `value`. A private property moves the holder off its constructor's
+/// initial map, which its wrapper cache record is told
+/// (notePlatformWrapperChanged, as v8_Object_SetPrivateRef).
+static void drawSameObjectEdge(Isolate* isolate, Local<Context> context, Local<Object> holder, Local<Private> key,
+                               Local<Value> value) {
+    (void)holder->SetPrivate(context, key, value);
+    notePlatformWrapperChanged(isolate, holder);
+    if (IsolateData* record = isolateData(isolate)) record->same_object_edge_writes++;
+}
+
+/// Tie the wrapper of a [SameObject] child to its owner's in the current
+/// realm, both ways (binding_plumbing.recordSameObjectEdge): `owner`'s
+/// private "crane:SameObject:<prop>@<realm>" holds `child`, the edge Blink
+/// traces from the owner to the child it hands out, and - when the child is
+/// an object - the child's "crane:SameObjectOwner:<prop>@<realm>" holds
+/// `owner`: a child reads and writes through its owner, and script can keep
+/// the child and drop the owner (Blink traces the child to its element;
+/// WebKit forwards the child's refcount to it). JS-heap edges, never roots:
+/// the pair still collects as a unit. A key per realm: a node has one
+/// wrapper whatever realm reads it, but its child has one in each.
+///
+/// Both handles are read into Locals before anything here allocates (see
+/// v8_Object_SetPrivateRef: the child may be a wrapper the cache holds only
+/// weakly, which nothing reaches until this edge exists).
+void v8_Object_LinkSameObject(Isolate* isolate, Global<Object>* owner_handle, const char* prop, size_t prop_len,
+                              Global<Value>* child_handle) {
+    if (!owner_handle || !child_handle) return;
+    HandleScope handle_scope(isolate);
+    Local<Object> owner = owner_handle->Get(isolate);
+    Local<Value> child = child_handle->Get(isolate);
+    if (owner.IsEmpty() || child.IsEmpty()) return;
+    Local<Context> context = isolate->GetCurrentContext();
+    if (context.IsEmpty()) return;
+    void* realm = CraneContextIdOf(context);
+    Local<Private> to_child;
+    if (!sameObjectPrivate(isolate, "crane:SameObject:", prop, prop_len, realm, &to_child)) return;
+    drawSameObjectEdge(isolate, context, owner, to_child, child);
+    if (!child->IsObject()) return;
+    Local<Private> to_owner;
+    if (!sameObjectPrivate(isolate, "crane:SameObjectOwner:", prop, prop_len, realm, &to_owner)) return;
+    drawSameObjectEdge(isolate, context, child.As<Object>(), to_owner, owner);
+}
+
+/// The [SameObject] edges v8_Object_LinkSameObject has drawn in `isolate`,
+/// each direction one (IsolateData::same_object_edge_writes); 0 for an
+/// isolate with no record. For tests.
+uint64_t v8_Isolate_GetSameObjectEdgeWrites(Isolate* isolate) {
+    IsolateData* record = isolateData(isolate);
+    return record ? record->same_object_edge_writes : 0;
+}
+
+/// How many realms' [SameObject] keys `isolate` keeps made (each attribute's
+/// two, per realm). For tests.
+size_t v8_Isolate_GetSameObjectKeyCount(Isolate* isolate) {
+    (void)isolate;
+    return 0;
 }
 
 

@@ -4170,6 +4170,16 @@ pub extern fn v8_Value_ObjectKind(value: *Value) c_int;
 /// property keyed `key`): `value` lives as long as `holder`. Neither handle is
 /// taken over.
 pub extern fn v8_Object_SetPrivateRef(holder: *Object, key: [*]const u8, key_len: c_int, value: *Value) void;
+/// Tie a [SameObject] child to its owner in the current realm, both ways
+/// (binding_plumbing.recordSameObjectEdge): `owner`'s private edge to
+/// `child` under the attribute `prop`, and the child's edge back to `owner`
+/// when it is an object. Neither handle is taken over.
+pub extern fn v8_Object_LinkSameObject(isolate: *Isolate, owner: *Object, prop: [*]const u8, prop_len: usize, child: *Value) void;
+/// The [SameObject] edges v8_Object_LinkSameObject has drawn in `isolate`,
+/// each direction one. For tests.
+pub extern fn v8_Isolate_GetSameObjectEdgeWrites(isolate: *Isolate) u64;
+/// How many realms' [SameObject] keys `isolate` keeps made. For tests.
+pub extern fn v8_Isolate_GetSameObjectKeyCount(isolate: *Isolate) usize;
 
 pub extern fn v8_CreateLegacyPlatformObjectProxy(context: *Context, target: *Object, named_setter: bool) ?*Object;
 

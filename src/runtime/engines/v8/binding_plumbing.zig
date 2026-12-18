@@ -1771,25 +1771,16 @@ fn allAscii(bytes: []const u8) bool {
 /// wrapper whatever realm reads it, but its child gets a wrapper in
 /// each realm that reads it, and one shared key let each realm's read
 /// cut the edge to the other realm's wrapper.
+///
+/// And the edge back (v8_Object_LinkSameObject draws both). A [SameObject]
+/// child - classList, dataset, attributes, style - reads and writes through
+/// its owner, and script can keep the child and drop the owner; the owner
+/// must then live as long as the child (Blink traces the child to its
+/// element; WebKit forwards the child's refcount to it). A JS-heap edge, not
+/// a Global, so the pair still collects as a unit. Without it,
+/// `el.attributes` kept past `el` read a freed element.
 pub fn recordSameObjectEdge(isolate: *v8.Isolate, owner: *v8.Object, prop_name: []const u8, child: *v8.Value) void {
-    const realm = v8.v8_Isolate_GetCurrentContext(isolate) orelse return;
-    defer v8.v8_Context_Dispose(realm);
-    const addr = @intFromPtr(v8.v8_Context_GetRawAddress(realm));
-    var buf: [160]u8 = undefined;
-    const key = std.fmt.bufPrint(&buf, "crane:SameObject:{s}@{x}", .{ prop_name, addr }) catch return;
-    v8.v8_Object_SetPrivateRef(owner, key.ptr, @intCast(key.len), child);
-
-    // And the edge back. A [SameObject] child - classList, dataset,
-    // attributes, style - reads and writes through its owner, and
-    // script can keep the child and drop the owner; the owner must then
-    // live as long as the child (Blink traces the child to its element;
-    // WebKit forwards the child's refcount to it). A JS-heap edge, not
-    // a Global, so the pair still collects as a unit. Without it,
-    // `el.attributes` kept past `el` read a freed element.
-    if (!v8.v8_Value_IsObject(child)) return;
-    var back_buf: [168]u8 = undefined;
-    const back = std.fmt.bufPrint(&back_buf, "crane:SameObjectOwner:{s}@{x}", .{ prop_name, addr }) catch return;
-    v8.v8_Object_SetPrivateRef(@ptrCast(child), back.ptr, @intCast(back.len), @ptrCast(owner));
+    v8.v8_Object_LinkSameObject(isolate, owner, prop_name.ptr, prop_name.len, child);
 }
 
 /// HTML: "The window, frames, and self getter steps are to return this's
