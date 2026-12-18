@@ -4301,6 +4301,15 @@ struct CraneFinalizerSliceStats {
 };
 static_assert(sizeof(CraneFinalizerSliceStats) == 11 * sizeof(uint64_t), "ffi.zig's FinalizerSliceStats mirrors CraneFinalizerSliceStats");
 
+/// The most attribute-and-realm pairs whose [SameObject] keys an isolate
+/// keeps made (IsolateData::same_object_keys_cap): the keys of realms that
+/// end through context_manager.removeContextByKey go with them, and this
+/// bounds what any other context's reads could leave until the isolate's
+/// end. A pair past it has its keys made on each read (sameObjectKeysOf),
+/// as every read made them before GitHub #620: the same keys, the same
+/// edges, at that read's old cost.
+static constexpr size_t kSameObjectKeysKept = 4096;
+
 /// The private keys of one [SameObject] attribute's edges in one realm
 /// (v8_Object_LinkSameObject), made once: "crane:SameObject:<prop>@<realm>"
 /// and "crane:SameObjectOwner:<prop>@<realm>", privates of the isolate's
@@ -4639,6 +4648,9 @@ struct IsolateData {
     /// context_manager.removeContextByKey) or the isolate's. Emptied by
     /// v8_Isolate_Dispose while the isolate lives.
     std::unordered_map<uint64_t, SameObjectKeys> same_object_keys;
+    /// The most pairs `same_object_keys` keeps (v8_Isolate_SetSameObjectKeysCap
+    /// lowers it for a test).
+    size_t same_object_keys_cap = kSameObjectKeysKept;
     /// The String arguments v8_FunctionCallbackInfo_ReadArgument read by
     /// UTF-8 encoding (String::WriteUtf8; v8_Isolate_GetArgumentUtf8Writes).
     uint64_t argument_utf8_writes = 0;
@@ -11259,12 +11271,6 @@ static bool sameObjectPrivate(Isolate* isolate, const char* prefix, const char* 
     return true;
 }
 
-/// The most attribute-and-realm pairs whose keys an isolate keeps made: the
-/// keys of realms that end through context_manager.removeContextByKey go
-/// with them, and this bounds what any other context's reads could leave
-/// until the isolate's end. A pair past it has its keys made on each read.
-static constexpr size_t kSameObjectKeysKept = 4096;
-
 /// FNV-1a over the attribute's name, from a basis of the realm's id.
 static uint64_t sameObjectKeysHash(const char* prop, size_t prop_len, uintptr_t realm) {
     uint64_t hash = 0xcbf29ce484222325ull ^ static_cast<uint64_t>(realm);
@@ -11277,9 +11283,9 @@ static uint64_t sameObjectKeysHash(const char* prop, size_t prop_len, uintptr_t 
 
 /// `prop`'s two keys in the realm `realm`: made the first time a read in
 /// that realm asks, and kept in the isolate's record from then (IsolateData::
-/// same_object_keys). A pair whose hash another pair holds, or past
-/// kSameObjectKeysKept, has them made each time. False when they could not
-/// be made.
+/// same_object_keys). A pair whose hash another pair holds, or past the
+/// cap (kSameObjectKeysKept), has them made each time. False when they could
+/// not be made.
 static bool sameObjectKeysOf(Isolate* isolate, const char* prop, size_t prop_len, uintptr_t realm,
                              Local<Private>* to_child, Local<Private>* to_owner) {
     IsolateData* record = isolateData(isolate);
@@ -11298,7 +11304,7 @@ static bool sameObjectKeysOf(Isolate* isolate, const char* prop, size_t prop_len
     void* realm_id = reinterpret_cast<void*>(realm);
     if (!sameObjectPrivate(isolate, "crane:SameObject:", prop, prop_len, realm_id, to_child)) return false;
     if (!sameObjectPrivate(isolate, "crane:SameObjectOwner:", prop, prop_len, realm_id, to_owner)) return false;
-    if (!record || record->same_object_keys.size() >= kSameObjectKeysKept) return true;
+    if (!record || record->same_object_keys.size() >= record->same_object_keys_cap) return true;
     auto [slot, made] = record->same_object_keys.try_emplace(hash);
     if (!made) return true;
     slot->second.realm = realm;
@@ -11388,8 +11394,7 @@ size_t v8_Isolate_GetSameObjectKeyCount(Isolate* isolate) {
 /// The most attribute-and-realm pairs whose [SameObject] keys `isolate`
 /// keeps made (kSameObjectKeysKept unless a test lowers it). For tests.
 void v8_Isolate_SetSameObjectKeysCap(Isolate* isolate, size_t cap) {
-    (void)isolate;
-    (void)cap;
+    if (IsolateData* record = isolateData(isolate)) record->same_object_keys_cap = cap;
 }
 
 /// The realm whose Crane id is `realm` ended (context_manager.
