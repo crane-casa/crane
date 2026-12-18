@@ -4639,6 +4639,9 @@ struct IsolateData {
     /// context_manager.removeContextByKey) or the isolate's. Emptied by
     /// v8_Isolate_Dispose while the isolate lives.
     std::unordered_map<uint64_t, SameObjectKeys> same_object_keys;
+    /// The String arguments v8_FunctionCallbackInfo_ReadArgument read by
+    /// UTF-8 encoding (String::WriteUtf8; v8_Isolate_GetArgumentUtf8Writes).
+    uint64_t argument_utf8_writes = 0;
     void (*platform_wrappers_weak)(void* data) = nullptr;
     void (*platform_wrapper_dropped)(void* data, CraneWrapperCell* cell) = nullptr;
     /// The binding changed a wrapper an anchored record holds by a traced
@@ -13000,6 +13003,7 @@ void v8_FunctionCallbackInfo_ReadArgument(const FunctionCallbackInfo<Value>* inf
     } else if (value->IsString()) {
         out->kind = 5;
         Local<String> str = value.As<String>();
+        if (IsolateData* record = isolateData(isolate)) record->argument_utf8_writes++;
         size_t chars = 0;
         const size_t written = capacity > 0 ? str->WriteUtf8(isolate, buffer, static_cast<size_t>(capacity), String::WriteFlags::kNone, &chars) : 0;
         if (chars == static_cast<size_t>(str->Length())) {
@@ -13016,6 +13020,14 @@ void v8_FunctionCallbackInfo_ReadArgument(const FunctionCallbackInfo<Value>* inf
     } else {
         out->kind = 7;
     }
+}
+
+/// The String arguments v8_FunctionCallbackInfo_ReadArgument read by UTF-8
+/// encoding in `isolate` (IsolateData::argument_utf8_writes); 0 for an
+/// isolate with no record. For tests.
+uint64_t v8_Isolate_GetArgumentUtf8Writes(Isolate* isolate) {
+    IsolateData* record = isolateData(isolate);
+    return record ? record->argument_utf8_writes : 0;
 }
 
 /// A String argument too long for the first buffer: its whole WTF-8 into

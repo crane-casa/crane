@@ -4184,6 +4184,9 @@ pub extern fn v8_Isolate_GetSameObjectKeyCount(isolate: *Isolate) usize;
 /// The realm whose Crane id (v8_Context_GetRawAddress) is `realm` ended: the
 /// [SameObject] keys its reads made go. On the isolate's thread.
 pub extern fn v8_Isolate_ForgetSameObjectKeys(isolate: *Isolate, realm: usize) void;
+/// The String arguments `FunctionCallbackInfo.v8_FunctionCallbackInfo_ReadArgument`
+/// read by UTF-8 encoding in `isolate`. For tests.
+pub extern fn v8_Isolate_GetArgumentUtf8Writes(isolate: *Isolate) u64;
 
 pub extern fn v8_CreateLegacyPlatformObjectProxy(context: *Context, target: *Object, named_setter: bool) ?*Object;
 
