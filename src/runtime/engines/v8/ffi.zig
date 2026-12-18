@@ -4178,8 +4178,12 @@ pub extern fn v8_Object_LinkSameObject(isolate: *Isolate, owner: *Object, prop: 
 /// The [SameObject] edges v8_Object_LinkSameObject has drawn in `isolate`,
 /// each direction one. For tests.
 pub extern fn v8_Isolate_GetSameObjectEdgeWrites(isolate: *Isolate) u64;
-/// How many realms' [SameObject] keys `isolate` keeps made. For tests.
+/// How many attribute-and-realm pairs' [SameObject] keys `isolate` keeps
+/// made (the first read of an attribute in a realm makes them). For tests.
 pub extern fn v8_Isolate_GetSameObjectKeyCount(isolate: *Isolate) usize;
+/// The realm whose Crane id (v8_Context_GetRawAddress) is `realm` ended: the
+/// [SameObject] keys its reads made go. On the isolate's thread.
+pub extern fn v8_Isolate_ForgetSameObjectKeys(isolate: *Isolate, realm: usize) void;
 
 pub extern fn v8_CreateLegacyPlatformObjectProxy(context: *Context, target: *Object, named_setter: bool) ?*Object;
 

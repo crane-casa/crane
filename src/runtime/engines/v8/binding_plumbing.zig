@@ -1779,6 +1779,12 @@ fn allAscii(bytes: []const u8) bool {
 /// element; WebKit forwards the child's refcount to it). A JS-heap edge, not
 /// a Global, so the pair still collects as a unit. Without it,
 /// `el.attributes` kept past `el` read a freed element.
+///
+/// Each edge is drawn once per wrapper pair: a read that finds it in place
+/// writes nothing, and the realm's keys are made at its first read of the
+/// attribute and kept until the realm ends (GitHub #620: every read
+/// formatted both keys, looked them up and set both properties again,
+/// about 5,000 instructions of a `controller.signal` read).
 pub fn recordSameObjectEdge(isolate: *v8.Isolate, owner: *v8.Object, prop_name: []const u8, child: *v8.Value) void {
     v8.v8_Object_LinkSameObject(isolate, owner, prop_name.ptr, prop_name.len, child);
 }
