@@ -12984,7 +12984,49 @@ size_t v8_ArgumentRead_Size() {
     return sizeof(ArgumentRead);
 }
 
-/// Argument `index` of the call, read with no handle: its kind; ToBoolean of it
+/// A String argument whose characters are all one byte (V8's one-byte
+/// representation: Latin-1, ASCII included - what nearly every argument is),
+/// read into `buffer` as the WTF-8 String::WriteUtf8 gives, without its
+/// encoder: V8's one-byte copy (String::WriteOneByte), then, only when a
+/// character is not ASCII, each such character widened in place to its two
+/// UTF-8 bytes, from the end. `out->length` is the bytes it takes, `fits`
+/// whether `buffer` held them. False, with nothing read, for a two-byte
+/// String or one with more characters than `buffer` has bytes: the caller
+/// encodes those.
+///
+/// GitHub #551, #595: WriteUtf8's setup was most of reading a short
+/// argument - the id of `document.getElementById(id)`, the name of
+/// `el.hasAttribute(name)`. Blink reads a one-byte String the same way
+/// (ToBlinkString: IsOneByte, then WriteOneByteV2 into a Latin-1 buffer;
+/// platform/bindings/to_blink_string.cc, Chromium 157.0.8103.51); it keeps
+/// Latin-1 where Crane's strings are UTF-8, hence the widening.
+static bool readOneByteArgument(Isolate* isolate, Local<String> str, int chars, ArgumentRead* out, char* buffer,
+                                int capacity) {
+    if (chars > capacity || !str->IsOneByte()) return false;
+    uint8_t* bytes = reinterpret_cast<uint8_t*>(buffer);
+    str->WriteOneByte(isolate, 0, static_cast<uint32_t>(chars), bytes);
+    int wide = 0;
+    for (int i = 0; i < chars; ++i) wide += bytes[i] >> 7;
+    const int needed = chars + wide;
+    out->length = needed;
+    if (needed > capacity) return true;
+    // U+0080..U+00FF is 110000xx 10xxxxxx. From the end, so no byte is
+    // overwritten before it is read: `to` never falls below `from`.
+    for (int from = chars, to = needed; wide > 0;) {
+        const uint8_t c = bytes[--from];
+        if (c < 0x80) {
+            bytes[--to] = c;
+            continue;
+        }
+        bytes[--to] = static_cast<uint8_t>(0x80 | (c & 0x3F));
+        bytes[--to] = static_cast<uint8_t>(0xC0 | (c >> 6));
+        --wide;
+    }
+    out->fits = true;
+    return true;
+}
+
+/// Argument `index` of the call, read with no handle: its kind; ToBoolean of it/// Argument `index` of the call, read with no handle: its kind; ToBoolean of it
 /// (which runs no script); a Number's value; a String's WTF-8 into `buffer` (the
 /// bytes v8_String_WriteUtf8 gives: no REPLACE_INVALID_UTF8, so a lone surrogate
 /// is its three-byte form, as fromV8String reads it), whole or not at all
@@ -13002,6 +13044,24 @@ void v8_FunctionCallbackInfo_ReadArgument(const FunctionCallbackInfo<Value>* inf
     if (index < 0 || index >= info->Length()) return;
     Isolate* isolate = info->GetIsolate();
     Local<Value> value = (*info)[index];
+    if (value->IsString()) {
+        out->kind = 5;
+        Local<String> str = value.As<String>();
+        const int chars = str->Length();
+        // ToBoolean of a String: whether it is not empty (ECMA-262 7.1.2).
+        out->boolean = chars != 0;
+        if (readOneByteArgument(isolate, str, chars, out, buffer, capacity)) return;
+        if (IsolateData* record = isolateData(isolate)) record->argument_utf8_writes++;
+        size_t written_chars = 0;
+        const size_t written = capacity > 0 ? str->WriteUtf8(isolate, buffer, static_cast<size_t>(capacity), String::WriteFlags::kNone, &written_chars) : 0;
+        if (written_chars == static_cast<size_t>(chars)) {
+            out->fits = true;
+            out->length = static_cast<int>(written);
+        } else {
+            out->length = static_cast<int>(str->Utf8Length(isolate));
+        }
+        return;
+    }
     out->boolean = value->BooleanValue(isolate);
     if (value->IsUndefined()) {
         out->kind = 1;
@@ -13012,18 +13072,6 @@ void v8_FunctionCallbackInfo_ReadArgument(const FunctionCallbackInfo<Value>* inf
     } else if (value->IsNumber()) {
         out->kind = 4;
         out->number = value.As<Number>()->Value();
-    } else if (value->IsString()) {
-        out->kind = 5;
-        Local<String> str = value.As<String>();
-        if (IsolateData* record = isolateData(isolate)) record->argument_utf8_writes++;
-        size_t chars = 0;
-        const size_t written = capacity > 0 ? str->WriteUtf8(isolate, buffer, static_cast<size_t>(capacity), String::WriteFlags::kNone, &chars) : 0;
-        if (chars == static_cast<size_t>(str->Length())) {
-            out->fits = true;
-            out->length = static_cast<int>(written);
-        } else {
-            out->length = static_cast<int>(str->Utf8Length(isolate));
-        }
     } else if (value->IsObject()) {
         out->kind = 6;
         if (value->IsFunction()) return;
