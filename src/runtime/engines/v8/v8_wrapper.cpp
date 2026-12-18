@@ -5787,10 +5787,16 @@ static Local<Object> platformObjectHolderOf(Local<Object> object) {
 /// around one - points at, or null: not an API wrapper (Object::Unwrap reads
 /// the CppHeap pointer field only API wrappers have), never wrapped, or
 /// wrapped under another tag.
+///
+/// A wrapper is asked first: an API wrapper is never a proxy, and nearly
+/// every node receiver is a plain wrapper, so its read is one IsApiWrapper,
+/// not an IsProxy before it. A legacy platform object's proxy (a form, a
+/// select, a document) is looked through to its target after.
 static NodeAnchor* nodeAnchorOf(Isolate* isolate, Local<Object> object) {
-    object = platformObjectHolderOf(object);
-    if (object.IsEmpty()) return nullptr;
-    if (!object->IsApiWrapper()) return nullptr;
+    if (!object->IsApiWrapper()) {
+        object = platformObjectHolderOf(object);
+        if (object.IsEmpty() || !object->IsApiWrapper()) return nullptr;
+    }
     return Object::Unwrap<NodeAnchor>(isolate, object, kNodeAnchorTagRange);
 }
 

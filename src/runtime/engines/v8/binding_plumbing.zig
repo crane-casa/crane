@@ -620,11 +620,13 @@ pub const Operation = struct {
 /// An operation function's steps (the generic MethodCallback's callback,
 /// scoped and body), for the operation `self` describes.
 pub fn operation(info: *const v8.FunctionCallbackInfo, self: *const Operation) void {
+    // One isolate read for the call: each is a call across the FFI.
+    const isolate = info.getIsolate();
     // A DOM algorithm on the agent's stack until it returns
     // into script (dom_algorithm.zig; refcount design 9, risk 4).
-    const algorithm = dom_algorithm.enter(info.getIsolate());
+    const algorithm = dom_algorithm.enter(isolate);
     defer dom_algorithm.leaveToScript(algorithm);
-    var call: OperationCall = .{ .info = info, .operation = self };
+    var call: OperationCall = .{ .info = info, .operation = self, .isolate = isolate };
     if (self.returns_promise) return rejectOnThrow(info, &call, OperationCall.scoped);
     call.scoped();
 }
@@ -633,6 +635,7 @@ pub fn operation(info: *const v8.FunctionCallbackInfo, self: *const Operation) v
 const OperationCall = struct {
     info: *const v8.FunctionCallbackInfo,
     operation: *const Operation,
+    isolate: *v8.Isolate,
 
     /// A [CEReactions] operation is dispatched in a binding catch
     /// scope (engine.withPendingExceptionSetAside).
@@ -642,7 +645,7 @@ const OperationCall = struct {
     }
 
     fn body(call: *OperationCall) void {
-        operationBody(call.info, call.operation);
+        operationBody(call.info, call.operation, call.isolate);
     }
 };
 
@@ -683,14 +686,13 @@ fn inBindingCatchScope(info: *const v8.FunctionCallbackInfo, data: anytype, comp
     v8.v8_RunInBindingCatchScope(info.getIsolate(), Thunk.run, @ptrCast(data));
 }
 
-fn operationBody(info: *const v8.FunctionCallbackInfo, self: *const Operation) void {
+fn operationBody(info: *const v8.FunctionCallbackInfo, self: *const Operation, isolate: *v8.Isolate) void {
     // WebIDL operation 2.1.2.2 / HTML 7.2.1.1. Location's
     // Proxy needs an explicit check; promise-returning members
     // keep this inside rejectOnThrow. Cross-origin replace is
     // allowed by the same table that configures V8's checks.
     if (self.checks_receiver) {
         if (!@import("cross_origin.zig").receiverIsAccessible(info)) {
-            const isolate = info.getIsolate();
             if (v8.v8_Isolate_GetCurrentContext(isolate)) |current| {
                 // Owned: a fresh Global<Context>, used only to pick the realm.
                 defer v8.v8_Context_Dispose(current);
@@ -704,8 +706,6 @@ fn operationBody(info: *const v8.FunctionCallbackInfo, self: *const Operation) v
     if (self.forward_overload) |forward| {
         if (forward(info)) return;
     }
-
-    const isolate = info.getIsolate();
 
     // The call's contexts, made when a step asks for one (perf3 phase 1b):
     // the CURRENT context, where arguments convert (input comes from the
@@ -1015,12 +1015,12 @@ pub fn attributeGetter(info: *const v8.FunctionCallbackInfo, self: *const Getter
     // every read of them - need no Window, no bracket and no handle (see
     // answerWindowGetter); any other receiver takes the steps below.
     if (self.answers_window and answerWindowGetter(info, self.window_access)) return;
+    // One isolate read for the call: each is a call across the FFI.
+    const isolate_inner = info.getIsolate();
     // A DOM algorithm on the agent's stack until it returns
     // into script (dom_algorithm.zig; refcount design 9, risk 4).
-    const algorithm = dom_algorithm.enter(info.getIsolate());
+    const algorithm = dom_algorithm.enter(isolate_inner);
     defer dom_algorithm.leaveToScript(algorithm);
-
-    const isolate_inner = info.getIsolate();
 
     var error_realm: ErrorRealm = .{ .info = info, .isolate = isolate_inner };
     defer error_realm.release();
@@ -1345,7 +1345,6 @@ pub fn finishGetter(
     /// (`releaseFailedFreshResult`).
     comptime fresh: bool,
 ) void {
-    const isolate_inner = info.getIsolate();
     defer freeGetterResult(PayloadType, result, cleanup_allocator);
 
     // A number or boolean goes straight into the return
@@ -1376,6 +1375,9 @@ pub fn finishGetter(
         }
     }
 
+    // The isolate only here: a number, boolean or direct result above sets
+    // its return value through `info` (one FFI call fewer per read).
+    const isolate_inner = info.getIsolate();
     const v8_value = getterResultValue(PayloadType, byte_string, isolate_inner, result, gate_realm, frozen_array, fresh) orelse return;
 
     // [SameObject]: the owner hands out one child for its
