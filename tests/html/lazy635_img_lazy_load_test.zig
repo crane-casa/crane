@@ -370,8 +370,17 @@ fn targetMidTeardownIsDroppedUnread() !void {
     try testing.expect(dom.lazy_load_observer.hasTargets(document));
     // The state a target is in when its destructor has begun while its slot -
     // and its generation - stay live: a realm's teardown running it before
-    // its storage goes (gc_integration.releaseOwned), the Browser's final
-    // sweep releasing its NodeBase. The generation alone reads it as live.
+    // its storage goes (gc_integration.releaseOwned defers the storage to
+    // the teardown's last phase), the Browser's final sweep releasing its
+    // NodeBase. The generation alone reads it as live.
+    //
+    // Built directly, because no event-loop turn otherwise falls inside that
+    // window: a node's own teardown runs whole within one call (Node.deinit:
+    // marked, its descendants freed, its NodeBase released), and a
+    // DeferredTeardown slice frees whole nodes - so between two slices a
+    // target is either untouched garbage (not marked, its memory intact) or
+    // freed (its generation moved). Marking the flag ourselves is that
+    // window; the flags are given back below so the real teardown runs.
     const img = try f.instanceOf("torn");
     const saved = runtime.instance_lifecycle.get(img).?;
     try testing.expect(!saved.cleanup_started);
