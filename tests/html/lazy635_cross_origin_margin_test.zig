@@ -93,7 +93,7 @@ const Page = struct {
     }
 
     /// Turn the loop a while: a fetch a lazy target started has its turns.
-    fn turns(self: *Page, count: usize) !void {
+    fn spin(self: *Page, count: usize) !void {
         for (0..count) |_| _ = try self.browser.runEventLoopBlocking(10);
     }
 };
@@ -103,14 +103,14 @@ fn crossOriginChildHasNoMargin() !void {
     try page.open("http://other.test/child.html");
     defer page.close();
     try page.until("said.includes('settled')");
-    try page.turns(20);
+    try page.spin(20);
     // 1000 px below the cross-origin frame's viewport: no margin applies.
     try testing.expectEqual(@as(u32, 0), page.server.count("/frame.html"));
     // Scrolled into its viewport: it loads.
     try page.until("(f.contentWindow.postMessage('scroll', '*'), true)");
     try page.until("said.includes('scrolled')");
     var waited: usize = 0;
-    while (page.server.count("/frame.html") == 0 and waited < 500) : (waited += 1) try page.turns(1);
+    while (page.server.count("/frame.html") == 0 and waited < 500) : (waited += 1) try page.spin(1);
     try testing.expectEqual(@as(u32, 1), page.server.count("/frame.html"));
 }
 
@@ -126,7 +126,7 @@ fn sameOriginChildKeepsTheMargin() !void {
     // 1000 px below the same-origin frame's viewport: inside the 2500 px
     // frame margin, so it loads without a scroll.
     var waited: usize = 0;
-    while (page.server.count("/frame.html") == 0 and waited < 500) : (waited += 1) try page.turns(1);
+    while (page.server.count("/frame.html") == 0 and waited < 500) : (waited += 1) try page.spin(1);
     try testing.expectEqual(@as(u32, 1), page.server.count("/frame.html"));
 }
 
