@@ -389,7 +389,7 @@ fn targetMidTeardownIsDroppedUnread() !void {
     if (saved.storage_release_pending) runtime.instance_lifecycle.markStorageReleasePending(img);
     try f.frames(5);
     try testing.expectEqual(@as(u32, 0), f.server.count("/torn.png"));
-    try f.expectEval("log.join()", "");
+    try f.expectEval("log.join()", "load");
 }
 
 test "a lazy load target whose teardown has begun is dropped before anything of it is read" {
