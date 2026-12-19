@@ -54,15 +54,15 @@
 //! alive, as [[ObservationTargets]] does not; a collected target is dropped
 //! at the next check, and the rare data's end frees the list.
 //!
-//! iframes, audio and video observe through here (img still loads at once),
-//! an iframe at the frame margin, audio and video at the media one.
+//! iframes, img, audio and video observe through here, an iframe at the
+//! frame margin, the others at the media one.
 //! A video has two sets of steps, its lazy load resumption steps and its
 //! poster lazy load resumption steps, owned by two impls (HTMLMediaElement,
 //! HTMLVideoElement): a target keeps both, and the callback invokes them in
 //! HTML's order (its steps 7 then 8). The loading attribute turning Eager
 //! and play() invoke an owner's steps directly.
 //!
-//! lint-impls: hook for HTMLIFrameElement, HTMLMediaElement, HTMLVideoElement
+//! lint-impls: hook for HTMLIFrameElement, HTMLImageElement, HTMLMediaElement, HTMLVideoElement
 
 const std = @import("std");
 const runtime = @import("runtime");
@@ -120,7 +120,7 @@ pub fn startObserving(document: *runtime.Instance, element: *runtime.Instance, r
 
 /// "Start intersection-observing a lazy loading element" for one of
 /// `element`'s two sets of steps (a video's poster has its own owner): an
-/// audio or video, held to the media margin.
+/// img, audio or video, held to the media margin.
 pub fn startObservingFor(document: *runtime.Instance, element: *runtime.Instance, which: Steps, steps: Resume) bool {
     return observe(document, element, which, steps, .media);
 }
@@ -204,13 +204,28 @@ pub fn updateObservations(document: *runtime.Instance) void {
         }
         const element = target.element.instance;
         const owner = interfaces.Node.get_ownerDocument(element) catch null;
-        if (owner != document or !(interfaces.Node.get_isConnected(element) catch false)) {
-            // Removed, or adopted elsewhere: a removed element intersects
-            // nothing, and the insertion that connects it again processes
-            // its attributes again ("process the iframe attributes" with
-            // initialInsertion), which observes it again. Unobservable, and
-            // the list does not keep what a page removes.
+        if (owner != document) {
+            // Adopted elsewhere: its adopting steps start a new update or
+            // processing there, which observes it in its new document.
             _ = targets.orderedRemove(index);
+            continue;
+        }
+        if (!(interfaces.Node.get_isConnected(element) catch false)) {
+            // Removed. A removed element intersects nothing. A frame's
+            // insertion processes its attributes again ("process the iframe
+            // attributes" with initialInsertion), which observes it again:
+            // the list does not keep a frame a page removes. An img, video
+            // or audio is not processed again when it is inserted - its
+            // deferred load must wait for the insertion that brings it near,
+            // as an IntersectionObserver keeps observing a disconnected
+            // target (`new Image()` with loading=lazy, appended later): it
+            // stays, weakly held, and its insertion is the mutation that asks
+            // for the next check.
+            if (target.kind == .frame) {
+                _ = targets.orderedRemove(index);
+                continue;
+            }
+            index += 1;
             continue;
         }
         if (intersects(document, element, target.kind)) {
