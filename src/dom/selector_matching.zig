@@ -772,7 +772,10 @@ pub const HasCache = struct {
     epoch: u32 = 1,
     /// The slot `find` last answered from or `fill` last filled: the
     /// one-slot most-recent check in front of the probe.
-    recent: u32 = 0,
+    recent: usize = 0,
+    /// 64 less the bits of the table's length: the hash's top bits are the
+    /// probe's start (`home`). Set when the table changes, not per probe.
+    shift: u6 = shiftFor(inline_capacity),
     /// The DOM tree version and style generation of the read its entries
     /// were made for (`forRead`).
     dom_version: u64 = 0,
@@ -942,6 +945,7 @@ pub const HasCache = struct {
         self.heap_slots = &.{};
         // `recent` may name a slot of the freed table.
         self.recent = 0;
+        self.shift = shiftFor(inline_capacity);
     }
 
     /// The cache for one style read while an extent is open, the read's
@@ -964,15 +968,18 @@ pub const HasCache = struct {
         return if (self.heap_slots.len != 0) self.heap_slots else &self.inline_slots;
     }
 
-    /// Where `key` starts its probe in a table of `len` slots (a power of
-    /// two): the anchor's and the list's addresses mixed by two multiplies,
-    /// the top bits taken (Fibonacci hashing).
-    fn home(key: Key, len: usize) usize {
+    /// `shift` for a table of `len` slots, a power of two.
+    fn shiftFor(len: usize) u6 {
+        return @intCast(@as(u7, 64) - @as(u7, std.math.log2_int(usize, len)));
+    }
+
+    /// Where `key` starts its probe in a table whose `shift` is given: the
+    /// anchor's and the list's addresses mixed and multiplied once, the top
+    /// bits taken (Fibonacci hashing; one multiply, [ruling has2-8]).
+    inline fn home(key: Key, shift: u6) usize {
         const a: u64 = @intFromPtr(key.anchor);
         const l: u64 = @intFromPtr(key.list);
-        const h = (a ^ (l *% 0x9E3779B97F4A7C15)) *% 0xff51afd7ed558ccd;
-        const bits: u6 = @intCast(@ctz(len));
-        return @intCast(h >> @intCast(@as(u7, 64) - bits));
+        return @intCast(((a ^ (l >> 4)) *% 0x9E3779B97F4A7C15) >> shift);
     }
 
     /// The kept result of `key`'s walk in this extent, or the slot to keep
@@ -983,8 +990,11 @@ pub const HasCache = struct {
     /// has2, linux-1, instructions a query): that query 356.3 K -> 349.2 K
     /// (-2.0%); every anchor new, `.card:has(.badge) .title` +0.09% and
     /// `.card:nth-child(2 of :has(.nope)) .title` +0.13% (about 6 an
-    /// anchor), query.qsa-has-ancestor's selector +0.04%.
-    pub fn find(self: *HasCache, key: Key) Found {
+    /// anchor), query.qsa-has-ancestor's selector +0.04%. Inline, as
+    /// `fill`: a call each, with the answer through memory, read about 100
+    /// instructions an anchor on a query whose anchors were all new
+    /// ([ruling has2-8]; lane has2's qsaanc, branch stacks on linux-2).
+    pub inline fn find(self: *HasCache, key: Key) Found {
         const slots = self.table();
         const epoch = self.epoch;
         const recent = &slots[self.recent];
@@ -993,12 +1003,12 @@ pub const HasCache = struct {
             return .{ .hit = @bitCast(recent.value) };
         }
         const mask = slots.len - 1;
-        var i = home(key, slots.len);
+        var i = home(key, self.shift);
         while (true) : (i = (i + 1) & mask) {
             const slot = &slots[i];
             if (slot.epoch != epoch) return .{ .free = i };
             if (slot.holds(key, epoch)) {
-                self.recent = @intCast(i);
+                self.recent = i;
                 return .{ .hit = @bitCast(slot.value) };
             }
         }
@@ -1013,18 +1023,22 @@ pub const HasCache = struct {
     }
 
     /// Keep `key`'s result in the slot `find` gave (no entry made since).
-    /// Out of memory to grow, it is not kept: the next match walks the
-    /// argument again.
-    pub fn fill(self: *HasCache, free: usize, key: Key, value: Value) void {
+    /// Inline; the growth out of line (`fillGrowing`), once a growth.
+    pub inline fn fill(self: *HasCache, free: usize, key: Key, value: Value) void {
         const slots = self.table();
         // `count` stays at most half of a table's length: no overflow.
-        if ((@as(usize, self.count) +% 1) *% 2 > slots.len) {
-            self.grow() catch return;
-            self.recent = @intCast(place(self.table(), key, value, self.epoch));
-        } else {
-            slots[free] = slotOf(key, value, self.epoch);
-            self.recent = @intCast(free);
-        }
+        if ((@as(usize, self.count) +% 1) *% 2 > slots.len) return self.fillGrowing(key, value);
+        slots[free] = slotOf(key, value, self.epoch);
+        self.recent = free;
+        self.count +%= 1;
+    }
+
+    /// `fill` past half the table: a table four times as large, then the
+    /// entry. Out of memory to grow, it is not kept: the next match walks
+    /// the argument again.
+    noinline fn fillGrowing(self: *HasCache, key: Key, value: Value) void {
+        self.grow() catch return;
+        self.recent = place(self.table(), self.shift, key, value, self.epoch);
         self.count +%= 1;
     }
 
@@ -1043,9 +1057,9 @@ pub const HasCache = struct {
 
     /// `key` into the first empty slot of its probe (`key` is not there);
     /// that slot's index.
-    fn place(slots: []Slot, key: Key, value: Value, epoch: u32) usize {
+    fn place(slots: []Slot, shift: u6, key: Key, value: Value, epoch: u32) usize {
         const mask = slots.len - 1;
-        var i = home(key, slots.len);
+        var i = home(key, shift);
         while (slots[i].epoch == epoch) i = (i + 1) & mask;
         slots[i] = slotOf(key, value, epoch);
         return i;
@@ -1056,6 +1070,7 @@ pub const HasCache = struct {
         const allocator = self.allocator orelse return error.OutOfMemory;
         const old = self.table();
         const bigger = try allocSlots(allocator, old.len * 4);
+        const shift = shiftFor(bigger.len);
         if (debug_checks) self.allocations += 1;
         // Every slot empty (an epoch of 0 is no epoch's): one fill of
         // bytes, not a store per field.
@@ -1065,10 +1080,11 @@ pub const HasCache = struct {
             const anchor = slot.anchor orelse continue;
             const list = slot.list orelse continue;
             const scope = slot.scope orelse continue;
-            _ = place(bigger, .{ .anchor = anchor, .list = list, .scope = scope, .flags = @bitCast(slot.flags) }, @bitCast(slot.value), self.epoch);
+            _ = place(bigger, shift, .{ .anchor = anchor, .list = list, .scope = scope, .flags = @bitCast(slot.flags) }, @bitCast(slot.value), self.epoch);
         }
         if (self.heap_slots.len != 0) freeSlots(allocator, self.heap_slots);
         self.heap_slots = bigger;
+        self.shift = shift;
     }
 
     /// A heap table of `len` slots, unwritten: std's `alloc` and `free`
