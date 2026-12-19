@@ -160,6 +160,29 @@ pub const Source = struct {
         return resolveIn(windowBase(@intFromPtr(heap)), id);
     }
 
+    /// `resolveId` for a read of a node: while a pass is open, only a node
+    /// of the pass's document resolves (protocol 6.9: a pass reads its
+    /// document's flat tree). A renderer keeps reported changes by node id
+    /// and reads them at its next layout, by when a reported node may have
+    /// moved into another document - adopted with the subtree it was built
+    /// in, or moved after a style change. That node is in no flat tree of
+    /// this document, and reads as no node at all, as one freed since does
+    /// (`kind` .none, no style, no children). Read as this document's, its
+    /// style was resolved in the other document, whose media queries read
+    /// that document's viewport - for an iframe's, its container's box: a
+    /// layout of this document inside its own pass
+    /// (crane/blk9-svg-use-lifetime.html; GitHub #635). A read outside any
+    /// pass, or in a pass whose document did not resolve, is not narrowed.
+    fn resolveRead(self: *const Source, id: LayoutNode) ?Resolved {
+        const resolved = self.resolveId(id) orelse return null;
+        if (self.pass_depth == 0 or self.pass_depth > pass_capacity) return resolved;
+        const document = self.passes[self.pass_depth - 1].document_base orelse return resolved;
+        const base = bridge.getNodeBase(resolved.node) orelse return null;
+        const owner = base.getNodeDocument() orelse return null;
+        if (owner != document) return null;
+        return resolved;
+    }
+
     pub fn deinit(self: *Source) void {
         // A pass left open (a renderer that never ended it) holds a scope.
         while (self.pass_depth > 0) endPassOf(self);
@@ -225,6 +248,9 @@ const Pass = struct {
     document: ?*Instance = null,
     /// The open scope, from the pass's first style read to its end.
     scope: ?style_engine.ReadScope = null,
+    /// The pass's document's node, for the whole pass: the node document
+    /// every node a read of the pass resolves must have (`resolveRead`).
+    document_base: ?*NodeBase = null,
     /// A read of the pass ran out of memory and answered as if its node had
     /// nothing (`noteOutOfMemory`): the renderer keeps none of the pass.
     ran_out: bool = false,
@@ -237,10 +263,13 @@ fn beginPass(context: ?*anyopaque, document: LayoutNode) callconv(.c) void {
     const pass = &self.passes[self.pass_depth];
     pass.scope = null;
     pass.document = null;
+    pass.document_base = null;
     pass.ran_out = false;
     const resolved = self.resolveId(document) orelse return;
     if (resolved.pseudo != .none) return;
     pass.document = resolved.node;
+    const base = bridge.getNodeBase(resolved.node) orelse return;
+    if (base.node_type == NodeBase.DOCUMENT_NODE) pass.document_base = base;
 }
 
 /// A read about to read a style: the innermost pass's scope, opened now if
@@ -286,6 +315,7 @@ fn endPassOf(self: *Source) void {
     if (self.pass_depth >= pass_capacity) return;
     const pass = &self.passes[self.pass_depth];
     pass.document = null;
+    pass.document_base = null;
     const scope = pass.scope orelse return;
     scope.close();
     pass.scope = null;
@@ -357,7 +387,7 @@ fn sourceOf(context: ?*anyopaque) *Source {
 /// accessibility_tree's flatChildren walks it.
 fn children(context: ?*anyopaque, id: LayoutNode, out: [*]LayoutNode, capacity: u32) callconv(.c) u32 {
     const source = sourceOf(context);
-    const resolved = source.resolveId(id) orelse return 0;
+    const resolved = source.resolveRead(id) orelse return 0;
     if (resolved.pseudo != .none) return 0;
     const node = resolved.node;
     const base = bridge.getNodeBase(node) orelse return 0;
@@ -416,7 +446,7 @@ const Collector = struct {
 };
 
 fn kind(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.LayoutNodeKind {
-    const resolved = sourceOf(context).resolveId(id) orelse return .none;
+    const resolved = sourceOf(context).resolveRead(id) orelse return .none;
     switch (resolved.pseudo) {
         .before => return .before,
         .after => return .after,
@@ -437,7 +467,7 @@ fn kind(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.LayoutNodeKi
 /// images are left out: APPROXIMATION).
 fn text(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Str {
     const source = sourceOf(context);
-    const resolved = source.resolveId(id) orelse return .empty;
+    const resolved = source.resolveRead(id) orelse return .empty;
     switch (resolved.pseudo) {
         .none => return platform.Str.from(character_data.dataOf(resolved.node) orelse ""),
         .marker => return .empty,
@@ -474,7 +504,7 @@ fn pseudoName(pseudo: Pseudo) []const u8 {
 
 fn name(context: ?*anyopaque, id: LayoutNode, namespace: *platform.LayoutNamespace) callconv(.c) platform.Str {
     namespace.* = .other;
-    const resolved = sourceOf(context).resolveId(id) orelse return .empty;
+    const resolved = sourceOf(context).resolveRead(id) orelse return .empty;
     if (resolved.pseudo != .none) return .empty;
     const data = element_data.of(resolved.node) orelse return .empty;
     const ns = data.namespaceSlice() orelse "";
@@ -484,7 +514,7 @@ fn name(context: ?*anyopaque, id: LayoutNode, namespace: *platform.LayoutNamespa
 
 fn attribute(context: ?*anyopaque, id: LayoutNode, attribute_name: platform.Str, present: *bool) callconv(.c) platform.Str {
     present.* = false;
-    const resolved = sourceOf(context).resolveId(id) orelse return .empty;
+    const resolved = sourceOf(context).resolveRead(id) orelse return .empty;
     if (resolved.pseudo != .none) return .empty;
     const value = a11y.attribute(resolved.node, attribute_name.slice()) orelse return .empty;
     present.* = true;
@@ -493,7 +523,7 @@ fn attribute(context: ?*anyopaque, id: LayoutNode, attribute_name: platform.Str,
 
 fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) bool {
     const source = sourceOf(context);
-    const resolved = source.resolveId(id) orelse return false;
+    const resolved = source.resolveRead(id) orelse return false;
     openPassScope(source);
     const pseudo: ?[]const u8 = if (resolved.pseudo == .none) null else pseudoName(resolved.pseudo);
     const held = (style_engine.computedStyle(resolved.node, pseudo) catch {
@@ -530,7 +560,7 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
 /// or dropped since.
 fn styleChanged(context: ?*anyopaque, id: LayoutNode) callconv(.c) bool {
     const source = sourceOf(context);
-    const resolved = source.resolveId(id) orelse return true;
+    const resolved = source.resolveRead(id) orelse return true;
     openPassScope(source);
     const element = resolved.node;
     const held = (style_engine.computedStyle(element, null) catch return true) orelse return true;
@@ -639,7 +669,7 @@ fn editingRoot(element: *runtime.Instance) bool {
 /// An image's decoded size (HTML "check the usability of the image
 /// argument": a good image is fully decoded); none otherwise.
 fn naturalSize(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.NaturalSize {
-    const resolved = sourceOf(context).resolveId(id) orelse return .{};
+    const resolved = sourceOf(context).resolveRead(id) orelse return .{};
     if (resolved.pseudo != .none) return .{};
     const data = element_data.of(resolved.node) orelse return .{};
     if (std.mem.eql(u8, data.localName(), "object")) return .{ .nested_content = embedded_rendering.representsNestedContent(resolved.node) };
@@ -733,7 +763,7 @@ fn combine(hash: u64, value: u64) u64 {
 /// for a light child of a shadow host that no slot takes, for a slot's
 /// fallback while it has assigned nodes, and for a detached tree's root.
 fn parentOf(context: ?*anyopaque, id: LayoutNode) callconv(.c) LayoutNode {
-    const resolved = sourceOf(context).resolveId(id) orelse return .none;
+    const resolved = sourceOf(context).resolveRead(id) orelse return .none;
     if (resolved.pseudo != .none) return idOf(resolved.node, .none);
     const base = bridge.getNodeBase(resolved.node) orelse return .none;
     // A shadow root stands for its host's flat-tree children: what changes
