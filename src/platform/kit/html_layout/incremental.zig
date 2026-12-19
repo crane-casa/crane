@@ -590,13 +590,20 @@ const Pass = struct {
     /// pseudo-element boxes it has, theirs and their generated text - must
     /// be what its boxes hold: a wrong answer would leave a stale box, and
     /// no whole-document comparison sees one the whole layout reads stale
-    /// too (GitHub #637).
+    /// too (GitHub #637). A re-read that comes back empty because the source
+    /// ran out of memory (protocol 6.9 passRanOutOfMemory: it answered "no
+    /// style", no pseudo-element, no text) proves nothing, and the pass is
+    /// failed whole anyway (root.zig `ensure`): the check stops there. Any
+    /// other difference still panics ([ruling lazy635-26]).
     fn verifyUnchanged(self: *Pass, index: Index) Error!void {
         const tree = self.tree;
         const node = tree.get(index).node;
         const node_kind = tree.get(index).node_kind;
         var value: LayoutStyle = undefined;
-        if (!self.reader.style(node, &value)) std.debug.panic("html_layout: styleChanged answered unchanged for a node with no style now ({t})", .{node_kind});
+        if (!self.reader.style(node, &value)) {
+            if (self.ranOutOfMemory()) return;
+            std.debug.panic("html_layout: styleChanged answered unchanged for a node with no style now ({t})", .{node_kind});
+        }
         if (index == tree.root) value = box_tree.Builder.rootStyle(&value);
         if (!style_mod.sameStyle(tree.get(index).style, &value)) std.debug.panic("html_layout: styleChanged answered unchanged for a {t} whose style changed", .{node_kind});
         switch (node_kind) {
@@ -614,7 +621,10 @@ const Pass = struct {
                 }
                 for (wanted, 0..) |pseudo, slot| {
                     if (pseudo.id == 0) {
-                        if (self.ownPseudoBox(index, slot)) std.debug.panic("html_layout: styleChanged answered unchanged for an element whose pseudo-element {d} went", .{slot});
+                        if (self.ownPseudoBox(index, slot)) {
+                            if (self.ranOutOfMemory()) return;
+                            std.debug.panic("html_layout: styleChanged answered unchanged for an element whose pseudo-element {d} went", .{slot});
+                        }
                         continue;
                     }
                     const boxed = tree.of(pseudo) orelse {
@@ -631,12 +641,22 @@ const Pass = struct {
                 const box = tree.get(index);
                 const has_text = box.first_child != none;
                 const content = self.reader.text(node);
-                if ((content.len > 0) != has_text) std.debug.panic("html_layout: styleChanged answered unchanged for a pseudo-element whose text came or went", .{});
+                if ((content.len > 0) != has_text) {
+                    if (self.ranOutOfMemory()) return;
+                    std.debug.panic("html_layout: styleChanged answered unchanged for a pseudo-element whose text came or went", .{});
+                }
                 if (has_text and @as(u64, @bitCast(tree.get(box.first_child).cache.width)) != @as(u64, @bitCast(Box.textHash(content))))
                     std.debug.panic("html_layout: styleChanged answered unchanged for a pseudo-element whose text changed", .{});
             },
             else => {},
         }
+    }
+
+    /// Whether a read of this pass ran out of memory (protocol 6.9
+    /// LayoutSource.passRanOutOfMemory; never, for a source without it).
+    fn ranOutOfMemory(self: *const Pass) bool {
+        const read = self.reader.source.passRanOutOfMemory orelse return false;
+        return read(self.reader.source.context, self.document);
     }
 
     /// `hasPseudoBox` for the element's own pseudo-element (Debug's
