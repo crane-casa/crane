@@ -14,6 +14,9 @@
 const std = @import("std");
 const testing = std.testing;
 const browser_mod = @import("browser");
+const dom = @import("dom");
+const engine = @import("engine");
+const runtime = @import("runtime");
 const http = @import("module1_http_server.zig");
 
 const png = [_]u8{ 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0xda, 0x63, 0x64, 0xf8, 0xcf, 0x50, 0x0f, 0x00, 0x03, 0x86, 0x01, 0x80, 0x5a, 0x34, 0x7d, 0x6b, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82 };
@@ -28,6 +31,9 @@ const routes = [_]http.Route{
     .{ .path = "/new.png", .content_type = "image/png", .body = &png },
     .{ .path = "/eager.png", .content_type = "image/png", .body = &png },
     .{ .path = "/later.png", .content_type = "image/png", .body = &png },
+    .{ .path = "/gone.png", .content_type = "image/png", .body = &png },
+    .{ .path = "/pending.png", .content_type = "image/png", .body = &png },
+    .{ .path = "/torn.png", .content_type = "image/png", .body = &png },
     .{ .path = "/held.js", .held = true },
 };
 
@@ -58,6 +64,7 @@ const Fixture = struct {
         const proxy = try self.server.proxyUrl(&self.proxy_buf);
         self.browser = try browser_mod.Browser.init(testing.allocator, .{
             .snapshot_path = "",
+            .enable_test_utils = true,
             .proxy = .{ .manual = .{ .http = proxy, .no_proxy = "" } },
         });
         return self;
@@ -109,6 +116,18 @@ const Fixture = struct {
         const start_count = try std.fmt.parseInt(u32, now, 10);
         var buf: [64]u8 = undefined;
         try self.until(try std.fmt.bufPrint(&buf, "frames >= {d}", .{start_count + n}));
+    }
+
+    fn document(self: *Fixture) !*runtime.Instance {
+        return (try self.page()).document_instance orelse error.NoDocument;
+    }
+
+    /// The platform object `source` evaluates to; script must keep it alive.
+    fn instanceOf(self: *Fixture, source: []const u8) !*runtime.Instance {
+        const held = try self.browser.evaluateScript(source);
+        defer held.release();
+        const realm = self.browser.getRealm() orelse return error.NoRealm;
+        return engine.convertToPlatformObject(realm, held.borrow()) orelse error.NotAPlatformObject;
     }
 
     fn requested(self: *Fixture, path: []const u8, n: u32) !void {
@@ -225,7 +244,7 @@ fn supersededDeferralFetchesOnlyTheNewest() !void {
     try f.frames(5);
     try testing.expectEqual(@as(u32, 0), f.server.count("/old.png"));
     try testing.expectEqual(@as(u32, 1), f.server.count("/new.png"));
-    try f.expectEval("log.join()", "new.png");
+    try f.expectEval("log.join()", "load,new.png");
 }
 
 test "a deferred loading=lazy img whose src changes fetches only the newest src once it comes near" {
@@ -275,4 +294,104 @@ fn disconnectedImageLoadsOnceInsertedNear() !void {
 
 test "a disconnected loading=lazy img is not fetched, and loads once a later task inserts it in the viewport" {
     try onFreshThread(disconnectedImageLoadsOnceInsertedNear);
+}
+
+/// A detached loading=lazy img that script makes and drops: deferred and
+/// observed while disconnected.
+const make_detached =
+    \\(() => {
+    \\  const img = new Image(20, 20);
+    \\  img.loading = 'lazy';
+    \\  img.src = '/gone.png';
+    \\})();
+;
+
+fn collectedDetachedTargetIsDropped() !void {
+    const f = try Fixture.start();
+    defer f.stop();
+    try f.load(prologue);
+    try f.until("loaded");
+    try f.run(make_detached);
+    // Its update ran (a microtask) and deferred it: one target, kept while
+    // disconnected.
+    try f.frames(3);
+    try testing.expect(dom.lazy_load_observer.hasTargets(try f.document()));
+    // Nothing holds it: collected, its slot freed. The next checks drop the
+    // weak target without reading the freed element (a read would trip the
+    // test allocator's checks), and it was never fetched.
+    try f.run("TestUtils.gc(); const churn = []; for (let i = 0; i < 1000; i++) churn.push(document.createElement('i')); TestUtils.gc();");
+    var turns: usize = 0;
+    while (turns < 200 and dom.lazy_load_observer.hasTargets(try f.document())) : (turns += 1) {
+        try f.run("document.body.append(document.createElement('b'))");
+        _ = try f.browser.runEventLoopBlocking(10);
+    }
+    try testing.expect(!dom.lazy_load_observer.hasTargets(try f.document()));
+    try testing.expectEqual(@as(u32, 0), f.server.count("/gone.png"));
+}
+
+test "a detached loading=lazy img collected before it is inserted leaves the lazy load observer, unread and unfetched" {
+    try onFreshThread(collectedDetachedTargetIsDropped);
+}
+
+fn teardownWithDetachedTargetPending() !void {
+    const f = try Fixture.start();
+    defer f.stop();
+    try f.load(prologue);
+    try f.until("loaded");
+    try f.run(
+        \\globalThis.pending = new Image(20, 20);
+        \\pending.loading = 'lazy';
+        \\pending.src = '/pending.png';
+    );
+    try f.frames(3);
+    try testing.expect(dom.lazy_load_observer.hasTargets(try f.document()));
+    // The Browser ends with the detached target observed and its lazy load
+    // resumption steps set: std.testing.allocator fails the test if the
+    // target list, the steps or the element are left.
+}
+
+test "a document torn down while a detached loading=lazy img is observed leaves nothing behind" {
+    try onFreshThread(teardownWithDetachedTargetPending);
+}
+
+fn targetMidTeardownIsDroppedUnread() !void {
+    const f = try Fixture.start();
+    defer f.stop();
+    try f.load(prologue);
+    try f.until("loaded");
+    try f.run(
+        \\globalThis.torn = new Image(20, 20);
+        \\torn.loading = 'lazy';
+        \\torn.onload = () => log.push('torn');
+        \\torn.src = '/torn.png';
+    );
+    try f.frames(3);
+    const document = try f.document();
+    try testing.expect(dom.lazy_load_observer.hasTargets(document));
+    // The state a target is in when its destructor has begun while its slot -
+    // and its generation - stay live: a realm's teardown running it before
+    // its storage goes (gc_integration.releaseOwned), the Browser's final
+    // sweep releasing its NodeBase. The generation alone reads it as live.
+    const img = try f.instanceOf("torn");
+    const saved = runtime.instance_lifecycle.get(img).?;
+    try testing.expect(!saved.cleanup_started);
+    try testing.expect(runtime.instance_lifecycle.markCleanupStarted(img));
+    // The check drops it before reading anything of it, and runs none of its
+    // steps: no fetch, now or after.
+    dom.lazy_load_observer.updateObservations(document);
+    try testing.expect(!dom.lazy_load_observer.hasTargets(document));
+    // Give the element its flags back, so its real teardown runs in full.
+    runtime.instance_lifecycle.reset(img);
+    if (saved.attached_to_dom) runtime.instance_lifecycle.markAttachedToDOM(img);
+    if (saved.gc_weak_callback_pending) runtime.instance_lifecycle.markGCWeakCallbackPending(img);
+    if (saved.wrapped) runtime.instance_lifecycle.markWrapped(img);
+    if (saved.wrapper_gone) runtime.instance_lifecycle.markWrapperGone(img);
+    if (saved.storage_release_pending) runtime.instance_lifecycle.markStorageReleasePending(img);
+    try f.frames(5);
+    try testing.expectEqual(@as(u32, 0), f.server.count("/torn.png"));
+    try f.expectEval("log.join()", "");
+}
+
+test "a lazy load target whose teardown has begun is dropped before anything of it is read" {
+    try onFreshThread(targetMidTeardownIsDroppedUnread);
 }
