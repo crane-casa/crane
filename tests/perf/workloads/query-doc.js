@@ -90,6 +90,16 @@
     ['sibling-adjacent', 'relational', '.title + .tag'],
     ['long-compound', 'compound', 'article.card.featured.k3[data-rank="3"][role="article"][data-testid^="card-"]:not(.pinned):not(.hidden)'],
   ];
+  // Two :has() shapes whose price is the matcher's, not the walk's (lane has2, GitHub #636): each a
+  // querySelectorAll row like KINDS', kept out of KINDS so MIX keeps its 32 selectors.
+  // - has-child: a :has() in the subject compound, asked once by each of the 400 (small) list
+  //   items about its own two children: the cost of a :has() call with no result kept.
+  // - has-ancestor: a :has() left of a combinator whose anchors are all new: each card's title
+  //   asks its own article, once, so a result kept for the query is never read again.
+  const HAS_KINDS = [
+    ['has-child', 'li:has(> .leaf)'],
+    ['has-ancestor', 'article:has(input[disabled]) .title'],
+  ];
   // Per family: four selectors, hits and misses in turn, for the querySelector and matches rows.
   const FAMILIES = {
     attr: ['[data-x="y"]', 'a[href^="/nope"]', '[data-x="Y" i]', '[data-nope]'],
@@ -161,6 +171,10 @@
     'qsa-sibling-general': [1000, 60],
     'qsa-sibling-adjacent': [1000, 70],
     'qsa-long-compound': [2000, 100],
+    // Lane has2: from Crane runs only (Linux, 2026-12-19: 31 and 38 us an operation small, 609 and 772
+    // us large); Chrome's half of this table's rule was not measured for these two rows.
+    'qsa-has-child': [1300, 65],
+    'qsa-has-ancestor': [1000, 50],
     'qs-attr': [2500, 150],
     'qs-structural': [3000, 200],
     'qs-logical': [2000, 100],
@@ -270,7 +284,7 @@
   }
 
   function selectorKinds() {
-    for (const kind of KINDS) {
+    for (const kind of KINDS.concat(HAS_KINDS.map((k) => [k[0], 'relational', k[1]]))) {
       const sel = kind[2];
       add('qsa-' + kind[0], {
         setup() { probe(sel); },
