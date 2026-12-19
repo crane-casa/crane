@@ -244,7 +244,10 @@ const Arguments = struct {
     fn release(self: *Arguments) void {
         if (self.isolate) |isolate| for (self.handed[0..self.handed_count]) |handed| {
             const value = &self.values[handed.index];
-            if (!value.made or !ffi.v8_Value_IsObject(value.ptr)) continue;
+            // The wrapper's Global, or - an instance with no interface to
+            // wrap it with - an undefined's, which keeps nothing: no V8 call
+            // to tell them apart on a listener call's path.
+            if (!value.made) continue;
             value.made = false;
             dom_algorithm.keepHandedOff(isolate, handed.instance, value.ptr);
         };
@@ -452,7 +455,7 @@ const Receiver = struct {
     fn release(self: Receiver) void {
         if (self.global) |global| ffi.v8_Object_Dispose(global);
         const made = self.made orelse return;
-        if (self.handed) |instance| if (self.isolate) |isolate| if (ffi.v8_Value_IsObject(made)) {
+        if (self.handed) |instance| if (self.isolate) |isolate| {
             dom_algorithm.keepHandedOff(isolate, instance, made);
             return;
         };
