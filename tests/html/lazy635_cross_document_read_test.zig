@@ -112,3 +112,47 @@ fn movedNodesAreNotThePagesToRead() !void {
 test "a node reported to the page's layout that moved into an iframe's document since is not the page's to read: no re-entered layout, and the iframe lays it out" {
     try onFreshThread(movedNodesAreNotThePagesToRead);
 }
+
+fn adoptedNodesAreReadFromTheirDocument() !void {
+    const browser = try Browser.init(testing.allocator, .{ .snapshot_path = "" });
+    defer browser.deinit();
+    try browser.navigate("about:blank", .window);
+    const context = browser.current_context orelse return error.NoPage;
+    try context.loadHTML(page_html, .{ .base_url = "http://lazy635.test/adopted.html" });
+    try until(browser, "f.contentDocument !== null && f.contentDocument.readyState === 'complete' && f.contentDocument.body !== null");
+    try expectEval(browser, "String(document.documentElement.offsetHeight > 0)", "true");
+    try nextFrame(browser);
+    // adoptNode ([ruling lazy635-27]): a laid-out node of the page, restyled
+    // (a report to the page's layout), adopted by the iframe's document -
+    // removed from the page, in no tree - and restyled again; then a node
+    // adopted by a document with no browsing context, which nothing lays
+    // out. The page's next layouts read neither as its own.
+    try run(browser,
+        \\const moved = document.getElementById('moved');
+        \\moved.style.height = '25px';
+        \\f.contentDocument.adoptNode(moved);
+        \\moved.style.height = '35px';
+        \\const elsewhere = document.createElement('div');
+        \\document.body.appendChild(elsewhere);
+        \\elsewhere.offsetHeight;
+        \\elsewhere.style.height = '5px';
+        \\document.implementation.createHTMLDocument('').adoptNode(elsewhere);
+        \\elsewhere.style.height = '6px';
+    );
+    try nextFrame(browser);
+    try expectEval(browser, "String(document.documentElement.offsetHeight > 0)", "true");
+    // Adopted and in no tree: no box in either document.
+    try expectEval(browser, "[moved.ownerDocument === f.contentDocument, moved.getBoundingClientRect().height, elsewhere.getBoundingClientRect().height].join()", "true,0,0");
+    // Inserted into the iframe's document: laid out there, at its style.
+    try run(browser, "f.contentDocument.body.appendChild(moved)");
+    try nextFrame(browser);
+    try expectEval(browser, "String(f.contentDocument.getElementById('moved').getBoundingClientRect().height)", "35");
+    // And adopted back by the page, restyled, inserted: the page's again.
+    try run(browser, "document.adoptNode(moved); moved.style.height = '45px'; document.body.appendChild(moved);");
+    try nextFrame(browser);
+    try expectEval(browser, "[moved.getBoundingClientRect().height, document.documentElement.offsetHeight > 0].join()", "45,true");
+}
+
+test "a node adopted by another document - an iframe's, or one with no browsing context - and restyled is read from the document it is in, never the page's pass" {
+    try onFreshThread(adoptedNodesAreReadFromTheirDocument);
+}
