@@ -139,3 +139,44 @@ fn fixedBoxesIgnoreTheViewportScroll() !void {
 test "a position:fixed box keeps its client rect when the viewport scrolls, and scrollIntoView does not scroll the viewport for it" {
     try onFreshThread(fixedBoxesIgnoreTheViewportScroll);
 }
+
+fn hitTestFollowsTheScroll() !void {
+    const page = try Page.open(fixed_page ++
+        \\<div id=late style="position:absolute; top:1000px; left:200px; width:50px; height:50px"></div>
+        \\<script>globalThis.late = document.getElementById('late');</script>
+    );
+    defer page.close();
+    try page.run("scrollTo(0, 900)");
+    // The fixed box is where the viewport puts it; the scrolled box is at its
+    // document position less the scroll [ruling lazy635-15].
+    try page.expectEval("String(document.elementFromPoint(20, 20) === inner || document.elementFromPoint(20, 20) === fixed)", "true");
+    try page.expectEval("String(document.elementFromPoint(210, 110) === late)", "true");
+}
+
+test "elementFromPoint on a scrolled page finds a fixed box at its viewport place and a scrolled box at its scrolled place" {
+    try onFreshThread(hitTestFollowsTheScroll);
+}
+
+fn observerRootIsTheDocumentsViewport() !void {
+    const page = try Page.open(frame_page ++
+        \\<div id=watched style="width:10px;height:10px"></div>
+        \\<script>
+        \\globalThis.roots = [];
+        \\new IntersectionObserver(entries => { for (const e of entries) roots.push('top:' + e.rootBounds.width + 'x' + e.rootBounds.height); }).observe(document.getElementById('watched'));
+        \\</script>
+    );
+    defer page.close();
+    try page.until("f.contentDocument && f.contentDocument.readyState === 'complete' && f.contentDocument.getElementById('m') !== null");
+    try page.run(
+        \\const child = f.contentWindow;
+        \\new child.IntersectionObserver(entries => { for (const e of entries) roots.push('child:' + e.rootBounds.width + 'x' + e.rootBounds.height); }).observe(f.contentDocument.getElementById('m'));
+    );
+    try page.until("roots.length === 2");
+    // The implicit root is the target's document's viewport: the top-level
+    // one, and the iframe's content box for the child [ruling lazy635-16].
+    try page.expectEval("roots.slice().sort().join() === ['child:300x150', 'top:' + innerWidth + 'x' + innerHeight].sort().join() ? 'ok' : roots.join()", "ok");
+}
+
+test "an IntersectionObserver's implicit root is the target's document's viewport: the window's size at the top, the iframe's content box in a child" {
+    try onFreshThread(observerRootIsTheDocumentsViewport);
+}
