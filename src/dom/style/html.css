@@ -638,7 +638,14 @@ select:not(:-internal-list-box):disabled {
  color: -internal-auto-base(revert-rule, color-mix(currentColor 50%, transparent));
 }
 
+/* The picker is a popover in the top layer (HTML 15.5.16: the select's
+ * picker is shown as a popover, and the [popover] rule above gives a popover
+ * position: fixed; Blink renders ::picker(select) as its internal [popover]
+ * picker element under that same UA rule), so the viewport's scroll does not
+ * move it [ruling lazy635-18]. Its anchor positioning (position-area and the
+ * position-try fallbacks below) waits for the renderer's top layer layout. */
 select:not(:-internal-list-box)::picker(select) {
+ position: fixed;
  box-sizing: border-box;
  border: 1px solid;
  padding: 0;
