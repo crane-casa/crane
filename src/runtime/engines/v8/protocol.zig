@@ -1265,7 +1265,20 @@ pub fn promiseResolve(realm: Context, value: JSValue) Error!engine.Completion {
 
 pub const reactToPromise = @import("protocol_promises.zig").reactToPromise;
 
+/// engine.queueRealmMicrotask: one native microtask of V8's on the realm's
+/// queue (protocol_agents.enqueueRealmMicrotask, GitHub #658). A realm with
+/// no finalizer list - a context the host made by hand - or an isolate
+/// createAgent did not make has no native path: for it, a reaction to an
+/// already-fulfilled promise, whose weak handle and the realm's end give the
+/// dropped end (protocol_promises.zig).
 pub fn queueRealmMicrotask(realm: Context, steps: *const engine.PromiseReactionSteps, data: ?*anyopaque) Error!void {
+    protocol_agents.enqueueRealmMicrotask(realm, steps, data) catch |err| switch (err) {
+        error.NotSupported => return queueRealmMicrotaskAsReaction(realm, steps, data),
+        else => return err,
+    };
+}
+
+fn queueRealmMicrotaskAsReaction(realm: Context, steps: *const engine.PromiseReactionSteps, data: ?*anyopaque) Error!void {
     const isolate = realm_entry.agentOf(realm) orelse return error.OperationFailed;
     var pending: struct {
         realm: Context,
