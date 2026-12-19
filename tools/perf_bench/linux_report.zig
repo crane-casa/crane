@@ -466,7 +466,6 @@ fn writeProgress(w: W, arena: Allocator, in: Inputs) !void {
         try dates.append(arena, p.date);
         try cpoints.append(arena, .{ .label = p.label, .short = p.short, .date = p.date, .commit = p.commit });
     }
-    const x_at = try chart.dateScale(arena, dates.items);
     try w.writeAll("<section id=\"progress\"><h2>Progress</h2>\n<h3>Crane over time</h3>\n<p>Crane&rsquo;s own work and memory as a share of round 0&rsquo;s. Through round 14 the series is macOS wall time (archived); from round 14L, the same commit timed on Linux, it is read in instructions, and each Linux round carries round 14&rsquo;s value by its geometric mean over round 14L&rsquo;s. Lower is better.</p>\n<div class=\"trend-pair\">\n");
     for ([_]bool{ true, false }) |work| {
         var values: std.ArrayList(?f64) = .empty;
@@ -478,7 +477,7 @@ fn writeProgress(w: W, arena: Allocator, in: Inputs) !void {
         }
         try w.print("<figure class=\"chart trend\"><figcaption class=\"trend-title\"><strong>{s}</strong> as a share of round 0&rsquo;s &middot; lower is better</figcaption>", .{if (work) "Work" else "Memory"});
         const aria = try std.fmt.allocPrint(arena, "Crane's {s} as a share of round 0's, from {s} to {s}; macOS wall time through round 14, Linux instructions from round 14L; lower is better. The figures are in the list below.", .{ if (work) "work" else "memory", pts[0].label, pts[pts.len - 1].label });
-        try chart.trendChart(w, cpoints.items, .{ .aria = aria, .values = values.items, .titles = titles.items, .x_title = "Round", .x_at = x_at, .breaks = breaks.items });
+        try chart.trendCharts(arena, w, cpoints.items, .{ .aria = aria, .values = values.items, .titles = titles.items });
         try w.writeAll("</figure>\n");
     }
     try w.writeAll("</div>\n");
@@ -769,6 +768,21 @@ pub fn renderArchive(arena: Allocator, archive: *const Model, o: report.Options)
 
 // ---------------------------------------------------------------------------
 
+// TODO(chart1 red): the new API's names, so the new tests compile and fail.
+pub const Change = struct { workload: []const u8, ratio: f64 };
+pub const Changes = struct { wins: []const Change, regressions: []const Change };
+pub const changes_listed = 5;
+pub const change_floor_instructions = 15_000_000;
+pub fn biggestChanges(arena: Allocator, m: *const Model, round: u32) !Changes {
+    _ = arena;
+    _ = m;
+    _ = round;
+    return .{ .wins = &.{}, .regressions = &.{} };
+}
+fn writeChange(w: W, ratio: f64) !void {
+    try w.print("{d}", .{ratio});
+}
+
 const testing = std.testing;
 
 const linux_host: journal.Host = .{ .name = "srvq", .os = "Ubuntu 26.04.1 LTS (Linux 7.0.0-44-generic)", .arch = "x86_64", .cpu = "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S", .cores = 32, .memory_bytes = 131736465408 };
@@ -1021,8 +1035,8 @@ test "the Linux page: the headline in instructions, the method change and the ar
     // The method change, and the archive's link.
     try testing.expect(has(page, "method change: macOS wall time -&gt; Linux instructions"));
     try testing.expect(has(page, "href=\"macos/\""));
-    // The fairness line: what is counted, each engine's processes; the host line: the CPU, never the host's name.
-    try testing.expect(has(page, "id=\"fairness\""));
+    // How it is measured: what is counted, each engine's processes; the host: the CPU, never the host's name.
+    try testing.expect(has(page, "id=\"method\""));
     try testing.expect(has(page, "user space"));
     try testing.expect(has(page, "Chrome: 9 processes"));
     try testing.expect(has(page, "Firefox: 7 processes"));
@@ -1035,16 +1049,16 @@ test "the Linux page: the headline in instructions, the method change and the ar
     try testing.expect(has(page, "class=\"noisy\""));
     try testing.expectEqual(@as(usize, 1), std.mem.count(u8, page, "class=\"noisy\""));
     // The run's own A/A, labelled.
-    try testing.expect(has(page, "id=\"self-check\""));
+    try testing.expect(has(page, "id=\"this-round\""));
     try testing.expect(has(page, "a byte copy of the measured console"));
     // Safari's week, under its banner, apart from the Linux rows.
     try testing.expect(has(page, "id=\"safari\""));
-    try testing.expect(has(page, "not comparable to the Linux rows except as ratios"));
+    try testing.expect(has(page, "not comparable with the Linux rows"));
     try testing.expect(has(page, "Safari 27.2"));
     try testing.expect(std.mem.indexOf(u8, page, "id=\"safari\"").? > std.mem.indexOf(u8, page, "id=\"round\"").?);
-    // The progress: both series, chained, the marker.
+    // The progress: both series, chained, each era a band.
     try testing.expect(has(page, "id=\"progress\""));
-    try testing.expect(has(page, "class=\"break\""));
+    try testing.expect(has(page, "<rect class=\"era\""));
     try testing.expect(has(page, "Round 14L"));
     try testing.expect(out.card_png.len > 0);
 }
@@ -1074,22 +1088,22 @@ test "the change of program on the Linux page: a second break in the progress, i
     try mac.append(a, try rec(a, .{ .round = 14, .name = .crane, .version = "1414aaaaaaa", .ms = 40, .host = mac_host, .time = "2026-12-10T17:00:00Z" }));
     const archive = try report.build(a, mac.items);
     const page = (try render(a, .{ .linux = &linux, .archive = &archive }, .{})).index_html;
-    // Two changes on each progress chart: the method's at 14L, the program's at 16L.
-    try testing.expectEqual(@as(usize, 4), std.mem.count(u8, page, "<line class=\"break\""));
-    try testing.expect(has(page, "method change: macOS wall time -&gt; Linux instructions</text>"));
-    try testing.expect(has(page, "instrument change: repl -&gt; crane</text>"));
+    // Three eras on each progress chart, at each of its widths: the archive's, the Linux series' from
+    // 14L and the program's from 16L.
+    try testing.expectEqual(@as(usize, 2 * chart.widths.len), std.mem.count(u8, page, ">Linux · instructions</text>"));
+    try testing.expectEqual(@as(usize, 2 * chart.widths.len), std.mem.count(u8, page, ">timed as crane</text>"));
     // The note under the charts, once.
     try testing.expectEqual(@as(usize, 1), std.mem.count(u8, page, "From round 16L Crane is timed as <code>crane</code>"));
     // The round's Crane against Crane: the control is the retired console.
-    try testing.expect(has(page, "id=\"self-check\""));
+    try testing.expect(has(page, "id=\"this-round\""));
     try testing.expect(has(page, "the retired console, <code>repl</code>"));
     // The method names the program the latest round timed.
     try testing.expect(has(page, "Crane is its own binary, the release <code>crane</code> (ReleaseSafe)"));
     // One program throughout: no second break, no note.
     const before = try report.build(a, recs.items[0 .. recs.items.len / 3 * 2]);
     const plain = (try render(a, .{ .linux = &before, .archive = &archive }, .{})).index_html;
-    try testing.expectEqual(@as(usize, 2), std.mem.count(u8, plain, "<line class=\"break\""));
-    try testing.expect(!has(plain, "instrument change"));
+    try testing.expectEqual(@as(usize, 2 * chart.widths.len), std.mem.count(u8, plain, ">Linux · instructions</text>"));
+    try testing.expect(!has(plain, "timed as crane"));
     try testing.expect(!has(plain, "Crane is timed as <code>"));
 }
 
@@ -1189,6 +1203,203 @@ test "the headline leaves a browser's failed and not-run rows out of its means, 
     const ch = try headline(a, &m, 14, .chrome);
     try testing.expectEqual(@as(usize, 3), ch.instr_n);
     const page = (try render(a, .{ .linux = &m }, .{})).index_html;
-    const head = page[std.mem.indexOf(u8, page, "id=\"headline\"").?..std.mem.indexOf(u8, page, "id=\"fairness\"").?];
-    try testing.expect(std.mem.indexOf(u8, head, "<p class=\"left-out\">A browser&rsquo;s rows that failed or were not run are left out of its means, not counted: Lightpanda 2 (dom.b timeout, dom.c not run).</p>") != null);
+    const head = page[std.mem.indexOf(u8, page, "id=\"headline\"").?..std.mem.indexOf(u8, page, "id=\"progress\"").?];
+    // Behind its summary, one line per browser.
+    try testing.expect(std.mem.indexOf(u8, head, "<details class=\"more\" id=\"left-out\"><summary>Rows left out of the means</summary>") != null);
+    try testing.expect(std.mem.indexOf(u8, head, "<li>Lightpanda 2: dom.b timeout, dom.c not run</li>") != null);
+}
+
+/// The page's text outside every <details>: what a reader sees before opening anything.
+fn visibleWords(page: []const u8) usize {
+    const body = page[std.mem.indexOf(u8, page, "<body>").?..];
+    var words: usize = 0;
+    var depth: usize = 0;
+    var in_tag = false;
+    var in_word = false;
+    var i: usize = 0;
+    while (i < body.len) : (i += 1) {
+        const rest = body[i..];
+        // Inside a <details>, only its <summary> shows.
+        if (std.mem.startsWith(u8, rest, "<details")) depth += 1;
+        if (std.mem.startsWith(u8, rest, "</details>")) depth -= 1;
+        for ([_][]const u8{ "<svg", "<style", "<script" }) |open| if (std.mem.startsWith(u8, rest, open)) {
+            const close = std.mem.indexOfPos(u8, body, i, "</") orelse body.len;
+            const end = std.mem.indexOfPos(u8, body, close, ">") orelse body.len;
+            i = if (std.mem.eql(u8, open, "<svg")) (std.mem.indexOfPos(u8, body, i, "</svg>") orelse body.len) + 5 else end;
+            in_word = false;
+            break;
+        };
+        if (i >= body.len) break;
+        const c = body[i];
+        if (c == '<') {
+            in_tag = true;
+            in_word = false;
+            continue;
+        }
+        if (c == '>') {
+            in_tag = false;
+            continue;
+        }
+        if (in_tag) continue;
+        const shown = depth == 0 or (depth == 1 and summaryOpen(body, i));
+        if (std.ascii.isWhitespace(c)) {
+            in_word = false;
+        } else if (!in_word and shown) {
+            in_word = true;
+            words += 1;
+        }
+    }
+    return words;
+}
+
+/// Whether byte `i` of `body` is inside the <summary> of the innermost <details> it is in.
+fn summaryOpen(body: []const u8, i: usize) bool {
+    const s = std.mem.lastIndexOf(u8, body[0..i], "<summary>") orelse return false;
+    const e = std.mem.lastIndexOf(u8, body[0..i], "</summary>");
+    const d = std.mem.lastIndexOf(u8, body[0..i], "<details").?;
+    return s > d and (e == null or e.? < s);
+}
+
+/// A round 15L and 16L page: 16L's Crane beside 15L's console as its control, over rows built to
+/// test the lists - six wins, a regression, and one row each that a filter drops.
+fn changesRound(a: Allocator) !Model {
+    var recs: std.ArrayList(journal.Record) = .empty;
+    const Case = struct { []const u8, u64, u64 };
+    // Crane's and the control's instructions per run (two samples of 1000 ops each).
+    const cases = [_]Case{
+        .{ "dom.win-a", 20_000_000, 200_000_000 },
+        .{ "dom.win-b", 40_000_000, 200_000_000 },
+        .{ "dom.win-c", 60_000_000, 200_000_000 },
+        .{ "dom.win-d", 80_000_000, 200_000_000 },
+        .{ "dom.win-e", 100_000_000, 200_000_000 },
+        .{ "dom.win-f", 120_000_000, 200_000_000 },
+        .{ "dom.reg", 210_000_000, 200_000_000 },
+        // Under 1%.
+        .{ "dom.still", 201_000_000, 200_000_000 },
+        // Under the floor: the harness's own share would be too big.
+        .{ "dom.tiny", 1_000_000, 10_000_000 },
+    };
+    for ([_]u32{ 15, 16 }) |round| {
+        const time = if (round == 15) "2026-12-11T09:00:00Z" else "2026-12-12T09:00:00Z";
+        for (cases) |cs| for (0..3) |i| {
+            const run: u32 = @intCast(i);
+            const crane_v: []const u8 = if (round == 15) "1515aaaaaaa" else "1616aaaaaaa";
+            try recs.append(a, try rec(a, .{ .round = round, .name = .crane, .version = crane_v, .workload = cs[0], .run = run, .instr = if (round == 15) cs[2] else cs[1], .time = time }));
+            try recs.append(a, try rec(a, .{ .round = round, .name = .chrome, .version = "160.0.8195.19", .workload = cs[0], .run = run, .instr = 5_000_000, .time = time }));
+            if (round == 16) try recs.append(a, try rec(a, .{ .round = 16, .name = .crane_control, .version = "1515aaaaaaa", .sha = sha_b, .workload = cs[0], .run = run, .instr = cs[2], .time = time }));
+        };
+        // A row whose control spread 30% over its runs: noisy, dropped.
+        for (0..3) |i| {
+            const run: u32 = @intCast(i);
+            try recs.append(a, try rec(a, .{ .round = round, .name = .crane, .version = if (round == 15) "1515aaaaaaa" else "1616aaaaaaa", .workload = "dom.noisy", .run = run, .instr = 200_000_000, .time = time }));
+            if (round == 16) try recs.append(a, try rec(a, .{ .round = 16, .name = .crane_control, .version = "1515aaaaaaa", .sha = sha_b, .workload = "dom.noisy", .run = run, .instr = 300_000_000 + 90_000_000 * @as(u64, run), .time = time }));
+        }
+    }
+    return report.build(a, recs.items);
+}
+
+test "this round's biggest changes: Crane against the console beside it, the most first, five at most, the noisy, the tiny and the still left out" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const m = try changesRound(a);
+    const ch = try biggestChanges(a, &m, 16);
+    try testing.expectEqual(@as(usize, changes_listed), ch.wins.len);
+    try testing.expectEqualStrings("dom.win-a", ch.wins[0].workload);
+    try testing.expectApproxEqAbs(@as(f64, 0.1), ch.wins[0].ratio, 1e-9);
+    try testing.expectEqualStrings("dom.win-e", ch.wins[4].workload);
+    try testing.expectEqual(@as(usize, 1), ch.regressions.len);
+    try testing.expectEqualStrings("dom.reg", ch.regressions[0].workload);
+    for ([_][]const Change{ ch.wins, ch.regressions }) |list| for (list) |c| {
+        try testing.expect(!std.mem.eql(u8, c.workload, "dom.still"));
+        try testing.expect(!std.mem.eql(u8, c.workload, "dom.tiny"));
+        try testing.expect(!std.mem.eql(u8, c.workload, "dom.noisy"));
+        try testing.expect(!std.mem.eql(u8, c.workload, "dom.win-f"));
+    };
+    // On the page: the lists, each change as a reader reads it, and the filter said once.
+    const page = (try render(a, .{ .linux = &m }, .{})).index_html;
+    try testing.expect(has(page, "<h3>Biggest wins</h3><ol><li><code>dom.win-a</code> <span class=\"d good\">10&times; less work</span></li>"));
+    try testing.expect(has(page, "<code>dom.win-c</code> <span class=\"d good\">3.3&times; less work</span>"));
+    try testing.expect(has(page, "<code>dom.win-e</code> <span class=\"d good\">2.0&times; less work</span>"));
+    try testing.expect(has(page, "<h3>Biggest regressions</h3><ol><li><code>dom.reg</code> <span class=\"d bad\">+5.0%</span></li>"));
+    try testing.expect(has(page, "retire 15 M instructions or more"));
+}
+
+test "this round's lead: the change against the round before's build, over every workload and over the chart's" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var recs: std.ArrayList(journal.Record) = .empty;
+    // 15L ran dom.a; 16L ran dom.a and dom.b, beside 15L's console: dom.a 0.8, dom.b 0.2.
+    try recs.append(a, try rec(a, .{ .round = 15, .name = .crane, .version = "1515aaaaaaa", .workload = "dom.a", .instr = 20_000_000, .time = "2026-12-11T09:00:00Z" }));
+    for ([_]struct { []const u8, u64 }{ .{ "dom.a", 16_000_000 }, .{ "dom.b", 4_000_000 } }) |row| {
+        try recs.append(a, try rec(a, .{ .round = 16, .name = .crane, .version = "1616aaaaaaa", .workload = row[0], .instr = row[1], .time = "2026-12-12T09:00:00Z" }));
+        try recs.append(a, try rec(a, .{ .round = 16, .name = .crane_control, .version = "1515aaaaaaa", .sha = sha_b, .workload = row[0], .instr = 20_000_000, .time = "2026-12-12T09:00:00Z" }));
+    }
+    const m = try report.build(a, recs.items);
+    const page = (try render(a, .{ .linux = &m }, .{})).index_html;
+    // sqrt(0.8 * 0.2) = 0.4: 60% less over both; 20% less over dom.a, the one 15L ran.
+    try testing.expect(has(page, "<p class=\"lead\"><strong>60% less work</strong> than 15L&rsquo;s build (all 2 workloads; 20.0% less on the 1 the chart follows).</p>"));
+    // The progress chart's line above it: the latest, the best and the change since the round before.
+    try testing.expect(has(page, "<p class=\"trend-stat\"><strong>Work</strong> <span class=\"now\">80.0%</span> of round 0 <span class=\"sep\">&middot;</span> &minus;20.0% vs 15L</p>"));
+}
+
+test "the page leads with the answer: the sections in order, one short sentence each, the rest behind summaries, a few hundred words in view" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const linux = try report.build(a, try round14L(a));
+    var mac: std.ArrayList(journal.Record) = .empty;
+    try mac.append(a, try rec(a, .{ .round = 0, .name = .crane, .version = "9b0f1b1f382", .ms = 100, .host = mac_host, .time = "2026-11-05T18:00:00Z" }));
+    try mac.append(a, try rec(a, .{ .round = 14, .name = .crane, .version = "9e612343f15", .ms = 40, .host = mac_host, .time = "2026-12-10T17:00:00Z" }));
+    const archive = try report.build(a, mac.items);
+    var srecs: std.ArrayList(journal.Record) = .empty;
+    try srecs.append(a, try rec(a, .{ .round = 1, .name = .crane, .version = "bbbbbbbbbbb", .ms = 30, .host = mac_host, .time = "2026-12-13T10:00:00Z" }));
+    try srecs.append(a, try rec(a, .{ .round = 1, .name = .safari, .version = "27.2", .ms = 10, .host = mac_host, .time = "2026-12-13T10:00:00Z" }));
+    const safari = try report.build(a, srecs.items);
+    const page = (try render(a, .{ .linux = &linux, .archive = &archive, .safari = &safari, .notes = &.{.{ .round = 14, .note = "x" }} }, .{})).index_html;
+    // The answer first: against each browser, the progress, this round, Safari, then the method.
+    var last: usize = 0;
+    for ([_][]const u8{ "id=\"headline\"", "id=\"progress\"", "id=\"this-round\"", "id=\"safari\"", "id=\"method\"" }) |id| {
+        const at = std.mem.indexOf(u8, page, id) orelse return error.TestUnexpectedResult;
+        try testing.expect(at > last);
+        last = at;
+    }
+    // Each section's lead: one sentence, under 30 words.
+    var at: usize = 0;
+    var leads: usize = 0;
+    while (std.mem.indexOfPos(u8, page, at, "<p class=\"lead\">")) |i| {
+        const end = std.mem.indexOfPos(u8, page, i, "</p>").?;
+        const lead = page[i..end];
+        try testing.expectEqual(@as(usize, 0), std.mem.count(u8, lead, ". "));
+        try testing.expect(std.mem.count(u8, lead, " ") < 30);
+        leads += 1;
+        at = end;
+    }
+    try testing.expect(leads >= 4);
+    // Behind summaries: the round notes, the gap, every workload's table and the method; none open.
+    for ([_][]const u8{ "<details class=\"more\" id=\"round-notes\">", "<details class=\"more\" id=\"gap\">", "<details class=\"more\" id=\"round\">", "<section id=\"method\"><details class=\"more\">" }) |d| try testing.expect(has(page, d));
+    try testing.expect(!has(page, "<details open"));
+    // In view before anything is opened: a few hundred words.
+    const words = visibleWords(page);
+    if (words > 400) {
+        std.debug.print("{d} words in view\n", .{words});
+        return error.TestUnexpectedResult;
+    }
+    // Every number is still on the page: the round's note, the A/A's ratios, the gap's cells.
+    try testing.expect(has(page, "<strong>14L</strong> &middot; 2026-12-10 &middot; work 40.0% &middot; memory"));
+    try testing.expect(has(page, "The copy over Crane: instructions 1.01&times;"));
+    try testing.expect(has(page, "<td class=\"n\" data-label=\"14L\">2.00&times; / "));
+    // The readout's script, loaded once.
+    try testing.expectEqual(@as(usize, 1), std.mem.count(u8, page, "site.js\" defer></script>"));
+}
+
+test "a change as a reader reads it: many times less, a share less, a share more, many times more" {
+    var out: Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    for ([_]f64{ 0.00315, 0.3, 0.926, 1.214, 2.5 }) |r| {
+        try writeChange(&out.writer, r);
+        try out.writer.writeAll("|");
+    }
+    try testing.expectEqualStrings("317&times; less work|3.3&times; less work|&minus;7.4%|+21.4%|2.5&times; the work|", out.written());
 }

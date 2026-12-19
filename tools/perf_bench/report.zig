@@ -1840,7 +1840,7 @@ fn writeProgress(w: W, arena: Allocator, m: *const Model) !void {
         }
         try w.print("<figure class=\"chart trend\"><figcaption class=\"trend-title\"><strong>{s}</strong> as a share of round {d}&rsquo;s &middot; lower is better</figcaption>", .{ if (measure == .time) "Time" else "Memory", first });
         const aria = try std.fmt.allocPrint(arena, "Crane's {s} as a share of round {d}'s over {d} rounds, from round {d} to round {d}; lower is better. The figures are in the list below.", .{ what, first, pts.len, first, pts[pts.len - 1].round });
-        try chart.trendChart(w, cpoints.items, .{ .aria = aria, .values = values.items, .titles = titles.items, .x_title = "Round", .breaks = breaks.items });
+        try chart.trendCharts(arena, w, cpoints.items, .{ .aria = aria, .values = values.items, .titles = titles.items });
         try w.writeAll("</figure>\n");
     }
     try w.writeAll("</div>\n");
@@ -2964,14 +2964,14 @@ test "the macOS page carries the change of program too: a break on each progress
     const page = (try render(a, &m, .{})).index_html;
     const at = std.mem.indexOf(u8, page, "id=\"progress\"").?;
     const progress_html = page[at..std.mem.indexOfPos(u8, page, at, "</section>").?];
-    // Two charts (time, memory), each broken once, before round 2.
-    try testing.expectEqual(@as(usize, 2), std.mem.count(u8, progress_html, "<line class=\"break\""));
-    try testing.expect(std.mem.indexOf(u8, progress_html, "instrument change: repl -&gt; crane</text>") != null);
+    // Two charts (time, memory) at each width, each with two eras, the second from round 2.
+    try testing.expectEqual(@as(usize, 2 * chart.widths.len), std.mem.count(u8, progress_html, ">timed as crane</text>"));
+    try testing.expectEqual(@as(usize, 2 * chart.widths.len), std.mem.count(u8, progress_html, ">timed as repl</text>"));
     try testing.expectEqual(@as(usize, 1), std.mem.count(u8, progress_html, "From round 2 Crane is timed as <code>crane</code>"));
-    // One program throughout: no break.
+    // One program throughout: one era, no band.
     const before = try build(a, records.items[0..4]);
     const plain = (try render(a, &before, .{})).index_html;
-    try testing.expect(std.mem.indexOf(u8, plain, "<line class=\"break\"") == null);
+    try testing.expect(std.mem.indexOf(u8, plain, "class=\"era") == null);
 }
 
 test "a re-measured engine: Crane's drift control against the first window, within noise or not" {
@@ -3455,13 +3455,14 @@ test "progress: measurement rounds only, Crane against its own round 0, the brow
     try testing.expect(over < gap);
     try testing.expect(std.mem.indexOf(u8, section[0..over], "<svg") == null);
     try testing.expect(std.mem.indexOf(u8, section[0..over], "<table") == null);
-    try testing.expectEqual(@as(usize, 2), std.mem.count(u8, section, "<svg class=\"chart-svg trend-svg\""));
-    try testing.expectEqual(@as(usize, 2), std.mem.count(u8, section, "class=\"trend-line\""));
+    // Each drawn at every width, the page showing one.
+    try testing.expectEqual(@as(usize, 2 * chart.widths.len), std.mem.count(u8, section, "<svg class=\"chart-svg trend-svg trend-w"));
+    try testing.expectEqual(@as(usize, 2 * chart.widths.len), std.mem.count(u8, section, "class=\"trend-line\""));
     try testing.expectEqual(@as(usize, 2), std.mem.count(u8, section, "lower is better</figcaption>"));
-    try testing.expect(std.mem.indexOf(u8, section, ">71%</text>") != null);
-    try testing.expect(std.mem.indexOf(u8, section, ">63%</text>") != null);
-    try testing.expect(std.mem.indexOf(u8, section, ">Round 1</text>") != null);
-    try testing.expect(std.mem.indexOf(u8, section, ">aaaaaaaaaaa</text>") != null);
+    try testing.expect(std.mem.indexOf(u8, section, ">70.7% best</text>") != null);
+    try testing.expect(std.mem.indexOf(u8, section, ">63.2% best</text>") != null);
+    try testing.expect(std.mem.indexOf(u8, section, "<text class=\"x-round\" x=\"") != null);
+    try testing.expect(std.mem.indexOf(u8, section, "data-commit=\"aaaaaaaaaaa\"") != null);
     // No control point, no dashed step, no browser lines: a footnote says what the target did.
     try testing.expect(std.mem.indexOf(u8, section, "source</") == null);
     try testing.expect(std.mem.indexOf(u8, section, "Round 0&#39;s source") == null);
@@ -4193,4 +4194,17 @@ test "round 14's note says what the two query rows' memory was: the collector's 
     try testing.expect(std.mem.indexOf(u8, note, "dom.query-selector-all") != null);
     try testing.expect(std.mem.indexOf(u8, note, "not a regression") != null);
     try testing.expect(std.mem.indexOf(u8, note, "scavenge") != null);
+}
+
+test "the style shows each trend drawing at its own column widths, and the 760 one where container queries do not work" {
+    for (chart.widths, 0..) |width, i| {
+        var buf: [64]u8 = undefined;
+        const class = try std.fmt.bufPrint(&buf, ".trend-svgs .trend-w{d} {{ display: block; }}", .{width});
+        try testing.expectEqual(@as(usize, if (width == 760) 2 else 1), std.mem.count(u8, style, class));
+        // Its range starts at its own width (the narrowest from nothing) and ends below the next.
+        if (i > 0) {
+            const from = try std.fmt.bufPrint(&buf, "@container (min-width: {d}px)", .{width});
+            try testing.expect(std.mem.indexOf(u8, style, from) != null);
+        }
+    }
 }
