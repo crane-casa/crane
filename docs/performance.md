@@ -2165,11 +2165,10 @@ the rounds' journals. A point is a **measurement round** of Crane's release buil
 methodology control: a round's base and drift control (`crane_base`, `crane_control`) are not
 points (`report.zig` `progress`).
 - **Progress**, right after the headline, in two parts:
-  - **Crane over time**, first: two small charts, time and memory, each ONE line - Crane's
-    geometric mean as a share of its first round's (round 0 = 100%; `compareRounds` over the
-    workloads both rounds ran), lower is better. The x labels name the round, its date and
-    Crane's commit; each point is labelled with its value (`chart.zig` `trendChart`: a linear
-    scale from 0, 100% the reference line). A round that changed the CPU target and rebuilt an
+  - **Crane over time**, first: two charts, time and memory, each full width and ONE line -
+    Crane's geometric mean as a share of its first round's (round 0 = 100%; `compareRounds` over
+    the workloads both rounds ran), lower is better, drawn as the Linux page's are ("The charts",
+    under "The Linux series"). A round that changed the CPU target and rebuilt an
     earlier round's source for it gets one footnote sentence instead of a point (`targetChanges`:
     round 1's apple_m1 rebuild of round 0's source changed time by 0.991x and memory by 1.010x,
     within the 5% noise limit). So does the round from which Crane's timed workloads warm up for a
@@ -2189,8 +2188,8 @@ points (`report.zig` `progress`).
 - **The card and the description** name the progress: Crane's time and memory against its first
   round's (`sinceFirst`), beside the gap to each browser.
 - The charts are inline SVG the tool draws (`tools/perf_bench/chart.zig`), on the WPT site's chart
-  classes, with a native tooltip per point; every number is also in the HTML beside them, and no
-  script is needed. The line's colour is the first categorical slot of the dataviz reference
+  classes, with a native tooltip per point; every number is also in the HTML beside them, and
+  `site.js` only adds the readout. The line's colour is the first categorical slot of the dataviz reference
   palette, with its own step for dark (`report.zig` `style`).
 - **What each round changed** is one line in `report.zig` `round_notes`, written when the round is
   published (a test holds every round to one, BY NUMBER through the latest: publishing round N
@@ -2208,36 +2207,56 @@ Crane's ratios to the browsers do NOT carry from macOS to Linux row by row (8-12
 Linux rounds are a series of their own, joined to the macOS one at round 14.
 
 **What the page reads** (`tools/perf_bench/linux_report.zig`; `perf_bench report --journals=<Linux rounds>
---archive=<macOS rounds 0-14> [--safari=<Safari weeks>] --out=<gh-pages>/performance`):
-- **instructions first**, for every engine: the user-space instructions the engine's whole process set
-  retired between a workload's marks, each launch counted from before its fork ("perf_bench on Linux"); a
-  timed row's figure is per operation (its samples' operations), like its time;
-- **wall time**, the Linux clock, beside them; **memory**, the steady footprint and the peak, RssAnon + VmSwap
-  summed over each engine's processes, the same reading for every engine. Crane's collected figure is not
-  on the page: only a cost pair reads it (a collected pass runs at another pace);
-- **the headline**: each Linux browser's geometric means (Chrome, Firefox, Lightpanda, Ladybird) over the
-  workloads every browser ran - instructions, wall time, steady, peak;
-- **each row's ratio with the browser's run range** (Crane's median over the browser's highest and lowest
-  run), and a ratio whose browser's runs spread more than 10% of their median marked **noisy**
-  (`report.noisy_spread`): a multi-process browser's tail is its own engine's (its GPU, browser and utility
-  processes' background work), which five runs do not settle;
-- **a fairness line**: what each count includes, each engine's processes (the median over the round's rows),
-  and Chrome's `--no-sandbox` on Linux; **a host line**: the CPU, cores, OS and memory, never the host's name;
-- **Crane against Crane** (`selfCheck`): round 14L ran a byte copy of the measured console beside it (the
-  run's own A/A); a daily round runs the round before's console beside today's (its control);
-- **the progress**, chained (`chained`): rounds 0-14 as they were (macOS wall time and steady memory as a
-  share of round 0's); from round 14L - the same commit as round 14, timed on Linux - each Linux round carries
-  round 14's value by its geometric mean over round 14L's (instructions, steady memory). The charts are on a
-  date scale (`chart.dateScale`), with the change marked between 14 and 14L ("method change: macOS wall time
-  -> Linux instructions", one of `chart.Trend.breaks`) and the line broken there, and each change of the
-  program Crane is timed as marked the same way ("The change of program");
-- **the tables** (round notes, the gap to the browsers) show the series' first round, every round of the
-  last seven days and each Sunday's before them (`tableRounds`; the integrator, [ruling linperf1-1]);
-- **notes**: round 14L's is written by hand (`linux_round_notes`); a daily round's is the daily job's, a
-  `note.txt` beside its journal whose first line is `round=<n>`;
-- **Safari's week** (`safariWeek`): Safari runs on macOS only, so it is measured weekly on a Mac beside
-  Crane's macOS console of that day's main, in a section of its own under a banner: its ratios only, not
-  comparable to the Linux rows except as ratios;
+--archive=<macOS rounds 0-14> [--safari=<Safari weeks>] --out=<gh-pages>/performance`). The user, 2026-12-19
+(GitHub #646), on the page of round 23L (about 13,400 words in view): "calm your tits on the amount of fucking
+text you generate. Focus on the important things people will give a fuck about". So the page leads with the
+answer, each section opens with one short sentence (`<p class="lead">`), and everything else is behind a
+`<details>` summary - words removed, never a number. In order:
+1. **Crane against each browser**: each Linux browser's geometric means (Chrome, Firefox, Lightpanda,
+   Ladybird) over the workloads every browser ran - instructions, wall time, steady, peak; behind a summary,
+   each browser's rows left out of its means (failed or not run). At phone width each browser is a 2x2 grid.
+2. **Progress since round 0**: two full-width charts, work and memory (below), each under one line - the
+   latest value, the best and the change since the round before (`writeTrendStat`); one line on the eras;
+   behind summaries, each change of program's note, the **round notes** (newest first: date, work, memory,
+   commit, then the note) and **the gap to each browser** round by round (instructions / memory as a
+   multiple of the browser's).
+3. **What changed this round** (`writeThisRound`): Crane against the console that ran beside it - "18% less
+   work than 22L's build (all 218 workloads; 9.8% less on the 104 the chart follows)" - and the **biggest
+   wins and regressions** (`biggestChanges`): up to five rows each way by instructions, side by side, only
+   rows whose two sides ran the same ops, whose runs spread under 10% (`report.noisy_spread`), whose run
+   retires 15 M instructions or more (`change_floor_instructions`: the harness's own mark-to-mark is about
+   1.44 M, overhead.empty) and that moved 1% or more. Behind a summary, every figure of the A/A or the
+   control and every workload's four tables: each row's ratio with the browser's run range, and a ratio
+   whose browser's runs spread more than 10% of their median marked **noisy** (a multi-process browser's
+   tail is its own engine's). The chart's change since the round before and this line can differ: the
+   chart follows the workloads round 14L ran, chained; this line compares every workload, side by side.
+4. **Safari's week** (`safariWeek`): Safari runs on macOS only, so it is measured weekly on a Mac beside
+   Crane's macOS console of that day's main: its ratios only, not comparable with the Linux rows.
+5. **How this is measured**, behind its summary: what each figure counts (instructions first: the
+   user-space instructions the engine's whole process set retired between a workload's marks, each launch
+   counted from before its fork; a timed row's figure is per operation; wall time, the Linux clock; memory,
+   RssAnon + VmSwap summed over each engine's processes, steady and peak, the same reading for every engine;
+   Crane's collected figure is not on the page), each engine's processes, the runs, the host (the CPU,
+   cores, OS and memory, never the host's name) with Chrome's `--no-sandbox`, the change of method at 14L,
+   and the engines' table.
+
+**The charts** (`chart.zig` `trendChart`, the user 2026-12-19: "the graphs on the progress report are
+getting to crammed and are impossible to read"; [rulings chart1-2..6]):
+- the progress, chained (`chained`): rounds 0-14 as they were (macOS wall time and steady memory as a share
+  of round 0's); from round 14L - the same commit as round 14, timed on Linux - each Linux round carries
+  round 14's value by its geometric mean over round 14L's (instructions, steady memory);
+- the x axis is the round's index, evenly spaced (a date scale put the daily rounds in a few pixels);
+- each era of measurement is a band, every other one shaded, named above the plot ("macOS · wall time",
+  "Linux · instructions", "timed as crane": `erasOf`), and the line breaks where an era starts;
+- only three values are written - the first (100%), the best and the latest, one decimal - each placed
+  where it is clear of the other labels and of the line; the x labels are thinned the same way, the latest,
+  the first and each era's start first; every round keeps a hit column, a native tooltip and its facts as
+  `data-*` attributes, from which `site.js` draws a crosshair and a readout on hover, touch and the
+  keyboard (arrows, Home, End);
+- each chart is drawn at six widths (`chart.widths`, 380 to 1100) and a container query shows the widest
+  one its column holds (the 760 one without container queries), so the plot fills the column at every
+  width and its text is never scaled by more than 1.27;
+- the dashed line at 100% is round 0's level; the y axis runs from 0.
 - **the card**: `card/base-linux.png` (`source.html?linux`): the four Linux browsers, instructions and
   memory, the chained progress since round 0.
 
