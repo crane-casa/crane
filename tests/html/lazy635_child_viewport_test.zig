@@ -180,3 +180,32 @@ fn observerRootIsTheDocumentsViewport() !void {
 test "an IntersectionObserver's implicit root is the target's document's viewport: the window's size at the top, the iframe's content box in a child" {
     try onFreshThread(observerRootIsTheDocumentsViewport);
 }
+
+/// An iframe inside a canvas: fallback content, which the renderer gives no
+/// box (the canvas is replaced) though its style says it is rendered.
+const unboxed_page =
+    \\<!doctype html><body style="margin:0">
+    \\<canvas id=c><iframe id=f width=300 height=150 srcdoc="<!doctype html><style>body{margin:0}</style><div id=v style='width:50vw;height:10px'></div>"></iframe></canvas>
+    \\<script>globalThis.f = document.getElementById('f');</script>
+;
+
+fn childLaidOutWhileItsViewportIsUnknown() !void {
+    const page = try Page.open(unboxed_page);
+    defer page.close();
+    try page.until("f.contentDocument && f.contentDocument.readyState === 'complete' && f.contentDocument.getElementById('v') !== null");
+    // The container's box cannot be read (html.layout_reads.BoxRead.unknown):
+    // the child's viewport is the default (1024x768), and the child's layout
+    // pass is not failed for it - its boxes are there, at that size
+    // ([ruling lazy635-23]).
+    try page.expectEval("(() => { f.contentWindow.lazy635 = 'kept'; return [f.contentWindow.innerWidth, f.contentDocument.getElementById('v').getBoundingClientRect().width].join(); })()", "1024,512");
+    // The iframe moved out of the canvas (a state-preserving move: the same
+    // document): its box can be read now, and with nothing in the child
+    // changed, the child's next read lays it out again at the iframe's size -
+    // its layout input revision reads the viewport.
+    try page.run("document.body.moveBefore(f, null)");
+    try page.expectEval("[f.contentWindow.lazy635, f.contentWindow.innerWidth, f.contentDocument.getElementById('v').getBoundingClientRect().width].join()", "kept,300,150");
+}
+
+test "a child laid out while its iframe's box cannot be read keeps its boxes at the default viewport, and is laid out again at the iframe's size once the box can be read" {
+    try onFreshThread(childLaidOutWhileItsViewportIsUnknown);
+}
