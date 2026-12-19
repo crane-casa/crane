@@ -152,7 +152,8 @@ pub fn metrics(tree: *Tree, frame: Frame, index: Index) platform.BoxMetrics {
 /// 3. "The element from which the value is propagated must then have a used
 ///    overflow value of visible": it is no scroll container.
 /// The note that containment on html or body disables step 2 is not applied:
-/// LayoutStyle carries size containment alone, not layout or paint.
+/// LayoutStyle carries size containment alone, not layout or paint (GitHub
+/// #648).
 pub fn isScrollContainer(tree: *const Tree, index: Index) bool {
     const box = tree.get(index);
     if (!style_mod.isScrollContainer(box.style)) return false;
