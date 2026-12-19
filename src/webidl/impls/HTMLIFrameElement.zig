@@ -8273,8 +8273,10 @@ fn processIframeAttributes(element: *runtime.Instance, initial_insertion: bool) 
         // true": set its lazy load resumption steps to the rest of this
         // algorithm from "navigate to the srcdoc resource", set its current
         // navigation was lazy loaded to true, start intersection-observing
-        // it, and return.
-        if (willLazyLoad(element) and deferNavigation(element, internal, "about:srcdoc", markup, null, initial_insertion)) return;
+        // it, and return. Deviation, stated (`defersLazily`): a srcdoc frame
+        // has no fetch to save, and Crane does not defer it, as Chrome does
+        // not.
+        if (defersLazily(element, "about:srcdoc") and deferNavigation(element, internal, "about:srcdoc", markup, null, initial_insertion)) return;
         // 1.3 "Navigate to the srcdoc resource".
         navigateIframeOrFrame(element, "about:srcdoc", markup, null, initial_insertion);
         return;
@@ -8305,8 +8307,10 @@ fn processIframeAttributes(element: *runtime.Instance, initial_insertion: bool) 
     // false."
     internal.current_navigation_was_lazy_loaded = false;
     // 2.6 "If the will lazy load element steps given element return true":
-    // the rest from "navigate" becomes its lazy load resumption steps.
-    if (willLazyLoad(element) and deferNavigation(element, internal, url, null, referrer_policy, initial_insertion)) return;
+    // the rest from "navigate" becomes its lazy load resumption steps -
+    // for an http(s) URL in a document that is not hidden (`defersLazily`,
+    // the stated deviation).
+    if (defersLazily(element, url) and deferNavigation(element, internal, url, null, referrer_policy, initial_insertion)) return;
     // 2.7 "Navigate".
     navigateIframeOrFrame(element, url, null, referrer_policy, initial_insertion);
 }
@@ -8332,6 +8336,34 @@ fn willLazyLoad(element: *runtime.Instance) bool {
     // are Eager. 3. "Return false."
     const value = (interfaces.Element.call_getAttribute(element, runtime.DOMString.initInterned("loading")) catch null) orelse return false;
     return std.ascii.eqlIgnoreCase(value.asSlice(), "lazy");
+}
+
+/// "Process the iframe attributes" steps 1.2 and 2.6 as Crane takes them:
+/// the will lazy load element steps, and two conditions of Chrome's
+/// ([rulings lazy635-3, lazy635-4]; the user: "match chrome").
+///
+/// Deviation, stated (docs/deviations.md): HTML defers every frame whose
+/// will lazy load element steps return true. Crane defers it only when
+/// 1. `url` is an http(s) URL - Chrome's IsFrameLazyLoadable
+///    (third_party/blink/renderer/core/html/html_frame_owner_element.cc,
+///    Chromium 0e23fe244f): "Only http:// or https:// URLs are eligible for
+///    lazy loading". A srcdoc, data: or blob: frame has no network fetch to
+///    save. Firefox defers all three; Safari defers srcdoc and data:, not
+///    blob: (iframe-loading-lazy.html at wpt.fyi 2026-12-19: Chrome 159 2/5,
+///    Firefox 162 5/5, Safari 27.3 4/5); and
+/// 2. its node document is not hidden - Chrome's
+///    CheckAndRecordIfShouldLazilyLoadFrame ("Disable explicit lazyload for
+///    backgrounded pages", `!document.IsPageVisible()`): a hidden page has no
+///    rendering opportunity, so no lazy load check would ever start the
+///    frame until the page is shown.
+fn defersLazily(element: *runtime.Instance, url: []const u8) bool {
+    if (!willLazyLoad(element)) return false;
+    // 1.
+    if (!std.ascii.startsWithIgnoreCase(url, "http:") and !std.ascii.startsWithIgnoreCase(url, "https:")) return false;
+    // 2.
+    const document = nodeDocumentOf(element) orelse return false;
+    const visibility = interfaces.Document.get_visibilityState(document) catch return true;
+    return visibility != ._hidden_;
 }
 
 /// "Process the iframe attributes" steps 1.2.1-1.2.4 and 2.6.1-2.6.4: keep

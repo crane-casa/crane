@@ -14,22 +14,48 @@
 //! its callback is a task per target that intersects, as IntersectionObserver
 //! 3.2.10's "queue an intersection observer task" makes it.
 //!
-//! Whether a target intersects the viewport is a geometry read, and geometry
-//! is a read on the renderer (the platform layout protocol, 6.9). Without
-//! one, Crane answers as its IntersectionObserver does today (every box at
-//! the origin of the viewport): a target that is being rendered intersects,
-//! and one that is not - display:none on it or an ancestor, disconnected,
-//! outside the flat tree - intersects nothing (the integrator's ruling of
-//! 2026-11-14, lane ifr1; "being rendered" is the layout-less answer of
-//! dom.style.engine.isBeingRendered, ruling Q4).
-//! TODO(layout protocol 6.9): with a renderer, ask it whether the target's
-//! box intersects the viewport expanded by the lazy load scroll margin.
+//! Whether a target intersects is a geometry read, and geometry is a read on
+//! the renderer (the platform layout protocol, 6.9). With one, a target
+//! intersects once one of its client rects (viewport coordinates, the
+//! viewport's scroll applied) intersects or touches its document's viewport
+//! grown by the lazy load scroll margin of its kind - Chrome's, as the user
+//! ruled ("match chrome", [rulings lazy635-2, lazy635-3]; HTML leaves the
+//! margin implementation-defined): 2500 px on every side for an iframe, and
+//! 1250 px above and below and 625 px beside for an img, video or audio.
+//! Those are Chrome's values for its "4G" effective connection type, the ones
+//! headless Chrome uses (measured: it reports effectiveType "4g", loads a
+//! frame 1500 px below the viewport and not one 3000 px below, an img 1000
+//! px below and not one 2000 px below; third_party/blink/renderer/core/frame/
+//! settings.json5 lazyLoadingFrameMarginPx4G and lazyLoadingImageMarginPx4G,
+//! read by html/lazy_load_frame_observer.cc GetLazyLoadingFrameMarginPx and
+//! html/media/lazy_load_media_observer.cc GetLazyLoadingMarginPx, which halves
+//! it beside; Chromium 0e23fe244f). Crane has no network quality estimate, so
+//! they are constants. A target with no box (display:none on it or an
+//! ancestor, disconnected, outside the flat tree) intersects nothing until it
+//! has one. Gecko uses 600 px each side (dom.lazy-loading.margin.*, as a
+//! scroll margin; DOMIntersectionObserver::CreateLazyLoadObserver) and WebKit
+//! one viewport (LazyLoadElementObserver, scrollMargin "100%"); none of the
+//! three looks at the window's load event.
+//!
+//! Two stated approximations of the implicit root (docs/deviations.md): the
+//! root is the target's own document's viewport, not the top-level viewport
+//! clipped through each frame as Blink, Gecko and WebKit compute it; and an
+//! ancestor scroll container does not clip the target, since the renderer
+//! does not scroll element boxes yet (GitHub #640) - a target deep in a
+//! scroller is judged by its unclipped place.
+//!
+//! Without a renderer (a platform built without the layout capability),
+//! a target that is being rendered intersects, and one that is not
+//! intersects nothing (lane ifr1, the integrator's ruling of 2026-11-14;
+//! "being rendered" is the layout-less answer of
+//! dom.style.engine.isBeingRendered, ruling Q4): there is no geometry to ask.
 //!
 //! Targets are weak links (same_object.Link): the observer keeps no element
 //! alive, as [[ObservationTargets]] does not; a collected target is dropped
 //! at the next check, and the rare data's end frees the list.
 //!
-//! iframes, audio and video observe through here (img still loads at once).
+//! iframes, audio and video observe through here (img still loads at once),
+//! an iframe at the frame margin, audio and video at the media one.
 //! A video has two sets of steps, its lazy load resumption steps and its
 //! poster lazy load resumption steps, owned by two impls (HTMLMediaElement,
 //! HTMLVideoElement): a target keeps both, and the callback invokes them in
@@ -61,6 +87,8 @@ pub const Target = struct {
     element: same_object.Link,
     resume_steps: ?Resume = null,
     poster_steps: ?Resume = null,
+    /// The lazy load scroll margin it is held to.
+    kind: Kind = .media,
 };
 
 /// Which of an element's resumption steps an owner observes for.
@@ -85,13 +113,19 @@ fn targetsOf(document: *runtime.Instance, create: bool) ?*Targets {
 /// not added again, as observe() does not), and ask for the rendering
 /// opportunity that checks it. False when out of memory: the caller loads
 /// at once rather than never.
+/// The iframe's: held to the frame margin.
 pub fn startObserving(document: *runtime.Instance, element: *runtime.Instance, resume_steps: Resume) bool {
-    return startObservingFor(document, element, .resume_steps, resume_steps);
+    return observe(document, element, .resume_steps, resume_steps, .frame);
 }
 
 /// "Start intersection-observing a lazy loading element" for one of
-/// `element`'s two sets of steps (a video's poster has its own owner).
+/// `element`'s two sets of steps (a video's poster has its own owner): an
+/// audio or video, held to the media margin.
 pub fn startObservingFor(document: *runtime.Instance, element: *runtime.Instance, which: Steps, steps: Resume) bool {
+    return observe(document, element, which, steps, .media);
+}
+
+fn observe(document: *runtime.Instance, element: *runtime.Instance, which: Steps, steps: Resume, kind: Kind) bool {
     const targets = targetsOf(document, true) orelse return false;
     const allocator = document.ctx.allocator;
     for (targets.items) |*target| {
@@ -104,7 +138,7 @@ pub fn startObservingFor(document: *runtime.Instance, element: *runtime.Instance
             return true;
         }
     }
-    var target: Target = .{ .element = .to(element) };
+    var target: Target = .{ .element = .to(element), .kind = kind };
     switch (which) {
         .resume_steps => target.resume_steps = steps,
         .poster_steps => target.poster_steps = steps,
@@ -179,7 +213,7 @@ pub fn updateObservations(document: *runtime.Instance) void {
             _ = targets.orderedRemove(index);
             continue;
         }
-        if (intersects(element)) {
+        if (intersects(document, element, target.kind)) {
             // The callback's steps 6-7 run in its task; the target is
             // unobserved there ("stop intersection-observing").
             if (!CallbackTask.queue(.{element}, .{ .resume_steps = target.resume_steps, .poster_steps = target.poster_steps })) {
@@ -196,24 +230,59 @@ pub fn updateObservations(document: *runtime.Instance) void {
     if (targets.items.len != 0) refcount.watchRendering(document, true);
 }
 
-/// Whether `element` intersects the viewport, as headless Crane answers it
-/// (the module comment).
-fn intersects(element: *runtime.Instance) bool {
-    return style_engine.isBeingRendered(element) catch false;
+/// Whether `element`, a target of `document`'s observer held to `kind`'s
+/// margin, intersects (the module comment): its client rects against the
+/// document's viewport grown by the margin, or - with no renderer - whether
+/// it is being rendered. A read that cannot be made (out of memory) answers
+/// yes: the element loads rather than never.
+fn intersects(document: *runtime.Instance, element: *runtime.Instance, kind: Kind) bool {
+    if (@import("platform").capabilities.layout == .unsupported) {
+        return style_engine.isBeingRendered(element) catch false;
+    } else {
+        const allocator = document.ctx.allocator;
+        const rects = @import("html").layout_reads.clientRects(element, allocator) catch return true;
+        defer allocator.free(rects);
+        // The viewport the renderer lays the document out in: innerWidth
+        // and innerHeight (dom.layout_source's viewportSize).
+        const media = @import("style/hooks.zig").mediaValues(document);
+        return withinDistance(rects, .{ .width = media.width, .height = media.height }, kind);
+    }
 }
 
-/// Which lazy-loading distance a target is held to.
+/// Which lazy load scroll margin a target is held to: an iframe's (Chrome's
+/// LazyLoadFrameObserver) or an img, video or audio's (its
+/// LazyLoadMediaObserver).
 pub const Kind = enum { frame, media };
 
 /// A client rect and a viewport size, in CSS px (the platform's).
 pub const Rect = @import("platform").Rect;
 pub const Size = @import("platform").Size;
 
-/// Whether one of `rects` (viewport coordinates) intersects `viewport` grown
-/// by `kind`'s lazy-loading distance. RED STUB (lane lazy635): today's answer.
+/// Chrome's lazy load scroll margins for its "4G" effective connection type
+/// (the module comment): above and below, and beside.
+const frame_margin: f64 = 2500;
+const media_margin: f64 = 1250;
+
+/// Whether one of `rects` (viewport coordinates) intersects or touches the
+/// viewport of size `viewport` grown by `kind`'s margin - an
+/// IntersectionObserver entry's isIntersecting with Chrome's scroll margin
+/// and threshold (the smallest positive float: any intersection, an
+/// edge-adjacent one included). No rect, no box: never.
 pub fn withinDistance(rects: []const Rect, viewport: Size, kind: Kind) bool {
-    _ = .{ rects, viewport, kind };
-    return true;
+    const vertical, const horizontal = switch (kind) {
+        .frame => .{ frame_margin, frame_margin },
+        // Blink's LazyLoadMediaObserver: "top & bottom" the margin, "right &
+        // left" half of it.
+        .media => .{ media_margin, media_margin / 2 },
+    };
+    const left = -horizontal;
+    const top = -vertical;
+    const right = viewport.width + horizontal;
+    const bottom = viewport.height + vertical;
+    for (rects) |rect| {
+        if (rect.x <= right and rect.x + rect.width >= left and rect.y <= bottom and rect.y + rect.height >= top) return true;
+    }
+    return false;
 }
 
 /// The lazy load intersection observer's callback for one entry whose
