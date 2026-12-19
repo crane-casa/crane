@@ -285,6 +285,7 @@ has to end right before the samples.)
 | `style.geometry-read-has-subject-3000` | a class `body:has(.flag)` reads toggled on a card's span while another `.flag` keeps the match, then `clientHeight`, over 3,000 elements: a subject :has() anchor is invalidated alone (lane stylerecalc1 batch 6) | |
 | `style.geometry-read-background-toggle-3000` | a class that sets only `background-color` toggled on the body, then `clientHeight`, over 3,000 elements: a change of non-inherited values alone leaves the descendants cached (lane stylerecalc1 batch 7, the serial chain) | |
 | `style.geometry-read-defined-3000` | a custom element appended and then defined (its upgrade makes it `:defined`, which `:not(:defined)` reads), then `clientHeight`, over 3,000 elements: a dynamic state change reaches its readers, not the document (lane stylerecalc1 batch 7, cause C) | |
+| `style.geometry-read-has-ancestor-toggle-3000` | `.flag` toggled on a byline span under `.section:has(.flag) .title`, then `clientHeight`, over 3,000 elements: the restyle of `-ancestor-toggle-3000`, with every title's match asking the section's `:has(.flag)` - one walk of its argument per style update, not one per title (lane has1, 2026-12-18, GitHub #622; last on the page) | |
 | `style.computed-read-toggle` | the same class change, then `getComputedStyle(card).display` of another card over 3,000 elements: one lineage resolved | |
 | `style.custom-shared-3000` | a custom property on the root changed, then `clientHeight`, over 3,000 elements that each run the cascade (a style attribute of their own) under a `*` rule of 50 custom properties, 20 through `var()`: the custom-property store cache's hit row (lane cprop1, 2026-12-13, GitHub #426) | |
 | `style.custom-unique-3000` | the same change over 1,500 parents that each declare a custom property of their own, each with a child whose custom properties read it: every child's lookup misses and enters, past the cache's 512-entry cap - its all-miss row | |
@@ -501,6 +502,67 @@ Measured (Linux, `perf stat`, 7 launches each, cold / warm, M instructions, base
 Every answer was the same, base against tip, on the four local pages, and the accessibility tree
 also on three live ones (the frame ids, random per process, set aside).
 
+**What take_snapshot pays over the tree** (lane snap2, GitHub #618). The MCP server is a CDP client
+of the page, as chrome-devtools-mcp is: it calls `getFullAXTree`, receives the tree as JSON, builds
+Puppeteer's AXNode tree and prints the nodes it keeps. Each step's cost was measured by doing that
+one step twice in one scratch build (an environment switch, never merged) and differencing the
+two-point counts with and without it (warm M instructions a call, 7 launches a point, 5 for the
+doubled steps):
+
+| step | 40-deep page | documentation page | article |
+|---|---|---|---|
+| the call over `getFullAXTree` | 212.6 (23%) | 1,197.3 (43%) | 3,664.0 (24.5%) |
+| writing the tree's JSON (inside `getFullAXTree`) | 54.1 | 309.7 | 977.1 |
+| carrying it (`SessionLink.send` to `LocalLink.receive`) | a pointer handed on, no copy | | |
+| parsing it into `std.json.Value` | 154.0 | 887.0 | 2,776.2 |
+| building the AXNode tree | 15.1 | 84.9 | 242.7 |
+| keeping and serializing the kept nodes | 21.9 | 116.7 | 345.7 |
+| printing the text | 6.2 | 29.7 | 88.0 |
+
+The parse was three quarters of it, 124 instructions a byte: `std.json.Value` copies every string
+and builds a hash map for every object, the name `sources` Puppeteer never reads included. The
+client now keeps the answer's text (`Client.callText`, the answer known by the id Crane's encoders
+write first) and `ax_tree.readAnswer` reads it once with std.json's scanner into the fields
+Puppeteer's AXNode reads, every other value skipped and strings left in the text - projection
+pushdown, the method of Mison (Li et al., VLDB 2017). take_snapshot, warm: 922.0 to 821.9 M on the
+40-deep page, 2,779.6 to 2,207.5 on the documentation page, 14,957.0 to 13,171.3 on the article
+(cold 958.7/2,991.9/17,707.9 to 858.9/2,418.8/15,922.1); every snapshot and every `getFullAXTree`
+answer byte-identical, base against tip, on nine pages (three live). What is left over the tree on
+the documentation page is 625 M: the scanner about 296 M of it (42 instructions a byte; a
+structural index that skips the unread values, as simdjson's does, is the next step), the kept
+nodes' serializing and printing most of the rest.
+
+**Writing CDP answers, and a document's image maps** (lane snap2 batch 2, GitHub #618, #624).
+Every CDP answer and event is written by `json_rpc.Compiled`, an encoder made per type at compile
+time - a struct field's `"name":` one literal, punctuation written where it is known, a string copied
+in runs between the bytes JSON escapes - where std.json.Stringify paid its punctuation state machine,
+a writer call per token and a run-time escape of every field name (114, 102 and 58 M of the 309.7 M
+a documentation page's answer cost). Its bytes are Stringify's but for a NaN or an infinity, null as
+Chrome's crdtp writes it (GitHub #629); Debug builds write each answer both ways and compare them.
+Separately, an `<area>`'s image and an `<img>`'s map were found by walking the document per question,
+so a tree whose map came late cost areas times nodes; the document's image maps are now one index at
+its tree version (`dom.image_maps`), made by one walk at the first question. getFullAXTree, warm M
+instructions (5 launches a point; base 2446b945d): the page with 100 areas after 10,000 paragraphs
+5,114.0 to 1,672.0 with the index (the page without areas 1,657.9 on both), then 1,385.6 with the
+encoder; 709.4 to 673.4 on the 40-deep page, 1,582.4 to 1,372.3 on the documentation page, 11,292.8
+to 9,432.3 on the article (whose maps gain too). take_snapshot: 821.9 to 786.0, 2,207.2 to 1,997.2,
+13,171.4 to 11,310.6. Every answer the same bytes on the local pages, base against tip. What is left
+over the tree on the documentation page, 625 M, is std.json's scanner for 268 M of it.
+
+**Passing over what take_snapshot never reads** (lane snap2 batch 3, GitHub #618). The answer's reader
+now walks its structure (`ax_tree.Reader`): a value Puppeteer's AXNode never reads - the name's sources,
+chromeRole, ignoredReasons, parentId, frameId, each AXValue's type - is passed 16 bytes at a time to the
+next quote, bracket or backslash, its depth counted and its brackets paired, never tokenized; what is
+read is decoded by std.json as before. It is On-demand JSON's skip (Keiser and Lemire, SPE 2024) over
+simdjson's structural characters (Langdale and Lemire, VLDB J. 2019), with no index: the answer is read
+once. Its contract is On-demand's, written at the reader: a skipped value's structure is checked, its
+grammar is not. take_snapshot, warm M instructions (5 launches a point; base 5084c4eef): 787.0 to 750.9
+on the 40-deep page, 2,000.9 to 1,794.8 on the documentation page (-10.3%), 11,326.2 to 10,691.4 on the
+article; what it pays over getFullAXTree went 112.6 to 76.5, 625.0 to 419.1 and 1,878.0 to 1,243.3. By
+branch stacks on the documentation page the scanner's 277 M (next, peekNextTokenType, nextAllocMax,
+skipWhitespace) became the reader's 139 M (passValue, passString, key, readAnswer). Every snapshot and
+every getFullAXTree answer the same bytes, base against tip, on the local pages.
+
 ## Memory per element
 
 What one kept node costs each engine (the user, 2026-11-07: "can we get our nodes even
@@ -516,7 +578,9 @@ tables, so they are not a comparison; this measures the whole engine, the same w
 - **A case** (`perf.retain(name, { setup(n), create(n) })`, harness.js): `setup` makes everything
   but the nodes - a slot for each in an array, a host element, the markup to parse - and the
   harness holds it to the end, so both readings hold it; then the page asks for a full collection
-  where the engine lets it (`TestUtils.gc()` twice in Crane's console; `gc()` twice in Chrome,
+  where the engine lets it (`TestUtils.gc()` twice in Crane's console, launched with
+  `--enable-test-utils` where it takes the switch - GitHub #601; a console from before it has
+  TestUtils in every page; `gc()` twice in Chrome,
   launched with `--js-flags=--expose-gc`; Firefox, Safari, Lightpanda and Ladybird let a page ask
   for none),
   idles `settle_ms`, and posts `before`; makes and keeps `count` nodes; collects and idles again,
@@ -1326,7 +1390,7 @@ bytes on each.
   today is the row that reads 1.033 on the next pair.
 - **The collected figure** (`--collected`, `memory.footprint_collected`). After a workload's
   `settled` mark the page asks for a full collection (`TestUtils.gc()` twice, as the retained
-  pages do), stays idle for the settle time again and posts a `collected` mark. The footprint
+  pages do; the console launched with `--enable-test-utils` for it), stays idle for the settle time again and posts a `collected` mark. The footprint
   there is what the workload keeps once its garbage is gone, so the collector's schedule cannot
   choose it. A collected pass's page runs at another pace (each row starts from a collected heap),
   so its steady and peak figures are a pair's, compared only within the pass, and its times are not
@@ -1948,7 +2012,16 @@ peak .0052 / .0022, collected .0057 / .0030: nearer a Mac's, still outside it.
 [ruling mgpair1-1]) each side may be several windows of one tip and base over disjoint workloads (a pair too
 long for one window), each judged by its own verdict, their rows together covering what the diff needs; and
 the memory window need not share the Linux window's tip: it stands for the lane's tip on its own, so a file
-of the lane's changed after it needs main's `evidence-stands` ruling for its tree.
+of the lane's changed after it needs main's `evidence-stands` ruling for its tree. Such a ruling may name the
+kinds it covers (lane mgtool3, GitHub #602): `cost-memory` lets the memory window stand while the instruction
+window at the same tree, which a per-call change can move, is refused (`cost-instructions`).
+
+**Rows main added after a pair** (lane mgtool3, GitHub #619, [ruling mgtool3-1]): merge_gate holds each pair to
+`tests/perf/suite.json` at its own tip. A row main added later is required only when a row-map line of the
+lane's own diff names it by a glob (a WIDE line and the baseline name no row in particular); the others are
+listed in a NOTE. A required new row is measured by a window over only the rows the older pair's tip lacked, at
+the merged tip: it joins the older pair. seq1 re-ran its whole suite (65-68 min on linux-1) for mdperf1's four
+dump rows, about 1% of a window's time ([ruling seq1-12]).
 
 **What merge_gate reads** (`tools/merge_gate.zig` `linux_verdicts`): `accepted` since 2026-12-13 ([ruling shadow2-2]):
 a Linux instruction window is the pair for time and instructions where no Mac pair is, and a memory-relevant diff

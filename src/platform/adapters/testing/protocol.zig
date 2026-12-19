@@ -1100,12 +1100,33 @@ pub const protocol = struct {
         return State.of(browser).extra.layout.verifications;
     }
 
+    /// Test control: turn that verification on or off for this Browser's
+    /// layouts, returning what it was (Debug builds verify by default): a
+    /// test counting what an incremental pass ALONE reads turns it off for
+    /// that read - the verification's whole-document layout reads every
+    /// style inside the same pass - and puts it back with a `defer`
+    /// (GitHub #586).
+    pub fn setLayoutVerification(browser: *platform.BrowserPlatform, on: bool) bool {
+        const layout = &State.of(browser).extra.layout;
+        const was = layout.verify_incremental;
+        layout.verify_incremental = on;
+        return was;
+    }
+
     /// Test control: how many times a box of this Browser's documents was
     /// laid out (not answered from its cache), over its layouts' lives.
     pub fn layoutBoxLayouts(browser: *platform.BrowserPlatform) u64 {
         var total: u64 = 0;
         for (State.of(browser).extra.layout.documents.values()) |doc| total += doc.tree.layouts;
         return total;
+    }
+
+    /// Test control: how this Browser's incremental layouts checked the
+    /// styles reported to them (kit/html_layout Layout.rechecks; GitHub
+    /// #637): read in full, or skipped on the source's answer that no value
+    /// a box reads changed.
+    pub fn layoutStyleRechecks(browser: *platform.BrowserPlatform) html_layout.Rechecks {
+        return State.of(browser).extra.layout.rechecks;
     }
 
     /// Test control: how many source nodes box generation read for this

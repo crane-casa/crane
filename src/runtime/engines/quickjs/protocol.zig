@@ -165,6 +165,10 @@ pub fn notifyMemoryPressure(_: *Agent, _: engine.MemoryPressure) void {}
 /// TODO (once linked): honour `secure_context` - a realm made with false
 /// exposes no [SecureContext] interface object or member (WebIDL 3.3.13), as
 /// the V8 adapter's does (tests/v8/secure_context_exposure_test.zig).
+/// TODO (once linked): install a namespace codegen marks `testing_only`
+/// (TestUtils) only where the realm's ContextData.exposesTestUtils() says so
+/// (GitHub #601), as the V8 adapter's namespaceIsExposed does
+/// (tests/v8/tu1_test_utils_exposure_test.zig).
 /// `auxiliary` (window.open's realm follows its parent's WindowProxy) needs
 /// [reuse_window_proxy], declared unsupported here: the host keeps one Window
 /// per navigable - the declared fallback - so no realm is ever adopted.
@@ -186,6 +190,10 @@ pub fn documentNamedPropertyChanged(_: *engine.Instance, _: []const u8) Error!vo
 /// TODO (once linked): honour `secure_context` - a realm made with false
 /// exposes no [SecureContext] interface object or member (WebIDL 3.3.13), as
 /// the V8 adapter's does (tests/v8/secure_context_exposure_test.zig).
+/// TODO (once linked): install a namespace codegen marks `testing_only`
+/// (TestUtils) only where the realm's ContextData.exposesTestUtils() says so
+/// (GitHub #601), as the V8 adapter's namespaceIsExposed does
+/// (tests/v8/tu1_test_utils_exposure_test.zig).
 pub fn createWorkerRealm(_: *Agent, _: *const engine.WorkerRealmOptions) Error!engine.WorkerRealm {
     return error.NotSupported;
 }
@@ -378,6 +386,13 @@ pub fn releaseModuleRecord(_: *engine.ModuleRecord) void {}
 /// destroyWindowRealm detached - with OperationFailed, nothing called, thrown
 /// or reported, as the V8 adapter does (engine_protocol.zig
 /// invokeCallbackFunction; tests/v8/page_realm_operations_test.zig pins it).
+/// TODO (once linked, with [script_abort] and [agent_kill]): a call the
+/// host's abort ended answers error.ScriptAborted, never OperationFailed and
+/// never a throw (engine.Error; GitHub #612): the interrupt handler
+/// (JS_SetInterruptHandler) that ends the script makes QuickJS throw an
+/// uncatchable error, which JS_IsUncatchableError tells apart from a
+/// script's throw. A killed agent's callback is refused with ScriptAborted
+/// too.
 // TODO(refcount step 7, docs/engine-protocol.md "Deferred teardown"): when
 // this adapter binds platform objects and invokes callbacks, it counts every
 // binding entry and every native-to-script callback invocation on the agent's

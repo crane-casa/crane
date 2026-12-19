@@ -270,6 +270,10 @@ pub const InternalState = struct {
     /// first activation notification. Read and written by
     /// src/html/user_activation.zig through dom.user_activation_state.
     user_activation: @import("dom").user_activation_state.Timestamps = .{},
+    /// How many trusted user-input dispatches this Window is inside (GitHub
+    /// #560): read and written by src/html/user_activation.zig through
+    /// dom.user_activation_state, read by dom.global_settings.requestClient.
+    user_input_depth: u32 = 0,
     /// HTML 6.10.2: "Each Window has a close watcher manager." Read and
     /// written by src/html/close_watchers.zig through
     /// dom.close_watcher_manager.
@@ -426,7 +430,7 @@ pub fn installHooks() void {
     @import("dom").auxiliary_navigables.installTopLevelChooser(.{ .choose = &chooseTopLevelTraversable });
     // The user activation algorithms (src/html/user_activation.zig) keep a
     // window's activation timestamps here, on its Browser's clock.
-    @import("dom").user_activation_state.install(.{ .get = &userActivationTimestamps, .set = &setUserActivationTimestamps, .now = &userActivationNow });
+    @import("dom").user_activation_state.install(.{ .get = &userActivationTimestamps, .set = &setUserActivationTimestamps, .now = &userActivationNow, .input_depth = &userInputDepth, .set_input_depth = &setUserInputDepth });
     // The close watcher algorithms (src/html/close_watchers.zig) keep a
     // window's close watcher manager here.
     @import("dom").close_watcher_manager.install(.{ .of = &closeWatcherManager });
@@ -532,6 +536,21 @@ fn setUserActivationTimestamps(window: *runtime.Instance, timestamps: @import("d
     if (!isWindow(window)) return;
     const internal = getInternal(window) orelse return;
     internal.user_activation = timestamps;
+}
+
+/// dom.user_activation_state: how many trusted user-input dispatches
+/// `window` is inside (GitHub #560).
+fn userInputDepth(window: *runtime.Instance) ?u32 {
+    if (!isWindow(window)) return null;
+    const internal = getInternal(window) orelse return null;
+    return internal.user_input_depth;
+}
+
+/// dom.user_activation_state: set that count.
+fn setUserInputDepth(window: *runtime.Instance, depth: u32) void {
+    if (!isWindow(window)) return;
+    const internal = getInternal(window) orelse return;
+    internal.user_input_depth = depth;
 }
 
 /// dom.user_activation_state: now on `window`'s Browser's clock
@@ -751,14 +770,47 @@ fn secureContext(instance: *runtime.Instance, depth: usize) bool {
     }) catch false;
 }
 
-/// The settings object's top-level site (Fetch "determine the network
-/// partition key" steps 1-4): its top-level origin - HTML "initialize the
-/// document object" gives a child its parent environment's, so the top-level
-/// traversable's active window's - obtained as a site (HTML "obtain a site"),
-/// serialized and OWNED (`instance.ctx.allocator`). Null when that origin is
-/// opaque or not a tuple origin: no partition, so a request bypasses the
-/// per-Browser preflight cache and authentication entries (Codex row 44 Q4).
+/// The settings object's top-level site as Fetch "determine the network
+/// partition key" takes it (steps 1-4), serialized and OWNED
+/// (`instance.ctx.allocator`): the settings object's `top_level_site`, which
+/// every request its global makes carries as its network partition key
+/// (fetch request_client), a frame's navigation (its container's), and a
+/// worker it starts (its owner's). Null when its top-level origin is not
+/// known, or has no site (an origin with no host, file:).
+///
+/// 1. "Let topLevelOrigin be environment's top-level origin": HTML
+///    "initialize the document object" gives a child its parent
+///    environment's, so the top-level traversable's active window's origin
+///    (`topLevelWindowForStorage` walks to it).
+/// 4. "Let topLevelSite be the result of obtaining a site, given
+///    topLevelOrigin": for a tuple origin, "scheme://registrable domain"
+///    (`topLevelTupleSite`); for an opaque origin, HTML "obtain a site" step
+///    1 returns the origin itself - unique to it - so the site is written
+///    with its identity, the origin record's opaque nonce
+///    (fetch.internal.request_client.writeOpaqueTopLevelSite). Before, an
+///    opaque top-level origin had no site: a sandboxed or data: page's
+///    requests carried no key, shared the null connection pool with every
+///    other such page's and every client-less request's, and bypassed the
+///    HTTP cache (GitHub #627, [ruling opq1-1]).
 fn settingsTopLevelSite(instance: *runtime.Instance) error{OutOfMemory}!?[]u8 {
+    if (try topLevelTupleSite(instance)) |site| return site;
+    const top = topLevelWindowForStorage(instance) orelse return null;
+    const top_internal = getInternal(top) orelse return null;
+    if (!std.mem.eql(u8, effectiveOrigin(top, top_internal), "null")) return null;
+    const record = (try @import("dom").global_settings.shareableOriginOf(top)) orelse return null;
+    const nonce = (try record.opaqueNonce(top.ctx.browserScope())) orelse return null;
+    const request_client = @import("fetch").internal.request_client;
+    var buffer: [request_client.opaque_top_level_site_len]u8 = undefined;
+    return try instance.ctx.allocator.dupe(u8, request_client.writeOpaqueTopLevelSite(&buffer, nonce));
+}
+
+/// Fetch "determine the network partition key" steps 1-4 for a TUPLE
+/// top-level origin: its site ("obtain a site"), serialized and OWNED
+/// (`instance.ctx.allocator`). Null when that origin is opaque or not a
+/// tuple origin - the storage key writes an opaque top-level site as "null"
+/// with its nonce beside it (`settingsStorageKey`), the network partition
+/// key with its nonce inside it (`settingsTopLevelSite`).
+fn topLevelTupleSite(instance: *runtime.Instance) error{OutOfMemory}!?[]u8 {
     var top = instance;
     var depth: usize = 0;
     while (true) : (depth += 1) {
@@ -781,7 +833,7 @@ fn settingsTopLevelSite(instance: *runtime.Instance) error{OutOfMemory}!?[]u8 {
 /// Storage "obtain a storage key for non-storage purposes" for this window's
 /// environment settings object, serialized (storage.StorageKey.serialize):
 /// its origin; its top-level origin - the top-level traversable's active
-/// window's, as `settingsTopLevelSite` walks to it - obtained as a site,
+/// window's, as `topLevelTupleSite` walks to it - obtained as a site,
 /// "null" when opaque; and HTML's "has cross-site ancestor"
 /// (`hasCrossSiteAncestor`). The browsers' key, not the Storage Standard's
 /// origin-only text (golden rule 2: storage.StorageKey says why). A popup is
@@ -801,7 +853,7 @@ fn settingsStorageKey(instance: *runtime.Instance) error{OutOfMemory}!?[]const u
     const origin = effectiveOrigin(instance, internal);
     // The top-level origin as a site; an opaque one, or one with no host, is
     // "null" (still ineligible for persistent storage).
-    const site = (try settingsTopLevelSite(instance)) orelse try instance.ctx.allocator.dupe(u8, "null");
+    const site = (try topLevelTupleSite(instance)) orelse try instance.ctx.allocator.dupe(u8, "null");
     defer instance.ctx.allocator.free(site);
     var key = storage.StorageKey.initBorrowed(if (origin.len == 0) "null" else origin, site, try hasCrossSiteAncestor(instance));
     if (try @import("dom").global_settings.shareableOriginOf(instance)) |record|
