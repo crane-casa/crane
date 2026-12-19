@@ -29,6 +29,7 @@ const value_operations = @import("value_operations.zig");
 const dom_algorithm = @import("dom_algorithm.zig");
 
 const ownHandle = value_operations.ownHandle;
+const protocol_agents = @import("protocol_agents.zig");
 
 /// Rethrow a value a Catching call caught, so it propagates to the script
 /// that called the operation. Takes the handle.
@@ -76,6 +77,7 @@ fn iterateIfIterable(
     defer ffi.v8_Global_Dispose(object);
     if (!ffi.v8_Value_IsObject(object)) return EngineError.TypeError;
 
+    protocol_agents.countReadPath(isolate, "sequence_protocol_walks");
     // Step 2: Let method be ? GetMethod(V, %Symbol.iterator%).
     const symbol = ffi.v8_Symbol_GetIterator(isolate) orelse return EngineError.OperationFailed;
     defer ffi.v8_Symbol_Dispose(symbol);

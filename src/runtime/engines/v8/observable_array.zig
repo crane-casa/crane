@@ -474,6 +474,7 @@ pub fn create(ctx: Context, options: engine.ObservableArrayOptions) !JSValue {
     }
 
     // The Proxy's Global, handed over below.
+    protocol_agents.countReadPath(isolate, "observable_array_trap_sets");
     const proxy = v8.v8_ObservableArray_New(v8_ctx, state, &trap_table) orelse return error.OutOfMemory;
     errdefer v8.v8_Object_Dispose(proxy);
     state.proxy = proxy;
