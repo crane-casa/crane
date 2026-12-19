@@ -147,6 +147,29 @@ test "setting adoptedStyleSheets to the list it holds changes no sheet: the docu
     }.body);
 }
 
+test "a reorder of the document's adopted sheets keeps the generation: only what the moved sheets' rules reach resolves again" {
+    try onFreshThread(struct {
+        fn body() !void {
+            const browser = try openPage();
+            defer browser.deinit();
+            try expectEval(browser, "document.adoptedStyleSheets = [s[0], s[1]]; [color(), inner()].join('|')", "rgb(1, 0, 0)|rgb(0, 0, 0)");
+            const e = try engine(browser);
+            const generation = e.generation;
+            // Blink's CompareActiveStyleSheets invalidates the rule sets of
+            // the sheets between the common prefix and suffix
+            // (CommonEntriesMayHaveBeenReordered), never the whole document.
+            try expectEval(browser, "document.adoptedStyleSheets = [s[1], s[0]]; color()", "rgb(0, 0, 0)");
+            try testing.expectEqual(generation, e.generation);
+            // A sheet put between them, then the first taken out and the
+            // order turned again.
+            try expectEval(browser, "document.adoptedStyleSheets = [s[1], s[2], s[0]]; color()", "rgb(0, 0, 0)");
+            try expectEval(browser, "document.adoptedStyleSheets = [s[2], s[1]]; color()", "rgb(1, 0, 0)");
+            try testing.expectEqual(generation, e.generation);
+            try expectEval(browser, "inner()", "rgb(0, 0, 0)");
+        }
+    }.body);
+}
+
 /// The iteration routes: each patched, then the setter given a plain Array of
 /// sheets. `patch` patches and defines `globalThis.calls`; `expected` is
 /// what `[calls, list length, color()]` must read after the set.
