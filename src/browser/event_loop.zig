@@ -274,10 +274,6 @@ pub const EventLoop = struct {
     /// classifier is `classifyTask`): a unit test's drain names stand-ins,
     /// which frame timing must not read.
     documents_are_real: bool = true,
-    /// The loop's agent is a stand-in (this file's engine-less unit tests,
-    /// whose `agent` is no engine's): no native frame is opened around its
-    /// tasks (engine.enterNativeFrame, `runTask`).
-    engine_less: bool = false,
     discrete_input_ran: bool = false,
 
     /// The Browser's clock (platform.browserClock): what the loop's idle
@@ -1845,8 +1841,7 @@ pub const EventLoop = struct {
         // the last - keeps its wrapper, and the values it keeps on traced
         // edges, until the task is over (engine.enterNativeFrame; lane
         // wedge1, GitHub #604).
-        // A stand-in agent (`engine_less`) opens none.
-        const frame = engine.enterNativeFrame(if (self.engine_less) null else self.agent);
+        const frame = engine.enterNativeFrame(self.agent);
         defer frame.leave();
         if (self.cpu_throttling_rate > 1.0) {
             @branchHint(.unlikely);
@@ -2549,10 +2544,21 @@ const QueuedMicrotask = struct {
 const testing = std.testing;
 
 /// A loop over no agent: the idle period steps never reach it.
+/// A loop of a real agent of the build's engine (engine.createAgent, as
+/// LateMicrotask's below): the tasks a drain runs run in the native frame
+/// every task runs in (engine.enterNativeFrame), as in production. Ended,
+/// with its agent, by `endTestLoop`.
 fn testLoop() !EventLoop {
-    var loop = try EventLoop.init(@ptrFromInt(@alignOf(usize)), testing.allocator);
-    loop.engine_less = true;
-    return loop;
+    const agent = try engine.createAgent(.{ .can_block = false, .from_snapshot = false, .hooks = &.{}, .allocator = testing.allocator });
+    errdefer engine.destroyAgent(agent);
+    return EventLoop.init(agent, testing.allocator);
+}
+
+/// `testLoop`'s loop ends, then its agent - Browser.deinit's order.
+fn endTestLoop(loop: *EventLoop) void {
+    const agent = loop.agent;
+    loop.deinit();
+    engine.destroyAgent(agent);
 }
 
 /// A window, as the idle period steps see it: its realm, and what its start
@@ -2581,7 +2587,7 @@ fn noop(_: ?*anyopaque) void {}
 
 test "an idle period starts only with no task queued, for each window that asked, once" {
     var loop = try testLoop();
-    defer loop.deinit();
+    defer endTestLoop(&loop);
     var a: TestWindow = .{};
     var b: TestWindow = .{};
 
@@ -2616,7 +2622,7 @@ test "two callers in one realm each get the idle period they asked for" {
     // the same realm with different steps: each must run; the same caller
     // asking twice is still asking once.
     var loop = try testLoop();
-    defer loop.deinit();
+    defer endTestLoop(&loop);
     var a: TestWindow = .{};
 
     loop.requestIdlePeriod(&a.realm, &TestWindow.start);
@@ -2630,7 +2636,7 @@ test "two callers in one realm each get the idle period they asked for" {
 
 test "the next idle period waits for the current one's deadline" {
     var loop = try testLoop();
-    defer loop.deinit();
+    defer endTestLoop(&loop);
     var a: TestWindow = .{};
     const t0: i64 = 1_000 * std.time.ns_per_ms;
 
@@ -2682,7 +2688,6 @@ test "the next timer brings an idle period's deadline forward" {
     {
         var clock: StillClock = .{};
         var loop = try EventLoop.initWithClock(@ptrFromInt(@alignOf(usize)), testing.allocator, clock.browserClock(), testing.allocator);
-        loop.engine_less = true;
         defer loop.deinit();
         var a: TestWindow = .{};
         const mgr = loop.timer_manager.?;
@@ -2709,7 +2714,6 @@ test "the next timer brings an idle period's deadline forward" {
         // period" step 1) until the timer has run.
         var clock: StillClock = .{};
         var loop = try EventLoop.initWithClock(@ptrFromInt(@alignOf(usize)), testing.allocator, clock.browserClock(), testing.allocator);
-        loop.engine_less = true;
         defer loop.deinit();
         var a: TestWindow = .{};
         const mgr = loop.timer_manager.?;
@@ -2724,7 +2728,7 @@ test "the next timer brings an idle period's deadline forward" {
 
 test "work a frame long keeps idle periods away for a frame" {
     var loop = try testLoop();
-    defer loop.deinit();
+    defer endTestLoop(&loop);
     var a: TestWindow = .{};
     const ms = std.time.ns_per_ms;
 
@@ -2764,7 +2768,6 @@ const Tally = struct {
 test "a task the queue cannot take is dropped, not leaked" {
     var failing = testing.FailingAllocator.init(testing.allocator, .{});
     var loop = try EventLoop.init(@ptrFromInt(@alignOf(usize)), failing.allocator());
-    loop.engine_less = true;
     defer loop.deinit();
     var tally: Tally = .{};
     // The next allocation - the queue's growth - fails.
@@ -2827,7 +2830,7 @@ const Ordered = struct {
 
 test "a task whose document is not fully active stays queued, in place, and is not work waiting" {
     var loop = try testLoop();
-    defer loop.deinit();
+    defer endTestLoop(&loop);
     var log: std.ArrayListUnmanaged(u8) = .empty;
     defer log.deinit(testing.allocator);
     var first: TestDocument = .{ .activity = .inactive };
@@ -2858,7 +2861,7 @@ test "a task whose document is not fully active stays queued, in place, and is n
 
 test "a waiting task runs once its document is fully active again, before the tasks queued after it" {
     var loop = try testLoop();
-    defer loop.deinit();
+    defer endTestLoop(&loop);
     var log: std.ArrayListUnmanaged(u8) = .empty;
     defer log.deinit(testing.allocator);
     var document: TestDocument = .{ .activity = .inactive };
@@ -2881,7 +2884,7 @@ test "a waiting task runs once its document is fully active again, before the ta
 
 test "a waiting task whose document is gone is dropped without running" {
     var loop = try testLoop();
-    defer loop.deinit();
+    defer endTestLoop(&loop);
     var log: std.ArrayListUnmanaged(u8) = .empty;
     defer log.deinit(testing.allocator);
     var document: TestDocument = .{ .activity = .inactive };
@@ -2901,7 +2904,7 @@ test "a waiting task whose document is gone is dropped without running" {
 
 test "a task whose document is gone is dropped at once, and one with none runs" {
     var loop = try testLoop();
-    defer loop.deinit();
+    defer endTestLoop(&loop);
     var log: std.ArrayListUnmanaged(u8) = .empty;
     defer log.deinit(testing.allocator);
     var gone: TestDocument = .{ .activity = .gone };
@@ -2917,7 +2920,7 @@ test "a task whose document is gone is dropped at once, and one with none runs" 
 
 test "a task queued while waiting tasks are passed over waits for the next drain, behind them" {
     var loop = try testLoop();
-    defer loop.deinit();
+    defer endTestLoop(&loop);
     var log: std.ArrayListUnmanaged(u8) = .empty;
     defer log.deinit(testing.allocator);
     var document: TestDocument = .{ .activity = .inactive };
@@ -2941,7 +2944,7 @@ test "a task queued while waiting tasks are passed over waits for the next drain
 
 test "one drain over waiting, runnable and gone tasks keeps the waiting ones in order, ahead of what the runnable ones queued" {
     var loop = try testLoop();
-    defer loop.deinit();
+    defer endTestLoop(&loop);
     var log: std.ArrayListUnmanaged(u8) = .empty;
     defer log.deinit(testing.allocator);
     var first: TestDocument = .{ .activity = .inactive };
@@ -2981,7 +2984,7 @@ test "a drain of a burst runs every task in order, and each one queued meanwhile
     // one drain, each queueing one more, as gc_bench's setTimeout(0) burst
     // and setInterval chain do.
     var loop = try testLoop();
-    defer loop.deinit();
+    defer endTestLoop(&loop);
     const n = 5_000;
     const Run = struct {
         loop: *EventLoop,
@@ -3030,7 +3033,7 @@ test "the loop's end drops a waiting task" {
     var a: Ordered = .{ .log = &log, .name = 'a' };
     {
         var loop = try testLoop();
-        defer loop.deinit();
+        defer endTestLoop(&loop);
         loop.eventLoop().queueTask(a.task(&document));
         _ = loop.drainTasks(TestDocument.classify, noCheckpoint);
         try testing.expect(!a.dropped);
@@ -3046,7 +3049,7 @@ test "the loop's end drops a waiting task" {
 
 test "an in-parallel step a task queues runs at the next task boundary, ahead of the page's tasks queued before it, which keep their order" {
     var loop = try testLoop();
-    defer loop.deinit();
+    defer endTestLoop(&loop);
     var log: std.ArrayListUnmanaged(u8) = .empty;
     defer log.deinit(testing.allocator);
     var step: Ordered = .{ .log = &log, .name = 'P', .in_parallel = true };
@@ -3062,7 +3065,7 @@ test "an in-parallel step a task queues runs at the next task boundary, ahead of
 
 test "an in-parallel step another one queues runs at the same boundary: steps in parallel wait for no task" {
     var loop = try testLoop();
-    defer loop.deinit();
+    defer endTestLoop(&loop);
     var log: std.ArrayListUnmanaged(u8) = .empty;
     defer log.deinit(testing.allocator);
     var second: Ordered = .{ .log = &log, .name = '2', .in_parallel = true };
@@ -3076,7 +3079,7 @@ test "an in-parallel step another one queues runs at the same boundary: steps in
 
 test "a task an in-parallel step queues waits behind the page's tasks queued before it" {
     var loop = try testLoop();
-    defer loop.deinit();
+    defer endTestLoop(&loop);
     var log: std.ArrayListUnmanaged(u8) = .empty;
     defer log.deinit(testing.allocator);
     var queued: Ordered = .{ .log = &log, .name = 'q' };
@@ -3093,7 +3096,7 @@ test "a task an in-parallel step queues waits behind the page's tasks queued bef
 
 test "an urgent post runs at the next task boundary, ahead of the page's queued tasks; a plain post waits for the turn's end" {
     var loop = try testLoop();
-    defer loop.deinit();
+    defer endTestLoop(&loop);
     var log: std.ArrayListUnmanaged(u8) = .empty;
     defer log.deinit(testing.allocator);
     var urgent: Ordered = .{ .log = &log, .name = 'U' };
@@ -3113,7 +3116,7 @@ test "an urgent post runs at the next task boundary, ahead of the page's queued 
 
 test "a timer callback's task boundary runs the urgent posts before the next due timer's callback" {
     var loop = try testLoop();
-    defer loop.deinit();
+    defer endTestLoop(&loop);
     const timers = try TimerManager.init(testing.allocator);
     defer timers.deinit();
     var log: std.ArrayListUnmanaged(u8) = .empty;
@@ -3163,7 +3166,7 @@ const Killer = struct {
 
 test "a posted batch drops its rest once a task in it kills the agent: none of it runs after the kill" {
     var loop = try testLoop();
-    defer loop.deinit();
+    defer endTestLoop(&loop);
     var killed: std.atomic.Value(bool) = .init(false);
     loop.agent_killed = &killed;
     var log: std.ArrayListUnmanaged(u8) = .empty;
@@ -3184,7 +3187,7 @@ test "a posted batch drops its rest once a task in it kills the agent: none of i
 
 test "the steps between tasks stop once one of them kills the agent: the urgent posts behind it stay for the loop's end to drop" {
     var loop = try testLoop();
-    defer loop.deinit();
+    defer endTestLoop(&loop);
     var killed: std.atomic.Value(bool) = .init(false);
     loop.agent_killed = &killed;
     var log: std.ArrayListUnmanaged(u8) = .empty;
@@ -3204,7 +3207,7 @@ test "the steps between tasks stop once one of them kills the agent: the urgent 
 
 test "a timer callback that kills the agent ends the poll: no urgent post runs at its boundary, and no other due timer fires" {
     var loop = try testLoop();
-    defer loop.deinit();
+    defer endTestLoop(&loop);
     var killed: std.atomic.Value(bool) = .init(false);
     loop.agent_killed = &killed;
     const timers = try TimerManager.init(testing.allocator);
@@ -3234,7 +3237,7 @@ test "a timer callback that kills the agent ends the poll: no urgent post runs a
 
 test "an in-parallel step or an urgent post with no task queued runs at the drain, and is work waiting until then" {
     var loop = try testLoop();
-    defer loop.deinit();
+    defer endTestLoop(&loop);
     var log: std.ArrayListUnmanaged(u8) = .empty;
     defer log.deinit(testing.allocator);
     var step: Ordered = .{ .log = &log, .name = 'P', .in_parallel = true };
@@ -3258,7 +3261,7 @@ test "the loop's end drops the in-parallel steps it still holds" {
     var urgent: Ordered = .{ .log = &log, .name = 'U' };
     {
         var loop = try testLoop();
-        defer loop.deinit();
+        defer endTestLoop(&loop);
         loop.eventLoop().queueTask(step.task(null));
         try testing.expect(loop.taskSink().postUrgent(urgent.posted()));
     }
@@ -3279,7 +3282,7 @@ fn queueAll(loop: *EventLoop, tasks: []const Task) void {
 
 test "a suspended document's tasks move to its group in order, consecutive ones included, and active ones run" {
     var loop = try testLoop();
-    defer loop.deinit();
+    defer endTestLoop(&loop);
     var log: std.ArrayListUnmanaged(u8) = .empty;
     defer log.deinit(testing.allocator);
     var cached: TestDocument = .{ .activity = .inactive };
@@ -3313,7 +3316,7 @@ test "a suspended document's tasks move to its group in order, consecutive ones 
 
 test "a task naming the suspended document's window joins its group" {
     var loop = try testLoop();
-    defer loop.deinit();
+    defer endTestLoop(&loop);
     var log: std.ArrayListUnmanaged(u8) = .empty;
     defer log.deinit(testing.allocator);
     var cached: TestDocument = .{ .activity = .inactive };
@@ -3330,7 +3333,7 @@ test "a task naming the suspended document's window joins its group" {
 
 test "an inactive task of another document, or of another generation, stays in place" {
     var loop = try testLoop();
-    defer loop.deinit();
+    defer endTestLoop(&loop);
     var log: std.ArrayListUnmanaged(u8) = .empty;
     defer log.deinit(testing.allocator);
     var cached: TestDocument = .{ .activity = .inactive };
@@ -3351,7 +3354,7 @@ test "an inactive task of another document, or of another generation, stays in p
 
 test "a resumed group's tasks run first at the next drain, ahead of the tasks queued since" {
     var loop = try testLoop();
-    defer loop.deinit();
+    defer endTestLoop(&loop);
     var log: std.ArrayListUnmanaged(u8) = .empty;
     defer log.deinit(testing.allocator);
     var cached: TestDocument = .{ .activity = .inactive };
@@ -3382,7 +3385,7 @@ test "a resumed group's tasks run first at the next drain, ahead of the tasks qu
 
 test "a document resumed by a task of the drain waits for the next drain" {
     var loop = try testLoop();
-    defer loop.deinit();
+    defer endTestLoop(&loop);
     var log: std.ArrayListUnmanaged(u8) = .empty;
     defer log.deinit(testing.allocator);
     var cached: TestDocument = .{ .activity = .inactive };
@@ -3418,7 +3421,7 @@ test "a document resumed by a task of the drain waits for the next drain" {
 
 test "suspending a document again before its group was put back keeps the group" {
     var loop = try testLoop();
-    defer loop.deinit();
+    defer endTestLoop(&loop);
     var log: std.ArrayListUnmanaged(u8) = .empty;
     defer log.deinit(testing.allocator);
     var cached: TestDocument = .{ .activity = .inactive };
@@ -3437,7 +3440,7 @@ test "suspending a document again before its group was put back keeps the group"
 
 test "discarding a suspended document drops its tasks without running them" {
     var loop = try testLoop();
-    defer loop.deinit();
+    defer endTestLoop(&loop);
     var log: std.ArrayListUnmanaged(u8) = .empty;
     defer log.deinit(testing.allocator);
     var cached: TestDocument = .{ .activity = .inactive };
@@ -3461,7 +3464,7 @@ test "the loop's end drops a suspended group's tasks" {
     var a: Ordered = .{ .log = &log, .name = 'a' };
     {
         var loop = try testLoop();
-        defer loop.deinit();
+        defer endTestLoop(&loop);
         queueAll(&loop, &.{a.task(&cached)});
         try loop.suspendDocument(&cached, 0, null, 0);
         _ = loop.drainTasks(TestDocument.classify, noCheckpoint);
@@ -3473,7 +3476,7 @@ test "the loop's end drops a suspended group's tasks" {
 
 test "an idle period starts while only waiting tasks are queued" {
     var loop = try testLoop();
-    defer loop.deinit();
+    defer endTestLoop(&loop);
     var log: std.ArrayListUnmanaged(u8) = .empty;
     defer log.deinit(testing.allocator);
     var document: TestDocument = .{ .activity = .inactive };
@@ -3502,7 +3505,7 @@ const Poster = struct {
 
 test "a task another thread posted joins the task queue at the next turn" {
     var loop = try testLoop();
-    defer loop.deinit();
+    defer endTestLoop(&loop);
     var tally: Tally = .{};
     var poster: Poster = .{ .sink = loop.taskSink().retain(), .tally = &tally };
     const thread = try std.Thread.spawn(.{}, Poster.run, .{&poster});
@@ -3526,7 +3529,7 @@ fn postNaming(loop: *EventLoop, ordered: *Ordered, document: ?*TestDocument) !vo
 
 test "a posted global task names its Window as the task's document when it is taken" {
     var loop = try testLoop();
-    defer loop.deinit();
+    defer endTestLoop(&loop);
     var log: std.ArrayListUnmanaged(u8) = .empty;
     defer log.deinit(testing.allocator);
     var document: TestDocument = .{ .activity = .inactive };
@@ -3549,7 +3552,7 @@ test "a posted global task names its Window as the task's document when it is ta
 
 test "runPosted runs a fully active posted task in its place, keeps an inactive one queued and drops a gone one" {
     var loop = try testLoop();
-    defer loop.deinit();
+    defer endTestLoop(&loop);
     var log: std.ArrayListUnmanaged(u8) = .empty;
     defer log.deinit(testing.allocator);
     var active: TestDocument = .{};
@@ -3580,7 +3583,7 @@ test "a loop that owns a running worker is not idle, and its end drops what was 
     var tally: Tally = .{};
     {
         var loop = try testLoop();
-        defer loop.deinit();
+        defer endTestLoop(&loop);
         const sink = loop.taskSink();
         sink.addSource();
         try testing.expect(loop.hasPendingWork());
@@ -3661,7 +3664,7 @@ const QueuedTree = struct {
 
 test "the deferred teardown runs between tasks: slices while nothing waits, one when a task does, down to the mark regardless" {
     var loop = try testLoop();
-    defer loop.deinit();
+    defer endTestLoop(&loop);
     var q = runtime.gc.DeferredTeardown.init(testing.allocator);
     defer q.deinit();
     loop.deferred_teardown = &q;
@@ -3703,7 +3706,7 @@ test "the deferred teardown runs between tasks: slices while nothing waits, one 
 
 test "CPU throttling clamps <= 1.0 and NaN, accumulates sub-ms debt without sleeping, and clears debt on disable" {
     var loop = try testLoop();
-    defer loop.deinit();
+    defer endTestLoop(&loop);
 
     try testing.expectEqual(@as(f64, 1.0), loop.cpuThrottlingRate());
     try testing.expectEqual(@as(i64, 0), loop.cpu_throttle_debt_ns);
