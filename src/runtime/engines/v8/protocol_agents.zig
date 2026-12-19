@@ -1878,11 +1878,29 @@ fn disarmedSteps(_: ?*anyopaque) void {}
 /// RunSingleMicrotask, `is_callback`). A realm that cannot be entered any
 /// more runs the dropped step instead: exactly one end.
 fn runRealmMicrotask(owner: ?*AgentRecord, realm: Context, host: *const engine.PromiseReactionSteps, data: ?*anyopaque) void {
-    const entered = support.enter(realm) catch {
+    // The job's realm execution context, by a handle of this run's own: the
+    // steps may end the realm (a stable-state continuation retires its
+    // document's), and the realm's own handle of its context goes with it -
+    // a scope entered through that handle would exit through a freed one.
+    // protocol_scripts.prepareToRunJob holds its own for the same reason.
+    var isolate: *ffi.Isolate = undefined;
+    const context: *ffi.Context = context: {
+        const entered = support.enter(realm) catch break :context null;
+        defer entered.leave();
+        isolate = entered.isolate;
+        break :context ffi.v8_Isolate_GetCurrentContext(entered.isolate);
+    } orelse {
         if (host.dropped) |dropped| dropped(data);
         return;
     };
-    defer entered.leave();
+    defer ffi.v8_Context_Dispose(context);
+    const handle_scope = ffi.v8_HandleScope_New(isolate) orelse {
+        if (host.dropped) |dropped| dropped(data);
+        return;
+    };
+    defer ffi.v8_HandleScope_Dispose(handle_scope);
+    ffi.v8_Context_Enter(context);
+    defer ffi.v8_Context_Exit(context);
     const prepared: ?*u32 = if (owner) |r| &r.prepared_scripts else null;
     if (prepared) |count| count.* += 1;
     defer if (prepared) |count| {

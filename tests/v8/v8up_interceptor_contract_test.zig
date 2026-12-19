@@ -160,7 +160,10 @@ fn readCounter(realm: runtime.Context, comptime name: []const u8) !i64 {
     return read.value;
 }
 
-test "Document's named interceptor is non-masking: V8 asks it only for a name the document's prototype chain lacks" {
+// Document's wrappers have no named interceptor since lane quick1 (GitHub
+// #654): every supported name is an own property, so neither a built-in, a
+// named item nor a miss reaches one.
+test "Document's wrappers have no named interceptor: built-ins, named items and misses never reach one" {
     if (@import("builtin").mode != .debug) return error.SkipZigTest;
     const page = try Page.open();
     defer page.close();
@@ -187,7 +190,7 @@ test "Document's named interceptor is non-masking: V8 asks it only for a name th
         \\check("doc.noSuchName", doc.noSuchName, undefined);
         \\failures.join("; ") || "ok"
     );
-    try testing.expectEqual(before + 2, try readCounter(page.realm, "document_named_interceptor_gets"));
+    try testing.expectEqual(before, try readCounter(page.realm, "document_named_interceptor_gets"));
 }
 
 test "a non-masking named interceptor and an indexed interceptor answer hits and pass misses on" {
