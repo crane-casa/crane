@@ -581,7 +581,8 @@ const Collector = struct {
         const kind = kindOf(data.name);
         if (kind == .audio and !dom.element_data.hasAttribute(data, "controls")) return;
         if (bounded) self.current_span = self.range.?.boundarySpan(node, false);
-        const parent: ?Frame = if (parent_index) |index| self.frames.items[index] else null;
+        // Read in place: no frame is added until the last line.
+        const parent: ?*const Frame = if (parent_index) |index| &self.frames.items[index] else null;
         var frame = Frame{ .node = node, .style = style, .next_child = node.firstChild() };
         if (bounded) {
             const inherited = if (parent != null and parentElement(node) == parent.?.node)
