@@ -107,6 +107,16 @@ pub fn keepHandedOff(isolate: *v8.Isolate, instance: *const runtime.Instance, ha
     storage.call_roots.keepHandedOff(storage.allocator, instance, handle);
 }
 
+/// The Global the call roots keep of `instance`'s wrapper since a recent
+/// hand-off of it, BORROWED until the frame that kept it returns
+/// (CallRoots.handedOff) - a callback argument or `this` converted in the
+/// main world passes it and makes no Global of its own; null with none.
+pub inline fn handedOffHandle(isolate: *v8.Isolate, instance: *const runtime.Instance) ?*v8.Value {
+    const storage = isolate_templates.getTemplateStorage(isolate) orelse return null;
+    if (storage.call_roots.recent_count == 0) return null;
+    return storage.call_roots.handedOff(instance);
+}
+
 /// engine.enterNativeFrame on V8 ([ruling wedge1-3]): a native algorithm the
 /// host runs with no binding call below it - a task and its microtask
 /// checkpoint - is a frame of the agent's call roots, so what it converts

@@ -198,6 +198,7 @@ const Arguments = struct {
         for (args) |arg| {
             self.values[self.count] = switch (arg) {
                 .instance => |instance| converted: {
+                    if (self.keptHandOff(isolate, instance)) |kept| break :converted .{ .ptr = kept, .made = false };
                     const wrapper = try support.relevantWrapper(isolate, instance);
                     self.noteHanded(isolate, instance);
                     break :converted .{ .ptr = wrapper, .made = true };
@@ -230,6 +231,15 @@ const Arguments = struct {
 
     fn slice(self: *const Arguments) []const *ffi.Value {
         return self.pointers[0..self.count];
+    }
+
+    /// The Global the call roots already keep of `instance`'s wrapper, for
+    /// an argument converted in the main world: the call passes it, BORROWED
+    /// (dom_algorithm.handedOffHandle). Null across worlds, where the
+    /// callback's world's wrapper is another object.
+    fn keptHandOff(self: *const Arguments, isolate: *ffi.Isolate, instance: *runtime.Instance) ?*ffi.Value {
+        if (self.across_worlds) return null;
+        return dom_algorithm.handedOffHandle(isolate, instance);
     }
 
     /// The argument about to be appended at `count` is `instance`'s wrapper.
@@ -318,6 +328,12 @@ const Arguments = struct {
         if (comptime T == JSValue) return self.convert(isolate, context, &.{val});
         if (self.count >= max_arguments) return error.OperationFailed;
         if (comptime T == *runtime.Instance) {
+            if (self.keptHandOff(isolate, val)) |kept| {
+                self.values[self.count] = .{ .ptr = kept, .made = false };
+                self.pointers[self.count] = kept;
+                self.count += 1;
+                return;
+            }
             const wrapper = try support.relevantWrapper(isolate, val);
             self.noteHanded(isolate, val);
             self.values[self.count] = .{ .ptr = wrapper, .made = true };
@@ -326,12 +342,17 @@ const Arguments = struct {
             return;
         }
         if (comptime T == ?*runtime.Instance) {
+            var made = true;
             const ptr = if (val) |inst| wrapped: {
+                if (self.keptHandOff(isolate, inst)) |kept| {
+                    made = false;
+                    break :wrapped kept;
+                }
                 const wrapper = try support.relevantWrapper(isolate, inst);
                 self.noteHanded(isolate, inst);
                 break :wrapped wrapper;
             } else ffi.v8_Null(isolate) orelse return error.OperationFailed;
-            self.values[self.count] = .{ .ptr = ptr, .made = true };
+            self.values[self.count] = .{ .ptr = ptr, .made = made };
             self.pointers[self.count] = ptr;
             self.count += 1;
             return;
@@ -442,11 +463,16 @@ const Receiver = struct {
                 break :blk .{ .value = @ptrCast(global), .global = global };
             },
             .value => |v| blk: {
-                const held = try support.ownGlobal(entered, v);
                 const handed: ?*runtime.Instance = switch (v) {
                     .instance => |instance| instance,
                     else => null,
                 };
+                // A `this` the call roots keep already, in the main world:
+                // passed BORROWED, as an argument's is (Arguments.keptHandOff).
+                if (handed) |instance| if (!protocol_worlds.realmMayHaveWorlds(instance.ctx)) {
+                    if (dom_algorithm.handedOffHandle(entered.isolate, instance)) |kept| break :blk .{ .value = kept };
+                };
+                const held = try support.ownGlobal(entered, v);
                 break :blk .{ .value = held, .made = held, .handed = handed, .isolate = entered.isolate };
             },
         };

@@ -128,11 +128,12 @@ pub const CallRoots = struct {
     /// converted a long sequence of platform objects gives the rest back.
     pub const kept_capacity: usize = 64;
 
-    /// How many hand-offs `keepHandedOff` remembers: a listener call hands
-    /// out its `this` (the current target, which changes along the path) and
-    /// its event, so two would do for a dispatch; four covers a callback
-    /// with a platform-object argument beside them (an observer's `this`).
-    pub const recent_len = 4;
+    /// How many hand-offs the stack remembers (`keepHandedOff`, `handedOff`):
+    /// a dispatch hands its event to every listener and each target of its
+    /// path as `this` twice (capture, bubble), so sixteen hold a path of
+    /// fifteen targets with its event - whose later listener calls then pass
+    /// the Global the stack keeps, and make none of their own.
+    pub const recent_len = 16;
 
     const Recent = struct { instance: *const anyopaque, index: usize };
 
@@ -185,13 +186,8 @@ pub const CallRoots = struct {
     /// collector then takes fails loudly in a Debug build:
     /// wrapper_cache.noteWrapperCollected).
     pub fn keepHandedOff(self: *CallRoots, allocator: std.mem.Allocator, instance: *const anyopaque, handle: *v8.Value) void {
-        for (self.recent[0..self.recent_count], 0..) |entry, i| {
-            if (entry.instance != instance) continue;
+        if (self.handedOff(instance) != null) {
             v8.v8_Value_Dispose(handle);
-            // Most recently used last: a dispatch's event, handed to every
-            // listener, stays while its path's targets come and go.
-            std.mem.copyForwards(Recent, self.recent[i .. self.recent_count - 1], self.recent[i + 1 .. self.recent_count]);
-            self.recent[self.recent_count - 1] = entry;
             return;
         }
         const index = self.handles.items.len;
@@ -205,6 +201,21 @@ pub const CallRoots = struct {
         }
         self.recent[self.recent_count] = .{ .instance = instance, .index = index };
         self.recent_count += 1;
+    }
+
+    /// The Global the stack keeps of `instance`'s wrapper since a recent
+    /// hand-off of it, BORROWED: it lives until the frame that kept it
+    /// returns, which no call made inside that frame outlives - so a later
+    /// call may pass it as its argument instead of making a Global of its
+    /// own (protocol_callbacks: a dispatch's event, from its second
+    /// listener on). Null when no recent hand-off was of `instance`. Only for
+    /// a call that converts in the main world (no isolated world active):
+    /// the Global is the relevant realm's wrapper.
+    pub fn handedOff(self: *const CallRoots, instance: *const anyopaque) ?*v8.Value {
+        for (self.recent[0..self.recent_count]) |entry| {
+            if (entry.instance == instance) return self.handles.items[entry.index];
+        }
+        return null;
     }
 
     /// The storage's end. `dispose`: release what is still kept - nothing,
