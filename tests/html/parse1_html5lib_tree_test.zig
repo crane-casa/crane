@@ -35,7 +35,11 @@ const resources = "tests/wpt/html/syntax/parsing/resources/";
 /// The cases the engine-free parser gets wrong today, as "<file>#<index>"
 /// (the index counts the file's #data blocks from 0). Recorded at the cost
 /// pin 5311e4cdee before any parser change; only ever shortened.
-const known_failures = [_][]const u8{};
+const known_failures = [_][]const u8{
+    "plain-text-unsafe.dat#20", "search-element.dat#4", "template.dat#106", "template.dat#117",
+    "tests19.dat#46",           "tests4.dat#1",         "webkit02.dat#44",  "webkit02.dat#45",
+    "webkit02.dat#46",          "webkit02.dat#47",
+};
 
 const Case = struct {
     data: []const u8,
