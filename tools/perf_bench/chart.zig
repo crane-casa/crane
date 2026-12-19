@@ -91,6 +91,8 @@ pub const value_descent = 3.0;
 const label_gap = 4.0;
 /// One row of era names above the plot.
 const era_row = 18.0;
+/// The room above the plot for a value label over its top line.
+const label_room = 18.0;
 
 /// A label's box: x0..x1 across, y0..y1 down.
 pub const Box = struct {
@@ -228,7 +230,10 @@ pub fn trendChart(gpa: Allocator, w: W, points: []const Point, t: Trend) !void {
         name_at[k] = .{ .x = x0, .row = row };
         rows = @max(rows, row + 1);
     }
-    const top_y = 8 + era_row * @as(f64, @floatFromInt(rows)) + 8;
+    // Under the eras' names, room for a value label above a point at the top of the plot (round 0's
+    // 100%), so the first point's label need not sit on the line.
+    const strip_bottom = 8 + era_row * @as(f64, @floatFromInt(rows));
+    const top_y = strip_bottom + 8 + label_room;
     const pad_b = 40.0;
     const ih = height - top_y - pad_b;
     const geo: Geo = .{ .x_first = x_first, .step = step, .n = n, .mid = (x_first + x_last) / 2, .top_y = top_y, .ih = ih, .top = s.top };
@@ -347,25 +352,31 @@ pub fn trendChart(gpa: Allocator, w: W, points: []const Point, t: Trend) !void {
             const tw = @as(f64, @floatFromInt(txt.len)) * value_char;
             const cx = geo.x(i);
             const cy = geo.y(v);
-            // Above the point, centred, then leaning right or left of it; then the same below; the
-            // first that is inside the plot, clear of the labels placed and clear of the line and its
-            // dots - and where none is clear of the line, the first clear of the other labels.
-            const offsets = [_]f64{ -12, 22 };
-            const leans = [_]f64{ -0.5, -0.12, -0.88 };
+            // Above the point, centred, then leaning right or left of it, then clear of it to the
+            // right or the left; the same below; then beside it, right or left. The first that is
+            // inside the chart, clear of the labels placed and clear of the line and its dots - and
+            // where none is clear of the line, the first clear of the other labels.
+            const Place = struct { dy: f64, lean: f64, shift: f64 };
+            const places = [_]Place{
+                .{ .dy = -12, .lean = -0.5, .shift = 0 }, .{ .dy = -12, .lean = -0.12, .shift = 0 }, .{ .dy = -12, .lean = -0.88, .shift = 0 },
+                .{ .dy = -12, .lean = 0, .shift = 7 },    .{ .dy = -12, .lean = -1, .shift = -7 },   .{ .dy = 22, .lean = -0.5, .shift = 0 },
+                .{ .dy = 22, .lean = -0.12, .shift = 0 }, .{ .dy = 22, .lean = -0.88, .shift = 0 },  .{ .dy = 22, .lean = 0, .shift = 7 },
+                .{ .dy = 22, .lean = -1, .shift = -7 },   .{ .dy = 4, .lean = 0, .shift = 9 },       .{ .dy = 4, .lean = -1, .shift = -9 },
+            };
             var chosen: ?Box = null;
             for ([_]bool{ true, false }) |strict| {
-                for (offsets) |dy| for (leans) |lean| {
+                for (places) |pl| {
                     if (chosen != null) break;
-                    const x0 = cx + tw * lean;
-                    const box: Box = .{ .x0 = x0, .y0 = cy + dy - value_ascent, .x1 = x0 + tw, .y1 = cy + dy + value_descent };
-                    if (box.x0 < pad_l or box.x1 > width - pad_r or box.y0 < top_y - 6 or box.y1 > base - 2) continue;
+                    const x0 = cx + tw * pl.lean + pl.shift;
+                    const box: Box = .{ .x0 = x0, .y0 = cy + pl.dy - value_ascent, .x1 = x0 + tw, .y1 = cy + pl.dy + value_descent };
+                    if (box.x0 < pad_l or box.x1 > width - pad_r or box.y0 < strip_bottom + 2 or box.y1 > base - 2) continue;
                     const clear = for (boxes[0..nlabels]) |b| {
                         if (b.overlaps(box, label_gap)) break false;
                     } else true;
                     if (!clear) continue;
                     if (strict and lineNear(geo, t.values, eras, box)) continue;
                     chosen = box;
-                };
+                }
                 if (chosen != null) break;
             }
             const box = chosen orelse continue;
