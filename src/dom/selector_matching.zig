@@ -266,8 +266,33 @@ const QueryHas = struct {
         const rare = engine.rare orelse return;
         rare.has_cache.evaluations += cache.evaluations;
         rare.has_cache.hits += cache.hits;
+        rare.has_cache.recent_hits += cache.recent_hits;
+        // The query's own HasCache, then each table it grew into.
+        rare.has_cache.allocations += 1 + cache.allocations;
     }
 };
+
+/// Tests (Debug): what `document`'s queries keep of their :has() results
+/// between queries - nothing, on main: each query's cache is its own.
+pub const QueryHasStats = struct {
+    /// Heap slots kept for the next query.
+    retained_slots: usize = 0,
+    /// The epoch the next query's results are stamped past.
+    epoch: u32 = 0,
+    /// The times a query's epoch wrapped and the table was zeroed.
+    wraps: usize = 0,
+};
+
+pub fn queryHasStats(document: *runtime.Instance) QueryHasStats {
+    _ = document;
+    return .{};
+}
+
+/// Tests (Debug): set the epoch `document`'s next query restarts from.
+pub fn setQueryHasEpoch(document: *runtime.Instance, epoch: u32) void {
+    _ = document;
+    _ = epoch;
+}
 
 /// The ID path of querySelector and querySelectorAll (lane perf2), after
 /// Blink's SelectorQuery (third_party/blink/renderer/core/css/
@@ -731,6 +756,11 @@ pub const HasCache = struct {
     /// evaluations the cache answered instead.
     evaluations: usize = 0,
     hits: usize = 0,
+    /// Debug builds, read by tests (tests/html/has2_query_cache_test.zig):
+    /// the heap tables this cache allocated, and the answers its most-recent
+    /// check gave without a probe.
+    allocations: usize = 0,
+    recent_hits: usize = 0,
 
     pub const inline_capacity = 16;
 
@@ -930,6 +960,7 @@ pub const HasCache = struct {
         const allocator = self.allocator orelse return error.OutOfMemory;
         const old = self.table();
         const bigger = try allocator.alloc(Slot, old.len * 4);
+        if (debug_checks) self.allocations += 1;
         // Every slot empty (a null anchor is zero bytes): one fill of bytes,
         // not a store per field.
         @memset(std.mem.sliceAsBytes(bigger), 0);
