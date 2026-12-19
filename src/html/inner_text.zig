@@ -853,6 +853,13 @@ fn mappedOffset(offset: usize, source: usize, length: usize, mapped_from: usize,
     return mapped_from + @min(offset - source, mapped_to - mapped_from);
 }
 
+/// An ASCII byte the text run copies as it is: not white space (space,
+/// tab, newline) and not a CR (a space here), so every branch of
+/// `TextResult.textRun` but the last passes it by.
+fn plainByte(byte: u8) bool {
+    return byte < 0x80 and byte != ' ' and byte != '\t' and byte != '\n' and byte != '\r';
+}
+
 fn isAsciiWhitespace(cp: u21) bool {
     return cp == ' ' or cp == '\t' or cp == '\n' or cp == '\r' or cp == 0x0C;
 }
@@ -1004,6 +1011,23 @@ const TextResult = struct {
         var index: usize = 0;
         while (index < input.len) : (index += 1) {
             var byte = input[index];
+            // A run of ASCII that is no white space and no CR (GitHub #655):
+            // what the last branch below does for each of its bytes - the
+            // pending space and breaks flushed before the first, then the
+            // bytes appended - done once for the run. It was a call of
+            // flushSpace and flushBreaks, and an append, per byte.
+            if (plainByte(byte)) {
+                var end = index + 1;
+                while (end < input.len and plainByte(input[end])) end += 1;
+                try self.flushSpace();
+                if (visible) {
+                    try self.flushBreaks();
+                    try self.bytes.appendSlice(self.allocator, input[index..end]);
+                }
+                self.line_start = false;
+                index = end - 1;
+                continue;
+            }
             if (byte >= 0x80) {
                 const length = try std.unicode.utf8ByteSequenceLength(byte);
                 if (index + length > input.len) return error.InvalidWtf8;
