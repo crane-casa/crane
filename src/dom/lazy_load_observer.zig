@@ -37,6 +37,12 @@
 //! one viewport (LazyLoadElementObserver, scrollMargin "100%"); none of the
 //! three looks at the window's load event.
 //!
+//! A target whose node document is not same origin-domain with its
+//! top-level origin is held to its document's viewport with no margin
+//! (`marginApplies`; IntersectionObserver 2.2 ignores [[rootMargin]] for a
+//! cross-origin-domain target, and "compute the intersection" step 3.1 clips
+//! a nested document to its viewport) [ruling lazy635-29].
+//!
 //! Two stated approximations of the implicit root (docs/deviations.md): the
 //! root is the target's own document's viewport, not the top-level viewport
 //! clipped through each frame as Blink, Gecko and WebKit compute it; and an
@@ -77,6 +83,7 @@ const node_holds = @import("node_holds.zig");
 const refcount = @import("refcount.zig");
 const update_the_rendering = @import("update_the_rendering.zig");
 const style_engine = @import("style/engine.zig");
+const global_settings = @import("global_settings.zig");
 
 const log = std.log.scoped(.lazy_load_observer);
 
@@ -273,8 +280,29 @@ fn intersects(document: *runtime.Instance, element: *runtime.Instance, kind: Kin
         // The viewport the renderer lays the document out in: innerWidth
         // and innerHeight (dom.layout_source's viewportSize).
         const media = @import("style/hooks.zig").mediaValues(document);
-        return withinDistance(rects, .{ .width = media.width, .height = media.height }, kind);
+        return withinDistance(rects, .{ .width = media.width, .height = media.height }, if (marginApplies(document)) kind else null);
     }
+}
+
+/// Whether the lazy load margin applies to `document`'s targets: unless
+/// `document` is not same origin-domain with its top-level origin
+/// ([ruling lazy635-29]). IntersectionObserver 2.2, [[rootMargin]]: "These
+/// offsets are only applied when handling same-origin-domain targets; for
+/// cross-origin-domain targets they are ignored"; and "compute the
+/// intersection" step 3.1 clips a nested browsing context's document to its
+/// viewport with no margin. Chrome holds a cross-site frame's lazy targets
+/// to the frame's visible part (its remote viewport intersection), as do
+/// Firefox and Safari: all three pass html/semantics/embedded-content/
+/// the-iframe-element/cross-site/iframe-loading-lazy-nested-cross-site.sub.
+/// html's "Below-viewport iframe nested in a cross-site frame loads lazily",
+/// whose target is 2000 px below a 100 px viewport. A document whose origin
+/// or top-level document cannot be read keeps the margin.
+fn marginApplies(document: *runtime.Instance) bool {
+    const top = @import("html").focus.topLevelDocumentOf(document);
+    if (top == document) return true;
+    const own = global_settings.liveGlobalOf(document.ctx) orelse return true;
+    const top_global = global_settings.liveGlobalOf(top.ctx) orelse return true;
+    return global_settings.sameOriginDomain(own, top_global);
 }
 
 /// Which lazy load scroll margin a target is held to: an iframe's (Chrome's
@@ -295,14 +323,15 @@ const media_margin: f64 = 1250;
 /// viewport of size `viewport` grown by `kind`'s margin - an
 /// IntersectionObserver entry's isIntersecting with Chrome's scroll margin
 /// and threshold (the smallest positive float: any intersection, an
-/// edge-adjacent one included). No rect, no box: never.
-pub fn withinDistance(rects: []const Rect, viewport: Size, kind: Kind) bool {
-    const vertical, const horizontal = switch (kind) {
+/// edge-adjacent one included) - or, with no kind, by none (a cross-origin
+/// document's target, `marginApplies`). No rect, no box: never.
+pub fn withinDistance(rects: []const Rect, viewport: Size, kind: ?Kind) bool {
+    const vertical: f64, const horizontal: f64 = if (kind) |k| switch (k) {
         .frame => .{ frame_margin, frame_margin },
         // Blink's LazyLoadMediaObserver: "top & bottom" the margin, "right &
         // left" half of it.
         .media => .{ media_margin, media_margin / 2 },
-    };
+    } else .{ 0, 0 };
     const left = -horizontal;
     const top = -vertical;
     const right = viewport.width + horizontal;
