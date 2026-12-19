@@ -28,8 +28,9 @@
 //!
 //! Phase 2: box generation, block and inline layout, T1 text, replaced
 //! elements and form controls, hit testing. Flex, grid, positioning, floats
-//! and tables are approximated (block.zig) until phase 3; scrolling and
-//! transforms are phase 4's.
+//! and tables are approximated (block.zig) until phase 3; the viewport
+//! scrolls (`scrollPosition`, `setScrollPosition`), element scroll
+//! containers and transforms are phase 4's (GitHub #640).
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -73,6 +74,13 @@ pub const DocumentLayout = struct {
     revision: ?platform.LayoutRevision = null,
     tree: box_tree.Tree = .{},
     frame: fragments.Frame = .{ .viewport = .{}, .quirks = .no_quirks },
+    /// The viewport's scroll position (protocol 6.9 scrollPosition and
+    /// setScrollPosition for the document): kept here, across layouts, as
+    /// Blink keeps it in the viewport's scrollable area, Gecko in the root
+    /// ScrollContainerFrame and WebKit in the LocalFrameView - the rendering
+    /// side, not the DOM's. The reads lay it into their Frame
+    /// (`readFrame`), so client rects are in viewport coordinates.
+    scroll: platform.Point = .{},
     /// The changes reported since the last layout, in order.
     reports: std.ArrayList(Report) = .empty,
     /// More were reported than an incremental layout is worth: the next is
@@ -271,12 +279,42 @@ pub const Layout = struct {
 
     pub fn layoutBox(self: *Layout, document: LayoutNode, node: LayoutNode) ?platform.BoxMetrics {
         const doc, const index = self.boxOf(document, node) orelse return null;
-        return fragments.metrics(&doc.tree, doc.frame, index);
+        return fragments.metrics(&doc.tree, readFrame(doc), index);
     }
 
     pub fn clientRects(self: *Layout, document: LayoutNode, node: LayoutNode, allocator: Allocator) platform.Error![]platform.Rect {
         const doc, const index = self.boxOf(document, node) orelse return allocator.alloc(platform.Rect, 0);
-        return fragments.clientRects(&doc.tree, doc.frame, index, allocator) catch error.OutOfMemory;
+        return fragments.clientRects(&doc.tree, readFrame(doc), index, allocator) catch error.OutOfMemory;
+    }
+
+    /// The scroll position of `node`'s scrolling box (protocol 6.9
+    /// scrollPosition): the viewport's when `node` is the document. An
+    /// element's own scrolling box does not scroll yet (GitHub #640): its
+    /// position is the origin. Lays nothing out: the position kept, which a
+    /// set clamped and a read re-clamps against the layout it reads.
+    pub fn scrollPosition(self: *Layout, document: LayoutNode, node: LayoutNode) platform.Point {
+        if (node.id != document.id) return .{};
+        const doc = self.documents.get(document.id) orelse return .{};
+        return doc.scroll;
+    }
+
+    /// CSSOM View 1 "perform a scroll" of `node`'s scrolling box to `point`
+    /// (protocol 6.9 setScrollPosition): the viewport's when `node` is the
+    /// document, clamped as "scroll an element" steps 2-3 clamp - between 0
+    /// and the scrolling area less the viewport, the viewport's overflow
+    /// running rightward and downward (horizontal-tb, ltr). Every scroll is
+    /// instant: no frame paints a smooth one. An element's own scrolling box
+    /// does not scroll yet (GitHub #640).
+    pub fn setScrollPosition(self: *Layout, document: LayoutNode, node: LayoutNode, point: platform.Point, behavior: platform.ScrollBehavior) void {
+        _ = behavior;
+        if (node.id != document.id) return;
+        // The origin needs no layout to clamp to: it is never past an end.
+        if (point.x <= 0 and point.y <= 0) {
+            if (self.documents.get(document.id)) |doc| doc.scroll = .{};
+            return;
+        }
+        const doc = self.ensure(document) orelse return;
+        doc.scroll = clampScroll(doc, point);
     }
 
     pub fn hitTest(self: *Layout, document: LayoutNode, point: platform.Point, allocator: Allocator) platform.Error![]LayoutNode {
@@ -287,7 +325,8 @@ pub const Layout = struct {
         if (doc.tree.paint_order == null) doc.tree.paint_order = hit_test.paintOrder(&doc.tree, self.allocator) catch return error.OutOfMemory;
         var hits: std.ArrayList(LayoutNode) = .empty;
         defer hits.deinit(allocator);
-        const page: platform.Point = .{ .x = point.x + doc.frame.scroll.x, .y = point.y + doc.frame.scroll.y };
+        const scroll = readFrame(doc).scroll;
+        const page: platform.Point = .{ .x = point.x + scroll.x, .y = point.y + scroll.y };
         hit_test.hit(&doc.tree, doc.tree.paint_order.?, page, allocator, &hits) catch return error.OutOfMemory;
         return hits.toOwnedSlice(allocator) catch error.OutOfMemory;
     }
@@ -296,6 +335,32 @@ pub const Layout = struct {
         return self.boxOf(document, node) != null;
     }
 };
+
+/// `doc`'s Frame for a read: its layout's, with the viewport's scroll
+/// position - clamped again to this layout, as a layout that shrank the
+/// scrolling area moves the position back (Blink's
+/// PaintLayerScrollableArea::ClampScrollOffsetAfterOverflowChange).
+fn readFrame(doc: *DocumentLayout) fragments.Frame {
+    doc.scroll = clampScroll(doc, doc.scroll);
+    var frame = doc.frame;
+    frame.scroll = doc.scroll;
+    return frame;
+}
+
+/// `point` clamped to `doc`'s viewport scrolling area (CSSOM View 1 "scroll
+/// an element" steps 2-3, rightward and downward overflow): x within 0 and
+/// the scrolling area's width less the viewport's, y the same for heights.
+/// The scrolling area is the root element box's scrollable overflow, at
+/// least the viewport (fragments.metrics' scroll_width and scroll_height,
+/// what documentElement.scrollWidth and scrollHeight read); a document with
+/// no box does not scroll.
+fn clampScroll(doc: *DocumentLayout, point: platform.Point) platform.Point {
+    if (doc.tree.root == box_tree.none) return .{};
+    const root = fragments.metrics(&doc.tree, doc.frame, doc.tree.root);
+    const max_x = @max(0, root.scroll_width - doc.frame.viewport.width);
+    const max_y = @max(0, root.scroll_height - doc.frame.viewport.height);
+    return .{ .x = std.math.clamp(point.x, 0, max_x), .y = std.math.clamp(point.y, 0, max_y) };
+}
 
 /// Build `doc`'s box tree from the source and lay it all out. `allocator`
 /// is the Browser's general allocator.
@@ -321,6 +386,14 @@ pub fn Operations(comptime layoutOf: fn (*BrowserPlatform) *Layout) type {
 
         pub fn clientRects(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, allocator: Allocator) platform.Error![]platform.Rect {
             return layoutOf(browser).clientRects(document, node, allocator);
+        }
+
+        pub fn scrollPosition(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) platform.Point {
+            return layoutOf(browser).scrollPosition(document, node);
+        }
+
+        pub fn setScrollPosition(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, point: platform.Point, behavior: platform.ScrollBehavior) void {
+            layoutOf(browser).setScrollPosition(document, node, point, behavior);
         }
 
         pub fn hitTest(browser: *BrowserPlatform, document: LayoutNode, point: platform.Point, allocator: Allocator) platform.Error![]LayoutNode {

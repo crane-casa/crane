@@ -93,6 +93,35 @@ pub fn invalidate(element: *runtime.Instance) void {
     }
 }
 
+/// The scroll position of `document`'s viewport, the renderer's (protocol
+/// 6.9 scrollPosition for the document): null with no renderer - the
+/// Window keeps its own then - and the origin for a document no Window
+/// shows. Lays nothing out.
+pub fn viewportScrollPosition(document: *runtime.Instance) ?platform.Point {
+    if (platform.capabilities.layout == .unsupported) {
+        return null;
+    } else {
+        const browser = platform_state.of(document.ctx) orelse return .{};
+        return platform.scrollPosition(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(document));
+    }
+}
+
+/// CSSOM View 1 "perform a scroll" of `document`'s viewport to (`x`, `y`)
+/// through the renderer (protocol 6.9 setScrollPosition), which clamps it to
+/// the viewport's scrolling area: the position it took, or null with no
+/// renderer (the Window keeps its own then). A document no Window shows has
+/// no viewport and stays at the origin.
+pub fn scrollViewportTo(document: *runtime.Instance, x: f64, y: f64) ?platform.Point {
+    if (platform.capabilities.layout == .unsupported) {
+        return null;
+    } else {
+        const browser = shownDocument(document) orelse return .{};
+        const id = dom.layout_source.nodeId(document);
+        platform.setScrollPosition(browser, id, id, .{ .x = x, .y = y }, .instant);
+        return platform.scrollPosition(browser, id, id);
+    }
+}
+
 /// CSSOM View 5's hit test at (`x`, `y`) of `document`'s viewport: the
 /// elements whose boxes are there, topmost first, the root element last -
 /// the renderer's answer (platform 6.9 hitTest), its ids resolved back to

@@ -2105,10 +2105,39 @@ pub fn get_innerHeight(instance: *runtime.Instance) anyerror!i32 {
 }
 
 /// Getter for scrollX
-/// Per spec: Returns the X scroll offset.
+/// CSSOM View 1: "the x-coordinate, relative to the initial containing
+/// block origin, of the left of the viewport" - the viewport's scroll
+/// position (`viewportScroll`).
 pub fn get_scrollX(instance: *runtime.Instance) anyerror!f64 {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
-    return internal.scroll_x;
+    return viewportScroll(internal)[0];
+}
+
+/// The viewport's scroll position (x, y). With a layout capability it is the
+/// renderer's (protocol 6.9 scrollPosition; html.layout_reads), which keeps
+/// it, clamped to the scrolling area, as Blink, Gecko and WebKit keep it on
+/// the rendering side; with none, the Window's own fields, as before.
+fn viewportScroll(internal: *InternalState) [2]f64 {
+    if (internal.document) |document| {
+        if (@import("html").layout_reads.viewportScrollPosition(document)) |point| return .{ point.x, point.y };
+    }
+    return .{ internal.scroll_x, internal.scroll_y };
+}
+
+/// Move the viewport's scroll position to (`x`, `y`), both finite and at
+/// least 0: through the renderer, which clamps it to the scrolling area
+/// (CSSOM View 1 window scroll() steps 7-8; "perform a scroll" of the
+/// viewport), or the Window's own fields with no layout capability. Whether
+/// the position moved - "if position is the same as the viewport's current
+/// scroll position ... abort" (step 10): no scroll event then.
+fn setViewportScroll(internal: *InternalState, x: f64, y: f64) bool {
+    const old = viewportScroll(internal);
+    if (internal.document) |document| {
+        if (@import("html").layout_reads.scrollViewportTo(document, x, y)) |point| return point.x != old[0] or point.y != old[1];
+    }
+    internal.scroll_x = x;
+    internal.scroll_y = y;
+    return x != old[0] or y != old[1];
 }
 
 /// Getter for pageXOffset - Same as scrollX
@@ -2121,7 +2150,7 @@ pub fn get_pageXOffset(instance: *runtime.Instance) anyerror!f64 {
 /// Per spec: Returns the Y scroll offset.
 pub fn get_scrollY(instance: *runtime.Instance) anyerror!f64 {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
-    return internal.scroll_y;
+    return viewportScroll(internal)[1];
 }
 
 /// Getter for pageYOffset - Same as scrollY
@@ -2958,9 +2987,10 @@ pub fn call_matchMedia(instance: *runtime.Instance, query: typedefs.CSSOMString)
 /// same for top]" - then scroll the viewport to (x, y) and return a promise
 /// that settles when the scroll completes.
 ///
-/// Stated: layout is the host's, so no scrolling area bounds the position
-/// here beyond its origin, and every scroll is instant: the promise resolves
-/// with a non-interrupted ScrollResult (dom.scroll_promises).
+/// The position is clamped to the viewport's scrolling area by the renderer
+/// (steps 7-8; with no layout capability only at its origin), and every
+/// scroll is instant: the promise resolves with a non-interrupted
+/// ScrollResult (dom.scroll_promises).
 pub fn call_scroll(instance: *runtime.Instance, options: webidl.Opt(dictionaries.ScrollToOptions)) anyerror!runtime.JSValue {
     const opts: dictionaries.ScrollToOptions = if (options.wasPassed()) options.getValue() else .{ .base = .{} };
     return scrollViewportTo(instance, opts.left, opts.top);
@@ -3001,11 +3031,13 @@ fn scrollViewportTo(instance: *runtime.Instance, left: ?f64, top: ?f64) !runtime
     // A window whose navigable has gone has no viewport: "If there is no
     // viewport, return a resolved Promise and abort the remaining steps."
     if (!internal.closed) {
-        const old_x = internal.scroll_x;
-        const old_y = internal.scroll_y;
-        if (left) |x| internal.scroll_x = @max(0, normalizeNonFinite(x));
-        if (top) |y| internal.scroll_y = @max(0, normalizeNonFinite(y));
-        if (internal.scroll_x != old_x or internal.scroll_y != old_y) {
+        // Steps 3-4: an absent member keeps the current position on its axis.
+        const current = viewportScroll(internal);
+        const x = if (left) |value| @max(0, normalizeNonFinite(value)) else current[0];
+        const y = if (top) |value| @max(0, normalizeNonFinite(value)) else current[1];
+        // Steps 7-12: clamped to the scrolling area, and no scroll when the
+        // position stays.
+        if (setViewportScroll(internal, x, y)) {
             if (internal.document) |doc| @import("dom").scroll_events.queueViewportScroll(doc);
         }
     }
@@ -3017,17 +3049,13 @@ fn scrollViewportTo(instance: *runtime.Instance, left: ?f64, top: ?f64) !runtime
 }
 
 /// dom.window_globals.perform_scroll: CSSOM View "perform a scroll" of this
-/// window's viewport to (`x`, `y`) - instant, unbounded beyond the origin,
-/// as scroll() sets it (scrollViewportTo); a window with no viewport left
-/// (closed) keeps its position.
+/// window's viewport to (`x`, `y`) - instant, clamped to the scrolling area
+/// as scroll() clamps it (`setViewportScroll`); a window with no viewport
+/// left (closed) keeps its position.
 fn performViewportScroll(window: *runtime.Instance, x: f64, y: f64) void {
     const internal = getInternal(window) orelse return;
     if (internal.closed) return;
-    const old_x = internal.scroll_x;
-    const old_y = internal.scroll_y;
-    internal.scroll_x = @max(0, normalizeNonFinite(x));
-    internal.scroll_y = @max(0, normalizeNonFinite(y));
-    if (internal.scroll_x != old_x or internal.scroll_y != old_y) {
+    if (setViewportScroll(internal, @max(0, normalizeNonFinite(x)), @max(0, normalizeNonFinite(y)))) {
         if (internal.document) |doc| @import("dom").scroll_events.queueViewportScroll(doc);
     }
 }
@@ -3239,7 +3267,8 @@ pub fn call_scrollBy__1(instance: *runtime.Instance, x: f64, y: f64) anyerror!ru
 
 fn scrollViewportBy(instance: *runtime.Instance, dx: f64, dy: f64) !runtime.JSValue {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
-    return scrollViewportTo(instance, internal.scroll_x + normalizeNonFinite(dx), internal.scroll_y + normalizeNonFinite(dy));
+    const current = viewportScroll(internal);
+    return scrollViewportTo(instance, current[0] + normalizeNonFinite(dx), current[1] + normalizeNonFinite(dy));
 }
 
 /// Operation: releaseEvents

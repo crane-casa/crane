@@ -16,6 +16,9 @@ fn viewportScrollEvents() !void {
     const page = try helper.Page.open();
     defer page.close();
     try page.run(
+        \\// A page the viewport can scroll: a scroll is clamped to the
+        \\// scrolling area, and an empty page has none to scroll through.
+        \\document.body.style.cssText = 'height: 5000px; width: 5000px';
         \\globalThis.events = [];
         \\document.addEventListener('scroll', (e) => events.push('doc:scroll:' + e.bubbles));
         \\window.addEventListener('scroll', (e) => events.push('win:scroll:' + (e.target === document)));
