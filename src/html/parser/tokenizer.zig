@@ -96,6 +96,15 @@ pub const Tokenizer = struct {
     /// with more to come (`waitingForInput`), not because of EOF.
     suspended: bool = false,
 
+    /// The tokenizer's ONE token of each kind, made new in place for each
+    /// token and lent to the tree builder until the next of its kind
+    /// (tokens.Token; lane parse1): `current_token` and the emitted token
+    /// point at these.
+    tag: TagToken,
+    comment: CommentToken,
+    doctype: DoctypeToken,
+    processing_instruction: ProcessingInstructionToken,
+
     /// Error callback.
     error_callback: ?ParseErrorCallback,
 
@@ -118,9 +127,32 @@ pub const Tokenizer = struct {
             .token_queue_head = 0,
             .reconsume = false,
             .current_char = .eof,
+            .tag = TagToken.init(allocator, false),
+            .comment = CommentToken.init(allocator),
+            .doctype = DoctypeToken.init(allocator),
+            .processing_instruction = .{ .target = .init(allocator), .data = .init(allocator) },
             .error_callback = null,
             .error_context = null,
         };
+    }
+
+    /// HTML 13.2.5 "Create a new start (or end) tag token": the tokenizer's
+    /// tag token, made new.
+    fn newTag(self: *Tokenizer, is_end_tag: bool) *const TagToken {
+        self.tag.reset(is_end_tag);
+        return &self.tag;
+    }
+
+    /// "Create a comment token": the tokenizer's comment token, made new.
+    fn newComment(self: *Tokenizer) *const CommentToken {
+        self.comment.reset();
+        return &self.comment;
+    }
+
+    /// "Create a new DOCTYPE token": the tokenizer's, made new.
+    fn newDoctype(self: *Tokenizer) *DoctypeToken {
+        self.doctype.reset();
+        return &self.doctype;
     }
 
     /// Initialize a new tokenizer with an InputStreamManager for document.write() support.
@@ -231,9 +263,10 @@ pub const Tokenizer = struct {
 
     /// Free all resources.
     pub fn deinit(self: *Tokenizer) void {
-        if (self.current_token) |*token| {
-            token.deinit();
-        }
+        self.tag.deinit();
+        self.comment.deinit();
+        self.doctype.deinit();
+        self.processing_instruction.deinit();
         self.temporary_buffer.deinit();
         if (self.last_start_tag_name) |*name| {
             name.deinit();
@@ -705,7 +738,7 @@ pub const Tokenizer = struct {
             self.state = .end_tag_open;
             return null;
         } else if (char.isAsciiAlpha()) {
-            self.current_token = Token{ .start_tag = TagToken.init(self.allocator, false) };
+            self.current_token = Token{ .start_tag = self.newTag(false) };
             self.reconsume = true;
             self.state = .tag_name;
             return null;
@@ -738,7 +771,7 @@ pub const Tokenizer = struct {
         const char = self.current_char;
 
         if (char.isAsciiAlpha()) {
-            self.current_token = Token{ .end_tag = TagToken.init(self.allocator, true) };
+            self.current_token = Token{ .end_tag = self.newTag(true) };
             self.reconsume = true;
             self.state = .tag_name;
             return null;
@@ -753,7 +786,7 @@ pub const Tokenizer = struct {
             return Token{ .character = '<' };
         } else {
             self.reportError(.invalid_first_character_of_tag_name);
-            self.current_token = Token{ .comment = CommentToken.init(self.allocator) };
+            self.current_token = Token{ .comment = self.newComment() };
             self.reconsume = true;
             self.state = .bogus_comment;
             return null;
@@ -786,9 +819,47 @@ pub const Tokenizer = struct {
             self.reportError(.eof_in_tag);
             return Token.eof;
         } else {
-            try self.appendToCurrentTagName(char.getCodepoint().?);
+            const cp = char.getCodepoint().?;
+            // "Anything else: append the current input character to the
+            // current tag token's tag name" - and the plain ones after it,
+            // which this state would append one by one (plainNameRun).
+            if (cp < 0x80) {
+                const run = self.plainNameRun(.tag_name);
+                try self.tag.tag_name.append(@intCast(cp));
+                try self.tag.tag_name.appendSlice(run);
+                return null;
+            }
+            try self.appendToCurrentTagName(cp);
             return null;
         }
+    }
+
+    /// The input bytes after the current input character that the tag name
+    /// or attribute name state would append one by one, unchanged, in its
+    /// "anything else" branch - none it would switch on (whitespace, "/",
+    /// ">", "=" and the quotes for an attribute name), lower-case, replace
+    /// (NULL) or report (control characters: "control-character-in-input-
+    /// stream"), and none a newline would normalize - consumed at once (lane
+    /// parse1: one main-loop pass a name, not one a character; the attribute
+    /// value states batch the same way, batchAppendAttributeValue). Every
+    /// state a character goes through updates the input's position and
+    /// column and forgets a preceding CR (lesson spec-compliance-a-fast-path-
+    /// that-advances-the-input-must-clear-the-state-the-slow-path-keeps.md):
+    /// so does this.
+    fn plainNameRun(self: *Tokenizer, comptime kind: enum { tag_name, attribute_name }) []const u8 {
+        const data = self.input.data;
+        const start = self.input.position;
+        var end = start;
+        while (end < data.len) : (end += 1) {
+            const byte = data[end];
+            if (byte <= 0x20 or byte >= 0x7F or (byte >= 'A' and byte <= 'Z') or byte == '/' or byte == '>') break;
+            if (kind == .attribute_name and (byte == '=' or byte == '"' or byte == '\'' or byte == '<')) break;
+        }
+        if (end == start) return &.{};
+        self.input.position = end;
+        self.input.column += @intCast(end - start);
+        self.input.last_was_cr = false;
+        return data[start..end];
     }
 
     /// §13.2.5.9 RCDATA less-than sign state
@@ -811,7 +882,7 @@ pub const Tokenizer = struct {
         const char = self.current_char;
 
         if (char.isAsciiAlpha()) {
-            self.current_token = Token{ .end_tag = TagToken.init(self.allocator, true) };
+            self.current_token = Token{ .end_tag = self.newTag(true) };
             self.reconsume = true;
             self.state = .rcdata_end_tag_name;
             return null;
@@ -883,7 +954,7 @@ pub const Tokenizer = struct {
         const char = self.current_char;
 
         if (char.isAsciiAlpha()) {
-            self.current_token = Token{ .end_tag = TagToken.init(self.allocator, true) };
+            self.current_token = Token{ .end_tag = self.newTag(true) };
             self.reconsume = true;
             self.state = .rawtext_end_tag_name;
             return null;
@@ -959,7 +1030,7 @@ pub const Tokenizer = struct {
         const char = self.current_char;
 
         if (char.isAsciiAlpha()) {
-            self.current_token = Token{ .end_tag = TagToken.init(self.allocator, true) };
+            self.current_token = Token{ .end_tag = self.newTag(true) };
             self.reconsume = true;
             self.state = .script_data_end_tag_name;
             return null;
@@ -1133,7 +1204,7 @@ pub const Tokenizer = struct {
         const char = self.current_char;
 
         if (char.isAsciiAlpha()) {
-            self.current_token = Token{ .end_tag = TagToken.init(self.allocator, true) };
+            self.current_token = Token{ .end_tag = self.newTag(true) };
             self.reconsume = true;
             self.state = .script_data_escaped_end_tag_name;
             return null;
@@ -1368,7 +1439,15 @@ pub const Tokenizer = struct {
             try self.appendToCurrentAttributeName(@intCast(char.getCodepoint().?));
             return null;
         } else {
-            try self.appendToCurrentAttributeName(char.getCodepoint().?);
+            const cp = char.getCodepoint().?;
+            // As the tag name state: the plain run after it at once.
+            if (cp < 0x80) if (self.tag.current_attribute) |*attribute| {
+                const run = self.plainNameRun(.attribute_name);
+                try attribute.name.append(@intCast(cp));
+                try attribute.name.appendSlice(run);
+                return null;
+            };
+            try self.appendToCurrentAttributeName(cp);
             return null;
         }
     }
@@ -1602,7 +1681,7 @@ pub const Tokenizer = struct {
             // Check if next char is also '-'
             if (self.peekNextChar().is('-')) {
                 _ = self.consumeNextChar(); // Consume the second '-'
-                self.current_token = Token{ .comment = CommentToken.init(self.allocator) };
+                self.current_token = Token{ .comment = self.newComment() };
                 self.state = .comment_start;
                 return null;
             }
@@ -1637,7 +1716,7 @@ pub const Tokenizer = struct {
                 // Create a comment token whose data is the "[CDATA[" string.
                 // Switch to the bogus comment state."
                 self.reportError(.cdata_in_html_content);
-                self.current_token = Token{ .comment = CommentToken.init(self.allocator) };
+                self.current_token = Token{ .comment = self.newComment() };
                 // Append "[CDATA[" to comment
                 for ("[CDATA[") |c| {
                     try self.appendToCurrentCommentData(c);
@@ -1649,7 +1728,7 @@ pub const Tokenizer = struct {
 
         // Anything else: parse error, bogus comment
         self.reportError(.incorrectly_opened_comment);
-        self.current_token = Token{ .comment = CommentToken.init(self.allocator) };
+        self.current_token = Token{ .comment = self.newComment() };
         self.state = .bogus_comment;
         // Don't consume - reconsume current char
         self.reconsume = true;
@@ -1875,7 +1954,7 @@ pub const Tokenizer = struct {
             return null;
         } else if (char.isEof()) {
             self.reportError(.eof_in_doctype);
-            var doctype = DoctypeToken.init(self.allocator);
+            const doctype = self.newDoctype();
             doctype.force_quirks = true;
             try self.token_queue.append(Token.eof);
             return Token{ .doctype = doctype };
@@ -1895,7 +1974,7 @@ pub const Tokenizer = struct {
             // Ignore
             return null;
         } else if (char.isAsciiUpperAlpha()) {
-            var doctype = DoctypeToken.init(self.allocator);
+            const doctype = self.newDoctype();
             const lower: u8 = @intCast(char.getCodepoint().? + 0x20);
             try doctype.appendToName(lower);
             self.current_token = Token{ .doctype = doctype };
@@ -1903,25 +1982,25 @@ pub const Tokenizer = struct {
             return null;
         } else if (char.is(0x00)) {
             self.reportError(.unexpected_null_character);
-            var doctype = DoctypeToken.init(self.allocator);
+            const doctype = self.newDoctype();
             try doctype.appendCodepointToName(0xFFFD);
             self.current_token = Token{ .doctype = doctype };
             self.state = .doctype_name;
             return null;
         } else if (char.is('>')) {
             self.reportError(.missing_doctype_name);
-            var doctype = DoctypeToken.init(self.allocator);
+            const doctype = self.newDoctype();
             doctype.force_quirks = true;
             self.state = .data;
             return Token{ .doctype = doctype };
         } else if (char.isEof()) {
             self.reportError(.eof_in_doctype);
-            var doctype = DoctypeToken.init(self.allocator);
+            const doctype = self.newDoctype();
             doctype.force_quirks = true;
             try self.token_queue.append(Token.eof);
             return Token{ .doctype = doctype };
         } else {
-            var doctype = DoctypeToken.init(self.allocator);
+            const doctype = self.newDoctype();
             const cp = char.getCodepoint().?;
             if (cp <= 0xFF) {
                 try doctype.appendToName(@intCast(cp));
@@ -2495,7 +2574,8 @@ pub const Tokenizer = struct {
                 // "Otherwise: Create a processing instruction token whose
                 // target is target and data is the empty string. Reconsume in
                 // the after processing instruction target state."
-                self.current_token = Token{ .processing_instruction = try ProcessingInstructionToken.init(self.allocator, target) };
+                try self.processing_instruction.reset(target);
+                self.current_token = Token{ .processing_instruction = &self.processing_instruction };
                 self.reconsume = true;
                 self.state = .after_processing_instruction_target;
                 return null;
@@ -2578,7 +2658,6 @@ pub const Tokenizer = struct {
     /// ("Such processing instructions are ignored").
     fn eofInProcessingInstruction(self: *Tokenizer) Token {
         self.reportError(.eof_in_processing_instruction);
-        if (self.current_token) |*token| token.deinit();
         self.current_token = null;
         return Token.eof;
     }
@@ -2587,16 +2666,15 @@ pub const Tokenizer = struct {
     /// whose data is "?" followed by the code points in the temporary buffer.
     /// The bogus comment state, which the caller reconsumes in, continues it.
     fn convertTemporaryBufferToComment(self: *Tokenizer) !void {
-        var comment = CommentToken.init(self.allocator);
-        errdefer comment.deinit();
-        try comment.appendToData('?');
-        for (self.temporary_buffer.toSlice()) |byte| try comment.appendToData(byte);
-        self.current_token = Token{ .comment = comment };
+        self.comment.reset();
+        try self.comment.data.append('?');
+        try self.comment.data.appendSlice(self.temporary_buffer.toSlice());
+        self.current_token = Token{ .comment = &self.comment };
     }
 
     fn appendToCurrentProcessingInstructionData(self: *Tokenizer, cp: u21) !void {
-        if (self.current_token) |*token| switch (token.*) {
-            .processing_instruction => |*pi| try pi.appendCodepointToData(cp),
+        if (self.current_token) |token| switch (token) {
+            .processing_instruction => try self.processing_instruction.appendCodepointToData(cp),
             else => {},
         };
     }
@@ -2960,7 +3038,7 @@ pub const Tokenizer = struct {
         if (self.last_start_tag_name) |last_name| {
             if (self.current_token) |*token| {
                 const tag = switch (token.*) {
-                    .end_tag => |*t| t,
+                    .end_tag => &self.tag,
                     else => return false,
                 };
                 return std.mem.eql(u8, tag.getTagName(), last_name.toSlice());
@@ -3005,8 +3083,7 @@ pub const Tokenizer = struct {
     fn appendToCurrentTagName(self: *Tokenizer, cp: u21) !void {
         if (self.current_token) |*token| {
             const tag = switch (token.*) {
-                .start_tag => |*t| t,
-                .end_tag => |*t| t,
+                .start_tag, .end_tag => &self.tag,
                 else => return,
             };
             try tag.appendCodepointToTagName(cp);
@@ -3017,8 +3094,7 @@ pub const Tokenizer = struct {
     fn startNewAttribute(self: *Tokenizer) !void {
         if (self.current_token) |*token| {
             const tag = switch (token.*) {
-                .start_tag => |*t| t,
-                .end_tag => |*t| t,
+                .start_tag, .end_tag => &self.tag,
                 else => return,
             };
             try tag.startNewAttribute();
@@ -3029,8 +3105,7 @@ pub const Tokenizer = struct {
     fn appendToCurrentAttributeName(self: *Tokenizer, cp: u21) !void {
         if (self.current_token) |*token| {
             const tag = switch (token.*) {
-                .start_tag => |*t| t,
-                .end_tag => |*t| t,
+                .start_tag, .end_tag => &self.tag,
                 else => return,
             };
             try tag.appendCodepointToAttributeName(cp);
@@ -3041,8 +3116,7 @@ pub const Tokenizer = struct {
     fn appendToCurrentAttributeValue(self: *Tokenizer, cp: u21) !void {
         if (self.current_token) |*token| {
             const tag = switch (token.*) {
-                .start_tag => |*t| t,
-                .end_tag => |*t| t,
+                .start_tag, .end_tag => &self.tag,
                 else => return,
             };
             try tag.appendCodepointToAttributeValue(cp);
@@ -3053,8 +3127,7 @@ pub const Tokenizer = struct {
     fn appendSliceToCurrentAttributeValue(self: *Tokenizer, slice: []const u8) !void {
         if (self.current_token) |*token| {
             const tag = switch (token.*) {
-                .start_tag => |*t| t,
-                .end_tag => |*t| t,
+                .start_tag, .end_tag => &self.tag,
                 else => return,
             };
             try tag.appendSliceToAttributeValue(slice);
@@ -3108,8 +3181,7 @@ pub const Tokenizer = struct {
         // Append current char + batch slice in one go
         if (self.current_token) |*token| {
             const tag = switch (token.*) {
-                .start_tag => |*t| t,
-                .end_tag => |*t| t,
+                .start_tag, .end_tag => &self.tag,
                 else => return .{ .consumed = 0 },
             };
 
@@ -3139,8 +3211,7 @@ pub const Tokenizer = struct {
     fn setSelfClosingFlag(self: *Tokenizer) void {
         if (self.current_token) |*token| {
             const tag = switch (token.*) {
-                .start_tag => |*t| t,
-                .end_tag => |*t| t,
+                .start_tag, .end_tag => &self.tag,
                 else => return,
             };
             tag.self_closing = true;
@@ -3149,30 +3220,25 @@ pub const Tokenizer = struct {
 
     /// Emit current tag token.
     fn emitCurrentTag(self: *Tokenizer) !Token {
-        if (self.current_token) |*token| {
+        if (self.current_token) |token| {
             // Finish any pending attribute
-            switch (token.*) {
-                .start_tag => |*t| {
-                    try t.finishCurrentAttribute();
-                    // Save start tag name
+            switch (token) {
+                .start_tag => {
+                    try self.tag.finishCurrentAttribute();
+                    // The last start tag's name, for "an appropriate end tag
+                    // token": one buffer, reused.
                     if (self.last_start_tag_name) |*name| {
-                        name.deinit();
+                        name.clear();
+                    } else {
+                        self.last_start_tag_name = infra.List(u8).init(self.allocator);
                     }
-                    self.last_start_tag_name = infra.List(u8).init(self.allocator);
-                    const slice = t.tag_name.toSlice();
-                    for (slice) |c| {
-                        try self.last_start_tag_name.?.append(c);
-                    }
+                    try self.last_start_tag_name.?.appendSlice(self.tag.tag_name.toSlice());
                 },
-                .end_tag => |*t| {
-                    try t.finishCurrentAttribute();
-                },
+                .end_tag => try self.tag.finishCurrentAttribute(),
                 else => {},
             }
-
-            const result = token.*;
             self.current_token = null;
-            return result;
+            return token;
         }
         return Token.eof;
     }
@@ -3181,8 +3247,8 @@ pub const Tokenizer = struct {
     fn appendToCurrentCommentData(self: *Tokenizer, cp: u21) !void {
         if (self.current_token) |*token| {
             switch (token.*) {
-                .comment => |*c| {
-                    try c.appendCodepointToData(cp);
+                .comment => {
+                    try self.comment.appendCodepointToData(cp);
                 },
                 else => {},
             }
@@ -3202,7 +3268,7 @@ pub const Tokenizer = struct {
     fn appendToCurrentDoctypeName(self: *Tokenizer, char: u8) !void {
         if (self.current_token) |*token| {
             switch (token.*) {
-                .doctype => |*d| try d.appendToName(char),
+                .doctype => try self.doctype.appendToName(char),
                 else => {},
             }
         }
@@ -3212,7 +3278,7 @@ pub const Tokenizer = struct {
     fn appendCodepointToCurrentDoctypeName(self: *Tokenizer, codepoint: u21) !void {
         if (self.current_token) |*token| {
             switch (token.*) {
-                .doctype => |*d| try d.appendCodepointToName(codepoint),
+                .doctype => try self.doctype.appendCodepointToName(codepoint),
                 else => {},
             }
         }
@@ -3222,7 +3288,7 @@ pub const Tokenizer = struct {
     fn setDoctypeForceQuirks(self: *Tokenizer) void {
         if (self.current_token) |*token| {
             switch (token.*) {
-                .doctype => |*d| d.force_quirks = true,
+                .doctype => self.doctype.force_quirks = true,
                 else => {},
             }
         }
@@ -3232,7 +3298,7 @@ pub const Tokenizer = struct {
     fn startDoctypePublicIdentifier(self: *Tokenizer) void {
         if (self.current_token) |*token| {
             switch (token.*) {
-                .doctype => |*d| d.startPublicIdentifier(),
+                .doctype => self.doctype.startPublicIdentifier(),
                 else => {},
             }
         }
@@ -3242,7 +3308,7 @@ pub const Tokenizer = struct {
     fn appendToCurrentDoctypePublicIdentifier(self: *Tokenizer, char: u8) !void {
         if (self.current_token) |*token| {
             switch (token.*) {
-                .doctype => |*d| try d.appendToPublicIdentifier(char),
+                .doctype => try self.doctype.appendToPublicIdentifier(char),
                 else => {},
             }
         }
@@ -3252,7 +3318,7 @@ pub const Tokenizer = struct {
     fn appendCodepointToCurrentDoctypePublicIdentifier(self: *Tokenizer, codepoint: u21) !void {
         if (self.current_token) |*token| {
             switch (token.*) {
-                .doctype => |*d| try d.appendCodepointToPublicIdentifier(codepoint),
+                .doctype => try self.doctype.appendCodepointToPublicIdentifier(codepoint),
                 else => {},
             }
         }
@@ -3262,7 +3328,7 @@ pub const Tokenizer = struct {
     fn startDoctypeSystemIdentifier(self: *Tokenizer) void {
         if (self.current_token) |*token| {
             switch (token.*) {
-                .doctype => |*d| d.startSystemIdentifier(),
+                .doctype => self.doctype.startSystemIdentifier(),
                 else => {},
             }
         }
@@ -3272,7 +3338,7 @@ pub const Tokenizer = struct {
     fn appendToCurrentDoctypeSystemIdentifier(self: *Tokenizer, char: u8) !void {
         if (self.current_token) |*token| {
             switch (token.*) {
-                .doctype => |*d| try d.appendToSystemIdentifier(char),
+                .doctype => try self.doctype.appendToSystemIdentifier(char),
                 else => {},
             }
         }
@@ -3282,7 +3348,7 @@ pub const Tokenizer = struct {
     fn appendCodepointToCurrentDoctypeSystemIdentifier(self: *Tokenizer, codepoint: u21) !void {
         if (self.current_token) |*token| {
             switch (token.*) {
-                .doctype => |*d| try d.appendCodepointToSystemIdentifier(codepoint),
+                .doctype => try self.doctype.appendCodepointToSystemIdentifier(codepoint),
                 else => {},
             }
         }
@@ -3295,6 +3361,6 @@ pub const Tokenizer = struct {
             return token;
         }
         // Return empty doctype if none
-        return Token{ .doctype = DoctypeToken.init(self.allocator) };
+        return Token{ .doctype = self.newDoctype() };
     }
 };

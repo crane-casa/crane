@@ -72,6 +72,16 @@ pub const SmallString = struct {
         };
     }
 
+    /// Empty the string and keep its storage: a heap buffer stays for the
+    /// next value (the tokenizer reuses one token per kind, lane parse1).
+    pub fn clear(self: *SmallString) void {
+        if (self.is_heap) {
+            self.storage.heap_data.len = 0;
+        } else {
+            self.storage.inline_data.len = 0;
+        }
+    }
+
     /// Free heap memory if allocated.
     pub fn deinit(self: *SmallString) void {
         if (self.is_heap) {
@@ -332,6 +342,17 @@ pub const DoctypeToken = struct {
         if (self.system_identifier) |*s| s.deinit();
     }
 
+    /// Make this a new DOCTYPE token (HTML 13.2.5: name, public and system
+    /// identifiers missing, force-quirks off), in place: the tokenizer keeps
+    /// one and lends it to the tree builder until it makes the next.
+    pub fn reset(self: *DoctypeToken) void {
+        self.deinit();
+        self.name = null;
+        self.public_identifier = null;
+        self.system_identifier = null;
+        self.force_quirks = false;
+    }
+
     /// Start the name buffer.
     pub fn startName(self: *DoctypeToken) void {
         if (self.name == null) {
@@ -523,6 +544,30 @@ pub const TagToken = struct {
         if (self.current_attribute) |*attr| {
             attr.deinit();
         }
+    }
+
+    /// Make this a new, empty start or end tag token (HTML 13.2.5: "Create a
+    /// new start tag token ... its attributes list must be empty"), in place,
+    /// keeping the buffers it has grown. The tokenizer keeps ONE tag token and
+    /// lends it to the tree builder until it starts the next tag, as Blink's
+    /// HTMLTokenizer fills one HTMLToken (html_tokenizer.cc NextToken) - so no
+    /// token is copied between the tokenizer and the tree builder.
+    pub fn reset(self: *TagToken, is_end_tag: bool) void {
+        self.tag_name.clear();
+        for (self.attributes.toSliceMut()) |*attr| attr.deinit();
+        self.attributes.clear();
+        if (self.attribute_names) |*names| {
+            var keys = names.keyIterator();
+            while (keys.next()) |key| self.allocator.free(key.*);
+            names.deinit(self.allocator);
+            self.attribute_names = null;
+        }
+        if (self.current_attribute) |*attr| attr.deinit();
+        self.current_attribute = null;
+        self.is_end_tag = is_end_tag;
+        self.self_closing = false;
+        self.self_closing_acknowledged = false;
+        self.had_duplicate_attribute = false;
     }
 
     /// Get the tag name as a string slice.
@@ -727,6 +772,12 @@ pub const CommentToken = struct {
         self.data.deinit();
     }
 
+    /// Make this a new comment token with empty data, in place (the
+    /// tokenizer's one comment token; see TagToken.reset).
+    pub fn reset(self: *CommentToken) void {
+        self.data.clear();
+    }
+
     /// Append a character to the data.
     pub fn appendToData(self: *CommentToken, char: u8) !void {
         try self.data.append(char);
@@ -777,6 +828,15 @@ pub const ProcessingInstructionToken = struct {
         self.data.deinit();
     }
 
+    /// Make this a new processing instruction token whose target is `target`
+    /// and whose data is empty, in place (the tokenizer's one; see
+    /// TagToken.reset).
+    pub fn reset(self: *ProcessingInstructionToken, target: []const u8) !void {
+        self.target.clear();
+        self.data.clear();
+        try self.target.appendSlice(target);
+    }
+
     /// Append a Unicode codepoint to the data (UTF-8 encoded).
     pub fn appendCodepointToData(self: *ProcessingInstructionToken, codepoint: u21) !void {
         var buf: [4]u8 = undefined;
@@ -798,20 +858,34 @@ pub const ProcessingInstructionToken = struct {
 
 /// A token emitted by the tokenizer.
 pub const Token = union(enum) {
+    // A token is a small value (lane parse1, GitHub #651): its DOCTYPE, tag,
+    // comment and processing instruction are the TOKENIZER's, lent to the
+    // tree builder until the tokenizer makes the next token of that kind.
+    // The tokenizer returned each one by value before - a union about 720
+    // bytes long, copied through four or five returns per token: memcpy was
+    // 4.1-5.5 M of the 25 M instructions an innerHTML of a 100-item list cost
+    // (wpt-results/lanes/parse1/measure/). Blink's tokenizer fills one
+    // reusable HTMLToken the tree builder reads (html_tokenizer.cc
+    // HTMLTokenizer::NextToken); Gecko's calls the tree builder's startTag
+    // with its attribute holder (nsHtml5Tokenizer.cpp emitCurrentTagToken).
+    // A consumer that keeps a payload past its next request copies it (the
+    // list of active formatting elements does: TreeBuilder
+    // copyFormattingToken).
+
     /// DOCTYPE token.
-    doctype: DoctypeToken,
+    doctype: *const DoctypeToken,
 
     /// Start tag token.
-    start_tag: TagToken,
+    start_tag: *const TagToken,
 
     /// End tag token.
-    end_tag: TagToken,
+    end_tag: *const TagToken,
 
     /// Comment token.
-    comment: CommentToken,
+    comment: *const CommentToken,
 
     /// Processing instruction token.
-    processing_instruction: ProcessingInstructionToken,
+    processing_instruction: *const ProcessingInstructionToken,
 
     /// Character token.
     character: u21,
@@ -825,15 +899,11 @@ pub const Token = union(enum) {
     /// End-of-file token.
     eof,
 
-    /// Free resources associated with this token.
+    /// Nothing to free: every payload is the tokenizer's (above), a character
+    /// or a span of the input. Kept so that a consumer's `defer
+    /// token.deinit()` stays correct whatever the token holds.
     pub fn deinit(self: *Token) void {
-        switch (self.*) {
-            .doctype => |*d| d.deinit(),
-            .start_tag, .end_tag => |*t| t.deinit(),
-            .comment => |*c| c.deinit(),
-            .processing_instruction => |*p| p.deinit(),
-            .character, .eof, .text_run => {},
-        }
+        _ = self;
     }
 };
 

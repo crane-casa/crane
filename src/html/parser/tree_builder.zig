@@ -27,6 +27,7 @@ const dom = @import("dom");
 
 const Token = @import("tokens.zig").Token;
 const TagToken = @import("tokens.zig").TagToken;
+const TokenAttribute = @import("tokens.zig").Attribute;
 const DoctypeToken = @import("tokens.zig").DoctypeToken;
 const CommentToken = @import("tokens.zig").CommentToken;
 const ProcessingInstructionToken = @import("tokens.zig").ProcessingInstructionToken;
@@ -190,7 +191,7 @@ pub const DeclarativeShadow = struct {
 
     /// Steps 7.4-7.9 from the start tag; null when its shadowrootmode is in
     /// the None state (absent, or not "open" or "closed").
-    pub fn fromToken(tag: TagToken) ?DeclarativeShadow {
+    pub fn fromToken(tag: *const TagToken) ?DeclarativeShadow {
         return fromTokenSanitized(tag, null);
     }
 
@@ -199,7 +200,7 @@ pub const DeclarativeShadow = struct {
     /// tag, step 14 reads the created element's attributes, which "create an
     /// element for a token" step 12 sanitized - a removed shadowrootmode
     /// leaves an ordinary template.
-    pub fn fromTokenSanitized(tag: TagToken, sanitizer: ?ParserSanitizer) ?DeclarativeShadow {
+    pub fn fromTokenSanitized(tag: *const TagToken, sanitizer: ?ParserSanitizer) ?DeclarativeShadow {
         var request: DeclarativeShadow = .{ .mode = .open, .template = undefined, .host = undefined };
         var has_mode = false;
         for (tag.attributes.toSlice()) |attribute| {
@@ -1652,7 +1653,7 @@ pub const TreeBuilder = struct {
     }
 
     /// Check if font tag has breakout attributes (color, face, size).
-    pub fn hasFontBreakoutAttribute(tag: TagToken) bool {
+    pub fn hasFontBreakoutAttribute(tag: *const TagToken) bool {
         const attrs = tag.attributes.toSlice();
         for (attrs) |attr| {
             const attr_name = attr.getName();
@@ -1832,7 +1833,7 @@ pub const TreeBuilder = struct {
     /// foreign attributes for both.
     ///
     /// Spec: https://html.spec.whatwg.org/multipage/parsing.html#insert-a-foreign-element
-    fn insertForeignElement(self: *TreeBuilder, tag: TagToken, namespace: Namespace) !*TreeNode {
+    fn insertForeignElement(self: *TreeBuilder, tag: *const TagToken, namespace: Namespace) !*TreeNode {
         const element = try createForeignElement(self.allocator, tag, namespace);
         // "Create an element for the token" step 12: with a parser sanitizer
         // configuration, the attributes it does not allow are not appended.
@@ -1855,7 +1856,7 @@ pub const TreeBuilder = struct {
     /// "Create an element for the token" for a foreign element: the adjusted
     /// tag name, and the token's attributes adjusted and appended. Owned by
     /// the caller until inserted.
-    fn createForeignElement(allocator: Allocator, tag: TagToken, namespace: Namespace) !*TreeNode {
+    fn createForeignElement(allocator: Allocator, tag: *const TagToken, namespace: Namespace) !*TreeNode {
         const name = tag.getTagName();
         const element_name = if (namespace == .svg) adjustSvgTagName(name) else name;
         const element = try TreeNode.initElement(allocator, element_name, namespace);
@@ -1987,7 +1988,7 @@ pub const TreeBuilder = struct {
         }
     }
 
-    fn handleInitialDoctype(self: *TreeBuilder, doctype: DoctypeToken) !void {
+    fn handleInitialDoctype(self: *TreeBuilder, doctype: *const DoctypeToken) !void {
         const name = doctype.getName();
         const public_id = doctype.getPublicIdentifier();
         const system_id = doctype.getSystemIdentifier();
@@ -2342,7 +2343,7 @@ pub const TreeBuilder = struct {
         self.insertion_mode = .after_head;
     }
 
-    fn handleScriptStartTag(self: *TreeBuilder, tag: TagToken) !void {
+    fn handleScriptStartTag(self: *TreeBuilder, tag: *const TagToken) !void {
         // Insert script element
         _ = try self.insertHtmlElement(tag);
         self.tokenizer.state = .script_data;
@@ -2368,7 +2369,7 @@ pub const TreeBuilder = struct {
     }
 
     /// "In head", a start tag whose tag name is "template".
-    fn handleTemplateStartTag(self: *TreeBuilder, tag: TagToken) !void {
+    fn handleTemplateStartTag(self: *TreeBuilder, tag: *const TagToken) !void {
         // Steps 11-13: a template the parser's sanitizer configuration
         // removes or replaces with its children is created and pushed, and
         // never inserted - it has no children, its contents being its
@@ -2465,7 +2466,7 @@ pub const TreeBuilder = struct {
     /// specifies it ("prepare content patching"); Chrome 155 passes 402/511
     /// of html/semantics/scripting-1/the-template-element/template-for/,
     /// Firefox and Safari 17/519.
-    fn insertPatchingTemplate(self: *TreeBuilder, tag: TagToken) !void {
+    fn insertPatchingTemplate(self: *TreeBuilder, tag: *const TagToken) !void {
         // Steps 2-5.
         try self.active_formatting_elements.append(.marker);
         self.frameset_ok = false;
@@ -2758,7 +2759,7 @@ pub const TreeBuilder = struct {
 
     /// Step 9 (and 7.1): insert an HTML element for the template start tag,
     /// then steps 2-5.
-    fn insertTemplate(self: *TreeBuilder, tag: TagToken) !void {
+    fn insertTemplate(self: *TreeBuilder, tag: *const TagToken) !void {
         _ = try self.insertHtmlElement(tag);
         try self.active_formatting_elements.append(.marker);
         self.frameset_ok = false;
@@ -2768,7 +2769,7 @@ pub const TreeBuilder = struct {
 
     /// "Insert an HTML element" for `tag` at `location`, computed before
     /// steps 2-5 ran (they change nothing it depends on).
-    fn insertHtmlElementAt(self: *TreeBuilder, tag: TagToken, location: InsertionLocation) !void {
+    fn insertHtmlElementAt(self: *TreeBuilder, tag: *const TagToken, location: InsertionLocation) !void {
         const element = try self.createElementForToken(tag, .html, location);
         // Pushed next: it counts itself in the depth bound (Blink
         // InsertHTMLTemplateElement pushes, then attaches).
@@ -3072,7 +3073,7 @@ pub const TreeBuilder = struct {
         }
     }
 
-    fn handleInBodyStartTag(self: *TreeBuilder, tag: TagToken) !void {
+    fn handleInBodyStartTag(self: *TreeBuilder, tag: *const TagToken) !void {
         const name = tag.getTagName();
 
         // In-body start tags caption/col/colgroup/frame/head/tbody/td/tfoot/
@@ -3338,7 +3339,7 @@ pub const TreeBuilder = struct {
             self.reportError(.invalid_first_character_of_tag_name);
             var img = try self.renamedToken(tag, "img");
             defer img.deinit();
-            try self.processToken(.{ .start_tag = img });
+            try self.processToken(.{ .start_tag = &img });
         } else if (std.mem.eql(u8, name, "xmp")) {
             // "In body", a start tag whose tag name is "xmp".
             try self.closePElementIfInButtonScope();
@@ -3434,7 +3435,7 @@ pub const TreeBuilder = struct {
         }
     }
 
-    fn handleInBodyEndTag(self: *TreeBuilder, tag: TagToken) !void {
+    fn handleInBodyEndTag(self: *TreeBuilder, tag: *const TagToken) !void {
         const name = tag.getTagName();
 
         if (std.mem.eql(u8, name, "template")) {
@@ -3445,8 +3446,8 @@ pub const TreeBuilder = struct {
             self.reportError(.invalid_first_character_of_tag_name);
             var start = TagToken.init(self.allocator, false);
             defer start.deinit();
-            for ("br") |byte| try start.appendToTagName(byte);
-            try self.handleInBodyStartTag(start);
+            try start.tag_name.appendSlice("br");
+            try self.handleInBodyStartTag(&start);
         } else if (std.mem.eql(u8, name, "form")) {
             if (!self.parsingTemplateContents()) {
                 // "In body", form end tag, steps 1–6. Remove only the form
@@ -4932,7 +4933,7 @@ pub const TreeBuilder = struct {
     // =========================================================================
 
     /// Create element for token.
-    fn createElementForToken(self: *TreeBuilder, tag: TagToken, namespace: Namespace, intended: InsertionLocation) !*TreeNode {
+    fn createElementForToken(self: *TreeBuilder, tag: *const TagToken, namespace: Namespace, intended: InsertionLocation) !*TreeNode {
         const name = tag.getTagName();
         const element = try TreeNode.initElement(self.allocator, name, namespace);
         errdefer element.deinit();
@@ -4982,7 +4983,7 @@ pub const TreeBuilder = struct {
     }
 
     /// Insert HTML element for token.
-    fn insertHtmlElement(self: *TreeBuilder, tag: TagToken) !*TreeNode {
+    fn insertHtmlElement(self: *TreeBuilder, tag: *const TagToken) !*TreeNode {
         const element = try self.createElementForToken(tag, .html, self.appropriateLocation(null));
         try self.insertAtAppropriatePlace(element);
         try self.pushOpenElement(element);
@@ -4995,7 +4996,7 @@ pub const TreeBuilder = struct {
     /// attaches a void element without pushing it
     /// (HTMLConstructionSite::InsertSelfClosingHTMLElementDestroyingToken), so
     /// its Attach counts the open elements without it (`depthBounded`).
-    fn insertVoidHtmlElement(self: *TreeBuilder, tag: TagToken) !void {
+    fn insertVoidHtmlElement(self: *TreeBuilder, tag: *const TagToken) !void {
         const element = try self.createElementForToken(tag, .html, self.appropriateLocation(null));
         try self.insertElementAt(self.boundedLocation(false), element);
         try self.pushOpenElement(element);
@@ -5298,14 +5299,14 @@ pub const TreeBuilder = struct {
     }
 
     /// Insert a comment.
-    fn insertComment(self: *TreeBuilder, comment: CommentToken) !void {
+    fn insertComment(self: *TreeBuilder, comment: *const CommentToken) !void {
         try self.insertCommentIn(self.currentNode() orelse self.document, comment);
     }
 
     /// "Insert a comment" as the last child of `parent` - the document, the
     /// html element, or the current node - telling the DOM adapter, which
     /// otherwise never hears of a comment outside the html element.
-    fn insertCommentIn(self: *TreeBuilder, parent: *TreeNode, comment: CommentToken) !void {
+    fn insertCommentIn(self: *TreeBuilder, parent: *TreeNode, comment: *const CommentToken) !void {
         // Step 1: a parser sanitizer configuration that does not allow
         // comments drops it - the text on either side then coalesces.
         if (self.parser_sanitizer) |sanitizer| if (!sanitizer.allows_comments(sanitizer.context)) return;
@@ -5330,7 +5331,7 @@ pub const TreeBuilder = struct {
 
     /// "Insert a processing instruction" with no insertion location: at the
     /// current node, as "insert a comment" does.
-    fn insertProcessingInstruction(self: *TreeBuilder, pi: ProcessingInstructionToken) !void {
+    fn insertProcessingInstruction(self: *TreeBuilder, pi: *const ProcessingInstructionToken) !void {
         try self.insertProcessingInstructionIn(self.currentNode() orelse self.document, pi);
     }
 
@@ -5343,7 +5344,7 @@ pub const TreeBuilder = struct {
     /// processing instruction node" given targetParent's node document) is
     /// the DOM adapter's, which it does through Document's
     /// createProcessingInstruction; step 5 is the append.
-    fn insertProcessingInstructionIn(self: *TreeBuilder, parent: *TreeNode, pi: ProcessingInstructionToken) !void {
+    fn insertProcessingInstructionIn(self: *TreeBuilder, parent: *TreeNode, pi: *const ProcessingInstructionToken) !void {
         // Step 2: a target the parser sanitizer configuration does not allow.
         if (self.parser_sanitizer) |sanitizer| if (!sanitizer.allows_processing_instruction(sanitizer.context, pi.getTarget())) return;
         const node = try TreeNode.initProcessingInstruction(self.allocator, pi.getTarget(), pi.getData());
@@ -5363,7 +5364,7 @@ pub const TreeBuilder = struct {
     }
 
     /// Generic raw text element parsing algorithm.
-    fn parseGenericRawText(self: *TreeBuilder, tag: TagToken) !void {
+    fn parseGenericRawText(self: *TreeBuilder, tag: *const TagToken) !void {
         _ = try self.insertHtmlElement(tag);
         self.tokenizer.state = .rawtext;
         self.original_insertion_mode = self.insertion_mode;
@@ -5371,7 +5372,7 @@ pub const TreeBuilder = struct {
     }
 
     /// Generic RCDATA element parsing algorithm.
-    fn parseGenericRCDATA(self: *TreeBuilder, tag: TagToken) !void {
+    fn parseGenericRCDATA(self: *TreeBuilder, tag: *const TagToken) !void {
         _ = try self.insertHtmlElement(tag);
         self.tokenizer.state = .rcdata;
         self.original_insertion_mode = self.insertion_mode;
@@ -5516,17 +5517,10 @@ pub const TreeBuilder = struct {
 
     /// A copy of `tag` with the tag name `name`: the "image" start tag's
     /// "change the token's tag name to img and reprocess it".
-    fn renamedToken(self: *TreeBuilder, tag: TagToken, name: []const u8) !TagToken {
-        var copy = TagToken.init(self.allocator, false);
-        errdefer copy.deinit();
-        copy.self_closing = tag.self_closing;
-        for (name) |byte| try copy.appendToTagName(byte);
-        for (tag.attributes.toSlice()) |attribute| {
-            try copy.startNewAttribute();
-            for (attribute.getName()) |byte| try copy.appendToAttributeName(byte);
-            for (attribute.getValue()) |byte| try copy.appendToAttributeValue(byte);
-        }
-        try copy.finishCurrentAttribute();
+    fn renamedToken(self: *TreeBuilder, tag: *const TagToken, name: []const u8) !TagToken {
+        var copy = try copyTagToken(self.allocator, tag);
+        copy.tag_name.clear();
+        try copy.tag_name.appendSlice(name);
         return copy;
     }
 
@@ -5588,20 +5582,13 @@ pub const TreeBuilder = struct {
 
     /// Copy the complete creation token. Reconstructed elements must retain
     /// attributes even after script changes the original DOM element.
-    fn copyFormattingToken(self: *TreeBuilder, tag: TagToken) !TagToken {
-        var copy = TagToken.init(self.allocator, false);
-        errdefer copy.deinit();
-        for (tag.getTagName()) |byte| try copy.appendToTagName(byte);
-        for (tag.attributes.toSlice()) |attribute| {
-            try copy.startNewAttribute();
-            for (attribute.getName()) |byte| try copy.appendToAttributeName(byte);
-            for (attribute.getValue()) |byte| try copy.appendToAttributeValue(byte);
-        }
-        try copy.finishCurrentAttribute();
+    fn copyFormattingToken(self: *TreeBuilder, tag: *const TagToken) !TagToken {
+        var copy = try copyTagToken(self.allocator, tag);
+        copy.self_closing = false;
         return copy;
     }
 
-    fn sameFormattingToken(a: TagToken, b: TagToken) bool {
+    fn sameFormattingToken(a: *const TagToken, b: *const TagToken) bool {
         if (!std.mem.eql(u8, a.getTagName(), b.getTagName()) or a.attributes.len != b.attributes.len) return false;
         for (a.attributes.toSlice()) |left| {
             for (b.attributes.toSlice()) |right| {
@@ -5635,7 +5622,7 @@ pub const TreeBuilder = struct {
     }
 
     /// HTML 13.2.4.3, push steps 1–2 (Noah's Ark).
-    fn pushOntoActiveFormattingElements(self: *TreeBuilder, element: *TreeNode, tag: TagToken) !void {
+    fn pushOntoActiveFormattingElements(self: *TreeBuilder, element: *TreeNode, tag: *const TagToken) !void {
         var count: usize = 0;
         var earliest: ?usize = null;
         var i = self.active_formatting_elements.len;
@@ -5643,7 +5630,7 @@ pub const TreeBuilder = struct {
             i -= 1;
             const entry = self.active_formatting_elements.get(i).?;
             if (entry == .marker) break;
-            if (entry.element.node.namespace == element.namespace and sameFormattingToken(entry.element.token, tag)) {
+            if (entry.element.node.namespace == element.namespace and sameFormattingToken(&entry.element.token, tag)) {
                 count += 1;
                 earliest = i;
             }
@@ -5677,7 +5664,7 @@ pub const TreeBuilder = struct {
             index -= 1;
         }
         while (index < self.active_formatting_elements.len) : (index += 1) {
-            const token = self.active_formatting_elements.get(index).?.element.token;
+            const token = &self.active_formatting_elements.items()[index].element.token;
             const element = try self.insertHtmlElement(token);
             self.replaceFormattingNode(index, element);
         }
@@ -5784,7 +5771,7 @@ pub const TreeBuilder = struct {
                     continue;
                 };
                 // Step 18.6.
-                const token = self.active_formatting_elements.get(active_index).?.element.token;
+                const token = &self.active_formatting_elements.items()[active_index].element.token;
                 const replacement = try self.createElementForToken(token, .html, .{ .parent = ancestor });
                 self.replaceFormattingNode(active_index, replacement);
                 self.replaceOpenElement(node_index, replacement);
@@ -5826,7 +5813,7 @@ pub const TreeBuilder = struct {
             // Steps 24-30: newElement, for formattingElement's token, with
             // furthestBlock as its intended parent.
             const current_index = self.formattingIndex(formatting).?;
-            const token = self.active_formatting_elements.get(current_index).?.element.token;
+            const token = &self.active_formatting_elements.items()[current_index].element.token;
             const replacement = try self.createElementForToken(token, .html, .{ .parent = furthest });
             // Steps 27-28.
             const new_action = self.sanitizerAction(replacement);
@@ -6159,7 +6146,7 @@ pub const TreeBuilder = struct {
     }
 
     /// Check if a tag token has type="hidden" attribute.
-    fn hasTypeHiddenAttribute(self: *TreeBuilder, tag: TagToken) bool {
+    fn hasTypeHiddenAttribute(self: *TreeBuilder, tag: *const TagToken) bool {
         _ = self;
         const attrs = tag.attributes.toSlice();
         for (attrs) |attr| {
@@ -6198,7 +6185,7 @@ pub const TreeBuilder = struct {
     /// "In body", a start tag whose tag name is "html" or "body": for each
     /// attribute on the token, 1. skip one the parser sanitizer configuration
     /// does not allow on `element`, 2. add one `element` does not have.
-    fn copyMissingAttributes(self: *TreeBuilder, element: *TreeNode, tag: TagToken) !void {
+    fn copyMissingAttributes(self: *TreeBuilder, element: *TreeNode, tag: *const TagToken) !void {
         const token_attrs = tag.attributes.toSlice();
         for (token_attrs) |attr| {
             const attr_name = attr.getName();
@@ -6388,7 +6375,25 @@ fn isListedName(name: []const u8) bool {
     }).has(name);
 }
 
-fn tagHasAttribute(tag: TagToken, name: []const u8) bool {
+/// An owned copy of `tag` - its name, its attributes in order, its
+/// self-closing flag - for a structure that keeps a token past the
+/// tokenizer's next one (the tokenizer lends its token: tokens.Token).
+fn copyTagToken(allocator: Allocator, tag: *const TagToken) !TagToken {
+    var copy = TagToken.init(allocator, tag.is_end_tag);
+    errdefer copy.deinit();
+    copy.self_closing = tag.self_closing;
+    try copy.tag_name.appendSlice(tag.getTagName());
+    for (tag.attributes.toSlice()) |attribute| {
+        var entry = TokenAttribute.init(allocator);
+        errdefer entry.deinit();
+        try entry.name.appendSlice(attribute.getName());
+        try entry.value.appendSlice(attribute.getValue());
+        try copy.attributes.append(entry);
+    }
+    return copy;
+}
+
+fn tagHasAttribute(tag: *const TagToken, name: []const u8) bool {
     for (tag.attributes.toSlice()) |attribute| {
         if (std.mem.eql(u8, attribute.getName(), name)) return true;
     }
@@ -6409,7 +6414,7 @@ fn isFormattingElement(name: []const u8) bool {
 /// Check if tag name is a void element.
 /// The input start tag's last step: a "type" attribute whose value is an
 /// ASCII case-insensitive match for "hidden" leaves frameset-ok alone.
-fn hasHiddenType(tag: TagToken) bool {
+fn hasHiddenType(tag: *const TagToken) bool {
     for (tag.attributes.toSlice()) |attribute| {
         if (std.mem.eql(u8, attribute.getName(), "type")) return std.ascii.eqlIgnoreCase(attribute.getValue(), "hidden");
     }
