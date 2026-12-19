@@ -4691,7 +4691,14 @@ struct IsolateData {
     /// end (`releaseRetainedTag`): counted through the handle's weak arm, from
     /// whatever thread disposed it, and reported at v8_Isolate_Dispose.
     std::atomic<size_t> retained_tag_misses{0};
-
+    /// GitHub #659: V8's ArrayIteratorLookupChain protector still holds in
+    /// this isolate - no Array (Array.prototype included) has an @@iterator
+    /// other than the original, and %ArrayIteratorPrototype%.next is the
+    /// original - so an Array of its initial prototype iterates by default
+    /// (v8_Sequence_IteratesByDefault). V8 publishes no protector; it counts
+    /// every invalidation through the use counter (isolateUseCounter), which
+    /// clears this, once and for good, as the protector itself stays invalid.
+    bool array_iteration_default = true;
 
     /// Take out the entry whose module is `module`, if any.
     SyntheticJsonExport* takeSyntheticExport(Local<Module> module) {
@@ -4721,6 +4728,128 @@ static void adoptCppHeap(IsolateData* record) {
 static IsolateData* isolateData(Isolate* isolate) {
     return isolate ? static_cast<IsolateData*>(isolate->GetData(kIsolateDataSlot)) : nullptr;
 }
+
+// ----------------------------------------------------------------------------
+// The isolate's use counter, and the sequence conversion's by-index read
+// (GitHub #659)
+// ----------------------------------------------------------------------------
+
+/// The isolate's use counter (Isolate::SetUseCounterCallback). V8 takes ONE
+/// callback per isolate, so this is the dispatcher of every count the
+/// adapter reads: anything else that needs one is added here, never
+/// installed beside it (a second SetUseCounterCallback would replace this
+/// one). V8 may call it from the middle of property stores: it stays tiny,
+/// allocates nothing and calls into nothing.
+///
+/// kInvalidatedArrayIteratorLookupChainProtector: Protectors::Invalidate##name
+/// counts every invalidation (v8 15.7.112.43 src/execution/protectors.cc,
+/// lines 48-59), and LookupIterator::InternalUpdateProtector invalidates
+/// ArrayIteratorLookupChain when an @@iterator is set on any JSArray or
+/// `next` on an array iterator or %ArrayIteratorPrototype%
+/// (src/objects/lookup.cc, lines 296-355), deletes included
+/// (src/objects/js-objects.cc, line 1013). tests/html/style2_adopted_sheets_test.zig
+/// patches each route and checks the patch runs: it guards this contract on
+/// every V8 update.
+static void isolateUseCounter(Isolate* isolate, Isolate::UseCounterFeature feature) {
+    if (feature == Isolate::kInvalidatedArrayIteratorLookupChainProtector) {
+        if (IsolateData* record = isolateData(isolate)) record->array_iteration_default = false;
+    }
+}
+
+/// Installed by both isolate constructors right after Isolate::Initialize,
+/// before any context exists: no invalidation goes uncounted. The snapshot's
+/// isolates start with the protector intact (its generator runs no script).
+static void installUseCounter(Isolate* isolate) {
+    isolate->SetUseCounterCallback(isolateUseCounter);
+}
+
+extern "C" {
+
+/// GitHub #659, WebIDL 3.2.21 "create a sequence from an iterable": whether
+/// `value` is an Array whose iteration is the default one, so that reading
+/// it by index - its length read before each step, one [[Get]] per index -
+/// is exactly what GetMethod(V, @@iterator), the iterator and its `next` do:
+/// an Array (no Proxy), whose prototype is the current realm's initial
+/// Array.prototype, in an isolate whose ArrayIteratorLookupChain protector
+/// holds (IsolateData::array_iteration_default). Gecko's ForOfIterator::init
+/// asks the same before its array path (IsArrayWithDefaultIterator), JSC's
+/// forEachInIterable (IterationMode::FastArray); Blink's IsArray shortcut
+/// skips the check (its TODO, crbug 715122), which a patched iterator would
+/// observe. An Array of another realm walks the protocol. No handle is kept.
+bool v8_Sequence_IteratesByDefault(Global<Value>* value) {
+    Isolate* isolate = Isolate::GetCurrent();
+    IsolateData* record = isolateData(isolate);
+    if (!record || !record->array_iteration_default || !value || value->IsEmpty()) return false;
+    HandleScope handle_scope(isolate);
+    Local<Value> local = value->Get(isolate);
+    if (!local->IsArray()) return false;
+    if (isolate->GetCurrentContext().IsEmpty()) return false;
+    // An Array the current realm makes has its initial Array.prototype.
+    return local.As<Object>()->GetPrototype() == Array::New(isolate)->GetPrototype();
+}
+
+/// The length of `array`, an Array (v8_Sequence_IteratesByDefault): its own
+/// "length", which no getter reads. 0 for anything else.
+uint32_t v8_Sequence_ArrayLength(Global<Value>* array) {
+    Isolate* isolate = Isolate::GetCurrent();
+    if (!array || array->IsEmpty()) return 0;
+    HandleScope handle_scope(isolate);
+    Local<Value> local = array->Get(isolate);
+    return local->IsArray() ? local.As<Array>()->Length() : 0;
+}
+
+/// [[Get]](array, index) under a TryCatch, as %ArrayIteratorPrototype%.next
+/// reads it (a hole reads through the prototype chain; an accessor runs):
+/// the value with `*threw` false, or the thrown value with `*threw` true -
+/// v8_Object_GetCatching's contract. Every non-null result is a new Global
+/// the caller owns.
+Global<Value>* v8_Sequence_ArrayItemCatching(Global<Context>* context, Global<Value>* array, uint32_t index, bool* threw) {
+    Isolate* isolate = Isolate::GetCurrent();
+    HandleScope handle_scope(isolate);
+    *threw = true;
+    if (!context || !array || array->IsEmpty()) return nullptr;
+    Local<Value> local = array->Get(isolate);
+    if (!local->IsObject()) return nullptr;
+    Local<Context> ctx = context->Get(isolate);
+    Context::Scope context_scope(ctx);
+    TryCatch try_catch(isolate);
+    MaybeLocal<Value> maybe_value = local.As<Object>()->Get(ctx, index);
+    if (try_catch.HasCaught()) {
+        if (!try_catch.CanContinue()) return nullptr;
+        return trackHandle(new Global<Value>(isolate, try_catch.Exception()));
+    }
+    if (maybe_value.IsEmpty()) return nullptr;
+    *threw = false;
+    return trackHandle(new Global<Value>(isolate, maybe_value.ToLocalChecked()));
+}
+
+/// Debug builds' cross-check of the by-index read (webidl_conversions.zig):
+/// whether every index below the length is an own data property of `array`
+/// - no hole, no accessor - so that walking the protocol once more reads
+/// nothing a page can see (no getter runs twice).
+bool v8_Sequence_DebugOwnDataElements(Global<Context>* context, Global<Value>* array) {
+    Isolate* isolate = Isolate::GetCurrent();
+    HandleScope handle_scope(isolate);
+    if (!context || !array || array->IsEmpty()) return false;
+    Local<Value> local = array->Get(isolate);
+    if (!local->IsArray()) return false;
+    Local<Context> ctx = context->Get(isolate);
+    Context::Scope context_scope(ctx);
+    TryCatch try_catch(isolate);
+    Local<Array> elements = local.As<Array>();
+    const uint32_t length = elements->Length();
+    for (uint32_t index = 0; index < length; index++) {
+        Local<String> key;
+        if (!Integer::NewFromUnsigned(isolate, index)->ToString(ctx).ToLocal(&key)) return false;
+        Local<Value> descriptor;
+        if (!elements->GetOwnPropertyDescriptor(ctx, key).ToLocal(&descriptor)) return false;
+        if (!descriptor->IsObject()) return false;
+        if (descriptor.As<Object>()->HasOwnProperty(ctx, String::NewFromUtf8Literal(isolate, "get")).FromMaybe(true)) return false;
+    }
+    return true;
+}
+
+}  // extern "C"
 
 static void countHostMicrotaskSuppression(Isolate* isolate, int delta) {
     if (IsolateData* record = isolateData(isolate)) record->host_microtask_suppressions += delta;
@@ -8412,6 +8541,7 @@ Isolate* v8_Isolate_NewWithOptions(const CraneIsolateOptions* options) {
     adoptCppHeap(data);
     installGCPauseRecorder(isolate);
     installNodeWrapperRootsHandler(isolate);
+    installUseCounter(isolate);
     return isolate;
 }
 
@@ -16652,6 +16782,7 @@ Isolate* v8_Isolate_NewFromSnapshotWithOptions(
     adoptCppHeap(isolate_data);
     installGCPauseRecorder(isolate);
     installNodeWrapperRootsHandler(isolate);
+    installUseCounter(isolate);
 
     return isolate;
 }
