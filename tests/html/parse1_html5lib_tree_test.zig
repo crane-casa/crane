@@ -240,6 +240,10 @@ test "parse1: every html5lib tree-construction case builds the tree its .dat fil
     var newly_passing: usize = 0;
     var total: usize = 0;
     var failed: usize = 0;
+    // Every unlisted failure's id on one line at the end, so the launcher's
+    // kept output names them all (it keeps a failing test's tail).
+    var unexpected_ids: std.ArrayList(u8) = .empty;
+    defer unexpected_ids.deinit(testing.allocator);
     {
         var dir = try std.Io.Dir.cwd().openDir(testing.io, resources, .{ .iterate = true });
         defer dir.close(testing.io);
@@ -277,6 +281,7 @@ test "parse1: every html5lib tree-construction case builds the tree its .dat fil
                 const known = isKnownFailure(id);
                 if (!passed and !known) {
                     unexpected += 1;
+                    try unexpected_ids.print(testing.allocator, "\"{s}\", ", .{id});
                     std.log.err("{s} fails, unlisted.\n#data\n{s}\n#document-fragment {s}\n--- expected\n{s}\n--- actual\n{s}\n", .{ id, case.data, case.fragment orelse "(none)", case.expected, actual });
                 } else if (passed and known) {
                     newly_passing += 1;
@@ -286,6 +291,7 @@ test "parse1: every html5lib tree-construction case builds the tree its .dat fil
         }
     }
     try churn.deinit();
+    if (unexpected > 0) std.log.err("unlisted failures ({d}): {s}", .{ unexpected, unexpected_ids.items });
     std.log.info("parse1 html5lib: {d} cases, {d} fail ({d} listed)", .{ total, failed, known_failures.len });
     try testing.expect(total > 1500);
     try testing.expectEqual(@as(usize, 0), unexpected);
