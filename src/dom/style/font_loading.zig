@@ -1636,15 +1636,20 @@ pub fn disconnectRule(rule: *Rule) void {
 pub fn adoptedSheetsChanged(owner: *runtime.Instance, previous: []const *@import("sheet.zig").SheetRecord, values_: []const *runtime.Instance) void {
     const node = @import("../instance_bridge.zig").getNodeBase(owner) orelse return;
     if (node.node_type != @import("../node_base.zig").NodeBase.DOCUMENT_NODE) return;
-    const hold = engine.holdTeardowns(owner.ctx);
-    defer hold.release();
+    // The teardown hold the walk needs, taken at the first sheet that left
+    // with rules (GitHub #659: every set paid it).
+    var hold: ?engine.TeardownHold = null;
+    defer if (hold) |h| h.release();
     for (previous) |sheet| {
         const retained = for (values_) |value| {
             if (hooks.sheetRecordOf(value) == sheet) break true;
         } else false;
         if (retained) continue;
         // This path neither parses a lazy sheet nor creates a FontFace.
-        if (sheet.rules) |rules| for (rules.items) |rule| disconnectRule(rule);
+        const rules = sheet.rules orelse continue;
+        if (rules.items.len == 0) continue;
+        if (hold == null) hold = engine.holdTeardowns(owner.ctx);
+        for (rules.items) |rule| disconnectRule(rule);
     }
 }
 
