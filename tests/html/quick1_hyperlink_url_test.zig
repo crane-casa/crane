@@ -2,9 +2,9 @@
 //! the element (GitHub #656, lane quick1): what each getter answers must
 //! follow everything the spec's "reinitialize url" would see - an href
 //! change, a <base> inserted, changed or removed, the document's URL
-//! changed, adoption into a document with another base URL or another
-//! encoding - and a blob URL with an opaque path keeps its url after it is
-//! revoked. HTML 4.6.3 "API for a and area elements".
+//! changed, adoption into a document with another base URL (and, through
+//! WPT's query-encoding files, another encoding) - and a blob URL with an
+//! opaque path keeps its url after it is revoked. HTML 4.6.3 "API for a and area elements".
 //! tests/html is one executable: the engine may already be started.
 const std = @import("std");
 const testing = std.testing;
@@ -109,17 +109,15 @@ test "the getters follow a base element inserted, changed and removed, and the d
     );
 }
 
-test "adopted into a document with another base URL or another encoding, the getters follow" {
-    var fixture = try Fixture.start("<!doctype html><meta charset=windows-1252><body>");
+// The encoding half of the key (a query percent-encoded in the document's
+// encoding, and again after adoption into a UTF-8 document) is pinned by
+// WPT's html/infrastructure/urls/resolving-urls/query-encoding/ files, whose
+// windows-1252, Shift_JIS and UTF-16 documents read a and area getters: the
+// embedder's loadHTML here makes UTF-8 documents only.
+test "adopted into a document with another base URL, the getters follow" {
+    var fixture = try Fixture.start("<!doctype html><body>");
     defer fixture.stop();
     try fixture.expectOk(helpers ++
-        \\check('encoding', document.characterSet, 'windows-1252');
-        \\const a = document.createElement('a');
-        \\a.href = 'https://example.com/?\u00e9';
-        \\check('windows-1252 query', a.search, '?%E9');
-        \\const other = document.implementation.createHTMLDocument('');
-        \\other.body.append(a);
-        \\check('utf-8 query after adoption', a.search, '?%C3%A9');
         \\const rel = document.createElement('a');
         \\rel.href = 'r.html';
         \\check('relative here', rel.pathname, '/dir/r.html');

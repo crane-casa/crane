@@ -1,0 +1,12 @@
+# Performance: V8's LoadIC skips an interceptor without a getter - hold named properties as own properties
+
+**Date**: 2026-12-19
+**Lesson**: A named interceptor with a getter costs a native call on every miss, masking or not, and V8 cannot cache that miss. An interceptor with NO getter is passed over by V8's LoadIC, so the miss becomes an ordinary cached load. Hold each supported name as an own property, which is Blink's way for Document, and install the handler without a getter.
+
+**Why**: V8's `LookupForRead` (src/ic/ic.cc) stops at an INTERCEPTOR state only when the interceptor has a getter: "If there is a getter, return; otherwise loop to perform the lookup". A non-masking interceptor is skipped until the whole chain misses, but then `RestartLookupForNonMaskingInterceptors` returns to it, and the IC installs a handler that calls it on every execution. Gecko and WebKit cache such a miss behind guards: Gecko's DOM proxy expando generation, WebKit's per-name impure-property watchpoints. V8 offers neither.
+
+**What Happened**: GitHub #654. `document.notNamed` cost about 1,342 instructions per read, against Chrome's 10. Lane docfast1 had already put the names the prototype chain has on the document wrapper as own native data properties, the mechanism of Blink's LocalWindowProxy::NamedItemAdded. Every other name still went through the non-masking getter interceptor. Lane quick1 made every supported name an own property except array indices, which keep the forwarded indexed interceptor. It then installed Document's named handler with a null getter. The deviations this costs were widened by ruling, not invented: `delete` and `defineProperty` act on the own property, the descriptor reads writable true, and an expando deleted after it hid an item leaves the item hidden.
+
+**Fix**: In `v8_ObjectTemplate_SetNamedPropertyHandlerWithDefiner`, pass `null` as the getter for an interface whose names are own properties. Keep the query, definer, deleter, descriptor and enumerator callbacks: they do not slow a load. Keep every own property in step with the supported names: on add and remove (engine.documentNamedPropertyChanged) and on a new wrapper (installNamedShadows). Count the interceptor's calls in a Debug counter and assert zero for a hit, a miss and an add/remove.
+
+**Takeaway**: **On V8, a property read that must be fast on a miss cannot go through an interceptor with a getter. Keep the names as own properties and install the interceptor without a getter, so LoadIC caches the miss.**
