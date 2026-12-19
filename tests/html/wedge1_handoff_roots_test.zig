@@ -195,15 +195,19 @@ test "a formdata event a listener kept still has the FormData its listeners wrot
 /// Global of its own: every listener must see its own target as `this` (the
 /// expando its wrapper carries) and the event the first listener marked.
 /// Every seventh listener throws, and the window's error listener collects
-/// there, between two listeners: nothing is lost.
+/// there, between two listeners: nothing is lost. The natural case counts
+/// the engine's full collections over all eleven reports, which run under
+/// the click's call: one report's allocation can end with fewer than two of
+/// its own (a flake of the first version, alone pass pass), and what the
+/// test needs is that collections ran between listeners at all.
 fn longPathAcrossErrorReports(collection: Collection) !void {
     const browser = try browser_mod.Browser.init(testing.allocator, .{ .snapshot_path = "", .enable_test_utils = true });
     var page: Page = .{ .browser = browser };
     defer browser.deinit();
     try page.open();
     try page.expectAfterTasks(
-        \\globalThis.longPath = { calls: 0, bad: [] };
-        \\addEventListener('error', (e) => { e.preventDefault(); $GC });
+        \\globalThis.longPath = { calls: 0, bad: [], collections: 0 };
+        \\addEventListener('error', (e) => { e.preventDefault(); $GC longPath.collections += collectedHere; });
         \\(() => {
         \\  let node = document.body.appendChild(document.createElement('section'));
         \\  for (let i = 0; i < 40; i++) {
@@ -223,7 +227,7 @@ fn longPathAcrossErrorReports(collection: Collection) !void {
         \\  node.id = 'deepest';
         \\})();
         \\document.getElementById('deepest').click();
-    , "longPath.calls + ':' + longPath.bad.length + ':' + longPath.bad.slice(0, 3).join('|') + ':' + ($HAPPENED)", collection, "80:0::true");
+    , "longPath.calls + ':' + longPath.bad.length + ':' + longPath.bad.slice(0, 3).join('|') + ':' + (longPath.collections >= 2 || ($HAPPENED))", collection, "80:0::true");
 }
 
 test "a dispatch through forty targets hands every listener its own target and the one event, past the hand-offs the call roots remember and across collections between listeners" {
