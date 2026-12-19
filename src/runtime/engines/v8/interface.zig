@@ -7186,8 +7186,9 @@ pub fn V8Interface(comptime Interface: type) type {
         // interceptor, so Crane takes Blink's mechanism whole (lane docfast1
         // for the names of the prototype chain; lane quick1, GitHub #654, for
         // every name):
-        // - every supported name but an array index is an own native data
-        //   property of each of the document's wrappers while it is supported
+        // - every supported name - an array index as an element - is an own
+        //   native data property of each of the document's wrappers while it
+        //   is supported
         //   (`syncNamedShadow`, from the document's maps through
         //   engine.documentNamedPropertyChanged, and `installNamedShadows` on
         //   a new wrapper). Its getter is the named getter's; its setter is
@@ -7197,7 +7198,12 @@ pub fn V8Interface(comptime Interface: type) type {
         //   so a name the document does not support is an ordinary miss the
         //   ICs and the optimizing compilers handle - where the getter
         //   interceptor cost about 1,350 instructions a read (#654);
-        // - an array index name keeps the forwarded indexed interceptor.
+        // - an array index name is answered by the forwarded indexed
+        //   interceptor first, as before (it masks); its own element is for
+        //   [[OwnPropertyKeys]], which lists it first, as an element - so
+        //   names are listed in the order they were added, integers first,
+        //   not tree order: Chrome's, Firefox's and Safari's answer too
+        //   (nameditem-names.html "appear in tree order" fails in all three).
         // STATED DEVIATIONS (docs/deviations.md; [ruling docfast1-1] D1, D2,
         // widened to every name by [ruling quick1-4]): `delete` and
         // Object.defineProperty act on the own property (WebIDL 3.9.3 and
@@ -7215,11 +7221,11 @@ pub fn V8Interface(comptime Interface: type) type {
         /// engine.documentNamedPropertyChanged: `document`'s supported
         /// property names gained or lost `property_name`. Each wrapper the
         /// document has - its main world's and each isolated world's - gets
-        /// or loses the own property; an array index name is the indexed
-        /// interceptor's, and nothing is done.
+        /// or loses the own property (an array index name an element of it,
+        /// which the forwarded indexed interceptor still answers first).
         pub fn syncNamedShadow(document: *runtime.Instance, property_name: []const u8) error{OutOfMemory}!void {
             if (comptime !shadows_as_own_properties) return;
-            if (!heldAsOwnProperty(property_name)) return;
+            if (!holdsNamedProperties(document)) return;
             const present = isSupportedPropertyName(document, property_name);
             // The document's agent current for the calls: a tree changes in a
             // host step too (the parser's), where on a thread with a second
@@ -7246,12 +7252,13 @@ pub fn V8Interface(comptime Interface: type) type {
         }
 
         /// A new wrapper of `document` (any world's): an own property for each
-        /// of its supported names (`heldAsOwnProperty`), which the wrapper did
+        /// of its supported names (`holdsNamedProperties`), which the wrapper did
         /// not exist to receive - Blink's HTMLDocument::InstallNamedItems.
         /// Nothing for a document with no named element.
         pub fn installNamedShadows(document: *runtime.Instance, wrapper: *v8.Object) error{OutOfMemory}!void {
             if (comptime !shadows_as_own_properties) return;
             if (!@import("dom").tree_ordered_map.mayHaveNamedElements(document)) return;
+            if (!holdsNamedProperties(document)) return;
             const alloc = runtime.allocatorOf(document);
             const names = Interface.getSupportedPropertyNames(document, alloc) catch return error.OutOfMemory;
             defer {
@@ -7261,34 +7268,19 @@ pub fn V8Interface(comptime Interface: type) type {
             var failed = false;
             for (names) |supported| {
                 const text = supported.asSlice();
-                if (!heldAsOwnProperty(text)) continue;
                 if (v8.v8_Object_SyncNamedShadow(wrapper, text.ptr, @intCast(text.len), true, namedShadowGetter) < 0) failed = true;
             }
             if (failed) return error.OutOfMemory;
         }
 
-        /// Whether a supported property name of a document is an own property
-        /// of its wrappers: every name but an array index (lane quick1,
-        /// GitHub #654), which V8 hands to the indexed interceptors - they
-        /// run the named steps for it (`forwards_indices`). Until #654 only
-        /// the names of the document's prototype chain (`shadow_names`) were,
-        /// and the named interceptor answered the rest on every read: a
-        /// miss cost about 1,350 instructions, Chrome's 10.
-        fn heldAsOwnProperty(property_name: []const u8) bool {
-            return !isArrayIndexName(property_name);
-        }
-
-        /// ECMAScript's array index: the canonical decimal form of an integer
-        /// below 2^32 - 1.
-        fn isArrayIndexName(key: []const u8) bool {
-            if (key.len == 0 or key.len > 10) return false;
-            if (key.len > 1 and key[0] == '0') return false;
-            var value: u64 = 0;
-            for (key) |c| {
-                if (c < '0' or c > '9') return false;
-                value = value * 10 + (c - '0');
-            }
-            return value < 0xFFFF_FFFF;
+        /// Whether `document`'s supported property names are own properties
+        /// of its wrappers - every one, an array index too, as Blink's
+        /// LocalWindowProxy::NamedItemAdded installs each (lane quick1, GitHub
+        /// #654): not an XMLDocument's, whose wrappers have no named
+        /// properties (all three browsers give the named getter to HTML
+        /// documents alone; crane/so-special-operations.html).
+        fn holdsNamedProperties(document: *runtime.Instance) bool {
+            return document.stateAs(@import("interfaces").XMLDocument.State) == null;
         }
 
         /// A named shadow's [[Get]]: the named getter's value (HTML 3.1.7

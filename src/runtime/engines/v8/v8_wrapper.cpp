@@ -25679,9 +25679,9 @@ static MaybeLocal<String> NewKeyFromWtf8(Isolate* isolate, const char* name, int
 }
 
 /// Keep `wrapper`'s own named shadow `name` (WTF-8: any supported property
-/// name of the document but an array index, which the forwarded indexed
-/// interceptor answers - lane quick1, GitHub #654; until then only a name of
-/// the Document's prototype chain) as the document's supported property names say:
+/// name of the document, an array index as an element - lane quick1, GitHub
+/// #654; until then only a name of the Document's prototype chain) as the
+/// document's supported property names say:
 /// `present`, an own native data property whose getter is `getter` and whose
 /// setter is DocumentNamedShadowSetter, unless the wrapper already has an own
 /// property of that name - its shadow, or a property script made, which the
