@@ -325,9 +325,7 @@ pub const Layout = struct {
         if (doc.tree.paint_order == null) doc.tree.paint_order = hit_test.paintOrder(&doc.tree, self.allocator) catch return error.OutOfMemory;
         var hits: std.ArrayList(LayoutNode) = .empty;
         defer hits.deinit(allocator);
-        const scroll = readFrame(doc).scroll;
-        const page: platform.Point = .{ .x = point.x + scroll.x, .y = point.y + scroll.y };
-        hit_test.hit(&doc.tree, doc.tree.paint_order.?, page, allocator, &hits) catch return error.OutOfMemory;
+        hit_test.hit(&doc.tree, doc.tree.paint_order.?, point, readFrame(doc).scroll, allocator, &hits) catch return error.OutOfMemory;
         return hits.toOwnedSlice(allocator) catch error.OutOfMemory;
     }
 
