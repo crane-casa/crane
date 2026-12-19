@@ -5,7 +5,8 @@
 //! its box's distance from the viewport ([rulings lazy635-2, lazy635-3]; the
 //! user: "match chrome"), which supersedes survey1-21 for lazy elements; an
 //! iframe with no loading attribute - the live-reload shape - always loads,
-//! hidden or not, and never waits on geometry. img still loads at once.
+//! hidden or not, and never waits on geometry. A loading=lazy img loads by
+//! the same distance, and one with no box never does ([ruling lazy635-7]).
 //! IntersectionObserver answers script with the renderer's boxes ([ruling
 //! survey1-23]): a target with no box (display:none, display:contents,
 //! disconnected) does not intersect (GitHub #320).
@@ -58,7 +59,7 @@ test "a loading=lazy iframe in the viewport loads, and IntersectionObserver repo
 
 const one_pixel_png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
-fn lazyImagesLoadAtOnce() !void {
+fn lazyImagesByBox() !void {
     const page = try helpers.Page.open();
     defer page.close();
     try page.run(
@@ -76,12 +77,18 @@ fn lazyImagesLoadAtOnce() !void {
         \\  document.body.appendChild(img);
         \\}
     );
-    try pumpUntil(page, "loaded.length === 2", 400);
-    try expectValue(page, "loaded.slice().sort().join()", "none,shown");
+    // The one in the viewport loads; the display:none one has no box and
+    // is never fetched, as Chrome, Firefox and Safari leave it ([rulings
+    // lazy635-2, lazy635-7]; this test pinned survey1-21's "img loads at
+    // once" until then).
+    try pumpUntil(page, "loaded.includes('shown')", 400);
+    var turn: usize = 0;
+    while (turn < 40) : (turn += 1) _ = try page.browser.runEventLoopBlocking(5);
+    try expectValue(page, "loaded.join()", "shown");
 }
 
-test "loading=lazy images load at once without a renderer, a display:none one too" {
-    try helpers.onFreshThread(lazyImagesLoadAtOnce);
+test "a loading=lazy img in the viewport loads, and a display:none one is never fetched" {
+    try helpers.onFreshThread(lazyImagesByBox);
 }
 
 fn unrenderedLazyFramesWait() !void {
