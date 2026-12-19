@@ -474,8 +474,9 @@ pub fn create(ctx: Context, options: engine.ObservableArrayOptions) !JSValue {
     }
 
     // The Proxy's Global, handed over below.
-    protocol_agents.countReadPath(isolate, "observable_array_trap_sets");
-    const proxy = v8.v8_ObservableArray_New(v8_ctx, state, &trap_table) orelse return error.OutOfMemory;
+    var made_traps = false;
+    const proxy = v8.v8_ObservableArray_New(v8_ctx, state, &trap_table, &made_traps) orelse return error.OutOfMemory;
+    if (made_traps) protocol_agents.countReadPath(isolate, "observable_array_trap_sets");
     errdefer v8.v8_Object_Dispose(proxy);
     state.proxy = proxy;
 
@@ -862,14 +863,11 @@ fn stateOf(array: JSValue) ?*ObservableArrayState {
     };
     const isolate = v8.v8_Isolate_GetCurrent() orelse return null;
     const registry = protocol_agents.observableArraysOf(isolate) orelse return null;
-    // A holder's handle is a Global of its own for the same Proxy: compared
-    // by identity, not by address.
-    var it = registry.states.keyIterator();
-    while (it.next()) |state| {
-        const proxy = state.*.proxy orelse continue;
-        if (@intFromPtr(proxy) == @intFromPtr(handle) or v8.v8_Value_StrictEquals(@ptrCast(proxy), @ptrCast(handle))) return state.*;
-    }
-    return null;
+    // Its handler's (GitHub #659: every array of the agent was compared with
+    // it), and one of this agent's live arrays.
+    const found: *ObservableArrayState = @ptrCast(@alignCast(v8.v8_ObservableArray_StateOfProxy(@ptrCast(handle)) orelse return null));
+    if (!registry.states.contains(found)) return null;
+    return found;
 }
 
 /// engine.observableArrayItems: the backing list's platform objects.

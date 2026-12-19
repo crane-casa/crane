@@ -4866,11 +4866,17 @@ pub extern fn v8_ReplSession_Dispatch(session: *ReplSession, group: c_int, json:
 /// WebIDL "create an observable array exotic object" in `context`'s realm: an
 /// Array target, a null-prototype handler with the eight `traps` (in order:
 /// defineProperty, deleteProperty, get, getOwnPropertyDescriptor, has,
-/// ownKeys, preventExtensions, set), each made with `state` as its data.
-/// The Proxy, OWNED (a new Global); null on failure.
-pub extern fn v8_ObservableArray_New(context: *Context, state: ?*anyopaque, traps: *const [8]FunctionCallback) ?*Object;
-/// The state a trap was made with; no handle.
+/// ownKeys, preventExtensions, set) - the isolate's handler template's,
+/// shared by its realm's arrays - and `state` kept on the handler.
+/// `made_traps`: this call made the template. The Proxy, OWNED (a new
+/// Global); null on failure.
+pub extern fn v8_ObservableArray_New(context: *Context, state: ?*anyopaque, traps: *const [8]FunctionCallback, made_traps: *bool) ?*Object;
+/// The state of the array whose trap this is (its handler's, the this
+/// value); no handle.
 pub extern fn v8_ObservableArray_State(info: *const FunctionCallbackInfo) ?*anyopaque;
+/// The state of the array whose Proxy `proxy` is (its handler's); null for
+/// anything else. No handle.
+pub extern fn v8_ObservableArray_StateOfProxy(proxy: *Value) ?*anyopaque;
 /// Argument `arg` as a key: 2 "length", 1 an array index (WebIDL 3.9.7; in
 /// `index`), 0 anything else. No handle.
 pub extern fn v8_ObservableArray_Key(info: *const FunctionCallbackInfo, arg: c_int, index: *u32) c_int;
