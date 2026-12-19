@@ -7246,21 +7246,22 @@ pub fn V8Interface(comptime Interface: type) type {
             if (failed or sync.failed) return error.OutOfMemory;
         }
 
-        /// A new wrapper of `document` (any world's): the shadows of the
-        /// supported names its prototype chain has, which the wrapper did not
-        /// exist to receive. Nothing for a document with no named element.
+        /// A new wrapper of `document` (any world's): an own property for each
+        /// of its supported names (`heldAsOwnProperty`), which the wrapper did
+        /// not exist to receive - Blink's HTMLDocument::InstallNamedItems.
+        /// Nothing for a document with no named element.
         pub fn installNamedShadows(document: *runtime.Instance, wrapper: *v8.Object) error{OutOfMemory}!void {
             if (comptime !shadows_as_own_properties) return;
             if (!@import("dom").tree_ordered_map.mayHaveNamedElements(document)) return;
             const alloc = runtime.allocatorOf(document);
             const names = Interface.getSupportedPropertyNames(document, alloc) catch return error.OutOfMemory;
             defer {
-                for (names) |*name| name.deinit(alloc);
+                for (names) |*supported| supported.deinit(alloc);
                 if (names.len > 0) alloc.free(names);
             }
             var failed = false;
-            for (names) |name| {
-                const text = name.asSlice();
+            for (names) |supported| {
+                const text = supported.asSlice();
                 if (!heldAsOwnProperty(text)) continue;
                 if (v8.v8_Object_SyncNamedShadow(wrapper, text.ptr, @intCast(text.len), true, namedShadowGetter) < 0) failed = true;
             }
@@ -7280,11 +7281,11 @@ pub fn V8Interface(comptime Interface: type) type {
 
         /// ECMAScript's array index: the canonical decimal form of an integer
         /// below 2^32 - 1.
-        fn isArrayIndexName(name: []const u8) bool {
-            if (name.len == 0 or name.len > 10) return false;
-            if (name.len > 1 and name[0] == '0') return false;
+        fn isArrayIndexName(key: []const u8) bool {
+            if (key.len == 0 or key.len > 10) return false;
+            if (key.len > 1 and key[0] == '0') return false;
             var value: u64 = 0;
-            for (name) |c| {
+            for (key) |c| {
                 if (c < '0' or c > '9') return false;
                 value = value * 10 + (c - '0');
             }

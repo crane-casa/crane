@@ -214,9 +214,9 @@ const Read = struct {
     fn host(allocator: std.mem.Allocator, url: *const URLRecord) anyerror!runtime.USVString {
         const h = url.host orelse return allocator.dupe(u8, "");
         const serialized = try host_serializer.serializeHost(allocator, h);
-        const port = url.port orelse return serialized;
+        const number = url.port orelse return serialized;
         defer allocator.free(serialized);
-        return std.fmt.allocPrint(allocator, "{s}:{d}", .{ serialized, port });
+        return std.fmt.allocPrint(allocator, "{s}:{d}", .{ serialized, number });
     }
 
     fn hostname(allocator: std.mem.Allocator, url: *const URLRecord) anyerror!runtime.USVString {
