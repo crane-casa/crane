@@ -13022,7 +13022,7 @@ static size_t highBytes(const uint8_t* bytes, size_t n) {
 /// A String argument whose characters are all one byte (V8's one-byte
 /// representation: Latin-1, ASCII included - what nearly every argument is),
 /// read into `buffer` as the WTF-8 String::WriteUtf8 gives, without its
-/// encoder: V8's one-byte copy (String::WriteOneByte), then, only when a
+/// encoder: V8's one-byte characters copied out of String::ValueView, then, only when a
 /// character is not ASCII, each such character widened in place to its two
 /// UTF-8 bytes, from the end. `out->length` is the bytes it takes, `fits`
 /// whether `buffer` held them. False, with nothing read, for a two-byte
@@ -13031,7 +13031,7 @@ static size_t highBytes(const uint8_t* bytes, size_t n) {
 ///
 /// GitHub #551, #595: WriteUtf8's setup was most of reading a short
 /// argument - the id of `document.getElementById(id)`, the name of
-/// `el.hasAttribute(name)`. Blink reads a one-byte String the same way
+/// `el.hasAttribute(name)`. Blink reads a one-byte String as one-byte too
 /// (ToBlinkString: IsOneByte, then WriteOneByteV2 into a Latin-1 buffer;
 /// platform/bindings/to_blink_string.cc, Chromium 157.0.8103.51); it keeps
 /// Latin-1 where Crane's strings are UTF-8, hence the widening.
@@ -13039,8 +13039,23 @@ static bool readOneByteArgument(Isolate* isolate, Local<String> str, int chars, 
                                 int capacity) {
     if (chars > capacity || !str->IsOneByte()) return false;
     uint8_t* bytes = reinterpret_cast<uint8_t*>(buffer);
-    str->WriteOneByte(isolate, 0, static_cast<uint32_t>(chars), bytes);
     const size_t length = static_cast<size_t>(chars);
+    {
+        // A cons string - script's `a + b` - is flattened by the view, as
+        // String::WriteUtf8 flattened it (V8 15.7 src/objects/string.cc
+        // String::WriteUtf8: `string = Flatten(isolate, string)`) and as
+        // Blink's reads do (String::ValueView); a flat one is read in place.
+        // String::WriteOneByte read the tree without flattening it
+        // (WriteToFlat): nothing allocated, so the page's young generation
+        // filled more slowly and the collection that settled perf_bench's
+        // query.qsa-generated rows (selectors made by concatenation) came
+        // later - their settled footprint rose 13-30% (lane gebn1,
+        // [ruling gebn1-13]). Flattened once, the string is flat for every
+        // later read.
+        String::ValueView view(isolate, str);
+        if (!view.is_one_byte() || view.length() != static_cast<uint32_t>(chars)) return false;
+        if (length > 0) memcpy(bytes, view.data8(), length);
+    }
     int wide = asciiOnly(bytes, length) ? 0 : static_cast<int>(highBytes(bytes, length));
     const int needed = chars + wide;
     out->length = needed;
