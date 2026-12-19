@@ -125,12 +125,42 @@ pub fn metrics(tree: *Tree, frame: Frame, index: Index) platform.BoxMetrics {
         .scroll_width = scroll_width,
         .scroll_height = scroll_height,
         .flags = .{
-            .scroll_container = style_mod.isScrollContainer(box.style),
+            .scroll_container = isScrollContainer(tree, index),
             .fixed_position = box.style.position == .fixed,
             .inline_box = box.kind == .inline_box or box.kind == .text,
         },
-        .scroll_left_max = if (style_mod.isScrollContainer(box.style)) @max(0, scroll_width - client.width) else 0,
-        .scroll_top_max = if (style_mod.isScrollContainer(box.style)) @max(0, scroll_height - client.height) else 0,
+        .scroll_left_max = if (isScrollContainer(tree, index)) @max(0, scroll_width - client.width) else 0,
+        .scroll_top_max = if (isScrollContainer(tree, index)) @max(0, scroll_height - client.height) else 0,
+    };
+}
+
+/// Whether `index`'s box is a scroll container: its used overflow is not
+/// visible (CSS Overflow 3 3). The viewport takes the root's overflow, or -
+/// when the root's is visible - the body's ("Overflow Viewport
+/// Propagation", CSS Overflow 3 3.3), and "the element from which the value
+/// is propagated must then have a used value for overflow of visible": that
+/// root or body is no scroll container, and what overflows it is the
+/// viewport's to scroll (its scrolling area, the document's scroll width and
+/// height). css/cssom-view/scrolling-quirks-vs-nonquirks.html: a body with
+/// overflow: hidden and 720 px of content in a 300 px frame [ruling
+/// lazy635-24].
+pub fn isScrollContainer(tree: *const Tree, index: Index) bool {
+    const box = tree.get(index);
+    if (!style_mod.isScrollContainer(box.style)) return false;
+    return switch (box.html_role) {
+        .root => false,
+        // HTML's "the body element": the root's first body child.
+        .body => body: {
+            if (box.parent == box_tree.none) break :body true;
+            const root = tree.get(box.parent);
+            if (root.html_role != .root or style_mod.isScrollContainer(root.style)) break :body true;
+            var sibling = root.first_child;
+            while (sibling != index and sibling != box_tree.none) : (sibling = tree.get(sibling).next_sibling) {
+                if (tree.get(sibling).html_role == .body) break :body true;
+            }
+            break :body false;
+        },
+        else => true,
     };
 }
 
@@ -189,7 +219,7 @@ pub fn extent(tree: *Tree, index: Index) struct { f64, f64 } {
         const c = tree.get(child);
         // A scroll container's overflow stops at its own box for its
         // ancestors.
-        const r, const b = if (style_mod.isScrollContainer(c.style)) .{ c.width, c.height } else extent(tree, child);
+        const r, const b = if (isScrollContainer(tree, child)) .{ c.width, c.height } else extent(tree, child);
         max_right = @max(max_right, child_x + c.x + r);
         max_bottom = @max(max_bottom, child_y + c.y + b);
         child = c.next_sibling;
