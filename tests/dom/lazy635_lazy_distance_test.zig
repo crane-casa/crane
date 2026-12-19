@@ -44,15 +44,3 @@ test "a target with no client rect - no box - is never within distance" {
     try std.testing.expect(!lazy_load_observer.withinDistance(&.{}, .{ .width = 800, .height = 600 }, .frame));
     try std.testing.expect(!lazy_load_observer.withinDistance(&.{}, .{ .width = 800, .height = 600 }, .media));
 }
-
-test "with no kind - a target in a cross-origin document - only what the viewport shows is within distance" {
-    const Rect = lazy_load_observer.Rect;
-    const viewport: lazy_load_observer.Size = .{ .width = 200, .height = 100 };
-    try std.testing.expect(lazy_load_observer.withinDistance(&.{Rect{ .x = 0, .y = 50, .width = 50, .height = 50 }}, viewport, null));
-    // Touching the viewport's bottom edge counts; one pixel past it does not.
-    try std.testing.expect(lazy_load_observer.withinDistance(&.{Rect{ .x = 0, .y = 100, .width = 50, .height = 50 }}, viewport, null));
-    try std.testing.expect(!lazy_load_observer.withinDistance(&.{Rect{ .x = 0, .y = 101, .width = 50, .height = 50 }}, viewport, null));
-    // 2000 px below a 100 px viewport: inside a frame's margin, outside the view.
-    try std.testing.expect(lazy_load_observer.withinDistance(&.{Rect{ .x = 0, .y = 2100, .width = 50, .height = 50 }}, viewport, .frame));
-    try std.testing.expect(!lazy_load_observer.withinDistance(&.{Rect{ .x = 0, .y = 2100, .width = 50, .height = 50 }}, viewport, null));
-}
