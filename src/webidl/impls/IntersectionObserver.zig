@@ -966,20 +966,16 @@ fn computeIntersections(internal: *InternalState) !void {
             // IntersectionObserver::computeIntersectionState
             // (canComputeIntersection stays false). Golden rule 2, all three
             // aligned, no newer spec: user ruling 2026-11-28 (lane io2).
-        } else if (intersect_right > intersect_left and intersect_bottom > intersect_top) {
-            // Standard intersection: positive-area overlap
+        } else if (intersect_right >= intersect_left and intersect_bottom >= intersect_top) {
+            // 11. "Let isIntersecting be true if targetRect and rootBounds
+            // intersect or are edge-adjacent, even if the intersection has
+            // zero area (because rootBounds or targetRect have zero area)":
+            // the intersection rectangle, empty for an edge-adjacent target
+            // (whose intersectionArea, step 10, is then 0) - and a zero-area
+            // target inside the root's bounds.
             intersect_width = intersect_right - intersect_left;
             intersect_height = intersect_bottom - intersect_top;
             is_intersecting = true;
-        } else if (target_area == 0) {
-            // Per spec: A zero-area target is intersecting if its position is within root bounds
-            // Check if the target's origin point (top-left) is within root bounds
-            if (target_x >= root_x and target_x <= root_x + root_width and
-                target_y >= root_y and target_y <= root_y + root_height)
-            {
-                is_intersecting = true;
-                std.log.debug("[IntersectionObserver] Zero-area target at ({d},{d}) is within root bounds, marking as intersecting", .{ target_x, target_y });
-            }
         }
 
         std.log.debug("[IntersectionObserver] is_intersecting={}, intersection_rect=({d},{d},{d},{d})", .{ is_intersecting, intersect_left, intersect_top, intersect_width, intersect_height });
