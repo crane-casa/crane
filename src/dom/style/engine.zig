@@ -1329,25 +1329,52 @@ pub const StyleEngine = struct {
         return true;
     }
 
-    /// The sheets in `old` and not `new` (removed) and in `new` and not
-    /// `old` (added) appended to `changed`; false when the change reaches
+    /// The sheets in `old` and not `new` (removed), in `new` and not `old`
+    /// (added) and, in the document tree, the kept sheets whose cascade
+    /// order may have moved (a reorder) appended to `changed`; false when
+    /// the change reaches
     /// every style: a sheet in both whose contents or, in the document tree
     /// (`document_tree`), whose layer order changed, or an added or removed
     /// sheet with a global rule. A removed sheet's contents are read only
     /// while its record still has them (a sheet edited since was rebuilt).
     fn sheetDiff(self: *StyleEngine, old: []const ActiveSheet, new: []const ActiveSheet, changed: *std.ArrayList(*const Contents), faces: ?*FaceDelta) bool {
         const document_tree = faces == null;
-        // In the document tree the sheets in both builds keep their order,
-        // and none is listed twice (adoptedStyleSheets may list one sheet
-        // more than once): otherwise the cascade order of rules no added or
-        // removed sheet holds changed.
+        // In the document tree no sheet is listed twice (adoptedStyleSheets
+        // may list one more than once): otherwise the cascade order of rules
+        // no added or removed sheet holds changed.
         if (document_tree) {
             if (hasDuplicateSheet(old) or hasDuplicateSheet(new)) return false;
             var last: ?usize = null;
-            for (new) |*after| {
+            const reordered = for (new) |*after| {
                 const index = sheetIndex(old, after.record) orelse continue;
-                if (last) |previous_index| if (index < previous_index) return false;
+                if (last) |previous_index| if (index < previous_index) break true;
                 last = index;
+            } else false;
+            // GitHub #659: sheets in both builds in another order. Only the
+            // rules of the sheets between the common prefix and the common
+            // suffix can have changed their cascade order against another's
+            // - a sheet outside them kept its place against every other - so
+            // those sheets' rules' subjects are invalidated, as an added or
+            // removed sheet's are, and the generation stays: Blink's
+            // CompareActiveStyleSheets invalidates "every old rule set
+            // between the common prefix and the common suffix" when the
+            // common entries may have been reordered
+            // (CommonEntriesMayHaveBeenReordered; chromium dbf0f52bb825
+            // core/css/active_style_sheets.cc). A sheet there with a global
+            // rule still reaches every style (`localRules`). Its contents
+            // and layer order are checked below, as every kept sheet's.
+            if (reordered) {
+                var prefix: usize = 0;
+                while (prefix < old.len and prefix < new.len and old[prefix].record == new[prefix].record) prefix += 1;
+                var suffix: usize = 0;
+                while (suffix < old.len - prefix and suffix < new.len - prefix and
+                    old[old.len - 1 - suffix].record == new[new.len - 1 - suffix].record) suffix += 1;
+                for (old[prefix .. old.len - suffix]) |*before| {
+                    // A sheet that left is the removed sheets' (below).
+                    if (sheetIn(new, before.record) == null) continue;
+                    if (!self.localRules(before, null, .removed)) return false;
+                    changed.append(self.allocator, before.contents) catch return false;
+                }
             }
         }
         for (old) |*before| {
