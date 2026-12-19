@@ -4048,18 +4048,21 @@ pub fn V8Interface(comptime Interface: type) type {
             // interface or an ancestor, and for CSSStyleDeclaration's CSS
             // attributes (computed style answers every property, and
             // CSS2Properties-style accessors may sit on a prototype).
-            if (has_named_getter) {
+            //
+            // Not Document's (lane quick1, GitHub #654): every supported name
+            // but an array index is an own property of its wrappers
+            // (`shadows_as_own_properties`), so its wrappers carry no named
+            // interceptor at all - Blink's Document, which has none
+            // (document.idl; LocalWindowProxy::NamedItemAdded). A getter-less
+            // one would still be passed over by LoadIC (v8 src/ic/ic.cc
+            // LookupForRead), but a map with a named interceptor keeps
+            // Maglev and TurboFan from inlining any load of it
+            // (compilation-dependencies: CanInlinePropertyAccess): a miss
+            // read 112 instructions with one, Chrome's about 10.
+            if (has_named_getter and !shadows_as_own_properties) {
                 v8.v8_ObjectTemplate_SetNamedPropertyHandlerWithDefiner(
                     instance_tmpl,
-                    // Document's has no getter (lane quick1, GitHub #654):
-                    // every supported name is an own property of its
-                    // wrappers (`shadows_as_own_properties`), and V8's LoadIC
-                    // passes over an interceptor without a getter (v8
-                    // src/ic/ic.cc LookupForRead: "If there is a getter,
-                    // return; otherwise loop to perform the lookup"), so a
-                    // miss is an ordinary cached load of a missing property -
-                    // Blink's Document, which has no interceptor at all.
-                    if (shadows_as_own_properties) null else namedPropertyGetter,
+                    namedPropertyGetter,
                     if (has_named_setter) namedPropertySetter else namedPropertySetterReadOnly,
                     namedPropertyQuery,
                     namedPropertyDeleter,
@@ -4069,8 +4072,6 @@ pub fn V8Interface(comptime Interface: type) type {
                     if (special.named_properties_in_own_keys) namedPropertyEnumerator else null,
                     namedPropertyDefiner,
                     namedPropertyDescriptor,
-                    // Document's is non-masking: its shadowing names are own
-                    // properties of its wrappers (`shadows_as_own_properties`).
                     if (masking_named_interceptor) .kOnlyInterceptStrings else .kNonMaskingAndOnlyInterceptStrings,
                 );
             }
@@ -7192,12 +7193,10 @@ pub fn V8Interface(comptime Interface: type) type {
         //   a new wrapper). Its getter is the named getter's; its setter is
         //   WebIDL [[Set]], which ignores named properties (v8_wrapper.cpp
         //   DocumentNamedShadowSetter);
-        // - the named interceptor has NO getter (the installation above): V8's
-        //   LoadIC passes over it (ic.cc LookupForRead), so a name the
-        //   document does not support is an ordinary miss V8 caches - about
-        //   10 instructions, where the getter interceptor cost about 1,350 a
-        //   read (#654). Its query, descriptor, definer, deleter and
-        //   enumerator remain, for a name that is not an own property;
+        // - its wrappers have NO named interceptor (the installation above),
+        //   so a name the document does not support is an ordinary miss the
+        //   ICs and the optimizing compilers handle - where the getter
+        //   interceptor cost about 1,350 instructions a read (#654);
         // - an array index name keeps the forwarded indexed interceptor.
         // STATED DEVIATIONS (docs/deviations.md; [ruling docfast1-1] D1, D2,
         // widened to every name by [ruling quick1-4]): `delete` and
