@@ -348,6 +348,64 @@
   }
 
   // ==========================================================================
+  // /performance/'s trend charts: a crosshair and a readout on the round the
+  // pointer or the keyboard is on. The generator draws each chart at several
+  // widths and the page shows one; every round's facts are on its <g class="pt">
+  // and in its <title>, so without script the native tooltip still names them.
+  // ==========================================================================
+
+  function trendReadouts() {
+    for (const fig of document.querySelectorAll("figure.trend")) {
+      const tip = el("div", { class: "trend-tip" });
+      tip.hidden = true;
+      fig.append(tip);
+      for (const svg of fig.querySelectorAll("svg.trend-svg")) {
+        const pts = [...svg.querySelectorAll("g.pt")];
+        if (!pts.length) continue;
+        const vb = svg.viewBox.baseVal;
+        const [top, base] = (svg.dataset.plot || "0 0").split(" ").map(Number);
+        const cross = sv("line", { class: "cross", y1: top, y2: base });
+        cross.style.display = "none";
+        svg.insertBefore(cross, svg.querySelector(".trend-line"));
+        svg.setAttribute("tabindex", "0");
+        let at = pts.length - 1;
+        const hide = () => { tip.hidden = true; cross.style.display = "none"; };
+        const show = (i) => {
+          at = Math.max(0, Math.min(pts.length - 1, i));
+          const d = pts[at].dataset;
+          cross.setAttribute("x1", d.x);
+          cross.setAttribute("x2", d.x);
+          cross.style.display = "";
+          tip.replaceChildren(el("b", { text: d.value }), `Round ${d.round} \u00b7 ${d.date}`, el("br"), `Crane ${d.commit}`);
+          tip.hidden = false;
+          const r = svg.getBoundingClientRect(), f = fig.getBoundingClientRect(), k = r.width / vb.width;
+          const w = tip.offsetWidth, h = tip.offsetHeight;
+          tip.style.left = `${Math.max(0, Math.min(f.width - w, r.left - f.left + d.x * k - w / 2))}px`;
+          tip.style.top = `${Math.max(0, r.top - f.top + d.y * k - h - 14)}px`;
+        };
+        const nearest = (clientX) => {
+          const r = svg.getBoundingClientRect();
+          const x = ((clientX - r.left) / r.width) * vb.width;
+          let best = 0;
+          pts.forEach((g, i) => { if (Math.abs(g.dataset.x - x) < Math.abs(pts[best].dataset.x - x)) best = i; });
+          return best;
+        };
+        svg.addEventListener("pointermove", (e) => show(nearest(e.clientX)));
+        svg.addEventListener("pointerdown", (e) => show(nearest(e.clientX)));
+        svg.addEventListener("pointerleave", (e) => { if (e.pointerType !== "touch") hide(); });
+        svg.addEventListener("focus", () => show(at));
+        svg.addEventListener("blur", hide);
+        svg.addEventListener("keydown", (e) => {
+          const to = { ArrowLeft: at - 1, ArrowDown: at - 1, ArrowRight: at + 1, ArrowUp: at + 1, Home: 0, End: pts.length - 1 }[e.key];
+          if (to == null) return;
+          e.preventDefault();
+          show(to);
+        });
+      }
+    }
+  }
+
+  // ==========================================================================
   // Tables: sort by any column.
   // ==========================================================================
 
@@ -784,8 +842,10 @@
   notFound();
   oldLinks();
   historyChart();
+  trendReadouts();
   for (const t of document.querySelectorAll("table.listing")) {
-    if (!t.closest("main > .boxes")) sortable(t); // a directory page's tables are set up with their filter
+    // A directory page's tables are set up with their filter; /performance/'s carry no sort keys.
+    if (!t.closest("main > .boxes, main.perf")) sortable(t);
   }
   directoryTools();
   fileSections();
