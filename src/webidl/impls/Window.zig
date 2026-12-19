@@ -4283,6 +4283,19 @@ pub fn call_open(this: *runtime.Instance, url: webidl.Opt(runtime.USVString), ta
     if (getInternal(created.window)) |created_internal| {
         created_internal.browsing_context.requested_window = window_features.geometry;
         applyRequestedWindow(created_internal);
+        // Step 15.2 with no width and no height feature: CSSOM View "set up
+        // browsing context features" leaves the window's size to the user
+        // agent. A window that is no popup is a tab of the opener's window,
+        // as Chrome, Firefox and Safari open it, so its viewport is the
+        // opener top-level traversable's window size - never a host's
+        // emulation override of it (`viewport_override`, a page's own) -
+        // and a popup keeps the default ([ruling lazy635-31];
+        // html/browsers/the-window-object/noopener-noreferrer-sizing.window.js).
+        if (!is_popup and window_features.geometry.width == null and window_features.geometry.height == null) {
+            if (getInternal(this)) |opener_internal| {
+                if (opener_internal.browsing_context.getTop().viewport) |size| created_internal.browsing_context.viewport = size;
+            }
+        }
     }
 
     // Steps 15.3-15.5: navigate it, unless the URL is about:blank - the
