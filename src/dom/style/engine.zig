@@ -2394,8 +2394,12 @@ pub const TreeStyleReader = struct {
     fn reusable(self: *const TreeStyleReader, k: usize) bool {
         const entry = self.lineage.items[k];
         if (!entry.reusable) return false;
-        const e = instanceOf(entry.node) orelse return false;
-        const state = element_style.existingOf(e) orelse return false;
+        // The entry's own style state: the state after an element is its
+        // own (`parent_state`; a drop-down select's entry, whose children
+        // read its picker, is never reusable), and no element is freed
+        // under a reader whose inputs hold (GitHub #655: the element's
+        // registry was asked for it on every read).
+        const state = entry.parent_state orelse return false;
         const cached = state.cached orelse return false;
         return cached.style == entry.style and cached.serial == entry.serial;
     }
