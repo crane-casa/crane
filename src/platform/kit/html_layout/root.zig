@@ -61,6 +61,17 @@ pub const Report = struct {
     child: LayoutNode = .none,
 };
 
+/// What the incremental layout's checks of reported styles came to, over a
+/// Browser's layouts (GitHub #637).
+pub const Rechecks = struct {
+    /// The node's style, its pseudo-elements' and their generated text read
+    /// again in full and compared with its boxes'.
+    full: u64 = 0,
+    /// The source answered that no value a box reads changed
+    /// (LayoutSource.styleChanged): nothing read.
+    skipped: u64 = 0,
+};
+
 /// One document's layout: its box tree and what it was built from.
 pub const DocumentLayout = struct {
     /// What a layout pass reads into and works in: child lists, copies, the
@@ -127,6 +138,10 @@ pub const Layout = struct {
     verify_incremental: bool = builtin.mode == .debug,
     /// The comparisons made.
     verifications: u64 = 0,
+    /// How each reported style was checked (incremental.zig `recheck`;
+    /// GitHub #637): what a test reads to see that a change reaching no box
+    /// value (a colour) costs no style read in full.
+    rechecks: Rechecks = .{},
 
     pub fn init(allocator: Allocator) Layout {
         return .{ .allocator = allocator };
@@ -203,7 +218,7 @@ pub const Layout = struct {
         // report (a change went unreported: the net).
         const whole = doc.revision == null or doc.revision.?.document != now.document or doc.reports_overflowed or doc.reports.items.len == 0 or doc.tree.root == box_tree.none;
         if (!whole) {
-            if (incremental.relayout(doc, self.allocator, src, document)) {
+            if (incremental.relayout(doc, self.allocator, src, document, &self.rechecks)) {
                 // A read ran out of memory and answered "nothing" (protocol
                 // 6.9 passRanOutOfMemory): not the document's layout.
                 if (ranOutOfMemory(src, document)) return self.failed(doc);
