@@ -94,7 +94,7 @@ pub fn querySelector(scope: *runtime.Instance, selectors: []const u8) Error!?*ru
     matcher.nth_cache = &nth_cache;
     var operands: AttributeOperands = .{ .scope = runtime.BrowserScope.ofInstance(scope) };
     matcher.attribute_operands = &operands;
-    QueryHas.begin(&matcher, scope.ctx.getAllocator(), list);
+    QueryHas.begin(&matcher, list);
     defer QueryHas.end(&matcher);
     const fast = FastPath.of(list);
     var first: ?*NodeBase = null;
@@ -127,7 +127,7 @@ pub fn querySelectorAll(allocator: std.mem.Allocator, scope: *runtime.Instance, 
     matcher.nth_cache = &nth_cache;
     var operands: AttributeOperands = .{ .scope = runtime.BrowserScope.ofInstance(scope) };
     matcher.attribute_operands = &operands;
-    QueryHas.begin(&matcher, allocator, list);
+    QueryHas.begin(&matcher, list);
     defer QueryHas.end(&matcher);
     const fast = FastPath.of(list);
     const Sink = struct {
@@ -175,7 +175,7 @@ pub fn closest(element: *runtime.Instance, selectors: []const u8) Error!?*runtim
     const list = parsed.list();
     var operands: AttributeOperands = .{ .scope = runtime.BrowserScope.ofInstance(element) };
     matcher.attribute_operands = &operands;
-    QueryHas.begin(&matcher, element.ctx.getAllocator(), list);
+    QueryHas.begin(&matcher, list);
     defer QueryHas.end(&matcher);
     // Steps 3-4: "this's inclusive ancestors that are elements, in reverse
     // tree order".
@@ -221,77 +221,97 @@ const Selectors = struct {
 };
 
 /// A query's :has() results (GitHub #622, [ruling has1-3]): querySelector,
-/// querySelectorAll and closest keep them for the call in a HasCache of
-/// their own - Blink's SelectorQuery opens a CheckPseudoHasCacheScope for
-/// QueryAll, QueryFirst and Closest (core/css/selector_query.cc), WebKit's
-/// SelectorDataList a SelectorMatchingState per execution and closest,
-/// Stylo's dom_apis SelectorCaches per call - when the list has a :has()
-/// that is evaluated on other elements than the candidates
-/// (ComplexSelector.has_outside_subject):
+/// querySelectorAll and closest keep them for the call - Blink's
+/// SelectorQuery opens a CheckPseudoHasCacheScope for QueryAll, QueryFirst
+/// and Closest (core/css/selector_query.cc), WebKit's SelectorDataList a
+/// SelectorMatchingState per execution and closest, Stylo's dom_apis
+/// SelectorCaches per call - when the list has a :has() that is evaluated
+/// on other elements than the candidates (ComplexSelector.has_outside_subject):
 /// `.section:has(.flag) .title` asks the same section for every title. A
 /// candidate's own :has() is asked once per candidate, so a list with only
-/// those, or with none, makes no cache. The parser decides it once per
+/// those, or with none, opens no cache. The parser decides it once per
 /// parse ([ruling has1-12]): deciding on every call - a search of the text
 /// for `(`, then a walk of the list - read 136 and then 93 instructions on
 /// closest('article.card') (tests/perf's query.closest-hit rows read 1.031;
-/// branch stacks on linux-1). The cache is allocated when the list needs
-/// one, not kept on the query's stack: a HasCache in every query's frame
-/// would cost every query its 600 bytes' initialization ([ruling has1-3],
-/// this reading accepted).
+/// branch stacks on linux-1).
+///
+/// The results go in a table the query's document keeps
+/// (tree_ordered_map.queryHasResults; GitHub #636, [ruling has2-2]), which
+/// each query restarts by its epoch: no allocation and no fill per query.
+/// A cache of the query's own - allocated, grown and freed per call - cost
+/// about 290 instructions an anchor when every anchor was new and 1,600 a
+/// closest() that asks one (+6.6% on both; lane has2's qsaanc and closest
+/// micro cases, linux-2). All three engines keep every first result too
+/// (Blink's SetChecked, WebKit's cache->add, Stylo's
+/// do_match_relative_selectors) in maps that allocate on their first
+/// insert; they admit on a second ask only their Bloom filters, whose build
+/// is itself a walk. Crane keeps every result: a walk of one element
+/// (about 285 instructions in qsaanc) costs more than an insert, and a
+/// second walk of a re-asked anchor is unbounded (`div:has(.nope) .title`
+/// asks the section and the host, whole-page walks, of every title) - by
+/// ski rental (Karlin, Manasse, Rudolph, Sleator, "Competitive Snoopy
+/// Caching", Algorithmica 1988) the insert is bought at once.
 const QueryHas = struct {
-    /// Give `matcher` a cache for the query when its list needs one
-    /// (SelectorList.keepsHasResults); `end` ends it.
-    fn begin(matcher: *Matcher, allocator: std.mem.Allocator, list: *const SelectorList) void {
+    /// Give `matcher` its document's table for the query when its list
+    /// needs one (SelectorList.keepsHasResults); `end` ends it.
+    fn begin(matcher: *Matcher, list: *const SelectorList) void {
         if (!list.keepsHasResults()) return;
-        // No memory: the query walks every argument, as before.
-        const cache = allocator.create(HasCache) catch return;
-        cache.* = .{};
-        cache.open(allocator);
+        // No document state or no memory: the query walks every argument.
+        const cache = @import("tree_ordered_map.zig").queryHasResults(matcher.document orelse return) orelse return;
+        cache.beginQuery();
         matcher.has_cache = cache;
     }
 
     fn end(matcher: *const Matcher) void {
         const cache = matcher.has_cache orelse return;
         if (debug_checks) tally(matcher.document, cache);
-        const allocator = cache.allocator orelse return;
-        cache.close();
-        allocator.destroy(cache);
+        cache.endQuery();
     }
 
-    /// Debug builds: the query's walks and kept answers, added to its
-    /// document's counters (StyleEngine.Rare.has_cache) for tests
-    /// (tests/html/has1_query_test.zig) - when the document has them.
-    fn tally(document: ?*runtime.Instance, cache: *const HasCache) void {
+    /// Debug builds: the query's walks, kept answers, most-recent answers
+    /// and heap tables, added to its document's counters
+    /// (StyleEngine.Rare.has_cache) for tests (tests/html/has1_query_test.zig,
+    /// has2_query_cache_test.zig) - when the document has them - and taken
+    /// off the table's own, which counts one query at a time.
+    fn tally(document: ?*runtime.Instance, cache: *HasCache) void {
+        defer {
+            cache.evaluations = 0;
+            cache.hits = 0;
+            cache.recent_hits = 0;
+            cache.allocations = 0;
+        }
         const engine = @import("style/hooks.zig").engineOf(document orelse return) orelse return;
         const rare = engine.rare orelse return;
         rare.has_cache.evaluations += cache.evaluations;
         rare.has_cache.hits += cache.hits;
         rare.has_cache.recent_hits += cache.recent_hits;
-        // The query's own HasCache, then each table it grew into.
-        rare.has_cache.allocations += 1 + cache.allocations;
+        rare.has_cache.allocations += cache.allocations;
     }
 };
 
 /// Tests (Debug): what `document`'s queries keep of their :has() results
-/// between queries - nothing, on main: each query's cache is its own.
+/// between queries (QueryHas).
 pub const QueryHasStats = struct {
     /// Heap slots kept for the next query.
     retained_slots: usize = 0,
-    /// The epoch the next query's results are stamped past.
+    /// The epoch the last query's results were stamped with.
     epoch: u32 = 0,
     /// The times a query's epoch wrapped and the table was zeroed.
     wraps: usize = 0,
 };
 
 pub fn queryHasStats(document: *runtime.Instance) QueryHasStats {
-    _ = document;
-    return .{};
+    const cache = @import("tree_ordered_map.zig").keptQueryHasResults(document) orelse return .{};
+    return .{ .retained_slots = cache.heap_slots.len, .epoch = cache.epoch, .wraps = cache.wraps };
 }
 
-/// Tests (Debug): set the epoch `document`'s next query restarts from.
+/// Tests (Debug): set the epoch `document`'s query table is at, so that
+/// the next queries reach its wrap.
 pub fn setQueryHasEpoch(document: *runtime.Instance, epoch: u32) void {
-    _ = document;
-    _ = epoch;
+    if (!debug_checks) return;
+    const cache = @import("tree_ordered_map.zig").keptQueryHasResults(document) orelse return;
+    invariant.assert(cache.opens == 0 and epoch != 0, @src());
+    cache.epoch = epoch;
 }
 
 /// The ID path of querySelector and querySelectorAll (lane perf2), after
@@ -735,8 +755,9 @@ pub const HasCache = struct {
     /// The entries: open addressing, linear probing, at most half full. In
     /// place until they outgrow `inline_slots` (an extent that walks a few
     /// anchors' arguments allocates nothing), then in `heap_slots`, four
-    /// times larger at each growth and freed at the outermost close: nothing
-    /// is kept between extents. A table of its own, not std's HashMap: on an
+    /// times larger at each growth. A style extent's table is freed at its
+    /// outermost close; a document's query table is kept for the next query
+    /// up to `retained_slots`. A table of its own, not std's HashMap: on an
     /// extent where every evaluation misses (250 cards, each title asking
     /// its own card) std's growth and probing cost 781 instructions a miss,
     /// against a walk of the card's twelve elements (lane has1's qsanth
@@ -744,6 +765,14 @@ pub const HasCache = struct {
     inline_slots: [inline_capacity]Slot = @splat(.{}),
     heap_slots: []Slot = &.{},
     count: u32 = 0,
+    /// The extent the entries belong to: a slot holds an entry only while
+    /// its own epoch is this one, so emptying the table is one increment,
+    /// never a fill of its slots (GitHub #636: a query restarts the table
+    /// its document keeps). From 1: a zeroed slot is empty.
+    epoch: u32 = 1,
+    /// The slot `find` last answered from or `fill` last filled: the
+    /// one-slot most-recent check in front of the probe.
+    recent: u32 = 0,
     /// The DOM tree version and style generation of the read its entries
     /// were made for (`forRead`).
     dom_version: u64 = 0,
@@ -757,12 +786,23 @@ pub const HasCache = struct {
     evaluations: usize = 0,
     hits: usize = 0,
     /// Debug builds, read by tests (tests/html/has2_query_cache_test.zig):
-    /// the heap tables this cache allocated, and the answers its most-recent
-    /// check gave without a probe.
+    /// the heap tables this cache allocated, the answers its most-recent
+    /// check gave without a probe, and the times its epoch wrapped.
     allocations: usize = 0,
     recent_hits: usize = 0,
+    wraps: usize = 0,
 
     pub const inline_capacity = 16;
+
+    /// The heap table a document's query table keeps for the next query
+    /// ([ruling has2-4]): 1,024 slots, 32 KB. A query of up to 512 anchors
+    /// (the table at most half full) grows into it once, on its document's
+    /// first such query, and every later one allocates and fills nothing -
+    /// per query, the allocation, ReleaseSafe's 0xaa fills on alloc and free
+    /// and the zeroing of the grown tables cost about 290 instructions an
+    /// anchor when every anchor was new (lane has2's qsaanc micro case,
+    /// GitHub #636). A larger table is freed at the query's end.
+    pub const retained_slots = 1024;
 
     /// One :has() of one rule, evaluated on `anchor` - with `scope` the
     /// scoping root :scope matches (Matcher.scope, `scoped` inside an
@@ -815,17 +855,19 @@ pub const HasCache = struct {
         }
     };
 
-    /// One entry of the table: empty while `anchor` is null. 32 bytes.
+    /// One entry of the table: empty unless its epoch is the cache's. 32
+    /// bytes: the epoch sits in what was the padding.
     const Slot = struct {
         anchor: ?*const NodeBase = null,
         list: ?*const SelectorList = null,
         scope: ?*const NodeBase = null,
         flags: u8 = 0,
         value: u8 = 0,
+        epoch: u32 = 0,
 
-        fn holds(self: *const Slot, key: Key) bool {
+        fn holds(self: *const Slot, key: Key, epoch: u32) bool {
             return self.anchor == key.anchor and self.list == key.list and self.scope == key.scope and
-                self.flags == @as(u8, @bitCast(key.flags));
+                self.flags == @as(u8, @bitCast(key.flags)) and self.epoch == epoch;
         }
     };
 
@@ -849,19 +891,57 @@ pub const HasCache = struct {
         if (self.opens == 0) self.drop();
     }
 
+    /// A DOM query begins on its document's table (QueryHas): every entry
+    /// of the query before it is gone - nothing crosses from one query to
+    /// the next, whatever changed between them - and nothing is allocated
+    /// or filled. A query runs no script, so no query begins inside another
+    /// (Debug checks it).
+    pub fn beginQuery(self: *HasCache) void {
+        if (debug_checks) invariant.assert(self.opens == 0, @src());
+        self.opens = 1;
+        self.advance();
+    }
+
+    /// The query `beginQuery` began ends: its table is kept for the next
+    /// one, up to `retained_slots`.
+    pub fn endQuery(self: *HasCache) void {
+        if (debug_checks) invariant.assert(self.opens == 1, @src());
+        self.opens = 0;
+        if (self.heap_slots.len > retained_slots) self.freeHeap();
+    }
+
     pub fn deinit(self: *HasCache) void {
-        self.drop();
+        self.freeHeap();
         self.* = .{};
     }
 
     /// Every entry gone, and the heap table's memory.
     fn drop(self: *HasCache) void {
-        if (self.heap_slots.len != 0) {
-            if (self.allocator) |allocator| allocator.free(self.heap_slots);
-            self.heap_slots = &.{};
-        }
-        if (self.count != 0) @memset(&self.inline_slots, .{});
+        self.freeHeap();
+        self.advance();
+    }
+
+    /// Every entry gone: the next epoch. Past the last one, every slot is
+    /// zeroed once and the epochs start again.
+    fn advance(self: *HasCache) void {
         self.count = 0;
+        self.recent = 0;
+        if (self.epoch == std.math.maxInt(u32)) {
+            @memset(&self.inline_slots, .{});
+            if (self.heap_slots.len != 0) @memset(std.mem.sliceAsBytes(self.heap_slots), 0);
+            self.epoch = 1;
+            if (debug_checks) self.wraps += 1;
+            return;
+        }
+        self.epoch += 1;
+    }
+
+    fn freeHeap(self: *HasCache) void {
+        if (self.heap_slots.len == 0) return;
+        if (self.allocator) |allocator| freeSlots(allocator, self.heap_slots);
+        self.heap_slots = &.{};
+        // `recent` may name a slot of the freed table.
+        self.recent = 0;
     }
 
     /// The cache for one style read while an extent is open, the read's
@@ -896,15 +976,27 @@ pub const HasCache = struct {
     }
 
     /// The kept result of `key`'s walk in this extent, or the slot to keep
-    /// it in (`fill`).
+    /// it in (`fill`). The slot answered last is asked first: #622's
+    /// commonest reuse is one anchor asked by every candidate under it in a
+    /// row (`.section:has(.flag) .title`), which then costs no hash and no
+    /// probe.
     pub fn find(self: *HasCache, key: Key) Found {
         const slots = self.table();
+        const epoch = self.epoch;
+        const recent = &slots[self.recent];
+        if (recent.holds(key, epoch)) {
+            if (debug_checks) self.recent_hits += 1;
+            return .{ .hit = @bitCast(recent.value) };
+        }
         const mask = slots.len - 1;
         var i = home(key, slots.len);
         while (true) : (i = (i + 1) & mask) {
             const slot = &slots[i];
-            if (slot.anchor == null) return .{ .free = i };
-            if (slot.holds(key)) return .{ .hit = @bitCast(slot.value) };
+            if (slot.epoch != epoch) return .{ .free = i };
+            if (slot.holds(key, epoch)) {
+                self.recent = @intCast(i);
+                return .{ .hit = @bitCast(slot.value) };
+            }
         }
     }
 
@@ -922,9 +1014,10 @@ pub const HasCache = struct {
     pub fn fill(self: *HasCache, free: usize, key: Key, value: Value) void {
         if ((self.count + 1) * 2 > self.table().len) {
             self.grow() catch return;
-            place(self.table(), key, value);
+            self.recent = @intCast(place(self.table(), key, value, self.epoch));
         } else {
-            self.table()[free] = slotOf(key, value);
+            self.table()[free] = slotOf(key, value, self.epoch);
+            self.recent = @intCast(free);
         }
         self.count += 1;
     }
@@ -932,46 +1025,60 @@ pub const HasCache = struct {
     /// `find` then `fill`: keep `key`'s result, replacing a kept one.
     pub fn put(self: *HasCache, key: Key, value: Value) void {
         switch (self.find(key)) {
-            .hit => {
-                const slots = self.table();
-                const mask = slots.len - 1;
-                var i = home(key, slots.len);
-                while (!slots[i].holds(key)) i = (i + 1) & mask;
-                slots[i].value = @bitCast(value);
-            },
+            // A hit leaves `recent` at its slot.
+            .hit => self.table()[self.recent].value = @bitCast(value),
             .free => |free| self.fill(free, key, value),
         }
     }
 
-    fn slotOf(key: Key, value: Value) Slot {
-        return .{ .anchor = key.anchor, .list = key.list, .scope = key.scope, .flags = @bitCast(key.flags), .value = @bitCast(value) };
+    fn slotOf(key: Key, value: Value, epoch: u32) Slot {
+        return .{ .anchor = key.anchor, .list = key.list, .scope = key.scope, .flags = @bitCast(key.flags), .value = @bitCast(value), .epoch = epoch };
     }
 
-    /// `key` into the first empty slot of its probe (`key` is not there).
-    fn place(slots: []Slot, key: Key, value: Value) void {
+    /// `key` into the first empty slot of its probe (`key` is not there);
+    /// that slot's index.
+    fn place(slots: []Slot, key: Key, value: Value, epoch: u32) usize {
         const mask = slots.len - 1;
         var i = home(key, slots.len);
-        while (slots[i].anchor != null) i = (i + 1) & mask;
-        slots[i] = slotOf(key, value);
+        while (slots[i].epoch == epoch) i = (i + 1) & mask;
+        slots[i] = slotOf(key, value, epoch);
+        return i;
     }
 
     /// A table four times as large, the entries moved into it.
     fn grow(self: *HasCache) error{OutOfMemory}!void {
         const allocator = self.allocator orelse return error.OutOfMemory;
         const old = self.table();
-        const bigger = try allocator.alloc(Slot, old.len * 4);
+        const bigger = try allocSlots(allocator, old.len * 4);
         if (debug_checks) self.allocations += 1;
-        // Every slot empty (a null anchor is zero bytes): one fill of bytes,
-        // not a store per field.
+        // Every slot empty (an epoch of 0 is no epoch's): one fill of
+        // bytes, not a store per field.
         @memset(std.mem.sliceAsBytes(bigger), 0);
         for (old) |*slot| {
+            if (slot.epoch != self.epoch) continue;
             const anchor = slot.anchor orelse continue;
             const list = slot.list orelse continue;
             const scope = slot.scope orelse continue;
-            place(bigger, .{ .anchor = anchor, .list = list, .scope = scope, .flags = @bitCast(slot.flags) }, @bitCast(slot.value));
+            _ = place(bigger, .{ .anchor = anchor, .list = list, .scope = scope, .flags = @bitCast(slot.flags) }, @bitCast(slot.value), self.epoch);
         }
-        if (self.heap_slots.len != 0) allocator.free(self.heap_slots);
+        if (self.heap_slots.len != 0) freeSlots(allocator, self.heap_slots);
         self.heap_slots = bigger;
+    }
+
+    /// A heap table of `len` slots, unwritten: std's `alloc` and `free`
+    /// write 0xaa over every byte in a safe build (Allocator.zig's
+    /// `@memset(..., undefined)`), and `grow` zeroes the table anyway - two
+    /// more passes over a 32 KB table (lane has2: memset read 36.5 K
+    /// instructions a query against 11.5 K before #622 on qsaanc). As
+    /// attribute_values.zig's ClassNames blocks.
+    fn allocSlots(allocator: std.mem.Allocator, len: usize) error{OutOfMemory}![]Slot {
+        const memory = allocator.rawAlloc(len * @sizeOf(Slot), .of(Slot), @returnAddress()) orelse return error.OutOfMemory;
+        const slots: [*]Slot = @ptrCast(@alignCast(memory));
+        return slots[0..len];
+    }
+
+    fn freeSlots(allocator: std.mem.Allocator, slots: []Slot) void {
+        allocator.rawFree(std.mem.sliceAsBytes(slots), .of(Slot), @returnAddress());
     }
 };
 
@@ -1973,6 +2080,12 @@ const Matcher = struct {
                 .Not => |list| !self.matchesList(subject, list),
                 .Has => |list| blk: {
                     if (self.state_reads != null) recordHostHas(subject.node);
+                    // Through the open HasCache, as matchesSimple's :has().
+                    if (self.has_cache) |cache| {
+                        const root = self.shadow_root orelse break :blk false;
+                        if (self.shadow_host != subject.node) break :blk false;
+                        break :blk self.matchesHasCached(cache, subject.node, root, list);
+                    }
                     break :blk self.matchesHostHas(subject, list);
                 },
                 // Cascade 6 3.5.1: ":scope ... match[es] the @scope rule's
@@ -1993,23 +2106,31 @@ const Matcher = struct {
     /// siblings (css/selectors/invalidation/host-has-shadow-tree-element-at-
     /// {subject,nonsubject}-position.html, featureless-006.html: Chrome and
     /// Safari).
+    /// The walk alone, with no HasCache open: the code it was before #622
+    /// (GitHub #636), as matchesHas.
     fn matchesHostHas(self: *const Matcher, subject: Subject, list: *const SelectorList) bool {
         const root = self.shadow_root orelse return false;
         if (self.shadow_host != subject.node) return false;
-        if (self.hasCacheHere()) |cache| return self.matchesHasCached(cache, subject.node, root, list);
-        return self.walkHostHasWith(root, subject.node, list, self.state_reads);
+        var anchored = self.*;
+        anchored.anchor = subject.node;
+        anchored.anchor_featureless = true;
+        return anchored.shadowRelativeMatches(root, list);
     }
 
     /// matchesHostHas's walk of the shadow tree `root` of `host`, its
-    /// matches' reads recorded in `reads`. Inline, as walkHasWith.
+    /// matches' reads recorded in `reads`, for matchesHasCached. Inline, as
+    /// walkHasWith.
     inline fn walkHostHasWith(self: *const Matcher, root: *NodeBase, host: *NodeBase, list: *const SelectorList, reads: ?*StateReads) bool {
-        if (debug_checks) if (self.has_cache) |cache| {
-            cache.evaluations += 1;
-        };
         var anchored = self.*;
         anchored.state_reads = reads;
         anchored.anchor = host;
         anchored.anchor_featureless = true;
+        return anchored.shadowRelativeMatches(root, list);
+    }
+
+    /// `list`'s relative selectors in the shadow tree `root`, with this
+    /// matcher anchored at its featureless host.
+    inline fn shadowRelativeMatches(anchored: *const Matcher, root: *NodeBase, list: *const SelectorList) bool {
         for (list.selectors) |*relative| {
             switch (relative.initial_combinator orelse .Descendant) {
                 .Descendant, .Child => {
@@ -2281,7 +2402,12 @@ const Matcher = struct {
 
             .Not => |list| !self.matchesList(.{ .node = node }, list),
             .Is, .Where => |list| self.matchesList(.{ .node = node }, list),
-            .Has => |list| self.matchesHas(node, list),
+            // An open HasCache (a style update, a reader scope, a query that
+            // keeps :has() results) takes its own path, so that the walk
+            // alone costs one test here and is the code it was before #622
+            // (GitHub #636: 7 instructions a call and about one an element
+            // walked on a subject-only query).
+            .Has => |list| if (self.has_cache) |cache| self.matchesHasCached(cache, node, null, list) else self.matchesHas(node, list),
             .Scope => self.matchesScope(node),
             // Only the featureless host matches it (matchesFeaturelessCompound).
             .Host => false,
@@ -2363,44 +2489,48 @@ const Matcher = struct {
     }
 
     /// Selectors 4 4.5 :has(): one of the relative selectors matches an
-    /// element when anchored at `node` - through the extent's HasCache when
-    /// one is open and the :has() is evaluated on an element other than the
-    /// one being styled (`hasCacheHere`).
+    /// element when anchored at `node`. The walk alone, for a :has()
+    /// evaluated with no HasCache open: the code it was before #622 (GitHub
+    /// #636) - matchesSimple sends the others to matchesHasCached.
     fn matchesHas(self: *const Matcher, node: *NodeBase, list: *const SelectorList) bool {
-        if (self.hasCacheHere()) |cache| return self.matchesHasCached(cache, node, null, list);
-        return self.walkHasWith(node, list, self.state_reads);
-    }
-
-    /// The HasCache a :has() evaluated now goes through (GitHub #622): the
-    /// extent's, when the :has() is evaluated on an element other than the
-    /// one being styled - left of a combinator, or in an argument matched
-    /// against other elements (:nth-child(of S), :host(S)): `.section:has(
-    /// .flag) .title` asks the same anchor for every title under it. Not in
-    /// the subject compound ([ruling has1-2]): Blink, WebKit and Stylo cache
-    /// a :has() wherever it is (CheckPseudoHasCacheScope "regardless of the
-    /// :has() pseudo-class location"; matchHasArgumentSelector;
-    /// match_relative_selectors), but they restyle a tree in one pass, and
-    /// Blink shares one walk among nested anchors through its Matched and
-    /// checked marks. Crane resolves one element at a time: a subject :has()
-    /// is evaluated once per resolution of its anchor - twice when a
-    /// ::before, ::after or ::marker rule names it, for the generated check
-    /// and the pseudo-element - so an entry there would only cost an insert
-    /// and memory per anchor, never be read.
-    inline fn hasCacheHere(self: *const Matcher) ?*HasCache {
-        const cache = self.has_cache orelse return null;
-        if (self.state_reads) |reads| if (reads.non_subject == 0) return null;
-        return cache;
+        var anchored = self.*;
+        anchored.anchor = node;
+        anchored.anchor_featureless = false;
+        return anchored.relativeMatches(node, list);
     }
 
     /// `anchor`'s :has(`list`) - the featureless host's, whose shadow tree
-    /// `host_root` is, for `:host:has()` - through `cache`: a kept result and the states its walk read, or a walk
-    /// whose result and reads are kept. The anchor's own flags were
-    /// recorded before (recordHas, recordHostHas), on a hit as on a walk, as
-    /// all three engines set theirs before the lookup; the flags a walk
-    /// sets on the elements it visits are never cleared
+    /// `host_root` is, for `:host:has()` - while `cache` is open: a kept
+    /// result and the states its walk read, or a walk whose result and
+    /// reads are kept. The anchor's own flags were recorded before
+    /// (recordHas, recordHostHas), on a hit as on a walk, as all three
+    /// engines set theirs before the lookup; the flags a walk sets on the
+    /// elements it visits are never cleared
     /// (element_style.ElementStyle.Structure), so a hit needs none of them
     /// again.
     noinline fn matchesHasCached(self: *const Matcher, cache: *HasCache, anchor: *NodeBase, host_root: ?*NodeBase, list: *const SelectorList) bool {
+        // Kept only when the :has() is evaluated on an element other than
+        // the one being styled - left of a combinator, or in an argument
+        // matched against other elements (:nth-child(of S), :host(S)):
+        // `.section:has(.flag) .title` asks the same anchor for every title
+        // under it (GitHub #622). Not in the subject compound of a style
+        // match ([ruling has1-2]): Blink, WebKit and Stylo cache a :has()
+        // wherever it is (CheckPseudoHasCacheScope "regardless of the :has()
+        // pseudo-class location"; matchHasArgumentSelector;
+        // match_relative_selectors), but they restyle a tree in one pass,
+        // and Blink shares one walk among nested anchors through its Matched
+        // and checked marks. Crane resolves one element at a time: a subject
+        // :has() is evaluated once per resolution of its anchor - twice when
+        // a ::before, ::after or ::marker rule names it, for the generated
+        // check and the pseudo-element - so an entry there would only cost
+        // an insert and memory per anchor, never be read. A query's cache is
+        // open only when its list has a :has() outside its subject compound
+        // (QueryHas), and a query has no StateReads: every :has() it asks
+        // goes through the cache.
+        if (self.state_reads) |reads| if (reads.non_subject == 0) {
+            if (debug_checks) cache.evaluations += 1;
+            return if (host_root != null) self.matchesHostHas(.{ .node = anchor, .featureless = true }, list) else self.matchesHas(anchor, list);
+        };
         const key: HasCache.Key = .{
             .anchor = anchor,
             .list = list,
@@ -2422,6 +2552,7 @@ const Matcher = struct {
         // what every later match taking the result reads too. A query reads
         // none. The walk keeps nothing (no :has() is valid inside :has()),
         // so `free` is still the key's slot after it.
+        if (debug_checks) cache.evaluations += 1;
         var own: StateReads = .{};
         const walk_reads: ?*StateReads = if (self.state_reads) |reads| blk: {
             own.non_subject = reads.non_subject;
@@ -2450,22 +2581,23 @@ const Matcher = struct {
             invariant.fail(@src(), "a kept :has() result reads other states than a walk of its argument now");
     }
 
-    /// matchesHas's walk, its matches' reads recorded in `reads`. A
-    /// relative selector starting with a descendant or child combinator can
-    /// only match inside `node`'s subtree; one starting with a sibling
-    /// combinator only among its later siblings and their subtrees.
-    /// Inline: the uncached path keeps the one call and the one copy of the
-    /// matcher it had before the cache (a separate function read 24
-    /// instructions more per :has() in lane has1's qsasubject micro case,
-    /// branch stacks on linux-2).
+    /// matchesHas's walk for matchesHasCached, its matches' reads recorded
+    /// in `reads`. Inline: one call and one copy of the matcher a :has(), as
+    /// matchesHas (a separate function read 24 instructions more per :has()
+    /// in lane has1's qsasubject micro case, branch stacks on linux-2).
     inline fn walkHasWith(self: *const Matcher, node: *NodeBase, list: *const SelectorList, reads: ?*StateReads) bool {
-        if (debug_checks) if (self.has_cache) |cache| {
-            cache.evaluations += 1;
-        };
         var anchored = self.*;
         anchored.state_reads = reads;
         anchored.anchor = node;
         anchored.anchor_featureless = false;
+        return anchored.relativeMatches(node, list);
+    }
+
+    /// `list`'s relative selectors, with this matcher anchored at `node`. A
+    /// relative selector starting with a descendant or child combinator can
+    /// only match inside `node`'s subtree; one starting with a sibling
+    /// combinator only among its later siblings and their subtrees.
+    inline fn relativeMatches(anchored: *const Matcher, node: *NodeBase, list: *const SelectorList) bool {
         for (list.selectors) |*relative| {
             const combinator = relative.initial_combinator orelse .Descendant;
             const simple_chain = relative.combinators.len == 0;
@@ -3054,6 +3186,98 @@ test "HasCache: a read whose tree version or generation moved under kept results
     // So does a moved generation.
     try testing.expect((cache.forRead(8, 4) orelse return error.NoCache).get(key(&nodes[2], &list, &nodes[0])) == null);
     try testing.expectEqual(@as(u32, 2), cache.resets);
+}
+
+test "HasCache.Slot: 32 bytes with its epoch, which sits in what was padding" {
+    try testing.expectEqual(@as(usize, 32), @sizeOf(HasCache.Slot));
+}
+
+test "HasCache: a query restarts the table by its epoch - no entry crosses, a kept table is not allocated again, one past the bound is freed" {
+    var nodes: [600]NodeBase = undefined;
+    var list: SelectorList = undefined;
+    var cache: HasCache = .{ .allocator = testing.allocator };
+    defer cache.deinit();
+    const key = struct {
+        fn of(anchor: *NodeBase, l: *SelectorList, scope: *NodeBase) HasCache.Key {
+            return .{ .anchor = anchor, .list = l, .scope = scope, .flags = .{ .scoped = false, .featureless = false } };
+        }
+    }.of;
+    // A query of 250 anchors grows the table to 1,024 slots.
+    cache.beginQuery();
+    for (nodes[0..250], 0..) |*node, i| cache.put(key(node, &list, &nodes[0]), .{ .matched = i % 2 == 0 });
+    try testing.expectEqual(@as(usize, HasCache.retained_slots), cache.heap_slots.len);
+    cache.endQuery();
+    // Kept for the next query, whose epoch none of the entries has.
+    try testing.expectEqual(@as(usize, HasCache.retained_slots), cache.heap_slots.len);
+    const first_table = cache.heap_slots.ptr;
+    cache.beginQuery();
+    try testing.expectEqual(@as(u32, 0), cache.count);
+    for (nodes[0..250]) |*node| try testing.expect(cache.get(key(node, &list, &nodes[0])) == null);
+    // The same keys again, other values: kept in the same table.
+    for (nodes[0..250], 0..) |*node, i| cache.put(key(node, &list, &nodes[0]), .{ .matched = i % 3 == 0 });
+    try testing.expect(cache.heap_slots.ptr == first_table);
+    for (nodes[0..250], 0..) |*node, i| try testing.expectEqual(i % 3 == 0, (cache.get(key(node, &list, &nodes[0])) orelse return error.NotKept).matched);
+    cache.endQuery();
+    // 600 anchors outgrow the bound: that table is freed at the query's end.
+    cache.beginQuery();
+    for (&nodes) |*node| cache.put(key(node, &list, &nodes[0]), .{ .matched = true });
+    try testing.expect(cache.heap_slots.len > HasCache.retained_slots);
+    cache.endQuery();
+    try testing.expectEqual(@as(usize, 0), cache.heap_slots.len);
+    // The next query starts in the inline slots, with nothing from before.
+    cache.beginQuery();
+    defer cache.endQuery();
+    for (nodes[0..16]) |*node| try testing.expect(cache.get(key(node, &list, &nodes[0])) == null);
+}
+
+test "HasCache: past the last epoch every slot is zeroed once and the epochs start again" {
+    var nodes: [40]NodeBase = undefined;
+    var list: SelectorList = undefined;
+    var cache: HasCache = .{ .allocator = testing.allocator };
+    defer cache.deinit();
+    const key = struct {
+        fn of(anchor: *NodeBase, l: *SelectorList) HasCache.Key {
+            return .{ .anchor = anchor, .list = l, .scope = anchor, .flags = .{ .scoped = false, .featureless = false } };
+        }
+    }.of;
+    cache.epoch = std.math.maxInt(u32) - 1;
+    cache.beginQuery();
+    try testing.expectEqual(@as(u32, std.math.maxInt(u32)), cache.epoch);
+    for (&nodes) |*node| cache.put(key(node, &list), .{ .matched = true });
+    cache.endQuery();
+    // The wrap: epoch 1 again, and no slot of the last epoch reads as one of
+    // the new epochs - not even when the new epoch reaches its number.
+    cache.beginQuery();
+    try testing.expectEqual(@as(u32, 1), cache.epoch);
+    for (&nodes) |*node| try testing.expect(cache.get(key(node, &list)) == null);
+    for (cache.heap_slots) |slot| try testing.expectEqual(@as(u32, 0), slot.epoch);
+    for (cache.inline_slots) |slot| try testing.expectEqual(@as(u32, 0), slot.epoch);
+    cache.endQuery();
+}
+
+test "HasCache: the most-recent check answers the slot last found or filled, whatever the probe" {
+    var nodes: [8]NodeBase = undefined;
+    var list: SelectorList = undefined;
+    var cache: HasCache = .{ .allocator = testing.allocator };
+    defer cache.deinit();
+    const key = struct {
+        fn of(anchor: *NodeBase, l: *SelectorList) HasCache.Key {
+            return .{ .anchor = anchor, .list = l, .scope = anchor, .flags = .{ .scoped = false, .featureless = false } };
+        }
+    }.of;
+    cache.beginQuery();
+    defer cache.endQuery();
+    for (&nodes, 0..) |*node, i| cache.put(key(node, &list), .{ .matched = i == 3 });
+    // The last filled answers first; another key moves it.
+    const before = cache.recent_hits;
+    try testing.expect(!(cache.get(key(&nodes[7], &list)) orelse return error.NotKept).matched);
+    try testing.expect((cache.get(key(&nodes[3], &list)) orelse return error.NotKept).matched);
+    try testing.expect((cache.get(key(&nodes[3], &list)) orelse return error.NotKept).matched);
+    if (debug_checks) try testing.expectEqual(before + 2, cache.recent_hits);
+    // A key the recent slot does not hold never takes its answer.
+    try testing.expect(cache.get(key(&nodes[0], &list)) != null);
+    var other: SelectorList = undefined;
+    try testing.expect(cache.get(key(&nodes[0], &other)) == null);
 }
 
 test "HasCache.Value: a kept result gives later matches the states its walk read" {
