@@ -2096,7 +2096,39 @@ pub fn get_visualViewport(instance: *runtime.Instance) anyerror!?*runtime.Instan
 pub fn get_innerWidth(instance: *runtime.Instance) anyerror!i32 {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
     if (topLevelViewport(internal)) |viewport| return viewport.width;
+    if (containerViewport(instance)) |size| return size[0];
     return internal.inner_width;
+}
+
+/// A child navigable's viewport: its container's content box in the
+/// parent's layout (CSSOM View 1, "the viewport" of a navigable whose
+/// container is an iframe is that element's content box; Blink sizes the
+/// child's LocalFrameView from its LayoutEmbeddedContent, Gecko the
+/// subdocument frame from its nsSubDocumentFrame, WebKit the child's
+/// FrameView from its RenderWidget) [ruling lazy635-11]. Read from the
+/// renderer each time (html.layout_reads on the parent document), never
+/// kept: the parent's next layout moves it, and the child's layout input
+/// revision reads innerWidth and innerHeight, so the child is laid out again
+/// when its container resizes. The content box is the container's client
+/// box (its padding box: no scroll bar is rendered) less nothing - an iframe
+/// has no padding by default, and BoxMetrics carries none to subtract (a
+/// padded iframe reads its padding box). Null for a top-level Window, and
+/// for a container with no box - a display:none iframe, a parent laid out by
+/// no renderer - where the Window keeps the default size it was made with
+/// (1024x768): the browsers give such a frame a 0x0 viewport, which no
+/// layout here needs yet, and the ruling keeps the default.
+fn containerViewport(instance: *runtime.Instance) ?[2]i32 {
+    const container = containerOf(instance) orelse return null;
+    const box = @import("html").layout_reads.layoutBox(container) orelse return null;
+    if (box.flags.inline_box) return null;
+    return .{ pixels(box.client.width), pixels(box.client.height) };
+}
+
+/// A CSS px length as innerWidth/innerHeight report one: whole pixels, never
+/// negative.
+fn pixels(length: f64) i32 {
+    if (!std.math.isFinite(length) or length <= 0) return 0;
+    return @intFromFloat(@min(@floor(length), std.math.maxInt(i32)));
 }
 
 /// HTML "update the rendering" step 8, CSSOM View "run the resize steps" for
@@ -2134,6 +2166,7 @@ fn topLevelViewport(internal: *InternalState) ?html_core.window.browsing_context
 pub fn get_innerHeight(instance: *runtime.Instance) anyerror!i32 {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
     if (topLevelViewport(internal)) |viewport| return viewport.height;
+    if (containerViewport(instance)) |size| return size[1];
     return internal.inner_height;
 }
 
