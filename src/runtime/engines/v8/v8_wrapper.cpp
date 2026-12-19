@@ -4711,6 +4711,14 @@ struct IsolateData {
         /// The private name each handler keeps its array's state under (an
         /// External), which a trap reads from its this value, the handler.
         Global<Private> state_key;
+        /// The handler last read and its state (observableArrayStateOf): a
+        /// trap's this, or a Proxy's handler, read again - a script's push and
+        /// pop run four to seven traps of one array - takes them from here,
+        /// not from the private property's lookup (about 1,000 instructions
+        /// through the API). Forgotten when that array's state goes
+        /// (v8_ObservableArray_Forget).
+        Global<Object> last_handler;
+        void* last_state = nullptr;
     } observable_array_handler;
 
     /// Take out the entry whose module is `module`, if any.
@@ -8672,6 +8680,8 @@ void v8_Isolate_Dispose(Isolate* isolate) {
             record->null_value.Reset();
             record->observable_array_handler.handler.Reset();
             record->observable_array_handler.state_key.Reset();
+            record->observable_array_handler.last_handler.Reset();
+            record->observable_array_handler.last_state = nullptr;
         }
 
         // Records that a dispose detached from their Global while V8 still had
@@ -18736,11 +18746,26 @@ Global<Object>* v8_ObservableArray_New(Global<Context>* context, void* state, co
 /// other object. No handle.
 static void* observableArrayStateOf(Isolate* isolate, Local<Context> context, Local<Value> handler) {
     IsolateData* record = isolateData(isolate);
-    if (!record || record->observable_array_handler.state_key.IsEmpty() || !handler->IsObject()) return nullptr;
+    if (!record) return nullptr;
+    IsolateData::ObservableArrayHandler& made = record->observable_array_handler;
+    if (made.state_key.IsEmpty() || !handler->IsObject()) return nullptr;
+    if (made.last_state && made.last_handler == handler) return made.last_state;
     Local<Value> data;
-    if (!handler.As<Object>()->GetPrivate(context, record->observable_array_handler.state_key.Get(isolate)).ToLocal(&data)) return nullptr;
+    if (!handler.As<Object>()->GetPrivate(context, made.state_key.Get(isolate)).ToLocal(&data)) return nullptr;
     if (!data->IsExternal()) return nullptr;
-    return data.As<External>()->Value(kCraneExternalTag);
+    void* state = data.As<External>()->Value(kCraneExternalTag);
+    made.last_handler.Reset(isolate, handler.As<Object>());
+    made.last_state = state;
+    return state;
+}
+
+/// The array whose state is `state` is going (its state is freed next):
+/// the last-read cache forgets it, so no read can answer a freed state.
+void v8_ObservableArray_Forget(void* state) {
+    IsolateData* record = isolateData(Isolate::GetCurrent());
+    if (!record || record->observable_array_handler.last_state != state) return;
+    record->observable_array_handler.last_handler.Reset();
+    record->observable_array_handler.last_state = nullptr;
 }
 
 /// The state of the array whose trap this is: its handler's - the trap's

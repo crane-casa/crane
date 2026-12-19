@@ -1640,8 +1640,17 @@ pub fn adoptedSheetsChanged(owner: *runtime.Instance, previous: []const *@import
     // with rules (GitHub #659: every set paid it).
     var hold: ?engine.TeardownHold = null;
     defer if (hold) |h| h.release();
+    // The new list's records, each looked up once (a short list, on the
+    // stack): each previous sheet is compared with them all.
+    var few: [16]?*@import("sheet.zig").SheetRecord = undefined;
+    const known = values_.len <= few.len;
+    if (known) for (values_, 0..) |value, i| {
+        few[i] = hooks.sheetRecordOf(value);
+    };
     for (previous) |sheet| {
-        const retained = for (values_) |value| {
+        const retained = if (known) for (few[0..values_.len]) |record| {
+            if (record == sheet) break true;
+        } else false else for (values_) |value| {
             if (hooks.sheetRecordOf(value) == sheet) break true;
         } else false;
         if (retained) continue;

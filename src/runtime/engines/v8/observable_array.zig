@@ -114,6 +114,7 @@ pub const ObservableArrayState = struct {
     /// go with the state; the values are the list's, in the engine's heap.
     /// V8 API calls: never from a first-pass weak callback.
     fn destroyWithHandles(self: *ObservableArrayState) void {
+        v8.v8_ObservableArray_Forget(self);
         if (self.backing_list) |list| v8.v8_Value_Dispose(@ptrCast(list));
         self.backing_list = null;
         self.instances.deinit(self.allocator);
@@ -823,6 +824,12 @@ fn setTrap(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
         .length => {
             var new_len: u32 = 0;
             if (!v8.v8_ObservableArray_ToLength(info, 2, null, &new_len)) return;
+            // "Set the length" changes the list only for a shorter length
+            // (steps 5-7): a longer one is false, the same one true, with no
+            // context made (GitHub #659: Array.prototype.push and pop set the
+            // length the list already has after their own set or delete).
+            const old_len = sizeOf(state);
+            if (new_len >= old_len) return returnBoolean(info, new_len == old_len);
             const context = currentContext(info) orelse return;
             defer v8.v8_Context_Dispose(context);
             returnBoolean(info, state.setTheLength(context, new_len));

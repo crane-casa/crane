@@ -4877,6 +4877,9 @@ pub extern fn v8_ObservableArray_State(info: *const FunctionCallbackInfo) ?*anyo
 /// The state of the array whose Proxy `proxy` is (its handler's); null for
 /// anything else. No handle.
 pub extern fn v8_ObservableArray_StateOfProxy(proxy: *Value) ?*anyopaque;
+/// The array whose state is `state` is going: the isolate's last-read cache
+/// forgets it. V8 API: never from a first-pass weak callback.
+pub extern fn v8_ObservableArray_Forget(state: ?*anyopaque) void;
 /// Argument `arg` as a key: 2 "length", 1 an array index (WebIDL 3.9.7; in
 /// `index`), 0 anything else. No handle.
 pub extern fn v8_ObservableArray_Key(info: *const FunctionCallbackInfo, arg: c_int, index: *u32) c_int;
