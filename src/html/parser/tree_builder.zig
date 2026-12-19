@@ -948,6 +948,15 @@ pub const TreeBuilder = struct {
     /// streaming parser's owner (html.stream_html) sets it when the stream
     /// is aborted while the parser runs, and clears it as the run ends.
     fragment_parser_abort_requested: bool = false,
+    /// The parse's tree nodes come from one arena, freed at once with the
+    /// builder (useNodeArena): the tree-then-convert parses (the fragment
+    /// parser, DOMParser), whose whole tree lives exactly as long as the
+    /// builder. Lane parse1 (GitHub #651): allocating and freeing each node,
+    /// its attribute copies and its text on its own was about 1.6 M of the 25
+    /// M instructions an innerHTML of a 100-item list cost. A live parser
+    /// (a page's, a frame's, document.write's) keeps the general allocator:
+    /// its text grows by appends for as long as the page loads.
+    node_arena: ?std.heap.ArenaAllocator = null,
 
     /// HTML parser "allow declarative shadow roots" (initially false).
     allow_declarative_shadow_roots: bool = false,
@@ -1181,6 +1190,24 @@ pub const TreeBuilder = struct {
         self.scripts_to_process.deinit();
         self.template_insertion_modes.deinit();
         self.pending_table_char_tokens.deinit();
+        // Every node freed above into the arena (each frees with its own
+        // allocator), the arena's blocks go back now.
+        if (self.node_arena) |*arena| arena.deinit();
+        self.node_arena = null;
+    }
+
+    /// Take the parse's tree nodes from an arena (node_arena). Call it once
+    /// the builder is where it stays, before it makes a node: the arena's
+    /// allocator points at the builder.
+    pub fn useNodeArena(self: *TreeBuilder) void {
+        if (self.node_arena == null) self.node_arena = std.heap.ArenaAllocator.init(self.allocator);
+    }
+
+    /// The allocator the parse's tree nodes come from: the arena, or the
+    /// builder's own.
+    pub fn nodeAllocator(self: *TreeBuilder) Allocator {
+        if (self.node_arena) |*arena| return arena.allocator();
+        return self.allocator;
     }
 
     /// Free a tree of nodes.
@@ -1834,7 +1861,7 @@ pub const TreeBuilder = struct {
     ///
     /// Spec: https://html.spec.whatwg.org/multipage/parsing.html#insert-a-foreign-element
     fn insertForeignElement(self: *TreeBuilder, tag: *const TagToken, namespace: Namespace) !*TreeNode {
-        const element = try createForeignElement(self.allocator, tag, namespace);
+        const element = try createForeignElement(self.nodeAllocator(), tag, namespace);
         // "Create an element for the token" step 12: with a parser sanitizer
         // configuration, the attributes it does not allow are not appended.
         if (self.parser_sanitizer) |sanitizer| self.sanitizeAttributes(element, sanitizer);
@@ -2001,7 +2028,7 @@ pub const TreeBuilder = struct {
 
         // Append DocumentType node
         const doctype_node = try TreeNode.initDoctype(
-            self.allocator,
+            self.nodeAllocator(),
             name,
             public_id,
             system_id,
@@ -2129,7 +2156,7 @@ pub const TreeBuilder = struct {
 
     fn handleBeforeHtmlAnythingElse(self: *TreeBuilder) !void {
         // Create html element and append to document
-        const html = try TreeNode.initElement(self.allocator, "html", .html);
+        const html = try TreeNode.initElement(self.nodeAllocator(), "html", .html);
 
         // Notify DOM adapter of element creation
         self.flushPendingText();
@@ -2216,7 +2243,7 @@ pub const TreeBuilder = struct {
 
     fn handleBeforeHeadAnythingElse(self: *TreeBuilder) !void {
         // Insert implicit head element
-        const head = try TreeNode.initElement(self.allocator, "head", .html);
+        const head = try TreeNode.initElement(self.nodeAllocator(), "head", .html);
 
         // Notify DOM adapter of element creation
         self.flushPendingText();
@@ -2428,7 +2455,7 @@ pub const TreeBuilder = struct {
         request.template = template;
         request.host = host;
         request.host_child_index = childCount(host);
-        const recorded = try self.allocator.create(DeclarativeShadow);
+        const recorded = try template.allocator.create(DeclarativeShadow);
         recorded.* = request;
         template.declarative_shadow = recorded;
         template.owns_declarative_shadow = true;
@@ -2448,7 +2475,7 @@ pub const TreeBuilder = struct {
         // adjustedInsertionLocation" - an ordinary template now.
         template.declarative_shadow = null;
         template.owns_declarative_shadow = false;
-        self.allocator.destroy(recorded);
+        template.allocator.destroy(recorded);
         // Pushed already, so the stack counts it (the depth bound).
         self.insertNodeAt(if (self.fostersParentAtCurrentNode()) location else self.depthBounded(location, self.open_elements.len), template);
     }
@@ -2490,7 +2517,7 @@ pub const TreeBuilder = struct {
     fn prepareContentPatching(self: *TreeBuilder, template: *TreeNode, location: InsertionLocation, marker_name: []const u8) !bool {
         // Prepare content patching, step 3.
         if (marker_name.len == 0) return false;
-        const patch = try self.allocator.create(ContentPatch);
+        const patch = try template.allocator.create(ContentPatch);
         patch.* = .{ .template = template };
         // The removal below must see the text parsed so far.
         self.flushPendingText();
@@ -2498,11 +2525,11 @@ pub const TreeBuilder = struct {
             prepare(patch, location, marker_name, self.dom_adapter_context)
         else
             self.prepareContentPatchingInTree(patch, location, marker_name) catch |err| {
-                self.allocator.destroy(patch);
+                template.allocator.destroy(patch);
                 return err;
             };
         if (!prepared) {
-            self.allocator.destroy(patch);
+            template.allocator.destroy(patch);
             return false;
         }
         template.content_patch = patch;
@@ -2754,7 +2781,7 @@ pub const TreeBuilder = struct {
             };
         }
         template.content_patch = null;
-        self.allocator.destroy(patch);
+        template.allocator.destroy(patch);
     }
 
     /// Step 9 (and 7.1): insert an HTML element for the template start tag,
@@ -3004,7 +3031,7 @@ pub const TreeBuilder = struct {
     fn handleAfterHeadAnythingElse(self: *TreeBuilder) !void {
         // "Insert an HTML element for a "body" start tag token with no
         // attributes."
-        const body = try TreeNode.initElement(self.allocator, "body", .html);
+        const body = try TreeNode.initElement(self.nodeAllocator(), "body", .html);
 
         // Notify DOM adapter of element creation
         self.flushPendingText();
@@ -3498,7 +3525,7 @@ pub const TreeBuilder = struct {
             if (!has_p_in_button_scope) {
                 // Parse error - insert an HTML element for a "p" start tag with no attributes
                 self.reportError(.invalid_first_character_of_tag_name);
-                const p_element = try TreeNode.initElement(self.allocator, "p", .html);
+                const p_element = try TreeNode.initElement(self.nodeAllocator(), "p", .html);
                 self.flushPendingText();
                 if (self.dom_adapter_on_node_created) |callback| {
                     callback(p_element, self.dom_adapter_context);
@@ -3982,7 +4009,7 @@ pub const TreeBuilder = struct {
                 } else if (std.mem.eql(u8, name, "col")) {
                     self.clearStackBackToTableContext();
                     // Insert implicit colgroup
-                    const colgroup = try TreeNode.initElement(self.allocator, "colgroup", .html);
+                    const colgroup = try TreeNode.initElement(self.nodeAllocator(), "colgroup", .html);
                     // Notify DOM adapter of element creation
                     self.flushPendingText();
                     if (self.dom_adapter_on_node_created) |callback| {
@@ -4005,7 +4032,7 @@ pub const TreeBuilder = struct {
                 {
                     self.clearStackBackToTableContext();
                     // Insert implicit tbody
-                    const tbody = try TreeNode.initElement(self.allocator, "tbody", .html);
+                    const tbody = try TreeNode.initElement(self.nodeAllocator(), "tbody", .html);
                     // Notify DOM adapter of element creation
                     self.flushPendingText();
                     if (self.dom_adapter_on_node_created) |callback| {
@@ -4347,7 +4374,7 @@ pub const TreeBuilder = struct {
                     self.reportError(.invalid_first_character_of_tag_name);
                     self.clearStackBackToTableBodyContext();
                     // Insert implicit tr
-                    const tr = try TreeNode.initElement(self.allocator, "tr", .html);
+                    const tr = try TreeNode.initElement(self.nodeAllocator(), "tr", .html);
                     // Notify DOM adapter of element creation
                     self.flushPendingText();
                     if (self.dom_adapter_on_node_created) |callback| {
@@ -4935,7 +4962,7 @@ pub const TreeBuilder = struct {
     /// Create element for token.
     fn createElementForToken(self: *TreeBuilder, tag: *const TagToken, namespace: Namespace, intended: InsertionLocation) !*TreeNode {
         const name = tag.getTagName();
-        const element = try TreeNode.initElement(self.allocator, name, namespace);
+        const element = try TreeNode.initElement(self.nodeAllocator(), name, namespace);
         errdefer element.deinit();
         element.creation_location = intended;
         element.had_duplicate_attribute = tag.had_duplicate_attribute;
@@ -5240,7 +5267,7 @@ pub const TreeBuilder = struct {
             try pending.text_content.appendSlice(data);
             return;
         };
-        const text = try TreeNode.initText(self.allocator);
+        const text = try TreeNode.initText(self.nodeAllocator());
         errdefer text.deinit();
         // Copy the borrowed live data before anything can change it.
         try text.text_content.appendSlice(live_data);
@@ -5258,7 +5285,7 @@ pub const TreeBuilder = struct {
     /// inserted at `location`.
     fn insertNewTextRun(self: *TreeBuilder, location: InsertionLocation, data: []const u8) !void {
         // Create new text node with entire content at once
-        const text = try TreeNode.initText(self.allocator);
+        const text = try TreeNode.initText(self.nodeAllocator());
         errdefer text.deinit();
         try text.text_content.appendSlice(data);
 
@@ -5310,7 +5337,7 @@ pub const TreeBuilder = struct {
         // Step 1: a parser sanitizer configuration that does not allow
         // comments drops it - the text on either side then coalesces.
         if (self.parser_sanitizer) |sanitizer| if (!sanitizer.allows_comments(sanitizer.context)) return;
-        const node = try TreeNode.initComment(self.allocator);
+        const node = try TreeNode.initComment(self.nodeAllocator());
         try node.appendText(comment.getData());
         // A patching template's comment goes to its insertion target; past
         // the depth bound, a comment goes to its parent's parent (Blink
@@ -5347,7 +5374,7 @@ pub const TreeBuilder = struct {
     fn insertProcessingInstructionIn(self: *TreeBuilder, parent: *TreeNode, pi: *const ProcessingInstructionToken) !void {
         // Step 2: a target the parser sanitizer configuration does not allow.
         if (self.parser_sanitizer) |sanitizer| if (!sanitizer.allows_processing_instruction(sanitizer.context, pi.getTarget())) return;
-        const node = try TreeNode.initProcessingInstruction(self.allocator, pi.getTarget(), pi.getData());
+        const node = try TreeNode.initProcessingInstruction(self.nodeAllocator(), pi.getTarget(), pi.getData());
         // A patching template's processing instruction goes to its
         // insertion target.
         const location = self.patchedLocation(.{ .parent = parent });
