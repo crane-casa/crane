@@ -2036,6 +2036,17 @@ pub const LayoutSource = extern struct {
     beginPass: ?*const fn (context: ?*anyopaque, document: LayoutNode) callconv(.c) void = null,
     /// The pass `beginPass` began ends: the source drops what it prepared.
     endPass: ?*const fn (context: ?*anyopaque, document: LayoutNode) callconv(.c) void = null,
+    /// Whether a read of the innermost open pass - the one `beginPass`
+    /// began for `document` - ran out of memory, and so answered as if the
+    /// node had nothing: no style (no box), no generated text, no
+    /// pseudo-element boxes (GitHub #635, [ruling lazy635-20]). A renderer
+    /// asks before the pass's `endPass` and keeps none of a pass that ran
+    /// out: the document reads as having no boxes, and the next read lays
+    /// it out again whole. Kept, such a pass answered every later read with
+    /// boxes missing until the input moved, since nothing it read changed.
+    /// Optional: a source that sets it sets beginPass and endPass too; a
+    /// renderer reads null as "never".
+    passRanOutOfMemory: ?*const fn (context: ?*anyopaque, document: LayoutNode) callconv(.c) bool = null,
 };
 
 /// A document's layout input revision, in two parts (LayoutSource.revision;
