@@ -912,28 +912,34 @@ fn computeIntersections(internal: *InternalState) !void {
 
         std.log.debug("[IntersectionObserver] Target rect: x={d}, y={d}, w={d}, h={d}, area={d}", .{ target_x, target_y, target_width, target_height, target_area });
 
-        // For implicit root (viewport), use a default viewport size
-        // In a real implementation, this would come from the layout engine
-        const viewport_width: f64 = 800;
-        const viewport_height: f64 = 600;
-
-        // The root bounds: this stand-in viewport, with no margin.
-        // TODO(renderer): the root intersection rectangle, [[rootMargin]]
-        // applied, is geometry the renderer answers (docs/platform-protocol.md
-        // 6.9). [[rootMargin]] is parsed, validated and serialized
-        // (`rootMargin`), and not applied to a rectangle that is not real:
-        // until lane bind1 it was never parsed, so this rectangle never had
-        // one, and applying one now moves results that need real boxes
-        // (intersection-observer/root-margin-rounding.html). When it is
-        // applied: Chrome 157, Firefox 159 and Safari 27 all resolve a top or
-        // bottom percentage against the root's HEIGHT and a left or right
+        // The root intersection rectangle (IntersectionObserver 2.2, "root
+        // intersection rectangle"), in viewport coordinates [ruling
+        // lazy635-16]:
+        // 1. An implicit root observer: "treated as if the root were the
+        //    top-level browsing context's document" - its viewport. Crane
+        //    does not compose a child document's boxes into its ancestors'
+        //    (the lazy load observer's stated approximation,
+        //    docs/deviations.md): the root is the target's own document's
+        //    viewport, which for an iframe's document is the iframe's content
+        //    box (Window innerWidth/innerHeight, [ruling lazy635-11]).
+        // 2. A Document root: "the size of the document's viewport".
+        // 3. An Element root with a content clip: its padding area.
+        // 4. Otherwise: the bounding box of the intersection root.
+        // [[rootMargin]] is not applied yet (the TODO below).
+        // TODO(renderer): [[rootMargin]] is parsed, validated and serialized
+        // (`rootMargin`), and not applied: until lane bind1 it was never
+        // parsed, so the rectangle never had one, and applying one moves
+        // results (intersection-observer/root-margin-rounding.html). When it
+        // is applied: Chrome 157, Firefox 159 and Safari 27 all resolve a top
+        // or bottom percentage against the root's HEIGHT and a left or right
         // one against its WIDTH (probe tmp/probes/bind1-nullmember/
         // report-g3.txt, 2026-11-24), where the spec's text says the width
         // for all four.
-        const root_x: f64 = 0;
-        const root_y: f64 = 0;
-        const root_width: f64 = viewport_width;
-        const root_height: f64 = viewport_height;
+        const root_rect = rootRectangle(internal, target, rects_allocator) catch Rect{};
+        const root_x: f64 = root_rect.x;
+        const root_y: f64 = root_rect.y;
+        const root_width: f64 = root_rect.width;
+        const root_height: f64 = root_rect.height;
 
         // Compute intersection rectangle
         const intersect_left = @max(target_x, root_x);
@@ -1054,6 +1060,41 @@ fn computeIntersections(internal: *InternalState) !void {
             obs.previous_is_intersecting = is_intersecting;
         }
     }
+}
+
+const Rect = @import("platform").Rect;
+
+/// The root intersection rectangle for `target` (the numbered comment at its
+/// use in `computeIntersections`), in viewport coordinates: a document's
+/// viewport, or an Element root's padding area (content clip) or bounding
+/// box, read from the renderer (html.layout_reads).
+fn rootRectangle(internal: *const InternalState, target: *runtime.Instance, allocator: std.mem.Allocator) !Rect {
+    const root = rootOf(internal) orelse {
+        // 1. The implicit root: the target's document's viewport.
+        const document = (interfaces.Node.get_ownerDocument(target) catch null) orelse return .{};
+        return viewportOf(document);
+    };
+    // 2. A Document root: its viewport.
+    if ((interfaces.Node.get_nodeType(root) catch 0) == 9) return viewportOf(root);
+    const rects = try @import("html").layout_reads.clientRects(root, allocator);
+    defer allocator.free(rects);
+    const box = dom.client_rects.boundingRect(rects);
+    // 3. A content clip (overflow other than visible): the padding area -
+    // the border box less its borders, the client box's offsets.
+    if (@import("html").layout_reads.layoutBox(root)) |metrics| {
+        if (metrics.flags.scroll_container) return .{ .x = box.x + metrics.client.x, .y = box.y + metrics.client.y, .width = metrics.client.width, .height = metrics.client.height };
+    }
+    // 4. Its bounding box.
+    return .{ .x = box.x, .y = box.y, .width = box.width, .height = box.height };
+}
+
+/// The viewport of `document` in its own coordinates: (0, 0) and its
+/// Window's innerWidth x innerHeight; empty for a document with no Window.
+fn viewportOf(document: *runtime.Instance) Rect {
+    const window = (interfaces.Document.get_defaultView(document) catch null) orelse return .{};
+    const width = interfaces.Window.get_innerWidth(@ptrCast(@alignCast(window))) catch return .{};
+    const height = interfaces.Window.get_innerHeight(@ptrCast(@alignCast(window))) catch return .{};
+    return .{ .width = @floatFromInt(width), .height = @floatFromInt(height) };
 }
 
 /// "Run the update intersection observations steps" steps 5 and 6 for
