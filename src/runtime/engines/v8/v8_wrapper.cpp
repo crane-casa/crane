@@ -25686,8 +25686,9 @@ static MaybeLocal<String> NewKeyFromWtf8(Isolate* isolate, const char* name, int
 /// setter is DocumentNamedShadowSetter, unless the wrapper already has an own
 /// property of that name - its shadow, or a property script made, which the
 /// named property visibility algorithm lets hide the named property (WebIDL
-/// 3.9.7 step 2); not `present`, that shadow deleted - and nothing else: a
-/// data property or an accessor script defined in its place stays. Its
+/// 3.9.7 step 2); not `present`, the own accessor property of that name
+/// deleted - the shadow, or an accessor script defined - and nothing else: a
+/// data property script made in its place stays. Its
 /// attributes: enumerable and configurable (HTML 3.1.7, WebIDL 3.9.1 step
 /// 2.1.7-8), and writable, so that DocumentNamedShadowSetter runs (a stated
 /// deviation: WebIDL's descriptor says writable false). 1: changed, 0:
@@ -25713,19 +25714,21 @@ int v8_Object_SyncNamedShadow(Global<Object>* wrapper, const char* name, int nam
         return 1;
     }
     if (!has_own) return 0;
+    // An own accessor property: the shadow - or an accessor script defined
+    // on the document (a getter/setter pair), which goes with it, as every
+    // own property of the name goes in Blink's LocalWindowProxy::
+    // NamedItemRemoved (docs/deviations.md D5, [ruling quick1-12]). A data
+    // property script made stays. Until lane quick1 the two were told apart
+    // through the property's descriptor, which ran the shadow's getter and
+    // made an object for every named element removed (GitHub #654: about
+    // 2,000 instructions a removal). A non-configurable accessor script
+    // defined is not deleted (Delete answers false), and stays.
     bool callback = false;
     if (!obj->HasRealNamedCallbackProperty(ctx, key).To(&callback)) return -1;
     if (!callback) return 0;
-    // A native data property describes itself as a data property; an
-    // accessor script defined has a getter.
-    Local<Value> desc;
-    if (!obj->GetOwnPropertyDescriptor(ctx, key).ToLocal(&desc) || !desc->IsObject()) return -1;
-    bool scripts = true;
-    if (!desc.As<Object>()->HasOwnProperty(ctx, String::NewFromUtf8Literal(isolate, "get")).To(&scripts)) return -1;
-    if (scripts) return 0;
     bool deleted = false;
-    if (!obj->Delete(ctx, key).To(&deleted) || !deleted) return -1;
-    return 1;
+    if (!obj->Delete(ctx, key).To(&deleted)) return -1;
+    return deleted ? 1 : 0;
 }
 
 /// A Document named shadow's getter, for a name the document no longer
