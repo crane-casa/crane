@@ -274,6 +274,10 @@ pub const EventLoop = struct {
     /// classifier is `classifyTask`): a unit test's drain names stand-ins,
     /// which frame timing must not read.
     documents_are_real: bool = true,
+    /// The loop's agent is a stand-in (this file's engine-less unit tests,
+    /// whose `agent` is no engine's): no native frame is opened around its
+    /// tasks (engine.enterNativeFrame, `runTask`).
+    engine_less: bool = false,
     discrete_input_ran: bool = false,
 
     /// The Browser's clock (platform.browserClock): what the loop's idle
@@ -1841,7 +1845,8 @@ pub const EventLoop = struct {
         // the last - keeps its wrapper, and the values it keeps on traced
         // edges, until the task is over (engine.enterNativeFrame; lane
         // wedge1, GitHub #604).
-        const frame = engine.enterNativeFrame(self.agent);
+        // A stand-in agent (`engine_less`) opens none.
+        const frame = engine.enterNativeFrame(if (self.engine_less) null else self.agent);
         defer frame.leave();
         if (self.cpu_throttling_rate > 1.0) {
             @branchHint(.unlikely);
@@ -2545,7 +2550,9 @@ const testing = std.testing;
 
 /// A loop over no agent: the idle period steps never reach it.
 fn testLoop() !EventLoop {
-    return EventLoop.init(@ptrFromInt(@alignOf(usize)), testing.allocator);
+    var loop = try EventLoop.init(@ptrFromInt(@alignOf(usize)), testing.allocator);
+    loop.engine_less = true;
+    return loop;
 }
 
 /// A window, as the idle period steps see it: its realm, and what its start
@@ -2675,6 +2682,7 @@ test "the next timer brings an idle period's deadline forward" {
     {
         var clock: StillClock = .{};
         var loop = try EventLoop.initWithClock(@ptrFromInt(@alignOf(usize)), testing.allocator, clock.browserClock(), testing.allocator);
+        loop.engine_less = true;
         defer loop.deinit();
         var a: TestWindow = .{};
         const mgr = loop.timer_manager.?;
@@ -2701,6 +2709,7 @@ test "the next timer brings an idle period's deadline forward" {
         // period" step 1) until the timer has run.
         var clock: StillClock = .{};
         var loop = try EventLoop.initWithClock(@ptrFromInt(@alignOf(usize)), testing.allocator, clock.browserClock(), testing.allocator);
+        loop.engine_less = true;
         defer loop.deinit();
         var a: TestWindow = .{};
         const mgr = loop.timer_manager.?;
@@ -2755,6 +2764,7 @@ const Tally = struct {
 test "a task the queue cannot take is dropped, not leaked" {
     var failing = testing.FailingAllocator.init(testing.allocator, .{});
     var loop = try EventLoop.init(@ptrFromInt(@alignOf(usize)), failing.allocator());
+    loop.engine_less = true;
     defer loop.deinit();
     var tally: Tally = .{};
     // The next allocation - the queue's growth - fails.
