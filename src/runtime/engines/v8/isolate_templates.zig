@@ -27,6 +27,10 @@
 
 const std = @import("std");
 const v8 = @import("ffi.zig");
+const builtin = @import("builtin");
+const runtime = @import("runtime");
+
+const log = std.log.scoped(.call_roots);
 
 /// Embedder data slot for template storage
 /// V8 allows storing arbitrary data per-isolate using slot indices
@@ -80,20 +84,59 @@ pub const Registered = struct {
 /// A stack, like V8's HandleScopes: each binding frame marks where it began
 /// (`enter`) and releases what was kept above its mark when it returns
 /// (`leave`), so nested calls nest. One per agent, on its thread, no lock.
+///
+/// THE HAND-OFF ROOTS (lane wedge1, GitHub #604, [rulings wedge1-2,
+/// wedge1-3]). The same stack keeps what native code HANDS to script: the
+/// platform object a native algorithm passes to a callback as `this` or an
+/// argument (protocol_callbacks: every listener call, every reaction, every
+/// observer's `this`) is kept until the frame below the callback returns -
+/// the binding call that ran the algorithm, or the host's native frame
+/// (engine.enterNativeFrame: a task and its checkpoint) when no binding call
+/// is below it. The native algorithm goes on holding the object after the
+/// callback returns - a dispatch holds its event from the first listener to
+/// the last, and runs script between them (an exception's report, a
+/// microtask) - and a collection there took the wrapper and every value the
+/// object keeps on traced edges from it, while the algorithm went on reading
+/// the object and handed it to the next listener as a NEW wrapper
+/// (tests/html/wedge1_handoff_roots_test.zig). Blink keeps it by scanning
+/// the stack the algorithm runs on (Oilpan; the event is a raw `Event*` or a
+/// Member there, and `ScriptWrappable::Trace` reaches its wrapper:
+/// platform/bindings/script_wrappable.cc:63-65, chromium 461c62b66d); Gecko
+/// by the RefPtr its dispatcher holds, which keeps the event's JS holders
+/// traced; WebKit by the Ref<Event> its EventDispatcher holds, while the
+/// wrapper lives by its own reachability. Crane keeps the Global the
+/// argument conversion already made, moved here at the call's end
+/// (`keepHandedOff`) - no second handle.
 pub const CallRoots = struct {
     /// The kept Globals, each frame's above the mark it began at. OWNED:
     /// released by the frame that kept them, or at the storage's end.
     handles: std.ArrayListUnmanaged(*v8.Value) = .empty,
-    /// Binding frames on the agent's stack now. With none, nothing is kept:
-    /// a conversion a native algorithm makes outside any binding call
-    /// releases its Global at once, as before.
+    /// Frames on the agent's stack now: binding calls, and the host's native
+    /// frames (engine.enterNativeFrame). With none, nothing is kept: a
+    /// conversion or a hand-off outside any frame releases its Global at
+    /// once, as before.
     frames: u32 = 0,
+    /// The platform objects last handed to script whose Globals `handles`
+    /// keeps (`keepHandedOff`), oldest first, each with its index there: a
+    /// dispatch hands its event to every listener, and keeps it once. An
+    /// entry whose index a frame released is dropped with it (`release`), so
+    /// every entry names a Global the stack still holds.
+    recent: [recent_len]Recent = undefined,
+    recent_count: u8 = 0,
 
     /// Capacity kept between calls once the stack has emptied: a call that
     /// converted a long sequence of platform objects gives the rest back.
     pub const kept_capacity: usize = 64;
 
-    /// A binding frame begins: where its roots will start.
+    /// How many hand-offs `keepHandedOff` remembers: a listener call hands
+    /// out its `this` (the current target, which changes along the path) and
+    /// its event, so two would do for a dispatch; four covers a callback
+    /// with a platform-object argument beside them (an observer's `this`).
+    pub const recent_len = 4;
+
+    const Recent = struct { instance: *const anyopaque, index: usize };
+
+    /// A frame begins: where its roots will start.
     pub inline fn enter(self: *CallRoots) usize {
         self.frames += 1;
         return self.handles.items.len;
@@ -107,10 +150,18 @@ pub const CallRoots = struct {
     }
 
     /// Release every root above `mark`, newest first; with the stack empty,
-    /// give back the capacity past `kept_capacity`.
+    /// give back the capacity past `kept_capacity`. The hand-offs it
+    /// released are forgotten with them.
     noinline fn release(self: *CallRoots, allocator: std.mem.Allocator, mark: usize) void {
         while (self.handles.items.len > mark) v8.v8_Value_Dispose(self.handles.pop().?);
         if (self.frames == 0 and self.handles.capacity > kept_capacity) self.handles.shrinkAndFree(allocator, 0);
+        var kept: u8 = 0;
+        for (self.recent[0..self.recent_count]) |entry| {
+            if (entry.index >= mark) continue;
+            self.recent[kept] = entry;
+            kept += 1;
+        }
+        self.recent_count = kept;
     }
 
     /// Keep `handle` for the innermost frame. TAKES the handle: on failure it
@@ -123,16 +174,84 @@ pub const CallRoots = struct {
         };
     }
 
+    /// `handle`, a Global of `instance`'s wrapper that a native-to-script
+    /// call passed as its `this` or an argument, is kept for the innermost
+    /// frame - unless a recent hand-off of the same object already is, in
+    /// this frame or one below it, which outlives this one. TAKES the
+    /// handle. The caller checked `frames` (dom_algorithm.keepHandedOff).
+    /// Out of memory the handle is released and the object is kept no
+    /// longer than script keeps it, as before this keep existed: the call it
+    /// was passed to is over, and nothing is left to fail (a read of what the
+    /// collector then takes fails loudly in a Debug build:
+    /// wrapper_cache.noteWrapperCollected).
+    pub fn keepHandedOff(self: *CallRoots, allocator: std.mem.Allocator, instance: *const anyopaque, handle: *v8.Value) void {
+        for (self.recent[0..self.recent_count]) |entry| {
+            if (entry.instance != instance) continue;
+            v8.v8_Value_Dispose(handle);
+            return;
+        }
+        const index = self.handles.items.len;
+        self.handles.append(allocator, handle) catch {
+            v8.v8_Value_Dispose(handle);
+            return;
+        };
+        if (self.recent_count == recent_len) {
+            std.mem.copyForwards(Recent, self.recent[0 .. recent_len - 1], self.recent[1..recent_len]);
+            self.recent_count -= 1;
+        }
+        self.recent[self.recent_count] = .{ .instance = instance, .index = index };
+        self.recent_count += 1;
+    }
+
     /// The storage's end. `dispose`: release what is still kept - nothing,
-    /// unless a frame never returned - before the isolate goes.
+    /// unless a frame never returned - before the isolate goes. A frame
+    /// still open at the agent's end is a host that ended its agent inside a
+    /// task, or a binding call that never returned: a bug, which a Debug
+    /// build names ([ruling wedge1-3]).
     fn deinit(self: *CallRoots, allocator: std.mem.Allocator, dispose: bool) void {
+        if (builtin.mode == .debug and self.frames != 0) {
+            std.debug.panic("the agent ended with {d} call-roots frame(s) open (a native frame or a binding call that never left: engine.enterNativeFrame, dom_algorithm.enter)", .{self.frames});
+        }
         if (dispose) {
             while (self.handles.pop()) |handle| v8.v8_Value_Dispose(handle);
         }
         self.handles.deinit(allocator);
         self.frames = 0;
+        self.recent_count = 0;
     }
 };
+
+/// Debug builds (lane wedge1, GitHub #604, [rulings wedge1-2, wedge1-5]):
+/// `instance` is about to get a new wrapper. If the collector took its
+/// relevant realm's wrapper while it lived on (a non-node instance whose
+/// teardown its finalizer owes: instance_lifecycle.wrapper_collected) or
+/// finalized a node's last wrapper while its counts kept it
+/// (`wrapper_gone`), every value the old wrapper carried on traced edges -
+/// and its expandos - is gone, and script is about to see the object
+/// without them. Counted, per agent, with a debug line naming the
+/// interface: the ruling counts these before it makes them a panic.
+pub fn noteWrappedAgain(isolate: *v8.Isolate, instance: *const runtime.Instance) void {
+    const flags = runtime.instance_lifecycle.get(instance) orelse return;
+    const again = flags.wrapper_collected or (flags.wrapped and flags.wrapper_gone and instance.vtable.counted != null);
+    if (!again) return;
+    if (getTemplateStorage(isolate)) |storage| storage.rewraps_after_collection +%= 1;
+    log.debug("#604: a {s} was wrapped again after the collector took its wrapper ({s})", .{ instance.vtable.name, if (flags.wrapper_collected) "its teardown owed" else "kept by its counts" });
+}
+
+/// The current isolate's `rewraps_after_collection`; 0 with none.
+pub fn rewrapsAfterCollectionOfCurrent() u64 {
+    const isolate = v8.v8_Isolate_GetCurrent() orelse return 0;
+    const storage = getTemplateStorage(isolate) orelse return 0;
+    return storage.rewraps_after_collection;
+}
+
+/// The current isolate's call roots: how many Globals its frames keep now
+/// (CallRoots.handles), and its open frames.
+pub fn callRootsOfCurrent() struct { kept: usize, frames: u32 } {
+    const isolate = v8.v8_Isolate_GetCurrent() orelse return .{ .kept = 0, .frames = 0 };
+    const storage = getTemplateStorage(isolate) orelse return .{ .kept = 0, .frames = 0 };
+    return .{ .kept = storage.call_roots.handles.items.len, .frames = storage.call_roots.frames };
+}
 
 /// Per-isolate template storage
 pub const IsolateTemplates = struct {
@@ -170,6 +289,13 @@ pub const IsolateTemplates = struct {
     /// (external_memory.zig): read at the outermost binding exit and each
     /// microtask checkpoint.
     external_memory: ?*@import("runtime").gc.ExternalMemory = null,
+    /// Debug builds (lane wedge1, GitHub #604, [ruling wedge1-2]): how many
+    /// wraps made a new wrapper for an instance whose wrapper the collector
+    /// took while it lived on (`noteWrappedAgain`) - each one script given a
+    /// half-torn object, unless every value its old wrapper carried was a
+    /// cache a read makes again. engine.diagnosticCounters'
+    /// `rewraps_after_collection`.
+    rewraps_after_collection: u64 = 0,
     external_reported: usize = 0,
     /// This storage's isolate, for the report (set with `external_memory`).
     external_isolate: ?*anyopaque = null,

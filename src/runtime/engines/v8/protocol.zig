@@ -1489,6 +1489,17 @@ pub fn resumeTeardowns(realm: Context) void {
     @import("wrapper_cache.zig").resumeTeardowns(realm);
 }
 
+/// engine.enterNativeFrame: a frame of the agent's call roots
+/// (dom_algorithm.enterNative).
+pub fn enterNativeFrame(agent: *Agent) usize {
+    return dom_algorithm.enterNative(@ptrCast(@alignCast(agent)));
+}
+
+/// engine.NativeFrame.leave (dom_algorithm.leaveNative).
+pub fn leaveNativeFrame(agent: *Agent, mark: usize) void {
+    dom_algorithm.leaveNative(@ptrCast(@alignCast(agent)), mark);
+}
+
 const protocol_tracing = @import("protocol_tracing.zig");
 pub const traceChildChecked = protocol_tracing.traceChildChecked;
 pub const traceChildFromWrappers = protocol_tracing.traceChildFromWrappers;
@@ -1656,6 +1667,15 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         .{ .name = "wrapped_instance_bytes_dead", .value = @intCast(ffi.v8_Debug_WrappedInstanceDeadBytes(ffi.v8_Isolate_GetCurrent())) },
         .{ .name = "wrapped_instance_mispredictions", .value = @intCast(@import("wrapper_cache.zig").liveMispredictionCount()) },
         .{ .name = "wrapper_cache_pending", .value = @intCast(@import("wrapper_cache.zig").livePendingCount()) },
+        // The current agent's call roots (isolate_templates.CallRoots): the
+        // Globals its frames keep now and its open frames - both 0 between
+        // tasks (lane wedge1, GitHub #604).
+        .{ .name = "call_roots_kept", .value = @intCast(@import("isolate_templates.zig").callRootsOfCurrent().kept) },
+        .{ .name = "call_roots_frames", .value = @intCast(@import("isolate_templates.zig").callRootsOfCurrent().frames) },
+        // Debug builds: new wraps of an instance whose wrapper the collector
+        // took while it lived on (isolate_templates.noteWrappedAgain); 0 in
+        // release builds, which do not count.
+        .{ .name = "rewraps_after_collection", .value = @intCast(@import("isolate_templates.zig").rewrapsAfterCollectionOfCurrent()) },
         .{ .name = "wrapper_cache_pool_bytes", .value = @intCast(@import("wrapper_cache.zig").livePoolBytes()) },
         .{ .name = "node_anchors_freed", .value = @intCast(anchors.freed) },
         .{ .name = "node_anchor_frees_deferred", .value = @intCast(anchors.frees_deferred) },

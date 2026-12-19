@@ -4436,6 +4436,55 @@ pub fn holdTeardowns(realm: ?Context) TeardownHold {
     return .{ .realm = realm };
 }
 
+/// A native frame the host opened (`enterNativeFrame`): `leave` ends it,
+/// exactly once, on the agent's thread, before the agent ends.
+pub const NativeFrame = struct {
+    agent: ?*Agent,
+    /// Where the frame began, the engine's to read.
+    mark: usize = 0,
+
+    pub fn leave(self: NativeFrame) void {
+        if (self.agent) |agent| impl.leaveNativeFrame(agent, self.mark);
+    }
+};
+
+/// A native algorithm the host runs with no binding call below it on
+/// `agent`'s stack - an event loop's task and the microtask checkpoint after
+/// it - begins: `const frame = engine.enterNativeFrame(agent); defer
+/// frame.leave();`. Until it leaves, what the algorithm hands to script -
+/// the platform object it passes to a callback as `this` or an argument
+/// (invokeCallbackFunction, callUserObjectOperation, constructCallbackFunction
+/// and their typed forms; every listener call of a dispatch) - keeps its
+/// wrapper, and with it every value the object keeps on traced edges from it
+/// (`traceValueChecked`, `traceChildChecked`): the algorithm goes on holding
+/// the object after the callback returns - a dispatch from one listener to
+/// the next, with script between them (an exception's report, a microtask)
+/// - and a collection there would take the wrapper and those values while
+/// the instance lives on, and the next listener would get a NEW wrapper
+/// without them (lane wedge1, GitHub #604, [rulings wedge1-2, wedge1-3]).
+/// A conversion the algorithm makes outside a binding call keeps its object
+/// for the frame too, as a binding call's conversions are kept for the call
+/// (GitHub #505).
+///
+/// Inside a binding call the call itself is the frame: what a native
+/// algorithm it runs hands to script is kept until the binding returns. The
+/// keep is a root for the frame's length only - never a cycle that outlives
+/// it: a removed frame's realm, its document and every value they hold go
+/// once the task that removed it is over (tests/html/
+/// wedge1_handoff_frame_leak_test.zig). It holds no finalizer back:
+/// collections run as before, and keep only what a frame handed out.
+///
+/// Frames nest (a spun event loop's task inside another task). A null agent
+/// opens nothing. An engine whose wrappers are kept by nothing a frame need
+/// know (JavaScriptCore, QuickJS, the test adapter) opens nothing.
+/// Blink keeps what a native frame holds by scanning the stack (Oilpan;
+/// `ScriptWrappable::Trace` reaches the wrapper), Gecko by the counted
+/// reference the frame holds, which keeps the object's JS holders traced.
+pub inline fn enterNativeFrame(agent: ?*Agent) NativeFrame {
+    const a = agent orelse return .{ .agent = null };
+    return .{ .agent = a, .mark = impl.enterNativeFrame(a) };
+}
+
 /// Which of its children an owner keeps through `traceChild`: the member that
 /// holds it, by name ("selection", "navigator") - Blink's `Member<>` field that
 /// the owner's `Trace` visits. A key, never a property: script cannot see or
@@ -4470,6 +4519,18 @@ pub const TracedSlot = struct { name: []const u8 };
 /// must live as long as `owner` does: true of a Window (its global object),
 /// of an owner script holds, and of anything a traced edge itself keeps. Not
 /// of an owner the host keeps while the collector may take its wrapper.
+/// THE RULE for whatever holds `owner` natively (lane wedge1, GitHub #604,
+/// [rulings wedge1-2, wedge1-3]): a holder outside the wrapper graph KEEPS
+/// its wrapper - same_object.Pin, node_holds.TaskHold or ReachableHold,
+/// `keepPlatformObjectAlive`, each turned into an edge at its realm's detach;
+/// a holder inside the graph TRACES it (`traceChildChecked`, a `traceHeldNodes`
+/// of its own); a native frame is covered by V8's argument slots, the call
+/// roots - what a binding call converted, and what a native algorithm handed
+/// to script (`enterNativeFrame`) - or a StackRoot of its own. A Debug build
+/// fails loudly where the rule was broken: a traced value read from an owner
+/// whose wrapper the collector took while it lived on (`tracedValue`, a
+/// TracedHold read), and a native free of such an owner; a new wrap of one is
+/// counted (diagnosticCounters' `rewraps_after_collection`).
 /// Never call it while the collector runs - no teardown does (4.12).
 /// OWNED: nothing - the edge dies with `owner`'s wrapper.
 ///

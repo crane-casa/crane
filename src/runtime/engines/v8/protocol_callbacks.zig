@@ -38,6 +38,7 @@ const context_manager = @import("context_manager.zig");
 const support = @import("protocol_support.zig");
 const protocol_realms = @import("protocol_realms.zig");
 const protocol_worlds = @import("protocol_worlds.zig");
+const dom_algorithm = @import("dom_algorithm.zig");
 const protocol_agents = @import("protocol_agents.zig");
 const protocol_scripts = @import("protocol_scripts.zig");
 const isolate_templates = @import("isolate_templates.zig");
@@ -167,10 +168,23 @@ const CallbackRealm = struct {
 /// each argument converted in the callback's realm - a platform object to its
 /// wrapper in its own relevant realm. `values` owns what was made for the
 /// call.
+///
+/// A platform object handed over here outlives the call: its wrapper's
+/// Global goes to the agent's call roots when the call is over (`release`,
+/// dom_algorithm.keepHandedOff; lane wedge1, GitHub #604, [ruling
+/// wedge1-2]), and stays until the frame below the callback returns - the
+/// native algorithm that passed it goes on holding it. A sequence argument's
+/// elements are the new Array's, which no native frame holds.
 const Arguments = struct {
     values: [max_arguments]realm_entry.EngineValue = undefined,
     pointers: [max_arguments]*ffi.Value = undefined,
     count: usize = 0,
+    /// The isolate the arguments were converted in, once one was.
+    isolate: ?*ffi.Isolate = null,
+    /// The platform objects among the arguments, each with its index in
+    /// `values` (`noteHanded`).
+    handed: [max_arguments]Handed = undefined,
+    handed_count: usize = 0,
     /// The callback's realm is of a Browser that made an isolated world
     /// (`CallbackRealm.acrossWorlds`): an object argument of another world is converted
     /// into the callback's (protocol_worlds.acrossWorlds) - an event's
@@ -183,7 +197,11 @@ const Arguments = struct {
         // 4. While i < args's size: append the converted value.
         for (args) |arg| {
             self.values[self.count] = switch (arg) {
-                .instance => |instance| .{ .ptr = try support.relevantWrapper(isolate, instance), .made = true },
+                .instance => |instance| converted: {
+                    const wrapper = try support.relevantWrapper(isolate, instance);
+                    self.noteHanded(isolate, instance);
+                    break :converted .{ .ptr = wrapper, .made = true };
+                },
                 else => converted: {
                     const value = realm_entry.EngineValue.of(isolate, context, arg) catch |err| return support.protocolError(err);
                     // A held value of another world than the callback's:
@@ -214,9 +232,26 @@ const Arguments = struct {
         return self.pointers[0..self.count];
     }
 
+    /// The argument about to be appended at `count` is `instance`'s wrapper.
+    fn noteHanded(self: *Arguments, isolate: *ffi.Isolate, instance: *runtime.Instance) void {
+        self.isolate = isolate;
+        self.handed[self.handed_count] = .{ .instance = instance, .index = self.count };
+        self.handed_count += 1;
+    }
+
+    /// The call is over: each platform object's wrapper Global goes to the
+    /// call roots (dom_algorithm.keepHandedOff), the rest is released.
     fn release(self: *Arguments) void {
+        if (self.isolate) |isolate| for (self.handed[0..self.handed_count]) |handed| {
+            const value = &self.values[handed.index];
+            if (!value.made or !ffi.v8_Value_IsObject(value.ptr)) continue;
+            value.made = false;
+            dom_algorithm.keepHandedOff(isolate, handed.instance, value.ptr);
+        };
         for (self.values[0..self.count]) |value| value.release();
     }
+
+    const Handed = struct { instance: *runtime.Instance, index: usize };
 
     /// WebIDL "convert a Web IDL arguments list to a JavaScript arguments list"
     /// for typed IDL arguments: a tuple of typed values (with `webidl.Opt(T)`
@@ -281,16 +316,18 @@ const Arguments = struct {
         if (self.count >= max_arguments) return error.OperationFailed;
         if (comptime T == *runtime.Instance) {
             const wrapper = try support.relevantWrapper(isolate, val);
+            self.noteHanded(isolate, val);
             self.values[self.count] = .{ .ptr = wrapper, .made = true };
             self.pointers[self.count] = wrapper;
             self.count += 1;
             return;
         }
         if (comptime T == ?*runtime.Instance) {
-            const ptr = if (val) |inst|
-                try support.relevantWrapper(isolate, inst)
-            else
-                ffi.v8_Null(isolate) orelse return error.OperationFailed;
+            const ptr = if (val) |inst| wrapped: {
+                const wrapper = try support.relevantWrapper(isolate, inst);
+                self.noteHanded(isolate, inst);
+                break :wrapped wrapper;
+            } else ffi.v8_Null(isolate) orelse return error.OperationFailed;
             self.values[self.count] = .{ .ptr = ptr, .made = true };
             self.pointers[self.count] = ptr;
             self.count += 1;
@@ -387,6 +424,11 @@ const Receiver = struct {
     value: ?*ffi.Value = null,
     global: ?*ffi.Object = null,
     made: ?*ffi.Value = null,
+    /// A platform object `this` (a listener's current target, a reaction's
+    /// element), whose `made` Global goes to the call roots at `release`, as
+    /// a platform-object argument's does (`Arguments`).
+    handed: ?*runtime.Instance = null,
+    isolate: ?*ffi.Isolate = null,
 
     fn of(entered: support.Entered, this_arg: engine.CallbackThis) Error!Receiver {
         return switch (this_arg) {
@@ -398,14 +440,23 @@ const Receiver = struct {
             },
             .value => |v| blk: {
                 const held = try support.ownGlobal(entered, v);
-                break :blk .{ .value = held, .made = held };
+                const handed: ?*runtime.Instance = switch (v) {
+                    .instance => |instance| instance,
+                    else => null,
+                };
+                break :blk .{ .value = held, .made = held, .handed = handed, .isolate = entered.isolate };
             },
         };
     }
 
     fn release(self: Receiver) void {
         if (self.global) |global| ffi.v8_Object_Dispose(global);
-        if (self.made) |made| ffi.v8_Global_Dispose(made);
+        const made = self.made orelse return;
+        if (self.handed) |instance| if (self.isolate) |isolate| if (ffi.v8_Value_IsObject(made)) {
+            dom_algorithm.keepHandedOff(isolate, instance, made);
+            return;
+        };
+        ffi.v8_Global_Dispose(made);
     }
 };
 

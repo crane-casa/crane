@@ -445,8 +445,13 @@ pub const WorkerEventLoop = struct {
             // queue's storage moved.
             const task = self.tasks.items[self.drain_read];
             self.drain_read += 1;
+            // The task and its checkpoint are a native frame of the worker
+            // agent's (engine.enterNativeFrame; lane wedge1, GitHub #604):
+            // what they hand to script keeps its wrapper until both are over.
+            const frame = engine.enterNativeFrame(self.agent);
             task.callback(task.context);
             self.checkpoint();
+            frame.leave();
             did_work = true;
         }
         return did_work;

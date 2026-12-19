@@ -1775,6 +1775,10 @@ pub const EventLoop = struct {
                 return ran;
             }
             if (!pump_idle) if (self.fetches) |fetches| if (fetches.hasNavigationNews()) {
+                // A native frame, as a task is (`runTask`): the news's steps
+                // may fire events.
+                const frame = engine.enterNativeFrame(self.agent);
+                defer frame.leave();
                 if (fetches.pump()) {
                     after(self);
                     ran = true;
@@ -1832,6 +1836,13 @@ pub const EventLoop = struct {
             if (runtime.SlabAllocator.generationOf(d) == document_generation)
                 dom.frame_timing.recordTaskEndTime(d, self.nowNs(), self.frameArmed());
         };
+        // The task and its checkpoint are a native frame of the agent's: what
+        // they hand to script - an event to its listeners, from the first to
+        // the last - keeps its wrapper, and the values it keeps on traced
+        // edges, until the task is over (engine.enterNativeFrame; lane
+        // wedge1, GitHub #604).
+        const frame = engine.enterNativeFrame(self.agent);
+        defer frame.leave();
         if (self.cpu_throttling_rate > 1.0) {
             @branchHint(.unlikely);
             const task_start = realMonotonicNs();
