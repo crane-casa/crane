@@ -84,6 +84,27 @@ const Page = struct {
         return ffi.v8_Isolate_GetArgumentUtf8Writes(self.isolate());
     }
 
+    /// V8's used_heap_size (Isolate::GetHeapStatistics), on the agent's
+    /// thread.
+    fn heapUsed(self: Page) usize {
+        var limit: usize = 0;
+        var used: usize = 0;
+        ffi.v8_Isolate_HeapSizeLimit(self.isolate(), &limit, &used);
+        return used;
+    }
+
+    /// A full collection, twice, after a microtask checkpoint.
+    fn collect(self: Page) !void {
+        try protocol.performMicrotaskCheckpoint(self.agent);
+        const Collect = struct {
+            fn steps(data: ?*anyopaque) void {
+                protocol.requestGarbageCollection(@ptrCast(@alignCast(data.?)));
+            }
+        };
+        try protocol.runInRealm(self.realm, Collect.steps, self.agent);
+        try protocol.runInRealm(self.realm, Collect.steps, self.agent);
+    }
+
     /// Run `source` in `realm`; it must complete with `expected`.
     fn expectIn(realm: runtime.Context, source: []const u8, expected: []const u8) !void {
         var reports: Reports = .{};
@@ -183,4 +204,45 @@ test "a one-byte String is checked for ASCII eight bytes at a time: lengths off 
     , "ok");
     // All of them one-byte Strings that fit: none UTF-8 encoded.
     try testing.expectEqual(@as(u64, 0), page.utf8Writes() - before);
+}
+
+test "a cons-string argument is flattened, as WriteUtf8 and Blink's ValueView do" {
+    // Script's `a + b` makes a cons string. String::WriteUtf8, the
+    // binding's read before the one-byte path, flattens it first (V8 15.7
+    // src/objects/string.cc String::WriteUtf8), and so does Blink's read,
+    // String::ValueView. String::WriteOneByte reads the tree without
+    // flattening it (WriteToFlat): nothing allocated, the page's young
+    // generation filled more slowly, and the collection that settled
+    // perf_bench's query.qsa-generated rows (selectors made by
+    // concatenation) came later - their settled footprint rose 13-30% on
+    // both OSes (lane gebn1). Flattened once, a cons string is also flat for
+    // every later read. Observed as V8's used heap: 200 flat copies.
+    const page = try Page.open();
+    defer page.close();
+    try page.expect(page_setup, "ok");
+    try page.expect(
+        \\globalThis.made = { cons: [], flat: [] };
+        \\for (let k = 0; k < 200; k++) {
+        \\  let s = 'data-' + 'x'.repeat(40);
+        \\  s += '-' + k + '-' + 'y'.repeat(40);
+        \\  made.cons.push(s);
+        \\  made.flat.push(('z'.repeat(80) + String(k).padStart(8, '0')).toUpperCase());
+        \\}
+        \\globalThis.readAll = (list) => { let k = 0; for (const s of list) if (e.hasAttribute(s)) k++; return k; };
+        \\readAll(made.flat.map((s) => s.toUpperCase()));
+        \\'ok'
+    , "ok");
+    // Flat strings first: what reading 200 arguments allocates besides any
+    // flattening.
+    try page.collect();
+    const before_flat = page.heapUsed();
+    try page.expect("String(readAll(made.flat))", "0");
+    const flat_delta = page.heapUsed() -| before_flat;
+    try page.collect();
+    const before_cons = page.heapUsed();
+    try page.expect("String(readAll(made.cons))", "0");
+    const cons_delta = page.heapUsed() -| before_cons;
+    std.debug.print("heap used by reading 200 arguments: flat {d} bytes, cons {d} bytes\n", .{ flat_delta, cons_delta });
+    // 200 flat copies of about 90 one-byte characters each: well over 15 KB.
+    try testing.expect(cons_delta >= flat_delta + 15_000);
 }
