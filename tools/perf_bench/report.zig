@@ -1644,18 +1644,38 @@ pub const style =
     \\.perf { --trend: #2a78d6; }
     \\@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .perf { --trend: #3987e5; } }
     \\:root[data-theme="dark"] .perf { --trend: #3987e5; }
-    \\.perf .trend-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); gap: 0 2.5rem; max-width: 52rem; }
-    \\.perf .trend { margin: 1rem 0 0; }
+    \\.perf .trend { margin: 1.4rem 0 0; max-width: none; position: relative; }
+    \\.perf .trend-svgs { container-type: inline-size; }
+    \\.perf .trend-svgs .trend-svg { display: none; }
+    \\@container (max-width: 479.98px) { .perf .trend-svgs .trend-w380 { display: block; } }
+    \\@container (min-width: 480px) and (max-width: 599.98px) { .perf .trend-svgs .trend-w480 { display: block; } }
+    \\@container (min-width: 600px) and (max-width: 759.98px) { .perf .trend-svgs .trend-w600 { display: block; } }
+    \\@container (min-width: 760px) and (max-width: 939.98px) { .perf .trend-svgs .trend-w760 { display: block; } }
+    \\@container (min-width: 940px) and (max-width: 1099.98px) { .perf .trend-svgs .trend-w940 { display: block; } }
+    \\@container (min-width: 1100px) { .perf .trend-svgs .trend-w1100 { display: block; } }
+    \\@supports not (container-type: inline-size) { .perf .trend-svgs .trend-w760 { display: block; } }
+    \\.perf .trend-stat { margin: 0 0 0.3rem; font: 400 0.95rem/1.4 var(--sans); color: var(--ink-2); }
+    \\.perf .trend-stat strong { color: var(--ink); font-weight: 650; margin-right: 0.35rem; }
+    \\.perf .trend-stat .now { color: var(--ink); font-weight: 650; }
+    \\.perf .trend-stat .sep { margin: 0 0.25rem; }
     \\.perf .trend-title { margin: 0 0 0.35rem; font: 400 0.9rem/1.35 var(--sans); color: var(--ink-2); }
     \\.perf .trend-title strong { color: var(--ink); font-weight: 600; }
     \\.trend-svg .trend-line { fill: none; stroke: var(--trend); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
     \\.trend-svg .trend-dot { fill: var(--trend); stroke: var(--paper); stroke-width: 2; }
-    \\.trend-svg .ref { stroke: var(--ink-2); stroke-width: 1; }
+    \\.trend-svg .ref { stroke: var(--ink-2); stroke-width: 1.5; stroke-dasharray: 6 4; }
+    \\.trend-svg .era { fill: var(--ink); opacity: 0.05; }
+    \\.trend-svg .era-name { font-size: 11px; fill: var(--ink-2); }
+    \\.trend-svg .tick { stroke: var(--rule-strong); stroke-width: 1; }
+    \\.trend-svg .y-tick { font-size: 11px; }
     \\.trend-svg .trend-value { font-size: 12px; font-weight: 600; fill: var(--ink); }
-    \\.trend-svg .x-round { fill: var(--ink); font-weight: 600; }
+    \\.trend-svg .trend-value.latest { font-weight: 700; }
+    \\.trend-svg .x-round { font-size: 11px; font-weight: 600; fill: var(--ink-2); }
     \\.trend-svg .x-title { font-size: 10px; }
-    \\.trend-svg .x-date { font-size: 10px; }
-    \\.trend-svg .x-commit { font-family: var(--mono); font-size: 9.5px; }
+    \\.trend-svg .hit { fill: transparent; }
+    \\.trend-svg .cross { stroke: var(--ink-2); stroke-width: 1; }
+    \\.trend-svg:focus-visible { outline: 2px solid var(--focus, #0b57a8); outline-offset: 2px; }
+    \\.perf .trend-tip { position: absolute; z-index: 1; pointer-events: none; padding: 0.35rem 0.55rem; border: 1px solid var(--rule); border-radius: 4px; background: var(--paper); font: 400 0.8rem/1.35 var(--sans); color: var(--ink-2); box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12); white-space: nowrap; }
+    \\.perf .trend-tip b { display: block; color: var(--ink); font-size: 0.95rem; font-weight: 650; }
     \\.perf .chart-note, .perf .gap-legend { max-width: var(--measure); font: 400 0.88rem/1.45 var(--sans); color: var(--ink-2); }
     \\.perf .gap td.n { color: var(--ink); }
     \\.perf .gap td.ratio-good { color: var(--pass, #2e7d32); } .perf .gap td.ratio-bad { color: var(--fail, #b3261e); }
@@ -1671,8 +1691,8 @@ pub const style =
     \\  .perf .listing.gap tbody td { display: flex; align-items: baseline; gap: 0.45rem; padding: 0.12rem 0; }
     \\  .perf .listing.gap tbody td::before { content: attr(data-label); margin-right: auto; color: var(--ink-2); }
     \\  .perf .versus-wrap { max-height: none; }
-    \\  .perf .listing.versus tbody tr { display: block; padding: 0.5rem 0.6rem; }
-    \\  .perf .listing.versus tbody th { display: block; margin-bottom: 0.3rem; padding: 0; }
+    \\  .perf .listing.versus tbody tr { display: grid; grid-template-columns: 1fr 1fr; column-gap: 1.2rem; padding: 0.5rem 0.6rem; }
+    \\  .perf .listing.versus tbody th { grid-column: 1 / -1; display: block; margin-bottom: 0.3rem; padding: 0; }
     \\  .perf .listing.versus tbody td { display: flex; align-items: baseline; gap: 0.45rem; padding: 0.12rem 0; text-align: right; }
     \\  .perf .listing.versus tbody td::before { content: attr(data-label); margin-right: auto; color: var(--ink-2); }
     \\}
@@ -1819,14 +1839,16 @@ fn writeProgress(w: W, arena: Allocator, m: *const Model) !void {
     const pts = try progress(arena, m);
     if (pts.len < 2) return;
     const first = pts[0].round;
-    try w.print("<section id=\"progress\"><h2>Progress</h2>\n<h3>Crane over time</h3>\n<p>Crane&rsquo;s own time and memory in each measurement round as a share of round {d}&rsquo;s: the geometric mean, over the workloads both rounds ran, of each workload&rsquo;s figure over its round-{d} figure (memory is the steady footprint). Round {d} is 100%; lower is better.</p>\n<div class=\"trend-pair\">\n", .{ first, first, first });
+    try w.print("<section id=\"progress\"><h2>Progress</h2>\n<h3>Crane over time</h3>\n<p>Crane&rsquo;s own time and memory in each measurement round as a share of round {d}&rsquo;s: the geometric mean, over the workloads both rounds ran, of each workload&rsquo;s figure over its round-{d} figure (memory is the steady footprint). Round {d} is 100%; lower is better.</p>\n<div class=\"trend-stack\">\n", .{ first, first, first });
     var cpoints: std.ArrayList(chart.Point) = .empty;
     for (pts) |p| try cpoints.append(arena, .{ .label = try std.fmt.allocPrint(arena, "Round {d}", .{p.round}), .short = try std.fmt.allocPrint(arena, "{d}", .{p.round}), .date = p.date, .commit = p.commit });
-    // Each change of the program Crane is timed as (GitHub #549) breaks the line where it lands.
+    // Each change of the program Crane is timed as (GitHub #549) starts an era of its own: a band,
+    // named, and the line broken where it lands.
     const changes = try programChanges(arena, m);
-    var breaks: std.ArrayList(chart.Break) = .empty;
+    var eras: std.ArrayList(chart.Era) = .empty;
+    if (changes.len > 0) try eras.append(arena, .{ .start = 0, .name = try std.fmt.allocPrint(arena, "timed as {s}", .{changes[0].from}) });
     for (changes) |c| for (pts, 0..) |p, i| if (p.round == c.round and i > 0) {
-        try breaks.append(arena, .{ .before = i, .label = try programBreakLabel(arena, c) });
+        try eras.append(arena, .{ .start = i, .name = try std.fmt.allocPrint(arena, "timed as {s}", .{c.to}) });
     };
     for ([_]Measure{ .time, .steady }) |measure| {
         const what = if (measure == .time) "time" else "memory";
@@ -1840,8 +1862,9 @@ fn writeProgress(w: W, arena: Allocator, m: *const Model) !void {
         }
         try w.print("<figure class=\"chart trend\"><figcaption class=\"trend-title\"><strong>{s}</strong> as a share of round {d}&rsquo;s &middot; lower is better</figcaption>", .{ if (measure == .time) "Time" else "Memory", first });
         const aria = try std.fmt.allocPrint(arena, "Crane's {s} as a share of round {d}'s over {d} rounds, from round {d} to round {d}; lower is better. The figures are in the list below.", .{ what, first, pts.len, first, pts[pts.len - 1].round });
-        try chart.trendCharts(arena, w, cpoints.items, .{ .aria = aria, .values = values.items, .titles = titles.items });
-        try w.writeAll("</figure>\n");
+        try w.writeAll("<div class=\"trend-svgs\">");
+        try chart.trendCharts(arena, w, cpoints.items, .{ .aria = aria, .values = values.items, .titles = titles.items, .eras = eras.items });
+        try w.writeAll("</div></figure>\n");
     }
     try w.writeAll("</div>\n");
     try writeTargetNotes(w, try targetChanges(arena, m));
