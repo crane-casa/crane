@@ -2549,7 +2549,10 @@ fn prepare(engine: *StyleEngine, document: *runtime.Instance) Error!Prepared {
 fn readerInputs(engine: *StyleEngine, document: *runtime.Instance, reader: *TreeStyleReader) ?Prepared {
     const p = reader.prepared orelse return null;
     if (p.document != document) return null;
-    const same = (refcount.treeVersion(document) orelse 0) == p.dom_version and engine.styleTreeVersion(document) == p.key.tree_version and
+    // One lookup of the document's counts for both tree versions (GitHub
+    // #655: every read made two).
+    const dom_version = refcount.treeVersion(document) orelse 0;
+    const same = dom_version == p.dom_version and engine.styleTreeVersionFrom(dom_version) == p.key.tree_version and
         readGeneration(engine, document) == p.key.generation and engine.slotVersion() == p.key.slot_version;
     if (builtin.mode == .debug and reader.assert_stable) invariant.assert(same, @src());
     if (same) return p;
