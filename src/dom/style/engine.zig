@@ -2533,7 +2533,11 @@ const reader_log = std.log.scoped(.style_reader);
 fn resolvedStyleWith(element: *runtime.Instance, pseudo: ?[]const u8, given_walk: ?*ancestor_filter.Walk, given_reader: ?*TreeStyleReader) Error!?*const ComputedStyle {
     const node = instance_bridge.getNodeBase(element) orelse return null;
     if (node.node_type != NodeBase.ELEMENT_NODE or !node.is_connected) return null;
-    const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return null;
+    // The element's node document, from its own node word (Node's
+    // ownerDocument answers the same for an element, through its impl's
+    // registry lookup: GitHub #655, about 200 instructions a read). A
+    // document freed under the node names none.
+    const document = (if (node.documentIsLive()) node.documentInstance() else null) orelse return null;
     const engine = hooks.engineOf(document) orelse return null;
     // GitHub #597: a read with no walk and no reader of its own, inside a
     // whole-tree walk's scope (TreeStyleReader.open), reads through the
@@ -2571,6 +2575,18 @@ fn resolvedStyleWith(element: *runtime.Instance, pseudo: ?[]const u8, given_walk
             r.lineage.clearRetainingCapacity();
         }
         break :fresh p;
+    };
+    // GitHub #655: the reader's pointer read (`readerCachedRead`). Debug
+    // builds run the full path below as well and panic if it answers
+    // anything else (`checkReaderHit`).
+    var reader_hit: ?ReaderHit = null;
+    if (pseudo == null) if (reader) |r| if (readerCachedRead(r, &prepared, element, node)) |hit| {
+        if (builtin.mode != .debug) {
+            try hit.commit(r);
+            return hit.entry.style;
+        }
+        if (engine.rare) |rare| rare.reader_fast_reads += 1;
+        reader_hit = hit;
     };
     var res: Resolution = .{
         .allocator = engine.allocator,
@@ -2840,9 +2856,93 @@ fn resolvedStyleWith(element: *runtime.Instance, pseudo: ?[]const u8, given_walk
     }
     const state = element_style.existingOf(element) orelse return null;
     const own = state.cached orelse return null;
+    if (reader_hit) |hit| checkReaderHit(hit, reader.?, own);
     const p = pseudo orelse return own.style;
     if (!hasPseudoElement(element, p)) return null;
     return (try pseudoStyle(&res, element, node, state, p, &animation_reader, &generation)).style;
+}
+
+/// A read a TreeStyleReader answers by pointer (`readerCachedRead`): the
+/// lineage entry the read leaves the reader with, below its `k`th.
+const ReaderHit = struct {
+    /// The index of the element's flat parent in the reader's lineage.
+    k: usize,
+    /// The element's entry, `style` its cached style - the answer.
+    entry: LineageState,
+
+    /// The reader's lineage after the read: through the parent, then the
+    /// element - what the full path leaves (`resolvedStyleWith`).
+    fn commit(self: ReaderHit, r: *TreeStyleReader) Error!void {
+        r.lineage.shrinkRetainingCapacity(self.k + 1);
+        try r.lineage.append(r.allocator, self.entry);
+    }
+};
+
+/// GitHub #655: the read of `element` through reader `r` when its flat
+/// parent is an entry the reader holds and may start below (in a tree-order
+/// walk, every read but the first), and its own cached style holds under the
+/// prepared key: the cached style, read by pointer - what a browser reads
+/// from the box its one style flush left (Blink's element_inner_text.cc
+/// reads LayoutText::Style() after UpdateStyleAndLayoutForNode; Gecko's
+/// Range::GetInnerTextNoFlush reads frames after FlushPendingNotifications;
+/// WebKit's TextIterator reads renderers after
+/// updateLayoutIgnorePendingStylesheets). Exactly the checks
+/// `resolvedStyleWith`'s loop makes of a one-entry lineage below a reused
+/// ancestor before it takes an entry's cache - its parent's state from the
+/// reader's entry (`parent_volatile`, `parent_serial`), its own cache's
+/// key (`Cached.validFor`), focus, animation component and parent serial -
+/// so the answer is the one that loop gives, with no Resolution set up, no
+/// lineage list allocated and nothing matched. Null: take the full path.
+/// Debug builds take the full path anyway and check the two agree
+/// (`checkReaderHit`).
+fn readerCachedRead(r: *const TreeStyleReader, prepared: *const Prepared, element: *runtime.Instance, node: *NodeBase) ?ReaderHit {
+    var slotted = false;
+    const parent = switch (flatParent(node, &slotted)) {
+        .element => |p| p,
+        .root, .none => return null,
+    };
+    const k = r.indexOf(parent) orelse return null;
+    if (!r.reusable(k)) return null;
+    const above = r.lineage.items[k];
+    // The loop's `must_resolve`, for its one entry: a volatile parent, no
+    // cache, a volatile cache, a cache whose key or focus moved, an
+    // animation component that moved, or a parent resolved again since.
+    if (above.parent_volatile) return null;
+    const state = element_style.existingOf(element) orelse return null;
+    const cached = state.cached orelse return null;
+    if (cached.@"volatile") return null;
+    const is_focused_now = if (prepared.focused_element) |focused|
+        (element == focused or node.is_shadow_host) and @import("../focus_matching.zig").matchesFocus(element)
+    else
+        false;
+    if (!cached.validFor(prepared.key, is_focused_now)) return null;
+    if (cached.animations != animations.effect_stack.reader(element).component(element, null)) return null;
+    if (cached.parent_serial != above.parent_serial) return null;
+    // The entry the loop appends after taking the cache: the state below
+    // it, for the reads under it.
+    return .{ .k = k, .entry = .{
+        .node = node,
+        .style = cached.style,
+        .serial = cached.serial,
+        .reusable = !cached.@"volatile" and selectKind(element) != .drop_down,
+        .parent_style = cached.style,
+        .parent_after_change = cached.base orelse cached.style,
+        .parent_volatile = cached.@"volatile",
+        .parent_serial = cached.serial,
+        .parent_base_serial = cached.base_serial,
+        .parent_rendered = cached.rendered,
+        .parent_state = state,
+    } };
+}
+
+/// Debug builds: the full path's answer for a read `readerCachedRead`
+/// answered (`hit`) - its element's cached style `own`, and the entry it
+/// left the reader with - is the pointer read's.
+fn checkReaderHit(hit: ReaderHit, r: *const TreeStyleReader, own: element_style.Cached) void {
+    if (own.style != hit.entry.style or own.serial != hit.entry.serial) invariant.fail(@src(), "the reader's pointer read answered a style the full resolution did not");
+    if (r.lineage.items.len != hit.k + 2) invariant.fail(@src(), "the reader's pointer read left another lineage than the full resolution");
+    const left = r.lineage.items[hit.k + 1];
+    if (!std.meta.eql(left, hit.entry)) invariant.fail(@src(), "the reader's pointer read left another lineage entry than the full resolution");
 }
 
 /// Whether `b`, an element's style resolved again, reads the same to its
