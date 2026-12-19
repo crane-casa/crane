@@ -101,6 +101,62 @@ test "a document no taller or wider than the viewport does not scroll" {
     try onFreshThread(shortDocumentDoesNotScroll);
 }
 
+/// Turn the loop until `condition` is true; bounded by turns.
+fn until(page: Page, condition: []const u8) !void {
+    const context = page.browser.current_context orelse return error.NoPage;
+    var turns: usize = 0;
+    while (turns < 500) : (turns += 1) {
+        const got = try context.evaluateScriptToString(condition, testing.allocator);
+        defer testing.allocator.free(got);
+        if (std.mem.eql(u8, got, "true")) return;
+        _ = try page.browser.runEventLoopBlocking(10);
+    }
+    std.debug.print("never true: {s}\n", .{condition});
+    return error.ConditionNeverMet;
+}
+
+fn clampedScrollFiresNoEvent() !void {
+    const page = try Page.open(tall_page ++
+        \\<script>
+        \\globalThis.events = [];
+        \\addEventListener('scroll', () => events.push('scroll'));
+        \\</script>
+    );
+    defer page.close();
+    // Past the end: one scroll, to the maximum.
+    try page.run("scrollTo(0, 1e9); requestAnimationFrame(() => events.push('raf1'))");
+    try until(page, "events.includes('raf1')");
+    try page.expectEval("events.join()", "scroll,raf1");
+    // Past the end again: the position stays, so no scroll event ("if
+    // position is the same as the viewport's current scroll position ...
+    // abort").
+    try page.run("events.length = 0; scrollTo(0, 5e9); scrollBy(0, 100); requestAnimationFrame(() => events.push('raf2'))");
+    try until(page, "events.includes('raf2')");
+    try page.expectEval("events.join()", "raf2");
+}
+
+test "a scroll past the end of the scrolling area lands at its end once, and a scroll that leaves the position where it is fires no scroll event" {
+    try onFreshThread(clampedScrollFiresNoEvent);
+}
+
+fn unscrollablePageFiresNoEvent() !void {
+    const page = try Page.open(
+        \\<!doctype html><body style="margin:0"><div style="height:10px"></div>
+        \\<script>
+        \\globalThis.events = [];
+        \\addEventListener('scroll', () => events.push('scroll'));
+        \\</script>
+    );
+    defer page.close();
+    try page.run("scrollTo(0, 100); scrollBy(40, 40); requestAnimationFrame(() => events.push('raf'))");
+    try until(page, "events.includes('raf')");
+    try page.expectEval("events.join()", "raf");
+}
+
+test "scrolling a page that has nothing to scroll fires no scroll event" {
+    try onFreshThread(unscrollablePageFiresNoEvent);
+}
+
 fn scrollIntoViewAligns() !void {
     const page = try Page.open(tall_page);
     defer page.close();
