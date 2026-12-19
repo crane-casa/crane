@@ -406,6 +406,11 @@ pub const StyleEngine = struct {
         /// reads it: a dump's reader walks each read from the nearest
         /// ancestor it read.
         lineage_entries: usize = 0,
+        /// Debug builds (GitHub #655): the reads through a TreeStyleReader
+        /// answered by its pointer read (`readerCachedRead`): the element's
+        /// flat parent is an entry the reader holds and its own cached style
+        /// still holds. A test reads it (tests/html/style2_inner_text_test.zig).
+        reader_fast_reads: usize = 0,
         /// Debug builds (GitHub #436): the freshness checks of the active
         /// sheets that compared each sheet's contents version
         /// (`contentsFresh`), while this Rare exists. A test reads it
