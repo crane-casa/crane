@@ -1,0 +1,144 @@
+//! The viewport scrolls in the emulated layout ([rulings lazy635-2,
+//! lazy635-5]): window.scroll/scrollTo/scrollBy perform a scroll of the
+//! viewport clamped to its scrolling area (CSSOM View 1, "scroll an element"
+//! steps 2-3 for the viewport's scrolling box), geometry reads follow the
+//! scroll position (getBoundingClientRect is in viewport coordinates), and
+//! Element.scrollIntoView scrolls the viewport by "determine the
+//! scroll-into-view position" (block start, end, center, nearest).
+const std = @import("std");
+const testing = std.testing;
+const browser_mod = @import("browser");
+
+/// Run `body` on a thread of its own: each test starts its own Browser, and
+/// a test directory is one process.
+fn onFreshThread(comptime body: fn () anyerror!void) !void {
+    const Run = struct {
+        failure: ?anyerror = null,
+        fn thread(self: *@This()) void {
+            body() catch |err| {
+                if (@errorReturnTrace()) |trace| std.debug.dumpErrorReturnTrace(trace);
+                self.failure = err;
+            };
+        }
+    };
+    var state: Run = .{};
+    const thread = try std.Thread.spawn(.{}, Run.thread, .{&state});
+    thread.join();
+    if (state.failure) |err| return err;
+}
+
+const Page = struct {
+    browser: *browser_mod.Browser,
+
+    fn open(markup: []const u8) !Page {
+        const browser = try browser_mod.Browser.init(testing.allocator, .{ .snapshot_path = "" });
+        errdefer browser.deinit();
+        try browser.navigate("about:blank", .window);
+        const context = browser.current_context orelse return error.NoPage;
+        try context.loadHTML(markup, .{ .base_url = "http://lazy635.test/scroll.html" });
+        return .{ .browser = browser };
+    }
+
+    fn close(self: Page) void {
+        self.browser.deinit();
+    }
+
+    fn run(self: Page, source: []const u8) !void {
+        const context = self.browser.current_context orelse return error.NoPage;
+        const value = try context.evaluateScriptToString(source, testing.allocator);
+        testing.allocator.free(value);
+    }
+
+    fn expectEval(self: Page, source: []const u8, expected: []const u8) !void {
+        const context = self.browser.current_context orelse return error.NoPage;
+        const got = try context.evaluateScriptToString(source, testing.allocator);
+        defer testing.allocator.free(got);
+        if (!std.mem.eql(u8, got, expected)) std.debug.print("{s}\n  expected: {s}\n  got:      {s}\n", .{ source, expected, got });
+        try testing.expectEqualStrings(expected, got);
+    }
+};
+
+/// 3000 px of content: b is the 100 px block whose top is at 1000 px.
+const tall_page =
+    \\<!doctype html><body style="margin:0">
+    \\<div id=a style="height:1000px"></div>
+    \\<div id=b style="height:100px"></div>
+    \\<div style="height:1900px"></div>
+    \\<script>globalThis.b = document.getElementById('b');</script>
+;
+
+fn scrollToClampsAndGeometryFollows() !void {
+    const page = try Page.open(tall_page);
+    defer page.close();
+    try page.run("scrollTo(0, 500)");
+    try page.expectEval("[scrollY, pageYOffset, document.documentElement.scrollTop, b.getBoundingClientRect().top].join()", "500,500,500,500");
+    // Past the end: the scrolling area less the viewport.
+    try page.run("scrollTo(0, 1e9)");
+    try page.expectEval("String(scrollY === document.documentElement.scrollHeight - innerHeight && scrollY === 3000 - innerHeight)", "true");
+    try page.expectEval("String(b.getBoundingClientRect().top === 1000 - scrollY)", "true");
+    // scrollBy from there adds to the clamped position.
+    try page.run("scrollBy(0, -100)");
+    try page.expectEval("String(scrollY === 2900 - innerHeight)", "true");
+    // Before the start: 0.
+    try page.run("scrollTo(0, -50)");
+    try page.expectEval("String(scrollY)", "0");
+}
+
+test "window.scrollTo and scrollBy clamp the viewport's scroll position to its scrolling area, and getBoundingClientRect follows it" {
+    try onFreshThread(scrollToClampsAndGeometryFollows);
+}
+
+fn shortDocumentDoesNotScroll() !void {
+    const page = try Page.open(
+        \\<!doctype html><body style="margin:0"><div style="height:10px"></div>
+    );
+    defer page.close();
+    try page.run("scrollTo(0, 100); scrollBy(50, 50)");
+    try page.expectEval("[scrollX, scrollY].join()", "0,0");
+}
+
+test "a document no taller or wider than the viewport does not scroll" {
+    try onFreshThread(shortDocumentDoesNotScroll);
+}
+
+fn scrollIntoViewAligns() !void {
+    const page = try Page.open(tall_page);
+    defer page.close();
+    // block "start" (the default): b's top at the viewport's top.
+    try page.run("b.scrollIntoView()");
+    try page.expectEval("[scrollY, b.getBoundingClientRect().top].join()", "1000,0");
+    // false: block "end", b's bottom at the viewport's bottom.
+    try page.run("b.scrollIntoView(false)");
+    try page.expectEval("String(scrollY === 1100 - innerHeight)", "true");
+    // block "center".
+    try page.run("b.scrollIntoView({ block: 'center' })");
+    try page.expectEval("String(scrollY === 1050 - innerHeight / 2)", "true");
+    // block "nearest" from the top: b is below, smaller than the viewport,
+    // so its bottom edge aligns with the viewport's bottom.
+    try page.run("scrollTo(0, 0); b.scrollIntoView({ block: 'nearest' })");
+    try page.expectEval("String(scrollY === 1100 - innerHeight)", "true");
+    // Already in view, "nearest" does not move.
+    try page.run("b.scrollIntoView({ block: 'nearest' })");
+    try page.expectEval("String(scrollY === 1100 - innerHeight)", "true");
+    // inline "nearest" (the default): b is as wide as the viewport, so no
+    // horizontal scroll.
+    try page.expectEval("String(scrollX)", "0");
+}
+
+test "Element.scrollIntoView scrolls the viewport to align the element by its block position: start, end, center and nearest" {
+    try onFreshThread(scrollIntoViewAligns);
+}
+
+fn scrollIntoViewWithoutABoxDoesNothing() !void {
+    const page = try Page.open(tall_page ++
+        \\<div id=gone style="display:none"></div>
+        \\<script>globalThis.gone = document.getElementById('gone');</script>
+    );
+    defer page.close();
+    try page.run("scrollTo(0, 200); gone.scrollIntoView()");
+    try page.expectEval("String(scrollY)", "200");
+}
+
+test "Element.scrollIntoView of an element with no box leaves the viewport where it is" {
+    try onFreshThread(scrollIntoViewWithoutABoxDoesNothing);
+}

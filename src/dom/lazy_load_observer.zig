@@ -202,6 +202,20 @@ fn intersects(element: *runtime.Instance) bool {
     return style_engine.isBeingRendered(element) catch false;
 }
 
+/// Which lazy-loading distance a target is held to.
+pub const Kind = enum { frame, media };
+
+/// A client rect and a viewport size, in CSS px (the platform's).
+pub const Rect = @import("platform").Rect;
+pub const Size = @import("platform").Size;
+
+/// Whether one of `rects` (viewport coordinates) intersects `viewport` grown
+/// by `kind`'s lazy-loading distance. RED STUB (lane lazy635): today's answer.
+pub fn withinDistance(rects: []const Rect, viewport: Size, kind: Kind) bool {
+    _ = .{ rects, viewport, kind };
+    return true;
+}
+
 /// The lazy load intersection observer's callback for one entry whose
 /// isIntersecting is true (HTML 2.5.7, the callback steps 1-7): the
 /// target's lazy load resumption steps, taken and invoked by its owner.
