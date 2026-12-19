@@ -15,6 +15,7 @@
 //! root box against a whole one whose root's style read ran out).
 
 const std = @import("std");
+const builtin = @import("builtin");
 const platform = @import("platform");
 const root = @import("root.zig");
 const test_tree = @import("test_tree.zig");
@@ -34,6 +35,9 @@ const Failing = struct {
     fail: ?u64 = null,
     /// Whether a read of the open pass ran out.
     ran_out: bool = false,
+    /// Answer every reported node's style unchanged (LayoutSource.
+    /// styleChanged false, GitHub #637): Debug re-reads it in full.
+    unchanged: bool = false,
     depth: u32 = 0,
 
     fn source(self: *Failing) platform.LayoutSource {
@@ -43,7 +47,13 @@ const Failing = struct {
         s.beginPass = begin;
         s.endPass = end;
         s.passRanOutOfMemory = ranOut;
+        if (self.unchanged) s.styleChanged = styleUnchanged;
         return s;
+    }
+
+    fn styleUnchanged(context: ?*anyopaque, node: LayoutNode) callconv(.c) bool {
+        _ = .{ context, node };
+        return false;
     }
 
     fn of(context: ?*anyopaque) *Failing {
@@ -163,4 +173,35 @@ test "the Debug verification of an incremental layout skips its comparison when 
     try testing.expectEqual(verifications, layout.verifications);
     try testing.expect(box(&layout, rows[11]) != null);
     c.fail = null;
+}
+
+test "a node the source answers unchanged whose Debug re-read runs out of memory: no panic, no boxes kept, and the next read lays the document out again" {
+    // The check is Debug's (incremental.zig verifyUnchanged).
+    if (builtin.mode != .debug) return error.SkipZigTest;
+    var c: Failing = .{ .tree = try TestTree.init(testing.allocator), .unchanged = true };
+    defer c.tree.deinit();
+    var layout: root.Layout = .init(testing.allocator);
+    defer layout.deinit();
+    layout.verify_incremental = true;
+    const html, const body = try test_tree.page(&c.tree);
+    var rows: [6]u64 = undefined;
+    for (&rows) |*row| {
+        row.* = try c.tree.element(body, "div", test_tree.block());
+        _ = try c.tree.text(row.*, "XX");
+    }
+    layout.setSource(c.source());
+    try testing.expect(box(&layout, rows[3]) != null);
+    // A reported restyle the source answers unchanged: Debug's check reads
+    // row 3 in full ([ruling lazy635-26]), and that read runs out of memory.
+    // An empty re-read under out of memory proves nothing - no panic - and
+    // the pass is failed whole.
+    c.tree.touch();
+    layout.invalidate(TestTree.document, .{ .id = rows[3] }, .style, .none);
+    c.fail = rows[3];
+    try testing.expect(box(&layout, html) == null);
+    try testing.expect(box(&layout, rows[3]) == null);
+    // Memory again: laid out again, whole.
+    c.fail = null;
+    try testing.expect(box(&layout, rows[3]) != null);
+    try testing.expect(box(&layout, rows[5]) != null);
 }
