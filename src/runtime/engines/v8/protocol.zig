@@ -1489,14 +1489,14 @@ pub fn resumeTeardowns(realm: Context) void {
     @import("wrapper_cache.zig").resumeTeardowns(realm);
 }
 
-/// engine.enterNativeFrame: a frame of the agent's call roots
+/// engine.beginNativeFrame (engine.enterNativeFrame's engine half): a frame of the agent's call roots
 /// (dom_algorithm.enterNative).
-pub fn enterNativeFrame(agent: *Agent) usize {
+pub fn beginNativeFrame(agent: *Agent) usize {
     return dom_algorithm.enterNative(@ptrCast(@alignCast(agent)));
 }
 
-/// engine.NativeFrame.leave (dom_algorithm.leaveNative).
-pub fn leaveNativeFrame(agent: *Agent, mark: usize) void {
+/// engine.endNativeFrame (engine.NativeFrame.leave; dom_algorithm.leaveNative).
+pub fn endNativeFrame(agent: *Agent, mark: usize) void {
     dom_algorithm.leaveNative(@ptrCast(@alignCast(agent)), mark);
 }
 

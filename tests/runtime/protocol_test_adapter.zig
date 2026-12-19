@@ -779,10 +779,10 @@ pub fn platformObjectDestroyed(_: *Instance) void {}
 pub fn deferTeardowns(_: Context) void {}
 pub fn resumeTeardowns(_: Context) void {}
 /// No wrapper a native frame need keep: no frame (engine.enterNativeFrame).
-pub fn enterNativeFrame(_: *Agent) usize {
+pub fn beginNativeFrame(_: *Agent) usize {
     return 0;
 }
-pub fn leaveNativeFrame(_: *Agent, _: usize) void {}
+pub fn endNativeFrame(_: *Agent, _: usize) void {}
 /// No engine, no collector: nothing to keep.
 /// Nothing to record, so nothing can fail (engine.traceChildChecked).
 pub fn traceChildChecked(_: *Instance, _: *Instance, _: engine.TracedSlot) Error!void {}

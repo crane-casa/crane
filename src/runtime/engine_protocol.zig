@@ -4444,9 +4444,22 @@ pub const NativeFrame = struct {
     mark: usize = 0,
 
     pub fn leave(self: NativeFrame) void {
-        if (self.agent) |agent| impl.leaveNativeFrame(agent, self.mark);
+        if (self.agent) |agent| endNativeFrame(agent, self.mark);
     }
 };
+
+/// `enterNativeFrame`'s engine half: a frame of `agent`'s begins; the answer
+/// is where, for the matching `endNativeFrame`. Callers use
+/// `enterNativeFrame`, whose `NativeFrame.leave` pairs them.
+pub inline fn beginNativeFrame(agent: *Agent) usize {
+    return impl.beginNativeFrame(agent);
+}
+
+/// End the native frame `beginNativeFrame` began at `mark`: what it kept
+/// goes.
+pub inline fn endNativeFrame(agent: *Agent, mark: usize) void {
+    impl.endNativeFrame(agent, mark);
+}
 
 /// A native algorithm the host runs with no binding call below it on
 /// `agent`'s stack - an event loop's task and the microtask checkpoint after
@@ -4480,9 +4493,9 @@ pub const NativeFrame = struct {
 /// Blink keeps what a native frame holds by scanning the stack (Oilpan;
 /// `ScriptWrappable::Trace` reaches the wrapper), Gecko by the counted
 /// reference the frame holds, which keeps the object's JS holders traced.
-pub inline fn enterNativeFrame(agent: ?*Agent) NativeFrame {
+pub fn enterNativeFrame(agent: ?*Agent) NativeFrame {
     const a = agent orelse return .{ .agent = null };
-    return .{ .agent = a, .mark = impl.enterNativeFrame(a) };
+    return .{ .agent = a, .mark = beginNativeFrame(a) };
 }
 
 /// Which of its children an owner keeps through `traceChild`: the member that
