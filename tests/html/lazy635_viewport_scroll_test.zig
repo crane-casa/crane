@@ -198,3 +198,25 @@ fn scrollIntoViewWithoutABoxDoesNothing() !void {
 test "Element.scrollIntoView of an element with no box leaves the viewport where it is" {
     try onFreshThread(scrollIntoViewWithoutABoxDoesNothing);
 }
+
+fn propagatedOverflowScrollsTheViewport() !void {
+    // The body's overflow: hidden is the viewport's (CSS Overflow 3 3.3: the
+    // root's is visible, so the body's propagates, and the body's own is used
+    // as visible): what overflows the body - a 3000 px wide, 2000 px tall
+    // box - is the viewport's scrolling area, as in css/cssom-view/scrolling-
+    // quirks-vs-nonquirks.html.
+    const page = try Page.open(
+        \\<!doctype html><body style="margin:0; overflow:hidden">
+        \\<div style="width:3000px; height:2000px"></div>
+    );
+    defer page.close();
+    try page.expectEval("[document.documentElement.scrollWidth, document.documentElement.scrollHeight].join()", "3000,2000");
+    try page.run("scrollTo(500, 600)");
+    try page.expectEval("[scrollX, scrollY].join()", "500,600");
+    try page.run("document.documentElement.scrollBy(10, 20)");
+    try page.expectEval("[scrollX, scrollY].join()", "510,620");
+}
+
+test "a body whose overflow propagates to the viewport is no scroll container: what overflows it is the viewport's scrolling area" {
+    try onFreshThread(propagatedOverflowScrollsTheViewport);
+}
