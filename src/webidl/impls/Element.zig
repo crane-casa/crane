@@ -2627,6 +2627,11 @@ fn scrollViewportIntoView(target: *runtime.Instance, block: enums.ScrollLogicalP
     defer allocator.free(rects);
     // No box: nothing to scroll to.
     if (rects.len == 0) return;
+    // A box in a position: fixed subtree is placed against the viewport:
+    // scrolling the viewport cannot reveal it, and Blink, Gecko and WebKit
+    // leave the viewport where it is (css/cssom-view/scrollIntoView-fixed
+    // .html, -fixed-outside-of-viewport.html) [ruling lazy635-12].
+    if (inFixedSubtree(target)) return;
     // "Determine the scroll-into-view position" step 1: "Let target
     // bounding border box be the box represented by the return value of
     // invoking Element's getBoundingClientRect()" - viewport coordinates.
@@ -2648,6 +2653,17 @@ fn scrollViewportIntoView(target: *runtime.Instance, block: enums.ScrollLogicalP
     // Window's, which fires scroll only when the position moved).
     if (x == scroll_x and y == scroll_y) return;
     dom.window_globals.performScroll(window, x, y);
+}
+
+/// Whether `element` or an ancestor element has a position: fixed box (the
+/// renderer's flag, html.layout_reads.layoutBox).
+fn inFixedSubtree(element: *runtime.Instance) bool {
+    var at: ?*runtime.Instance = element;
+    while (at) |node| : (at = interfaces.Node.get_parentElement(node) catch null) {
+        const box = @import("html").layout_reads.layoutBox(node) orelse continue;
+        if (box.flags.fixed_position) return true;
+    }
+    return false;
 }
 
 /// "Determine the scroll-into-view position" step 10 on one axis: how far

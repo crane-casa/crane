@@ -30,7 +30,12 @@ pub const Frame = struct {
 /// line; empty with no box.
 pub fn clientRects(tree: *const Tree, frame: Frame, index: Index, allocator: Allocator) Allocator.Error![]Rect {
     const box = tree.get(index);
-    const scroll = frame.scroll;
+    // A box in a position: fixed subtree is placed against the viewport, not
+    // the document: the viewport's scroll does not move it (CSS 2 9.6.1;
+    // Blink, Gecko and WebKit report its client rects at the same place
+    // whatever the scroll). Fixed positioning is approximated (block.zig),
+    // so every fixed box's containing block is the viewport.
+    const scroll: platform.Point = if (inFixedSubtree(tree, index)) .{} else frame.scroll;
     if (box.kind == .inline_box or box.kind == .text) {
         // Fragments and the box's own position are its frame's.
         const origin_x, const origin_y = tree.contentOrigin(tree.frameOf(index));
@@ -50,6 +55,15 @@ pub fn clientRects(tree: *const Tree, frame: Frame, index: Index, allocator: All
     const out = try allocator.alloc(Rect, 1);
     out[0] = .{ .x = x - scroll.x, .y = y - scroll.y, .width = box.width, .height = box.height };
     return out;
+}
+
+/// Whether `index` or one of its ancestors is position: fixed.
+pub fn inFixedSubtree(tree: *const Tree, index: Index) bool {
+    var at = index;
+    while (at != box_tree.none) : (at = tree.get(at).parent) {
+        if (tree.get(at).style.position == .fixed) return true;
+    }
+    return false;
 }
 
 /// The node's BoxMetrics: offset* relative to its offsetParent (CSSOM View
