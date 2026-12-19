@@ -185,3 +185,51 @@ test "a formdata event a listener kept still has the FormData its listeners wrot
 test "a formdata event a listener kept still has the FormData its listeners wrote to after the engine's own collections in its first listener's error report" {
     try formDataEventAcrossErrorReport(.natural);
 }
+
+/// A dispatch longer than the hand-offs the call roots remember
+/// (isolate_templates.CallRoots.recent_len, 16; [ruling wedge1-13]): forty
+/// nested targets, each with a capture and a bubble listener - eighty calls,
+/// whose `this` changes along the path and whose event is the same object
+/// throughout. A later call passes the Global the roots keep of an object a
+/// remembered hand-off kept, and an evicted or never remembered one gets a
+/// Global of its own: every listener must see its own target as `this` (the
+/// expando its wrapper carries) and the event the first listener marked.
+/// Every seventh listener throws, and the window's error listener collects
+/// there, between two listeners: nothing is lost.
+fn longPathAcrossErrorReports(collection: Collection) !void {
+    const browser = try browser_mod.Browser.init(testing.allocator, .{ .snapshot_path = "", .enable_test_utils = true });
+    var page: Page = .{ .browser = browser };
+    defer browser.deinit();
+    try page.open();
+    try page.expectAfterTasks(
+        \\globalThis.longPath = { calls: 0, bad: [] };
+        \\addEventListener('error', (e) => { e.preventDefault(); $GC });
+        \\(() => {
+        \\  let node = document.body.appendChild(document.createElement('section'));
+        \\  for (let i = 0; i < 40; i++) {
+        \\    node = node.appendChild(document.createElement('div'));
+        \\    node.mark = 'n' + i;
+        \\    const expected = 'n' + i;
+        \\    const check = function (e, phase) {
+        \\      longPath.calls++;
+        \\      if (this.mark !== expected) longPath.bad.push(phase + expected + ' this=' + this.mark);
+        \\      if (longPath.calls === 1) e.mark = 'the event';
+        \\      else if (e.mark !== 'the event') longPath.bad.push(phase + expected + ' event=' + e.mark);
+        \\      if (longPath.calls % 7 === 0) throw new Error('a collection between listeners');
+        \\    };
+        \\    node.addEventListener('click', function (e) { check.call(this, e, 'capture '); }, true);
+        \\    node.addEventListener('click', function (e) { check.call(this, e, 'bubble '); });
+        \\  }
+        \\  node.id = 'deepest';
+        \\})();
+        \\document.getElementById('deepest').click();
+    , "longPath.calls + ':' + longPath.bad.length + ':' + longPath.bad.slice(0, 3).join('|') + ':' + ($HAPPENED)", collection, "80:0::true");
+}
+
+test "a dispatch through forty targets hands every listener its own target and the one event, past the hand-offs the call roots remember and across collections between listeners" {
+    try longPathAcrossErrorReports(.forced);
+}
+
+test "a dispatch through forty targets hands every listener its own target and the one event, past the hand-offs the call roots remember and across the engine's own collections between listeners" {
+    try longPathAcrossErrorReports(.natural);
+}
