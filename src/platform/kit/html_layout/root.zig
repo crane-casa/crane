@@ -97,6 +97,9 @@ pub const DocumentLayout = struct {
     /// More were reported than an incremental layout is worth: the next is
     /// the whole document's.
     reports_overflowed: bool = false,
+    /// A layout pass of this document is running (`ensure`): one never
+    /// starts inside another of the same document.
+    in_pass: bool = false,
 
     fn init(allocator: Allocator) DocumentLayout {
         return .{ .scratch = .init(allocator), .contexts = .init(allocator) };
@@ -198,9 +201,22 @@ pub const Layout = struct {
             entry.value_ptr.* = doc;
         }
         const doc = entry.value_ptr.*;
+        // A pass of this document is running and a read it made asked for
+        // the document's layout again (protocol 6.9: a pass nests only
+        // inside another document's). Its tree is half made: a Debug build
+        // stops here [ruling lazy635-27] - the crash in
+        // crane/blk9-svg-use-lifetime.html was such a re-entry, through a
+        // child navigable's viewport - and a release build answers no
+        // boxes rather than read it.
+        if (doc.in_pass) {
+            if (builtin.mode == .debug) std.debug.panic("html_layout: a layout pass of document {d} re-entered while one is running for it", .{document.id});
+            return null;
+        }
         if (doc.revision) |was| {
             if (was.tree == now.tree and was.document == now.document and doc.reports.items.len == 0 and !doc.reports_overflowed) return doc;
         }
+        doc.in_pass = true;
+        defer doc.in_pass = false;
         self.passes += 1;
         // One pass, one extent of reads (protocol 6.9 LayoutSource.beginPass;
         // GitHub #586): the incremental layout, its Debug verification's
