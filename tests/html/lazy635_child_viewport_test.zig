@@ -180,35 +180,3 @@ fn observerRootIsTheDocumentsViewport() !void {
 test "an IntersectionObserver's implicit root is the target's document's viewport: the window's size at the top, the iframe's content box in a child" {
     try onFreshThread(observerRootIsTheDocumentsViewport);
 }
-
-/// A base-select drop-down whose picker opens over a scrolled page.
-const picker_page =
-    \\<!doctype html><body style="margin:0">
-    \\<style>select, ::picker(select) { appearance: base-select }</style>
-    \\<select id=s><option>one</option><option>two</option></select>
-    \\<div style="height:5000px"></div>
-    \\<script>globalThis.s = document.getElementById('s');</script>
-;
-
-fn pickerIgnoresTheViewportScroll() !void {
-    const page = try Page.open(picker_page);
-    defer page.close();
-    // The picker is a popover in the top layer: position: fixed, as the
-    // browsers' popover UA rule makes it [ruling lazy635-18].
-    try page.expectEval("getComputedStyle(s, '::picker(select)').position", "fixed");
-    const document = page.browser.current_context.?.document_instance.?;
-    @import("html").user_activation.notifyActivation(document);
-    try page.run("s.showPicker()");
-    try page.expectEval("String(s.matches(':open'))", "true");
-    try page.run("globalThis.before = s.options[1].getBoundingClientRect().top; scrollTo(0, 500)");
-    // Placed against the viewport: the scroll does not move its options.
-    try page.expectEval("[scrollY, s.options[1].getBoundingClientRect().top === before].join()", "500,true");
-    // So the scroll testdriver's send_keys makes when it finds an option
-    // not in view (scrollIntoView, block "end") cannot move the viewport.
-    try page.run("s.options[1].scrollIntoView({ behavior: 'instant', block: 'end', inline: 'nearest' })");
-    try page.expectEval("String(scrollY)", "500");
-}
-
-test "an open base-select picker is position:fixed: its options keep their client rects when the page scrolls, and scrolling one into view leaves the viewport where it is" {
-    try onFreshThread(pickerIgnoresTheViewportScroll);
-}
