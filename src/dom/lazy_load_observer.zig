@@ -51,8 +51,12 @@
 //! dom.style.engine.isBeingRendered, ruling Q4): there is no geometry to ask.
 //!
 //! Targets are weak links (same_object.Link): the observer keeps no element
-//! alive, as [[ObservationTargets]] does not; a collected target is dropped
-//! at the next check, and the rare data's end frees the list.
+//! alive, as [[ObservationTargets]] does not and as Blink's observer keeps
+//! its targets weakly ("The observer may retain an observation after its
+//! weak target is garbage collected", lazy_load_media_observer.cc). Each is
+//! read only after node_holds' liveness test (`targetLive`); a collected
+//! target, or one whose teardown began, is dropped at the next check, and
+//! the rare data's end frees the list.
 //!
 //! iframes, img, audio and video observe through here, an iframe at the
 //! frame margin, the others at the media one.
@@ -90,6 +94,15 @@ pub const Target = struct {
     /// The lazy load scroll margin it is held to.
     kind: Kind = .media,
 };
+
+/// Whether `link` still names the element it was taken on, read before
+/// anything of it: node_holds' one liveness test - the slot's generation
+/// unchanged AND its teardown not begun ([ruling lazy635-9]). The
+/// generation alone passes a node whose destructor ran while its storage
+/// stays (a realm's teardown, the Browser's final sweep).
+fn targetLive(link: same_object.Link) bool {
+    return node_holds.nodeStillLive(link.instance, link.generation);
+}
 
 /// Which of an element's resumption steps an owner observes for.
 pub const Steps = enum { resume_steps, poster_steps };
@@ -129,7 +142,7 @@ fn observe(document: *runtime.Instance, element: *runtime.Instance, which: Steps
     const targets = targetsOf(document, true) orelse return false;
     const allocator = document.ctx.allocator;
     for (targets.items) |*target| {
-        if (target.element.isLive() and target.element.instance == element) {
+        if (targetLive(target.element) and target.element.instance == element) {
             switch (which) {
                 .resume_steps => target.resume_steps = steps,
                 .poster_steps => target.poster_steps = steps,
@@ -155,7 +168,7 @@ pub fn stopObserving(document: *runtime.Instance, element: *runtime.Instance) vo
     var index: usize = 0;
     while (index < targets.items.len) {
         const target = targets.items[index];
-        if (target.element.isLive() and target.element.instance == element) {
+        if (targetLive(target.element) and target.element.instance == element) {
             _ = targets.orderedRemove(index);
             continue;
         }
@@ -198,7 +211,7 @@ pub fn updateObservations(document: *runtime.Instance) void {
     var index: usize = 0;
     while (index < targets.items.len) {
         const target = targets.items[index];
-        if (!target.element.isLive()) {
+        if (!targetLive(target.element)) {
             _ = targets.orderedRemove(index);
             continue;
         }
