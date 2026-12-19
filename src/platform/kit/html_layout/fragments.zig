@@ -135,33 +135,39 @@ pub fn metrics(tree: *Tree, frame: Frame, index: Index) platform.BoxMetrics {
 }
 
 /// Whether `index`'s box is a scroll container: its used overflow is not
-/// visible (CSS Overflow 3 3). The viewport takes the root's overflow, or -
-/// when the root's is visible - the body's ("Overflow Viewport
-/// Propagation", CSS Overflow 3 3.3), and "the element from which the value
-/// is propagated must then have a used value for overflow of visible": that
-/// root or body is no scroll container, and what overflows it is the
-/// viewport's to scroll (its scrolling area, the document's scroll width and
-/// height). css/cssom-view/scrolling-quirks-vs-nonquirks.html: a body with
-/// overflow: hidden and 720 px of content in a 300 px frame [ruling
-/// lazy635-24].
+/// visible (CSS Overflow 3 3.1), after "Overflow Viewport Propagation" (CSS
+/// Overflow 3 3.1.4) - what overflows the element it propagates from is the
+/// viewport's to scroll (the viewport's scrolling area, the document's
+/// scroll width and height; css/cssom-view/scrolling-quirks-vs-nonquirks.html:
+/// a body with overflow: hidden and 720 px of content in a 300 px frame)
+/// [rulings lazy635-24, lazy635-25]:
+/// 1. "UAs must apply the overflow values set on the root element to the
+///    viewport when the root element's display value is not none" (a box
+///    here has a display other than none).
+/// 2. "However, when the root element is an [HTML] html element ... whose
+///    overflow value is visible (in both axes), and that element has as a
+///    child a body element whose display value is also not none, user
+///    agents must instead apply the overflow values of the first such child
+///    element to the viewport."
+/// 3. "The element from which the value is propagated must then have a used
+///    overflow value of visible": it is no scroll container.
+/// The note that containment on html or body disables step 2 is not applied:
+/// LayoutStyle carries size containment alone, not layout or paint.
 pub fn isScrollContainer(tree: *const Tree, index: Index) bool {
     const box = tree.get(index);
     if (!style_mod.isScrollContainer(box.style)) return false;
-    return switch (box.html_role) {
-        .root => false,
-        // HTML's "the body element": the root's first body child.
-        .body => body: {
-            if (box.parent == box_tree.none) break :body true;
-            const root = tree.get(box.parent);
-            if (root.html_role != .root or style_mod.isScrollContainer(root.style)) break :body true;
-            var sibling = root.first_child;
-            while (sibling != index and sibling != box_tree.none) : (sibling = tree.get(sibling).next_sibling) {
-                if (tree.get(sibling).html_role == .body) break :body true;
-            }
-            break :body false;
-        },
-        else => true,
-    };
+    // 1 and 3: the root's own propagates, whatever its namespace.
+    if (index == tree.root) return false;
+    // 2 and 3: the first body child of an HTML html root whose overflow is
+    // visible in both axes.
+    if (box.html_role != .body or box.parent == box_tree.none or box.parent != tree.root) return true;
+    const root = tree.get(box.parent);
+    if (root.html_role != .root or style_mod.isScrollContainer(root.style)) return true;
+    var sibling = root.first_child;
+    while (sibling != index and sibling != box_tree.none) : (sibling = tree.get(sibling).next_sibling) {
+        if (tree.get(sibling).html_role == .body) return true;
+    }
+    return false;
 }
 
 /// CSSOM View 7's offsetParent over the box tree: null for the root, the
