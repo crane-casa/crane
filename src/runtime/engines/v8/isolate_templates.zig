@@ -185,9 +185,13 @@ pub const CallRoots = struct {
     /// collector then takes fails loudly in a Debug build:
     /// wrapper_cache.noteWrapperCollected).
     pub fn keepHandedOff(self: *CallRoots, allocator: std.mem.Allocator, instance: *const anyopaque, handle: *v8.Value) void {
-        for (self.recent[0..self.recent_count]) |entry| {
+        for (self.recent[0..self.recent_count], 0..) |entry, i| {
             if (entry.instance != instance) continue;
             v8.v8_Value_Dispose(handle);
+            // Most recently used last: a dispatch's event, handed to every
+            // listener, stays while its path's targets come and go.
+            std.mem.copyForwards(Recent, self.recent[i .. self.recent_count - 1], self.recent[i + 1 .. self.recent_count]);
+            self.recent[self.recent_count - 1] = entry;
             return;
         }
         const index = self.handles.items.len;
