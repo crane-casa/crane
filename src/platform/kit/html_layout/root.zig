@@ -204,6 +204,9 @@ pub const Layout = struct {
         const whole = doc.revision == null or doc.revision.?.document != now.document or doc.reports_overflowed or doc.reports.items.len == 0 or doc.tree.root == box_tree.none;
         if (!whole) {
             if (incremental.relayout(doc, self.allocator, src, document)) {
+                // A read ran out of memory and answered "nothing" (protocol
+                // 6.9 passRanOutOfMemory): not the document's layout.
+                if (ranOutOfMemory(src, document)) return self.failed(doc);
                 if (self.verify_incremental) self.check(doc, src, document);
                 // An incremental pass reads styles that are built already:
                 // the revision it started from is the one it read (a
@@ -218,8 +221,21 @@ pub const Layout = struct {
         }
         self.full_passes += 1;
         layOut(doc, self.allocator, src, document) catch return self.failed(doc);
+        if (ranOutOfMemory(src, document)) return self.failed(doc);
         doc.revision = laidOutAt(src, document);
         return doc;
+    }
+
+    /// Whether a read of `document`'s open pass ran out of memory (protocol
+    /// 6.9 passRanOutOfMemory; GitHub #635, [ruling lazy635-20]): the source
+    /// then answered a node as having nothing - no style, so no box - and a
+    /// layout made from that read is not the document's. Kept, it answered
+    /// every later read with those boxes missing, as the input it read had
+    /// not moved; failed (`failed`), the next read lays the document out
+    /// again. A source without the read never runs out.
+    fn ranOutOfMemory(src: platform.LayoutSource, document: LayoutNode) bool {
+        const read = src.passRanOutOfMemory orelse return false;
+        return read(src.context, document);
     }
 
     /// The revision a layout's reads left: a style read builds what it
@@ -229,7 +245,8 @@ pub const Layout = struct {
         return source.revision(src, document);
     }
 
-    /// Out of memory part way: no boxes until the next try.
+    /// Out of memory part way - in the renderer, or in a read of the source
+    /// (`ranOutOfMemory`): no boxes until the next try.
     fn failed(self: *Layout, doc: *DocumentLayout) *DocumentLayout {
         doc.tree.clear(self.allocator);
         doc.revision = null;
@@ -246,6 +263,10 @@ pub const Layout = struct {
         var whole: DocumentLayout = .init(self.allocator);
         defer whole.deinit(self.allocator);
         layOut(&whole, self.allocator, src, document) catch return;
+        // The incremental pass read everything it needed (`ensure` asked
+        // first); a read of this whole layout ran out of memory, so it is not
+        // the document's layout and proves nothing about the incremental one.
+        if (ranOutOfMemory(src, document)) return;
         self.verifications += 1;
         var message: [512]u8 = undefined;
         var at: verify.At = .{};

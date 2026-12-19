@@ -178,6 +178,7 @@ pub const Source = struct {
             .parent = parentOf,
             .beginPass = beginPass,
             .endPass = endPass,
+            .passRanOutOfMemory = passRanOutOfMemory,
         };
     }
 };
@@ -216,6 +217,9 @@ const Pass = struct {
     document: ?*Instance = null,
     /// The open scope, from the pass's first style read to its end.
     scope: ?style_engine.ReadScope = null,
+    /// A read of the pass ran out of memory and answered as if its node had
+    /// nothing (`noteOutOfMemory`): the renderer keeps none of the pass.
+    ran_out: bool = false,
 };
 
 fn beginPass(context: ?*anyopaque, document: LayoutNode) callconv(.c) void {
@@ -225,6 +229,7 @@ fn beginPass(context: ?*anyopaque, document: LayoutNode) callconv(.c) void {
     const pass = &self.passes[self.pass_depth];
     pass.scope = null;
     pass.document = null;
+    pass.ran_out = false;
     const resolved = self.resolveId(document) orelse return;
     if (resolved.pseudo != .none) return;
     pass.document = resolved.node;
@@ -239,6 +244,27 @@ fn openPassScope(self: *Source) void {
     const document = pass.document orelse return;
     if (pass.reader == null) pass.reader = .init(self.allocator);
     pass.scope = pass.reader.?.open(document);
+}
+
+/// A read of the innermost open pass ran out of memory and answers as if
+/// its node had nothing - no style, no generated text, no pseudo-element
+/// boxes: that pass is marked, and the renderer keeps none of it (protocol
+/// 6.9 passRanOutOfMemory; GitHub #635, [ruling lazy635-20]). A pass nested
+/// past `pass_capacity` marks the deepest slot's, the pass it nests in: that
+/// one is laid out again too, which costs a layout and loses nothing. A read
+/// outside any pass marks nothing.
+fn noteOutOfMemory(self: *Source) void {
+    if (self.pass_depth == 0) return;
+    self.passes[@min(self.pass_depth, pass_capacity) - 1].ran_out = true;
+}
+
+/// Protocol 6.9 LayoutSource.passRanOutOfMemory: whether a read of the
+/// innermost open pass - `document`'s - ran out of memory.
+fn passRanOutOfMemory(context: ?*anyopaque, document: LayoutNode) callconv(.c) bool {
+    _ = document;
+    const self = sourceOf(context);
+    if (self.pass_depth == 0) return false;
+    return self.passes[@min(self.pass_depth, pass_capacity) - 1].ran_out;
 }
 
 fn endPass(context: ?*anyopaque, document: LayoutNode) callconv(.c) void {
@@ -330,7 +356,10 @@ fn children(context: ?*anyopaque, id: LayoutNode, out: [*]LayoutNode, capacity: 
     var list: Collector = .{ .out = out, .capacity = capacity };
     if (base.node_type == NodeBase.ELEMENT_NODE) {
         openPassScope(source);
-        const pseudos = style_engine.generatedPseudosForLayout(node);
+        const pseudos = style_engine.generatedPseudosForLayoutChecked(node) catch blk: {
+            noteOutOfMemory(source);
+            break :blk style_engine.GeneratedPseudos{};
+        };
         if (pseudos.marker) list.add(idOf(node, .marker));
         if (pseudos.before) list.add(idOf(node, .before));
         if (shadows.rootForHost(node)) |shadow| {
@@ -401,7 +430,10 @@ fn text(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Str {
         .before, .after => {},
     }
     openPassScope(source);
-    const held = (style_engine.computedStyle(resolved.node, pseudoName(resolved.pseudo)) catch return .empty) orelse return .empty;
+    const held = (style_engine.computedStyle(resolved.node, pseudoName(resolved.pseudo)) catch {
+        noteOutOfMemory(source);
+        return .empty;
+    }) orelse return .empty;
     defer held.release();
     const value = held.style.get(.content);
     if (value != .content) return .empty;
@@ -409,7 +441,10 @@ fn text(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Str {
     const content = value.content;
     const items = if (content.alternate) |alternate| content.items[0..alternate] else content.items;
     for (items) |item| if (item.kind == .text) {
-        source.scratch.appendSlice(source.allocator, item.text) catch return .empty;
+        source.scratch.appendSlice(source.allocator, item.text) catch {
+            noteOutOfMemory(source);
+            return .empty;
+        };
     };
     return platform.Str.from(source.scratch.items);
 }
@@ -447,7 +482,10 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
     const resolved = source.resolveId(id) orelse return false;
     openPassScope(source);
     const pseudo: ?[]const u8 = if (resolved.pseudo == .none) null else pseudoName(resolved.pseudo);
-    const held = (style_engine.computedStyle(resolved.node, pseudo) catch return false) orelse return false;
+    const held = (style_engine.computedStyle(resolved.node, pseudo) catch {
+        noteOutOfMemory(source);
+        return false;
+    }) orelse return false;
     defer held.release();
     fill(held.style, out);
     if (resolved.pseudo == .none) elementState(resolved.node, held.style, out);

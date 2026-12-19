@@ -636,6 +636,17 @@ the adapters; `check-impls-boundary` rejects any other import) implements every 
 built-in platform aliases it (the user, 2026-12-15: on in every build; `-Dplatform-without=layout` compiles
 its consumers out).
 
+**A pass that ran out of memory is not kept** (GitHub #635, [ruling lazy635-20]). A read Crane cannot make
+for lack of memory answers as if its node had nothing: a style read answers "no style" (so no box), the
+generated text answers empty, the pseudo-elements answer none. The source's optional
+`passRanOutOfMemory(document)` says whether a read of the innermost open pass did; a renderer asks it
+before the pass's `endPass` and keeps none of a pass that ran out - the document reads as having no
+boxes, and its next read lays it out again whole. Kept, such a pass answered every later read with
+boxes missing until the input moved, since nothing it read had changed. The HTML headless renderer also
+skips its Debug verification of an incremental pass when the verification's own whole layout ran out.
+A source that sets the read sets `beginPass` and `endPass` too; a renderer reads null as "never". Crane
+marks the pass in src/dom/layout_source.zig (`noteOutOfMemory`).
+
 **Crane never computes a box itself** (D3, the user 2026-11-09 22:21 UTC): geometry is a READ on
 whatever rendering engine the compiled-in platform plugs in - layoutBox, clientRects, hitTest,
 isRendered, forceLayout, invalidateLayout - and with none, every element has CSSOM View's no-box
