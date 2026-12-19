@@ -524,7 +524,8 @@ const Collector = struct {
                     }
                 }
                 if (child.node_type == NodeBase.TEXT_NODE or child.node_type == NodeBase.CDATA_SECTION_NODE) {
-                    const frame = self.frames.items[index];
+                    // No frame is added below: the pointer stays good.
+                    const frame = &self.frames.items[index];
                     if (!frame.text_allowed or frame.selection != .none) continue;
                     const text_node = instanceOf(child) orelse continue;
                     const data = dom.character_data.dataOf(text_node) orelse continue;

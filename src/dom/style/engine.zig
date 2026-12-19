@@ -1807,11 +1807,14 @@ const FlatParent = union(enum) {
 /// parent element.
 fn flatParent(node: *NodeBase, slotted: *bool) FlatParent {
     slotted.* = false;
-    if (slot_helpers.slottable(node)) |s| if (s.state.assignedSlot()) |slot| {
+    const parent = node.parent_node orelse return .none;
+    // Only a shadow host's child is assigned a slot (DOM 4.2.2.3 "find a
+    // slot": its parent's shadow root's): the slottable state, rare data
+    // behind the element's registry, is read only there (GitHub #655).
+    if (parent.is_shadow_host) if (slot_helpers.slottable(node)) |s| if (s.state.assignedSlot()) |slot| {
         slotted.* = true;
         return .{ .element = slot };
     };
-    const parent = node.parent_node orelse return .none;
     switch (parent.node_type) {
         NodeBase.DOCUMENT_NODE => return .root,
         NodeBase.ELEMENT_NODE => {
@@ -3175,6 +3178,9 @@ fn hasPseudoElement(element: *runtime.Instance, name: []const u8) bool {
 /// HTML 4.10.7 / 15.5.16: whether `element` is an HTML select rendered as a
 /// drop-down box or a list box (the rule :-internal-list-box matches by).
 fn selectKind(element: *runtime.Instance) selector_matching.SelectKind {
+    // Only an HTML select is either kind: its platform object's State, an
+    // O(1) test, before the element's data (GitHub #655: every read asks).
+    if (element.stateAs(interfaces.HTMLSelectElement.State) == null) return .none;
     const data = element_data.of(element) orelse return .none;
     return selector_matching.selectKindOf(data);
 }
