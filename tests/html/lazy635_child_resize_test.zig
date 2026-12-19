@@ -190,10 +190,19 @@ fn noResizeFromAFailedRead() !void {
     // and every one after it, while that frame's rendering update runs - its
     // resize steps read the iframe's box, whose layout runs out part way.
     // With memory again, a frame reads the box: still 400x150. No round
-    // fires a resize: the viewport never changed.
+    // fires a resize: the viewport never changed. Every allocation of the
+    // first 64 fails in turn (at a9a935453 the 8th one already fired a
+    // resize), then a stride of an eighth of the index, so the sweep reaches
+    // the rendering update's last allocation in about a hundred rounds - each
+    // round turns the loop to idle twice, and one per allocation ran past the
+    // launcher's 300 s.
     var round: usize = 0;
     var failed_rounds: usize = 0;
-    while (round < 20_000) : (round += 1) {
+    var rounds_run: usize = 0;
+    while (rounds_run < 1000) : ({
+        rounds_run += 1;
+        round += if (round < 64) 1 else round / 8;
+    }) {
         try run(browser, "document.body.append(document.createElement('p')); requestAnimationFrame(() => {});");
         oom_round.arm(failing, round);
         oom_round.run(browser, failing);
