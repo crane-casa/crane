@@ -979,7 +979,11 @@ pub const HasCache = struct {
     /// it in (`fill`). The slot answered last is asked first: #622's
     /// commonest reuse is one anchor asked by every candidate under it in a
     /// row (`.section:has(.flag) .title`), which then costs no hash and no
-    /// probe.
+    /// probe. Measured on and off in one console ([ruling has2-6]; lane
+    /// has2, linux-1, instructions a query): that query 356.3 K -> 349.2 K
+    /// (-2.0%); every anchor new, `.card:has(.badge) .title` +0.09% and
+    /// `.card:nth-child(2 of :has(.nope)) .title` +0.13% (about 6 an
+    /// anchor), query.qsa-has-ancestor's selector +0.04%.
     pub fn find(self: *HasCache, key: Key) Found {
         const slots = self.table();
         const epoch = self.epoch;
@@ -1012,14 +1016,16 @@ pub const HasCache = struct {
     /// Out of memory to grow, it is not kept: the next match walks the
     /// argument again.
     pub fn fill(self: *HasCache, free: usize, key: Key, value: Value) void {
-        if ((self.count + 1) * 2 > self.table().len) {
+        const slots = self.table();
+        // `count` stays at most half of a table's length: no overflow.
+        if ((@as(usize, self.count) +% 1) *% 2 > slots.len) {
             self.grow() catch return;
             self.recent = @intCast(place(self.table(), key, value, self.epoch));
         } else {
-            self.table()[free] = slotOf(key, value, self.epoch);
+            slots[free] = slotOf(key, value, self.epoch);
             self.recent = @intCast(free);
         }
-        self.count += 1;
+        self.count +%= 1;
     }
 
     /// `find` then `fill`: keep `key`'s result, replacing a kept one.
@@ -2084,7 +2090,7 @@ const Matcher = struct {
                     if (self.has_cache) |cache| {
                         const root = self.shadow_root orelse break :blk false;
                         if (self.shadow_host != subject.node) break :blk false;
-                        break :blk self.matchesHasCached(cache, subject.node, root, list);
+                        break :blk if (self.state_reads == null) self.matchesHasQueried(cache, subject.node, root, list) else self.matchesHasCached(cache, subject.node, root, list);
                     }
                     break :blk self.matchesHostHas(subject, list);
                 },
@@ -2407,7 +2413,10 @@ const Matcher = struct {
             // alone costs one test here and is the code it was before #622
             // (GitHub #636: 7 instructions a call and about one an element
             // walked on a subject-only query).
-            .Has => |list| if (self.has_cache) |cache| self.matchesHasCached(cache, node, null, list) else self.matchesHas(node, list),
+            .Has => |list| if (self.has_cache) |cache|
+                (if (self.state_reads == null) self.matchesHasQueried(cache, node, null, list) else self.matchesHasCached(cache, node, null, list))
+            else
+                self.matchesHas(node, list),
             .Scope => self.matchesScope(node),
             // Only the featureless host matches it (matchesFeaturelessCompound).
             .Host => false,
@@ -2523,10 +2532,9 @@ const Matcher = struct {
         // :has() is evaluated once per resolution of its anchor - twice when
         // a ::before, ::after or ::marker rule names it, for the generated
         // check and the pseudo-element - so an entry there would only cost
-        // an insert and memory per anchor, never be read. A query's cache is
-        // open only when its list has a :has() outside its subject compound
-        // (QueryHas), and a query has no StateReads: every :has() it asks
-        // goes through the cache.
+        // an insert and memory per anchor, never be read. (A query's cache,
+        // open only when its list has a :has() outside its subject compound,
+        // takes every :has() it asks: matchesHasQueried.)
         if (self.state_reads) |reads| if (reads.non_subject == 0) {
             if (debug_checks) cache.evaluations += 1;
             return if (host_root != null) self.matchesHostHas(.{ .node = anchor, .featureless = true }, list) else self.matchesHas(anchor, list);
@@ -2562,6 +2570,33 @@ const Matcher = struct {
         const value = HasCache.Value.of(matched, own);
         if (self.state_reads) |reads| value.giveTo(reads);
         cache.fill(free, key, value);
+        return matched;
+    }
+
+    /// matchesHasCached for a DOM query (QueryHas): no StateReads to record
+    /// and none to keep, so a result is its one bit, and the function has
+    /// none of the style match's branches - on an all-new query each anchor
+    /// is a probe, a walk and a fill (GitHub #636).
+    noinline fn matchesHasQueried(self: *const Matcher, cache: *HasCache, anchor: *NodeBase, host_root: ?*NodeBase, list: *const SelectorList) bool {
+        const key: HasCache.Key = .{
+            .anchor = anchor,
+            .list = list,
+            .scope = self.scope,
+            .flags = .{ .scoped = self.scoped, .featureless = host_root != null },
+        };
+        const free = switch (cache.find(key)) {
+            .hit => |value| {
+                if (debug_checks) {
+                    cache.hits += 1;
+                    self.checkCachedHas(anchor, host_root, list, value);
+                }
+                return value.matched;
+            },
+            .free => |free| free,
+        };
+        if (debug_checks) cache.evaluations += 1;
+        const matched = if (host_root) |root| self.walkHostHasWith(root, anchor, list, null) else self.walkHasWith(anchor, list, null);
+        cache.fill(free, key, .{ .matched = matched });
         return matched;
     }
 
