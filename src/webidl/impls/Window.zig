@@ -2096,8 +2096,7 @@ pub fn get_visualViewport(instance: *runtime.Instance) anyerror!?*runtime.Instan
 pub fn get_innerWidth(instance: *runtime.Instance) anyerror!i32 {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
     if (topLevelViewport(internal)) |viewport| return viewport.width;
-    if (containerViewport(instance)) |size| return size[0];
-    return internal.inner_width;
+    return childViewport(instance, internal)[0];
 }
 
 /// A child navigable's viewport: its container's content box in the
@@ -2112,16 +2111,44 @@ pub fn get_innerWidth(instance: *runtime.Instance) anyerror!i32 {
 /// when its container resizes. The content box is the container's client
 /// box (its padding box: no scroll bar is rendered) less nothing - an iframe
 /// has no padding by default, and BoxMetrics carries none to subtract (a
-/// padded iframe reads its padding box). Null for a top-level Window, and
-/// for a container with no box - a display:none iframe, a parent laid out by
-/// no renderer - where the Window keeps the default size it was made with
-/// (1024x768): the browsers give such a frame a 0x0 viewport, which no
-/// layout here needs yet, and the ruling keeps the default.
-fn containerViewport(instance: *runtime.Instance) ?[2]i32 {
-    const container = containerOf(instance) orelse return null;
-    const box = @import("html").layout_reads.layoutBox(container) orelse return null;
-    if (box.flags.inline_box) return null;
-    return .{ pixels(box.client.width), pixels(box.client.height) };
+/// padded iframe reads its padding box). The default size the Window was
+/// made with (1024x768) for a Window with no container (a top-level one
+/// whose viewport is not known) and for a container with no box - a
+/// display:none iframe, a parent laid out by no renderer: the browsers give
+/// such a frame a 0x0 viewport, which no layout here needs yet, and the
+/// ruling keeps the default.
+fn childViewport(instance: *runtime.Instance, internal: *InternalState) [2]i32 {
+    const default: [2]i32 = .{ internal.inner_width, internal.inner_height };
+    const container = containerOf(instance) orelse return default;
+    const size = switch (containerRead(container)) {
+        .size => |size| size,
+        .none => default,
+        // Not known (out of memory part way): the default, as with no box,
+        // and nothing recorded for the resize steps.
+        .unknown => return default,
+    };
+    // Every read of the child's viewport records the resize steps' baseline
+    // when none is recorded ([ruling lazy635-22]): the steps read the
+    // container only while the parent is laid out or a resize listener
+    // listens (`resizeViewport`), so a size observed before either - a vw
+    // unit, a media query, innerWidth - is what a resize after it is told
+    // against, as at Chrome's next frame.
+    if (internal.resize_seen == null) internal.resize_seen = size;
+    return size;
+}
+
+/// What a child navigable's container answers for its viewport: its
+/// content box's size; `.none` for a container with no box (the default
+/// size, above); `.unknown` when the box could not be read (html.layout_
+/// reads.BoxRead.unknown: its layout ran out of memory part way).
+const ContainerRead = union(enum) { size: [2]i32, none, unknown };
+
+fn containerRead(container: *runtime.Instance) ContainerRead {
+    return switch (@import("html").layout_reads.readLayoutBox(container)) {
+        .box => |box| if (box.flags.inline_box) .none else .{ .size = .{ pixels(box.client.width), pixels(box.client.height) } },
+        .none => .none,
+        .unknown => .unknown,
+    };
 }
 
 /// A CSS px length as innerWidth/innerHeight report one: whole pixels, never
@@ -2143,13 +2170,44 @@ fn resizeStep(document: *runtime.Instance, frame: @import("dom").update_the_rend
     _ = frame;
     const window = (interfaces.Document.get_defaultView(document) catch null) orelse return;
     const internal = getInternal(window) orelse return;
-    const size: [2]i32 = .{ get_innerWidth(window) catch return, get_innerHeight(window) catch return };
+    const size = resizeViewport(window, internal) orelse return;
     const seen = internal.resize_seen;
     internal.resize_seen = size;
     const last = seen orelse return;
     if (last[0] == size[0] and last[1] == size[1]) return;
     // "Fire an event named resize": an Event, not bubbling, not cancelable.
     @import("dom").navigables.fireSimpleEvent(window, "resize");
+}
+
+/// The viewport size this run of the resize steps compares, or null when it
+/// reads none and what was seen stands.
+///
+/// A child navigable's viewport is its container's box (`childViewport`),
+/// which only a layout of the parent knows. The steps read it only where
+/// geometry is in play already ([ruling lazy635-22]): the parent is laid out
+/// (a geometry read laid it out - any read of the child's viewport among
+/// them, as that reads the container's box), or the child's Window has a
+/// resize listener (interest in exactly this geometry). A page that reads no
+/// geometry pays for no boxes ([ruling geo2-28]); Blink, Gecko and WebKit
+/// lay every frame out and compare the child's size then. The one place that
+/// differs (docs/deviations.md): a listener added and the iframe resized in
+/// one task, with no geometry read on the page before, fires nothing.
+///
+/// A container whose box could not be read (out of memory part way) keeps
+/// what was seen: the viewport did not change, its read failed ([ruling
+/// lazy635-20]). Taken as "no box", the default size would fire a resize,
+/// and the next read a second one back.
+fn resizeViewport(window: *runtime.Instance, internal: *InternalState) ?[2]i32 {
+    if (topLevelViewport(internal)) |viewport| return .{ viewport.width, viewport.height };
+    const default: [2]i32 = .{ internal.inner_width, internal.inner_height };
+    const container = containerOf(window) orelse return default;
+    if (!@import("html").layout_reads.documentLaidOut(container) and
+        !@import("dom").event_listener_types.hasListenersOfType(window, "resize")) return null;
+    return switch (containerRead(container)) {
+        .size => |size| size,
+        .none => default,
+        .unknown => null,
+    };
 }
 
 /// The viewport of a top-level traversable's Window, as the host's override
@@ -2166,8 +2224,7 @@ fn topLevelViewport(internal: *InternalState) ?html_core.window.browsing_context
 pub fn get_innerHeight(instance: *runtime.Instance) anyerror!i32 {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
     if (topLevelViewport(internal)) |viewport| return viewport.height;
-    if (containerViewport(instance)) |size| return size[1];
-    return internal.inner_height;
+    return childViewport(instance, internal)[1];
 }
 
 /// Getter for scrollX

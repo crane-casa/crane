@@ -52,6 +52,47 @@ pub fn layoutBox(element: *runtime.Instance) ?BoxMetrics {
     }
 }
 
+/// `layoutBox`, saying why there is none (`readLayoutBox`).
+pub const BoxRead = union(enum) {
+    box: BoxMetrics,
+    /// The element has no box: no renderer, not connected, its document
+    /// shown by no Window, or it is not being rendered.
+    none,
+    /// The element is being rendered and the renderer answered no box: its
+    /// document's layout could not be made (out of memory part way - a pass
+    /// that ran out keeps no boxes, protocol 6.9 passRanOutOfMemory), or the
+    /// being-rendered check itself ran out of memory. What the box is, is
+    /// not known.
+    unknown,
+};
+
+/// The element's layout box, as `layoutBox`, or why it has none: a reader
+/// that must not take a read that failed for "no box" - the resize steps,
+/// which would otherwise see an iframe's viewport jump to its default size
+/// and back (GitHub #635, [ruling lazy635-20]) - tells `.unknown` apart.
+pub fn readLayoutBox(element: *runtime.Instance) BoxRead {
+    if (platform.capabilities.layout == .unsupported) {
+        return .none;
+    } else {
+        const browser, const document = laidOut(element) orelse return .none;
+        if (platform.layoutBox(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(element))) |box| return .{ .box = box };
+        const rendered = dom.style.isBeingRendered(element) catch return .unknown;
+        return if (rendered) .unknown else .none;
+    }
+}
+
+/// Whether `element`'s document has been laid out: a geometry read laid it
+/// out, and its mutations are reported to the layout since (dom.refcount's
+/// layout watch, set for the document's life). Reads nothing and lays
+/// nothing out: what lets a reader that would lay a document out on every
+/// rendering update ask only where geometry is in play already ([ruling
+/// geo2-28]: a page that reads no geometry pays for no boxes).
+pub fn documentLaidOut(element: *runtime.Instance) bool {
+    const base = dom.instance_bridge.getNodeBase(element) orelse return false;
+    const document = (base.getNodeDocument() orelse return false).registeredInstance() orelse return false;
+    return dom.refcount.layoutWatched(document);
+}
+
 /// The Browser and the document `node` is laid out in: a connected node of
 /// the document its Window shows.
 fn laidOut(node: *runtime.Instance) ?struct { *platform.BrowserPlatform, *runtime.Instance } {
