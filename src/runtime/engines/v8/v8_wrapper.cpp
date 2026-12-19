@@ -25641,8 +25641,47 @@ int v8_Context_SetGlobalPrivate(Global<Context>* context, const char* key, int k
     return proxy->SetPrivate(ctx, Private::ForApi(isolate, name), target).FromMaybe(false) ? 1 : -1;
 }
 
-/// Keep `wrapper`'s own named shadow `name` (ASCII: a name of the Document's
-/// prototype chain) as the document's supported property names say:
+/// `name`, WTF-8 (a DOMString's bytes: a lone surrogate in its three-byte
+/// form), as an internalized V8 string: well-formed UTF-8 decoded by V8, a
+/// surrogate code point decoded here to its UTF-16 code unit, as
+/// conversions.newStringFromWtf8 makes a value. Empty on failure.
+static MaybeLocal<String> NewKeyFromWtf8(Isolate* isolate, const char* name, int name_len) {
+    const unsigned char* bytes = reinterpret_cast<const unsigned char*>(name);
+    bool surrogate = false;
+    for (int i = 0; i + 1 < name_len; i++) {
+        if (bytes[i] == 0xED && bytes[i + 1] >= 0xA0 && bytes[i + 1] <= 0xBF) {
+            surrogate = true;
+            break;
+        }
+    }
+    if (!surrogate) return String::NewFromUtf8(isolate, name, NewStringType::kInternalized, name_len);
+    std::vector<uint16_t> units;
+    units.reserve(name_len);
+    int i = 0;
+    while (i < name_len) {
+        uint32_t c = bytes[i];
+        int extra = c < 0x80 ? 0 : c < 0xE0 ? 1 : c < 0xF0 ? 2 : 3;
+        if (extra == 1) c &= 0x1F; else if (extra == 2) c &= 0x0F; else if (extra == 3) c &= 0x07;
+        for (int k = 1; k <= extra; k++) {
+            if (i + k >= name_len) return MaybeLocal<String>();
+            c = (c << 6) | (bytes[i + k] & 0x3F);
+        }
+        i += extra + 1;
+        if (c >= 0x10000) {
+            c -= 0x10000;
+            units.push_back(static_cast<uint16_t>(0xD800 + (c >> 10)));
+            units.push_back(static_cast<uint16_t>(0xDC00 + (c & 0x3FF)));
+        } else {
+            units.push_back(static_cast<uint16_t>(c));
+        }
+    }
+    return String::NewFromTwoByte(isolate, units.data(), NewStringType::kInternalized, static_cast<int>(units.size()));
+}
+
+/// Keep `wrapper`'s own named shadow `name` (WTF-8: any supported property
+/// name of the document but an array index, which the forwarded indexed
+/// interceptor answers - lane quick1, GitHub #654; until then only a name of
+/// the Document's prototype chain) as the document's supported property names say:
 /// `present`, an own native data property whose getter is `getter` and whose
 /// setter is DocumentNamedShadowSetter, unless the wrapper already has an own
 /// property of that name - its shadow, or a property script made, which the
@@ -25665,7 +25704,7 @@ int v8_Object_SyncNamedShadow(Global<Object>* wrapper, const char* name, int nam
     Context::Scope context_scope(ctx);
     TryCatch try_catch(isolate);
     Local<String> key;
-    if (!String::NewFromUtf8(isolate, name, NewStringType::kInternalized, name_len).ToLocal(&key)) return -1;
+    if (!NewKeyFromWtf8(isolate, name, name_len).ToLocal(&key)) return -1;
     bool has_own = false;
     if (!obj->HasRealNamedProperty(ctx, key).To(&has_own)) return -1;
     if (present) {
