@@ -12990,6 +12990,35 @@ size_t v8_ArgumentRead_Size() {
     return sizeof(ArgumentRead);
 }
 
+/// Whether every byte of `bytes[0, n)` is ASCII (below 0x80): eight at a
+/// time, OR-ed into one word. A loop that looks at each byte pays the C
+/// sanitizer's checks on each one in a ReleaseSafe build (sanitize_c's trap
+/// mode instruments v8_wrapper.cpp): about twenty instructions a byte, +1,660
+/// a call for a 101-character selector (perf_bench query.matches-compound,
+/// 1.30x), where this is a few a word.
+static bool asciiOnly(const uint8_t* bytes, size_t n) {
+    constexpr uint64_t kHighBits = 0x8080808080808080ull;
+    uint64_t any = 0;
+    size_t i = 0;
+    for (; i + sizeof(uint64_t) <= n; i += sizeof(uint64_t)) {
+        uint64_t word;
+        memcpy(&word, bytes + i, sizeof word);
+        any |= word;
+    }
+    uint8_t tail = 0;
+    for (; i < n; ++i) tail |= bytes[i];
+    return (any & kHighBits) == 0 && (tail & 0x80) == 0;
+}
+
+/// How many bytes of `bytes[0, n)` are 0x80 or above: the characters a
+/// Latin-1 string widens to two UTF-8 bytes. Byte by byte - only for a
+/// String that is not all ASCII (`asciiOnly`), which few arguments are.
+static size_t highBytes(const uint8_t* bytes, size_t n) {
+    size_t count = 0;
+    for (size_t i = 0; i < n; ++i) count += bytes[i] >> 7;
+    return count;
+}
+
 /// A String argument whose characters are all one byte (V8's one-byte
 /// representation: Latin-1, ASCII included - what nearly every argument is),
 /// read into `buffer` as the WTF-8 String::WriteUtf8 gives, without its
@@ -13011,8 +13040,8 @@ static bool readOneByteArgument(Isolate* isolate, Local<String> str, int chars, 
     if (chars > capacity || !str->IsOneByte()) return false;
     uint8_t* bytes = reinterpret_cast<uint8_t*>(buffer);
     str->WriteOneByte(isolate, 0, static_cast<uint32_t>(chars), bytes);
-    int wide = 0;
-    for (int i = 0; i < chars; ++i) wide += bytes[i] >> 7;
+    const size_t length = static_cast<size_t>(chars);
+    int wide = asciiOnly(bytes, length) ? 0 : static_cast<int>(highBytes(bytes, length));
     const int needed = chars + wide;
     out->length = needed;
     if (needed > capacity) return true;
@@ -13032,7 +13061,7 @@ static bool readOneByteArgument(Isolate* isolate, Local<String> str, int chars, 
     return true;
 }
 
-/// Argument `index` of the call, read with no handle: its kind; ToBoolean of it/// Argument `index` of the call, read with no handle: its kind; ToBoolean of it
+/// Argument `index` of the call, read with no handle: its kind; ToBoolean of it
 /// (which runs no script); a Number's value; a String's WTF-8 into `buffer` (the
 /// bytes v8_String_WriteUtf8 gives: no REPLACE_INVALID_UTF8, so a lone surrogate
 /// is its three-byte form, as fromV8String reads it), whole or not at all

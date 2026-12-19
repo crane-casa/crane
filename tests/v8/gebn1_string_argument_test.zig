@@ -156,3 +156,31 @@ test "a String argument reads back exactly: ASCII, Latin-1 and two-byte, at the 
         \\})()
     , "ok");
 }
+
+test "a one-byte String is checked for ASCII eight bytes at a time: lengths off the word, a non-ASCII byte in the last partial word" {
+    const page = try Page.open();
+    defer page.close();
+    try page.expect(page_setup, "ok");
+    const before = page.utf8Writes();
+    // Every length from 1 to 40 - none, one and several whole words, and every
+    // partial last word - all ASCII, then with a Latin-1 character at the
+    // end (the last partial word, or the last byte of a whole word), at the
+    // start, and alone in a word of its own.
+    try page.expect(
+        \\(() => {
+        \\  for (let n = 1; n <= 40; n++) {
+        \\    const ascii = 'a'.repeat(n);
+        \\    const cases = [ascii, 'a'.repeat(n - 1) + '\u00e9', '\u00ff' + 'a'.repeat(n - 1), 'a'.repeat(n) + '\u0080' + 'b'.repeat(8)];
+        \\    for (const s of cases) {
+        \\      e.setAttribute('data-v', s);
+        \\      if (e.getAttribute('data-v') !== s) return 'setAttribute value of ' + s.length + ': ' + JSON.stringify(s);
+        \\      e.id = s;
+        \\      if (doc.getElementById(s) !== e) return 'getElementById of ' + s.length + ': ' + JSON.stringify(s);
+        \\    }
+        \\  }
+        \\  return 'ok';
+        \\})()
+    , "ok");
+    // All of them one-byte Strings that fit: none UTF-8 encoded.
+    try testing.expectEqual(@as(u64, 0), page.utf8Writes() - before);
+}
