@@ -2632,7 +2632,13 @@ fn prepare(engine: *StyleEngine, document: *runtime.Instance) Error!Prepared {
         }
     }
     const singletons = singletonState(document);
-    const key: Key = .{ .tree_version = engine.styleTreeVersion(document), .generation = readGeneration(engine, document), .slot_version = engine.slotVersion(), .singletons = singletons.key };
+    // The realm's animation registry, found once (GitHub #669): the key's
+    // serial epoch reads it, and so does every direct read the reader makes
+    // (`preparedGeneration`, `preparedComponent`). Every read prepares
+    // again outside a walk; a second lookup here was 3% of a loop of focus().
+    const registry = animations.registry.of(document.ctx);
+    const generation = engine.generation +% animations.effect_stack.beginStyleReadOn(registry);
+    const key: Key = .{ .tree_version = engine.styleTreeVersion(document), .generation = generation, .slot_version = engine.slotVersion(), .singletons = singletons.key };
     // CSS Color Adjustment 1 2.1: "the page color scheme is determined by
     // finding the used color scheme, given the preferred color scheme and
     // the page's supported color schemes". The preference is the host's, as
@@ -2651,7 +2657,7 @@ fn prepare(engine: *StyleEngine, document: *runtime.Instance) Error!Prepared {
         .registered = try engine.registeredSnapshot(active),
         .engine = engine,
         .counts = refcount.documentCounts(document),
-        .registry = animations.registry.of(document.ctx),
+        .registry = registry,
     };
 }
 
