@@ -311,3 +311,111 @@ test "run, dropped by the realm's end, or dropped with the queue: no global hand
         return error.HandlesLeaked;
     }
 }
+
+// ---------------------------------------------------------------------------
+// GitHub #658 (lane quick1): a realm microtask is one native microtask of the
+// engine - V8's CallbackTask on the realm's queue - with nothing of a promise
+// reaction behind it: no promise, no reaction functions, no weak handle.
+// ---------------------------------------------------------------------------
+
+test "queued, a realm microtask holds no global handle of the engine" {
+    defer test_agent.close();
+    const isolate = try agent();
+    const w = try windowRealm();
+    defer protocol.destroyWindowRealm(w, .global_detached);
+    // Whatever the realm makes on its first use, made first.
+    var warm: Continuation = .{};
+    try protocol.queueRealmMicrotask(w, &Continuation.steps, &warm);
+    try protocol.performMicrotaskCheckpoint(w.agent.?);
+    collect();
+    var continuations: [512]Continuation = undefined;
+    for (&continuations) |*c| c.* = .{};
+    const before = ffi.v8_Isolate_GetGlobalHandleBytes(isolate);
+    for (&continuations) |*c| try protocol.queueRealmMicrotask(w, &Continuation.steps, c);
+    const queued = ffi.v8_Isolate_GetGlobalHandleBytes(isolate);
+    try protocol.performMicrotaskCheckpoint(w.agent.?);
+    for (continuations) |c| try std.testing.expectEqual(@as(usize, 1), c.fulfilled);
+    if (queued > before) {
+        std.debug.print("512 queued realm microtasks hold {d} bytes of global handles\n", .{queued - before});
+        return error.HandlesHeldWhileQueued;
+    }
+}
+
+/// A realm microtask whose steps run a script in its realm: what ran, in
+/// the order the realm's `order` array saw it.
+const ScriptStep = struct {
+    realm: runtime.Context,
+    source: []const u8,
+    fulfilled: usize = 0,
+    dropped: usize = 0,
+
+    fn onFulfilled(data: ?*anyopaque, _: runtime.JSValue) void {
+        const self: *ScriptStep = @ptrCast(@alignCast(data.?));
+        self.fulfilled += 1;
+        runIgnoring(self.realm, self.source) catch {};
+    }
+
+    fn onDropped(data: ?*anyopaque) void {
+        const self: *ScriptStep = @ptrCast(@alignCast(data.?));
+        self.dropped += 1;
+    }
+
+    const steps: protocol.PromiseReactionSteps = .{ .fulfilled = onFulfilled, .dropped = onDropped };
+};
+
+fn runIgnoring(realm: runtime.Context, source: []const u8) !void {
+    const Ignored = struct {
+        fn report(_: ?*anyopaque, _: *const protocol.ErrorInfo) void {}
+    };
+    try protocol.runClassicScript(realm, .{ .utf8 = source }, "", null, .{ .report = Ignored.report, .host = null });
+}
+
+test "between two promise jobs of its realm, a realm microtask runs between them" {
+    defer test_agent.close();
+    const w = try windowRealm();
+    defer protocol.destroyWindowRealm(w, .global_detached);
+    var b: ScriptStep = .{ .realm = w, .source = "order.push('b');" };
+    const Queue = struct {
+        realm: runtime.Context,
+        step: *ScriptStep,
+        failed: bool = false,
+        fn run(raw: ?*anyopaque) callconv(.c) void {
+            const self: *@This() = @ptrCast(@alignCast(raw.?));
+            runIgnoring(self.realm, "globalThis.order = []; Promise.resolve().then(() => order.push('a'));") catch {
+                self.failed = true;
+            };
+            protocol.queueRealmMicrotask(self.realm, &ScriptStep.steps, self.step) catch {
+                self.failed = true;
+            };
+            runIgnoring(self.realm, "Promise.resolve().then(() => order.push('c'));") catch {
+                self.failed = true;
+            };
+        }
+    };
+    var queue: Queue = .{ .realm = w, .step = &b };
+    // Checkpoints held off until all three are queued.
+    ffi.v8_RunWithMicrotasksSuppressed(@ptrCast(@alignCast(w.agent.?)), Queue.run, &queue);
+    try std.testing.expect(!queue.failed);
+    try protocol.performMicrotaskCheckpoint(w.agent.?);
+    try std.testing.expectEqual(@as(usize, 1), b.fulfilled);
+    const Ignored = struct {
+        fn report(_: ?*anyopaque, _: *const protocol.ErrorInfo) void {}
+    };
+    const result = try protocol.evaluateClassicScriptToString(w, .{ .utf8 = "order.join('')" }, "", null, std.testing.allocator, .{ .report = Ignored.report, .host = null });
+    defer std.testing.allocator.free(result);
+    try std.testing.expectEqualStrings("abc", result);
+}
+
+test "a realm with no finalizer list - a context the host made by hand - still gets its steps run, once" {
+    defer test_agent.close();
+    _ = try agent();
+    // The test agent's own context: no wrapper cache, so no list for the
+    // realm's end to drain - the promise reaction's path, kept for it.
+    const realm = try v8.context_manager.getOrCreate(test_agent.context.?, std.heap.page_allocator);
+    var continuation: Continuation = .{};
+    try protocol.queueRealmMicrotask(realm, &Continuation.steps, &continuation);
+    try std.testing.expectEqual(@as(usize, 0), continuation.total());
+    try protocol.performMicrotaskCheckpoint(test_agent.agent());
+    try std.testing.expectEqual(@as(usize, 1), continuation.fulfilled);
+    try std.testing.expectEqual(@as(usize, 1), continuation.total());
+}

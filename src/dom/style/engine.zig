@@ -4398,7 +4398,7 @@ pub const GeneratedPseudos = packed struct(u4) {
 /// are resolved as getComputedStyle would. CDP's DOM agents ask (lane
 /// cdpd1).
 pub fn generatedPseudos(element: *runtime.Instance) GeneratedPseudos {
-    return generatedPseudosWith(element, true);
+    return generatedPseudosWith(element, true, null);
 }
 
 /// generatedPseudos as a layout needs them: an outside ::marker takes no
@@ -4407,11 +4407,30 @@ pub fn generatedPseudos(element: *runtime.Instance) GeneratedPseudos {
 /// looked at - an outside one's style is never resolved for a geometry
 /// read (the platform layout's LayoutSource.children).
 pub fn generatedPseudosForLayout(element: *runtime.Instance) GeneratedPseudos {
-    return generatedPseudosWith(element, false);
+    return generatedPseudosWith(element, false, null);
 }
 
-fn generatedPseudosWith(element: *runtime.Instance, outside_markers: bool) GeneratedPseudos {
-    const style = (resolvedStyle(element, null) catch null) orelse return .{};
+/// generatedPseudosForLayout for a layout pass, which must tell "no
+/// pseudo-element box" from a style it could not resolve: out of memory
+/// resolving the element's style or a pseudo-element's, it fails instead of
+/// answering none, and dom.layout_source marks the pass as having run out
+/// (protocol 6.9 passRanOutOfMemory; GitHub #635, [ruling lazy635-21]). The
+/// answer is generatedPseudosForLayout's whenever every resolution succeeds.
+pub fn generatedPseudosForLayoutChecked(element: *runtime.Instance) Error!GeneratedPseudos {
+    var failed = false;
+    const pseudos = generatedPseudosWith(element, false, &failed);
+    if (failed) return error.OutOfMemory;
+    return pseudos;
+}
+
+/// `failed`, when given, is set when a resolution ran out of memory (and the
+/// answer counted that pseudo-element as having no box); null, the answer
+/// alone, as before.
+fn generatedPseudosWith(element: *runtime.Instance, outside_markers: bool, failed: ?*bool) GeneratedPseudos {
+    const style = (resolvedStyle(element, null) catch {
+        if (failed) |flag| flag.* = true;
+        return .{};
+    }) orelse return .{};
     const state = element_style.existingOf(element) orelse return .{};
     const cached = state.cached orelse return .{};
     if (!cached.rendered) return .{};
@@ -4424,10 +4443,10 @@ fn generatedPseudosWith(element: *runtime.Instance, outside_markers: bool) Gener
     // element on every full read (Blink's Element::CanGeneratePseudoElement
     // asks the same bits first). A list item's ::marker always may: the
     // user agent's list-style makes it.
-    if (cached.generated.before) out.before = pseudoGenerates(element, "before", true);
-    if (cached.generated.after) out.after = pseudoGenerates(element, "after", true);
-    if (display.list_item and (outside_markers or style.keyword(.list_style_position) == .inside)) out.marker = pseudoGenerates(element, "marker", false);
-    if (inTopLayerOf(element) and style.keyword(.overlay) == .auto) out.backdrop = pseudoGenerates(element, "backdrop", false);
+    if (cached.generated.before) out.before = pseudoGenerates(element, "before", true, failed);
+    if (cached.generated.after) out.after = pseudoGenerates(element, "after", true, failed);
+    if (display.list_item and (outside_markers or style.keyword(.list_style_position) == .inside)) out.marker = pseudoGenerates(element, "marker", false, failed);
+    if (inTopLayerOf(element) and style.keyword(.overlay) == .auto) out.backdrop = pseudoGenerates(element, "backdrop", false, failed);
     return out;
 }
 
@@ -4435,8 +4454,11 @@ fn generatedPseudosWith(element: *runtime.Instance, outside_markers: bool) Gener
 /// none, and its content generates something - a list for ::before and
 /// ::after (none and normal compute to nothing there), anything but none
 /// otherwise.
-fn pseudoGenerates(element: *runtime.Instance, comptime name: []const u8, comptime needs_list: bool) bool {
-    const style = (resolvedStyle(element, name) catch null) orelse return false;
+fn pseudoGenerates(element: *runtime.Instance, comptime name: []const u8, comptime needs_list: bool, failed: ?*bool) bool {
+    const style = (resolvedStyle(element, name) catch {
+        if (failed) |flag| flag.* = true;
+        return false;
+    }) orelse return false;
     if (style.display().box == .none) return false;
     const content = style.get(.content);
     if (content == .content) return true;

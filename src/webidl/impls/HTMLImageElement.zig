@@ -192,6 +192,11 @@ pub const InternalState = struct {
     decode_kept: bool = false,
     decode_kept_generation: u64 = 0,
     decode_ref: dom.node_holds.CountedRef = .{},
+    /// HTML 2.5.7: the img's lazy load resumption steps, initially null -
+    /// "the rest of [update the image data] starting with the step labeled
+    /// fetch the image" (step 28.1): the deferred update's URL, its
+    /// generation and where its script was (`LazyFetch`).
+    lazy_fetch: ?LazyFetch = null,
 
     fn keepLoad(self: *InternalState, instance: *runtime.Instance) void {
         if (self.kept_alive) return;
@@ -278,6 +283,13 @@ pub const InternalState = struct {
         if (held.isLive()) dom.document_lifecycle.undelayLoadEvent(held.instance);
     }
 
+    /// Set the img's lazy load resumption steps to null.
+    fn clearLazyFetch(self: *InternalState) void {
+        const lazy = self.lazy_fetch orelse return;
+        self.lazy_fetch = null;
+        lazy.deinit();
+    }
+
     fn cancelFetch(self: *InternalState) void {
         self.document_abort_pending = null;
         if (self.active_fetch) |active| {
@@ -308,6 +320,7 @@ pub const InternalState = struct {
     pub fn deinit(self: *InternalState) void {
         self.endLoadDelay();
         self.cancelFetch();
+        self.clearLazyFetch();
         self.forgetRequests(null);
         // The element is going: a reference its update still held went with
         // it (forgotten, never released).
@@ -339,6 +352,22 @@ const LoadMicrotaskContext = struct {
         if (self.location) |location| location.deinit(self.allocator);
         self.allocator.free(self.url);
         self.allocator.destroy(self);
+    }
+};
+
+/// The img's lazy load resumption steps (HTML 2.5.7; "update the image
+/// data" step 28.1): fetch `url` for the update `generation`, with the CSP
+/// violation location the update's script left (`queuingLocation`). OWNED,
+/// in the element's context allocator.
+const LazyFetch = struct {
+    url: []const u8,
+    generation: u64,
+    location: ?engine.ScriptLocation,
+    allocator: std.mem.Allocator,
+
+    fn deinit(self: LazyFetch) void {
+        if (self.location) |location| location.deinit(self.allocator);
+        self.allocator.free(self.url);
     }
 };
 
@@ -800,6 +829,17 @@ fn discardRealm(realm: runtime.Context) void {
 /// are `adoptingSteps`.
 fn attributeChangeSteps(element: *runtime.Instance, local_name: []const u8, old_value: ?[]const u8, value: ?[]const u8, namespace: ?[]const u8) void {
     if (namespace != null) return;
+    // HTML 2.5.7: the lazy load resumption steps "are run ... when their
+    // lazy loading attribute is set to the Eager state" - from Lazy to
+    // Eager (missing and invalid are Eager). Not a relevant mutation: the
+    // deferred update goes on from "fetch the image".
+    if (std.mem.eql(u8, local_name, "loading")) {
+        if (isLazyValue(old_value) and !isLazyValue(value)) {
+            if (interfaces.Node.get_ownerDocument(element) catch null) |document| dom.lazy_load_observer.stopObserving(document, element);
+            resumeLazyFetch(element);
+        }
+        return;
+    }
     const always = [_][]const u8{ "src", "srcset", "width", "sizes" };
     const on_state_change = [_][]const u8{ "crossorigin", "referrerpolicy" };
     for (always) |name| {
@@ -911,6 +951,13 @@ fn pictureOldParentSteps(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) void {
 /// completely available). Source selection and URL resolution occur after
 /// the microtask, against the then-current attributes and document base URL.
 fn updateTheImageData(instance: *runtime.Instance) void {
+    // A deferred update this one supersedes: its lazy load resumption steps
+    // would fetch a request that is no longer the newest (steps 9-10, "if
+    // another instance of this algorithm for this img element was started
+    // after this instance ... return"). This update sets its own at step 28
+    // if it defers too. Chrome's ImageLoader::UpdateFromElement cancels the
+    // deferred load the same way.
+    abandonLazyFetch(instance);
     // Step 1: "If element's node document is not fully active", the rest
     // waits until it is - for a document with no browsing context (a
     // template's contents, the inert document of a sanitizing fragment
@@ -1224,8 +1271,12 @@ fn queuingLocation(instance: *runtime.Instance, internal: *InternalState, alloca
 /// value "lazy", ASCII case-insensitive. Missing or any other value is the
 /// Eager state (the attribute's missing and invalid value default).
 fn isLazy(instance: *runtime.Instance) bool {
-    const value = attributeValue(instance, "loading") orelse return false;
-    return std.ascii.eqlIgnoreCase(value, "lazy");
+    return isLazyValue(attributeValue(instance, "loading"));
+}
+
+/// Whether a loading attribute value is in the Lazy state.
+fn isLazyValue(value: ?[]const u8) bool {
+    return std.ascii.eqlIgnoreCase(value orelse return false, "lazy");
 }
 
 /// Steps 11 and 13 after the microtask: the current request is broken and
@@ -1440,9 +1491,16 @@ fn loadMicrotaskCallback(data: ?*anyopaque) void {
         .fetch => {
             // Steps 16-18.
             makeImageRequest(instance, internal, selected.url, generation, selected.density);
-            // "In parallel": the image request is fetched without blocking
-            // the event loop; its response arrives from the loop's network
-            // step (ImageFetch). One that cannot start is an error.
+            // Step 27, "let delay load event be true if the img's lazy
+            // loading attribute is in the Eager state, or if scripting is
+            // disabled for the img": taken when the update started
+            // (`startLoad`, `isLazy`), as Blink takes it. Step 28: a lazy
+            // img defers the fetch to its lazy load resumption steps.
+            if (deferFetch(instance, internal, selected.url, generation, &ctx.location)) return;
+            // Step 29, "fetch the image" - "in parallel": the image request
+            // is fetched without blocking the event loop; its response
+            // arrives from the loop's network step (ImageFetch). One that
+            // cannot start is an error.
             startImageFetch(instance, selected.url, generation, ctx.location) catch |err| {
                 log.debug("img: the fetch did not start: {s}", .{@errorName(err)});
                 internal.complete = true;
@@ -1451,6 +1509,84 @@ fn loadMicrotaskCallback(data: ?*anyopaque) void {
         },
         .select_source => invariant.fail(@src(), "selectedLoad resolves select-source"),
     }
+}
+
+/// HTML "update the image data" step 28 for `instance`'s update
+/// `generation` fetching `url`: "If the will lazy load element steps given
+/// the img return true: 1. Set the img's lazy load resumption steps to the
+/// rest of this algorithm starting with the step labeled fetch the image.
+/// 2. Start intersection-observing a lazy loading element for element. 3.
+/// Return." True when it deferred; the steps take `location` (the
+/// microtask's, moved). Out of memory it does not defer: the image loads
+/// at once rather than never.
+///
+/// The update is not in flight while it waits: its keep of the element ends
+/// (as a deferred iframe keeps nothing), and the observer's weak target
+/// keeps nothing either; the resumption steps take the keep again. The
+/// lazy load intersection observer holds an img to the media distance,
+/// Chrome's (dom.lazy_load_observer; LazyImageHelper::ShouldDeferImageLoad
+/// and LazyLoadMediaObserver, [rulings lazy635-2, lazy635-7]): one with no
+/// box - display:none - never loads, as Chrome 159, Firefox 161 and Safari
+/// 27.3 leave it (probe 2026-12-19, tmp/probes/lazy635 out/r3.jsonl).
+fn deferFetch(instance: *runtime.Instance, internal: *InternalState, url: []const u8, generation: u64, location: *?engine.ScriptLocation) bool {
+    // HTML 2.5.7 "will lazy load element steps": 1. false when scripting
+    // is disabled for the element; 2. true in the Lazy state; 3. false.
+    if (!dom.lazy_load_observer.willLazyLoad(instance)) return false;
+    const document = (interfaces.Node.get_ownerDocument(instance) catch null) orelse return false;
+    const allocator = instance.ctx.allocator;
+    const owned_url = allocator.dupe(u8, url) catch return false;
+    // 1.
+    internal.clearLazyFetch();
+    internal.lazy_fetch = .{ .url = owned_url, .generation = generation, .location = location.*, .allocator = allocator };
+    location.* = null;
+    // 2.
+    if (!dom.lazy_load_observer.startObservingFor(document, instance, .resume_steps, &resumeLazyFetch)) {
+        // The steps are kept, with the location, for the fetch now.
+        const lazy = internal.lazy_fetch.?;
+        internal.lazy_fetch = null;
+        location.* = lazy.location;
+        allocator.free(lazy.url);
+        return false;
+    }
+    // 3. The update waits: nothing is in flight, and nothing is pending.
+    internal.complete = true;
+    releaseLoadHold(instance, runtime.SlabAllocator.generationOf(instance), generation);
+    return true;
+}
+
+/// The img's lazy load resumption steps, taken and invoked (HTML 2.5.7: the
+/// lazy load intersection observer's callback steps 7.1-7.2, run from
+/// dom.lazy_load_observer, and the loading attribute changed to Eager): "Let
+/// resumptionSteps be the img's lazy load resumption steps. If
+/// resumptionSteps is null, then return. Set the img's lazy load resumption
+/// steps to null. Invoke resumptionSteps" - "update the image data" from
+/// step 29, "fetch the image", for the update it deferred, unless a newer
+/// update superseded it.
+fn resumeLazyFetch(instance: *runtime.Instance) void {
+    const internal = getInternal(instance) orelse return;
+    const lazy = internal.lazy_fetch orelse return;
+    internal.lazy_fetch = null;
+    defer lazy.deinit();
+    // Steps 9-10's check: a newer update started; this one returns.
+    if (internal.load_generation != lazy.generation) return;
+    // The update is in flight again, and keeps the element as it did.
+    internal.complete = false;
+    internal.keepLoad(instance);
+    // Step 29: "fetch the image".
+    startImageFetch(instance, lazy.url, lazy.generation, lazy.location) catch |err| {
+        log.debug("img: the deferred fetch did not start: {s}", .{@errorName(err)});
+        internal.complete = true;
+        queueImageTask(instance, lazy.generation, .broken, instance.ctx.allocator);
+    };
+}
+
+/// A deferred update superseded (`updateTheImageData`): its lazy load
+/// resumption steps go, and the observer lets the element go.
+fn abandonLazyFetch(instance: *runtime.Instance) void {
+    const internal = getInternal(instance) orelse return;
+    if (internal.lazy_fetch == null) return;
+    internal.clearLazyFetch();
+    if (interfaces.Node.get_ownerDocument(instance) catch null) |document| dom.lazy_load_observer.stopObserving(document, instance);
 }
 
 /// Queue the task that applies `outcome` to `instance`'s requests and fires
