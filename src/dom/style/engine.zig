@@ -2533,13 +2533,26 @@ pub const TreeStyleReader = struct {
     /// first read (which prepared the reader). Proven when the document's
     /// proof names `root` and its stamp is the inputs' stamp now.
     pub fn beginWalk(self: *TreeStyleReader, root: *NodeBase) Walk {
-        _ = self;
-        return .{ .root = root };
+        const now = self.stamp() orelse return .{ .root = root };
+        var walk: Walk = .{ .root = root, .serial = now.style_serial };
+        const rare = self.prepared.?.engine.rare orelse return walk;
+        if (rare.walk_proof) |proof| if (proof.root == root and proof.stamp.eql(now)) {
+            walk.proven = true;
+            if (builtin.mode == .debug) rare.proven_walks += 1;
+        };
+        return walk;
     }
 
-    /// The walk ends (red stub: no proof is made yet).
+    /// The walk ends: when no style was resolved across it - every read
+    /// came from a cache that held - the document keeps its proof for
+    /// `walk.root` (a proven walk's own included).
     pub fn endWalk(self: *TreeStyleReader, walk: Walk) void {
-        _ = .{ self, walk };
+        const started = walk.serial orelse return;
+        const now = self.stamp() orelse return;
+        if (now.style_serial != started) return;
+        const rare = self.prepared.?.engine.rare orelse return;
+        if (builtin.mode == .debug and !walk.proven) rare.proofs_made += 1;
+        rare.walk_proof = .{ .root = walk.root, .stamp = now };
     }
 
     /// A proven walk's read of `element` (`node`): its cached style, by
