@@ -118,6 +118,51 @@ pub const SelectorQueryCache = struct {
     pub fn count(self: *const SelectorQueryCache) usize {
         return self.entries.count();
     }
+
+    /// The most slots the table grows to: twice `max_entries`, so it is at
+    /// most half full (lane match1, [ruling match1-5]).
+    pub const max_slots: usize = 512;
+
+    /// Debug builds: what the lookups did (tests). TODO(match1): counted by
+    /// the table that replaces the StringHashMap.
+    pub const Stats = struct {
+        /// Answered by the entry the cache last answered, with no hash.
+        recent_hits: usize = 0,
+        /// Answered by the table.
+        hits: usize = 0,
+        /// Parsed and kept (or failed to parse).
+        misses: usize = 0,
+        /// Entries removed to make room.
+        evictions: usize = 0,
+        /// Texts hashed.
+        hashes: usize = 0,
+        /// The longest probe sequence a lookup or insert walked, in slots.
+        max_probe: usize = 0,
+    };
+
+    /// Debug builds: the lookups' counts so far (zeros in release builds).
+    pub fn stats(self: *const SelectorQueryCache) Stats {
+        _ = self;
+        return .{};
+    }
+
+    /// The table's slots now (tests).
+    pub fn slotCount(self: *const SelectorQueryCache) usize {
+        _ = self;
+        return 0;
+    }
+
+    /// The text of the entry the cache last answered, if any (tests).
+    pub fn recentText(self: *const SelectorQueryCache) ?[]const u8 {
+        _ = self;
+        return null;
+    }
+
+    /// A selector text's hash, as the table keys it (tests craft colliding
+    /// texts with it).
+    pub fn hashOf(text: []const u8) u32 {
+        return @truncate(std.hash.Wyhash.hash(0, text));
+    }
 };
 
 // ============================================================================
@@ -370,6 +415,93 @@ test "SelectorQueryCache keeps at most Blink's 256, one evicted per new text pas
     try testing.expectEqual(SelectorQueryCache.max_entries, cache.count());
     // The newest is always kept.
     try testing.expect(cache.contains(".c299"));
+}
+
+test "SelectorQueryCache answers a text asked again from the entry it last answered, hashing nothing" {
+    var cache = SelectorQueryCache.init(testing.allocator);
+    defer cache.deinit();
+    const first = try cache.getOrParse("div > .a");
+    try testing.expectEqual(first, try cache.getOrParse("div > .a"));
+    try testing.expectEqual(first, try cache.getOrParse("div > .a"));
+    var stats = cache.stats();
+    try testing.expectEqual(@as(usize, 2), stats.recent_hits);
+    try testing.expectEqual(@as(usize, 1), stats.misses);
+    // One hash: the miss's lookup, whose insert reuses it.
+    try testing.expectEqual(@as(usize, 1), stats.hashes);
+    // Another text, then the first again: the table answers it.
+    _ = try cache.getOrParse(".b");
+    try testing.expectEqual(first, try cache.getOrParse("div > .a"));
+    stats = cache.stats();
+    try testing.expectEqual(@as(usize, 2), stats.misses);
+    try testing.expectEqual(@as(usize, 1), stats.hits);
+    try testing.expectEqual(@as(usize, 3), stats.hashes);
+    try testing.expectEqualStrings("div > .a", cache.recentText().?);
+    // Same length, other bytes: no recent hit.
+    _ = try cache.getOrParse("div > .b");
+    try testing.expectEqual(@as(usize, 2), cache.stats().recent_hits);
+    // An invalid text is never the recent entry, nor kept.
+    if (cache.getOrParse("a[")) |_| return error.TestUnexpectedResult else |_| {}
+    try testing.expectEqualStrings("div > .b", cache.recentText().?);
+    try testing.expectEqual(@as(usize, 3), cache.count());
+}
+
+test "SelectorQueryCache keeps 256 texts whose hashes share one home slot, finds each, and never probes past its 512 slots" {
+    // [ruling match1-5]: a crafted set of colliding selectors costs at most
+    // one probe sequence over the table.
+    var cache = SelectorQueryCache.init(testing.allocator);
+    defer cache.deinit();
+    var texts: std.ArrayList([]u8) = .empty;
+    defer {
+        for (texts.items) |text| testing.allocator.free(text);
+        texts.deinit(testing.allocator);
+    }
+    const mask: u32 = SelectorQueryCache.max_slots - 1;
+    var home: ?u32 = null;
+    var buffer: [32]u8 = undefined;
+    var i: usize = 0;
+    while (texts.items.len < SelectorQueryCache.max_entries) : (i += 1) {
+        const text = try std.fmt.bufPrint(&buffer, ".k{d}", .{i});
+        const slot = SelectorQueryCache.hashOf(text) & mask;
+        if (home == null) home = slot;
+        if (slot != home.?) continue;
+        try texts.append(testing.allocator, try testing.allocator.dupe(u8, text));
+    }
+    for (texts.items) |text| _ = try cache.getOrParse(text);
+    try testing.expectEqual(SelectorQueryCache.max_entries, cache.count());
+    const before = cache.stats();
+    // Each found again (backwards, so no lookup is the recent entry's).
+    var k = texts.items.len;
+    while (k > 0) {
+        k -= 1;
+        const list = try cache.getOrParse(texts.items[k]);
+        try testing.expectEqualStrings(texts.items[k][1..], list.selectors[0].compound.simple_selectors[0].Class.class_name);
+    }
+    const after = cache.stats();
+    try testing.expectEqual(before.misses, after.misses);
+    try testing.expectEqual(before.hits + texts.items.len, after.hits);
+    try testing.expect(cache.slotCount() <= SelectorQueryCache.max_slots);
+    // They did collide: the last one in walked past all the others.
+    try testing.expect(after.max_probe >= SelectorQueryCache.max_entries - 1);
+    try testing.expect(after.max_probe <= SelectorQueryCache.max_slots);
+}
+
+test "SelectorQueryCache never answers from an entry it evicted" {
+    var cache = SelectorQueryCache.init(testing.allocator);
+    defer cache.deinit();
+    var buffer: [32]u8 = undefined;
+    for (0..SelectorQueryCache.max_entries) |i| _ = try cache.getOrParse(try std.fmt.bufPrint(&buffer, ".c{d}", .{i}));
+    for (0..SelectorQueryCache.max_entries) |i| {
+        // The recent entry is one the cache keeps, whatever went.
+        const recent = try std.fmt.bufPrint(&buffer, ".c{d}", .{i});
+        _ = try cache.getOrParse(recent);
+        var other: [32]u8 = undefined;
+        _ = try cache.getOrParse(try std.fmt.bufPrint(&other, ".n{d}", .{i}));
+        if (cache.recentText()) |text| try testing.expect(cache.contains(text));
+        const list = try cache.getOrParse(recent);
+        try testing.expectEqualStrings(recent[1..], list.selectors[0].compound.simple_selectors[0].Class.class_name);
+    }
+    try testing.expectEqual(SelectorQueryCache.max_entries, cache.count());
+    try testing.expect(cache.stats().evictions >= SelectorQueryCache.max_entries);
 }
 
 test "NthIndexCache - basic operations" {

@@ -1335,6 +1335,30 @@ pub fn cachedSelectors(document: *runtime.Instance) usize {
     return caches.selectors.count();
 }
 
+/// Debug builds: what `document`'s DOM queries did (lane match1, GitHub
+/// #649; tests). TODO(match1): counted by the query paths.
+pub const QueryStats = struct {
+    /// Reads of the document's state for a query (one a call).
+    context_reads: usize = 0,
+    /// Walks from a query's scope to its tree's root to find a shadow root.
+    root_walks: usize = 0,
+    /// matches() and closest() candidates answered by each fast path, and
+    /// by the general matcher.
+    fast_tag: usize = 0,
+    fast_class: usize = 0,
+    fast_id: usize = 0,
+    fast_attribute: usize = 0,
+    fast_all: usize = 0,
+    fast_filtered: usize = 0,
+    general: usize = 0,
+};
+
+/// Debug builds: `document`'s query counts so far (zeros otherwise).
+pub fn queryStats(document: *runtime.Instance) QueryStats {
+    _ = document;
+    return .{};
+}
+
 // =============================================================================
 // What tests read
 // =============================================================================
