@@ -569,6 +569,102 @@ test "insertions and removals read together: a box whose node a later report mov
     _ = a;
 }
 
+/// How a node moved into a level another report generates first makes no
+/// box there (GitHub #671): the cases of box_tree.Builder.childOf.
+const NoBox = enum { contents, none, outside_marker, no_style };
+
+/// `x` (with a child, and for `.outside_marker` an inside ::marker before
+/// it) under `a` under the body: what the #671 tests start from, laid out.
+/// Its ids: body, a, x, the marker (0 for none), the child.
+fn noBoxPage(f: *Fixture, case: NoBox) !struct { u64, u64, u64, u64, u64 } {
+    _, const body = try test_tree.page(&f.tree);
+    const a = try f.tree.element(body, "div", sized(test_tree.block(), null, 3));
+    const x = try f.tree.element(a, "div", test_tree.block());
+    var inside = test_tree.inlineBox();
+    inside.list_style_position = .inside;
+    const marker = if (case == .outside_marker) try f.tree.pseudo(x, .marker, "X", inside) else 0;
+    const child = try f.tree.element(x, "div", sized(test_tree.block(), null, 7));
+    try f.start();
+    return .{ body, a, x, marker, child };
+}
+
+/// `x` (or its ::marker) made to make no box as `case` says.
+fn makeNoBox(f: *Fixture, case: NoBox, x: u64, marker: u64) void {
+    switch (case) {
+        .contents => f.tree.at(x).style = test_tree.contents(),
+        .none => f.tree.at(x).style = test_tree.none(),
+        .outside_marker => f.tree.at(marker).style.list_style_position = .outside,
+        .no_style => f.tree.at(x).has_style = false,
+    }
+}
+
+test "a node made to make no box and moved into a level an earlier report generates again, in one batch: its style report reads it where it is now, never the box it left behind (GitHub #671: display: contents, display: none, an outside ::marker, no style)" {
+    for ([_]NoBox{ .contents, .none, .outside_marker, .no_style }) |case| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        const body, const a, const x, const marker, const child = try noBoxPage(&f, case);
+        const full = f.layout.full_passes;
+        // A new child of the body: with the move below, the batch changes the
+        // body's level twice, so its first report generates that level again
+        // from the source - which meets x where it is by the read, making no
+        // box for it (or, for the marker, a new box for x with none for its
+        // ::marker), its style read.
+        const n = try f.tree.create(.{ .kind = .element, .name = "div", .style = sized(test_tree.block(), null, 5) });
+        try f.tree.insertBefore(body, n, 0);
+        f.inserted(body, n);
+        // x restyled before it moves: its report is read after that
+        // regeneration answered its style, and before the report of its
+        // leaving a, whose level still holds the box it had.
+        makeNoBox(&f, case, x, marker);
+        f.restyled(x);
+        f.tree.remove(x);
+        f.removed(a, x);
+        try f.tree.insertBefore(body, x, 0);
+        f.inserted(body, x);
+        f.restyled(x);
+        f.expectWhole() catch |err| {
+            std.debug.print("case {t}\n", .{case});
+            return err;
+        };
+        try testing.expectEqual(full, f.layout.full_passes);
+        switch (case) {
+            // Its child in the body's level, after a (3) and the new child (5).
+            .contents, .outside_marker => try testing.expectEqual(@as(f64, 8), (try f.rect(child)).y),
+            .none, .no_style => try testing.expectError(error.NoBox, f.rect(child)),
+        }
+    }
+}
+
+test "the box generator keeps no map entry for a node it reads where it makes no box: a box the map named for it, in a level it left, is not its box (GitHub #671: display: contents, display: none, an outside ::marker, no style)" {
+    for ([_]NoBox{ .contents, .none, .outside_marker, .no_style }) |case| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        const body, _, const x, const marker, _ = try noBoxPage(&f, case);
+        const tree = &f.doc().tree;
+        // What reads as making no box: x, or (for the marker case) x's
+        // ::marker under the new box x gets.
+        const read: platform.LayoutNode = .{ .id = if (case == .outside_marker) marker else x };
+        try testing.expect(tree.of(read) != null);
+        makeNoBox(&f, case, x, marker);
+        f.tree.remove(x);
+        try f.tree.insertBefore(body, x, 0);
+        // The body's level generated again meets x where it is now.
+        var scratch = std.heap.ArenaAllocator.init(testing.allocator);
+        defer scratch.deinit();
+        var builder: root.box_tree.Builder = .{
+            .allocator = testing.allocator,
+            .reader = .{ .source = f.tree.source(), .scratch = scratch.allocator() },
+            .tree = tree,
+        };
+        const body_box = tree.of(.{ .id = body }).?;
+        try builder.childOf(body_box, .{ .id = x }, tree.get(body_box).style);
+        if (tree.of(read)) |left| {
+            std.debug.print("case {t}: the map still names box [{d}] for node {d}\n", .{ case, left, read.id });
+            return error.TestUnexpectedResult;
+        }
+    }
+}
+
 test "a float's width change lays out its formatting context: the lines beside it move" {
     var f = try Fixture.init();
     defer f.deinit();
@@ -1213,6 +1309,10 @@ test "fuzz rounds that once differed (version 3), on the regeneration path too: 
 
 test "fuzz rounds that once differed (version 3), on the regeneration path too: a node moved into an element made again, its last box still in a display: contents sibling's level" {
     try fuzzRound(0x1580fa72d30704e1, 3);
+}
+
+test "fuzz rounds that once differed (version 2, an inserted element restyled): a node moved into the body and made display: contents, read there by the body's level generated again before its style report (GitHub #671; launch seed 0x4bd6424f4ba13401)" {
+    try fuzzRoundModel(0xf1bf3516f2e8cef5, 2, true);
 }
 
 test "fuzz rounds that differed only without the inserted element's style report: a node moved out of the element whose .inherited change reached it" {
