@@ -11,7 +11,7 @@
 - the loop takes the trip and `doomRealms` finds no page (3 entries, none its realm) (+3477.8 ms);
 - the page is stored (+3478.1 ms);
 - the page is restored holding 1.2 MB (+4505.9 ms).
-In the other run the store came 61 µs after the failed doom. The test's own race (it flooded before the page was cached) is what let the flood land in the window.
+In the other run the store came 61 µs after the failed doom. The test's own race (it flooded before the page was cached) is what let the flood land in the window. The same trace showed each kept page's store steps running twice. `destroyWindowDocuments` (and `destroyDocumentsAtBrowserEnd`) listed the navigable, then walked its `collectDescendants`, which lists the navigable first again. Every step happened to be idempotent, so only a count caught it.
 
 **Fix**:
 1. `dom.bfcache` gained stored steps (`installStoredStep`), which run for the page's realm and each frame's once `store` has put the page in an entry, with no lock held.
@@ -19,6 +19,6 @@ In the other run the store came 61 µs after the failed doom. The test's own rac
 3. LockManager installs a step that contends again for every lock a request waits for (`web_locks.Registry.contendWaiting`).
 4. Nothing is left to timing. A doom made before the store took the cache's lock before the store's append did, and the bytes that tripped it were charged before that. So the step, run after the append, reads them over the budget. Two dooms of one page are harmless: the first reason stays, and an eviction already queued is not queued again.
 5. The doom now carries its reason into the entry. `take` records that reason, where it had recorded every doom as a lock contention's.
-6. Reds: tests/html/flake670_bfcache_trip_before_store_test.zig forces each order with a store step of the test's own, installed after the owners' steps.
+6. Reds: tests/html/flake670_bfcache_trip_before_store_test.zig forces each order with a store step of the test's own, installed after the owners' steps, and counts the store steps per kept page (1).
 
 **Takeaway**: **When a decision is split across two steps of one navigation, a request from another thread can land between them: find every cross-thread request that needs the second step's state, and re-ask it when that state appears, or make the state exist before the first step.**
