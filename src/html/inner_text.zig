@@ -48,21 +48,34 @@ pub fn getTextCounting(element: *runtime.Instance, stats: ?*Stats) !runtime.DOMS
     defer styles.deinit();
     const styles_scope = openStyles(&styles, element);
     defer if (styles_scope) |s| s.close();
+    const reader = if (styles_scope) |scope| scope.reader() else null;
+    // GitHub #669 B1: a walk the document proved, when its proof for this
+    // root still holds, reads every style by pointer from its cache; a walk
+    // that resolved nothing leaves the proof (TreeStyleReader.beginWalk).
+    // The root's own read prepares the reader first.
+    const walk: ?dom.style.engine.Walk = if (reader) |r| begin: {
+        _ = try r.walkStyle(element);
+        break :begin r.beginWalk(node);
+    } else null;
+    const proven = if (walk) |w| w.proven else false;
     // Step 1. display:contents uses collection too: all three browsers do
     // this (WHATWG/html#1837), even though the element has no box of its own.
-    if (!try rootParticipates(element, node)) return (try interfaces.Node.get_textContent(element)) orelse .empty;
+    // A proven walk's root took these steps when its proof was made, and
+    // every input they read - the root's and its ancestors' styles and
+    // attributes - is in the proof's stamp (GitHub #669 B2); Debug builds
+    // take them anyway and check they still pass.
+    if (!proven) {
+        if (!try rootParticipates(element, node)) return (try interfaces.Node.get_textContent(element)) orelse .empty;
+    } else if (builtin.mode == .debug) {
+        invariant.assert(try rootParticipates(element, node), @src());
+    }
     const allocator = element.ctx.allocator;
-    const reader = if (styles_scope) |scope| scope.reader() else null;
     var result = TextResult{ .allocator = allocator };
     defer result.deinit();
     // Room for a small element's text at once (GitHub #669 B2: the result
     // grew from empty, copied at each doubling).
     try result.bytes.ensureTotalCapacity(allocator, 256);
-    // GitHub #669 B1: a walk the document proved, when its proof for this
-    // root still holds, reads every style by pointer from its cache; a walk
-    // that resolved nothing leaves the proof (TreeStyleReader.beginWalk).
-    const walk: ?dom.style.engine.Walk = if (reader) |r| r.beginWalk(node) else null;
-    var collector = Collector{ .allocator = allocator, .reader = reader, .result = &result, .proven = if (walk) |w| w.proven else false };
+    var collector = Collector{ .allocator = allocator, .reader = reader, .result = &result, .proven = proven };
     defer collector.deinit();
     // Room for a small tree's open elements (GitHub #655: the list grew
     // from empty, copied at every doubling, on every call).
@@ -1030,13 +1043,13 @@ const Collector = struct {
             frame.row = p.row;
         }
         // GitHub #669: the ordinary element - no table box, no select,
-        // option, optgroup, br, paragraph, details or replaced element,
-        // visible, not inside a select, contents not skipped - adds at most
-        // a block's one required break or an atomic inline's edges, which
-        // its display alone decides. Every other element takes the whole
+        // option, optgroup, br, paragraph or details, visible, not inside a
+        // select, contents not skipped - adds at most a block's one required
+        // break or an atomic inline's edges, which its display (and, for a
+        // replaced or embedded element, its kind) alone decides. Every other element takes the whole
         // chain below; Debug builds take it for this one too and check the
         // two agree.
-        if (!bounded and kind == .other and style.visible and style.display.box == .normal and
+        if (!bounded and (kind == .other or kind.ignoresChildren()) and style.visible and style.display.box == .normal and
             style.display.inner != .table and !style.skips_contents and (parent == null or parent.?.selection == .none))
         {
             if (parent_index != null) {
@@ -1044,9 +1057,14 @@ const Collector = struct {
                     frame.breaks = 1;
                     frame.word_boundary = wordBoundary(style, parent);
                 } else {
-                    frame.atomic = style.display.outer == .inline_ and style.display.inner != .flow and style.display.inner != .ruby;
+                    // A replaced element is an atomic inline whatever its
+                    // inner display.
+                    frame.atomic = kind.ignoresChildren() or
+                        (style.display.outer == .inline_ and style.display.inner != .flow and style.display.inner != .ruby);
                 }
             }
+            // The replaced and embedded elements render no child text.
+            if (kind.ignoresChildren()) frame.next_child = null;
             if (builtin.mode == .debug) {
                 const chain = decide(kind, style, parent, parent_index != null, .text, false);
                 invariant.assert(!chain.skip and !chain.context_break and chain.selection == .none and
