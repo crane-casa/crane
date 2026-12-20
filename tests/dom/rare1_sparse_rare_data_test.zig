@@ -229,8 +229,9 @@ test "click() makes no rare data: its in-progress flag is no block's" {
     // nothing about), which std.testing.allocator would count: an arena
     // stands under this page, and the test reads only the rare data. The
     // page's end takes the count of what the two clicks left instead of
-    // failing (`heap_leak_count_out`): each event's block and its dispatch
-    // state's.
+    // failing (`heap_leak_count_out`): each event's State block - its
+    // dispatch state is in it since node650; that was a block of its own,
+    // four blocks for the two clicks.
     var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
     defer arena.deinit();
     var page: Page = undefined;
@@ -243,7 +244,7 @@ test "click() makes no rare data: its in-progress flag is no block's" {
         try interfaces.HTMLElement.call_click(page.div);
         try testing.expectEqual(@as(usize, 0), rareBlockBytes(page.div));
     }
-    try testing.expectEqual(@as(usize, 4), left);
+    try testing.expectEqual(@as(usize, 2), left);
 }
 
 // ============================================================================
