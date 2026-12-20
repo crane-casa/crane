@@ -55,6 +55,9 @@ pub fn getTextCounting(element: *runtime.Instance, stats: ?*Stats) !runtime.DOMS
     const reader = if (styles_scope) |scope| scope.reader() else null;
     var result = TextResult{ .allocator = allocator };
     defer result.deinit();
+    // Room for a small element's text at once (GitHub #669 B2: the result
+    // grew from empty, copied at each doubling).
+    try result.bytes.ensureTotalCapacity(allocator, 256);
     // GitHub #669 B1: a walk the document proved, when its proof for this
     // root still holds, reads every style by pointer from its cache; a walk
     // that resolved nothing leaves the proof (TreeStyleReader.beginWalk).
@@ -640,7 +643,7 @@ const WordState = struct {
     /// its last code point that is no word character, or is a letter or a
     /// number, decides; any other word character leaves the state as it was.
     /// One code point for nearly every run.
-    fn advance(self: *WordState, bytes: []const u8) void {
+    inline fn advance(self: *WordState, bytes: []const u8) void {
         var end = bytes.len;
         while (end > 0) {
             var start = end - 1;
@@ -1403,12 +1406,15 @@ const TextResult = struct {
         if (self.bytes.items.len > 0) self.pending_breaks = @max(self.pending_breaks, count);
     }
 
-    fn flushBreaks(self: *TextResult) !void {
+    /// GitHub #669 B2: nothing to do when no break is pending - nearly
+    /// always - where appendNTimes of none still made room and filled none.
+    inline fn flushBreaks(self: *TextResult) !void {
+        if (self.pending_breaks == 0) return;
         try self.bytes.appendNTimes(self.allocator, '\n', self.pending_breaks);
         self.pending_breaks = 0;
     }
 
-    fn flushSpace(self: *TextResult) !void {
+    inline fn flushSpace(self: *TextResult) !void {
         if (self.pending_space) {
             if (self.pending_space_visible) {
                 const count = self.pending_breaks;
