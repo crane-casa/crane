@@ -132,6 +132,9 @@ pub fn launchCounters(arena: Allocator, d: proc.Delta) Allocator.Error![]const j
     if (d.main_instructions > 0) try out.append(arena, .{ .name = "main_thread_instructions", .value = f(d.main_instructions) });
     if (d.counted) {
         try out.appendSlice(arena, &.{
+            // 1: the main_thread_* counters are the page's thread's (Crane's
+            // Browser thread), 0: the process's first thread's (a browser).
+            .{ .name = "page_thread", .value = if (d.page_thread) 1 else 0 },
             .{ .name = "main_thread_cycles", .value = f(d.main_cycles) },
             .{ .name = "branch_misses", .value = f(d.branch_misses) },
             .{ .name = "l1d_misses", .value = f(d.l1d_misses) },
@@ -718,6 +721,8 @@ test "#692: a Linux timed record carries the six counters and the OS's waiting c
     try testing.expectEqual(@as(?u64, 60_000_000), r.cycles);
     try testing.expectEqual(@as(?f64, 30_000_000), counterOf(r, "main_thread_instructions"));
     try testing.expectEqual(@as(?f64, 50_000_000), counterOf(r, "main_thread_cycles"));
+    // Not found by name here: the process's first thread's, said so.
+    try testing.expectEqual(@as(?f64, 0), counterOf(r, "page_thread"));
     try testing.expectEqual(@as(?f64, 9_000), counterOf(r, "branch_misses"));
     try testing.expectEqual(@as(?f64, 400_000), counterOf(r, "l1d_misses"));
     try testing.expectEqual(@as(?f64, 30.25), counterOf(r, "task_clock_ms"));

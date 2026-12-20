@@ -130,13 +130,17 @@ pub const LaunchCounts = struct {
     task_clock_ns: u64 = 0,
     context_switches: u64 = 0,
     has_context_switches: bool = false,
+    /// Whether `main_instructions` and `main_cycles` are the thread that
+    /// runs the page (Crane's Browser thread, found by name), not the
+    /// process's first thread (perf_event_linux.zig `page_thread_names`).
+    page_thread: bool = false,
     /// The hardware counters' enabled and running times, summed: running
     /// under enabled means the kernel multiplexed one of them.
     hw_enabled_ns: u64 = 0,
     hw_running_ns: u64 = 0,
 
     pub fn add(a: LaunchCounts, b: LaunchCounts) LaunchCounts {
-        var out: LaunchCounts = .{ .has_context_switches = a.has_context_switches or b.has_context_switches };
+        var out: LaunchCounts = .{ .has_context_switches = a.has_context_switches or b.has_context_switches, .page_thread = a.page_thread or b.page_thread };
         inline for (.{ "instructions", "cycles", "main_instructions", "main_cycles", "branch_misses", "l1d_misses", "task_clock_ns", "context_switches", "hw_enabled_ns", "hw_running_ns" }) |f| {
             @field(out, f) = @field(a, f) + @field(b, f);
         }
@@ -327,6 +331,7 @@ pub const Reading = struct {
                 @field(d, f) = @field(r.counted, f) -| @field(before.counted, f);
             }
             d.context_switches_counted = r.counted.has_context_switches;
+            d.page_thread = r.counted.page_thread;
             d.context_switches = r.counted.context_switches -| before.counted.context_switches;
         }
         return d;
@@ -358,6 +363,9 @@ pub const Delta = struct {
     /// Whether `context_switches` is the launch's own counter (the kernel's
     /// event), not /proc's per-thread counts.
     context_switches_counted: bool = false,
+    /// `main_instructions` and `main_cycles` are the page's thread's
+    /// (`LaunchCounts.page_thread`).
+    page_thread: bool = false,
     hw_enabled_ns: u64 = 0,
     hw_running_ns: u64 = 0,
 

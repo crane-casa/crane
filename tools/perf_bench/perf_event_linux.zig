@@ -194,9 +194,22 @@ pub const Counter = struct {
     }
 };
 
+/// The names of the thread an engine runs its page on: Crane's Browser
+/// thread (src/browser/BrowserHost.zig, `spawnThread(.{ .name =
+/// "crane-browser" })`). The crane binary's first thread only starts that
+/// thread and waits: a perf record of one timers.html launch put 3,313
+/// samples on crane-browser and 2 on the first thread (lane mc688,
+/// [ruling perfm692-4]), so the first thread's count read an idle thread.
+/// An engine with none of these names (a browser) keeps its first thread's.
+pub const page_thread_names = [_][]const u8{"crane-browser"};
+
 /// One launch's counters: opened by `spawn`, read at each mark, closed by
 /// `finish` after the launch's processes ended. The inherited ones count
-/// every process and thread of the engine; `main_*` its main thread alone.
+/// every process and thread of the engine; `main_*` the thread that runs
+/// the page alone - the first thread at the spawn, moved to the page's
+/// thread at the first reading where it is found by name
+/// (`page_thread_names`; the first reading is the page's first mark, before
+/// any workload begins, so no delta spans the move).
 /// Six hardware counters in all (four inherited, two on the main thread),
 /// which the main thread carries at once: as many as the servers' cores
 /// have registers (AMD Zen 5: six), so none is multiplexed where the host
@@ -213,6 +226,9 @@ pub const Launch = struct {
     context_switches: ?Counter = null,
     main_instructions: ?Counter = null,
     main_cycles: ?Counter = null,
+    /// Whether the main counters were moved to the page's thread: pending
+    /// until the first reading.
+    page_thread: enum { pending, found, first_thread } = .pending,
     /// The engine's process (its tid is its main thread's): where the
     /// context switches are read from /proc when the kernel event is refused.
     pid: linux.pid_t = 0,
@@ -228,9 +244,11 @@ pub const Launch = struct {
     const hardware_fields = .{ "instructions", "cycles", "branch_misses", "l1d_misses", "main_instructions", "main_cycles" };
 
     /// What the counters read now.
-    pub fn counts(self: *const Launch) proc.LaunchCounts {
+    pub fn counts(self: *Launch) proc.LaunchCounts {
         if (comptime !supported) return .{};
+        self.attachPageThread();
         var out: proc.LaunchCounts = .{
+            .page_thread = self.page_thread == .found,
             .instructions = estimateOf(self.instructions),
             .cycles = estimateOf(self.cycles),
             .main_instructions = estimateOf(self.main_instructions),
@@ -256,6 +274,34 @@ pub const Launch = struct {
         return out;
     }
 
+    /// Moves the main counters to the thread that runs the page, once: at
+    /// the first reading, where a thread of `page_thread_names` is there.
+    pub fn attachPageThread(self: *Launch) void {
+        // RED ([ruling perfm692-4]): the page's thread is not looked for yet.
+        if (true) return;
+        if (self.page_thread != .pending) return;
+        self.page_thread = .first_thread;
+        if (self.pid <= 0 or self.main_instructions == null) return;
+        const tid = proc.linux.threadNamed(self.pid, &page_thread_names) orelse return;
+        if (!self.attachThread(tid)) return;
+        self.page_thread = .found;
+    }
+
+    /// The main counters on thread `tid` in place of the ones open; false
+    /// (and the old ones kept) where it cannot be counted.
+    fn attachThread(self: *Launch, tid: linux.pid_t) bool {
+        const ins = Counter.open(.instructions, tid, false) catch return false;
+        const cyc = Counter.open(.cycles, tid, false) catch {
+            ins.close();
+            return false;
+        };
+        if (self.main_instructions) |c| c.close();
+        if (self.main_cycles) |c| c.close();
+        self.main_instructions = ins;
+        self.main_cycles = cyc;
+        return true;
+    }
+
     fn estimateOf(c: ?Counter) u64 {
         const counter = c orelse return 0;
         const v = counter.read() orelse return 0;
@@ -268,7 +314,9 @@ pub const Launch = struct {
     }
 
     fn readCounts(ctx: *const anyopaque) proc.LaunchCounts {
-        const self: *const Launch = @ptrCast(@alignCast(ctx));
+        // The first reading may move the main counters (`attachPageThread`):
+        // the launch is the runner's own, read under its lock.
+        const self: *Launch = @ptrCast(@alignCast(@constCast(ctx)));
         return self.counts();
     }
 
@@ -542,4 +590,71 @@ test "a counted spawn of a program that does not exist fails as std.process.spaw
     }));
     try testing.expect(launch.thread == null);
     try testing.expect(launch.instructions == null);
+}
+
+/// A thread of this process that waits for `go`, then spins `n` rounds, then
+/// sets `done`.
+const Spinner = struct {
+    go: std.atomic.Value(bool) = .init(false),
+    done: std.atomic.Value(bool) = .init(false),
+    n: u64,
+
+    fn run(self: *Spinner) void {
+        while (!self.go.load(.acquire)) std.atomic.spinLoopHint();
+        _ = spin(self.n);
+        self.done.store(true, .release);
+    }
+};
+
+test "a thread found by its name, and none for a name no thread has ([ruling perfm692-4])" {
+    if (!supported) return error.SkipZigTest;
+    var s: Spinner = .{ .n = 0 };
+    const t = try std.Thread.spawn(.{}, Spinner.run, .{&s});
+    defer {
+        s.go.store(true, .release);
+        t.join();
+    }
+    try t.setName(testing.io, "perfm692-page");
+    const me: i32 = @intCast(std.c.getpid());
+    const tid = proc.linux.threadNamed(me, &.{ "no-such-thread", "perfm692-page" }) orelse return error.TestUnexpectedResult;
+    try testing.expect(tid != me);
+    try testing.expectEqual(@as(?i32, null), proc.linux.threadNamed(me, &.{"no-such-thread"}));
+}
+
+test "the main counters move to the thread that runs the page: its count is the large share of the process's on a page's work ([ruling perfm692-4])" {
+    if (!supported) return error.SkipZigTest;
+    // The process's count, inherited by the thread made after it: as a
+    // launch's launcher counts the engine.
+    const all = try openOrSkip(.instructions, 0, true);
+    defer all.close();
+    var s: Spinner = .{ .n = 20_000_000 };
+    const t = try std.Thread.spawn(.{}, Spinner.run, .{&s});
+    var joined = false;
+    defer if (!joined) {
+        s.go.store(true, .release);
+        t.join();
+    };
+    try t.setName(testing.io, page_thread_names[0]);
+    // A launch of this process: its first thread's counters, as `spawn`
+    // opens them; the first reading moves them to the page's thread.
+    const me: linux.pid_t = @intCast(std.c.getpid());
+    var launch: Launch = .{ .pid = me };
+    launch.main_instructions = try Counter.open(.instructions, me, false);
+    launch.main_cycles = try Counter.open(.cycles, me, false);
+    defer launch.finish();
+    const before = launch.counts();
+    try testing.expect(before.page_thread);
+    const all0 = all.read() orelse return error.TestUnexpectedResult;
+    // The page's work, on its thread; this thread waits in the kernel.
+    s.go.store(true, .release);
+    t.join();
+    joined = true;
+    const all1 = all.read() orelse return error.TestUnexpectedResult;
+    const after = launch.counts();
+    const page = after.main_instructions - before.main_instructions;
+    // The page's thread did nine tenths or more of what the process did
+    // (the first thread only woke it and joined it), the 20 M rounds' worth.
+    try testing.expect(page >= 20_000_000);
+    try testing.expect(page * 10 >= (all1.count - all0.count) * 9);
+    try testing.expect(after.main_cycles > before.main_cycles);
 }

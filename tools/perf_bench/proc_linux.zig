@@ -357,6 +357,36 @@ pub fn contextSwitches(pid: i32) u64 {
     return sw.total;
 }
 
+const Named = struct {
+    pid: i32,
+    names: []const []const u8,
+    found: ?i32 = null,
+
+    fn add(self: *Named, entry: []const u8) void {
+        if (self.found != null) return;
+        const tid = pidOfName(entry) orelse return;
+        var path_buf: [96]u8 = undefined;
+        var buf: [64]u8 = undefined;
+        const path = pathZ(&path_buf, "/proc/{d}/task/{d}/comm", .{ self.pid, tid }) orelse return;
+        const text = readFile(path, &buf) orelse return;
+        const name = std.mem.trimEnd(u8, text, "\n");
+        for (self.names) |want| if (std.mem.eql(u8, name, want)) {
+            self.found = tid;
+            return;
+        };
+    }
+};
+
+/// The first thread of `pid` whose name (/proc/<pid>/task/<tid>/comm, the
+/// kernel's 15 characters) is one of `names`; null when none is.
+pub fn threadNamed(pid: i32, names: []const []const u8) ?i32 {
+    var path_buf: [64]u8 = undefined;
+    const tasks_path = pathZ(&path_buf, "/proc/{d}/task", .{pid}) orelse return null;
+    var n: Named = .{ .pid = pid, .names = names };
+    _ = eachEntry(tasks_path, &n, Named.add);
+    return n.found;
+}
+
 /// A process's name: /proc/<pid>/comm, its executable's name cut to the
 /// kernel's 15 characters.
 pub fn nameOf(pid: i32, buf: []u8) error{NoSuchProcess}![]const u8 {
