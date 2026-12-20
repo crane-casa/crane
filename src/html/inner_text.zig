@@ -26,14 +26,21 @@ pub fn getText(element: *runtime.Instance) !runtime.DOMString {
     // Step 1. display:contents uses collection too: all three browsers do
     // this (WHATWG/html#1837), even though the element has no box of its own.
     if (!try rootParticipates(element, node)) return (try interfaces.Node.get_textContent(element)) orelse .empty;
-    var collector = Collector{ .allocator = element.ctx.allocator };
+    var collector = Collector{ .allocator = element.ctx.allocator, .reader = if (styles_scope) |scope| scope.reader() else null };
     defer collector.deinit();
+    // Room for a small tree's frames and tokens at once (GitHub #655: both
+    // lists grew from empty, copied at every doubling, on every call).
+    try collector.frames.ensureTotalCapacity(collector.allocator, 32);
+    try collector.tokens.ensureTotalCapacity(collector.allocator, 64);
     try collector.collect(node);
     try collector.transformText();
     // Steps 4-7: ignore empty text, collapse adjacent required counts by
     // maximum, and discard only leading/trailing *required* line breaks.
     var result = TextResult{ .allocator = element.ctx.allocator };
     defer result.deinit();
+    // The text's bytes and a byte per token: what the steps below append,
+    // but for a transform that lengthens a string.
+    try result.bytes.ensureTotalCapacity(result.allocator, collector.text_bytes + collector.tokens.items.len);
     for (collector.tokens.items) |token| switch (token) {
         .nothing => {},
         .required => |boundary| result.requireBreaks(boundary.count),
@@ -63,7 +70,7 @@ pub fn getRenderedText(common: *runtime.Instance, bounds: ?dom.range_boundaries.
     const context = try selectionContext(common) orelse return .empty;
     const element = instanceOf(context.style_node) orelse return .empty;
     if (!try rootParticipates(element, context.style_node)) return .empty;
-    var collector = Collector{ .allocator = common.ctx.allocator, .range = range };
+    var collector = Collector{ .allocator = common.ctx.allocator, .range = range, .reader = if (styles_scope) |scope| scope.reader() else null };
     defer collector.deinit();
     if (context.node == context.style_node) {
         try collector.enter(context.node, null, true);
@@ -281,10 +288,63 @@ fn firstSummary(details: *NodeBase) ?*NodeBase {
 }
 
 fn ignoresChildren(element: *runtime.Instance) bool {
-    inline for (.{ "input", "textarea", "img", "canvas", "video", "audio", "iframe", "embed", "object" }) |name| {
-        if (isHtml(element, name)) return true;
+    const data = dom.element_data.of(element) orelse return false;
+    return kindOf(data.name).ignoresChildren();
+}
+
+/// What the collection asks of an element's name, found once per element
+/// from its name record (GitHub #655): an HTML element the steps name, an
+/// SVG element - one of SVG's text content elements or another - or any
+/// other. Each `isHtml` asked the name hook and compared the namespace and
+/// local name strings; the collection asked it up to twenty times an
+/// element, a fifth of a warm innerText (Blink's Element::HasTagName
+/// compares one QualifiedName record the same way).
+const Kind = enum {
+    other,
+    input,
+    textarea,
+    img,
+    canvas,
+    video,
+    audio,
+    iframe,
+    embed,
+    object,
+    p,
+    br,
+    details,
+    option,
+    optgroup,
+    select,
+    svg,
+    svg_text,
+
+    /// The replaced and embedded elements whose children render no text
+    /// (the collection's own list).
+    fn ignoresChildren(self: Kind) bool {
+        return switch (self) {
+            .input, .textarea, .img, .canvas, .video, .audio, .iframe, .embed, .object => true,
+            else => false,
+        };
     }
-    return false;
+};
+
+const html_kinds = std.StaticStringMap(Kind).initComptime(.{
+    .{ "input", .input },   .{ "textarea", .textarea }, .{ "img", .img },
+    .{ "canvas", .canvas }, .{ "video", .video },       .{ "audio", .audio },
+    .{ "iframe", .iframe }, .{ "embed", .embed },       .{ "object", .object },
+    .{ "p", .p },           .{ "br", .br },             .{ "details", .details },
+    .{ "option", .option }, .{ "optgroup", .optgroup }, .{ "select", .select },
+});
+
+fn kindOf(name: *const dom.element_name.ElementName) Kind {
+    return switch (name.namespace) {
+        .html => html_kinds.get(name.local_name) orelse .other,
+        // SVG 2's text content elements, the ones whose text renders.
+        .svg => if (std.mem.eql(u8, name.local_name, "text") or std.mem.eql(u8, name.local_name, "tspan") or
+            std.mem.eql(u8, name.local_name, "textPath")) .svg_text else .svg,
+        else => .other,
+    };
 }
 
 fn rootParticipates(element: *runtime.Instance, node: *NodeBase) !bool {
@@ -335,7 +395,19 @@ const Style = struct {
     fn read(element: *runtime.Instance, comptime bounded: bool) !?Style {
         const style_hold = (try dom.style.computedStyle(element, null)) orelse return null;
         defer style_hold.release();
-        const style = style_hold.style;
+        return of(element, style_hold.style, bounded);
+    }
+
+    /// `read` through the walk's reader (GitHub #655: its pointer read with
+    /// no setup of a full read), else `read`. The style is borrowed only
+    /// until the values are copied out.
+    fn readWith(reader: ?*dom.style.engine.TreeStyleReader, element: *runtime.Instance, comptime bounded: bool) !?Style {
+        const r = reader orelse return read(element, bounded);
+        const style = (try r.walkStyle(element)) orelse return null;
+        return of(element, style, bounded);
+    }
+
+    fn of(element: *runtime.Instance, style: *const css.computed_style.ComputedStyle, comptime bounded: bool) Style {
         return .{
             .display = style.display(),
             .visible = style.keyword(.visibility) == .visible,
@@ -378,7 +450,9 @@ const Frame = struct {
     style: Style,
     next_child: ?*NodeBase,
     only_child: bool = false,
-    language: []const u8 = "",
+    /// HTML's language of the element (its own lang, else its parent's),
+    /// found when a text run's transform first reads it (`frameLanguage`).
+    language: ?[]const u8 = null,
     breaks: u2 = 0,
     atomic: bool = false,
     context_break: bool = false,
@@ -403,6 +477,12 @@ const Collector = struct {
     range: ?TextRange = null,
     spans: std.ArrayList(TextSpan) = .empty,
     current_span: TextSpan = .{},
+    /// The bytes of the text tokens emitted (getText reserves the result).
+    text_bytes: usize = 0,
+    /// The reader the collection's scope reads through (ReadScope.reader),
+    /// which its elements' styles are read from directly; null: each read
+    /// finds it (an inert scope).
+    reader: ?*dom.style.engine.TreeStyleReader = null,
 
     fn deinit(self: *Collector) void {
         for (self.tokens.items) |token| {
@@ -423,6 +503,19 @@ const Collector = struct {
             _ = self.spans.pop();
         };
         try self.emit(token);
+    }
+
+    /// The language of frame `index`'s element: its own (`ownLanguage`),
+    /// else its parent's - the frame below it, or, for the first frame, the
+    /// one HTML inherits from its ancestors (`inheritedLanguage`). Found once
+    /// per frame, when a text run's transform first reads it.
+    fn frameLanguage(self: *Collector, index: usize) []const u8 {
+        if (self.frames.items[index].language) |known| return known;
+        const node = self.frames.items[index].node;
+        const own = if (instanceOf(node)) |element| ownLanguage(element) else null;
+        const language = own orelse if (index > 0) self.frameLanguage(index - 1) else inheritedLanguage(node);
+        self.frames.items[index].language = language;
+        return language;
     }
 
     fn collect(self: *Collector, root: *NodeBase) !void {
@@ -450,13 +543,14 @@ const Collector = struct {
                         // CSS Shadow 1 §4.1: Text inherits from its assigned
                         // slot. This resolves the visited Text's inheritance
                         // parent; it does not collect the shadow tree.
-                        assigned_text_style = (try Style.read(slot_element, bounded)) orelse continue;
+                        assigned_text_style = (try Style.readWith(self.reader, slot_element, bounded)) orelse continue;
                         if (assigned_text_style.?.skips_contents) continue;
                         if (bounded) assigned_user_select = usedUserSelect(slot_element, assigned_text_style.?.user_select, try inheritedUserSelect(slot));
                     }
                 }
                 if (child.node_type == NodeBase.TEXT_NODE or child.node_type == NodeBase.CDATA_SECTION_NODE) {
-                    const frame = self.frames.items[index];
+                    // No frame is added below: the pointer stays good.
+                    const frame = &self.frames.items[index];
                     if (!frame.text_allowed or frame.selection != .none) continue;
                     const text_node = instanceOf(child) orelse continue;
                     const data = dom.character_data.dataOf(text_node) orelse continue;
@@ -465,12 +559,14 @@ const Collector = struct {
                     // children, including when white-space is preserved.
                     if (tableContainer(text_style.display) and allCssWhitespace(data)) continue;
                     if (bounded) self.current_span = self.range.?.textSpan(child, data);
+                    self.text_bytes += data.len;
                     try self.emitForRange(bounded, .{
                         .text = .{
                             .bytes = data,
                             .whitespace = text_style.whitespace,
                             .transform = text_style.transform,
-                            .language = frame.language,
+                            // Only a transform reads it (transformTextForRange).
+                            .language = if (transforms(text_style.transform)) self.frameLanguage(index) else "",
                             // Keep CSS whitespace context while omitting the
                             // unselectable run, as Blink's TextIterator does.
                             .visible = text_style.visible and (!bounded or (text_style.selectable and
@@ -481,7 +577,8 @@ const Collector = struct {
                     try self.enter(child, index, bounded);
                 }
             } else {
-                const frame = self.frames.items[index];
+                // Read in place: nothing below adds a frame.
+                const frame = &self.frames.items[index];
                 if (bounded) self.current_span = self.range.?.boundarySpan(frame.node, true);
                 if (frame.suffix != .none) {
                     const marker = self.tokens.items.len;
@@ -497,21 +594,24 @@ const Collector = struct {
                 if (frame.atomic) try self.emitForRange(bounded, .close_atomic);
                 if (frame.breaks > 0) try self.emitForRange(bounded, .{ .required = .{ .count = frame.breaks, .word_boundary = frame.word_boundary } });
                 if (frame.context_break) try self.emitForRange(bounded, .{ .context_break = frame.word_boundary });
-                _ = self.frames.pop();
+                // The frame is done with: dropped without pop's copy and its
+                // undefined fill (0xaa bytes in ReleaseSafe; GitHub #655).
+                self.frames.items.len -= 1;
             }
         }
     }
 
     fn enter(self: *Collector, node: *NodeBase, parent_index: ?usize, comptime bounded: bool) !void {
         const element = instanceOf(node) orelse return;
-        const style = (try Style.read(element, bounded)) orelse return;
+        const style = (try Style.readWith(self.reader, element, bounded)) orelse return;
         // Steps 1-3: a display:none subtree has no rendered descendants.
         if (style.display.box == .none) return;
-        if (isHtml(element, "audio") and !hasAttribute(element, "controls")) return;
+        const data = dom.element_data.of(element) orelse return;
+        const kind = kindOf(data.name);
+        if (kind == .audio and !dom.element_data.hasAttribute(data, "controls")) return;
         if (bounded) self.current_span = self.range.?.boundarySpan(node, false);
-        const parent: ?Frame = if (parent_index) |index| self.frames.items[index] else null;
-        const names = dom.node_creation.elementNames(element) orelse return;
-        const is_svg = std.mem.eql(u8, names.namespace orelse "", svg_namespace);
+        // Read in place: no frame is added until the last line.
+        const parent: ?*const Frame = if (parent_index) |index| &self.frames.items[index] else null;
         var frame = Frame{ .node = node, .style = style, .next_child = node.firstChild() };
         if (bounded) {
             const inherited = if (parent != null and parentElement(node) == parent.?.node)
@@ -528,24 +628,24 @@ const Collector = struct {
             (p.style.display.inner == .flex or p.style.display.inner == .grid) else false;
         frame.word_boundary = style.position != .absolute and style.position != .fixed and
             (style.floating == .none or flex_or_grid_item);
-        frame.language = ownLanguage(element) orelse if (parent) |p| p.language else inheritedLanguage(node);
+        // The language is found when a text run's transform reads it
+        // (`frameLanguage`): an attribute search per element otherwise.
         if (parent) |p| {
             frame.table = p.table;
             frame.row = p.row;
             frame.selection = p.selection;
         }
-        frame.text_allowed = !is_svg or std.mem.eql(u8, names.local_name, "text") or
-            std.mem.eql(u8, names.local_name, "tspan") or std.mem.eql(u8, names.local_name, "textPath");
+        frame.text_allowed = kind != .svg;
         const visible = style.visible and (!bounded or (style.selectable and frame.used_user_select != .none));
         const has_box = visible and style.display.box != .contents;
-        const option = isHtml(element, "option");
+        const option = kind == .option;
         // Chrome 151/Safari 27 expose no Selection text for select-owned
         // options in either widget mode; Firefox 158 agrees for size=1.
         // Integrator's 2026-10-22 Q21 probe. This does not affect innerText
         // or Range.toString, nor add Firefox's minority option UA style.
         if (bounded and option and @import("forms/select_picker.zig").ownerSelect(element) != null) return;
-        const optgroup = isHtml(element, "optgroup");
-        const select = isHtml(element, "select");
+        const optgroup = kind == .optgroup;
+        const select = kind == .select;
         // HTML step 3's synthetic select boxes. Arbitrary wrappers are
         // traversed for option descendants but do not contribute own text.
         if (frame.selection == .optgroup and optgroup) return;
@@ -560,7 +660,7 @@ const Collector = struct {
                 frame.breaks = if (parent_index != null) 1 else 0;
             } else if (parent_index != null) {
                 // Steps 8-9. A paragraph's two breaks subsume a block's one.
-                if (isHtml(element, "p")) {
+                if (kind == .p) {
                     frame.breaks = 2;
                 } else if (style.display.isBlockLevel() or isInternal(style.display, .table_caption)) {
                     frame.breaks = 1;
@@ -571,7 +671,7 @@ const Collector = struct {
             // presence also preserves an outer space on either side, even
             // when the element's own text is empty (e.g. an img).
             frame.atomic = parent_index != null and frame.breaks == 0 and !select and !option and !optgroup and
-                (ignoresChildren(element) or (style.display.box == .normal and style.display.outer == .inline_ and style.display.inner != .flow and style.display.inner != .ruby));
+                (kind.ignoresChildren() or (style.display.box == .normal and style.display.outer == .inline_ and style.display.inner != .flow and style.display.inner != .ruby));
             if (frame.atomic) try self.emitForRange(bounded, .open_atomic);
         }
         // A hidden box still participates in CSS text processing, even
@@ -580,7 +680,7 @@ const Collector = struct {
         if (!visible and style.display.box != .contents and !selected_wrapper and !select and parent_index != null) {
             frame.context_break = style.display.isBlockLevel() or isInternal(style.display, .table_caption) or option or optgroup;
             if (frame.context_break) try self.emitForRange(bounded, .{ .context_break = frame.word_boundary });
-            frame.atomic = !frame.context_break and (ignoresChildren(element) or
+            frame.atomic = !frame.context_break and (kind.ignoresChildren() or
                 (style.display.box == .normal and style.display.outer == .inline_ and style.display.inner != .flow and style.display.inner != .ruby));
             if (frame.atomic) try self.emitForRange(bounded, .open_atomic);
         }
@@ -634,13 +734,13 @@ const Collector = struct {
                 try self.emitForRange(false, .{ .text = .{ .bytes = owned, .whitespace = .preserve, .owned = true } });
             }
             frame.next_child = null;
-        } else if (ignoresChildren(element) or isHtml(element, "br")) {
+        } else if (kind.ignoresChildren() or kind == .br) {
             frame.next_child = null;
             // Step 5 applies to descendants only: a br root returns empty.
-            if (parent_index != null and isHtml(element, "br") and style.display.box != .contents) {
+            if (parent_index != null and kind == .br and style.display.box != .contents) {
                 if (has_box) try self.emitForRange(bounded, .{ .literal = '\n' }) else try self.emitForRange(bounded, .{ .context_break = true });
             }
-        } else if (isHtml(element, "details") and !hasAttribute(element, "open")) {
+        } else if (kind == .details and !dom.element_data.hasAttribute(data, "open")) {
             // Closed details has only its first summary's rendered subtree.
             // Mark that one child below; sibling iteration stops after it.
             frame.next_child = firstSummary(node);
@@ -782,6 +882,13 @@ const Collector = struct {
 fn mappedOffset(offset: usize, source: usize, length: usize, mapped_from: usize, mapped_to: usize) ?usize {
     if (offset < source or offset >= source + length) return null;
     return mapped_from + @min(offset - source, mapped_to - mapped_from);
+}
+
+/// An ASCII byte the text run copies as it is: not white space (space,
+/// tab, newline) and not a CR (a space here), so every branch of
+/// `TextResult.textRun` but the last passes it by.
+fn plainByte(byte: u8) bool {
+    return byte < 0x80 and byte != ' ' and byte != '\t' and byte != '\n' and byte != '\r';
 }
 
 fn isAsciiWhitespace(cp: u21) bool {
@@ -935,6 +1042,23 @@ const TextResult = struct {
         var index: usize = 0;
         while (index < input.len) : (index += 1) {
             var byte = input[index];
+            // A run of ASCII that is no white space and no CR (GitHub #655):
+            // what the last branch below does for each of its bytes - the
+            // pending space and breaks flushed before the first, then the
+            // bytes appended - done once for the run. It was a call of
+            // flushSpace and flushBreaks, and an append, per byte.
+            if (plainByte(byte)) {
+                var end = index + 1;
+                while (end < input.len and plainByte(input[end])) end += 1;
+                try self.flushSpace();
+                if (visible) {
+                    try self.flushBreaks();
+                    try self.bytes.appendSlice(self.allocator, input[index..end]);
+                }
+                self.line_start = false;
+                index = end - 1;
+                continue;
+            }
             if (byte >= 0x80) {
                 const length = try std.unicode.utf8ByteSequenceLength(byte);
                 if (index + length > input.len) return error.InvalidWtf8;

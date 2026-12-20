@@ -290,6 +290,69 @@ pub fn internElementName(namespace: ?[]const u8, prefix: ?[]const u8, local_name
     };
 }
 
+/// Every element name the tree builder asks about, each once: the HTML, SVG
+/// and MathML tables above, exact and case-sensitive (lane parse1, GitHub
+/// #651). A name's place here is its TagId: a tag token and a tree node carry
+/// their name's id, and the tree builder compares ids, not bytes - at the
+/// cost pin std.mem.eql on names was 1.3 M of the 25 M instructions an
+/// innerHTML of a 100-item list cost, 7.8 M of inner-html-large's 205 M.
+/// Blink's tree builder compares interned QualifiedNames (a pointer
+/// compare: html_stack_item.h HTMLStackItem::HasTagName); WebKit's compares
+/// ElementName ids, a uint16 enum (HTMLStackItem.h elementName()); Gecko's
+/// nsHtml5ElementName carries a group number its tree builder switches on
+/// (nsHtml5TreeBuilder.cpp startTag).
+pub const tree_tag_names: []const []const u8 = blk: {
+    @setEvalBranchQuota(1_000_000);
+    const all = html_tag_names ++ svg_tag_names ++ mathml_tag_names;
+    var out: [all.len][]const u8 = undefined;
+    var count: usize = 0;
+    for (all) |name| {
+        for (out[0..count]) |seen| {
+            if (std.mem.eql(u8, seen, name)) break;
+        } else {
+            out[count] = name;
+            count += 1;
+        }
+    }
+    const final = out[0..count].*;
+    break :blk &final;
+};
+
+/// An element name's index in `tree_tag_names`, or `unknown_tag`.
+pub const TagId = u16;
+pub const unknown_tag: TagId = std.math.maxInt(TagId);
+
+const tree_tag_index = dom.attribute_names.PerfectHash(tree_tag_names);
+
+/// The id of exactly this name (case-sensitive), or unknown_tag.
+pub fn tagId(name: []const u8) TagId {
+    return tree_tag_index.get(name) orelse unknown_tag;
+}
+
+/// The id of a name the tree builder compares with: a compile error for a
+/// name no table has, so no compare can silently never match.
+pub fn knownTagId(comptime name: []const u8) TagId {
+    return comptime blk: {
+        @setEvalBranchQuota(1_000_000);
+        break :blk tree_tag_index.get(name) orelse @compileError("not an element name the tree builder knows: " ++ name);
+    };
+}
+
+/// A set of element names, tested by id with one bit test.
+pub fn TagSet(comptime names: []const []const u8) type {
+    return struct {
+        const bits: std.StaticBitSet(tree_tag_names.len) = blk: {
+            @setEvalBranchQuota(1_000_000);
+            var set: std.StaticBitSet(tree_tag_names.len) = .empty;
+            for (names) |name| set.set(knownTagId(name));
+            break :blk set;
+        };
+        pub fn has(id: TagId) bool {
+            return id != unknown_tag and bits.isSet(id);
+        }
+    };
+}
+
 /// The HTML tag names by a comptime perfect hash (dom.attribute_names
 /// .PerfectHash: one hash, one compare; review zig/report.md Z10 - the
 /// std.StaticStringMap here before scanned a length bucket).

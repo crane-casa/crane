@@ -122,7 +122,7 @@ pub const Scanner = struct {
             var token = token_value;
             defer token.deinit();
             switch (token) {
-                .start_tag => |*tag| {
+                .start_tag => |tag| {
                     const name = tag.getTagName();
                     self.updateStateFor(name);
                     if (std.mem.eql(u8, name, "meta")) {
@@ -130,7 +130,7 @@ pub const Scanner = struct {
                     }
                     if (!mayBeInHead(name, false)) self.in_head_section = false;
                 },
-                .end_tag => |*tag| {
+                .end_tag => |tag| {
                     if (!mayBeInHead(tag.getTagName(), true)) self.in_head_section = false;
                 },
                 // The end of the input in any state but data: the tokenizer
