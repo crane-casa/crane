@@ -434,9 +434,9 @@ pub fn wrapInstanceAsV8Object(
         return error.ObjectCreationFailed;
     }
     // Debug builds: a wrap of an instance whose wrapper the collector took
-    // while it lived on is counted, before the mark below clears what says
-    // so (isolate_templates.noteWrappedAgain; lane wedge1, GitHub #604).
-    if (builtin.mode == .debug) isolate_templates.noteWrappedAgain(isolate, instance);
+    // while it lived on fails loudly, before the mark below clears what says
+    // so (isolate_templates.checkNotWrappedAgain; lane wedge1, GitHub #604).
+    if (builtin.mode == .debug) isolate_templates.checkNotWrappedAgain(instance);
     // [wrap_tracking]: an object reaches the instance from here, whatever
     // the cache step below makes of it - cached, discarded after a failed
     // insert, or bound to the NodeBase with no cache at all.

@@ -1685,10 +1685,6 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         // tasks (lane wedge1, GitHub #604).
         .{ .name = "call_roots_kept", .value = @intCast(@import("isolate_templates.zig").callRootsOfCurrent().kept) },
         .{ .name = "call_roots_frames", .value = @intCast(@import("isolate_templates.zig").callRootsOfCurrent().frames) },
-        // Debug builds: new wraps of an instance whose wrapper the collector
-        // took while it lived on (isolate_templates.noteWrappedAgain); 0 in
-        // release builds, which do not count.
-        .{ .name = "rewraps_after_collection", .value = @intCast(@import("isolate_templates.zig").rewrapsAfterCollectionOfCurrent()) },
         .{ .name = "wrapper_cache_pool_bytes", .value = @intCast(@import("wrapper_cache.zig").livePoolBytes()) },
         .{ .name = "node_anchors_freed", .value = @intCast(anchors.freed) },
         .{ .name = "node_anchor_frees_deferred", .value = @intCast(anchors.frees_deferred) },

@@ -2171,7 +2171,7 @@ pub const WrapperCache = struct {
     /// for the checks that fail loudly where native code still uses it: a
     /// traced value read through it (protocol_tracing.tracedValue), a native
     /// free of it (runtime.Instance.releaseIfUnwrapped), and a new wrap of it,
-    /// counted (`noteWrappedAgain`). Only the relevant realm's record: an
+    /// refused (isolate_templates.checkNotWrappedAgain). Only the relevant realm's record: an
     /// isolated world's wrapper that dies leaves the realm's, which keeps the
     /// edges. Inside the collector: a write to the instance's slot byte, no
     /// V8 call, no allocation; a record whose slot went to another object, or

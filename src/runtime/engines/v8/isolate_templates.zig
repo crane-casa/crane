@@ -30,8 +30,6 @@ const v8 = @import("ffi.zig");
 const builtin = @import("builtin");
 const runtime = @import("runtime");
 
-const log = std.log.scoped(.call_roots);
-
 /// Embedder data slot for template storage
 /// V8 allows storing arbitrary data per-isolate using slot indices
 /// Slot 0 is used by isolate_allocator.zig for allocator storage
@@ -236,28 +234,30 @@ pub const CallRoots = struct {
     }
 };
 
-/// Debug builds (lane wedge1, GitHub #604, [rulings wedge1-2, wedge1-5]):
-/// `instance` is about to get a new wrapper. If the collector took its
-/// relevant realm's wrapper while it lived on (a non-node instance whose
-/// teardown its finalizer owes: instance_lifecycle.wrapper_collected) or
-/// finalized a node's last wrapper while its counts kept it
-/// (`wrapper_gone`), every value the old wrapper carried on traced edges -
-/// and its expandos - is gone, and script is about to see the object
-/// without them. Counted, per agent, with a debug line naming the
-/// interface: the ruling counts these before it makes them a panic.
-pub fn noteWrappedAgain(isolate: *v8.Isolate, instance: *const runtime.Instance) void {
-    const flags = runtime.instance_lifecycle.get(instance) orelse return;
-    const again = flags.wrapper_collected or (flags.wrapped and flags.wrapper_gone and instance.vtable.counted != null);
-    if (!again) return;
-    if (getTemplateStorage(isolate)) |storage| storage.rewraps_after_collection +%= 1;
-    log.debug("#604: a {s} was wrapped again after the collector took its wrapper ({s})", .{ instance.vtable.name, if (flags.wrapper_collected) "its teardown owed" else "kept by its counts" });
+/// Debug builds (lane wedge1, GitHub #604, [rulings wedge1-2, wedge1-5,
+/// wedge1-N5]): what a new wrap of `instance` would lose - null when it
+/// loses nothing. If the collector took its relevant realm's wrapper while it
+/// lived on (a non-node instance whose teardown its finalizer owes:
+/// instance_lifecycle.wrapper_collected) or finalized a node's last wrapper
+/// while its counts kept it (`wrapper_gone`), every value the old wrapper
+/// carried on traced edges - and its expandos - is gone, and script would see
+/// the object without them: why, in words.
+pub fn wrapAgainLoses(instance: *const runtime.Instance) ?[]const u8 {
+    const flags = runtime.instance_lifecycle.get(instance) orelse return null;
+    if (flags.wrapper_collected) return "its teardown owed";
+    if (flags.wrapped and flags.wrapper_gone and instance.vtable.counted != null) return "kept by its counts";
+    return null;
 }
 
-/// The current isolate's `rewraps_after_collection`; 0 with none.
-pub fn rewrapsAfterCollectionOfCurrent() u64 {
-    const isolate = v8.v8_Isolate_GetCurrent() orelse return 0;
-    const storage = getTemplateStorage(isolate) orelse return 0;
-    return storage.rewraps_after_collection;
+/// Debug builds: `instance` is about to get a new wrapper, and fails loudly
+/// if that wrapper would hand script a half-torn object (`wrapAgainLoses`) -
+/// a native holder kept the instance without keeping its wrapper. A counter
+/// first ([ruling wedge1-2]): a bug-finding run of the whole 0.1 worklist,
+/// with each such wrap logged, found none in 17,720 files, so it fails here
+/// like the guard's other checks.
+pub fn checkNotWrappedAgain(instance: *const runtime.Instance) void {
+    const why = wrapAgainLoses(instance) orelse return;
+    std.debug.panic("#604: a {s} was wrapped again after the collector took its wrapper ({s}) - a native holder kept the instance without keeping its wrapper (keep it: same_object.Pin, node_holds.TaskHold, a frame's root)", .{ instance.vtable.name, why });
 }
 
 /// The current isolate's call roots: how many Globals its frames keep now
@@ -304,13 +304,6 @@ pub const IsolateTemplates = struct {
     /// (external_memory.zig): read at the outermost binding exit and each
     /// microtask checkpoint.
     external_memory: ?*@import("runtime").gc.ExternalMemory = null,
-    /// Debug builds (lane wedge1, GitHub #604, [ruling wedge1-2]): how many
-    /// wraps made a new wrapper for an instance whose wrapper the collector
-    /// took while it lived on (`noteWrappedAgain`) - each one script given a
-    /// half-torn object, unless every value its old wrapper carried was a
-    /// cache a read makes again. engine.diagnosticCounters'
-    /// `rewraps_after_collection`.
-    rewraps_after_collection: u64 = 0,
     external_reported: usize = 0,
     /// This storage's isolate, for the report (set with `external_memory`).
     external_isolate: ?*anyopaque = null,

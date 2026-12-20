@@ -1,9 +1,10 @@
-//! The Debug guard of GitHub #604 (lane wedge1, [rulings wedge1-2, wedge1-5])
-//! reads one mark: instance_lifecycle.wrapper_collected, which the V8
-//! adapter's wrapper cache sets in the collection's pause when it takes the
-//! wrapper of a non-node instance that lives on - its teardown owed to the
-//! agent's safe point - and which a new wrap clears, counted
-//! (diagnosticCounters' `rewraps_after_collection`).
+//! The Debug guard of GitHub #604 (lane wedge1, [rulings wedge1-2, wedge1-5,
+//! wedge1-N5]) reads one mark: instance_lifecycle.wrapper_collected, which
+//! the V8 adapter's wrapper cache sets in the collection's pause when it
+//! takes the wrapper of a non-node instance that lives on - its teardown owed
+//! to the agent's safe point. A new wrap of such an instance panics
+//! (isolate_templates.checkNotWrappedAgain, over `wrapAgainLoses`), so the
+//! test reads the predicate the panic reads instead of making the wrap.
 //!
 //! The mark must be exact: set for exactly such an instance, and never for
 //! one a collection left alone, or the guard would panic in the wrong place
@@ -61,14 +62,7 @@ fn instanceOf(realm: runtime.Context, name: []const u8) !*runtime.Instance {
     return protocol.convertToPlatformObject(realm, value.value) orelse error.NotAPlatformObject;
 }
 
-fn counter(name: []const u8) !i64 {
-    const counters = try protocol.diagnosticCounters(testing.allocator);
-    defer testing.allocator.free(counters);
-    for (counters) |c| if (std.mem.eql(u8, c.name, name)) return c.value;
-    return error.NoSuchCounter;
-}
-
-test "a collection that takes the wrapper of an instance whose teardown it owes marks it wrapper-collected, and a new wrap clears and counts it" {
+test "a collection that takes the wrapper of an instance whose teardown it owes marks it wrapper-collected, and a new wrap of it would lose what the old wrapper carried" {
     if (builtin.mode != .debug) return error.SkipZigTest;
     defer test_agent.close();
     const realm = try openRealm();
@@ -78,26 +72,20 @@ test "a collection that takes the wrapper of an instance whose teardown it owes 
     const generation = runtime.SlabAllocator.generationOf(dropped);
     try run(realm, "globalThis.target = null;");
 
-    const rewraps_before = try counter("rewraps_after_collection");
-    {
-        // The teardowns wait: the instance outlives the wrapper the
-        // collection takes.
-        const hold = protocol.holdTeardowns(realm);
-        defer hold.release();
-        protocol.requestGarbageCollection(test_agent.agent());
-        protocol.requestGarbageCollection(test_agent.agent());
-        try testing.expectEqual(generation, runtime.SlabAllocator.generationOf(dropped));
-        try testing.expect(runtime.instance_lifecycle.isWrapperCollected(dropped));
-        // The wrapper script still reaches is no collected one.
-        try testing.expect(!runtime.instance_lifecycle.isWrapperCollected(kept));
-
-        // A new wrap of it: a new wrapper owns it, without what the old one
-        // carried - counted, and the mark goes.
-        const again = try protocol.retainValue(realm, .{ .instance = dropped });
-        defer again.release();
-        try testing.expect(!runtime.instance_lifecycle.isWrapperCollected(dropped));
-        try testing.expectEqual(rewraps_before + 1, try counter("rewraps_after_collection"));
-    }
+    // The teardowns wait: the instance outlives the wrapper the collection
+    // takes. It is never wrapped again here - that is the panic.
+    const hold = protocol.holdTeardowns(realm);
+    defer hold.release();
+    try testing.expect(v8.isolate_templates.wrapAgainLoses(dropped) == null);
+    protocol.requestGarbageCollection(test_agent.agent());
+    protocol.requestGarbageCollection(test_agent.agent());
+    try testing.expectEqual(generation, runtime.SlabAllocator.generationOf(dropped));
+    try testing.expect(runtime.instance_lifecycle.isWrapperCollected(dropped));
+    try testing.expectEqualStrings("its teardown owed", v8.isolate_templates.wrapAgainLoses(dropped).?);
+    // The wrapper script still reaches is no collected one, and a wrap of it
+    // loses nothing.
+    try testing.expect(!runtime.instance_lifecycle.isWrapperCollected(kept));
+    try testing.expect(v8.isolate_templates.wrapAgainLoses(kept) == null);
 }
 
 test "a collection that finds every wrapper reached marks nothing" {

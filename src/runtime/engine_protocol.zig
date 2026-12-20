@@ -4544,8 +4544,9 @@ pub const TracedSlot = struct { name: []const u8 };
 /// to script (`enterNativeFrame`) - or a StackRoot of its own. A Debug build
 /// fails loudly where the rule was broken: a traced value read from an owner
 /// whose wrapper the collector took while it lived on (`tracedValue`, a
-/// TracedHold read), and a native free of such an owner; a new wrap of one is
-/// counted (diagnosticCounters' `rewraps_after_collection`).
+/// TracedHold read), a native free of such an owner, and a new wrap of one,
+/// which would hand script the object without what its old wrapper carried
+/// (a counter first: a bug-finding run of the whole 0.1 worklist found none).
 /// Never call it while the collector runs - no teardown does (4.12).
 /// OWNED: nothing - the edge dies with `owner`'s wrapper.
 ///
