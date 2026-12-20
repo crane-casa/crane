@@ -120,6 +120,15 @@ pub fn getResolution(cross_origin_isolated: bool) clock.Nanoseconds {
 fn coarsenToResolution(timestamp_ns: clock.Nanoseconds, resolution_ns: clock.Nanoseconds) clock.Nanoseconds {
     if (resolution_ns <= 0) return timestamp_ns;
 
+    // A moment that fits in 64 bits - every monotonic reading does - is
+    // floored in 64-bit arithmetic: the same value (the product's magnitude
+    // is at most the moment's), with no 128-bit division (compiler-rt's
+    // __divti3, about 60 instructions of the ~250 each Event's timeStamp
+    // cost; node650, GitHub #650).
+    if (std.math.cast(i64, timestamp_ns)) |moment| {
+        if (std.math.cast(i64, resolution_ns)) |resolution| return @divFloor(moment, resolution) * resolution;
+    }
+
     // Floor division to resolution boundary
     // This reduces the precision while maintaining monotonicity
     return @divFloor(timestamp_ns, resolution_ns) * resolution_ns;

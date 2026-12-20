@@ -45,6 +45,9 @@ const dictionaries = struct {
     /// new CustomEvent(type, eventInitDict)'s: an `any` member and an
     /// inherited dictionary.
     const CustomEventInit = @FieldType(@typeInfo(@TypeOf(interfaces.CustomEvent.call_constructor)).@"fn".param_types[2].?, "value");
+    /// new PromiseRejectionEvent(type, eventInitDict)'s: `required
+    /// Promise<any> promise`.
+    const PromiseRejectionEventInit = @typeInfo(@TypeOf(interfaces.PromiseRejectionEvent.call_constructor)).@"fn".param_types[2].?;
 };
 
 const Env = struct {
@@ -137,11 +140,14 @@ const Mixed = struct {
     pub const restricted_members = .{"ratio"};
 };
 
-/// A dictionary with a required member.
+/// A dictionary with required members: a string, and a boolean and a
+/// number the fused reads take.
 const WithRequired = struct {
     pub const webidl_dictionary = true;
     flag: ?bool = null,
+    must: bool,
     name: runtime.DOMString,
+    total: u32,
 };
 
 fn freeMixed(mixed: *Mixed) void {
@@ -324,6 +330,41 @@ test "node650: an undefined or null dictionary is every member's default, and a 
         try testing.expect(init.base.bubbles == null and init.base.cancelable == null and init.base.composed == null);
         try testing.expect(init.detail == null);
         const outcome = convertCatching(WithRequired, value);
+        if (outcome.thrown) |thrown| ffi.v8_Value_Dispose(thrown);
+        try testing.expectError(error.TypeError, outcome.result);
+    }
+}
+
+test "node650: a required member that is missing is a TypeError, whatever its type; present, it converts" {
+    defer test_agent.close();
+    const e = try env();
+    inline for (.{ "({})", "({ name: 'n', total: 3 })", "({ name: 'n', must: true })", "({ must: true, total: 3 })", "({ name: 'n', must: true, total: undefined })" }) |source| {
+        const object = try eval(source);
+        defer ffi.v8_Value_Dispose(object);
+        const outcome = convertCatching(WithRequired, object);
+        if (outcome.thrown) |thrown| ffi.v8_Value_Dispose(thrown);
+        if (outcome.result) |converted| {
+            var value = converted;
+            value.name.deinit(testing.allocator);
+            std.debug.print("{s} converted, a required member missing\n", .{source});
+            return error.TestExpectedError;
+        } else |err| try testing.expectEqual(error.TypeError, err);
+    }
+    {
+        const object = try eval("({ name: 'n', must: 0, total: '7', flag: null })");
+        defer ffi.v8_Value_Dispose(object);
+        var converted = try conversions.fromV8Value(WithRequired, testing.allocator, e.isolate, e.context, object);
+        defer converted.name.deinit(testing.allocator);
+        try testing.expectEqualStrings("n", converted.name.asSlice());
+        try testing.expectEqual(false, converted.must);
+        try testing.expectEqual(@as(u32, 7), converted.total);
+        try testing.expectEqual(false, converted.flag.?);
+    }
+    {
+        // A generated one: PromiseRejectionEventInit's `required Promise<any> promise`.
+        const object = try eval("({ bubbles: true })");
+        defer ffi.v8_Value_Dispose(object);
+        const outcome = convertCatching(dictionaries.PromiseRejectionEventInit, object);
         if (outcome.thrown) |thrown| ffi.v8_Value_Dispose(thrown);
         try testing.expectError(error.TypeError, outcome.result);
     }
