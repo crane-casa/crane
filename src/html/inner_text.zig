@@ -541,15 +541,28 @@ const WordState = struct {
     }
 
     fn step(self: *WordState, cp: u21) void {
-        if (!infra.unicode_case.isWordCharacter(cp)) {
+        if (!isWordCharacter(cp)) {
             self.letter = false;
-        } else if (infra.unicode_case.isLetterOrNumber(cp)) {
+        } else if (isLetterOrNumber(cp)) {
             self.letter = true;
         }
     }
 
     fn startsAt(self: WordState, cp: u21) bool {
-        return !self.letter and infra.unicode_case.isLetterOrNumber(cp);
+        return !self.letter and isLetterOrNumber(cp);
+    }
+
+    /// infra.unicode_case's, answered without its table search for ASCII,
+    /// where the letters and numbers are A-Z, a-z and 0-9 and the only other
+    /// word character is the connector "_" (a test pins all 128).
+    fn isLetterOrNumber(cp: u21) bool {
+        if (cp < 0x80) return std.ascii.isAlphanumeric(@intCast(cp));
+        return infra.unicode_case.isLetterOrNumber(cp);
+    }
+
+    fn isWordCharacter(cp: u21) bool {
+        if (cp < 0x80) return std.ascii.isAlphanumeric(@intCast(cp)) or cp == '_';
+        return infra.unicode_case.isWordCharacter(cp);
     }
 
     /// `step` over each code point of `bytes` (WTF-8), read from its end:
@@ -564,11 +577,11 @@ const WordState = struct {
                 while (start > 0 and bytes[start] & 0xc0 == 0x80) start -= 1;
                 break :decoded std.unicode.wtf8Decode(bytes[start..end]) catch return;
             };
-            if (!infra.unicode_case.isWordCharacter(cp)) {
+            if (!isWordCharacter(cp)) {
                 self.letter = false;
                 return;
             }
-            if (infra.unicode_case.isLetterOrNumber(cp)) {
+            if (isLetterOrNumber(cp)) {
                 self.letter = true;
                 return;
             }
@@ -829,11 +842,14 @@ const Collector = struct {
         const kind = kindOf(data.name);
         if (kind == .audio and !dom.element_data.hasAttribute(data, "controls")) return;
         if (bounded) self.current_span = self.range.?.boundarySpan(node, false);
-        // Read in place: no frame is added until the last line.
+        // The frame is made in place (GitHub #669: built aside and appended,
+        // it was copied twice), with room made first so that the parent's
+        // stays where it is; an element that adds no frame drops it.
+        try self.frames.ensureUnusedCapacity(self.allocator, 1);
         const parent: ?*const Frame = if (parent_index) |index| &self.frames.items[index] else null;
-        // This frame's index once added.
         const own_index: u32 = @intCast(self.frames.items.len);
-        var frame = Frame{ .node = node, .style = style, .next_child = node.firstChild() };
+        const frame = self.frames.addOneAssumeCapacity();
+        frame.* = .{ .node = node, .style = style, .next_child = node.firstChild() };
         if (bounded) {
             const inherited = if (parent != null and parentElement(node) == parent.?.node)
                 parent.?.used_user_select
@@ -864,12 +880,18 @@ const Collector = struct {
         // options in either widget mode; Firefox 158 agrees for size=1.
         // Integrator's 2026-10-22 Q21 probe. This does not affect innerText
         // or Range.toString, nor add Firefox's minority option UA style.
-        if (bounded and option and @import("forms/select_picker.zig").ownerSelect(element) != null) return;
+        if (bounded and option and @import("forms/select_picker.zig").ownerSelect(element) != null) {
+            self.frames.items.len -= 1;
+            return;
+        }
         const optgroup = kind == .optgroup;
         const select = kind == .select;
         // HTML step 3's synthetic select boxes. Arbitrary wrappers are
         // traversed for option descendants but do not contribute own text.
-        if (frame.selection == .optgroup and optgroup) return;
+        if (frame.selection == .optgroup and optgroup) {
+            self.frames.items.len -= 1;
+            return;
+        }
         if (select) frame.selection = .select;
         if (optgroup and frame.selection != .none) frame.selection = .optgroup;
         const selected_wrapper = parent != null and parent.?.selection != .none and !option and !optgroup;
@@ -965,7 +987,6 @@ const Collector = struct {
             frame.next_child = firstSummary(node);
             frame.only_child = true;
         }
-        try self.frames.append(self.allocator, frame);
     }
 
     fn collectOptionText(self: *Collector, root: *NodeBase) !void {
@@ -1230,7 +1251,12 @@ const TextResult = struct {
                 const count = self.pending_breaks;
                 try self.flushBreaks();
                 self.pending_space_at += count;
-                try self.bytes.insert(self.allocator, self.pending_space_at, ' ');
+                // Nearly always at the end: nothing was appended after it.
+                if (self.pending_space_at == self.bytes.items.len) {
+                    try self.bytes.append(self.allocator, ' ');
+                } else {
+                    try self.bytes.insert(self.allocator, self.pending_space_at, ' ');
+                }
             }
             self.pending_space = false;
         }
@@ -1452,6 +1478,14 @@ test "hidden inline text affects capitalize but casing context remains per text 
     try collector.transformText();
     try std.testing.expectEqualStrings("abc", collector.tokens.items[1].text.bytes);
     try std.testing.expectEqualStrings("ος", collector.tokens.items[3].text.bytes);
+}
+
+test "the capitalize context's ASCII answers are infra.unicode_case's" {
+    for (0..0x80) |byte| {
+        const cp: u21 = @intCast(byte);
+        try std.testing.expectEqual(infra.unicode_case.isLetterOrNumber(cp), WordState.isLetterOrNumber(cp));
+        try std.testing.expectEqual(infra.unicode_case.isWordCharacter(cp), WordState.isWordCharacter(cp));
+    }
 }
 
 test "a run's capitalize context read from its end is the one stepped through it" {
