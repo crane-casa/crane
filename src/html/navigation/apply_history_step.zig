@@ -1370,7 +1370,19 @@ fn scheduleService(navigables: *Navigables, traversable_id: u64) bool {
     //   and Forward, which wait for the page load strategy's readiness of
     //   a tab no longer navigating (BrowserHost.waitForReadiness), waited
     //   behind the page's next task - for good, behind one that never
-    //   yields.
+    //   yields. Now they answer at the load (or pageshow) point, as Crane's
+    //   Navigate To does (GH #645), Firefox and Safari do: lane reload684's
+    //   probe (2026-12-20, headless, a reload's load event queuing a 3 s
+    //   task): Firefox 161 answers Refresh in 7-18 ms and Back in 4 ms, before
+    //   the task - Marionette's waitForNavigationCompleted (remote/marionette/
+    //   navigate.sys.mjs) ends on the content process's pageshow
+    //   notification; Safari ends the wait in the UI process
+    //   (WebAutomationSession::reloadBrowsingContext ->
+    //   waitForNavigationToCompleteOnPage, ended by navigationOccurredForFrame
+    //   from WebPageProxy::didFinishLoadForFrame; WebKit aa9be12578, read, not
+    //   run). Chrome 159's driver answers after the task, for Navigate To as
+    //   well: chromedriver's NavigationTracker::IsPendingNavigation forces a
+    //   Runtime.evaluate round trip to the renderer (crbug.com/41196874).
     // The jobs these steps queue (JobTask: "queue a global task on the
     // navigation and traversal task source", steps 12, 14 and 18) stay
     // tasks, behind the page's.
