@@ -4715,8 +4715,8 @@ struct IsolateData {
         /// trap's this, or a Proxy's handler, read again - a script's push and
         /// pop run four to seven traps of one array - takes them from here,
         /// not from the private property's lookup (about 1,000 instructions
-        /// through the API). Forgotten when that array's state goes
-        /// (v8_ObservableArray_Forget).
+        /// through the API). A weak handle: it keeps no handler alive.
+        /// Forgotten when that array's state goes (v8_ObservableArray_Forget).
         Global<Object> last_handler;
         void* last_state = nullptr;
     } observable_array_handler;
@@ -18756,7 +18756,12 @@ static void* observableArrayStateOf(Isolate* isolate, Local<Context> context, Lo
     if (!handler.As<Object>()->GetPrivate(context, made.state_key.Get(isolate)).ToLocal(&data)) return nullptr;
     if (!data->IsExternal()) return nullptr;
     void* state = data.As<External>()->Value(kCraneExternalTag);
+    // Weak (phantom): the cache keeps nothing alive - a handler reaches its
+    // backing list, whose values may reach the array itself (lane
+    // hleakcss1's leak through a strong handle) - and V8 empties it when the
+    // handler dies, so no later handler can match it.
     made.last_handler.Reset(isolate, handler.As<Object>());
+    made.last_handler.SetWeak();
     made.last_state = state;
     return state;
 }
