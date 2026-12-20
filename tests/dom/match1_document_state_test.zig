@@ -1,17 +1,11 @@
-//! Lane match1 (GitHub #649, [rulings match1-7, match1-8]): a Document's
-//! state is kept by value in the Document's own State (runtime.OwnState,
-//! as Node's and Element's are) and read by a field access - no side table.
-//! It was its Browser's side table (runtime.InstanceRegistry(.document)),
-//! whose lookup - the scope from the address, the table, an address hash
-//! and a probe - cost 74-94 instructions of every matches(), closest() and
-//! querySelector call, and of every document_internals read. Blink, WebKit
-//! and Gecko keep the same as fields of their Document.
-//!
-//! The first three tests pin the change (red at the side table); the last
-//! two pin what must not change with it: a Document's teardown leaves no
-//! reader a state, a Document no teardown reached is swept at its Browser's
-//! end with nothing leaked, and the realm-end walk over the realm's
-//! Documents still visits each one.
+//! Lane match1 (GitHub #649, [rulings match1-8, match1-10]): what lane
+//! gebn1's move of a Document's state into its own State block (main
+//! 832d09eab; tests/html/gebn1_document_state_test.zig) leaves to pin. The
+//! block holds the state in one exact allocation class; a Document no
+//! teardown reached is swept at its Browser's end with nothing leaked; and
+//! the realm-end walk over the Documents that have a module loader
+//! (document_state.ModuleLoaderDocuments) visits each Document of the realm
+//! and none of another.
 const std = @import("std");
 const testing = std.testing;
 const dom = @import("dom");
@@ -21,51 +15,17 @@ const real_nodes = @import("real_nodes.zig");
 
 const InternalState = dom.document_state.InternalState;
 
-test "Document's state is kept in its own State (embedded_in_state)" {
-    // tests/AGENTS.md "Comptime predicates": the marker runtime.OwnState and
-    // runtime.FlattenedState key on.
-    try testing.expect(@hasDecl(InternalState, "embedded_in_state") and InternalState.embedded_in_state);
-    try testing.expect(@FieldType(interfaces.Document.State, "_embedded") == InternalState);
-}
-
-test "a Document's state lives inside its State block: its reader is a field access" {
-    var nodes: real_nodes.Nodes = undefined;
-    try nodes.open(testing.allocator);
-    defer nodes.close();
-    const doc = try nodes.document();
-    const internal = dom.document_internals.getInternal(doc) orelse return error.NoDocumentState;
-    const Embedded = @FieldType(interfaces.Document.State, "_embedded");
-    try testing.expect(Embedded == InternalState);
-    if (Embedded == InternalState) {
-        const state = doc.stateAs(interfaces.Document.State) orelse return error.NoDocumentState;
-        try testing.expectEqual(@intFromPtr(&state._embedded), @intFromPtr(internal));
+test "Document's State block holds its state in one exact class" {
+    // The state (tests/dom/nav2b7_document_state_size_test.zig pins its
+    // size) is part of Document's State, and of the State that nests it
+    // (XMLDocument's): one block, in the exact classes (16 bytes apart up to
+    // 4 KiB), where the State and the state were two blocks (272 and 1,616
+    // bytes held, Debug on Linux).
+    inline for (.{ interfaces.Document.State, interfaces.XMLDocument.State }) |S| {
+        try testing.expect(@sizeOf(S) >= @sizeOf(InternalState));
+        try testing.expect(@sizeOf(S) <= 4096);
+        try testing.expect(runtime.ArenaAllocator.heldBytes(@sizeOf(S), @alignOf(S)) - @sizeOf(S) < 16);
     }
-}
-
-test "Document's State block holds its state: the size and its class, pinned" {
-    // The state is 2,168 bytes (tests/dom/nav2b7_document_state_size_test.zig
-    // pins it); kept by value, it is part of Document's State, and of the
-    // State that nests it (XMLDocument's).
-    try testing.expect(@sizeOf(interfaces.Document.State) >= @sizeOf(InternalState));
-    try testing.expect(@sizeOf(interfaces.XMLDocument.State) >= @sizeOf(InternalState));
-}
-
-test "after a Document's teardown, no document_internals reader answers with its state" {
-    var nodes: real_nodes.Nodes = undefined;
-    try nodes.open(testing.allocator);
-    defer nodes.close();
-    // Made outside `nodes`'s list, so this test ends it.
-    const doc = try interfaces.Document.init(testing.allocator, &nodes.ctx);
-    try dom.document_internals.setDocumentType(doc, .html);
-    try dom.document_internals.setMode(doc, .quirks);
-    try testing.expect(dom.document_internals.getInternal(doc) != null);
-    try testing.expectEqual(@as(?dom.document_internals.Mode, .quirks), dom.document_internals.getMode(doc));
-    try testing.expect(dom.tree_ordered_map.queryContext(doc) != null);
-    interfaces.Document.deinit(doc);
-    try testing.expect(dom.document_internals.getInternal(doc) == null);
-    try testing.expectEqual(@as(?dom.document_internals.Mode, null), dom.document_internals.getMode(doc));
-    try testing.expectEqual(@as(?dom.document_internals.DocType, null), dom.document_internals.getDocumentType(doc));
-    try testing.expect(dom.tree_ordered_map.queryContext(doc) == null);
 }
 
 test "a Document no teardown reached is swept at its Browser's end, leaving nothing" {
@@ -84,7 +44,7 @@ test "a Document no teardown reached is swept at its Browser's end, leaving noth
     try testing.expectEqual(@as(usize, 1), dom.tree_ordered_map.cachedSelectors(orphan));
 }
 
-test "the realm-end walk visits every Document of the realm, and none of another" {
+test "the realm-end walk visits every Document of the realm that has a module loader, and none of another" {
     var nodes: real_nodes.Nodes = undefined;
     try nodes.open(testing.allocator);
     defer nodes.close();
