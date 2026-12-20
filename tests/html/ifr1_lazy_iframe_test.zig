@@ -1,21 +1,24 @@
 //! Lane ifr1: iframe lazy loading (HTML 2.5.7, "process the iframe
 //! attributes" steps 1.2 and 2.6) through the document's lazy load
-//! intersection observer (dom.lazy_load_observer), as headless Crane answers
-//! it: a frame that is not being rendered intersects nothing, one that is
-//! intersects at the next rendering opportunity - and the lifetimes: a lazy
-//! frame removed, or its document torn down, while observed leaves nothing
-//! behind under std.testing.allocator.
+//! intersection observer (dom.lazy_load_observer): a frame with no box
+//! intersects nothing, one whose box is in the viewport intersects at the
+//! next rendering opportunity - and the lifetimes: a lazy frame removed, or
+//! its document torn down, while observed leaves nothing behind under
+//! std.testing.allocator. The frames are http ones on a loopback server
+//! (lazy635_http_page.zig): Crane defers only http(s) frames, as Chrome
+//! does ([ruling lazy635-3]).
 const std = @import("std");
 const helpers = @import("edges_node_holders_helpers.zig");
+const lazy_page = @import("lazy635_http_page.zig");
 const dom = @import("dom");
 const runtime = @import("runtime");
 
-fn pump(page: helpers.Page, turns: usize) !void {
+fn pump(page: *lazy_page.Page, turns: usize) !void {
     var turn: usize = 0;
     while (turn < turns) : (turn += 1) _ = try page.browser.runEventLoopBlocking(5);
 }
 
-fn pumpUntil(page: helpers.Page, condition: []const u8, turns: usize) !void {
+fn pumpUntil(page: *lazy_page.Page, condition: []const u8, turns: usize) !void {
     var turn: usize = 0;
     while (turn < turns) : (turn += 1) {
         _ = try page.browser.runEventLoopBlocking(5);
@@ -29,13 +32,13 @@ fn pumpUntil(page: helpers.Page, condition: []const u8, turns: usize) !void {
     return error.ConditionNeverHeld;
 }
 
-fn expectValue(page: helpers.Page, source: []const u8, expected: []const u8) !void {
+fn expectValue(page: *lazy_page.Page, source: []const u8, expected: []const u8) !void {
     const value = try page.evaluate(source);
     defer std.testing.allocator.free(value);
     try std.testing.expectEqualStrings(expected, value);
 }
 
-fn document(page: helpers.Page) *runtime.Instance {
+fn document(page: *lazy_page.Page) *runtime.Instance {
     return page.browser.current_context.?.document_instance.?;
 }
 
@@ -44,14 +47,14 @@ const make_hidden_lazy_frame =
     \\globalThis.frame = document.createElement('iframe');
     \\frame.loading = 'lazy';
     \\frame.hidden = true;
-    \\frame.srcdoc = '<p id=p>lazy</p>';
+    \\frame.src = '/frame.html';
     \\frame.onload = () => loads++;
     \\frame.name = 'lazyframe';
     \\document.body.appendChild(frame);
 ;
 
 fn hiddenFrameWaitsUntilShown() !void {
-    const page = try helpers.Page.open();
+    const page = try lazy_page.Page.open();
     defer page.close();
     try page.run(make_hidden_lazy_frame);
     try std.testing.expect(dom.lazy_load_observer.hasTargets(document(page)));
@@ -60,7 +63,7 @@ fn hiddenFrameWaitsUntilShown() !void {
     try expectValue(page, "String(loads)", "0");
     try expectValue(page, "String(frame.contentDocument.getElementById('p'))", "null");
     // Shown: the next rendering opportunity's step 19 runs its resumption
-    // steps, which navigate to the srcdoc.
+    // steps, which navigate to its src.
     try page.run("frame.hidden = false");
     try pumpUntil(page, "loads === 1 && frame.contentDocument.getElementById('p') !== null", 400);
     try std.testing.expect(!dom.lazy_load_observer.hasTargets(document(page)));
@@ -74,7 +77,7 @@ test "a lazy iframe that is not being rendered waits, and loads once it is shown
 }
 
 fn eagerRunsTheResumptionSteps() !void {
-    const page = try helpers.Page.open();
+    const page = try lazy_page.Page.open();
     defer page.close();
     try page.run(make_hidden_lazy_frame);
     try pump(page, 5);
@@ -91,7 +94,7 @@ test "a lazy iframe set to eager runs its lazy load resumption steps" {
 }
 
 fn navigationCancelsTheResumptionSteps() !void {
-    const page = try helpers.Page.open();
+    const page = try lazy_page.Page.open();
     defer page.close();
     try page.run(make_hidden_lazy_frame);
     try page.run("window.open('about:blank#fragment', 'lazyframe');");
@@ -109,7 +112,7 @@ test "navigating a lazy iframe cancels its lazy load resumption steps" {
 }
 
 fn removedFrameIsLetGo() !void {
-    const page = try helpers.Page.open();
+    const page = try lazy_page.Page.open();
     defer page.close();
     try page.run(make_hidden_lazy_frame);
     try std.testing.expect(dom.lazy_load_observer.hasTargets(document(page)));
@@ -130,7 +133,7 @@ test "a lazy iframe removed while observed is dropped and collectable" {
 }
 
 fn teardownWhileObserved() !void {
-    const page = try helpers.Page.open();
+    const page = try lazy_page.Page.open();
     defer page.close();
     try page.run(make_hidden_lazy_frame);
     try std.testing.expect(dom.lazy_load_observer.hasTargets(document(page)));

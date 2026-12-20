@@ -18,7 +18,17 @@
 //! rectangle is the root's bounding box (Intersection Observer 3.2.4, an
 //! element root with no content clip) - one glyph of the UA's 16px serif,
 //! 8x17, with the HTML headless renderer's layout (#511); 0x0 built without
-//! layout.
+//! layout. An empty block in flow (t1, t15) has no area but keeps its width:
+//! its intersectionRect is that width by 0, as Chrome, Firefox and Safari
+//! all report - a probe of lane lazy635 (tmp/probes/lazy635/pages/io0.html,
+//! 2026-12-19: an empty div in a div, and one under display: contents, with
+//! a Document, the implicit and an Element root) read "true 1 784x0" in
+//! headless Chrome 159 (an 800 px window), "true 1 1350x0" in Firefox 161
+//! and "true 1 1308x0" in Safari 27.3, every root alike - so 1008x0 here
+//! (the body of a 1024 px viewport), 0x0 without layout [ruling
+//! lazy635-28]. Crane reported 0x0 until its step 11 took an edge-adjacent
+//! intersection (GitHub #635). The positioned empty targets shrink to a
+//! width of 0: 0x0.
 const std = @import("std");
 const platform = @import("platform");
 const testing = std.testing;
@@ -101,16 +111,16 @@ test "explicit-root targets outside the root's document or containing block chai
     try page.expect("results['other-doc']", "false 0 0x0");
     try page.expect("results['other-doc-document-root']", "false 0 0x0");
     // Step 6 applies to an Element root only.
-    try page.expect("results['document-root']", "true 1 0x0");
+    try page.expect("results['document-root']", if (platform.capabilities.layout == .unsupported) "true 1 0x0" else "true 1 1008x0");
     // The root is no descendant of itself.
     try page.expect("results.self", "false 0 0x0");
 
     // In the chain: a static child; a static child of an inline root; a
     // child through display:contents; an absolute box whose container is a
     // positioned box below the root.
-    try page.expect("results.t1", "true 1 0x0");
+    try page.expect("results.t1", if (platform.capabilities.layout == .unsupported) "true 1 0x0" else "true 1 1008x0");
     try page.expect("results.t16", if (platform.capabilities.layout == .unsupported) "true 1 0x0" else "true 1 8x17");
-    try page.expect("results.t15", "true 1 0x0");
+    try page.expect("results.t15", if (platform.capabilities.layout == .unsupported) "true 1 0x0" else "true 1 1008x0");
     try page.expect("results.t5", "true 1 0x0");
     // A sibling (not-in-containing-block-chain.html).
     try page.expect("results.t2", "false 0 0x0");

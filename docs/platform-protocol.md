@@ -646,6 +646,17 @@ the adapters; `check-impls-boundary` rejects any other import) implements every 
 built-in platform aliases it (the user, 2026-12-15: on in every build; `-Dplatform-without=layout` compiles
 its consumers out).
 
+**A pass that ran out of memory is not kept** (GitHub #635, [ruling lazy635-20]). A read Crane cannot make
+for lack of memory answers as if its node had nothing: a style read answers "no style" (so no box), the
+generated text answers empty, the pseudo-elements answer none. The source's optional
+`passRanOutOfMemory(document)` says whether a read of the innermost open pass did; a renderer asks it
+before the pass's `endPass` and keeps none of a pass that ran out - the document reads as having no
+boxes, and its next read lays it out again whole. Kept, such a pass answered every later read with
+boxes missing until the input moved, since nothing it read had changed. The HTML headless renderer also
+skips its Debug verification of an incremental pass when the verification's own whole layout ran out.
+A source that sets the read sets `beginPass` and `endPass` too; a renderer reads null as "never". Crane
+marks the pass in src/dom/layout_source.zig (`noteOutOfMemory`).
+
 **Crane never computes a box itself** (D3, the user 2026-11-09 22:21 UTC): geometry is a READ on
 whatever rendering engine the compiled-in platform plugs in - layoutBox, clientRects, hitTest,
 isRendered, forceLayout, invalidateLayout - and with none, every element has CSSOM View's no-box
@@ -656,7 +667,7 @@ answers. Decision 19b's stopgap, which sized an img's box from facts Crane hande
 |---|---|---|---|
 | `layoutBox` | `(browser, document: LayoutNode, node: LayoutNode) ?BoxMetrics` | agent, sync | offset{Top,Left,Width,Height}, offsetParent, client{Top,Left,Width,Height}, scroll{Width,Height}, flags (scroll container, fixed, transformed, non-replaced inline box) and the scroll range; null: no layout box (CSSOM View: offsetWidth 0, offsetParent null, ...). |
 | `clientRects` | `(browser, document, node, allocator) Error![]Rect` | agent | getClientRects / getBoundingClientRect (union); empty with no box. |
-| `scrollPosition`, `setScrollPosition` | `(browser, document, node) Point`, `(browser, document, node, point, behavior) void` | agent | scrollTop/Left, scrollTo; the viewport when node is the document. |
+| `scrollPosition`, `setScrollPosition` | `(browser, document, node) Point`, `(browser, document, node, point, behavior) void` | agent | scrollTop/Left, scrollTo; the viewport when node is the document. The renderer keeps the position (as Blink, Gecko and WebKit keep it on the rendering side), clamps a set to the scrolling area (CSSOM View "scroll an element" steps 2-3), keeps it across layouts and clamps it again to each, and gives client rects in viewport coordinates. Window's scrollX/scrollY and scroll()/scrollTo()/scrollBy() read and write the viewport's through it; the HTML headless renderer scrolls the viewport only (element scroll containers: GitHub #640). |
 | `hitTest` | `(browser, document, point, allocator) Error![]LayoutNode` | agent | elementFromPoint / elementsFromPoint (CSSOM View); empty with no layout. |
 | `isRendered` | `(browser, document, node) bool` | agent | "being rendered" (HTML), innerText's rendered-text steps; false with no layout. |
 | `renderedText` | `(browser, document, node, allocator) Error!?[]u8` | agent | innerText's rendered text; null: Crane uses the spec's not-rendered steps (textContent). |

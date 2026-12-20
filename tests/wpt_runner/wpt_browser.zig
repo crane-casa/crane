@@ -65,6 +65,10 @@ const log = std.log.scoped(.wpt_browser);
 /// told so — see `originOfUrl`.
 const WPT_ORIGIN = "http://web-platform.test:8000";
 
+/// The inner size of WPT's test window, CSS px (`sizeTestWindow`).
+const wpt_window_width = 800;
+const wpt_window_height = 600;
+
 const originOfUrl = wpt_server.originOfUrl;
 
 /// Apply WPT URL rewrites (matching wpt serve behavior from tools/serve/serve.py)
@@ -177,6 +181,24 @@ pub const WptBrowser = struct {
         self.resume_js = self.loadWptScript("tools/wptrunner/wptrunner/executors/testharness_webdriver_resume.js") catch null;
 
         return self;
+    }
+
+    /// WPT's window for the file's fresh top-level traversable, before its
+    /// test URL loads: 800x600 CSS px inner, as wptrunner sizes every
+    /// browser's test window (tools/wptrunner executormarionette.py's
+    /// testharness executor: "exactly a size of 800x600 pixels"; its
+    /// executorwebdriver.py reftest executor: window.size = 800 x 600 plus
+    /// the chrome) - the size WPT's tests assume, intersection-observer/v2's
+    /// hard-coded rootBounds among them ([ruling lazy635-24]). Set the way a
+    /// host sets a window's size, CDP Browser.setWindowBounds
+    /// (browser.viewport.setWindowBounds; a headless window's rect is its
+    /// viewport), never a runner-only switch in the engine. Both runs - the
+    /// production one and the bug-finding one - size it here.
+    fn sizeTestWindow(self: *WptBrowser) void {
+        const tab = self.browser.hostTraversableId() orelse return;
+        browser_mod.viewport.setWindowBounds(self.browser.scope, tab, .{ .width = wpt_window_width, .height = wpt_window_height }) catch |err| {
+            log.warn("could not size the test window to {d}x{d}: {}", .{ wpt_window_width, wpt_window_height, err });
+        };
     }
 
     /// WPT's own certificate authority, for the Browser to trust: its path
@@ -448,6 +470,7 @@ pub const WptBrowser = struct {
         try self.browser.navigateWithOptions(test_url, context_type, .{
             .skip_load = true,
         });
+        self.sizeTestWindow();
         // Whatever testdriver actions the test left pending end with it,
         // before its page does.
         defer self.client.endTest();
@@ -549,6 +572,7 @@ pub const WptBrowser = struct {
         resetPermissions(self.browser.scope);
         emptyClipboard(self.browser.scope);
         try self.browser.navigateWithOptions(test_url, .window, .{ .skip_load = true });
+        self.sizeTestWindow();
         defer self.client.endTest();
         const ctx = self.browser.current_context orelse return error.NoContext;
 

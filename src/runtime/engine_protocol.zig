@@ -4008,14 +4008,16 @@ pub inline fn reactToPromise(realm: Context, promise: JSValue, steps: *const Pro
 /// - Agent end: an agent's realms end before it does (`destroyAgent`), so a
 ///   microtask still queued is dropped as at its realm's end.
 /// - Queue discarded (a terminated checkpoint - V8 deletes the rest of its
-///   queue - or a collection that took the job's promise with it): `dropped`
-///   runs after the collector takes the orphaned job, in the engine's second
-///   weak pass on the agent's thread, never during the collection - or at the
-///   realm's end if that comes first.
+///   queue): `dropped` runs when the interrupt's abort that terminated it
+///   ends, or else at the realm's end - never during the checkpoint, never
+///   after the realm's end.
 /// `dropped` never runs script. On error (an ended realm, no memory) neither
-/// step runs and `data` stays the caller's. V8 implements it as a reaction to
-/// an already-fulfilled promise, with checkpoints suppressed across both API
-/// calls (protocol.zig); tests/v8/realm_microtask_test.zig pins the contract.
+/// step runs and `data` stays the caller's. V8 implements it as one native
+/// microtask (a CallbackTask) on the realm's queue, whose record is on the
+/// realm's finalizer list (protocol_agents.zig enqueueRealmMicrotask; GitHub
+/// #658) - Gecko's MicroTaskRunnable shape; a realm with no finalizer list
+/// takes a reaction to an already-fulfilled promise instead (protocol.zig).
+/// tests/v8/realm_microtask_test.zig pins the contract.
 pub inline fn queueRealmMicrotask(realm: Context, steps: *const PromiseReactionSteps, data: ?*anyopaque) Error!void {
     return impl.queueRealmMicrotask(realm, steps, data);
 }

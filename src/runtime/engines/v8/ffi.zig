@@ -2134,6 +2134,18 @@ pub extern fn v8_Object_GetCatching(
     threw: *bool,
 ) ?*Value;
 
+/// GitHub #659 (webidl_conversions.zig `iterateIfIterable`): whether `value`
+/// is an Array whose iteration is the default one - its prototype the
+/// current realm's initial Array.prototype, V8's ArrayIteratorLookupChain
+/// protector intact - so a by-index read is what its iterator does.
+pub extern fn v8_Sequence_IteratesByDefault(value: *Value) bool;
+/// The length of an Array (0 for anything else).
+pub extern fn v8_Sequence_ArrayLength(array: *Value) u32;
+/// [[Get]](array, index) under a TryCatch: v8_Object_GetCatching's contract.
+pub extern fn v8_Sequence_ArrayItemCatching(context: *Context, array: *Value, index: u32, threw: *bool) ?*Value;
+/// Debug builds: every index below the length is an own data property.
+pub extern fn v8_Sequence_DebugOwnDataElements(context: *Context, array: *Value) bool;
+
 /// A second, independently owned Global for the same value. Null for null/empty.
 pub extern fn v8_Global_Clone(global: ?*Value) ?*Value;
 
@@ -4876,11 +4888,20 @@ pub extern fn v8_ReplSession_Dispatch(session: *ReplSession, group: c_int, json:
 /// WebIDL "create an observable array exotic object" in `context`'s realm: an
 /// Array target, a null-prototype handler with the eight `traps` (in order:
 /// defineProperty, deleteProperty, get, getOwnPropertyDescriptor, has,
-/// ownKeys, preventExtensions, set), each made with `state` as its data.
-/// The Proxy, OWNED (a new Global); null on failure.
-pub extern fn v8_ObservableArray_New(context: *Context, state: ?*anyopaque, traps: *const [8]FunctionCallback) ?*Object;
-/// The state a trap was made with; no handle.
+/// ownKeys, preventExtensions, set) - the isolate's handler template's,
+/// shared by its realm's arrays - and `state` kept on the handler.
+/// `made_traps`: this call made the template. The Proxy, OWNED (a new
+/// Global); null on failure.
+pub extern fn v8_ObservableArray_New(context: *Context, state: ?*anyopaque, traps: *const [8]FunctionCallback, made_traps: *bool) ?*Object;
+/// The state of the array whose trap this is (its handler's, the this
+/// value); no handle.
 pub extern fn v8_ObservableArray_State(info: *const FunctionCallbackInfo) ?*anyopaque;
+/// The state of the array whose Proxy `proxy` is (its handler's); null for
+/// anything else. No handle.
+pub extern fn v8_ObservableArray_StateOfProxy(proxy: *Value) ?*anyopaque;
+/// The array whose state is `state` is going: the isolate's last-read cache
+/// forgets it. V8 API: never from a first-pass weak callback.
+pub extern fn v8_ObservableArray_Forget(state: ?*anyopaque) void;
 /// Argument `arg` as a key: 2 "length", 1 an array index (WebIDL 3.9.7; in
 /// `index`), 0 anything else. No handle.
 pub extern fn v8_ObservableArray_Key(info: *const FunctionCallbackInfo, arg: c_int, index: *u32) c_int;

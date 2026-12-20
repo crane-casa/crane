@@ -28,8 +28,9 @@
 //!
 //! Phase 2: box generation, block and inline layout, T1 text, replaced
 //! elements and form controls, hit testing. Flex, grid, positioning, floats
-//! and tables are approximated (block.zig) until phase 3; scrolling and
-//! transforms are phase 4's.
+//! and tables are approximated (block.zig) until phase 3; the viewport
+//! scrolls (`scrollPosition`, `setScrollPosition`), element scroll
+//! containers and transforms are phase 4's (GitHub #640).
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -84,11 +85,27 @@ pub const DocumentLayout = struct {
     revision: ?platform.LayoutRevision = null,
     tree: box_tree.Tree = .{},
     frame: fragments.Frame = .{ .viewport = .{}, .quirks = .no_quirks },
+    /// The viewport's scroll position (protocol 6.9 scrollPosition and
+    /// setScrollPosition for the document): kept here, across layouts, as
+    /// Blink keeps it in the viewport's scrollable area, Gecko in the root
+    /// ScrollContainerFrame and WebKit in the LocalFrameView - the rendering
+    /// side, not the DOM's. The reads lay it into their Frame
+    /// (`readFrame`), so client rects are in viewport coordinates.
+    scroll: platform.Point = .{},
     /// The changes reported since the last layout, in order.
     reports: std.ArrayList(Report) = .empty,
     /// More were reported than an incremental layout is worth: the next is
     /// the whole document's.
     reports_overflowed: bool = false,
+    /// A layout pass of this document is running (`ensure`): one never
+    /// starts inside another of the same document.
+    in_pass: bool = false,
+    /// Counts the layout passes of this document (`ensure`): what the tree,
+    /// its boxes and the viewport were made at.
+    epoch: u64 = 0,
+    /// The epoch `scroll` was last clamped at (`readFrame`): a read after no
+    /// pass clamps nothing again [ruling lazy635-36].
+    clamped_epoch: u64 = 0,
 
     fn init(allocator: Allocator) DocumentLayout {
         return .{ .scratch = .init(allocator), .contexts = .init(allocator) };
@@ -190,10 +207,33 @@ pub const Layout = struct {
             entry.value_ptr.* = doc;
         }
         const doc = entry.value_ptr.*;
+        // A pass of this document is running and a read it made asked for
+        // the document's layout again (protocol 6.9: a pass nests only
+        // inside another document's). Its tree is half made: a Debug build
+        // stops here [ruling lazy635-27] - the crash in
+        // crane/blk9-svg-use-lifetime.html was such a re-entry, through a
+        // child navigable's viewport - and a release build answers no
+        // boxes rather than read it.
+        if (doc.in_pass) {
+            if (builtin.mode == .debug) std.debug.panic("html_layout: a layout pass of document {d} re-entered while one is running for it", .{document.id});
+            return null;
+        }
         if (doc.revision) |was| {
             if (was.tree == now.tree and was.document == now.document and doc.reports.items.len == 0 and !doc.reports_overflowed) return doc;
         }
+        return self.pass(doc, src, document, now);
+    }
+
+    /// `ensure`'s layout pass of `document`, whose input moved since `doc`
+    /// was laid out (or which never was). Kept out of `ensure`, so the
+    /// check every geometry read makes - a revision read and a compare -
+    /// stays small enough to inline where a read asks [ruling lazy635-36]:
+    /// layout.read-1000, reads with nothing written, measured the call.
+    noinline fn pass(self: *Layout, doc: *DocumentLayout, src: platform.LayoutSource, document: LayoutNode, now: platform.LayoutRevision) ?*DocumentLayout {
+        doc.in_pass = true;
+        defer doc.in_pass = false;
         self.passes += 1;
+        doc.epoch +%= 1;
         // One pass, one extent of reads (protocol 6.9 LayoutSource.beginPass;
         // GitHub #586): the incremental layout, its Debug verification's
         // whole layout, or the whole layout - and the revision read after it.
@@ -211,6 +251,9 @@ pub const Layout = struct {
         const whole = doc.revision == null or doc.revision.?.document != now.document or doc.reports_overflowed or doc.reports.items.len == 0 or doc.tree.root == box_tree.none;
         if (!whole) {
             if (incremental.relayout(doc, self.allocator, src, document, &self.rechecks)) {
+                // A read ran out of memory and answered "nothing" (protocol
+                // 6.9 passRanOutOfMemory): not the document's layout.
+                if (ranOutOfMemory(src, document)) return self.failed(doc);
                 if (self.verify_incremental) self.check(doc, src, document);
                 // An incremental pass reads styles that are built already:
                 // the revision it started from is the one it read (a
@@ -225,8 +268,21 @@ pub const Layout = struct {
         }
         self.full_passes += 1;
         layOut(doc, self.allocator, src, document) catch return self.failed(doc);
+        if (ranOutOfMemory(src, document)) return self.failed(doc);
         doc.revision = laidOutAt(src, document);
         return doc;
+    }
+
+    /// Whether a read of `document`'s open pass ran out of memory (protocol
+    /// 6.9 passRanOutOfMemory; GitHub #635, [ruling lazy635-20]): the source
+    /// then answered a node as having nothing - no style, so no box - and a
+    /// layout made from that read is not the document's. Kept, it answered
+    /// every later read with those boxes missing, as the input it read had
+    /// not moved; failed (`failed`), the next read lays the document out
+    /// again. A source without the read never runs out.
+    fn ranOutOfMemory(src: platform.LayoutSource, document: LayoutNode) bool {
+        const read = src.passRanOutOfMemory orelse return false;
+        return read(src.context, document);
     }
 
     /// The revision a layout's reads left: a style read builds what it
@@ -236,7 +292,8 @@ pub const Layout = struct {
         return source.revision(src, document);
     }
 
-    /// Out of memory part way: no boxes until the next try.
+    /// Out of memory part way - in the renderer, or in a read of the source
+    /// (`ranOutOfMemory`): no boxes until the next try.
     fn failed(self: *Layout, doc: *DocumentLayout) *DocumentLayout {
         doc.tree.clear(self.allocator);
         doc.revision = null;
@@ -253,6 +310,10 @@ pub const Layout = struct {
         var whole: DocumentLayout = .init(self.allocator);
         defer whole.deinit(self.allocator);
         layOut(&whole, self.allocator, src, document) catch return;
+        // The incremental pass read everything it needed (`ensure` asked
+        // first); a read of this whole layout ran out of memory, so it is not
+        // the document's layout and proves nothing about the incremental one.
+        if (ranOutOfMemory(src, document)) return;
         self.verifications += 1;
         var message: [512]u8 = undefined;
         var at: verify.At = .{};
@@ -286,12 +347,43 @@ pub const Layout = struct {
 
     pub fn layoutBox(self: *Layout, document: LayoutNode, node: LayoutNode) ?platform.BoxMetrics {
         const doc, const index = self.boxOf(document, node) orelse return null;
-        return fragments.metrics(&doc.tree, doc.frame, index);
+        return fragments.metrics(&doc.tree, readFrame(doc), index);
     }
 
     pub fn clientRects(self: *Layout, document: LayoutNode, node: LayoutNode, allocator: Allocator) platform.Error![]platform.Rect {
         const doc, const index = self.boxOf(document, node) orelse return allocator.alloc(platform.Rect, 0);
-        return fragments.clientRects(&doc.tree, doc.frame, index, allocator) catch error.OutOfMemory;
+        return fragments.clientRects(&doc.tree, readFrame(doc), index, allocator) catch error.OutOfMemory;
+    }
+
+    /// The scroll position of `node`'s scrolling box (protocol 6.9
+    /// scrollPosition): the viewport's when `node` is the document. An
+    /// element's own scrolling box does not scroll yet (GitHub #640): its
+    /// position is the origin. Lays nothing out: the position kept, which a
+    /// set clamped and a read re-clamps against the layout it reads.
+    pub fn scrollPosition(self: *Layout, document: LayoutNode, node: LayoutNode) platform.Point {
+        if (node.id != document.id) return .{};
+        const doc = self.documents.get(document.id) orelse return .{};
+        return doc.scroll;
+    }
+
+    /// CSSOM View 1 "perform a scroll" of `node`'s scrolling box to `point`
+    /// (protocol 6.9 setScrollPosition): the viewport's when `node` is the
+    /// document, clamped as "scroll an element" steps 2-3 clamp - between 0
+    /// and the scrolling area less the viewport, the viewport's overflow
+    /// running rightward and downward (horizontal-tb, ltr). Every scroll is
+    /// instant: no frame paints a smooth one. An element's own scrolling box
+    /// does not scroll yet (GitHub #640).
+    pub fn setScrollPosition(self: *Layout, document: LayoutNode, node: LayoutNode, point: platform.Point, behavior: platform.ScrollBehavior) void {
+        _ = behavior;
+        if (node.id != document.id) return;
+        // The origin needs no layout to clamp to: it is never past an end.
+        if (point.x <= 0 and point.y <= 0) {
+            if (self.documents.get(document.id)) |doc| doc.scroll = .{};
+            return;
+        }
+        const doc = self.ensure(document) orelse return;
+        doc.scroll = clampScroll(doc, point);
+        doc.clamped_epoch = doc.epoch;
     }
 
     pub fn hitTest(self: *Layout, document: LayoutNode, point: platform.Point, allocator: Allocator) platform.Error![]LayoutNode {
@@ -302,8 +394,7 @@ pub const Layout = struct {
         if (doc.tree.paint_order == null) doc.tree.paint_order = hit_test.paintOrder(&doc.tree, self.allocator) catch return error.OutOfMemory;
         var hits: std.ArrayList(LayoutNode) = .empty;
         defer hits.deinit(allocator);
-        const page: platform.Point = .{ .x = point.x + doc.frame.scroll.x, .y = point.y + doc.frame.scroll.y };
-        hit_test.hit(&doc.tree, doc.tree.paint_order.?, page, allocator, &hits) catch return error.OutOfMemory;
+        hit_test.hit(&doc.tree, doc.tree.paint_order.?, point, readFrame(doc).scroll, allocator, &hits) catch return error.OutOfMemory;
         return hits.toOwnedSlice(allocator) catch error.OutOfMemory;
     }
 
@@ -311,6 +402,41 @@ pub const Layout = struct {
         return self.boxOf(document, node) != null;
     }
 };
+
+/// `doc`'s Frame for a read: its layout's, with the viewport's scroll
+/// position - clamped again to this layout, as a layout that shrank the
+/// scrolling area moves the position back (Blink's
+/// PaintLayerScrollableArea::ClampScrollOffsetAfterOverflowChange).
+fn readFrame(doc: *DocumentLayout) fragments.Frame {
+    // The clamp reads the scrolling area - the root's scrollable overflow,
+    // a walk of its changed boxes after any write - so it runs at most once
+    // per layout pass, not per read [ruling lazy635-36]: done per read, a
+    // geometry read after each write paid a walk of the body's children
+    // (style.geometry-read-text-3000 1.52x the instructions). A scroll at
+    // the origin stays there under any clamp: it skips the read entirely.
+    if ((doc.scroll.x != 0 or doc.scroll.y != 0) and doc.clamped_epoch != doc.epoch) {
+        doc.scroll = clampScroll(doc, doc.scroll);
+        doc.clamped_epoch = doc.epoch;
+    }
+    var frame = doc.frame;
+    frame.scroll = doc.scroll;
+    return frame;
+}
+
+/// `point` clamped to `doc`'s viewport scrolling area (CSSOM View 1 "scroll
+/// an element" steps 2-3, rightward and downward overflow): x within 0 and
+/// the scrolling area's width less the viewport's, y the same for heights.
+/// The scrolling area is the root element box's scrollable overflow, at
+/// least the viewport (fragments.metrics' scroll_width and scroll_height,
+/// what documentElement.scrollWidth and scrollHeight read); a document with
+/// no box does not scroll.
+fn clampScroll(doc: *DocumentLayout, point: platform.Point) platform.Point {
+    if (doc.tree.root == box_tree.none) return .{};
+    const scroll_width, const scroll_height = fragments.viewportScrollingArea(&doc.tree, doc.frame);
+    const max_x = @max(0, scroll_width - doc.frame.viewport.width);
+    const max_y = @max(0, scroll_height - doc.frame.viewport.height);
+    return .{ .x = std.math.clamp(point.x, 0, max_x), .y = std.math.clamp(point.y, 0, max_y) };
+}
 
 /// Build `doc`'s box tree from the source and lay it all out. `allocator`
 /// is the Browser's general allocator.
@@ -336,6 +462,14 @@ pub fn Operations(comptime layoutOf: fn (*BrowserPlatform) *Layout) type {
 
         pub fn clientRects(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, allocator: Allocator) platform.Error![]platform.Rect {
             return layoutOf(browser).clientRects(document, node, allocator);
+        }
+
+        pub fn scrollPosition(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) platform.Point {
+            return layoutOf(browser).scrollPosition(document, node);
+        }
+
+        pub fn setScrollPosition(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, point: platform.Point, behavior: platform.ScrollBehavior) void {
+            layoutOf(browser).setScrollPosition(document, node, point, behavior);
         }
 
         pub fn hitTest(browser: *BrowserPlatform, document: LayoutNode, point: platform.Point, allocator: Allocator) platform.Error![]LayoutNode {
@@ -379,4 +513,5 @@ test {
     _ = @import("layout_test.zig");
     _ = @import("incremental_test.zig");
     _ = @import("inv1_pass_hooks_test.zig");
+    _ = @import("lazy635_oom_pass_test.zig");
 }
