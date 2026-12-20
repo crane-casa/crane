@@ -88,7 +88,9 @@ pub const Delivery = struct {
     /// that page (dom.bfcache.doomRealms: it is never restored again), ask
     /// for its eviction - which ends the environment - and return true: a
     /// request's contention then breaks the lock at once (`contend`). False
-    /// when the page is shown, or is being restored. Runs on any thread,
+    /// when the page is shown, or is being restored - or is between its
+    /// store steps and the cache's store, when the cache's store asks again
+    /// (`contendWaiting`). Runs on any thread,
     /// with the registry's lock held: the same rules as `post`. Null: an
     /// environment that is never kept with a lock.
     contention: ?*const fn (ctx: *anyopaque) bool = null,
@@ -587,6 +589,34 @@ pub const Registry = struct {
             queue.deinit(self.allocator);
             manager.queues.orderedRemoveAt(index);
             self.allocator.free(key);
+        }
+    }
+
+    /// Contend again for every lock a request is waiting for (`contend`),
+    /// then process its queue: a page the back/forward cache has just
+    /// stored may hold such a lock (LockManager's dom.bfcache stored step,
+    /// GitHub #670). Its store steps ran at its unload, and the cache
+    /// stored it later in the same navigation: a request made in between
+    /// contended while the page was in no cache entry, so its holder's
+    /// doom found no page (dom.bfcache.doomRealms false) and the request
+    /// waited - for as long as the page stayed cached. Now the doom finds
+    /// it, and the lock breaks as it would have. A holder that is shown, or
+    /// being restored, answers false and keeps its lock, as at the request.
+    pub fn contendWaiting(self: *Registry) void {
+        self.lock();
+        defer self.unlock();
+        for (self.managers.values()) |manager| {
+            var i: usize = 0;
+            while (i < manager.queues.count()) {
+                const before = manager.queues.count();
+                const name = manager.queues.keys()[i];
+                const queue = manager.queues.values()[i];
+                if (queue.items.len > 0 and !heldAllows(manager, name, queue.items[0].mode)) {
+                    if (contend(self, manager, name)) self.processQueue(manager, name);
+                }
+                // An emptied queue left the map: the next one is at `i` now.
+                if (manager.queues.count() == before) i += 1;
+            }
         }
     }
 
