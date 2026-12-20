@@ -1,9 +1,10 @@
 //! parse1 (GitHub #674, [ruling parse1-14]): insert step 7.7 and remove step 14 walk a
 //! snapshot of the subtree's shadow-including descendants, taken before any step runs. The
 //! snapshot is a buffer of tree_helpers.snapshot_inline_capacity (32) nodes in the caller's
-//! frame, then the heap: a subtree of up to 32 nodes allocates nothing for it - the same as
-//! a leaf - where the list it replaced allocated from the fifth node, and a 33-node subtree
-//! takes the heap path with its steps in the same shadow-including tree order.
+//! frame, then the heap: a snapshot of up to 32 nodes allocates nothing - a 32-node subtree
+//! costs what a leaf costs - where the list it replaced allocated from the fifth node, and
+//! one of 33 takes the heap path with its steps in the same shadow-including tree order.
+//! Insert 7.7's snapshot holds the inserted node too, remove 14's only its descendants.
 //!
 //! The count is the Browser allocator's (a scope made without a Browser allocates from the
 //! allocator it was given: runtime.allocatorOf), wrapped in std.testing.FailingAllocator,
@@ -152,7 +153,8 @@ test "insert 7.7 and remove 14 snapshot up to 32 nodes with no allocation, and a
     try testing.expectEqual(leaf_remove, counting.allocations - before);
     try expectSeenInOrder(fits, 32);
 
-    // 33 nodes: the heap, and the same order.
+    // 33 nodes: insert 7.7's snapshot (inclusive) takes the heap, in the same order. Remove
+    // 14's (the root's descendants, without it) is 32 nodes: still the buffer.
     const spills = try subtree(&page, dom.tree_helpers.snapshot_inline_capacity + 1);
     Seen.reset();
     before = counting.allocations;
@@ -162,8 +164,17 @@ test "insert 7.7 and remove 14 snapshot up to 32 nodes with no allocation, and a
     Seen.reset();
     before = counting.allocations;
     _ = try interfaces.Node.call_removeChild(parent, spills);
-    try testing.expect(counting.allocations - before > leaf_remove);
+    try testing.expectEqual(leaf_remove, counting.allocations - before);
     try expectSeenInOrder(spills, 33);
+
+    // 34 nodes: remove 14's 33 descendants take the heap too, in the same order.
+    const both_spill = try subtree(&page, dom.tree_helpers.snapshot_inline_capacity + 2);
+    _ = try interfaces.Node.call_appendChild(parent, both_spill);
+    Seen.reset();
+    before = counting.allocations;
+    _ = try interfaces.Node.call_removeChild(parent, both_spill);
+    try testing.expect(counting.allocations - before > leaf_remove);
+    try expectSeenInOrder(both_spill, 34);
 
     // The removed subtrees are parentless and unreferenced: the page's teardown sweeps free
     // them. The parent was never inserted.
