@@ -9,7 +9,8 @@
 //! stamp reads each style by pointer, as Blink reads its layout objects'
 //! styles once its document is clean. These tests hold:
 //! - a third read of an unchanged form is proven, and answers as the
-//!   others did;
+//!   others did; so is a select's, whose drop-down children inherit from
+//!   its ::picker(select) (the bug-finding run of getter.html, ae3c56e60);
 //! - each kind of change between two reads - a class, an attribute above
 //!   the root (lang, dir, inert), a Text, :focus, :hover from the pointer,
 //!   :checked, validity, an inserted rule, adoptedStyleSheets, a media
@@ -113,6 +114,36 @@ test "a third read of an unchanged tree takes the walk's proof and answers as th
         try testing.expect(rare.proofs_made > made);
         try testing.expect(rare.proven_walks >= 1);
     }
+}
+
+test "a drop-down select's children, which inherit from its picker, are read by a proven walk as by the others" {
+    var p = try Page.open(page_markup);
+    defer p.close();
+    // getter.html's selects (main's answers): a drop-down's options and
+    // optgroups inherit from its ::picker(select), a list box's from the
+    // select itself, and a select button from the select (HTML 15.5.16).
+    const cases = [_]struct { markup: []const u8, expected: []const u8 }{
+        .{ .markup = "<select><option>abc</option><option>def</option></select>", .expected = "abc\\ndef" },
+        .{ .markup = "<select size=2><option>abc</option><option>def</option></select>", .expected = "abc\\ndef" },
+        .{ .markup = "<select><optgroup><option>abc</option></optgroup></select>", .expected = "abc" },
+    };
+    for (cases) |case| {
+        const set = try std.fmt.allocPrint(testing.allocator, "t.innerHTML = '{s}'", .{case.markup});
+        defer testing.allocator.free(set);
+        try p.run(set);
+        const proven = if (builtin.mode == .debug) (try p.rare()).proven_walks else 0;
+        const reads = try std.fmt.allocPrint(testing.allocator, "const s = t.firstChild; [s.innerText, s.innerText, s.innerText].join('|') == '{s}|{s}|{s}'", .{ case.expected, case.expected, case.expected });
+        defer testing.allocator.free(reads);
+        try p.expectText(reads, "true");
+        if (builtin.mode == .debug) try testing.expect((try p.rare()).proven_walks > proven);
+    }
+    // A select button inherits from the select, its options from the
+    // picker: the proven read answers as a walk no proof can serve.
+    try p.run("t.innerHTML = '<select><button>b</button><option>o</option></select>'");
+    const first = try p.eval("t.firstChild.innerText");
+    defer testing.allocator.free(first);
+    try p.expectText("t.firstChild.innerText; t.firstChild.innerText", first);
+    try p.expectText("document.documentElement.dataset.s = 1; t.firstChild.innerText", first);
 }
 
 test "a change of a class, an attribute above the root or a Text between two reads is read by the second" {
