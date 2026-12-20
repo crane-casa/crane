@@ -697,8 +697,8 @@ fn linuxReading(cpu_ns: u64, user_ns: u64, faults: u64, switches: u64, counted: 
     r.usages[0].user_ns = user_ns;
     r.usages[0].system_ns = cpu_ns - user_ns;
     r.usages[0].page_faults = faults;
-    r.usages[0].context_switches = switches;
     r.counted = counted;
+    r.counted.context_switches = switches;
     return r;
 }
 

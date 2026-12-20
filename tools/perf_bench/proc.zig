@@ -77,9 +77,6 @@ pub const Usage = struct {
     user_ns: u64 = 0,
     system_ns: u64 = 0,
     page_faults: u64 = 0,
-    /// The context switches of its live threads, read only at a mark where
-    /// the launch's own counter is refused (`Reading.take`); 0 otherwise.
-    context_switches: u64 = 0,
     /// When the process started (the host's unit: `absoluteNow`).
     start_abs: u64 = 0,
     /// macOS: the kernel's high-water mark of `footprint` since the
@@ -124,8 +121,9 @@ pub const LaunchCounts = struct {
     main_instructions: u64 = 0,
     /// #692: the main thread's cycles; every thread's branch mispredictions
     /// and level-1 data cache read misses; the time its threads were on a
-    /// CPU; and their context switches, where the host lets the launch count
-    /// them (`has_context_switches`; else `Usage.context_switches`).
+    /// CPU; and their context switches: the kernel's event where the host
+    /// lets the launch count it (`has_context_switches`), else the live
+    /// threads' /proc counts (perf_event_linux.zig `Launch.counts`).
     main_cycles: u64 = 0,
     branch_misses: u64 = 0,
     l1d_misses: u64 = 0,
@@ -258,15 +256,7 @@ pub const Reading = struct {
                 r.count += 1;
             }
         }
-        if (sel.counters) |c| {
-            r.counted = c.read();
-            // Where the launch could not count its context switches (the
-            // kernel's own event, refused at perf_event_paranoid 2), each
-            // process's live threads' counts stand in (#692).
-            if (comptime builtin.os.tag == .linux) if (!r.counted.has_context_switches) {
-                for (r.usages[0..r.count]) |*u| u.context_switches = linux.contextSwitches(u.pid);
-            };
-        }
+        if (sel.counters) |c| r.counted = c.read();
         return r;
     }
 
@@ -312,7 +302,6 @@ pub const Reading = struct {
     /// process new since `before` counting from zero.
     pub fn since(r: *const Reading, before: *const Reading) Delta {
         var d: Delta = .{};
-        var proc_switches: u64 = 0;
         for (r.all()) |u| {
             var b0: Usage = .{ .pid = u.pid, .cpu_ns = 0, .instructions = 0, .cycles = 0, .footprint = 0, .resident = 0 };
             for (before.all()) |b| if (b.pid == u.pid) {
@@ -325,7 +314,6 @@ pub const Reading = struct {
             d.user_ns += u.user_ns -| b0.user_ns;
             d.system_ns += u.system_ns -| b0.system_ns;
             d.page_faults += u.page_faults -| b0.page_faults;
-            proc_switches += u.context_switches -| b0.context_switches;
         }
         // The launch's own counters (Linux): every process and thread of the
         // engine from its first instruction, so nothing is lost to a process
@@ -339,10 +327,7 @@ pub const Reading = struct {
                 @field(d, f) = @field(r.counted, f) -| @field(before.counted, f);
             }
             d.context_switches_counted = r.counted.has_context_switches;
-            d.context_switches = if (r.counted.has_context_switches)
-                r.counted.context_switches -| before.counted.context_switches
-            else
-                proc_switches;
+            d.context_switches = r.counted.context_switches -| before.counted.context_switches;
         }
         return d;
     }
@@ -460,14 +445,13 @@ test "a launch's counters: the delta between two readings is theirs beside the p
 
 test "a launch's waiting counters (#692): user and system CPU and page faults per process; the launch's cycles, misses, CPU time and switches; /proc's switches where the launch counts none" {
     var before: Reading = .{};
-    before.usages[0] = .{ .pid = 10, .cpu_ns = 30, .user_ns = 20, .system_ns = 10, .page_faults = 100, .context_switches = 7, .instructions = 0, .cycles = 0, .footprint = 1, .resident = 1 };
+    before.usages[0] = .{ .pid = 10, .cpu_ns = 30, .user_ns = 20, .system_ns = 10, .page_faults = 100, .instructions = 0, .cycles = 0, .footprint = 1, .resident = 1 };
     before.count = 1;
     before.counted = .{ .instructions = 5, .main_cycles = 10, .branch_misses = 1, .l1d_misses = 2, .task_clock_ns = 1000, .context_switches = 3, .has_context_switches = true, .hw_enabled_ns = 100, .hw_running_ns = 100 };
     var after = before;
     after.usages[0].user_ns = 70;
     after.usages[0].system_ns = 25;
     after.usages[0].page_faults = 160;
-    after.usages[0].context_switches = 19;
     after.counted = .{ .instructions = 50, .main_cycles = 40, .branch_misses = 6, .l1d_misses = 12, .task_clock_ns = 9000, .context_switches = 8, .has_context_switches = true, .hw_enabled_ns = 700, .hw_running_ns = 650 };
     const d = after.since(&before);
     try testing.expect(d.counted);
@@ -478,14 +462,16 @@ test "a launch's waiting counters (#692): user and system CPU and page faults pe
     try testing.expectEqual(@as(u64, 5), d.branch_misses);
     try testing.expectEqual(@as(u64, 10), d.l1d_misses);
     try testing.expectEqual(@as(u64, 8000), d.task_clock_ns);
-    // The launch's own switch counter wins over /proc's.
+    // The launch's switches, from its own counter.
     try testing.expectEqual(@as(u64, 5), d.context_switches);
+    try testing.expect(d.context_switches_counted);
     try testing.expectEqual(@as(u64, 600), d.hw_enabled_ns);
     try testing.expectEqual(@as(u64, 550), d.hw_running_ns);
-    // Refused (paranoid 2): /proc's per-thread counts.
+    // Refused (paranoid 2): /proc's per-thread counts, said so.
     before.counted.has_context_switches = false;
     after.counted.has_context_switches = false;
-    try testing.expectEqual(@as(u64, 12), after.since(&before).context_switches);
+    try testing.expectEqual(@as(u64, 5), after.since(&before).context_switches);
+    try testing.expect(!after.since(&before).context_switches_counted);
     // No launch counters (macOS): none of the launch's figures.
     before.counted = .{};
     after.counted = .{};

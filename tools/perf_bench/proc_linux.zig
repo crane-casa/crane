@@ -370,12 +370,15 @@ pub fn nameOf(pid: i32, buf: []u8) error{NoSuchProcess}![]const u8 {
 
 const testing = std.testing;
 
-test "a /proc file is read to its end, though its size reads 0" {
+test "a /proc file is read to its end, though its size reads 0; this process's context switches read from its threads' (#692)" {
     if (builtin.os.tag != .linux) return error.SkipZigTest;
     var buf: [64 * 1024]u8 = undefined;
     const meminfo = readFile("/proc/meminfo", &buf) orelse return error.TestUnexpectedResult;
     try testing.expect(std.mem.startsWith(u8, meminfo, "MemTotal:"));
     try testing.expectEqual(@as(?[]u8, null), readFile("/proc/no-such-file-perf", &buf));
+    // #692: this process's live threads' context switches, read from their
+    // /proc status files: a process that has run this far has left its CPU.
+    try testing.expect(contextSwitches(@intCast(std.c.getpid())) > 0);
 }
 
 test "a stat line: the fields are counted from the last parenthesis, whatever the name holds" {
@@ -414,13 +417,6 @@ test "a thread's status: its voluntary and involuntary context switches, summed;
     const text = "Name:\tcrane\nState:\tS (sleeping)\nThreads:\t23\nvoluntary_ctxt_switches:\t1520\nnonvoluntary_ctxt_switches:\t37\n";
     try testing.expectEqual(@as(?u64, 1557), parseSwitches(text));
     try testing.expectEqual(@as(?u64, null), parseSwitches("Name:\tcrane\nVmRSS:\t 4 kB\n"));
-}
-
-test "this process's live threads' context switches read as a count (#692)" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
-    const me: i32 = @intCast(std.c.getpid());
-    // A process that has run this far has left its CPU at least once.
-    try testing.expect(contextSwitches(me) > 0);
 }
 
 test "a status file: resident, anonymous and swapped memory in bytes; the footprint is what the process itself holds" {

@@ -213,6 +213,9 @@ pub const Launch = struct {
     context_switches: ?Counter = null,
     main_instructions: ?Counter = null,
     main_cycles: ?Counter = null,
+    /// The engine's process (its tid is its main thread's): where the
+    /// context switches are read from /proc when the kernel event is refused.
+    pid: linux.pid_t = 0,
     /// Why the counters are absent, when the host refused them.
     open_error: ?OpenError = null,
     /// The launcher thread, waiting for `finish`; and the end of the pipe
@@ -226,6 +229,7 @@ pub const Launch = struct {
 
     /// What the counters read now.
     pub fn counts(self: *const Launch) proc.LaunchCounts {
+        if (comptime !supported) return .{};
         var out: proc.LaunchCounts = .{
             .instructions = estimateOf(self.instructions),
             .cycles = estimateOf(self.cycles),
@@ -241,6 +245,14 @@ pub const Launch = struct {
             out.hw_enabled_ns += v.enabled_ns;
             out.hw_running_ns += v.running_ns;
         };
+        // Refused (the kernel's own event at perf_event_paranoid 2): each
+        // live thread's /proc counts, over the engine's process set - a
+        // lower bound across a thread that ends between two readings.
+        if (self.context_switches == null and self.pid > 0) {
+            var pids: [proc.max_processes]i32 = undefined;
+            const n = proc.members(.{ .root = self.pid }, &pids);
+            for (pids[0..n]) |p| out.context_switches += proc.linux.contextSwitches(p);
+        }
         return out;
     }
 
@@ -313,6 +325,7 @@ pub fn spawn(launch: *Launch, io: Io, options: std.process.SpawnOptions) std.pro
     };
     // The engine's main thread alone (its tid is its pid): opened after the
     // exec, before any page could send a mark.
+    if (child.id) |pid| launch.pid = pid;
     if (launch.instructions != null) if (child.id) |pid| {
         launch.main_instructions = Counter.open(.instructions, pid, false) catch null;
         launch.main_cycles = Counter.open(.cycles, pid, false) catch null;
