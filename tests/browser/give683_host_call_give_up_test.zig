@@ -224,6 +224,9 @@ test "BrowserHost.createTab behind a Browser thread that works without answering
     const host = try BrowserHost.start(allocator, .{});
     defer host.stop();
     const tab = try host.createTab(.{});
+    const tabs_before = try host.listTabs(allocator);
+    const count_before = tabs_before.len;
+    Browser.freeTabs(allocator, tabs_before);
     host.test_give_up = .{ .read = readThread, .quiet_ms = give_up.floor_ms, .limit_ms = 300 };
 
     var probe: Probe = .{};
@@ -233,7 +236,7 @@ test "BrowserHost.createTab behind a Browser thread that works without answering
     // The abandoned createTab made no tab.
     const tabs = try host.listTabs(allocator);
     defer Browser.freeTabs(allocator, tabs);
-    try testing.expectEqual(@as(usize, 1), tabs.len);
+    try testing.expectEqual(count_before, tabs.len);
 }
 
 test "a production build's host call shares nothing with its runner: the command stays on the caller's stack (GH #683)" {
