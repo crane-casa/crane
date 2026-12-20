@@ -137,8 +137,6 @@ pub const RowVerdict = union(enum) {
 
 /// The tripwire's verdict on one row.
 pub fn judgeRow(gpa: Allocator, s: RowStats, regime: Regime, store: *const fences.Store) Allocator.Error!RowVerdict {
-    // RED (#692): the tripwire not written yet.
-    if (true) return .within;
     if (!s.gate_passed) return .{ .skipped = .gate_failed };
     if (s.n_tip < min_launches or s.n_base < min_launches) return .{ .skipped = .few_launches };
     const instr = s.instructions orelse return .{ .skipped = .no_instructions };
