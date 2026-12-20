@@ -1,4 +1,4 @@
-# Performance: A read path that recomputes layout-wide state on every read turns O(1) reads into O(children) after each write
+# Architecture: A read path that recomputes layout-wide state on every read turns O(1) reads into O(children) after each write
 
 **Date**: 2026-12-19
 **Lesson**: State that depends on the whole layout - the viewport's scrolling area, a document-wide clamp, a root's overflow - is recomputed once per layout pass and kept, never on every geometry read. A read after a write invalidates the caches on the changed path, and a per-read recompute walks them every time.
