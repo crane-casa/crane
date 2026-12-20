@@ -429,7 +429,7 @@ fn htmlKind(local_name: []const u8) Kind {
 }
 
 test "an HTML name's kind is the map's, for every HTML tag name and the odd one" {
-    const tag_names = @import("parser/tag_name_intern.zig").html_tag_names;
+    const tag_names = @import("html_core").tag_name_intern.html_tag_names;
     for (tag_names) |name| try std.testing.expectEqual(html_kinds.get(name) orelse .other, htmlKind(name));
     for ([_][]const u8{ "", "P", "pp", "bR", "imgs", "inpuT", "obxect", "optiom", "optgroup ", "textarea", "zzzzzzzz", "o", "detail" }) |name|
         try std.testing.expectEqual(html_kinds.get(name) orelse .other, htmlKind(name));
