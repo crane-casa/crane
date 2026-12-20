@@ -22,6 +22,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const infra = @import("infra");
+const tag_name_intern = @import("tag_name_intern.zig");
 
 /// SmallString - Inline string storage with heap fallback.
 ///
@@ -507,8 +508,19 @@ pub const TagToken = struct {
     /// Element::HasDuplicateAttribute, set by the parser, answers it).
     had_duplicate_attribute: bool = false,
 
+    /// The tag name's id (tag_name_intern.tagId), set by the tokenizer when it
+    /// emits the token; unknown_tag for a name no table has, or a token no
+    /// tokenizer emitted. `is` compares it.
+    id: tag_name_intern.TagId = tag_name_intern.unknown_tag,
+
     /// Allocator for memory management.
     allocator: Allocator,
+
+    /// Whether the tag name is `name` (comptime: a name the tables know).
+    pub fn is(self: *const TagToken, comptime name: []const u8) bool {
+        if (self.id != tag_name_intern.unknown_tag) return self.id == comptime tag_name_intern.knownTagId(name);
+        return std.mem.eql(u8, self.tag_name.toSlice(), name);
+    }
 
     /// Initialize a new tag token.
     pub fn init(allocator: Allocator, is_end_tag: bool) TagToken {
@@ -568,6 +580,7 @@ pub const TagToken = struct {
         self.self_closing = false;
         self.self_closing_acknowledged = false;
         self.had_duplicate_attribute = false;
+        self.id = tag_name_intern.unknown_tag;
     }
 
     /// Get the tag name as a string slice.

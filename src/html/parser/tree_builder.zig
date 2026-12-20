@@ -27,6 +27,7 @@ const dom = @import("dom");
 
 const Token = @import("tokens.zig").Token;
 const TagToken = @import("tokens.zig").TagToken;
+const tag_name_intern = @import("tag_name_intern.zig");
 const TokenAttribute = @import("tokens.zig").Attribute;
 const DoctypeToken = @import("tokens.zig").DoctypeToken;
 const CommentToken = @import("tokens.zig").CommentToken;
@@ -341,6 +342,10 @@ pub const TreeNode = struct {
     local_name_interned: bool,
     /// Namespace (for elements)
     namespace: Namespace,
+    /// The local name's id (tag_name_intern.tagId; lane parse1): `is`
+    /// compares it. unknown_tag for a name no table has and for a node that
+    /// is no element.
+    tag_id: tag_name_intern.TagId = tag_name_intern.unknown_tag,
     /// Parent node
     parent: ?*TreeNode,
     /// First child
@@ -488,7 +493,6 @@ pub const TreeNode = struct {
         const node = try allocator.create(TreeNode);
 
         // Try to use interned tag name for HTML elements
-        const tag_name_intern = @import("tag_name_intern.zig");
         const interned = if (namespace == .html) tag_name_intern.intern(local_name) else null;
 
         const name_ptr = interned orelse try allocator.dupe(u8, local_name);
@@ -512,6 +516,7 @@ pub const TreeNode = struct {
             .force_quirks = false,
             .allocator = allocator,
         };
+        node.tag_id = tag_name_intern.tagId(name_ptr);
         return node;
     }
 
@@ -718,6 +723,13 @@ pub const TreeNode = struct {
     }
 
     /// Check if this element has a specific tag name.
+    /// Whether this element's local name is `name` (comptime: a name the
+    /// tables know) - one id compare (tag_id).
+    pub fn is(self: *const TreeNode, comptime name: []const u8) bool {
+        if (self.tag_id != tag_name_intern.unknown_tag) return self.tag_id == comptime tag_name_intern.knownTagId(name);
+        return self.hasTagName(name);
+    }
+
     pub fn hasTagName(self: *const TreeNode, name: []const u8) bool {
         if (self.local_name) |local| {
             return std.mem.eql(u8, local, name);
@@ -1365,7 +1377,7 @@ pub const TreeBuilder = struct {
         // style block updates (an aborted stream's open <style> applies).
         while (self.open_elements.len > 0) {
             const current = self.open_elements.get(self.open_elements.len - 1).?;
-            if (self.insertion_mode == .text and current.node_type == .element and current.hasTagName("style")) {
+            if (self.insertion_mode == .text and current.node_type == .element and current.is("style")) {
                 _ = self.open_elements.remove(self.open_elements.len - 1) catch break;
                 self.insertion_mode = self.original_insertion_mode;
                 self.textModePopped(current);
@@ -1427,7 +1439,7 @@ pub const TreeBuilder = struct {
 
         // "If the adjusted current node is a MathML annotation-xml element and
         // the token is a start tag whose tag name is "svg"".
-        if (current.namespace == .mathml and current.hasTagName("annotation-xml")) {
+        if (current.namespace == .mathml and current.is("annotation-xml")) {
             switch (token) {
                 .start_tag => |tag| if (std.mem.eql(u8, tag.getTagName(), "svg")) return false,
                 else => {},
@@ -1469,7 +1481,7 @@ pub const TreeBuilder = struct {
         // attribute with the name "encoding" whose value was an ASCII
         // case-insensitive match for the string "text/html" [or]
         // "application/xhtml+xml"".
-        if (node.namespace == .mathml and node.hasTagName("annotation-xml")) {
+        if (node.namespace == .mathml and node.is("annotation-xml")) {
             const encoding = node.getAttribute("encoding") orelse return false;
             return std.ascii.eqlIgnoreCase(encoding, "text/html") or
                 std.ascii.eqlIgnoreCase(encoding, "application/xhtml+xml");
@@ -1621,7 +1633,7 @@ pub const TreeBuilder = struct {
                 } else if (std.mem.eql(u8, name, "script") and
                     self.currentNode() != null and
                     self.currentNode().?.namespace == .svg and
-                    self.currentNode().?.hasTagName("script"))
+                    self.currentNode().?.is("script"))
                 {
                     self.processSvgScriptEndTag();
                 } else {
@@ -2570,12 +2582,12 @@ pub const TreeBuilder = struct {
     /// child of the html document element that is body or frameset - here a
     /// body.
     fn isTheBodyElement(self: *TreeBuilder, node: *TreeNode) bool {
-        if (node.node_type != .element or node.namespace != .html or !node.hasTagName("body")) return false;
+        if (node.node_type != .element or node.namespace != .html or !node.is("body")) return false;
         const html = node.parent orelse return false;
-        if (html.parent != self.document or !html.hasTagName("html")) return false;
+        if (html.parent != self.document or !html.is("html")) return false;
         var child = html.first_child;
         while (child) |c| : (child = c.next_sibling) {
-            if (c.node_type == .element and c.namespace == .html and (c.hasTagName("body") or c.hasTagName("frameset"))) return c == node;
+            if (c.node_type == .element and c.namespace == .html and (c.is("body") or c.is("frameset"))) return c == node;
         }
         return false;
     }
@@ -2631,7 +2643,7 @@ pub const TreeBuilder = struct {
     /// The next node after `node` in tree order within `scope`, not
     /// descending into an HTML template (its contents are another tree).
     fn nextDescendant(node: *TreeNode, scope: *TreeNode) ?*TreeNode {
-        const is_template = node.node_type == .element and node.namespace == .html and node.hasTagName("template");
+        const is_template = node.node_type == .element and node.namespace == .html and node.is("template");
         if (!is_template) if (node.first_child) |child| return child;
         var current = node;
         while (current != scope) {
@@ -2816,7 +2828,7 @@ pub const TreeBuilder = struct {
         var has_template = false;
         const elements = self.open_elements.toSlice();
         for (elements) |elem| {
-            if (elem.hasTagName("template")) {
+            if (elem.is("template")) {
                 has_template = true;
                 break;
             }
@@ -2831,7 +2843,7 @@ pub const TreeBuilder = struct {
 
         // Check if current node is template
         if (self.currentNode()) |current| {
-            if (!current.hasTagName("template")) {
+            if (!current.is("template")) {
                 self.reportError(.invalid_first_character_of_tag_name);
             }
         }
@@ -2844,7 +2856,7 @@ pub const TreeBuilder = struct {
         while (index > 0) {
             index -= 1;
             const element = self.open_elements.get(index).?;
-            if (element.namespace == .html and element.hasTagName("template")) {
+            if (element.namespace == .html and element.is("template")) {
                 self.finishContentPatching(element);
                 break;
             }
@@ -2853,7 +2865,7 @@ pub const TreeBuilder = struct {
         // Pop elements until template
         while (self.open_elements.len > 0) {
             const elem = self.popCurrentNode() orelse break;
-            if (elem.hasTagName("template")) break;
+            if (elem.is("template")) break;
         }
 
         // Clear active formatting elements to last marker
@@ -3116,7 +3128,7 @@ pub const TreeBuilder = struct {
             return;
         }
 
-        if (std.mem.eql(u8, name, "html")) {
+        if (tag.is("html")) {
             self.reportError(.invalid_first_character_of_tag_name);
 
             // "In body", html start tag: a template confines these attributes.
@@ -3132,19 +3144,19 @@ pub const TreeBuilder = struct {
                     try self.copyMissingAttributes(html_element, tag);
                 }
             }
-        } else if (std.mem.eql(u8, name, "base") or
-            std.mem.eql(u8, name, "basefont") or
-            std.mem.eql(u8, name, "bgsound") or
-            std.mem.eql(u8, name, "link") or
-            std.mem.eql(u8, name, "meta") or
-            std.mem.eql(u8, name, "noframes") or
-            std.mem.eql(u8, name, "script") or
-            std.mem.eql(u8, name, "style") or
-            std.mem.eql(u8, name, "template") or
-            std.mem.eql(u8, name, "title"))
+        } else if (tag.is("base") or
+            tag.is("basefont") or
+            tag.is("bgsound") or
+            tag.is("link") or
+            tag.is("meta") or
+            tag.is("noframes") or
+            tag.is("script") or
+            tag.is("style") or
+            tag.is("template") or
+            tag.is("title"))
         {
             try self.handleInHeadMode(Token{ .start_tag = tag });
-        } else if (std.mem.eql(u8, name, "body")) {
+        } else if (tag.is("body")) {
             self.reportError(.invalid_first_character_of_tag_name);
             // "... or if the parser's fragment parser abort requested is
             // true, then ignore the token."
@@ -3155,15 +3167,15 @@ pub const TreeBuilder = struct {
             // Find the body element (second element on stack if present)
             if (self.open_elements.len >= 2) {
                 if (self.open_elements.get(1)) |body_candidate| {
-                    if (body_candidate.hasTagName("body")) {
+                    if (body_candidate.is("body")) {
                         try self.copyMissingAttributes(body_candidate, tag);
                         self.frameset_ok = false;
                     }
                 }
             }
-        } else if (std.mem.eql(u8, name, "frameset")) {
+        } else if (tag.is("frameset")) {
             self.reportError(.invalid_first_character_of_tag_name);
-            if (self.open_elements.len < 2 or !self.open_elements.get(1).?.hasTagName("body") or !self.frameset_ok) return;
+            if (self.open_elements.len < 2 or !self.open_elements.get(1).?.is("body") or !self.frameset_ok) return;
             // In-body frameset, steps 1–4. The removed body still belongs to
             // the parser's detached-node list until parsing ends.
             const body = self.open_elements.get(1).?;
@@ -3174,7 +3186,7 @@ pub const TreeBuilder = struct {
             while (self.open_elements.len > 1) _ = self.popCurrentNode();
             _ = try self.insertHtmlElement(tag);
             self.insertion_mode = .in_frameset;
-        } else if (std.mem.eql(u8, name, "form")) {
+        } else if (tag.is("form")) {
             // "In body", form start tag: the pointer is ignored in templates.
             const in_template = self.parsingTemplateContents();
             if (self.form_element != null and !in_template) {
@@ -3185,30 +3197,30 @@ pub const TreeBuilder = struct {
             try self.closePElementIfInButtonScope();
             const form = try self.insertHtmlElement(tag);
             if (!in_template) self.setFormElement(form);
-        } else if (std.mem.eql(u8, name, "noembed") or
-            (std.mem.eql(u8, name, "noscript") and self.scripting_enabled))
+        } else if (tag.is("noembed") or
+            (tag.is("noscript") and self.scripting_enabled))
         {
             try self.parseGenericRawText(tag);
-        } else if (std.mem.eql(u8, name, "pre") or std.mem.eql(u8, name, "listing")) {
+        } else if (tag.is("pre") or tag.is("listing")) {
             // In-body pre/listing, steps 1–4.
             try self.closePElementIfInButtonScope();
             _ = try self.insertHtmlElement(tag);
             self.skip_next_lf = true;
             self.frameset_ok = false;
-        } else if (std.mem.eql(u8, name, "textarea")) {
+        } else if (tag.is("textarea")) {
             // In-body textarea, steps 1–6. The generic helper supplies the
             // element, RCDATA state and original/text insertion modes.
             try self.parseGenericRCDATA(tag);
             self.skip_next_lf = true;
             self.frameset_ok = false;
-        } else if (std.mem.eql(u8, name, "plaintext")) {
+        } else if (tag.is("plaintext")) {
             // HTML "in body", plaintext start tag: close p in button
             // scope, insert the element, then remain in PLAINTEXT through
             // later write boundaries and explicit EOF.
             try self.closePElementIfInButtonScope();
             _ = try self.insertHtmlElement(tag);
             self.tokenizer.state = .plaintext;
-        } else if (std.mem.eql(u8, name, "li")) {
+        } else if (tag.is("li")) {
             // "In body", a start tag whose tag name is "li".
             // Step 1.
             self.frameset_ok = false;
@@ -3218,7 +3230,7 @@ pub const TreeBuilder = struct {
                 index -= 1;
                 const node = self.open_elements.get(index).?;
                 // Step 3: an li closes, and the loop is done.
-                if (node.namespace == .html and node.hasTagName("li")) {
+                if (node.namespace == .html and node.is("li")) {
                     self.closeListItem("li");
                     break;
                 }
@@ -3230,7 +3242,7 @@ pub const TreeBuilder = struct {
             try self.closePElementIfInButtonScope();
             // Step 7.
             _ = try self.insertHtmlElement(tag);
-        } else if (std.mem.eql(u8, name, "dd") or std.mem.eql(u8, name, "dt")) {
+        } else if (tag.is("dd") or tag.is("dt")) {
             // "In body", a start tag whose tag name is one of: "dd", "dt".
             // Step 1.
             self.frameset_ok = false;
@@ -3240,8 +3252,8 @@ pub const TreeBuilder = struct {
                 index -= 1;
                 const node = self.open_elements.get(index).?;
                 // Steps 3-4: a dd, or a dt, closes, and the loop is done.
-                if (node.namespace == .html and (node.hasTagName("dd") or node.hasTagName("dt"))) {
-                    self.closeListItem(if (node.hasTagName("dd")) "dd" else "dt");
+                if (node.namespace == .html and (node.is("dd") or node.is("dt"))) {
+                    self.closeListItem(if (node.is("dd")) "dd" else "dt");
                     break;
                 }
                 // Step 5.
@@ -3252,7 +3264,7 @@ pub const TreeBuilder = struct {
             try self.closePElementIfInButtonScope();
             // Step 8.
             _ = try self.insertHtmlElement(tag);
-        } else if (std.mem.eql(u8, name, "button")) {
+        } else if (tag.is("button")) {
             // "In body", a start tag whose tag name is "button".
             // Step 1.
             if (self.hasElementInScope("button")) {
@@ -3267,7 +3279,7 @@ pub const TreeBuilder = struct {
             _ = try self.insertHtmlElement(tag);
             // Step 4.
             self.frameset_ok = false;
-        } else if (std.mem.eql(u8, name, "select")) {
+        } else if (tag.is("select")) {
             // "In body", a start tag whose tag name is "select" (the select
             // parser that keeps a select's contents in "in body").
             if (self.fragmentContextIs("select")) {
@@ -3284,7 +3296,7 @@ pub const TreeBuilder = struct {
                 _ = try self.insertHtmlElement(tag);
                 self.frameset_ok = false;
             }
-        } else if (std.mem.eql(u8, name, "option")) {
+        } else if (tag.is("option")) {
             // "In body", a start tag whose tag name is "option".
             if (self.hasElementInScope("select")) {
                 // Step 1.
@@ -3297,7 +3309,7 @@ pub const TreeBuilder = struct {
             }
             try self.reconstructActiveFormattingElements();
             _ = try self.insertHtmlElement(tag);
-        } else if (std.mem.eql(u8, name, "optgroup")) {
+        } else if (tag.is("optgroup")) {
             // "In body", a start tag whose tag name is "optgroup".
             if (self.hasElementInScope("select")) {
                 // Step 1.
@@ -3310,18 +3322,18 @@ pub const TreeBuilder = struct {
             }
             try self.reconstructActiveFormattingElements();
             _ = try self.insertHtmlElement(tag);
-        } else if (std.mem.eql(u8, name, "rb") or std.mem.eql(u8, name, "rtc")) {
+        } else if (tag.is("rb") or tag.is("rtc")) {
             // "In body", a start tag whose tag name is one of: "rb", "rtc".
             if (self.hasElementInScope("ruby")) self.generateImpliedEndTags(null);
             if (!self.currentNodeIs("ruby")) self.reportError(.invalid_first_character_of_tag_name);
             _ = try self.insertHtmlElement(tag);
-        } else if (std.mem.eql(u8, name, "rp") or std.mem.eql(u8, name, "rt")) {
+        } else if (tag.is("rp") or tag.is("rt")) {
             // "In body", a start tag whose tag name is one of: "rp", "rt".
             if (self.hasElementInScope("ruby")) self.generateImpliedEndTags("rtc");
             if (!self.currentNodeIs("rtc") and !self.currentNodeIs("ruby")) self.reportError(.invalid_first_character_of_tag_name);
             _ = try self.insertHtmlElement(tag);
-        } else if (std.mem.eql(u8, name, "area") or std.mem.eql(u8, name, "embed") or std.mem.eql(u8, name, "img") or
-            std.mem.eql(u8, name, "keygen") or std.mem.eql(u8, name, "wbr"))
+        } else if (tag.is("area") or tag.is("embed") or tag.is("img") or
+            tag.is("keygen") or tag.is("wbr"))
         {
             // "In body", a start tag whose tag name is one of: "area", "br",
             // "embed", "img", "keygen", "wbr" (br has its own branch below,
@@ -3330,7 +3342,7 @@ pub const TreeBuilder = struct {
             try self.reconstructActiveFormattingElements();
             try self.insertVoidHtmlElement(tag);
             self.frameset_ok = false;
-        } else if (std.mem.eql(u8, name, "input")) {
+        } else if (tag.is("input")) {
             // "In body", a start tag whose tag name is "input".
             if (self.fragmentContextIs("select")) {
                 // Fragment case, steps 1-3: parse error; ignore; return.
@@ -3345,11 +3357,11 @@ pub const TreeBuilder = struct {
             try self.reconstructActiveFormattingElements();
             try self.insertVoidHtmlElement(tag);
             if (!hasHiddenType(tag)) self.frameset_ok = false;
-        } else if (std.mem.eql(u8, name, "param") or std.mem.eql(u8, name, "source") or std.mem.eql(u8, name, "track")) {
+        } else if (tag.is("param") or tag.is("source") or tag.is("track")) {
             // "In body", a start tag whose tag name is one of: "param",
             // "source", "track": insert and pop.
             try self.insertVoidHtmlElement(tag);
-        } else if (std.mem.eql(u8, name, "hr")) {
+        } else if (tag.is("hr")) {
             // "In body", a start tag whose tag name is "hr".
             try self.closePElementIfInButtonScope();
             if (self.hasElementInScope("select")) {
@@ -3360,20 +3372,20 @@ pub const TreeBuilder = struct {
             }
             try self.insertVoidHtmlElement(tag);
             self.frameset_ok = false;
-        } else if (std.mem.eql(u8, name, "image")) {
+        } else if (tag.is("image")) {
             // "In body", a start tag whose tag name is "image": parse error;
             // change the token's tag name to "img" and reprocess it.
             self.reportError(.invalid_first_character_of_tag_name);
             var img = try self.renamedToken(tag, "img");
             defer img.deinit();
             try self.processToken(.{ .start_tag = &img });
-        } else if (std.mem.eql(u8, name, "xmp")) {
+        } else if (tag.is("xmp")) {
             // "In body", a start tag whose tag name is "xmp".
             try self.closePElementIfInButtonScope();
             try self.reconstructActiveFormattingElements();
             self.frameset_ok = false;
             try self.parseGenericRawText(tag);
-        } else if (std.mem.eql(u8, name, "iframe")) {
+        } else if (tag.is("iframe")) {
             // "In body", a start tag whose tag name is "iframe".
             self.frameset_ok = false;
             try self.parseGenericRawText(tag);
@@ -3394,7 +3406,7 @@ pub const TreeBuilder = struct {
         } else if (isSpecialBlockElement(name)) {
             try self.closePElementIfInButtonScope();
             _ = try self.insertHtmlElement(tag);
-        } else if (std.mem.eql(u8, name, "a")) {
+        } else if (tag.is("a")) {
             // In-body anchor start, step 1: close the last active anchor after
             // the marker, including one outside the current table scope.
             var index = self.active_formatting_elements.len;
@@ -3402,7 +3414,7 @@ pub const TreeBuilder = struct {
                 index -= 1;
                 const entry = self.active_formatting_elements.get(index).?;
                 if (entry == .marker) break;
-                if (!entry.element.node.hasTagName("a")) continue;
+                if (!entry.element.node.is("a")) continue;
                 const previous = entry.element.node;
                 self.reportError(.invalid_first_character_of_tag_name);
                 try self.adoptionAgencyAlgorithm("a");
@@ -3413,7 +3425,7 @@ pub const TreeBuilder = struct {
             try self.reconstructActiveFormattingElements();
             const element = try self.insertHtmlElement(tag);
             try self.pushOntoActiveFormattingElements(element, tag);
-        } else if (std.mem.eql(u8, name, "nobr")) {
+        } else if (tag.is("nobr")) {
             try self.reconstructActiveFormattingElements();
             if (self.hasElementInScope("nobr")) {
                 self.reportError(.invalid_first_character_of_tag_name);
@@ -3426,25 +3438,25 @@ pub const TreeBuilder = struct {
             try self.reconstructActiveFormattingElements();
             const element = try self.insertHtmlElement(tag);
             try self.pushOntoActiveFormattingElements(element, tag);
-        } else if (std.mem.eql(u8, name, "applet") or std.mem.eql(u8, name, "marquee") or std.mem.eql(u8, name, "object")) {
+        } else if (tag.is("applet") or tag.is("marquee") or tag.is("object")) {
             try self.reconstructActiveFormattingElements();
             _ = try self.insertHtmlElement(tag);
             try self.active_formatting_elements.append(.marker);
             self.frameset_ok = false;
-        } else if (std.mem.eql(u8, name, "table")) {
+        } else if (tag.is("table")) {
             // In-body table start, steps 1–4.
             if (self.quirks_mode != .quirks) try self.closePElementIfInButtonScope();
             _ = try self.insertHtmlElement(tag);
             self.frameset_ok = false;
             self.insertion_mode = .in_table;
-        } else if (std.mem.eql(u8, name, "br")) {
+        } else if (tag.is("br")) {
             try self.reconstructActiveFormattingElements();
             try self.insertVoidHtmlElement(tag);
             self.frameset_ok = false;
         } else if (isVoidElement(name)) {
             try self.reconstructActiveFormattingElements();
             try self.insertVoidHtmlElement(tag);
-        } else if (std.mem.eql(u8, name, "math") or std.mem.eql(u8, name, "svg")) {
+        } else if (tag.is("math") or tag.is("svg")) {
             // "A start tag whose tag name is "math"" / ""svg"": reconstruct
             // the active formatting elements, adjust the MathML or SVG
             // attributes and the foreign attributes, and insert a foreign
@@ -3465,17 +3477,18 @@ pub const TreeBuilder = struct {
     fn handleInBodyEndTag(self: *TreeBuilder, tag: *const TagToken) !void {
         const name = tag.getTagName();
 
-        if (std.mem.eql(u8, name, "template")) {
+        if (tag.is("template")) {
             try self.handleInHeadMode(Token{ .end_tag = tag });
-        } else if (std.mem.eql(u8, name, "br")) {
+        } else if (tag.is("br")) {
             // In-body br end tag: parse error, discard attributes, then run
             // the br start-tag steps (also reached after foreign breakout).
             self.reportError(.invalid_first_character_of_tag_name);
             var start = TagToken.init(self.allocator, false);
             defer start.deinit();
             try start.tag_name.appendSlice("br");
+            start.id = tag_name_intern.knownTagId("br");
             try self.handleInBodyStartTag(&start);
-        } else if (std.mem.eql(u8, name, "form")) {
+        } else if (tag.is("form")) {
             if (!self.parsingTemplateContents()) {
                 // "In body", form end tag, steps 1–6. Remove only the form
                 // from the stack; descendants stay open in malformed markup.
@@ -3501,24 +3514,24 @@ pub const TreeBuilder = struct {
                 }
                 self.generateImpliedEndTags(null);
                 if (self.currentNode()) |current| {
-                    if (!current.hasTagName("form")) self.reportError(.invalid_first_character_of_tag_name);
+                    if (!current.is("form")) self.reportError(.invalid_first_character_of_tag_name);
                 }
                 self.popUntilTagName("form");
             }
-        } else if (std.mem.eql(u8, name, "body")) {
+        } else if (tag.is("body")) {
             if (!self.hasElementInScope("body")) {
                 self.reportError(.invalid_first_character_of_tag_name);
                 return;
             }
             self.insertion_mode = .after_body;
-        } else if (std.mem.eql(u8, name, "html")) {
+        } else if (tag.is("html")) {
             if (!self.hasElementInScope("body")) {
                 self.reportError(.invalid_first_character_of_tag_name);
                 return;
             }
             self.insertion_mode = .after_body;
             try self.processToken(Token{ .end_tag = tag });
-        } else if (std.mem.eql(u8, name, "p")) {
+        } else if (tag.is("p")) {
             // HTML Standard §13.2.6.4.7: End tag "p" has special handling
             // Uses BUTTON scope, not general scope, and inserts element if not in scope
             const has_p_in_button_scope = self.hasElementInButtonScope("p");
@@ -3536,12 +3549,12 @@ pub const TreeBuilder = struct {
             // Close the p element
             self.generateImpliedEndTags("p");
             if (self.currentNode()) |current| {
-                if (!current.hasTagName("p")) {
+                if (!current.is("p")) {
                     self.reportError(.invalid_first_character_of_tag_name);
                 }
             }
             self.popUntilTagName("p");
-        } else if (std.mem.eql(u8, name, "applet") or std.mem.eql(u8, name, "marquee") or std.mem.eql(u8, name, "object")) {
+        } else if (tag.is("applet") or tag.is("marquee") or tag.is("object")) {
             if (!self.hasElementInScope(name)) {
                 self.reportError(.invalid_first_character_of_tag_name);
                 return;
@@ -3551,7 +3564,7 @@ pub const TreeBuilder = struct {
             if (!self.currentNode().?.hasTagName(name)) self.reportError(.invalid_first_character_of_tag_name);
             self.popUntilTagName(name);
             self.clearActiveFormattingToMarker();
-        } else if (std.mem.eql(u8, name, "li")) {
+        } else if (tag.is("li")) {
             // "In body", an end tag whose tag name is "li".
             if (!self.hasElementInListItemScope("li")) {
                 self.reportError(.invalid_first_character_of_tag_name);
@@ -3559,7 +3572,7 @@ pub const TreeBuilder = struct {
             }
             // Steps 1-3.
             self.closeListItem("li");
-        } else if (std.mem.eql(u8, name, "dd") or std.mem.eql(u8, name, "dt")) {
+        } else if (tag.is("dd") or tag.is("dt")) {
             // "In body", an end tag whose tag name is one of: "dd", "dt".
             if (!self.hasElementInScope(name)) {
                 self.reportError(.invalid_first_character_of_tag_name);
@@ -3586,7 +3599,7 @@ pub const TreeBuilder = struct {
             while (self.popCurrentNode()) |popped| {
                 if (popped.namespace == .html and popped.local_name != null and isHeadingName(popped.local_name.?)) break;
             }
-        } else if (isSpecialBlockElement(name) or std.mem.eql(u8, name, "button") or std.mem.eql(u8, name, "select")) {
+        } else if (isSpecialBlockElement(name) or tag.is("button") or tag.is("select")) {
             // The block end tags: "address" ... "ul", with "button" and
             // "select" (a select start tag no longer leaves "in body").
             if (!self.hasElementInScope(name)) {
@@ -3651,7 +3664,7 @@ pub const TreeBuilder = struct {
                 // "If the current node is a script element, then set its
                 // already started to true" - it never runs, however it is
                 // later inserted, changed or cloned.
-                if (self.currentNode()) |current| if (current.node_type == .element and current.hasTagName("script") and
+                if (self.currentNode()) |current| if (current.node_type == .element and current.is("script") and
                     (current.namespace == .html or current.namespace == .svg))
                 {
                     current.script_already_started = true;
@@ -3966,12 +3979,12 @@ pub const TreeBuilder = struct {
             .character, .text_run => {
                 // Character token, if current node is table/tbody/template/tfoot/thead/tr
                 if (self.currentNode()) |current| {
-                    if (current.hasTagName("table") or
-                        current.hasTagName("tbody") or
-                        current.hasTagName("template") or
-                        current.hasTagName("tfoot") or
-                        current.hasTagName("thead") or
-                        current.hasTagName("tr"))
+                    if (current.is("table") or
+                        current.is("tbody") or
+                        current.is("template") or
+                        current.is("tfoot") or
+                        current.is("thead") or
+                        current.is("tr"))
                     {
                         // Clear pending table character tokens
                         self.pending_table_char_tokens.clear();
@@ -4189,7 +4202,7 @@ pub const TreeBuilder = struct {
                     }
                     self.generateImpliedEndTags(null);
                     if (self.currentNode()) |current| {
-                        if (!current.hasTagName("caption")) {
+                        if (!current.is("caption")) {
                             self.reportError(.invalid_first_character_of_tag_name);
                         }
                     }
@@ -4203,7 +4216,7 @@ pub const TreeBuilder = struct {
                     }
                     self.generateImpliedEndTags(null);
                     if (self.currentNode()) |current| {
-                        if (!current.hasTagName("caption")) {
+                        if (!current.is("caption")) {
                             self.reportError(.invalid_first_character_of_tag_name);
                         }
                     }
@@ -4246,7 +4259,7 @@ pub const TreeBuilder = struct {
                     }
                     self.generateImpliedEndTags(null);
                     if (self.currentNode()) |current| {
-                        if (!current.hasTagName("caption")) {
+                        if (!current.is("caption")) {
                             self.reportError(.invalid_first_character_of_tag_name);
                         }
                     }
@@ -4274,7 +4287,7 @@ pub const TreeBuilder = struct {
                 } else {
                     // Anything else
                     if (self.currentNode()) |current| {
-                        if (!current.hasTagName("colgroup")) {
+                        if (!current.is("colgroup")) {
                             self.reportError(.invalid_first_character_of_tag_name);
                             return;
                         }
@@ -4303,7 +4316,7 @@ pub const TreeBuilder = struct {
                 } else {
                     // Anything else
                     if (self.currentNode()) |current| {
-                        if (!current.hasTagName("colgroup")) {
+                        if (!current.is("colgroup")) {
                             self.reportError(.invalid_first_character_of_tag_name);
                             return;
                         }
@@ -4317,7 +4330,7 @@ pub const TreeBuilder = struct {
                 const name = tag.getTagName();
                 if (std.mem.eql(u8, name, "colgroup")) {
                     if (self.currentNode()) |current| {
-                        if (!current.hasTagName("colgroup")) {
+                        if (!current.is("colgroup")) {
                             self.reportError(.invalid_first_character_of_tag_name);
                             return;
                         }
@@ -4332,7 +4345,7 @@ pub const TreeBuilder = struct {
                 } else {
                     // Anything else
                     if (self.currentNode()) |current| {
-                        if (!current.hasTagName("colgroup")) {
+                        if (!current.is("colgroup")) {
                             self.reportError(.invalid_first_character_of_tag_name);
                             return;
                         }
@@ -4348,7 +4361,7 @@ pub const TreeBuilder = struct {
             .text_run => {
                 // Text runs are non-whitespace, treat as "anything else"
                 if (self.currentNode()) |current| {
-                    if (!current.hasTagName("colgroup")) {
+                    if (!current.is("colgroup")) {
                         self.reportError(.invalid_first_character_of_tag_name);
                         return;
                     }
@@ -4783,7 +4796,7 @@ pub const TreeBuilder = struct {
                 if (std.mem.eql(u8, name, "frameset")) {
                     // Check if root html element
                     if (self.currentNode()) |current| {
-                        if (current.hasTagName("html")) {
+                        if (current.is("html")) {
                             self.reportError(.invalid_first_character_of_tag_name);
                             return;
                         }
@@ -4791,7 +4804,7 @@ pub const TreeBuilder = struct {
                     _ = self.popCurrentNode();
                     // If not root and not frameset, switch mode
                     if (self.currentNode()) |current| {
-                        if (!current.hasTagName("frameset")) {
+                        if (!current.is("frameset")) {
                             self.insertion_mode = .after_frameset;
                         }
                     }
@@ -4802,7 +4815,7 @@ pub const TreeBuilder = struct {
             },
             .eof => {
                 if (self.currentNode()) |current| {
-                    if (!current.hasTagName("html")) {
+                    if (!current.is("html")) {
                         self.reportError(.eof_in_tag);
                     }
                 }
@@ -5060,8 +5073,8 @@ pub const TreeBuilder = struct {
         if (!self.foster_parenting) return false;
         const target = self.currentNode() orelse return false;
         return target.namespace == .html and
-            (target.hasTagName("table") or target.hasTagName("tbody") or target.hasTagName("tfoot") or
-                target.hasTagName("thead") or target.hasTagName("tr"));
+            (target.is("table") or target.is("tbody") or target.is("tfoot") or
+                target.is("thead") or target.is("tr"));
     }
 
     /// The HTML parser's DOM depth bound - every browser has one, the spec
@@ -5130,16 +5143,16 @@ pub const TreeBuilder = struct {
     fn appropriateLocationIgnoringPatches(self: *TreeBuilder, override: ?*TreeNode) InsertionLocation {
         const target = override orelse self.currentNode() orelse self.document;
         if (self.foster_parenting and target.namespace == .html and
-            (target.hasTagName("table") or target.hasTagName("tbody") or target.hasTagName("tfoot") or
-                target.hasTagName("thead") or target.hasTagName("tr")))
+            (target.is("table") or target.is("tbody") or target.is("tfoot") or
+                target.is("thead") or target.is("tr")))
         {
             var i = self.open_elements.len;
             while (i > 0) {
                 i -= 1;
                 const node = self.open_elements.get(i).?;
                 if (node.namespace != .html) continue;
-                if (node.hasTagName("template")) return .{ .parent = node };
-                if (node.hasTagName("table")) {
+                if (node.is("template")) return .{ .parent = node };
+                if (node.is("table")) {
                     const fallback = self.open_elements.get(i - 1).?;
                     return .{
                         .parent = node.parent orelse fallback,
@@ -5548,6 +5561,7 @@ pub const TreeBuilder = struct {
         var copy = try copyTagToken(self.allocator, tag);
         copy.tag_name.clear();
         try copy.tag_name.appendSlice(name);
+        copy.id = tag_name_intern.tagId(name);
         return copy;
     }
 
@@ -5570,7 +5584,7 @@ pub const TreeBuilder = struct {
             i -= 1;
             const node = self.open_elements.get(i) orelse continue;
             if (node.namespace == .html and node.hasTagName(tag_name)) return true;
-            if (isScopeBoundary(node) or (node.namespace == .html and (node.hasTagName("ol") or node.hasTagName("ul")))) return false;
+            if (isScopeBoundary(node) or (node.namespace == .html and (node.is("ol") or node.is("ul")))) return false;
         }
         return false;
     }
@@ -5591,7 +5605,7 @@ pub const TreeBuilder = struct {
             i -= 1;
             const node = self.open_elements.get(i) orelse continue;
             if (node.namespace == .html and node.hasTagName(tag_name)) return true;
-            if (isScopeBoundary(node) or (node.namespace == .html and node.hasTagName("button"))) return false;
+            if (isScopeBoundary(node) or (node.namespace == .html and node.is("button"))) return false;
         }
         return false;
     }
@@ -5919,51 +5933,51 @@ pub const TreeBuilder = struct {
                 continue;
             }
 
-            if (node.hasTagName("td") or node.hasTagName("th")) {
+            if (node.is("td") or node.is("th")) {
                 if (!last) {
                     self.insertion_mode = .in_cell;
                     return;
                 }
             }
-            if (node.hasTagName("tr")) {
+            if (node.is("tr")) {
                 self.insertion_mode = .in_row;
                 return;
             }
-            if (node.hasTagName("tbody") or node.hasTagName("thead") or node.hasTagName("tfoot")) {
+            if (node.is("tbody") or node.is("thead") or node.is("tfoot")) {
                 self.insertion_mode = .in_table_body;
                 return;
             }
-            if (node.hasTagName("caption")) {
+            if (node.is("caption")) {
                 self.insertion_mode = .in_caption;
                 return;
             }
-            if (node.hasTagName("colgroup")) {
+            if (node.is("colgroup")) {
                 self.insertion_mode = .in_column_group;
                 return;
             }
-            if (node.hasTagName("table")) {
+            if (node.is("table")) {
                 self.insertion_mode = .in_table;
                 return;
             }
-            if (node.hasTagName("template")) {
+            if (node.is("template")) {
                 if (self.template_insertion_modes.len > 0) {
                     self.insertion_mode = self.template_insertion_modes.get(self.template_insertion_modes.len - 1) orelse .in_template;
                 }
                 return;
             }
-            if (node.hasTagName("head") and !last) {
+            if (node.is("head") and !last) {
                 self.insertion_mode = .in_head;
                 return;
             }
-            if (node.hasTagName("body")) {
+            if (node.is("body")) {
                 self.insertion_mode = .in_body;
                 return;
             }
-            if (node.hasTagName("frameset")) {
+            if (node.is("frameset")) {
                 self.insertion_mode = .in_frameset;
                 return;
             }
-            if (node.hasTagName("html")) {
+            if (node.is("html")) {
                 if (self.head_element == null) {
                     self.insertion_mode = .before_head;
                 } else {
@@ -6075,9 +6089,9 @@ pub const TreeBuilder = struct {
     fn isForeignScopeBoundary(node: *TreeNode) bool {
         return switch (node.namespace) {
             .html => false,
-            .mathml => node.hasTagName("mi") or node.hasTagName("mo") or node.hasTagName("mn") or
-                node.hasTagName("ms") or node.hasTagName("mtext") or node.hasTagName("annotation-xml"),
-            .svg => node.hasTagName("foreignObject") or node.hasTagName("desc") or node.hasTagName("title"),
+            .mathml => node.is("mi") or node.is("mo") or node.is("mn") or
+                node.is("ms") or node.is("mtext") or node.is("annotation-xml"),
+            .svg => node.is("foreignObject") or node.is("desc") or node.is("title"),
         };
     }
 
@@ -6091,7 +6105,7 @@ pub const TreeBuilder = struct {
     fn clearStackBackToTableContext(self: *TreeBuilder) void {
         while (self.open_elements.len > 0) {
             const node = self.currentNode() orelse break;
-            if (node.namespace == .html and (node.hasTagName("table") or node.hasTagName("template") or node.hasTagName("html"))) {
+            if (node.namespace == .html and (node.is("table") or node.is("template") or node.is("html"))) {
                 break;
             }
             if (self.popCurrentNode() == null) break;
@@ -6104,11 +6118,11 @@ pub const TreeBuilder = struct {
     fn clearStackBackToTableBodyContext(self: *TreeBuilder) void {
         while (self.open_elements.len > 0) {
             const node = self.currentNode() orelse break;
-            if (node.namespace == .html and (node.hasTagName("tbody") or
-                node.hasTagName("tfoot") or
-                node.hasTagName("thead") or
-                node.hasTagName("template") or
-                node.hasTagName("html")))
+            if (node.namespace == .html and (node.is("tbody") or
+                node.is("tfoot") or
+                node.is("thead") or
+                node.is("template") or
+                node.is("html")))
             {
                 break;
             }
@@ -6122,7 +6136,7 @@ pub const TreeBuilder = struct {
     fn clearStackBackToTableRowContext(self: *TreeBuilder) void {
         while (self.open_elements.len > 0) {
             const node = self.currentNode() orelse break;
-            if (node.namespace == .html and (node.hasTagName("tr") or node.hasTagName("template") or node.hasTagName("html"))) {
+            if (node.namespace == .html and (node.is("tr") or node.is("template") or node.is("html"))) {
                 break;
             }
             if (self.popCurrentNode() == null) break;
@@ -6160,7 +6174,7 @@ pub const TreeBuilder = struct {
     /// Check if there's a template element in the stack.
     fn hasTemplateInStack(self: *TreeBuilder) bool {
         for (self.open_elements.toSlice()) |elem| {
-            if (elem.namespace == .html and elem.hasTagName("template")) return true;
+            if (elem.namespace == .html and elem.is("template")) return true;
         }
         return false;
     }
@@ -6169,7 +6183,7 @@ pub const TreeBuilder = struct {
     fn parsingTemplateContents(self: *TreeBuilder) bool {
         if (self.hasTemplateInStack()) return true;
         const context = self.fragment_context orelse return false;
-        return context.namespace == .html and context.hasTagName("template");
+        return context.namespace == .html and context.is("template");
     }
 
     /// Check if a tag token has type="hidden" attribute.
@@ -6188,14 +6202,14 @@ pub const TreeBuilder = struct {
     fn closeCell(self: *TreeBuilder) !void {
         self.generateImpliedEndTags(null);
         if (self.currentNode()) |current| {
-            if (!current.hasTagName("td") and !current.hasTagName("th")) {
+            if (!current.is("td") and !current.is("th")) {
                 self.reportError(.invalid_first_character_of_tag_name);
             }
         }
         // Pop until td or th
         while (self.open_elements.len > 0) {
             const node = self.popCurrentNode() orelse break;
-            if (node.hasTagName("td") or node.hasTagName("th")) break;
+            if (node.is("td") or node.is("th")) break;
         }
         self.clearActiveFormattingToMarker();
         self.insertion_mode = .in_row;
@@ -6368,18 +6382,16 @@ fn isHtmlWhitespace(char: u21) bool {
 
 /// Check if tag name is a special block element.
 fn isSpecialBlockElement(name: []const u8) bool {
-    const special = [_][]const u8{
-        "address", "article", "aside",   "blockquote", "center",     "details", "dialog",
-        "dir",     "div",     "dl",      "fieldset",   "figcaption", "figure",  "footer",
-        "header",  "hgroup",  "main",    "menu",       "nav",        "ol",      "p",
-        "search",  "section", "summary", "ul",         "h1",         "h2",      "h3",
-        "h4",      "h5",      "h6",      "pre",        "listing",
-    };
-    for (special) |s| {
-        if (std.mem.eql(u8, name, s)) return true;
-    }
-    return false;
+    return special_block_tags.has(tag_name_intern.tagId(name));
 }
+
+const special_block_tags = tag_name_intern.TagSet(&.{
+    "address", "article", "aside",   "blockquote", "center",     "details", "dialog",
+    "dir",     "div",     "dl",      "fieldset",   "figcaption", "figure",  "footer",
+    "header",  "hgroup",  "main",    "menu",       "nav",        "ol",      "p",
+    "search",  "section", "summary", "ul",         "h1",         "h2",      "h3",
+    "h4",      "h5",      "h6",      "pre",        "listing",
+});
 
 /// Whether `name` is one of "h1", "h2", "h3", "h4", "h5", "h6".
 fn isHeadingName(name: []const u8) bool {
@@ -6409,6 +6421,7 @@ fn copyTagToken(allocator: Allocator, tag: *const TagToken) !TagToken {
     var copy = TagToken.init(allocator, tag.is_end_tag);
     errdefer copy.deinit();
     copy.self_closing = tag.self_closing;
+    copy.id = tag.id;
     try copy.tag_name.appendSlice(tag.getTagName());
     for (tag.attributes.toSlice()) |attribute| {
         var entry = TokenAttribute.init(allocator);
@@ -6429,14 +6442,12 @@ fn tagHasAttribute(tag: *const TagToken, name: []const u8) bool {
 
 /// Check if tag name is a formatting element.
 fn isFormattingElement(name: []const u8) bool {
-    const formatting = [_][]const u8{
-        "a", "b", "big", "code", "em", "font", "i", "nobr", "s", "small", "strike", "strong", "tt", "u",
-    };
-    for (formatting) |f| {
-        if (std.mem.eql(u8, name, f)) return true;
-    }
-    return false;
+    return formatting_tags.has(tag_name_intern.tagId(name));
 }
+
+const formatting_tags = tag_name_intern.TagSet(&.{
+    "a", "b", "big", "code", "em", "font", "i", "nobr", "s", "small", "strike", "strong", "tt", "u",
+});
 
 /// Check if tag name is a void element.
 /// The input start tag's last step: a "type" attribute whose value is an
@@ -6451,16 +6462,14 @@ fn hasHiddenType(tag: *const TagToken) bool {
 /// The li and dd/dt start tags' step: a special element other than these
 /// stops the walk up the stack.
 fn isAddressDivOrP(node: *const TreeNode) bool {
-    return node.namespace == .html and (node.hasTagName("address") or node.hasTagName("div") or node.hasTagName("p"));
+    return node.namespace == .html and (node.is("address") or node.is("div") or node.is("p"));
 }
 
 fn isVoidElement(name: []const u8) bool {
-    const void_elements = [_][]const u8{
-        "area",  "base", "br",   "col",   "embed",  "hr",    "img",
-        "input", "link", "meta", "param", "source", "track", "wbr",
-    };
-    for (void_elements) |v| {
-        if (std.mem.eql(u8, name, v)) return true;
-    }
-    return false;
+    return void_tags.has(tag_name_intern.tagId(name));
 }
+
+const void_tags = tag_name_intern.TagSet(&.{
+    "area",  "base", "br",   "col",   "embed",  "hr",    "img",
+    "input", "link", "meta", "param", "source", "track", "wbr",
+});

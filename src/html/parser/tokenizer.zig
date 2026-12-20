@@ -24,6 +24,7 @@ const InputCharacter = @import("input_stream.zig").InputCharacter;
 const ParseErrorCode = @import("parse_errors.zig").ParseErrorCode;
 const ParseErrorCallback = @import("parse_errors.zig").ParseErrorCallback;
 const entities = @import("html_entities");
+const tag_name_intern = @import("tag_name_intern.zig");
 
 /// The longest identifier in the named character references table
 /// ("CounterClockwiseContourIntegral;").
@@ -3221,6 +3222,10 @@ pub const Tokenizer = struct {
     /// Emit current tag token.
     fn emitCurrentTag(self: *Tokenizer) !Token {
         if (self.current_token) |token| {
+            switch (token) {
+                .start_tag, .end_tag => self.tag.id = tag_name_intern.tagId(self.tag.tag_name.toSlice()),
+                else => {},
+            }
             // Finish any pending attribute
             switch (token) {
                 .start_tag => {
