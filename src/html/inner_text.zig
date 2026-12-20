@@ -508,7 +508,7 @@ const Style = struct {
 
     /// `readWith` in a walk the document proved (GitHub #669 B1): the
     /// cached style, by pointer (TreeStyleReader.provenStyle).
-    fn readProven(reader: *dom.style.engine.TreeStyleReader, element: *runtime.Instance, node: *NodeBase, comptime bounded: bool) !?Style {
+    inline fn readProven(reader: *dom.style.engine.TreeStyleReader, element: *runtime.Instance, node: *NodeBase, comptime bounded: bool) !?Style {
         const style = (try reader.provenStyle(element, node)) orelse return null;
         return of(element, style, bounded);
     }

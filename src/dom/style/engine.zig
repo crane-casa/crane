@@ -2564,7 +2564,7 @@ pub const TreeStyleReader = struct {
     /// A proven walk's read of `element` (`node`): its cached style, by
     /// pointer. Debug builds validate it in full and fail naming the check
     /// its cache fails, then take the full read and check the two agree.
-    pub fn provenStyle(self: *TreeStyleReader, element: *runtime.Instance, node: *NodeBase) Error!?*const ComputedStyle {
+    pub inline fn provenStyle(self: *TreeStyleReader, element: *runtime.Instance, node: *NodeBase) Error!?*const ComputedStyle {
         const state = element_style.existingOf(element) orelse return self.walkStyle(element);
         const cached = state.cached orelse return self.walkStyle(element);
         if (builtin.mode == .debug) {
