@@ -204,11 +204,11 @@ pub fn closest(element: *runtime.Instance, selectors: []const u8) Error!?*runtim
     switch (plan.fast) {
         // One class: its table and operand once for the walk (ClassProbe).
         .class => |class| {
-            const probe = ClassProbe.of(&matcher, class, call.browser);
+            const probe = ClassProbe.of(&matcher, class, runtime.BrowserScope.ofInstance(element));
             var current: ?*NodeBase = node;
             while (current) |candidate| : (current = candidate.parent_node) {
                 if (candidate.node_type != ELEMENT_NODE) continue;
-                const data = matcher.candidateData(candidate) orelse continue;
+                const data = dataOf(candidate) orelse continue;
                 const answer = probe.matches(&matcher, data);
                 if (debug_checks) matcher.checkForCall(candidate, list, .class, answer);
                 if (answer) return instanceOf(candidate);
@@ -272,17 +272,10 @@ const ClassProbe = struct {
 const DomCall = struct {
     document: ?*runtime.Instance,
     context: ?tree_ordered_map.QueryContext,
-    /// The Browser of the scope - of every element the query reads (one
-    /// tree is one Browser's).
-    browser: *runtime.BrowserScope,
 
     fn of(scope: *NodeBase, scope_instance: *runtime.Instance) DomCall {
         const document = nodeDocumentOf(scope, scope_instance);
-        return .{
-            .document = document,
-            .context = if (document) |doc| tree_ordered_map.queryContext(doc) else null,
-            .browser = runtime.BrowserScope.ofInstance(scope_instance),
-        };
+        return .{ .document = document, .context = if (document) |doc| tree_ordered_map.queryContext(doc) else null };
     }
 
     /// The document's query caches: none for no document state, a document
@@ -1989,10 +1982,6 @@ const Matcher = struct {
     /// looked for up front; a match finds the tree's shadow root when it
     /// reaches it (`parentElement`, `treeShadow`).
     lazy_shadow: bool = false,
-    /// A DOM query: the Browser its elements' data decodes with, found once
-    /// for the call (`candidateData`) where `dataOf` finds it from each
-    /// element's address.
-    browser: ?*runtime.BrowserScope = null,
     /// Debug builds: the document's query counts (tree_ordered_map
     /// QueryStats), for tests; nothing in a release build.
     query_stats: if (debug_checks) ?*tree_ordered_map.QueryStats else void = if (debug_checks) null else {},
@@ -2047,7 +2036,6 @@ const Matcher = struct {
             .quirks = if (context) |c| c.quirks else false,
             .class_ids = true,
             .lazy_shadow = true,
-            .browser = call.browser,
         };
         if (debug_checks) if (call.caches()) |caches| {
             matcher.query_stats = &caches.stats;
@@ -2090,21 +2078,14 @@ const Matcher = struct {
             .none => self.matchesList(.{ .node = node }, list),
             // The subject filter rejects most elements: inline, with the
             // element's data read once for it and the subject compound.
-            .filtered => if (self.candidateData(node)) |data| self.passesFilter(data, payload) and
+            .filtered => if (dataOf(node)) |data| self.passesFilter(data, payload) and
                 self.matchesFiltered(node, &list.selectors[0], data) else false,
             .all => true,
-            .tag => if (self.candidateData(node)) |data| self.matchesType(data, payload.name, payload.lower_name, .any) else false,
-            .class => if (self.candidateData(node)) |data| self.hasClass(data, payload) else false,
-            .id => if (self.candidateData(node)) |data| self.idIs(data, payload) else false,
-            .attribute => if (self.candidateData(node)) |data| self.matchesAttribute(data, payload) else false,
+            .tag => if (dataOf(node)) |data| self.matchesType(data, payload.name, payload.lower_name, .any) else false,
+            .class => if (dataOf(node)) |data| self.hasClass(data, payload) else false,
+            .id => if (dataOf(node)) |data| self.idIs(data, payload) else false,
+            .attribute => if (dataOf(node)) |data| self.matchesAttribute(data, payload) else false,
         };
-    }
-
-    /// A candidate's data: with the call's Browser when a DOM query found it
-    /// once (element_data.ofIn), else `dataOf`'s, from the element's address.
-    inline fn candidateData(self: *const Matcher, node: *NodeBase) ?ElementData {
-        const browser = self.browser orelse return dataOf(node);
-        return element_data.ofIn(instanceOf(node) orelse return null, browser);
     }
 
     /// matches() and closest()'s test of one candidate (lane match1, GitHub
