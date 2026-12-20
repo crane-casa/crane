@@ -19,6 +19,8 @@
 //! - TimerManager: Handles setTimeout/setInterval (from event_loop)
 
 const std = @import("std");
+const builtin = @import("builtin");
+const invariant = @import("invariant");
 const log = std.log.scoped(.window);
 const Allocator = std.mem.Allocator;
 const runtime = @import("runtime");
@@ -2095,8 +2097,34 @@ pub fn get_visualViewport(instance: *runtime.Instance) anyerror!?*runtime.Instan
 /// Per spec: Returns the viewport width in CSS pixels.
 pub fn get_innerWidth(instance: *runtime.Instance) anyerror!i32 {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
-    if (topLevelViewport(internal)) |viewport| return viewport.width;
+    if (internal.browsing_context.parent == null) return topLevelSize(instance, internal)[0];
     return childViewport(instance, internal)[0];
+}
+
+/// A top-level Window's viewport size, innerWidth and innerHeight: its
+/// traversable's viewport (`topLevelViewport`), else the default it was made
+/// with - what `childViewport` answers a Window with no container - with no
+/// call. A geometry read asks innerWidth and innerHeight through its
+/// layout's input revision (dom.layout_source.revision) on every read, and
+/// the call to `childViewport` there cost layout.read-1000 about 65
+/// instructions a read (GitHub #685; [ruling lread685-1]). A Debug build
+/// checks the answer against that path's (`checkTopLevelSize`). `internal`
+/// is a top-level Window's: its browsing context has no parent.
+inline fn topLevelSize(instance: *runtime.Instance, internal: *InternalState) [2]i32 {
+    const size: [2]i32 = if (internal.browsing_context.traversableViewport()) |viewport|
+        .{ viewport.width, viewport.height }
+    else
+        .{ internal.inner_width, internal.inner_height };
+    if (builtin.mode == .debug) checkTopLevelSize(instance, internal, size);
+    return size;
+}
+
+/// Debug: `topLevelSize`'s answer is the one `topLevelViewport`, then
+/// `childViewport`, give - the host's override, the platform's window rect,
+/// else the default.
+fn checkTopLevelSize(instance: *runtime.Instance, internal: *InternalState, size: [2]i32) void {
+    const slow: [2]i32 = if (topLevelViewport(internal)) |viewport| .{ viewport.width, viewport.height } else childViewport(instance, internal);
+    invariant.assert(slow[0] == size[0] and slow[1] == size[1], @src());
 }
 
 /// A child navigable's viewport: its container's content box in the
@@ -2120,9 +2148,9 @@ pub fn get_innerWidth(instance: *runtime.Instance) anyerror!i32 {
 fn childViewport(instance: *runtime.Instance, internal: *InternalState) [2]i32 {
     const default: [2]i32 = .{ internal.inner_width, internal.inner_height };
     // A top-level context has no container (BrowsingContext.container):
-    // the default, with no lookup - a geometry read asks through its
-    // layout's input revision, innerWidth and innerHeight on every read
-    // [ruling lazy635-36].
+    // the default, with no lookup [ruling lazy635-36]. innerWidth and
+    // innerHeight answer a top-level Window before they call here (GitHub
+    // #685): a geometry read asks them on every read.
     if (internal.browsing_context.parent == null) return default;
     const container = containerOf(instance) orelse return default;
     const size = switch (containerRead(container)) {
@@ -2228,7 +2256,7 @@ fn topLevelViewport(internal: *InternalState) ?html_core.window.browsing_context
 /// Per spec: Returns the viewport height in CSS pixels.
 pub fn get_innerHeight(instance: *runtime.Instance) anyerror!i32 {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
-    if (topLevelViewport(internal)) |viewport| return viewport.height;
+    if (internal.browsing_context.parent == null) return topLevelSize(instance, internal)[1];
     return childViewport(instance, internal)[1];
 }
 
