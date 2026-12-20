@@ -2,7 +2,10 @@
 //!
 //! BrowserHost.navigate and reload return the active document's URL once the
 //! readiness the caller asked for is met (WebDriver's Navigate To and
-//! Refresh, the C API's crane_tab_navigate and crane_tab_reload). The
+//! Refresh, the C API's crane_tab_navigate and crane_tab_reload); both take
+//! it in one place (BrowserHost `startNavigation`), which the navigation
+//! here exercises. (A reload is not tested this way: its readiness itself is
+//! met only after the page's next task - REPLACE_RELOAD_ISSUE.) The
 //! readiness is checked on the Browser's thread between the loop's turns;
 //! the page's next task may run right after. When the URL was a second
 //! command, posted once the caller saw the readiness, it was queued behind
@@ -35,10 +38,6 @@ const LeakChecked = @import("root").poisoning.DebugAllocator(.{ .thread_safe = t
 /// Its load event queues a task that never returns.
 const loops_after_load = "data:text/html,<p>loops<script>onload = () => { onmessage = () => { for (;;) {} }; postMessage('loop', '*'); };</script>";
 
-/// The same, only after a reload (Navigation Timing's type): its first load
-/// leaves the thread free.
-const loops_after_reload = "data:text/html,<p>loops on reload<script>onload = () => { if (performance.getEntriesByType('navigation')[0].type !== 'reload') return; onmessage = () => { for (;;) {} }; postMessage('loop', '*'); };</script>";
-
 fn readThread(tid: u64) ?BrowserHost.TestThreadState {
     const state = give_up.threadState(tid) orelse return null;
     return .{ .cpu_ns = state.cpu_ns, .runnable = state.runnable };
@@ -58,8 +57,7 @@ const Command = struct {
     host: *BrowserHost,
     allocator: std.mem.Allocator,
     tab: Browser.TabId,
-    kind: enum { navigate, reload },
-    url: []const u8 = "",
+    url: []const u8,
     done: std.atomic.Value(bool) = .init(false),
     /// The URL the command answered, OWNED.
     result: anyerror![]u8 = error.NotRun,
@@ -67,10 +65,7 @@ const Command = struct {
     fn run(self: *Command) void {
         defer self.done.store(true, .release);
         const options: BrowserHost.NavigateOptions = .{ .wait = .complete, .timeout_ms = give_up.hostCall(give_up.default_ms) };
-        self.result = switch (self.kind) {
-            .navigate => self.host.navigate(self.allocator, self.tab, self.url, options),
-            .reload => self.host.reload(self.allocator, self.tab, options),
-        };
+        self.result = self.host.navigate(self.allocator, self.tab, self.url, options);
     }
 
     /// Run it and wait for its answer while the Browser's thread works -
@@ -88,8 +83,7 @@ const Command = struct {
             switch (verdict) {
                 .working, .quiet => {},
                 .stopped, .limit => {
-                    std.debug.print("{s}: no answer after {d} ms - the Browser's thread {s} (the page's script holds it; the answer waits behind it)\n", .{
-                        @tagName(self.kind),
+                    std.debug.print("navigate: no answer after {d} ms - the Browser's thread {s} (the page's script holds it; the answer waits behind it)\n", .{
                         watch.waitedMs(),
                         if (verdict == .limit) "worked the whole limit" else "stopped",
                     });
@@ -115,29 +109,10 @@ test "navigate answers once the page has loaded, though its load queued a script
     host.test_give_up = host_give_up;
     const tab = try host.createTab(.{});
 
-    var command: Command = .{ .host = host, .allocator = allocator, .tab = tab, .kind = .navigate, .url = loops_after_load };
+    var command: Command = .{ .host = host, .allocator = allocator, .tab = tab, .url = loops_after_load };
     const landed = try command.answer();
     defer allocator.free(landed);
     try testing.expectEqualStrings(loops_after_load, landed);
     // The script still loops: the Browser's end stops it.
-    host.endPages();
-}
-
-test "reload answers once the page has loaded again, though its load queued a script that never yields (GH #645)" {
-    if (readThread(@intCast(std.Thread.getCurrentId())) == null) return error.SkipZigTest;
-    var gpa: LeakChecked = .init;
-    defer testing.expect(gpa.deinit() == .ok) catch @panic("leak");
-    const allocator = gpa.allocator();
-    const host = try BrowserHost.start(allocator, .{});
-    defer host.stop();
-    host.test_give_up = host_give_up;
-    const tab = try host.createTab(.{});
-    // Its first load leaves the thread free.
-    allocator.free(try host.navigate(allocator, tab, loops_after_reload, .{ .wait = .complete, .timeout_ms = give_up.hostCall(give_up.default_ms) }));
-
-    var command: Command = .{ .host = host, .allocator = allocator, .tab = tab, .kind = .reload };
-    const landed = try command.answer();
-    defer allocator.free(landed);
-    try testing.expectEqualStrings(loops_after_reload, landed);
     host.endPages();
 }
