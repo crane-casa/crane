@@ -55,12 +55,17 @@ pub fn getTextCounting(element: *runtime.Instance, stats: ?*Stats) !runtime.DOMS
     const reader = if (styles_scope) |scope| scope.reader() else null;
     var result = TextResult{ .allocator = allocator };
     defer result.deinit();
-    var collector = Collector{ .allocator = allocator, .reader = reader, .result = &result };
+    // GitHub #669 B1: a walk the document proved, when its proof for this
+    // root still holds, reads every style by pointer from its cache; a walk
+    // that resolved nothing leaves the proof (TreeStyleReader.beginWalk).
+    const walk: ?dom.style.engine.Walk = if (reader) |r| r.beginWalk(node) else null;
+    var collector = Collector{ .allocator = allocator, .reader = reader, .result = &result, .proven = if (walk) |w| w.proven else false };
     defer collector.deinit();
     // Room for a small tree's open elements (GitHub #655: the list grew
     // from empty, copied at every doubling, on every call).
     try collector.frames.ensureTotalCapacity(allocator, 16);
     try collector.collect(node);
+    if (reader) |r| r.endWalk(walk.?);
     // Every separator is decided when its context closes, the root's last.
     invariant.assert(collector.pending == 0 and collector.tokens.items.len == 0, @src());
     if (stats) |s| s.tokens = collector.kept;
@@ -447,6 +452,13 @@ const Style = struct {
         return of(element, style, bounded);
     }
 
+    /// `readWith` in a walk the document proved (GitHub #669 B1): the
+    /// cached style, by pointer (TreeStyleReader.provenStyle).
+    fn readProven(reader: *dom.style.engine.TreeStyleReader, element: *runtime.Instance, node: *NodeBase, comptime bounded: bool) !?Style {
+        const style = (try reader.provenStyle(element, node)) orelse return null;
+        return of(element, style, bounded);
+    }
+
     /// `readWith` for a child of frame `parent`'s element (GitHub #669): the
     /// reader starts below the parent's lineage entry, with no flat-parent
     /// step and no lineage search, unless the parent is a shadow host (its
@@ -710,6 +722,9 @@ const Collector = struct {
     points: std.ArrayList(u21) = .empty,
     /// The items the list kept (Stats.tokens).
     kept: usize = 0,
+    /// The walk's styles hold by the document's proof (GitHub #669 B1):
+    /// each is read by pointer from its cache (TreeStyleReader.provenStyle).
+    proven: bool = false,
 
     fn deinit(self: *Collector) void {
         for (self.tokens.items) |token| {
@@ -928,7 +943,9 @@ const Collector = struct {
 
     fn enter(self: *Collector, node: *NodeBase, parent_index: ?usize, comptime bounded: bool) !void {
         const element = instanceOf(node) orelse return;
-        const style = (try if (parent_index) |index|
+        const style = (try if (self.proven)
+            Style.readProven(self.reader.?, element, node, bounded)
+        else if (parent_index) |index|
             Style.readChildWith(self.reader, element, node, &self.frames.items[index], bounded)
         else
             Style.readWith(self.reader, element, bounded)) orelse return;
