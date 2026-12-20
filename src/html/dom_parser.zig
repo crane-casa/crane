@@ -145,6 +145,15 @@ pub const FragmentOptions = struct {
     inert_document: bool = false,
 };
 
+/// The shortest input whose parse takes its tree nodes from an arena
+/// (TreeBuilder.useNodeArena). The arena's first block is one larger
+/// allocation: for an empty insertAdjacentHTML it cost about 1.5 k
+/// instructions more than the few small node allocations it replaced
+/// (19.0 k against 18.2 k at the cost pin, Linux two-point; lane parse1),
+/// while a 100-item list's parse saves far more. Below this many bytes a
+/// parse makes only a handful of nodes.
+const node_arena_min_input = 512;
+
 /// Namespace enumeration matching the parser's namespace
 pub const Namespace = enum {
     html,
@@ -195,8 +204,9 @@ pub fn parseHTML(
     // Step 2: Create tree builder
     var tree_builder = TreeBuilder.init(allocator, &tokenizer) catch return error.OutOfMemory;
     defer tree_builder.deinit();
-    // The tree lives as long as the builder: its nodes from one arena.
-    tree_builder.useNodeArena();
+    // The tree lives as long as the builder: its nodes from one arena - for
+    // an input long enough to pay for the arena's first block.
+    if (html.len >= node_arena_min_input) tree_builder.useNodeArena();
 
     // Configure tree builder
     tree_builder.scripting_enabled = options.scripting_enabled;
@@ -481,8 +491,9 @@ pub fn parseFragmentWith(
     // Step 2: Create tree builder for fragment parsing
     var tree_builder = TreeBuilder.init(allocator, &tokenizer) catch return error.OutOfMemory;
     defer tree_builder.deinit();
-    // The tree lives as long as the builder: its nodes from one arena.
-    tree_builder.useNodeArena();
+    // The tree lives as long as the builder: its nodes from one arena - for
+    // an input long enough to pay for the arena's first block.
+    if (html.len >= node_arena_min_input) tree_builder.useNodeArena();
     // Step 8: "Create a new HTML parser whose allow declarative shadow roots
     // is allowDeclarativeShadowRoots".
     tree_builder.allow_declarative_shadow_roots = options.allow_declarative_shadow_roots;
