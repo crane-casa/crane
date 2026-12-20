@@ -136,10 +136,12 @@ fn eventStateAndTime() !void {
     // global's clock: positive, on the 2^-3 ms grid, and in creation order
     // (tests/dom/node650_hr_time_test.zig pins the arithmetic's values).
     try expectScript(page, "true",
-        \\const a = new Event('a').timeStamp;
-        \\const b = new CustomEvent('b').timeStamp;
-        \\const c = new Event('c').timeStamp;
-        \\a > 0 && a <= b && b <= c && (a * 8) === Math.floor(a * 8);
+        \\{
+        \\  const a = new Event('a').timeStamp;
+        \\  const b = new CustomEvent('b').timeStamp;
+        \\  const c = new Event('c').timeStamp;
+        \\  a > 0 && a <= b && b <= c && (a * 8) === Math.floor(a * 8);
+        \\}
     );
     // The flags live as long as the event: preventDefault, stopPropagation,
     // the dispatch flag's InvalidStateError.
