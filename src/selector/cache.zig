@@ -369,11 +369,12 @@ pub const QueryPlan = struct {
     }
 };
 
-/// How querySelector tests each candidate: a selector of exactly one simple
-/// selector directly (a type selector in any namespace, a class, an ID, an
-/// attribute selector, or `*`); a one-selector list through a filter on its
-/// subject's first simple selector, then the full matcher; anything else
-/// through the full matcher.
+/// How a DOM query - querySelector, querySelectorAll, and since lane match1
+/// matches() and closest() - tests each candidate: a selector of exactly
+/// one simple selector directly (a type selector in any namespace, a class,
+/// an ID, an attribute selector, or `*`); a one-selector list through a
+/// filter on its subject's first simple selector, then the full matcher;
+/// anything else through the full matcher.
 pub const FastPath = union(enum) {
     none,
     filtered: SubjectFilter,

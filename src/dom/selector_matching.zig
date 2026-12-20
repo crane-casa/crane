@@ -172,8 +172,12 @@ pub fn matches(element: *runtime.Instance, selectors: []const u8) Error!bool {
     // No attribute operands: for one element, looking each name and value
     // up costs more than reading the element's few attributes as bytes
     // (query.matches-attr read 6% more instructions with them).
-    // Step 3: match against this, with scoping root this.
-    return matcher.matchesList(.{ .node = node }, parsed.list());
+    // Step 3: match against this, with scoping root this - by the plan's
+    // fast path (Matcher.testForCall).
+    const list = parsed.list();
+    return switch (parsed.plan().fast) {
+        inline else => |payload, kind| matcher.testForCall(node, list, kind, payload),
+    };
 }
 
 /// DOM closest(selectors): the first of `element`'s inclusive ancestor
@@ -195,11 +199,16 @@ pub fn closest(element: *runtime.Instance, selectors: []const u8) Error!?*runtim
     QueryHas.begin(&matcher, plan.keeps_has);
     defer QueryHas.end(&matcher);
     // Steps 3-4: "this's inclusive ancestors that are elements, in reverse
-    // tree order".
-    var current: ?*NodeBase = node;
-    while (current) |candidate| : (current = candidate.parent_node) {
-        if (candidate.node_type != ELEMENT_NODE) continue;
-        if (matcher.matchesList(.{ .node = candidate }, list)) return instanceOf(candidate);
+    // tree order" - each by the plan's fast path, one loop per kind
+    // (Matcher.testForCall).
+    switch (plan.fast) {
+        inline else => |payload, kind| {
+            var current: ?*NodeBase = node;
+            while (current) |candidate| : (current = candidate.parent_node) {
+                if (candidate.node_type != ELEMENT_NODE) continue;
+                if (matcher.testForCall(candidate, list, kind, payload)) return instanceOf(candidate);
+            }
+        },
     }
     return null;
 }
@@ -1822,6 +1831,19 @@ fn nextElementSibling(node: *NodeBase) ?*NodeBase {
 /// Whether the element is in the HTML namespace: its name record's
 /// namespace (element_name.namespaceOf), one byte compared where the URI's
 /// 28 were on every element a cased type or attribute selector met.
+/// Whether two names are the same bytes, for a type selector against an
+/// element's local name: lengths first - most elements another name fail
+/// there - then the bytes, inline. std.mem.eql's generic path cost about 14
+/// instructions a compare in a closest() walk (lane match1, M4).
+inline fn sameName(a: []const u8, b: []const u8) bool {
+    if (a.len != b.len) return false;
+    if (a.ptr == b.ptr) return true;
+    for (a, b) |x, y| {
+        if (x != y) return false;
+    }
+    return true;
+}
+
 inline fn isHtml(data: ElementData) bool {
     return data.name.isHtml();
 }
@@ -1995,18 +2017,53 @@ const Matcher = struct {
     /// matcher would, without its per-element machinery.
     fn matchesForQuery(self: *const Matcher, node: *NodeBase, list: *const SelectorList, fast: FastPath) bool {
         return switch (fast) {
+            inline else => |payload, kind| self.testCandidate(node, list, kind, payload),
+        };
+    }
+
+    /// One candidate - an element - by the fast path `kind` (`payload` its
+    /// FastPath field): one simple selector directly, a subject filter
+    /// before the full matcher, or the full matcher.
+    inline fn testCandidate(self: *const Matcher, node: *NodeBase, list: *const SelectorList, comptime kind: FastKind, payload: anytype) bool {
+        return switch (kind) {
             .none => self.matchesList(.{ .node = node }, list),
             // The subject filter rejects most elements: inline, with the
             // element's data read once for it and the subject compound.
-            .filtered => |filter| if (dataOf(node)) |data| self.passesFilter(data, filter) and
+            .filtered => if (dataOf(node)) |data| self.passesFilter(data, payload) and
                 self.matchesFiltered(node, &list.selectors[0], data) else false,
             .all => true,
-            .tag => |tag| if (dataOf(node)) |data| self.matchesType(data, tag.name, tag.lower_name, .any) else false,
-            .class => |name| if (dataOf(node)) |data| self.hasClass(data, name) else false,
-            .id => |id| if (dataOf(node)) |data| self.idIs(data, id) else false,
-            .attribute => |attribute| if (dataOf(node)) |data| self.matchesAttribute(data, attribute) else false,
+            .tag => if (dataOf(node)) |data| self.matchesType(data, payload.name, payload.lower_name, .any) else false,
+            .class => if (dataOf(node)) |data| self.hasClass(data, payload) else false,
+            .id => if (dataOf(node)) |data| self.idIs(data, payload) else false,
+            .attribute => if (dataOf(node)) |data| self.matchesAttribute(data, payload) else false,
         };
     }
+
+    /// matches() and closest()'s test of one candidate (lane match1, GitHub
+    /// #649, M4): querySelector's (`testCandidate`) through the plan's fast
+    /// path, where each went through the full matcher - matchesList,
+    /// matchesComplex, matchesCompound and matchesSimple, about 230-255
+    /// instructions an element for one class or type selector. Debug builds
+    /// count each answer (tree_ordered_map.QueryStats) and check every fast
+    /// one against the full matcher's.
+    inline fn testForCall(self: *const Matcher, node: *NodeBase, list: *const SelectorList, comptime kind: FastKind, payload: anytype) bool {
+        const answer = self.testCandidate(node, list, kind, payload);
+        if (debug_checks) {
+            if (self.query_stats) |stats| switch (kind) {
+                .none => stats.general += 1,
+                .filtered => stats.fast_filtered += 1,
+                .all => stats.fast_all += 1,
+                .tag => stats.fast_tag += 1,
+                .class => stats.fast_class += 1,
+                .id => stats.fast_id += 1,
+                .attribute => stats.fast_attribute += 1,
+            };
+            if (kind != .none) invariant.assert(answer == self.matchesList(.{ .node = node }, list), @src());
+        }
+        return answer;
+    }
+
+    const FastKind = std.meta.Tag(FastPath);
 
     /// A one-selector list's subject compound starts with this type, class or
     /// ID selector: an element failing it fails the selector, so it is
@@ -2329,9 +2386,9 @@ const Matcher = struct {
         if (namespace == .none and data.namespaceSlice() != null) return false;
         const local = data.localName();
         // A name written in lowercase is both forms: no namespace test.
-        if (lower_name.ptr == name.ptr) return std.mem.eql(u8, local, name);
+        if (lower_name.ptr == name.ptr) return sameName(local, name);
         const wanted = if (self.html_document and isHtml(data)) lower_name else name;
-        return std.mem.eql(u8, local, wanted);
+        return sameName(local, wanted);
     }
 
     /// Selectors 4 6.6: one of the element's classes (its class attribute
