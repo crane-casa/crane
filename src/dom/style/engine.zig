@@ -2742,7 +2742,9 @@ fn resolvedStyleWith(element: *runtime.Instance, pseudo: ?[]const u8, given_walk
         // The length set directly: shrinkRetainingCapacity fills the dropped
         // entries with undefined, which ReleaseSafe writes as 0xaa bytes
         // (GitHub #655: a walk drops entries at every step up the tree).
-        r.lineage.items.len = if (reuse) |k| k + 1 else 0;
+        const kept = if (reuse) |k| k + 1 else 0;
+        invariant.assert(kept <= r.lineage.items.len, @src());
+        r.lineage.items.len = kept;
         if (reuse) |k| {
             const above = r.lineage.items[k];
             parent_style = above.parent_style;
@@ -2971,6 +2973,8 @@ const ReaderHit = struct {
     fn commit(self: *const ReaderHit, r: *TreeStyleReader) Error!void {
         // Set directly: shrinkRetainingCapacity's 0xaa fill of the dropped
         // entries in ReleaseSafe was most of a read's cost here.
+        // shrinkRetainingCapacity's own check, kept.
+        invariant.assert(self.k < r.lineage.items.len, @src());
         r.lineage.items.len = self.k + 1;
         try r.lineage.append(r.allocator, self.entry);
     }
