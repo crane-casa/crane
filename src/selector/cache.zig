@@ -729,7 +729,7 @@ test "SelectorQueryCache keeps 256 texts whose hashes share one home slot, finds
     for (texts.items) |text| _ = try cache.getOrParse(text);
     try testing.expectEqual(SelectorQueryCache.max_entries, cache.count());
     const before = cache.stats();
-    // Each found again (backwards, so no lookup is the recent entry's).
+    // Each found again, from the table (the last one in is the recent entry).
     var k = texts.items.len;
     while (k > 0) {
         k -= 1;
@@ -738,7 +738,8 @@ test "SelectorQueryCache keeps 256 texts whose hashes share one home slot, finds
     }
     const after = cache.stats();
     try testing.expectEqual(before.misses, after.misses);
-    try testing.expectEqual(before.hits + texts.items.len, after.hits);
+    try testing.expectEqual(before.hits + texts.items.len - 1, after.hits);
+    try testing.expectEqual(before.recent_hits + 1, after.recent_hits);
     try testing.expect(cache.slotCount() <= SelectorQueryCache.max_slots);
     // They did collide: the last one in walked past all the others.
     try testing.expect(after.max_probe >= SelectorQueryCache.max_entries - 1);
