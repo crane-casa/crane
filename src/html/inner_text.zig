@@ -382,14 +382,57 @@ const html_kinds = std.StaticStringMap(Kind).initComptime(.{
     .{ "option", .option }, .{ "optgroup", .optgroup }, .{ "select", .select },
 });
 
-fn kindOf(name: *const dom.element_name.ElementName) Kind {
+inline fn kindOf(name: *const dom.element_name.ElementName) Kind {
     return switch (name.namespace) {
-        .html => html_kinds.get(name.local_name) orelse .other,
+        .html => htmlKind(name.local_name),
         // SVG 2's text content elements, the ones whose text renders.
         .svg => if (std.mem.eql(u8, name.local_name, "text") or std.mem.eql(u8, name.local_name, "tspan") or
             std.mem.eql(u8, name.local_name, "textPath")) .svg_text else .svg,
         else => .other,
     };
+}
+
+/// `html_kinds.get(local_name) orelse .other`, decided by the name's length
+/// and first letter before one compare (GitHub #669 B2: nearly every
+/// element is none of the fifteen names, and most are told so by their
+/// length or first letter alone; a test pins it against the map for every
+/// HTML tag name).
+fn htmlKind(local_name: []const u8) Kind {
+    const Candidate = struct { name: []const u8, kind: Kind };
+    const candidate: Candidate = switch (local_name.len) {
+        1 => .{ .name = "p", .kind = .p },
+        2 => .{ .name = "br", .kind = .br },
+        3 => .{ .name = "img", .kind = .img },
+        5 => switch (local_name[0]) {
+            'i' => .{ .name = "input", .kind = .input },
+            'v' => .{ .name = "video", .kind = .video },
+            'a' => .{ .name = "audio", .kind = .audio },
+            'e' => .{ .name = "embed", .kind = .embed },
+            else => return .other,
+        },
+        6 => switch (local_name[0]) {
+            'c' => .{ .name = "canvas", .kind = .canvas },
+            'i' => .{ .name = "iframe", .kind = .iframe },
+            'o' => if (local_name[1] == 'b') .{ .name = "object", .kind = .object } else .{ .name = "option", .kind = .option },
+            's' => .{ .name = "select", .kind = .select },
+            else => return .other,
+        },
+        7 => .{ .name = "details", .kind = .details },
+        8 => switch (local_name[0]) {
+            't' => .{ .name = "textarea", .kind = .textarea },
+            'o' => .{ .name = "optgroup", .kind = .optgroup },
+            else => return .other,
+        },
+        else => return .other,
+    };
+    return if (std.mem.eql(u8, local_name, candidate.name)) candidate.kind else .other;
+}
+
+test "an HTML name's kind is the map's, for every HTML tag name and the odd one" {
+    const tag_names = @import("parser/tag_name_intern.zig").html_tag_names;
+    for (tag_names) |name| try std.testing.expectEqual(html_kinds.get(name) orelse .other, htmlKind(name));
+    for ([_][]const u8{ "", "P", "pp", "bR", "imgs", "inpuT", "obxect", "optiom", "optgroup ", "textarea", "zzzzzzzz", "o", "detail" }) |name|
+        try std.testing.expectEqual(html_kinds.get(name) orelse .other, htmlKind(name));
 }
 
 fn rootParticipates(element: *runtime.Instance, node: *NodeBase) !bool {
@@ -474,7 +517,7 @@ const Style = struct {
 
     /// GitHub #669: each value read in place (ComputedStyle.at), with no
     /// run-time longhand lookup and no Value copied.
-    fn of(element: *runtime.Instance, style: *const css.computed_style.ComputedStyle, comptime bounded: bool) Style {
+    inline fn of(element: *runtime.Instance, style: *const css.computed_style.ComputedStyle, comptime bounded: bool) Style {
         const transform = style.at(.text_transform);
         return .{
             .display = style.at(.display).display,
@@ -745,7 +788,7 @@ const Collector = struct {
     /// The walk's item `token`: into the stream's result when no separator
     /// before it waits, else kept in the list (with its range span when
     /// bounded).
-    fn emitForRange(self: *Collector, comptime bounded: bool, token: Token) !void {
+    inline fn emitForRange(self: *Collector, comptime bounded: bool, token: Token) !void {
         if (!bounded) if (self.result) |result| if (self.pending == 0) {
             try self.stream(result, token);
             if (token == .text and token.text.owned) self.allocator.free(token.text.bytes);
@@ -762,7 +805,7 @@ const Collector = struct {
     /// fold (TextResult.apply), after text-transform (`transformRun`) and the
     /// capitalize context each item moves - the list's `transformText` pass,
     /// item by item.
-    fn stream(self: *Collector, result: *TextResult, token: Token) !void {
+    inline fn stream(self: *Collector, result: *TextResult, token: Token) !void {
         switch (token) {
             .text => |text| {
                 if (text.visible and transforms(text.transform)) {
@@ -869,13 +912,15 @@ const Collector = struct {
     fn collectFrames(self: *Collector, comptime bounded: bool) !void {
         while (self.frames.items.len > 0) {
             const index = self.frames.items.len - 1;
-            if (self.frames.items[index].next_child) |child| {
-                self.frames.items[index].next_child = if (self.frames.items[index].only_child) null else child.next_sibling;
+            // The open element; no frame is added before `enter` below.
+            const top = &self.frames.items[index];
+            if (top.next_child) |child| {
+                top.next_child = if (top.only_child) null else child.next_sibling;
                 // HTML collection uses DOM children, never shadow-tree
                 // expansion. Unassigned light children produce no text box.
                 var assigned_text_style: ?Style = null;
                 var assigned_user_select: ?Keyword = null;
-                if (self.frames.items[index].node.is_shadow_host) {
+                if (top.node.is_shadow_host) {
                     const slottable = dom.slot_helpers.slottable(child) orelse continue;
                     const slot = slottable.state.assignedSlot() orelse continue;
                     const slot_element = instanceOf(slot) orelse continue;
@@ -892,8 +937,7 @@ const Collector = struct {
                     }
                 }
                 if (child.node_type == NodeBase.TEXT_NODE or child.node_type == NodeBase.CDATA_SECTION_NODE) {
-                    // No frame is added below: the pointer stays good.
-                    const frame = &self.frames.items[index];
+                    const frame = top;
                     if (!frame.text_allowed or frame.selection != .none) continue;
                     const text_node = instanceOf(child) orelse continue;
                     const data = dom.character_data.dataOf(text_node) orelse continue;
@@ -960,7 +1004,7 @@ const Collector = struct {
         // The frame is made in place (GitHub #669: built aside and appended,
         // it was copied twice), with room made first so that the parent's
         // stays where it is; an element that adds no frame drops it.
-        try self.frames.ensureUnusedCapacity(self.allocator, 1);
+        if (self.frames.items.len == self.frames.capacity) try self.frames.ensureUnusedCapacity(self.allocator, 1);
         const parent: ?*const Frame = if (parent_index) |index| &self.frames.items[index] else null;
         const own_index: u32 = @intCast(self.frames.items.len);
         const frame = self.frames.addOneAssumeCapacity();
