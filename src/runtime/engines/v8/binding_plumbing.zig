@@ -2857,7 +2857,8 @@ pub fn leanOperation(info: *const v8.FunctionCallbackInfo, self: *const Operatio
     const instance = leanNodeReceiver(info, self.implements, &receiver) orelse return operation(info, self);
     const algorithm = dom_algorithm.enterWith(adapterStorage(&receiver));
     defer dom_algorithm.leaveToScript(algorithm);
-    var frame = CallFrame.init(info, self.params_retain_context);
+    // CallFrame.init's frame, with the isolate the receiver's call read.
+    var frame: CallFrame = .{ .info = info, .isolate = receiver.isolate, .retain_current = self.params_retain_context };
     defer frame.release();
     const allocator = @import("isolate_allocator.zig").getOrInitAgentAllocator(receiver.isolate) catch {
         conv.throwError(receiver.isolate, "Failed to get isolate allocator");

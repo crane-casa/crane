@@ -13086,6 +13086,17 @@ void* v8_FunctionCallbackInfo_ThisNodeSlot(const FunctionCallbackInfo<Value>* in
 /// IsObject, IsProxy and IsApiWrapper - this is one, its V8 reads inline.
 /// The brand check is the caller's, on the node's instance. No Global, no
 /// HandleScope (v8_FunctionCallbackInfo_ThisInstance says why).
+///
+/// Two reads the generic ThisNodeSlot makes are not made here:
+/// - This() is an object: an API function's receiver is converted before its
+///   callback runs (V8 15.7 src/builtins/builtins-api.cc
+///   Builtins::InvokeApiFunction, "Do proper receiver conversion for
+///   non-strict mode api functions"; the CallFunctionTemplate builtins and
+///   TurboFan's ConvertReceiver the same), which is why
+///   FunctionCallbackInfo::This() is a Local<Object>;
+/// - no NodeAnchorInFrame: this function holds the anchor for a few
+///   instructions and makes no V8 call that can collect between the Unwrap
+///   and its return, so no collection can find it held.
 struct CraneLeanReceiver {
     Isolate* isolate;
     void* storage;
@@ -13096,11 +13107,8 @@ void* v8_FunctionCallbackInfo_LeanNodeReceiver(const FunctionCallbackInfo<Value>
     Isolate* isolate = info->GetIsolate();
     out->isolate = isolate;
     out->storage = isolate->GetData(static_cast<uint32_t>(data_slot));
-    Local<Value> receiver = info->This();
-    if (!receiver->IsObject()) return nullptr;
-    Local<Object> object = receiver.As<Object>();
+    Local<Object> object = info->This();
     if (!object->IsApiWrapper()) return nullptr;
-    NODE_ANCHOR_IN_FRAME(isolate);
     NodeAnchor* anchor = Object::Unwrap<NodeAnchor>(isolate, object, kNodeAnchorTagRange);
     return anchor ? anchor->slot_ : nullptr;
 }
