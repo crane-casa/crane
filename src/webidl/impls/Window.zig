@@ -2096,7 +2096,71 @@ pub fn get_visualViewport(instance: *runtime.Instance) anyerror!?*runtime.Instan
 pub fn get_innerWidth(instance: *runtime.Instance) anyerror!i32 {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
     if (topLevelViewport(internal)) |viewport| return viewport.width;
-    return internal.inner_width;
+    return childViewport(instance, internal)[0];
+}
+
+/// A child navigable's viewport: its container's content box in the
+/// parent's layout (CSSOM View 1, "the viewport" of a navigable whose
+/// container is an iframe is that element's content box; Blink sizes the
+/// child's LocalFrameView from its LayoutEmbeddedContent, Gecko the
+/// subdocument frame from its nsSubDocumentFrame, WebKit the child's
+/// FrameView from its RenderWidget) [ruling lazy635-11]. Read from the
+/// renderer each time (html.layout_reads on the parent document), never
+/// kept: the parent's next layout moves it, and the child's layout input
+/// revision reads innerWidth and innerHeight, so the child is laid out again
+/// when its container resizes. The content box is the container's client
+/// box (its padding box: no scroll bar is rendered) less nothing - an iframe
+/// has no padding by default, and BoxMetrics carries none to subtract (a
+/// padded iframe reads its padding box). The default size the Window was
+/// made with (1024x768) for a Window with no container (a top-level one
+/// whose viewport is not known) and for a container with no box - a
+/// display:none iframe, a parent laid out by no renderer: the browsers give
+/// such a frame a 0x0 viewport, which no layout here needs yet, and the
+/// ruling keeps the default.
+fn childViewport(instance: *runtime.Instance, internal: *InternalState) [2]i32 {
+    const default: [2]i32 = .{ internal.inner_width, internal.inner_height };
+    // A top-level context has no container (BrowsingContext.container):
+    // the default, with no lookup - a geometry read asks through its
+    // layout's input revision, innerWidth and innerHeight on every read
+    // [ruling lazy635-36].
+    if (internal.browsing_context.parent == null) return default;
+    const container = containerOf(instance) orelse return default;
+    const size = switch (containerRead(container)) {
+        .size => |size| size,
+        .none => default,
+        // Not known (out of memory part way): the default, as with no box,
+        // and nothing recorded for the resize steps.
+        .unknown => return default,
+    };
+    // Every read of the child's viewport records the resize steps' baseline
+    // when none is recorded ([ruling lazy635-22]): the steps read the
+    // container only while the parent is laid out or a resize listener
+    // listens (`resizeViewport`), so a size observed before either - a vw
+    // unit, a media query, innerWidth - is what a resize after it is told
+    // against, as at Chrome's next frame.
+    if (internal.resize_seen == null) internal.resize_seen = size;
+    return size;
+}
+
+/// What a child navigable's container answers for its viewport: its
+/// content box's size; `.none` for a container with no box (the default
+/// size, above); `.unknown` when the box could not be read (html.layout_
+/// reads.BoxRead.unknown: its layout ran out of memory part way).
+const ContainerRead = union(enum) { size: [2]i32, none, unknown };
+
+fn containerRead(container: *runtime.Instance) ContainerRead {
+    return switch (@import("html").layout_reads.readLayoutBox(container)) {
+        .box => |box| if (box.flags.inline_box) .none else .{ .size = .{ pixels(box.client.width), pixels(box.client.height) } },
+        .none => .none,
+        .unknown => .unknown,
+    };
+}
+
+/// A CSS px length as innerWidth/innerHeight report one: whole pixels, never
+/// negative.
+fn pixels(length: f64) i32 {
+    if (!std.math.isFinite(length) or length <= 0) return 0;
+    return @intFromFloat(@min(@floor(length), std.math.maxInt(i32)));
 }
 
 /// HTML "update the rendering" step 8, CSSOM View "run the resize steps" for
@@ -2111,13 +2175,44 @@ fn resizeStep(document: *runtime.Instance, frame: @import("dom").update_the_rend
     _ = frame;
     const window = (interfaces.Document.get_defaultView(document) catch null) orelse return;
     const internal = getInternal(window) orelse return;
-    const size: [2]i32 = .{ get_innerWidth(window) catch return, get_innerHeight(window) catch return };
+    const size = resizeViewport(window, internal) orelse return;
     const seen = internal.resize_seen;
     internal.resize_seen = size;
     const last = seen orelse return;
     if (last[0] == size[0] and last[1] == size[1]) return;
     // "Fire an event named resize": an Event, not bubbling, not cancelable.
     @import("dom").navigables.fireSimpleEvent(window, "resize");
+}
+
+/// The viewport size this run of the resize steps compares, or null when it
+/// reads none and what was seen stands.
+///
+/// A child navigable's viewport is its container's box (`childViewport`),
+/// which only a layout of the parent knows. The steps read it only where
+/// geometry is in play already ([ruling lazy635-22]): the parent is laid out
+/// (a geometry read laid it out - any read of the child's viewport among
+/// them, as that reads the container's box), or the child's Window has a
+/// resize listener (interest in exactly this geometry). A page that reads no
+/// geometry pays for no boxes ([ruling geo2-28]); Blink, Gecko and WebKit
+/// lay every frame out and compare the child's size then. The one place that
+/// differs (docs/deviations.md): a listener added and the iframe resized in
+/// one task, with no geometry read on the page before, fires nothing.
+///
+/// A container whose box could not be read (out of memory part way) keeps
+/// what was seen: the viewport did not change, its read failed ([ruling
+/// lazy635-20]). Taken as "no box", the default size would fire a resize,
+/// and the next read a second one back.
+fn resizeViewport(window: *runtime.Instance, internal: *InternalState) ?[2]i32 {
+    if (topLevelViewport(internal)) |viewport| return .{ viewport.width, viewport.height };
+    const default: [2]i32 = .{ internal.inner_width, internal.inner_height };
+    const container = containerOf(window) orelse return default;
+    if (!@import("html").layout_reads.documentLaidOut(container) and
+        !@import("dom").event_listener_types.hasListenersOfType(window, "resize")) return null;
+    return switch (containerRead(container)) {
+        .size => |size| size,
+        .none => default,
+        .unknown => null,
+    };
 }
 
 /// The viewport of a top-level traversable's Window, as the host's override
@@ -2134,14 +2229,43 @@ fn topLevelViewport(internal: *InternalState) ?html_core.window.browsing_context
 pub fn get_innerHeight(instance: *runtime.Instance) anyerror!i32 {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
     if (topLevelViewport(internal)) |viewport| return viewport.height;
-    return internal.inner_height;
+    return childViewport(instance, internal)[1];
 }
 
 /// Getter for scrollX
-/// Per spec: Returns the X scroll offset.
+/// CSSOM View 1: "the x-coordinate, relative to the initial containing
+/// block origin, of the left of the viewport" - the viewport's scroll
+/// position (`viewportScroll`).
 pub fn get_scrollX(instance: *runtime.Instance) anyerror!f64 {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
-    return internal.scroll_x;
+    return viewportScroll(internal)[0];
+}
+
+/// The viewport's scroll position (x, y). With a layout capability it is the
+/// renderer's (protocol 6.9 scrollPosition; html.layout_reads), which keeps
+/// it, clamped to the scrolling area, as Blink, Gecko and WebKit keep it on
+/// the rendering side; with none, the Window's own fields, as before.
+fn viewportScroll(internal: *InternalState) [2]f64 {
+    if (internal.document) |document| {
+        if (@import("html").layout_reads.viewportScrollPosition(document)) |point| return .{ point.x, point.y };
+    }
+    return .{ internal.scroll_x, internal.scroll_y };
+}
+
+/// Move the viewport's scroll position to (`x`, `y`), both finite and at
+/// least 0: through the renderer, which clamps it to the scrolling area
+/// (CSSOM View 1 window scroll() steps 7-8; "perform a scroll" of the
+/// viewport), or the Window's own fields with no layout capability. Whether
+/// the position moved - "if position is the same as the viewport's current
+/// scroll position ... abort" (step 10): no scroll event then.
+fn setViewportScroll(internal: *InternalState, x: f64, y: f64) bool {
+    const old = viewportScroll(internal);
+    if (internal.document) |document| {
+        if (@import("html").layout_reads.scrollViewportTo(document, x, y)) |point| return point.x != old[0] or point.y != old[1];
+    }
+    internal.scroll_x = x;
+    internal.scroll_y = y;
+    return x != old[0] or y != old[1];
 }
 
 /// Getter for pageXOffset - Same as scrollX
@@ -2154,7 +2278,7 @@ pub fn get_pageXOffset(instance: *runtime.Instance) anyerror!f64 {
 /// Per spec: Returns the Y scroll offset.
 pub fn get_scrollY(instance: *runtime.Instance) anyerror!f64 {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
-    return internal.scroll_y;
+    return viewportScroll(internal)[1];
 }
 
 /// Getter for pageYOffset - Same as scrollY
@@ -2991,9 +3115,10 @@ pub fn call_matchMedia(instance: *runtime.Instance, query: typedefs.CSSOMString)
 /// same for top]" - then scroll the viewport to (x, y) and return a promise
 /// that settles when the scroll completes.
 ///
-/// Stated: layout is the host's, so no scrolling area bounds the position
-/// here beyond its origin, and every scroll is instant: the promise resolves
-/// with a non-interrupted ScrollResult (dom.scroll_promises).
+/// The position is clamped to the viewport's scrolling area by the renderer
+/// (steps 7-8; with no layout capability only at its origin), and every
+/// scroll is instant: the promise resolves with a non-interrupted
+/// ScrollResult (dom.scroll_promises).
 pub fn call_scroll(instance: *runtime.Instance, options: webidl.Opt(dictionaries.ScrollToOptions)) anyerror!runtime.JSValue {
     const opts: dictionaries.ScrollToOptions = if (options.wasPassed()) options.getValue() else .{ .base = .{} };
     return scrollViewportTo(instance, opts.left, opts.top);
@@ -3034,11 +3159,13 @@ fn scrollViewportTo(instance: *runtime.Instance, left: ?f64, top: ?f64) !runtime
     // A window whose navigable has gone has no viewport: "If there is no
     // viewport, return a resolved Promise and abort the remaining steps."
     if (!internal.closed) {
-        const old_x = internal.scroll_x;
-        const old_y = internal.scroll_y;
-        if (left) |x| internal.scroll_x = @max(0, normalizeNonFinite(x));
-        if (top) |y| internal.scroll_y = @max(0, normalizeNonFinite(y));
-        if (internal.scroll_x != old_x or internal.scroll_y != old_y) {
+        // Steps 3-4: an absent member keeps the current position on its axis.
+        const current = viewportScroll(internal);
+        const x = if (left) |value| @max(0, normalizeNonFinite(value)) else current[0];
+        const y = if (top) |value| @max(0, normalizeNonFinite(value)) else current[1];
+        // Steps 7-12: clamped to the scrolling area, and no scroll when the
+        // position stays.
+        if (setViewportScroll(internal, x, y)) {
             if (internal.document) |doc| @import("dom").scroll_events.queueViewportScroll(doc);
         }
     }
@@ -3050,17 +3177,13 @@ fn scrollViewportTo(instance: *runtime.Instance, left: ?f64, top: ?f64) !runtime
 }
 
 /// dom.window_globals.perform_scroll: CSSOM View "perform a scroll" of this
-/// window's viewport to (`x`, `y`) - instant, unbounded beyond the origin,
-/// as scroll() sets it (scrollViewportTo); a window with no viewport left
-/// (closed) keeps its position.
+/// window's viewport to (`x`, `y`) - instant, clamped to the scrolling area
+/// as scroll() clamps it (`setViewportScroll`); a window with no viewport
+/// left (closed) keeps its position.
 fn performViewportScroll(window: *runtime.Instance, x: f64, y: f64) void {
     const internal = getInternal(window) orelse return;
     if (internal.closed) return;
-    const old_x = internal.scroll_x;
-    const old_y = internal.scroll_y;
-    internal.scroll_x = @max(0, normalizeNonFinite(x));
-    internal.scroll_y = @max(0, normalizeNonFinite(y));
-    if (internal.scroll_x != old_x or internal.scroll_y != old_y) {
+    if (setViewportScroll(internal, @max(0, normalizeNonFinite(x)), @max(0, normalizeNonFinite(y)))) {
         if (internal.document) |doc| @import("dom").scroll_events.queueViewportScroll(doc);
     }
 }
@@ -3272,7 +3395,8 @@ pub fn call_scrollBy__1(instance: *runtime.Instance, x: f64, y: f64) anyerror!ru
 
 fn scrollViewportBy(instance: *runtime.Instance, dx: f64, dy: f64) !runtime.JSValue {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
-    return scrollViewportTo(instance, internal.scroll_x + normalizeNonFinite(dx), internal.scroll_y + normalizeNonFinite(dy));
+    const current = viewportScroll(internal);
+    return scrollViewportTo(instance, current[0] + normalizeNonFinite(dx), current[1] + normalizeNonFinite(dy));
 }
 
 /// Operation: releaseEvents
@@ -4164,6 +4288,19 @@ pub fn call_open(this: *runtime.Instance, url: webidl.Opt(runtime.USVString), ta
     if (getInternal(created.window)) |created_internal| {
         created_internal.browsing_context.requested_window = window_features.geometry;
         applyRequestedWindow(created_internal);
+        // Step 15.2 with no width and no height feature: CSSOM View "set up
+        // browsing context features" leaves the window's size to the user
+        // agent. A window that is no popup is a tab of the opener's window,
+        // as Chrome, Firefox and Safari open it, so its viewport is the
+        // opener top-level traversable's window size - never a host's
+        // emulation override of it (`viewport_override`, a page's own) -
+        // and a popup keeps the default ([ruling lazy635-31];
+        // html/browsers/the-window-object/noopener-noreferrer-sizing.window.js).
+        if (!is_popup and window_features.geometry.width == null and window_features.geometry.height == null) {
+            if (getInternal(this)) |opener_internal| {
+                if (opener_internal.browsing_context.getTop().viewport) |size| created_internal.browsing_context.viewport = size;
+            }
+        }
     }
 
     // Steps 15.3-15.5: navigate it, unless the URL is about:blank - the
