@@ -1129,10 +1129,24 @@ const ListKeyContext = struct {
 /// A document's query caches (`Maps.query_caches`).
 pub const QueryCaches = struct {
     /// The getElementsBy* lists by root and argument, each by link: a WEAK
-    /// cache, as Blink's NodeListsNodeData (WeakMember) and Gecko's
-    /// nsContentList hashtables are. The wrapper cache owns a list; a link
-    /// that no longer reads its list (collected, its slot freed) answers
-    /// nothing and is dropped. Keys own their strings.
+    /// cache, as WebKit's NodeListsNodeData (m_atomNameCaches, raw pointers
+    /// each list's destructor removes: NameNodeList::~NameNodeList ->
+    /// removeCacheWithAtomName, Source/WebCore/dom/NodeRareData.h) and
+    /// Gecko's nsContentList hashtables (raw pointers removed at the list's
+    /// last release: RemoveFromFuncStringHashtable, dom/base/nsContentList.cpp)
+    /// are. The wrapper cache owns a list; a link that no longer reads its
+    /// list answers nothing and is dropped - its slot freed, its teardown
+    /// done, or its wrapper taken by the collector, from that collection's
+    /// pause on (live_collections.Link.get; lane nl687, GitHub #687): the next
+    /// call makes a new list, never the dropped one wrapped again without
+    /// its expandos. Blink's cache is STRONG - NodeListsNodeData's
+    /// HeapHashMap<NamedNodeListKey, Member<LiveNodeListBase>>, traced from
+    /// the root's rare data (core/dom/node_lists_node_data.h), so a list and
+    /// its wrapper live as long as their root - and Oilpan frees root and
+    /// lists together. Here the cache is the document's, keyed by root, and
+    /// a list holds its root by count: a strong keep would hold a detached
+    /// root and its tree for the document's life, a cycle no count sees.
+    /// Keys own their strings.
     // tombstones: written only when script asks for a (root, argument) whose list is gone or was never made, and swept only past twice what stayed (`lists_sweep_at`)
     lists: std.HashMapUnmanaged(ListKey, Link, ListKeyContext, std.hash_map.default_max_load_percentage) = .empty,
     /// The size at which keeping a list first sweeps out the gone ones.
