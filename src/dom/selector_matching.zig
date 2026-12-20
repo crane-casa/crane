@@ -202,6 +202,18 @@ pub fn closest(element: *runtime.Instance, selectors: []const u8) Error!?*runtim
     // tree order" - each by the plan's fast path, one loop per kind
     // (Matcher.testForCall).
     switch (plan.fast) {
+        // One class: its table and operand once for the walk (ClassProbe).
+        .class => |class| {
+            const probe = ClassProbe.of(&matcher, class, runtime.BrowserScope.ofInstance(element));
+            var current: ?*NodeBase = node;
+            while (current) |candidate| : (current = candidate.parent_node) {
+                if (candidate.node_type != ELEMENT_NODE) continue;
+                const data = dataOf(candidate) orelse continue;
+                const answer = probe.matches(&matcher, data);
+                if (debug_checks) matcher.checkForCall(candidate, list, .class, answer);
+                if (answer) return instanceOf(candidate);
+            }
+        },
         inline else => |payload, kind| {
             var current: ?*NodeBase = node;
             while (current) |candidate| : (current = candidate.parent_node) {
@@ -212,6 +224,43 @@ pub fn closest(element: *runtime.Instance, selectors: []const u8) Error!?*runtim
     }
     return null;
 }
+
+/// A class selector's operand for a walk over many elements of one Browser
+/// (closest()'s ancestors; lane match1, M4): its values table and its id in
+/// it, read once for the walk where `hasClass` read both for every element
+/// - the operand cell is valid for the whole walk, since a record is freed
+/// (`Table.operand_frees`) only when an attribute changes, and matching runs
+/// no script. Each element then costs its class value's id and a scan of
+/// its tokens, as `hasClass` answers.
+const ClassProbe = struct {
+    class: *const selector.ClassSelector,
+    table: ?*attribute_values.Table,
+    /// The class's id; null to compare bytes (`hasClassBytes`).
+    operand: ?attribute_values.ValueId,
+
+    fn of(matcher: *const Matcher, class: *const selector.ClassSelector, scope: *runtime.BrowserScope) ClassProbe {
+        const table = attribute_values.classTable(scope) orelse return .{ .class = class, .table = null, .operand = null };
+        return .{ .class = class, .table = table, .operand = matcher.classOperand(table, class) };
+    }
+
+    inline fn matches(self: *const ClassProbe, matcher: *const Matcher, data: ElementData) bool {
+        const id = data.classId();
+        if (id == .empty) return false;
+        // A class value means its Browser made its values table.
+        const table = self.table orelse return false;
+        const operand = self.operand orelse return matcher.hasClassBytes(data, self.class.class_name);
+        if (matcher.quirks) return table.hasFoldedToken(id, operand) catch matcher.hasClassBytes(data, self.class.class_name);
+        // Table.hasToken, with the token list scanned in a plain loop (a
+        // class value holds a handful).
+        if (id == operand) return id.isOneToken();
+        if (id.isOneToken()) return false;
+        const names = table.classNames(id) catch return matcher.hasClassBytes(data, self.class.class_name);
+        for (names.tokens()) |token| {
+            if (token == operand) return true;
+        }
+        return false;
+    }
+};
 
 /// One DOM query call's reads of its scope's document, made once (lane
 /// match1, GitHub #649, [ruling match1-3]): the node document from the
@@ -2048,19 +2097,23 @@ const Matcher = struct {
     /// one against the full matcher's.
     inline fn testForCall(self: *const Matcher, node: *NodeBase, list: *const SelectorList, comptime kind: FastKind, payload: anytype) bool {
         const answer = self.testCandidate(node, list, kind, payload);
-        if (debug_checks) {
-            if (self.query_stats) |stats| switch (kind) {
-                .none => stats.general += 1,
-                .filtered => stats.fast_filtered += 1,
-                .all => stats.fast_all += 1,
-                .tag => stats.fast_tag += 1,
-                .class => stats.fast_class += 1,
-                .id => stats.fast_id += 1,
-                .attribute => stats.fast_attribute += 1,
-            };
-            if (kind != .none) invariant.assert(answer == self.matchesList(.{ .node = node }, list), @src());
-        }
+        if (debug_checks) self.checkForCall(node, list, kind, answer);
         return answer;
+    }
+
+    /// Debug builds: count `answer` by its path, and check a fast one
+    /// against the full matcher's.
+    fn checkForCall(self: *const Matcher, node: *NodeBase, list: *const SelectorList, comptime kind: FastKind, answer: bool) void {
+        if (self.query_stats) |stats| switch (kind) {
+            .none => stats.general += 1,
+            .filtered => stats.fast_filtered += 1,
+            .all => stats.fast_all += 1,
+            .tag => stats.fast_tag += 1,
+            .class => stats.fast_class += 1,
+            .id => stats.fast_id += 1,
+            .attribute => stats.fast_attribute += 1,
+        };
+        if (kind != .none) invariant.assert(answer == self.matchesList(.{ .node = node }, list), @src());
     }
 
     const FastKind = std.meta.Tag(FastPath);

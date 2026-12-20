@@ -150,12 +150,18 @@ pub const SelectorQueryCache = struct {
     }
 
     /// `getOrParse`, with the entry's plan: borrowed as long as its list.
-    pub fn getOrParseEntry(self: *SelectorQueryCache, source: []const u8) parser.ParserError!*const Entry {
-        // The text the last call asked: its length, then its bytes.
-        if (self.recent) |entry| if (entry.source.len == source.len and std.mem.eql(u8, entry.source, source)) {
+    pub inline fn getOrParseEntry(self: *SelectorQueryCache, source: []const u8) parser.ParserError!*const Entry {
+        // The text the last call asked: its length, then its bytes - inline
+        // in the caller, the rest out of line.
+        if (self.recent) |entry| if (entry.source.len == source.len and sameBytes(entry.source, source)) {
             self.tally("recent_hits");
             return entry;
         };
+        return self.lookupOrParse(source);
+    }
+
+    /// `getOrParseEntry` past the recent entry: the table, or a parse.
+    fn lookupOrParse(self: *SelectorQueryCache, source: []const u8) parser.ParserError!*const Entry {
         // One hash, which a miss's insert reuses.
         const hash = hashOf(source);
         self.tally("hashes");
@@ -194,7 +200,7 @@ pub const SelectorQueryCache = struct {
                 self.noteProbe(probes);
                 return null;
             };
-            if (slot.hash == hash and slot.len == source.len and std.mem.eql(u8, entry.source, source)) {
+            if (slot.hash == hash and slot.len == source.len and sameBytes(entry.source, source)) {
                 self.noteProbe(probes);
                 return entry;
             }
@@ -337,6 +343,44 @@ pub const SelectorQueryCache = struct {
         return @truncate(h >> 32);
     }
 };
+
+/// Whether two texts of one length are the same bytes: a word at a time,
+/// the last word read overlapping, and a short text in at most two loads -
+/// where std.mem.eql's generic path cost about 27 instructions for 'div'
+/// (lane match1's branch stacks).
+inline fn sameBytes(a: []const u8, b: []const u8) bool {
+    const n = a.len;
+    if (n < 8) {
+        if (n >= 4) {
+            return std.mem.readInt(u32, a[0..4], .little) == std.mem.readInt(u32, b[0..4], .little) and
+                std.mem.readInt(u32, a[n - 4 ..][0..4], .little) == std.mem.readInt(u32, b[n - 4 ..][0..4], .little);
+        }
+        for (a, b) |x, y| {
+            if (x != y) return false;
+        }
+        return true;
+    }
+    var i: usize = 0;
+    while (i + 8 < n) : (i += 8) {
+        if (std.mem.readInt(u64, a[i..][0..8], .little) != std.mem.readInt(u64, b[i..][0..8], .little)) return false;
+    }
+    return std.mem.readInt(u64, a[n - 8 ..][0..8], .little) == std.mem.readInt(u64, b[n - 8 ..][0..8], .little);
+}
+
+test "sameBytes compares every length a word at a time" {
+    const text = "abcdefghijklmnopqrstuvwxyz0123456789";
+    for (0..text.len + 1) |n| {
+        const a = text[0..n];
+        var b: [64]u8 = undefined;
+        @memcpy(b[0..n], a);
+        try testing.expect(sameBytes(a, b[0..n]));
+        for (0..n) |i| {
+            b[i] ^= 1;
+            try testing.expect(!sameBytes(a, b[0..n]));
+            b[i] ^= 1;
+        }
+    }
+}
 
 // ============================================================================
 // Query plan
