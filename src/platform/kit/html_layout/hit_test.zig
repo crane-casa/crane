@@ -14,6 +14,7 @@
 const std = @import("std");
 const platform = @import("platform");
 const box_tree = @import("box_tree.zig");
+const fragments = @import("fragments.zig");
 const style_mod = @import("style.zig");
 
 const Box = box_tree.Box;
@@ -126,18 +127,24 @@ fn clipped(tree: *const Tree, at_origins: Origins, index: Index, point: platform
 
 /// The elements at `point` (in the initial containing block's coordinates),
 /// topmost first, each once.
-pub fn hit(tree: *const Tree, order: []const Index, point: platform.Point, allocator: Allocator, out: *std.ArrayList(platform.LayoutNode)) Allocator.Error!void {
+pub fn hit(tree: *const Tree, order: []const Index, point: platform.Point, scroll: platform.Point, allocator: Allocator, out: *std.ArrayList(platform.LayoutNode)) Allocator.Error!void {
     const at_origins = try origins(tree, allocator);
     defer allocator.free(at_origins);
+    // `point` is in viewport coordinates. A box is laid out in the
+    // document's, which the viewport's `scroll` moves - except a box in a
+    // position: fixed subtree, placed against the viewport itself
+    // (fragments.inFixedSubtree; CSS 2 9.6.1) [ruling lazy635-15].
+    const page: platform.Point = .{ .x = point.x + scroll.x, .y = point.y + scroll.y };
     var i = order.len;
     while (i > 0) {
         i -= 1;
         const box = tree.get(order[i]);
         if (box.style.visibility != .visible or box.style.pointer_events_none) continue;
-        if (!contains(tree, box, at_origins[order[i]], point)) continue;
+        const at = if (fragments.inFixedSubtree(tree, order[i])) point else page;
+        if (!contains(tree, box, at_origins[order[i]], at)) continue;
         const element = tree.elementOf(order[i]);
         if (element.id == 0) continue;
-        if (clipped(tree, at_origins, order[i], point)) continue;
+        if (clipped(tree, at_origins, order[i], at)) continue;
         if (has(out.items, element)) continue;
         try out.append(allocator, element);
     }
