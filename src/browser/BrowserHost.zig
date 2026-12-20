@@ -96,6 +96,9 @@ pub const BrowserHost = struct {
     test_give_up: if (builtin.is_test) ?TestGiveUp else void = if (builtin.is_test) null else {},
     /// Why the last call that gave up did (test builds only).
     test_gave_up: if (builtin.is_test) std.atomic.Value(TestGaveUp) else void = if (builtin.is_test) .init(.no) else {},
+    /// Which call gave up last (`call`'s and the host API's names:
+    /// "createTab", "navigate", ...), test builds only (GH #683); null, none.
+    test_gave_up_call: if (builtin.is_test) std.atomic.Value(?[*:0]const u8) else void = if (builtin.is_test) .init(null) else {},
 
     /// What the Browser's thread is doing, read from outside it
     /// (`TestGiveUp.read`): its CPU time so far, in nanoseconds, and
@@ -129,6 +132,14 @@ pub const BrowserHost = struct {
     };
 
     pub const TestGaveUp = enum(u8) { no, stopped, limit };
+
+    /// Whether a build's `call` shares its command with its runner (GH
+    /// #683): only a test build's, so a test's give-up may abandon a command
+    /// still queued. A production build's command stays on its caller's
+    /// stack, shared with nothing.
+    pub fn callSharesCommand(comptime is_test_build: bool) bool {
+        return is_test_build;
+    }
 
     /// A test's watch on the Browser's thread over one wait (GH #616,
     /// #631), test builds only: whether the thread has STOPPED - over the
