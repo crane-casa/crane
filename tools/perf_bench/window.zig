@@ -245,7 +245,7 @@ pub fn stepsProblem(verdict: Verdict, steps: []const Step) ?[]const u8 {
 /// Whether a window of `verdict` waits for a quiet host before each pass.
 pub fn quietGateFor(verdict: Verdict) bool {
     // A confirm is drained: it reads time at the quiet bars (GitHub #692).
-    return verdict == .full;
+    return verdict == .full or verdict == .confirm;
 }
 
 /// "D,M,C" (or "D M C"): the steps, in order.

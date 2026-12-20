@@ -1122,7 +1122,7 @@ fn writeTripwire(w: W, arena: Allocator, default: *const Pass, options: Options,
     summary.tripwire_rows = res.trippedRows();
     summary.tripwire_suite = res.suite.tripped;
     summary.tripwire_pages = res.pages;
-    // RED (#692 batch 3): a confirm judges nothing yet.
+    if (options.confirm) summary.confirm_over = res.trippedRows() + @intFromBool(res.suite.tripped);
 }
 
 /// The TRIPWIRE line: what the confirm window is asked for, or none.
