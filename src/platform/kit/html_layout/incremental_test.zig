@@ -663,6 +663,28 @@ test "the box generator keeps no map entry for a node it reads where it makes no
             return error.TestUnexpectedResult;
         }
     }
+    // And a Text node moved into the body, empty now: no box either.
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const a = try f.tree.element(body, "div", test_tree.block());
+    const text = try f.tree.text(a, "XX");
+    try f.start();
+    const tree = &f.doc().tree;
+    try testing.expect(tree.of(.{ .id = text }) != null);
+    f.tree.at(text).text = "";
+    f.tree.remove(text);
+    try f.tree.insertBefore(body, text, 0);
+    var scratch = std.heap.ArenaAllocator.init(testing.allocator);
+    defer scratch.deinit();
+    var builder: root.box_tree.Builder = .{
+        .allocator = testing.allocator,
+        .reader = .{ .source = f.tree.source(), .scratch = scratch.allocator() },
+        .tree = tree,
+    };
+    const body_box = tree.of(.{ .id = body }).?;
+    try builder.childOf(body_box, .{ .id = text }, tree.get(body_box).style);
+    try testing.expectEqual(@as(?root.box_tree.Index, null), tree.of(.{ .id = text }));
 }
 
 test "a float's width change lays out its formatting context: the lines beside it move" {

@@ -475,10 +475,12 @@ const Pass = struct {
         try self.markLayout(up);
     }
 
-    /// Whether box `index` stands for a node that has another box now: one
-    /// made in this pass where the node is now, while this one stands where
-    /// it was until the report of its leaving frees it (a node moved: its
-    /// new level generated first, or its new subtree attached first).
+    /// Whether box `index` stands for a node that has another box now, or
+    /// none: one made in this pass where the node is now - or, where it
+    /// makes none, no map entry at all (box_tree.Builder.noBox) - while this
+    /// one stands where it was until the report of its leaving frees it (a
+    /// node moved: its new level generated first, or its new subtree
+    /// attached first).
     fn stale(self: *Pass, index: Index) bool {
         const node = self.tree.get(index).node;
         if (node.id == 0) return false;
