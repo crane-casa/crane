@@ -2395,6 +2395,54 @@ pub const TreeStyleReader = struct {
         return resolvedStyleWith(element, null, &self.filter, self);
     }
 
+    /// GitHub #669: `walkStyle` of `element` - its node `node` - for a walk
+    /// that knows its flat-tree parent: `parent`, the element it read last
+    /// before descending, at lineage entry `k` (`lastEntry` after that
+    /// read). `parent` is the DOM parent of a child of no shadow host, the
+    /// walk's own descent; the read then needs no flat-parent step, no
+    /// lineage search and no node lookup, and the node is a connected one
+    /// of the scope's document (Debug builds check all three). Anything else
+    /// - `k` no longer `parent`'s entry (a read of another lineage in
+    /// between), a miss - is `walkStyle`.
+    pub fn walkChild(self: *TreeStyleReader, element: *runtime.Instance, node: *NodeBase, parent: *NodeBase, k: usize) Error!?*const ComputedStyle {
+        if (self.directChildHit(element, node, parent, k)) |hit| {
+            if (builtin.mode != .debug) {
+                try hit.commit(self);
+                return hit.entry.style;
+            }
+            const style = try resolvedStyleWith(element, null, &self.filter, self);
+            const state = element_style.existingOf(element) orelse invariant.fail(@src(), "a read the reader answered has a style state");
+            checkReaderHit(hit, self, state.cached orelse invariant.fail(@src(), "a read the reader answered has a cached style"));
+            return style;
+        }
+        return self.walkStyle(element);
+    }
+
+    /// The lineage entry of the element read last (`walkChild`'s `k` for its
+    /// children), or null when nothing was read.
+    pub fn lastEntry(self: *const TreeStyleReader) ?usize {
+        return if (self.lineage.items.len == 0) null else self.lineage.items.len - 1;
+    }
+
+    /// `directHit` for `walkChild`: the same inputs checked, below entry `k`.
+    fn directChildHit(self: *const TreeStyleReader, element: *runtime.Instance, node: *NodeBase, parent: *NodeBase, k: usize) ?ReaderHit {
+        const p: *const Prepared = if (self.prepared) |*prepared| prepared else return null;
+        if (k >= self.lineage.items.len or self.lineage.items[k].node != parent) return null;
+        if (builtin.mode == .debug) {
+            // What the walk vouches for, which directHit asks.
+            invariant.assert(instance_bridge.getNodeBase(element) == node, @src());
+            invariant.assert(node.node_type == NodeBase.ELEMENT_NODE and node.is_connected and node.documentInstance() == p.document and node.documentIsLive(), @src());
+            var slotted = false;
+            const flat = flatParent(node, &slotted);
+            invariant.assert(flat == .element and flat.element == parent, @src());
+        }
+        const counts = p.counts orelse return null;
+        const dom_version = counts.version.tree;
+        if (dom_version != p.dom_version or p.engine.styleTreeVersionFrom(dom_version) != p.key.tree_version or
+            preparedGeneration(p) != p.key.generation or p.engine.slotVersion() != p.key.slot_version) return null;
+        return readerCachedReadAt(self, p, element, node, k);
+    }
+
     /// `walkStyle`'s pointer read, when it applies: a prepared reader whose
     /// inputs still hold - the DOM tree version, the style tree version, the
     /// generation and the slot version `readerInputs` compares, read from
@@ -3035,6 +3083,11 @@ fn readerCachedRead(r: *const TreeStyleReader, prepared: *const Prepared, elemen
         .root, .none => return null,
     };
     const k = r.indexOf(parent) orelse return null;
+    return readerCachedReadAt(r, prepared, element, node, k);
+}
+
+/// `readerCachedRead` below lineage entry `k`, the element's flat parent's.
+fn readerCachedReadAt(r: *const TreeStyleReader, prepared: *const Prepared, element: *runtime.Instance, node: *NodeBase, k: usize) ?ReaderHit {
     if (!r.reusable(k)) return null;
     const above = r.lineage.items[k];
     // The loop's `must_resolve`, for its one entry: a volatile parent, no
