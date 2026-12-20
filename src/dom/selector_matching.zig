@@ -91,14 +91,18 @@ pub fn querySelector(scope: *runtime.Instance, selectors: []const u8) Error!?*ru
     var parsed = try Selectors.get(call.caches(), scope.ctx.getAllocator(), selectors);
     defer parsed.deinit();
     const list = parsed.list();
+    const plan = parsed.plan();
     var nth_cache = NthIndexCache{ .allocator = scope.ctx.getAllocator() };
     defer nth_cache.deinit();
     matcher.nth_cache = &nth_cache;
-    var operands: AttributeOperands = .{ .scope = runtime.BrowserScope.ofInstance(scope) };
-    matcher.attribute_operands = &operands;
-    QueryHas.begin(&matcher, list);
+    var operands: AttributeOperands = .{ .scope = undefined };
+    if (plan.attribute_operands) {
+        operands.scope = runtime.BrowserScope.ofInstance(scope);
+        matcher.attribute_operands = &operands;
+    }
+    QueryHas.begin(&matcher, plan.keeps_has);
     defer QueryHas.end(&matcher);
-    const fast = FastPath.of(list);
+    const fast = plan.fast;
     var first: ?*NodeBase = null;
     const Sink = struct {
         fn take(out: *?*NodeBase, node: *NodeBase) error{OutOfMemory}!bool {
@@ -125,14 +129,18 @@ pub fn querySelectorAll(allocator: std.mem.Allocator, scope: *runtime.Instance, 
     var parsed = try Selectors.get(call.caches(), scope.ctx.getAllocator(), selectors);
     defer parsed.deinit();
     const list = parsed.list();
+    const plan = parsed.plan();
     var nth_cache = NthIndexCache{ .allocator = allocator };
     defer nth_cache.deinit();
     matcher.nth_cache = &nth_cache;
-    var operands: AttributeOperands = .{ .scope = runtime.BrowserScope.ofInstance(scope) };
-    matcher.attribute_operands = &operands;
-    QueryHas.begin(&matcher, list);
+    var operands: AttributeOperands = .{ .scope = undefined };
+    if (plan.attribute_operands) {
+        operands.scope = runtime.BrowserScope.ofInstance(scope);
+        matcher.attribute_operands = &operands;
+    }
+    QueryHas.begin(&matcher, plan.keeps_has);
     defer QueryHas.end(&matcher);
-    const fast = FastPath.of(list);
+    const fast = plan.fast;
     const Sink = struct {
         list: *std.ArrayList(*NodeBase),
         allocator: std.mem.Allocator,
@@ -178,9 +186,13 @@ pub fn closest(element: *runtime.Instance, selectors: []const u8) Error!?*runtim
     var parsed = try Selectors.get(call.caches(), element.ctx.getAllocator(), selectors);
     defer parsed.deinit();
     const list = parsed.list();
-    var operands: AttributeOperands = .{ .scope = runtime.BrowserScope.ofInstance(element) };
-    matcher.attribute_operands = &operands;
-    QueryHas.begin(&matcher, list);
+    const plan = parsed.plan();
+    var operands: AttributeOperands = .{ .scope = undefined };
+    if (plan.attribute_operands) {
+        operands.scope = runtime.BrowserScope.ofInstance(element);
+        matcher.attribute_operands = &operands;
+    }
+    QueryHas.begin(&matcher, plan.keeps_has);
     defer QueryHas.end(&matcher);
     // Steps 3-4: "this's inclusive ancestors that are elements, in reverse
     // tree order".
@@ -238,30 +250,47 @@ fn nodeDocumentOf(node: *NodeBase, instance: *runtime.Instance) ?*runtime.Instan
 /// the text alone), or, when the document keeps none (none at all, or one
 /// whose teardown began), a parse of this call's own. Parse errors are DOM's
 /// SyntaxError either way, and are never kept.
-const Selectors = struct {
-    kept: ?*const SelectorList = null,
-    own: SelectorList = undefined,
+const Selectors = union(enum) {
+    kept: *const selector.cache.SelectorQueryCache.Entry,
+    own: struct { list: SelectorList, plan: QueryPlan },
 
     fn get(caches: ?*tree_ordered_map.QueryCaches, allocator: std.mem.Allocator, text: []const u8) Error!Selectors {
         if (caches) |kept_by| {
-            const kept = kept_by.selectors.getOrParse(text) catch |err| return switch (err) {
+            const kept = kept_by.selectors.getOrParseEntry(text) catch |err| return switch (err) {
                 error.OutOfMemory => error.OutOfMemory,
                 else => error.SyntaxError,
             };
             return .{ .kept = kept };
         }
-        return .{ .own = try parse(allocator, text) };
+        const own = try parse(allocator, text);
+        // The plan points into the list's own heap blocks, which stay put
+        // as the list is moved.
+        return .{ .own = .{ .list = own, .plan = QueryPlan.of(&own, text) } };
     }
 
     /// Borrowed until `deinit`; a kept one until the document's cache next
     /// takes a text it does not keep (no query starts while this one runs:
     /// matching runs no script).
     fn list(self: *const Selectors) *const SelectorList {
-        return self.kept orelse &self.own;
+        return switch (self.*) {
+            .kept => |entry| &entry.list,
+            .own => |*own| &own.list,
+        };
+    }
+
+    /// How the query uses `list`: decided once per parse (QueryPlan).
+    fn plan(self: *const Selectors) QueryPlan {
+        return switch (self.*) {
+            .kept => |entry| entry.plan,
+            .own => |own| own.plan,
+        };
     }
 
     fn deinit(self: *Selectors) void {
-        if (self.kept == null) self.own.deinit();
+        switch (self.*) {
+            .kept => {},
+            .own => |*own| own.list.deinit(),
+        }
     }
 };
 
@@ -298,9 +327,10 @@ const Selectors = struct {
 /// Caching", Algorithmica 1988) the insert is bought at once.
 const QueryHas = struct {
     /// Give `matcher` its document's table for the query when its list
-    /// needs one (SelectorList.keepsHasResults); `end` ends it.
-    fn begin(matcher: *Matcher, list: *const SelectorList) void {
-        if (!list.keepsHasResults()) return;
+    /// needs one (QueryPlan.keeps_has: SelectorList.keepsHasResults, decided
+    /// at the parse); `end` ends it.
+    fn begin(matcher: *Matcher, keeps_has: bool) void {
+        if (!keeps_has) return;
         // No document state or no memory: the query walks every argument.
         const cache = @import("tree_ordered_map.zig").queryHasResults(matcher.document orelse return) orelse return;
         cache.beginQuery();
@@ -2927,60 +2957,12 @@ fn isAsciiWhitespace(c: u8) bool {
     return c == ' ' or c == '\t' or c == '\n' or c == '\r' or c == 0x0C;
 }
 
-/// How querySelector tests each candidate: a selector of exactly one simple
-/// selector directly (a type selector in any namespace, a class, an ID, an
-/// attribute selector, or `*`); a one-selector list through a filter on its
-/// subject's first simple selector, then the full matcher; anything else
-/// through the full matcher.
-const FastPath = union(enum) {
-    none,
-    filtered: SubjectFilter,
-    all,
-    tag: SubjectFilter.Tag,
-    class: *const selector.ClassSelector,
-    id: []const u8,
-    attribute: *const AttributeSelector,
-
-    fn of(list: *const SelectorList) FastPath {
-        if (list.selectors.len != 1) return .none;
-        const complex = &list.selectors[0];
-        if (complex.is_relative) return .none;
-        const compound = &complex.compound;
-        if (complex.combinators.len == 0 and compound.simple_selectors.len == 1 and !compound.active_hover_quirk) {
-            const first = &compound.simple_selectors[0];
-            switch (first.*) {
-                .Universal => |universal| if (universal.namespace == .any) return .all,
-                .Type => |t| if (t.namespace == .any) return .{ .tag = .{ .name = t.tag_name, .lower_name = t.lower_name } },
-                .Class => |*c| return .{ .class = c },
-                .Id => |id| return .{ .id = id.id },
-                .Attribute => |*attribute| return .{ .attribute = attribute },
-                else => {},
-            }
-        }
-        return if (SubjectFilter.of(compound)) |filter| .{ .filtered = filter } else .none;
-    }
-};
-
-/// The first simple selector of a subject compound, when it is one an
-/// element can be rejected by cheaply.
-const SubjectFilter = union(enum) {
-    tag: Tag,
-    class: *const selector.ClassSelector,
-    id: []const u8,
-
-    const Tag = struct { name: []const u8, lower_name: []const u8 };
-
-    fn of(compound: *const CompoundSelector) ?SubjectFilter {
-        if (compound.simple_selectors.len == 0) return null;
-        const first = &compound.simple_selectors[0];
-        return switch (first.*) {
-            .Type => |t| if (t.namespace == .any) .{ .tag = .{ .name = t.tag_name, .lower_name = t.lower_name } } else null,
-            .Class => |*c| .{ .class = c },
-            .Id => |id| .{ .id = id.id },
-            else => null,
-        };
-    }
-};
+/// How a DOM query tests a candidate, and the subject filter it uses:
+/// decided once per parse and kept with it (selector.cache.QueryPlan; lane
+/// match1, M3).
+const FastPath = selector.cache.FastPath;
+const SubjectFilter = selector.cache.SubjectFilter;
+const QueryPlan = selector.cache.QueryPlan;
 
 /// 13.2 :empty: no element child and no text (Selectors 3's "text nodes
 /// ... must be considered" content; comments and processing instructions

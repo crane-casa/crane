@@ -99,6 +99,8 @@ pub const SelectorQueryCache = struct {
         /// `hashOf(source)`: the table's key, kept so that a growth
         /// re-places the entries without hashing their texts again.
         hash: u32,
+        /// How a DOM query uses `list`, decided when it was kept.
+        plan: QueryPlan,
     };
 
     const Slot = struct {
@@ -144,10 +146,15 @@ pub const SelectorQueryCache = struct {
     /// The kept parse of `source`, or `source` parsed now and kept. A parse
     /// error is returned and nothing is kept.
     pub fn getOrParse(self: *SelectorQueryCache, source: []const u8) parser.ParserError!*const SelectorList {
+        return &(try self.getOrParseEntry(source)).list;
+    }
+
+    /// `getOrParse`, with the entry's plan: borrowed as long as its list.
+    pub fn getOrParseEntry(self: *SelectorQueryCache, source: []const u8) parser.ParserError!*const Entry {
         // The text the last call asked: its length, then its bytes.
         if (self.recent) |entry| if (entry.source.len == source.len and std.mem.eql(u8, entry.source, source)) {
             self.tally("recent_hits");
-            return &entry.list;
+            return entry;
         };
         // One hash, which a miss's insert reuses.
         const hash = hashOf(source);
@@ -155,19 +162,21 @@ pub const SelectorQueryCache = struct {
         if (self.find(source, hash)) |entry| {
             self.tally("hits");
             self.recent = entry;
-            return &entry.list;
+            return entry;
         }
         self.tally("misses");
         const entry = try self.allocator.create(Entry);
         errdefer self.allocator.destroy(entry);
         const owned = try self.allocator.dupe(u8, source);
         errdefer self.allocator.free(owned);
-        entry.* = .{ .source = owned, .list = try parser.parseSelectorList(self.allocator, owned), .hash = hash };
+        entry.* = .{ .source = owned, .list = try parser.parseSelectorList(self.allocator, owned), .hash = hash, .plan = undefined };
         errdefer entry.list.deinit();
+        // The plan's pointers are into the list where it now lives.
+        entry.plan = QueryPlan.of(&entry.list, owned);
         if (self.len >= max_entries) self.evictFirst();
         try self.insert(entry);
         self.recent = entry;
-        return &entry.list;
+        return entry;
     }
 
     /// The entry whose text is `source` (hashed `hash`), or null.
@@ -326,6 +335,92 @@ pub const SelectorQueryCache = struct {
         h ^= h >> 29;
         h *%= k;
         return @truncate(h >> 32);
+    }
+};
+
+// ============================================================================
+// Query plan
+// ============================================================================
+
+/// What a DOM query needs to know of a parsed list before it tests any
+/// element, decided ONCE per parse and kept with it (lane match1, GitHub
+/// #649, M3): Blink's SelectorQuery makes the same in its constructor
+/// (core/css/selector_query.cc: selector_start_offsets_, use_slow_scan_,
+/// selector_id_), WebKit's SelectorDataList its m_matchType
+/// (dom/SelectorQuery.cpp). Each was worked out again on every call.
+pub const QueryPlan = struct {
+    /// How each candidate is tested.
+    fast: FastPath,
+    /// Whether the query keeps the :has() results it computes
+    /// (SelectorList.keepsHasResults).
+    keeps_has: bool,
+    /// Whether the list can hold an attribute selector, whose operands a
+    /// query looks up once (dom.selector_matching's AttributeOperands): any
+    /// attribute selector is written with a `[` (Selectors 4 6.1), so a text
+    /// without one has none, and a query skips them.
+    attribute_operands: bool,
+
+    pub fn of(list: *const SelectorList, source: []const u8) QueryPlan {
+        return .{
+            .fast = FastPath.of(list),
+            .keeps_has = list.keepsHasResults(),
+            .attribute_operands = std.mem.indexOfScalar(u8, source, '[') != null,
+        };
+    }
+};
+
+/// How querySelector tests each candidate: a selector of exactly one simple
+/// selector directly (a type selector in any namespace, a class, an ID, an
+/// attribute selector, or `*`); a one-selector list through a filter on its
+/// subject's first simple selector, then the full matcher; anything else
+/// through the full matcher.
+pub const FastPath = union(enum) {
+    none,
+    filtered: SubjectFilter,
+    all,
+    tag: SubjectFilter.Tag,
+    class: *const parser.ClassSelector,
+    id: []const u8,
+    attribute: *const parser.AttributeSelector,
+
+    pub fn of(list: *const SelectorList) FastPath {
+        if (list.selectors.len != 1) return .none;
+        const complex = &list.selectors[0];
+        if (complex.is_relative) return .none;
+        const compound = &complex.compound;
+        if (complex.combinators.len == 0 and compound.simple_selectors.len == 1 and !compound.active_hover_quirk) {
+            const first = &compound.simple_selectors[0];
+            switch (first.*) {
+                .Universal => |universal| if (universal.namespace == .any) return .all,
+                .Type => |t| if (t.namespace == .any) return .{ .tag = .{ .name = t.tag_name, .lower_name = t.lower_name } },
+                .Class => |*c| return .{ .class = c },
+                .Id => |id| return .{ .id = id.id },
+                .Attribute => |*attribute| return .{ .attribute = attribute },
+                else => {},
+            }
+        }
+        return if (SubjectFilter.of(compound)) |filter| .{ .filtered = filter } else .none;
+    }
+};
+
+/// The first simple selector of a subject compound, when it is one an
+/// element can be rejected by cheaply.
+pub const SubjectFilter = union(enum) {
+    tag: Tag,
+    class: *const parser.ClassSelector,
+    id: []const u8,
+
+    pub const Tag = struct { name: []const u8, lower_name: []const u8 };
+
+    pub fn of(compound: *const parser.CompoundSelector) ?SubjectFilter {
+        if (compound.simple_selectors.len == 0) return null;
+        const first = &compound.simple_selectors[0];
+        return switch (first.*) {
+            .Type => |t| if (t.namespace == .any) .{ .tag = .{ .name = t.tag_name, .lower_name = t.lower_name } } else null,
+            .Class => |*c| .{ .class = c },
+            .Id => |id| .{ .id = id.id },
+            else => null,
+        };
     }
 };
 
