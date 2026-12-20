@@ -38,7 +38,42 @@ const linux = std.os.linux;
 /// Whether this host's runner counts through these counters at all.
 pub const supported = builtin.os.tag == .linux;
 
-pub const Kind = enum { instructions, cycles };
+/// What a counter counts (#692: six hardware counters, none multiplexed, and
+/// the OS's waiting counters beside them):
+/// - instructions, cycles: the whole launch's, and the main thread's apart;
+/// - branch_misses, l1d_misses: mispredicted branches and level-1 data cache
+///   read misses (`perf stat`'s branch-misses and L1-dcache-load-misses) -
+///   what a change that runs fewer, slower instructions costs;
+/// - task_clock: the time the launch's threads were on a CPU (ns), a
+///   software clock (no hardware counter; exact where CPU time moves in
+///   10 ms ticks);
+/// - context_switches: how often its threads left a CPU, waiting or
+///   preempted - a kernel-side event, so counted only where the host lets
+///   this user count the kernel (kernel.perf_event_paranoid 1 or less); at 2
+///   the runner reads each thread's /proc counts instead (proc.zig).
+pub const Kind = enum {
+    instructions,
+    cycles,
+    branch_misses,
+    l1d_misses,
+    task_clock,
+    context_switches,
+
+    /// A hardware counter: one of the PMU's registers, which the kernel
+    /// multiplexes when more are asked for than it has.
+    pub fn hardware(k: Kind) bool {
+        return switch (k) {
+            .instructions, .cycles, .branch_misses, .l1d_misses => true,
+            .task_clock, .context_switches => false,
+        };
+    }
+};
+
+/// PERF_TYPE_HW_CACHE's config: the cache, the operation and the result, a
+/// byte each (<linux/perf_event.h>).
+pub fn cacheConfig(cache: linux.PERF.COUNT.HW.CACHE, op: linux.PERF.COUNT.HW.CACHE.OP, result: linux.PERF.COUNT.HW.CACHE.RESULT) u64 {
+    return @as(u64, @backingInt(cache)) | (@as(u64, @backingInt(op)) << 8) | (@as(u64, @backingInt(result)) << 16);
+}
 
 /// read_format: the count, then the time the counter was enabled and the
 /// time it was on the PMU (<linux/perf_event.h> PERF_FORMAT_TOTAL_TIME_*):
@@ -46,20 +81,43 @@ pub const Kind = enum { instructions, cycles };
 const format_total_time_enabled: u64 = 1 << 0;
 const format_total_time_running: u64 = 1 << 1;
 
-/// The attributes of one counter: a hardware event, user space only, on any
-/// CPU, enabled from the moment it is opened; `inherit` copies it into every
+/// The attributes of one counter: a hardware or software event (`Kind`),
+/// user space only but for a context switch, on any CPU, enabled from the
+/// moment it is opened; `inherit` copies it into every
 /// thread and process the counted thread creates from then on.
 pub fn attrFor(kind: Kind, inherit: bool) linux.perf_event_attr {
     var attr: linux.perf_event_attr = .{};
-    attr.type = .HARDWARE;
-    attr.config = @backingInt(switch (kind) {
-        .instructions => linux.PERF.COUNT.HW.INSTRUCTIONS,
-        .cycles => linux.PERF.COUNT.HW.CPU_CYCLES,
-    });
+    switch (kind) {
+        .instructions, .cycles, .branch_misses => {
+            attr.type = .HARDWARE;
+            attr.config = @backingInt(switch (kind) {
+                .instructions => linux.PERF.COUNT.HW.INSTRUCTIONS,
+                .cycles => linux.PERF.COUNT.HW.CPU_CYCLES,
+                .branch_misses => linux.PERF.COUNT.HW.BRANCH_MISSES,
+                else => unreachable,
+            });
+        },
+        .l1d_misses => {
+            attr.type = .HW_CACHE;
+            attr.config = cacheConfig(.L1D, .READ, .MISS);
+        },
+        .task_clock, .context_switches => {
+            attr.type = .SOFTWARE;
+            attr.config = @backingInt(switch (kind) {
+                .task_clock => linux.PERF.COUNT.SW.TASK_CLOCK,
+                .context_switches => linux.PERF.COUNT.SW.CONTEXT_SWITCHES,
+                else => unreachable,
+            });
+        },
+    }
     attr.read_format = format_total_time_enabled | format_total_time_running;
     attr.flags.disabled = false;
     attr.flags.inherit = inherit;
-    attr.flags.exclude_kernel = true;
+    // User space only, what kernel.perf_event_paranoid = 2 allows - except a
+    // context switch, which the kernel records in its own mode: excluding
+    // the kernel would count none (`perf stat -e cs:u` reads 0), so it asks
+    // for the kernel and is refused where the host does not allow that.
+    attr.flags.exclude_kernel = kind != .context_switches;
     attr.flags.exclude_hv = true;
     return attr;
 }
@@ -129,11 +187,21 @@ pub const Counter = struct {
 };
 
 /// One launch's counters: opened by `spawn`, read at each mark, closed by
-/// `finish` after the launch's processes ended.
+/// `finish` after the launch's processes ended. The inherited ones count
+/// every process and thread of the engine; `main_*` its main thread alone.
+/// Six hardware counters in all (four inherited, two on the main thread),
+/// which the main thread carries at once: as many as the servers' cores
+/// have registers (AMD Zen 5: six), so none is multiplexed - each reading's
+/// running time over its enabled time says so (`LaunchCounts.hw_running_ns`).
 pub const Launch = struct {
     instructions: ?Counter = null,
     cycles: ?Counter = null,
+    branch_misses: ?Counter = null,
+    l1d_misses: ?Counter = null,
+    task_clock: ?Counter = null,
+    context_switches: ?Counter = null,
     main_instructions: ?Counter = null,
+    main_cycles: ?Counter = null,
     /// Why the counters are absent, when the host refused them.
     open_error: ?OpenError = null,
     /// The launcher thread, waiting for `finish`; and the end of the pipe
@@ -141,13 +209,28 @@ pub const Launch = struct {
     thread: ?std.Thread = null,
     release_fd: linux.fd_t = -1,
 
+    const fields = .{ "instructions", "cycles", "branch_misses", "l1d_misses", "task_clock", "context_switches", "main_instructions", "main_cycles" };
+    /// The hardware counters, whose enabled and running times are summed.
+    const hardware_fields = .{ "instructions", "cycles", "branch_misses", "l1d_misses", "main_instructions", "main_cycles" };
+
     /// What the counters read now.
     pub fn counts(self: *const Launch) proc.LaunchCounts {
-        return .{
+        var out: proc.LaunchCounts = .{
             .instructions = estimateOf(self.instructions),
             .cycles = estimateOf(self.cycles),
             .main_instructions = estimateOf(self.main_instructions),
+            .main_cycles = estimateOf(self.main_cycles),
+            .branch_misses = estimateOf(self.branch_misses),
+            .l1d_misses = estimateOf(self.l1d_misses),
+            .task_clock_ns = estimateOf(self.task_clock),
+            .context_switches = estimateOf(self.context_switches),
+            .has_context_switches = self.context_switches != null,
         };
+        inline for (hardware_fields) |field| if (@field(self, field)) |c| if (c.read()) |v| {
+            out.hw_enabled_ns += v.enabled_ns;
+            out.hw_running_ns += v.running_ns;
+        };
+        return out;
     }
 
     fn estimateOf(c: ?Counter) u64 {
@@ -176,7 +259,7 @@ pub const Launch = struct {
         }
         if (self.thread) |t| t.join();
         self.thread = null;
-        inline for (.{ "instructions", "cycles", "main_instructions" }) |field| {
+        inline for (fields) |field| {
             if (@field(self, field)) |c| c.close();
             @field(self, field) = null;
         }
@@ -221,6 +304,7 @@ pub fn spawn(launch: *Launch, io: Io, options: std.process.SpawnOptions) std.pro
     // exec, before any page could send a mark.
     if (launch.instructions != null) if (child.id) |pid| {
         launch.main_instructions = Counter.open(.instructions, pid, false) catch null;
+        launch.main_cycles = Counter.open(.cycles, pid, false) catch null;
     };
     return child;
 }
@@ -251,6 +335,11 @@ fn launcher(job: *Job) void {
     if (Counter.open(.instructions, 0, true)) |c| {
         launch.instructions = c;
         launch.cycles = Counter.open(.cycles, 0, true) catch null;
+        launch.branch_misses = Counter.open(.branch_misses, 0, true) catch null;
+        launch.l1d_misses = Counter.open(.l1d_misses, 0, true) catch null;
+        launch.task_clock = Counter.open(.task_clock, 0, true) catch null;
+        // Refused at kernel.perf_event_paranoid 2: /proc's counts stand in.
+        launch.context_switches = Counter.open(.context_switches, 0, true) catch null;
     } else |err| {
         launch.open_error = err;
     }
@@ -296,6 +385,35 @@ test "a counter's attributes: a hardware count of user-space instructions or cyc
     try testing.expectEqual(@as(u64, @backingInt(linux.PERF.COUNT.HW.CPU_CYCLES)), cyc.config);
     try testing.expect(!cyc.flags.inherit);
     try testing.expectEqual(@as(u32, @sizeOf(linux.perf_event_attr)), cyc.size);
+}
+
+test "the six hardware counters and the waiting counters: their types and configs, and which ask for the kernel (#692)" {
+    const bm = attrFor(.branch_misses, true);
+    try testing.expectEqual(linux.PERF.TYPE.HARDWARE, bm.type);
+    try testing.expectEqual(@as(u64, @backingInt(linux.PERF.COUNT.HW.BRANCH_MISSES)), bm.config);
+    try testing.expect(bm.flags.exclude_kernel);
+    const l1 = attrFor(.l1d_misses, true);
+    try testing.expectEqual(linux.PERF.TYPE.HW_CACHE, l1.type);
+    // L1D (0) | READ (0) << 8 | MISS (1) << 16: perf's L1-dcache-load-misses.
+    try testing.expectEqual(@as(u64, 0x10000), l1.config);
+    const tc = attrFor(.task_clock, true);
+    try testing.expectEqual(linux.PERF.TYPE.SOFTWARE, tc.type);
+    try testing.expectEqual(@as(u64, @backingInt(linux.PERF.COUNT.SW.TASK_CLOCK)), tc.config);
+    try testing.expect(tc.flags.exclude_kernel);
+    // A context switch is the kernel's own event: excluding the kernel
+    // counts none.
+    const cs = attrFor(.context_switches, true);
+    try testing.expectEqual(linux.PERF.TYPE.SOFTWARE, cs.type);
+    try testing.expectEqual(@as(u64, @backingInt(linux.PERF.COUNT.SW.CONTEXT_SWITCHES)), cs.config);
+    try testing.expect(!cs.flags.exclude_kernel);
+    // Six hardware counters in all: the four inherited and the main thread's
+    // two (`Launch.hardware_fields`).
+    var n: usize = 0;
+    inline for (@typeInfo(Kind).@"enum".field_names) |name| {
+        if (@field(Kind, name).hardware()) n += 1;
+    }
+    try testing.expectEqual(@as(usize, 4), n);
+    try testing.expectEqual(@as(usize, 6), Launch.hardware_fields.len);
 }
 
 test "a multiplexed count is scaled by its enabled over running time; a count that ran throughout is itself" {
@@ -366,6 +484,14 @@ test "a counted spawn counts the engine from its first instruction with every pr
     // The outer shell's main thread did a small part of it.
     try testing.expect(n.main_instructions > 0);
     try testing.expect(n.main_instructions * 4 < n.instructions);
+    // #692: its cycles too, the branch and cache misses, the time on a CPU.
+    try testing.expect(n.main_cycles > 0);
+    try testing.expect(n.branch_misses > 0);
+    try testing.expect(n.l1d_misses > 0);
+    try testing.expect(n.task_clock_ns > 0);
+    try testing.expect(n.hw_enabled_ns > 0);
+    // Whether the PMU multiplexed them on this host: said, never assumed.
+    if (n.hw_running_ns < n.hw_enabled_ns) std.debug.print("perf_event_linux: this host multiplexed the six hardware counters: running {d} of {d} ns\n", .{ n.hw_running_ns, n.hw_enabled_ns });
 }
 
 test "a counted spawn of a program that does not exist fails as std.process.spawn does, and leaves nothing open" {
