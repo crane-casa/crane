@@ -2878,18 +2878,11 @@ fn convertValueAs(
                 }
             }
 
-            // Get property name
-            const field_name_str = v8.v8_String_NewFromUtf8(
-                isolate,
-                field.name.ptr,
-                @intCast(field.name.len),
-            );
-            defer if (field_name_str) |n| v8.v8_String_Dispose(n);
-
-            // Get property value from object - or, for an undefined or null
-            // dictionary, undefined (a Global of our own, as Get's is).
+            // Step 4.1.4.1: jsMemberValue = ? Get(jsDict, key) - or, for an
+            // undefined or null dictionary, undefined (a Global of our own,
+            // as Get's is).
             const field_v8_opt = if (object) |o|
-                v8.v8_Object_Get(o, context, @ptrCast(field_name_str))
+                v8.v8_Object_GetMember(isolate, o, context, field.name.ptr, @intCast(field.name.len))
             else
                 v8.v8_Undefined(isolate);
 

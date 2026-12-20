@@ -154,6 +154,14 @@ pub fn create(requested: Creation) !*runtime.Instance {
     return createInternal(options, state, .appropriate);
 }
 
+/// node650 (GitHub #650): the known HTML element `local_name` names when an
+/// HTML document's createElement may take it as it is - no lowering, no
+/// custom element lookup - or null for every name DOM's full steps must see.
+pub fn knownHtmlTag(local_name: []const u8) ?u16 {
+    _ = local_name;
+    return null;
+}
+
 pub const Interface = enum { appropriate, autonomous, unknown };
 
 /// DOM create-an-element-internal steps 1–4. No script-visible setters run.

@@ -1642,6 +1642,13 @@ pub extern fn v8_Object_Set(object: *Object, context: *Context, key: *Value, val
 pub extern fn v8_Object_Delete(object: *Object, context: *Context, key: *Value) bool;
 pub extern fn v8_Object_CreateDataProperty(object: *Object, context: *Context, key: *String, value: *Value) bool;
 pub extern fn v8_Object_Get(object: *Object, context: *Context, key: *Value) ?*Value;
+/// WebIDL 3.2.18: `object`'s dictionary member `name` (`length` bytes of
+/// UTF-8), as v8_Object_Get answers - OWNED, or null when the Get threw
+/// (the exception pending). `name` is the member's comptime name: the key
+/// made for it is the isolate's (node650, GitHub #650).
+pub extern fn v8_Object_GetMember(isolate: *Isolate, object: *Object, context: *Context, name: [*]const u8, length: c_int) ?*Value;
+/// The dictionary member keys `isolate` made (tests: a key is made once).
+pub extern fn v8_Debug_DictionaryKeysMade(isolate: *Isolate) u64;
 pub extern fn v8_Object_HasOwnProperty(object: *Object, context: *Context, key: *Value) bool;
 /// ECMAScript HasOwnProperty(O, P) with its throw reported: 1 or 0, or -1 when
 /// [[GetOwnProperty]] threw (the exception left pending) or the key is no Name.

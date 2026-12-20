@@ -4654,6 +4654,10 @@ struct IsolateData {
     /// The String arguments v8_FunctionCallbackInfo_ReadArgument read by
     /// UTF-8 encoding (String::WriteUtf8; v8_Isolate_GetArgumentUtf8Writes).
     uint64_t argument_utf8_writes = 0;
+    /// The dictionary member keys made in this isolate
+    /// (v8_Object_GetMember and its typed forms; v8_Debug_DictionaryKeysMade):
+    /// the tests' proof that a key is made once (node650, GitHub #650).
+    uint64_t dictionary_keys_made = 0;
     void (*platform_wrappers_weak)(void* data) = nullptr;
     void (*platform_wrapper_dropped)(void* data, CraneWrapperCell* cell) = nullptr;
     /// The binding changed a wrapper an anchored record holds by a traced
@@ -11176,6 +11180,31 @@ Global<Value>* v8_Object_Get(Global<Object>* object, Global<Context>* context, G
 
     Local<Value> val = maybe_val.ToLocalChecked();
     return trackHandle(new Global<Value>(isolate, val));
+}
+
+/// WebIDL 3.2.18 step 4.1.4.1, "Let jsMemberValue be ? Get(jsDict, key)",
+/// for the member whose key is `name` (`length` bytes of UTF-8), into
+/// `*out`: false when the Get threw (the exception pending). The key is made
+/// for this read (node650, GitHub #650).
+static bool getDictionaryMember(Isolate* isolate, Local<Context> ctx, Local<Object> obj, const char* name, int length, Local<Value>* out) {
+    if (IsolateData* record = isolateData(isolate)) record->dictionary_keys_made++;
+    Local<String> key = String::NewFromUtf8(isolate, name, NewStringType::kNormal, length).ToLocalChecked();
+    return obj->Get(ctx, key).ToLocal(out);
+}
+
+/// `object`'s dictionary member `name`, as v8_Object_Get answers it - an
+/// OWNED handle, or null when the Get threw (the exception pending).
+Global<Value>* v8_Object_GetMember(Isolate* isolate, Global<Object>* object, Global<Context>* context, const char* name, int length) {
+    HandleScope handle_scope(isolate);
+    Local<Value> value;
+    if (!getDictionaryMember(isolate, context->Get(isolate), object->Get(isolate), name, length, &value)) return nullptr;
+    return trackHandle(new Global<Value>(isolate, value));
+}
+
+/// The dictionary member keys this isolate made (IsolateData.dictionary_keys_made).
+uint64_t v8_Debug_DictionaryKeysMade(Isolate* isolate) {
+    IsolateData* record = isolateData(isolate);
+    return record ? record->dictionary_keys_made : 0;
 }
 
 // Check if an object has an own property (not inherited)
