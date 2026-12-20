@@ -145,6 +145,15 @@ pub const FragmentOptions = struct {
     inert_document: bool = false,
 };
 
+/// The shortest input whose parse takes its tree nodes from an arena
+/// (TreeBuilder.useNodeArena). The arena's first block is one larger
+/// allocation: for an empty insertAdjacentHTML it cost about 1.5 k
+/// instructions more than the few small node allocations it replaced
+/// (19.0 k against 18.2 k at the cost pin, Linux two-point; lane parse1),
+/// while a 100-item list's parse saves far more. Below this many bytes a
+/// parse makes only a handful of nodes.
+const node_arena_min_input = 512;
+
 /// Namespace enumeration matching the parser's namespace
 pub const Namespace = enum {
     html,
@@ -195,6 +204,9 @@ pub fn parseHTML(
     // Step 2: Create tree builder
     var tree_builder = TreeBuilder.init(allocator, &tokenizer) catch return error.OutOfMemory;
     defer tree_builder.deinit();
+    // The tree lives as long as the builder: its nodes from one arena - for
+    // an input long enough to pay for the arena's first block.
+    if (html.len >= node_arena_min_input) tree_builder.useNodeArena();
 
     // Configure tree builder
     tree_builder.scripting_enabled = options.scripting_enabled;
@@ -479,6 +491,9 @@ pub fn parseFragmentWith(
     // Step 2: Create tree builder for fragment parsing
     var tree_builder = TreeBuilder.init(allocator, &tokenizer) catch return error.OutOfMemory;
     defer tree_builder.deinit();
+    // The tree lives as long as the builder: its nodes from one arena - for
+    // an input long enough to pay for the arena's first block.
+    if (html.len >= node_arena_min_input) tree_builder.useNodeArena();
     // Step 8: "Create a new HTML parser whose allow declarative shadow roots
     // is allowDeclarativeShadowRoots".
     tree_builder.allow_declarative_shadow_roots = options.allow_declarative_shadow_roots;
@@ -584,25 +599,31 @@ pub const FragmentCase = struct {
         context_document: ?*runtime.Instance,
     ) ParseError!FragmentCase {
         const ctx_allocator = if (context_element) |elem| elem.ctx.allocator else allocator;
-        // The context element's local name and namespace. Its HTML-specific
-        // steps below - the tokenizer state, the insertion mode - are for an
-        // element in the HTML namespace; a foreign context (innerHTML on an
-        // svg element) is the parser's adjusted current node instead.
-        var local_name: ?runtime.DOMString = null;
-        defer if (local_name) |*name| name.deinit(ctx_allocator);
-        var namespace: ?runtime.DOMString = null;
-        defer if (namespace) |*name| name.deinit(ctx_allocator);
+        // The context element's local name and namespace, borrowed from the
+        // names "create an element" gave it (dom.node_creation.elementNames:
+        // no IDL getter, no string made - lane parse1, the fixed cost of an
+        // insertAdjacentHTML). Its HTML-specific steps below - the tokenizer
+        // state, the insertion mode - are for an element in the HTML
+        // namespace; a foreign context (innerHTML on an svg element) is the
+        // parser's adjusted current node instead.
+        var local_name_slice: ?[]const u8 = null;
+        var namespace_slice: ?[]const u8 = null;
         var encoding_owned: ?runtime.DOMString = null;
         defer if (encoding_owned) |*value| value.deinit(ctx_allocator);
         var context_namespace: ParserNamespace = .html;
         if (context_element) |elem| {
-            local_name = interfaces.Element.get_localName(elem) catch return error.InvalidStateError;
-            namespace = interfaces.Element.get_namespaceURI(elem) catch return error.InvalidStateError;
-            encoding_owned = interfaces.Element.call_getAttribute(elem, runtime.DOMString.initInterned("encoding")) catch return error.InvalidStateError;
-            if (namespace) |ns| {
-                if (std.mem.eql(u8, ns.asSlice(), "http://www.w3.org/2000/svg")) context_namespace = .svg;
-                if (std.mem.eql(u8, ns.asSlice(), "http://www.w3.org/1998/Math/MathML")) context_namespace = .mathml;
+            const names = dom.node_creation.elementNames(elem) orelse return error.InvalidStateError;
+            local_name_slice = names.local_name;
+            namespace_slice = names.namespace;
+            if (namespace_slice) |ns| {
+                if (std.mem.eql(u8, ns, "http://www.w3.org/2000/svg")) context_namespace = .svg;
+                if (std.mem.eql(u8, ns, "http://www.w3.org/1998/Math/MathML")) context_namespace = .mathml;
             }
+            // The encoding attribute matters only to a MathML annotation-xml
+            // context (an HTML integration point when it is text/html or
+            // application/xhtml+xml): read it there alone.
+            if (context_namespace == .mathml and std.mem.eql(u8, names.local_name, "annotation-xml"))
+                encoding_owned = interfaces.Element.call_getAttribute(elem, runtime.DOMString.initInterned("encoding")) catch return error.InvalidStateError;
         }
         // A context element in any other namespace (null included) is no
         // HTML element, so none of the steps keyed on HTML element names
@@ -618,12 +639,16 @@ pub const FragmentCase = struct {
         // (domparsing/createContextualFragment.html, "<html> in a different
         // namespace shouldn't be special").
         const unknown_namespace = context_element != null and context_namespace == .html and
-            !(if (namespace) |ns| std.mem.eql(u8, ns.asSlice(), "http://www.w3.org/1999/xhtml") else false);
-        const context_tag: ?[]const u8 = if (local_name) |name| (if (unknown_namespace) "" else name.asSlice()) else null;
+            !(if (namespace_slice) |ns| std.mem.eql(u8, ns, "http://www.w3.org/1999/xhtml") else false);
+        const context_tag: ?[]const u8 = if (local_name_slice) |name| (if (unknown_namespace) "" else name) else null;
         const context_encoding: ?[]const u8 = if (encoding_owned) |value| value.asSlice() else null;
 
         // Steps 12-13: a root html element, appended to the document.
-        const root = TreeNode.initElement(allocator, "html", .html) catch return error.OutOfMemory;
+        // The root and the stand-ins below come from the builder's node
+        // arena when it has one: they live exactly as long as it (this
+        // FragmentCase ends before the builder does).
+        const node_allocator = tree_builder.nodeAllocator();
+        const root = TreeNode.initElement(node_allocator, "html", .html) catch return error.OutOfMemory;
         tree_builder.document.appendChild(root);
         var self: FragmentCase = .{ .allocator = allocator, .root = root };
         errdefer self.deinit(tree_builder);
@@ -637,7 +662,7 @@ pub const FragmentCase = struct {
         // tree builder asks it for foreign content, so it gets the context's
         // name, namespace and (for annotation-xml) encoding.
         if (context_tag) |tag| {
-            const node = TreeNode.initElement(allocator, tag, context_namespace) catch return error.OutOfMemory;
+            const node = TreeNode.initElement(node_allocator, tag, context_namespace) catch return error.OutOfMemory;
             self.context_node = node;
             if (context_encoding) |encoding| node.addAttribute("encoding", encoding, null) catch return error.OutOfMemory;
         }
@@ -689,7 +714,7 @@ pub const FragmentCase = struct {
         var ancestor = context_element;
         while (ancestor) |element| : (ancestor = interfaces.Node.get_parentElement(element) catch null) {
             if (element.stateAs(interfaces.HTMLFormElement.State) != null) {
-                const form = TreeNode.initElement(allocator, "form", .html) catch return error.OutOfMemory;
+                const form = TreeNode.initElement(node_allocator, "form", .html) catch return error.OutOfMemory;
                 self.form_context = form;
                 tree_builder.setFormElement(form);
                 break;

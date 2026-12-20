@@ -35,17 +35,35 @@ pub const AdoptedSheets = struct {
         self.records = .empty;
     }
 
-    /// The backing list is now `values` (CSSStyleSheet objects).
+    /// Whether the records are `values`' (CSSStyleSheet objects), in order:
+    /// the backing list changed nothing a style reads.
+    fn holds(self: *const AdoptedSheets, values: []const *runtime.Instance) bool {
+        var kept: usize = 0;
+        for (values) |value| {
+            const record = hooks.sheetRecordOf(value) orelse continue;
+            if (kept >= self.records.items.len or self.records.items[kept] != record) return false;
+            kept += 1;
+        }
+        return kept == self.records.items.len;
+    }
+
+    /// The backing list is now `values` (CSSStyleSheet objects). The list's
+    /// buffer is kept (GitHub #659: a set allocated a new one every time):
+    /// the new records are held first, after the old ones, so a sheet in
+    /// both never drops to no reference; then the old ones are let go and
+    /// the new moved down.
     fn replace(self: *AdoptedSheets, values: []const *runtime.Instance) void {
-        var next: std.ArrayList(*SheetRecord) = .empty;
-        next.ensureTotalCapacity(self.allocator, values.len) catch return;
+        const old_len = self.records.items.len;
+        self.records.ensureUnusedCapacity(self.allocator, values.len) catch return;
         for (values) |value| {
             const record = hooks.sheetRecordOf(value) orelse continue;
             record.ref();
-            next.appendAssumeCapacity(record);
+            self.records.appendAssumeCapacity(record);
         }
-        self.deinit();
-        self.records = next;
+        for (self.records.items[0..old_len]) |r| r.unref();
+        const new_len = self.records.items.len - old_len;
+        std.mem.copyForwards(*SheetRecord, self.records.items[0..new_len], self.records.items[old_len..]);
+        self.records.shrinkRetainingCapacity(new_len);
     }
 };
 
@@ -97,11 +115,22 @@ fn setIndexedValue(owner: *runtime.Instance, index: usize, value: *runtime.Insta
 /// sheets change.
 fn changed(owner: *runtime.Instance, values: []const *runtime.Instance) void {
     const adopted = hooks.adoptedSheetsOf(owner) orelse return;
+    // GitHub #659: the list it held, set again (the delete and set steps
+    // ran, and their checks): no sheet was removed, none added, none moved -
+    // the document's sheets are the ones they were, and no face of a sheet
+    // is disconnected (adoptedSheetsChanged disconnects only a sheet that
+    // left). Blink's CompareActiveStyleSheets answers kNoActiveSheetsChanged
+    // for it at the next update; this skips the update's rebuild as well.
+    if (adopted.holds(values)) {
+        if (inspector_probes.active()) inspector_probes.didModifyAdoptedStyleSheets(owner);
+        return;
+    }
     @import("font_loading.zig").adoptedSheetsChanged(owner, adopted.records.items, values);
     adopted.replace(values);
     // CDP's DOM agents (dom.inspector_probes; one load while none is
     // enabled): Blink's TreeScope::StyleSheetWasAdded / Removed ->
-    // probe::DidModifyAdoptedStyleSheets.
+    // probe::DidModifyAdoptedStyleSheets - which fire for a set of the list
+    // it held as well (above).
     if (inspector_probes.active()) inspector_probes.didModifyAdoptedStyleSheets(owner);
     const document = nodeDocumentOf(owner) orelse return;
     const e = hooks.engineOf(document) orelse return;

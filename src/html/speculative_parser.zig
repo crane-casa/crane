@@ -258,8 +258,8 @@ pub const Scanner = struct {
             var token = (try self.tokenizer.nextToken()) orelse return false;
             defer token.deinit();
             switch (token) {
-                .start_tag => |*tag| try self.startTag(tag, sink),
-                .end_tag => |*tag| try self.endTag(tag.getTagName(), sink),
+                .start_tag => |tag| try self.startTag(tag, sink),
+                .end_tag => |tag| try self.endTag(tag.getTagName(), sink),
                 .text_run => |run| try self.text(run.data),
                 .character => |c| {
                     var buffer: [4]u8 = undefined;
@@ -337,7 +337,7 @@ pub const Scanner = struct {
         // Foreign content: a breakout tag ends it, as in the tree builder's
         // "in foreign content" rules.
         if (self.foreign.items.len != 0 and (TreeBuilder.isForeignContentHtmlBreakout(name) or
-            (eql(name, "font") and TreeBuilder.hasFontBreakoutAttribute(tag.*))))
+            (eql(name, "font") and TreeBuilder.hasFontBreakoutAttribute(tag))))
         {
             self.foreign.clearRetainingCapacity();
             self.updateTokenizerState(name);
