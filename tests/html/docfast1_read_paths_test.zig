@@ -90,7 +90,7 @@ fn ignoreReport(_: ?*anyopaque, _: *const engine.ErrorInfo) void {}
 
 const counts = builtin.mode == .debug;
 
-test "a built-in read of a document never reaches its named interceptor; a miss and a named item do" {
+test "a read of a document never reaches a named interceptor: not a built-in, a named item or a miss" {
     if (!counts) return error.SkipZigTest;
     var fixture = try Fixture.start();
     defer fixture.stop();
@@ -107,12 +107,23 @@ test "a built-in read of a document never reaches its named interceptor; a miss 
     );
     const after_builtins = try fixture.counter("document_named_interceptor_gets");
     try testing.expectEqual(before, after_builtins);
-    // A name the document's prototype chain does not have: the interceptor
-    // answers it (a named item) or passes it on (a miss).
+    // GitHub #658's sibling #654 (lane quick1): every supported name is an
+    // own property of the document's wrapper, and Document's named handler
+    // has no getter, so a named item and a miss - a name neither the
+    // document nor its prototype chain has - are ordinary loads too, through
+    // a name added and removed in between.
     try fixture.expectOk(
-        \\document.namedform instanceof HTMLFormElement && document.notNamed === undefined ? 'ok' : 'wrong'
+        \\let ok = true;
+        \\for (let i = 0; i < 100; i++) {
+        \\  ok = ok && document.namedform instanceof HTMLFormElement && document.notNamed === undefined;
+        \\}
+        \\const f = document.createElement('form'); f.name = 'quick1Added'; document.body.append(f);
+        \\ok = ok && document.quick1Added === f;
+        \\f.remove();
+        \\ok = ok && document.quick1Added === undefined;
+        \\ok ? 'ok' : 'wrong'
     );
-    try testing.expect(try fixture.counter("document_named_interceptor_gets") >= after_builtins + 2);
+    try testing.expectEqual(before, try fixture.counter("document_named_interceptor_gets"));
 }
 
 test "document, window, self and frames are read without their getters; a call of a getter runs it" {

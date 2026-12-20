@@ -60,6 +60,19 @@ const template_contents = @import("template_contents.zig");
 const refcount = @import("refcount.zig");
 const wrapper_tracing = @import("wrapper_tracing.zig");
 
+/// Whether `node` is still the node taken at `generation`: its slot not
+/// freed or reissued, and its teardown not begun - the Browser's final sweep
+/// can release a node's NodeBase while its slab slot, and its generation,
+/// stay live, and a realm's teardown can run a node's destructor before its
+/// storage goes (gc_integration.releaseOwned). The one liveness test for a
+/// native link to a node: a counted hold (`Hold`) and a weak one
+/// (dom.lazy_load_observer's targets, a same_object.Link) both read it
+/// before they read anything of the node ([ruling lazy635-9]).
+pub fn nodeStillLive(node: *runtime.Instance, generation: u64) bool {
+    if (runtime.SlabAllocator.generationOf(node) != generation) return false;
+    return !runtime.instance_lifecycle.isCleanupStarted(node);
+}
+
 /// One hold on one node: one counted reference on it (`refcount.holderRef`)
 /// for as long as it holds it. No link: it may move while it holds - only
 /// its holder names it.
@@ -79,13 +92,10 @@ pub const Hold = struct {
         return node;
     }
 
-    /// Whether `node` is still the node held at `generation`: its slot not
-    /// freed or reissued, and its teardown not begun - the Browser's final
-    /// sweep can release a node's NodeBase while its slab slot, and its
-    /// generation, stay live.
+    /// Whether `node` is still the node held at `generation`
+    /// (`nodeStillLive`).
     fn stillHeld(node: *runtime.Instance, generation: u64) bool {
-        if (runtime.SlabAllocator.generationOf(node) != generation) return false;
-        return !runtime.instance_lifecycle.isCleanupStarted(node);
+        return nodeStillLive(node, generation);
     }
 
     fn link(self: *Hold, node: *runtime.Instance, base: *NodeBase) void {

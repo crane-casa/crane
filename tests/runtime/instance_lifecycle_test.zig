@@ -222,7 +222,9 @@ test "the lifecycle flags' layout is pinned: each flag's bit, and one byte in al
         std.debug.assert(@bitOffsetOf(lifecycle.LifecycleFlags, "wrapped") == 4);
         std.debug.assert(@bitOffsetOf(lifecycle.LifecycleFlags, "wrapper_gone") == 5);
         std.debug.assert(@bitOffsetOf(lifecycle.LifecycleFlags, "storage_release_pending") == 6);
-        std.debug.assert(@bitOffsetOf(lifecycle.LifecycleFlags, "_reserved") == 7);
+        // Bit 7, the last reserved one, is wrapper_collected's (lane wedge1,
+        // GitHub #604, [ruling wedge1-2]): set in Debug builds only.
+        std.debug.assert(@bitOffsetOf(lifecycle.LifecycleFlags, "wrapper_collected") == 7);
         // Bit 6 is storage_release_pending's alone: no other flag, and no
         // wider field, covers it [ruling rfail1-13].
         const Flags = lifecycle.LifecycleFlags;

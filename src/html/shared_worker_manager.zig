@@ -557,6 +557,28 @@ pub const SharedWorkerManager = struct {
         }
     }
 
+    /// The workers `owner` - a Document's realm - owns that are suspended,
+    /// each retained (the caller releases each and frees the slice, with
+    /// `allocator`): a page now in the back/forward cache asks them whether
+    /// they passed their hold budget before it was stored
+    /// (html.worker_host.sharedWorkersCached, GitHub #670).
+    pub fn suspendedOwnedBy(self: *SharedWorkerManager, owner: *const anyopaque, allocator: Allocator) Allocator.Error![]*WorkerLink {
+        var links: std.ArrayListUnmanaged(*WorkerLink) = .empty;
+        errdefer {
+            for (links.items) |link| link.release();
+            links.deinit(allocator);
+        }
+        std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.mutex);
+        for (self.entries.items) |entry| {
+            if (entry.indexOfOwner(owner) == null) continue;
+            if (!entry.link.isSuspended()) continue;
+            try links.ensureUnusedCapacity(allocator, 1);
+            links.appendAssumeCapacity(entry.link.retain());
+        }
+        return links.toOwnedSlice(allocator);
+    }
+
     /// The Document whose realm is `owner` is fully active again (the
     /// back/forward cache restored it): each worker it owns is actively
     /// needed again, and resumes if it was suspended.

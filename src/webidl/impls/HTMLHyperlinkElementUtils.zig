@@ -102,12 +102,20 @@ fn hrefAttribute(element: *runtime.Instance) ?[]const u8 {
 /// 4. Otherwise, if url is null, return this's href content attribute's
 /// value. 5. Return url, serialized."
 ///
-/// The url, serialized, is the href attribute encoding-parsed relative to the
-/// node document and serialized ("set the url" then step 5).
+/// Steps 1-2 read the url record "set the url" makes from the href, kept
+/// parsed on the element while the href, the document base URL and the
+/// encoding are unchanged (dom.hyperlink_url, GitHub #656).
 pub fn get_href(instance: *runtime.Instance) anyerror!runtime.USVString {
-    const href = hrefAttribute(instance) orelse return instance.ctx.allocator.dupe(u8, "");
-    if (html.encoding_parse.encodingParseAndSerialize(instance, href) catch null) |serialized| return serialized;
-    return instance.ctx.allocator.dupe(u8, href);
+    const allocator = instance.ctx.allocator;
+    // 3. If url is null and this has no href content attribute, return the
+    //    empty string.
+    const href = hrefAttribute(instance) orelse return allocator.dupe(u8, "");
+    // 1. Reinitialize url. 2. Let url be this's url.
+    // 4. Otherwise, if url is null, return this's href content attribute's
+    //    value.
+    const url = (try @import("dom").hyperlink_url.of(instance, href)) orelse return allocator.dupe(u8, href);
+    // 5. Return url, serialized.
+    return @constCast(try @import("url_serializer").serialize(allocator, url, false));
 }
 
 // =============================================================================

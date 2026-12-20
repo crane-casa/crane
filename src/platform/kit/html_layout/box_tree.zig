@@ -912,7 +912,7 @@ pub const Builder = struct {
         self.tree.visits += 1;
         switch (self.reader.kind(child)) {
             .text => {
-                if (self.reader.text(child).len == 0) return;
+                if (self.reader.text(child).len == 0) return self.noBox(child);
                 self.tree.styles.retain(parent_style);
                 const index = try self.append(parent, .{ .node = child, .node_kind = .text, .kind = .text, .style = parent_style });
                 try self.tree.by_node.put(self.allocator, child.id, index);
@@ -924,14 +924,15 @@ pub const Builder = struct {
                     self.tree.link(parent, kept.value);
                     return;
                 };
-                const style = (try self.styleOf(child)) orelse return;
+                const style = (try self.styleOf(child)) orelse return self.noBox(child);
                 switch (style.display.box) {
                     .none => {
                         self.tree.styles.release(self.allocator, style);
-                        return;
+                        return self.noBox(child);
                     },
                     .contents => {
                         defer self.tree.styles.release(self.allocator, style);
+                        self.noBox(child);
                         if (kind == .element) {
                             try self.tree.contents.put(self.allocator, child.id, self.tree.levelNode(parent));
                             try self.childrenOf(parent, child, style);
@@ -944,12 +945,31 @@ pub const Builder = struct {
                 // box and moves nothing in it.
                 if (kind == .marker and style.list_style_position == .outside) {
                     self.tree.styles.release(self.allocator, style);
-                    return;
+                    return self.noBox(child);
                 }
                 _ = try self.element(parent, child, kind, style);
             },
             .document, .none => {},
         }
+    }
+
+    /// `node`, read where it is now, makes no box there (display: none or
+    /// contents, an outside ::marker, no style, an empty Text node): the
+    /// node-to-box map keeps no entry for it. A box the map named for it is
+    /// not its box. Either it stands in a level the node has left: a node
+    /// moved, met in its new level, which another report of the batch
+    /// generated again, before the report of its leaving frees its old box.
+    /// Or it is the box being generated again, freed after its level. A node
+    /// that makes a box here takes the entry (`element`, `childOf`'s Text
+    /// branch), so no entry ever names a box where the node is not. That is
+    /// what incremental.zig's readers of the map rely on: `stale` reads a box
+    /// whose node has no entry, or another, as one standing where its node
+    /// was; and a `.style` report asks LayoutSource.styleChanged about the
+    /// node where it is now - the read here answered its style - so taking
+    /// the box it left for its own skipped that box as unchanged, and Debug's
+    /// check of the answer panicked (GitHub #671).
+    fn noBox(self: *Builder, node: LayoutNode) void {
+        _ = self.tree.by_node.swapRemove(node.id);
     }
 
     /// HTML 15.4 and 15.5: which elements are replaced, and as what.

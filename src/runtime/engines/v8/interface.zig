@@ -4048,7 +4048,18 @@ pub fn V8Interface(comptime Interface: type) type {
             // interface or an ancestor, and for CSSStyleDeclaration's CSS
             // attributes (computed style answers every property, and
             // CSS2Properties-style accessors may sit on a prototype).
-            if (has_named_getter) {
+            //
+            // Not Document's (lane quick1, GitHub #654): every supported name
+            // but an array index is an own property of its wrappers
+            // (`shadows_as_own_properties`), so its wrappers carry no named
+            // interceptor at all - Blink's Document, which has none
+            // (document.idl; LocalWindowProxy::NamedItemAdded). A getter-less
+            // one would still be passed over by LoadIC (v8 src/ic/ic.cc
+            // LookupForRead), but a map with a named interceptor keeps
+            // Maglev and TurboFan from inlining any load of it
+            // (compilation-dependencies: CanInlinePropertyAccess): a miss
+            // read 112 instructions with one, Chrome's about 10.
+            if (has_named_getter and !shadows_as_own_properties) {
                 v8.v8_ObjectTemplate_SetNamedPropertyHandlerWithDefiner(
                     instance_tmpl,
                     namedPropertyGetter,
@@ -4061,8 +4072,6 @@ pub fn V8Interface(comptime Interface: type) type {
                     if (special.named_properties_in_own_keys) namedPropertyEnumerator else null,
                     namedPropertyDefiner,
                     namedPropertyDescriptor,
-                    // Document's is non-masking: its shadowing names are own
-                    // properties of its wrappers (`shadows_as_own_properties`).
                     if (masking_named_interceptor) .kOnlyInterceptStrings else .kNonMaskingAndOnlyInterceptStrings,
                 );
             }
@@ -7173,91 +7182,50 @@ pub fn V8Interface(comptime Interface: type) type {
         // DOMProxyShadows and CacheIR's LoadDOMExpandoValueGuardGeneration,
         // bumped by Document::AddToNameTable and RemoveFromNameTable; WebKit:
         // a per-name watchpoint, HTMLDocument::addDocumentNamedItem ->
-        // VM::addImpureProperty). V8 offers neither guard past an
-        // interceptor, so Crane takes Blink's mechanism where it is needed and
-        // keeps WebIDL's algorithm everywhere else:
-        // - the interceptor is NON-masking (the installation above): V8 asks
-        //   it only for a name neither the document nor its prototype chain
-        //   has, where it runs WebIDL 3.9 exactly as before;
-        // - a supported name the prototype chain HAS - one of `shadow_names`,
-        //   the names the bindings put on a document wrapper's prototype
-        //   chain - is an own native data property of each of the document's
-        //   wrappers while it is supported (`syncNamedShadow`, from the
-        //   document's maps through engine.documentNamedPropertyChanged, and
-        //   `installNamedShadows` on a new wrapper). Its getter is the named
-        //   getter's; its setter is WebIDL [[Set]], which ignores named
-        //   properties (v8_wrapper.cpp DocumentNamedShadowSetter).
-        // STATED DEVIATIONS (docs/deviations.md; rulings docfast1-1 D1-D3),
-        // for such a shadowing name only: `delete` and Object.defineProperty
-        // act on the own property (WebIDL 3.9.3 and 3.9.4 say false - Firefox
-        // and Safari; Chrome acts on its own property for every name); its
-        // descriptor says writable true (WebIDL: false - so that its setter
-        // runs WebIDL's [[Set]]; Chrome also says true, and ignores the
-        // assignment); and a name script adds to the prototype chain is not
-        // shadowed (WebIDL shadows it; all three browsers do).
+        // VM::addImpureProperty). V8 offers neither guard past a getter
+        // interceptor, so Crane takes Blink's mechanism whole (lane docfast1
+        // for the names of the prototype chain; lane quick1, GitHub #654, for
+        // every name):
+        // - every supported name - an array index as an element - is an own
+        //   native data property of each of the document's wrappers while it
+        //   is supported
+        //   (`syncNamedShadow`, from the document's maps through
+        //   engine.documentNamedPropertyChanged, and `installNamedShadows` on
+        //   a new wrapper). Its getter is the named getter's; its setter is
+        //   WebIDL [[Set]], which ignores named properties (v8_wrapper.cpp
+        //   DocumentNamedShadowSetter);
+        // - its wrappers have NO named interceptor (the installation above),
+        //   so a name the document does not support is an ordinary miss the
+        //   ICs and the optimizing compilers handle - where the getter
+        //   interceptor cost about 1,350 instructions a read (#654);
+        // - an array index name is answered by the forwarded indexed
+        //   interceptor first, as before (it masks); its own element is for
+        //   [[OwnPropertyKeys]], which lists it first, as an element - so
+        //   names are listed in the order they were added, integers first,
+        //   not tree order: Chrome's, Firefox's and Safari's answer too
+        //   (nameditem-names.html "appear in tree order" fails in all three).
+        // STATED DEVIATIONS (docs/deviations.md; [ruling docfast1-1] D1, D2,
+        // widened to every name by [ruling quick1-4]): `delete` and
+        // Object.defineProperty act on the own property (WebIDL 3.9.3 and
+        // 3.9.4 say false - Firefox and Safari; Chrome acts on its own
+        // property for every name); its descriptor says writable true (WebIDL:
+        // false - so that its setter runs WebIDL's [[Set]]; Chrome also says
+        // true, and ignores the assignment). A name script adds to the
+        // prototype chain IS shadowed now, as WebIDL and all three browsers
+        // have it (D3, removed).
 
-        /// Whether this binding holds Document's shadowing named properties
-        /// as own properties of its wrappers (the comment above).
+        /// Whether this binding holds Document's named properties as own
+        /// properties of its wrappers (the comment above).
         pub const shadows_as_own_properties = has_named_getter and std.mem.eql(u8, interface_name, "Document");
 
-        /// The string names on a document wrapper's prototype chain, as the
-        /// bindings install them: the members of XMLDocument, Document (its
-        /// mixins' included), Node and EventTarget, each prototype's
-        /// `constructor`, and Object.prototype's own - more than one
-        /// wrapper's chain has (an HTML document's has no XMLDocument), and
-        /// a name in it that a chain lacks is only held as an own property
-        /// where the interceptor would have answered.
-        const shadow_names = if (shadows_as_own_properties) DocumentChainNames.map else std.StaticStringMap(void).initComptime(.{});
-
-        const DocumentChainNames = struct {
-            const object_prototype = [_][]const u8{
-                "constructor",          "__proto__",        "__defineGetter__", "__defineSetter__",
-                "__lookupGetter__",     "__lookupSetter__", "hasOwnProperty",   "isPrototypeOf",
-                "propertyIsEnumerable", "toLocaleString",   "toString",         "valueOf",
-            };
-
-            fn names(comptime I: type) []const []const u8 {
-                comptime {
-                    @setEvalBranchQuota(100_000);
-                    const M = I.Meta;
-                    var out: []const []const u8 = &.{};
-                    // Every generated interface has both lists (codegen's
-                    // writer.zig), the members its prototype holds.
-                    for (M.eager_properties) |row| out = out ++ &[_][]const u8{row[0]};
-                    for (M.methods) |row| out = out ++ &[_][]const u8{row[0]};
-                    // hasdecl: I is one of the generated interfaces of a document's prototype chain (XMLDocument, Document, Node, EventTarget); codegen writes Meta.constants as `pub const` for an interface that has constants (writer.zig) - Node's.
-                    if (@hasDecl(M, "constants")) {
-                        for (M.constants) |row| out = out ++ &[_][]const u8{row[0]};
-                    }
-                    return out;
-                }
-            }
-
-            const Key = struct { []const u8 };
-
-            const map = blk: {
-                @setEvalBranchQuota(400_000);
-                const all_interfaces = @import("interfaces");
-                // HTMLDocument is Document itself (HTML's alias: the Window's
-                // HTMLDocument property is the Document interface object).
-                const chain = .{ all_interfaces.XMLDocument, all_interfaces.Document, all_interfaces.Node, all_interfaces.EventTarget };
-                var keys: []const Key = &.{};
-                for (object_prototype) |member| keys = keys ++ &[_]Key{.{member}};
-                for (chain) |I| {
-                    for (names(I)) |member| keys = keys ++ &[_]Key{.{member}};
-                }
-                break :blk std.StaticStringMap(void).initComptime(keys);
-            };
-        };
-
         /// engine.documentNamedPropertyChanged: `document`'s supported
-        /// property names gained or lost `property_name`. For a name its prototype
-        /// chain has, each wrapper the document has - its main world's and
-        /// each isolated world's - gets or loses the own shadow; any other
-        /// name is the interceptor's, and nothing is done.
+        /// property names gained or lost `property_name`. Each wrapper the
+        /// document has - its main world's and each isolated world's - gets
+        /// or loses the own property (an array index name an element of it,
+        /// which the forwarded indexed interceptor still answers first).
         pub fn syncNamedShadow(document: *runtime.Instance, property_name: []const u8) error{OutOfMemory}!void {
             if (comptime !shadows_as_own_properties) return;
-            if (!shadow_names.has(property_name)) return;
+            if (!holdsNamedProperties(document)) return;
             const present = isSupportedPropertyName(document, property_name);
             // The document's agent current for the calls: a tree changes in a
             // host step too (the parser's), where on a thread with a second
@@ -7283,18 +7251,36 @@ pub fn V8Interface(comptime Interface: type) type {
             if (failed or sync.failed) return error.OutOfMemory;
         }
 
-        /// A new wrapper of `document` (any world's): the shadows of the
-        /// supported names its prototype chain has, which the wrapper did not
-        /// exist to receive. Nothing for a document with no named element.
+        /// A new wrapper of `document` (any world's): an own property for each
+        /// of its supported names (`holdsNamedProperties`), which the wrapper did
+        /// not exist to receive - Blink's HTMLDocument::InstallNamedItems.
+        /// Nothing for a document with no named element.
         pub fn installNamedShadows(document: *runtime.Instance, wrapper: *v8.Object) error{OutOfMemory}!void {
             if (comptime !shadows_as_own_properties) return;
             if (!@import("dom").tree_ordered_map.mayHaveNamedElements(document)) return;
+            if (!holdsNamedProperties(document)) return;
+            const alloc = runtime.allocatorOf(document);
+            const names = Interface.getSupportedPropertyNames(document, alloc) catch return error.OutOfMemory;
+            defer {
+                for (names) |*supported| supported.deinit(alloc);
+                if (names.len > 0) alloc.free(names);
+            }
             var failed = false;
-            for (shadow_names.keys()) |shadow| {
-                if (!isSupportedPropertyName(document, shadow)) continue;
-                if (v8.v8_Object_SyncNamedShadow(wrapper, shadow.ptr, @intCast(shadow.len), true, namedShadowGetter) < 0) failed = true;
+            for (names) |supported| {
+                const text = supported.asSlice();
+                if (v8.v8_Object_SyncNamedShadow(wrapper, text.ptr, @intCast(text.len), true, namedShadowGetter) < 0) failed = true;
             }
             if (failed) return error.OutOfMemory;
+        }
+
+        /// Whether `document`'s supported property names are own properties
+        /// of its wrappers - every one, an array index too, as Blink's
+        /// LocalWindowProxy::NamedItemAdded installs each (lane quick1, GitHub
+        /// #654): not an XMLDocument's, whose wrappers have no named
+        /// properties (all three browsers give the named getter to HTML
+        /// documents alone; crane/so-special-operations.html).
+        fn holdsNamedProperties(document: *runtime.Instance) bool {
+            return document.stateAs(@import("interfaces").XMLDocument.State) == null;
         }
 
         /// A named shadow's [[Get]]: the named getter's value (HTML 3.1.7

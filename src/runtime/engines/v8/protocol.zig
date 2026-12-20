@@ -1265,7 +1265,20 @@ pub fn promiseResolve(realm: Context, value: JSValue) Error!engine.Completion {
 
 pub const reactToPromise = @import("protocol_promises.zig").reactToPromise;
 
+/// engine.queueRealmMicrotask: one native microtask of V8's on the realm's
+/// queue (protocol_agents.enqueueRealmMicrotask, GitHub #658). A realm with
+/// no finalizer list - a context the host made by hand - or an isolate
+/// createAgent did not make has no native path: for it, a reaction to an
+/// already-fulfilled promise, whose weak handle and the realm's end give the
+/// dropped end (protocol_promises.zig).
 pub fn queueRealmMicrotask(realm: Context, steps: *const engine.PromiseReactionSteps, data: ?*anyopaque) Error!void {
+    protocol_agents.enqueueRealmMicrotask(realm, steps, data) catch |err| switch (err) {
+        error.NotSupported => return queueRealmMicrotaskAsReaction(realm, steps, data),
+        else => return err,
+    };
+}
+
+fn queueRealmMicrotaskAsReaction(realm: Context, steps: *const engine.PromiseReactionSteps, data: ?*anyopaque) Error!void {
     const isolate = realm_entry.agentOf(realm) orelse return error.OperationFailed;
     var pending: struct {
         realm: Context,
@@ -1489,6 +1502,17 @@ pub fn resumeTeardowns(realm: Context) void {
     @import("wrapper_cache.zig").resumeTeardowns(realm);
 }
 
+/// engine.beginNativeFrame (engine.enterNativeFrame's engine half): a frame of the agent's call roots
+/// (dom_algorithm.enterNative).
+pub fn beginNativeFrame(agent: *Agent) usize {
+    return dom_algorithm.enterNative(@ptrCast(@alignCast(agent)));
+}
+
+/// engine.endNativeFrame (engine.NativeFrame.leave; dom_algorithm.leaveNative).
+pub fn endNativeFrame(agent: *Agent, mark: usize) void {
+    dom_algorithm.leaveNative(@ptrCast(@alignCast(agent)), mark);
+}
+
 const protocol_tracing = @import("protocol_tracing.zig");
 pub const traceChildChecked = protocol_tracing.traceChildChecked;
 pub const traceChildFromWrappers = protocol_tracing.traceChildFromWrappers;
@@ -1656,6 +1680,15 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         .{ .name = "wrapped_instance_bytes_dead", .value = @intCast(ffi.v8_Debug_WrappedInstanceDeadBytes(ffi.v8_Isolate_GetCurrent())) },
         .{ .name = "wrapped_instance_mispredictions", .value = @intCast(@import("wrapper_cache.zig").liveMispredictionCount()) },
         .{ .name = "wrapper_cache_pending", .value = @intCast(@import("wrapper_cache.zig").livePendingCount()) },
+        // The current agent's call roots (isolate_templates.CallRoots): the
+        // Globals its frames keep now and its open frames - both 0 between
+        // tasks (lane wedge1, GitHub #604).
+        .{ .name = "call_roots_kept", .value = @intCast(@import("isolate_templates.zig").callRootsOfCurrent().kept) },
+        .{ .name = "call_roots_frames", .value = @intCast(@import("isolate_templates.zig").callRootsOfCurrent().frames) },
+        // Debug builds: new wraps of a node whose last wrapper was finalized
+        // while its counts kept it (isolate_templates.checkNotWrappedAgain);
+        // 0 in release builds, which do not count.
+        .{ .name = "node_rewraps_after_collection", .value = @intCast(@import("isolate_templates.zig").nodeRewrapsAfterCollectionOfCurrent()) },
         .{ .name = "wrapper_cache_pool_bytes", .value = @intCast(@import("wrapper_cache.zig").livePoolBytes()) },
         .{ .name = "node_anchors_freed", .value = @intCast(anchors.freed) },
         .{ .name = "node_anchor_frees_deferred", .value = @intCast(anchors.frees_deferred) },

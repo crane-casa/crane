@@ -97,6 +97,20 @@ pub fn installHooks() void {
     web_locks.lock_managers.install(.{ .of = lockManagerOf });
     dom.unloading_cleanup.install(&endEnvironment);
     dom.unloading_cleanup.installGlobalTeardown(&endGlobal);
+    dom.bfcache.installStoredStep(&contendForStoredPage);
+}
+
+/// dom.bfcache stored step (GitHub #670): the page whose realm (or a
+/// frame's) is `realm` is in the back/forward cache now. A request that
+/// contended for a lock the page - its document, or a worker it keeps
+/// suspended - holds while the page was between its store steps and the
+/// cache's store found no page to doom, and waits: every waiting request's
+/// lock is contended again (web_locks.Registry.contendWaiting), and the
+/// page's now breaks, as it would have had the page been stored.
+fn contendForStoredPage(realm: runtime.Context) void {
+    const scope = realm.browser_scope orelse return;
+    const registry = scope.existing(web_locks.Registry) orelse return;
+    registry.contendWaiting();
 }
 
 /// Initialize instance (creates the instance)
@@ -570,7 +584,7 @@ const Target = struct {
         if (self.worker) |link| return html.worker_host.evictForLockContention(self.worker_registry.?, scope, link);
         const realm = self.window_realm orelse return false;
         const realms = [_]*const anyopaque{realm};
-        if (!dom.bfcache.doomRealms(scope, &realms)) return false;
+        if (!dom.bfcache.doomRealms(scope, &realms, .weblocks_contention)) return false;
         // The window loop's sink: the task names no document, so it runs
         // at once, not with the cached page.
         if (self.sink) |sink| dom.bfcache.queueRealmEvictions(scope, sink, &realms, .weblocks_contention);

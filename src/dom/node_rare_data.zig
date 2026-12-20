@@ -106,6 +106,7 @@ const element_references = @import("element_references.zig");
 const slot_helpers = @import("slot_helpers.zig");
 const event_listener_list = @import("event_listener_list.zig");
 const origin_record = @import("origin_record.zig");
+const hyperlink_url = @import("hyperlink_url.zig");
 
 /// The fields, one presence bit each, in the order of their use.
 pub const Field = enum(u5) {
@@ -184,6 +185,12 @@ pub const Field = enum(u5) {
     /// teardown (`releaseField`). Only elements whose href named a live blob
     /// URL have it.
     hyperlink_url_origin,
+    /// HyperlinkElementUtils (HTML a and area, SVG and MathML a): the url
+    /// "set the url" makes, parsed, and the href, base URL and encoding it
+    /// was parsed from (dom.hyperlink_url, GitHub #656) - made by the first
+    /// URL getter, freed with the element or when its href changes. A block
+    /// of its own.
+    hyperlink_url,
 
     // The node's own fields (lane nm2: NodeBase's fixed NodeRareData became
     // fields of this block). Any node may have them; an element's teardown
@@ -244,6 +251,7 @@ pub fn Value(comptime field: Field) type {
         .slottable => *slot_helpers.SlottableState,
         .registered_observers => *std.DoublyLinkedList,
         .hyperlink_url_origin => *origin_record.OriginRecord,
+        .hyperlink_url => *hyperlink_url.Kept,
         .node_name => *NodeName,
         .event_listeners => *event_listener_list.Header,
     };
@@ -805,6 +813,7 @@ fn releaseField(ctx: Context, holder: *Holder, comptime field: Field) void {
         .is_value, .nonce => value.destroy(ctx.allocator),
         // The element's own reference (dom.hyperlink_url_origin.setTheUrl).
         .hyperlink_url_origin => value.release(),
+        .hyperlink_url => value.destroy(),
         .registered_observers => {
             // The node's teardown released every entry first
             // (dom.observer_registrations.releaseList).

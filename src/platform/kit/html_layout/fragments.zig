@@ -30,7 +30,12 @@ pub const Frame = struct {
 /// line; empty with no box.
 pub fn clientRects(tree: *const Tree, frame: Frame, index: Index, allocator: Allocator) Allocator.Error![]Rect {
     const box = tree.get(index);
-    const scroll = frame.scroll;
+    // A box in a position: fixed subtree is placed against the viewport, not
+    // the document: the viewport's scroll does not move it (CSS 2 9.6.1;
+    // Blink, Gecko and WebKit report its client rects at the same place
+    // whatever the scroll). Fixed positioning is approximated (block.zig),
+    // so every fixed box's containing block is the viewport.
+    const scroll: platform.Point = if (inFixedSubtree(tree, index)) .{} else frame.scroll;
     if (box.kind == .inline_box or box.kind == .text) {
         // Fragments and the box's own position are its frame's.
         const origin_x, const origin_y = tree.contentOrigin(tree.frameOf(index));
@@ -52,6 +57,15 @@ pub fn clientRects(tree: *const Tree, frame: Frame, index: Index, allocator: All
     return out;
 }
 
+/// Whether `index` or one of its ancestors is position: fixed.
+pub fn inFixedSubtree(tree: *const Tree, index: Index) bool {
+    var at = index;
+    while (at != box_tree.none) : (at = tree.get(at).parent) {
+        if (tree.get(at).style.position == .fixed) return true;
+    }
+    return false;
+}
+
 /// The node's BoxMetrics: offset* relative to its offsetParent (CSSOM View
 /// 7), client* (CSSOM View 6: the padding box less scroll bars - none are
 /// rendered here; zero for an inline box; the viewport's for the root in
@@ -60,7 +74,6 @@ pub fn clientRects(tree: *const Tree, frame: Frame, index: Index, allocator: All
 pub fn metrics(tree: *Tree, frame: Frame, index: Index) platform.BoxMetrics {
     const box = tree.get(index);
     const parent = offsetParent(tree, index);
-    const border = box.border();
     var offset: Rect = .{ .width = box.width, .height = box.height };
     const x, const y = tree.absolute(index);
     if (box.html_role == .body) {
@@ -89,21 +102,9 @@ pub fn metrics(tree: *Tree, frame: Frame, index: Index) platform.BoxMetrics {
         offset.x = x;
         offset.y = y;
     }
-    var client: Rect = .{};
-    const viewport_client = (box.html_role == .root and frame.quirks != .quirks) or (box.html_role == .body and frame.quirks == .quirks);
-    if (viewport_client) {
-        client = .{ .width = frame.viewport.width, .height = frame.viewport.height };
-    } else if (box.kind != .inline_box and box.kind != .text) {
-        client = .{
-            .x = border[left],
-            .y = border[top],
-            .width = @max(0, box.width - border[left] - border[right]),
-            .height = @max(0, box.height - border[top] - border[bottom]),
-        };
-    }
-    const overflow_width, const overflow_height = overflow(tree, index);
-    const scroll_width = @max(client.width, overflow_width);
-    const scroll_height = @max(client.height, overflow_height);
+    const client = clientBox(tree, frame, index);
+    const scroll_width, const scroll_height = scrollSize(tree, index, client);
+    const scroll_container = isScrollContainer(tree, index);
     return .{
         .offset = offset,
         .offset_parent = if (parent) |p| tree.get(p).node else .none,
@@ -111,13 +112,94 @@ pub fn metrics(tree: *Tree, frame: Frame, index: Index) platform.BoxMetrics {
         .scroll_width = scroll_width,
         .scroll_height = scroll_height,
         .flags = .{
-            .scroll_container = style_mod.isScrollContainer(box.style),
+            .scroll_container = scroll_container,
             .fixed_position = box.style.position == .fixed,
             .inline_box = box.kind == .inline_box or box.kind == .text,
         },
-        .scroll_left_max = if (style_mod.isScrollContainer(box.style)) @max(0, scroll_width - client.width) else 0,
-        .scroll_top_max = if (style_mod.isScrollContainer(box.style)) @max(0, scroll_height - client.height) else 0,
+        .scroll_left_max = if (scroll_container) @max(0, scroll_width - client.width) else 0,
+        .scroll_top_max = if (scroll_container) @max(0, scroll_height - client.height) else 0,
     };
+}
+
+/// The node's client box (CSSOM View 6, `metrics`' client*): the padding
+/// box less scroll bars - none are rendered here; zero for an inline box;
+/// the viewport's for the root in no-quirks mode and the body in quirks
+/// mode.
+fn clientBox(tree: *const Tree, frame: Frame, index: Index) Rect {
+    const box = tree.get(index);
+    const viewport_client = (box.html_role == .root and frame.quirks != .quirks) or (box.html_role == .body and frame.quirks == .quirks);
+    if (viewport_client) return .{ .width = frame.viewport.width, .height = frame.viewport.height };
+    if (box.kind == .inline_box or box.kind == .text) return .{};
+    const border = box.border();
+    return .{
+        .x = border[left],
+        .y = border[top],
+        .width = @max(0, box.width - border[left] - border[right]),
+        .height = @max(0, box.height - border[top] - border[bottom]),
+    };
+}
+
+/// The node's scroll width and height (CSSOM View 6, `metrics`'
+/// scroll_width and scroll_height): its scrollable overflow, at least its
+/// client box `client`.
+fn scrollSize(tree: *Tree, index: Index, client: Rect) struct { f64, f64 } {
+    const overflow_width, const overflow_height = overflow(tree, index);
+    return .{ @max(client.width, overflow_width), @max(client.height, overflow_height) };
+}
+
+/// The viewport's scrolling area (CSSOM View 1): the root element box's
+/// scroll width and height, as documentElement.scrollWidth and scrollHeight
+/// read them (`metrics`) - what a scroll of the viewport is clamped to. The
+/// renderer's clamp asks for this alone, not the root's whole BoxMetrics, so
+/// `metrics` keeps the one caller a geometry read makes [ruling
+/// lazy635-36].
+pub fn viewportScrollingArea(tree: *Tree, frame: Frame) struct { f64, f64 } {
+    return scrollSize(tree, tree.root, clientBox(tree, frame, tree.root));
+}
+
+/// Whether `index`'s box is a scroll container: its used overflow is not
+/// visible (CSS Overflow 3 3.1), after "Overflow Viewport Propagation" (CSS
+/// Overflow 3 3.1.4) - what overflows the element it propagates from is the
+/// viewport's to scroll (the viewport's scrolling area, the document's
+/// scroll width and height; css/cssom-view/scrolling-quirks-vs-nonquirks.html:
+/// a body with overflow: hidden and 720 px of content in a 300 px frame)
+/// [rulings lazy635-24, lazy635-25]:
+/// 1. "UAs must apply the overflow values set on the root element to the
+///    viewport when the root element's display value is not none" (a box
+///    here has a display other than none).
+/// 2. "However, when the root element is an [HTML] html element ... whose
+///    overflow value is visible (in both axes), and that element has as a
+///    child a body element whose display value is also not none, user
+///    agents must instead apply the overflow values of the first such child
+///    element to the viewport."
+/// 3. "The element from which the value is propagated must then have a used
+///    overflow value of visible": it is no scroll container.
+/// The note that containment on html or body disables step 2 is not applied:
+/// LayoutStyle carries size containment alone, not layout or paint (GitHub
+/// #648).
+pub inline fn isScrollContainer(tree: *const Tree, index: Index) bool {
+    // The common case, overflow visible, is one test where it is asked: a
+    // read's metrics and every child of an extent walk [ruling lazy635-36].
+    if (!style_mod.isScrollContainer(tree.get(index).style)) return false;
+    return !propagatesToViewport(tree, index);
+}
+
+/// Whether the overflow of `index`'s box, a box whose overflow is not
+/// visible, propagates to the viewport (`isScrollContainer` steps 1-3).
+fn propagatesToViewport(tree: *const Tree, index: Index) bool {
+    const box = tree.get(index);
+    // 1 and 3: the root's own propagates, whatever its namespace.
+    if (index == tree.root) return true;
+    // 2 and 3: the first body child of an HTML html root whose overflow is
+    // visible in both axes.
+    if (box.html_role != .body or box.parent == box_tree.none or box.parent != tree.root) return false;
+    const root = tree.get(box.parent);
+    if (root.html_role != .root or style_mod.isScrollContainer(root.style)) return false;
+    var sibling = root.first_child;
+    while (sibling != index and sibling != box_tree.none) : (sibling = tree.get(sibling).next_sibling) {
+        if (tree.get(sibling).html_role == .body) return false;
+    }
+    return true;
 }
 
 /// CSSOM View 7's offsetParent over the box tree: null for the root, the
@@ -175,7 +257,7 @@ pub fn extent(tree: *Tree, index: Index) struct { f64, f64 } {
         const c = tree.get(child);
         // A scroll container's overflow stops at its own box for its
         // ancestors.
-        const r, const b = if (style_mod.isScrollContainer(c.style)) .{ c.width, c.height } else extent(tree, child);
+        const r, const b = if (isScrollContainer(tree, child)) .{ c.width, c.height } else extent(tree, child);
         max_right = @max(max_right, child_x + c.x + r);
         max_bottom = @max(max_bottom, child_y + c.y + b);
         child = c.next_sibling;
