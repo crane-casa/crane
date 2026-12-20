@@ -1069,6 +1069,19 @@ fn insertWith(
     }
 }
 
+/// The element kinds appendParserBuilt was audited for (the R2 audit above): a kind the fast
+/// fragment parser starts to make must be audited against every insertion hook and added
+/// here, or its test (tests/html/parse1_fast_fragment_test.zig) fails.
+pub const fast_parser_audited_kinds = [_][]const u8{
+    "address", "article", "aside", "blockquote", "div",     "figcaption", "figure", "footer",
+    "header",  "hgroup",  "main",  "nav",        "section", "li",         "dd",     "dt",
+    "p",       "h1",      "h2",    "h3",         "h4",      "h5",         "h6",     "a",
+    "abbr",    "b",       "bdi",   "bdo",        "cite",    "code",       "data",   "dfn",
+    "em",      "i",       "kbd",   "mark",       "q",       "s",          "samp",   "small",
+    "span",    "strong",  "sub",   "sup",        "time",    "u",          "var",    "ul",
+    "ol",      "dl",      "br",    "wbr",        "hr",
+};
+
 /// DOM §4.2.5 - Append
 /// Spec: https://dom.spec.whatwg.org/#concept-node-append
 ///
