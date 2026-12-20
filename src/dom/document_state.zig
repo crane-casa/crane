@@ -6,9 +6,11 @@
 //! batch 7, tmp/plans/impls-boundary-design.md 3.3 and e11: move the state's
 //! TYPE, not the state).
 //!
-//! The state is in its Browser's side table under `Registry`: the impl
-//! registers it, and `dom.document_internals.getInternal` looks it up - the
-//! same table, since both name this one registry type.
+//! The state is kept by value in the Document's own generated State
+//! (`Registry`, a runtime.OwnState): the impl sets it in its construction
+//! steps and clears it in its teardown, and `dom.document_internals
+//! .getInternal` reads it there - one field read, since both name this one
+//! type.
 //!
 //! Spec: https://dom.spec.whatwg.org/#concept-document
 
@@ -26,19 +28,34 @@ const dom_document_scripts = @import("document_scripts.zig");
 const dom_document_modules = @import("document_modules.zig");
 const DocumentRareData = @import("document_rare_data.zig").DocumentRareData;
 
-/// Each Document's state, in its Browser's side table.
-pub const Registry = runtime.InstanceRegistry(.document, InternalState);
+/// Each Document's state, kept by value in the Document's own generated State
+/// (runtime.OwnState, the State's `_embedded`): reading it is reading a field
+/// of the Document, as Element's is (lane perf2 batch 5, Z7). It was a
+/// runtime.InstanceRegistry - a hash table keyed by the Document's address -
+/// and every read of it a lookup: about 95 instructions, three of them in
+/// each `document.getElementsByName(name)` and its `.length` and `[i]`, one
+/// in each `getElementById` (Linux, branch-stack attribution; lane gebn1,
+/// GitHub #595). Blink keeps a Document's state in the Document object
+/// itself (core/dom/document.h), as WebKit (dom/Document.h) and Gecko
+/// (dom/base/Document.h) do.
+pub const Registry = runtime.OwnState(@import("interfaces").Document.State, InternalState);
+
+/// The Documents that have a module loader (`InternalState.module_loader`),
+/// by address, in their Browser's side table, each with its own state
+/// (caller-owned: `set`): what a realm's end walks to discard its documents'
+/// module fetches (Document.zig visitRealmModuleLoaders). Each Document keeps
+/// its state itself (`Registry`), which gives no walk over a Browser's
+/// Documents; this table gives that walk where it was before, for the few
+/// Documents that run module scripts. Set with the loader, taken out at the
+/// Document's teardown, before its state's deinit disposes the loader.
+pub const ModuleLoaderDocuments = runtime.InstanceRegistry(.document, InternalState);
 
 comptime {
-    // The registry allocates InternalState from the state arena. Its classes
-    // were powers of two (feature queue, 2026-10-18: one byte past a class
-    // doubled every Document's block; lane nav2 b7 measured 2168 bytes, in
-    // the 4096-byte class). Since lane perf2 b5 they are exact to 16 bytes up
-    // to 4 KiB (runtime.ArenaAllocator): a field costs its own bytes and the
-    // state's block is 2,176. Past 4 KiB the classes are powers of two again,
-    // so this pins the state under 4 KiB.
-    // tests/dom/nav2b7_document_state_size_test.zig checks it.
-    if (@sizeOf(InternalState) > 4096) @compileError(std.fmt.comptimePrint("Document's InternalState is {d} bytes: past the arena's exact classes (4 KiB)", .{@sizeOf(InternalState)}));
+    // A Document's state was a block of the state arena until lane gebn1
+    // kept it in the Document's State block; its size stays pinned (under
+    // 4 KiB here, exactly in tests/dom/nav2b7_document_state_size_test.zig),
+    // since every Document's block carries it.
+    if (@sizeOf(InternalState) > 4096) @compileError(std.fmt.comptimePrint("Document's InternalState is {d} bytes: past 4 KiB", .{@sizeOf(InternalState)}));
 }
 
 /// Document format type enumeration
@@ -184,6 +201,11 @@ pub const ParsedBaseUrl = struct {
 };
 
 pub const InternalState = struct {
+    /// Kept by value in the Document's own State (runtime.OwnState, the
+    /// State's `_embedded`; `Registry`): a Document and its state are one
+    /// block.
+    pub const embedded_in_state = true;
+
     allocator: std.mem.Allocator,
     /// Prepared at construction for the policy. The Document owns all
     /// members; top-layer and autofocus state remain independently lazy.

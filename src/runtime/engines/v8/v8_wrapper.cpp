@@ -4301,6 +4301,29 @@ struct CraneFinalizerSliceStats {
 };
 static_assert(sizeof(CraneFinalizerSliceStats) == 11 * sizeof(uint64_t), "ffi.zig's FinalizerSliceStats mirrors CraneFinalizerSliceStats");
 
+/// The most attribute-and-realm pairs whose [SameObject] keys an isolate
+/// keeps made (IsolateData::same_object_keys_cap): the keys of realms that
+/// end through context_manager.removeContextByKey go with them, and this
+/// bounds what any other context's reads could leave until the isolate's
+/// end. A pair past it has its keys made on each read (sameObjectKeysOf),
+/// as every read made them before GitHub #620: the same keys, the same
+/// edges, at that read's old cost.
+static constexpr size_t kSameObjectKeysKept = 4096;
+
+/// The private keys of one [SameObject] attribute's edges in one realm
+/// (v8_Object_LinkSameObject), made once: "crane:SameObject:<prop>@<realm>"
+/// and "crane:SameObjectOwner:<prop>@<realm>", privates of the isolate's
+/// registry (Private::ForApi), which keeps them whatever is here - these
+/// handles spare a read the key's formatting, its string and the registry's
+/// lookup (GitHub #620).
+struct SameObjectKeys {
+    /// The realm's Crane id (CraneContextIdOf).
+    uintptr_t realm = 0;
+    std::string prop;
+    Global<Private> to_child;
+    Global<Private> to_owner;
+};
+
 struct IsolateData {
     /// The adapter's microtask suppression scopes open on the isolate's
     /// stack (SuppressHostMicrotasks): while not 0, the host performs no
@@ -4615,6 +4638,22 @@ struct IsolateData {
     /// window's Location or History), beside the record's own traced
     /// reference, which is no root. Few. Emptied by v8_Isolate_Dispose.
     std::unordered_map<CraneWrapperCell*, Global<Object>> strong_wrappers;
+    /// The private properties v8_Object_LinkSameObject has set: each
+    /// [SameObject] edge it drew, either way (GitHub #620's count;
+    /// v8_Isolate_GetSameObjectEdgeWrites).
+    uint64_t same_object_edge_writes = 0;
+    /// Each realm's [SameObject] keys its reads made (sameObjectKeysOf), by
+    /// a hash of the attribute and the realm: from the realm's first read of
+    /// the attribute to its end (v8_Isolate_ForgetSameObjectKeys, from
+    /// context_manager.removeContextByKey) or the isolate's. Emptied by
+    /// v8_Isolate_Dispose while the isolate lives.
+    std::unordered_map<uint64_t, SameObjectKeys> same_object_keys;
+    /// The most pairs `same_object_keys` keeps (v8_Isolate_SetSameObjectKeysCap
+    /// lowers it for a test).
+    size_t same_object_keys_cap = kSameObjectKeysKept;
+    /// The String arguments v8_FunctionCallbackInfo_ReadArgument read by
+    /// UTF-8 encoding (String::WriteUtf8; v8_Isolate_GetArgumentUtf8Writes).
+    uint64_t argument_utf8_writes = 0;
     void (*platform_wrappers_weak)(void* data) = nullptr;
     void (*platform_wrapper_dropped)(void* data, CraneWrapperCell* cell) = nullptr;
     /// The binding changed a wrapper an anchored record holds by a traced
@@ -5748,10 +5787,16 @@ static Local<Object> platformObjectHolderOf(Local<Object> object) {
 /// around one - points at, or null: not an API wrapper (Object::Unwrap reads
 /// the CppHeap pointer field only API wrappers have), never wrapped, or
 /// wrapped under another tag.
+///
+/// A wrapper is asked first: an API wrapper is never a proxy, and nearly
+/// every node receiver is a plain wrapper, so its read is one IsApiWrapper,
+/// not an IsProxy before it. A legacy platform object's proxy (a form, a
+/// select, a document) is looked through to its target after.
 static NodeAnchor* nodeAnchorOf(Isolate* isolate, Local<Object> object) {
-    object = platformObjectHolderOf(object);
-    if (object.IsEmpty()) return nullptr;
-    if (!object->IsApiWrapper()) return nullptr;
+    if (!object->IsApiWrapper()) {
+        object = platformObjectHolderOf(object);
+        if (object.IsEmpty() || !object->IsApiWrapper()) return nullptr;
+    }
     return Object::Unwrap<NodeAnchor>(isolate, object, kNodeAnchorTagRange);
 }
 
@@ -8476,6 +8521,10 @@ void v8_Isolate_Dispose(Isolate* isolate) {
             endWrappedInstances(record, isolate);
             // A wrapper cache that outlived its agent's realms left these.
             record->strong_wrappers.clear();
+            // And the [SameObject] keys of realms that never reached
+            // removeContextByKey: their handles are Reset while the isolate
+            // lives.
+            record->same_object_keys.clear();
             // Its anchors' registry, unrooted while the heap lives: the
             // heap's termination in Isolate::Dispose collects it and every
             // anchor (none holds a slot any more), and no Persistent of the
@@ -11212,6 +11261,158 @@ void v8_Object_SetPrivateRef(Global<Object>* holder, const char* key, int key_le
     notePlatformWrapperChanged(isolate, object);
 }
 
+/// The private key of one direction of a [SameObject] edge in a realm:
+/// "<prefix><prop>@<realm>", the realm its Crane id in hex
+/// (CraneContextIdOf). False when the key does not fit or its string could
+/// not be made: no edge rather than a truncated key two attributes share.
+static bool sameObjectPrivate(Isolate* isolate, const char* prefix, const char* prop, size_t prop_len, void* realm,
+                              Local<Private>* out) {
+    char key[256];
+    const int len = snprintf(key, sizeof key, "%s%.*s@%llx", prefix, static_cast<int>(prop_len), prop,
+                             static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(realm)));
+    if (len < 0 || static_cast<size_t>(len) >= sizeof key) return false;
+    Local<String> name;
+    if (!String::NewFromUtf8(isolate, key, NewStringType::kInternalized, len).ToLocal(&name)) return false;
+    *out = Private::ForApi(isolate, name);
+    return true;
+}
+
+/// FNV-1a over the attribute's name, from a basis of the realm's id.
+static uint64_t sameObjectKeysHash(const char* prop, size_t prop_len, uintptr_t realm) {
+    uint64_t hash = 0xcbf29ce484222325ull ^ static_cast<uint64_t>(realm);
+    for (size_t i = 0; i < prop_len; ++i) {
+        hash ^= static_cast<unsigned char>(prop[i]);
+        hash *= 0x100000001b3ull;
+    }
+    return hash;
+}
+
+/// `prop`'s two keys in the realm `realm`: made the first time a read in
+/// that realm asks, and kept in the isolate's record from then (IsolateData::
+/// same_object_keys). A pair whose hash another pair holds, or past the
+/// cap (kSameObjectKeysKept), has them made each time. False when they could
+/// not be made.
+static bool sameObjectKeysOf(Isolate* isolate, const char* prop, size_t prop_len, uintptr_t realm,
+                             Local<Private>* to_child, Local<Private>* to_owner) {
+    IsolateData* record = isolateData(isolate);
+    const uint64_t hash = record ? sameObjectKeysHash(prop, prop_len, realm) : 0;
+    if (record) {
+        auto found = record->same_object_keys.find(hash);
+        if (found != record->same_object_keys.end()) {
+            const SameObjectKeys& keys = found->second;
+            if (keys.realm == realm && keys.prop.size() == prop_len && memcmp(keys.prop.data(), prop, prop_len) == 0) {
+                *to_child = keys.to_child.Get(isolate);
+                *to_owner = keys.to_owner.Get(isolate);
+                return true;
+            }
+        }
+    }
+    void* realm_id = reinterpret_cast<void*>(realm);
+    if (!sameObjectPrivate(isolate, "crane:SameObject:", prop, prop_len, realm_id, to_child)) return false;
+    if (!sameObjectPrivate(isolate, "crane:SameObjectOwner:", prop, prop_len, realm_id, to_owner)) return false;
+    if (!record || record->same_object_keys.size() >= record->same_object_keys_cap) return true;
+    auto [slot, made] = record->same_object_keys.try_emplace(hash);
+    if (!made) return true;
+    slot->second.realm = realm;
+    slot->second.prop.assign(prop, prop_len);
+    slot->second.to_child.Reset(isolate, *to_child);
+    slot->second.to_owner.Reset(isolate, *to_owner);
+    return true;
+}
+
+/// One direction of a [SameObject] edge: `holder`'s private `key` holds
+/// `value`. A private property moves the holder off its constructor's
+/// initial map, which its wrapper cache record is told
+/// (notePlatformWrapperChanged, as v8_Object_SetPrivateRef).
+///
+/// Drawn once (GitHub #620): an edge already in place - the holder's
+/// private already holds `value` - is left as it is, with nothing written
+/// and nothing to tell its record, which was told when the edge was drawn
+/// (and holds the wrapper by a weak handle from then: a record never goes
+/// back to a traced reference). The edge is a property of the holder, so a
+/// new wrapper - of an owner whose wrapper died, or a child's in another
+/// realm - finds none and draws its own, and a child handed to a second
+/// owner is tied back to that one, as when every read drew both. No browser
+/// does anything on a read: Blink's element keeps its class list, dataset
+/// and inline style in its traced rare data (Element::classList, dataset,
+/// style: EnsureRareData().Ensure..., core/dom/element.cc, Chromium
+/// 157.0.8103.51), WebKit forwards the child's refcount to its element
+/// (DOMTokenList::ref, html/DOMTokenList.h:42; DatasetDOMStringMap::ref;
+/// WebKit f13f3b28ed), and Gecko's element keeps them in its slots for the
+/// cycle collector. Crane's owner keeps its child as a bare pointer, so the
+/// edge is the tie - drawn at the first read, not each.
+static void drawSameObjectEdge(Isolate* isolate, Local<Context> context, Local<Object> holder, Local<Private> key,
+                               Local<Value> value) {
+    Local<Value> held;
+    if (holder->GetPrivate(context, key).ToLocal(&held) && held->StrictEquals(value)) return;
+    (void)holder->SetPrivate(context, key, value);
+    notePlatformWrapperChanged(isolate, holder);
+    if (IsolateData* record = isolateData(isolate)) record->same_object_edge_writes++;
+}
+
+/// Tie the wrapper of a [SameObject] child to its owner's in the current
+/// realm, both ways (binding_plumbing.recordSameObjectEdge): `owner`'s
+/// private "crane:SameObject:<prop>@<realm>" holds `child`, the edge Blink
+/// traces from the owner to the child it hands out, and - when the child is
+/// an object - the child's "crane:SameObjectOwner:<prop>@<realm>" holds
+/// `owner`: a child reads and writes through its owner, and script can keep
+/// the child and drop the owner (Blink traces the child to its element;
+/// WebKit forwards the child's refcount to it). JS-heap edges, never roots:
+/// the pair still collects as a unit. A key per realm: a node has one
+/// wrapper whatever realm reads it, but its child has one in each.
+///
+/// Both handles are read into Locals before anything here allocates (see
+/// v8_Object_SetPrivateRef: the child may be a wrapper the cache holds only
+/// weakly, which nothing reaches until this edge exists).
+void v8_Object_LinkSameObject(Isolate* isolate, Global<Object>* owner_handle, const char* prop, size_t prop_len,
+                              Global<Value>* child_handle) {
+    if (!owner_handle || !child_handle) return;
+    HandleScope handle_scope(isolate);
+    Local<Object> owner = owner_handle->Get(isolate);
+    Local<Value> child = child_handle->Get(isolate);
+    if (owner.IsEmpty() || child.IsEmpty()) return;
+    Local<Context> context = isolate->GetCurrentContext();
+    if (context.IsEmpty()) return;
+    const uintptr_t realm = reinterpret_cast<uintptr_t>(CraneContextIdOf(context));
+    Local<Private> to_child;
+    Local<Private> to_owner;
+    if (!sameObjectKeysOf(isolate, prop, prop_len, realm, &to_child, &to_owner)) return;
+    drawSameObjectEdge(isolate, context, owner, to_child, child);
+    if (!child->IsObject()) return;
+    drawSameObjectEdge(isolate, context, child.As<Object>(), to_owner, owner);
+}
+
+/// The [SameObject] edges v8_Object_LinkSameObject has drawn in `isolate`,
+/// each direction one (IsolateData::same_object_edge_writes); 0 for an
+/// isolate with no record. For tests.
+uint64_t v8_Isolate_GetSameObjectEdgeWrites(Isolate* isolate) {
+    IsolateData* record = isolateData(isolate);
+    return record ? record->same_object_edge_writes : 0;
+}
+
+/// How many attribute-and-realm pairs' [SameObject] keys `isolate` keeps
+/// made (IsolateData::same_object_keys). For tests.
+size_t v8_Isolate_GetSameObjectKeyCount(Isolate* isolate) {
+    IsolateData* record = isolateData(isolate);
+    return record ? record->same_object_keys.size() : 0;
+}
+
+/// The most attribute-and-realm pairs whose [SameObject] keys `isolate`
+/// keeps made (kSameObjectKeysKept unless a test lowers it). For tests.
+void v8_Isolate_SetSameObjectKeysCap(Isolate* isolate, size_t cap) {
+    if (IsolateData* record = isolateData(isolate)) record->same_object_keys_cap = cap;
+}
+
+/// The realm whose Crane id is `realm` ended (context_manager.
+/// removeContextByKey): the [SameObject] keys its reads made go, their
+/// handles Reset. The privates stay in the isolate's registry, as they
+/// always have. On the isolate's thread.
+void v8_Isolate_ForgetSameObjectKeys(Isolate* isolate, uintptr_t realm) {
+    IsolateData* record = isolateData(isolate);
+    if (!record || record->same_object_keys.empty()) return;
+    std::erase_if(record->same_object_keys, [realm](const auto& entry) { return entry.second.realm == realm; });
+}
+
 
 void v8_Object_Dispose(Global<Object>* obj) {
     if (!obj) return;
@@ -12789,6 +12990,92 @@ size_t v8_ArgumentRead_Size() {
     return sizeof(ArgumentRead);
 }
 
+/// Whether every byte of `bytes[0, n)` is ASCII (below 0x80): eight at a
+/// time, OR-ed into one word. A loop that looks at each byte pays the C
+/// sanitizer's checks on each one in a ReleaseSafe build (sanitize_c's trap
+/// mode instruments v8_wrapper.cpp): about twenty instructions a byte, +1,660
+/// a call for a 101-character selector (perf_bench query.matches-compound,
+/// 1.30x), where this is a few a word.
+static bool asciiOnly(const uint8_t* bytes, size_t n) {
+    constexpr uint64_t kHighBits = 0x8080808080808080ull;
+    uint64_t any = 0;
+    size_t i = 0;
+    for (; i + sizeof(uint64_t) <= n; i += sizeof(uint64_t)) {
+        uint64_t word;
+        memcpy(&word, bytes + i, sizeof word);
+        any |= word;
+    }
+    uint8_t tail = 0;
+    for (; i < n; ++i) tail |= bytes[i];
+    return (any & kHighBits) == 0 && (tail & 0x80) == 0;
+}
+
+/// How many bytes of `bytes[0, n)` are 0x80 or above: the characters a
+/// Latin-1 string widens to two UTF-8 bytes. Byte by byte - only for a
+/// String that is not all ASCII (`asciiOnly`), which few arguments are.
+static size_t highBytes(const uint8_t* bytes, size_t n) {
+    size_t count = 0;
+    for (size_t i = 0; i < n; ++i) count += bytes[i] >> 7;
+    return count;
+}
+
+/// A String argument whose characters are all one byte (V8's one-byte
+/// representation: Latin-1, ASCII included - what nearly every argument is),
+/// read into `buffer` as the WTF-8 String::WriteUtf8 gives, without its
+/// encoder: V8's one-byte characters copied out of String::ValueView, then, only when a
+/// character is not ASCII, each such character widened in place to its two
+/// UTF-8 bytes, from the end. `out->length` is the bytes it takes, `fits`
+/// whether `buffer` held them. False, with nothing read, for a two-byte
+/// String or one with more characters than `buffer` has bytes: the caller
+/// encodes those.
+///
+/// GitHub #551, #595: WriteUtf8's setup was most of reading a short
+/// argument - the id of `document.getElementById(id)`, the name of
+/// `el.hasAttribute(name)`. Blink reads a one-byte String as one-byte too
+/// (ToBlinkString: IsOneByte, then WriteOneByteV2 into a Latin-1 buffer;
+/// platform/bindings/to_blink_string.cc, Chromium 157.0.8103.51); it keeps
+/// Latin-1 where Crane's strings are UTF-8, hence the widening.
+static bool readOneByteArgument(Isolate* isolate, Local<String> str, int chars, ArgumentRead* out, char* buffer,
+                                int capacity) {
+    if (chars > capacity || !str->IsOneByte()) return false;
+    uint8_t* bytes = reinterpret_cast<uint8_t*>(buffer);
+    const size_t length = static_cast<size_t>(chars);
+    {
+        // A cons string - script's `a + b` - is flattened by the view, as
+        // String::WriteUtf8 flattened it (V8 15.7 src/objects/string.cc
+        // String::WriteUtf8: `string = Flatten(isolate, string)`) and as
+        // Blink's reads do (String::ValueView); a flat one is read in place.
+        // String::WriteOneByte read the tree without flattening it
+        // (WriteToFlat): nothing allocated, so the page's young generation
+        // filled more slowly and the collection that settled perf_bench's
+        // query.qsa-generated rows (selectors made by concatenation) came
+        // later - their settled footprint rose 13-30% (lane gebn1,
+        // [ruling gebn1-13]). Flattened once, the string is flat for every
+        // later read.
+        String::ValueView view(isolate, str);
+        if (!view.is_one_byte() || view.length() != static_cast<uint32_t>(chars)) return false;
+        if (length > 0) memcpy(bytes, view.data8(), length);
+    }
+    int wide = asciiOnly(bytes, length) ? 0 : static_cast<int>(highBytes(bytes, length));
+    const int needed = chars + wide;
+    out->length = needed;
+    if (needed > capacity) return true;
+    // U+0080..U+00FF is 110000xx 10xxxxxx. From the end, so no byte is
+    // overwritten before it is read: `to` never falls below `from`.
+    for (int from = chars, to = needed; wide > 0;) {
+        const uint8_t c = bytes[--from];
+        if (c < 0x80) {
+            bytes[--to] = c;
+            continue;
+        }
+        bytes[--to] = static_cast<uint8_t>(0x80 | (c & 0x3F));
+        bytes[--to] = static_cast<uint8_t>(0xC0 | (c >> 6));
+        --wide;
+    }
+    out->fits = true;
+    return true;
+}
+
 /// Argument `index` of the call, read with no handle: its kind; ToBoolean of it
 /// (which runs no script); a Number's value; a String's WTF-8 into `buffer` (the
 /// bytes v8_String_WriteUtf8 gives: no REPLACE_INVALID_UTF8, so a lone surrogate
@@ -12807,6 +13094,24 @@ void v8_FunctionCallbackInfo_ReadArgument(const FunctionCallbackInfo<Value>* inf
     if (index < 0 || index >= info->Length()) return;
     Isolate* isolate = info->GetIsolate();
     Local<Value> value = (*info)[index];
+    if (value->IsString()) {
+        out->kind = 5;
+        Local<String> str = value.As<String>();
+        const int chars = str->Length();
+        // ToBoolean of a String: whether it is not empty (ECMA-262 7.1.2).
+        out->boolean = chars != 0;
+        if (readOneByteArgument(isolate, str, chars, out, buffer, capacity)) return;
+        if (IsolateData* record = isolateData(isolate)) record->argument_utf8_writes++;
+        size_t written_chars = 0;
+        const size_t written = capacity > 0 ? str->WriteUtf8(isolate, buffer, static_cast<size_t>(capacity), String::WriteFlags::kNone, &written_chars) : 0;
+        if (written_chars == static_cast<size_t>(chars)) {
+            out->fits = true;
+            out->length = static_cast<int>(written);
+        } else {
+            out->length = static_cast<int>(str->Utf8Length(isolate));
+        }
+        return;
+    }
     out->boolean = value->BooleanValue(isolate);
     if (value->IsUndefined()) {
         out->kind = 1;
@@ -12817,17 +13122,6 @@ void v8_FunctionCallbackInfo_ReadArgument(const FunctionCallbackInfo<Value>* inf
     } else if (value->IsNumber()) {
         out->kind = 4;
         out->number = value.As<Number>()->Value();
-    } else if (value->IsString()) {
-        out->kind = 5;
-        Local<String> str = value.As<String>();
-        size_t chars = 0;
-        const size_t written = capacity > 0 ? str->WriteUtf8(isolate, buffer, static_cast<size_t>(capacity), String::WriteFlags::kNone, &chars) : 0;
-        if (chars == static_cast<size_t>(str->Length())) {
-            out->fits = true;
-            out->length = static_cast<int>(written);
-        } else {
-            out->length = static_cast<int>(str->Utf8Length(isolate));
-        }
     } else if (value->IsObject()) {
         out->kind = 6;
         if (value->IsFunction()) return;
@@ -12836,6 +13130,14 @@ void v8_FunctionCallbackInfo_ReadArgument(const FunctionCallbackInfo<Value>* inf
     } else {
         out->kind = 7;
     }
+}
+
+/// The String arguments v8_FunctionCallbackInfo_ReadArgument read by UTF-8
+/// encoding in `isolate` (IsolateData::argument_utf8_writes); 0 for an
+/// isolate with no record. For tests.
+uint64_t v8_Isolate_GetArgumentUtf8Writes(Isolate* isolate) {
+    IsolateData* record = isolateData(isolate);
+    return record ? record->argument_utf8_writes : 0;
 }
 
 /// A String argument too long for the first buffer: its whole WTF-8 into
