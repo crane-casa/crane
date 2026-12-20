@@ -608,11 +608,11 @@ pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, compti
     const shared = try allocator.create(InteractionState);
     errdefer allocator.destroy(shared);
 
-    // Initialize Document's own internal state in registry
-    // The registry owns this block, so `Registry.remove` returns it to the
-    // arena. With `set` it was dropped from the map and held to process
-    // exit - 904 bytes per discarded element, measured.
-    const internal = try Registry.createIn(instance, runtime.arenaOf(instance));
+    // Document's own internal state, kept by value in its State block
+    // (document_state.Registry, a runtime.OwnState): zeroed with the block,
+    // nothing allocated; `Registry.remove` at the teardown clears it, and the
+    // bytes go back with the block (lane gebn1, GitHub #595).
+    const internal = try Registry.create(instance);
     internal.* = InternalState.init(allocator);
     internal.origin = origin;
     // HTML create-and-initialize step 9. The generated chain transfers
@@ -932,6 +932,8 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
             internal.editor_state = null;
             @import("dom").editor_states.free(editor_state, internal.allocator);
         }
+        // Off the module loaders' walk before the deinit disposes the loader.
+        document_state.ModuleLoaderDocuments.remove(instance);
         internal.deinit();
     }
     Registry.remove(instance);
@@ -6429,13 +6431,16 @@ fn moduleLoaderOf(instance: *runtime.Instance) ?*anyopaque {
 fn setModuleLoader(instance: *runtime.Instance, loader: *anyopaque, dispose: dom_document_modules.DisposeFn) dom_document_modules.Error!void {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
     if (internal.module_loader != null) return error.InvalidStateError;
+    // On the walk a realm's end makes (visitRealmModuleLoaders) - first, so
+    // a failure leaves the Document with no loader at all.
+    try document_state.ModuleLoaderDocuments.set(instance, internal);
     internal.module_loader = loader;
     internal.dispose_module_loader = dispose;
 }
 
 fn visitRealmModuleLoaders(realm: runtime.Context, visit: dom_document_modules.VisitLoaderFn, data: ?*anyopaque) void {
-    // The realm's Browser's documents.
-    var entries = Registry.iterator(realm.browserScope() orelse return) orelse return;
+    // The realm's Browser's Documents that have a module loader.
+    var entries = document_state.ModuleLoaderDocuments.iterator(realm.browserScope() orelse return) orelse return;
     while (entries.next()) |entry| {
         const document: *runtime.Instance = @ptrCast(@alignCast(entry.instance));
         if (document.ctx != realm) continue;
