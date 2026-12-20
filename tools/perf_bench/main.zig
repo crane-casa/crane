@@ -147,6 +147,7 @@ pub const report = @import("report.zig");
 pub const card = @import("card.zig");
 pub const chart = @import("chart.zig");
 pub const cost = @import("cost.zig");
+pub const fences = @import("fences.zig");
 pub const window = @import("window.zig");
 pub const load = @import("load.zig");
 pub const daily = @import("daily.zig");
@@ -1107,6 +1108,7 @@ test {
     _ = card;
     _ = chart;
     _ = cost;
+    _ = fences;
     _ = window;
     _ = load;
     _ = daily;

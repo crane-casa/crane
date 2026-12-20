@@ -119,6 +119,14 @@ pub fn attrFor(kind: Kind, inherit: bool) linux.perf_event_attr {
     // for the kernel and is refused where the host does not allow that.
     attr.flags.exclude_kernel = kind != .context_switches;
     attr.flags.exclude_hv = true;
+    // Instructions and cycles - the instruction gate's figure and the speed
+    // tripwire's - are pinned to the PMU: the kernel never multiplexes them.
+    // The branch and cache misses take the registers left; where a host
+    // keeps one for itself (the NMI watchdog's), they share it and their
+    // counts are scaled estimates (`Value.estimate`), the record's
+    // `pmu_running_share` under 1 says so, and the gate's figures stay
+    // exact.
+    attr.flags.pinned = kind == .instructions or kind == .cycles;
     return attr;
 }
 
@@ -191,8 +199,11 @@ pub const Counter = struct {
 /// every process and thread of the engine; `main_*` its main thread alone.
 /// Six hardware counters in all (four inherited, two on the main thread),
 /// which the main thread carries at once: as many as the servers' cores
-/// have registers (AMD Zen 5: six), so none is multiplexed - each reading's
-/// running time over its enabled time says so (`LaunchCounts.hw_running_ns`).
+/// have registers (AMD Zen 5: six), so none is multiplexed where the host
+/// keeps no register for itself (kernel.nmi_watchdog = 0). Where it keeps
+/// one, the pinned instructions and cycles still count throughout and the
+/// misses share the rest - each reading's running time over its enabled
+/// time says which (`LaunchCounts.hw_running_ns`).
 pub const Launch = struct {
     instructions: ?Counter = null,
     cycles: ?Counter = null,
@@ -380,6 +391,11 @@ test "a counter's attributes: a hardware count of user-space instructions or cyc
     try testing.expect(ins.flags.exclude_kernel);
     try testing.expect(ins.flags.exclude_hv);
     try testing.expect(!ins.flags.disabled);
+    // The gate's figures are pinned: never multiplexed (#692).
+    try testing.expect(ins.flags.pinned);
+    try testing.expect(attrFor(.cycles, false).flags.pinned);
+    try testing.expect(!attrFor(.branch_misses, true).flags.pinned);
+    try testing.expect(!attrFor(.l1d_misses, true).flags.pinned);
     try testing.expectEqual(@as(u64, 3), ins.read_format);
     const cyc = attrFor(.cycles, false);
     try testing.expectEqual(@as(u64, @backingInt(linux.PERF.COUNT.HW.CPU_CYCLES)), cyc.config);
@@ -478,20 +494,26 @@ test "a counted spawn counts the engine from its first instruction with every pr
     _ = try child.wait(io);
     // Read after the whole tree exited: the exited copies were folded in.
     const n = launch.counts();
+    errdefer std.debug.print("perf_event_linux: the launch's counts: {any}\n", .{n});
     // 20,000 rounds of a shell loop are tens of millions of instructions.
     try testing.expect(n.instructions > 10_000_000);
     try testing.expect(n.cycles > 0);
     // The outer shell's main thread did a small part of it.
     try testing.expect(n.main_instructions > 0);
     try testing.expect(n.main_instructions * 4 < n.instructions);
-    // #692: its cycles too, the branch and cache misses, the time on a CPU.
-    try testing.expect(n.main_cycles > 0);
+    // #692: the branch and cache misses and the time on a CPU, inherited by
+    // the inner shell, which carries four hardware counters.
     try testing.expect(n.branch_misses > 0);
     try testing.expect(n.l1d_misses > 0);
     try testing.expect(n.task_clock_ns > 0);
     try testing.expect(n.hw_enabled_ns > 0);
-    // Whether the PMU multiplexed them on this host: said, never assumed.
-    if (n.hw_running_ns < n.hw_enabled_ns) std.debug.print("perf_event_linux: this host multiplexed the six hardware counters: running {d} of {d} ns\n", .{ n.hw_running_ns, n.hw_enabled_ns });
+    // The outer shell's main thread carries six; its instructions and
+    // cycles are pinned, so they count however brief it is. Where the host
+    // keeps a register for itself (the NMI watchdog's: AMD Zen 5 has six)
+    // the misses share what is left: said, never assumed - the record's
+    // `pmu_running_share` says it for every row.
+    try testing.expect(n.main_cycles > 0);
+    if (n.hw_running_ns < n.hw_enabled_ns) std.debug.print("perf_event_linux: this host multiplexed the misses: the hardware counters ran {d} of {d} ns (kernel.nmi_watchdog holds a register?)\n", .{ n.hw_running_ns, n.hw_enabled_ns });
 }
 
 test "a counted spawn of a program that does not exist fails as std.process.spawn does, and leaves nothing open" {
