@@ -378,9 +378,11 @@ pub const NodeBase = extern struct {
         /// parser's build for a caller that inserts the fragment at once and then
         /// destroys it (html.dom_parser.parseFragmentForInsertion), and cleared by the
         /// insertion that takes the children. Blink keeps the same flag
-        /// (DocumentFragment::HoldsUnnotifiedChildren, document_fragment.h) and also sets
-        /// it on createContextualFragment's fragment, which script holds: a
-        /// MutationObserver there misses the record of its children's removal.
+        /// (DocumentFragment::HoldsUnnotifiedChildren, document_fragment.h), set where
+        /// its fast path built an innerHTML or outerHTML fragment
+        /// (serialization.cc CreateFragmentForInnerOuterHTML). Its createContextualFragment
+        /// never takes that path (Range passes a content policy CanUseFastPath refuses);
+        /// Crane's does, so here the caller that consumes the fragment asks for the mark.
         holds_unnotified_children: bool = false,
         _unused: u7 = 0,
     };

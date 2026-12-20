@@ -3,9 +3,9 @@
 //! (dom.NodeBase.FragmentBits): no script can reach it, so DOM insert step 4.1 takes its
 //! children with the unlink alone - no removing step runs for a node leaving it - and the
 //! insertion clears the mark. A fragment that reaches script - createContextualFragment's,
-//! a template's contents - never carries it, and its children's removal keeps every step:
-//! its removing steps, and its MutationObserver's record (which Blink's marked contextual
-//! fragment loses).
+//! which the fast parser builds too, and a template's contents - never carries it, and its
+//! children's removal keeps every step: its removing steps, and its MutationObserver's
+//! record.
 //!
 //! A removing step of the test's own counts the nodes removed from a DocumentFragment and
 //! from anything else. The page is a real Browser's (native_read_page), on
@@ -150,9 +150,9 @@ fn scriptFragmentsKeepEveryStep(page: Page) !void {
     try testing.expectEqual(@as(usize, 4), Removed.from_fragment);
 
     // A MutationObserver on a contextual fragment gets its removal record when the
-    // fragment is inserted (DOM insert step 4.2) - the record Blink's marked fragment
-    // loses (serialization.cc's CreateContextualFragment takes
-    // CreateFragmentForInnerOuterHTML's HoldsUnnotifiedChildren fragment).
+    // fragment is inserted (DOM insert step 4.2), as in Chrome 159 (headless, the same
+    // script: one record, one removed node), whose contextual fragment never takes its
+    // fast path. Crane's does, and must not be marked.
     try testing.expect(try truthy(page,
         \\const again = document.createRange();
         \\again.selectNodeContents(box);
