@@ -34,6 +34,8 @@
 //! object (lane worlds2, GitHub #108).
 
 const std = @import("std");
+const builtin = @import("builtin");
+const runtime = @import("runtime");
 const engine = @import("engine");
 
 const ffi = @import("ffi.zig");
@@ -311,11 +313,30 @@ pub fn tracedValue(owner: *Instance, slot: TracedSlot) ?engine.Owned {
             return support.owned(value);
         },
         .unwrapped => |cache| {
+            if (builtin.mode == .debug) checkOwnerWrapperLive(owner, slot);
             const waiting = cache.deferredEdge(owner, key) orelse return null;
             return support.owned(ffi.v8_Global_Clone(waiting) orelse return null);
         },
         .none => return null,
     }
+}
+
+/// THE DEBUG GUARD (lane wedge1, GitHub #604, [rulings wedge1-2,
+/// wedge1-5]): a traced value read from `owner` with no wrapper in its realm
+/// after the collector took the one it had while `owner` lived on - a
+/// non-node instance whose finalizer is owed (instance_lifecycle.
+/// wrapper_collected), a node whose last wrapper went while its counts kept
+/// it (`wrapper_gone`). Whatever `owner` kept on traced edges went with that
+/// wrapper: native code is reading a half-torn object, because a holder kept
+/// the instance without keeping its wrapper (engine.traceChildChecked's
+/// rule). A Debug build fails here, naming both; a teardown's own reads are
+/// not native code using the object, and are left alone.
+fn checkOwnerWrapperLive(owner: *Instance, slot: TracedSlot) void {
+    const flags = runtime.instance_lifecycle.get(owner) orelse return;
+    if (flags.cleanup_started) return;
+    const lost = flags.wrapper_collected or (flags.wrapped and flags.wrapper_gone and owner.vtable.counted != null);
+    if (!lost) return;
+    std.debug.panic("#604: {s}.{s} read after the collector took the wrapper its value hung on - a native holder kept the instance without keeping its wrapper (keep it: same_object.Pin, node_holds.TaskHold, a frame's root)", .{ owner.vtable.name, slot.name });
 }
 
 /// engine.keepValueTraced on V8 (lane rc9): inline primitives take no handle;
@@ -361,7 +382,15 @@ pub fn forgetUnwrappedTracedOwner(owner: *Instance) void {
 /// written empty in that collection's pause) or the agent ended.
 pub fn tracedHoldValue(hold: engine.TracedHold) engine.JSValue {
     const handle = hold.handle orelse return engine.JSValue.jsUndefined;
-    if (ffi.v8_TracedHold_IsEmpty(handle)) return engine.JSValue.jsUndefined;
+    if (ffi.v8_TracedHold_IsEmpty(handle)) {
+        // THE DEBUG GUARD (lane wedge1, GitHub #604, [ruling wedge1-2]): a
+        // hold the collector emptied is read. Its owner's trace did not reach
+        // it - its owner's wrapper died - while native code still reads the
+        // value through the owner: the value is lost. A reader that expects a
+        // collected hold asks `isEmpty` first, and reads nothing.
+        if (builtin.mode == .debug and ffi.v8_TracedHold_WasCollected(handle)) std.debug.panic("#604: a traced hold read after the collector emptied it - its owner's wrapper died while native code still used the owner (keep the owner's wrapper: same_object.Pin, node_holds.TaskHold, a frame's root)", .{});
+        return engine.JSValue.jsUndefined;
+    }
     return engine.JSValue.fromHandle(handle);
 }
 

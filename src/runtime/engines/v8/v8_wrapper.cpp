@@ -7574,6 +7574,17 @@ extern "C" bool v8_TracedHold_IsEmpty(void* hold) {
     return !hold || static_cast<HoldCell*>(hold)->ref.IsEmpty();
 }
 
+/// Whether the COLLECTOR took the hold's value: the cell is in use and empty
+/// while its agent lives - the sweep wrote it empty because no trace reached
+/// it. Not a hold of no value, nor one whose agent ended (lane wedge1, GitHub
+/// #604: the Debug guard of a read of a lost value).
+extern "C" bool v8_TracedHold_WasCollected(void* hold) {
+    if (!hold) return false;
+    HoldCell* cell = static_cast<HoldCell*>(hold);
+    if (cell->state != HoldCell::kInUse || !cell->ref.IsEmpty()) return false;
+    return HoldChunk::of(cell)->slab->isolate.load(std::memory_order_acquire) != nullptr;
+}
+
 /// engine.traceHeld on V8: in the atomic pause, the walk's or an anchor's
 /// visitor keeps the hold's value, and the cell is stamped with this
 /// collection's number - the two in one function, so the sweep that ends the

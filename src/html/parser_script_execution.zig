@@ -355,6 +355,12 @@ pub fn appendParsedAttributes(element: *runtime.Instance, tree_node: *const Tree
     if (tree_node.had_duplicate_attribute) dom.csp_violations.markParsedDuplicateAttribute(element);
 }
 
+/// "Append each attribute in the given token to element" for attributes that are not a tree
+/// node's: the fast fragment parser's (html_core.parser.fast_fragment), which has no tree.
+pub fn appendParsedAttributeSlice(element: *runtime.Instance, attrs: []const html_core.parser.TreeNode.Attribute, run: ?*dom.element_attributes.ParserRun) void {
+    appendParsedAttributeList(element, attrs, run);
+}
+
 fn appendParsedAttributeList(element: *runtime.Instance, attrs: []const html_core.parser.TreeNode.Attribute, run: ?*dom.element_attributes.ParserRun) void {
     // The conversion buffer is declared without ReleaseSafe's 0xaa fill -
     // over a kilobyte written for every element with an attribute, on the

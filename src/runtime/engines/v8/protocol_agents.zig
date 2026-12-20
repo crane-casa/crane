@@ -1459,6 +1459,13 @@ pub fn collectGarbageOwing(agent: *Agent) void {
 pub fn performMicrotaskCheckpoint(agent: *Agent) void {
     const entered = EnteredIsolate.of(agent);
     defer entered.leave();
+    // The checkpoint is a native frame of its own (engine.enterNativeFrame):
+    // what a host microtask's native steps hand to script keeps its wrapper
+    // until the checkpoint is over, whichever host path performed it (lane
+    // wedge1, GitHub #604). Inside a task's frame it nests there.
+    const dom_algorithm = @import("dom_algorithm.zig");
+    const frame_mark = dom_algorithm.enterNative(entered.isolate);
+    defer dom_algorithm.leaveNative(entered.isolate, frame_mark);
     checkpointEveryQueue(entered.isolate);
     // A safe point after every task (the host's checkpoint after it): V8 is
     // told how the agent's DOM memory moved - not inside a DOM algorithm,
