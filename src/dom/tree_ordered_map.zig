@@ -70,6 +70,7 @@ const instance_bridge = @import("instance_bridge.zig");
 const live_collections = @import("live_collections.zig");
 const query_index = @import("query_index.zig");
 const image_maps = @import("image_maps.zig");
+const document_state = @import("document_state.zig");
 const Hook = @import("hook.zig").Hook;
 const engine = @import("engine");
 
@@ -1149,6 +1150,8 @@ pub const QueryCaches = struct {
     /// has2-2]): made by the first query that keeps :has() results, so a
     /// document that never runs one pays this pointer.
     has_results: ?*HasCache = null,
+    /// Debug builds: what the document's DOM queries did (`queryStats`).
+    stats: if (builtin.mode == .debug) QueryStats else void = if (builtin.mode == .debug) .{} else {},
 
     fn deinit(self: *QueryCaches, allocator: std.mem.Allocator) void {
         var keys = self.lists.keyIterator();
@@ -1275,6 +1278,35 @@ pub fn selectorCache(document: *runtime.Instance) ?*@import("selector").Selector
     return &caches.selectors;
 }
 
+/// What one DOM query call reads of its document, in ONE lookup of the
+/// document's state (lane match1, GitHub #649, [ruling match1-3]): whether
+/// it is an HTML document (HTML 4.16.2), its mode (Selectors 4 6.6/6.7: in
+/// quirks mode IDs and classes match ASCII case-insensitively), and its
+/// query caches - null when its teardown began or there is no memory for
+/// them (the caller parses for the one call). The three were three lookups
+/// of the state in the Browser's side table (document_internals'
+/// getDocumentType and getMode, and the caches through Document's
+/// treeIndexOf hook), 174-243 instructions of every matches() and closest()
+/// call. Blink reads the same as fields of its Document (InQuirksMode,
+/// GetSelectorQueryCache). Null for no live Document.
+pub const QueryContext = struct {
+    html_document: bool,
+    quirks: bool,
+    caches: ?*QueryCaches,
+};
+
+pub fn queryContext(document: *runtime.Instance) ?QueryContext {
+    // document_state is src/dom's: the state Document's own hooks read
+    // (Document.treeIndexOf, document_internals) - no impl is named.
+    const internal = document_state.Registry.get(document) orelse return null;
+    const maps = &internal.tree_index;
+    const caches: ?*QueryCaches = if (maps.ended) null else queryCachesIn(maps);
+    if (builtin.mode == .debug) if (caches) |c| {
+        c.stats.context_reads += 1;
+    };
+    return .{ .html_document = internal.doc_type == .html, .quirks = internal.mode == .quirks, .caches = caches };
+}
+
 /// `document`'s query index at its current tree version (dom.query_index):
 /// the lists queries have asked for at this version - made empty on the
 /// first ask - or null with no live document, no version, or no memory.
@@ -1333,6 +1365,32 @@ pub fn cachedSelectors(document: *runtime.Instance) usize {
     const maps = documentMaps(document) orelse return 0;
     const caches = maps.query_caches orelse return 0;
     return caches.selectors.count();
+}
+
+/// Debug builds: what `document`'s DOM queries did (lane match1, GitHub
+/// #649; tests).
+pub const QueryStats = struct {
+    /// Reads of the document's state for a query (one a call).
+    context_reads: usize = 0,
+    /// Walks from a query's scope to its tree's root to find a shadow root.
+    root_walks: usize = 0,
+    /// matches() and closest() candidates answered by each fast path, and
+    /// by the general matcher.
+    fast_tag: usize = 0,
+    fast_class: usize = 0,
+    fast_id: usize = 0,
+    fast_attribute: usize = 0,
+    fast_all: usize = 0,
+    fast_filtered: usize = 0,
+    general: usize = 0,
+};
+
+/// Debug builds: `document`'s query counts so far (zeros otherwise).
+pub fn queryStats(document: *runtime.Instance) QueryStats {
+    if (builtin.mode != .debug) return .{};
+    const maps = documentMaps(document) orelse return .{};
+    const caches = maps.query_caches orelse return .{};
+    return caches.stats;
 }
 
 // =============================================================================
