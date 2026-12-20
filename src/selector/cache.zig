@@ -44,9 +44,10 @@ const SelectorList = parser.SelectorList;
 /// - Only a valid selector is kept: an invalid one throws each time it is
 ///   asked for (Blink parses again and throws again).
 /// - At most `max_entries` (Blink's kMaximumSelectorQueryCacheSize, 256).
-///   Full, it removes the FIRST entry its table iterates before adding
-///   (Blink: `entries_.erase(entries_.begin())` - its HashMap's first, an
-///   arbitrary entry, not the least recently used one).
+///   Full, it removes an arbitrary entry before adding, not the least
+///   recently used one, as Blink does (`entries_.erase(entries_.begin())`,
+///   its HashMap's first): the next full slot from a cursor that goes round
+///   the table (`evictNext`; lane match1, [ruling match1-14]).
 /// - Each entry OWNS the text its list was parsed from: a SelectorList's
 ///   names are slices of its source (docs/lessons/
 ///   debugging-a-parsed-selector-borrows-its-source-text.md), so the entry
@@ -78,6 +79,8 @@ pub const SelectorQueryCache = struct {
     /// handler, the perf suite's closest rows - is the common case). Never
     /// an entry the table no longer keeps: `removeAt` clears it.
     recent: ?*Entry = null,
+    /// Where the next eviction looks for a full slot (`evictNext`).
+    evict_at: usize = 0,
     /// Debug builds: what the lookups did (`stats`); nothing in a release
     /// build.
     counts: if (debug_checks) Stats else void = if (debug_checks) .{} else {},
@@ -179,7 +182,7 @@ pub const SelectorQueryCache = struct {
         errdefer entry.list.deinit();
         // The plan's pointers are into the list where it now lives.
         entry.plan = QueryPlan.of(&entry.list, owned);
-        if (self.len >= max_entries) self.evictFirst();
+        if (self.len >= max_entries) self.evictNext();
         try self.insert(entry);
         self.recent = entry;
         return entry;
@@ -242,14 +245,27 @@ pub const SelectorQueryCache = struct {
         self.allocator.free(old);
     }
 
-    /// Blink's eviction: the entry the table lists first - its HashMap's
-    /// begin(), the first full slot.
-    fn evictFirst(self: *SelectorQueryCache) void {
-        for (self.slots, 0..) |slot, i| {
-            if (slot.entry == null) continue;
-            self.removeAt(i);
-            self.tally("evictions");
-            return;
+    /// Blink's eviction - an arbitrary entry, not the least recently used
+    /// one: Blink erases its HashMap's begin(), the first full bucket. Here,
+    /// the first full slot from where the last eviction stopped, a cursor
+    /// going round the table ([ruling match1-14]). Taking the lowest full
+    /// slot each time emptied the table's low end and packed its entries
+    /// into one run, which every miss then walked to its end: about 4% more
+    /// instructions on a page asking a new selector per call
+    /// (query.agent-by-test-id-large, Linux cost job). Blink's table probes
+    /// by double hashing, which does not cluster so; this one probes in
+    /// order.
+    fn evictNext(self: *SelectorQueryCache) void {
+        const mask = self.slots.len - 1;
+        var i = self.evict_at & mask;
+        for (0..self.slots.len) |_| {
+            if (self.slots[i].entry != null) {
+                self.removeAt(i);
+                self.evict_at = (i + 1) & mask;
+                self.tally("evictions");
+                return;
+            }
+            i = (i + 1) & mask;
         }
     }
 
