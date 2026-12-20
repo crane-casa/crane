@@ -9,6 +9,7 @@
 //! DOM tree structure. WebIDL impls delegate all tree operations here.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const invariant = @import("invariant");
 const hook = @import("hook.zig");
 const infra = @import("infra");
@@ -362,6 +363,90 @@ fn runRemovingStepsForDescendants(node: anytype, old_parent: anytype, parent_con
     while (walk.next()) |descendant| {
         // Remove steps 14.1-14.2: the callback, then the removing steps.
         if (parent_connected) enqueueCustomElementCallback(descendant, .disconnected, .none);
+        if (resets_form_controls) resetRemovedFormControl(descendant);
+        runRemovingSteps(descendant, old_parent);
+    }
+}
+
+/// Insert step 7.7 for `node`, one of the inserted nodes: for each shadow-including
+/// inclusive descendant of `node`, in shadow-including tree order, steps 7.7.1-7.7.2 (a
+/// connected element's connectedCallback or try-to-upgrade reaction; a scoped registry's
+/// document), THEN step 7.7.3, the insertion steps - so a reaction the insertion steps
+/// enqueue for the same element (the details element's closing attributeChangedCallback)
+/// follows connectedCallback. whatwg/dom 2026-11-10 "Enqueue lifecycle callbacks before
+/// insertion/removing/moving steps"; Chrome 157 and Firefox 160 pass
+/// custom-elements/connected-callback-before-insertion-steps.html (Safari 27.2 has no
+/// customized built-ins).
+///
+/// The descendants are a snapshot taken before any step runs, since a step can change the
+/// tree: in this function's buffer up to tree_helpers.snapshot_inline_capacity nodes, so a
+/// leaf, a paragraph or a list item allocates nothing (GitHub #674). This function declares
+/// that buffer and nothing else. Runtime safety is off for the declaration only, as for
+/// `insert`'s buffer: ReleaseSafe's 0xAA fill would write 256 bytes for every inserted
+/// node (the user's approval, 2026-11-06 18:04 UTC: "ok to turn off ReleaseSafe's safety
+/// around the buffer"). runInsertionStepsForSnapshot, which uses it, keeps every check.
+fn runInsertionStepsForSubtree(allocator: std.mem.Allocator, node: *NodeBase) void {
+    @setRuntimeSafety(false);
+    var inline_nodes: [tree_helpers.snapshot_inline_capacity]*NodeBase = undefined;
+    runInsertionStepsForSnapshot(allocator, node, &inline_nodes);
+}
+
+fn runInsertionStepsForSnapshot(
+    allocator: std.mem.Allocator,
+    node: *NodeBase,
+    inline_nodes: *[tree_helpers.snapshot_inline_capacity]*NodeBase,
+) void {
+    var descendants = tree_helpers.DescendantSnapshot.take(allocator, inline_nodes, node, .inclusive) catch {
+        // No snapshot past the buffer: the insertion steps over the light tree, in tree
+        // order.
+        runInsertionStepsRecursive(node);
+        return;
+    };
+    defer descendants.deinit(allocator);
+    for (descendants.nodes()) |inclusive_descendant| {
+        runCustomElementInsertionSteps(inclusive_descendant);
+        runInsertionSteps(inclusive_descendant);
+    }
+}
+
+/// Remove step 14 for `node`, just removed from `old_parent`: for each shadow-including
+/// descendant of `node`, in shadow-including tree order, 14.1 a custom descendant's
+/// disconnectedCallback when the parent was connected, then 14.2 its removing steps with
+/// `old_parent`. The descendants are a snapshot, in this function's buffer up to
+/// tree_helpers.snapshot_inline_capacity nodes (GitHub #674); the function declares the
+/// buffer and nothing else, with runtime safety off for that declaration only, as
+/// runInsertionStepsForSubtree (the same approval).
+fn runRemovingStepsForSubtree(
+    allocator: std.mem.Allocator,
+    node: *NodeBase,
+    old_parent: *NodeBase,
+    parent_connected: bool,
+    resets_form_controls: bool,
+) void {
+    @setRuntimeSafety(false);
+    var inline_nodes: [tree_helpers.snapshot_inline_capacity]*NodeBase = undefined;
+    runRemovingStepsForSnapshot(allocator, node, old_parent, parent_connected, resets_form_controls, &inline_nodes);
+}
+
+fn runRemovingStepsForSnapshot(
+    allocator: std.mem.Allocator,
+    node: *NodeBase,
+    old_parent: *NodeBase,
+    parent_connected: bool,
+    resets_form_controls: bool,
+    inline_nodes: *[tree_helpers.snapshot_inline_capacity]*NodeBase,
+) void {
+    var descendants = tree_helpers.DescendantSnapshot.take(allocator, inline_nodes, node, .exclusive) catch {
+        // The node is already detached: allocation failure must not skip
+        // shadow descendant cleanup or repeat the root's removing steps.
+        runRemovingStepsForDescendants(node, old_parent, parent_connected, resets_form_controls);
+        return;
+    };
+    defer descendants.deinit(allocator);
+    for (descendants.nodes()) |descendant| {
+        // Step 14.1: disconnectedCallback for a custom descendant.
+        if (parent_connected) enqueueCustomElementCallback(descendant, .disconnected, .none);
+        // Step 14.2: its removing steps, with false and parent.
         if (resets_form_controls) resetRemovedFormControl(descendant);
         runRemovingSteps(descendant, old_parent);
     }
@@ -878,6 +963,16 @@ pub fn appendParserBuilt(node: *NodeBase, parent: *NodeBase) DOMException!void {
 /// The element kinds appendParserBuilt was audited for (the R2 audit above): a kind the fast
 /// fragment parser starts to make must be audited against every insertion hook and added
 /// here, or its test (tests/html/parse1_fast_fragment_test.zig) fails.
+///
+/// forgetUnnotifiedChildren rests on the same list ([ruling parse1-14], GitHub #677): each
+/// removing step returns at its first test for these kinds and Text, removed from a
+/// DocumentFragment that is not connected - the generic ones (focus, fullscreen, popover,
+/// pointer states, transitions, SMIL) find no state a node made by the parser this call
+/// could have, and the rest are keyed on kinds the fast parser never makes (track, media,
+/// select, option, selectedcontent, picture's img and source, base, iframe, frame, embed,
+/// object, link, meta, style, script, title, dialog, use, a processing instruction) - and
+/// each children changed step returns for a DocumentFragment parent. A new kind is audited
+/// against both.
 pub const fast_parser_audited_kinds = [_][]const u8{
     "address", "article", "aside", "blockquote", "div",     "figcaption", "figure", "footer",
     "header",  "hgroup",  "main",  "nav",        "section", "li",         "dd",     "dt",
@@ -952,8 +1047,14 @@ fn insertWithBuffer(
         // Step 4.1: Remove its children with suppress observers flag set.
         // Moves, not removals: each child is linked into `parent` in step
         // 7.3 (removeHeldMoving), and its remover's hold keeps it until its
-        // link or the errdefer above.
-        for (nodes[0..nodes_count]) |child_node| {
+        // link or the errdefer above. A fragment no script has reached, built
+        // by the fast fragment parser for this insertion, lets them go with
+        // the unlink alone: every other step of "remove" does nothing there
+        // (forgetUnnotifiedChildren; GitHub #677).
+        const fragment: *NodeBase = @ptrCast(node);
+        if (fragment.fragmentBits().holds_unnotified_children) {
+            forgetUnnotifiedChildren(fragment, nodes[0..nodes_count]);
+        } else for (nodes[0..nodes_count]) |child_node| {
             try removeHeldMoving(child_node, true);
         }
 
@@ -1059,35 +1160,7 @@ fn insertWithBuffer(
         // the fast fragment parser's detached build (appendParserBuilt), whose nodes' steps
         // do nothing until the fragment is inserted in its target.
         if (steps == .all and (hasInsertionStepsCallbacks() or (parent_is_connected and hasCustomElementDefinitions(parent)))) {
-            // Get all shadow-including inclusive descendants in tree order
-            var descendants = tree_helpers.getShadowIncludingInclusiveDescendants(
-                parent.allocator(),
-                n,
-            ) catch {
-                // If we can't allocate, fall back to non-shadow traversal
-                runInsertionSteps(n);
-                var descendants_left = n.children();
-                while (descendants_left.next()) |descendant| {
-                    runInsertionStepsRecursive(descendant);
-                }
-                continue;
-            };
-            defer descendants.deinit();
-
-            // For each shadow-including inclusive descendant: steps
-            // 7.7.1-7.7.2 (a connected element's connectedCallback or
-            // try-to-upgrade reaction; a scoped registry's document), THEN
-            // step 7.7.3, the insertion steps - so a reaction the insertion
-            // steps enqueue for the same element (the details element's
-            // closing attributeChangedCallback) follows connectedCallback.
-            // whatwg/dom 2026-11-10 "Enqueue lifecycle callbacks before
-            // insertion/removing/moving steps"; Chrome 157 and Firefox 160
-            // pass custom-elements/connected-callback-before-insertion-steps.html
-            // (Safari 27.2 has no customized built-ins).
-            for (descendants.toSlice()) |inclusive_descendant| {
-                runCustomElementInsertionSteps(inclusive_descendant);
-                runInsertionSteps(inclusive_descendant);
-            }
+            runInsertionStepsForSubtree(parent.allocator(), n);
         }
 
         // TODO: Step 10-12 - Post-connection steps
@@ -1228,29 +1301,9 @@ pub fn appendChildren(
     // Step 7: Run insertion steps for all inserted nodes and their descendants
     // OPTIMIZATION: Skip expensive descendant traversal if no callbacks registered.
     if (hasInsertionStepsCallbacks() or (parent.is_connected and hasCustomElementDefinitions(parent))) {
-        for (children) |child| {
-            // Get all shadow-including inclusive descendants in tree order
-            var descendants = tree_helpers.getShadowIncludingInclusiveDescendants(
-                parent.allocator(),
-                child,
-            ) catch {
-                // If we can't allocate, fall back to non-shadow traversal
-                runInsertionSteps(child);
-                var descendants_left = child.children();
-                while (descendants_left.next()) |descendant| {
-                    runInsertionStepsRecursive(descendant);
-                }
-                continue;
-            };
-            defer descendants.deinit();
-
-            // Steps 7.7.1-7.7.2, then 7.7.3 (the insertion steps), for each
-            // shadow-including inclusive descendant - as in `insert`.
-            for (descendants.toSlice()) |inclusive_descendant| {
-                runCustomElementInsertionSteps(inclusive_descendant);
-                runInsertionSteps(inclusive_descendant);
-            }
-        }
+        // Steps 7.7.1-7.7.2, then 7.7.3 (the insertion steps), for each
+        // shadow-including inclusive descendant - as in `insert`.
+        for (children) |child| runInsertionStepsForSubtree(parent.allocator(), child);
     }
 
     // Step 8: Queue a single tree mutation record for all insertions
@@ -1691,6 +1744,88 @@ fn removeHeld(
     try removeHeldMoving(node, suppress_observers);
 }
 
+/// DOM insert step 4.1, "remove its children with the suppress observers flag set", for a
+/// fragment that holds unnotified children (NodeBase.FragmentBits; GitHub #677,
+/// [ruling parse1-14]): the fast fragment parser built it for this insertion
+/// (html.dom_parser.parseFragmentForInsertion), no script has reached it or any node in it,
+/// and the insertion takes every child. Each child is unlinked with the unlink's own
+/// bookkeeping - its holds (refcount), the style invalidation's tree version, its opaque
+/// root, CDP's probe - and nothing else, because every other step of "remove" does nothing
+/// here:
+/// - steps 3-4, the live range and NodeIterator pre-remove steps: no range or iterator
+///   points into a tree script never reached (assertUnseenFragment checks it in Debug);
+/// - the subtree's ID and name maps: a DocumentFragment that is not a shadow root has
+///   none (tree_ordered_map's mapsOfRoot);
+/// - the form owner reset and slot steps 8-10: the fragment is no form, slot or shadow
+///   host, and the fast parser makes no form-associated element and no slot;
+/// - steps 11-14: the fragment is not connected, so no disconnectedCallback, and every
+///   removing step returns at its first test for the kinds the fast parser makes with a
+///   DocumentFragment as the old parent (the audit at `fast_parser_audited_kinds`);
+/// - step 15's transient observers and step 16's record (suppressed anyway): the fragment
+///   has no registered observer;
+/// - step 17, the fragment's children changed steps: each returns for a parent that is
+///   not connected, or not its kind (style, script, title, textarea, use, a Document).
+/// Blink takes a fast-parsed fragment's children the same way (container_node.cc
+/// CollectChildrenAndRemoveFromOldParent -> DocumentFragment::ForgetChildren, which
+/// clears the links with no notification), WebKit its innerHTML fragment's (ContainerNode.cpp,
+/// the isDocumentFragmentForInnerOuterHTML branch); Gecko parses into the target, and moves
+/// nothing.
+fn forgetUnnotifiedChildren(fragment: *NodeBase, children: []const *NodeBase) void {
+    assertUnseenFragment(fragment);
+    for (children) |child| {
+        if (inspector_probes.active()) inspector_probes.willRemoveDOMNode(child);
+        const previous = child.previousSibling();
+        const next = child.next_sibling;
+        fragment.unlinkChild(child);
+        // The parent write and the holds it moves, with the remover's hold, which the
+        // child's link in insert step 7.3 ends (as removeHeldMoving's).
+        refcount.unlinkChildHeld(child);
+        style_engine.childListChanged(fragment, child, previous, next, false);
+        leftTree(child, fragment);
+    }
+    // The children are gone: the next insertion of this fragment, if any, removes its
+    // children with every step.
+    fragment.fragmentBits().holds_unnotified_children = false;
+}
+
+/// The Debug build's check of forgetUnnotifiedChildren's premise ([ruling parse1-14]):
+/// script never held `fragment` - it has no wrapper and no registered observer - and no
+/// live range or NodeIterator of its node document points into its tree.
+fn assertUnseenFragment(fragment: *NodeBase) void {
+    if (builtin.mode != .Debug) return;
+    invariant.assert(fragment.wrapper.isEmpty() and !fragment.hasRegisteredObservers(), @src());
+    const document = nodeDocument(fragment) orelse return;
+    const hold = holdTeardownsFor(document);
+    defer hold.release();
+    if (document_internals.liveRanges(document)) |ranges| {
+        if (range_boundaries.liveRange()) |live| {
+            var walk: document_internals.LiveObjects.Walk = undefined;
+            ranges.beginWalk(&walk);
+            defer ranges.endWalk(&walk);
+            while (walk.nextEntry()) |range| {
+                const points = live.points(range) orelse continue;
+                invariant.assert(!inTreeOf(points.start_container, fragment) and !inTreeOf(points.end_container, fragment), @src());
+            }
+        }
+    }
+    if (document_internals.nodeIterators(document)) |iterators| {
+        var walk: document_internals.LiveObjects.Walk = undefined;
+        iterators.beginWalk(&walk);
+        defer iterators.endWalk(&walk);
+        while (walk.nextEntry()) |iterator| {
+            const root = interfaces.NodeIterator.get_root(iterator) catch continue;
+            invariant.assert(!inTreeOf(root, fragment), @src());
+        }
+    }
+}
+
+/// Whether `node` is in the tree whose root is `root`.
+fn inTreeOf(node: ?*runtime.Instance, root: *NodeBase) bool {
+    var at = instance_bridge.getNodeBase(node orelse return false) orelse return false;
+    while (at.parent_node) |parent| at = parent;
+    return at == root;
+}
+
 /// `removeHeld` for a caller that removes `node` only to link it again in
 /// the same algorithm - "insert"'s step 4.1, which takes a fragment's
 /// children out to give them to the parent in step 7.3: a MOVE.
@@ -1786,22 +1921,7 @@ fn removeHeldMoving(
 
     // Step 14: For each shadow-including descendant of node, in
     // shadow-including tree order.
-    if (tree_helpers.getShadowIncludingDescendants(parent.allocator(), node)) |descendants| {
-        var mut_descendants = descendants;
-        defer mut_descendants.deinit();
-
-        for (mut_descendants.items()) |descendant| {
-            // Step 14.1: disconnectedCallback for a custom descendant.
-            if (parent_connected) enqueueCustomElementCallback(descendant, .disconnected, .none);
-            // Step 14.2: its removing steps, with false and parent.
-            if (resets_form_controls) resetRemovedFormControl(descendant);
-            runRemovingSteps(descendant, parent);
-        }
-    } else |_| {
-        // The node is already detached: allocation failure must not skip
-        // shadow descendant cleanup or repeat the root's removing steps.
-        runRemovingStepsForDescendants(node, parent, parent_connected, resets_form_controls);
-    }
+    runRemovingStepsForSubtree(parent.allocator(), @ptrCast(node), parent, parent_connected, resets_form_controls);
 
     // Step 15: transient registered observers on node, for every observer
     // of an inclusive ancestor of parent that observes its subtree.

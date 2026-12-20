@@ -143,6 +143,14 @@ pub const FragmentOptions = struct {
     /// adopts it. WebKit's template contents owner document is the same kind
     /// of document (Document::ensureTemplateDocument).
     inert_document: bool = false,
+    /// The caller inserts the fragment at once and then destroys it, before any script
+    /// can reach it (parseFragmentForInsertion: innerHTML, outerHTML, insertAdjacentHTML).
+    /// A fragment the fast fragment parser builds is then marked as holding unnotified
+    /// children (dom.NodeBase.FragmentBits), and the insertion takes its children with the
+    /// unlink alone (dom.mutation's forgetUnnotifiedChildren; GitHub #677, [rulings
+    /// parse1-14, parse1-15]). Never for a fragment that goes to script: a
+    /// MutationObserver or a range there must see its children's removal.
+    for_insertion: bool = false,
 };
 
 /// The shortest input whose parse takes its tree nodes from an arena
@@ -405,6 +413,29 @@ pub fn parseFragment(
     return parseFragmentIn(allocator, ctx, html, target, .inert);
 }
 
+/// `parseFragment` for a caller that inserts the fragment at once and then destroys it,
+/// before any script can reach it - the legacy sinks' parse (innerHTML, outerHTML,
+/// insertAdjacentHTML: html_insertion.legacyParse with no options from a default policy):
+/// FragmentOptions.for_insertion. Never for a fragment that goes to script
+/// (createContextualFragment's).
+pub fn parseFragmentForInsertion(
+    allocator: Allocator,
+    ctx: runtime.Context,
+    html: []const u8,
+    target: *runtime.Instance,
+) ParseError!*runtime.Instance {
+    // As parseFragmentIn's step 2: an XML document's context takes the XML fragment
+    // parsing algorithm.
+    if (xmlFragmentContext(target)) |context| {
+        return @import("xml_document_parser.zig").parseFragment(context, html) catch |err| switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.SyntaxError => error.SyntaxError,
+            else => error.InvalidStateError,
+        };
+    }
+    return parseFragmentWith(allocator, ctx, html, target, .{ .for_insertion = true });
+}
+
 /// HTML 8.5 "the fragment parsing algorithm steps" with their optional
 /// scriptingMode (default Inert): Fragment for createContextualFragment().
 pub fn parseFragmentIn(
@@ -489,7 +520,7 @@ pub fn parseFragmentWith(
     // conversion below builds the full parser's tree - or rejected, and parsed below.
     if (!is_shadow and !is_template and !options.inert_document and options.parser_sanitizer == null) {
         if (context_element) |context| if (context_document) |document| {
-            if (try fastFragment(allocator, ctx, html, context, document, conversion)) |fragment| return fragment;
+            if (try fastFragment(allocator, ctx, html, context, document, conversion, options.for_insertion)) |fragment| return fragment;
         };
     }
     // Step 1: Create tokenizer with input
@@ -582,7 +613,10 @@ pub fn parseFragmentWith(
 /// conversion makes the full parser's (createElementNode, createTextNode, a parent before its
 /// children), from the validated list instead of a tree, and appended without insert step
 /// 7.7, which runs when the fragment reaches its target (dom.mutation.appendParserBuilt).
-fn fastFragment(allocator: Allocator, ctx: runtime.Context, html: []const u8, context: *runtime.Instance, document: *runtime.Instance, conversion: Conversion) ParseError!?*runtime.Instance {
+///
+/// `for_insertion` (FragmentOptions.for_insertion) marks the fragment as holding unnotified
+/// children: the insertion its caller makes at once is the only step any of them sees.
+fn fastFragment(allocator: Allocator, ctx: runtime.Context, html: []const u8, context: *runtime.Instance, document: *runtime.Instance, conversion: Conversion, for_insertion: bool) ParseError!?*runtime.Instance {
     const fast = html_core.parser.fast_fragment;
     const names = dom.node_creation.elementNames(context) orelse return null;
     if (!(if (names.namespace) |ns| std.mem.eql(u8, ns, "http://www.w3.org/1999/xhtml") else false)) return null;
@@ -612,6 +646,10 @@ fn fastFragment(allocator: Allocator, ctx: runtime.Context, html: []const u8, co
             return error.InvalidStateError;
         };
         out.* = dom_node;
+    }
+    if (for_insertion) {
+        const fragment_base = dom.instance_bridge.getNodeBase(fragment) orelse return error.InvalidStateError;
+        fragment_base.fragmentBits().holds_unnotified_children = true;
     }
     return fragment;
 }
