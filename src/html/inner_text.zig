@@ -447,6 +447,19 @@ const Style = struct {
         return of(element, style, bounded);
     }
 
+    /// `readWith` for a child of frame `parent`'s element (GitHub #669): the
+    /// reader starts below the parent's lineage entry, with no flat-parent
+    /// step and no lineage search, unless the parent is a shadow host (its
+    /// children's flat parent is their slot).
+    fn readChildWith(reader: ?*dom.style.engine.TreeStyleReader, element: *runtime.Instance, node: *NodeBase, parent: *const Frame, comptime bounded: bool) !?Style {
+        const r = reader orelse return read(element, bounded);
+        const style = (try if (parent.entry != no_entry and !parent.node.is_shadow_host)
+            r.walkChild(element, node, parent.node, parent.entry)
+        else
+            r.walkStyle(element)) orelse return null;
+        return of(element, style, bounded);
+    }
+
     /// GitHub #669: each value read in place (ComputedStyle.at), with no
     /// run-time longhand lookup and no Value copied.
     fn of(element: *runtime.Instance, style: *const css.computed_style.ComputedStyle, comptime bounded: bool) Style {
@@ -524,6 +537,9 @@ const Frame = struct {
     last_cell_end: u32 = no_entry,
     /// As a cell or row: the frame its separator goes to.
     suffix_context: u32 = 0,
+    /// Its element's entry in the walk's style reader's lineage, where its
+    /// children's reads start (TreeStyleReader.walkChild), or none.
+    entry: u32 = no_entry,
 };
 
 /// Capitalize's word context (CSS Text 4 2.1.1; the UA-defined word
@@ -589,6 +605,83 @@ const WordState = struct {
         }
     }
 };
+
+/// What an element's box adds around its contents before its table role
+/// and its contents are read (HTML 3.2.7 steps 8-9; CSS Text's whitespace
+/// contexts): its required breaks or a hidden box's context break, an
+/// atomic inline's edges, and the select context below it.
+const Decision = struct {
+    breaks: u2 = 0,
+    atomic: bool = false,
+    context_break: bool = false,
+    word_boundary: bool = true,
+    selection: @FieldType(Frame, "selection") = .none,
+    /// The element adds no frame: an optgroup inside a select's optgroup.
+    skip: bool = false,
+};
+
+/// CSS Text 4 §2.1.1: out-of-flow boundaries do not split words, even
+/// though HTML emits required line breaks around their boxes. WebKit
+/// previousCharacter and Gecko CanTextCrossFrameBoundary include floats
+/// here (browser majority; no newer spec, Q13).
+fn wordBoundary(style: Style, parent: ?*const Frame) bool {
+    const flex_or_grid_item = if (parent) |p| p.style.display.box == .normal and
+        (p.style.display.inner == .flex or p.style.display.inner == .grid) else false;
+    return style.position != .absolute and style.position != .fixed and
+        (style.floating == .none or flex_or_grid_item);
+}
+
+/// The element's Decision: `has_parent` is false for the collection's root,
+/// `used_user_select` its used value (the bounded walk's; `.text` else).
+fn decide(kind: Kind, style: Style, parent: ?*const Frame, has_parent: bool, used_user_select: Keyword, comptime bounded: bool) Decision {
+    var d: Decision = .{
+        .word_boundary = wordBoundary(style, parent),
+        .selection = if (parent) |p| p.selection else .none,
+    };
+    const visible = style.visible and (!bounded or (style.selectable and used_user_select != .none));
+    const has_box = visible and style.display.box != .contents;
+    const option = kind == .option;
+    const optgroup = kind == .optgroup;
+    const select = kind == .select;
+    // HTML step 3's synthetic select boxes. Arbitrary wrappers are
+    // traversed for option descendants but do not contribute own text.
+    if (d.selection == .optgroup and optgroup) {
+        d.skip = true;
+        return d;
+    }
+    if (select) d.selection = .select;
+    if (optgroup and d.selection != .none) d.selection = .optgroup;
+    const selected_wrapper = parent != null and parent.?.selection != .none and !option and !optgroup;
+    if (has_box and !selected_wrapper) {
+        if (select) {
+            // The select's synthetic box is inline, regardless of the
+            // widget's actual display mode.
+        } else if (option or optgroup) {
+            d.breaks = if (has_parent) 1 else 0;
+        } else if (has_parent) {
+            // Steps 8-9. A paragraph's two breaks subsume a block's one.
+            if (kind == .p) {
+                d.breaks = 2;
+            } else if (style.display.isBlockLevel() or isInternal(style.display, .table_caption)) {
+                d.breaks = 1;
+            }
+        }
+        // CSS atomic inlines are independent whitespace contexts. Their
+        // presence also preserves an outer space on either side, even
+        // when the element's own text is empty (e.g. an img).
+        d.atomic = has_parent and d.breaks == 0 and !select and !option and !optgroup and
+            (kind.ignoresChildren() or (style.display.box == .normal and style.display.outer == .inline_ and style.display.inner != .flow and style.display.inner != .ruby));
+    }
+    // A hidden box still participates in CSS text processing, even
+    // though HTML collection contributes none of its own strings or
+    // required breaks. Its visible descendants remain collectible.
+    if (!visible and style.display.box != .contents and !selected_wrapper and !select and has_parent) {
+        d.context_break = style.display.isBlockLevel() or isInternal(style.display, .table_caption) or option or optgroup;
+        d.atomic = !d.context_break and (kind.ignoresChildren() or
+            (style.display.box == .normal and style.display.outer == .inline_ and style.display.inner != .flow and style.display.inner != .ruby));
+    }
+    return d;
+}
 
 const Collector = struct {
     allocator: Allocator,
@@ -835,7 +928,12 @@ const Collector = struct {
 
     fn enter(self: *Collector, node: *NodeBase, parent_index: ?usize, comptime bounded: bool) !void {
         const element = instanceOf(node) orelse return;
-        const style = (try Style.readWith(self.reader, element, bounded)) orelse return;
+        const style = (try if (parent_index) |index|
+            Style.readChildWith(self.reader, element, node, &self.frames.items[index], bounded)
+        else
+            Style.readWith(self.reader, element, bounded)) orelse return;
+        // Its children's reads start at its entry.
+        const entry: u32 = if (self.reader) |r| (if (r.lastEntry()) |k| @intCast(k) else no_entry) else no_entry;
         // Steps 1-3: a display:none subtree has no rendered descendants.
         if (style.display.box == .none) return;
         const data = dom.element_data.of(element) orelse return;
@@ -849,7 +947,39 @@ const Collector = struct {
         const parent: ?*const Frame = if (parent_index) |index| &self.frames.items[index] else null;
         const own_index: u32 = @intCast(self.frames.items.len);
         const frame = self.frames.addOneAssumeCapacity();
-        frame.* = .{ .node = node, .style = style, .next_child = node.firstChild() };
+        frame.* = .{ .node = node, .style = style, .next_child = node.firstChild(), .entry = entry };
+        if (parent) |p| {
+            frame.table = p.table;
+            frame.row = p.row;
+        }
+        // GitHub #669: the ordinary element - no table box, no select,
+        // option, optgroup, br, paragraph, details or replaced element,
+        // visible, not inside a select, contents not skipped - adds at most
+        // a block's one required break or an atomic inline's edges, which
+        // its display alone decides. Every other element takes the whole
+        // chain below; Debug builds take it for this one too and check the
+        // two agree.
+        if (!bounded and kind == .other and style.visible and style.display.box == .normal and
+            style.display.inner != .table and !style.skips_contents and (parent == null or parent.?.selection == .none))
+        {
+            if (parent_index != null) {
+                if (style.display.isBlockLevel()) {
+                    frame.breaks = 1;
+                    frame.word_boundary = wordBoundary(style, parent);
+                } else {
+                    frame.atomic = style.display.outer == .inline_ and style.display.inner != .flow and style.display.inner != .ruby;
+                }
+            }
+            if (builtin.mode == .debug) {
+                const chain = decide(kind, style, parent, parent_index != null, .text, false);
+                invariant.assert(!chain.skip and !chain.context_break and chain.selection == .none and
+                    chain.breaks == frame.breaks and chain.atomic == frame.atomic and
+                    (frame.breaks == 0 or chain.word_boundary == frame.word_boundary), @src());
+            }
+            if (frame.breaks > 0) try self.emitForRange(false, .{ .required = .{ .count = frame.breaks, .word_boundary = frame.word_boundary } });
+            if (frame.atomic) try self.emitForRange(false, .open_atomic);
+            return;
+        }
         if (bounded) {
             const inherited = if (parent != null and parentElement(node) == parent.?.node)
                 parent.?.used_user_select
@@ -857,24 +987,6 @@ const Collector = struct {
                 try inheritedUserSelect(node);
             frame.used_user_select = usedUserSelect(element, style.user_select, inherited);
         }
-        // CSS Text 4 §2.1.1: out-of-flow boundaries do not split words,
-        // even though HTML emits required line breaks around their boxes.
-        // WebKit previousCharacter and Gecko CanTextCrossFrameBoundary
-        // include floats here (browser majority; no newer spec, Q13).
-        const flex_or_grid_item = if (parent) |p| p.style.display.box == .normal and
-            (p.style.display.inner == .flex or p.style.display.inner == .grid) else false;
-        frame.word_boundary = style.position != .absolute and style.position != .fixed and
-            (style.floating == .none or flex_or_grid_item);
-        // The language is found when a text run's transform reads it
-        // (`frameLanguage`): an attribute search per element otherwise.
-        if (parent) |p| {
-            frame.table = p.table;
-            frame.row = p.row;
-            frame.selection = p.selection;
-        }
-        frame.text_allowed = kind != .svg;
-        const visible = style.visible and (!bounded or (style.selectable and frame.used_user_select != .none));
-        const has_box = visible and style.display.box != .contents;
         const option = kind == .option;
         // Chrome 151/Safari 27 expose no Selection text for select-owned
         // options in either widget mode; Firefox 158 agrees for size=1.
@@ -884,49 +996,24 @@ const Collector = struct {
             self.frames.items.len -= 1;
             return;
         }
-        const optgroup = kind == .optgroup;
-        const select = kind == .select;
-        // HTML step 3's synthetic select boxes. Arbitrary wrappers are
-        // traversed for option descendants but do not contribute own text.
-        if (frame.selection == .optgroup and optgroup) {
+        const decided = decide(kind, style, parent, parent_index != null, frame.used_user_select, bounded);
+        if (decided.skip) {
             self.frames.items.len -= 1;
             return;
         }
-        if (select) frame.selection = .select;
-        if (optgroup and frame.selection != .none) frame.selection = .optgroup;
-        const selected_wrapper = parent != null and parent.?.selection != .none and !option and !optgroup;
-        if (has_box and !selected_wrapper) {
-            if (select) {
-                // The select's synthetic box is inline, regardless of the
-                // widget's actual display mode.
-            } else if (option or optgroup) {
-                frame.breaks = if (parent_index != null) 1 else 0;
-            } else if (parent_index != null) {
-                // Steps 8-9. A paragraph's two breaks subsume a block's one.
-                if (kind == .p) {
-                    frame.breaks = 2;
-                } else if (style.display.isBlockLevel() or isInternal(style.display, .table_caption)) {
-                    frame.breaks = 1;
-                }
-            }
-            if (frame.breaks > 0) try self.emitForRange(bounded, .{ .required = .{ .count = frame.breaks, .word_boundary = frame.word_boundary } });
-            // CSS atomic inlines are independent whitespace contexts. Their
-            // presence also preserves an outer space on either side, even
-            // when the element's own text is empty (e.g. an img).
-            frame.atomic = parent_index != null and frame.breaks == 0 and !select and !option and !optgroup and
-                (kind.ignoresChildren() or (style.display.box == .normal and style.display.outer == .inline_ and style.display.inner != .flow and style.display.inner != .ruby));
-            if (frame.atomic) try self.emitForRange(bounded, .open_atomic);
-        }
-        // A hidden box still participates in CSS text processing, even
-        // though HTML collection contributes none of its own strings or
-        // required breaks. Its visible descendants remain collectible.
-        if (!visible and style.display.box != .contents and !selected_wrapper and !select and parent_index != null) {
-            frame.context_break = style.display.isBlockLevel() or isInternal(style.display, .table_caption) or option or optgroup;
-            if (frame.context_break) try self.emitForRange(bounded, .{ .context_break = frame.word_boundary });
-            frame.atomic = !frame.context_break and (kind.ignoresChildren() or
-                (style.display.box == .normal and style.display.outer == .inline_ and style.display.inner != .flow and style.display.inner != .ruby));
-            if (frame.atomic) try self.emitForRange(bounded, .open_atomic);
-        }
+        // The language is found when a text run's transform reads it
+        // (`frameLanguage`): an attribute search per element otherwise.
+        frame.text_allowed = kind != .svg;
+        frame.word_boundary = decided.word_boundary;
+        frame.selection = decided.selection;
+        frame.breaks = decided.breaks;
+        frame.context_break = decided.context_break;
+        frame.atomic = decided.atomic;
+        // A box's breaks, or a hidden box's context break, then an atomic
+        // inline's opening edge (never both a break and a context break).
+        if (frame.breaks > 0) try self.emitForRange(bounded, .{ .required = .{ .count = frame.breaks, .word_boundary = frame.word_boundary } });
+        if (frame.context_break) try self.emitForRange(bounded, .{ .context_break = frame.word_boundary });
+        if (frame.atomic) try self.emitForRange(bounded, .open_atomic);
         if (style.display.box == .normal and style.display.inner == .table) {
             frame.table = own_index;
             frame.row = no_frame;
@@ -953,6 +1040,8 @@ const Collector = struct {
                 try self.emitForRange(bounded, .open_atomic);
             }
         }
+        const visible = style.visible and (!bounded or (style.selectable and frame.used_user_select != .none));
+        const has_box = visible and style.display.box != .contents;
         if (style.skips_contents) {
             // CSS Contain 2 section 4: its own box remains; none of its
             // skipped descendants contributes rendered text.

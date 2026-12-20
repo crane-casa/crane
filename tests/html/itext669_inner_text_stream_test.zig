@@ -279,3 +279,24 @@ test "a transition a cold read starts inside innerText's walk is read by the wal
         \\[during, e.getAnimations().length, getComputedStyle(e).visibility, t.innerText].join('|')
     , "xy|1|visible|xy");
 }
+
+test "every kind the ordinary element's fast path leaves to the whole chain answers as before" {
+    // [ruling itext669-3]: an element with a table role, a select, option
+    // or optgroup, a br, a paragraph, details, a replaced element, a hidden
+    // or display: contents box, an element inside a select, a float, an
+    // absolutely positioned box, SVG text and audio take the whole chain
+    // (Debug builds also check, at each ordinary element, that the fast
+    // path decides what the chain would). The expected text is main
+    // eda79415a's answer for this page, read with its release crane.
+    var p = try Page.open("<!doctype html><meta charset=\"utf-8\"><body><div id=t>a <span style=\"display:inline-block\"> b </span> <p>c</p>d<br>e <img alt=i> <input value=x> f" ++
+        "<select><optgroup label=g><option>o1</option><optgroup><option>o2</option></optgroup></optgroup><option>o3</option><div>w<span>x</span></div></select>" ++
+        "g <span style=\"visibility:hidden\">h<b>i</b></span> j<span style=\"display:contents\"> k <div>l</div></span>" ++
+        "<table><caption>m</caption><tr><td>n</td><th>o</th></tr></table>p<details><summary>q</summary>r</details><details open><summary>s</summary>t</details>" ++
+        "<svg><text>u<tspan>v</tspan></text><g>w</g></svg><audio>x</audio><audio controls>y</audio><canvas>z</canvas><textarea>ta</textarea>" ++
+        "<ul><li>l1<li style=\"display:flex\">l2<span style=\"float:left\">f</span></ul><span style=\"position:absolute\">ab</span>end</div></body>");
+    defer p.close();
+    const expected = "a b\n\nc\n\nd\ne   f\no1\no2\no3\ng  j k\nl\nm\nn\to\np\nq\ns\nt\nuv\nl1\nl2\nf\nab\nend";
+    try p.expectText("t.innerText", expected);
+    // Warm: every style cached, the same answer.
+    try p.expectText("t.innerText", expected);
+}
