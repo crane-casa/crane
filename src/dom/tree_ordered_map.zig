@@ -1144,6 +1144,11 @@ pub const QueryCaches = struct {
     index: query_index.Slot = .{},
     /// The image maps (dom.image_maps; GitHub #624).
     image_maps: image_maps.Slot = .{},
+    /// The :has() results of the query running now, in a table every query
+    /// restarts (selector_matching.HasCache, QueryHas; GitHub #636, [ruling
+    /// has2-2]): made by the first query that keeps :has() results, so a
+    /// document that never runs one pays this pointer.
+    has_results: ?*HasCache = null,
 
     fn deinit(self: *QueryCaches, allocator: std.mem.Allocator) void {
         var keys = self.lists.keyIterator();
@@ -1152,8 +1157,15 @@ pub const QueryCaches = struct {
         self.selectors.deinit();
         self.index.deinit();
         self.image_maps.deinit();
+        if (self.has_results) |cache| {
+            cache.deinit();
+            allocator.destroy(cache);
+            self.has_results = null;
+        }
     }
 };
+
+const HasCache = @import("selector_matching.zig").HasCache;
 
 fn freeKeyStrings(allocator: std.mem.Allocator, key: ListKey) void {
     allocator.free(key.name);
@@ -1163,12 +1175,36 @@ fn freeKeyStrings(allocator: std.mem.Allocator, key: ListKey) void {
 /// `document`'s query caches, made on first use; null for no live document
 /// (or one whose teardown began), or out of memory: the caller does without.
 fn queryCaches(document: *runtime.Instance) ?*QueryCaches {
-    const maps = documentMaps(document) orelse return null;
+    return queryCachesIn(documentMaps(document) orelse return null);
+}
+
+fn queryCachesIn(maps: *Maps) ?*QueryCaches {
     if (maps.query_caches) |caches| return caches;
     const caches = maps.allocator.create(QueryCaches) catch return null;
     caches.* = .{ .selectors = .init(maps.allocator) };
     maps.query_caches = caches;
     return caches;
+}
+
+/// `document`'s table of :has() results for its queries (QueryCaches.
+/// has_results), made on the first ask; null with no live document or no
+/// memory (the query walks every argument). Its allocator is the
+/// document's, for the heap table it grows into.
+pub fn queryHasResults(document: *runtime.Instance) ?*HasCache {
+    const maps = documentMaps(document) orelse return null;
+    const caches = queryCachesIn(maps) orelse return null;
+    if (caches.has_results) |cache| return cache;
+    const cache = maps.allocator.create(HasCache) catch return null;
+    cache.* = .{ .allocator = maps.allocator };
+    caches.has_results = cache;
+    return cache;
+}
+
+/// `document`'s :has() table if a query made one (tests).
+pub fn keptQueryHasResults(document: *runtime.Instance) ?*HasCache {
+    const maps = documentMaps(document) orelse return null;
+    const caches = maps.query_caches orelse return null;
+    return caches.has_results;
 }
 
 /// The list `document` keeps for `key`, while it lives; null for none (a

@@ -486,6 +486,7 @@ pub fn getOrCreateWithExternalEventLoop(
     try reserveRetirement(state);
     state.guard.beforeInsert(&state.contexts);
     try state.contexts.put(state.alloc(), key, entry);
+    markInRealmMap(&entry.runtime_ctx, true);
 
     return &entry.runtime_ctx;
 }
@@ -620,6 +621,7 @@ pub fn getOrCreateWithIsolate(v8_ctx: *v8.Context, isolate: ?*v8.Isolate, alloca
     try reserveRetirement(state);
     state.guard.beforeInsert(&state.contexts);
     try state.contexts.put(state.alloc(), key, entry);
+    markInRealmMap(&entry.runtime_ctx, true);
 
     // Return pointer to context data - stable because entry is heap-allocated
     return &entry.runtime_ctx;
@@ -703,6 +705,19 @@ fn deinitWindow(window: *runtime.Instance) void {
     lifecycle.markCleanupComplete(window);
 }
 
+/// Tell `ctx_data`'s wrapper cache whether its realm is in its agent's realm
+/// map (`Realms.contexts`) - set as the entry goes in, cleared the moment
+/// `removeContextByKey` takes it out. While it is set, a wrap of an object of
+/// the realm reads the cache straight from the object's realm
+/// (template_registry.wrapInstanceAsV8Object; lane gebn1, GitHub #595) and
+/// answers what `get` would: once it is cleared, the wrap asks `get`, which
+/// finds no realm, as before.
+fn markInRealmMap(ctx_data: runtime.Context, in_map: bool) void {
+    const storage = ctx_data.getV8WrapperCacheStorage() orelse return;
+    const cache: *@import("wrapper_cache.zig").WrapperCache = @ptrCast(@alignCast(storage));
+    cache.in_realm_map = in_map;
+}
+
 /// `removeContext` by the context's key (`keyOf`): the realm's Window, its
 /// wrapper cache and its realm record go, and the entry is retired. Never
 /// touches the context, which the collector may already have taken: the
@@ -733,6 +748,15 @@ pub fn removeContextByKey(key: usize) void {
     if (state.contexts.fetchRemove(key)) |kv| {
         state.guard.noteRemoval(&state.contexts);
         const entry = kv.value; // This is now *ContextEntry
+        // Out of the map: from here a wrap of this realm's objects finds no
+        // wrapper cache, as `get` finds no realm - before the teardown below
+        // dismantles the cache (`markInRealmMap`).
+        markInRealmMap(&entry.runtime_ctx, false);
+        // The [SameObject] keys the realm's reads made go with it, once its
+        // teardown - which may still read one - is done (deferred, so after
+        // the retirement below; v8_Object_LinkSameObject). The isolate is
+        // current: `currentRealms` found this realm through it.
+        defer if (v8.v8_Isolate_GetCurrent()) |isolate| v8.v8_Isolate_ForgetSameObjectKeys(isolate, key);
         // Retire rather than destroy: Instances created in this context are not
         // destroyed below (they go with the slab) and their `ctx` points into
         // this entry. See ManagerState.retired.

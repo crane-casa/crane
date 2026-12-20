@@ -208,6 +208,8 @@ has to end right before the samples.)
 | `query.matches-relational-small` | `matches` of 256 elements spread over the document against four selectors in turn: `:has()` and the sibling combinators `~`, on a document of about 3,000 elements | |
 | `query.qs-compound-small` | `querySelector` in turn of two selectors that match and two that do not (the misses scan the document): a long compound selector and descendant chains, on a document of about 3,000 elements | |
 | `query.matches-compound-small` | `matches` of 256 elements spread over the document against four selectors in turn: a long compound selector and descendant chains, on a document of about 3,000 elements | |
+| `query.qsa-has-child-small` | `querySelectorAll` of `li:has(> .leaf)`: every list item asks a `:has()` in its own compound about its two children, so no result is kept - the price of a `:has()` call with no cache (lane has2, GitHub #636), on a document of about 3,000 elements | |
+| `query.qsa-has-ancestor-small` | `querySelectorAll` of `article:has(input[disabled]) .title`: each title asks its own article once, so a result kept for the query is never read again - a query cache's all-new row (lane has2, GitHub #636), on a document of about 3,000 elements | |
 | `query.qsa-mix-small` | `querySelectorAll` over 32 different selectors in turn (the 16 kinds above and 16 more), so no one cached selector carries the row, on a document of about 3,000 elements | |
 | `query.qs-mix-small` | `querySelector` over the same 32 selectors in turn, on a document of about 3,000 elements | |
 | `query.matches-mix-small` | `matches` of 256 elements spread over the document against the same 32 selectors, on a document of about 3,000 elements | |
@@ -252,6 +254,8 @@ has to end right before the samples.)
 | `query.matches-relational-large` | `matches` of 256 elements spread over the document against four selectors in turn: `:has()` and the sibling combinators `~`, on a document of about 53,000 elements | |
 | `query.qs-compound-large` | `querySelector` in turn of two selectors that match and two that do not (the misses scan the document): a long compound selector and descendant chains, on a document of about 53,000 elements | |
 | `query.matches-compound-large` | `matches` of 256 elements spread over the document against four selectors in turn: a long compound selector and descendant chains, on a document of about 53,000 elements | |
+| `query.qsa-has-child-large` | `querySelectorAll` of `li:has(> .leaf)`: every list item asks a `:has()` in its own compound about its two children, so no result is kept - the price of a `:has()` call with no cache (lane has2, GitHub #636), on a document of about 53,000 elements | |
+| `query.qsa-has-ancestor-large` | `querySelectorAll` of `article:has(input[disabled]) .title`: each title asks its own article once, so a result kept for the query is never read again - a query cache's all-new row (lane has2, GitHub #636), on a document of about 53,000 elements | |
 | `query.qsa-mix-large` | `querySelectorAll` over 32 different selectors in turn (the 16 kinds above and 16 more), so no one cached selector carries the row, on a document of about 53,000 elements | |
 | `query.qs-mix-large` | `querySelector` over the same 32 selectors in turn, on a document of about 53,000 elements | |
 | `query.matches-mix-large` | `matches` of 256 elements spread over the document against the same 32 selectors, on a document of about 53,000 elements | |
@@ -368,11 +372,11 @@ no level a 3% bar can judge.
 
 ### The query rows
 
-`query.*` (lane qbench1, GitHub #548, [ruling qbench1-1]; 88 rows on six pages, `workloads/query-<lookups|kinds|mixes>-<small|large>.html`) time what pages, frameworks and agents ask a document: lookups, the selector kinds through `querySelector`, `querySelectorAll` and `matches`, mixes of selectors, and testing-library-style role, text, label and test-id queries and an ARIA scan. The older `dom.query-selector`, `dom.query-selector-all`, `dom.matches` and `dom.get-elements-by-class` stay as they were.
+`query.*` (lane qbench1, GitHub #548, [ruling qbench1-1]; 92 rows on six pages, `workloads/query-<lookups|kinds|mixes>-<small|large>.html`) time what pages, frameworks and agents ask a document: lookups, the selector kinds through `querySelector`, `querySelectorAll` and `matches`, mixes of selectors, and testing-library-style role, text, label and test-id queries and an ARIA scan. The older `dom.query-selector`, `dom.query-selector-all`, `dom.matches` and `dom.get-elements-by-class` stay as they were.
 
 - **One document, two sizes.** `workloads/query-doc.js` builds the same page in every engine from the card's index alone (no random numbers): sections of cards in columns and rows, each card an article with a header, a body 1 to 8 wrapper divs deep (a list of four items with a leaf and a button each, a form with a label and an input) and a footer; about 60 classes, `data-` and ARIA attributes, ids, names and tab stops. `small` is 100 cards (about 3,100 elements), `large` 1,700 cards (about 53,000 elements). A row's name ends with its size, so the report shows how a kind's cost scales, and the row map (`tools/merge_gate_cost_rows.txt`) can send a `src/dom/**` change only the small rows.
 - **Each page declares its rows in its own text** (`perf.add("query.<name>-<size>", queryDoc.row("<name>"))`), because `perf_bench check-suite` reads a page's source for its workload names and does not follow a script it loads.
-- **The kinds**: 16 selectors, each one `querySelectorAll` row (`[data-x]`, `[data-x="y"]`, `^=`, `*=`, the `i` flag, `:nth-child(2n+1 of .hot)`, `:nth-of-type`, `:first-child`, `:only-child`, `:is()`, `:where()`, `:not()` with a list, `:has()`, `~`, `+` and a long compound), and five families of them (attribute, structural, logical, relational, compound), each a `querySelector` row (two selectors that match and two that do not: a miss scans the document) and a `matches` row (256 elements spread over the document against the family's four selectors).
+- **The kinds**: 16 selectors, each one `querySelectorAll` row (`[data-x]`, `[data-x="y"]`, `^=`, `*=`, the `i` flag, `:nth-child(2n+1 of .hot)`, `:nth-of-type`, `:first-child`, `:only-child`, `:is()`, `:where()`, `:not()` with a list, `:has()`, `~`, `+` and a long compound), and five families of them (attribute, structural, logical, relational, compound), each a `querySelector` row (two selectors that match and two that do not: a miss scans the document) and a `matches` row (256 elements spread over the document against the family's four selectors). Two more `querySelectorAll` rows (lane has2, GitHub #636, [ruling has2-3]) price `:has()` where the matcher, not the walk, sets the cost: `qsa-has-child` (`li:has(> .leaf)`, a `:has()` in the subject compound, asked once by each item: no result kept) and `qsa-has-ancestor` (`article:has(input[disabled]) .title`, a `:has()` left of a combinator whose every anchor is asked once: the query's kept results are never read). They stay out of the mixes, which keep their 32 selectors, and come last on their pages; their operations come from Crane runs alone (Chrome's half of the rule below was not measured for them).
 - **The mixes** (`qsa-mix`, `qs-mix`, `matches-mix`: 32 different selectors in turn; `qsa-generated`: a selector made per operation, parsed afresh each time) keep a cache of the last selector, or of a few, from carrying a row.
 - **Operations per row** are fixed in `query-doc.js`'s `OPS` table, chosen from a first run in Crane and Chrome (2026-12-16, Linux) so that a sample takes Crane about 40 ms (100 at most) and Chrome as long as that allows.
 - **The operations are the same in every engine, and so are the results**: a copy of the pages whose rows posted their sums read the same 88 sums in Crane, Chrome, Firefox, Lightpanda and Ladybird. A selector an engine has not shipped is probed in the row's setup and the row is reported unsupported there.
@@ -2165,11 +2169,10 @@ the rounds' journals. A point is a **measurement round** of Crane's release buil
 methodology control: a round's base and drift control (`crane_base`, `crane_control`) are not
 points (`report.zig` `progress`).
 - **Progress**, right after the headline, in two parts:
-  - **Crane over time**, first: two small charts, time and memory, each ONE line - Crane's
-    geometric mean as a share of its first round's (round 0 = 100%; `compareRounds` over the
-    workloads both rounds ran), lower is better. The x labels name the round, its date and
-    Crane's commit; each point is labelled with its value (`chart.zig` `trendChart`: a linear
-    scale from 0, 100% the reference line). A round that changed the CPU target and rebuilt an
+  - **Crane over time**, first: two charts, time and memory, each full width and ONE line -
+    Crane's geometric mean as a share of its first round's (round 0 = 100%; `compareRounds` over
+    the workloads both rounds ran), lower is better, drawn as the Linux page's are ("The charts",
+    under "The Linux series"). A round that changed the CPU target and rebuilt an
     earlier round's source for it gets one footnote sentence instead of a point (`targetChanges`:
     round 1's apple_m1 rebuild of round 0's source changed time by 0.991x and memory by 1.010x,
     within the 5% noise limit). So does the round from which Crane's timed workloads warm up for a
@@ -2189,8 +2192,8 @@ points (`report.zig` `progress`).
 - **The card and the description** name the progress: Crane's time and memory against its first
   round's (`sinceFirst`), beside the gap to each browser.
 - The charts are inline SVG the tool draws (`tools/perf_bench/chart.zig`), on the WPT site's chart
-  classes, with a native tooltip per point; every number is also in the HTML beside them, and no
-  script is needed. The line's colour is the first categorical slot of the dataviz reference
+  classes, with a native tooltip per point; every number is also in the HTML beside them, and
+  `site.js` only adds the readout. The line's colour is the first categorical slot of the dataviz reference
   palette, with its own step for dark (`report.zig` `style`).
 - **What each round changed** is one line in `report.zig` `round_notes`, written when the round is
   published (a test holds every round to one, BY NUMBER through the latest: publishing round N
@@ -2208,36 +2211,56 @@ Crane's ratios to the browsers do NOT carry from macOS to Linux row by row (8-12
 Linux rounds are a series of their own, joined to the macOS one at round 14.
 
 **What the page reads** (`tools/perf_bench/linux_report.zig`; `perf_bench report --journals=<Linux rounds>
---archive=<macOS rounds 0-14> [--safari=<Safari weeks>] --out=<gh-pages>/performance`):
-- **instructions first**, for every engine: the user-space instructions the engine's whole process set
-  retired between a workload's marks, each launch counted from before its fork ("perf_bench on Linux"); a
-  timed row's figure is per operation (its samples' operations), like its time;
-- **wall time**, the Linux clock, beside them; **memory**, the steady footprint and the peak, RssAnon + VmSwap
-  summed over each engine's processes, the same reading for every engine. Crane's collected figure is not
-  on the page: only a cost pair reads it (a collected pass runs at another pace);
-- **the headline**: each Linux browser's geometric means (Chrome, Firefox, Lightpanda, Ladybird) over the
-  workloads every browser ran - instructions, wall time, steady, peak;
-- **each row's ratio with the browser's run range** (Crane's median over the browser's highest and lowest
-  run), and a ratio whose browser's runs spread more than 10% of their median marked **noisy**
-  (`report.noisy_spread`): a multi-process browser's tail is its own engine's (its GPU, browser and utility
-  processes' background work), which five runs do not settle;
-- **a fairness line**: what each count includes, each engine's processes (the median over the round's rows),
-  and Chrome's `--no-sandbox` on Linux; **a host line**: the CPU, cores, OS and memory, never the host's name;
-- **Crane against Crane** (`selfCheck`): round 14L ran a byte copy of the measured console beside it (the
-  run's own A/A); a daily round runs the round before's console beside today's (its control);
-- **the progress**, chained (`chained`): rounds 0-14 as they were (macOS wall time and steady memory as a
-  share of round 0's); from round 14L - the same commit as round 14, timed on Linux - each Linux round carries
-  round 14's value by its geometric mean over round 14L's (instructions, steady memory). The charts are on a
-  date scale (`chart.dateScale`), with the change marked between 14 and 14L ("method change: macOS wall time
-  -> Linux instructions", one of `chart.Trend.breaks`) and the line broken there, and each change of the
-  program Crane is timed as marked the same way ("The change of program");
-- **the tables** (round notes, the gap to the browsers) show the series' first round, every round of the
-  last seven days and each Sunday's before them (`tableRounds`; the integrator, [ruling linperf1-1]);
-- **notes**: round 14L's is written by hand (`linux_round_notes`); a daily round's is the daily job's, a
-  `note.txt` beside its journal whose first line is `round=<n>`;
-- **Safari's week** (`safariWeek`): Safari runs on macOS only, so it is measured weekly on a Mac beside
-  Crane's macOS console of that day's main, in a section of its own under a banner: its ratios only, not
-  comparable to the Linux rows except as ratios;
+--archive=<macOS rounds 0-14> [--safari=<Safari weeks>] --out=<gh-pages>/performance`). The user, 2026-12-19
+(GitHub #646), on the page of round 23L (about 13,400 words in view): "calm your tits on the amount of fucking
+text you generate. Focus on the important things people will give a fuck about". So the page leads with the
+answer, each section opens with one short sentence (`<p class="lead">`), and everything else is behind a
+`<details>` summary - words removed, never a number. In order:
+1. **Crane against each browser**: each Linux browser's geometric means (Chrome, Firefox, Lightpanda,
+   Ladybird) over the workloads every browser ran - instructions, wall time, steady, peak; behind a summary,
+   each browser's rows left out of its means (failed or not run). At phone width each browser is a 2x2 grid.
+2. **Progress since round 0**: two full-width charts, work and memory (below), each under one line - the
+   latest value, the best and the change since the round before (`writeTrendStat`); one line on the eras;
+   behind summaries, each change of program's note, the **round notes** (newest first: date, work, memory,
+   commit, then the note) and **the gap to each browser** round by round (instructions / memory as a
+   multiple of the browser's).
+3. **What changed this round** (`writeThisRound`): Crane against the console that ran beside it - "18% less
+   work than 22L's build (all 218 workloads; 9.8% less on the 104 the chart follows)" - and the **biggest
+   wins and regressions** (`biggestChanges`): up to five rows each way by instructions, side by side, only
+   rows whose two sides ran the same ops, whose runs spread under 10% (`report.noisy_spread`), whose run
+   retires 15 M instructions or more (`change_floor_instructions`: the harness's own mark-to-mark is about
+   1.44 M, overhead.empty) and that moved 1% or more. Behind a summary, every figure of the A/A or the
+   control and every workload's four tables: each row's ratio with the browser's run range, and a ratio
+   whose browser's runs spread more than 10% of their median marked **noisy** (a multi-process browser's
+   tail is its own engine's). The chart's change since the round before and this line can differ: the
+   chart follows the workloads round 14L ran, chained; this line compares every workload, side by side.
+4. **Safari's week** (`safariWeek`): Safari runs on macOS only, so it is measured weekly on a Mac beside
+   Crane's macOS console of that day's main: its ratios only, not comparable with the Linux rows.
+5. **How this is measured**, behind its summary: what each figure counts (instructions first: the
+   user-space instructions the engine's whole process set retired between a workload's marks, each launch
+   counted from before its fork; a timed row's figure is per operation; wall time, the Linux clock; memory,
+   RssAnon + VmSwap summed over each engine's processes, steady and peak, the same reading for every engine;
+   Crane's collected figure is not on the page), each engine's processes, the runs, the host (the CPU,
+   cores, OS and memory, never the host's name) with Chrome's `--no-sandbox`, the change of method at 14L,
+   and the engines' table.
+
+**The charts** (`chart.zig` `trendChart`, the user 2026-12-19: "the graphs on the progress report are
+getting to crammed and are impossible to read"; [rulings chart1-2..6]):
+- the progress, chained (`chained`): rounds 0-14 as they were (macOS wall time and steady memory as a share
+  of round 0's); from round 14L - the same commit as round 14, timed on Linux - each Linux round carries
+  round 14's value by its geometric mean over round 14L's (instructions, steady memory);
+- the x axis is the round's index, evenly spaced (a date scale put the daily rounds in a few pixels);
+- each era of measurement is a band, every other one shaded, named above the plot ("macOS · wall time",
+  "Linux · instructions", "timed as crane": `erasOf`), and the line breaks where an era starts;
+- only three values are written - the first (100%), the best and the latest, one decimal - each placed
+  where it is clear of the other labels and of the line; the x labels are thinned the same way, the latest,
+  the first and each era's start first; every round keeps a hit column, a native tooltip and its facts as
+  `data-*` attributes, from which `site.js` draws a crosshair and a readout on hover, touch and the
+  keyboard (arrows, Home, End);
+- each chart is drawn at six widths (`chart.widths`, 380 to 1100) and a container query shows the widest
+  one its column holds (the 760 one without container queries), so the plot fills the column at every
+  width and its text is never scaled by more than 1.27;
+- the dashed line at 100% is round 0's level; the y axis runs from 0.
 - **the card**: `card/base-linux.png` (`source.html?linux`): the four Linux browsers, instructions and
   memory, the chained progress since round 0.
 
