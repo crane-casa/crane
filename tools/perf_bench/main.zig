@@ -39,6 +39,14 @@
 //!       docs/performance.md, "A lane's cost pair"). With --memory and no
 //!       --default, memory alone is judged. Exit 1 when a row is over the bar
 //!       and not cleared
+//!   perf_bench daily-check --journals=<round dir> [--fences=<file>]
+//!                  [--fingerprint=<file> --previous-fingerprint=<file>] [--out=<file>]
+//!       the daily Linux round's checks (daily_check.zig, GitHub #692):
+//!       today (crane) against the last round's console (crane_control) - the
+//!       speed tripwire per row at the quiet bars, the trimmed cycles and wall
+//!       geomeans at 1.01, each waiting subsystem's wall geomean at 1.03 - the
+//!       host's fingerprint against the last round's, and the anchor
+//!       (crane_base) for the long view. Exit 1 on an alert
 //!   perf_bench fences update --store=<tests/perf/fences.tsv> [--skip-taken] <window out>...
 //!   perf_bench fences seed --store=<file> --replay=<tripwire-replay.tsv.gz>
 //!       the speed tripwire's per-row history (fences.zig, GitHub #692):
@@ -159,6 +167,7 @@ pub const chart = @import("chart.zig");
 pub const cost = @import("cost.zig");
 pub const fences = @import("fences.zig");
 pub const tripwire = @import("tripwire.zig");
+pub const daily_check = @import("daily_check.zig");
 pub const window = @import("window.zig");
 pub const load = @import("load.zig");
 pub const daily = @import("daily.zig");
@@ -380,6 +389,8 @@ pub fn main(init: std.process.Init) !void {
         try writeCost(arena, io, &args);
     } else if (std.mem.eql(u8, cmd, "fences")) {
         try runFences(arena, io, &args);
+    } else if (std.mem.eql(u8, cmd, "daily-check")) {
+        try runDailyCheck(arena, io, &args);
     } else if (std.mem.eql(u8, cmd, "daily-report")) {
         const read = struct {
             fn f(a: Allocator, i: Io, path: []const u8) []const u8 {
@@ -870,6 +881,29 @@ fn costPass(arena: Allocator, io: Io, dir: []const u8) !cost.Pass {
     };
 }
 
+/// `perf_bench daily-check`: the daily Linux round's checks (daily_check.zig).
+fn runDailyCheck(arena: Allocator, io: Io, args: *const Args) !void {
+    const dir = args.need("journals");
+    const records = try readJournals(arena, io, dir);
+    const pass = cost.passOfEngines(arena, records, .crane, .crane_control) catch |err| switch (err) {
+        error.NoTip => fail("{s}: no row of crane (today's main)", .{dir}),
+        error.NoBase => fail("{s}: no row of crane_control (the last round's console)", .{dir}),
+        error.TwoTips, error.TwoBases => fail("{s}: two versions of one side", .{dir}),
+        error.OutOfMemory => return err,
+    };
+    // The anchor, where the round pinned one.
+    const anchor: ?cost.Pass = cost.passOfEngines(arena, records, .crane, .crane_base) catch null;
+    var store: fences.Store = .{};
+    if (args.get("fences")) |path| store = fences.parse(arena, Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(16 << 20)) catch |err| fail("--fences={s}: {t}", .{ path, err })) catch |err| fail("--fences={s}: not a fence store ({t})", .{ path, err });
+    const fp: ?[]const u8 = if (args.get("fingerprint")) |p| (Io.Dir.cwd().readFileAlloc(io, p, arena, .limited(64 << 10)) catch null) else null;
+    const prev: ?[]const u8 = if (args.get("previous-fingerprint")) |p| (Io.Dir.cwd().readFileAlloc(io, p, arena, .limited(64 << 10)) catch null) else null;
+    var out: Io.Writer.Allocating = .init(arena);
+    const res = try daily_check.check(arena, &out.writer, &pass, &store, fp, prev, if (anchor) |*ap| ap else null);
+    if (args.get("out")) |path| try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = out.written() });
+    try Io.File.stdout().writeStreamingAll(io, out.written());
+    std.process.exit(if (res.alert()) 1 else 0);
+}
+
 /// `perf_bench fences`: the speed tripwire's store (fences.zig).
 fn runFences(arena: Allocator, io: Io, args: *const Args) !void {
     const verb = if (args.positional.items.len > 0) args.positional.items[0] else fail("fences: seed or update", .{});
@@ -904,7 +938,8 @@ fn runFences(arena: Allocator, io: Io, args: *const Args) !void {
             const default_dir = try std.fs.path.join(arena, &.{ dir, "default" });
             const files = try journalFiles(arena, io, default_dir);
             const id = fences.windowId(files);
-            const pass = try costPass(arena, io, default_dir);
+            const base_engine = std.meta.stringToEnum(journal.EngineName, facts.base_engine) orelse fail("{s}/WINDOW: base_engine={s} is no engine", .{ dir, facts.base_engine });
+            const pass = cost.passOfEngines(arena, try readJournals(arena, io, default_dir), .crane, base_engine) catch |err| fail("{s}: no pair of crane and {t} ({t})", .{ default_dir, base_engine, err });
             const stats_rows = try cost.tripwireStats(arena, &pass, .{});
             try wins.append(arena, .{ .dir = dir, .end = (try fences.endStampOf(arena, log)) orelse "", .samples = .{
                 .id = try arena.dupe(u8, &id),
@@ -1251,6 +1286,7 @@ test {
     _ = cost;
     _ = fences;
     _ = tripwire;
+    _ = daily_check;
     _ = window;
     _ = load;
     _ = daily;

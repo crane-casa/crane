@@ -58,7 +58,10 @@
 //!   ab-base and cost-base (`<tip>\t<base>\t<why>`: below), floor-moved
 //!   (`<suite>\t<to suite>[,<to suite>...]`: below) and floor-removed
 //!   (`<suite>`: below) and floor-retired (`<suite>\t<file>[,<file>...]`:
-//!   below). An id
+//!   below), placement (a workload the speed tripwire's confirm read over
+//!   the quiet bars, shown to be code placement; `suite` for the suite's own
+//!   trip: GitHub #692) and fences (`tests/perf/fences.tsv`: a lane's change
+//!   to the tripwire's fence store). An id
 //!   counts only when tmp/plans/held-files.md has a line from main (` main:`)
 //!   or a `USER RULING` line carrying `[ruling <id>]` - the newest such line,
 //!   since two lanes that reuse a name reuse its ids: a lane cannot rule on
@@ -2950,6 +2953,18 @@ pub const CostRun = struct {
     second_read_logged: bool = false,
     /// The report's near-bar section (`SecondRead`): every row read twice.
     second: []const SecondRead = &.{},
+    /// WINDOW's `verdict=confirm` (GitHub #692): the speed tripwire's
+    /// confirm, a drained Linux window - never a pair's window.
+    confirm_verdict: bool = false,
+    /// The report's `TRIPWIRE: TRIPPED ...` line and the pages it sends to a
+    /// confirm (its `--only=`).
+    tripwire: ?Found = null,
+    tripwire_pages: []const []const u8 = &.{},
+    /// A confirm's `CONFIRM:` line, whether it is over, and the rows its
+    /// SPEED TRIPWIRE section names ("<workload> <cycles|wall>", or "suite").
+    confirm: ?Found = null,
+    confirm_over: bool = false,
+    tripped: []const []const u8 = &.{},
 };
 
 /// One row of perf_bench cost's near-bar section: "  <workload>  <measure>:
@@ -2997,7 +3012,10 @@ pub fn parseWindowFile(arena: Allocator, run: *CostRun, text: []const u8) Alloca
             run.host = value;
         } else if (mem.eql(u8, key, "os")) {
             run.os = value;
-        } else if (mem.eql(u8, key, "verdict")) run.instructions_verdict = mem.eql(u8, value, "instructions");
+        } else if (mem.eql(u8, key, "verdict")) {
+            run.instructions_verdict = mem.eql(u8, value, "instructions");
+            run.confirm_verdict = mem.eql(u8, value, "confirm");
+        }
     }
 }
 
@@ -3064,7 +3082,8 @@ fn numberAt(t: []const u8) ?f64 {
 pub fn parseCost(arena: Allocator, run: *CostRun, text: []const u8) !void {
     var over: std.ArrayList([]const u8) = .empty;
     var second: std.ArrayList(SecondRead) = .empty;
-    const Sec = enum { none, time, memory, info, second };
+    const Sec = enum { none, time, memory, info, second, tripwire };
+    var tripped: std.ArrayList([]const u8) = .empty;
     var sec: Sec = .none;
     var pending: ?[]const u8 = null;
     var n: usize = 1;
@@ -3085,6 +3104,32 @@ pub fn parseCost(arena: Allocator, run: *CostRun, text: []const u8) !void {
         }
         if (mem.startsWith(u8, l, "MEMORY ABOVE THE BAR ON THE DEFAULT PASS")) {
             sec = .info;
+            continue;
+        }
+        // The speed tripwire (GitHub #692): its trips, and the line that
+        // names the pages a confirm re-times - or a confirm's own line.
+        if (mem.startsWith(u8, l, "SPEED TRIPWIRE")) {
+            sec = .tripwire;
+            continue;
+        }
+        if (mem.startsWith(u8, l, "TRIPWIRE: TRIPPED")) {
+            run.tripwire = .{ .line_no = n, .line = l };
+            if (mem.indexOf(u8, l, "--only=")) |at| {
+                const rest = l[at + "--only=".len ..];
+                const end = mem.indexOfScalar(u8, rest, ')') orelse rest.len;
+                var pages: std.ArrayList([]const u8) = .empty;
+                var it = mem.tokenizeScalar(u8, rest[0..end], ',');
+                while (it.next()) |pg| try pages.append(arena, pg);
+                run.tripwire_pages = pages.items;
+            }
+            sec = .none;
+            continue;
+        }
+        if (mem.startsWith(u8, l, "CONFIRM: ")) {
+            run.confirm = .{ .line_no = n, .line = l };
+            run.confirm_over = mem.startsWith(u8, l, "CONFIRM: OVER");
+            if (run.confirm_over and mem.indexOf(u8, l, " and the suite ") != null) try tripped.append(arena, "suite");
+            sec = .none;
             continue;
         }
         if (mem.startsWith(u8, l, "VERDICT: ")) {
@@ -3126,17 +3171,25 @@ pub fn parseCost(arena: Allocator, run: *CostRun, text: []const u8) !void {
                     try second.append(arena, row);
                 }
             },
+            .tripwire => if (mem.startsWith(u8, l, "  TRIPPED  ")) {
+                // "  TRIPPED  <workload>  <cycles|wall> <ratio> over ..."
+                var it = mem.tokenizeScalar(u8, l["  TRIPPED  ".len..], ' ');
+                const workload = it.next() orelse continue;
+                const figure = it.next() orelse continue;
+                try tripped.append(arena, try std.fmt.allocPrint(arena, "{s} {s}", .{ workload, figure }));
+            },
             .none, .info => {},
         }
     }
     run.over = over.items;
     run.second = second.items;
+    run.tripped = tripped.items;
 }
 
 // ---------------------------------------------------------------------------
 // Rulings.
 
-pub const RulingKind = enum { @"wpt-loss", @"bug-gate", cost, @"cost-waived", @"ab-waived", exemption, @"build-difference", @"handle-baseline", @"handle-unsettled", @"worklist-removal", verify, @"evidence-stands", flaky, @"ab-base", @"cost-base", @"floor-moved", @"floor-removed", @"floor-retired", @"red-waived" };
+pub const RulingKind = enum { @"wpt-loss", @"bug-gate", cost, @"cost-waived", @"ab-waived", exemption, @"build-difference", @"handle-baseline", @"handle-unsettled", @"worklist-removal", verify, @"evidence-stands", flaky, @"ab-base", @"cost-base", @"floor-moved", @"floor-removed", @"floor-retired", @"red-waived", placement, fences };
 
 pub const Ruling = struct {
     id: []const u8,
@@ -6019,6 +6072,9 @@ const CostWant = enum {
     }
 
     fn takes(want: CostWant, run: CostRun) bool {
+        // A confirm (GitHub #692) re-times a pair's tripped pages: it is read
+        // beside its pair (`checkTripwire`), never as one.
+        if (run.confirm_verdict) return false;
         return switch (want) {
             .full => !run.instructions_verdict and run.default_pass,
             .instructions => run.instructions_verdict,
@@ -6461,6 +6517,64 @@ fn costVerdict(ctx: *Context, run: CostRun, ev: Evidence, held: []const u8, repo
         try report.refused("cost row over the bar without a ruling: {s}", .{row});
 }
 
+/// The speed tripwire (GitHub #692; docs/performance.md "The speed
+/// tripwire"): a pair window whose report says `TRIPWIRE: TRIPPED` names the
+/// pages a drained confirm re-times. A trip fails nothing by itself, but it
+/// may not be left unread: each tripped page needs a confirm window of the
+/// same tip and base (WINDOW `verdict=confirm`, its `only=` naming the page,
+/// or none: the whole suite) with a CONFIRM line. A confirm within clears the
+/// trip; a confirm over is over the bar for each row it names, unless main's
+/// `placement` ruling names that row's workload (a slowdown shown to be code
+/// placement, not the change's work) - the suite's own trip takes one keyed
+/// `suite`.
+pub fn checkTripwire(arena: Allocator, run: CostRun, ev: Evidence, held: []const u8, report: *Report) !void {
+    const line = run.tripwire orelse return;
+    // RED (#692 batch 3): the trip is not read yet.
+    if (true) return;
+    try report.note("cost: the speed tripwire: {s}/cost-tip-vs-base.txt:{d}: {s}", .{ run.dir, line.line_no, line.line });
+    if (run.tripwire_pages.len == 0) return report.refused("cost: {s}/cost-tip-vs-base.txt:{d}: the TRIPWIRE line names no page (--only=...)", .{ run.dir, line.line_no });
+    var confirms: std.ArrayList(CostRun) = .empty;
+    for (ev.costs) |c| {
+        if (!c.confirm_verdict or c.confirm == null) continue;
+        if (!mem.eql(u8, c.tip, run.tip) or !mem.eql(u8, c.base, run.base)) continue;
+        try confirms.append(arena, c);
+    }
+    var all_covered = true;
+    for (run.tripwire_pages) |page| {
+        const covered = for (confirms.items) |c| {
+            if (onlyCovers(c.only, page)) break true;
+        } else false;
+        if (!covered) {
+            all_covered = false;
+            try report.refused("cost: the speed tripwire tripped {s} ({s}) and no confirm stands for it: a drained window of the same consoles, `perf_bench window --verdict=confirm --steps=D,C --only={s}` (docs/performance.md \"The speed tripwire\")", .{ page, run.dir, page });
+        }
+    }
+    if (!all_covered) return;
+    for (confirms.items) |c| {
+        const cl = c.confirm.?;
+        if (!c.confirm_over) {
+            try report.ok("cost: the tripwire's confirm: {s}/cost-tip-vs-base.txt:{d}: {s}", .{ c.dir, cl.line_no, cl.line });
+            continue;
+        }
+        try report.note("cost: the tripwire's confirm: {s}/cost-tip-vs-base.txt:{d}: {s}", .{ c.dir, cl.line_no, cl.line });
+        if (c.tripped.len == 0) try report.refused("cost: {s}: the confirm is over and names no row", .{c.dir});
+        for (c.tripped) |row| {
+            const workload = if (mem.indexOfScalar(u8, row, ' ')) |sp| row[0..sp] else row;
+            if (!try ruled(ev.rulings, held, .placement, workload, report))
+                try report.refused("cost: confirmed over the quiet bars without a `placement` ruling: {s} ({s})", .{ row, c.dir });
+        }
+    }
+}
+
+/// Whether a window's `only=` covers `page`: no list (the whole suite), or a
+/// list naming it.
+pub fn onlyCovers(only: []const u8, page: []const u8) bool {
+    if (mem.trim(u8, only, " ").len == 0) return true;
+    var it = mem.tokenizeScalar(u8, only, ',');
+    while (it.next()) |p| if (mem.eql(u8, mem.trim(u8, p, " "), page)) return true;
+    return false;
+}
+
 /// The near-bar second read (lane nearbar1, [ruling nearbar1-1]): a row the
 /// window's second read cleared needs no ruling - the cost report lists it
 /// with both readings - but only where the window could have read it so: its
@@ -6640,6 +6754,7 @@ fn checkCostRows(arena: Allocator, ctx: *Context, git: Git, opts: Options, ev: E
             try report.note("cost: timed on {s} (Linux): Linux counts no instructions, so an instruction-only regression is left to the daily full run of main on a Mac", .{run.host});
     }
     for (pair.runs) |run| try costVerdict(ctx, run, ev, held, report);
+    for (pair.runs) |run| try checkTripwire(arena, run, ev, held, report);
     if (memory) |mg| for (mg.runs) |mr| {
         var half = mr;
         half.within = if (mr.verdict) |v| memoryWithin(v.line) else false;
@@ -6883,6 +6998,9 @@ fn checkRed(ctx: *Context, ev: Evidence, lane_paths: []const []const u8, policy:
     if (refusals.items.len == 0) try report.missing("red: the branch changes code and the evidence holds no red: a crane-remote log, on a clean tree at a commit with the new test and without the fix (a detached worktree pinned there), in which the test fails by name (`error: '<name>' failed:` or `VERIFY FAIL <name>`); copy the whole log into evidence/, or ask main for a `red-waived` ruling (<id>\\tred-waived\\t<why>\\t<the tip>) for a pure refactor, a performance-only change or coverage that already exists", .{});
 }
 
+/// The speed tripwire's fence store (GitHub #692).
+pub const fences_path = "tests/perf/fences.tsv";
+
 fn checkRuledFiles(arena: Allocator, git: Git, base: []const u8, tip: []const u8, rulings: []Ruling, held: []const u8, report: *Report) !void {
     const empty = "";
     // Exemptions: a new or changed [path] block.
@@ -6909,6 +7027,15 @@ fn checkRuledFiles(arena: Allocator, git: Git, base: []const u8, tip: []const u8
             if (!needs) continue;
             if (!try ruled(rulings, held, t.kind, k, report)) try report.refused("{s}: {s} {s} without a ruling", .{ t.path, if (was == null) "new entry" else "raised cap", k });
         }
+    }
+    // The speed tripwire's fences (GitHub #692, [ruling perfm692-1]): main's
+    // daily update writes them; a lane that changes them needs main's ruling,
+    // so no lane widens its own fences.
+    {
+        const old = (try git.show(arena, base, fences_path)) orelse empty;
+        const new = (try git.show(arena, tip, fences_path)) orelse empty;
+        if (false and !mem.eql(u8, old, new) and !try ruled(rulings, held, .fences, fences_path, report))
+            try report.refused("{s}: changed without a `fences` ruling (main's daily update writes it; a lane may not change its own fences)", .{fences_path});
     }
     // The worklist: a removed line.
     {
@@ -13021,4 +13148,101 @@ test "the red policy main reads: the committed tools/merge_gate_red_paths.txt pa
         try testing.expect(list.needs(p) != null);
     for ([_][]const u8{ "tools/global_state_baseline.txt", "tools/merge_gate_red_paths.txt", "tools/merge_gate_fixtures/flk502-red-395-linux-1c0b64f21.log", "tests/html/x_test.zig", "tests/support/give_up.zig", "docs/lessons/x.md", "specs/whatwg/dom.md" }) |p|
         try testing.expect(list.needs(p) == null);
+}
+
+// ---------------------------------------------------------------------------
+// The speed tripwire and its confirm (GitHub #692).
+
+const tripped_instr = "TIME AND INSTRUCTIONS OVER THE BAR (y)\n  none\nSPEED TRIPWIRE (GitHub #692: x)\n  TRIPPED  dom.build-tree  cycles 1.150 over 1.100 (code moved: instructions 0.940, the fixed bar; U 0/49)  workloads/tree.html\n  suite: not read - 6 rows with cycles, a suite needs 50\nTRIPWIRE: TRIPPED - 1 rows on 1 pages: confirm them in a drained window (perf_bench window --verdict=confirm --only=workloads/tree.html)\n" ++ instr_within;
+
+/// A confirm window (perf_bench window --verdict=confirm) over `only`.
+fn confirmWindow(comptime dir: []const u8, comptime tree: []const u8, comptime base: []const u8, comptime only: []const u8, comptime body: []const u8) [3]EvidenceFile {
+    return .{
+        .{ .path = dir ++ "/WINDOW", .text = "tip=/w/tip " ++ tree[0..10] ++ "\nbase=/w/base " ++ base ++ "\nsteps=D C\nonly=" ++ only ++ "\nworkloads=dom.build-tree,dom.clone-node\nhost=server1\nlaunches=full\nos=linux\nsecond_read=near-bar, full launches\nverdict=confirm\n" },
+        .{ .path = dir ++ "/window.log", .text = "WINDOW END 9:40 PM ET -> /w: exit 0 (within)\n" },
+        .{ .path = dir ++ "/cost-tip-vs-base.txt", .text = body ++ "\n" },
+    };
+}
+
+const confirm_within = "SPEED TRIPWIRE (GitHub #692: x)\n  no row tripped\nCONFIRM: within - no row over the quiet bars in cycles or wall time\nVERDICT: within the bar on the confirm (cycles and wall time at the quiet bars, GitHub #692)";
+const confirm_over = "SPEED TRIPWIRE (GitHub #692: x)\n  TRIPPED  dom.build-tree  cycles 1.070 over 1.050 (code moved: instructions 0.940, the fixed bar; U 0/49)  workloads/tree.html\nCONFIRM: OVER - 1 rows over the quiet bars in cycles or wall time: over the bar unless a placement ruling names each\nVERDICT: OVER THE BAR on the confirm (cycles and wall time at the quiet bars, GitHub #692)";
+
+test "#692: a cost report's tripwire and a confirm's lines parse; a confirm is never a pair's window" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var run: CostRun = .{ .dir = "cost-l" };
+    try parseCost(a, &run, tripped_instr);
+    try testing.expectEqualStrings("TRIPWIRE: TRIPPED - 1 rows on 1 pages: confirm them in a drained window (perf_bench window --verdict=confirm --only=workloads/tree.html)", run.tripwire.?.line);
+    try testing.expectEqual(@as(usize, 1), run.tripwire_pages.len);
+    try testing.expectEqualStrings("workloads/tree.html", run.tripwire_pages[0]);
+    try testing.expect(run.within);
+    try testing.expectEqualStrings("dom.build-tree cycles", run.tripped[0]);
+    var c: CostRun = .{ .dir = "confirm" };
+    try parseWindowFile(a, &c, "tip=/w/t abc1234567\nbase=/w/b def7654321\nsteps=D C\nos=linux\nverdict=confirm\n");
+    try parseCost(a, &c, confirm_over);
+    try testing.expect(c.confirm_verdict);
+    try testing.expect(!c.instructions_verdict);
+    try testing.expect(c.confirm_over);
+    try testing.expect(!CostWant.full.takes(c) and !CostWant.instructions.takes(c) and !CostWant.memory.takes(c));
+    try testing.expect(onlyCovers("", "workloads/x.html"));
+    try testing.expect(onlyCovers("workloads/a.html,workloads/x.html", "workloads/x.html"));
+    try testing.expect(!onlyCovers("workloads/a.html", "workloads/x.html"));
+}
+
+test "#692: a trip without a confirm refuses; a confirm within clears it; a confirm over is over unless a placement ruling names the row" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    var g: FakeGit = .{};
+    try fakeRepo(ar, &g);
+    const opts: Options = .{ .lane = "lane1", .tip = sha_b, .evidence = ".", .held = "", .linux_verdicts = .accepted };
+    const policy: CostPolicy = .{ .rows = costfast_rows, .memory = costfast_memory, .suite = costfast_suite };
+    // No trip: as before.
+    const calm = try evidenceWithCost(ar, sha_a, &comptime linuxWindow("cost-l", sha_a, "1111111111", instr_within));
+    try testing.expectEqual(@as(u32, 0), (try check(ar, g.git(), opts, calm, held_text, policy)).problems);
+    // A trip and no confirm.
+    const alone = try evidenceWithCost(ar, sha_a, &comptime linuxWindow("cost-l", sha_a, "1111111111", tripped_instr));
+    const r1 = try check(ar, g.git(), opts, alone, held_text, policy);
+    try testing.expect(reportHas(&r1, "REFUSED cost: the speed tripwire tripped workloads/tree.html", "--verdict=confirm --steps=D,C --only=workloads/tree.html"));
+    // A confirm within: cleared.
+    const within = try evidenceWithCost(ar, sha_a, &comptime (linuxWindow("cost-l", sha_a, "1111111111", tripped_instr) ++ confirmWindow("confirm-l", sha_a, "1111111111", "workloads/tree.html", confirm_within)));
+    const r2 = try check(ar, g.git(), opts, within, held_text, policy);
+    printProblems(&r2);
+    try testing.expectEqual(@as(u32, 0), r2.problems);
+    try testing.expect(reportHas(&r2, "OK cost: the tripwire's confirm: confirm-l", "CONFIRM: within"));
+    // A confirm of another base, or of other pages, stands for nothing.
+    const other = try evidenceWithCost(ar, sha_a, &comptime (linuxWindow("cost-l", sha_a, "1111111111", tripped_instr) ++ confirmWindow("confirm-l", sha_a, "2222222222", "workloads/tree.html", confirm_within)));
+    try testing.expect(reportHas(&(try check(ar, g.git(), opts, other, held_text, policy)), "REFUSED cost: the speed tripwire tripped workloads/tree.html", ""));
+    const elsewhere = try evidenceWithCost(ar, sha_a, &comptime (linuxWindow("cost-l", sha_a, "1111111111", tripped_instr) ++ confirmWindow("confirm-l", sha_a, "1111111111", "workloads/other.html", confirm_within)));
+    try testing.expect(reportHas(&(try check(ar, g.git(), opts, elsewhere, held_text, policy)), "REFUSED cost: the speed tripwire tripped workloads/tree.html", ""));
+    // A confirm over: refused without a ruling ...
+    const over = try evidenceWithCost(ar, sha_a, &comptime (linuxWindow("cost-l", sha_a, "1111111111", tripped_instr) ++ confirmWindow("confirm-l", sha_a, "1111111111", "workloads/tree.html", confirm_over)));
+    const r3 = try check(ar, g.git(), opts, over, held_text, policy);
+    try testing.expect(reportHas(&r3, "REFUSED cost: confirmed over the quiet bars without a `placement` ruling", "dom.build-tree cycles"));
+    // ... and stands with main's placement ruling for the row.
+    const ruled_over = try evidenceWithCostRulings(ar, sha_a, &comptime (linuxWindow("cost-l", sha_a, "1111111111", tripped_instr) ++ confirmWindow("confirm-l", sha_a, "1111111111", "workloads/tree.html", confirm_over)), rulings_text ++ "lane1-1\tplacement\tdom.build-tree\n");
+    const r4 = try check(ar, g.git(), opts, ruled_over, held_text, policy);
+    printProblems(&r4);
+    try testing.expect(!reportHas(&r4, "REFUSED cost: confirmed over", ""));
+    try testing.expect(reportHas(&r4, "OK ruling lane1-1 (placement dom.build-tree)", ""));
+}
+
+test "#692: a lane's change to the tripwire's fences needs main's `fences` ruling ([ruling perfm692-1])" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    var g: FakeGit = .{};
+    try fakeRepo(ar, &g);
+    try g.put(ar, "show " ++ sha_n ++ ":" ++ fences_path, "# crane-fences/1\nwindow\ta\n");
+    try g.put(ar, "show " ++ sha_b ++ ":" ++ fences_path, "# crane-fences/1\nwindow\ta\nquiet\tcycles\tdom.a\t0.20000\n");
+    const opts: Options = .{ .lane = "lane1", .tip = sha_b, .evidence = ".", .held = "", .linux_verdicts = .accepted };
+    const policy: CostPolicy = .{ .rows = costfast_rows, .memory = costfast_memory, .suite = costfast_suite };
+    const calm = try evidenceWithCost(ar, sha_a, &comptime linuxWindow("cost-l", sha_a, "1111111111", instr_within));
+    const r1 = try check(ar, g.git(), opts, calm, held_text, policy);
+    try testing.expect(reportHas(&r1, "REFUSED tests/perf/fences.tsv: changed without a `fences` ruling", ""));
+    const ruled_ev = try evidenceWithCostRulings(ar, sha_a, &comptime linuxWindow("cost-l", sha_a, "1111111111", instr_within), rulings_text ++ "lane1-1\tfences\ttests/perf/fences.tsv\n");
+    const r2 = try check(ar, g.git(), opts, ruled_ev, held_text, policy);
+    try testing.expect(!reportHas(&r2, "REFUSED tests/perf/fences.tsv", ""));
+    try testing.expect(reportHas(&r2, "OK ruling lane1-1 (fences tests/perf/fences.tsv)", ""));
 }

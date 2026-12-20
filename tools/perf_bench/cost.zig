@@ -526,14 +526,17 @@ pub const PassError = error{
 /// The pass `records` hold. gc_bench's rows and the retained pages (memory
 /// per element) are not a cost pair's rows.
 pub fn passOf(arena: Allocator, records: []const journal.Record) PassError!Pass {
+    return passOfEngines(arena, records, .crane, .crane_base);
+}
+
+/// `passOf` of two other engines: the daily round's today (`crane`) against
+/// yesterday's console (`crane_control`), or against its anchor
+/// (`crane_base`) - GitHub #692.
+pub fn passOfEngines(arena: Allocator, records: []const journal.Record, tip_engine: journal.EngineName, base_engine: journal.EngineName) PassError!Pass {
     var rows: std.ArrayList(Row) = .empty;
     var pass: Pass = .{ .rows = &.{} };
     for (records) |r| {
-        const is_tip = switch (r.engine.name) {
-            .crane => true,
-            .crane_base => false,
-            else => continue,
-        };
+        const is_tip = if (r.engine.name == tip_engine) true else if (r.engine.name == base_engine) false else continue;
         if (r.kind == .gc_bench or r.kind == .retained) continue;
         const version: *[]const u8 = if (is_tip) &pass.tip_version else &pass.base_version;
         if (version.len == 0) {

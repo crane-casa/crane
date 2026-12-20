@@ -357,6 +357,10 @@ pub const WindowFacts = struct {
     tip_commit: []const u8 = "",
     base_commit: []const u8 = "",
     os: []const u8 = "",
+    /// `base_engine=`: the engine the tip is set against - `crane_base` for a
+    /// window, `crane_control` for the daily round's (the last round's
+    /// console).
+    base_engine: []const u8 = "crane_base",
 
     /// Two builds of one commit, or one console against a copy of itself:
     /// a pair that gives no history (the commits' first nine digits, as the
@@ -378,6 +382,7 @@ pub fn windowFacts(text: []const u8) WindowFacts {
         if (std.mem.eql(u8, key, "tip")) out.tip_commit = last;
         if (std.mem.eql(u8, key, "base")) out.base_commit = last;
         if (std.mem.eql(u8, key, "os")) out.os = value;
+        if (std.mem.eql(u8, key, "base_engine")) out.base_engine = value;
     }
     return out;
 }
@@ -605,6 +610,8 @@ test "a window's facts: its commits, its load and its end, as window.log and WIN
     try testing.expectEqualStrings("linux", facts.os);
     try testing.expect(!facts.samePair());
     try testing.expect(windowFacts("tip=/a 8d75e6bee0d\nbase=/b 8d75e6bee99\n").samePair());
+    try testing.expectEqualStrings("crane_base", facts.base_engine);
+    try testing.expectEqualStrings("crane_control", windowFacts("tip=/a 1\nbase=/b 2\nbase_engine=crane_control\n").base_engine);
 }
 
 test "a window's id: one id for two copies of its journals, whatever order they are listed in; another journal, another id" {
