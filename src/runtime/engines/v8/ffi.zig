@@ -1647,6 +1647,25 @@ pub extern fn v8_Object_Get(object: *Object, context: *Context, key: *Value) ?*V
 /// (the exception pending). `name` is the member's comptime name: the key
 /// made for it is the isolate's (node650, GitHub #650).
 pub extern fn v8_Object_GetMember(isolate: *Isolate, object: *Object, context: *Context, name: [*]const u8, length: c_int) ?*Value;
+/// How v8_Object_GetMemberBoolean / v8_Object_GetMemberNumber read a member.
+pub const MemberRead = enum(c_int) {
+    /// The Get or the ToNumber threw: the exception is pending.
+    threw = -1,
+    /// The member is undefined (not present); `out` is not written.
+    undefined = 0,
+    /// A present value; `out` is its ToBoolean or ToNumber.
+    value = 1,
+    /// The member is null; `out` is ToBoolean(null) or ToNumber(null).
+    null = 2,
+    /// A Symbol or a BigInt where a number is read: nothing ran, nothing is
+    /// pending (the caller's TypeError, as `conversions.toNumber`'s).
+    refused = 3,
+    _,
+};
+/// `object`'s dictionary member `name` and ToBoolean of it, with no handle.
+pub extern fn v8_Object_GetMemberBoolean(isolate: *Isolate, object: *Object, context: *Context, name: [*]const u8, length: c_int, out: *bool) MemberRead;
+/// `object`'s dictionary member `name` and ToNumber of it, with no handle.
+pub extern fn v8_Object_GetMemberNumber(isolate: *Isolate, object: *Object, context: *Context, name: [*]const u8, length: c_int, out: *f64) MemberRead;
 /// The dictionary member keys `isolate` made (tests: a key is made once).
 pub extern fn v8_Debug_DictionaryKeysMade(isolate: *Isolate) u64;
 pub extern fn v8_Object_HasOwnProperty(object: *Object, context: *Context, key: *Value) bool;

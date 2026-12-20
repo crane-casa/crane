@@ -4658,6 +4658,14 @@ struct IsolateData {
     /// (v8_Object_GetMember and its typed forms; v8_Debug_DictionaryKeysMade):
     /// the tests' proof that a key is made once (node650, GitHub #650).
     uint64_t dictionary_keys_made = 0;
+    /// The dictionary member keys made so far, each once (node650, GitHub
+    /// #650), by the address of the member's comptime name: Blink's
+    /// V8PerIsolateData::FindOrCreateEternalNameCache keys its per-dictionary
+    /// v8::Eternal<v8::Name> vectors by the static name array's address the
+    /// same way. A key is an internalized String, Eternal for the isolate's
+    /// life - one per member name the binding converts, a bounded set. The
+    /// isolate's thread only.
+    std::unordered_map<const char*, Eternal<String>> dictionary_keys;
     void (*platform_wrappers_weak)(void* data) = nullptr;
     void (*platform_wrapper_dropped)(void* data, CraneWrapperCell* cell) = nullptr;
     /// The binding changed a wrapper an anchored record holds by a traced
@@ -11183,12 +11191,30 @@ Global<Value>* v8_Object_Get(Global<Object>* object, Global<Context>* context, G
 }
 
 /// WebIDL 3.2.18 step 4.1.4.1, "Let jsMemberValue be ? Get(jsDict, key)",
-/// for the member whose key is `name` (`length` bytes of UTF-8), into
-/// `*out`: false when the Get threw (the exception pending). The key is made
-/// for this read (node650, GitHub #650).
+/// for the member whose key is `name` (`length` bytes of UTF-8, the
+/// member's comptime name: its address is stable for the process), into
+/// `*out`: false when the Get threw (the exception pending).
+///
+/// The key is made ONCE per isolate (node650, GitHub #650): internalized and
+/// kept Eternal in IsolateData.dictionary_keys. Made for every read, it was
+/// about 1.4 k of the 2-3 k instructions a member cost (the UTF-8 decode,
+/// the hash, the string table's lookup, MakeThin) - Blink makes its keys
+/// once per isolate (GetV8OwnMemberNames -> FindOrCreateEternalNameCache),
+/// Gecko pins an atom per member per JSContext (<Dict>Atoms::InitIds).
 static bool getDictionaryMember(Isolate* isolate, Local<Context> ctx, Local<Object> obj, const char* name, int length, Local<Value>* out) {
-    if (IsolateData* record = isolateData(isolate)) record->dictionary_keys_made++;
-    Local<String> key = String::NewFromUtf8(isolate, name, NewStringType::kNormal, length).ToLocalChecked();
+    Local<String> key;
+    IsolateData* record = isolateData(isolate);
+    if (record) {
+        auto found = record->dictionary_keys.find(name);
+        if (found != record->dictionary_keys.end()) key = found->second.Get(isolate);
+    }
+    if (key.IsEmpty()) {
+        if (!String::NewFromUtf8(isolate, name, NewStringType::kInternalized, length).ToLocal(&key)) return false;
+        if (record) {
+            record->dictionary_keys_made++;
+            record->dictionary_keys[name].Set(isolate, key);
+        }
+    }
     return obj->Get(ctx, key).ToLocal(out);
 }
 
@@ -11199,6 +11225,55 @@ Global<Value>* v8_Object_GetMember(Isolate* isolate, Global<Object>* object, Glo
     Local<Value> value;
     if (!getDictionaryMember(isolate, context->Get(isolate), object->Get(isolate), name, length, &value)) return nullptr;
     return trackHandle(new Global<Value>(isolate, value));
+}
+
+/// ffi.MemberRead: how a typed member read ended.
+enum MemberRead : int {
+    kMemberThrew = -1,
+    kMemberUndefined = 0,
+    kMemberValue = 1,
+    kMemberNull = 2,
+    kMemberRefused = 3,
+};
+
+/// A boolean dictionary member (WebIDL 3.2.2: ToBoolean, which runs no
+/// script): the Get and ToBoolean of its value, with no handle. Undefined is
+/// reported as itself (not present), null as null with ToBoolean(null).
+int v8_Object_GetMemberBoolean(Isolate* isolate, Global<Object>* object, Global<Context>* context, const char* name, int length, bool* out) {
+    HandleScope handle_scope(isolate);
+    Local<Value> value;
+    if (!getDictionaryMember(isolate, context->Get(isolate), object->Get(isolate), name, length, &value)) return kMemberThrew;
+    if (value->IsUndefined()) return kMemberUndefined;
+    *out = value->BooleanValue(isolate);
+    return value->IsNull() ? kMemberNull : kMemberValue;
+}
+
+/// A numeric dictionary member: the Get and ToNumber of its value, with no
+/// handle - as conversions.zig's toNumber reads one: a Number is its own
+/// value; a Symbol or a BigInt is refused before anything runs (the caller's
+/// TypeError); any other primitive's ToNumber runs no script; an object's
+/// runs its @@toPrimitive / valueOf / toString, and what they throw is left
+/// pending with its own throw site (no TryCatch here). Undefined is reported
+/// as itself, null as null with ToNumber(null), 0.
+int v8_Object_GetMemberNumber(Isolate* isolate, Global<Object>* object, Global<Context>* context, const char* name, int length, double* out) {
+    HandleScope handle_scope(isolate);
+    Local<Context> ctx = context->Get(isolate);
+    Local<Value> value;
+    if (!getDictionaryMember(isolate, ctx, object->Get(isolate), name, length, &value)) return kMemberThrew;
+    if (value->IsUndefined()) return kMemberUndefined;
+    if (value->IsNumber()) {
+        *out = value.As<Number>()->Value();
+        return kMemberValue;
+    }
+    if (value->IsNull()) {
+        *out = 0;
+        return kMemberNull;
+    }
+    if (value->IsSymbol() || value->IsBigInt()) return kMemberRefused;
+    double number = 0;
+    if (!value->NumberValue(ctx).To(&number)) return kMemberThrew;
+    *out = number;
+    return kMemberValue;
 }
 
 /// The dictionary member keys this isolate made (IsolateData.dictionary_keys_made).

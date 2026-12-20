@@ -2407,6 +2407,116 @@ fn dictionaryMemberOrder(comptime T: type) [std.meta.fieldNames(T).len]Zig017Fie
     }
 }
 
+/// Whether dictionary member `field` is an optional one (`?T`, codegen's
+/// form of every member but a required one and the inherited `base`).
+fn memberIsOptional(comptime field: Zig017Field) bool {
+    return @typeInfo(field.type) == .optional and !std.mem.eql(u8, field.name, "base");
+}
+
+/// A dictionary member the adapter reads with its type's first ECMAScript
+/// operation fused into the Get (node650, GitHub #650): a boolean (ToBoolean)
+/// or a number (ToNumber), neither `any` nor the inherited dictionary.
+const ScalarRead = enum { none, boolean, integer, float };
+
+fn scalarMemberRead(comptime T: type, comptime field: Zig017Field) ScalarRead {
+    comptime {
+        if (std.mem.eql(u8, field.name, "base")) return .none;
+        if (isAnyMember(T, field.name)) return .none;
+        const info = @typeInfo(field.type);
+        // Codegen's members are `?T = null` or required: anything else keeps
+        // the general reading.
+        if (info != .optional and !isRequiredMember(field)) return .none;
+        const Payload = if (info == .optional) info.optional.child else field.type;
+        return switch (@typeInfo(Payload)) {
+            .bool => .boolean,
+            .int => .integer,
+            .float => if (Payload == f32 or Payload == f64) .float else .none,
+            else => .none,
+        };
+    }
+}
+
+/// Whether dictionary `T` lists member `name` in `nullable_members`.
+fn isNullableMember(comptime T: type, comptime name: []const u8) bool {
+    comptime {
+        if (!@hasDecl(T, "nullable_members")) return false;
+        for (T.nullable_members) |member| {
+            if (std.mem.eql(u8, member, name)) return true;
+        }
+        return false;
+    }
+}
+
+/// WebIDL 3.2.18 step 4.1.4 for a boolean or numeric member `field` of
+/// dictionary `T`, read from `object` (null: an undefined or null
+/// dictionary, whose every member is undefined):
+/// - 4.1.4.1 jsMemberValue = ? Get(jsDict, key), and in the same adapter
+///   call the ECMAScript operation the member's type begins with: ToBoolean
+///   (WebIDL 3.2.2), or ToNumber (3.2.4 ConvertToInt step 1, 3.2.7-3.2.10
+///   step 1), a Symbol and a BigInt refused as `toNumber` refuses them;
+/// - 4.1.4.4 undefined: a required member is a TypeError, an optional one
+///   is not present;
+/// - 4.1.4.3 a present value converts by the member's type: null is false
+///   or 0 (ToBoolean, ToNumber), or null for a member the IDL types nullable
+///   (3.2.20 step 1);
+/// - then ConvertToInt with the member's [Clamp] or [EnforceRange], or the
+///   float's width, here as `fromV8ValueInteger` and `fromV8Float` apply them.
+/// The key is the isolate's (v8_Object_GetMember*), no handle is made, and
+/// the member is read once.
+fn readScalarMember(
+    comptime T: type,
+    comptime field: Zig017Field,
+    isolate: *v8.Isolate,
+    context: *v8.Context,
+    object: ?*v8.Object,
+) ConversionError!field.type {
+    const kind = comptime scalarMemberRead(T, field);
+    const info = @typeInfo(field.type);
+    const Payload = if (info == .optional) info.optional.child else field.type;
+    const nullable = comptime isNullableMember(T, field.name);
+    const o = object orelse {
+        if (comptime isRequiredMember(field)) return ConversionError.TypeError;
+        return null;
+    };
+    switch (kind) {
+        .none => comptime unreachable,
+        .boolean => {
+            var out: bool = false;
+            switch (v8.v8_Object_GetMemberBoolean(isolate, o, context, field.name.ptr, @intCast(field.name.len), &out)) {
+                .threw => return ConversionError.ExceptionPending,
+                .undefined => {
+                    if (comptime isRequiredMember(field)) return ConversionError.TypeError;
+                    return null;
+                },
+                .null => if (comptime nullable and info == .optional) return null,
+                .value, .refused => {},
+                _ => return ConversionError.TypeError,
+            }
+            return out;
+        },
+        .integer, .float => {
+            var out: f64 = 0;
+            switch (v8.v8_Object_GetMemberNumber(isolate, o, context, field.name.ptr, @intCast(field.name.len), &out)) {
+                .threw => return ConversionError.ExceptionPending,
+                .undefined => {
+                    if (comptime isRequiredMember(field)) return ConversionError.TypeError;
+                    return null;
+                },
+                .null => if (comptime nullable and info == .optional) return null,
+                .value => {},
+                // ToNumber of a Symbol or a BigInt (`toNumber`).
+                .refused => return ConversionError.TypeError,
+                _ => return ConversionError.TypeError,
+            }
+            if (comptime kind == .float) return @as(Payload, @floatCast(out));
+            // A present null is ToNumber's 0, converted as any present value:
+            // the old reading converted it by the type's modulo rule, which
+            // gives 0 for [Clamp] and [EnforceRange] alike.
+            return try convertToIntAs(Payload, comptime memberIntegerConversion(T, field.name), out);
+        },
+    }
+}
+
 /// A required dictionary member, as codegen emits one: a field with no
 /// default value (generator.generateDictionary writes every other member as
 /// `?T = null`). `base` - the inherited dictionary - is converted from the
@@ -2873,6 +2983,31 @@ fn convertValueAs(
                         context,
                         value, // Pass the same object, not a nested property
                     );
+                    converted += 1;
+                    continue;
+                }
+            }
+
+            // A boolean or numeric member: the Get and the ECMAScript
+            // operation its type starts with (ToBoolean, ToNumber) in one
+            // adapter call, with no handle; WebIDL's own rules (ConvertToInt,
+            // [Clamp], [EnforceRange], the restricted float check) stay here
+            // (`readScalarMember`; node650, GitHub #650).
+            if (comptime scalarMemberRead(T, field) != .none) {
+                @field(result, field.name) = try readScalarMember(T, field, isolate, context, object);
+                converted += 1;
+                if (comptime isRestrictedMember(T, field.name)) try requireFinite(field.type, @field(result, field.name));
+                continue;
+            }
+
+            // Steps 1-3 and 4.1.4.1 for an undefined or null dictionary:
+            // every member's value is undefined, and no Get is made - there
+            // is no object. An optional member's undefined is "not present"
+            // (null) whatever its type, so it takes no conversion either; a
+            // required one is still the TypeError below.
+            if (comptime memberIsOptional(field)) {
+                if (object == null) {
+                    @field(result, field.name) = null;
                     converted += 1;
                     continue;
                 }
