@@ -79,11 +79,20 @@ fn ownInternalOffset(comptime S: type) ?usize {
     return @offsetOf(S, "own") + @offsetOf(@FieldType(S, "own"), "_internal");
 }
 
+/// Where an unchecked cast to `S` reads whether `S`'s state is there: its
+/// state pointer, or - for a root level that keeps its state by value
+/// (runtime.OwnState; an Event's since node650) - its chain's live word.
+fn stateWordOffset(comptime S: type) ?usize {
+    if (ownInternalOffset(S)) |offset| return offset;
+    if (@hasField(S, "_live") and @FieldType(S, "_live") != void) return @offsetOf(S, "_live");
+    return null;
+}
+
 /// Run `body` with the 8 bytes at `S`'s state offset in the div's State set
 /// to 0xaa - what a safe build leaves in undefined memory - and put them
 /// back after. Only an unchecked read of `S`'s state looks at them.
 fn withPoisonFor(comptime S: type, div: *runtime.Instance, context: anytype, comptime body: fn (@TypeOf(context), *runtime.Instance) anyerror!void) !void {
-    const offset = comptime ownInternalOffset(S) orelse @compileError(@typeName(S) ++ " keeps no state pointer to read");
+    const offset = comptime stateWordOffset(S) orelse @compileError(@typeName(S) ++ " keeps no state pointer or live word to read");
     comptime {
         if (offset + 8 > @sizeOf(DivState)) @compileError("the state offset of " ++ @typeName(S) ++ " lies past a div's State");
         if (ownInternalOffset(DivState)) |own| {
