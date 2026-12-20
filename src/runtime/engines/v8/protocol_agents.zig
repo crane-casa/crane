@@ -187,6 +187,15 @@ pub const ReadPathCounts = struct {
     /// its global (`document`, `window`, `self`, `frames`): run only for a
     /// call of the getter itself, never for a property read.
     window_cached_getter_calls: u64 = 0,
+    /// GitHub #659: the sequence conversions (webidl_conversions.zig
+    /// `iterateIfIterable`) that read an Array by index because its
+    /// iteration is the default one, and the ones that walked the iterator
+    /// protocol. A test reads them (tests/v8/style2_sequence_test.zig).
+    sequence_array_fast_reads: u64 = 0,
+    sequence_protocol_walks: u64 = 0,
+    /// GitHub #659: the sets of WebIDL's eight trap functions made for
+    /// ObservableArray handlers (observable_array.zig `create`).
+    observable_array_trap_sets: u64 = 0,
 };
 
 /// Count one call on the current agent's `read_path_counts` - in Debug
