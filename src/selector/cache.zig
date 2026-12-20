@@ -44,10 +44,11 @@ const SelectorList = parser.SelectorList;
 /// - Only a valid selector is kept: an invalid one throws each time it is
 ///   asked for (Blink parses again and throws again).
 /// - At most `max_entries` (Blink's kMaximumSelectorQueryCacheSize, 256).
-///   Full, it removes an arbitrary entry before adding, not the least
-///   recently used one, as Blink does (`entries_.erase(entries_.begin())`,
-///   its HashMap's first): the next full slot from a cursor that goes round
-///   the table (`evictNext`; lane match1, [ruling match1-14]).
+///   Full, it removes the entry whose hash is smallest before adding, not
+///   the least recently used one, as Blink does (`entries_.erase(
+///   entries_.begin())`, its HashMap's first bucket - the smallest hash
+///   modulo its size): `evictSmallest`, through a min-heap of the entries
+///   by hash (lane match1, [ruling match1-14]).
 /// - Each entry OWNS the text its list was parsed from: a SelectorList's
 ///   names are slices of its source (docs/lessons/
 ///   debugging-a-parsed-selector-borrows-its-source-text.md), so the entry
@@ -79,8 +80,9 @@ pub const SelectorQueryCache = struct {
     /// handler, the perf suite's closest rows - is the common case). Never
     /// an entry the table no longer keeps: `removeAt` clears it.
     recent: ?*Entry = null,
-    /// Where the next eviction looks for a full slot (`evictNext`).
-    evict_at: usize = 0,
+    /// The entries as a min-heap by hash, the next to evict at the root
+    /// (`evictSmallest`).
+    by_hash: std.ArrayListUnmanaged(*Entry) = .empty,
     /// Debug builds: what the lookups did (`stats`); nothing in a release
     /// build.
     counts: if (debug_checks) Stats else void = if (debug_checks) .{} else {},
@@ -136,6 +138,8 @@ pub const SelectorQueryCache = struct {
         for (self.slots) |slot| if (slot.entry) |entry| self.destroyEntry(entry);
         self.allocator.free(self.slots);
         self.slots = &.{};
+        self.by_hash.deinit(self.allocator);
+        self.by_hash = .empty;
         self.len = 0;
         self.recent = null;
     }
@@ -182,7 +186,7 @@ pub const SelectorQueryCache = struct {
         errdefer entry.list.deinit();
         // The plan's pointers are into the list where it now lives.
         entry.plan = QueryPlan.of(&entry.list, owned);
-        if (self.len >= max_entries) self.evictNext();
+        if (self.len >= max_entries) self.evictSmallest();
         try self.insert(entry);
         self.recent = entry;
         return entry;
@@ -215,8 +219,19 @@ pub const SelectorQueryCache = struct {
     fn insert(self: *SelectorQueryCache, entry: *Entry) error{OutOfMemory}!void {
         invariant.assert(self.len < max_entries, @src());
         if ((self.len + 1) * 2 > self.slots.len) try self.grow();
+        try self.by_hash.ensureUnusedCapacity(self.allocator, 1);
         self.place(entry);
         self.len += 1;
+        // Into the heap: at the end, then up while smaller than its parent.
+        self.by_hash.appendAssumeCapacity(entry);
+        const heap = self.by_hash.items;
+        var i = heap.len - 1;
+        while (i > 0) {
+            const parent = (i - 1) / 2;
+            if (heap[parent].hash <= heap[i].hash) break;
+            std.mem.swap(*Entry, &heap[parent], &heap[i]);
+            i = parent;
+        }
     }
 
     /// Put `entry` in the first empty slot from its home.
@@ -246,27 +261,46 @@ pub const SelectorQueryCache = struct {
     }
 
     /// Blink's eviction - an arbitrary entry, not the least recently used
-    /// one: Blink erases its HashMap's begin(), the first full bucket. Here,
-    /// the first full slot from where the last eviction stopped, a cursor
-    /// going round the table ([ruling match1-14]). Taking the lowest full
-    /// slot each time emptied the table's low end and packed its entries
-    /// into one run, which every miss then walked to its end: about 4% more
-    /// instructions on a page asking a new selector per call
-    /// (query.agent-by-test-id-large, Linux cost job). Blink's table probes
-    /// by double hashing, which does not cluster so; this one probes in
-    /// order.
-    fn evictNext(self: *SelectorQueryCache) void {
-        const mask = self.slots.len - 1;
-        var i = self.evict_at & mask;
-        for (0..self.slots.len) |_| {
-            if (self.slots[i].entry != null) {
-                self.removeAt(i);
-                self.evict_at = (i + 1) & mask;
-                self.tally("evictions");
-                return;
-            }
-            i = (i + 1) & mask;
+    /// one: Blink erases its HashMap's begin(), the first bucket, whose
+    /// entry has the smallest hash modulo the table's size of those kept.
+    /// Here, the entry with the smallest hash: the heap's root, then its
+    /// slot found by its hash (lane match1, [ruling match1-14]). Kept
+    /// entries ranked by a fixed key keep the hit rate Blink's rule has
+    /// for a page that cycles through more texts than the cache holds (the
+    /// ones ranked high stay; Crane's std.HashMap did the same): 84% of
+    /// 300 texts asked in turn, where evicting the next slot from a cursor
+    /// round the table kept 69% (and dom.query-selector read 17%
+    /// more). Taking the LOWEST FULL SLOT instead - the same rank by home
+    /// slot - packed the table: its low end emptied, and its 256 entries
+    /// formed one run every miss walked (an average probe of 45 slots for
+    /// 1,700 texts asked in turn; query.agent-by-test-id-large about 4%
+    /// more). Blink's table probes by double hashing, which does not
+    /// cluster so; this one probes in order, and the heap takes the rank
+    /// off the table's layout.
+    fn evictSmallest(self: *SelectorQueryCache) void {
+        const heap = self.by_hash.items;
+        if (heap.len == 0) return;
+        const victim = heap[0];
+        // The last to the root, then down while larger than a child.
+        heap[0] = heap[heap.len - 1];
+        self.by_hash.items.len -= 1;
+        const left = self.by_hash.items;
+        var i: usize = 0;
+        while (true) {
+            const l = 2 * i + 1;
+            if (l >= left.len) break;
+            const r = l + 1;
+            const c = if (r < left.len and left[r].hash < left[l].hash) r else l;
+            if (left[i].hash <= left[c].hash) break;
+            std.mem.swap(*Entry, &left[i], &left[c]);
+            i = c;
         }
+        // The victim's slot: from its home, by identity.
+        const mask = self.slots.len - 1;
+        var slot: usize = victim.hash & mask;
+        while (self.slots[slot].entry != victim) slot = (slot + 1) & mask;
+        self.removeAt(slot);
+        self.tally("evictions");
     }
 
     /// Remove and free the entry in slot `i`, closing the gap behind it
