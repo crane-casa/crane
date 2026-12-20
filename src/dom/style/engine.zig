@@ -2308,7 +2308,8 @@ pub fn computedStyle(element: *runtime.Instance, pseudo: ?[]const u8) Error!?Hel
 ///   parent_volatile, cache_volatile                   style_serial (a volatile style resolves at every read)
 ///   has_cache                                         style_serial (a resolution replaces a cache); dom_version (removal)
 ///   key_and_focus (validFor: invalidated mark, key,   dom_version (a handled DOM change), state_changes (a handled
-///     was_focused, singleton deps)                      state change), key, focused + focus_matches
+///     was_focused, singleton deps)                      state or slot change), rules_epoch (a sheet change scoped
+///                                                       to its rules' subjects), key, focused + focus_matches
 ///   animations (the element's own component)          values_revision, animations
 ///   parent_serial                                     style_serial
 ///
@@ -2342,7 +2343,7 @@ pub fn coveredBy(check: ReadCheck) []const []const u8 {
         .lineage_entry => &.{ "style_serial", "dom_version" },
         .parent_volatile, .cache_volatile => &.{"style_serial"},
         .has_cache => &.{ "style_serial", "dom_version" },
-        .key_and_focus => &.{ "dom_version", "state_changes", "key", "focused", "focus_matches" },
+        .key_and_focus => &.{ "dom_version", "state_changes", "rules_epoch", "key", "focused", "focus_matches" },
         .animations => &.{ "values_revision", "animations" },
         .parent_serial => &.{"style_serial"},
     };
@@ -2359,13 +2360,18 @@ pub const ProofStamp = struct {
     focused: ?*runtime.Instance,
     focus_matches: bool,
     state_changes: u64,
+    /// The builds of the active sheets that kept the generation: a change
+    /// scoped to its rules' subjects (adoptedStyleSheets, a scoped
+    /// insertRule) marks their caches invalidated and moves this
+    /// (`StyleEngine.Rare.rules_epoch`).
+    rules_epoch: u64,
     style_serial: u64,
     values_revision: u64,
     animations: usize,
 
     fn eql(a: ProofStamp, b: ProofStamp) bool {
         return a.dom_version == b.dom_version and a.key.eql(b.key) and a.focused == b.focused and
-            a.focus_matches == b.focus_matches and a.state_changes == b.state_changes and
+            a.focus_matches == b.focus_matches and a.state_changes == b.state_changes and a.rules_epoch == b.rules_epoch and
             a.style_serial == b.style_serial and a.values_revision == b.values_revision and a.animations == b.animations;
     }
 };
@@ -2586,6 +2592,7 @@ pub const TreeStyleReader = struct {
             .focused = p.focused_element,
             .focus_matches = if (p.focused_element) |focused| @import("../focus_matching.zig").matchesFocus(focused) else false,
             .state_changes = p.engine.dynamicStateChanges(),
+            .rules_epoch = if (p.engine.rare) |rare| rare.rules_epoch else 0,
             .style_serial = registry.style_serial,
             .values_revision = registry.values_revision,
             .animations = registry.animations.items.len,
