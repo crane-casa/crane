@@ -14,9 +14,22 @@ const Keyword = css.style_values.Keyword;
 const Display = css.style_values.Display;
 const TextTransform = css.style_values.TextTransform;
 
+/// What one innerText call kept besides its answer (GitHub #669), for the
+/// tests that pin the collection's structure.
+pub const Stats = struct {
+    /// The list entries (strings, required line break counts, separators)
+    /// the collection materialized.
+    tokens: usize = 0,
+};
+
 /// HTML "get the text steps". The traversal and its scratch storage exist
 /// only during this call; ordinary DOM mutation pays no innerText cost.
 pub fn getText(element: *runtime.Instance) !runtime.DOMString {
+    return getTextCounting(element, null);
+}
+
+/// `getText`, counting what the call kept into `stats` (tests).
+pub fn getTextCounting(element: *runtime.Instance, stats: ?*Stats) !runtime.DOMString {
     const node = dom.instance_bridge.getNodeBase(element) orelse return .empty;
     // GitHub #597: every style the collection reads, through one reader.
     var styles = dom.style.engine.TreeStyleReader.init(element.ctx.allocator);
@@ -34,6 +47,7 @@ pub fn getText(element: *runtime.Instance) !runtime.DOMString {
     try collector.tokens.ensureTotalCapacity(collector.allocator, 64);
     try collector.collect(node);
     try collector.transformText();
+    if (stats) |s| s.tokens = collector.tokens.items.len;
     // Steps 4-7: ignore empty text, collapse adjacent required counts by
     // maximum, and discard only leading/trailing *required* line breaks.
     var result = TextResult{ .allocator = element.ctx.allocator };
