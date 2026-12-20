@@ -23,6 +23,8 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const parser = @import("parser.zig");
+const invariant = @import("invariant");
+const debug_checks = @import("builtin").mode == .debug;
 const SelectorList = parser.SelectorList;
 
 // ============================================================================
@@ -49,23 +51,76 @@ const SelectorList = parser.SelectorList;
 ///   names are slices of its source (docs/lessons/
 ///   debugging-a-parsed-selector-borrows-its-source-text.md), so the entry
 ///   parses its own copy, never the caller's string.
+/// - Found with one cheap hash of the text, or none when it is the text the
+///   last call asked (lane match1, GitHub #649, [rulings match1-4, -5]).
+///   Blink hashes nothing here: its argument is an AtomicString whose V8
+///   string it externalized on the first call (platform/bindings/
+///   to_blink_string.cc), so its HashMap compares pointers. A std
+///   StringHashMap's wyhash, probe and key compare were 300-410
+///   instructions of each matches() call, more for a longer text.
 /// - Entries are heap blocks: a `*const SelectorList` from `getOrParse` is
 ///   valid until the next `getOrParse` of a text not kept (which may evict
 ///   it) or `deinit`. Matching runs no script, so no query starts another
 ///   while it holds one.
 pub const SelectorQueryCache = struct {
     allocator: Allocator,
-    /// By the entry's own text (the key slices `Entry.source`).
-    // tombstones: removals are evictions, one per insert past the bound, so the table never holds more than max_entries + its tombstones; std rehashes on growth
-    entries: std.StringHashMapUnmanaged(*Entry) = .empty,
+    /// The entries by their text: open-addressed slots probed in order
+    /// (linear probing), a power of two from `min_slots` to `max_slots`, at
+    /// most half full - so a probe always meets an empty slot - and empty
+    /// until the first insert. A slot keeps its entry's hash and length, so
+    /// a probe compares the bytes of an entry only when both agree.
+    slots: []Slot = &.{},
+    /// The entries kept.
+    len: usize = 0,
+    /// The entry the last lookup answered: a call that asks the same text
+    /// again compares it alone and hashes nothing (lane match1, [ruling
+    /// match1-4]; a loop calling one selector - el.closest(sel) in an event
+    /// handler, the perf suite's closest rows - is the common case). Never
+    /// an entry the table no longer keeps: `removeAt` clears it.
+    recent: ?*Entry = null,
+    /// Debug builds: what the lookups did (`stats`); nothing in a release
+    /// build.
+    counts: if (debug_checks) Stats else void = if (debug_checks) .{} else {},
 
     /// Blink's kMaximumSelectorQueryCacheSize.
     pub const max_entries: usize = 256;
+    /// The most slots the table grows to: twice `max_entries`, so it is at
+    /// most half full (lane match1, [ruling match1-5]). A crafted set of
+    /// texts whose hashes share a slot costs at most one probe sequence
+    /// over these.
+    pub const max_slots: usize = 2 * max_entries;
+    /// The slots of a table's first insert.
+    const min_slots: usize = 16;
 
     pub const Entry = struct {
         /// The selector's text, owned: the key, and what `list` borrows.
         source: []u8,
         list: SelectorList,
+        /// `hashOf(source)`: the table's key, kept so that a growth
+        /// re-places the entries without hashing their texts again.
+        hash: u32,
+    };
+
+    const Slot = struct {
+        entry: ?*Entry = null,
+        hash: u32 = 0,
+        len: u32 = 0,
+    };
+
+    /// Debug builds: what the lookups did (tests).
+    pub const Stats = struct {
+        /// Answered by the entry the cache last answered, with no hash.
+        recent_hits: usize = 0,
+        /// Answered by the table.
+        hits: usize = 0,
+        /// Not kept: parsed now (kept when valid).
+        misses: usize = 0,
+        /// Entries removed to make room.
+        evictions: usize = 0,
+        /// Texts hashed.
+        hashes: usize = 0,
+        /// The longest probe sequence a lookup or insert walked, in slots.
+        max_probe: usize = 0,
     };
 
     pub fn init(allocator: Allocator) SelectorQueryCache {
@@ -73,10 +128,11 @@ pub const SelectorQueryCache = struct {
     }
 
     pub fn deinit(self: *SelectorQueryCache) void {
-        var it = self.entries.valueIterator();
-        while (it.next()) |entry| self.destroyEntry(entry.*);
-        self.entries.deinit(self.allocator);
-        self.entries = .empty;
+        for (self.slots) |slot| if (slot.entry) |entry| self.destroyEntry(entry);
+        self.allocator.free(self.slots);
+        self.slots = &.{};
+        self.len = 0;
+        self.recent = null;
     }
 
     fn destroyEntry(self: *SelectorQueryCache, entry: *Entry) void {
@@ -88,80 +144,188 @@ pub const SelectorQueryCache = struct {
     /// The kept parse of `source`, or `source` parsed now and kept. A parse
     /// error is returned and nothing is kept.
     pub fn getOrParse(self: *SelectorQueryCache, source: []const u8) parser.ParserError!*const SelectorList {
-        if (self.entries.get(source)) |entry| return &entry.list;
+        // The text the last call asked: its length, then its bytes.
+        if (self.recent) |entry| if (entry.source.len == source.len and std.mem.eql(u8, entry.source, source)) {
+            self.tally("recent_hits");
+            return &entry.list;
+        };
+        // One hash, which a miss's insert reuses.
+        const hash = hashOf(source);
+        self.tally("hashes");
+        if (self.find(source, hash)) |entry| {
+            self.tally("hits");
+            self.recent = entry;
+            return &entry.list;
+        }
+        self.tally("misses");
         const entry = try self.allocator.create(Entry);
         errdefer self.allocator.destroy(entry);
         const owned = try self.allocator.dupe(u8, source);
         errdefer self.allocator.free(owned);
-        entry.* = .{ .source = owned, .list = try parser.parseSelectorList(self.allocator, owned) };
+        entry.* = .{ .source = owned, .list = try parser.parseSelectorList(self.allocator, owned), .hash = hash };
         errdefer entry.list.deinit();
-        if (self.entries.count() >= max_entries) self.evictFirst();
-        try self.entries.putNoClobber(self.allocator, owned, entry);
+        if (self.len >= max_entries) self.evictFirst();
+        try self.insert(entry);
+        self.recent = entry;
         return &entry.list;
     }
 
-    /// Blink's eviction: the entry the table lists first.
+    /// The entry whose text is `source` (hashed `hash`), or null.
+    fn find(self: *SelectorQueryCache, source: []const u8, hash: u32) ?*Entry {
+        if (self.slots.len == 0) return null;
+        const mask = self.slots.len - 1;
+        var i: usize = hash & mask;
+        var probes: usize = 1;
+        while (true) : ({
+            i = (i + 1) & mask;
+            probes += 1;
+        }) {
+            const slot = self.slots[i];
+            const entry = slot.entry orelse {
+                self.noteProbe(probes);
+                return null;
+            };
+            if (slot.hash == hash and slot.len == source.len and std.mem.eql(u8, entry.source, source)) {
+                self.noteProbe(probes);
+                return entry;
+            }
+        }
+    }
+
+    /// Keep `entry`, whose text no entry has, growing the table first when
+    /// it would be more than half full.
+    fn insert(self: *SelectorQueryCache, entry: *Entry) error{OutOfMemory}!void {
+        invariant.assert(self.len < max_entries, @src());
+        if ((self.len + 1) * 2 > self.slots.len) try self.grow();
+        self.place(entry);
+        self.len += 1;
+    }
+
+    /// Put `entry` in the first empty slot from its home.
+    fn place(self: *SelectorQueryCache, entry: *Entry) void {
+        const mask = self.slots.len - 1;
+        var i: usize = entry.hash & mask;
+        var probes: usize = 1;
+        while (self.slots[i].entry != null) : ({
+            i = (i + 1) & mask;
+            probes += 1;
+        }) {}
+        self.slots[i] = .{ .entry = entry, .hash = entry.hash, .len = @intCast(entry.source.len) };
+        self.noteProbe(probes);
+    }
+
+    /// Twice the slots (`min_slots` the first time), the entries re-placed
+    /// by the hashes they keep.
+    fn grow(self: *SelectorQueryCache) error{OutOfMemory}!void {
+        const old = self.slots;
+        const len = if (old.len == 0) min_slots else old.len * 2;
+        invariant.assert(len <= max_slots, @src());
+        const slots = try self.allocator.alloc(Slot, len);
+        @memset(slots, .{});
+        self.slots = slots;
+        for (old) |slot| if (slot.entry) |entry| self.place(entry);
+        self.allocator.free(old);
+    }
+
+    /// Blink's eviction: the entry the table lists first - its HashMap's
+    /// begin(), the first full slot.
     fn evictFirst(self: *SelectorQueryCache) void {
-        var it = self.entries.iterator();
-        const first = it.next() orelse return;
-        const entry = first.value_ptr.*;
-        self.entries.removeByPtr(first.key_ptr);
+        for (self.slots, 0..) |slot, i| {
+            if (slot.entry == null) continue;
+            self.removeAt(i);
+            self.tally("evictions");
+            return;
+        }
+    }
+
+    /// Remove and free the entry in slot `i`, closing the gap behind it
+    /// (backward-shift deletion: each entry after it, up to the next empty
+    /// slot, moves into the gap unless its home lies between the gap and
+    /// itself), so the table needs no tombstones.
+    fn removeAt(self: *SelectorQueryCache, i: usize) void {
+        const entry = self.slots[i].entry.?;
+        if (self.recent == entry) self.recent = null;
+        const mask = self.slots.len - 1;
+        self.slots[i] = .{};
+        var gap = i;
+        var j = i;
+        while (true) {
+            j = (j + 1) & mask;
+            const slot = self.slots[j];
+            if (slot.entry == null) break;
+            const home = slot.hash & mask;
+            const stays = if (gap <= j) home > gap and home <= j else home > gap or home <= j;
+            if (stays) continue;
+            self.slots[gap] = slot;
+            self.slots[j] = .{};
+            gap = j;
+        }
+        self.len -= 1;
         self.destroyEntry(entry);
     }
 
     /// Whether `source` is kept.
-    pub fn contains(self: *const SelectorQueryCache, source: []const u8) bool {
-        return self.entries.contains(source);
+    pub fn contains(self: *SelectorQueryCache, source: []const u8) bool {
+        return self.find(source, hashOf(source)) != null;
     }
 
     /// The number of kept selectors.
     pub fn count(self: *const SelectorQueryCache) usize {
-        return self.entries.count();
+        return self.len;
     }
-
-    /// The most slots the table grows to: twice `max_entries`, so it is at
-    /// most half full (lane match1, [ruling match1-5]).
-    pub const max_slots: usize = 512;
-
-    /// Debug builds: what the lookups did (tests). TODO(match1): counted by
-    /// the table that replaces the StringHashMap.
-    pub const Stats = struct {
-        /// Answered by the entry the cache last answered, with no hash.
-        recent_hits: usize = 0,
-        /// Answered by the table.
-        hits: usize = 0,
-        /// Parsed and kept (or failed to parse).
-        misses: usize = 0,
-        /// Entries removed to make room.
-        evictions: usize = 0,
-        /// Texts hashed.
-        hashes: usize = 0,
-        /// The longest probe sequence a lookup or insert walked, in slots.
-        max_probe: usize = 0,
-    };
 
     /// Debug builds: the lookups' counts so far (zeros in release builds).
     pub fn stats(self: *const SelectorQueryCache) Stats {
-        _ = self;
-        return .{};
+        return if (debug_checks) self.counts else .{};
     }
 
     /// The table's slots now (tests).
     pub fn slotCount(self: *const SelectorQueryCache) usize {
-        _ = self;
-        return 0;
+        return self.slots.len;
     }
 
     /// The text of the entry the cache last answered, if any (tests).
     pub fn recentText(self: *const SelectorQueryCache) ?[]const u8 {
-        _ = self;
-        return null;
+        const entry = self.recent orelse return null;
+        return entry.source;
     }
 
-    /// A selector text's hash, as the table keys it (tests craft colliding
-    /// texts with it).
+    inline fn tally(self: *SelectorQueryCache, comptime field: []const u8) void {
+        if (debug_checks) @field(self.counts, field) += 1;
+    }
+
+    inline fn noteProbe(self: *SelectorQueryCache, probes: usize) void {
+        if (debug_checks) self.counts.max_probe = @max(self.counts.max_probe, probes);
+    }
+
+    /// A selector text's hash, as the table keys it: its length, then each
+    /// 8-byte word, multiplied in (a multiply-xorshift mix; the last word
+    /// read overlapping, a short text's bytes gathered without reading past
+    /// it), and the product's high half. About 10 instructions for a short
+    /// selector and 2 a word after it, where wyhash took 52 for 'div' and
+    /// 147 for a 90-byte compound (lane match1's branch stacks). Not seeded:
+    /// the table is bounded (`max_slots`), so texts made to collide cost at
+    /// most one probe sequence over it (tests craft them with this).
     pub fn hashOf(text: []const u8) u32 {
-        return @truncate(std.hash.Wyhash.hash(0, text));
+        const k: u64 = 0x9e3779b97f4a7c15;
+        var h: u64 = (@as(u64, text.len) +% 1) *% k;
+        var rest = text;
+        while (rest.len > 8) : (rest = rest[8..]) {
+            h = (h ^ std.mem.readInt(u64, rest[0..8], .little)) *% k;
+            h ^= h >> 32;
+        }
+        const last: u64 = if (text.len >= 8)
+            std.mem.readInt(u64, text[text.len - 8 ..][0..8], .little)
+        else if (text.len >= 4)
+            (@as(u64, std.mem.readInt(u32, text[0..4], .little)) << 32) | std.mem.readInt(u32, text[text.len - 4 ..][0..4], .little)
+        else if (text.len > 0)
+            (@as(u64, text[0]) << 16) | (@as(u64, text[text.len >> 1]) << 8) | text[text.len - 1]
+        else
+            0;
+        h = (h ^ last) *% k;
+        h ^= h >> 29;
+        h *%= k;
+        return @truncate(h >> 32);
     }
 };
 
