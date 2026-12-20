@@ -69,8 +69,8 @@ fn windowRealm(agent: *protocol.Agent) !runtime.Context {
     });
 }
 
-/// Run `source` in `realm`; it must complete with "ok".
-fn expectOk(realm: runtime.Context, source: []const u8) !void {
+/// Run `source` in `realm`; it must complete with `expected`.
+fn expectIn(realm: runtime.Context, source: []const u8, expected: []const u8) !void {
     var reports: Reports = .{};
     const got = protocol.evaluateClassicScriptToString(realm, .{ .utf8 = source }, "", null, testing.allocator, reports.reporter()) catch |err| {
         std.debug.print("evaluating failed ({s}, {d} reported): {s}\n", .{ @errorName(err), reports.count, source });
@@ -78,7 +78,23 @@ fn expectOk(realm: runtime.Context, source: []const u8) !void {
     };
     defer testing.allocator.free(got);
     try testing.expectEqual(@as(usize, 0), reports.count);
-    try testing.expectEqualStrings("ok", got);
+    try testing.expectEqualStrings(expected, got);
+}
+
+fn expectOk(realm: runtime.Context, source: []const u8) !void {
+    try expectIn(realm, source, "ok");
+}
+
+/// Give `to`'s global a property `name` whose value is `source` evaluated in
+/// `from` (as tests/v8/cross_realm_wrapper_test.zig does).
+fn share(from: runtime.Context, source: []const u8, to: runtime.Context, name: []const u8) !void {
+    var reports: Reports = .{};
+    const value = try protocol.evaluateClassicScript(from, .{ .utf8 = source }, "", null, reports.reporter());
+    defer value.release();
+    const global = try protocol.evaluateClassicScript(to, .{ .utf8 = "globalThis" }, "", null, reports.reporter());
+    defer global.release();
+    try testing.expectEqual(@as(usize, 0), reports.count);
+    try protocol.defineOwnProperty(to, global.value, name, value.value, .{ .writable = true, .enumerable = false, .configurable = true });
 }
 
 /// An agent and one realm of it that lives for the test: the realm the
@@ -168,4 +184,72 @@ test "1,000 realms that each read three [SameObject] attributes leave V8's heap 
     try testing.expectEqual(base.realm_count, after_plain.realm_count);
     try testing.expectEqual(base.realm_count, after_reads.realm_count);
     try testing.expect(per_realm < bytes_per_realm_bar);
+}
+
+/// A realm's own getter, called on `el` (shared into it from another realm),
+/// and the expando key the tests mark each child with.
+const read_class_list = "Object.getOwnPropertyDescriptor(Element.prototype, 'classList').get.call(el)";
+const read_signal = "Object.getOwnPropertyDescriptor(AbortController.prototype, 'signal').get.call(c)";
+const mark = "Symbol.for('sop673')";
+
+test "a [SameObject] child read through another live realm's getter is the one wrapper its owner's realm made, across a collection" {
+    // The premise of one key per attribute: a platform object has one
+    // wrapper, made in its relevant realm, whatever realm's getter reads it
+    // (conversions.instanceToV8InWorld), so an owner's wrapper is linked to
+    // the same child's wrapper from every realm.
+    const page = try Page.open();
+    defer page.close();
+    const other = try windowRealm(page.agent);
+    defer protocol.destroyWindowRealm(other, .global_detached);
+    try expectOk(page.realm, "globalThis.el = new Document().createElementNS('http://www.w3.org/1999/xhtml', 'div'); globalThis.c = new AbortController(); el.classList[" ++ mark ++ "] = 1; c.signal[" ++ mark ++ "] = 2; 'ok'");
+    try share(page.realm, "el", other, "el");
+    try share(page.realm, "c", other, "c");
+    const check = "[" ++ read_class_list ++ "[" ++ mark ++ "], " ++ read_signal ++ "[" ++ mark ++ "], " ++
+        read_class_list ++ " === el.classList, " ++ read_signal ++ " === c.signal].join()";
+    try expectIn(other, check, "1,2,true,true");
+    _ = try page.usedAfterCollection();
+    try expectIn(other, check, "1,2,true,true");
+    try expectIn(page.realm, "[el.classList[" ++ mark ++ "], c.signal[" ++ mark ++ "]].join()", "1,2");
+}
+
+test "two live realms reading a dead realm's element through their own getters each keep a child of their own, the same at every read and across a collection" {
+    // A child whose relevant realm has ended is wrapped in the realm that
+    // reads it (conversions.instanceToV8InWorld's fallback), so the
+    // element's one wrapper is linked to a child's wrapper in each live realm
+    // that reads it: both must stay while the element does.
+    const page = try Page.open();
+    defer page.close();
+    const dead = try windowRealm(page.agent);
+    var dead_ended = false;
+    defer if (!dead_ended) protocol.destroyWindowRealm(dead, .global_detached);
+    const first = try windowRealm(page.agent);
+    defer protocol.destroyWindowRealm(first, .global_detached);
+    const second = try windowRealm(page.agent);
+    defer protocol.destroyWindowRealm(second, .global_detached);
+
+    try expectOk(dead, "globalThis.el = new Document().createElementNS('http://www.w3.org/1999/xhtml', 'div'); 'ok'");
+    try share(dead, "el", first, "el");
+    try share(dead, "el", second, "el");
+    protocol.destroyWindowRealm(dead, .global_detached);
+    dead_ended = true;
+
+    // Each realm's read: a DOMTokenList of its own realm, the same object at
+    // every read, marked with the realm's name and then dropped.
+    const own = "(() => {{ const list = " ++ read_class_list ++ "; list[" ++ mark ++ "] = '{s}'; " ++
+        "return [list instanceof DOMTokenList, list === " ++ read_class_list ++ "].join(); }})()";
+    var buffer: [512]u8 = undefined;
+    try expectIn(first, try std.fmt.bufPrint(&buffer, own, .{"first"}), "true,true");
+    try expectIn(second, try std.fmt.bufPrint(&buffer, own, .{"second"}), "true,true");
+    // The second realm's link left the first realm's child linked: each
+    // realm still reads its own.
+    try expectIn(first, read_class_list ++ "[" ++ mark ++ "]", "first");
+    try expectIn(second, read_class_list ++ "[" ++ mark ++ "]", "second");
+
+    // Nothing in script holds either child now: only the element's edges do.
+    _ = try page.usedAfterCollection();
+    try expectIn(first, "[" ++ read_class_list ++ "[" ++ mark ++ "], " ++ read_class_list ++ " === " ++ read_class_list ++ "].join()", "first,true");
+    try expectIn(second, "[" ++ read_class_list ++ "[" ++ mark ++ "], " ++ read_class_list ++ " === " ++ read_class_list ++ "].join()", "second,true");
+    // And the children still read and write through the element.
+    try expectIn(first, read_class_list ++ ".add('x'); el.className", "x");
+    try expectIn(second, read_class_list ++ ".contains('x') + ',' + " ++ read_class_list ++ ".length", "true,1");
 }
