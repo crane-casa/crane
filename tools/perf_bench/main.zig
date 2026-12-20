@@ -41,6 +41,7 @@
 //!       and not cleared
 //!   perf_bench daily-check --journals=<round dir> [--fences=<file>]
 //!                  [--fingerprint=<file> --previous-fingerprint=<file>] [--out=<file>]
+//!                  [--base-engine=crane_control|crane_base]
 //!       the daily Linux round's checks (daily_check.zig, GitHub #692):
 //!       today (crane) against the last round's console (crane_control) - the
 //!       speed tripwire per row at the quiet bars, the trimmed cycles and wall
@@ -885,14 +886,18 @@ fn costPass(arena: Allocator, io: Io, dir: []const u8) !cost.Pass {
 fn runDailyCheck(arena: Allocator, io: Io, args: *const Args) !void {
     const dir = args.need("journals");
     const records = try readJournals(arena, io, dir);
-    const pass = cost.passOfEngines(arena, records, .crane, .crane_control) catch |err| switch (err) {
+    // --base-engine: the side today is read against - the last round's
+    // console (crane_control, the round's) or a window's base (crane_base:
+    // the checks read over a cost window's pass, a dry run on real rows).
+    const base_engine = if (args.get("base-engine")) |t| (std.meta.stringToEnum(journal.EngineName, t) orelse fail("--base-engine={s}: no such engine", .{t})) else journal.EngineName.crane_control;
+    const pass = cost.passOfEngines(arena, records, .crane, base_engine) catch |err| switch (err) {
         error.NoTip => fail("{s}: no row of crane (today's main)", .{dir}),
-        error.NoBase => fail("{s}: no row of crane_control (the last round's console)", .{dir}),
+        error.NoBase => fail("{s}: no row of {t} (the side today is read against)", .{ dir, base_engine }),
         error.TwoTips, error.TwoBases => fail("{s}: two versions of one side", .{dir}),
         error.OutOfMemory => return err,
     };
     // The anchor, where the round pinned one.
-    const anchor: ?cost.Pass = cost.passOfEngines(arena, records, .crane, .crane_base) catch null;
+    const anchor: ?cost.Pass = if (base_engine == .crane_base) null else cost.passOfEngines(arena, records, .crane, .crane_base) catch null;
     var store: fences.Store = .{};
     if (args.get("fences")) |path| store = fences.parse(arena, Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(16 << 20)) catch |err| fail("--fences={s}: {t}", .{ path, err })) catch |err| fail("--fences={s}: not a fence store ({t})", .{ path, err });
     const fp: ?[]const u8 = if (args.get("fingerprint")) |p| (Io.Dir.cwd().readFileAlloc(io, p, arena, .limited(64 << 10)) catch null) else null;
