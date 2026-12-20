@@ -2,6 +2,7 @@
 //! Spec: https://html.spec.whatwg.org/multipage/dom.html#the-innertext-and-outertext-properties
 
 const std = @import("std");
+const builtin = @import("builtin");
 const invariant = @import("invariant");
 const Allocator = std.mem.Allocator;
 const runtime = @import("runtime");
@@ -14,9 +15,33 @@ const Keyword = css.style_values.Keyword;
 const Display = css.style_values.Display;
 const TextTransform = css.style_values.TextTransform;
 
+/// What one innerText call kept besides its answer (GitHub #669), for the
+/// tests that pin the collection's structure.
+pub const Stats = struct {
+    /// The list entries (strings, required line break counts, separators)
+    /// the collection materialized: only a table's (`Collector.placeSeparator`).
+    tokens: usize = 0,
+};
+
 /// HTML "get the text steps". The traversal and its scratch storage exist
 /// only during this call; ordinary DOM mutation pays no innerText cost.
 pub fn getText(element: *runtime.Instance) !runtime.DOMString {
+    return getTextCounting(element, null);
+}
+
+/// `getText`, counting what the call kept into `stats` (tests).
+///
+/// GitHub #669: the rendered text collection's list (steps 3-7) is never
+/// made whole. Each item goes into the result as the walk reaches it - a
+/// string through CSS white-space processing, a required line break count
+/// into the one pending count step 5 folds a run of them to - as in all
+/// three browsers: Blink's ElementInnerTextCollector::Result keeps one
+/// required_line_break_count_ (core/editing/element_inner_text.cc), Gecko's
+/// InnerTextAccumulator one mRequiredLineBreakCount (dom/base/nsRange.cpp,
+/// GetInnerTextNoFlush), WebKit's TextIterator one pending collapsed space
+/// (editing/TextIterator.cpp). Only the items after a table separator that
+/// a later sibling decides wait in the list (`Collector.placeSeparator`).
+pub fn getTextCounting(element: *runtime.Instance, stats: ?*Stats) !runtime.DOMString {
     const node = dom.instance_bridge.getNodeBase(element) orelse return .empty;
     // GitHub #597: every style the collection reads, through one reader.
     var styles = dom.style.engine.TreeStyleReader.init(element.ctx.allocator);
@@ -26,31 +51,46 @@ pub fn getText(element: *runtime.Instance) !runtime.DOMString {
     // Step 1. display:contents uses collection too: all three browsers do
     // this (WHATWG/html#1837), even though the element has no box of its own.
     if (!try rootParticipates(element, node)) return (try interfaces.Node.get_textContent(element)) orelse .empty;
-    var collector = Collector{ .allocator = element.ctx.allocator, .reader = if (styles_scope) |scope| scope.reader() else null };
+    const allocator = element.ctx.allocator;
+    const reader = if (styles_scope) |scope| scope.reader() else null;
+    var result = TextResult{ .allocator = allocator };
+    defer result.deinit();
+    var collector = Collector{ .allocator = allocator, .reader = reader, .result = &result };
     defer collector.deinit();
-    // Room for a small tree's frames and tokens at once (GitHub #655: both
-    // lists grew from empty, copied at every doubling, on every call).
-    try collector.frames.ensureTotalCapacity(collector.allocator, 32);
-    try collector.tokens.ensureTotalCapacity(collector.allocator, 64);
+    // Room for a small tree's open elements (GitHub #655: the list grew
+    // from empty, copied at every doubling, on every call).
+    try collector.frames.ensureTotalCapacity(allocator, 16);
+    try collector.collect(node);
+    // Every separator is decided when its context closes, the root's last.
+    invariant.assert(collector.pending == 0 and collector.tokens.items.len == 0, @src());
+    if (stats) |s| s.tokens = collector.kept;
+    if (builtin.mode == .debug) try checkStream(allocator, reader, node, result.bytes.items);
+    return .initOwned(try result.bytes.toOwnedSlice(allocator));
+}
+
+/// Steps 3-7 as written, OWNED: the list made whole, every item kept, then
+/// folded - the stream's reference (`checkStream`).
+fn listText(allocator: Allocator, reader: ?*dom.style.engine.TreeStyleReader, node: *NodeBase) ![]u8 {
+    var collector = Collector{ .allocator = allocator, .reader = reader };
+    defer collector.deinit();
     try collector.collect(node);
     try collector.transformText();
-    // Steps 4-7: ignore empty text, collapse adjacent required counts by
-    // maximum, and discard only leading/trailing *required* line breaks.
-    var result = TextResult{ .allocator = element.ctx.allocator };
+    var result = TextResult{ .allocator = allocator };
     defer result.deinit();
-    // The text's bytes and a byte per token: what the steps below append,
-    // but for a transform that lengthens a string.
-    try result.bytes.ensureTotalCapacity(result.allocator, collector.text_bytes + collector.tokens.items.len);
-    for (collector.tokens.items) |token| switch (token) {
-        .nothing => {},
-        .required => |boundary| result.requireBreaks(boundary.count),
-        .literal => |byte| try result.literal(byte),
-        .open_atomic => try result.openAtomic(),
-        .close_atomic => result.closeAtomic(),
-        .context_break => result.lineBoundary(),
-        .text => |text| try result.textRun(text.bytes, text.whitespace, text.visible),
-    };
-    return .initOwned(try result.bytes.toOwnedSlice(result.allocator));
+    for (collector.tokens.items) |token| try result.apply(token);
+    return result.bytes.toOwnedSlice(allocator);
+}
+
+/// Debug builds (GitHub #669, [ruling itext669-1]: kept for good): the
+/// streamed answer is the list's, read again through the same reader, or
+/// the build fails here - in every Debug test and in the bug-finding WPT
+/// runner, whose Crane modules are Debug.
+fn checkStream(allocator: Allocator, reader: ?*dom.style.engine.TreeStyleReader, node: *NodeBase, streamed: []const u8) !void {
+    const listed = try listText(allocator, reader, node);
+    defer allocator.free(listed);
+    if (std.mem.eql(u8, listed, streamed)) return;
+    std.log.scoped(.inner_text).err("innerText streamed \"{s}\"; its list gives \"{s}\"", .{ streamed, listed });
+    invariant.fail(@src(), "innerText's stream answered another text than its list");
 }
 
 /// The rendered-text collection algorithm with optional DOM Range bounds.
@@ -407,16 +447,35 @@ const Style = struct {
         return of(element, style, bounded);
     }
 
+    /// `readWith` for a child of frame `parent`'s element (GitHub #669): the
+    /// reader starts below the parent's lineage entry, with no flat-parent
+    /// step and no lineage search, unless the parent is a shadow host (its
+    /// children's flat parent is their slot).
+    fn readChildWith(reader: ?*dom.style.engine.TreeStyleReader, element: *runtime.Instance, node: *NodeBase, parent: *const Frame, comptime bounded: bool) !?Style {
+        const r = reader orelse return read(element, bounded);
+        const style = (try if (parent.entry != no_entry and !parent.node.is_shadow_host)
+            r.walkChild(element, node, parent.node, parent.entry)
+        else
+            r.walkStyle(element)) orelse return null;
+        return of(element, style, bounded);
+    }
+
+    /// GitHub #669: each value read in place (ComputedStyle.at), with no
+    /// run-time longhand lookup and no Value copied.
     fn of(element: *runtime.Instance, style: *const css.computed_style.ComputedStyle, comptime bounded: bool) Style {
+        const transform = style.at(.text_transform);
         return .{
-            .display = style.display(),
-            .visible = style.keyword(.visibility) == .visible,
-            .whitespace = style.keyword(.white_space_collapse),
-            .transform = style.textTransform(),
-            .position = style.keyword(.position),
-            .floating = style.keyword(.float),
-            .user_select = style.keyword(.user_select),
-            .skips_contents = dom.style.content_visibility.contentsSkipped(element, style),
+            .display = style.at(.display).display,
+            .visible = style.keywordAt(.visibility) == .visible,
+            .whitespace = style.keywordAt(.white_space_collapse),
+            .transform = if (transform.* == .text_transform) transform.text_transform else .{},
+            .position = style.keywordAt(.position),
+            .floating = style.keywordAt(.float),
+            .user_select = style.keywordAt(.user_select),
+            // contentsSkipped's own first test, read in place: only
+            // content-visibility: hidden skips (CSS Contain 2 section 4).
+            .skips_contents = style.keywordAt(.content_visibility) == .hidden and
+                dom.style.content_visibility.contentsSkipped(element, style),
             // UI 4 §6.3: only Selection consults inertness. Host inertness
             // cannot be undone by an explicit interactivity:auto child.
             // Copy scalars; no borrowed style survives another style read.
@@ -433,17 +492,25 @@ const Token = union(enum) {
     open_atomic,
     close_atomic,
     context_break: bool,
-    text: struct {
-        bytes: []const u8,
-        whitespace: Keyword,
-        transform: TextTransform = .{},
-        language: []const u8 = "",
-        visible: bool = true,
-        owned: bool = false,
-        start: usize = 0,
-        end: usize = 0,
-    },
+    text: TextRun,
 };
+
+/// A Text's string in the list: its bytes and what CSS processes them with.
+const TextRun = struct {
+    bytes: []const u8,
+    whitespace: Keyword,
+    transform: TextTransform = .{},
+    language: []const u8 = "",
+    visible: bool = true,
+    owned: bool = false,
+};
+
+/// A frame index, or none (GitHub #669: a u32 where an optional usize took
+/// sixteen bytes; a walk's frames are its open elements).
+const no_frame = std.math.maxInt(u32);
+
+/// A list entry's index, or none: a separator not placed, or decided.
+const no_entry = std.math.maxInt(u32);
 
 const Frame = struct {
     node: *NodeBase,
@@ -458,18 +525,169 @@ const Frame = struct {
     context_break: bool = false,
     word_boundary: bool = true,
     text_allowed: bool = true,
-    selection: enum { none, select, optgroup } = .none,
+    selection: enum(u2) { none, select, optgroup } = .none,
+    suffix: enum(u2) { none, cell, row } = .none,
     used_user_select: Keyword = .text,
-    table: ?usize = null,
-    row: ?usize = null,
-    last_row_end: ?usize = null,
-    last_cell_end: ?usize = null,
-    suffix: enum { none, cell, row } = .none,
-    suffix_context: usize = 0,
+    /// The frames of the nearest table and row around it.
+    table: u32 = no_frame,
+    row: u32 = no_frame,
+    /// As a cell's or row's context: the separator placed after its last
+    /// row and its last cell, not decided yet (`placeSeparator`).
+    last_row_end: u32 = no_entry,
+    last_cell_end: u32 = no_entry,
+    /// As a cell or row: the frame its separator goes to.
+    suffix_context: u32 = 0,
+    /// Its element's entry in the walk's style reader's lineage, where its
+    /// children's reads start (TreeStyleReader.walkChild), or none.
+    entry: u32 = no_entry,
 };
+
+/// Capitalize's word context (CSS Text 4 2.1.1; the UA-defined word
+/// boundary `startsAt` reads): whether a letter or number has come since the
+/// last character that is no word character - letters, numbers, marks,
+/// connector punctuation and format characters continue a word, an element
+/// boundary or hidden text does not end one, and a required line break that
+/// is a word boundary, a tab or a newline does. A capitalize run's word start
+/// is a letter or number with no letter or number before it in its word.
+const WordState = struct {
+    letter: bool = false,
+
+    fn boundary(self: *WordState) void {
+        self.letter = false;
+    }
+
+    fn step(self: *WordState, cp: u21) void {
+        if (!isWordCharacter(cp)) {
+            self.letter = false;
+        } else if (isLetterOrNumber(cp)) {
+            self.letter = true;
+        }
+    }
+
+    fn startsAt(self: WordState, cp: u21) bool {
+        return !self.letter and isLetterOrNumber(cp);
+    }
+
+    /// infra.unicode_case's, answered without its table search for ASCII,
+    /// where the letters and numbers are A-Z, a-z and 0-9 and the only other
+    /// word character is the connector "_" (a test pins all 128).
+    fn isLetterOrNumber(cp: u21) bool {
+        if (cp < 0x80) return std.ascii.isAlphanumeric(@intCast(cp));
+        return infra.unicode_case.isLetterOrNumber(cp);
+    }
+
+    fn isWordCharacter(cp: u21) bool {
+        if (cp < 0x80) return std.ascii.isAlphanumeric(@intCast(cp)) or cp == '_';
+        return infra.unicode_case.isWordCharacter(cp);
+    }
+
+    /// `step` over each code point of `bytes` (WTF-8), read from its end:
+    /// its last code point that is no word character, or is a letter or a
+    /// number, decides; any other word character leaves the state as it was.
+    /// One code point for nearly every run.
+    fn advance(self: *WordState, bytes: []const u8) void {
+        var end = bytes.len;
+        while (end > 0) {
+            var start = end - 1;
+            const cp: u21 = if (bytes[start] < 0x80) bytes[start] else decoded: {
+                while (start > 0 and bytes[start] & 0xc0 == 0x80) start -= 1;
+                break :decoded std.unicode.wtf8Decode(bytes[start..end]) catch return;
+            };
+            if (!isWordCharacter(cp)) {
+                self.letter = false;
+                return;
+            }
+            if (isLetterOrNumber(cp)) {
+                self.letter = true;
+                return;
+            }
+            end = start;
+        }
+    }
+};
+
+/// What an element's box adds around its contents before its table role
+/// and its contents are read (HTML 3.2.7 steps 8-9; CSS Text's whitespace
+/// contexts): its required breaks or a hidden box's context break, an
+/// atomic inline's edges, and the select context below it.
+const Decision = struct {
+    breaks: u2 = 0,
+    atomic: bool = false,
+    context_break: bool = false,
+    word_boundary: bool = true,
+    selection: @FieldType(Frame, "selection") = .none,
+    /// The element adds no frame: an optgroup inside a select's optgroup.
+    skip: bool = false,
+};
+
+/// CSS Text 4 §2.1.1: out-of-flow boundaries do not split words, even
+/// though HTML emits required line breaks around their boxes. WebKit
+/// previousCharacter and Gecko CanTextCrossFrameBoundary include floats
+/// here (browser majority; no newer spec, Q13).
+fn wordBoundary(style: Style, parent: ?*const Frame) bool {
+    const flex_or_grid_item = if (parent) |p| p.style.display.box == .normal and
+        (p.style.display.inner == .flex or p.style.display.inner == .grid) else false;
+    return style.position != .absolute and style.position != .fixed and
+        (style.floating == .none or flex_or_grid_item);
+}
+
+/// The element's Decision: `has_parent` is false for the collection's root,
+/// `used_user_select` its used value (the bounded walk's; `.text` else).
+fn decide(kind: Kind, style: Style, parent: ?*const Frame, has_parent: bool, used_user_select: Keyword, comptime bounded: bool) Decision {
+    var d: Decision = .{
+        .word_boundary = wordBoundary(style, parent),
+        .selection = if (parent) |p| p.selection else .none,
+    };
+    const visible = style.visible and (!bounded or (style.selectable and used_user_select != .none));
+    const has_box = visible and style.display.box != .contents;
+    const option = kind == .option;
+    const optgroup = kind == .optgroup;
+    const select = kind == .select;
+    // HTML step 3's synthetic select boxes. Arbitrary wrappers are
+    // traversed for option descendants but do not contribute own text.
+    if (d.selection == .optgroup and optgroup) {
+        d.skip = true;
+        return d;
+    }
+    if (select) d.selection = .select;
+    if (optgroup and d.selection != .none) d.selection = .optgroup;
+    const selected_wrapper = parent != null and parent.?.selection != .none and !option and !optgroup;
+    if (has_box and !selected_wrapper) {
+        if (select) {
+            // The select's synthetic box is inline, regardless of the
+            // widget's actual display mode.
+        } else if (option or optgroup) {
+            d.breaks = if (has_parent) 1 else 0;
+        } else if (has_parent) {
+            // Steps 8-9. A paragraph's two breaks subsume a block's one.
+            if (kind == .p) {
+                d.breaks = 2;
+            } else if (style.display.isBlockLevel() or isInternal(style.display, .table_caption)) {
+                d.breaks = 1;
+            }
+        }
+        // CSS atomic inlines are independent whitespace contexts. Their
+        // presence also preserves an outer space on either side, even
+        // when the element's own text is empty (e.g. an img).
+        d.atomic = has_parent and d.breaks == 0 and !select and !option and !optgroup and
+            (kind.ignoresChildren() or (style.display.box == .normal and style.display.outer == .inline_ and style.display.inner != .flow and style.display.inner != .ruby));
+    }
+    // A hidden box still participates in CSS text processing, even
+    // though HTML collection contributes none of its own strings or
+    // required breaks. Its visible descendants remain collectible.
+    if (!visible and style.display.box != .contents and !selected_wrapper and !select and has_parent) {
+        d.context_break = style.display.isBlockLevel() or isInternal(style.display, .table_caption) or option or optgroup;
+        d.atomic = !d.context_break and (kind.ignoresChildren() or
+            (style.display.box == .normal and style.display.outer == .inline_ and style.display.inner != .flow and style.display.inner != .ruby));
+    }
+    return d;
+}
 
 const Collector = struct {
     allocator: Allocator,
+    /// The list: every item, for the bounded walk (Selection) and for the
+    /// stream's reference (`listText`); in innerText's stream, only the items
+    /// from its earliest undecided table separator on (`placeSeparator`).
     tokens: std.ArrayList(Token) = .empty,
     frames: std.ArrayList(Frame) = .empty,
     // Only the bounded specialization fills this parallel array. Keeping
@@ -477,12 +695,21 @@ const Collector = struct {
     range: ?TextRange = null,
     spans: std.ArrayList(TextSpan) = .empty,
     current_span: TextSpan = .{},
-    /// The bytes of the text tokens emitted (getText reserves the result).
-    text_bytes: usize = 0,
     /// The reader the collection's scope reads through (ReadScope.reader),
     /// which its elements' styles are read from directly; null: each read
     /// finds it (an inert scope).
     reader: ?*dom.style.engine.TreeStyleReader = null,
+    /// innerText's answer, which the walk streams into (GitHub #669); null:
+    /// the walk keeps every item in `tokens`.
+    result: ?*TextResult = null,
+    /// The stream's table separators placed and not decided yet.
+    pending: u32 = 0,
+    /// The stream's capitalize context.
+    word: WordState = .{},
+    /// A transformed run's code points (`transformRun`).
+    points: std.ArrayList(u21) = .empty,
+    /// The items the list kept (Stats.tokens).
+    kept: usize = 0,
 
     fn deinit(self: *Collector) void {
         for (self.tokens.items) |token| {
@@ -491,18 +718,119 @@ const Collector = struct {
         self.tokens.deinit(self.allocator);
         self.frames.deinit(self.allocator);
         self.spans.deinit(self.allocator);
+        self.points.deinit(self.allocator);
     }
 
+    /// `token` kept in the list.
     fn emit(self: *Collector, token: Token) !void {
         try self.tokens.append(self.allocator, token);
+        self.kept += 1;
     }
 
+    /// The walk's item `token`: into the stream's result when no separator
+    /// before it waits, else kept in the list (with its range span when
+    /// bounded).
     fn emitForRange(self: *Collector, comptime bounded: bool, token: Token) !void {
+        if (!bounded) if (self.result) |result| if (self.pending == 0) {
+            try self.stream(result, token);
+            if (token == .text and token.text.owned) self.allocator.free(token.text.bytes);
+            return;
+        };
         if (bounded) try self.spans.append(self.allocator, self.current_span);
         errdefer if (bounded) {
             _ = self.spans.pop();
         };
         try self.emit(token);
+    }
+
+    /// One item into the stream's result in the list's order: steps 4-7's
+    /// fold (TextResult.apply), after text-transform (`transformRun`) and the
+    /// capitalize context each item moves - the list's `transformText` pass,
+    /// item by item.
+    fn stream(self: *Collector, result: *TextResult, token: Token) !void {
+        switch (token) {
+            .text => |text| {
+                if (text.visible and transforms(text.transform)) {
+                    const mapped = try self.transformRun(&self.word, text, null);
+                    defer self.allocator.free(mapped);
+                    return result.textRun(mapped, text.whitespace, true);
+                }
+                self.word.advance(text.bytes);
+            },
+            .required => |boundary| if (boundary.word_boundary) self.word.boundary(),
+            .context_break => |word_boundary| if (word_boundary) self.word.boundary(),
+            // A tab or a newline: no word character.
+            .literal => self.word.boundary(),
+            .nothing, .open_atomic, .close_atomic => {},
+        }
+        try result.apply(token);
+    }
+
+    /// The kept items, in order, into the stream's result: the list emptied.
+    fn flush(self: *Collector, result: *TextResult) !void {
+        for (self.tokens.items) |token| try self.stream(result, token);
+        for (self.tokens.items) |token| {
+            if (token == .text and token.text.owned) self.allocator.free(token.text.bytes);
+        }
+        self.tokens.clearRetainingCapacity();
+    }
+
+    /// A table separator's place (steps 7-8: a tab after a cell, a newline
+    /// after a row, unless it is the last in its context), as an empty list
+    /// item its index names: the next cell or row in its context makes it a
+    /// tab or a newline, and the context's end leaves it empty. Blink
+    /// (LayoutObject::NextSibling, ShouldEmitNewlineForTableRow) and Gecko
+    /// (IsLastCellOfRow, IsLastRowOfRowGroup) look ahead in their layout
+    /// trees; Crane has none, so the stream keeps the items from here on in
+    /// the list until every placed separator is decided.
+    fn placeSeparator(self: *Collector, comptime bounded: bool) !u32 {
+        const marker: u32 = @intCast(self.tokens.items.len);
+        if (bounded) try self.spans.append(self.allocator, self.current_span);
+        errdefer if (bounded) {
+            _ = self.spans.pop();
+        };
+        try self.emit(.nothing);
+        if (self.result != null) self.pending += 1;
+        return marker;
+    }
+
+    /// Separator `marker` decided: `byte` when a cell or row followed it in
+    /// its context, else empty. The stream's kept items go into its result
+    /// once no separator waits.
+    fn decideSeparator(self: *Collector, marker: u32, byte: ?u8) !void {
+        if (byte) |b| self.tokens.items[marker] = .{ .literal = b };
+        const result = self.result orelse return;
+        self.pending -= 1;
+        if (self.pending == 0) try self.flush(result);
+    }
+
+    /// The separator after `context`'s last cell or row is `marker` (or none,
+    /// after a hidden one). One a nested cell or row placed in the same
+    /// context before it stays empty.
+    fn setSeparator(self: *Collector, context: u32, kind: @FieldType(Frame, "suffix"), marker: u32) !void {
+        const frame = &self.frames.items[context];
+        const slot = switch (kind) {
+            .cell => &frame.last_cell_end,
+            .row => &frame.last_row_end,
+            .none => invariant.fail(@src(), "a frame with a suffix is a cell or a row"),
+        };
+        const replaced = slot.*;
+        slot.* = marker;
+        if (replaced != no_entry) try self.decideSeparator(replaced, null);
+    }
+
+    /// The cell or row starting in `context`: the separator after the last
+    /// one there is `byte`.
+    fn followSeparator(self: *Collector, context: u32, kind: @FieldType(Frame, "suffix"), byte: u8) !void {
+        const frame = &self.frames.items[context];
+        const slot = switch (kind) {
+            .cell => &frame.last_cell_end,
+            .row => &frame.last_row_end,
+            .none => invariant.fail(@src(), "a separator follows a cell or a row"),
+        };
+        const marker = slot.*;
+        slot.* = no_entry;
+        if (marker != no_entry) try self.decideSeparator(marker, byte);
     }
 
     /// The language of frame `index`'s element: its own (`ownLanguage`),
@@ -559,13 +887,12 @@ const Collector = struct {
                     // children, including when white-space is preserved.
                     if (tableContainer(text_style.display) and allCssWhitespace(data)) continue;
                     if (bounded) self.current_span = self.range.?.textSpan(child, data);
-                    self.text_bytes += data.len;
                     try self.emitForRange(bounded, .{
                         .text = .{
                             .bytes = data,
                             .whitespace = text_style.whitespace,
                             .transform = text_style.transform,
-                            // Only a transform reads it (transformTextForRange).
+                            // Only a transform reads it (`transformRun`).
                             .language = if (transforms(text_style.transform)) self.frameLanguage(index) else "",
                             // Keep CSS whitespace context while omitting the
                             // unselectable run, as Blink's TextIterator does.
@@ -580,16 +907,14 @@ const Collector = struct {
                 // Read in place: nothing below adds a frame.
                 const frame = &self.frames.items[index];
                 if (bounded) self.current_span = self.range.?.boundarySpan(frame.node, true);
+                // The separators after its last cell and row as a context:
+                // no cell or row followed them in it.
+                if (frame.last_cell_end != no_entry) try self.decideSeparator(frame.last_cell_end, null);
+                if (frame.last_row_end != no_entry) try self.decideSeparator(frame.last_row_end, null);
                 if (frame.suffix != .none) {
-                    const marker = self.tokens.items.len;
                     const visible = frame.style.visible and (!bounded or (frame.style.selectable and frame.used_user_select != .none));
-                    if (visible) try self.emitForRange(bounded, .nothing);
-                    const value: ?usize = if (visible) marker else null;
-                    switch (frame.suffix) {
-                        .cell => self.frames.items[frame.suffix_context].last_cell_end = value,
-                        .row => self.frames.items[frame.suffix_context].last_row_end = value,
-                        .none => invariant.fail(@src(), "a frame with a suffix is a cell or a row"),
-                    }
+                    const marker = if (visible) try self.placeSeparator(bounded) else no_entry;
+                    try self.setSeparator(frame.suffix_context, frame.suffix, marker);
                 }
                 if (frame.atomic) try self.emitForRange(bounded, .close_atomic);
                 if (frame.breaks > 0) try self.emitForRange(bounded, .{ .required = .{ .count = frame.breaks, .word_boundary = frame.word_boundary } });
@@ -603,16 +928,58 @@ const Collector = struct {
 
     fn enter(self: *Collector, node: *NodeBase, parent_index: ?usize, comptime bounded: bool) !void {
         const element = instanceOf(node) orelse return;
-        const style = (try Style.readWith(self.reader, element, bounded)) orelse return;
+        const style = (try if (parent_index) |index|
+            Style.readChildWith(self.reader, element, node, &self.frames.items[index], bounded)
+        else
+            Style.readWith(self.reader, element, bounded)) orelse return;
+        // Its children's reads start at its entry.
+        const entry: u32 = if (self.reader) |r| (if (r.lastEntry()) |k| @intCast(k) else no_entry) else no_entry;
         // Steps 1-3: a display:none subtree has no rendered descendants.
         if (style.display.box == .none) return;
         const data = dom.element_data.of(element) orelse return;
         const kind = kindOf(data.name);
         if (kind == .audio and !dom.element_data.hasAttribute(data, "controls")) return;
         if (bounded) self.current_span = self.range.?.boundarySpan(node, false);
-        // Read in place: no frame is added until the last line.
+        // The frame is made in place (GitHub #669: built aside and appended,
+        // it was copied twice), with room made first so that the parent's
+        // stays where it is; an element that adds no frame drops it.
+        try self.frames.ensureUnusedCapacity(self.allocator, 1);
         const parent: ?*const Frame = if (parent_index) |index| &self.frames.items[index] else null;
-        var frame = Frame{ .node = node, .style = style, .next_child = node.firstChild() };
+        const own_index: u32 = @intCast(self.frames.items.len);
+        const frame = self.frames.addOneAssumeCapacity();
+        frame.* = .{ .node = node, .style = style, .next_child = node.firstChild(), .entry = entry };
+        if (parent) |p| {
+            frame.table = p.table;
+            frame.row = p.row;
+        }
+        // GitHub #669: the ordinary element - no table box, no select,
+        // option, optgroup, br, paragraph, details or replaced element,
+        // visible, not inside a select, contents not skipped - adds at most
+        // a block's one required break or an atomic inline's edges, which
+        // its display alone decides. Every other element takes the whole
+        // chain below; Debug builds take it for this one too and check the
+        // two agree.
+        if (!bounded and kind == .other and style.visible and style.display.box == .normal and
+            style.display.inner != .table and !style.skips_contents and (parent == null or parent.?.selection == .none))
+        {
+            if (parent_index != null) {
+                if (style.display.isBlockLevel()) {
+                    frame.breaks = 1;
+                    frame.word_boundary = wordBoundary(style, parent);
+                } else {
+                    frame.atomic = style.display.outer == .inline_ and style.display.inner != .flow and style.display.inner != .ruby;
+                }
+            }
+            if (builtin.mode == .debug) {
+                const chain = decide(kind, style, parent, parent_index != null, .text, false);
+                invariant.assert(!chain.skip and !chain.context_break and chain.selection == .none and
+                    chain.breaks == frame.breaks and chain.atomic == frame.atomic and
+                    (frame.breaks == 0 or chain.word_boundary == frame.word_boundary), @src());
+            }
+            if (frame.breaks > 0) try self.emitForRange(false, .{ .required = .{ .count = frame.breaks, .word_boundary = frame.word_boundary } });
+            if (frame.atomic) try self.emitForRange(false, .open_atomic);
+            return;
+        }
         if (bounded) {
             const inherited = if (parent != null and parentElement(node) == parent.?.node)
                 parent.?.used_user_select
@@ -620,89 +987,50 @@ const Collector = struct {
                 try inheritedUserSelect(node);
             frame.used_user_select = usedUserSelect(element, style.user_select, inherited);
         }
-        // CSS Text 4 §2.1.1: out-of-flow boundaries do not split words,
-        // even though HTML emits required line breaks around their boxes.
-        // WebKit previousCharacter and Gecko CanTextCrossFrameBoundary
-        // include floats here (browser majority; no newer spec, Q13).
-        const flex_or_grid_item = if (parent) |p| p.style.display.box == .normal and
-            (p.style.display.inner == .flex or p.style.display.inner == .grid) else false;
-        frame.word_boundary = style.position != .absolute and style.position != .fixed and
-            (style.floating == .none or flex_or_grid_item);
-        // The language is found when a text run's transform reads it
-        // (`frameLanguage`): an attribute search per element otherwise.
-        if (parent) |p| {
-            frame.table = p.table;
-            frame.row = p.row;
-            frame.selection = p.selection;
-        }
-        frame.text_allowed = kind != .svg;
-        const visible = style.visible and (!bounded or (style.selectable and frame.used_user_select != .none));
-        const has_box = visible and style.display.box != .contents;
         const option = kind == .option;
         // Chrome 151/Safari 27 expose no Selection text for select-owned
         // options in either widget mode; Firefox 158 agrees for size=1.
         // Integrator's 2026-10-22 Q21 probe. This does not affect innerText
         // or Range.toString, nor add Firefox's minority option UA style.
-        if (bounded and option and @import("forms/select_picker.zig").ownerSelect(element) != null) return;
-        const optgroup = kind == .optgroup;
-        const select = kind == .select;
-        // HTML step 3's synthetic select boxes. Arbitrary wrappers are
-        // traversed for option descendants but do not contribute own text.
-        if (frame.selection == .optgroup and optgroup) return;
-        if (select) frame.selection = .select;
-        if (optgroup and frame.selection != .none) frame.selection = .optgroup;
-        const selected_wrapper = parent != null and parent.?.selection != .none and !option and !optgroup;
-        if (has_box and !selected_wrapper) {
-            if (select) {
-                // The select's synthetic box is inline, regardless of the
-                // widget's actual display mode.
-            } else if (option or optgroup) {
-                frame.breaks = if (parent_index != null) 1 else 0;
-            } else if (parent_index != null) {
-                // Steps 8-9. A paragraph's two breaks subsume a block's one.
-                if (kind == .p) {
-                    frame.breaks = 2;
-                } else if (style.display.isBlockLevel() or isInternal(style.display, .table_caption)) {
-                    frame.breaks = 1;
-                }
-            }
-            if (frame.breaks > 0) try self.emitForRange(bounded, .{ .required = .{ .count = frame.breaks, .word_boundary = frame.word_boundary } });
-            // CSS atomic inlines are independent whitespace contexts. Their
-            // presence also preserves an outer space on either side, even
-            // when the element's own text is empty (e.g. an img).
-            frame.atomic = parent_index != null and frame.breaks == 0 and !select and !option and !optgroup and
-                (kind.ignoresChildren() or (style.display.box == .normal and style.display.outer == .inline_ and style.display.inner != .flow and style.display.inner != .ruby));
-            if (frame.atomic) try self.emitForRange(bounded, .open_atomic);
+        if (bounded and option and @import("forms/select_picker.zig").ownerSelect(element) != null) {
+            self.frames.items.len -= 1;
+            return;
         }
-        // A hidden box still participates in CSS text processing, even
-        // though HTML collection contributes none of its own strings or
-        // required breaks. Its visible descendants remain collectible.
-        if (!visible and style.display.box != .contents and !selected_wrapper and !select and parent_index != null) {
-            frame.context_break = style.display.isBlockLevel() or isInternal(style.display, .table_caption) or option or optgroup;
-            if (frame.context_break) try self.emitForRange(bounded, .{ .context_break = frame.word_boundary });
-            frame.atomic = !frame.context_break and (kind.ignoresChildren() or
-                (style.display.box == .normal and style.display.outer == .inline_ and style.display.inner != .flow and style.display.inner != .ruby));
-            if (frame.atomic) try self.emitForRange(bounded, .open_atomic);
+        const decided = decide(kind, style, parent, parent_index != null, frame.used_user_select, bounded);
+        if (decided.skip) {
+            self.frames.items.len -= 1;
+            return;
         }
+        // The language is found when a text run's transform reads it
+        // (`frameLanguage`): an attribute search per element otherwise.
+        frame.text_allowed = kind != .svg;
+        frame.word_boundary = decided.word_boundary;
+        frame.selection = decided.selection;
+        frame.breaks = decided.breaks;
+        frame.context_break = decided.context_break;
+        frame.atomic = decided.atomic;
+        // A box's breaks, or a hidden box's context break, then an atomic
+        // inline's opening edge (never both a break and a context break).
+        if (frame.breaks > 0) try self.emitForRange(bounded, .{ .required = .{ .count = frame.breaks, .word_boundary = frame.word_boundary } });
+        if (frame.context_break) try self.emitForRange(bounded, .{ .context_break = frame.word_boundary });
+        if (frame.atomic) try self.emitForRange(bounded, .open_atomic);
         if (style.display.box == .normal and style.display.inner == .table) {
-            frame.table = self.frames.items.len;
-            frame.row = null;
+            frame.table = own_index;
+            frame.row = no_frame;
         }
         if (isInternal(style.display, .table_row)) {
             if (parent_index) |pi| {
-                const context = frame.table orelse pi;
-                if (self.frames.items[context].last_row_end) |marker| self.tokens.items[marker] = .{ .literal = '\n' };
-                self.frames.items[context].last_row_end = null;
+                const context: u32 = if (frame.table != no_frame) frame.table else @intCast(pi);
+                try self.followSeparator(context, .row, '\n');
                 frame.suffix = .row;
                 frame.suffix_context = context;
             }
-            frame.row = self.frames.items.len;
+            frame.row = own_index;
         }
         if (isInternal(style.display, .table_cell)) {
             if (parent_index) |pi| {
-                const context = frame.row orelse frame.table orelse pi;
-                if (self.frames.items[context].last_cell_end) |marker| self.tokens.items[marker] = .{ .literal = '\t' };
-                self.frames.items[context].last_cell_end = null;
+                const context: u32 = if (frame.row != no_frame) frame.row else if (frame.table != no_frame) frame.table else @intCast(pi);
+                try self.followSeparator(context, .cell, '\t');
                 frame.suffix = .cell;
                 frame.suffix_context = context;
             }
@@ -712,6 +1040,8 @@ const Collector = struct {
                 try self.emitForRange(bounded, .open_atomic);
             }
         }
+        const visible = style.visible and (!bounded or (style.selectable and frame.used_user_select != .none));
+        const has_box = visible and style.display.box != .contents;
         if (style.skips_contents) {
             // CSS Contain 2 section 4: its own box remains; none of its
             // skipped descendants contributes rendered text.
@@ -746,7 +1076,6 @@ const Collector = struct {
             frame.next_child = firstSummary(node);
             frame.only_child = true;
         }
-        try self.frames.append(self.allocator, frame);
     }
 
     fn collectOptionText(self: *Collector, root: *NodeBase) !void {
@@ -796,6 +1125,9 @@ const Collector = struct {
         }
     }
 
+    /// The list's text-transform pass (CSS Text 4 2.1): each visible
+    /// transformed run mapped (`transformRun`), with the capitalize context
+    /// every item before it in the list moves.
     fn transformText(self: *Collector) !void {
         return self.transformTextForRange(false);
     }
@@ -805,77 +1137,81 @@ const Collector = struct {
             if (token == .text and token.text.visible and transforms(token.text.transform)) break true;
         } else false;
         if (!needs_transform) return;
-        // Capitalize word boundaries span inline nodes. Build the original
-        // sequence once, retaining each text node's separate casing context.
-        var original: std.ArrayList(u21) = .empty;
-        defer original.deinit(self.allocator);
-        for (self.tokens.items) |*token| switch (token.*) {
+        var word: WordState = .{};
+        for (self.tokens.items, 0..) |*token, token_index| switch (token.*) {
             .text => |*text| {
-                text.start = original.items.len;
-                var codepoints = (try std.unicode.Wtf8View.init(text.bytes)).iterator();
-                while (codepoints.nextCodepoint()) |cp| try original.append(self.allocator, cp);
-                text.end = original.items.len;
+                if (!text.visible or !transforms(text.transform)) {
+                    word.advance(text.bytes);
+                    continue;
+                }
+                const bytes = try self.transformRun(&word, text.*, if (bounded) &self.spans.items[token_index] else null);
+                if (text.owned) self.allocator.free(text.bytes);
+                text.bytes = bytes;
+                text.owned = true;
             },
-            .required => |boundary| if (boundary.word_boundary) try original.append(self.allocator, '\n'),
-            .context_break => |word_boundary| if (word_boundary) try original.append(self.allocator, '\n'),
-            .literal => |byte| try original.append(self.allocator, byte),
-            else => {},
+            .required => |boundary| if (boundary.word_boundary) word.boundary(),
+            .context_break => |word_boundary| if (word_boundary) word.boundary(),
+            .literal => word.boundary(),
+            .nothing, .open_atomic, .close_atomic => {},
         };
-        for (self.tokens.items, 0..) |*token, token_index| {
-            if (token.* != .text or !token.text.visible or !transforms(token.text.transform)) continue;
-            const text = &token.text;
-            var mapped: std.ArrayList(u8) = .empty;
-            defer mapped.deinit(self.allocator);
-            var source_units: usize = 0;
-            var mapped_units: usize = 0;
-            var mapped_start: ?usize = null;
-            var mapped_end: ?usize = null;
-            for (text.start..text.end) |index| {
-                const cp = original.items[index];
-                const previous_mapped = mapped_units;
-                const mode: ?infra.unicode_case.CaseMode = switch (text.transform.case) {
-                    .uppercase => .upper,
-                    .lowercase => .lower,
-                    .capitalize => if (shouldCapitalize(original.items, index, text.language)) .title else null,
-                    .none => null,
-                };
-                // Browser majority, no newer spec: Blink LayoutText::
-                // TransformAndSecureText -> ComputedStyle::ApplyTextTransform
-                // and WebKit RenderText.cpp applyTextTransform case-map each
-                // original Text separately. Only capitalize's word boundary
-                // sees preceding inline text (WHATWG/CSS Text, ruling Q8).
-                const mapping = if (mode) |m| infra.unicode_case.map(original.items[text.start..text.end], index - text.start, m, text.language) else infra.unicode_case.Mapping.identity(cp);
-                for (mapping.points[0..mapping.len]) |cased| {
-                    // CSS Text 4 2.1: the case transformation first, then
-                    // full-width, then full-size-kana. Stated: math-auto
-                    // (MathML Core 4.2) maps nothing here.
-                    var point = cased;
-                    // full-width maps the space that survives collapsing
-                    // (css-text text-transform-fullwidth-006), and these
-                    // tokens are not collapsed yet: collapsible white space
-                    // is left as it is. Stated: so the surviving space stays
-                    // U+0020, where Chrome and Safari give U+3000.
-                    if (text.transform.full_width and !((text.whitespace == .collapse or text.whitespace == .preserve_breaks) and isAsciiWhitespace(point))) point = infra.unicode_case.fullWidth(point);
-                    if (text.transform.full_size_kana) point = css.text_transform.fullSizeKana(point);
-                    var encoded: [4]u8 = undefined;
-                    const length = try std.unicode.wtf8Encode(point, &encoded);
-                    try infra.wtf8.appendJoined(self.allocator, &mapped, encoded[0..length]);
-                    if (bounded) mapped_units += if (point > 0xffff) @as(usize, 2) else 1;
-                }
-                if (bounded) {
-                    const source_length: usize = if (cp > 0xffff) 2 else 1;
-                    const span = self.spans.items[token_index];
-                    if (mapped_start == null) mapped_start = mappedOffset(span.start, source_units, source_length, previous_mapped, mapped_units);
-                    if (mapped_end == null) mapped_end = mappedOffset(span.end, source_units, source_length, previous_mapped, mapped_units);
-                    source_units += source_length;
-                }
+    }
+
+    /// CSS Text 4 2.1: `text` transformed, OWNED - the case transformation,
+    /// then full-width, then full-size-kana - and `word` moved over its
+    /// original code points. `span` (the bounded walk's, UTF-16 offsets into
+    /// the original) is mapped onto the transformed run.
+    fn transformRun(self: *Collector, word: *WordState, text: TextRun, span: ?*TextSpan) ![]u8 {
+        // Browser majority, no newer spec: Blink LayoutText::
+        // TransformAndSecureText -> ComputedStyle::ApplyTextTransform and
+        // WebKit RenderText.cpp applyTextTransform case-map each original
+        // Text separately. Only capitalize's word boundary sees preceding
+        // inline text (WHATWG/CSS Text, ruling Q8): `word`.
+        self.points.clearRetainingCapacity();
+        var codepoints = (try std.unicode.Wtf8View.init(text.bytes)).iterator();
+        while (codepoints.nextCodepoint()) |cp| try self.points.append(self.allocator, cp);
+        const points = self.points.items;
+        var mapped: std.ArrayList(u8) = .empty;
+        errdefer mapped.deinit(self.allocator);
+        var source_units: usize = 0;
+        var mapped_units: usize = 0;
+        var mapped_start: ?usize = null;
+        var mapped_end: ?usize = null;
+        for (points, 0..) |cp, index| {
+            const previous_mapped = mapped_units;
+            const mode: ?infra.unicode_case.CaseMode = switch (text.transform.case) {
+                .uppercase => .upper,
+                .lowercase => .lower,
+                .capitalize => if (word.startsAt(cp) and !upperAlready(points, index, text.language)) .title else null,
+                .none => null,
+            };
+            word.step(cp);
+            const mapping = if (mode) |m| infra.unicode_case.map(points, index, m, text.language) else infra.unicode_case.Mapping.identity(cp);
+            for (mapping.points[0..mapping.len]) |cased| {
+                // CSS Text 4 2.1: the case transformation first, then
+                // full-width, then full-size-kana. Stated: math-auto
+                // (MathML Core 4.2) maps nothing here.
+                var point = cased;
+                // full-width maps the space that survives collapsing
+                // (css-text text-transform-fullwidth-006), and these
+                // tokens are not collapsed yet: collapsible white space
+                // is left as it is. Stated: so the surviving space stays
+                // U+0020, where Chrome and Safari give U+3000.
+                if (text.transform.full_width and !((text.whitespace == .collapse or text.whitespace == .preserve_breaks) and isAsciiWhitespace(point))) point = infra.unicode_case.fullWidth(point);
+                if (text.transform.full_size_kana) point = css.text_transform.fullSizeKana(point);
+                var encoded: [4]u8 = undefined;
+                const length = try std.unicode.wtf8Encode(point, &encoded);
+                try infra.wtf8.appendJoined(self.allocator, &mapped, encoded[0..length]);
+                if (span != null) mapped_units += if (point > 0xffff) @as(usize, 2) else 1;
             }
-            const bytes = try mapped.toOwnedSlice(self.allocator);
-            if (text.owned) self.allocator.free(text.bytes);
-            text.bytes = bytes;
-            text.owned = true;
-            if (bounded) self.spans.items[token_index] = .{ .start = mapped_start orelse mapped_units, .end = mapped_end orelse mapped_units };
+            if (span) |s| {
+                const source_length: usize = if (cp > 0xffff) 2 else 1;
+                if (mapped_start == null) mapped_start = mappedOffset(s.start, source_units, source_length, previous_mapped, mapped_units);
+                if (mapped_end == null) mapped_end = mappedOffset(s.end, source_units, source_length, previous_mapped, mapped_units);
+                source_units += source_length;
+            }
         }
+        if (span) |s| s.* = .{ .start = mapped_start orelse mapped_units, .end = mapped_end orelse mapped_units };
+        return mapped.toOwnedSlice(self.allocator);
     }
 };
 
@@ -900,29 +1236,14 @@ fn transforms(transform: TextTransform) bool {
     return transform.case != .none or transform.full_width or transform.full_size_kana;
 }
 
-/// CSS Text 4 permits a UA-defined word boundary. Letters, numbers, marks,
-/// connector punctuation and format characters continue a word; other
-/// punctuation separates words. An inline element boundary never does.
-fn isWordStart(original: []const u21, index: usize) bool {
-    if (!infra.unicode_case.isLetterOrNumber(original[index])) return false;
-    // A mark/connector/format prefix can start the word without being its
-    // first typographic letter unit. A preceding number does occupy it.
-    var before = index;
-    while (before > 0) {
-        before -= 1;
-        const cp = original[before];
-        if (!infra.unicode_case.isWordCharacter(cp)) return true;
-        if (infra.unicode_case.isLetterOrNumber(cp)) return false;
-    }
-    return true;
-}
-
-fn shouldCapitalize(original: []const u21, index: usize, language: []const u8) bool {
-    if (!isWordStart(original, index)) return false;
-    // CSS capitalize leaves an already-uppercase initial unchanged (e.g.
-    // uppercase DZ must not become the titlecase Dz digraph).
-    const upper = infra.unicode_case.map(original, index, .upper, language);
-    return upper.len != 1 or upper.points[0] != original[index];
+/// CSS capitalize leaves an already-uppercase initial unchanged (e.g.
+/// uppercase DZ must not become the titlecase Dz digraph): whether
+/// `points[index]` is its own uppercase. An uppercase mapping reads no
+/// context outside its Text (SpecialCasing's one upper context,
+/// After_Soft_Dotted, applies to U+0307, never a word start).
+fn upperAlready(points: []const u21, index: usize, language: []const u8) bool {
+    const upper = infra.unicode_case.map(points, index, .upper, language);
+    return upper.len == 1 and upper.points[0] == points[index];
 }
 
 fn ownLanguage(element: *runtime.Instance) ?[]const u8 {
@@ -989,6 +1310,19 @@ const TextResult = struct {
         self.bytes.deinit(self.allocator);
     }
 
+    /// One list item folded (steps 4-7), its string as the list holds it.
+    fn apply(self: *TextResult, token: Token) !void {
+        switch (token) {
+            .nothing => {},
+            .required => |boundary| self.requireBreaks(boundary.count),
+            .literal => |byte| try self.literal(byte),
+            .open_atomic => try self.openAtomic(),
+            .close_atomic => self.closeAtomic(),
+            .context_break => self.lineBoundary(),
+            .text => |run| try self.textRun(run.bytes, run.whitespace, run.visible),
+        }
+    }
+
     fn requireBreaks(self: *TextResult, count: u2) void {
         self.pending_space = false;
         self.line_start = true;
@@ -1006,7 +1340,12 @@ const TextResult = struct {
                 const count = self.pending_breaks;
                 try self.flushBreaks();
                 self.pending_space_at += count;
-                try self.bytes.insert(self.allocator, self.pending_space_at, ' ');
+                // Nearly always at the end: nothing was appended after it.
+                if (self.pending_space_at == self.bytes.items.len) {
+                    try self.bytes.append(self.allocator, ' ');
+                } else {
+                    try self.bytes.insert(self.allocator, self.pending_space_at, ' ');
+                }
             }
             self.pending_space = false;
         }
@@ -1228,6 +1567,29 @@ test "hidden inline text affects capitalize but casing context remains per text 
     try collector.transformText();
     try std.testing.expectEqualStrings("abc", collector.tokens.items[1].text.bytes);
     try std.testing.expectEqualStrings("ος", collector.tokens.items[3].text.bytes);
+}
+
+test "the capitalize context's ASCII answers are infra.unicode_case's" {
+    for (0..0x80) |byte| {
+        const cp: u21 = @intCast(byte);
+        try std.testing.expectEqual(infra.unicode_case.isLetterOrNumber(cp), WordState.isLetterOrNumber(cp));
+        try std.testing.expectEqual(infra.unicode_case.isWordCharacter(cp), WordState.isWordCharacter(cp));
+    }
+}
+
+test "a run's capitalize context read from its end is the one stepped through it" {
+    // GitHub #669: the stream moves the context over a run it does not
+    // transform by its last deciding code point, where the list stepped
+    // through every one.
+    const runs = [_][]const u8{ "", "ab", "ab ", "a_", "_", "\u{345}", "a\u{345}", " \u{345}", "x 12", "\u{3b1}\u{3b2}", "a.", "\xed\xa0\xbd", "\u{2170}" };
+    for ([_]bool{ false, true }) |before| for (runs) |run| {
+        var stepped: WordState = .{ .letter = before };
+        var points = (try std.unicode.Wtf8View.init(run)).iterator();
+        while (points.nextCodepoint()) |cp| stepped.step(cp);
+        var read: WordState = .{ .letter = before };
+        read.advance(run);
+        try std.testing.expectEqual(stepped.letter, read.letter);
+    };
 }
 
 test "capitalize chooses the first letter or number unit after nonletter word prefixes" {
