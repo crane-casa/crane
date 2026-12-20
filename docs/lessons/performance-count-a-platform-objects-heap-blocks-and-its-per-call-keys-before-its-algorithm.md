@@ -22,5 +22,6 @@ Each fix has a test that proves it engaged: keys made once (a per-isolate counte
 2. Count the heap blocks an object keeps: difference the heap's `live_blocks` over 1,000 kept objects. The heap's `total_allocations` misses blocks served from an agent's cache, so do not count with it.
 3. Look for anything the binding remakes per call that the browsers make once: property keys, strings, Globals.
 4. Only then read the algorithm's own steps.
+5. Moving an object's state into its State block changes a layout that tests pin: grep for them before the gate. For an Event's state, these tests pin the layout: tests/dom/ev1_event_memory_test.zig (the sizes), tests/v8/wrap1_platform_anchor_test.zig (the state blocks V8 is told of), and tests/dom/crash1_state_casts_test.zig (where an unchecked cast would read the state: a pointer, or for a level kept by value, the chain's live word).
 
 **Takeaway**: **On Crane's hardened heap a block costs about 900 instructions over its life, and a key remade per call about 1.4 k: count both before optimizing an object's algorithm.**
