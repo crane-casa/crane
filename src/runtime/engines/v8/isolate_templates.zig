@@ -30,6 +30,8 @@ const v8 = @import("ffi.zig");
 const builtin = @import("builtin");
 const runtime = @import("runtime");
 
+const log = std.log.scoped(.call_roots);
+
 /// Embedder data slot for template storage
 /// V8 allows storing arbitrary data per-isolate using slot indices
 /// Slot 0 is used by isolate_allocator.zig for allocator storage
@@ -249,15 +251,37 @@ pub fn wrapAgainLoses(instance: *const runtime.Instance) ?[]const u8 {
     return null;
 }
 
-/// Debug builds: `instance` is about to get a new wrapper, and fails loudly
-/// if that wrapper would hand script a half-torn object (`wrapAgainLoses`) -
-/// a native holder kept the instance without keeping its wrapper. A counter
-/// first ([ruling wedge1-2]): a bug-finding run of the whole 0.1 worklist,
-/// with each such wrap logged, found none in 17,720 files, so it fails here
-/// like the guard's other checks.
-pub fn checkNotWrappedAgain(instance: *const runtime.Instance) void {
+/// Debug builds: `instance` is about to get a new wrapper that would hand
+/// script the object without what its old wrapper carried (`wrapAgainLoses`)
+/// - a native holder kept the instance without keeping its wrapper.
+///
+/// A NON-NODE instance fails loudly. The check was a counter first ([ruling
+/// wedge1-2]): a bug-finding run of the whole 0.1 worklist with each such
+/// wrap logged found none in 17,720 files, and neither did any unit test.
+///
+/// A NODE is counted (`node_rewraps_after_collection`, and a debug line
+/// naming its interface): its counts keep it past its wrapper by design - a
+/// scavenge drops an unmodified wrapper of a node its tree or a holder keeps,
+/// a realm's end finalizes its nodes' wrappers - and the next read makes a
+/// new wrapper script cannot tell apart. 135 unit tests do that on purpose
+/// (lane wedge1's list, wpt-results/lanes/wedge1/measure/node-rewraps); what
+/// tells a node's harmless new wrap from a lost expando or edge is the old
+/// wrapper's state, which is gone by then.
+pub fn checkNotWrappedAgain(isolate: *v8.Isolate, instance: *const runtime.Instance) void {
     const why = wrapAgainLoses(instance) orelse return;
+    if (instance.vtable.counted != null) {
+        if (getTemplateStorage(isolate)) |storage| storage.node_rewraps_after_collection +%= 1;
+        log.debug("#604: a {s} was wrapped again after the collector took its wrapper ({s})", .{ instance.vtable.name, why });
+        return;
+    }
     std.debug.panic("#604: a {s} was wrapped again after the collector took its wrapper ({s}) - a native holder kept the instance without keeping its wrapper (keep it: same_object.Pin, node_holds.TaskHold, a frame's root)", .{ instance.vtable.name, why });
+}
+
+/// The current isolate's `node_rewraps_after_collection`; 0 with none.
+pub fn nodeRewrapsAfterCollectionOfCurrent() u64 {
+    const isolate = v8.v8_Isolate_GetCurrent() orelse return 0;
+    const storage = getTemplateStorage(isolate) orelse return 0;
+    return storage.node_rewraps_after_collection;
 }
 
 /// The current isolate's call roots: how many Globals its frames keep now
@@ -304,6 +328,11 @@ pub const IsolateTemplates = struct {
     /// (external_memory.zig): read at the outermost binding exit and each
     /// microtask checkpoint.
     external_memory: ?*@import("runtime").gc.ExternalMemory = null,
+    /// Debug builds (lane wedge1, GitHub #604, [rulings wedge1-2, wedge1-5]):
+    /// how many wraps made a new wrapper for a node whose last wrapper was
+    /// finalized while its counts kept it (`checkNotWrappedAgain`).
+    /// engine.diagnosticCounters' `node_rewraps_after_collection`.
+    node_rewraps_after_collection: u64 = 0,
     external_reported: usize = 0,
     /// This storage's isolate, for the report (set with `external_memory`).
     external_isolate: ?*anyopaque = null,
