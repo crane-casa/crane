@@ -132,7 +132,7 @@ test "a drop-down select's children, which inherit from its picker, are read by 
         defer testing.allocator.free(set);
         try p.run(set);
         const proven = if (builtin.mode == .debug) (try p.rare()).proven_walks else 0;
-        const reads = try std.fmt.allocPrint(testing.allocator, "const s = t.firstChild; [s.innerText, s.innerText, s.innerText].join('|') == '{s}|{s}|{s}'", .{ case.expected, case.expected, case.expected });
+        const reads = try std.fmt.allocPrint(testing.allocator, "[t.firstChild.innerText, t.firstChild.innerText, t.firstChild.innerText].join('|') == '{s}|{s}|{s}'", .{ case.expected, case.expected, case.expected });
         defer testing.allocator.free(reads);
         try p.expectText(reads, "true");
         if (builtin.mode == .debug) try testing.expect((try p.rare()).proven_walks > proven);
