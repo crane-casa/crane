@@ -397,12 +397,12 @@ inline fn kindOf(name: *const dom.element_name.ElementName) Kind {
 /// element is none of the fifteen names, and most are told so by their
 /// length or first letter alone; a test pins it against the map for every
 /// HTML tag name).
-fn htmlKind(local_name: []const u8) Kind {
+inline fn htmlKind(local_name: []const u8) Kind {
     const Candidate = struct { name: []const u8, kind: Kind };
     const candidate: Candidate = switch (local_name.len) {
-        1 => .{ .name = "p", .kind = .p },
-        2 => .{ .name = "br", .kind = .br },
-        3 => .{ .name = "img", .kind = .img },
+        1 => return if (local_name[0] == 'p') .p else .other,
+        2 => return if (local_name[0] == 'b' and local_name[1] == 'r') .br else .other,
+        3 => if (local_name[0] == 'i') .{ .name = "img", .kind = .img } else return .other,
         5 => switch (local_name[0]) {
             'i' => .{ .name = "input", .kind = .input },
             'v' => .{ .name = "video", .kind = .video },
@@ -417,7 +417,7 @@ fn htmlKind(local_name: []const u8) Kind {
             's' => .{ .name = "select", .kind = .select },
             else => return .other,
         },
-        7 => .{ .name = "details", .kind = .details },
+        7 => if (local_name[0] == 'd') .{ .name = "details", .kind = .details } else return .other,
         8 => switch (local_name[0]) {
             't' => .{ .name = "textarea", .kind = .textarea },
             'o' => .{ .name = "optgroup", .kind = .optgroup },
@@ -993,8 +993,9 @@ const Collector = struct {
             Style.readChildWith(self.reader, element, node, &self.frames.items[index], bounded)
         else
             Style.readWith(self.reader, element, bounded)) orelse return;
-        // Its children's reads start at its entry.
-        const entry: u32 = if (self.reader) |r| (if (r.lastEntry()) |k| @intCast(k) else no_entry) else no_entry;
+        // Its children's reads start at its entry (a proven walk reads no
+        // lineage).
+        const entry: u32 = if (self.proven) no_entry else if (self.reader) |r| (if (r.lastEntry()) |k| @intCast(k) else no_entry) else no_entry;
         // Steps 1-3: a display:none subtree has no rendered descendants.
         if (style.display.box == .none) return;
         const data = dom.element_data.of(element) orelse return;
@@ -1372,7 +1373,7 @@ const TextResult = struct {
     }
 
     /// One list item folded (steps 4-7), its string as the list holds it.
-    fn apply(self: *TextResult, token: Token) !void {
+    inline fn apply(self: *TextResult, token: Token) !void {
         switch (token) {
             .nothing => {},
             .required => |boundary| self.requireBreaks(boundary.count),
