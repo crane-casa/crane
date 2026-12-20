@@ -18750,6 +18750,8 @@ static void* observableArrayStateOf(Isolate* isolate, Local<Context> context, Lo
     IsolateData::ObservableArrayHandler& made = record->observable_array_handler;
     if (made.state_key.IsEmpty() || !handler->IsObject()) return nullptr;
     if (made.last_state && made.last_handler == handler) return made.last_state;
+    if (context.IsEmpty()) context = isolate->GetCurrentContext();
+    if (context.IsEmpty()) return nullptr;
     Local<Value> data;
     if (!handler.As<Object>()->GetPrivate(context, made.state_key.Get(isolate)).ToLocal(&data)) return nullptr;
     if (!data->IsExternal()) return nullptr;
@@ -18771,8 +18773,8 @@ void v8_ObservableArray_Forget(void* state) {
 /// The state of the array whose trap this is: its handler's - the trap's
 /// this value. Null when it is no handler. No handle.
 void* v8_ObservableArray_State(const FunctionCallbackInfo<Value>* info) {
-    Isolate* isolate = info->GetIsolate();
-    return observableArrayStateOf(isolate, isolate->GetCurrentContext(), info->This());
+    // The current context only for the private property's lookup (a miss).
+    return observableArrayStateOf(info->GetIsolate(), Local<Context>(), info->This());
 }
 
 /// The state of the array whose Proxy `proxy` is: its handler's (O(1); the
