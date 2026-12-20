@@ -2141,6 +2141,7 @@ pub const WrapperCache = struct {
     /// instance's teardown is the finalizer's, after the collection.
     fn died(self: *Self, entry: *Cell) void {
         entry.bits.collected = true;
+        if (builtin.mode == .debug) self.noteWrapperCollected(entry);
         // What its instance holds is no live wrapper's any more: it leaves
         // the figure here, where the collector decided - not at the
         // finalizer, which runs after V8 has computed its next limits.
@@ -2164,6 +2165,25 @@ pub const WrapperCache = struct {
     /// its agent's finalizer queue (a boxed record's handle queues its own).
     /// With no queue - an isolate with no record - it waits for the cache's
     /// end (`finalizePending`).
+    /// Debug builds (lane wedge1, GitHub #604, [rulings wedge1-2, wedge1-5]):
+    /// `entry`'s instance lives on past its wrapper - its teardown waits for
+    /// the finalizer - so mark it (instance_lifecycle.markWrapperCollected)
+    /// for the checks that fail loudly where native code still uses it: a
+    /// traced value read through it (protocol_tracing.tracedValue), a native
+    /// free of it (runtime.Instance.releaseIfUnwrapped), and a new wrap of it,
+    /// refused (isolate_templates.checkNotWrappedAgain). Only the relevant realm's record: an
+    /// isolated world's wrapper that dies leaves the realm's, which keeps the
+    /// edges. Inside the collector: a write to the instance's slot byte, no
+    /// V8 call, no allocation; a record whose slot went to another object, or
+    /// that a newer record replaced, marks nothing.
+    fn noteWrapperCollected(self: *Self, entry: *Cell) void {
+        if (self.world or entry.bits.boxed) return;
+        if (slotReissued(entry)) return;
+        if (runtime.instance_lifecycle.isCleanupStarted(entry.instance)) return;
+        if (self.cache.get(entry.instance)) |current| if (current != entry) return;
+        runtime.instance_lifecycle.markWrapperCollected(entry.instance);
+    }
+
     fn queueFinalizer(self: *Self, entry: *Cell) void {
         const isolate = self.isolate orelse return;
         _ = v8.v8_Isolate_QueueFinalizer(isolate, &finalizeCollected, entry);

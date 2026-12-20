@@ -32,9 +32,9 @@
 //! ```
 
 const std = @import("std");
+const builtin = @import("builtin");
 const v8 = @import("ffi.zig");
 const runtime = @import("runtime");
-const builtin = @import("builtin");
 const instance_bridge = @import("dom").instance_bridge;
 const ownership = @import("isolate_ownership.zig");
 const interfaces = @import("interfaces");
@@ -433,6 +433,10 @@ pub fn wrapInstanceAsV8Object(
         v8.v8_Object_Dispose(v8_object);
         return error.ObjectCreationFailed;
     }
+    // Debug builds: a wrap of an instance whose wrapper the collector took
+    // while it lived on fails loudly (a node's is counted), before the mark below clears what says
+    // so (isolate_templates.checkNotWrappedAgain; lane wedge1, GitHub #604).
+    if (builtin.mode == .debug) isolate_templates.checkNotWrappedAgain(isolate, instance);
     // [wrap_tracking]: an object reaches the instance from here, whatever
     // the cache step below makes of it - cached, discarded after a failed
     // insert, or bound to the NodeBase with no cache at all.

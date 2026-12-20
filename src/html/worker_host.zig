@@ -2613,7 +2613,8 @@ pub fn evictOwnerPages(registry: *WorkerRegistry, scope: *runtime.BrowserScope, 
     defer root.release();
     const allocator = registry.allocator;
     if (scope.existing(SharedWorkerManager)) |manager| {
-        switch (manager.doomForLockContention(root, allocator, scope, doomPages)) {
+        var doom: DoomPages = .{ .caller = scope, .reason = reason };
+        switch (manager.doomForLockContention(root, allocator, &doom, DoomPages.run)) {
             .not_shared => {},
             .kept => return false,
             .doomed => |groups| {
@@ -2629,17 +2630,77 @@ pub fn evictOwnerPages(registry: *WorkerRegistry, scope: *runtime.BrowserScope, 
     }
     const realm = root.owner_realm orelse return false;
     const realms = [_]*const anyopaque{realm};
-    if (!@import("dom").bfcache.doomRealms(scope, &realms)) return false;
+    if (!@import("dom").bfcache.doomRealms(scope, &realms, reason)) return false;
     // A closed sink - its loop has ended, the Browser with it - drops it.
     @import("dom").bfcache.queueRealmEvictions(scope, root.owner_sink, &realms, reason);
     return true;
 }
 
 /// Doom one owner Browser's pages in its cache (`scope`; null: the
-/// caller's, `context`).
-fn doomPages(context: *anyopaque, scope: ?*runtime.BrowserScope, realms: []const *const anyopaque) bool {
-    const caller: *runtime.BrowserScope = @ptrCast(@alignCast(context));
-    return @import("dom").bfcache.doomRealms(scope orelse caller, realms);
+/// caller's), for `reason` (SharedWorkerManager.doomForLockContention's
+/// `doom`, its context this).
+const DoomPages = struct {
+    caller: *runtime.BrowserScope,
+    reason: @import("dom").bfcache.Reason,
+
+    fn run(context: *anyopaque, scope: ?*runtime.BrowserScope, realms: []const *const anyopaque) bool {
+        const self: *DoomPages = @ptrCast(@alignCast(context));
+        return @import("dom").bfcache.doomRealms(scope orelse self.caller, realms, self.reason);
+    }
+};
+
+// ============================================================================
+// A hold budget passed before its page was in the cache (GitHub #670)
+// ============================================================================
+//
+// A kept page's store steps (`suspendDedicatedWorkersOf`,
+// `sharedWorkerOwnerStored`) run at its unload, and the cache stores the
+// page later in the same navigation, once the next document's realm is
+// made (dom.bfcache `StoredStep`). A suspended worker whose hold budget
+// passes in between asks its host once (WorkerEventLoop.parkWhileSuspended,
+// `takeHoldTrip`), and the doom finds no page: dom.bfcache.doomRealms is
+// false for a page in no entry, and the trip is spent. So once the page is
+// stored, these stored steps ask again, for each worker that page keeps
+// suspended past its budget, through the trip's own path
+// (`evictOwnerPages`, "masked"). Either the worker's own doom came after
+// the store - it found the page - or it came before it, under the cache's
+// lock the store appends under, and then the bytes that tripped it were
+// charged before that, so the step, after the store, reads them past the
+// budget. Both may doom: a second doom and its eviction's task find the
+// first's (the first reason stays, an eviction already queued is not queued
+// again).
+
+/// dom.bfcache stored step: the page whose realm (or a frame's) is `realm`
+/// is in the cache now; a worker its document's Worker objects keep
+/// suspended - or one they own, transitively - that passed its hold budget
+/// before then evicts the page, saying masked.
+pub fn dedicatedWorkersCached(realm: runtime.Context) void {
+    const registry = WorkerRegistry.existingOf(realm) orelse return;
+    const scope = realm.browser_scope orelse return;
+    const link = registry.pastHoldBudget(.{ .owned_by = @ptrCast(realm) }) orelse return;
+    defer link.release();
+    _ = evictOwnerPages(registry, scope, link, .masked);
+}
+
+/// dom.bfcache stored step: the page whose realm (or a frame's) is `realm`
+/// is in the cache now; a shared worker it owns that is suspended - its
+/// owners all cached - and that, or a worker it owns, passed its hold budget
+/// before then evicts every owner page, saying masked, and closes
+/// (`evictOwnerPages`' shared branch).
+pub fn sharedWorkersCached(realm: runtime.Context) void {
+    const manager = SharedWorkerManager.existingOf(realm) orelse return;
+    const registry = sharedRegistryOf(manager, realm) orelse return;
+    const scope = realm.browser_scope orelse return;
+    const roots = manager.suspendedOwnedBy(@ptrCast(realm), manager.allocator) catch return;
+    defer {
+        for (roots) |root| root.release();
+        manager.allocator.free(roots);
+    }
+    for (roots) |root| {
+        const link = registry.pastHoldBudget(.{ .root = root }) orelse continue;
+        defer link.release();
+        _ = evictOwnerPages(registry, scope, link, .masked);
+    }
 }
 
 /// A shared worker in extended lifetime whose owners are all cached: its

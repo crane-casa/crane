@@ -157,6 +157,36 @@ pub const StoreStep = *const fn (environment: runtime.Context) void;
 /// destroyed.
 pub const RestoreStep = *const fn (environment: runtime.Context) void;
 
+/// A feature's owner's step once a kept document's page is IN the cache
+/// (`store`), for its realm - the page's own, then each frame's. Its store
+/// steps ran earlier, at the unload (step 18), and the cache's store comes
+/// later in the same navigation, once the next document's realm is made: in
+/// between the page is in no entry, and a doom finds no page (`doomRealms`
+/// is false). A doom asked for in that window - a suspended worker's hold
+/// budget passed, a Web Lock contended - is asked again here, where it finds
+/// the page (GitHub #670). No browser has such a window, each for its own
+/// reason (read 2026-12-20; the design, not the code):
+/// - Chrome marks the page in the cache and stores its entry in one UI
+///   thread step (content/browser/back_forward_cache/
+///   back_forward_cache_impl.cc BackForwardCacheImpl::StoreEntry ->
+///   RenderFrameHostImpl::DidEnterBackForwardCache, lifecycle
+///   kInBackForwardCache, then entries_.push_front; chromium 0dc947637c2e),
+///   and a worker's eviction asks on that thread whether the page is in the
+///   cache (content/browser/worker_host/dedicated_worker_host.cc
+///   DedicatedWorkerHost::OnLockContention, IsInBackForwardCache);
+/// - WebKit suspends the page and adds it to the cache in one main-thread
+///   step (Source/WebCore/history/BackForwardCache.cpp
+///   BackForwardCache::addIfCacheable: trySuspendPage, then
+///   m_cachedPageMap.set; WebKit 931be588860099);
+/// - Firefox posts a worker's eviction to the main thread
+///   (dom/workers/WorkerPrivate.cpp WorkerPrivate::EvictFromBFCache
+///   dispatches EvictFromBFCacheRunnable; firefox cc211618aae8), where it
+///   runs after the step that cached the page.
+/// Crane dooms from the asking thread (a Web Lock contention breaks the
+/// lock at once, as Chrome's OnLockContention answers at once), so the
+/// owner asks again once the page is stored.
+pub const StoredStep = *const fn (environment: runtime.Context) void;
+
 pub const max_owner_steps = 8;
 
 /// The owners' queries and steps, installed at process start.
@@ -165,6 +195,7 @@ pub const OwnerSteps = struct {
     blockers: hook.List(BlockerQuery, max_owner_steps) = .empty,
     store_steps: hook.List(StoreStep, max_owner_steps) = .empty,
     restore_steps: hook.List(RestoreStep, max_owner_steps) = .empty,
+    stored_steps: hook.List(StoredStep, max_owner_steps) = .empty,
 };
 
 // process-wide: function pointers the feature owners (LockManager, Worker, SharedWorker, WebSocket) install once at process start (crane.Process), the same for every Browser and thread
@@ -192,6 +223,13 @@ pub fn installRestoreStep(step: RestoreStep) void {
     steps.restore_steps.append(step);
 }
 
+/// Install `step` (once, at process start). Idempotent.
+pub fn installStoredStep(step: StoredStep) void {
+    const steps = owner_steps.installing();
+    if (steps.stored_steps.contains(step)) return;
+    steps.stored_steps.append(step);
+}
+
 /// The owners' steps the process start installed (the start-fits test).
 pub fn installedOwnerSteps() *const OwnerSteps {
     return owner_steps.read();
@@ -199,7 +237,8 @@ pub fn installedOwnerSteps() *const OwnerSteps {
 
 /// Tests: an override of the owners' steps that starts as the installed
 /// ones, for a test to install a step of its own into (`installStoreStep`,
-/// `installRestoreStep`, `installBlocker`) until it restores them.
+/// `installRestoreStep`, `installStoredStep`, `installBlocker`) until it
+/// restores them.
 pub fn overrideOwnerStepsForTest() Hook(OwnerSteps).Override {
     return owner_steps.overrideForTest(owner_steps.get());
 }
@@ -366,9 +405,12 @@ pub const Cache = struct {
     /// Any thread: the kept pages of the Browser whose scope is `scope` that
     /// hold `realms` - each a page's own realm or one of its frames'
     /// (compared only) - can never be restored from now on (`take` refuses
-    /// them). All or none: false, dooming nothing, when one of `realms` is
-    /// no kept page's - a page taken for a restore is not.
-    doom_realms: *const fn (scope: *runtime.BrowserScope, realms: []const *const anyopaque) bool = &noDoom,
+    /// them, recording `reason`, the first doom's, if their eviction's own
+    /// task has not recorded one yet). All or none: false, dooming nothing,
+    /// when one of `realms` is no kept page's - a page taken for a restore is
+    /// not, nor one whose store steps ran and which is not stored yet
+    /// (`StoredStep`).
+    doom_realms: *const fn (scope: *runtime.BrowserScope, realms: []const *const anyopaque, reason: Reason) bool = &noDoom,
     /// Every page `traversable` keeps is destroyed now (the traversable is
     /// closing; HTML "destroy a top-level traversable" destroys every entry's
     /// document). `realm` names the Browser: one of its realms.
@@ -394,10 +436,21 @@ pub fn cacheEnabled(realm: runtime.Context) bool {
     return impl.enabled(realm);
 }
 
-/// Keep `page` (see Cache.store).
+/// Keep `page` (see Cache.store); kept, the owners' stored steps run for
+/// its realm and then each frame's (`StoredStep`), on the window thread,
+/// no lock held.
 pub fn store(page: KeptPage) bool {
     const impl = cache.get() orelse return false;
-    return impl.store(page);
+    if (!impl.store(page)) return false;
+    runStoredSteps(page.realm);
+    for (page.frames) |frame| {
+        if (frame.realm.hasEngine()) runStoredSteps(frame.realm);
+    }
+    return true;
+}
+
+fn runStoredSteps(environment: runtime.Context) void {
+    for (owner_steps.read().stored_steps.slice()) |step| step(environment);
 }
 
 /// Take the page of `traversable` showing `document` out of the cache.
@@ -478,18 +531,20 @@ pub fn evictRealm(scope: *runtime.BrowserScope, realm: *const anyopaque, reason:
 
 fn noRealmEviction(_: *runtime.BrowserScope, _: *const anyopaque, _: ?Reason) void {}
 
-fn noDoom(_: *runtime.BrowserScope, _: []const *const anyopaque) bool {
+fn noDoom(_: *runtime.BrowserScope, _: []const *const anyopaque, _: Reason) bool {
     return false;
 }
 
-/// Doom the kept pages holding `realms` (see Cache.doom_realms): another
-/// context contends for a Web Lock that the page - its document, or a worker
-/// it keeps suspended - holds, and the lock is about to break, so the page
-/// must never be shown again. Any thread; whether they were doomed (false
-/// with no cache installed). Their eviction is `queueRealmEvictions`'.
-pub fn doomRealms(scope: *runtime.BrowserScope, realms: []const *const anyopaque) bool {
+/// Doom the kept pages holding `realms` (see Cache.doom_realms), for
+/// `reason`: another context contends for a Web Lock that the page - its
+/// document, or a worker it keeps suspended - holds, and the lock is about
+/// to break ("weblocks-contention"), or a worker it keeps suspended holds
+/// more than its hold budget ("masked", GitHub #633) - so the page must
+/// never be shown again. Any thread; whether they were doomed (false with no
+/// cache installed). Their eviction is `queueRealmEvictions`'.
+pub fn doomRealms(scope: *runtime.BrowserScope, realms: []const *const anyopaque, reason: Reason) bool {
     const impl = cache.get() orelse return false;
-    return impl.doom_realms(scope, realms);
+    return impl.doom_realms(scope, realms, reason);
 }
 
 /// Evict the kept pages of the Browser of `scope` holding `realms`

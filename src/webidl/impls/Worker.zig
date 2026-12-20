@@ -121,6 +121,10 @@ pub fn installHooks() void {
     // (LockManager's contention hook), not a reason to keep the page out.
     dom.bfcache.installStoreStep(&worker_host.suspendDedicatedWorkersOf);
     dom.bfcache.installRestoreStep(&worker_host.resumeDedicatedWorkersOf);
+    // Once the page is in the cache, a worker suspended at its store steps
+    // that passed its hold budget before then - when no page could be
+    // doomed - evicts it (GitHub #670).
+    dom.bfcache.installStoredStep(&worker_host.dedicatedWorkersCached);
 }
 
 /// An unloading document cleanup step: the realm `realm` ends - its document

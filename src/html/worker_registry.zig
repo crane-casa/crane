@@ -192,6 +192,55 @@ pub const WorkerRegistry = struct {
         return if (suspend_it) link.suspendExecution() else link.resumeFromSuspension();
     }
 
+    /// Where `pastHoldBudget` looks: the workers whose Worker objects live
+    /// in a realm (`owned_by`, compared only) and the workers they own,
+    /// transitively - or a worker (`root`, a shared one) and those it owns.
+    pub const Subtree = union(enum) {
+        owned_by: *const anyopaque,
+        root: *WorkerLink,
+    };
+
+    /// A suspended worker in `subtree` that holds more than its hold budget
+    /// (runtime.task_sink `hold_budget_bytes`: its suspension's charges
+    /// passed it, so its trip came, answered or not), retained - the caller
+    /// releases it; null for none. A page the back/forward cache has just
+    /// stored asks it of the workers it keeps suspended: a trip answered
+    /// before the page was stored found no page to doom
+    /// (html.worker_host.dedicatedWorkersCached, GitHub #670). The walk is
+    /// `markSubtreeLocked`'s, marking nothing.
+    pub fn pastHoldBudget(self: *WorkerRegistry, subtree: Subtree) ?*WorkerLink {
+        std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.mutex);
+        self.walk +%= 1;
+        const walk = self.walk;
+        for (self.links.items) |link| {
+            const top = switch (subtree) {
+                .owned_by => |realm| link.owner_realm == realm,
+                .root => |root| link == root,
+            };
+            if (!top) continue;
+            link.registry_walk = walk;
+            if (holdsPastBudget(link)) return link.retain();
+        }
+        var grew = true;
+        while (grew) {
+            grew = false;
+            for (self.links.items) |link| {
+                if (link.registry_walk == walk) continue;
+                const owner = self.ownerLinkLocked(link) orelse continue;
+                if (owner.registry_walk != walk) continue;
+                link.registry_walk = walk;
+                if (holdsPastBudget(link)) return link.retain();
+                grew = true;
+            }
+        }
+        return null;
+    }
+
+    fn holdsPastBudget(link: *WorkerLink) bool {
+        return link.isSuspended() and link.worker_sink.heldBytes() > runtime.task_sink.hold_budget_bytes;
+    }
+
     /// The worker has ended and its owner has joined its thread: forget it.
     pub fn unregister(self: *WorkerRegistry, link: *WorkerLink) void {
         const found = blk: {
