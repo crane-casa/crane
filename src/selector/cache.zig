@@ -809,6 +809,22 @@ test "SelectorQueryCache keeps 256 texts whose hashes share one home slot, finds
     try testing.expect(after.max_probe <= SelectorQueryCache.max_slots);
 }
 
+test "SelectorQueryCache's evictions never pack the table: past its bound, a lookup still probes a short run" {
+    // A page that asks thousands of texts once each (a selector made per
+    // call: '[data-testid="card-' + i + '"]') evicts one entry per text.
+    // Evicting the lowest full slot each time emptied the table's low end
+    // and packed its 256 entries into one run, which every miss then walked
+    // to its end. At most half full and hashed evenly, a probe stays a few
+    // slots long.
+    var cache = SelectorQueryCache.init(testing.allocator);
+    defer cache.deinit();
+    var buffer: [48]u8 = undefined;
+    for (0..4000) |i| _ = try cache.getOrParse(try std.fmt.bufPrint(&buffer, "[data-testid=\"card-{d}\"]", .{i}));
+    try testing.expectEqual(SelectorQueryCache.max_entries, cache.count());
+    try testing.expect(cache.stats().evictions >= 4000 - SelectorQueryCache.max_entries);
+    try testing.expect(cache.stats().max_probe <= 32);
+}
+
 test "SelectorQueryCache never answers from an entry it evicted" {
     var cache = SelectorQueryCache.init(testing.allocator);
     defer cache.deinit();
