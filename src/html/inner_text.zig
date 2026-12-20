@@ -152,6 +152,11 @@ pub fn getRenderedText(common: *runtime.Instance, bounds: ?dom.range_boundaries.
 /// collection's extent (dom.style.engine.TreeStyleReader.open: no script
 /// runs in it): null for a node in no document.
 fn openStyles(styles: *dom.style.engine.TreeStyleReader, node: *runtime.Instance) ?dom.style.engine.ReadScope {
+    // An element's node document from its own node word (GitHub #669 B2:
+    // ownerDocument asks the impl's registry, about 200 instructions).
+    if (dom.instance_bridge.getNodeBase(node)) |base| if (base.node_type == NodeBase.ELEMENT_NODE and base.documentIsLive()) {
+        if (base.documentInstance()) |document| return styles.open(document);
+    };
     const document = if (node.implements(interfaces.Document.State)) node else (interfaces.Node.get_ownerDocument(node) catch null) orelse return null;
     return styles.open(document);
 }
@@ -454,8 +459,11 @@ fn rootParticipates(element: *runtime.Instance, node: *NodeBase) !bool {
     var ancestor = parentElement(child);
     while (ancestor) |parent| {
         const e = instanceOf(parent) orelse return false;
-        if (ignoresChildren(e)) return false;
-        if (isHtml(e, "details") and !hasAttribute(e, "open") and firstSummary(parent) != child) return false;
+        // Its kind from its name record, once (GitHub #669 B2: two name
+        // tests compared strings at every ancestor of every call).
+        const kind = if (dom.element_data.of(e)) |data| kindOf(data.name) else .other;
+        if (kind.ignoresChildren()) return false;
+        if (kind == .details and !hasAttribute(e, "open") and firstSummary(parent) != child) return false;
         // For a contents root, validate the first ancestor that has its own
         // box; isBeingRendered checks the rest of the flat-tree lineage.
         if (display.box == .contents) {
