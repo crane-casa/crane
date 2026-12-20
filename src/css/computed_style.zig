@@ -830,6 +830,28 @@ pub const ComputedStyle = struct {
         return if (v == .keyword) v.keyword else .none;
     }
 
+    /// `get(l)` in place, for a longhand known at compile time that maps to
+    /// no other (no logical longhand: its slot is its own for every writing
+    /// mode): two loads, nothing copied (GitHub #669: innerText reads seven
+    /// values of every element it visits, and `keyword`'s run-time lookup
+    /// and Value copy were an eighth of its cost). Borrowed: read it before
+    /// the next style read.
+    pub inline fn at(self: *const ComputedStyle, comptime l: Longhand) *const Value {
+        const loc = comptime blk: {
+            if (l.logical() != null) @compileError("at() reads a physical longhand; " ++ @tagName(l) ++ " maps to one");
+            const loc = groups.location[@backingInt(l)];
+            if (!loc.stored) @compileError("at() reads a stored longhand; " ++ @tagName(l) ++ " is not one");
+            break :blk loc;
+        };
+        return &self.slots[loc.group][loc.index];
+    }
+
+    /// `keyword(l)` through `at`: the keyword, or none for another value.
+    pub inline fn keywordAt(self: *const ComputedStyle, comptime l: Longhand) values.Keyword {
+        const v = self.at(l);
+        return if (v.* == .keyword) v.keyword else .none;
+    }
+
     pub fn display(self: *const ComputedStyle) values.Display {
         return self.get(.display).display;
     }
@@ -1187,6 +1209,18 @@ test "initial values compute" {
     out.clearRetainingCapacity();
     try style.serializeResolved(.font_family, &out, std.testing.allocator);
     try std.testing.expectEqualStrings("serif", out.items);
+}
+
+test "at reads in place the value get copies" {
+    const style = try ComputedStyle.initial(std.testing.allocator);
+    defer style.destroy();
+    try style.set(.visibility, .{ .keyword = .hidden });
+    try style.set(.white_space_collapse, .{ .keyword = .preserve });
+    try std.testing.expectEqual(values.Keyword.hidden, style.keywordAt(.visibility));
+    try std.testing.expectEqual(style.keyword(.white_space_collapse), style.keywordAt(.white_space_collapse));
+    try std.testing.expectEqual(style.keyword(.position), style.keywordAt(.position));
+    try std.testing.expect(style.at(.display).display.eql(style.display()));
+    try std.testing.expect(style.at(.visibility) == &style.slots[groups.location[@backingInt(Longhand.visibility)].group][groups.location[@backingInt(Longhand.visibility)].index]);
 }
 
 /// Physical color longhands whose non-system values are forced to the

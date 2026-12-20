@@ -1343,54 +1343,116 @@ pub fn changesDocument(top: *BrowsingContext, history: *JointHistory, step: u32)
 fn scheduleService(navigables: *Navigables, traversable_id: u64) bool {
     const top = navigables.byId(traversable_id) orelse return false;
     const allocator = navigables.allocator;
-    const in_parallel = nextService(top) == .push_replace;
+    const in_parallel = nextService(top) == .between_tasks;
     const task = allocator.create(ServiceTask) catch return false;
     task.* = .{ .navigables = navigables, .traversable_id = traversable_id, .allocator = allocator, .in_parallel = in_parallel };
     // Document-less (lane queuetask1): the service task stands for the
     // session history traversal queue, a parallel queue (HTML 7.4.1.3),
     // not a global task; no document's state may hold it back. And a
-    // parallel queue waits for none of the event loop's tasks: the service
-    // of a push/replace apply - "finalize a cross-document navigation" -
-    // runs at the loop's next task boundary (runtime Task.in_parallel; GH
-    // #220, [ruling busynav1-1]), never behind the tasks the page queued
-    // before it. Its steps run no script: the jobs it queues
-    // (JobTask: "queue a global task on the navigation and traversal task
-    // source", steps 12, 14 and 18) stay tasks, behind the page's.
+    // parallel queue waits for none of the event loop's tasks: steps that
+    // run no script run at the loop's next task boundary (runtime
+    // Task.in_parallel; GH #220, [ruling busynav1-1]), never behind the
+    // tasks the page queued before them. Those are:
+    // - a push/replace apply's steps - "finalize a cross-document
+    //   navigation" - its `run` and its `proceed`;
+    // - every apply's `proceed`, "apply the history step" steps 15-20 (GH
+    //   #684, [rulings reload684-1, -2]).
+    //
+    // Why `proceed` runs between tasks, on its merits:
+    // 1. The spec. Steps 15-17 count the nonchanging navigables and read the
+    //    history's length and index; 18 queues a global task for each (a
+    //    JobTask, behind the page's tasks, as HTML has it); 19 waits for
+    //    those; 20 sets the current session history step (`destroy`:
+    //    JointHistory.endApply). None of them waits for a task of the page's:
+    //    once the last change job has ended - its document made active - a
+    //    top-level reload or traversal, whose step 7 lists no navigable,
+    //    reaches step 20 at once, in parallel. Queued behind the page's
+    //    tasks, as before, a reload's steps 15-20 waited for the task its
+    //    reloaded document's load event queued, and the traversable read as
+    //    navigating until that task had run.
+    // 2. What a client of the browser needs. WebDriver's Refresh, Back and
+    //    Forward ("wait for navigation to complete": the page load
+    //    strategy's document readiness) and crane_tab_reload answer at the
+    //    readiness point (BrowserHost.waitForReadiness), as Navigate To does
+    //    (GH #645). Held behind the page's next task, the answer came that
+    //    task's length late, and never at all behind a task that never
+    //    yields: page script decided when, or whether, an automation client
+    //    heard that its navigation had completed. A completion signal page
+    //    script cannot delay is what the test-flakiness research asks of a
+    //    driver: asynchronous waits are the largest cause of flaky UI tests
+    //    (Romano et al., "An Empirical Analysis of UI-based Flaky Tests",
+    //    ICSE 2021: 45% of those studied), and clients answer an unreliable
+    //    signal with fixed sleeps and longer timeouts (Kai et al., "Wait Wait.
+    //    No, Tell Me. Analyzing Selenium Configuration Effects on Test
+    //    Flakiness", AST 2019; Pei et al., "Non-Flaky and Nearly Optimal
+    //    Time-Based Treatment of Asynchronous Wait Web Tests", ACM TOSEM,
+    //    doi 10.1145/3695989; WEFix, WWW 2024). None proposes a completion
+    //    point other than the readiness the spec names.
+    // 3. Security and simplicity. A page cannot stall the browser's own
+    //    session history bookkeeping, or its host, with a busy task. The
+    //    steps run no script, and they run by the code a push/replace apply
+    //    already runs between tasks: no new path.
+    // Evidence, not the reason (lane reload684's probe, 2026-12-20,
+    // headless, a reload's load event queuing a 3 s task): Firefox 161
+    // answers Refresh in 7-18 ms and Back in 4 ms, before the task:
+    // Marionette's waitForNavigationCompleted (remote/marionette/
+    // navigate.sys.mjs) ends on the content process's pageshow
+    // notification. Safari ends the wait in the UI process
+    // (WebAutomationSession::reloadBrowsingContext ->
+    // waitForNavigationToCompleteOnPage, ended by navigationOccurredForFrame
+    // from WebPageProxy::didFinishLoadForFrame; WebKit aa9be12578, read from
+    // source, not run). Chrome 159's driver answers after the task, and after
+    // one queued at a first load for Navigate To as well: chromedriver's
+    // NavigationTracker::IsPendingNavigation forces a Runtime.evaluate round
+    // trip to the renderer (crbug.com/41196874). That is a mechanism of the
+    // driver, which lets page script hold every navigation command, not a
+    // better design.
+    //
+    // The jobs these steps queue (JobTask: "queue a global task on the
+    // navigation and traversal task source", steps 12, 14 and 18) stay
+    // tasks, behind the page's.
     //
     // The service of every other item stays a task on the navigation and
     // traversal task source, behind the page's, as before GH #220: a
-    // traversal's or a reload's `run` fires the traversable's beforeunload
-    // and traverse navigate event inline ("checking if unloading is
-    // canceled", which the spec runs in a global task it queues on that
-    // source), so its service runs where that task would - never ahead of
-    // a task the page queued first. Run between tasks, a traversal's
-    // navigate event came before the page's setTimeout(0) task that called
-    // navigation.traverseTo(), whose upcoming traverse API method tracker
-    // it no longer promoted (WPT navigation-api/navigation-methods/
-    // traverseTo-target-made-current-by-earlier-traversal.html).
+    // traversal's or a reload's `run` (steps 2-12) fires the traversable's
+    // beforeunload and traverse navigate event inline ("checking if
+    // unloading is canceled", which the spec runs in a global task it
+    // queues on that source), so its service runs where that task would -
+    // never ahead of a task the page queued first. Run between tasks, a
+    // traversal's navigate event came before the page's setTimeout(0) task
+    // that called navigation.traverseTo(), whose upcoming traverse API
+    // method tracker it no longer promoted (WPT navigation-api/
+    // navigation-methods/traverseTo-target-made-current-by-earlier-
+    // traversal.html). So do an update's `run` and the synchronous
+    // navigation steps a waiting traversal lets through (step 14.1), as
+    // before.
     if (history_traversal.queueTask(navigables, top, .{ .callback = &ServiceTask.run, .context = task, .drop = &ServiceTask.drop, .in_parallel = in_parallel })) return true;
     allocator.destroy(task);
     return false;
 }
 
-/// What the next service of `top`'s queue runs: nothing, a push/replace
-/// apply's steps (its `run`, or its `proceed` once its waits ended), or
-/// other steps - another apply's, or the synchronous navigation steps a
-/// waiting traversal lets through (TraversalQueue.service).
-const NextService = enum { nothing, push_replace, other };
+/// What the next service of `top`'s queue runs, and so where it is queued
+/// (`scheduleService`): nothing; steps that run no script - an apply's
+/// `proceed` once its waits ended (steps 15-20), or a push/replace apply's
+/// `run` - between tasks; or other steps - a traversal's, reload's or
+/// update's `run`, or the synchronous navigation steps a waiting traversal
+/// lets through (TraversalQueue.service) - as a task.
+const NextService = enum { nothing, between_tasks, task };
 
 fn nextService(top: *BrowsingContext) NextService {
     const queue = top.traversal_queue orelse return .nothing;
-    const item = if (queue.running) |running| blk: {
-        if (!running.proceed_pending) return .other;
-        break :blk running;
-    } else blk: {
-        if (queue.items.items.len == 0) return .nothing;
-        break :blk queue.items.items[0];
-    };
-    if (item.run != &ApplyItem.run) return .other;
-    const apply: *ApplyItem = @fieldParentPtr("item", item);
-    return if (apply.kind == .push_replace) .push_replace else .other;
+    if (queue.running) |running| {
+        // Woken for the synchronous navigation steps it lets through
+        // (step 14.1).
+        if (!running.proceed_pending) return .task;
+        // Steps 15-20 of any apply (`scheduleService` says why).
+        return if (running.run == &ApplyItem.run) .between_tasks else .task;
+    }
+    if (queue.items.items.len == 0) return .nothing;
+    const first = queue.items.items[0];
+    if (first.run != &ApplyItem.run) return .task;
+    const apply: *ApplyItem = @fieldParentPtr("item", first);
+    return if (apply.kind == .push_replace) .between_tasks else .task;
 }
 
 /// The queue's service task: by the traversable's id, never a pointer to
@@ -1400,7 +1462,7 @@ const ServiceTask = struct {
     traversable_id: u64,
     /// Its own copy: a task dropped at teardown reads nothing else.
     allocator: Allocator,
-    /// Queued to run between tasks, for a push/replace apply
+    /// Queued to run between tasks, for steps that run no script
     /// (`scheduleService`).
     in_parallel: bool,
 
@@ -1408,13 +1470,13 @@ const ServiceTask = struct {
         const self: *ServiceTask = @ptrCast(@alignCast(context orelse return));
         const navigables = self.navigables;
         const id = self.traversable_id;
-        // Queued between tasks for a push/replace apply that has since
-        // gone (a reload cancelled it, its traversable completed it): what
-        // the service would run now waits its turn as a task, as the
-        // service of those steps always does (`scheduleService`).
+        // Queued between tasks for steps that have since gone (a reload
+        // cancelled a push/replace apply, its traversable completed an
+        // apply): what the service would run now waits its turn as a task,
+        // as the service of those steps always does (`scheduleService`).
         if (self.in_parallel) {
             if (navigables.byId(id)) |top| {
-                if (nextService(top) == .other) {
+                if (nextService(top) == .task) {
                     self.in_parallel = false;
                     if (history_traversal.queueTask(navigables, top, .{ .callback = &run, .context = self, .drop = &drop })) return;
                 }

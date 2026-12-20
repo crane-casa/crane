@@ -242,7 +242,14 @@ pub const serial_epoch_span: u64 = 1 << 31;
 /// 2^32 serials apart (lane smalls3 item 1b, ruling smalls3-2). 0 where no
 /// loop runs, as the serials are.
 pub fn beginStyleRead(realm: runtime.Context) u64 {
-    const registry = registry_mod.of(realm) orelse return 0;
+    return beginStyleReadOn(registry_mod.of(realm));
+}
+
+/// `beginStyleRead` on the registry of the read's realm, found by the
+/// caller: a walk's reader finds it once for all its reads (GitHub #669:
+/// the lookup, through the realm's tab, was a fifth of a warm read).
+pub fn beginStyleReadOn(found: ?*registry_mod.Registry) u64 {
+    const registry = found orelse return 0;
     if (registry.style_serial >= registry.serial_epoch_end) {
         registry.serial_epoch +%= 1;
         registry.serial_epoch_end = registry.style_serial +| serial_epoch_span;
@@ -288,7 +295,14 @@ pub const Reader = struct {
 
 /// The reader for a style read of `element` (and its flat-tree ancestors).
 pub fn reader(element: *runtime.Instance) Reader {
-    const registry = registry_mod.of(element.ctx) orelse return .{};
+    return readerOn(registry_mod.of(element.ctx));
+}
+
+/// `reader` on the registry of the read's realm, found by the caller
+/// (`beginStyleReadOn`). Made again for each read: a read that resolves a
+/// style can start or cancel a transition, which moves the values revision.
+pub fn readerOn(found: ?*registry_mod.Registry) Reader {
+    const registry = found orelse return .{};
     if (registry.animations.items.len == 0) return .{};
     const index = current(registry) orelse return .{};
     if (index.map.count() == 0) return .{};
