@@ -232,8 +232,8 @@ pub const BrowserScope = struct {
         /// State instead (runtime.OwnState: Node, CharacterData, Text,
         /// Comment, DocumentFragment, DocumentType, ShadowRoot, Element,
         /// HTMLElement, HTMLAnchorElement, HTMLAreaElement,
-        /// HTMLTemplateElement, SVGScriptElement, HTMLSlotElement, and since
-        /// lane match1 Document - GitHub #649, [ruling match1-8]).
+        /// HTMLTemplateElement, SVGScriptElement, HTMLSlotElement).
+        document,
         html_form_element,
         html_image_element,
         html_input_element,

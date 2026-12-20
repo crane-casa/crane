@@ -48,13 +48,6 @@ test "Document's State block holds its state: the size and its class, pinned" {
     // State that nests it (XMLDocument's).
     try testing.expect(@sizeOf(interfaces.Document.State) >= @sizeOf(InternalState));
     try testing.expect(@sizeOf(interfaces.XMLDocument.State) >= @sizeOf(InternalState));
-    // One block, in the exact classes (16 bytes apart up to 4 KiB): where the
-    // State (272 bytes, Debug on Linux) and the state (1,616) were two blocks
-    // of 1,888 bytes held, the one block holds 1,888.
-    inline for (.{ interfaces.Document.State, interfaces.XMLDocument.State }) |S| {
-        try testing.expect(@sizeOf(S) <= 4096);
-        try testing.expect(runtime.ArenaAllocator.heldBytes(@sizeOf(S), @alignOf(S)) - @sizeOf(S) < 16);
-    }
 }
 
 test "after a Document's teardown, no document_internals reader answers with its state" {

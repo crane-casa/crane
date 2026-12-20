@@ -6,15 +6,9 @@
 //! batch 7, tmp/plans/impls-boundary-design.md 3.3 and e11: move the state's
 //! TYPE, not the state).
 //!
-//! The state is kept by value in the Document's own State (`Registry`,
-//! runtime.OwnState - as Node's and Element's are): the impl makes it in its
-//! construction steps, and `dom.document_internals.getInternal` reads it by
-//! a field access, since both name this one type. It was its Browser's side
-//! table (runtime.InstanceRegistry), whose lookup - the scope from the
-//! address, the table, an address hash and a probe - cost 74-94
-//! instructions of every DOM query call and every reader here (lane match1,
-//! GitHub #649, [rulings match1-7, -8]). Blink, WebKit and Gecko keep the
-//! same as fields of their Document.
+//! The state is in its Browser's side table under `Registry`: the impl
+//! registers it, and `dom.document_internals.getInternal` looks it up - the
+//! same table, since both name this one registry type.
 //!
 //! Spec: https://dom.spec.whatwg.org/#concept-document
 
@@ -32,23 +26,19 @@ const dom_document_scripts = @import("document_scripts.zig");
 const dom_document_modules = @import("document_modules.zig");
 const DocumentRareData = @import("document_rare_data.zig").DocumentRareData;
 
-/// Each Document's state, in its own State block (`InternalState` is
-/// Document.State's `_embedded`): `get` is the block's stamp, the State's
-/// place in the instance's chain and a live bit, and answers null once the
-/// Document's teardown removed it (Document.deinitOwn) or its block went
-/// back. HTMLDocument's and XMLDocument's States nest Document's.
-pub const Registry = runtime.OwnState(@import("interfaces").Document.State, InternalState);
+/// Each Document's state, in its Browser's side table.
+pub const Registry = runtime.InstanceRegistry(.document, InternalState);
 
 comptime {
-    // The state is part of Document's State block (lane match1, [ruling
-    // match1-8]). Its classes were powers of two when it had a block of its
-    // own (feature queue, 2026-10-18: one byte past a class doubled every
-    // Document's block; lane nav2 b7 measured 2168 bytes, in the 4096-byte
-    // class), exact to 16 bytes up to 4 KiB since lane perf2 b5 - a field
-    // costs its own bytes. Past 4 KiB the classes are powers of two again, so
-    // this pins the state under 4 KiB; tests/dom/nav2b7_document_state_size_
-    // test.zig and match1_document_state_test.zig check it and the block.
-    if (@sizeOf(InternalState) > 4096) @compileError(std.fmt.comptimePrint("Document's InternalState is {d} bytes: past the exact classes (4 KiB)", .{@sizeOf(InternalState)}));
+    // The registry allocates InternalState from the state arena. Its classes
+    // were powers of two (feature queue, 2026-10-18: one byte past a class
+    // doubled every Document's block; lane nav2 b7 measured 2168 bytes, in
+    // the 4096-byte class). Since lane perf2 b5 they are exact to 16 bytes up
+    // to 4 KiB (runtime.ArenaAllocator): a field costs its own bytes and the
+    // state's block is 2,176. Past 4 KiB the classes are powers of two again,
+    // so this pins the state under 4 KiB.
+    // tests/dom/nav2b7_document_state_size_test.zig checks it.
+    if (@sizeOf(InternalState) > 4096) @compileError(std.fmt.comptimePrint("Document's InternalState is {d} bytes: past the arena's exact classes (4 KiB)", .{@sizeOf(InternalState)}));
 }
 
 /// Document format type enumeration
@@ -194,9 +184,6 @@ pub const ParsedBaseUrl = struct {
 };
 
 pub const InternalState = struct {
-    /// Kept by value in Document's State (runtime.OwnState, `Registry`).
-    pub const embedded_in_state = true;
-
     allocator: std.mem.Allocator,
     /// Prepared at construction for the policy. The Document owns all
     /// members; top-layer and autofocus state remain independently lazy.

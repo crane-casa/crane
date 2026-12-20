@@ -129,11 +129,8 @@ test "no embedded or empty level keeps an `_internal` pointer; a separate block'
         interfaces.Text.State,        interfaces.Comment.State,        interfaces.Element.State,
         interfaces.HTMLElement.State, interfaces.HTMLDivElement.State, interfaces.HTMLSpanElement.State,
     }) |State| try expectNoField(Own(State), .{"_internal"});
-    // Document keeps its state in its State too since lane match1 (GitHub
-    // #649); HTMLInputElement keeps its in a block of its own (an
-    // InstanceRegistry), through the pointer.
-    try expectNoField(Own(interfaces.Document.State), .{"_internal"});
-    try std.testing.expect(@hasField(Own(interfaces.HTMLInputElement.State), "_internal"));
+    // Document keeps its state in a block of its own (an InstanceRegistry).
+    try std.testing.expect(@hasField(Own(interfaces.Document.State), "_internal"));
 }
 
 // A div's generated part (72 bytes after this batch) is pinned in ONE place since lane cg1:

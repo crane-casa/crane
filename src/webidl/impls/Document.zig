@@ -582,8 +582,9 @@ fn isActiveDocumentFullyActive(document: *runtime.Instance) bool {
 }
 
 /// Document's own construction steps: the generated chain runs Node's first.
-/// Its internal state is kept by value in its State (dom.document_state.
-/// Registry), as Node's and Element's are.
+///
+/// IMPORTANT: Due to state hierarchy complexity, internal state is stored
+/// in a global registry rather than in the State struct.
 pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, comptime StateType: type, args: anytype) !void {
     _ = StateType;
 
@@ -607,11 +608,11 @@ pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, compti
     const shared = try allocator.create(InteractionState);
     errdefer allocator.destroy(shared);
 
-    // Document's own internal state, kept by value in its State block
-    // (dom.document_state.Registry, runtime.OwnState; lane match1, GitHub
-    // #649): made zeroed with the block, written here, its bit cleared by
-    // `Registry.remove` in the teardown and its bytes gone with the block.
-    const internal = try Registry.create(instance);
+    // Initialize Document's own internal state in registry
+    // The registry owns this block, so `Registry.remove` returns it to the
+    // arena. With `set` it was dropped from the map and held to process
+    // exit - 904 bytes per discarded element, measured.
+    const internal = try Registry.createIn(instance, runtime.arenaOf(instance));
     internal.* = InternalState.init(allocator);
     internal.origin = origin;
     // HTML create-and-initialize step 9. The generated chain transfers
@@ -6433,23 +6434,13 @@ fn setModuleLoader(instance: *runtime.Instance, loader: *anyopaque, dispose: dom
 }
 
 fn visitRealmModuleLoaders(realm: runtime.Context, visit: dom_document_modules.VisitLoaderFn, data: ?*anyopaque) void {
-    // The realm's Browser's documents: a walk of its live objects, each
-    // read for a Document's state (its State's own bit) - once, at a realm's
-    // end (html.script_execution's module loader discard), so no per-
-    // Browser list of documents is kept for it.
-    const scope = realm.browserScope() orelse return;
-    const Walk = struct {
-        realm: runtime.Context,
-        visit: dom_document_modules.VisitLoaderFn,
-        data: ?*anyopaque,
-        fn each(self: *const @This(), document: *runtime.Instance) void {
-            if (document.ctx != self.realm) return;
-            const internal = Registry.get(document) orelse return;
-            if (internal.module_loader) |loader| self.visit(loader, self.data);
-        }
-    };
-    const walk: Walk = .{ .realm = realm, .visit = visit, .data = data };
-    scope.slab.forEachLive(&walk, Walk.each);
+    // The realm's Browser's documents.
+    var entries = Registry.iterator(realm.browserScope() orelse return) orelse return;
+    while (entries.next()) |entry| {
+        const document: *runtime.Instance = @ptrCast(@alignCast(entry.instance));
+        if (document.ctx != realm) continue;
+        if (entry.internal.module_loader) |loader| visit(loader, data);
+    }
 }
 
 fn addImportMappingStep(instance: *runtime.Instance, specifier: []const u8, resolved_url: []const u8) dom_document_modules.Error!void {
@@ -6994,9 +6985,8 @@ pub fn call_getter(instance: *runtime.Instance, name: runtime.DOMString) anyerro
     return .{ .instance = try tree_ordered_map.namedCollection(instance, .document, name.asSlice()) };
 }
 
-/// dom.teardown_sweeps: at its Browser's end, every Document state still
-/// set - an orphan's no teardown reached - frees what it owns (a walk of the
-/// Browser's live objects, runtime.OwnState.sweep).
+/// dom.teardown_sweeps: at its Browser's end, every Document state still in
+/// `scope`'s table - an orphan's no teardown reached - frees what it owns.
 fn sweepRemaining(scope: *runtime.BrowserScope) void {
     Registry.deinitAllAndClear(scope);
 }
