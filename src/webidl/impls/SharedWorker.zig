@@ -104,6 +104,10 @@ pub fn installHooks() void {
     // (stable, 2026-11-15/16).
     @import("dom").bfcache.installStoreStep(&worker_host.sharedWorkerOwnerStored);
     @import("dom").bfcache.installRestoreStep(&worker_host.sharedWorkerOwnerRestored);
+    // Once the page is in the cache, a shared worker its store steps
+    // suspended that passed its hold budget before then - when not every
+    // owner page could be doomed - evicts its owner pages (GitHub #670).
+    @import("dom").bfcache.installStoredStep(&worker_host.sharedWorkersCached);
     // A discarded global's SharedWorkers hold nothing for their start any
     // more (`endKeepsIn`).
     @import("dom").unloading_cleanup.installGlobalTeardown(&endKeepsIn);
