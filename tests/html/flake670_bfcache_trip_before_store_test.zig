@@ -293,6 +293,15 @@ fn contendBeforeStore(environment: runtime.Context) void {
     store_step_outcome.store(@backingInt(if (std.mem.eql(u8, answer, "asked")) Outcome.done else Outcome.not_asked), .release);
 }
 
+/// How many times the counting store step ran for the armed realm.
+var store_steps_counted = std.atomic.Value(u32).init(0);
+
+/// A store step that counts its runs for the armed realm, and stays armed.
+fn countStoreSteps(environment: runtime.Context) void {
+    if (store_step_target.load(.acquire) != @intFromPtr(environment)) return;
+    _ = store_steps_counted.fetchAdd(1, .monotonic);
+}
+
 fn expectOutcome(expected: Outcome) !void {
     try testing.expectEqual(expected, @as(Outcome, @fromBackingInt(@intCast(store_step_outcome.load(.acquire)))));
 }
@@ -377,4 +386,28 @@ test "flake670: a kept page its worker's hold budget doomed says masked when a t
         return error.TakenAfterDoom;
     }
     try expectEvicted(fixture, t, "/worker.html", "{\"reasons\":[\"masked\"],\"children\":[]}");
+}
+
+test "flake670: a kept page's store steps run once for its realm" {
+    // dom.navigables.destroyWindowDocuments walked the navigable it was given
+    // twice - listed by itself, then again first in its own
+    // collectDescendants - so every store step ran twice for a kept page,
+    // and a page that was not kept had its fetches aborted and its window's
+    // state cleared twice.
+    const fixture = try Fixture.start();
+    const override = dom.bfcache.overrideOwnerStepsForTest();
+    defer {
+        fixture.stop();
+        override.restore();
+        store_step_target.store(0, .release);
+    }
+    dom.bfcache.installStoreStep(&countStoreSteps);
+    store_steps_counted.store(0, .release);
+    const t = try fixture.tab();
+    try fixture.go(t, "/c.html");
+    const realm_c = activeRealm(t.bc) orelse return error.NoRealm;
+    store_step_target.store(@intFromPtr(realm_c), .release);
+    try fixture.go(t, "/b.html");
+    try testing.expectEqual(@as(usize, 1), fixture.cached());
+    try testing.expectEqual(@as(u32, 1), store_steps_counted.load(.acquire));
 }
