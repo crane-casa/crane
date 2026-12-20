@@ -19,6 +19,8 @@
 //! the binding lets it propagate.
 
 const std = @import("std");
+const builtin = @import("builtin");
+const invariant = @import("invariant");
 const runtime = @import("runtime");
 const EngineError = runtime.EngineError;
 
@@ -29,6 +31,7 @@ const value_operations = @import("value_operations.zig");
 const dom_algorithm = @import("dom_algorithm.zig");
 
 const ownHandle = value_operations.ownHandle;
+const protocol_agents = @import("protocol_agents.zig");
 
 /// Rethrow a value a Catching call caught, so it propagates to the script
 /// that called the operation. Takes the handle.
@@ -76,6 +79,85 @@ fn iterateIfIterable(
     defer ffi.v8_Global_Dispose(object);
     if (!ffi.v8_Value_IsObject(object)) return EngineError.TypeError;
 
+    // GitHub #659: an Array whose iteration is the default one is read by
+    // index (`defaultArrayItems`), what steps 2-4 and its iterator do.
+    if (ffi.v8_Sequence_IteratesByDefault(object)) {
+        const items = try defaultArrayItems(isolate, context, object, allocator);
+        if (builtin.mode == .debug) try checkDefaultArrayItems(isolate, context, object, allocator, items);
+        protocol_agents.countReadPath(isolate, "sequence_array_fast_reads");
+        return items;
+    }
+    protocol_agents.countReadPath(isolate, "sequence_protocol_walks");
+    return protocolItems(isolate, context, object, allocator);
+}
+
+/// "Create a sequence from an iterable" for an Array whose iteration is the
+/// default one (ffi.v8_Sequence_IteratesByDefault): GetMethod(V, @@iterator)
+/// is %Array.prototype.values%, whose iterator's `next` - the original,
+/// %ArrayIteratorPrototype%.next - reads, for index 0 up, the length
+/// (ToLength(Get(a, "length")), an Array's own) and stops at it, else
+/// Get(a, index) (ECMA-262 23.1.5.1 CreateArrayIterator's closure). So: the
+/// length read before each step, one [[Get]] per index - a hole reads
+/// through the prototype chain, an accessor runs, what it throws propagates
+/// - with no iterator, no `next` call and no result object made. Gecko's
+/// ForOfIterator::nextFromOptimizedArray and JSC's forEachInIterable
+/// FastArray branch read the same way. OWNED items, as `protocolItems`'.
+fn defaultArrayItems(
+    isolate: *ffi.Isolate,
+    context: *ffi.Context,
+    array: *ffi.Value,
+    allocator: std.mem.Allocator,
+) EngineError![]*ffi.Value {
+    var items: std.ArrayListUnmanaged(*ffi.Value) = .empty;
+    errdefer {
+        for (items.items) |item| ffi.v8_Global_Dispose(item);
+        items.deinit(allocator);
+    }
+    items.ensureTotalCapacity(allocator, ffi.v8_Sequence_ArrayLength(array)) catch return EngineError.OutOfMemory;
+    var index: u32 = 0;
+    while (index < ffi.v8_Sequence_ArrayLength(array)) : (index += 1) {
+        var threw = false;
+        const item = ffi.v8_Sequence_ArrayItemCatching(context, array, index, &threw);
+        if (threw) return rethrow(isolate, item);
+        const value = item orelse return EngineError.OperationFailed;
+        items.append(allocator, value) catch {
+            ffi.v8_Global_Dispose(value);
+            return EngineError.OutOfMemory;
+        };
+    }
+    return items.toOwnedSlice(allocator) catch EngineError.OutOfMemory;
+}
+
+/// Debug builds: the by-index read answered what walking the iterator
+/// protocol answers - the same values, in order. Only where walking again
+/// reads nothing a page could see: every index an own data property (no
+/// hole, no accessor), so no getter runs twice. A difference means V8's
+/// protector no longer guards what `v8_Sequence_IteratesByDefault` relies on.
+fn checkDefaultArrayItems(
+    isolate: *ffi.Isolate,
+    context: *ffi.Context,
+    array: *ffi.Value,
+    allocator: std.mem.Allocator,
+    items: []const *ffi.Value,
+) EngineError!void {
+    if (!ffi.v8_Sequence_DebugOwnDataElements(context, array)) return;
+    const walked = (try protocolItems(isolate, context, array, allocator)) orelse invariant.fail(@src(), "an Array that iterates by default has an @@iterator");
+    defer disposeAll(walked, allocator);
+    if (walked.len != items.len) invariant.fail(@src(), "the by-index read of an Array gave another length than its iterator");
+    for (walked, items) |a, b| {
+        if (!ffi.v8_Value_StrictEquals(a, b)) invariant.fail(@src(), "the by-index read of an Array gave another value than its iterator");
+    }
+}
+
+/// Steps 2-4 of `iterateIfIterable` - GetMethod(V, @@iterator) and "create
+/// a sequence from an iterable" - for `object`, an Object: the items, OWNED,
+/// or null when its @@iterator is undefined.
+fn protocolItems(
+    isolate: *ffi.Isolate,
+    context: *ffi.Context,
+    object: *ffi.Value,
+    allocator: std.mem.Allocator,
+) EngineError!?[]*ffi.Value {
     // Step 2: Let method be ? GetMethod(V, %Symbol.iterator%).
     const symbol = ffi.v8_Symbol_GetIterator(isolate) orelse return EngineError.OperationFailed;
     defer ffi.v8_Symbol_Dispose(symbol);

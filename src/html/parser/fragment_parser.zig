@@ -162,6 +162,8 @@ pub fn parseFragment(
     errdefer allocator.destroy(tree_builder);
     tree_builder.* = try TreeBuilder.init(allocator, tokenizer);
     errdefer tree_builder.deinit();
+    // The tree lives as long as the result: its nodes from one arena.
+    tree_builder.useNodeArena();
     // HTML fragment parsing step 9: the adjusted current node is this context
     // while only the synthetic html root is on the stack of open elements.
     tree_builder.fragment_context = @constCast(context_element);
