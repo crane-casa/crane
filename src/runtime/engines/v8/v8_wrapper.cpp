@@ -3852,6 +3852,27 @@ class PlatformAnchor : public CraneWrappable {
     void attach(CraneWrapperCell* record) { link_ = reinterpret_cast<uintptr_t>(record) | kCellBit; }
     void sever() { link_ = 0; }
 
+    /// The owner instance v8_Object_LinkSameObject last tied this wrapper to
+    /// as a [SameObject] child, or null (lane lean1, GitHub #621; [rulings
+    /// lean1-10, lean1-11]): the binding's read compares it with the getter's
+    /// own instance (v8_Value_SameObjectLinkedTo) and, when it matches, has no
+    /// edge to draw or check. A raw pointer compared by address, and it can
+    /// never match an owner that is not the linked one:
+    /// - it lives exactly as long as this anchor, which is this wrapper's: a
+    ///   new wrapper of the same child gets a new anchor, which names no one;
+    /// - every edge is written through v8_Object_LinkSameObject, which sets it
+    ///   after drawing (or finding) both edges; per world an object has one
+    ///   wrapper, so a match names the owner whose wrapper holds the edge to
+    ///   this one;
+    /// - this wrapper's edge back, under the linked owner's key, keeps that
+    ///   owner's wrapper - and so the owner instance - alive as long as this
+    ///   anchor: the address cannot be freed and reused by another owner
+    ///   while it is here. A link for another owner under the same key
+    ///   overwrites that edge and this field together.
+    /// A child with several owners (IDBIndex.objectStore) keeps the LAST one:
+    /// another owner's read misses and runs the full check, as before.
+    void* same_object_owner_ = nullptr;
+
     /// The record's reference to the wrapper is kept while the wrapper is:
     /// the wrapper reaches this anchor through its CppHeap pointer, and the
     /// anchor the wrapper through the record's TracedReference - Blink's
@@ -3885,7 +3906,7 @@ class PlatformAnchor : public CraneWrappable {
     uintptr_t link_;
 };
 
-static_assert(sizeof(PlatformAnchor) == 2 * sizeof(void*), "a platform anchor is the vptr and one word: 16 bytes");
+static_assert(sizeof(PlatformAnchor) == 3 * sizeof(void*), "a platform anchor is the vptr, its link and its [SameObject] owner: 24 bytes");
 
 /// What a HOLDER's wrapper points at (the wrapper redesign's P6, design 4.4
 /// "Holders"): the platform anchor of an object that holds nodes for script
@@ -11530,8 +11551,15 @@ static void drawSameObjectEdge(Isolate* isolate, Local<Context> context, Local<O
 /// Both handles are read into Locals before anything here allocates (see
 /// v8_Object_SetPrivateRef: the child may be a wrapper the cache holds only
 /// weakly, which nothing reaches until this edge exists).
-void v8_Object_LinkSameObject(Isolate* isolate, Global<Object>* owner_handle, const char* prop, size_t prop_len,
-                              Global<Value>* child_handle) {
+///
+/// `owner_instance` is the owner's platform object: once both edges are in
+/// place, a child whose wrapper has a platform anchor - every non-node
+/// platform object's - remembers it (PlatformAnchor::same_object_owner_, which
+/// says why a match can only name the linked owner), and the binding's next
+/// read by that owner skips this call (v8_Value_SameObjectLinkedTo; lane
+/// lean1, GitHub #621).
+void v8_Object_LinkSameObject(Isolate* isolate, Global<Object>* owner_handle, void* owner_instance, const char* prop,
+                              size_t prop_len, Global<Value>* child_handle) {
     if (!owner_handle || !child_handle) return;
     HandleScope handle_scope(isolate);
     Local<Object> owner = owner_handle->Get(isolate);
@@ -11546,6 +11574,26 @@ void v8_Object_LinkSameObject(Isolate* isolate, Global<Object>* owner_handle, co
     drawSameObjectEdge(isolate, context, owner, to_child, child);
     if (!child->IsObject()) return;
     drawSameObjectEdge(isolate, context, child.As<Object>(), to_owner, owner);
+    if (PlatformAnchor* anchor = platformAnchorOf(isolate, child.As<Object>())) anchor->same_object_owner_ = owner_instance;
+}
+
+/// Whether `child_handle`'s wrapper - a [SameObject] attribute's value its
+/// getter just made - is tied to `owner_instance` already: its platform
+/// anchor names that owner (PlatformAnchor::same_object_owner_, set by
+/// v8_Object_LinkSameObject after both edges were in place). False for any
+/// other value: a node's wrapper (a node anchor keeps no owner), a
+/// primitive, a wrapper no owner linked or another owner linked last. The
+/// binding's read of a [SameObject] attribute asks this before it makes a
+/// handle for `this` (lane lean1, GitHub #621: two GetPrivate lookups, the
+/// realm's id and the keys' hash were about 1,250 instructions of every
+/// read). Locals only: in the HandleScope V8 opens around every API callback,
+/// the only place the binding asks.
+bool v8_Value_SameObjectLinkedTo(Isolate* isolate, Global<Value>* child_handle, void* owner_instance) {
+    if (!child_handle || !owner_instance) return false;
+    Local<Value> child = child_handle->Get(isolate);
+    if (child.IsEmpty() || !child->IsObject()) return false;
+    PlatformAnchor* anchor = platformAnchorOf(isolate, child.As<Object>());
+    return anchor && anchor->same_object_owner_ == owner_instance;
 }
 
 /// The [SameObject] edges v8_Object_LinkSameObject has drawn in `isolate`,

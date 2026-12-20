@@ -4186,8 +4186,15 @@ pub extern fn v8_Object_SetPrivateRef(holder: *Object, key: [*]const u8, key_len
 /// Tie a [SameObject] child to its owner in the current realm, both ways
 /// (binding_plumbing.recordSameObjectEdge): `owner`'s private edge to
 /// `child` under the attribute `prop`, and the child's edge back to `owner`
-/// when it is an object. Neither handle is taken over.
-pub extern fn v8_Object_LinkSameObject(isolate: *Isolate, owner: *Object, prop: [*]const u8, prop_len: usize, child: *Value) void;
+/// when it is an object; then a child with a platform anchor remembers
+/// `owner_instance`, the owner's platform object (lane lean1). Neither handle
+/// is taken over.
+pub extern fn v8_Object_LinkSameObject(isolate: *Isolate, owner: *Object, owner_instance: *const anyopaque, prop: [*]const u8, prop_len: usize, child: *Value) void;
+/// Whether `child`'s wrapper - a [SameObject] attribute's value - is tied to
+/// `owner_instance` already (v8_Object_LinkSameObject remembered it on the
+/// child's platform anchor); false for a node's wrapper, a primitive, or a
+/// wrapper linked to another owner last. Inside an API callback only.
+pub extern fn v8_Value_SameObjectLinkedTo(isolate: *Isolate, child: *Value, owner_instance: *const anyopaque) bool;
 /// The [SameObject] edges v8_Object_LinkSameObject has drawn in `isolate`,
 /// each direction one. For tests.
 pub extern fn v8_Isolate_GetSameObjectEdgeWrites(isolate: *Isolate) u64;

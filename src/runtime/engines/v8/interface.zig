@@ -4389,7 +4389,10 @@ pub fn V8Interface(comptime Interface: type) type {
                         !acceptsAnyReceiver(getter_name["get_".len..], .getter),
                     .answers_window = kind == .instance and is_global_interface and (std.mem.eql(u8, getter_name, "get_window") or
                         std.mem.eql(u8, getter_name, "get_self") or std.mem.eql(u8, getter_name, "get_frames")),
-                    .needs_this_handle = kind == .instance and (is_global_interface or same_object),
+                    // A [SameObject] attribute's `this` handle is made only
+                    // when its edge must be drawn (binding_plumbing.
+                    // linkSameObject; lane lean1).
+                    .needs_this_handle = kind == .instance and is_global_interface,
                     .lenient_this = isLenientThisProperty(prop_name),
                     .global_interface = is_global_interface,
                     .returns_global_this = is_global_interface and std.mem.eql(u8, iface_name, "Window") and
@@ -4414,6 +4417,9 @@ pub fn V8Interface(comptime Interface: type) type {
                 /// (binding_plumbing.finishGetter, shared by every attribute
                 /// of its type).
                 fn read(info: *const v8.FunctionCallbackInfo, instance: *runtime.Instance, this_handle: ?*v8.Object, error_realm: *binding_plumbing.ErrorRealm) void {
+                    // A [Global] interface's `this` is attributeGetter's; a
+                    // [SameObject] edge reads its own (linkSameObject).
+                    _ = this_handle;
                     // Capture allocator BEFORE calling getter and converting to V8
                     // This prevents use-after-free if V8 operations trigger GC that frees ctx
                     const cleanup_allocator = instance.ctx.allocator;
@@ -4440,7 +4446,7 @@ pub fn V8Interface(comptime Interface: type) type {
                         info,
                         result,
                         cleanup_allocator,
-                        if (comptime same_object) .{ .owner = this_handle.?, .prop_name = prop_name } else null,
+                        if (comptime same_object) .{ .info = info, .owner = instance, .prop_name = prop_name } else null,
                         instance.ctx,
                         comptime frozenArrayAttribute(getter_name["get_".len..]),
                         comptime freshResultAttribute(getter_name["get_".len..]),
@@ -4898,7 +4904,7 @@ pub fn V8Interface(comptime Interface: type) type {
                 comptime OwnerBinding.freshResultAttribute(attribute),
             ) orelse return conv.ConversionError.ExceptionPending;
             if (comptime OwnerBinding.stateCachesSameObject("cached_" ++ attribute)) {
-                binding_plumbing.recordSameObjectEdge(isolate, this_handle.?, attribute, v8_value);
+                binding_plumbing.recordSameObjectEdge(isolate, this_handle.?, instance, attribute, v8_value);
             }
             conv.defineMember(context, result, key, v8_value);
             binding_plumbing.releaseGetterResultValue(PayloadType, v8_value, value, cleanup_allocator);

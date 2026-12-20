@@ -1238,9 +1238,14 @@ pub fn getterFailed(info: *const v8.FunctionCallbackInfo, err: anyerror, error_r
 const engine_capabilities = @import("protocol.zig").capabilities;
 
 /// A [SameObject] attribute's edge from its owner's wrapper to the child's
-/// (`recordSameObjectEdge`), drawn once the child's value is made.
+/// (`linkSameObject`), drawn once the child's value is made, unless the
+/// child's wrapper is tied to this owner already.
 pub const SameObjectEdge = struct {
-    owner: *v8.Object,
+    /// The getter's call: `this`, the owner's wrapper, is read from it only
+    /// when an edge has to be drawn or checked.
+    info: *const v8.FunctionCallbackInfo,
+    /// The owner, the platform object the getter read.
+    owner: *runtime.Instance,
     prop_name: []const u8,
 };
 
@@ -1386,9 +1391,7 @@ pub fn finishGetter(
     // hold the child, so tie its wrapper to the owner's -
     // Blink traces the same edge - or a collection frees it
     // under the cache.
-    if (same_object) |edge| {
-        recordSameObjectEdge(isolate_inner, edge.owner, edge.prop_name, v8_value);
-    }
+    if (same_object) |edge| linkSameObject(isolate_inner, edge, v8_value);
 
     info.setReturnValue(v8_value);
     releaseGetterResultValue(PayloadType, v8_value, result, cleanup_allocator);
@@ -1787,8 +1790,34 @@ fn allAscii(bytes: []const u8) bool {
 /// attribute and kept until the realm ends (GitHub #620: every read
 /// formatted both keys, looked them up and set both properties again,
 /// about 5,000 instructions of a `controller.signal` read).
-pub fn recordSameObjectEdge(isolate: *v8.Isolate, owner: *v8.Object, prop_name: []const u8, child: *v8.Value) void {
-    v8.v8_Object_LinkSameObject(isolate, owner, prop_name.ptr, prop_name.len, child);
+///
+/// `owner_instance` is the owner's platform object: a child whose wrapper has
+/// a platform anchor remembers it once both edges are in place, so that the
+/// next read by that owner draws and checks nothing (`linkSameObject`).
+pub fn recordSameObjectEdge(isolate: *v8.Isolate, owner: *v8.Object, owner_instance: *const runtime.Instance, prop_name: []const u8, child: *v8.Value) void {
+    v8.v8_Object_LinkSameObject(isolate, owner, owner_instance, prop_name.ptr, prop_name.len, child);
+}
+
+/// A [SameObject] attribute's read ties the child it made, `child`, to the
+/// owner it read (`edge`): nothing when the child's wrapper is tied to that
+/// owner already - its platform anchor names it (v8_Value_SameObjectLinkedTo;
+/// PlatformAnchor::same_object_owner_ in v8_wrapper.cpp says why a match can
+/// only name the linked owner) - else `recordSameObjectEdge`, through a
+/// handle for `this` made for it alone. Lane lean1, GitHub #621: after GitHub
+/// #620 the edges were drawn once per wrapper pair, but every read still
+/// checked both directions (two GetPrivate lookups), read the realm's id and
+/// hashed the keys, and made `this` a Global - about 1,500 instructions of a
+/// `controller.signal` or `el.classList` read on Linux. A node child (a
+/// MutationRecord's target) has no platform anchor to remember an owner, and
+/// a child several owners share (IDBIndex.objectStore) remembers the last:
+/// those reads run the full check, as before. The Debug read-path counter
+/// `same_object_links` counts each check run.
+pub fn linkSameObject(isolate: *v8.Isolate, edge: SameObjectEdge, child: *v8.Value) void {
+    if (v8.v8_Value_SameObjectLinkedTo(isolate, child, edge.owner)) return;
+    protocol_agents.countReadPath(isolate, "same_object_links");
+    const owner = edge.info.getThis();
+    defer v8.v8_Object_Dispose(owner);
+    recordSameObjectEdge(isolate, owner, edge.owner, edge.prop_name, child);
 }
 
 /// HTML: "The window, frames, and self getter steps are to return this's

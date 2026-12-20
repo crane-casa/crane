@@ -118,11 +118,14 @@ test "two owners alternating on one child each run the full check; a repeat by t
     // still-makes.md). The reads run in the upgrade's handler, where the
     // transaction is active; nothing else in it reads a [SameObject]
     // attribute.
+    // `indexedDB` is a [SameObject] attribute of the global as well: read
+    // before the count.
+    try fixture.expectOk("globalThis.factory = indexedDB; 'ok'");
     const before = if (counts) try fixture.links() else 0;
     try fixture.expectOk(
         \\globalThis.memo = null;
         \\{
-        \\const request = indexedDB.open('lean1-memo');
+        \\const request = factory.open('lean1-memo');
         \\request.onupgradeneeded = () => {
         \\  const store = request.result.createObjectStore('s');
         \\  const a = store.createIndex('ia', 'x');
