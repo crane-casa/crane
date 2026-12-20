@@ -1356,33 +1356,58 @@ fn scheduleService(navigables: *Navigables, traversable_id: u64) bool {
     // - a push/replace apply's steps - "finalize a cross-document
     //   navigation" - its `run` and its `proceed`;
     // - every apply's `proceed`, "apply the history step" steps 15-20 (GH
-    //   #684, [ruling reload684-1]): 15-17 count the nonchanging navigables
-    //   and read the history's length and index; 18 queues a global task
-    //   for each - a JobTask, behind the page's tasks, as the spec has it;
-    //   19 waits for those; 20 sets the current session history step
-    //   (`destroy`: JointHistory.endApply). None waits for a task of the
-    //   page's in HTML: once the last change job has ended - its document
-    //   made active - a top-level reload or traversal, whose step 7 lists
-    //   no navigable, reaches step 20 at once, in parallel. Run as a task
-    //   behind the page's, a reload's steps 15-20 waited for the task its
-    //   reloaded document's load event queued, and the traversable read
-    //   as navigating until that task had run: WebDriver's Refresh, Back
-    //   and Forward, which wait for the page load strategy's readiness of
-    //   a tab no longer navigating (BrowserHost.waitForReadiness), waited
-    //   behind the page's next task - for good, behind one that never
-    //   yields. Now they answer at the load (or pageshow) point, as Crane's
-    //   Navigate To does (GH #645), Firefox and Safari do: lane reload684's
-    //   probe (2026-12-20, headless, a reload's load event queuing a 3 s
-    //   task): Firefox 161 answers Refresh in 7-18 ms and Back in 4 ms, before
-    //   the task - Marionette's waitForNavigationCompleted (remote/marionette/
-    //   navigate.sys.mjs) ends on the content process's pageshow
-    //   notification; Safari ends the wait in the UI process
-    //   (WebAutomationSession::reloadBrowsingContext ->
-    //   waitForNavigationToCompleteOnPage, ended by navigationOccurredForFrame
-    //   from WebPageProxy::didFinishLoadForFrame; WebKit aa9be12578, read, not
-    //   run). Chrome 159's driver answers after the task, for Navigate To as
-    //   well: chromedriver's NavigationTracker::IsPendingNavigation forces a
-    //   Runtime.evaluate round trip to the renderer (crbug.com/41196874).
+    //   #684, [rulings reload684-1, -2]).
+    //
+    // Why `proceed` runs between tasks, on its merits:
+    // 1. The spec. Steps 15-17 count the nonchanging navigables and read the
+    //    history's length and index; 18 queues a global task for each (a
+    //    JobTask, behind the page's tasks, as HTML has it); 19 waits for
+    //    those; 20 sets the current session history step (`destroy`:
+    //    JointHistory.endApply). None of them waits for a task of the page's:
+    //    once the last change job has ended - its document made active - a
+    //    top-level reload or traversal, whose step 7 lists no navigable,
+    //    reaches step 20 at once, in parallel. Queued behind the page's
+    //    tasks, as before, a reload's steps 15-20 waited for the task its
+    //    reloaded document's load event queued, and the traversable read as
+    //    navigating until that task had run.
+    // 2. What a client of the browser needs. WebDriver's Refresh, Back and
+    //    Forward ("wait for navigation to complete": the page load
+    //    strategy's document readiness) and crane_tab_reload answer at the
+    //    readiness point (BrowserHost.waitForReadiness), as Navigate To does
+    //    (GH #645). Held behind the page's next task, the answer came that
+    //    task's length late, and never at all behind a task that never
+    //    yields: page script decided when, or whether, an automation client
+    //    heard that its navigation had completed. A completion signal page
+    //    script cannot delay is what the test-flakiness research asks of a
+    //    driver: asynchronous waits are the largest cause of flaky UI tests
+    //    (Romano et al., "An Empirical Analysis of UI-based Flaky Tests",
+    //    ICSE 2021: 45% of those studied), and clients answer an unreliable
+    //    signal with fixed sleeps and longer timeouts (Kai et al., "Wait Wait.
+    //    No, Tell Me. Analyzing Selenium Configuration Effects on Test
+    //    Flakiness", AST 2019; Pei et al., "Non-Flaky and Nearly Optimal
+    //    Time-Based Treatment of Asynchronous Wait Web Tests", ACM TOSEM,
+    //    doi 10.1145/3695989; WEFix, WWW 2024). None proposes a completion
+    //    point other than the readiness the spec names.
+    // 3. Security and simplicity. A page cannot stall the browser's own
+    //    session history bookkeeping, or its host, with a busy task. The
+    //    steps run no script, and they run by the code a push/replace apply
+    //    already runs between tasks: no new path.
+    // Evidence, not the reason (lane reload684's probe, 2026-12-20,
+    // headless, a reload's load event queuing a 3 s task): Firefox 161
+    // answers Refresh in 7-18 ms and Back in 4 ms, before the task:
+    // Marionette's waitForNavigationCompleted (remote/marionette/
+    // navigate.sys.mjs) ends on the content process's pageshow
+    // notification. Safari ends the wait in the UI process
+    // (WebAutomationSession::reloadBrowsingContext ->
+    // waitForNavigationToCompleteOnPage, ended by navigationOccurredForFrame
+    // from WebPageProxy::didFinishLoadForFrame; WebKit aa9be12578, read from
+    // source, not run). Chrome 159's driver answers after the task, and after
+    // one queued at a first load for Navigate To as well: chromedriver's
+    // NavigationTracker::IsPendingNavigation forces a Runtime.evaluate round
+    // trip to the renderer (crbug.com/41196874). That is a mechanism of the
+    // driver, which lets page script hold every navigation command, not a
+    // better design.
+    //
     // The jobs these steps queue (JobTask: "queue a global task on the
     // navigation and traversal task source", steps 12, 14 and 18) stay
     // tasks, behind the page's.
