@@ -176,10 +176,15 @@ pub const Source = struct {
     fn resolveRead(self: *const Source, id: LayoutNode) ?Resolved {
         const resolved = self.resolveId(id) orelse return null;
         if (self.pass_depth == 0 or self.pass_depth > pass_capacity) return resolved;
-        const document = self.passes[self.pass_depth - 1].document_base orelse return resolved;
+        const pass = &self.passes[self.pass_depth - 1];
+        const document = pass.document_base orelse return resolved;
         const base = bridge.getNodeBase(resolved.node) orelse return null;
-        const owner = base.getNodeDocument() orelse return null;
-        if (owner != document) return null;
+        if (base == document) return resolved;
+        // The node document's identity (NodeBase.documentKey: the word it
+        // keeps, read with no lookup) against the pass document's, kept at
+        // beginPass: every read of a pass asks, so it costs one compare
+        // [ruling lazy635-36].
+        if (base.documentKey() != pass.document_key) return null;
         return resolved;
     }
 
@@ -251,6 +256,9 @@ const Pass = struct {
     /// The pass's document's node, for the whole pass: the node document
     /// every node a read of the pass resolves must have (`resolveRead`).
     document_base: ?*NodeBase = null,
+    /// Its key as a node document (NodeBase.keyAsDocument), what the nodes
+    /// of this document answer for NodeBase.documentKey.
+    document_key: usize = 0,
     /// A read of the pass ran out of memory and answered as if its node had
     /// nothing (`noteOutOfMemory`): the renderer keeps none of the pass.
     ran_out: bool = false,
@@ -264,12 +272,15 @@ fn beginPass(context: ?*anyopaque, document: LayoutNode) callconv(.c) void {
     pass.scope = null;
     pass.document = null;
     pass.document_base = null;
+    pass.document_key = 0;
     pass.ran_out = false;
     const resolved = self.resolveId(document) orelse return;
     if (resolved.pseudo != .none) return;
     pass.document = resolved.node;
     const base = bridge.getNodeBase(resolved.node) orelse return;
-    if (base.node_type == NodeBase.DOCUMENT_NODE) pass.document_base = base;
+    if (base.node_type != NodeBase.DOCUMENT_NODE) return;
+    pass.document_base = base;
+    pass.document_key = base.keyAsDocument();
 }
 
 /// A read about to read a style: the innermost pass's scope, opened now if

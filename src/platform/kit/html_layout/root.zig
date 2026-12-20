@@ -100,6 +100,12 @@ pub const DocumentLayout = struct {
     /// A layout pass of this document is running (`ensure`): one never
     /// starts inside another of the same document.
     in_pass: bool = false,
+    /// Counts the layout passes of this document (`ensure`): what the tree,
+    /// its boxes and the viewport were made at.
+    epoch: u64 = 0,
+    /// The epoch `scroll` was last clamped at (`readFrame`): a read after no
+    /// pass clamps nothing again [ruling lazy635-36].
+    clamped_epoch: u64 = 0,
 
     fn init(allocator: Allocator) DocumentLayout {
         return .{ .scratch = .init(allocator), .contexts = .init(allocator) };
@@ -218,6 +224,7 @@ pub const Layout = struct {
         doc.in_pass = true;
         defer doc.in_pass = false;
         self.passes += 1;
+        doc.epoch +%= 1;
         // One pass, one extent of reads (protocol 6.9 LayoutSource.beginPass;
         // GitHub #586): the incremental layout, its Debug verification's
         // whole layout, or the whole layout - and the revision read after it.
@@ -367,6 +374,7 @@ pub const Layout = struct {
         }
         const doc = self.ensure(document) orelse return;
         doc.scroll = clampScroll(doc, point);
+        doc.clamped_epoch = doc.epoch;
     }
 
     pub fn hitTest(self: *Layout, document: LayoutNode, point: platform.Point, allocator: Allocator) platform.Error![]LayoutNode {
@@ -391,7 +399,16 @@ pub const Layout = struct {
 /// scrolling area moves the position back (Blink's
 /// PaintLayerScrollableArea::ClampScrollOffsetAfterOverflowChange).
 fn readFrame(doc: *DocumentLayout) fragments.Frame {
-    doc.scroll = clampScroll(doc, doc.scroll);
+    // The clamp reads the scrolling area - the root's scrollable overflow,
+    // a walk of its changed boxes after any write - so it runs at most once
+    // per layout pass, not per read [ruling lazy635-36]: done per read, a
+    // geometry read after each write paid a walk of the body's children
+    // (style.geometry-read-text-3000 1.52x the instructions). A scroll at
+    // the origin stays there under any clamp: it skips the read entirely.
+    if ((doc.scroll.x != 0 or doc.scroll.y != 0) and doc.clamped_epoch != doc.epoch) {
+        doc.scroll = clampScroll(doc, doc.scroll);
+        doc.clamped_epoch = doc.epoch;
+    }
     var frame = doc.frame;
     frame.scroll = doc.scroll;
     return frame;

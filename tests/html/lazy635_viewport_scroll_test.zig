@@ -220,3 +220,26 @@ fn propagatedOverflowScrollsTheViewport() !void {
 test "a body whose overflow propagates to the viewport is no scroll container: what overflows it is the viewport's scrolling area" {
     try onFreshThread(propagatedOverflowScrollsTheViewport);
 }
+
+fn scrolledPageThatShrinksIsClampedAgain() !void {
+    // The clamp runs once per layout pass, not per read ([ruling
+    // lazy635-36]): a scrolled page whose content shrinks is clamped again at
+    // the next read that lays it out, and reads between passes keep it.
+    const page = try Page.open(
+        \\<!doctype html><body style="margin:0">
+        \\<div id=tall style="height:5000px"></div><div id=probe style="height:10px"></div>
+    );
+    defer page.close();
+    try page.run("scrollTo(0, 4000)");
+    try page.expectEval("String(scrollY)", "4000");
+    try page.expectEval("String(document.getElementById('probe').getBoundingClientRect().top)", "1000");
+    try page.expectEval("String(document.getElementById('probe').getBoundingClientRect().top)", "1000");
+    // The page shrinks to 1010 px: the next read lays it out and clamps the
+    // scroll to the new end, the scrolling area less the viewport.
+    try page.run("document.getElementById('tall').style.height = '1000px'");
+    try page.expectEval("(() => { const top = document.getElementById('probe').getBoundingClientRect().top; return String(top === 1000 - scrollY && scrollY === Math.max(0, 1010 - innerHeight)); })()", "true");
+}
+
+test "a scrolled page whose content shrinks is clamped again at the next read, once per layout" {
+    try onFreshThread(scrolledPageThatShrinksIsClampedAgain);
+}
