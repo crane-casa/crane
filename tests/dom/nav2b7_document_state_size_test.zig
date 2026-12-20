@@ -1,11 +1,12 @@
-//! Document's state is allocated from the state arena
-//! (runtime.InstanceRegistry -> arena.create(InternalState)). Its classes were
-//! powers of two, and one byte past a class doubled every Document's block
+//! Document's state is part of Document's State block since lane match1
+//! (GitHub #649: runtime.OwnState; tests/dom/match1_document_state_test.zig
+//! pins the block). Before, it was a block of its own from the state arena
+//! (runtime.InstanceRegistry -> arena.create(InternalState)), whose classes
+//! were powers of two: one byte past a class doubled every Document's block
 //! (feature queue, PERFORMANCE, 2026-10-18: createHTMLDocument x10,000 went
 //! +4.58% when row 76 crossed 2048); lane nav2 batch 7 measured 2168 bytes, in
 //! the 4096-byte class. Since lane perf2 batch 5 the classes are exact to 16
-//! bytes up to 4 KiB: the block holds the state with less than 16 bytes to
-//! spare.
+//! bytes up to 4 KiB, and the state keeps less than 16 bytes of slack.
 //!
 //! Lane perf2 batch 7: what few Documents set is the Document's rare data
 //! (dom.document_rare_data), made on first use - measured over a 1-in-16
