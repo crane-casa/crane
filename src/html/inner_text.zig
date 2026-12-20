@@ -985,7 +985,11 @@ const Collector = struct {
         }
     }
 
-    fn enter(self: *Collector, node: *NodeBase, parent_index: ?usize, comptime bounded: bool) !void {
+    /// An element of the walk: its style read, its frame made and, for the
+    /// ordinary element, its edges emitted here (GitHub #669 B2: inline in
+    /// the walk's loop, where nearly every element ends); every other one
+    /// takes the whole chain (`enterChain`, out of line).
+    inline fn enter(self: *Collector, node: *NodeBase, parent_index: ?usize, comptime bounded: bool) !void {
         const element = instanceOf(node) orelse return;
         const style = (try if (self.proven)
             Style.readProven(self.reader.?, element, node, bounded)
@@ -1042,6 +1046,14 @@ const Collector = struct {
             if (frame.atomic) try self.emitForRange(false, .open_atomic);
             return;
         }
+        return self.enterChain(node, element, style, data, kind, parent_index, own_index, bounded);
+    }
+
+    /// `enter` for an element the ordinary path does not decide: its frame
+    /// (the last) made, its table and row copied from its parent's.
+    noinline fn enterChain(self: *Collector, node: *NodeBase, element: *runtime.Instance, style: Style, data: dom.element_data.View, kind: Kind, parent_index: ?usize, own_index: u32, comptime bounded: bool) !void {
+        const parent: ?*const Frame = if (parent_index) |index| &self.frames.items[index] else null;
+        const frame = &self.frames.items[own_index];
         if (bounded) {
             const inherited = if (parent != null and parentElement(node) == parent.?.node)
                 parent.?.used_user_select
