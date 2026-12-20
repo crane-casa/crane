@@ -2683,7 +2683,10 @@ fn resolvedStyleWith(element: *runtime.Instance, pseudo: ?[]const u8, given_walk
     // (again after a transition started or was canceled).
     var animation_reader = animations.effect_stack.reader(element);
     if (reader) |r| {
-        r.lineage.shrinkRetainingCapacity(if (reuse) |k| k + 1 else 0);
+        // The length set directly: shrinkRetainingCapacity fills the dropped
+        // entries with undefined, which ReleaseSafe writes as 0xaa bytes
+        // (GitHub #655: a walk drops entries at every step up the tree).
+        r.lineage.items.len = if (reuse) |k| k + 1 else 0;
         if (reuse) |k| {
             const above = r.lineage.items[k];
             parent_style = above.parent_style;
@@ -2909,8 +2912,10 @@ const ReaderHit = struct {
 
     /// The reader's lineage after the read: through the parent, then the
     /// element - what the full path leaves (`resolvedStyleWith`).
-    fn commit(self: ReaderHit, r: *TreeStyleReader) Error!void {
-        r.lineage.shrinkRetainingCapacity(self.k + 1);
+    fn commit(self: *const ReaderHit, r: *TreeStyleReader) Error!void {
+        // Set directly: shrinkRetainingCapacity's 0xaa fill of the dropped
+        // entries in ReleaseSafe was most of a read's cost here.
+        r.lineage.items.len = self.k + 1;
         try r.lineage.append(r.allocator, self.entry);
     }
 };

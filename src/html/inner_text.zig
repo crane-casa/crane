@@ -28,12 +28,19 @@ pub fn getText(element: *runtime.Instance) !runtime.DOMString {
     if (!try rootParticipates(element, node)) return (try interfaces.Node.get_textContent(element)) orelse .empty;
     var collector = Collector{ .allocator = element.ctx.allocator };
     defer collector.deinit();
+    // Room for a small tree's frames and tokens at once (GitHub #655: both
+    // lists grew from empty, copied at every doubling, on every call).
+    try collector.frames.ensureTotalCapacity(collector.allocator, 32);
+    try collector.tokens.ensureTotalCapacity(collector.allocator, 64);
     try collector.collect(node);
     try collector.transformText();
     // Steps 4-7: ignore empty text, collapse adjacent required counts by
     // maximum, and discard only leading/trailing *required* line breaks.
     var result = TextResult{ .allocator = element.ctx.allocator };
     defer result.deinit();
+    // The text's bytes and a byte per token: what the steps below append,
+    // but for a transform that lengthens a string.
+    try result.bytes.ensureTotalCapacity(result.allocator, collector.text_bytes + collector.tokens.items.len);
     for (collector.tokens.items) |token| switch (token) {
         .nothing => {},
         .required => |boundary| result.requireBreaks(boundary.count),
@@ -458,6 +465,8 @@ const Collector = struct {
     range: ?TextRange = null,
     spans: std.ArrayList(TextSpan) = .empty,
     current_span: TextSpan = .{},
+    /// The bytes of the text tokens emitted (getText reserves the result).
+    text_bytes: usize = 0,
 
     fn deinit(self: *Collector) void {
         for (self.tokens.items) |token| {
@@ -534,6 +543,7 @@ const Collector = struct {
                     // children, including when white-space is preserved.
                     if (tableContainer(text_style.display) and allCssWhitespace(data)) continue;
                     if (bounded) self.current_span = self.range.?.textSpan(child, data);
+                    self.text_bytes += data.len;
                     try self.emitForRange(bounded, .{
                         .text = .{
                             .bytes = data,
@@ -551,7 +561,8 @@ const Collector = struct {
                     try self.enter(child, index, bounded);
                 }
             } else {
-                const frame = self.frames.items[index];
+                // Read in place: nothing below adds a frame.
+                const frame = &self.frames.items[index];
                 if (bounded) self.current_span = self.range.?.boundarySpan(frame.node, true);
                 if (frame.suffix != .none) {
                     const marker = self.tokens.items.len;
@@ -567,7 +578,9 @@ const Collector = struct {
                 if (frame.atomic) try self.emitForRange(bounded, .close_atomic);
                 if (frame.breaks > 0) try self.emitForRange(bounded, .{ .required = .{ .count = frame.breaks, .word_boundary = frame.word_boundary } });
                 if (frame.context_break) try self.emitForRange(bounded, .{ .context_break = frame.word_boundary });
-                _ = self.frames.pop();
+                // The frame is done with: dropped without pop's copy and its
+                // undefined fill (0xaa bytes in ReleaseSafe; GitHub #655).
+                self.frames.items.len -= 1;
             }
         }
     }
