@@ -647,7 +647,8 @@ fn fastFragment(allocator: Allocator, ctx: runtime.Context, html: []const u8, co
         };
         out.* = dom_node;
     }
-    if (for_insertion) {
+    // An empty fragment has no child to take: its insertion returns at insert step 3.
+    if (for_insertion and parser.nodes.items.len != 0) {
         const fragment_base = dom.instance_bridge.getNodeBase(fragment) orelse return error.InvalidStateError;
         fragment_base.fragmentBits().holds_unnotified_children = true;
     }
