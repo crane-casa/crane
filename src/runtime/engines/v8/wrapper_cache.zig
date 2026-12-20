@@ -1565,6 +1565,19 @@ pub const WrapperCache = struct {
 
     /// Whether this cache is on its agent's live caches (`peers`).
     registered: bool = false,
+
+    /// Whether this cache's realm is in its agent's realm map
+    /// (context_manager `Realms.contexts`): set as the realm's entry goes in,
+    /// cleared the moment removeContextByKey takes it out - before the
+    /// realm's teardown, which dismantles this cache. While it is set, a wrap
+    /// of an object of this realm reads this cache straight from the
+    /// object's realm (template_registry.wrapInstanceAsV8Object) instead of
+    /// asking the context manager for it (lane gebn1, GitHub #595).
+    in_realm_map: bool = false,
+    /// Test builds only: the wraps that read this cache straight from their
+    /// object's realm (`in_realm_map`), for the test that the path engaged
+    /// (tests/v8/gebn1_wrap_realm_test.zig). No byte of a release build.
+    direct_reads_for_test: if (builtin.is_test) u64 else void = if (builtin.is_test) 0 else {},
     /// Its agent's live caches (`Caches`, on the agent's record), which it
     /// joined at its first `set`; null until then, and once its agent ended.
     peers: ?*Caches = null,

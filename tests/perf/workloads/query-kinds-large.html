@@ -33,4 +33,7 @@ perf.add("query.qs-relational-large", queryDoc.row("qs-relational"));
 perf.add("query.matches-relational-large", queryDoc.row("matches-relational"));
 perf.add("query.qs-compound-large", queryDoc.row("qs-compound"));
 perf.add("query.matches-compound-large", queryDoc.row("matches-compound"));
+// Lane has2 (GitHub #636): LAST on the page, so the rows before them keep their collections where they were.
+perf.add("query.qsa-has-child-large", queryDoc.row("qsa-has-child"));
+perf.add("query.qsa-has-ancestor-large", queryDoc.row("qsa-has-ancestor"));
 </script>

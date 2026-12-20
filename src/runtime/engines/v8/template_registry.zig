@@ -35,6 +35,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const v8 = @import("ffi.zig");
 const runtime = @import("runtime");
+const builtin = @import("builtin");
 const instance_bridge = @import("dom").instance_bridge;
 const ownership = @import("isolate_ownership.zig");
 const interfaces = @import("interfaces");
@@ -207,6 +208,25 @@ fn buildInterfaceObject(
     entry.interface_objects.markBuilt(entry.allocator, index);
 }
 
+/// `wrapInstanceAsV8Object`'s cache, read straight from `instance`'s own
+/// realm: its wrapper cache when `context` is that realm's own context handle
+/// (`instance.ctx.engine_ctx`, which conversions.instanceToV8InWorld hands
+/// over), the realm is of `isolate`'s agent and `isolate` is current, and the
+/// realm is still in its agent's realm map (WrapperCache.in_realm_map) - the
+/// cache `ctx_mgr.get(context)` would answer. Null in any other case: the
+/// caller asks the map.
+fn directCacheStorage(instance: *runtime.Instance, isolate: *v8.Isolate, context: *v8.Context, in_world: bool) ?*anyopaque {
+    if (in_world) return null;
+    const realm = instance.ctx;
+    if (realm.engine_ctx != @as(?*anyopaque, @ptrCast(context))) return null;
+    if (@import("realm_entry.zig").agentOf(realm) != isolate or v8.v8_Isolate_GetCurrent() != isolate) return null;
+    const storage = realm.getV8WrapperCacheStorage() orelse return null;
+    const cache: *@import("wrapper_cache.zig").WrapperCache = @ptrCast(@alignCast(storage));
+    if (!cache.in_realm_map) return null;
+    if (comptime builtin.is_test) cache.direct_reads_for_test += 1;
+    return storage;
+}
+
 /// Wrap a Zig runtime.Instance into a V8 Object with the correct prototype
 ///
 /// This is the key function for returning interface instances from methods.
@@ -292,40 +312,56 @@ pub fn wrapInstanceAsV8Object(
     // ========================================
     // CACHE LOOKUP: Check if we already have a wrapper for this instance
     // ========================================
+    // The realm whose cache to read: the one `context` belongs to, in the
+    // current isolate's realm map (`ctx_mgr.get`). When `context` is the
+    // object's own relevant realm - conversions.instanceToV8InWorld hands
+    // over that realm's own context handle, `instance.ctx.engine_ctx` - of
+    // this isolate's agent, and that realm is still in its agent's map
+    // (WrapperCache.in_realm_map, which context_manager clears the moment
+    // removeContextByKey takes the realm out, before its teardown dismantles
+    // the cache), the answer is `instance.ctx`'s cache itself: read straight,
+    // with no Isolate::GetCurrent, agents' lock, HandleScope, checked
+    // embedder-data read or hash lookup on the way. They were about 400 of
+    // the ~670 instructions of handing script the NodeList
+    // getElementsByName keeps (lane gebn1, GitHub #595; Linux, branch-stack
+    // attribution). Blink reads a ScriptWrappable's main-world wrapper from
+    // the object itself (DOMDataStore::GetWrapper, main_world_wrapper_);
+    // WebKit's JSDOMWrapperCache and Gecko's wrapper cache read the
+    // object's own field the same way. Any other case - an isolated world,
+    // another agent's realm, a realm out of the map - asks the map as before.
     const ctx_mgr = @import("context_manager.zig");
-    if (ctx_mgr.get(context)) |runtime_ctx| {
-        if (runtime_ctx.getV8WrapperCacheStorage()) |cache_storage| {
-            const WrapperCache = @import("wrapper_cache.zig").WrapperCache;
-            const cache: *WrapperCache = @ptrCast(@alignCast(cache_storage));
+    const found_storage: ?*anyopaque = directCacheStorage(instance, isolate, context, in_world) orelse
+        if (ctx_mgr.get(context)) |runtime_ctx| runtime_ctx.getV8WrapperCacheStorage() else null;
+    if (found_storage) |cache_storage| {
+        const cache: *@import("wrapper_cache.zig").WrapperCache = @ptrCast(@alignCast(cache_storage));
 
-            // Cache hit: the one wrapper this instance has in this realm,
-            // returned as it is.
-            //
-            // Nothing else may happen to it here. Its prototype was fixed when
-            // it was made - the interface's prototype on the fresh-wrap path
-            // below, NewTarget's for an object a constructor made (WebIDL
-            // "internally create a new object implementing the interface",
-            // GetPrototypeFromConstructor) - and resetting it to
-            // `globalThis[interface_name].prototype` on every hand-back turned
-            // an instance of `class MyEvent extends Event` into a plain Event
-            // the first time it reached a listener
-            // (crane/c5-subclass-wrapper-keeps-prototype.html).
-            //
-            // And the cache holds this wrapper WEAKLY: only script keeps it,
-            // and between two hand-backs script may not. Anything that
-            // allocates on the V8 heap before the caller takes its own
-            // reference can run a collection that takes the wrapper - its
-            // first-pass callback empties this very handle. The reset did:
-            // v8_GetGlobalPrototype makes a string (and may materialize the
-            // interface object) before SetPrototype read the handle, which
-            // was then empty - "member call on null pointer of type
-            // 'v8::Object'" in v8_Object_SetPrototype, for a MessageEvent
-            // handed to a listener after it had been wrapped once, in
-            // workers/semantics/structured-clone/dedicated.html: 7 runs in 48
-            // after the eleven worker files that precede it in a sweep shard,
-            // each one an emptied handle right after the lookup.
-            if (cache.get(instance)) |cached_wrapper| return cached_wrapper;
-        }
+        // Cache hit: the one wrapper this instance has in this realm,
+        // returned as it is.
+        //
+        // Nothing else may happen to it here. Its prototype was fixed when
+        // it was made - the interface's prototype on the fresh-wrap path
+        // below, NewTarget's for an object a constructor made (WebIDL
+        // "internally create a new object implementing the interface",
+        // GetPrototypeFromConstructor) - and resetting it to
+        // `globalThis[interface_name].prototype` on every hand-back turned
+        // an instance of `class MyEvent extends Event` into a plain Event
+        // the first time it reached a listener
+        // (crane/c5-subclass-wrapper-keeps-prototype.html).
+        //
+        // And the cache holds this wrapper WEAKLY: only script keeps it,
+        // and between two hand-backs script may not. Anything that
+        // allocates on the V8 heap before the caller takes its own
+        // reference can run a collection that takes the wrapper - its
+        // first-pass callback empties this very handle. The reset did:
+        // v8_GetGlobalPrototype makes a string (and may materialize the
+        // interface object) before SetPrototype read the handle, which
+        // was then empty - "member call on null pointer of type
+        // 'v8::Object'" in v8_Object_SetPrototype, for a MessageEvent
+        // handed to a listener after it had been wrapped once, in
+        // workers/semantics/structured-clone/dedicated.html: 7 runs in 48
+        // after the eleven worker files that precede it in a sweep shard,
+        // each one an emptied handle right after the lookup.
+        if (cache.get(instance)) |cached_wrapper| return cached_wrapper;
     }
 
     // ========================================
