@@ -140,8 +140,6 @@ pub fn check(arena: Allocator, w: *Io.Writer, pass: *const cost.Pass, store: *co
         if (try tripwire.trimmedGeomean(arena, aw.items, tripwire.suite_trim)) |g| try w.print("{d:.4}", .{g}) else try w.writeAll("not measured");
         try w.writeByte('\n');
     }
-    // RED (#692 batch 4): no check alerts yet.
-    alerts.clearRetainingCapacity();
     if (alerts.items.len == 0) {
         try w.writeAll("DAILY CHECK: within\n");
     } else try w.print("DAILY CHECK: ALERT - {s}\n", .{try std.mem.join(arena, "; ", alerts.items)});

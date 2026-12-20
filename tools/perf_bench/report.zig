@@ -702,8 +702,7 @@ pub fn compareOver(arena: Allocator, m: *const Model, round: u32, subject: Engin
             if (ratioOf(c.instructionFigure(), b.instructionFigure())) |ri| try ipc.append(arena, ri / rc);
         }
     }
-    // RED (#692 batch 4): cycles not compared yet.
-    v.cycles_ratio = null;
+    v.cycles_ratio = stats.geometricMean(cy.items);
     v.cycles_n = cy.items.len;
     v.ipc_ratio = stats.geometricMean(ipc.items);
     v.time_ratio = stats.geometricMean(t.items);

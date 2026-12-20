@@ -6529,8 +6529,6 @@ fn costVerdict(ctx: *Context, run: CostRun, ev: Evidence, held: []const u8, repo
 /// `suite`.
 pub fn checkTripwire(arena: Allocator, run: CostRun, ev: Evidence, held: []const u8, report: *Report) !void {
     const line = run.tripwire orelse return;
-    // RED (#692 batch 3): the trip is not read yet.
-    if (true) return;
     try report.note("cost: the speed tripwire: {s}/cost-tip-vs-base.txt:{d}: {s}", .{ run.dir, line.line_no, line.line });
     if (run.tripwire_pages.len == 0) return report.refused("cost: {s}/cost-tip-vs-base.txt:{d}: the TRIPWIRE line names no page (--only=...)", .{ run.dir, line.line_no });
     var confirms: std.ArrayList(CostRun) = .empty;
@@ -7034,7 +7032,7 @@ fn checkRuledFiles(arena: Allocator, git: Git, base: []const u8, tip: []const u8
     {
         const old = (try git.show(arena, base, fences_path)) orelse empty;
         const new = (try git.show(arena, tip, fences_path)) orelse empty;
-        if (false and !mem.eql(u8, old, new) and !try ruled(rulings, held, .fences, fences_path, report))
+        if (!mem.eql(u8, old, new) and !try ruled(rulings, held, .fences, fences_path, report))
             try report.refused("{s}: changed without a `fences` ruling (main's daily update writes it; a lane may not change its own fences)", .{fences_path});
     }
     // The worklist: a removed line.
