@@ -130,7 +130,7 @@ pub fn launchCounters(arena: Allocator, d: proc.Delta) Allocator.Error![]const j
         }
     }.of;
     if (d.main_instructions > 0) try out.append(arena, .{ .name = "main_thread_instructions", .value = f(d.main_instructions) });
-    if (false) {
+    if (d.counted) {
         try out.appendSlice(arena, &.{
             .{ .name = "main_thread_cycles", .value = f(d.main_cycles) },
             .{ .name = "branch_misses", .value = f(d.branch_misses) },
@@ -516,6 +516,7 @@ pub const Collector = struct {
                 .processes = 0,
             };
             r.ops = 1;
+            if (self.chain_first) |from| if (self.chain_last) |to| try self.setCounts(&r, to.since(from));
             if (self.chain_wall.items.len < self.page.steps) {
                 r.status = statusOf(ending);
                 r.message = try self.why(ending, workload);
