@@ -30,6 +30,7 @@ const element_data = @import("element_data.zig");
 const attribute_values = @import("attribute_values.zig");
 const attribute_names = @import("attribute_names.zig");
 const query_index = @import("query_index.zig");
+const tree_ordered_map = @import("tree_ordered_map.zig");
 /// A reader's view of an element's data: its attributes' ids decode with its
 /// Browser's tables (lane nd2 batch 2). Passed by value.
 const ElementData = element_data.View;
@@ -84,9 +85,10 @@ pub const Error = error{ SyntaxError, OutOfMemory };
 /// map (`IdPlan`): the general walk's answer, without walking the tree.
 pub fn querySelector(scope: *runtime.Instance, selectors: []const u8) Error!?*runtime.Instance {
     const scope_node = instance_bridge.getNodeBase(scope) orelse return querySelectorGeneral(scope, selectors);
-    var matcher = Matcher.initForQuery(scope_node, scope);
+    const call = DomCall.of(scope_node, scope);
+    var matcher = call.matcher(scope_node);
     // DOM "scope-match a selectors string" steps 1-2: parse, or throw.
-    var parsed = try Selectors.get(matcher.document, scope.ctx.getAllocator(), selectors);
+    var parsed = try Selectors.get(call.caches(), scope.ctx.getAllocator(), selectors);
     defer parsed.deinit();
     const list = parsed.list();
     var nth_cache = NthIndexCache{ .allocator = scope.ctx.getAllocator() };
@@ -118,8 +120,9 @@ pub fn querySelector(scope: *runtime.Instance, selectors: []const u8) Error!?*ru
 /// `out` as tree nodes. Parsed and searched as `querySelector` is.
 pub fn querySelectorAll(allocator: std.mem.Allocator, scope: *runtime.Instance, selectors: []const u8, out: *std.ArrayList(*NodeBase)) Error!void {
     const scope_node = instance_bridge.getNodeBase(scope) orelse return querySelectorAllGeneral(allocator, scope, selectors, out);
-    var matcher = Matcher.initForQuery(scope_node, scope);
-    var parsed = try Selectors.get(matcher.document, scope.ctx.getAllocator(), selectors);
+    const call = DomCall.of(scope_node, scope);
+    var matcher = call.matcher(scope_node);
+    var parsed = try Selectors.get(call.caches(), scope.ctx.getAllocator(), selectors);
     defer parsed.deinit();
     const list = parsed.list();
     var nth_cache = NthIndexCache{ .allocator = allocator };
@@ -152,9 +155,10 @@ pub fn querySelectorAll(allocator: std.mem.Allocator, scope: *runtime.Instance, 
 /// document's cache.
 pub fn matches(element: *runtime.Instance, selectors: []const u8) Error!bool {
     const node = instance_bridge.getNodeBase(element) orelse return matchesGeneral(element, selectors);
-    const matcher = Matcher.initForQuery(node, element);
+    const call = DomCall.of(node, element);
+    const matcher = call.matcher(node);
     // Steps 1-2: parse, or throw a SyntaxError.
-    var parsed = try Selectors.get(matcher.document, element.ctx.getAllocator(), selectors);
+    var parsed = try Selectors.get(call.caches(), element.ctx.getAllocator(), selectors);
     defer parsed.deinit();
     if (node.node_type != ELEMENT_NODE) return false;
     // No attribute operands: for one element, looking each name and value
@@ -169,8 +173,9 @@ pub fn matches(element: *runtime.Instance, selectors: []const u8) Error!bool {
 /// Parsed through the document's cache.
 pub fn closest(element: *runtime.Instance, selectors: []const u8) Error!?*runtime.Instance {
     const node = instance_bridge.getNodeBase(element) orelse return closestGeneral(element, selectors);
-    var matcher = Matcher.initForQuery(node, element);
-    var parsed = try Selectors.get(matcher.document, element.ctx.getAllocator(), selectors);
+    const call = DomCall.of(node, element);
+    var matcher = call.matcher(node);
+    var parsed = try Selectors.get(call.caches(), element.ctx.getAllocator(), selectors);
     defer parsed.deinit();
     const list = parsed.list();
     var operands: AttributeOperands = .{ .scope = runtime.BrowserScope.ofInstance(element) };
@@ -187,8 +192,48 @@ pub fn closest(element: *runtime.Instance, selectors: []const u8) Error!?*runtim
     return null;
 }
 
-/// A query's parsed selector: the one `document` keeps for the text
-/// (dom.tree_ordered_map's `selectorCache`: Blink's SelectorQueryCache,
+/// One DOM query call's reads of its scope's document, made once (lane
+/// match1, GitHub #649, [ruling match1-3]): the node document from the
+/// scope's own link, and in one lookup of the document's state what the
+/// query needs of it (tree_ordered_map.queryContext). They were the
+/// generated Node.ownerDocument getter and three lookups of the state,
+/// about 340-400 instructions of each matches() and closest() call with
+/// the walk to the root below (Matcher.initForCall).
+const DomCall = struct {
+    document: ?*runtime.Instance,
+    context: ?tree_ordered_map.QueryContext,
+
+    fn of(scope: *NodeBase, scope_instance: *runtime.Instance) DomCall {
+        const document = nodeDocumentOf(scope, scope_instance);
+        return .{ .document = document, .context = if (document) |doc| tree_ordered_map.queryContext(doc) else null };
+    }
+
+    /// The document's query caches: none for no document state, a document
+    /// whose teardown began, or no memory (the query parses for itself).
+    fn caches(self: *const DomCall) ?*tree_ordered_map.QueryCaches {
+        const context = self.context orelse return null;
+        return context.caches;
+    }
+
+    /// The call's matcher, scoped at `scope`.
+    fn matcher(self: *const DomCall, scope: *NodeBase) Matcher {
+        return Matcher.initForCall(scope, self);
+    }
+};
+
+/// The node document of `node` (`instance`) as Matcher.init reads it: the
+/// node itself for a Document, else its node document while it lives -
+/// Node.ownerDocument's answer (Node.zig liveOwnerDocument), read off the
+/// node's own link rather than through the generated getter.
+fn nodeDocumentOf(node: *NodeBase, instance: *runtime.Instance) ?*runtime.Instance {
+    if (node.node_type == DOCUMENT_NODE) return instance;
+    const document = node.documentInstance() orelse return null;
+    if (!node.documentIsLive()) return null;
+    return document;
+}
+
+/// A query's parsed selector: the one its document keeps for the text
+/// (dom.tree_ordered_map's QueryCaches.selectors: Blink's SelectorQueryCache,
 /// selector_query.cc SelectorQueryCache::Add - 256 per document, keyed by
 /// the text alone), or, when the document keeps none (none at all, or one
 /// whose teardown began), a parse of this call's own. Parse errors are DOM's
@@ -197,14 +242,14 @@ const Selectors = struct {
     kept: ?*const SelectorList = null,
     own: SelectorList = undefined,
 
-    fn get(document: ?*runtime.Instance, allocator: std.mem.Allocator, text: []const u8) Error!Selectors {
-        if (document) |doc| if (@import("tree_ordered_map.zig").selectorCache(doc)) |cache| {
-            const kept = cache.getOrParse(text) catch |err| return switch (err) {
+    fn get(caches: ?*tree_ordered_map.QueryCaches, allocator: std.mem.Allocator, text: []const u8) Error!Selectors {
+        if (caches) |kept_by| {
+            const kept = kept_by.selectors.getOrParse(text) catch |err| return switch (err) {
                 error.OutOfMemory => error.OutOfMemory,
                 else => error.SyntaxError,
             };
             return .{ .kept = kept };
-        };
+        }
         return .{ .own = try parse(allocator, text) };
     }
 
@@ -383,7 +428,6 @@ const IdPlan = struct {
 /// is done), false when the caller must walk (`IdPlan`).
 fn forEachById(matcher: *const Matcher, scope_node: *NodeBase, list: *const SelectorList, fast: FastPath, context: anytype, comptime take: anytype) error{OutOfMemory}!bool {
     const plan = IdPlan.of(list, matcher) orelse return false;
-    const tree_ordered_map = @import("tree_ordered_map.zig");
     const elements = tree_ordered_map.idElements(rootOf(scope_node), plan.id, plan.subject) orelse return false;
     if (elements.count == 0) return true;
     if (plan.subject) {
@@ -451,7 +495,6 @@ fn forEachByIndex(matcher: *const Matcher, scope_node: *NodeBase, list: *const S
         .nothing => return true,
         .some => {},
     }
-    const tree_ordered_map = @import("tree_ordered_map.zig");
     const index = tree_ordered_map.queryIndex(document) orelse return false;
     const candidates = plan.candidates(index, document_node, scope) orelse return false;
     const whole = scope_node == document_node;
@@ -1834,6 +1877,13 @@ const Matcher = struct {
     /// the element's tokens with the table's record of the name, and writes
     /// nothing to the selector (`hasClassToken`).
     class_ids: bool = false,
+    /// A DOM query (`initForCall`): `shadow_root` and `shadow_host` are not
+    /// looked for up front; a match finds the tree's shadow root when it
+    /// reaches it (`parentElement`, `treeShadow`).
+    lazy_shadow: bool = false,
+    /// Debug builds: the document's query counts (tree_ordered_map
+    /// QueryStats), for tests; nothing in a release build.
+    query_stats: if (debug_checks) ?*tree_ordered_map.QueryStats else void = if (debug_checks) null else {},
 
     fn init(scope: *NodeBase, scope_instance: *runtime.Instance) Matcher {
         const document: ?*runtime.Instance = if (scope.node_type == DOCUMENT_NODE)
@@ -1861,6 +1911,54 @@ const Matcher = struct {
         matcher.class_ids = true;
         return matcher;
     }
+
+    /// A DOM query call's matcher (DomCall): `initForQuery`'s, from what the
+    /// call read once, and with no walk to the root. CSS Scoping 3.1.1 puts
+    /// the featureless shadow host above a shadow tree's top-level elements,
+    /// so a matcher must know its tree's shadow root - `init` walks up to it
+    /// on every call (34 instructions from a leaf in closest-miss). A query
+    /// finds it only when a match reaches it: within one tree the only
+    /// ShadowRoot a match can reach is that tree's root, because every walk
+    /// the matcher makes stays in the scope's tree - closest()'s ancestors
+    /// and the combinators' parents stop at the root, :has()'s descendants
+    /// and the sibling combinators never cross into a shadow tree, and
+    /// :host() matches the host itself, a compound with no combinator
+    /// ([ruling match1-3]; tests/dom/match1_query_paths_test.zig). The
+    /// general paths keep `initForQuery`, the reference the fast paths are
+    /// held to.
+    fn initForCall(scope: *NodeBase, call: *const DomCall) Matcher {
+        const context = call.context;
+        var matcher = Matcher{
+            .scope = scope,
+            .document = call.document,
+            .html_document = if (context) |c| c.html_document else false,
+            .quirks = if (context) |c| c.quirks else false,
+            .class_ids = true,
+            .lazy_shadow = true,
+        };
+        if (debug_checks) if (call.caches()) |caches| {
+            matcher.query_stats = &caches.stats;
+        };
+        return matcher;
+    }
+
+    /// The shadow root of the tree being matched, and its host: known from
+    /// the start (`init`), or - for a DOM query (`lazy_shadow`) - found now
+    /// by the walk `initForCall` leaves out, on the rare paths that need
+    /// the root itself (:host:has()). Null outside a shadow tree.
+    fn treeShadow(self: *const Matcher) ?TreeShadow {
+        if (self.shadow_root) |root| return .{ .root = root, .host = self.shadow_host };
+        if (!self.lazy_shadow) return null;
+        if (debug_checks) if (self.query_stats) |stats| {
+            stats.root_walks += 1;
+        };
+        var root = self.scope;
+        while (root.parent_node) |parent| root = parent;
+        if (!isShadowRoot(root)) return null;
+        return .{ .root = root, .host = hostOf(root) };
+    }
+
+    const TreeShadow = struct { root: *NodeBase, host: ?*NodeBase };
 
     /// querySelector's candidates are the scope's descendants. A selector of
     /// one simple selector takes a fast path that answers exactly as the full
@@ -2027,6 +2125,12 @@ const Matcher = struct {
         if (self.shadow_root) |root| if (parent == root) {
             if (self.shadow_host) |host| return .{ .node = host, .featureless = true };
         };
+        // A DOM query's tree's shadow root, met here rather than looked for
+        // up front: the only ShadowRoot a match reaches is that tree's root
+        // (`initForCall`).
+        if (self.lazy_shadow and parent.node_type == DOCUMENT_FRAGMENT_NODE and isShadowRoot(parent)) {
+            if (hostOf(parent)) |host| return .{ .node = host, .featureless = true };
+        }
         // Cascade 6 3.5.4: a document that is a scoping root (an implicit
         // scope with no owner element) is above its document element, for
         // :scope alone (scope-implicit-constructed-document.html: `> html`
@@ -2104,9 +2208,9 @@ const Matcher = struct {
                     if (self.state_reads != null) recordHostHas(subject.node);
                     // Through the open HasCache, as matchesSimple's :has().
                     if (self.has_cache) |cache| {
-                        const root = self.shadow_root orelse break :blk false;
-                        if (self.shadow_host != subject.node) break :blk false;
-                        break :blk if (self.state_reads == null) self.matchesHasQueried(cache, subject.node, root, list) else self.matchesHasCached(cache, subject.node, root, list);
+                        const shadow = self.treeShadow() orelse break :blk false;
+                        if (shadow.host != subject.node) break :blk false;
+                        break :blk if (self.state_reads == null) self.matchesHasQueried(cache, subject.node, shadow.root, list) else self.matchesHasCached(cache, subject.node, shadow.root, list);
                     }
                     break :blk self.matchesHostHas(subject, list);
                 },
@@ -2131,12 +2235,12 @@ const Matcher = struct {
     /// The walk alone, with no HasCache open: the code it was before #622
     /// (GitHub #636), as matchesHas.
     fn matchesHostHas(self: *const Matcher, subject: Subject, list: *const SelectorList) bool {
-        const root = self.shadow_root orelse return false;
-        if (self.shadow_host != subject.node) return false;
+        const shadow = self.treeShadow() orelse return false;
+        if (shadow.host != subject.node) return false;
         var anchored = self.*;
         anchored.anchor = subject.node;
         anchored.anchor_featureless = true;
-        return anchored.shadowRelativeMatches(root, list);
+        return anchored.shadowRelativeMatches(shadow.root, list);
     }
 
     /// matchesHostHas's walk of the shadow tree `root` of `host`, its
