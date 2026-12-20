@@ -175,9 +175,16 @@ pub fn create(requested: Creation) !*runtime.Instance {
 /// (createHTMLElementWithNameValidation, Document.cpp); Gecko lowercases
 /// only a name that is not lowercase already (Document::CreateElement).
 pub fn knownHtmlTag(local_name: []const u8) ?core.element_interface.ElementInterface {
+    // Every HTML element name is ASCII lower alphas and digits (h1-h6): a
+    // name with any other byte - an upper alpha, a hyphen - is none, and is
+    // refused with no table lookup (a custom element name's lookup was 0.3 k
+    // of createElement('x-y'): the table's miss, then forLocalName's step 6).
+    if (local_name.len == 0) return null;
+    for (local_name) |c| {
+        if (!std.ascii.isLower(c) and !std.ascii.isDigit(c)) return null;
+    }
     const which = core.element_interface.forLocalName(local_name);
     if (which == .HTMLUnknownElement) return null;
-    if (std.mem.indexOfScalar(u8, local_name, '-') != null) return null;
     return which;
 }
 
