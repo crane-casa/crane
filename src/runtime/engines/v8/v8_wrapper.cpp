@@ -26161,14 +26161,54 @@ int v8_Context_SetGlobalPrivate(Global<Context>* context, const char* key, int k
     return proxy->SetPrivate(ctx, Private::ForApi(isolate, name), target).FromMaybe(false) ? 1 : -1;
 }
 
-/// Keep `wrapper`'s own named shadow `name` (ASCII: a name of the Document's
-/// prototype chain) as the document's supported property names say:
+/// `name`, WTF-8 (a DOMString's bytes: a lone surrogate in its three-byte
+/// form), as an internalized V8 string: well-formed UTF-8 decoded by V8, a
+/// surrogate code point decoded here to its UTF-16 code unit, as
+/// conversions.newStringFromWtf8 makes a value. Empty on failure.
+static MaybeLocal<String> NewKeyFromWtf8(Isolate* isolate, const char* name, int name_len) {
+    const unsigned char* bytes = reinterpret_cast<const unsigned char*>(name);
+    bool surrogate = false;
+    for (int i = 0; i + 1 < name_len; i++) {
+        if (bytes[i] == 0xED && bytes[i + 1] >= 0xA0 && bytes[i + 1] <= 0xBF) {
+            surrogate = true;
+            break;
+        }
+    }
+    if (!surrogate) return String::NewFromUtf8(isolate, name, NewStringType::kInternalized, name_len);
+    std::vector<uint16_t> units;
+    units.reserve(name_len);
+    int i = 0;
+    while (i < name_len) {
+        uint32_t c = bytes[i];
+        int extra = c < 0x80 ? 0 : c < 0xE0 ? 1 : c < 0xF0 ? 2 : 3;
+        if (extra == 1) c &= 0x1F; else if (extra == 2) c &= 0x0F; else if (extra == 3) c &= 0x07;
+        for (int k = 1; k <= extra; k++) {
+            if (i + k >= name_len) return MaybeLocal<String>();
+            c = (c << 6) | (bytes[i + k] & 0x3F);
+        }
+        i += extra + 1;
+        if (c >= 0x10000) {
+            c -= 0x10000;
+            units.push_back(static_cast<uint16_t>(0xD800 + (c >> 10)));
+            units.push_back(static_cast<uint16_t>(0xDC00 + (c & 0x3FF)));
+        } else {
+            units.push_back(static_cast<uint16_t>(c));
+        }
+    }
+    return String::NewFromTwoByte(isolate, units.data(), NewStringType::kInternalized, static_cast<int>(units.size()));
+}
+
+/// Keep `wrapper`'s own named shadow `name` (WTF-8: any supported property
+/// name of the document, an array index as an element - lane quick1, GitHub
+/// #654; until then only a name of the Document's prototype chain) as the
+/// document's supported property names say:
 /// `present`, an own native data property whose getter is `getter` and whose
 /// setter is DocumentNamedShadowSetter, unless the wrapper already has an own
 /// property of that name - its shadow, or a property script made, which the
 /// named property visibility algorithm lets hide the named property (WebIDL
-/// 3.9.7 step 2); not `present`, that shadow deleted - and nothing else: a
-/// data property or an accessor script defined in its place stays. Its
+/// 3.9.7 step 2); not `present`, the own accessor property of that name
+/// deleted - the shadow, or an accessor script defined - and nothing else: a
+/// data property script made in its place stays. Its
 /// attributes: enumerable and configurable (HTML 3.1.7, WebIDL 3.9.1 step
 /// 2.1.7-8), and writable, so that DocumentNamedShadowSetter runs (a stated
 /// deviation: WebIDL's descriptor says writable false). 1: changed, 0:
@@ -26185,7 +26225,7 @@ int v8_Object_SyncNamedShadow(Global<Object>* wrapper, const char* name, int nam
     Context::Scope context_scope(ctx);
     TryCatch try_catch(isolate);
     Local<String> key;
-    if (!String::NewFromUtf8(isolate, name, NewStringType::kInternalized, name_len).ToLocal(&key)) return -1;
+    if (!NewKeyFromWtf8(isolate, name, name_len).ToLocal(&key)) return -1;
     bool has_own = false;
     if (!obj->HasRealNamedProperty(ctx, key).To(&has_own)) return -1;
     if (present) {
@@ -26194,19 +26234,21 @@ int v8_Object_SyncNamedShadow(Global<Object>* wrapper, const char* name, int nam
         return 1;
     }
     if (!has_own) return 0;
+    // An own accessor property: the shadow - or an accessor script defined
+    // on the document (a getter/setter pair), which goes with it, as every
+    // own property of the name goes in Blink's LocalWindowProxy::
+    // NamedItemRemoved (docs/deviations.md D5, [ruling quick1-12]). A data
+    // property script made stays. Until lane quick1 the two were told apart
+    // through the property's descriptor, which ran the shadow's getter and
+    // made an object for every named element removed (GitHub #654: about
+    // 2,000 instructions a removal). A non-configurable accessor script
+    // defined is not deleted (Delete answers false), and stays.
     bool callback = false;
     if (!obj->HasRealNamedCallbackProperty(ctx, key).To(&callback)) return -1;
     if (!callback) return 0;
-    // A native data property describes itself as a data property; an
-    // accessor script defined has a getter.
-    Local<Value> desc;
-    if (!obj->GetOwnPropertyDescriptor(ctx, key).ToLocal(&desc) || !desc->IsObject()) return -1;
-    bool scripts = true;
-    if (!desc.As<Object>()->HasOwnProperty(ctx, String::NewFromUtf8Literal(isolate, "get")).To(&scripts)) return -1;
-    if (scripts) return 0;
     bool deleted = false;
-    if (!obj->Delete(ctx, key).To(&deleted) || !deleted) return -1;
-    return 1;
+    if (!obj->Delete(ctx, key).To(&deleted)) return -1;
+    return deleted ? 1 : 0;
 }
 
 /// A Document named shadow's getter, for a name the document no longer
