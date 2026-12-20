@@ -28,6 +28,8 @@
 //!       every other run
 //!   perf_bench cost [--default=<dir>] [--memory=<dir>] [--pressure=<dir>] [--bar=<ratio>]
 //!                  [--second=<dir>] [--judge=instructions|all]
+//!                  [--fences=<tests/perf/fences.tsv>] [--load=<n> | --regime=quiet|loaded]
+//!                  [--suite-bar=1.015]
 //!       a lane's cost pair (crane against crane_base) read against the 3%
 //!       bar: time, CPU and instructions from the default pass's journals,
 //!       memory judged on the memory pass alone (the default pass's memory
@@ -37,6 +39,14 @@
 //!       docs/performance.md, "A lane's cost pair"). With --memory and no
 //!       --default, memory alone is judged. Exit 1 when a row is over the bar
 //!       and not cleared
+//!   perf_bench fences update --store=<tests/perf/fences.tsv> [--skip-taken] <window out>...
+//!   perf_bench fences seed --store=<file> --replay=<tripwire-replay.tsv.gz>
+//!       the speed tripwire's per-row history (fences.zig, GitHub #692):
+//!       each Linux window's real-pair rows whose work did not change give
+//!       |cycles - 1| and |wall - 1| to their row, in the regime its default
+//!       pass's load gives; a window the store has is refused (or, with
+//!       --skip-taken, skipped); the same inputs write the same bytes. seed
+//!       makes the store from the replay fixture's windows
 //!   perf_bench window --tip=<console dir> --tip-commit=<sha>
 //!                  (--base=<console dir> --base-commit=<sha> | --alone)
 //!                  --out=<dir> [--out-exists=refuse|move-aside]
@@ -148,6 +158,7 @@ pub const card = @import("card.zig");
 pub const chart = @import("chart.zig");
 pub const cost = @import("cost.zig");
 pub const fences = @import("fences.zig");
+pub const tripwire = @import("tripwire.zig");
 pub const window = @import("window.zig");
 pub const load = @import("load.zig");
 pub const daily = @import("daily.zig");
@@ -367,6 +378,8 @@ pub fn main(init: std.process.Init) !void {
         try runShadow(arena, io, &args);
     } else if (std.mem.eql(u8, cmd, "cost")) {
         try writeCost(arena, io, &args);
+    } else if (std.mem.eql(u8, cmd, "fences")) {
+        try runFences(arena, io, &args);
     } else if (std.mem.eql(u8, cmd, "daily-report")) {
         const read = struct {
             fn f(a: Allocator, i: Io, path: []const u8) []const u8 {
@@ -857,6 +870,106 @@ fn costPass(arena: Allocator, io: Io, dir: []const u8) !cost.Pass {
     };
 }
 
+/// `perf_bench fences`: the speed tripwire's store (fences.zig).
+fn runFences(arena: Allocator, io: Io, args: *const Args) !void {
+    const verb = if (args.positional.items.len > 0) args.positional.items[0] else fail("fences: seed or update", .{});
+    const store_path = args.need("store");
+    var store: fences.Store = .{};
+    if (std.mem.eql(u8, verb, "seed")) {
+        const path = args.need("replay");
+        const raw = Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(64 << 20)) catch |err| fail("{s}: {t}", .{ path, err });
+        const text = if (std.mem.endsWith(u8, path, ".gz")) blk: {
+            var in: Io.Reader = .fixed(raw);
+            var out: Io.Writer.Allocating = .init(arena);
+            var d: std.compress.flate.Decompress = .init(&in, .gzip, &.{});
+            _ = d.reader.streamRemaining(&out.writer) catch |err| fail("{s}: {t}", .{ path, err });
+            break :blk out.written();
+        } else raw;
+        const wins = fences.parseReplay(arena, text) catch |err| fail("{s}: not a replay ({t})", .{ path, err });
+        store = try fences.seedFromReplay(arena, wins);
+    } else if (std.mem.eql(u8, verb, "update")) {
+        const existing = Io.Dir.cwd().readFileAlloc(io, store_path, arena, .limited(16 << 20)) catch |err| fail("{s}: {t}", .{ store_path, err });
+        store = fences.parse(arena, existing) catch |err| fail("{s}: not a fence store ({t})", .{ store_path, err });
+        const skip_taken = args.get("skip-taken") != null;
+        const dirs = args.positional.items[1..];
+        if (dirs.len == 0) fail("fences update: name one or more window directories", .{});
+        const Win = struct { dir: []const u8, end: []const u8, samples: fences.WindowSamples };
+        var wins: std.ArrayList(Win) = .empty;
+        for (dirs) |dir| {
+            const window_text = readIn(arena, io, dir, "WINDOW") orelse fail("{s}: no WINDOW - not a window's out", .{dir});
+            const facts = fences.windowFacts(window_text);
+            if (!std.mem.eql(u8, facts.os, "linux")) fail("{s}: os={s}: the fences are Linux windows' (a Mac's cycles are another host's)", .{ dir, facts.os });
+            const log = readIn(arena, io, dir, "window.log") orelse "";
+            const load_avg = fences.defaultLoadOf(log) orelse fail("{s}/window.log: no default pass's load - its regime is unknown", .{dir});
+            const default_dir = try std.fs.path.join(arena, &.{ dir, "default" });
+            const files = try journalFiles(arena, io, default_dir);
+            const id = fences.windowId(files);
+            const pass = try costPass(arena, io, default_dir);
+            const stats_rows = try cost.tripwireStats(arena, &pass, .{});
+            try wins.append(arena, .{ .dir = dir, .end = (try fences.endStampOf(arena, log)) orelse "", .samples = .{
+                .id = try arena.dupe(u8, &id),
+                .regime = .ofLoad(load_avg),
+                .samples = if (facts.samePair()) &.{} else try fences.samplesOf(arena, stats_rows),
+            } });
+        }
+        // Oldest first, whatever order they were named in: the same inputs
+        // write the same bytes.
+        std.mem.sort(Win, wins.items, {}, struct {
+            fn lt(_: void, x: Win, y: Win) bool {
+                const o = std.mem.order(u8, x.end, y.end);
+                if (o != .eq) return o == .lt;
+                return std.mem.lessThan(u8, x.samples.id, y.samples.id);
+            }
+        }.lt);
+        for (wins.items) |w| {
+            fences.update(arena, &store, w.samples) catch |err| switch (err) {
+                error.AlreadyTaken => if (skip_taken) {
+                    std.debug.print("perf_bench fences: {s}: window {s} taken in already - skipped\n", .{ w.dir, w.samples.id });
+                    continue;
+                } else fail("{s}: window {s} is in the store already: nothing written (--skip-taken skips such windows)", .{ w.dir, w.samples.id }),
+                error.OutOfMemory => return err,
+            };
+            std.debug.print("perf_bench fences: {s}: window {s}, {t}, {d} samples\n", .{ w.dir, w.samples.id, w.samples.regime, w.samples.samples.len });
+        }
+    } else fail("fences: {s}: seed or update", .{verb});
+    var out: Io.Writer.Allocating = .init(arena);
+    try fences.write(&out.writer, arena, &store);
+    // Written whole, then moved into place.
+    const tmp_path = try std.fmt.allocPrint(arena, "{s}.tmp", .{store_path});
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = tmp_path, .data = out.written() });
+    try Io.Dir.cwd().rename(tmp_path, Io.Dir.cwd(), store_path, io);
+    std.debug.print("perf_bench fences: {s}: {d} windows, {d} keys\n", .{ store_path, store.windows.items.len, store.lines.items.len });
+}
+
+/// `name` in `dir`, whole; null when it cannot be read.
+fn readIn(arena: Allocator, io: Io, dir: []const u8, name: []const u8) ?[]const u8 {
+    const path = std.fs.path.join(arena, &.{ dir, name }) catch return null;
+    return Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(64 << 20)) catch null;
+}
+
+/// Every journal.jsonl below `dir_path`, its path relative to it and its
+/// bytes (a window's id, fences.windowId).
+fn journalFiles(arena: Allocator, io: Io, dir_path: []const u8) ![]fences.JournalFile {
+    var dir = Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true }) catch |err| fail("{s}: {t}", .{ dir_path, err });
+    defer dir.close(io);
+    var walker = try dir.walk(arena);
+    defer walker.deinit();
+    var out: std.ArrayList(fences.JournalFile) = .empty;
+    while (try walker.next(io)) |e| {
+        if (e.kind != .file or !std.mem.eql(u8, e.basename, "journal.jsonl")) continue;
+        const path = try arena.dupe(u8, e.path);
+        try out.append(arena, .{ .path = path, .bytes = try dir.readFileAlloc(io, path, arena, .limited(1 << 30)) });
+    }
+    return out.items;
+}
+
+/// Whether any row of `pass` has cycles on both sides (the speed tripwire's
+/// figure: Linux counts them, and macOS).
+fn passHasCycles(pass: *const cost.Pass) bool {
+    for (pass.rows) |*r| if (r.tip.of(.cycles).len > 0 and r.base.of(.cycles).len > 0) return true;
+    return false;
+}
+
 fn writeCost(arena: Allocator, io: Io, args: *const Args) !void {
     // --memory alone (a window run with --steps=M,C): the memory pass is
     // judged by the rule, and time and instructions are not (cost.Options
@@ -880,8 +993,30 @@ fn writeCost(arena: Allocator, io: Io, args: *const Args) !void {
     }
     const bar = if (args.get("bar")) |text| std.fmt.parseFloat(f64, text) catch fail("--bar={s} is not a ratio", .{text}) else cost.default_bar;
     if (!(bar > 1)) fail("--bar={d} is not above 1: the bar is the tip's figure over the base's", .{bar});
+    // The speed tripwire (GitHub #692): read on a default pass with cycles.
+    // Its regime from --regime, or from the load the window's default pass
+    // read (--load: quiet under 3); beside the builds where neither is given
+    // (the wider bars). Its fences from --fences (tests/perf/fences.tsv);
+    // none given: every work-unchanged row at the cap.
+    var store: fences.Store = .{};
+    var trip: ?cost.TripwireOptions = null;
+    if (!memory_only and passHasCycles(&default)) {
+        const load_avg: ?f64 = if (args.get("load")) |text| std.fmt.parseFloat(f64, text) catch fail("--load={s} is not a number", .{text}) else null;
+        const regime: fences.Regime = if (args.get("regime")) |text|
+            (std.meta.stringToEnum(fences.Regime, text) orelse fail("--regime={s}: quiet or loaded", .{text}))
+        else if (load_avg) |l| fences.Regime.ofLoad(l) else .loaded;
+        if (args.get("fences")) |path| store = fences.parse(arena, Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(16 << 20)) catch |err| fail("--fences={s}: {t}", .{ path, err })) catch |err| fail("--fences={s}: not a fence store ({t})", .{ path, err });
+        trip = .{
+            .regime = regime,
+            .load = load_avg,
+            .store = &store,
+            .store_name = args.get("fences") orelse "",
+            .suite_bar = if (args.get("suite-bar")) |text| std.fmt.parseFloat(f64, text) catch fail("--suite-bar={s} is not a ratio", .{text}) else tripwire.suite_bar_job,
+        };
+    }
     var out: Io.Writer.Allocating = .init(arena);
     const summary = try cost.write(&out.writer, arena, &default, if (memory) |*p| p else null, .{
+        .tripwire = trip,
         .bar = bar,
         .default_name = default_dir,
         .memory_name = args.get("memory") orelse "",
@@ -1109,6 +1244,7 @@ test {
     _ = chart;
     _ = cost;
     _ = fences;
+    _ = tripwire;
     _ = window;
     _ = load;
     _ = daily;

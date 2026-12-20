@@ -89,6 +89,8 @@ const Io = std.Io;
 const journal = @import("journal.zig");
 const stats = @import("stats.zig");
 const report = @import("report.zig");
+const tripwire = @import("tripwire.zig");
+const fences = @import("fences.zig");
 
 const W = *Io.Writer;
 
@@ -100,16 +102,21 @@ pub const default_bar = 1.03;
 pub const share_chance = 0.05;
 
 pub const Measure = enum {
+    /// The median sample: the wall time a row's operations took.
     time,
     cpu,
     instructions,
+    /// The CPU cycles the process set ran between the marks (GitHub #692:
+    /// the speed tripwire's figure beside the wall time; never judged by the
+    /// bar).
+    cycles,
     steady,
     peak,
     collected,
 
     pub fn isMemory(m: Measure) bool {
         return switch (m) {
-            .time, .cpu, .instructions => false,
+            .time, .cpu, .instructions, .cycles => false,
             .steady, .peak, .collected => true,
         };
     }
@@ -401,6 +408,7 @@ pub fn figureOf(gpa: Allocator, r: journal.Record, m: Measure) Allocator.Error!?
         .time => return try stats.median(gpa, r.wall_ms),
         .cpu => return r.cpu_ms,
         .instructions => return if (r.instructions) |v| f64Of(v) else null,
+        .cycles => return if (r.cycles) |v| f64Of(v) else null,
         .steady => {
             if (std.mem.eql(u8, r.workload, "memory.page-growth")) {
                 if (r.series.len < 4) return null;
@@ -664,6 +672,21 @@ pub const Options = struct {
     /// verdict; instructions are judged by the same rule, levels and second
     /// read included.
     judge_time: bool = true,
+    /// The speed tripwire (GitHub #692, tripwire.zig): read on the default
+    /// pass's rows the instruction gate passes. Null: not read (a pass with
+    /// no cycles, a memory pass alone).
+    tripwire: ?TripwireOptions = null,
+};
+
+pub const TripwireOptions = struct {
+    regime: tripwire.Regime,
+    /// The load that chose the regime, where one was given (`--load`).
+    load: ?f64 = null,
+    /// The fences (tests/perf/fences.tsv); an empty store reads every
+    /// work-unchanged row at the cap.
+    store: *const fences.Store,
+    store_name: []const u8 = "",
+    suite_bar: f64 = tripwire.suite_bar_job,
 };
 
 /// A memory-pass figure over the bar that rule (a) does not clear: what
@@ -993,6 +1016,118 @@ pub fn secondOf(gpa: Allocator, options: Options, row: *const Row, m: Measure, r
     return if (speedVerdictOf(sr, options.bar) == .over) .{ .confirmed = sr } else .{ .cleared = sr };
 }
 
+/// The speed tripwire's figures of each headline row of the default pass
+/// (GitHub #692, tripwire.zig): the medians' ratios of instructions, cycles
+/// and wall time, U of cycles and of wall time, the base's median sample,
+/// and whether the instruction gate passed the row - not over the bar by
+/// the default pass's rule, or cleared by the second read.
+pub fn tripwireStats(arena: Allocator, pass: *const Pass, options: Options) Allocator.Error![]const tripwire.RowStats {
+    var out: std.ArrayList(tripwire.RowStats) = .empty;
+    for (pass.rows) |*row| {
+        if (!report.inHeadline(row.workload)) continue;
+        const instr = try reading(arena, row, .instructions);
+        const gate_passed = if (instr) |r| blk: {
+            if (speedVerdictOf(r, options.bar) != .over) break :blk true;
+            const second = try secondOf(arena, options, row, .instructions, r);
+            break :blk second != null and second.? == .cleared;
+        } else true;
+        const ratioOf = struct {
+            fn f(gpa: Allocator, tip: []const f64, base: []const f64) Allocator.Error!?f64 {
+                const t = (try stats.median(gpa, tip)) orelse return null;
+                const b = (try stats.median(gpa, base)) orelse return null;
+                if (!(t > 0) or !(b > 0)) return null;
+                return t / b;
+            }
+        }.f;
+        const tc = row.tip.of(.cycles);
+        const bc = row.base.of(.cycles);
+        const tt = row.tip.of(.time);
+        const bt = row.base.of(.time);
+        try out.append(arena, .{
+            .workload = row.workload,
+            .page = row.page,
+            .n_tip = row.tip.of(.instructions).len,
+            .n_base = row.base.of(.instructions).len,
+            .instructions = if (instr) |r| r.ratio else null,
+            .cycles = try ratioOf(arena, tc, bc),
+            .wall = try ratioOf(arena, tt, bt),
+            .u_cycles = tripwire.mannWhitney(tc, bc),
+            .u_wall = tripwire.mannWhitney(tt, bt),
+            .base_wall_ms = try stats.median(arena, bt),
+            .gate_passed = gate_passed,
+        });
+    }
+    return out.items;
+}
+
+/// One trip's line under SPEED TRIPWIRE.
+fn writeTrip(w: W, s: tripwire.RowStats, t: tripwire.Trip) !void {
+    try w.print("  TRIPPED  {s}  {t} {d:.3} over {d:.3} (", .{ s.workload, t.figure, t.ratio, t.threshold });
+    switch (t.tier) {
+        .moved => if (t.figure == .cycles)
+            try w.print("code moved: instructions {d:.3}, the fixed bar", .{s.instructions.?})
+        else
+            try w.print("code moved: instructions {d:.3}; wall reads its fence", .{s.instructions.?}),
+        .fence => try w.print("work unchanged: instructions {d:.3}, the row's fence", .{s.instructions.?}),
+    }
+    if (t.figure == .wall or t.tier == .fence) {
+        if (t.samples >= fences.min_samples) try w.print(" from {d} samples", .{t.samples}) else try w.print(" - the cap: {d} samples, under {d}", .{ t.samples, fences.min_samples });
+    }
+    try w.print("; U {d}/{d}", .{ t.u.value(), t.u.pairs });
+    if (t.figure == .wall) try w.print("; base sample {d:.3} ms", .{s.base_wall_ms.?});
+    try w.print(")  {s}\n", .{s.page});
+}
+
+/// The SPEED TRIPWIRE section and its TRIPWIRE line (GitHub #692).
+fn writeTripwire(w: W, arena: Allocator, default: *const Pass, options: Options, t: TripwireOptions, summary: *Summary) !void {
+    const regime_text: []const u8 = switch (t.regime) {
+        .quiet => "a quiet host",
+        .loaded => "beside the builds",
+    };
+    try w.print("SPEED TRIPWIRE (GitHub #692: cycles and wall time on the rows the instruction gate passes - a trip fails nothing, it names the pages a drained window confirms; {s}", .{regime_text});
+    if (t.load) |l| try w.print(", load {d:.2}", .{l});
+    try w.print("; code moved (instructions changed more than {d:.0}%): cycles over {d:.3}; work unchanged: cycles over the row's fence, Q3 + 3 IQR of its history held between {d:.3} and {d:.3}; wall time where the base sample is {d:.1} ms or more, over its own fence; each with U at most 1/7 of the launch pairs; the suite: the {d:.0}%-trimmed cycles geomean over {d:.3}; fences: {s})\n", .{
+        tripwire.code_moved * 100, 1 + tripwire.movedBar(t.regime), 1 + fences.floorOf(t.regime), 1 + fences.capOf(t.regime),
+        tripwire.wall_min_base_ms, tripwire.suite_trim * 100,       t.suite_bar,                  if (t.store_name.len > 0) t.store_name else "none - every work-unchanged row at the cap",
+    });
+    const rows = try tripwireStats(arena, default, options);
+    const res = try tripwire.judge(arena, rows, t.regime, t.store, t.suite_bar);
+    var skipped: [@typeInfo(tripwire.Skip).@"enum".field_names.len]usize = @splat(0);
+    var read: usize = 0;
+    for (rows, res.verdicts) |s, v| switch (v) {
+        .skipped => |why| skipped[@backingInt(why)] += 1,
+        .within => read += 1,
+        .tripped => |tr| {
+            read += 1;
+            if (tr.cycles) |c| try writeTrip(w, s, c);
+            if (tr.wall) |x| try writeTrip(w, s, x);
+        },
+    };
+    if (res.trippedRows() == 0) try w.writeAll("  no row tripped\n");
+    if (res.suite.read()) {
+        try w.print("  suite: the trimmed cycles geomean {d:.4} over {d} rows: {s} {d:.3}\n", .{ res.suite.geomean.?, res.suite.rows, if (res.suite.tripped) "TRIPPED, over" else "within", t.suite_bar });
+    } else try w.print("  suite: not read - {d} rows with cycles, a suite needs {d}\n", .{ res.suite.rows, tripwire.suite_min_rows });
+    try w.print("  rows read: {d}; not read: {d} over the instruction gate, {d} under {d} launches a side, {d} without instructions, {d} without cycles\n", .{
+        read, skipped[@backingInt(tripwire.Skip.gate_failed)], skipped[@backingInt(tripwire.Skip.few_launches)], tripwire.min_launches, skipped[@backingInt(tripwire.Skip.no_instructions)], skipped[@backingInt(tripwire.Skip.no_cycles)],
+    });
+    summary.tripwire_read = true;
+    summary.tripwire_rows = res.trippedRows();
+    summary.tripwire_suite = res.suite.tripped;
+    summary.tripwire_pages = res.pages;
+}
+
+/// The TRIPWIRE line: what the confirm window is asked for, or none.
+fn writeTripwireLine(w: W, arena: Allocator, summary: Summary) !void {
+    if (!summary.tripwire_read) return;
+    if (summary.tripwire_rows == 0 and !summary.tripwire_suite) return w.writeAll("TRIPWIRE: none - no row tripped, and the suite within\n");
+    var only: std.ArrayList(u8) = .empty;
+    for (summary.tripwire_pages, 0..) |p, i| {
+        if (i > 0) try only.append(arena, ',');
+        try only.appendSlice(arena, p);
+    }
+    try w.print("TRIPWIRE: TRIPPED - {d} rows{s} on {d} pages: confirm them in a drained window (perf_bench window --verdict=confirm --only={s})\n", .{ summary.tripwire_rows, if (summary.tripwire_suite) " and the suite" else "", summary.tripwire_pages.len, only.items });
+}
+
 /// What the cost command decided, beside its text.
 pub const Summary = struct {
     /// Time and instruction rows over the bar (`speedVerdictOf`).
@@ -1023,6 +1158,13 @@ pub const Summary = struct {
     default_pass_above: usize = 0,
     /// Whether a memory pass was read: without one, memory is not judged.
     memory_judged: bool = false,
+    /// The speed tripwire (GitHub #692): rows tripped, whether the suite
+    /// tripped, and the pages to confirm. A trip fails nothing here: it is
+    /// confirmed in a drained window.
+    tripwire_read: bool = false,
+    tripwire_rows: usize = 0,
+    tripwire_suite: bool = false,
+    tripwire_pages: []const []const u8 = &.{},
 
     /// Whether the pair is over the bar: a time or instruction row, or a
     /// memory figure the rule does not clear.
@@ -1036,7 +1178,7 @@ const mb = 1024.0 * 1024.0;
 fn writeUnit(w: W, m: Measure, v: f64) !void {
     switch (m) {
         .time, .cpu => try w.print("{d:.3} ms", .{v}),
-        .instructions => try w.print("{d:.1} M", .{v / 1e6}),
+        .instructions, .cycles => try w.print("{d:.1} M", .{v / 1e6}),
         .steady, .peak, .collected => try w.print("{d:.1} MB", .{v / mb}),
     }
 }
@@ -1048,7 +1190,7 @@ fn writeLaunches(w: W, gpa: Allocator, m: Measure, label: []const u8, values: []
     try w.print("      {s}", .{label});
     for (sorted) |v| switch (m) {
         .time, .cpu => try w.print(" {d:.3}", .{v}),
-        .instructions => try w.print(" {d:.1}", .{v / 1e6}),
+        .instructions, .cycles => try w.print(" {d:.1}", .{v / 1e6}),
         .steady, .peak, .collected => try w.print(" {d:.1}", .{v / mb}),
     };
     try w.writeByte('\n');
@@ -1059,7 +1201,7 @@ fn writeLaunches(w: W, gpa: Allocator, m: Measure, label: []const u8, values: []
 fn writeLevelNumber(w: W, m: Measure, v: u64) !void {
     switch (m) {
         .time, .cpu => try w.print("{d:.3}", .{f64Of(v) / levelUnits(m)}),
-        .instructions => try w.print("{d:.1}", .{f64Of(v) / 1e6}),
+        .instructions, .cycles => try w.print("{d:.1}", .{f64Of(v) / 1e6}),
         .steady, .peak, .collected => try w.print("{d:.1}", .{f64Of(v) / mb}),
     }
 }
@@ -1067,7 +1209,7 @@ fn writeLevelNumber(w: W, m: Measure, v: u64) !void {
 fn levelUnit(m: Measure) []const u8 {
     return switch (m) {
         .time, .cpu => "ms",
-        .instructions => "M",
+        .instructions, .cycles => "M",
         .steady, .peak, .collected => "MB",
     };
 }
@@ -1390,7 +1532,7 @@ pub fn write(w: W, gpa: Allocator, default: *const Pass, memory: ?*const Pass, o
     try w.writeAll("GEOMETRIC MEANS (tip / base, over the headline's workloads)\n  default pass:");
     if (options.memory_only) {
         try w.writeAll(" none");
-    } else inline for (.{ Measure.time, Measure.cpu, Measure.instructions, Measure.steady, Measure.peak }) |m| {
+    } else inline for (.{ Measure.time, Measure.cpu, Measure.instructions, Measure.cycles, Measure.steady, Measure.peak }) |m| {
         const g = try mean(gpa, default, m);
         if (g.ratio) |r| try w.print(" {s} {d:.4} (n={d})", .{ @tagName(m), r, g.n }) else try w.print(" {s} not measured", .{@tagName(m)});
     }
@@ -1498,6 +1640,10 @@ pub fn write(w: W, gpa: Allocator, default: *const Pass, memory: ?*const Pass, o
         if (!any) try w.writeAll("  none\n");
     }
 
+    // The speed tripwire (GitHub #692): on the default pass, beside the
+    // gate.
+    if (options.tripwire) |t| if (!options.memory_only) try writeTripwire(w, gpa, default, options, t, &summary);
+
     // Memory by the rule: the memory pass's medians, steady and peak; a
     // figure above the bar with the two readings that may clear it.
     try w.writeAll("MEMORY ABOVE THE BAR ON STEADY OR PEAK (the memory pass: the medians of all its launches), AND THE RULE'S VERDICT\n");
@@ -1570,7 +1716,7 @@ pub fn write(w: W, gpa: Allocator, default: *const Pass, memory: ?*const Pass, o
 
     // Every row.
     try w.print("ALL ROWS (tip / base; ! = above the bar, c = above the bar and cleared by the rule (a time or instruction figure level against level; a memory-pass figure by (a) or (b)), i = a default-pass memory figure above the bar: for information, * = the two sides' launches apart, L = two levels{s})\n", .{if (options.second != null) ", s = a time or instruction figure over the bar in the default pass and cleared by the second read" else ""});
-    try w.print("  {s:<34} {s:>9} {s:>9} {s:>9} {s:>9}", .{ "default pass, then | memory pass", "time", "instr", "steady", "peak" });
+    try w.print("  {s:<34} {s:>9} {s:>9} {s:>9} {s:>9} {s:>9}", .{ "default pass, then | memory pass", "time", "instr", "steady", "peak", "cycles" });
     if (memory != null) try w.print(" | {s:>9} {s:>9} {s:>9}", .{ "steady", "peak", "collected" });
     try w.writeByte('\n');
     for (default.rows) |*row| {
@@ -1592,6 +1738,9 @@ pub fn write(w: W, gpa: Allocator, default: *const Pass, memory: ?*const Pass, o
                 if (r) |x| speed_levels[mi] = x.levels;
             }
         }
+        // The cycles (GitHub #692): the speed tripwire's figure, never the
+        // bar's.
+        try writeCell(w, if (options.memory_only) null else try reading(gpa, row, .cycles), bar, .information);
         var row_levels: [3]?Joint.Levels = .{ null, null, null };
         if (memory) |p| {
             try w.writeAll(" |");
@@ -1656,6 +1805,7 @@ pub fn write(w: W, gpa: Allocator, default: *const Pass, memory: ?*const Pass, o
         ""
     else
         " on time and instructions; MEMORY NOT JUDGED (no memory pass)";
+    try writeTripwireLine(w, gpa, summary);
     try w.print("VERDICT: {s}{s}\n", .{ if (summary.failed()) "OVER THE BAR" else "within the bar", judged_text });
     return summary;
 }

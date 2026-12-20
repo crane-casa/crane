@@ -812,6 +812,16 @@ const Window = struct {
     shared: bool = false,
     /// The suite, for an adaptive pass's extension (`selectedWorkloads`).
     suite: suite_mod.Suite = .{ .format = "", .pages = &.{} },
+    /// The most load the default pass's parts read at their starts and ends
+    /// (GitHub #692): the speed tripwire's regime, quiet under 3.
+    default_load: ?f64 = null,
+
+    /// Notes a load the default pass read.
+    fn noteDefaultLoad(w: *Window, kind: PassKind) void {
+        if (kind != .default) return;
+        const l = loadNow() orelse return;
+        w.default_load = if (w.default_load) |d| @max(d, l) else l;
+    }
 
     fn nowS(w: *const Window) i64 {
         return @intCast(@divFloor(Io.Clock.real.now(w.io).nanoseconds, std.time.ns_per_s));
@@ -1000,6 +1010,7 @@ const Window = struct {
             .pressure => "pressure",
         };
         const part = if (first_run > 0) try std.fmt.allocPrint(arena, " (runs {d}-{d})", .{ first_run + 1, end_run }) else "";
+        w.noteDefaultLoad(kind);
         w.say("-- {t} {s} pass{s} START {s}: {d} runs x {d} workloads x {d} consoles{s}, load {s}", .{ step, label, part, w.when(false), runs, workloads.len, sides.len, switch (kind) {
             .default => "",
             .memory => try std.fmt.allocPrint(arena, ", {s} on every side, --collected", .{TimingOs.host().memoryEnvText()}),
@@ -1018,6 +1029,7 @@ const Window = struct {
         const count = try countRecordsFrom(arena, records, workloads, first_run, end_run, sides);
         var line: Io.Writer.Allocating = .init(arena);
         try writeCount(&line.writer, count, runs, workloads.len, sides.len);
+        w.noteDefaultLoad(kind);
         w.say("-- {t} END {s} rc={d}: {s}, load {s}", .{ step, w.when(false), rc, line.written(), w.loadText() });
         if (rc != 0) {
             // perf_bench run's own last word (its STOPPED line).
@@ -1319,10 +1331,11 @@ pub fn run(gpa: Allocator, arena: Allocator, io: Io, opts: Options, s: suite_mod
                         }
                     }
                 }
-                const args = (try costArgsFor(arena, opts.out, have_default, have_memory, have_pressure, have_second, opts.verdict)) orelse {
+                const plain_args = (try costArgsFor(arena, opts.out, have_default, have_memory, have_pressure, have_second, opts.verdict)) orelse {
                     w.say("== C: no complete pass in this window: no verdict", .{});
                     return ended(&w, opts.out, .incomplete);
                 };
+                const args = try tripwireArgs(arena, io, plain_args, opts, w.default_load);
                 w.say("==== THE VERDICT {s}: perf_bench cost, the tip (crane) against the base (crane_base){s}{s}{s}", .{
                     w.when(false),
                     if (!have_default) " - NO DEFAULT PASS: memory only, time and instructions not judged" else if (have_memory) "" else " - NO MEMORY PASS: memory not judged",
@@ -1401,6 +1414,29 @@ pub fn costArgsFor(arena: Allocator, out: []const u8, have_default: bool, have_m
     try args.appendSlice(arena, base);
     try args.append(arena, "--judge=instructions");
     return args.items;
+}
+
+/// The speed tripwire's words for the verdict (GitHub #692): the fences of
+/// the suite's root (`<root>/fences.tsv`, the tree the window times) where
+/// the file is there, and the regime: the load the default pass read.
+pub fn tripwireArgs(arena: Allocator, io: Io, base: []const []const u8, opts: Options, default_load: ?f64) Allocator.Error![]const []const u8 {
+    var args: std.ArrayList([]const u8) = .empty;
+    try args.appendSlice(arena, base);
+    const path = try std.fs.path.join(arena, &.{ opts.root, "fences.tsv" });
+    if (Io.Dir.cwd().access(io, path, .{})) |_| {
+        try args.append(arena, try std.fmt.allocPrint(arena, "--fences={s}", .{path}));
+    } else |_| {}
+    try args.appendSlice(arena, try tripwireRegimeArgs(arena, opts.verdict, default_load));
+    return args.items;
+}
+
+/// The regime's words: `--load=<l>` where the default pass's load was read,
+/// none otherwise (the verdict then reads the
+/// wider bars of a host beside the builds).
+pub fn tripwireRegimeArgs(arena: Allocator, verdict: Verdict, default_load: ?f64) Allocator.Error![]const []const u8 {
+    _ = verdict;
+    const l = default_load orelse return &.{};
+    return try arena.dupe([]const u8, &.{try std.fmt.allocPrint(arena, "--load={d:.2}", .{l})});
 }
 
 /// The rows of the default pass that are read a second time, with their

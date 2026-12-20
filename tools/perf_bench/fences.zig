@@ -26,6 +26,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
+const tripwire = @import("tripwire.zig");
 
 pub const format_line = "# crane-fences/1: the speed tripwire's per-row history of |tip / base - 1| (GitHub #692; docs/performance.md \"The speed tripwire\"). Written by perf_bench fences update; never by hand.";
 
@@ -261,6 +262,210 @@ pub fn update(arena: Allocator, s: *Store, win: WindowSamples) UpdateError!void 
     }
 }
 
+/// A row gives its window's history a sample when its work did not change:
+/// the instructions' medians within this of each other.
+pub const unchanged_work = 0.005;
+
+/// The samples a real pair's rows give (`tripwire.RowStats`): each row with
+/// `tripwire.min_launches` or more a side whose instructions moved at most
+/// `unchanged_work` gives |cycles - 1| and |wall - 1|, where it has them.
+/// A byte-copy A/A or a two-build pair of one commit gives none: the caller
+/// asks only for a pair of two commits.
+pub fn samplesOf(arena: Allocator, stats: []const tripwire.RowStats) Allocator.Error![]const Sample {
+    var out: std.ArrayList(Sample) = .empty;
+    for (stats) |s| {
+        if (s.n_tip < tripwire.min_launches or s.n_base < tripwire.min_launches) continue;
+        const ri = s.instructions orelse continue;
+        if (@abs(ri - 1) > unchanged_work) continue;
+        if (s.cycles) |c| try out.append(arena, .{ .figure = .cycles, .workload = s.workload, .value = @abs(c - 1) });
+        if (s.wall) |w| try out.append(arena, .{ .figure = .wall, .workload = s.workload, .value = @abs(w - 1) });
+    }
+    return out.items;
+}
+
+/// A window's id: the first 16 hex digits of SHA-256 over its default pass's
+/// journals - each file's path relative to the pass's directory, a NUL, then
+/// its bytes, the files in sorted path order. Two copies of one window (an
+/// evidence directory copied elsewhere) are one id.
+pub const JournalFile = struct { path: []const u8, bytes: []const u8 };
+
+pub fn windowId(files: []JournalFile) [16]u8 {
+    std.mem.sort(JournalFile, files, {}, struct {
+        fn f(_: void, a: JournalFile, b: JournalFile) bool {
+            return std.mem.lessThan(u8, a.path, b.path);
+        }
+    }.f);
+    var h = std.crypto.hash.sha2.Sha256.init(.{});
+    for (files) |f| {
+        h.update(f.path);
+        h.update(&.{0});
+        h.update(f.bytes);
+    }
+    var digest: [32]u8 = undefined;
+    h.final(&digest);
+    return std.fmt.bytesToHex(digest[0..8].*, .lower);
+}
+
+/// The larger of the loads a window's default pass read at its first start
+/// and its last end (window.log's `-- D default pass START ... load <l>` and
+/// `-- D END ... load <l>` lines); null when it read neither.
+pub fn defaultLoadOf(log: []const u8) ?f64 {
+    var start: ?f64 = null;
+    var end: ?f64 = null;
+    var it = std.mem.splitScalar(u8, log, '\n');
+    while (it.next()) |line| {
+        const at = std.mem.indexOf(u8, line, "-- D default pass START") orelse std.mem.indexOf(u8, line, "-- D END") orelse continue;
+        const is_start = std.mem.startsWith(u8, line[at..], "-- D default pass START");
+        const k = std.mem.lastIndexOf(u8, line, " load ") orelse continue;
+        const rest = line[k + " load ".len ..];
+        var n: usize = 0;
+        while (n < rest.len and (std.ascii.isDigit(rest[n]) or rest[n] == '.')) n += 1;
+        const v = std.fmt.parseFloat(f64, rest[0..n]) catch continue;
+        if (is_start) {
+            if (start == null) start = v;
+        } else end = v;
+    }
+    if (start) |a| return if (end) |b| @max(a, b) else a;
+    return end;
+}
+
+/// window.log's `WINDOW END <h>:<mm> <AM|PM> ET <yyyy-mm-dd>` as
+/// "yyyy-mm-dd hh:mm" (24-hour), which sorts in time; null without one.
+pub fn endStampOf(arena: Allocator, log: []const u8) Allocator.Error!?[]const u8 {
+    var it = std.mem.splitScalar(u8, log, '\n');
+    while (it.next()) |line| {
+        if (!std.mem.startsWith(u8, line, "WINDOW END ")) continue;
+        var f = std.mem.tokenizeScalar(u8, line["WINDOW END ".len..], ' ');
+        const hm = f.next() orelse return null;
+        const ap = f.next() orelse return null;
+        _ = f.next(); // ET
+        const day = f.next() orelse return null;
+        const colon = std.mem.indexOfScalar(u8, hm, ':') orelse return null;
+        var h = std.fmt.parseInt(u32, hm[0..colon], 10) catch return null;
+        const m = std.fmt.parseInt(u32, hm[colon + 1 ..], 10) catch return null;
+        if (std.mem.eql(u8, ap, "AM") and h == 12) h = 0;
+        if (std.mem.eql(u8, ap, "PM") and h != 12) h += 12;
+        if (day.len != 10) return null;
+        return try std.fmt.allocPrint(arena, "{s} {d:0>2}:{d:0>2}", .{ day, h, m });
+    }
+    return null;
+}
+
+/// The tip's and the base's commits from a WINDOW file's `tip=<dir> <sha>`
+/// and `base=<dir> <sha>` lines, and its `os=`.
+pub const WindowFacts = struct {
+    tip_commit: []const u8 = "",
+    base_commit: []const u8 = "",
+    os: []const u8 = "",
+
+    /// Two builds of one commit, or one console against a copy of itself:
+    /// a pair that gives no history (the commits' first nine digits, as the
+    /// research compared them).
+    pub fn samePair(f: WindowFacts) bool {
+        if (f.tip_commit.len < 9 or f.base_commit.len < 9) return true;
+        return std.mem.eql(u8, f.tip_commit[0..9], f.base_commit[0..9]);
+    }
+};
+
+pub fn windowFacts(text: []const u8) WindowFacts {
+    var out: WindowFacts = .{};
+    var it = std.mem.splitScalar(u8, text, '\n');
+    while (it.next()) |line| {
+        const eq = std.mem.indexOfScalar(u8, line, '=') orelse continue;
+        const key = line[0..eq];
+        const value = line[eq + 1 ..];
+        const last = if (std.mem.lastIndexOfScalar(u8, value, ' ')) |sp| value[sp + 1 ..] else value;
+        if (std.mem.eql(u8, key, "tip")) out.tip_commit = last;
+        if (std.mem.eql(u8, key, "base")) out.base_commit = last;
+        if (std.mem.eql(u8, key, "os")) out.os = value;
+    }
+    return out;
+}
+
+/// The replay fixture (tools/perf_bench/testdata/tripwire-replay.tsv.gz):
+/// the kept Linux instruction windows of 2026-12-20 that the research
+/// replayed, cut to each row's tripwire figures.
+pub const ReplayWindow = struct {
+    index: usize,
+    load: ?f64,
+    same_pair: bool,
+    id: []const u8,
+    end: []const u8,
+    path: []const u8,
+    rows: std.ArrayList(tripwire.RowStats) = .empty,
+};
+
+pub fn parseReplay(arena: Allocator, text: []const u8) ![]ReplayWindow {
+    var wins: std.ArrayList(ReplayWindow) = .empty;
+    var it = std.mem.splitScalar(u8, text, '\n');
+    const num = struct {
+        fn opt(x: []const u8) !?f64 {
+            if (std.mem.eql(u8, x, "-")) return null;
+            return try std.fmt.parseFloat(f64, x);
+        }
+    };
+    while (it.next()) |line| {
+        if (line.len == 0) continue;
+        var f = std.mem.splitScalar(u8, line, '\t');
+        const first = f.next().?;
+        if (std.mem.eql(u8, first, "# window")) {
+            const index = try std.fmt.parseInt(usize, f.next() orelse return error.BadLine, 10);
+            if (index != wins.items.len) return error.BadLine;
+            const load = try num.opt(f.next() orelse return error.BadLine);
+            const same = std.mem.eql(u8, f.next() orelse return error.BadLine, "1");
+            const id = f.next() orelse return error.BadLine;
+            const end = f.next() orelse return error.BadLine;
+            const path = f.next() orelse return error.BadLine;
+            try wins.append(arena, .{ .index = index, .load = load, .same_pair = same, .id = id, .end = end, .path = path });
+            continue;
+        }
+        if (first.len > 0 and first[0] == '#') continue;
+        const index = try std.fmt.parseInt(usize, first, 10);
+        if (index >= wins.items.len) return error.BadLine;
+        var col: [12][]const u8 = undefined;
+        for (&col) |*c| c.* = f.next() orelse return error.BadLine;
+        const ri = try num.opt(col[4]);
+        try wins.items[index].rows.append(arena, .{
+            .workload = col[0],
+            .page = col[1],
+            .n_tip = try std.fmt.parseInt(usize, col[2], 10),
+            .n_base = try std.fmt.parseInt(usize, col[3], 10),
+            .instructions = ri,
+            .cycles = try num.opt(col[5]),
+            .wall = try num.opt(col[6]),
+            .u_cycles = .{ .twice = try std.fmt.parseInt(u64, col[7], 10), .pairs = try std.fmt.parseInt(u64, col[8], 10) },
+            .u_wall = .{ .twice = try std.fmt.parseInt(u64, col[9], 10), .pairs = try std.fmt.parseInt(u64, col[10], 10) },
+            .base_wall_ms = try num.opt(col[11]),
+            // The research's reading of the gate: the instructions' medians
+            // at most the bar (the fixture keeps no verdict).
+            .gate_passed = if (ri) |r| r <= 1.03 else true,
+        });
+    }
+    return wins.items;
+}
+
+/// The store the replay's windows make, as `update` makes it from window
+/// directories: each window once (a copy of one is skipped), oldest first by
+/// its end, the real pairs' samples in the regime their load gives.
+pub fn seedFromReplay(arena: Allocator, wins: []const ReplayWindow) !Store {
+    const order = try arena.dupe(ReplayWindow, wins);
+    std.mem.sort(ReplayWindow, order, {}, struct {
+        fn f(_: void, a: ReplayWindow, b: ReplayWindow) bool {
+            const o = std.mem.order(u8, a.end, b.end);
+            if (o != .eq) return o == .lt;
+            return std.mem.lessThan(u8, a.id, b.id);
+        }
+    }.f);
+    var s: Store = .{};
+    for (order) |w| {
+        if (s.hasWindow(w.id)) continue;
+        const load = w.load orelse continue;
+        const samples = if (w.same_pair) &.{} else try samplesOf(arena, w.rows.items);
+        try update(arena, &s, .{ .id = w.id, .regime = .ofLoad(load), .samples = samples });
+    }
+    return s;
+}
+
 // ---------------------------------------------------------------------------
 
 const testing = std.testing;
@@ -375,4 +580,67 @@ test "the store's text: a file that is not one is refused, naming nothing silent
     try testing.expectError(error.BadLine, parse(a, format_line ++ "\nquiet\tcycles\tdom.a\t-0.1\n"));
     const ok = try parse(a, format_line ++ "\n");
     try testing.expectEqual(@as(usize, 0), ok.lines.items.len);
+}
+
+test "a window's facts: its commits, its load and its end, as window.log and WINDOW write them" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const log =
+        \\== perf_bench window ...
+        \\-- D default pass START 9:31 PM ET: 7 runs x 224 workloads x 2 consoles, load 5.66
+        \\-- D END 10:40 PM ET rc=0: 3136 records, load 4.12
+        \\-- D default pass (runs 4-7) START 10:41 PM ET: 7 runs x 2 workloads x 2 consoles, load 1.01
+        \\-- D END 10:44 PM ET rc=0: 28 records, load 0.92
+        \\WINDOW END 9:42 PM ET 2026-12-18 -> /home/x: exit 0 (within)
+    ;
+    // The first start's load and the last end's.
+    try testing.expectEqual(@as(?f64, 5.66), defaultLoadOf(log));
+    try testing.expectEqual(@as(?f64, null), defaultLoadOf("nothing"));
+    try testing.expectEqualStrings("2026-12-18 21:42", (try endStampOf(a, log)).?);
+    try testing.expectEqualStrings("2026-12-19 00:05", (try endStampOf(a, "WINDOW END 12:05 AM ET 2026-12-19 -> x")).?);
+    try testing.expectEqualStrings("2026-12-19 12:05", (try endStampOf(a, "WINDOW END 12:05 PM ET 2026-12-19 -> x")).?);
+    const facts = windowFacts("tip=/h/w4-l-bins/tip-8d75e6bee 8d75e6bee0ddb364a4ac8d5b20124ba20f9b019f\nbase=/h/costbase/x 0cc39bda2a76e9a869a04612b8be3c1b7abcbe95\nos=linux\n");
+    try testing.expectEqualStrings("8d75e6bee0ddb364a4ac8d5b20124ba20f9b019f", facts.tip_commit);
+    try testing.expectEqualStrings("linux", facts.os);
+    try testing.expect(!facts.samePair());
+    try testing.expect(windowFacts("tip=/a 8d75e6bee0d\nbase=/b 8d75e6bee99\n").samePair());
+}
+
+test "a window's id: one id for two copies of its journals, whatever order they are listed in; another journal, another id" {
+    var one = [_]JournalFile{ .{ .path = "journal.jsonl", .bytes = "a\n" }, .{ .path = "more/journal.jsonl", .bytes = "b\n" } };
+    var two = [_]JournalFile{ .{ .path = "more/journal.jsonl", .bytes = "b\n" }, .{ .path = "journal.jsonl", .bytes = "a\n" } };
+    const id1 = windowId(&one);
+    try testing.expectEqualStrings(&id1, &windowId(&two));
+    var other = [_]JournalFile{.{ .path = "journal.jsonl", .bytes = "a\n" }};
+    try testing.expect(!std.mem.eql(u8, &id1, &windowId(&other)));
+    // The research's cut computed it the same way (tmp/perfm692/cut.py):
+    // sha256("journal.jsonl\0a\n")[0..8] in hex.
+    var h: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash("journal.jsonl\x00a\n", &h, .{});
+    const want = std.fmt.bytesToHex(h[0..8].*, .lower);
+    try testing.expectEqualStrings(&want, &windowId(&other));
+}
+
+test "a pair's samples: unchanged work only, five launches a side, cycles and wall apart" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const base: tripwire.RowStats = .{ .workload = "dom.a", .page = "p", .n_tip = 7, .n_base = 7, .instructions = 1.004, .cycles = 0.97, .wall = 1.02, .u_cycles = .{ .twice = 40, .pairs = 49 }, .u_wall = .{ .twice = 40, .pairs = 49 }, .base_wall_ms = 3, .gate_passed = true };
+    var moved = base;
+    moved.workload = "dom.moved";
+    moved.instructions = 1.006;
+    var few = base;
+    few.workload = "dom.few";
+    few.n_base = 4;
+    var no_wall = base;
+    no_wall.workload = "dom.nowall";
+    no_wall.wall = null;
+    const got = try samplesOf(a, &.{ base, moved, few, no_wall });
+    try testing.expectEqual(@as(usize, 3), got.len);
+    try testing.expectEqual(Figure.cycles, got[0].figure);
+    try testing.expectApproxEqAbs(@as(f64, 0.03), got[0].value, 1e-12);
+    try testing.expectEqual(Figure.wall, got[1].figure);
+    try testing.expectApproxEqAbs(@as(f64, 0.02), got[1].value, 1e-12);
+    try testing.expectEqualStrings("dom.nowall", got[2].workload);
 }
