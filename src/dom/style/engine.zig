@@ -2311,7 +2311,9 @@ pub fn computedStyle(element: *runtime.Instance, pseudo: ?[]const u8) Error!?Hel
 ///     was_focused, singleton deps)                      state or slot change), rules_epoch (a sheet change scoped
 ///                                                       to its rules' subjects), key, focused + focus_matches
 ///   animations (the element's own component)          values_revision, animations
-///   parent_serial                                     style_serial
+///   parent_serial (a drop-down select's child but     style_serial
+///     its button: the picker's, and the picker's
+///     own cache checks)
 ///
 /// `ReadCheck` names each, and `coveredBy` maps it to its fields: a new
 /// check needs a new tag, which the exhaustive switch makes name its field.
@@ -3288,6 +3290,20 @@ fn explainInvalid(p: *const Prepared, element: *runtime.Instance, node: *NodeBas
             const parent_state = element_style.existingOf(parent_element) orelse return .lineage_entry;
             const parent_cached = parent_state.cached orelse return .lineage_entry;
             if (parent_cached.@"volatile") return .parent_volatile;
+            // The loop's picker step (HTML 15.5.16): a drop-down select's
+            // children but its select button inherit from its
+            // ::picker(select), so their caches hold the picker's serial -
+            // and the read takes the picker's cache only while pseudoStyle's
+            // checks of it hold.
+            if (selectKind(parent_element) == .drop_down and !isSelectButton(parent_element, node)) {
+                const picker = parent_state.pseudoCached("picker") orelse return .lineage_entry;
+                if (picker.cached.@"volatile") return .parent_volatile;
+                if (!picker.cached.validFor(p.key, false)) return .key_and_focus;
+                if (picker.cached.animations != animations.effect_stack.reader(parent_element).component(parent_element, "picker")) return .animations;
+                if (picker.cached.parent_serial != parent_cached.serial) return .parent_serial;
+                if (cached.parent_serial != picker.cached.serial) return .parent_serial;
+                return null;
+            }
             if (cached.parent_serial != parent_cached.serial) return .parent_serial;
         },
         .root, .none => {},
