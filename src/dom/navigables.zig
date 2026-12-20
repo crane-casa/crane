@@ -689,7 +689,10 @@ pub fn destroyWindowDocuments(bc: *BrowsingContext, fate: window_documents.Windo
     const allocator = bc.allocator;
     var tree: std.ArrayListUnmanaged(*BrowsingContext) = .empty;
     defer tree.deinit(allocator);
-    tree.append(allocator, bc) catch return;
+    // collectDescendants lists `bc` itself first: each navigable once. (It
+    // was listed here as well, so `bc` was walked twice - a kept page's
+    // store steps ran twice, a discarded document's fetches were aborted
+    // and its window's state cleared twice; GitHub #670.)
     bc.collectDescendants(allocator, &tree) catch {};
     for (tree.items) |navigable| {
         const window: *runtime.Instance = @ptrCast(@alignCast(navigable.getActiveWindow() orelse continue));
@@ -746,7 +749,10 @@ pub fn destroyDocumentsAtBrowserEnd(bc: *BrowsingContext) void {
     const allocator = bc.allocator;
     var tree: std.ArrayListUnmanaged(*BrowsingContext) = .empty;
     defer tree.deinit(allocator);
-    tree.append(allocator, bc) catch return;
+    // collectDescendants lists `bc` itself first: each navigable once. (It
+    // was listed here as well, so `bc` was walked twice - a kept page's
+    // store steps ran twice, a discarded document's fetches were aborted
+    // and its window's state cleared twice; GitHub #670.)
     bc.collectDescendants(allocator, &tree) catch {};
     for (tree.items) |navigable| {
         const window: *runtime.Instance = @ptrCast(@alignCast(navigable.getActiveWindow() orelse continue));
