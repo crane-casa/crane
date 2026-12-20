@@ -5,7 +5,7 @@
 
 **Why**: Safety checks stay on in ReleaseSafe. Slicing a slice checks the start and the end against its length, and `[0..8]` on the result checks again. A many-item pointer has no length, so slicing it checks nothing. Its correctness is then the loop's to prove: here, that `i + 8 < n`, or a last word read at `n - 8`.
 
-**What Happened**: Lane match1 (GitHub #649) replaced the parsed-selector cache's std.StringHashMap with a table keyed by a cheap word-at-a-time hash and compared with a word-at-a-time `sameBytes`. Branch stacks at that step still put `Selectors.get` at 289 instructions a `matches()` call on the perf suite's 90-byte compound selectors: about 130 in the compare and 80 in the hash. The loops read each word through a checked slice. `word64(p, i)`, reading `p[i..][0..8]` off the many-item pointer, removed the checks (M4d); the counts are in wpt-results/lanes/match1/steps/.
+**What Happened**: Lane match1 (GitHub #649) replaced the parsed-selector cache's std.StringHashMap with a table keyed by a cheap word-at-a-time hash and compared with a word-at-a-time `sameBytes`. Branch stacks at that step still put `Selectors.get` at 289 instructions a `matches()` call on the perf suite's 90-byte compound selectors: about 130 in the compare and 80 in the hash. The loops read each word through a checked slice. `word64(p, i)`, reading `p[i..][0..8]` off the many-item pointer, removed the checks (M4d).
 
 **Fix**:
 1. In a loop over a text's words, take `const p = text.ptr` and read `p[i..][0..8]`. Write the loop condition so that every read is in range, and say so in a comment.
