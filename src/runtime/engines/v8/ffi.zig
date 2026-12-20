@@ -3510,6 +3510,7 @@ pub extern fn v8_TracedHold_Dispose(hold: ?*anyopaque) void;
 /// traced it took it (written empty in that collection's pause), or its
 /// agent ended.
 pub extern fn v8_TracedHold_IsEmpty(hold: ?*anyopaque) bool;
+pub extern fn v8_TracedHold_WasCollected(hold: ?*anyopaque) bool;
 /// engine.traceHeld: the visitor of a collection's atomic pause keeps the
 /// hold's value, and the hold's cell is stamped with that collection's
 /// number - what its pause's sweep reads.

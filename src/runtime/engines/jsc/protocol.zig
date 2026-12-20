@@ -898,6 +898,11 @@ pub fn platformObjectDestroyed(_: *Instance) void {}
 /// do.
 pub fn deferTeardowns(_: Context) void {}
 pub fn resumeTeardowns(_: Context) void {}
+/// No wrapper a native frame need keep: no frame (engine.enterNativeFrame).
+pub fn beginNativeFrame(_: *Agent) usize {
+    return 0;
+}
+pub fn endNativeFrame(_: *Agent, _: usize) void {}
 /// Nothing is wrapped, so nothing is collected: there is no edge to draw.
 /// With JavaScriptCore linked this is the owner relation of a managed
 /// reference (`-[JSVirtualMachine addManagedReference:withOwner:]`, the public
