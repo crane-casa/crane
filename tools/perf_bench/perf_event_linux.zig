@@ -277,8 +277,6 @@ pub const Launch = struct {
     /// Moves the main counters to the thread that runs the page, once: at
     /// the first reading, where a thread of `page_thread_names` is there.
     pub fn attachPageThread(self: *Launch) void {
-        // RED ([ruling perfm692-4]): the page's thread is not looked for yet.
-        if (true) return;
         if (self.page_thread != .pending) return;
         self.page_thread = .first_thread;
         if (self.pid <= 0 or self.main_instructions == null) return;
