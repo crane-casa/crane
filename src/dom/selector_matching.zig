@@ -2072,8 +2072,11 @@ const Matcher = struct {
             .none => self.matchesList(.{ .node = node }, list),
             // The subject filter rejects most elements: inline, with the
             // element's data read once for it and the subject compound.
+            // matchesFiltered inline here by force: matches() and closest()
+            // call it too, and with more than one caller LLVM keeps it out
+            // of line, a call per candidate the filter passes.
             .filtered => |filter| if (dataOf(node)) |data| self.passesFilter(data, filter) and
-                self.matchesFiltered(node, &list.selectors[0], data) else false,
+                @call(.always_inline, matchesFiltered, .{ self, node, &list.selectors[0], data }) else false,
             .all => true,
             .tag => |tag| if (dataOf(node)) |data| self.matchesType(data, tag.name, tag.lower_name, .any) else false,
             .class => |name| if (dataOf(node)) |data| self.hasClass(data, name) else false,
