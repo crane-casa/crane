@@ -1,0 +1,118 @@
+//! GH #645: a navigation's answer does not wait behind the page it loaded.
+//!
+//! BrowserHost.navigate and reload return the active document's URL once the
+//! readiness the caller asked for is met (WebDriver's Navigate To and
+//! Refresh, the C API's crane_tab_navigate and crane_tab_reload); both take
+//! it in one place (BrowserHost `startNavigation`), which the navigation
+//! here exercises. (A reload is not tested this way: its readiness itself is
+//! met only after the page's next task, GH #684.) The
+//! readiness is checked on the Browser's thread between the loop's turns;
+//! the page's next task may run right after. When the URL was a second
+//! command, posted once the caller saw the readiness, it was queued behind
+//! that task: a page whose load queued a script that never yields held the
+//! answer for good - past the caller's own limit, which bounds only the
+//! readiness - though the navigation had completed. Lane flk645's census
+//! caught busynav1 'hung page 1' in that wait (its /hang.html loops 50 ms
+//! after its load; the URL's command came later on a starved host).
+//!
+//! The pages here queue their loop from the load event itself
+//! (window.postMessage, HTML 9.3.3: a task on the posted message task
+//! source), so it is in the page's task queue before the turn that met the
+//! readiness ends, ahead of anything the caller posts after it. What the
+//! tests assert is the order - the answer came, and named the loaded page,
+//! while the page's script still held the thread - never a time. A call that
+//! never answers fails here by name at the whole limit
+//! (give_up.host_call_limit_ms), the Browser's thread working all along,
+//! before the launcher's per-test limit.
+
+const std = @import("std");
+const testing = std.testing;
+const browser_mod = @import("browser");
+const Browser = browser_mod.Browser;
+const BrowserHost = browser_mod.BrowserHost;
+const give_up = @import("give_up");
+
+/// A poisoning leak-checker (tests/AGENTS.md: never a bare std.heap.DebugAllocator).
+const LeakChecked = @import("root").poisoning.DebugAllocator(.{ .thread_safe = true, .stack_trace_frames = 0 });
+
+/// Its load event queues a task that never returns.
+const loops_after_load = "data:text/html,<p>loops<script>onload = () => { onmessage = () => { for (;;) {} }; postMessage('loop', '*'); };</script>";
+
+fn readThread(tid: u64) ?BrowserHost.TestThreadState {
+    const state = give_up.threadState(tid) orelse return null;
+    return .{ .cpu_ns = state.cpu_ns, .runnable = state.runnable };
+}
+
+fn sleepMs(ms: u64) void {
+    std.Io.sleep(testing.io, .fromMilliseconds(@intCast(ms)), .awake) catch {};
+}
+
+/// The host's calls give up on a Browser that stopped, not on one a starved
+/// host makes slow (GH #616); so does this test's wait for its command.
+const host_give_up: BrowserHost.TestGiveUp = .{ .read = readThread, .quiet_ms = give_up.floor_ms, .limit_ms = give_up.host_call_limit_ms };
+
+/// A navigation command on a thread of its own, as WebDriver's thread runs
+/// one.
+const Command = struct {
+    host: *BrowserHost,
+    allocator: std.mem.Allocator,
+    tab: Browser.TabId,
+    url: []const u8,
+    done: std.atomic.Value(bool) = .init(false),
+    /// The URL the command answered, OWNED.
+    result: anyerror![]u8 = error.NotRun,
+
+    fn run(self: *Command) void {
+        defer self.done.store(true, .release);
+        const options: BrowserHost.NavigateOptions = .{ .wait = .complete, .timeout_ms = give_up.hostCall(give_up.default_ms) };
+        self.result = self.host.navigate(self.allocator, self.tab, self.url, options);
+    }
+
+    /// Run it and wait for its answer while the Browser's thread works -
+    /// the page's script holds it, so it always does - up to the whole
+    /// limit. On a give-up the Browser's pages are ended (BrowserHost.
+    /// endPages: the script with them, and every command still queued
+    /// dropped), so the command returns and its thread is joined.
+    fn answer(self: *Command) ![]u8 {
+        const thread = try std.Thread.spawn(.{}, run, .{self});
+        var watch: BrowserHost.TestWorkWatch = .start(self.host, host_give_up);
+        while (!self.done.load(.acquire)) {
+            sleepMs(100);
+            if (self.done.load(.acquire)) break;
+            const verdict = watch.look(false);
+            switch (verdict) {
+                .working, .quiet => {},
+                .stopped, .limit => {
+                    std.debug.print("navigate: no answer after {d} ms - the Browser's thread {s} (the page's script holds it; the answer waits behind it)\n", .{
+                        watch.waitedMs(),
+                        if (verdict == .limit) "worked the whole limit" else "stopped",
+                    });
+                    self.host.endPages();
+                    thread.join();
+                    if (self.result) |u| self.allocator.free(u) else |_| {}
+                    return error.NavigationNeverAnswered;
+                },
+            }
+        }
+        thread.join();
+        return self.result;
+    }
+};
+
+test "navigate answers once the page has loaded, though its load queued a script that never yields (GH #645)" {
+    if (readThread(@intCast(std.Thread.getCurrentId())) == null) return error.SkipZigTest;
+    var gpa: LeakChecked = .init;
+    defer testing.expect(gpa.deinit() == .ok) catch @panic("leak");
+    const allocator = gpa.allocator();
+    const host = try BrowserHost.start(allocator, .{});
+    defer host.stop();
+    host.test_give_up = host_give_up;
+    const tab = try host.createTab(.{});
+
+    var command: Command = .{ .host = host, .allocator = allocator, .tab = tab, .url = loops_after_load };
+    const landed = try command.answer();
+    defer allocator.free(landed);
+    try testing.expectEqualStrings(loops_after_load, landed);
+    // The script still loops: the Browser's end stops it.
+    host.endPages();
+}
