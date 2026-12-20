@@ -13073,6 +13073,38 @@ void* v8_FunctionCallbackInfo_ThisNodeSlot(const FunctionCallbackInfo<Value>* in
     return anchor ? anchor->slot_ : nullptr;
 }
 
+/// The lean member path's one adapter call (lane lean1, GitHub #621;
+/// binding_plumbing.leanNodeReceiver): the callback's isolate and its
+/// embedder data in slot `data_slot` (the adapter's IsolateTemplates, whose
+/// call roots and deferred-teardown queue the binding's DOM-algorithm bracket
+/// uses), into `out`, and the receiver's node wrapper slot when `This()` is a
+/// node's own API wrapper - null for anything else: a legacy platform
+/// object's proxy, an isolated world's wrapper (a platform anchor), a plain
+/// object, a severed anchor; the binding then runs its generic callback,
+/// which reads every kind of receiver. Where the generic path made four or
+/// five calls across the FFI - GetIsolate, GetData, ThisNodeSlot and its
+/// IsObject, IsProxy and IsApiWrapper - this is one, its V8 reads inline.
+/// The brand check is the caller's, on the node's instance. No Global, no
+/// HandleScope (v8_FunctionCallbackInfo_ThisInstance says why).
+struct CraneLeanReceiver {
+    Isolate* isolate;
+    void* storage;
+};
+
+void* v8_FunctionCallbackInfo_LeanNodeReceiver(const FunctionCallbackInfo<Value>* info, int data_slot,
+                                              CraneLeanReceiver* out) {
+    Isolate* isolate = info->GetIsolate();
+    out->isolate = isolate;
+    out->storage = isolate->GetData(static_cast<uint32_t>(data_slot));
+    Local<Value> receiver = info->This();
+    if (!receiver->IsObject()) return nullptr;
+    Local<Object> object = receiver.As<Object>();
+    if (!object->IsApiWrapper()) return nullptr;
+    NODE_ANCHOR_IN_FRAME(isolate);
+    NodeAnchor* anchor = Object::Unwrap<NodeAnchor>(isolate, object, kNodeAnchorTagRange);
+    return anchor ? anchor->slot_ : nullptr;
+}
+
 // FunctionCallbackInfo - Window's window, self and frames getters on their
 // commonest receiver (lane maj5; binding_plumbing.answerWindowGetter): when
 // This() is the current context's global - V8 enters the getter's creation

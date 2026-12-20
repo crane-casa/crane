@@ -4355,12 +4355,45 @@ pub fn V8Interface(comptime Interface: type) type {
                     // rejects the promise it returns. Chosen here, at
                     // comptime, so no other getter pays a branch.
                     if (comptime returns_promise) return binding_plumbing.promiseAttributeGetter(info, &plumbing);
+                    // Lane lean1 (GitHub #621): a simple node attribute on a
+                    // node's own wrapper, its steps without the generic
+                    // callback's plumbing (binding_plumbing, "The lean member
+                    // path"); any other receiver runs the generic callback.
+                    if (comptime lean) return binding_plumbing.leanAttributeGetter(LeanPayload, info, &lean_plumbing);
                     binding_plumbing.attributeGetter(info, &plumbing);
                 }
 
                 /// The attribute's type is a promise: codegen lists its getter
                 /// in `promise_returning`.
                 const returns_promise = returnsPromise(Interface, getter_name);
+
+                /// Whether the attribute takes the lean member path (lane
+                /// lean1): an instance attribute of a node interface, none of
+                /// whose steps the lean path leaves to the generic callback -
+                /// not [Global], not Location's or another cross-origin
+                /// member (its security check), no access report, not
+                /// [LegacyLenientThis], not promise-typed, not [ByteString],
+                /// FrozenArray or a fresh result per read - with a result
+                /// type the lean path converts (`leanGetterResult`).
+                const lean = node_interface and kind == .instance and !is_global_interface and !returns_promise and
+                    !plumbing.checks_receiver and !plumbing.answers_window and !plumbing.returns_global_this and
+                    !plumbing.lenient_this and plumbing.window_access == null and acceptsAnyReceiver(prop_name, .getter) and
+                    !returnsByteString(Interface, getter_name) and !frozenArrayAttribute(prop_name) and
+                    !freshResultAttribute(prop_name) and binding_plumbing.leanGetterResult(LeanPayload);
+
+                /// The getter's result type, its error union unwrapped.
+                const LeanPayload = if (@typeInfo(ReturnType) == .error_union) @typeInfo(ReturnType).error_union.payload else ReturnType;
+
+                /// The impl's getter, as the lean path calls every one.
+                fn leanGet(instance: *runtime.Instance) anyerror!LeanPayload {
+                    return zig_getter(instance);
+                }
+
+                const lean_plumbing: binding_plumbing.LeanGetter(LeanPayload) = .{
+                    .generic = &plumbing,
+                    .get = leanGet,
+                    .same_object = if (same_object) prop_name else null,
+                };
 
                 const zig_getter = @field(Interface, getter_name);
                 const fn_info = @typeInfo(@TypeOf(zig_getter)).@"fn";
@@ -4656,8 +4689,33 @@ pub fn V8Interface(comptime Interface: type) type {
         fn MethodCallback(comptime zig_name: []const u8) type {
             return struct {
                 fn callback(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
+                    // Lane lean1 (GitHub #621): a simple node operation on a
+                    // node's own wrapper (binding_plumbing, "The lean member
+                    // path"); any other receiver runs the generic callback.
+                    if (comptime lean) return binding_plumbing.leanOperation(info, &plumbing);
                     binding_plumbing.operation(info, &plumbing);
                 }
+
+                /// Whether the operation takes the lean member path (lane
+                /// lean1): an instance operation of a node interface, none of
+                /// whose steps the lean path leaves to the generic callback -
+                /// not [Global], not Location's (its security check), no
+                /// access report, no [CEReactions] on any function its
+                /// dispatch runs (their binding catch scope), not
+                /// promise-typed (the rejection), no overload set and no
+                /// variadic argument, not a [Default] toJSON.
+                const lean = node_interface and !is_global_interface and !std.mem.startsWith(u8, zig_name, "call_static_") and
+                    !plumbing.returns_promise and !plumbing.ce_reactions and !plumbing.checks_receiver and
+                    plumbing.forward_overload == null and plumbing.window_access == null and !runs_default_to_json and
+                    !has_variadic_param;
+
+                /// Whether the operation takes a variadic argument (`isVariadicParam`).
+                const has_variadic_param = blk: {
+                    for (zig017ParamsOf(@typeInfo(@TypeOf(@field(Interface, zig_name))).@"fn")) |param| {
+                        if (param.type) |T| if (isVariadicParam(T)) break :blk true;
+                    }
+                    break :blk false;
+                };
 
                 /// What this operation's callback needs that is its own;
                 /// the rest of its steps are binding_plumbing.operation's,
