@@ -2072,9 +2072,13 @@ const Matcher = struct {
             .none => self.matchesList(.{ .node = node }, list),
             // The subject filter rejects most elements: inline, with the
             // element's data read once for it and the subject compound.
-            // matchesFiltered inline here by force: matches() and closest()
-            // call it too, and with more than one caller LLVM keeps it out
-            // of line, a call per candidate the filter passes.
+            // matchesFiltered inline here by force ([ruling match1-16]):
+            // matches() and closest() call it too, and with more than one
+            // caller LLVM kept it out of line - its own function in the
+            // branch stacks of query.qsa-sibling-general (lane match1,
+            // x86_64 release build, 8,299 of the samples; inlined into
+            // matchesForQuery at main), a call per candidate the filter
+            // passes, and that row read 3.6% more instructions.
             .filtered => |filter| if (dataOf(node)) |data| self.passesFilter(data, filter) and
                 @call(.always_inline, matchesFiltered, .{ self, node, &list.selectors[0], data }) else false,
             .all => true,

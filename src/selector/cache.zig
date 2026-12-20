@@ -48,7 +48,11 @@ const SelectorList = parser.SelectorList;
 ///   the least recently used one, as Blink does (`entries_.erase(
 ///   entries_.begin())`, its HashMap's first bucket - the smallest hash
 ///   modulo its size): `evictSmallest`, through a min-heap of the entries
-///   by hash (lane match1, [ruling match1-14]).
+///   by hash (lane match1, [ruling match1-16]). Evicting the lowest full
+///   slot instead packed the table into one run that every miss walked
+///   (average probe 44 to 57 slots); a cursor over the slots did not pack
+///   it but hit far less on a cycle of texts longer than the cache (the
+///   tests below).
 /// - Each entry OWNS the text its list was parsed from: a SelectorList's
 ///   names are slices of its source (docs/lessons/
 ///   debugging-a-parsed-selector-borrows-its-source-text.md), so the entry
@@ -873,6 +877,43 @@ test "SelectorQueryCache's evictions never pack the table: past its bound, a loo
     try testing.expectEqual(SelectorQueryCache.max_entries, cache.count());
     try testing.expect(cache.stats().evictions >= 4000 - SelectorQueryCache.max_entries);
     try testing.expect(cache.stats().max_probe <= 32);
+}
+
+test "SelectorQueryCache past its bound keeps the texts with the larger hashes: a cycle longer than it still hits" {
+    // [ruling match1-16]: the hit counts of the smallest-hash eviction,
+    // from lane match1's model of the policy (the kept set alone decides a
+    // hit; the table's layout does not), pinned so a policy change shows
+    // here. A cycle of more texts than the cache keeps is the case an
+    // eviction policy decides: least recently used hits none of either
+    // cycle, and evicting from a cursor that walks the slots hit none of
+    // the 1,700 and 69% of the 300.
+    const Cycle = struct { distinct: usize, step: usize, hits: usize, misses: usize };
+    const cycles = [_]Cycle{
+        // A page that makes one selector per item ('[data-testid="card-' +
+        // i + '"]') and visits 1,700 items in a stride: 13.8% hits.
+        .{ .distinct = 1700, .step = 37, .hits = 2760, .misses = 17240 },
+        // 300 selectors asked in turn, over the 256 kept: 83.7% hits.
+        .{ .distinct = 300, .step = 1, .hits = 16746, .misses = 3254 },
+    };
+    for (cycles) |cycle| {
+        var cache = SelectorQueryCache.init(testing.allocator);
+        defer cache.deinit();
+        var buffer: [48]u8 = undefined;
+        for (0..20000) |i| {
+            const n = (i * cycle.step) % cycle.distinct;
+            const text = if (cycle.distinct == 1700)
+                try std.fmt.bufPrint(&buffer, "[data-testid=\"card-{d}\"]", .{n})
+            else
+                try std.fmt.bufPrint(&buffer, "#n-{d} .leaf", .{n});
+            _ = try cache.getOrParse(text);
+        }
+        const stats = cache.stats();
+        try testing.expectEqual(cycle.hits, stats.hits);
+        try testing.expectEqual(cycle.misses, stats.misses);
+        try testing.expectEqual(@as(usize, 0), stats.recent_hits);
+        try testing.expectEqual(cycle.misses - SelectorQueryCache.max_entries, stats.evictions);
+        try testing.expect(stats.max_probe <= 32);
+    }
 }
 
 test "SelectorQueryCache never answers from an entry it evicted" {
