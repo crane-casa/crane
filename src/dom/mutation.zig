@@ -1792,7 +1792,7 @@ fn forgetUnnotifiedChildren(fragment: *NodeBase, children: []const *NodeBase) vo
 /// script never held `fragment` - it has no wrapper and no registered observer - and no
 /// live range or NodeIterator of its node document points into its tree.
 fn assertUnseenFragment(fragment: *NodeBase) void {
-    if (builtin.mode != .Debug) return;
+    if (builtin.mode != .debug) return;
     invariant.assert(fragment.wrapper.isEmpty() and !fragment.hasRegisteredObservers(), @src());
     const document = nodeDocument(fragment) orelse return;
     const hold = holdTeardownsFor(document);
