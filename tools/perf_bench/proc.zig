@@ -338,6 +338,7 @@ pub const Reading = struct {
             inline for (.{ "main_cycles", "branch_misses", "l1d_misses", "task_clock_ns", "hw_enabled_ns", "hw_running_ns" }) |f| {
                 @field(d, f) = @field(r.counted, f) -| @field(before.counted, f);
             }
+            d.context_switches_counted = r.counted.has_context_switches;
             d.context_switches = if (r.counted.has_context_switches)
                 r.counted.context_switches -| before.counted.context_switches
             else
@@ -369,6 +370,9 @@ pub const Delta = struct {
     l1d_misses: u64 = 0,
     task_clock_ns: u64 = 0,
     context_switches: u64 = 0,
+    /// Whether `context_switches` is the launch's own counter (the kernel's
+    /// event), not /proc's per-thread counts.
+    context_switches_counted: bool = false,
     hw_enabled_ns: u64 = 0,
     hw_running_ns: u64 = 0,
 

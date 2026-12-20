@@ -27,7 +27,7 @@
 //!       (runner.Order), as a shared window runs; rotate (the default) as
 //!       every other run
 //!   perf_bench cost [--default=<dir>] [--memory=<dir>] [--pressure=<dir>] [--bar=<ratio>]
-//!                  [--second=<dir>] [--judge=instructions|all]
+//!                  [--second=<dir>] [--judge=instructions|confirm|all]
 //!                  [--fences=<tests/perf/fences.tsv>] [--load=<n> | --regime=quiet|loaded]
 //!                  [--suite-bar=1.015]
 //!       a lane's cost pair (crane against crane_base) read against the 3%
@@ -1000,9 +1000,12 @@ fn writeCost(arena: Allocator, io: Io, args: *const Args) !void {
     // none given: every work-unchanged row at the cap.
     var store: fences.Store = .{};
     var trip: ?cost.TripwireOptions = null;
+    const judge = args.get("judge") orelse "all";
+    const confirm = std.mem.eql(u8, judge, "confirm");
+    if (confirm and (memory_only or !passHasCycles(&default))) fail("--judge=confirm: a confirm judges a default pass's cycles and wall time, and {s} has no cycles", .{default_dir});
     if (!memory_only and passHasCycles(&default)) {
         const load_avg: ?f64 = if (args.get("load")) |text| std.fmt.parseFloat(f64, text) catch fail("--load={s} is not a number", .{text}) else null;
-        const regime: fences.Regime = if (args.get("regime")) |text|
+        const regime: fences.Regime = if (confirm) .quiet else if (args.get("regime")) |text|
             (std.meta.stringToEnum(fences.Regime, text) orelse fail("--regime={s}: quiet or loaded", .{text}))
         else if (load_avg) |l| fences.Regime.ofLoad(l) else .loaded;
         if (args.get("fences")) |path| store = fences.parse(arena, Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(16 << 20)) catch |err| fail("--fences={s}: {t}", .{ path, err })) catch |err| fail("--fences={s}: not a fence store ({t})", .{ path, err });
@@ -1012,6 +1015,7 @@ fn writeCost(arena: Allocator, io: Io, args: *const Args) !void {
             .store = &store,
             .store_name = args.get("fences") orelse "",
             .suite_bar = if (args.get("suite-bar")) |text| std.fmt.parseFloat(f64, text) catch fail("--suite-bar={s} is not a ratio", .{text}) else tripwire.suite_bar_job,
+            .all_rows = confirm,
         };
     }
     var out: Io.Writer.Allocating = .init(arena);
@@ -1027,7 +1031,9 @@ fn writeCost(arena: Allocator, io: Io, args: *const Args) !void {
         .second_name = args.get("second") orelse "",
         // --judge=instructions: an instruction verdict (a Linux job): time
         // reported, never judged (lane linperf1).
-        .judge_time = if (args.get("judge")) |j| (if (std.mem.eql(u8, j, "instructions")) false else if (std.mem.eql(u8, j, "all")) true else fail("--judge={s}: instructions or all", .{j})) else true,
+        // --judge=confirm: the speed tripwire's confirm (GitHub #692).
+        .judge_time = if (std.mem.eql(u8, judge, "instructions") or confirm) false else if (std.mem.eql(u8, judge, "all")) true else fail("--judge={s}: instructions, confirm or all", .{judge}),
+        .confirm = confirm,
     });
     // The table is the command's result: on stdout, appended (a streaming
     // write: stdout may be a log other processes write to).

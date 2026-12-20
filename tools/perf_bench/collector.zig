@@ -136,7 +136,9 @@ pub fn launchCounters(arena: Allocator, d: proc.Delta) Allocator.Error![]const j
             .{ .name = "branch_misses", .value = f(d.branch_misses) },
             .{ .name = "l1d_misses", .value = f(d.l1d_misses) },
             .{ .name = "task_clock_ms", .value = journal.roundUs(f(d.task_clock_ns) / 1e6) },
-            .{ .name = "context_switches", .value = f(d.context_switches) },
+            // Named by where it came from: the launch's own counter, or
+            // /proc's live threads where the host refused the kernel event.
+            .{ .name = if (d.context_switches_counted) "context_switches" else "context_switches_proc", .value = f(d.context_switches) },
             .{ .name = "page_faults", .value = f(d.page_faults) },
             .{ .name = "user_ms", .value = journal.roundUs(f(d.user_ns) / 1e6) },
             .{ .name = "system_ms", .value = journal.roundUs(f(d.system_ns) / 1e6) },
@@ -719,7 +721,9 @@ test "#692: a Linux timed record carries the six counters and the OS's waiting c
     try testing.expectEqual(@as(?f64, 9_000), counterOf(r, "branch_misses"));
     try testing.expectEqual(@as(?f64, 400_000), counterOf(r, "l1d_misses"));
     try testing.expectEqual(@as(?f64, 30.25), counterOf(r, "task_clock_ms"));
-    try testing.expectEqual(@as(?f64, 12), counterOf(r, "context_switches"));
+    // /proc's, the launch counting none: named so.
+    try testing.expectEqual(@as(?f64, null), counterOf(r, "context_switches"));
+    try testing.expectEqual(@as(?f64, 12), counterOf(r, "context_switches_proc"));
     try testing.expectEqual(@as(?f64, 300), counterOf(r, "page_faults"));
     try testing.expectEqual(@as(?f64, 25), counterOf(r, "user_ms"));
     try testing.expectEqual(@as(?f64, 5), counterOf(r, "system_ms"));
@@ -727,6 +731,10 @@ test "#692: a Linux timed record carries the six counters and the OS's waiting c
     // A multiplexed counter shows as a share under 1.
     var d = end.since(&begin);
     d.hw_running_ns = d.hw_enabled_ns * 5 / 6;
+    // The launch's own switch counter: named plainly.
+    var counted = d;
+    counted.context_switches_counted = true;
+    try testing.expect(counterOf(.{ .format = "", .round = 0, .time = "", .host = test_base.host, .engine = test_base.engine, .page = "", .workload = "", .kind = .timed, .run = 0, .status = .ok, .counters = try launchCounters(a, counted) }, "context_switches") != null);
     try testing.expectEqual(@as(?f64, 0.8333), counterOf(.{ .format = "", .round = 0, .time = "", .host = test_base.host, .engine = test_base.engine, .page = "", .workload = "", .kind = .timed, .run = 0, .status = .ok, .counters = try launchCounters(a, d) }, "pmu_running_share"));
 }
 
@@ -759,7 +767,7 @@ test "#692: a chain is counted from its first step mark to its last - the loads 
     try testing.expectEqual(@as(?f64, 60), r.cpu_ms);
     try testing.expectEqual(@as(?f64, 140_000_000), counterOf(r, "main_thread_instructions"));
     try testing.expectEqual(@as(?f64, 60), counterOf(r, "task_clock_ms"));
-    try testing.expectEqual(@as(?f64, 21), counterOf(r, "context_switches"));
+    try testing.expectEqual(@as(?f64, 21), counterOf(r, "context_switches_proc"));
     try testing.expectEqual(@as(?f64, 1100), counterOf(r, "page_faults"));
     // A chain of one step has nothing counted between two marks.
     var d: Collector = .{ .arena = a, .base = test_base, .page = .{ .page = "load/news.html", .kind = .chain, .steps = 3, .workloads = &.{"load.news"} } };
