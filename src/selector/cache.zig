@@ -323,18 +323,22 @@ pub const SelectorQueryCache = struct {
     /// most one probe sequence over it (tests craft them with this).
     pub fn hashOf(text: []const u8) u32 {
         const k: u64 = 0x9e3779b97f4a7c15;
-        var h: u64 = (@as(u64, text.len) +% 1) *% k;
-        var rest = text;
-        while (rest.len > 8) : (rest = rest[8..]) {
-            h = (h ^ std.mem.readInt(u64, rest[0..8], .little)) *% k;
+        const n = text.len;
+        const p = text.ptr;
+        var h: u64 = (@as(u64, n) +% 1) *% k;
+        // Each word through the many-item pointer (`sameBytes`): `i + 8`
+        // stays below `n`.
+        var i: usize = 0;
+        while (i + 8 < n) : (i += 8) {
+            h = (h ^ word64(p, i)) *% k;
             h ^= h >> 32;
         }
-        const last: u64 = if (text.len >= 8)
-            std.mem.readInt(u64, text[text.len - 8 ..][0..8], .little)
-        else if (text.len >= 4)
-            (@as(u64, std.mem.readInt(u32, text[0..4], .little)) << 32) | std.mem.readInt(u32, text[text.len - 4 ..][0..4], .little)
-        else if (text.len > 0)
-            (@as(u64, text[0]) << 16) | (@as(u64, text[text.len >> 1]) << 8) | text[text.len - 1]
+        const last: u64 = if (n >= 8)
+            word64(p, n - 8)
+        else if (n >= 4)
+            (@as(u64, word32(p, 0)) << 32) | word32(p, n - 4)
+        else if (n > 0)
+            (@as(u64, p[0]) << 16) | (@as(u64, p[n >> 1]) << 8) | p[n - 1]
         else
             0;
         h = (h ^ last) *% k;
@@ -347,14 +351,17 @@ pub const SelectorQueryCache = struct {
 /// Whether two texts of one length are the same bytes: a word at a time,
 /// the last word read overlapping, and a short text in at most two loads -
 /// where std.mem.eql's generic path cost about 27 instructions for 'div'
-/// (lane match1's branch stacks).
+/// (lane match1's branch stacks). The words are read through the texts'
+/// many-item pointers, whose slices carry no bounds check: every offset is
+/// below `n - 8` or `n - 4` here, so in range by construction, where a
+/// checked slice of each word cost about 130 instructions a compare of a
+/// 90-byte selector.
 inline fn sameBytes(a: []const u8, b: []const u8) bool {
     const n = a.len;
+    const p = a.ptr;
+    const q = b.ptr;
     if (n < 8) {
-        if (n >= 4) {
-            return std.mem.readInt(u32, a[0..4], .little) == std.mem.readInt(u32, b[0..4], .little) and
-                std.mem.readInt(u32, a[n - 4 ..][0..4], .little) == std.mem.readInt(u32, b[n - 4 ..][0..4], .little);
-        }
+        if (n >= 4) return word32(p, 0) == word32(q, 0) and word32(p, n - 4) == word32(q, n - 4);
         for (a, b) |x, y| {
             if (x != y) return false;
         }
@@ -362,9 +369,21 @@ inline fn sameBytes(a: []const u8, b: []const u8) bool {
     }
     var i: usize = 0;
     while (i + 8 < n) : (i += 8) {
-        if (std.mem.readInt(u64, a[i..][0..8], .little) != std.mem.readInt(u64, b[i..][0..8], .little)) return false;
+        if (word64(p, i) != word64(q, i)) return false;
     }
-    return std.mem.readInt(u64, a[n - 8 ..][0..8], .little) == std.mem.readInt(u64, b[n - 8 ..][0..8], .little);
+    return word64(p, n - 8) == word64(q, n - 8);
+}
+
+/// The 8 bytes at `p[i..]`, little-endian; the caller keeps `i + 8` within
+/// the text.
+inline fn word64(p: [*]const u8, i: usize) u64 {
+    return std.mem.readInt(u64, p[i..][0..8], .little);
+}
+
+/// The 4 bytes at `p[i..]`, little-endian; the caller keeps `i + 4` within
+/// the text.
+inline fn word32(p: [*]const u8, i: usize) u32 {
+    return std.mem.readInt(u32, p[i..][0..4], .little);
 }
 
 test "sameBytes compares every length a word at a time" {
