@@ -2370,6 +2370,46 @@ pub const TreeStyleReader = struct {
         return try held_style.hold(element.ctx, style);
     }
 
+    /// GitHub #655: a walk's read of `element` through this reader, the one
+    /// its open scope reads through (`ReadScope.reader`): `computedStyle`'s
+    /// answer, BORROWED - copy what is needed before the next read. A read
+    /// the reader answers by pointer (`readerCachedRead`) takes it here
+    /// without the full read's setup - the document's engine found through
+    /// its registry, the scope's reader looked up, the resolution entered
+    /// and its timing armed - its inputs checked from the prepared engine and
+    /// DOM counts, as `readerInputs` checks them. Anything else is the full
+    /// read. Debug builds take the full read as well and fail if it answers
+    /// another style or leaves another lineage (`checkReaderHit`).
+    pub fn walkStyle(self: *TreeStyleReader, element: *runtime.Instance) Error!?*const ComputedStyle {
+        if (self.directHit(element)) |hit| {
+            if (builtin.mode != .debug) {
+                try hit.commit(self);
+                return hit.entry.style;
+            }
+            const style = try resolvedStyleWith(element, null, &self.filter, self);
+            const state = element_style.existingOf(element) orelse invariant.fail(@src(), "a read the reader answered has a style state");
+            checkReaderHit(hit, self, state.cached orelse invariant.fail(@src(), "a read the reader answered has a cached style"));
+            return style;
+        }
+        return resolvedStyleWith(element, null, &self.filter, self);
+    }
+
+    /// `walkStyle`'s pointer read, when it applies: a prepared reader whose
+    /// inputs still hold - the DOM tree version, the style tree version, the
+    /// generation and the slot version `readerInputs` compares, read from
+    /// the prepared engine and counts - and an element of its document.
+    fn directHit(self: *const TreeStyleReader, element: *runtime.Instance) ?ReaderHit {
+        const p: *const Prepared = if (self.prepared) |*prepared| prepared else return null;
+        const node = instance_bridge.getNodeBase(element) orelse return null;
+        if (node.node_type != NodeBase.ELEMENT_NODE or !node.is_connected) return null;
+        if (node.documentInstance() != p.document or !node.documentIsLive()) return null;
+        const counts = p.counts orelse return null;
+        const dom_version = counts.version.tree;
+        if (dom_version != p.dom_version or p.engine.styleTreeVersionFrom(dom_version) != p.key.tree_version or
+            readGeneration(p.engine, p.document) != p.key.generation or p.engine.slotVersion() != p.key.slot_version) return null;
+        return readerCachedRead(self, p, element, node);
+    }
+
     /// `isBeingRenderedOrDelegating(element)`, its style read through the
     /// reader.
     pub fn isBeingRenderedOrDelegating(self: *TreeStyleReader, element: *runtime.Instance) Error!bool {
@@ -2414,6 +2454,15 @@ pub const ReadScope = struct {
     rare: ?*StyleEngine.Rare,
     hold: script_engine.TeardownHold,
 
+    /// The reader every read of the scope's document goes through while it
+    /// is open - the outermost walk's, which a nested scope shares - for a
+    /// walk that reads through it directly (`TreeStyleReader.walkStyle`).
+    /// Null for an inert scope.
+    pub fn reader(self: ReadScope) ?*TreeStyleReader {
+        const rare = self.rare orelse return null;
+        return rare.tree_reader;
+    }
+
     pub fn close(self: ReadScope) void {
         if (self.rare) |rare| {
             rare.tree_reads -= 1;
@@ -2440,6 +2489,11 @@ const Prepared = struct {
     preferred_color_scheme: css.color_scheme.Scheme,
     page_color_scheme: css.color_scheme.Scheme,
     registered: ?*css.registered_properties.Snapshot,
+    /// The document's engine and DOM counts (GitHub #655), for a walk's
+    /// direct read (TreeStyleReader.walkStyle): read only while the scope the
+    /// reader serves is open, where the document lives and nothing moves.
+    engine: *StyleEngine,
+    counts: ?*refcount.DocumentCounts,
 };
 
 /// A lineage entry a reader walked, and the resolution's state after it -
@@ -2539,6 +2593,8 @@ fn prepare(engine: *StyleEngine, document: *runtime.Instance) Error!Prepared {
         .page_color_scheme = css.color_scheme.used(engine.page_color_schemes, preferred),
         // The registrations of the sheets just checked: one check a read.
         .registered = try engine.registeredSnapshot(active),
+        .engine = engine,
+        .counts = refcount.documentCounts(document),
     };
 }
 

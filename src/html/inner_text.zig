@@ -26,7 +26,7 @@ pub fn getText(element: *runtime.Instance) !runtime.DOMString {
     // Step 1. display:contents uses collection too: all three browsers do
     // this (WHATWG/html#1837), even though the element has no box of its own.
     if (!try rootParticipates(element, node)) return (try interfaces.Node.get_textContent(element)) orelse .empty;
-    var collector = Collector{ .allocator = element.ctx.allocator };
+    var collector = Collector{ .allocator = element.ctx.allocator, .reader = if (styles_scope) |scope| scope.reader() else null };
     defer collector.deinit();
     // Room for a small tree's frames and tokens at once (GitHub #655: both
     // lists grew from empty, copied at every doubling, on every call).
@@ -70,7 +70,7 @@ pub fn getRenderedText(common: *runtime.Instance, bounds: ?dom.range_boundaries.
     const context = try selectionContext(common) orelse return .empty;
     const element = instanceOf(context.style_node) orelse return .empty;
     if (!try rootParticipates(element, context.style_node)) return .empty;
-    var collector = Collector{ .allocator = common.ctx.allocator, .range = range };
+    var collector = Collector{ .allocator = common.ctx.allocator, .range = range, .reader = if (styles_scope) |scope| scope.reader() else null };
     defer collector.deinit();
     if (context.node == context.style_node) {
         try collector.enter(context.node, null, true);
@@ -395,7 +395,19 @@ const Style = struct {
     fn read(element: *runtime.Instance, comptime bounded: bool) !?Style {
         const style_hold = (try dom.style.computedStyle(element, null)) orelse return null;
         defer style_hold.release();
-        const style = style_hold.style;
+        return of(element, style_hold.style, bounded);
+    }
+
+    /// `read` through the walk's reader (GitHub #655: its pointer read with
+    /// no setup of a full read), else `read`. The style is borrowed only
+    /// until the values are copied out.
+    fn readWith(reader: ?*dom.style.engine.TreeStyleReader, element: *runtime.Instance, comptime bounded: bool) !?Style {
+        const r = reader orelse return read(element, bounded);
+        const style = (try r.walkStyle(element)) orelse return null;
+        return of(element, style, bounded);
+    }
+
+    fn of(element: *runtime.Instance, style: *const css.computed_style.ComputedStyle, comptime bounded: bool) Style {
         return .{
             .display = style.display(),
             .visible = style.keyword(.visibility) == .visible,
@@ -467,6 +479,10 @@ const Collector = struct {
     current_span: TextSpan = .{},
     /// The bytes of the text tokens emitted (getText reserves the result).
     text_bytes: usize = 0,
+    /// The reader the collection's scope reads through (ReadScope.reader),
+    /// which its elements' styles are read from directly; null: each read
+    /// finds it (an inert scope).
+    reader: ?*dom.style.engine.TreeStyleReader = null,
 
     fn deinit(self: *Collector) void {
         for (self.tokens.items) |token| {
@@ -527,7 +543,7 @@ const Collector = struct {
                         // CSS Shadow 1 §4.1: Text inherits from its assigned
                         // slot. This resolves the visited Text's inheritance
                         // parent; it does not collect the shadow tree.
-                        assigned_text_style = (try Style.read(slot_element, bounded)) orelse continue;
+                        assigned_text_style = (try Style.readWith(self.reader, slot_element, bounded)) orelse continue;
                         if (assigned_text_style.?.skips_contents) continue;
                         if (bounded) assigned_user_select = usedUserSelect(slot_element, assigned_text_style.?.user_select, try inheritedUserSelect(slot));
                     }
@@ -587,7 +603,7 @@ const Collector = struct {
 
     fn enter(self: *Collector, node: *NodeBase, parent_index: ?usize, comptime bounded: bool) !void {
         const element = instanceOf(node) orelse return;
-        const style = (try Style.read(element, bounded)) orelse return;
+        const style = (try Style.readWith(self.reader, element, bounded)) orelse return;
         // Steps 1-3: a display:none subtree has no rendered descendants.
         if (style.display.box == .none) return;
         const data = dom.element_data.of(element) orelse return;
