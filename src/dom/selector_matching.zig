@@ -2065,8 +2065,20 @@ const Matcher = struct {
     /// one simple selector takes a fast path that answers exactly as the full
     /// matcher would, without its per-element machinery.
     fn matchesForQuery(self: *const Matcher, node: *NodeBase, list: *const SelectorList, fast: FastPath) bool {
+        // Its own switch, not testCandidate's for each kind: expanded seven
+        // times here it kept matchesFiltered out of line, and querySelectorAll
+        // with a combinator read more instructions ([ruling match1-14]).
         return switch (fast) {
-            inline else => |payload, kind| self.testCandidate(node, list, kind, payload),
+            .none => self.matchesList(.{ .node = node }, list),
+            // The subject filter rejects most elements: inline, with the
+            // element's data read once for it and the subject compound.
+            .filtered => |filter| if (dataOf(node)) |data| self.passesFilter(data, filter) and
+                self.matchesFiltered(node, &list.selectors[0], data) else false,
+            .all => true,
+            .tag => |tag| if (dataOf(node)) |data| self.matchesType(data, tag.name, tag.lower_name, .any) else false,
+            .class => |name| if (dataOf(node)) |data| self.hasClass(data, name) else false,
+            .id => |id| if (dataOf(node)) |data| self.idIs(data, id) else false,
+            .attribute => |attribute| if (dataOf(node)) |data| self.matchesAttribute(data, attribute) else false,
         };
     }
 
@@ -2262,6 +2274,17 @@ const Matcher = struct {
         if (from.featureless) return null;
         const parent = from.node.parent_node orelse return null;
         if (parent.node_type == ELEMENT_NODE) return .{ .node = parent };
+        return self.parentAboveTree(parent);
+    }
+
+    /// `parentElement` past a tree's top-level element: the featureless
+    /// shadow host, or a scoping root document. Out of line, so that
+    /// parentElement - every ancestor combinator's step - stays small
+    /// enough to inline into relatedElement and matchCombinators: with M1's
+    /// shadow-root test inline it was not, and querySelectorAll('.title ~
+    /// .link') read 4.6% more instructions (lane match1, Linux cost job;
+    /// [ruling match1-14]).
+    noinline fn parentAboveTree(self: *const Matcher, parent: *NodeBase) ?Subject {
         if (self.shadow_root) |root| if (parent == root) {
             if (self.shadow_host) |host| return .{ .node = host, .featureless = true };
         };
