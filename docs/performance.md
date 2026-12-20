@@ -335,7 +335,7 @@ has to end right before the samples.)
 | `timers.set-timeout-batch` | 1,000 `setTimeout(0)` scheduled together (no nesting clamp) | |
 | `timers.promise-chain` | a chain of 100,000 `then` | |
 | `timers.queue-microtask` | 100,000 `queueMicrotask` one after another | |
-| `timers.message-channel` | 2,000 `MessageChannel` round trips | |
+| `timers.message-channel` | 2,000 `MessageChannel` round trips, on a page of its own (`timers-message-channel.html`, since lane mc688: "One timed row per page where rows steer one another") | |
 | `timers.post-message-self` | 5,000 `window.postMessage` to this window, heard here (from crane/bfa-cost-tasks.html) | |
 | `timers.post-message-frame` | the same to an about:blank frame's window: each task's document checked fully active, its ancestors' too (from crane/bfa-cost-tasks.html) | |
 | `timers.timeout-and-message` | a `setTimeout(0)` and a `postMessage` queued alternately, 5,000 of each (from crane/bfa-cost-timers.html) | |
@@ -405,6 +405,28 @@ A page of its own starts each row with the average unset, so V8 never delays. In
 It is the instrument's change, not Crane's. Compare the rows across it only as such.
 
 **Closed by the high-water mark** (queue 81, lane tools3). intersection-construct's peak spread 56.3-68.9 MB across launches whose V8 traces are identical: the 50 ms sampler's phase over a short spike. Measured on one console (macos-3, 2026-11-30, 15 launches a rate, the memory pass's settings; wpt-results/lanes/tools3/probe81/): the sampler read 53.3-58.4 MB at 50 ms, 64.5-66.1 at 5 ms and 64.6-66.6 at 1 ms, while the kernel's high-water mark read 66.6-66.7 MB in every launch of the 50 and 5 ms runs (relative MAD 0.02%). A cost pair now reads the peak from that mark ("How it is measured").
+
+**The second split: `timers.message-channel`** (lane mc688, GitHub #688, [ruling mc688-2], 2026-12-20). The row shared
+`workloads/timers.html` with `timers.set-timeout-batch`, `timers.promise-chain` and `timers.queue-microtask`, and ran
+last. Its Linux instruction count read 1.115 against the cost base 260977c36d (tip 2,889.7 M, base 2,592.3 M a run).
+That was a collection, not the row's own work:
+- **The commit that moved it** is quick1's f0ac1ee8c: a realm microtask became one native V8 microtask, so
+  `timers.queue-microtask` stopped making a promise, its reaction and a weak handle per call. A twin, 260977c36d plus
+  that commit alone, reads exactly as quick1's merge.
+- **The mechanism.** After it, the row starts with a heap whose old-generation limit the earlier rows set. It no longer
+  collects every few iterations, as the base did (a 5-7 ms pause about every third iteration, peak 72 MB). The heap
+  grows to 92-95 MB and takes one 35-40 ms collection at about the row's 22nd or 23rd run.
+- **Where it lands.** The warm-up's 200 ms floor gives 11 to 13 runs, so that collection falls inside the 10 timed
+  iterations with 12 or more (142-144 k instructions an op) and after them with 11 (116-118 k).
+- **The proof.** At a fixed warm-up (`--warmup=N --warmup-ms=0`, 4 launches a console at 11, 12, 13 and 14), every build
+  from quick1 on read one level per setting, the base another: 116.2-117.6 k at 11, 141.7-144.3 k at 12 to 14, the base
+  125.2-129.9 k.
+- **On a page of its own** (6 launches a console), every build reads one level with the base's
+  collection pattern: base 129,501, eda79415a 129,491 (1.000), e0967ae54 130,579 (1.008, wedge1's hand-off roots).
+
+**Its step in the series.** From the first round after the split, the row reads about 129.5 k instructions an op. Before
+it, the row read 116-118 k or 142-144 k, by its launches' warm-up. Compare the row across the split only as the
+instrument's change. `page.timers` loses this workload, and `page.timers-message-channel` is a new page row.
 
 ### Crane-only rows
 

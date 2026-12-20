@@ -1,0 +1,28 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>MessageChannel round trips</title>
+<!-- MessageChannel tasks: a round trip per op, two port message tasks and two message events. -->
+<!-- One workload per page (lane mc688, GitHub #688, 2026-12-20; docs/performance.md "One timed row per page
+     where rows steer one another"): this row shared workloads/timers.html with the three rows before it until
+     then, and read one of two levels by the heap they left. Once queueMicrotask stopped making V8 garbage
+     (lane quick1, f0ac1ee8c), the row started with a heap that grew to about 92-95 MB and took one 35-40 ms
+     collection at about its 22nd or 23rd run - inside the 10 timed iterations when the warm-up's 200 ms floor
+     gave 12 or more runs (144k instructions an op), after them with 11 (116k). A page of its own starts the
+     row in a fresh process with its own heap: one level in every launch, the same in every build. -->
+<script src="../harness.js"></script>
+<script>
+perf.add('timers.message-channel', {
+  ops: 2000,
+  setup() { if (typeof MessageChannel !== 'function') throw new perf.Unsupported('MessageChannel'); },
+  run(n) {
+    return new Promise((resolve) => {
+      const ch = new MessageChannel();
+      let left = n;
+      // A round trip per op: port2 -> port1, then port1 -> port2.
+      ch.port1.onmessage = (e) => { if (--left === 0) { ch.port1.close(); resolve(); } else ch.port1.postMessage(e.data + 1); };
+      ch.port2.onmessage = (e) => { ch.port2.postMessage(e.data); };
+      ch.port2.postMessage(0);
+    });
+  },
+});
+</script>
