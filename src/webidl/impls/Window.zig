@@ -2119,6 +2119,11 @@ pub fn get_innerWidth(instance: *runtime.Instance) anyerror!i32 {
 /// ruling keeps the default.
 fn childViewport(instance: *runtime.Instance, internal: *InternalState) [2]i32 {
     const default: [2]i32 = .{ internal.inner_width, internal.inner_height };
+    // A top-level context has no container (BrowsingContext.container):
+    // the default, with no lookup - a geometry read asks through its
+    // layout's input revision, innerWidth and innerHeight on every read
+    // [ruling lazy635-36].
+    if (internal.browsing_context.parent == null) return default;
     const container = containerOf(instance) orelse return default;
     const size = switch (containerRead(container)) {
         .size => |size| size,

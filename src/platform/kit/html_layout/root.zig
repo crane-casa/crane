@@ -221,6 +221,15 @@ pub const Layout = struct {
         if (doc.revision) |was| {
             if (was.tree == now.tree and was.document == now.document and doc.reports.items.len == 0 and !doc.reports_overflowed) return doc;
         }
+        return self.pass(doc, src, document, now);
+    }
+
+    /// `ensure`'s layout pass of `document`, whose input moved since `doc`
+    /// was laid out (or which never was). Kept out of `ensure`, so the
+    /// check every geometry read makes - a revision read and a compare -
+    /// stays small enough to inline where a read asks [ruling lazy635-36]:
+    /// layout.read-1000, reads with nothing written, measured the call.
+    noinline fn pass(self: *Layout, doc: *DocumentLayout, src: platform.LayoutSource, document: LayoutNode, now: platform.LayoutRevision) ?*DocumentLayout {
         doc.in_pass = true;
         defer doc.in_pass = false;
         self.passes += 1;
@@ -423,9 +432,9 @@ fn readFrame(doc: *DocumentLayout) fragments.Frame {
 /// no box does not scroll.
 fn clampScroll(doc: *DocumentLayout, point: platform.Point) platform.Point {
     if (doc.tree.root == box_tree.none) return .{};
-    const root = fragments.metrics(&doc.tree, doc.frame, doc.tree.root);
-    const max_x = @max(0, root.scroll_width - doc.frame.viewport.width);
-    const max_y = @max(0, root.scroll_height - doc.frame.viewport.height);
+    const scroll_width, const scroll_height = fragments.viewportScrollingArea(&doc.tree, doc.frame);
+    const max_x = @max(0, scroll_width - doc.frame.viewport.width);
+    const max_y = @max(0, scroll_height - doc.frame.viewport.height);
     return .{ .x = std.math.clamp(point.x, 0, max_x), .y = std.math.clamp(point.y, 0, max_y) };
 }
 
