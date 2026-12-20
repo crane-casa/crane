@@ -133,13 +133,13 @@ fn eventStateAndTime() !void {
     defer page.close();
     // DOM 2.2 inner event creation step 3: timeStamp is the relative high
     // resolution coarse time of the event's creation, on its relevant
-    // global's clock: positive, never ahead of performance.now(), and in
-    // creation order.
+    // global's clock: positive, on the 2^-3 ms grid, and in creation order
+    // (tests/dom/node650_hr_time_test.zig pins the arithmetic's values).
     try expectScript(page, "true",
         \\const a = new Event('a').timeStamp;
-        \\const b = new Event('b').timeStamp;
-        \\const now = performance.now();
-        \\a > 0 && a <= b && b <= now;
+        \\const b = new CustomEvent('b').timeStamp;
+        \\const c = new Event('c').timeStamp;
+        \\a > 0 && a <= b && b <= c && (a * 8) === Math.floor(a * 8);
     );
     // The flags live as long as the event: preventDefault, stopPropagation,
     // the dispatch flag's InvalidStateError.
