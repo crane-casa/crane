@@ -80,6 +80,7 @@ const animations = struct {
     const effect_stack = @import("../animations/effect_stack.zig");
     const css_transitions = @import("../animations/css_transitions.zig");
     const css_animations = @import("../animations/css_animations.zig");
+    const registry = @import("../animations/registry.zig");
 };
 const environment_variables = @import("environment_variables.zig");
 pub const resource_loading = @import("resource_loading.zig");
@@ -2406,7 +2407,7 @@ pub const TreeStyleReader = struct {
         const counts = p.counts orelse return null;
         const dom_version = counts.version.tree;
         if (dom_version != p.dom_version or p.engine.styleTreeVersionFrom(dom_version) != p.key.tree_version or
-            readGeneration(p.engine, p.document) != p.key.generation or p.engine.slotVersion() != p.key.slot_version) return null;
+            preparedGeneration(p) != p.key.generation or p.engine.slotVersion() != p.key.slot_version) return null;
         return readerCachedRead(self, p, element, node);
     }
 
@@ -2494,6 +2495,13 @@ const Prepared = struct {
     /// reader serves is open, where the document lives and nothing moves.
     engine: *StyleEngine,
     counts: ?*refcount.DocumentCounts,
+    /// The animation registry of the document's realm (GitHub #669), for a
+    /// walk's direct read: its generation's serial epoch
+    /// (effect_stack.beginStyleReadOn) and its elements' animation
+    /// components (effect_stack.readerOn), read from the live registry at
+    /// every read - only the lookup, through the realm's tab, is done once.
+    /// The registry is the realm's for the document's life.
+    registry: ?*animations.registry.Registry,
 };
 
 /// A lineage entry a reader walked, and the resolution's state after it -
@@ -2595,6 +2603,7 @@ fn prepare(engine: *StyleEngine, document: *runtime.Instance) Error!Prepared {
         .registered = try engine.registeredSnapshot(active),
         .engine = engine,
         .counts = refcount.documentCounts(document),
+        .registry = animations.registry.of(document.ctx),
     };
 }
 
@@ -2980,6 +2989,28 @@ const ReaderHit = struct {
     }
 };
 
+/// `readGeneration` on the prepared registry (GitHub #669): the same
+/// epoch, rolled the same way, without finding the registry again. Debug
+/// builds find it again and check the two agree ([ruling itext669-2]).
+fn preparedGeneration(p: *const Prepared) u64 {
+    const generation = p.engine.generation +% animations.effect_stack.beginStyleReadOn(p.registry);
+    if (builtin.mode == .debug) invariant.assert(generation == readGeneration(p.engine, p.document), @src());
+    return generation;
+}
+
+/// `element`'s own animation component (effect_stack.component), read on
+/// the prepared registry when the element is of the document's realm - an
+/// adopted node can be of another, whose registry it finds itself. The
+/// reader is made again for each read: a read that resolves a style can
+/// start or cancel a transition. Debug builds find the registry again and
+/// check the two agree ([ruling itext669-2]).
+fn preparedComponent(p: *const Prepared, element: *runtime.Instance) u64 {
+    if (element.ctx != p.document.ctx) return animations.effect_stack.reader(element).component(element, null);
+    const animated = animations.effect_stack.readerOn(p.registry).component(element, null);
+    if (builtin.mode == .debug) invariant.assert(animated == animations.effect_stack.reader(element).component(element, null), @src());
+    return animated;
+}
+
 /// GitHub #655: the read of `element` through reader `r` when its flat
 /// parent is an entry the reader holds and may start below (in a tree-order
 /// walk, every read but the first), and its own cached style holds under the
@@ -3018,7 +3049,7 @@ fn readerCachedRead(r: *const TreeStyleReader, prepared: *const Prepared, elemen
     else
         false;
     if (!cached.validFor(prepared.key, is_focused_now)) return null;
-    if (cached.animations != animations.effect_stack.reader(element).component(element, null)) return null;
+    if (cached.animations != preparedComponent(prepared, element)) return null;
     if (cached.parent_serial != above.parent_serial) return null;
     // The entry the loop appends after taking the cache: the state below
     // it, for the reads under it.

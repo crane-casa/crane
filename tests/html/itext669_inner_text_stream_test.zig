@@ -259,3 +259,23 @@ test "a Text edit between two reads is read by the second" {
     try p.expectText("t.querySelector('b').firstChild.data = ''; t.innerText", "x c d");
     try p.expectText("t.normalize(); t.firstChild.replaceData(0, 1, 'yy'); t.innerText", "yy c d");
 }
+
+test "a transition a cold read starts inside innerText's walk is read by the walk's later reads of that element" {
+    // [ruling itext669-2]: the walk's reader finds the animation registry
+    // once and reads each element's animation component from it live
+    // (effect_stack.readerOn). The first read of #e after its class change
+    // resolves it and starts its visibility transition, inside the walk's
+    // scope; the Debug build's list walk reads #e again in the same scope,
+    // through the reader's pointer read, and checks the component against a
+    // fresh lookup. A negative delay puts the transition halfway at its
+    // start: visibility interpolates to visible strictly between its ends.
+    var p = try Page.open("<!doctype html><head><style>#e { transition: visibility 100s -50s linear } .h { visibility: hidden }</style></head>" ++
+        "<body><div id=t><span id=e class=h>x</span>y</div></body>");
+    defer p.close();
+    try p.expectText("t.innerText", "y");
+    try p.expectText(
+        \\e.classList.remove('h');
+        \\const during = t.innerText;
+        \\[during, e.getAnimations().length, getComputedStyle(e).visibility, t.innerText].join('|')
+    , "xy|1|visible|xy");
+}
