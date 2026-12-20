@@ -9,6 +9,7 @@
 //! DOM tree structure. WebIDL impls delegate all tree operations here.
 
 const std = @import("std");
+const invariant = @import("invariant");
 const hook = @import("hook.zig");
 const infra = @import("infra");
 const runtime = @import("runtime");
@@ -838,8 +839,54 @@ pub fn insert(
 ) DOMException!void {
     @setRuntimeSafety(false);
     var nodes_buf: [256]*NodeBase = undefined;
-    return insertWith(&nodes_buf, node, parent, child, suppress_observers);
+    return insertWith(&nodes_buf, node, parent, child, suppress_observers, .all);
 }
+
+/// Which of "insert"'s per-node steps run.
+const InsertSteps = enum {
+    /// Every step (DOM 4.2.3 "insert").
+    all,
+    /// The fast fragment parser's build of a tree no document holds ([rulings parse1-8,
+    /// parse1-9]): every step but 7.7's custom element and insertion steps, which do nothing
+    /// for the nodes it makes there - see appendParserBuilt.
+    parser_detached,
+};
+
+/// DOM "append" (pre-insert before null, which cannot throw here) of `node` - an HTML
+/// element or Text node the fast fragment parser (html_core.parser.fast_fragment) just made -
+/// to `parent`, a node of the DocumentFragment it is building, which no document holds and
+/// no script has seen. Every step of "insert" runs except 7.7: the custom element steps
+/// (7.7.1-7.7.2) and the insertion steps (7.7.3) for the shadow-including inclusive
+/// descendants of `node`. They do nothing here, so skipping them is not observable:
+/// - 7.7.1-7.7.2 act only when the node is connected (and the parser makes no custom
+///   element: its names have no hyphen, no `is` attribute).
+/// - 7.7.3: the R2 audit of every registered hook (lane parse1, 2026-12-20). For the kinds
+///   the fast parser makes (`fast_parser_audited_kinds`), each insertion hook returns at its
+///   first test while the node is disconnected - the generic ones (resource_loading,
+///   autofocus, link-expect, nonce, SMIL) test is_connected first - and the hooks that act
+///   on a disconnected node are keyed on kinds the fast parser never makes: track, select,
+///   option, details, input, media (and a child of one), selectedcontent and picture.
+/// The steps run once, for the whole subtree, when the fragment's children are inserted in
+/// their target (replace all / pre-insert of the fragment: insert step 7.7 over each child's
+/// shadow-including inclusive descendants), as they do for the full parser's tree.
+pub fn appendParserBuilt(node: *NodeBase, parent: *NodeBase) DOMException!void {
+    invariant.assert(!parent.is_connected and parent.node_type != DOCUMENT_NODE, @src());
+    var nodes_buf: [1]*NodeBase = undefined;
+    return insertWithBuffer(&nodes_buf, node, parent, null, false, .parser_detached);
+}
+
+/// The element kinds appendParserBuilt was audited for (the R2 audit above): a kind the fast
+/// fragment parser starts to make must be audited against every insertion hook and added
+/// here, or its test (tests/html/parse1_fast_fragment_test.zig) fails.
+pub const fast_parser_audited_kinds = [_][]const u8{
+    "address", "article", "aside", "blockquote", "div",     "figcaption", "figure", "footer",
+    "header",  "hgroup",  "main",  "nav",        "section", "li",         "dd",     "dt",
+    "p",       "h1",      "h2",    "h3",         "h4",      "h5",         "h6",     "a",
+    "abbr",    "b",       "bdi",   "bdo",        "cite",    "code",       "data",   "dfn",
+    "em",      "i",       "kbd",   "mark",       "q",       "s",          "samp",   "small",
+    "span",    "strong",  "sub",   "sup",        "time",    "u",          "var",    "ul",
+    "ol",      "dl",      "br",    "wbr",        "hr",
+};
 
 fn insertWith(
     nodes_buf: *[256]*NodeBase,
@@ -847,6 +894,18 @@ fn insertWith(
     parent: anytype,
     child: anytype,
     suppress_observers: bool,
+    comptime steps: InsertSteps,
+) DOMException!void {
+    return insertWithBuffer(nodes_buf, node, parent, child, suppress_observers, steps);
+}
+
+fn insertWithBuffer(
+    nodes_buf: anytype,
+    node: anytype,
+    parent: anytype,
+    child: anytype,
+    suppress_observers: bool,
+    comptime steps: InsertSteps,
 ) DOMException!void {
     // Step 1: Let nodes be node's children if node is DocumentFragment, otherwise « node »
     //
@@ -995,10 +1054,11 @@ fn insertWith(
         // Spec: DOM §4.2.5 step 7.7
         // Note: We process only the current node `n`, not all nodes (that would be O(n²))
         //
-        // OPTIMIZATION: Skip expensive descendant traversal if no callbacks registered.
-        // During HTML parsing, there are typically no insertion steps callbacks,
-        // so this saves significant overhead for large documents.
-        if (hasInsertionStepsCallbacks() or (parent_is_connected and hasCustomElementDefinitions(parent))) {
+        // Skip the descendant walk only when no callback is registered (never, in a
+        // running browser: about 24 insertion hooks are; the R2 audit, lane parse1) - or for
+        // the fast fragment parser's detached build (appendParserBuilt), whose nodes' steps
+        // do nothing until the fragment is inserted in its target.
+        if (steps == .all and (hasInsertionStepsCallbacks() or (parent_is_connected and hasCustomElementDefinitions(parent)))) {
             // Get all shadow-including inclusive descendants in tree order
             var descendants = tree_helpers.getShadowIncludingInclusiveDescendants(
                 parent.allocator(),
@@ -1068,19 +1128,6 @@ fn insertWith(
         if (isDocumentFragment(node)) refcount.checkAround(@ptrCast(node));
     }
 }
-
-/// The element kinds appendParserBuilt was audited for (the R2 audit above): a kind the fast
-/// fragment parser starts to make must be audited against every insertion hook and added
-/// here, or its test (tests/html/parse1_fast_fragment_test.zig) fails.
-pub const fast_parser_audited_kinds = [_][]const u8{
-    "address", "article", "aside", "blockquote", "div",     "figcaption", "figure", "footer",
-    "header",  "hgroup",  "main",  "nav",        "section", "li",         "dd",     "dt",
-    "p",       "h1",      "h2",    "h3",         "h4",      "h5",         "h6",     "a",
-    "abbr",    "b",       "bdi",   "bdo",        "cite",    "code",       "data",   "dfn",
-    "em",      "i",       "kbd",   "mark",       "q",       "s",          "samp",   "small",
-    "span",    "strong",  "sub",   "sup",        "time",    "u",          "var",    "ul",
-    "ol",      "dl",      "br",    "wbr",        "hr",
-};
 
 /// DOM §4.2.5 - Append
 /// Spec: https://dom.spec.whatwg.org/#concept-node-append
