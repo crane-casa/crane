@@ -35,7 +35,6 @@ const std = @import("std");
 const builtin = @import("builtin");
 const v8 = @import("ffi.zig");
 const runtime = @import("runtime");
-const builtin = @import("builtin");
 const instance_bridge = @import("dom").instance_bridge;
 const ownership = @import("isolate_ownership.zig");
 const interfaces = @import("interfaces");
