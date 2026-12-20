@@ -5,7 +5,7 @@
 //! Refresh, the C API's crane_tab_navigate and crane_tab_reload); both take
 //! it in one place (BrowserHost `startNavigation`), which the navigation
 //! here exercises. (A reload is not tested this way: its readiness itself is
-//! met only after the page's next task - REPLACE_RELOAD_ISSUE.) The
+//! met only after the page's next task, GH #684.) The
 //! readiness is checked on the Browser's thread between the loop's turns;
 //! the page's next task may run right after. When the URL was a second
 //! command, posted once the caller saw the readiness, it was queued behind
