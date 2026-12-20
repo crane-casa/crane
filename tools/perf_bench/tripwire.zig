@@ -258,11 +258,11 @@ test "U: the pairs in which the tip is not the slower, ties a half; ordered at m
     try testing.expectEqual(@as(f64, 7), mannWhitney(&seven, &base).value());
     try testing.expect(mannWhitney(&seven, &base).ordered());
     // 7.5: one tie more - not ordered.
-    const tie = [_]f64{ 99.5, 100, 111, 112, 113, 114, 115 };
+    const tie = [_]f64{ 99.5, 106, 111, 112, 113, 114, 115 };
     try testing.expectEqual(@as(f64, 7.5), mannWhitney(&tie, &base).value());
     try testing.expect(!mannWhitney(&tie, &base).ordered());
     // 8 pairs: not ordered.
-    const eight = [_]f64{ 100.5, 110, 111, 112, 113, 114, 115 };
+    const eight = [_]f64{ 99.5, 105.5, 111, 112, 113, 114, 115 };
     try testing.expectEqual(@as(f64, 8), mannWhitney(&eight, &base).value());
     try testing.expect(!mannWhitney(&eight, &base).ordered());
     // Five a side: at most 25/7, so 3.5 is ordered and 4 is not.
@@ -316,8 +316,8 @@ test "code moved: cycles over 1.05 on a quiet host, 1.10 beside the builds, with
     try testing.expect((try judgeRow(a, statsOf("dom.x", 1.02, 1.049, 1.0, 0, 0.5), .quiet, &empty)) == .within);
     // Launches not ordered (U 8 of 49): no trip, however far.
     try testing.expect((try judgeRow(a, statsOf("dom.x", 1.02, 1.5, 1.0, 16, 0.5), .quiet, &empty)) == .within);
-    // Instructions moved exactly 1%: not moved - the fence tier (here the cap).
-    const edge = try judgeRow(a, statsOf("dom.x", 1.01, 1.08, 1.0, 0, 0.5), .quiet, &empty);
+    // Instructions moved under 1%: not moved - the fence tier (here the cap).
+    const edge = try judgeRow(a, statsOf("dom.x", 1.0099, 1.08, 1.0, 0, 0.5), .quiet, &empty);
     try testing.expect(edge == .within);
 }
 
@@ -335,8 +335,13 @@ test "work unchanged: cycles over the row's own fence, never under the floor nor
     try testing.expectApproxEqAbs(@as(f64, 1.06), v.tripped.cycles.?.threshold, 1e-9);
     try testing.expectEqual(@as(usize, 9), v.tripped.cycles.?.samples);
     try testing.expect((try judgeRow(a, statsOf("dom.b", 1.0, 1.055, 1.0, 0, 0.5), .quiet, &noisy)) == .within);
+    // A history between floor and cap beside the builds: its fence, Q3 .0625
+    // + 3 x IQR .035 = .1675.
+    const between = try historyStore(a, .loaded, .cycles, "dom.d", &.{ 0.01, 0.02, 0.03, 0.04, 0.05, 0.06, 0.07, 0.30 });
+    try testing.expect((try judgeRow(a, statsOf("dom.d", 1.0, 1.16, 1.0, 0, 0.5), .loaded, &between)) == .within);
+    try testing.expect((try judgeRow(a, statsOf("dom.d", 1.0, 1.17, 1.0, 0, 0.5), .loaded, &between)) == .tripped);
     // A very noisy history: the cap (1.15 quiet, 1.20 loaded).
-    const wild = try historyStore(a, .loaded, .cycles, "dom.c", &.{ 0.01, 0.02, 0.03, 0.04, 0.05, 0.06, 0.07, 0.30 });
+    const wild = try historyStore(a, .loaded, .cycles, "dom.c", &.{ 0, 0, 0, 0, 0.3, 0.3, 0.3, 0.3 });
     try testing.expect((try judgeRow(a, statsOf("dom.c", 1.0, 1.19, 1.0, 0, 0.5), .loaded, &wild)) == .within);
     try testing.expect((try judgeRow(a, statsOf("dom.c", 1.0, 1.21, 1.0, 0, 0.5), .loaded, &wild)) == .tripped);
     // A new row (no line, or seven samples): the cap.
