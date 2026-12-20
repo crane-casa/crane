@@ -123,14 +123,18 @@ test "CharacterData's and Comment's embedded states keep no allocator copy" {
     try std.testing.expectEqual(@as(usize, 0), @sizeOf(comment));
 }
 
-test "no embedded or empty level keeps an `_internal` pointer; a separate block's level does" {
+test "no embedded or empty level keeps an `_internal` pointer, Document's included" {
     inline for (.{
         interfaces.EventTarget.State, interfaces.Node.State,           interfaces.CharacterData.State,
         interfaces.Text.State,        interfaces.Comment.State,        interfaces.Element.State,
         interfaces.HTMLElement.State, interfaces.HTMLDivElement.State, interfaces.HTMLSpanElement.State,
+        interfaces.Document.State,
     }) |State| try expectNoField(Own(State), .{"_internal"});
-    // Document keeps its state in a block of its own (an InstanceRegistry).
-    try std.testing.expect(@hasField(Own(interfaces.Document.State), "_internal"));
+    // Document's state is in its State block, its `_embedded` (runtime.
+    // OwnState since lane gebn1, GitHub #595; a block of its own, an
+    // InstanceRegistry, before).
+    try std.testing.expect(Embedded(interfaces.Document.State) != void);
+    try std.testing.expect(@sizeOf(Embedded(interfaces.Document.State)) > 0);
 }
 
 // A div's generated part (72 bytes after this batch) is pinned in ONE place since lane cg1:

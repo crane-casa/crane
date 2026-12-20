@@ -428,9 +428,10 @@ test "nm1 probe: the static layout of a node's storage" {
     };
     inline for (levels) |e| try dumpType(e[0], e[1]);
 
-    // Document keeps its InternalState in a block of its own.
-    const DocInternal = @typeInfo(@typeInfo(@FieldType(@FieldType(interfaces.Document.State, "own"), "_internal")).optional.child).pointer.child;
-    print("\n=== Document InternalState (its own block): {s}: size {d}, align {d}, state-arena block {d}\n", .{ @typeName(DocInternal), @sizeOf(DocInternal), @alignOf(DocInternal), runtime.ArenaAllocator.heldBytes(@sizeOf(DocInternal), @alignOf(DocInternal)) });
+    // Document keeps its InternalState in its State block too, as its
+    // `_embedded` (runtime.OwnState since lane gebn1; a block of its own
+    // before): its size is part of Document.State's above.
+    try dumpType("Document InternalState (in its State block)", Embedded(interfaces.Document.State));
 
     // The parts, and what the element's fields point at.
     const parts = .{
