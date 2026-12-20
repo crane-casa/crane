@@ -676,7 +676,7 @@ pub const BrowserScope = struct {
                 n += 1;
             }
         }
-        for (groups[0..n]) |g| log.warn("heap leak: {d} live {s} (lifecycle flags 0b{b:0>8}: cleanup_started, cleanup_complete, attached, weak_pending, wrapped, wrapper_gone, storage_release_pending from bit 0)", .{ g.count, g.name, g.bits });
+        for (groups[0..n]) |g| log.warn("heap leak: {d} live {s} (lifecycle flags 0b{b:0>8}: cleanup_started, cleanup_complete, attached, weak_pending, wrapped, wrapper_gone, storage_release_pending, wrapper_collected from bit 0)", .{ g.count, g.name, g.bits });
     }
 
     /// How many scopes are alive in the process: every Browser's, and the

@@ -7,6 +7,7 @@
 //! - MethodMap: Type-safe mapping from Method to function pointers
 
 const std = @import("std");
+const builtin = @import("builtin");
 const invariant = @import("invariant");
 
 const brand_log = std.log.scoped(.state_brand);
@@ -261,6 +262,16 @@ pub const Instance = struct {
         }
         // Wrapped in its relevant realm (R28): the wrapper owns it.
         if (@import("engine").hasWrapper(instance)) return;
+        // THE DEBUG GUARD (lane wedge1, GitHub #604, [ruling wedge1-2]): it
+        // HAD a wrapper, which the collector took during the hand-over while
+        // its teardown waits for the finalizer - it is no unwrapped object.
+        // Freeing it here frees it under every holder that kept it through
+        // that wrapper's edges (a formdata event's FormData). A Debug build
+        // fails here; the hand-over should have kept the wrapper (a native
+        // frame's root: engine.enterNativeFrame).
+        if (builtin.mode == .debug and @import("instance_lifecycle.zig").isWrapperCollected(instance)) {
+            std.debug.panic("#604: a {s} freed natively after the collector took its wrapper, with its teardown owed - its hand-over did not keep the wrapper", .{instance.vtable.name});
+        }
         deinit(instance);
     }
 };
