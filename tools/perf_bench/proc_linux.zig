@@ -377,8 +377,11 @@ test "a /proc file is read to its end, though its size reads 0; this process's c
     try testing.expect(std.mem.startsWith(u8, meminfo, "MemTotal:"));
     try testing.expectEqual(@as(?[]u8, null), readFile("/proc/no-such-file-perf", &buf));
     // #692: this process's live threads' context switches, read from their
-    // /proc status files: a process that has run this far has left its CPU.
-    try testing.expect(contextSwitches(@intCast(std.c.getpid())) > 0);
+    // /proc status files: a sleep leaves the CPU, a voluntary switch.
+    const me: i32 = @intCast(std.c.getpid());
+    const before = contextSwitches(me);
+    try std.Io.sleep(testing.io, .fromMilliseconds(2), .awake);
+    try testing.expect(contextSwitches(me) > before);
 }
 
 test "a stat line: the fields are counted from the last parenthesis, whatever the name holds" {
