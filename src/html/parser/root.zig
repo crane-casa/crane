@@ -67,6 +67,7 @@ pub const entities = @import("html_entities");
 
 // Fragment parsing (innerHTML, DOMParser, etc.)
 pub const fragment_parser = @import("fragment_parser.zig");
+pub const fast_fragment = @import("fast_fragment.zig");
 pub const parseFragment = fragment_parser.parseFragment;
 pub const FragmentParseResult = fragment_parser.FragmentParseResult;
 pub const FragmentParseOptions = fragment_parser.FragmentParseOptions;
@@ -91,6 +92,7 @@ test {
     _ = @import("tree_builder.zig");
     _ = @import("html_entities");
     _ = @import("fragment_parser.zig");
+    _ = @import("fast_fragment.zig");
     _ = @import("document_write.zig");
     _ = @import("tag_name_intern.zig");
     // NOTE: dom_tree_adapter.zig tests are run from html (full.zig) module
