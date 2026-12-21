@@ -3116,6 +3116,38 @@ pub extern fn v8_Isolate_SetAllowAtomicsWait(isolate: *Isolate, allow: bool) voi
 /// only: it walks the whole heap.
 pub extern fn v8_Debug_WriteHeapSnapshot(isolate: *Isolate, path: [*:0]const u8) bool;
 
+/// How many private symbols `isolate`'s API registry holds (the table
+/// Private::ForApi registers each name in, which V8 never prunes), read from
+/// a heap snapshot; -1 when the snapshot names no such root. Diagnosis and
+/// tests only: it walks the whole heap, collecting first (GitHub #693).
+pub extern fn v8_Debug_ApiPrivateSymbolCount(isolate: *Isolate) i64;
+
+// ============================================================================
+// Isolated worlds' per-realm entries (lane wld693, GitHub #693)
+// ============================================================================
+
+/// The kinds of edge a realm hangs on another realm's object, each under one
+/// fixed private key whose name lives in v8_wrapper.cpp (CraneRealmEntryKind)
+/// - no name crosses the FFI - with one entry per realm in its value, found
+/// by the entry's creation context (protocol_worlds.zig).
+pub const RealmEntryKind = enum(c_int) {
+    /// On an object's wrapper in its relevant realm: its wrapper in each
+    /// other realm of its page ("crane:world:wrappers").
+    world_wrappers = 0,
+    /// On a promise or a FrozenArray's array: the promise or frozen array
+    /// each world realm reads for it ("crane:world-mirrors").
+    world_mirrors = 1,
+};
+/// `holder`'s entry of `kind` made in `realm`, OWNED; null when none.
+pub extern fn v8_Object_RealmEntryGet(holder: *Value, kind: RealmEntryKind, realm: *Context) ?*Value;
+/// `value` (an object) becomes `holder`'s entry of `kind` for the realm it
+/// was made in: added, or in place of that realm's entry. An edge, never a
+/// root; the list is made in `holder`'s creation context.
+pub extern fn v8_Object_RealmEntrySet(holder: *Value, kind: RealmEntryKind, value: *Value) void;
+/// `holder`'s entries of `kind` made in `realm` are taken off; the private
+/// property goes with the last of them.
+pub extern fn v8_Object_RealmEntryDelete(holder: *Value, kind: RealmEntryKind, realm: *Context) void;
+
 /// Set the microtasks policy for the isolate
 pub extern fn v8_Isolate_SetMicrotasksPolicy(isolate: *Isolate, policy: c_int) void;
 
