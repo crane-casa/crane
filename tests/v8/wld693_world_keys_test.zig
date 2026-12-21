@@ -142,7 +142,16 @@ const Page = struct {
         const agent = try protocol.createAgent(.{ .can_block = false, .from_snapshot = false, .hooks = &no_hooks, .host = null, .allocator = std.heap.c_allocator });
         errdefer protocol.destroyAgent(agent);
         const home = try windowRealm(scope, agent);
-        return .{ .scope = scope, .agent = agent, .home = home };
+        var page: Page = .{ .scope = scope, .agent = agent, .home = home };
+        errdefer protocol.destroyWindowRealm(home, .global_detached);
+        // Whatever the agent's first script, pages and worlds make once is
+        // made before any test counts: a page with a world that links and
+        // mirrors, ended. (A count of contexts taken before any script ran
+        // in `home` was one more than after, whatever the test did.)
+        try expectOk(home, "'ok'");
+        try page.rounds(2, true);
+        try page.collect();
+        return page;
     }
 
     fn close(self: *Page) void {
@@ -260,11 +269,13 @@ test "1,000 isolated worlds that each link a wrapper and mirror a promise and a 
     try testing.expect(per_world < bytes_per_world_bar);
 }
 
-/// Each world marks what it reads of `ev` - its wrapper, its data's promise
-/// and its ports' array - with its name.
-const mark_edges = "(() => {{ ev.who = '{s}'; ev.data.who = '{s}'; ev.ports.who = '{s}'; " ++
+/// Each world marks what it reads of `ev` - its wrapper and its data's
+/// promise - with its name, and keeps a weak reference to its ports' array,
+/// which is frozen and takes no mark: the reference still reaches the array
+/// after a collection only if something else kept it.
+const mark_edges = "(() => {{ ev.who = '{s}'; ev.data.who = '{s}'; globalThis.portsRef = new WeakRef(ev.ports); " ++
     "return [ev.data === ev.data, ev.ports === ev.ports, Object.isFrozen(ev.ports)].join(); }})()";
-const read_marks = "[ev.who, ev.data.who, ev.ports.who].join()";
+const read_marks = "[ev.who, ev.data.who, portsRef.deref() === ev.ports].join()";
 
 test "two worlds on one page each keep their own wrapper and their own mirrors of the page's object across a collection, and both go with the page" {
     var page = try Page.open();
@@ -281,7 +292,7 @@ test "two worlds on one page each keep their own wrapper and their own mirrors o
     var buffer: [512]u8 = undefined;
     for ([_]runtime.Context{ one, two }, [_][]const u8{ "one", "two" }) |realm, who| {
         try giveTo(realm, "ev", ev);
-        try expectIn(realm, try std.fmt.bufPrint(&buffer, mark_edges, .{ who, who, who }), "true,true,true");
+        try expectIn(realm, try std.fmt.bufPrint(&buffer, mark_edges, .{ who, who }), "true,true,true");
         // The world's script lets go of all of it: only the page's object,
         // its data and its ports keep the world's wrapper and mirrors now.
         try expectOk(realm, "delete globalThis.ev; 'ok'");
@@ -290,9 +301,9 @@ test "two worlds on one page each keep their own wrapper and their own mirrors o
     // Each world reads its own, as it left them; the page reads its own.
     try giveTo(one, "ev", ev);
     try giveTo(two, "ev", ev);
-    try expectIn(one, read_marks, "one,one,one");
-    try expectIn(two, read_marks, "two,two,two");
-    try expectIn(main, "[typeof ev.who, typeof ev.data.who, typeof ev.ports.who].join()", "undefined,undefined,undefined");
+    try expectIn(one, read_marks, "one,one,true");
+    try expectIn(two, read_marks, "two,two,true");
+    try expectIn(main, "[typeof ev.who, typeof ev.data.who].join()", "undefined,undefined");
 
     // The page's frame goes: both worlds end with it. The page's realm, its
     // object and the object's data and ports live on (the realm is detached,
