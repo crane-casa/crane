@@ -27,6 +27,7 @@ const testing = std.testing;
 const runtime = @import("runtime");
 const engine = @import("engine");
 const dom = @import("dom");
+const interfaces = @import("interfaces");
 const v8 = @import("v8");
 const ffi = v8.ffi;
 const fixture = @import("evt657_page.zig");
@@ -252,4 +253,85 @@ test "evt657 r3: a frame's listener on a page target reports its throw to the fr
     // The plain function's hint is its creation context; the bound ones are
     // decided as before, whatever their creation context.
     if (builtin.mode == .debug) try testing.expect(try hints(&page) >= hints_before + 1);
+}
+
+// ----------------------------------------------------------------------------
+// [ruling evt657-12]: a hint the call does not confirm, and a context entered
+// but not current
+// ----------------------------------------------------------------------------
+
+const Captured = struct {
+    reports: usize = 0,
+    realm: ?runtime.Context = null,
+
+    fn report(host: ?*anyopaque, info: *const engine.ErrorInfo) void {
+        const self: *Captured = @ptrCast(@alignCast(host.?));
+        self.reports += 1;
+        self.realm = info.realm;
+    }
+};
+
+test "evt657 r3: a realm hint that names the wrong realm is not used: the callback runs once, in its creation context" {
+    var page = try fixture.Page.make();
+    defer page.end();
+    const frame = try page.frameRealm();
+    try fixture.ok(page.realm,
+        \\globalThis.calls = 0;
+        \\globalThis.pageThrower = function () { calls++; throw new Error('wrong hint'); };
+        \\globalThis.target = document.createElement('div');
+        \\globalThis.ev = new Event('ping');
+        \\'ok'
+    );
+    const function = try fixture.global(page.realm, "pageThrower");
+    defer ffi.v8_Global_Dispose(function);
+    const target = try fixture.platformObject(page.realm, "target");
+    const event = try fixture.platformObject(page.realm, "ev");
+    const hints_before = try hints(&page);
+    const skips_before = try timingSkips(&page);
+    // The page's function, with the frame's realm as its hint - as inner
+    // invoke would never pass it, and a bound function or a proxy can.
+    const callback: engine.CallbackInterface = .{
+        .object = .{ .value = runtime.JSValue.fromHandle(@ptrCast(function)) },
+        .context = page.realm,
+        .realm = frame,
+        .timing_recorded = true,
+    };
+    var captured: Captured = .{};
+    const returned = try interfaces.EventListener.invoke_handleEvent(page.realm, &callback, .{ .value = .{ .instance = target } }, event, .{
+        .report = .{ .report = Captured.report, .host = &captured },
+    }, testing.allocator);
+    switch (returned) {
+        .throw => |thrown| thrown.release(),
+        .normal => |value| value.release(testing.allocator),
+    }
+    try fixture.expect(page.realm, "String(calls)", "1");
+    // Reported for the function's own realm: the page's, not the hint's.
+    try testing.expectEqual(@as(usize, 1), captured.reports);
+    try testing.expect(captured.realm == page.realm);
+    if (builtin.mode == .debug) {
+        try testing.expectEqual(hints_before, try hints(&page));
+        try testing.expectEqual(skips_before, try timingSkips(&page));
+    }
+}
+
+test "evt657 r3: a page listener called while a frame's function runs under page script still enters the page's context" {
+    var page = try fixture.Page.make();
+    defer page.end();
+    const frame = try page.frameRealm();
+    try fixture.ok(frame, "globalThis.frameDispatch = EventTarget.prototype.dispatchEvent; 'ok'");
+    const dispatch = try fixture.global(frame, "frameDispatch");
+    defer ffi.v8_Global_Dispose(dispatch);
+    try fixture.setGlobal(page.realm, "frameDispatch", dispatch);
+    try fixture.ok(page.realm,
+        \\globalThis.el = document.createElement('div');
+        \\globalThis.seen = [];
+        \\el.addEventListener('ping', function (e) { seen.push([this === el, e.currentTarget === el, typeof document.title].join(':')); });
+        \\'ok'
+    );
+    const reentries_before = try reentriesSkipped(&page);
+    // Page script is the entered realm; the frame's dispatchEvent the current
+    // one while the page's listener is called: the call enters the page's
+    // context, though it is the entered one.
+    try fixture.expect(page.realm, "frameDispatch.call(el, new Event('ping')); seen.join(' ')", "true:true:string");
+    if (builtin.mode == .debug) try testing.expectEqual(reentries_before, try reentriesSkipped(&page));
 }
