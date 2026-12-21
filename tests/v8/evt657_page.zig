@@ -104,8 +104,8 @@ pub const Page = struct {
         errdefer engine.destroyAgent(agent);
         const realm = try windowRealm(agent, browser);
         errdefer engine.destroyWindowRealm(realm, .global_detached);
-        const record = realm.getRealm() orelse return error.NoWindow;
-        const window: *runtime.Instance = @ptrCast(@alignCast(record.global_object orelse return error.NoWindow));
+        const realm_record = realm.getRealm() orelse return error.NoWindow;
+        const window: *runtime.Instance = @ptrCast(@alignCast(realm_record.global_object orelse return error.NoWindow));
         const document = try interfaces.Document.init(testing.allocator, realm);
         try dom.document_internals.setDocumentType(document, .html);
         dom.window_globals.setDocument(window, document);
