@@ -5010,7 +5010,7 @@ pub const TreeBuilder = struct {
 
     /// The attributes of `element`, just created from its token, that the
     /// parser's sanitizer configuration does not allow, removed.
-    fn sanitizeAttributes(self: *TreeBuilder, element: *TreeNode, sanitizer: ParserSanitizer) void {
+    fn sanitizeAttributes(_: *TreeBuilder, element: *TreeNode, sanitizer: ParserSanitizer) void {
         const local_name = element.local_name orelse return;
         var index: usize = 0;
         while (index < element.attributes.len) {
@@ -5020,8 +5020,10 @@ pub const TreeBuilder = struct {
                 continue;
             }
             const removed = element.attributes.remove(index) catch break;
-            self.allocator.free(removed.name);
-            self.allocator.free(removed.value);
+            // Where the element's attribute bytes came from (TreeNode.addAttribute): the node
+            // arena's elements' are the arena's, never the builder's general allocator.
+            element.allocator.free(removed.name);
+            element.allocator.free(removed.value);
         }
     }
 
