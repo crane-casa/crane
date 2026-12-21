@@ -155,10 +155,12 @@ test "no setter of Object.prototype runs, on either path" {
     defer test_agent.close();
     const w = try windowRealm();
     defer protocol.destroyWindowRealm(w, .global_detached);
+    // Each descriptor has no prototype: one that inherited Object.prototype's
+    // new `value` accessor would be both a data and an accessor descriptor.
     try run(w,
         \\globalThis.hits = 0;
         \\for (const k of ['done', 'value', 'a0', 'a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a7', 'a8'])
-        \\  Object.defineProperty(Object.prototype, k, { set(v) { hits++; }, get() { return 'inherited'; }, configurable: true });
+        \\  Object.defineProperty(Object.prototype, k, { __proto__: null, set(v) { hits++; }, get() { return 'inherited'; }, configurable: true });
     );
     try make(w, "r", &.{ .{ .name = "done", .value = .{ .boolean = false } }, .{ .name = "value", .value = .{ .number = 1 } } });
     try expectShape(w, "r", "done:wec=false value:wec=1 proto");
