@@ -16,66 +16,74 @@
 //! `popFront` moves nothing, and the items still queued are moved down to
 //! the start only when the space the head left is at least as large as what
 //! is still queued, so each item is moved at most once per time the list's
-//! length halves: O(1) amortized per item (`moved` counts it).
+//! length halves: O(1) amortized per item (`moved` counts it, in tests and
+//! Debug builds).
+//!
+//! Every reader holds two of these and every controller one, live or dead,
+//! so the head index costs no room: the three counts are 32-bit, and a
+//! queue is 24 bytes, where the std.ArrayList it replaced is 24 without
+//! its safety lock and 32 with it (every build Crane ships).
 
 const std = @import("std");
+const builtin = @import("builtin");
 const invariant = @import("invariant");
 
 pub fn Fifo(comptime T: type) type {
-    return FifoCounting(T, true);
+    return FifoCounting(T, builtin.is_test or builtin.mode == .debug);
 }
 
 /// `Fifo`, saying whether it counts the items it moves (`moved`).
 fn FifoCounting(comptime T: type, comptime counts_moves: bool) type {
-    _ = counts_moves;
     return struct {
         const Self = @This();
 
-        /// The items, those already taken included: the queue is
-        /// `list.items[head..]`.
-        list: std.ArrayList(T) = .empty,
-        head: usize = 0,
+        /// The storage: `cap` items, of which `buffer[head..end]` are queued
+        /// and `buffer[0..head]` already taken. Undefined while `cap` is 0.
+        buffer: [*]T = undefined,
+        cap: u32 = 0,
+        head: u32 = 0,
+        end: u32 = 0,
         /// Items moved down by compaction, over the list's life (the tests'
         /// bound on the work `popFront` does).
-        moved: usize = 0,
+        moved: if (counts_moves) usize else void = if (counts_moves) 0 else {},
 
         pub const empty: Self = .{};
 
         /// The queued items, first first. Valid until the next change.
         pub fn items(self: *const Self) []T {
-            return self.list.items[self.head..];
+            if (self.cap == 0) return &.{};
+            return self.buffer[self.head..self.end];
         }
 
         pub fn len(self: *const Self) usize {
-            return self.list.items.len - self.head;
+            return self.end - self.head;
         }
 
         /// The first item, in place; null when empty.
         pub fn frontPtr(self: *const Self) ?*T {
             if (self.len() == 0) return null;
-            return &self.list.items[self.head];
+            return &self.buffer[self.head];
         }
 
         /// The last item, in place; null when empty.
         pub fn backPtr(self: *const Self) ?*T {
             if (self.len() == 0) return null;
-            return &self.list.items[self.list.items.len - 1];
+            return &self.buffer[self.end - 1];
         }
 
         pub fn append(self: *Self, gpa: std.mem.Allocator, item: T) std.mem.Allocator.Error!void {
             self.compact();
-            try self.list.append(gpa, item);
+            if (self.end == self.cap) try self.grow(gpa);
+            self.buffer[self.end] = item;
+            self.end += 1;
         }
 
         /// Take the first item. The queue must not be empty.
         pub fn popFront(self: *Self) T {
             invariant.assert(self.len() > 0, @src());
-            const item = self.list.items[self.head];
+            const item = self.buffer[self.head];
             self.head += 1;
-            if (self.head == self.list.items.len) {
-                self.list.clearRetainingCapacity();
-                self.head = 0;
-            }
+            if (self.head == self.end) self.clearRetainingCapacity();
             return item;
         }
 
@@ -83,32 +91,48 @@ fn FifoCounting(comptime T: type, comptime counts_moves: bool) type {
         /// let go of what they held).
         pub fn shrinkRetainingCapacity(self: *Self, n: usize) void {
             invariant.assert(n <= self.len(), @src());
-            self.list.shrinkRetainingCapacity(self.head + n);
-            if (n == 0) {
-                self.list.clearRetainingCapacity();
-                self.head = 0;
-            }
+            self.end = self.head + @as(u32, @intCast(n));
+            if (n == 0) self.clearRetainingCapacity();
         }
 
         pub fn clearRetainingCapacity(self: *Self) void {
-            self.list.clearRetainingCapacity();
             self.head = 0;
+            self.end = 0;
         }
 
         pub fn deinit(self: *Self, gpa: std.mem.Allocator) void {
-            self.list.deinit(gpa);
+            var storage = self.list();
+            storage.deinit(gpa);
             self.* = .{};
+        }
+
+        /// The storage as the std.ArrayList that made it.
+        fn list(self: *const Self) std.ArrayList(T) {
+            if (self.cap == 0) return .empty;
+            var storage: std.ArrayList(T) = .fromOwnedSlice(self.buffer[0..self.cap]);
+            storage.shrinkRetainingCapacity(self.end);
+            return storage;
+        }
+
+        /// Room for one more item, by std.ArrayList's own growth (at most
+        /// half as much again). A queue of 2^31 items is out of memory.
+        fn grow(self: *Self, gpa: std.mem.Allocator) std.mem.Allocator.Error!void {
+            if (self.end >= 1 << 31) return error.OutOfMemory;
+            var storage = self.list();
+            try storage.ensureUnusedCapacity(gpa, 1);
+            self.buffer = storage.items.ptr;
+            self.cap = @intCast(storage.capacity);
         }
 
         /// Move what is queued down to the start once the head has left at
         /// least as much space as is still queued.
         fn compact(self: *Self) void {
             if (self.head == 0 or self.head < self.len()) return;
-            const live = self.len();
-            std.mem.copyForwards(T, self.list.items[0..live], self.list.items[self.head..]);
-            self.list.shrinkRetainingCapacity(live);
+            const live = self.end - self.head;
+            std.mem.copyForwards(T, self.buffer[0..live], self.buffer[self.head..self.end]);
             self.head = 0;
-            self.moved += live;
+            self.end = live;
+            if (counts_moves) self.moved += live;
         }
     };
 }
@@ -155,7 +179,8 @@ test "n items queued then taken, or taken as they come, move O(n) items in all" 
 test "a release build's queue is no larger than the list it replaced" {
     // Every reader holds two and every controller one, and a page's dead
     // streams wait for the collector with theirs.
-    try testing.expectEqual(@sizeOf(std.ArrayList(u64)), @sizeOf(FifoCounting(u64, false)));
+    try testing.expect(@sizeOf(FifoCounting(u64, false)) <= @sizeOf(std.ArrayList(u64)));
+    try testing.expectEqual(@as(usize, 24), @sizeOf(FifoCounting(u64, false)));
 }
 
 test "shrinking keeps the first items, and to none resets the head" {
