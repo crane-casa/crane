@@ -8,11 +8,16 @@
      (lane quick1, f0ac1ee8c), the row started with a heap that grew to about 92-95 MB and took one 35-40 ms
      collection at about its 22nd or 23rd run - inside the 10 timed iterations when the warm-up's 200 ms floor
      gave 12 or more runs (144k instructions an op), after them with 11 (116k). A page of its own starts the
-     row in a fresh process with its own heap: one level in every launch, the same in every build. -->
+     row in a fresh process with its own heap. -->
+<!-- 20,000 round trips a sample (2,000 until lane mc688, [ruling mc688-3]): the row collects about every 12,000 round
+     trips, so at 2,000 its 10 timed samples held one collection or two by their phase, and the phase followed how many
+     runs the warm-up's 200 ms floor allowed (13: 122.9k instructions an op, 11-12: 129.5k). At 20,000 a sample takes
+     about 160 ms, the warm-up is always its 3-run minimum on any host, and the timed samples span many collections:
+     every launch within 0.25% of its build's median. -->
 <script src="../harness.js"></script>
 <script>
 perf.add('timers.message-channel', {
-  ops: 2000,
+  ops: 20000,
   setup() { if (typeof MessageChannel !== 'function') throw new perf.Unsupported('MessageChannel'); },
   run(n) {
     return new Promise((resolve) => {

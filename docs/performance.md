@@ -335,7 +335,7 @@ has to end right before the samples.)
 | `timers.set-timeout-batch` | 1,000 `setTimeout(0)` scheduled together (no nesting clamp) | |
 | `timers.promise-chain` | a chain of 100,000 `then` | |
 | `timers.queue-microtask` | 100,000 `queueMicrotask` one after another | |
-| `timers.message-channel` | 2,000 `MessageChannel` round trips, on a page of its own (`timers-message-channel.html`, since lane mc688: "One timed row per page where rows steer one another") | |
+| `timers.message-channel` | 20,000 `MessageChannel` round trips, on a page of its own (`timers-message-channel.html`; 2,000 on the shared `timers.html` until lane mc688: "One timed row per page where rows steer one another") | |
 | `timers.post-message-self` | 5,000 `window.postMessage` to this window, heard here (from crane/bfa-cost-tasks.html) | |
 | `timers.post-message-frame` | the same to an about:blank frame's window: each task's document checked fully active, its ancestors' too (from crane/bfa-cost-tasks.html) | |
 | `timers.timeout-and-message` | a `setTimeout(0)` and a `postMessage` queued alternately, 5,000 of each (from crane/bfa-cost-timers.html) | |
@@ -421,12 +421,23 @@ That was a collection, not the row's own work:
 - **The proof.** At a fixed warm-up (`--warmup=N --warmup-ms=0`, 4 launches a console at 11, 12, 13 and 14), every build
   from quick1 on read one level per setting, the base another: 116.2-117.6 k at 11, 141.7-144.3 k at 12 to 14, the base
   125.2-129.9 k.
-- **On a page of its own** (6 launches a console), every build reads one level with the base's
-  collection pattern: base 129,501, eda79415a 129,491 (1.000), e0967ae54 130,579 (1.008, wedge1's hand-off roots).
+- **A page of its own was not enough at 2,000 round trips a sample** ([ruling mc688-3]). Alone, the row collects
+  about every 12,000 round trips, so its 10 timed samples held one collection or two by their phase. The phase followed
+  the warm-up's run count again: 122.9 k an op with 13 warm-up runs, 129.5 k with 11 or 12, in the base and in every
+  build alike. A quiet host gave 13 and a host beside builds gave 11 or 12.
+- **So the row is sized as well as split**: 20,000 round trips a sample, run() byte for byte. A sample then takes
+  about 160 ms, so the warm-up is always its 3-run minimum on any host speed, and the timed samples span many
+  collections. Measured on linux-2, 6 launches a console, every launch within 0.25% of its build's median: base 127,960,
+  eda79415a 128,038 (1.0006), e0967ae54 129,329 (1.0107: wedge1's hand-off roots, GitHub #604, accepted), main
+  d3e166ef5 129,329. At 6,000 a sample the warm-up was 4-5 runs and the spread about 0.6%; at 2,000, two levels 5.4%
+  apart.
 
-**Its step in the series.** From the first round after the split, the row reads about 129.5 k instructions an op. Before
-it, the row read 116-118 k or 142-144 k, by its launches' warm-up. Compare the row across the split only as the
-instrument's change. `page.timers` loses this workload, and `page.timers-message-channel` is a new page row.
+**Its step in the series.** From the first round after the change, the row reads about 128-129 k instructions an op.
+Before it, the row read 116-118 k or 142-144 k (129.5 k at the base 260977c36d), by its launches' warm-up. Its memory
+steps too, because it now starts in a fresh process. Linux default pass, the row's own figures at main d3e166ef5: peak
+94.4 MB -> 23.9 MB, settled 45.9 MB -> 15.6 MB (the base's were 72.5 MB and 65.6 MB). The figures that left are the
+earlier rows' heap. Compare the row across the change only as the instrument's change, not Crane's. `page.timers` loses
+this workload, and `page.timers-message-channel` is a new page row.
 
 ### Crane-only rows
 
