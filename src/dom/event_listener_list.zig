@@ -650,17 +650,20 @@ pub const DispatchCounts = struct {
 
     /// Count one `counter` for `instance`'s Browser. Debug builds only.
     pub inline fn count(instance: *const runtime.Instance, comptime counter: Counter) void {
-        if (comptime builtin.mode != .debug) return;
-        const scope = instance.ctx.browser_scope orelse return;
-        const self = scope.of(DispatchCounts) catch return;
-        _ = @field(self.counts, @tagName(counter)).fetchAdd(1, .monotonic);
+        if (comptime builtin.mode == .debug) {
+            const scope = instance.ctx.browser_scope orelse return;
+            const self = scope.of(DispatchCounts) catch return;
+            _ = @field(self.counts, @tagName(counter)).fetchAdd(1, .monotonic);
+        }
     }
 
     /// `scope`'s count of `counter` (0 when none was made). Debug builds only.
     pub fn read(scope: *runtime.BrowserScope, comptime counter: Counter) u64 {
-        if (comptime builtin.mode != .debug) return 0;
-        const self = scope.existing(DispatchCounts) orelse return 0;
-        return @field(self.counts, @tagName(counter)).load(.monotonic);
+        if (comptime builtin.mode == .debug) {
+            const self = scope.existing(DispatchCounts) orelse return 0;
+            return @field(self.counts, @tagName(counter)).load(.monotonic);
+        }
+        return 0;
     }
 };
 

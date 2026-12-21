@@ -39,18 +39,18 @@ fn domCount(page: *fixture.Page, comptime counter: DispatchCounts.Counter) u64 {
 }
 
 fn hints(page: *fixture.Page) !u64 {
-    if (comptime builtin.mode != .debug) return 0;
-    return (try page.record()).read_path_counts.callback_realm_hints;
+    if (comptime builtin.mode == .debug) return (try page.record()).read_path_counts.callback_realm_hints;
+    return 0;
 }
 
 fn timingSkips(page: *fixture.Page) !u64 {
-    if (comptime builtin.mode != .debug) return 0;
-    return (try page.record()).read_path_counts.callback_timing_skips;
+    if (comptime builtin.mode == .debug) return (try page.record()).read_path_counts.callback_timing_skips;
+    return 0;
 }
 
 fn reentriesSkipped(page: *fixture.Page) !u64 {
-    if (comptime builtin.mode != .debug) return 0;
-    return (try page.record()).read_path_counts.callback_context_reentries_skipped;
+    if (comptime builtin.mode == .debug) return (try page.record()).read_path_counts.callback_context_reentries_skipped;
+    return 0;
 }
 
 // ----------------------------------------------------------------------------
