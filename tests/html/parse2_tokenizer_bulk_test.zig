@@ -532,6 +532,33 @@ test "parse2: invalid UTF-8 never enters a text run - the per-character path mak
     );
 }
 
+/// The tokens of `input` with both settings of the bulk paths, which must agree; the
+/// recording's token lines (and errors) for the caller to check.
+fn expectTokens(input: []const u8, expected_tokens: []const u8) !void {
+    for ([_]bool{ true, false }) |fast_paths| {
+        var recording = try record(testing.allocator, input, fast_paths);
+        defer recording.deinit();
+        testing.expectEqualStrings(expected_tokens, recording.tokens.items) catch |err| {
+            std.log.err("input \"{f}\" with fast_paths={}", .{ std.zig.fmtString(input), fast_paths });
+            return err;
+        };
+    }
+}
+
+test "parse2: named character references - the longest match, legacy names without ';', and the attribute rule" {
+    // "&notit;" is no name: the longest one it begins with is the legacy "not" (U+00AC),
+    // then "it;" as text (missing-semicolon-after-character-reference).
+    try expectTokens("x&notit;", "text \"x\u{AC}it;\"\nEND @1:9:8\n");
+    // In an attribute value, a legacy match followed by an alphanumeric or "=" is not
+    // consumed ("for historical reasons"); followed by anything else it is.
+    try expectTokens("<p title=\"&notit;\" a='&ampx' b=\"&amp=\" c=\"&amp;\" d=\"&not \">", "<p title=\"&notit;\" a=\"&ampx\" b=\"&amp=\" c=\"&\" d=\"\u{AC} \"> @1:60:59\nEND @1:60:59\n");
+    // "&amp;" and "&AMP;" are names; "&ampx" and "&AMP" are the legacy "amp" and "AMP".
+    try expectTokens("a&amp;b&ampx&AMP;&AMP<i>", "text \"a&b&x&&\"\n<i> @1:25:24\nEND @1:25:24\n");
+    // A name with ";" whose run is longer than any prefix name ("&mdash;"), and one that is
+    // only a prefix of the run ("&notin;" is a name, "&notinx;" is not).
+    try expectTokens("&mdash;&notin;&notinx;", "text \"\u{2014}\u{2209}\u{AC}inx;\"\nEND @1:23:22\n");
+}
+
 // =============================================================================
 // The tree builder's per-character consumers of a run, with multi-byte UTF-8
 // =============================================================================
