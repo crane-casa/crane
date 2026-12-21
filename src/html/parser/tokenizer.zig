@@ -3653,7 +3653,7 @@ fn goodSequence(data: []const u8, at: usize) usize {
 /// The run from `data[start]` (see RunScan), by 16-byte vector steps.
 fn scanRun(data: []const u8, start: usize, comptime stops: RunStops) RunScan {
     const scan = scanRunVector(data, start, stops);
-    if (builtin.mode == .Debug) {
+    if (builtin.mode == .debug) {
         const scalar = scanRunScalar(data, start, stops);
         invariant.assert(scan.end == scalar.end and scan.lines == scalar.lines and scan.tail == scalar.tail, @src());
     }
