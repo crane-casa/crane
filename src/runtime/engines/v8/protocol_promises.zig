@@ -1,15 +1,17 @@
 //! The engine protocol's promise reactions (design section 4.9): WebIDL "react
 //! to" a promise, as V8 implements it.
 //!
-//! v8_Promise_React is PerformPromiseThen(promise, R, R, newCapability), R
-//! the reaction's callable: ONE instance of the isolate's reaction template
-//! (an ObjectTemplate with a call-as-function handler) per reaction, both
-//! onFulfilled and onRejected, carrying this record in an internal field; the
-//! outcome is the promise's state when the job runs, and the steps run in the
-//! realm the callable was made in (v8_wrapper.cpp says why it is not two
-//! functions: 21,900 instructions a reaction against about 5,400, lane
-//! str652, GitHub #652). The promise it derives is marked handled: "react
-//! to" returns nothing here, so nothing observes it (WebIDL allows not
+//! v8_Promise_React is PerformPromiseThen(promise, F, F, newCapability), F
+//! the reaction's function: ONE prototype-less function per reaction
+//! (Function::New, ConstructorBehavior::kThrow), both onFulfilled and
+//! onRejected, whose [[data]] is its holder - an instance of the isolate's
+//! reaction holder template carrying this record in an internal field. The
+//! outcome is the promise's state when the job runs; the function is made in
+//! the reacting realm, so the steps run there (v8_wrapper.cpp says why it is
+//! not two constructible functions - 21,900 instructions a reaction against
+//! about 11,000 - nor a call-as-function object, which stack traces show;
+//! lane str652, GitHub #652). The promise it derives is marked handled:
+//! "react to" returns nothing here, so nothing observes it (WebIDL allows not
 //! creating it at all).
 //!
 //! A reaction ends one of three ways, and its record (`Reaction`) with it -
@@ -19,10 +21,10 @@
 //!   host gave none;
 //! - its realm ends first: the record is on the realm's list
 //!   (realm_finalizers.zig), which the realm's end drains - the reaction is
-//!   disarmed (v8_Reaction_Disarm), so its callable, which another realm's
+//!   disarmed (v8_Reaction_Disarm), so its function, which another realm's
 //!   promise may still run later, does nothing, and `dropped` runs;
-//! - the collector takes its callable with the promise unsettled: the
-//!   record's handle of the callable is weak, and its finalizer runs
+//! - the collector takes its function with the promise unsettled: the
+//!   record's handle of the function's holder is weak, and its finalizer runs
 //!   `dropped` at the agent's safe point after the collection (never inside
 //!   it: v8-weak-callback-info.h allows no engine call there). Weak, never
 //!   strong - a strong handle would keep the realm alive
@@ -48,8 +50,8 @@ pub const Reaction = struct {
     isolate: *ffi.Isolate,
     steps: *const engine.PromiseReactionSteps,
     data: ?*anyopaque,
-    /// The reaction's callable, WEAK: empty once the collector took it.
-    /// Disposed when the reaction ends.
+    /// The reaction function's holder, WEAK: empty once the collector took
+    /// it, with the function. Disposed when the reaction ends.
     holder: ?*ffi.Value = null,
     /// On its realm's list until it ends.
     node: realm_finalizers.Node = .{ .drop = droppedByRealm },
@@ -88,8 +90,8 @@ pub const Reaction = struct {
         // host reaction - module evaluation, fetch, streams, module loading,
         // queueRealmMicrotask - runs here. The steps may end the realm they
         // run in, so the scope holds its own handle of the context (JobScope):
-        // the callable's creation context, which its trampoline entered - the
-        // realm the reaction was made in.
+        // the reaction function's, which V8 entered to call it - the realm
+        // the reaction was made in.
         const isolate = ffi.v8_Isolate_GetCurrent() orelse return runSteps(host, argument, rejected);
         const scope = protocol_scripts.prepareToRunJob(isolate);
         defer if (scope) |s| protocol_scripts.cleanUpAfterRunningJob(s);
@@ -117,8 +119,8 @@ pub const Reaction = struct {
         //    promise's value, which nothing observes.
     }
 
-    /// The agent's safe point after the collector took the callable while
-    /// the promise was unsettled (never
+    /// The agent's safe point after the collector took the holder - and with
+    /// it the reaction's function - while the promise was unsettled (never
     /// inside V8's collector: ffi.v8_Global_SetWeakFinalizer); `dropped` is the
     /// host's and may touch the engine.
     fn collected(raw: ?*anyopaque, _: usize) callconv(.c) void {
@@ -128,7 +130,7 @@ pub const Reaction = struct {
     }
 
     /// The realm ended first (realm_finalizers.List.drain; already
-    /// unlinked): disarm the callable - another realm's promise may still
+    /// unlinked): disarm the function - another realm's promise may still
     /// hold it - and drop.
     fn droppedByRealm(node: *realm_finalizers.Node) void {
         const self: *Reaction = @fieldParentPtr("node", node);
@@ -158,7 +160,7 @@ pub fn reactToPromise(realm: Context, promise: JSValue, steps: *const engine.Pro
         .data = data,
     };
     // 1-4. onFulfilled and onRejected: CreateBuiltinFunction over the steps -
-    //      one callable serving as both (v8_Promise_React).
+    //      one function serving as both (v8_Promise_React).
     // 5-6. Let newCapability be ? NewPromiseCapability(%Promise% of the
     //      promise's realm) - V8's derived promise.
     // 7. Perform PerformPromiseThen(promise.[[Promise]], onFulfilled,

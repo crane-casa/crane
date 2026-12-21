@@ -2200,35 +2200,34 @@ void v8_Isolate_QueueMicrotask(Isolate* isolate, ZigMicrotaskCallback callback, 
 /// whether the promise rejected.
 typedef void (*ZigReactionCallback)(void* data, Global<Value>* value, bool rejected);
 
-// A reaction's callable (lane str652, GitHub #652): ONE instance of the
-// isolate's reaction template (IsolateData::reaction_callable, made at the
-// isolate's first reaction) per reaction, passed to PerformPromiseThen as both
-// onFulfilled and onRejected. Its internal fields carry the host's record,
-// the callback and the promise reacted to; the outcome is that promise's
-// [[PromiseState]] when the job runs - a promise settles once, and only then
-// does a reaction job run.
+// A reaction's function (lane str652, GitHub #652): ONE prototype-less
+// function per reaction (v8::Function::New with ConstructorBehavior::kThrow),
+// passed to PerformPromiseThen as both onFulfilled and onRejected. Its
+// [[data]] is its holder, an instance of the isolate's reaction holder
+// template (IsolateData::reaction_holder, made at the isolate's first
+// reaction), whose internal fields carry the host's record, the callback and
+// the promise reacted to; the outcome is that promise's [[PromiseState]] when
+// the job runs - a promise settles once, and only then does a reaction job
+// run. The function is made in the reacting realm, so V8 enters that realm to
+// call it, and the steps run there.
 //
-// Why a callable and not two functions: v8::Function::New makes a new
-// FunctionTemplateInfo, SharedFunctionInfo and JSFunction per call and, the
-// function being constructible, a prototype object with its map. Two of them
-// per reaction, a holder Array and two Externals were 21,900 instructions a
-// reaction (two-point, Linux, main a643262af) - more than Chrome's whole
-// streams.enqueue-read operation; one callable is about 5,400. Each engine
-// reacts with a cheap callable carrying per-instance data: Gecko's
-// Promise::AppendNativeHandler makes js::NewFunctionWithReserved functions
-// with reserved slots (dom/promise/Promise.cpp), WebKit's
-// DOMPromise::whenPromiseIsSettled a JSNativeStdFunction bound to the
-// promise (bindings/js/JSDOMPromise.cpp), Blink a ScriptFunction per
-// ThenCallable, reused per stream controller (script_function.cc,
-// readable_stream_default_controller.cc). V8's public API offers per-instance
-// data on a callable only as an ObjectTemplate's call-as-function instance;
-// Function::New always makes a template and an SFI. The fallback, should a V8
-// path ever treat such a handler differently, is one Function::New per
-// reaction with ConstructorBehavior::kThrow (no prototype) for both outcomes:
-// 11,200 instructions.
+// Why: two constructible functions per reaction - each v8::Function::New a
+// FunctionTemplateInfo, an SFI, a JSFunction and a prototype object with its
+// map - a holder Array and two Externals were 21,900 instructions a reaction
+// (two-point, Linux, main a643262af), more than Chrome's whole
+// streams.enqueue-read operation. One prototype-less function over a template
+// holder is about 11,000. Blink's ScriptFunction is made the same way
+// (script_function.cc, ConstructorBehavior::kThrow).
+//
+// Not a call-as-function ObjectTemplate instance, though it measured about
+// 5,400: V8 calls a non-function callable through the native context's
+// call-as-function delegate, a native builtin that stack traces show (V8
+// isolate.cc IsNotHidden hides only API functions), so script a step runs
+// saw an extra "at Object.<anonymous> (<anonymous>)" frame that Chrome does
+// not show (tests/v8/str652_native_reaction_test.zig; ruling str652-5).
 //
 // Nothing on the C++ heap outlives the call that made it, so nothing here can
-// dangle: a callable run after its reaction ended - another realm's promise
+// dangle: a function run after its reaction ended - another realm's promise
 // settling it after this realm's end - finds kReactionRecordField cleared
 // (v8_Reaction_Disarm) and does nothing.
 static constexpr int kReactionRecordField = 0;
@@ -2237,51 +2236,39 @@ static constexpr int kReactionPromiseField = 2;
 static constexpr int kReactionFieldCount = 3;
 
 extern "C++" {
-static Local<ObjectTemplate> reactionCallableTemplate(Isolate* isolate);
-static void countReactionCallable(Isolate* isolate);
+static Local<ObjectTemplate> reactionHolderTemplate(Isolate* isolate);
+static void countReaction(Isolate* isolate);
 }
 
 static void zigReactionTrampoline(const FunctionCallbackInfo<Value>& info) {
     Isolate* isolate = info.GetIsolate();
     HandleScope scope(isolate);
-    // A call-as-function instance is its own receiver: V8's Call replaces the
-    // receiver of a non-function callable with the callable
-    // (builtins-api.cc HandleApiCallAsFunctionOrConstructorDelegate).
-    Local<Object> self = info.This();
-    if (self->InternalFieldCount() != kReactionFieldCount) return;
-    void* data = self->GetAlignedPointerFromInternalField(isolate, kReactionRecordField, kCraneEmbedderDataTag);
+    Local<Value> data_value = info.DataV2().As<Value>();
+    if (!data_value->IsObject()) return;
+    Local<Object> holder = data_value.As<Object>();
+    if (holder->InternalFieldCount() != kReactionFieldCount) return;
+    void* data = holder->GetAlignedPointerFromInternalField(isolate, kReactionRecordField, kCraneEmbedderDataTag);
     if (!data) return;
-    auto callback = reinterpret_cast<ZigReactionCallback>(self->GetAlignedPointerFromInternalField(isolate, kReactionCallbackField, kCraneEmbedderDataTag));
-    Local<Value> promise = self->GetInternalField(kReactionPromiseField).As<Value>();
+    auto callback = reinterpret_cast<ZigReactionCallback>(holder->GetAlignedPointerFromInternalField(isolate, kReactionCallbackField, kCraneEmbedderDataTag));
+    Local<Value> promise = holder->GetInternalField(kReactionPromiseField).As<Value>();
     const bool rejected = promise->IsPromise() && promise.As<Promise>()->State() == Promise::kRejected;
     // Disarmed before calling out, so nothing can reach the record the
     // callback frees. A plain field write: no API call that could checkpoint.
-    self->SetAlignedPointerInInternalField(kReactionRecordField, nullptr, kCraneEmbedderDataTag);
-    // The steps run in the REACTING realm, the one the callable was made in.
-    // V8 runs a reaction job in its handler's context, and for a handler that
-    // is no JSFunction that is the context current when the job was queued
-    // (promise-abstract-operations.tq ExtractHandlerContext): a promise of
-    // another realm, resolved by a third realm's script, queues it in the
-    // third's. A function made in the reacting realm was entered implicitly;
-    // the callable's realm is entered here instead. Same agent cluster, same
-    // microtask queue, so the order of the jobs is the promise's reactions'.
-    Local<Context> realm;
-    if (!self->GetCreationContext(isolate).ToLocal(&realm)) return;
-    Context::Scope realm_scope(realm);
+    holder->SetAlignedPointerInInternalField(kReactionRecordField, nullptr, kCraneEmbedderDataTag);
     Local<Value> arg = info.Length() > 0 ? info[0] : Undefined(isolate).As<Value>();
     Global<Value>* value = trackHandle(new Global<Value>(isolate, arg));
     callback(data, value, rejected);
 }
 
-/// WebIDL "react to" a promise: PerformPromiseThen(promise, R, R, a new
-/// capability), R the reaction's callable, which calls
+/// WebIDL "react to" a promise: PerformPromiseThen(promise, F, F, a new
+/// capability), F the reaction's function, which calls
 /// `callback(data, value, rejected)` once - unless the reaction is disarmed
 /// first (v8_Reaction_Disarm). Returns false - and `callback` never runs -
 /// when the reaction could not be attached (`promise` is not a promise).
 ///
-/// `*holder_out` receives the reaction's callable as a new Global the caller
-/// owns - the handle to disarm it by. Strong as made: the caller weakens it
-/// (a strong one would keep the realm alive) or disposes it.
+/// `*holder_out` receives the reaction's holder (F's [[data]]) as a new Global
+/// the caller owns - the handle to disarm it by. Strong as made: the caller
+/// weakens it (a strong one would keep the realm alive) or disposes it.
 ///
 /// The promise `then` derives is marked handled: nothing observes it, and a
 /// throw escaping `callback` must not surface as an unhandled rejection.
@@ -2305,27 +2292,26 @@ bool v8_Promise_React(
     Local<Value> value = promise->Get(isolate);
     if (!value->IsPromise()) return false;
 
-    Local<Object> callable;
-    if (!reactionCallableTemplate(isolate)->NewInstance(ctx).ToLocal(&callable)) return false;
-    callable->SetAlignedPointerInInternalField(kReactionRecordField, data, kCraneEmbedderDataTag);
-    callable->SetAlignedPointerInInternalField(kReactionCallbackField, reinterpret_cast<void*>(callback), kCraneEmbedderDataTag);
-    callable->SetInternalField(kReactionPromiseField, value);
-    // Callable, so a Function to the API (Function::CheckCast asks IsCallable)
-    // and to PerformPromiseThen.
-    Local<Function> handler = callable.As<Function>();
+    Local<Object> holder;
+    if (!reactionHolderTemplate(isolate)->NewInstance(ctx).ToLocal(&holder)) return false;
+    holder->SetAlignedPointerInInternalField(kReactionRecordField, data, kCraneEmbedderDataTag);
+    holder->SetAlignedPointerInInternalField(kReactionCallbackField, reinterpret_cast<void*>(callback), kCraneEmbedderDataTag);
+    holder->SetInternalField(kReactionPromiseField, value);
+    Local<Function> handler;
+    if (!Function::New(ctx, zigReactionTrampoline, holder, 1, ConstructorBehavior::kThrow).ToLocal(&handler)) return false;
     Local<Promise> derived;
     if (!value.As<Promise>()->Then(ctx, handler, handler).ToLocal(&derived)) {
         return false;
     }
     derived->MarkAsHandled();
-    countReactionCallable(isolate);
-    *holder_out = trackHandle(new Global<Value>(isolate, callable));
+    countReaction(isolate);
+    *holder_out = trackHandle(new Global<Value>(isolate, holder));
     return true;
 }
 
 /// Set `array[index]` to undefined, in the array's own creation context -
 /// how an asynchronous iterator's state is disarmed when its realm ends (a
-/// reaction's callable: v8_Reaction_Disarm). `array` BORROWED; an empty handle (the
+/// reaction's holder: v8_Reaction_Disarm). `array` BORROWED; an empty handle (the
 /// collector took the array) or a value that is no array is left alone. The
 /// element is an own data element, so no setter - no script - runs.
 void v8_Array_ClearElement(Global<Value>* array, uint32_t index) {
@@ -2346,11 +2332,12 @@ void v8_Array_ClearElement(Global<Value>* array, uint32_t index) {
     if (object->Set(ctx, index, Undefined(isolate)).IsNothing()) return;
 }
 
-/// Disarm a reaction (v8_Promise_React): its callable's record field cleared,
-/// so a job that still runs it - another realm's promise settling after this
-/// reaction's realm ended - does nothing. `holder` BORROWED; an empty handle
-/// (the collector took the callable) or anything else is left alone. A plain
-/// internal-field write: no script, no microtask checkpoint, no context.
+/// Disarm a reaction (v8_Promise_React): its holder's record field cleared,
+/// so a job that still runs its function - another realm's promise settling
+/// after this reaction's realm ended - does nothing. `holder` BORROWED; an
+/// empty handle (the collector took it) or anything else is left alone. A
+/// plain internal-field write: no script, no microtask checkpoint, no
+/// context.
 void v8_Reaction_Disarm(Global<Value>* holder) {
     if (!holder || holder->IsEmpty()) return;
     Isolate* isolate = Isolate::GetCurrent();
@@ -2358,9 +2345,9 @@ void v8_Reaction_Disarm(Global<Value>* holder) {
     HandleScope handle_scope(isolate);
     Local<Value> value = holder->Get(isolate);
     if (!value->IsObject()) return;
-    Local<Object> callable = value.As<Object>();
-    if (callable->InternalFieldCount() != kReactionFieldCount) return;
-    callable->SetAlignedPointerInInternalField(kReactionRecordField, nullptr, kCraneEmbedderDataTag);
+    Local<Object> holder_object = value.As<Object>();
+    if (holder_object->InternalFieldCount() != kReactionFieldCount) return;
+    holder_object->SetAlignedPointerInInternalField(kReactionRecordField, nullptr, kCraneEmbedderDataTag);
 }
 
 /// Compile an ES module with TryCatch error handling
@@ -4840,12 +4827,12 @@ struct IsolateData {
         void* last_state = nullptr;
     } observable_array_handler;
 
-    /// GitHub #652: the template of every promise reaction's callable
+    /// GitHub #652: the template of every promise reaction's holder
     /// (v8_Promise_React), made at the isolate's first reaction and released
     /// at v8_Isolate_Dispose.
-    Global<ObjectTemplate> reaction_callable;
-    /// The reactions made as callables of it: the tests' engaged count
-    /// (v8_Debug_ReactionCallables). Isolate's thread only.
+    Global<ObjectTemplate> reaction_holder;
+    /// The reactions made with one function over a holder of it: the tests'
+    /// engaged count (v8_Debug_ReactionCallables). Isolate's thread only.
     uint64_t reaction_callables = 0;
     /// GitHub #652: the dictionary templates (v8_Object_NewDictionary), one
     /// per name list, keyed by the names length-prefixed; at most
@@ -4885,21 +4872,20 @@ static IsolateData* isolateData(Isolate* isolate) {
 }
 
 extern "C++" {
-/// `isolate`'s reaction template (IsolateData::reaction_callable): instances
-/// with three internal fields (kReactionFieldCount) that call
-/// zigReactionTrampoline when called. An isolate this file did not make (a
-/// snapshot creator's) gets a template per call, which it keeps nowhere.
-static Local<ObjectTemplate> reactionCallableTemplate(Isolate* isolate) {
+/// `isolate`'s reaction holder template (IsolateData::reaction_holder):
+/// instances with three internal fields (kReactionFieldCount). An isolate
+/// this file did not make (a snapshot creator's) gets a template per call,
+/// which it keeps nowhere.
+static Local<ObjectTemplate> reactionHolderTemplate(Isolate* isolate) {
     IsolateData* record = isolateData(isolate);
-    if (record && !record->reaction_callable.IsEmpty()) return record->reaction_callable.Get(isolate);
+    if (record && !record->reaction_holder.IsEmpty()) return record->reaction_holder.Get(isolate);
     Local<ObjectTemplate> templ = ObjectTemplate::New(isolate);
     templ->SetInternalFieldCount(kReactionFieldCount);
-    templ->SetCallAsFunctionHandler(zigReactionTrampoline);
-    if (record) record->reaction_callable.Reset(isolate, templ);
+    if (record) record->reaction_holder.Reset(isolate, templ);
     return templ;
 }
 
-static void countReactionCallable(Isolate* isolate) {
+static void countReaction(Isolate* isolate) {
     if (IsolateData* record = isolateData(isolate)) record->reaction_callables += 1;
 }
 }
@@ -5165,8 +5151,9 @@ extern "C" uint64_t v8_Debug_MinorGCCount(Isolate* isolate) {
     return record ? record->gc_pauses.minor_count : 0;
 }
 
-/// The reactions `isolate` made as one callable of its reaction template
-/// (v8_Promise_React, lane str652): its tests' engaged count. 0 for a null
+/// The reactions `isolate` made as one function over an instance of its
+/// reaction holder template (v8_Promise_React, lane str652): its tests'
+/// engaged count. 0 for a null
 /// isolate or one this file did not make. On the isolate's thread.
 extern "C" uint64_t v8_Debug_ReactionCallables(Isolate* isolate) {
     IsolateData* record = isolateData(isolate);
@@ -8977,7 +8964,7 @@ void v8_Isolate_Dispose(Isolate* isolate) {
             record->observable_array_handler.state_key.Reset();
             record->observable_array_handler.last_handler.Reset();
             record->observable_array_handler.last_state = nullptr;
-            record->reaction_callable.Reset();
+            record->reaction_holder.Reset();
             record->dictionary_templates.clear();
         }
 

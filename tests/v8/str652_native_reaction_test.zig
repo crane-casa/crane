@@ -7,19 +7,21 @@
 //! JSFunction and a prototype object each), a holder Array and two
 //! Externals - about 21,900 instructions a reaction (two-point, Linux),
 //! more than Chrome's whole streams.enqueue-read operation. Now each
-//! reaction is ONE instance of a per-isolate template with a call-as-function
-//! handler, used as both onFulfilled and onRejected, its record and the
-//! promise in its internal fields; the outcome is the promise's
-//! [[PromiseState]] when the job runs.
+//! reaction is ONE prototype-less function, used as both onFulfilled and
+//! onRejected, whose [[data]] is an instance of the isolate's reaction holder
+//! template carrying the record and the promise; the outcome is the
+//! promise's [[PromiseState]] when the job runs. (A call-as-function object
+//! was cheaper still, but V8 calls one through a native builtin that stack
+//! traces show: the probe test below caught it.)
 //!
 //! What must not change, and is pinned here: the steps run in the reacting
 //! realm, in the order of the promise's reactions (FIFO with script's own
 //! then()); exactly one of fulfilled, rejected and dropped runs - when the
 //! promise settles, when the reacting realm ends first (also between the
 //! settle and the job), when the agent ends with the job queued; rejection
-//! tracking sees the reaction as a handler; script never reaches the
-//! callable. realm_end_finalize_test.zig pins the collected and realm-end
-//! ends.
+//! tracking sees the reaction as a handler; script a step runs sees no frame
+//! of the reaction. realm_end_finalize_test.zig pins the collected and
+//! realm-end ends.
 
 const std = @import("std");
 const test_process = @import("test_process.zig");
@@ -160,7 +162,7 @@ const Reaction = struct {
     log_len: usize = 0,
     /// When set: run in the current realm by the step, its string kept.
     script: ?[]const u8 = null,
-    script_seen: [256]u8 = undefined,
+    script_seen: [1024]u8 = undefined,
     script_len: usize = 0,
 
     fn step(self: *Reaction, value: runtime.JSValue) void {

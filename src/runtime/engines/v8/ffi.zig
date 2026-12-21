@@ -1072,8 +1072,9 @@ pub extern fn v8_Debug_FullGCPauses(isolate: ?*Isolate, count: *u64, max_us: *u6
 /// mark-sweeps, counted at their prologue (v8_wrapper.cpp GCPauses::
 /// minor_count). 0 for a null isolate or one the adapter did not make.
 pub extern fn v8_Debug_MinorGCCount(isolate: ?*Isolate) u64;
-/// The reactions `isolate` made as one callable of its reaction template
-/// (v8_Promise_React, lane str652): the tests' engaged count. 0 for a null
+/// The reactions `isolate` made as one function over an instance of its
+/// reaction holder template (v8_Promise_React, lane str652): the tests'
+/// engaged count. 0 for a null
 /// isolate or one the adapter did not make.
 pub extern fn v8_Debug_ReactionCallables(isolate: ?*Isolate) u64;
 /// The dictionaries `isolate` made from a cached template
@@ -2307,10 +2308,10 @@ pub const ZigReactionCallback = *const fn (data: ?*anyopaque, value: ?*Value, re
 /// once, when the promise settles - unless the reaction was disarmed first
 /// (`v8_Reaction_Disarm(holder)`). False (and no call, ever) if `promise` is
 /// not a promise. The derived promise is marked handled. `holder_out`
-/// receives the reaction's callable - one instance of the isolate's reaction
-/// template, both onFulfilled and onRejected (v8_wrapper.cpp, lane str652) -
-/// as a new STRONG Global the caller owns (weaken or dispose it: strong, it
-/// keeps the realm alive). The steps run in `context`'s realm.
+/// receives the reaction's holder - the [[data]] of its one function, both
+/// onFulfilled and onRejected (v8_wrapper.cpp, lane str652) - as a new
+/// STRONG Global the caller owns (weaken or dispose it: strong, it keeps the
+/// realm alive). The steps run in `context`'s realm.
 pub extern fn v8_Promise_React(
     context: *Context,
     promise: *Value,
@@ -2320,7 +2321,7 @@ pub extern fn v8_Promise_React(
 ) bool;
 
 /// Disarm a reaction (`v8_Promise_React`'s holder): a job that still runs its
-/// callable - another realm's promise settling after the reaction's realm
+/// function - another realm's promise settling after the reaction's realm
 /// ended - does nothing. An empty handle is left alone. No script, no
 /// checkpoint.
 pub extern fn v8_Reaction_Disarm(holder: *Value) void;
