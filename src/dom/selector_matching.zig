@@ -2159,7 +2159,7 @@ const Matcher = struct {
                     .class => |name| self.hasClass(data, name),
                     .id => |id| self.idIs(data, id),
                     .attribute => |attribute| self.matchesAttribute(data, attribute),
-                    .none, .all => unreachable,
+                    .none, .all => invariant.fail(@src(), "the outer switch answered .none and .all"),
                 };
             },
         };
@@ -2200,7 +2200,7 @@ const Matcher = struct {
                     .class => self.hasClass(data, payload),
                     .id => self.idIs(data, payload),
                     .attribute => self.matchesAttribute(data, payload),
-                    .none, .all => unreachable,
+                    .none, .all => @compileError("testCandidate answers .none and .all before reading data"),
                 };
             },
         }
