@@ -390,6 +390,12 @@ pub const StyleEngine = struct {
         /// void in every other build. A test reads it
         /// (tests/html/sel667_resolution_lists_test.zig).
         kept_resolution_lists: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
+        /// Debug builds (lane sel667, GitHub #667, [ruling sel667-9] R3-4):
+        /// the complex selectors whose combinators style matching walked in
+        /// the easy loop (selector_matching.StateReads.easy_chains) while
+        /// this Rare exists - void in every other build. A test reads it
+        /// (tests/html/sel667_easy_match_test.zig).
+        easy_chains: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
         /// Debug builds (GitHub #119, [ruling load119-42]): the elements
         /// the update walks' ancestor filters pushed while this Rare
         /// exists. A test reads it

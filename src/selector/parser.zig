@@ -169,6 +169,15 @@ pub const BacktrackingInfo = struct {
     /// Whether the selector can potentially benefit from ID fast-rejection.
     /// True if there's an ID selector in ancestor compounds.
     has_ancestor_id: bool = false,
+
+    /// GitHub #667 ([ruling sel667-9] R3-4): every combinator is a
+    /// descendant or child one, and every compound left of one is made only
+    /// of type, `*` (any namespace), class and ID selectors, in a selector
+    /// that is not relative and has a combinator. The DOM's matcher walks
+    /// such combinators in one loop (dom.selector_matching
+    /// `matchCombinatorsEasy`; Blink's EasySelectorChecker); the subject
+    /// compound is matched first by the general path, so it may be anything.
+    easy_combinators: bool = false,
 };
 
 /// Complex selector (combinator chain)
