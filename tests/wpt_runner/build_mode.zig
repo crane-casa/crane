@@ -48,6 +48,10 @@ pub const RunnerModes = struct {
     /// leaves Zig's default (off in ReleaseFast and ReleaseSmall).
     sanitize_c: ?std.zig.SanitizeC,
     allocator: RunnerAllocator = .debug,
+    /// The platform kit builds its C libraries as they ship
+    /// (kit_build.LibrariesRequest.as_shipped, kit_build.expectedSanitizer):
+    /// a library whose shipped build has a C sanitizer of its own takes it.
+    kit_as_shipped: bool = false,
 
     /// Whether the runner needs C libraries of its own. The shared graph's
     /// are built in `optimize` (-Doptimize's mode) at Zig's default sanitizer
@@ -55,8 +59,10 @@ pub const RunnerModes = struct {
     /// the sanitizer they compile with - needs its own: under
     /// `-Doptimize=ReleaseSafe` the bug-finding runner's are ReleaseSafe like
     /// the shared graph's, but `.full`, not the shared graph's `.trap`.
+    /// A build of the kit as shipped (`kit_as_shipped`) always has its own:
+    /// the shared graph's never are, whatever its mode.
     pub fn ownCLibraries(self: RunnerModes, optimize: Mode) bool {
-        return self.c_libraries != optimize or
+        return self.kit_as_shipped or self.c_libraries != optimize or
             effectiveSanitizeC(self.sanitize_c, self.c_libraries) != effectiveSanitizeC(null, optimize);
     }
 
@@ -238,6 +244,7 @@ pub fn releaseRunner(release: Release) RunnerModes {
             .fast => .off,
         },
         .allocator = .production,
+        .kit_as_shipped = true,
     };
 }
 
@@ -702,6 +709,44 @@ test "the bug-finding runner differs from production only in detection: same pla
     try testing.expectEqual(Mode.Debug, runnerBuild(.bug_finding, .fast, null, .Debug, false).modes.crane_modules);
 }
 
+test "the release builds build the kit's C libraries as they ship, over C libraries of their own; the bug-finding and every other runner do not" {
+    // The user's ruling (2026-12-20): the shipped zlib compiles with no C
+    // sanitizer (kit_build.expectedSanitizer); every build that detects bugs
+    // keeps it. The release crane, the production runner and the perf
+    // consoles are one graph (releaseRunner).
+    try testing.expect(releaseCrane(.safe).modes.kit_as_shipped);
+    try testing.expect(releaseCrane(.fast).modes.kit_as_shipped);
+    try testing.expect(runnerBuild(.production, null, null, .Debug, false).modes.kit_as_shipped);
+    try testing.expect(!runnerBuild(.bug_finding, null, null, .Debug, false).modes.kit_as_shipped);
+    try testing.expect(!runnerBuild(.bug_finding, null, null, .ReleaseSafe, true).modes.kit_as_shipped);
+    try testing.expect(!runnerModes(.Debug, .Debug, false).kit_as_shipped);
+    // Under -Doptimize=ReleaseSafe the shared graph's C libraries are the
+    // release mode's at its default sanitizer, but not as shipped: the
+    // release build keeps C libraries of its own, never the shared graph's.
+    try testing.expect(releaseCrane(.safe).modes.ownCLibraries(.ReleaseSafe));
+    // ... and the bug-finding runner's decision is unchanged.
+    try testing.expect(runnerBuild(.bug_finding, null, null, .ReleaseSafe, true).modes.ownCLibraries(.ReleaseSafe));
+    try testing.expect(!runnerModes(.Debug, .Debug, false).ownCLibraries(.Debug));
+}
+
+test "the C-library check holds a shipped zlib to no sanitizer and the bug-finding runner's zlib to the full one" {
+    const production = releaseCrane(.safe).modes;
+    const bug = runnerBuild(.bug_finding, null, null, .Debug, false).modes;
+    // What build.zig's checkLinkedC asks for a shipped zlib
+    // (kit_build.expectedSanitizer("z", true)).
+    var shipped_z = linkedForTest("wpt_runner", "z", 2, .ReleaseSafe, .off, production);
+    shipped_z.want_sanitize_c = .off;
+    const libraries = [_]LinkedCLibrary{
+        shipped_z,
+        linkedForTest("wpt_runner", "mbedtls", 1, .ReleaseSafe, .trap, production),
+        linkedForTest("wpt_runner_bug_finding", "z", 12, .ReleaseSafe, .off, bug),
+    };
+    var buf: [1024]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    try testing.expectEqual(@as(usize, 1), try checkCLibraries(&w, &libraries, &.{}));
+    try testing.expectEqualStrings("wpt_runner_bug_finding: z is compiled ReleaseSafe with sanitize_c off; its modes say ReleaseSafe with sanitize_c full\n", w.buffered());
+}
+
 test "the two runners' binaries and journal names" {
     try testing.expectEqualStrings("wpt_runner", RunnerBuild.production.binaryName());
     try testing.expectEqualStrings("wpt_runner_bug_finding", RunnerBuild.bug_finding.binaryName());
@@ -736,11 +781,14 @@ test "a runner whose C sanitizer differs from the shared graph's has C libraries
     try testing.expectEqual(Mode.ReleaseSafe, bug.crane_modules);
     try testing.expect(bug.ownCLibraries(.ReleaseSafe));
     try testing.expect(bug.ownGraph(.ReleaseSafe));
-    // The production run IS the shared graph there: ReleaseSafe throughout,
-    // `.trap` being ReleaseSafe's own default.
+    // The production run is ReleaseSafe throughout there, `.trap` being
+    // ReleaseSafe's own default, but it builds the kit as shipped - its
+    // zlib has no C sanitizer (the user's ruling, 2026-12-20) - so its C
+    // libraries, and with them its graph, are its own, never the shared
+    // graph's.
     const production = runnerBuild(.production, null, null, .ReleaseSafe, true).modes;
-    try testing.expect(!production.ownCLibraries(.ReleaseSafe));
-    try testing.expect(!production.ownGraph(.ReleaseSafe));
+    try testing.expect(production.ownCLibraries(.ReleaseSafe));
+    try testing.expect(production.ownGraph(.ReleaseSafe));
 }
 
 test "Zig's default C sanitizer per mode, and an explicit one, compare as compiled" {

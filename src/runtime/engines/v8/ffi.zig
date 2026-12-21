@@ -1072,6 +1072,39 @@ pub extern fn v8_Debug_FullGCPauses(isolate: ?*Isolate, count: *u64, max_us: *u6
 /// mark-sweeps, counted at their prologue (v8_wrapper.cpp GCPauses::
 /// minor_count). 0 for a null isolate or one the adapter did not make.
 pub extern fn v8_Debug_MinorGCCount(isolate: ?*Isolate) u64;
+/// The reactions `isolate` made as one function over an instance of its
+/// reaction holder template (v8_Promise_React, lane str652): the tests'
+/// engaged count. 0 for a null
+/// isolate or one the adapter did not make.
+pub extern fn v8_Debug_ReactionCallables(isolate: ?*Isolate) u64;
+/// The dictionaries `isolate` made from a cached template
+/// (v8_Object_NewDictionary, lane str652): the tests' engaged count. 0 for a
+/// null isolate or one the adapter did not make.
+pub extern fn v8_Debug_DictionaryTemplateObjects(isolate: ?*Isolate) u64;
+
+/// One member's value for v8_Object_NewDictionary (v8_wrapper.cpp
+/// CraneDictionaryValue): `kind` 0 undefined, 1 null, 2 boolean, 3 number, 4
+/// `handle` (BORROWED).
+pub const DictionaryValue = extern struct {
+    kind: u32,
+    boolean: u32 = 0,
+    number: f64 = 0,
+    handle: ?*Value = null,
+};
+
+/// One member's name, UTF-8 (v8_wrapper.cpp CraneDictionaryName).
+pub const DictionaryName = extern struct {
+    ptr: [*]const u8,
+    len: usize,
+};
+
+/// WebIDL 3.2.17 for a dictionary whose present members are `names` with
+/// `values`, in `context`, from the isolate's DictionaryTemplate for that
+/// name list (lane str652): a new Global the caller owns, or null when the
+/// list is not one it takes (more than 8 names, a repeated, empty, long or
+/// index-like name) or the isolate keeps templates for 64 lists already -
+/// the caller's generic path then makes it.
+pub extern fn v8_Object_NewDictionary(context: *Context, names: [*]const DictionaryName, count: usize, values: [*]const DictionaryValue) ?*Value;
 /// `isolate`'s node anchors and where its full collections' atomic pauses go
 /// (v8_wrapper.cpp GCPhaseStats); mirrors CraneNodeAnchorStats. Each `_max`
 /// is the largest of one full collection so far.
@@ -2273,12 +2306,12 @@ pub const ZigReactionCallback = *const fn (data: ?*anyopaque, value: ?*Value, re
 
 /// WebIDL "react to" `promise`: `callback(data, value, rejected)` runs exactly
 /// once, when the promise settles - unless the reaction was disarmed first
-/// (`v8_Array_ClearElement(holder, reaction_data_slot)`). False (and no call,
-/// ever) if `promise` is not a promise. The derived promise is marked
-/// handled. `holder_out` receives the reaction's holder - the array both
-/// reaction functions share as their [[data]], `data` in slot
-/// `reaction_data_slot` - as a new STRONG Global the caller owns (weaken or
-/// dispose it: strong, it keeps the realm alive).
+/// (`v8_Reaction_Disarm(holder)`). False (and no call, ever) if `promise` is
+/// not a promise. The derived promise is marked handled. `holder_out`
+/// receives the reaction's holder - the [[data]] of its one function, both
+/// onFulfilled and onRejected (v8_wrapper.cpp, lane str652) - as a new
+/// STRONG Global the caller owns (weaken or dispose it: strong, it keeps the
+/// realm alive). The steps run in `context`'s realm.
 pub extern fn v8_Promise_React(
     context: *Context,
     promise: *Value,
@@ -2287,9 +2320,11 @@ pub extern fn v8_Promise_React(
     holder_out: *?*Value,
 ) bool;
 
-/// The slot of a reaction's holder that carries its `data` (v8_wrapper.cpp
-/// `kReactionData`).
-pub const reaction_data_slot: u32 = 0;
+/// Disarm a reaction (`v8_Promise_React`'s holder): a job that still runs its
+/// function - another realm's promise settling after the reaction's realm
+/// ended - does nothing. An empty handle is left alone. No script, no
+/// checkpoint.
+pub extern fn v8_Reaction_Disarm(holder: *Value) void;
 
 /// `array[index] = undefined` in the array's own creation context: how a
 /// reaction's holder or an asynchronous iterator's state is disarmed. `array`
@@ -4200,12 +4235,13 @@ pub extern fn v8_Value_ObjectKind(value: *Value) c_int;
 /// property keyed `key`): `value` lives as long as `holder`. Neither handle is
 /// taken over.
 pub extern fn v8_Object_SetPrivateRef(holder: *Object, key: [*]const u8, key_len: c_int, value: *Value) void;
-/// Tie a [SameObject] child to its owner in the current realm, both ways
+/// Tie a [SameObject] child to its owner, both ways
 /// (binding_plumbing.recordSameObjectEdge): `owner`'s private edge to
-/// `child` under the attribute `prop`, and the child's edge back to `owner`
-/// when it is an object; then a child with a platform anchor remembers
-/// `owner_instance`, the owner's platform object (lane lean1). Neither handle
-/// is taken over.
+/// `child` under the attribute `prop` - one child per realm it is linked in -
+/// and the child's edge back to `owner` when it is an object, keyed by
+/// privates made once per attribute for the isolate (GitHub #673); then a
+/// child with a platform anchor remembers `owner_instance`, the owner's
+/// platform object (lane lean1). Neither handle is taken over.
 pub extern fn v8_Object_LinkSameObject(isolate: *Isolate, owner: *Object, owner_instance: *const anyopaque, prop: [*]const u8, prop_len: usize, child: *Value) void;
 /// Whether `child`'s wrapper - a [SameObject] attribute's value - is tied to
 /// `owner_instance` already (v8_Object_LinkSameObject remembered it on the
@@ -4215,16 +4251,10 @@ pub extern fn v8_Value_SameObjectLinkedTo(isolate: *Isolate, child: *Value, owne
 /// The [SameObject] edges v8_Object_LinkSameObject has drawn in `isolate`,
 /// each direction one. For tests.
 pub extern fn v8_Isolate_GetSameObjectEdgeWrites(isolate: *Isolate) u64;
-/// How many attribute-and-realm pairs' [SameObject] keys `isolate` keeps
-/// made (the first read of an attribute in a realm makes them). For tests.
+/// How many attributes' [SameObject] keys `isolate` keeps made: one pair
+/// each, made at the isolate's first link of the attribute, whatever number
+/// of realms link it (GitHub #673). For tests.
 pub extern fn v8_Isolate_GetSameObjectKeyCount(isolate: *Isolate) usize;
-/// The realm whose Crane id (v8_Context_GetRawAddress) is `realm` ended: the
-/// [SameObject] keys its reads made go. On the isolate's thread.
-pub extern fn v8_Isolate_ForgetSameObjectKeys(isolate: *Isolate, realm: usize) void;
-/// The most attribute-and-realm pairs whose [SameObject] keys `isolate`
-/// keeps made (4,096 unless a test lowers it); a pair past it has its keys
-/// made on each read. For tests.
-pub extern fn v8_Isolate_SetSameObjectKeysCap(isolate: *Isolate, cap: usize) void;
 /// The String arguments `FunctionCallbackInfo.v8_FunctionCallbackInfo_ReadArgument`
 /// read by UTF-8 encoding in `isolate`. For tests.
 pub extern fn v8_Isolate_GetArgumentUtf8Writes(isolate: *Isolate) u64;

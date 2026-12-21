@@ -106,13 +106,17 @@ pub const LifecycleFlags = packed struct(u8) {
     /// and no wrapper has been made for it since. Every value it kept on
     /// traced edges from that wrapper went with it, so native code that
     /// still holds the instance holds a half-torn object (GitHub #604). Set
-    /// by the V8 adapter in Debug builds only (wrapper_cache's `died`, in the
-    /// collection's pause), for the Debug checks of lane wedge1 ([rulings
+    /// by the V8 adapter in every build (wrapper_cache's `died`, in the
+    /// collection's pause). A weak holder that hands the instance to script
+    /// reads it as gone from that moment (`isCleanedUpOrCollected`; a
+    /// document's cached live collections, lane nl687, GitHub #687), as
+    /// Blink's weak processing clears a WeakMember in the pause that found
+    /// its object dead. Debug builds check it too (lane wedge1, [rulings
     /// wedge1-2, wedge1-5]): a traced value read through it, a native free of
     /// it, and a new wrap of it (`markWrapped` clears it; the adapter counts
     /// the wrap first). A node's wrapper that dies while its counts keep it is
-    /// `wrapper_gone`'s, at its finalizer. Cleared with every other flag when
-    /// the slab issues the slot again.
+    /// `wrapper_gone`'s, at its finalizer: a node is never marked here.
+    /// Cleared with every other flag when the slab issues the slot again.
     wrapper_collected: bool = false,
 };
 
@@ -241,10 +245,23 @@ pub fn markWrapperCollected(instance: *const Instance) void {
 }
 
 /// Whether the collector took `instance`'s wrapper while it lived on, and
-/// nothing wrapped it since (`markWrapperCollected`; Debug builds of the V8
-/// adapter only - false elsewhere).
+/// nothing wrapped it since (`markWrapperCollected`; the V8 adapter only -
+/// false on an engine that does not mark it).
 pub fn isWrapperCollected(instance: *const Instance) bool {
     return read(instance).wrapper_collected;
+}
+
+/// Whether a WEAK holder that hands `instance` to script must read it as
+/// gone: its teardown is complete, or the collector took its wrapper while it
+/// lived on and its finalizer owes the teardown (`wrapper_collected`). One
+/// read of the slot's flags. Script dropped such an instance - nothing it
+/// holds reaches it - and a new wrapper for it would hand script the object
+/// without what the old one carried (its expandos, its traced values): the
+/// holder makes another, as Blink's weak processing clears a WeakMember in
+/// the very pause that found its object dead (lane nl687, GitHub #687).
+pub fn isCleanedUpOrCollected(instance: *const Instance) bool {
+    const flags = read(instance);
+    return flags.cleanup_complete or flags.wrapper_collected;
 }
 
 /// The adapter finalized the last engine object bound to `instance`, which

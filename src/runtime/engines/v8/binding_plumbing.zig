@@ -1790,10 +1790,11 @@ fn allAscii(bytes: []const u8) bool {
 }
 
 /// Tie the wrapper of a [SameObject] child to its owner's wrapper - the
-/// edge Blink traces - with one edge per realm. An element has one
-/// wrapper whatever realm reads it, but its child gets a wrapper in
-/// each realm that reads it, and one shared key let each realm's read
-/// cut the edge to the other realm's wrapper.
+/// edge Blink traces - under a key made once per attribute for the isolate
+/// (GitHub #673). A platform object has one wrapper per world whatever realm
+/// reads it, so the owner's wrapper names one child's; the rare child of an
+/// ended realm, wrapped in each live realm that reads it, is kept per realm
+/// in the edge's value (v8_wrapper.cpp drawOwnerEdge).
 ///
 /// And the edge back (v8_Object_LinkSameObject draws both). A [SameObject]
 /// child - classList, dataset, attributes, style - reads and writes through
@@ -1804,10 +1805,10 @@ fn allAscii(bytes: []const u8) bool {
 /// `el.attributes` kept past `el` read a freed element.
 ///
 /// Each edge is drawn once per wrapper pair: a read that finds it in place
-/// writes nothing, and the realm's keys are made at its first read of the
-/// attribute and kept until the realm ends (GitHub #620: every read
-/// formatted both keys, looked them up and set both properties again,
-/// about 5,000 instructions of a `controller.signal` read).
+/// writes nothing, and the attribute's keys are made at the isolate's first
+/// link of it (GitHub #620: every read formatted both keys, looked them up
+/// and set both properties again, about 5,000 instructions of a
+/// `controller.signal` read).
 ///
 /// `owner_instance` is the owner's platform object: a child whose wrapper has
 /// a platform anchor remembers it once both edges are in place, so that the
