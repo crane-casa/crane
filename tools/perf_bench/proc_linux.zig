@@ -43,6 +43,10 @@ const linux = std.os.linux;
 pub const Stat = struct {
     state: u8,
     ppid: i32,
+    /// Page faults that needed no I/O and that did, all threads, those that
+    /// ended included (#692: the OS's waiting counters).
+    minflt: u64 = 0,
+    majflt: u64 = 0,
     /// Clock ticks in user and in kernel mode, all threads.
     utime: u64,
     stime: u64,
@@ -64,6 +68,9 @@ pub fn parseStat(text: []const u8) ?Stat {
     return .{
         .state = fields[0][0],
         .ppid = std.fmt.parseInt(i32, fields[1], 10) catch return null,
+        // Fields 10 and 12: at 7 and 9 from the state.
+        .minflt = std.fmt.parseInt(u64, fields[7], 10) catch return null,
+        .majflt = std.fmt.parseInt(u64, fields[9], 10) catch return null,
         // Fields 14 and 15, and 22: at 11, 12 and 19 from the state.
         .utime = std.fmt.parseInt(u64, fields[11], 10) catch return null,
         .stime = std.fmt.parseInt(u64, fields[12], 10) catch return null,
@@ -105,6 +112,23 @@ pub fn parseStatus(text: []const u8) Status {
         field.* = (std.fmt.parseInt(u64, number, 10) catch continue) * 1024;
     }
     return s;
+}
+
+/// A thread's context switches from its /proc/<pid>/task/<tid>/status: the
+/// voluntary ones (it waited: a lock, I/O, a timer) and the involuntary ones
+/// (it was preempted); null when the file has neither line.
+pub fn parseSwitches(text: []const u8) ?u64 {
+    var total: u64 = 0;
+    var found = false;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        const colon = std.mem.indexOfScalar(u8, line, ':') orelse continue;
+        const key = line[0..colon];
+        if (!std.mem.eql(u8, key, "voluntary_ctxt_switches") and !std.mem.eql(u8, key, "nonvoluntary_ctxt_switches")) continue;
+        total += std.fmt.parseInt(u64, std.mem.trim(u8, line[colon + 1 ..], " \t"), 10) catch continue;
+        found = true;
+    }
+    return if (found) total else null;
 }
 
 /// The pids of a /proc/<pid>/task/<tid>/children file ("812 815 "), into
@@ -231,6 +255,9 @@ pub fn usageOf(pid: i32) ?Usage {
     return .{
         .pid = pid,
         .cpu_ns = ticksToNs(stat.utime + stat.stime, per_second),
+        .user_ns = ticksToNs(stat.utime, per_second),
+        .system_ns = ticksToNs(stat.stime, per_second),
+        .page_faults = stat.minflt + stat.majflt,
         .instructions = 0,
         // Not measured, as instructions (above): the journal leaves it out.
         .cycles = 0,
@@ -302,6 +329,64 @@ pub fn children(pid: i32, out: []i32) usize {
     return n;
 }
 
+const Switches = struct {
+    pid: i32,
+    total: u64 = 0,
+
+    fn add(self: *Switches, name: []const u8) void {
+        const tid = pidOfName(name) orelse return;
+        var path_buf: [96]u8 = undefined;
+        var buf: [4096]u8 = undefined;
+        const path = pathZ(&path_buf, "/proc/{d}/task/{d}/status", .{ self.pid, tid }) orelse return;
+        const text = readFile(path, &buf) orelse return;
+        self.total += parseSwitches(text) orelse 0;
+    }
+};
+
+/// The context switches of `pid`'s live threads, summed: /proc keeps them per
+/// thread, and a thread that ended is gone from it - so this is the reading
+/// where the launch's own counter is refused (kernel.perf_event_paranoid 2;
+/// perf_event_linux.zig `Kind.context_switches`), a lower bound across a
+/// thread's end. Read only at a mark (proc.Reading.take with counters), never
+/// by the 50 ms sampler: one file a thread.
+pub fn contextSwitches(pid: i32) u64 {
+    var path_buf: [64]u8 = undefined;
+    const tasks_path = pathZ(&path_buf, "/proc/{d}/task", .{pid}) orelse return 0;
+    var sw: Switches = .{ .pid = pid };
+    _ = eachEntry(tasks_path, &sw, Switches.add);
+    return sw.total;
+}
+
+const Named = struct {
+    pid: i32,
+    names: []const []const u8,
+    found: ?i32 = null,
+
+    fn add(self: *Named, entry: []const u8) void {
+        if (self.found != null) return;
+        const tid = pidOfName(entry) orelse return;
+        var path_buf: [96]u8 = undefined;
+        var buf: [64]u8 = undefined;
+        const path = pathZ(&path_buf, "/proc/{d}/task/{d}/comm", .{ self.pid, tid }) orelse return;
+        const text = readFile(path, &buf) orelse return;
+        const name = std.mem.trimEnd(u8, text, "\n");
+        for (self.names) |want| if (std.mem.eql(u8, name, want)) {
+            self.found = tid;
+            return;
+        };
+    }
+};
+
+/// The first thread of `pid` whose name (/proc/<pid>/task/<tid>/comm, the
+/// kernel's 15 characters) is one of `names`; null when none is.
+pub fn threadNamed(pid: i32, names: []const []const u8) ?i32 {
+    var path_buf: [64]u8 = undefined;
+    const tasks_path = pathZ(&path_buf, "/proc/{d}/task", .{pid}) orelse return null;
+    var n: Named = .{ .pid = pid, .names = names };
+    _ = eachEntry(tasks_path, &n, Named.add);
+    return n.found;
+}
+
 /// A process's name: /proc/<pid>/comm, its executable's name cut to the
 /// kernel's 15 characters.
 pub fn nameOf(pid: i32, buf: []u8) error{NoSuchProcess}![]const u8 {
@@ -315,12 +400,18 @@ pub fn nameOf(pid: i32, buf: []u8) error{NoSuchProcess}![]const u8 {
 
 const testing = std.testing;
 
-test "a /proc file is read to its end, though its size reads 0" {
+test "a /proc file is read to its end, though its size reads 0; this process's context switches read from its threads' (#692)" {
     if (builtin.os.tag != .linux) return error.SkipZigTest;
     var buf: [64 * 1024]u8 = undefined;
     const meminfo = readFile("/proc/meminfo", &buf) orelse return error.TestUnexpectedResult;
     try testing.expect(std.mem.startsWith(u8, meminfo, "MemTotal:"));
     try testing.expectEqual(@as(?[]u8, null), readFile("/proc/no-such-file-perf", &buf));
+    // #692: this process's live threads' context switches, read from their
+    // /proc status files: a sleep leaves the CPU, a voluntary switch.
+    const me: i32 = @intCast(std.c.getpid());
+    const before = contextSwitches(me);
+    try std.Io.sleep(testing.io, .fromMilliseconds(2), .awake);
+    try testing.expect(contextSwitches(me) > before);
 }
 
 test "a stat line: the fields are counted from the last parenthesis, whatever the name holds" {
@@ -344,6 +435,21 @@ test "a stat line: the fields are counted from the last parenthesis, whatever th
     try testing.expectEqual(@as(?Stat, null), parseStat("4711 (crane) S 4700 4711"));
     try testing.expectEqual(@as(?Stat, null), parseStat(""));
     try testing.expectEqual(@as(?Stat, null), parseStat("no parenthesis"));
+}
+
+test "a stat line's page faults, minor and major (#692)" {
+    const plain = "4711 (crane) S 4700 4711 4700 0 -1 4194304 52981 0 12 0 1834 219 0 0 20 0 23 0 88123456 1291845632 31402 18446744073709551615 1 1 0 0 0 0 0 4096 17642 0 0 0 17 5 0 0 0 0 0\n";
+    const s = parseStat(plain).?;
+    try testing.expectEqual(@as(u64, 52981), s.minflt);
+    try testing.expectEqual(@as(u64, 12), s.majflt);
+    try testing.expectEqual(@as(u64, 1834), s.utime);
+    try testing.expectEqual(@as(u64, 219), s.stime);
+}
+
+test "a thread's status: its voluntary and involuntary context switches, summed; none where the lines are missing (#692)" {
+    const text = "Name:\tcrane\nState:\tS (sleeping)\nThreads:\t23\nvoluntary_ctxt_switches:\t1520\nnonvoluntary_ctxt_switches:\t37\n";
+    try testing.expectEqual(@as(?u64, 1557), parseSwitches(text));
+    try testing.expectEqual(@as(?u64, null), parseSwitches("Name:\tcrane\nVmRSS:\t 4 kB\n"));
 }
 
 test "a status file: resident, anonymous and swapped memory in bytes; the footprint is what the process itself holds" {
