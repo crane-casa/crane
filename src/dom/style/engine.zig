@@ -384,6 +384,12 @@ pub const StyleEngine = struct {
         /// Rare exists - void in every other build. A test reads it
         /// (tests/html/sel667_rule_collection_test.zig).
         covered_rules: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
+        /// Debug builds (lane sel667, GitHub #667, [ruling sel667-9] R3-1):
+        /// the resolutions that ran on lists their tree reader kept from an
+        /// earlier read (TreeStyleReader.takeLists) while this Rare exists -
+        /// void in every other build. A test reads it
+        /// (tests/html/sel667_resolution_lists_test.zig).
+        kept_resolution_lists: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
         /// Debug builds (GitHub #119, [ruling load119-42]): the elements
         /// the update walks' ancestor filters pushed while this Rare
         /// exists. A test reads it
