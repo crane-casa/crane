@@ -148,8 +148,9 @@ test "bst598: a document shown again from the back/forward cache reads the viewp
     _ = dom.style.hooks.mediaValues(a);
     try testing.expectEqual(hits, fixture.bc.kept_media_reads);
 
+    // The viewport changes and /b reads nothing: what the tab keeps is
+    // still what /b read at 1000 when /a is shown again.
     try fixture.resize(280);
-    try fixture.expect("color()", "rgb(1, 0, 0)");
     try testing.expect(try fixture.browser.traverseHistoryByDelta(fixture.bc.id, -1));
     try fixture.waitFor("/a.html");
     try testing.expectEqual(a, fixture.document().?);
