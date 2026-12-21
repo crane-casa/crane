@@ -306,7 +306,11 @@ pub const Site = struct {
     /// "In body", an "html" or "body" start tag: an attribute the element did not have,
     /// added to it.
     fn onAttributeAdded(node: *TreeNode, attribute: *const TreeNode.Attribute, context: ?*anyopaque) void {
-        _ = context;
+        const self = of(context);
+        // A fragment parse's root is the parser's own html element, not the DocumentFragment
+        // that stands for it here: an "html" start tag's attributes go on it, and the
+        // fragment never shows them.
+        if (node == self.root and !self.is_document) return;
         const element = domNode(node) orelse return;
         parser_script_execution.appendParsedAttribute(element, attribute.*);
     }
