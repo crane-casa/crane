@@ -5551,6 +5551,9 @@ fn pseudoRulesFor(res: *Resolution, matcher: *selector_matching.StyleMatcher, el
 
 fn generatedIn(res: *Resolution, matcher: *selector_matching.StyleMatcher, node: *NodeBase, keys: sheet_mod.ElementKeys, contents: *const Contents, quirks: bool, found: *element_style.Generated) Error!void {
     if (found.before and found.after and found.marker) return;
+    // A sheet with no ::before, ::after or ::marker rule (most author
+    // sheets): nothing to collect (lane sel667, GitHub #667).
+    if (contents.buckets.generated.filed == 0) return;
     res.candidates.clearRetainingCapacity();
     try contents.buckets.generated.collect(keys, quirks, &res.candidates, res.allocator);
     for (res.candidates.items) |index| {
@@ -5721,8 +5724,16 @@ fn checkArgumentKeyed(matcher: *selector_matching.StyleMatcher, element: *runtim
 
 fn matchContents(res: *Resolution, matcher: *selector_matching.StyleMatcher, element: *runtime.Instance, node: *NodeBase, keys: sheet_mod.ElementKeys, contents: *const Contents, pseudo: ?[]const u8, is_html: bool, quirks: bool, base: css.cascade.Source, active_sheet: ?*const ActiveSheet, specificity: ?SpecificityOverride) Error!void {
     if (contents.html_only and !is_html) return;
-    res.candidates.clearRetainingCapacity();
-    try contents.collectCandidates(keys, pseudo, quirks, &res.candidates, res.allocator);
+    // The candidates: an element's (no pseudo-element, no quirks mode) read
+    // in place from the bucket lists (lane sel667, GitHub #667, [ruling
+    // sel667-3] B3c); otherwise copied into res.candidates.
+    var in_place: sheet_mod.CandidateLists = .{};
+    if (pseudo != null or quirks or !contents.candidateLists(keys, &in_place)) {
+        res.candidates.clearRetainingCapacity();
+        try contents.collectCandidates(keys, pseudo, quirks, &res.candidates, res.allocator);
+        in_place.len = 0;
+        _ = in_place.add(res.candidates.items);
+    }
     if (builtin.mode == .debug) checkArgumentKeyed(matcher, element, keys, contents, pseudo, quirks);
     // Cascade 6 3.5: only a sheet with @scope rules pays for scoping - a
     // length test here, and one null test per candidate below.
@@ -5741,7 +5752,7 @@ fn matchContents(res: *Resolution, matcher: *selector_matching.StyleMatcher, ele
     // ancestor hashes.
     var filter: ?*const ancestor_filter.Filter = null;
     var filter_asked = false;
-    for (res.candidates.items) |index| {
+    for (in_place.lists()) |candidates| for (candidates) |index| {
         const rule = &contents.rules.items[index];
         // The walk's ancestor filter: a hash of the rule's ancestor
         // compounds no ancestor carries ([ruling load119-34]; Blink's
@@ -5799,7 +5810,7 @@ fn matchContents(res: *Resolution, matcher: *selector_matching.StyleMatcher, ele
         if (res.container_probe) |probe| if (probe.pending) {
             probe.hit = true;
         };
-    }
+    };
 }
 
 /// The element's style attribute's declarations (parsed on first use

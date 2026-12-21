@@ -741,6 +741,11 @@ pub const Contents = struct {
             tag: std.StringHashMapUnmanaged(std.ArrayList(u32)) = .empty,
             attribute: std.StringHashMapUnmanaged(std.ArrayList(u32)) = .empty,
             universal: std.ArrayList(u32) = .empty,
+            /// How many rules were filed here: a sheet with none answers
+            /// every request at once (lane sel667, GitHub #667: the
+            /// ::before/::after/::marker question is asked of every sheet for
+            /// every element, and most author sheets have no such rule).
+            filed: u32 = 0,
 
             fn deinit(self: *Keyed, allocator: Allocator) void {
                 inline for (.{ &self.id, &self.class, &self.tag, &self.attribute }) |map| {
@@ -755,6 +760,7 @@ pub const Contents = struct {
             /// first; in quirks mode every ID and class rule, which match
             /// ASCII case-insensitively.
             pub fn collect(self: *const Keyed, element: ElementKeys, quirks: bool, out: *std.ArrayList(u32), allocator: Allocator) Allocator.Error!void {
+                if (self.filed == 0) return;
                 try out.appendSlice(allocator, self.universal.items);
                 if (quirks) {
                     inline for (.{ &self.id, &self.class }) |map| {
@@ -892,6 +898,35 @@ pub const Contents = struct {
     /// under the most selective simple selector of its subject compound).
     /// In quirks mode ids and classes match case-insensitively, so every id
     /// and class rule is a candidate.
+    /// `collectCandidates` for an element (no pseudo-element) in a no-quirks
+    /// document, as the bucket lists themselves (`CandidateLists`); false
+    /// when they do not fit, and `out` holds some of them.
+    pub fn candidateLists(self: *const Contents, element: ElementKeys, out: *CandidateLists) bool {
+        if (!out.add(self.buckets.universal.items)) return false;
+        if (element.is_autofilled and !out.add(self.buckets.autofill.items)) return false;
+        if (element.is_focused and !out.add(self.buckets.focus.items)) return false;
+        if (element.is_root and !out.add(self.buckets.root.items)) return false;
+        if (element.is_link and !out.add(self.buckets.link.items)) return false;
+        if (element.is_heading and !out.add(self.buckets.heading.items)) return false;
+        if (element.id.len != 0) if (getHashed(&self.buckets.id, element.id, element.id_hash)) |list| if (!out.add(list.items)) return false;
+        if (self.buckets.class.count() != 0) {
+            const tokens = element.classes orelse return false;
+            for (tokens, 0..) |class, i| {
+                const hash = if (element.class_hashes) |hashes| hashes[i] else null;
+                if (getHashed(&self.buckets.class, class, hash)) |list| if (!out.add(list.items)) return false;
+            }
+        }
+        if (getHashed(&self.buckets.tag, element.local_name_lower, element.local_hash)) |list| if (!out.add(list.items)) return false;
+        if (self.buckets.attribute.count() != 0) {
+            if (!element.all_attribute_names) return false;
+            for (element.attribute_names, 0..) |name, i| {
+                const hash = if (element.attribute_hashes) |hashes| hashes[i] else null;
+                if (getHashed(&self.buckets.attribute, name, hash)) |list| if (!out.add(list.items)) return false;
+            }
+        }
+        return true;
+    }
+
     pub fn collectCandidates(self: *const Contents, element: ElementKeys, pseudo: ?[]const u8, quirks: bool, out: *std.ArrayList(u32), allocator: Allocator) Allocator.Error!void {
         if (pseudo) |name| {
             if (isGenerated(name)) return self.buckets.generated.collect(element, quirks, out, allocator);
@@ -919,6 +954,31 @@ pub const Contents = struct {
         }
         if (getHashed(&self.buckets.tag, element.local_name_lower, element.local_hash)) |list| try out.appendSlice(allocator, list.items);
         try element.collectAttributes(&self.buckets.attribute, out, allocator);
+    }
+};
+
+/// The bucket lists an element's candidates are read from in place (lane
+/// sel667, GitHub #667, [ruling sel667-3] B3c; Blink's ElementRuleCollector::
+/// CollectMatchingRulesForList walks each RuleSet bucket where it is), in
+/// `collectCandidates`' order. More than `max` lists - quirks mode's every
+/// ID and class list, an element of very many classes - and the caller
+/// copies them through `collectCandidates` instead.
+pub const CandidateLists = struct {
+    items: [max][]const u32 = undefined,
+    len: u8 = 0,
+
+    pub const max = 16;
+
+    pub inline fn add(self: *CandidateLists, list: []const u32) bool {
+        if (list.len == 0) return true;
+        if (self.len == max) return false;
+        self.items[self.len] = list;
+        self.len += 1;
+        return true;
+    }
+
+    pub fn lists(self: *const CandidateLists) []const []const u32 {
+        return self.items[0..self.len];
     }
 };
 
@@ -1312,6 +1372,7 @@ const Compiler = struct {
                 else => {},
             };
             const g = &b.generated;
+            g.filed += 1;
             const key: ?struct { map: *std.StringHashMapUnmanaged(std.ArrayList(u32)), value: []const u8 } =
                 if (id) |k| .{ .map = &g.id, .value = k } else if (class) |k| .{ .map = &g.class, .value = k } else if (attribute) |k| .{ .map = &g.attribute, .value = k } else if (tag) |k| .{ .map = &g.tag, .value = k } else null;
             const found = key orelse {
@@ -1376,6 +1437,7 @@ const Compiler = struct {
     fn fileByArgumentKey(self: *Compiler, index: u32, key: BucketKey, generated: bool) Allocator.Error!void {
         const a = self.contents.allocator;
         const b = &self.contents.buckets;
+        if (generated) b.generated.filed += 1;
         const map = if (generated) switch (key.kind) {
             .id => &b.generated.id,
             .class => &b.generated.class,
