@@ -7,9 +7,14 @@ const TreeBuilder = parser.TreeBuilder;
 
 const Probe = struct {
     builder: *TreeBuilder,
+    /// The script's whole text, as the adapter must have it by the checkpoint.
+    text: []const u8 = "payload",
     checkpoints: usize = 0,
     executions: usize = 0,
     observed_text: bool = false,
+    /// The text reached the adapter by a change of a node made earlier, not at the node's
+    /// making (lane parse2: a run of script data makes its node whole).
+    observed_change: bool = false,
     checked_text_was_flushed: bool = false,
     checked_current_script: bool = false,
     checked_nesting_zero: bool = false,
@@ -30,7 +35,17 @@ const Probe = struct {
 
     fn textChanged(text: *parser.TreeNode, context: ?*anyopaque) void {
         const self: *Probe = @ptrCast(@alignCast(context.?));
-        self.observed_text = self.observed_text or std.mem.eql(u8, text.text_content.toSlice(), "payload");
+        if (std.mem.eql(u8, text.text_content.toSlice(), self.text)) {
+            self.observed_text = true;
+            self.observed_change = true;
+        }
+    }
+
+    /// A text node is made with the text it has then: the whole run, when script data comes
+    /// as one.
+    fn nodeCreated(node: *parser.TreeNode, context: ?*anyopaque) void {
+        const self: *Probe = @ptrCast(@alignCast(context.?));
+        if (node.node_type == .text and std.mem.eql(u8, node.text_content.toSlice(), self.text)) self.observed_text = true;
     }
 
     fn execute(_: *parser.TreeNode, context: ?*anyopaque) void {
@@ -40,8 +55,13 @@ const Probe = struct {
 };
 
 fn expectCheckpointBehavior(cancel: bool) !void {
+    _ = try runCheckpoint(cancel, "<body><script>payload</script><p>after</p>", "payload");
+}
+
+/// Parse `input`, whose script's text is `text`; the probe's findings.
+fn runCheckpoint(cancel: bool, input: []const u8, text: []const u8) !Probe {
     const allocator = std.testing.allocator;
-    var stream = try parser.document_write.InputStreamManager.init(allocator, "<body><script>payload</script><p>after</p>");
+    var stream = try parser.document_write.InputStreamManager.init(allocator, input);
     var tokenizer = parser.Tokenizer.initWithStreamManager(allocator, &stream);
     stream.attach(&tokenizer);
     defer {
@@ -51,8 +71,8 @@ fn expectCheckpointBehavior(cancel: bool) !void {
     var builder = try TreeBuilder.initWithStreamManager(allocator, &tokenizer, &stream);
     defer builder.deinit();
     builder.scripting_enabled = true;
-    var probe = Probe{ .builder = &builder, .cancel = cancel };
-    builder.setDomAdapterCallbacks(&probe, null, null, &Probe.textChanged);
+    var probe = Probe{ .builder = &builder, .cancel = cancel, .text = text };
+    builder.setDomAdapterCallbacks(&probe, &Probe.nodeCreated, null, &Probe.textChanged);
     builder.setScriptExecutionCallback(&Probe.execute, &probe);
     // The existing implementation has no checkpoint seam. It still compiles
     // this test, then fails the observable ordering assertions below.
@@ -72,6 +92,7 @@ fn expectCheckpointBehavior(cancel: bool) !void {
     } else {
         try std.testing.expect(stream.eof_processed);
     }
+    return probe;
 }
 
 test "script-end checkpoint sees text before stack pop and preparation" {
@@ -80,4 +101,11 @@ test "script-end checkpoint sees text before stack pop and preparation" {
 
 test "script-end checkpoint can cancel the old parser before script or following markup" {
     try expectCheckpointBehavior(true);
+}
+
+test "script-end checkpoint sees text that grew after its node was made, flushed as a change" {
+    // A NUL in script data is a U+FFFD character token between two runs: the node is made
+    // with "pay", the rest appended and held, and flushed before the checkpoint.
+    const probe = try runCheckpoint(false, "<body><script>pay\x00load</script><p>after</p>", "pay\u{FFFD}load");
+    try std.testing.expect(probe.observed_change);
 }

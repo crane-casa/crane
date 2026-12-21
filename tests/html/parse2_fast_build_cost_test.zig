@@ -63,7 +63,9 @@ test "parse2: the fast fragment parser validates an insertAdjacentHTML-sized fra
     // The perf suite's dom.insert-adjacent-html markup, and a list item of dom.inner-html-set's.
     try testing.expect(try parser.parse("<p class=\"x\">Paragraph <i>1234</i></p>"));
     try testing.expectEqual(@as(usize, 4), parser.nodes.items.len);
-    try testing.expect(try parser.parse("<li class=\"row r1\" data-id=\"1\"><a href=\"/item/1\">Item 1</a> <span class=\"price\">3.25</span> <b>&amp; more</b></li>"));
+    try testing.expect(try parser.parse("<ul><li class=\"row r1\" data-id=\"1\"><a href=\"/item/1\">Item 1</a> <span class=\"price\">3.25</span> <b>&amp; more</b></li></ul>"));
+    // ul, li, a, "Item 1", " ", span, "3.25", " ", b, "& more".
+    try testing.expectEqual(@as(usize, 10), parser.nodes.items.len);
     if (counting.allocations != 0) std.log.err("validating two small fragments made {d} allocations", .{counting.allocations});
     try testing.expectEqual(@as(usize, 0), counting.allocations);
 }
