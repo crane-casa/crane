@@ -275,13 +275,6 @@ pub const StyleEngine = struct {
 
     /// What `rare` holds.
     pub const Rare = struct {
-        /// The reads that took the document's kept media values
-        /// (`mediaValuesKept`; GitHub #598 round 2).
-        media_values_kept: u64 = 0,
-        /// The document's media values and the stamp they were built at
-        /// (`keepMediaValues`): Document's style media values hook keeps
-        /// them while its Browser's layout inputs did not move.
-        kept_media: ?KeptMedia = null,
         /// Moves at every build of the active sheets that keeps the
         /// generation (a change scoped to some styles, `ensureActive`): with
         /// the generation it keys what holds a rule by address - the
@@ -618,35 +611,6 @@ pub const StyleEngine = struct {
     fn rulesEpoch(self: *const StyleEngine) u64 {
         const epoch: u64 = if (self.rare) |rare| rare.rules_epoch else 0;
         return self.generation +% epoch;
-    }
-
-    /// Media values a document's hook built at `stamp` (GitHub #598 round 2;
-    /// webidl Document's styleMediaValues decides what a stamp covers).
-    pub const KeptMedia = struct { stamp: u64, values: css.media_queries.MediaValues };
-
-    /// The media values kept at `stamp`, or null when none are or they were
-    /// kept at another.
-    pub fn keptMediaValues(self: *StyleEngine, stamp: u64) ?css.media_queries.MediaValues {
-        const rare = self.rare orelse return null;
-        const kept = rare.kept_media orelse return null;
-        if (kept.stamp != stamp) return null;
-        rare.media_values_kept +%= 1;
-        return kept.values;
-    }
-
-    /// Keep `values`, built at `stamp`. Nothing is kept when the engine's
-    /// rare state cannot be made: the next read builds them again.
-    pub fn keepMediaValues(self: *StyleEngine, stamp: u64, values: css.media_queries.MediaValues) void {
-        const rare = self.ensureRare() catch return;
-        rare.kept_media = .{ .stamp = stamp, .values = values };
-    }
-
-    /// How many style reads took the document's kept media values instead
-    /// of building them (`keptMediaValues`): what a test reads to see that
-    /// the cache engaged.
-    pub fn mediaValuesKept(self: *const StyleEngine) u64 {
-        const rare = self.rare orelse return 0;
-        return rare.media_values_kept;
     }
 
     fn ensureRare(self: *StyleEngine) Error!*Rare {

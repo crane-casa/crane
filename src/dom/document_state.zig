@@ -59,6 +59,10 @@ comptime {
 }
 
 /// Document format type enumeration
+/// Media values a Document built and the stamp they are valid for
+/// (`InternalState.kept_media`).
+pub const KeptMedia = struct { stamp: u64, values: @import("css").media_queries.MediaValues };
+
 pub const DocType = enum {
     html,
     xml,
@@ -452,6 +456,15 @@ pub const InternalState = struct {
     /// dom.style's, the state this document's - and reached through the
     /// `engine_of` hook below (lane style1).
     style_engine: @import("style/root.zig").StyleEngine,
+    /// The media values Document's style media values hook built, and the
+    /// stamp they are valid for (webidl Document's styleMediaValues: the
+    /// Browser's layout inputs, scripting, the platform's preferences and,
+    /// with no reported screen, its screen; GitHub #598 round 2): a top-level
+    /// document's style reads take them while the stamp is unmoved.
+    kept_media: ?KeptMedia = null,
+    /// The style reads that took `kept_media`: what a test reads to see that
+    /// the cache engaged.
+    kept_media_reads: u64 = 0,
 
     /// Throw-on-dynamic-markup-insertion counter
     /// Spec: https://html.spec.whatwg.org/multipage/dynamic-markup-insertion.html#throw-on-dynamic-markup-insertion-counter

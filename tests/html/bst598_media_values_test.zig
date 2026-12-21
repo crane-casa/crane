@@ -82,8 +82,8 @@ const Page = struct {
     }
 
     fn cacheHits(self: Page) !u64 {
-        const engine = dom.style.engine.engineOf(self.document()) orelse return error.NoStyleEngine;
-        return engine.mediaValuesKept();
+        const state = dom.document_state.Registry.get(self.document()) orelse return error.NoDocumentState;
+        return state.kept_media_reads;
     }
 };
 

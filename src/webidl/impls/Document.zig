@@ -132,19 +132,22 @@ fn styleEngineOf(instance: *runtime.Instance) ?*@import("dom").style.StyleEngine
 /// browsing context and sandbox. A document with no window has no
 /// viewport of its own and evaluates against the defaults, scripting none.
 ///
-/// A top-level document's values are kept in its style engine while nothing
-/// they read moved (GitHub #598 round 2): every input is pushed to its
-/// Browser's `Navigables.layout_inputs` - the traversable's viewport and a
-/// requested window size (BrowsingContext.layoutInputsMoved), the host's
-/// emulated media, screen and forced colors theme (HostOverrides), the
-/// platform's screen and user preferences (browser.platform_events) - so a
-/// read compares that counter, and whether scripting is enabled, with the
-/// pair the kept values were built at, instead of building them through the
+/// A top-level document's values are kept in its state while nothing they
+/// read moved (GitHub #598 round 2). Their inputs are the Browser's layout
+/// inputs counter (`Navigables.layout_inputs`), which every writer of the
+/// traversable's viewport, a requested window size and the host's emulated
+/// media, screen and forced colors theme moves (BrowsingContext.
+/// layoutInputsMoved, HostOverrides), as do the platform's screen_changed and
+/// preferences_changed events (browser.platform_events); whether scripting is
+/// enabled; the platform's user preferences, read directly (a change is
+/// answered before its event's task runs); and, while the platform has
+/// reported no screen for the tab, the platform's screen, read the same way.
+/// So a read compares one stamp instead of building the values through the
 /// window, the tab, the screen and the platform on every style read (about
-/// 900 instructions of each getComputedStyle). A child navigable's are
-/// built on every read: its viewport is its container's box in its
-/// parent's layout, which moves no counter. Debug builds build them anyway
-/// and compare.
+/// 900 instructions of each getComputedStyle). A child navigable's are built
+/// on every read: its viewport is its container's box in its parent's
+/// layout, which moves no counter. Debug builds build them anyway and
+/// compare.
 fn styleMediaValues(instance: *runtime.Instance) @import("css").media_queries.MediaValues {
     const window = (get_defaultView(instance) catch null) orelse {
         var values: @import("css").media_queries.MediaValues = .{};
@@ -152,29 +155,49 @@ fn styleMediaValues(instance: *runtime.Instance) @import("css").media_queries.Me
         return values;
     };
     const scripting = @import("dom").document_scripts.scriptingEnabled(instance);
-    const style_engine = styleEngineOf(instance);
-    const stamp = mediaValuesStamp(window, scripting);
-    if (stamp) |s| if (style_engine) |e| if (e.keptMediaValues(s)) |kept| {
+    const internal = getInternal(instance);
+    const stamp = mediaValuesStamp(instance, window, scripting);
+    if (stamp) |s| if (internal) |state| if (state.kept_media) |kept| if (kept.stamp == s) {
         if (@import("builtin").mode == .debug) {
             const built = buildMediaValues(instance, window, scripting);
-            @import("invariant").assert(kept.eql(built), @src());
+            @import("invariant").assert(kept.values.eql(built), @src());
         }
-        return kept;
+        state.kept_media_reads +%= 1;
+        return kept.values;
     };
     const values = buildMediaValues(instance, window, scripting);
-    if (stamp) |s| if (style_engine) |e| e.keepMediaValues(s, values);
+    if (stamp) |s| if (internal) |state| {
+        state.kept_media = .{ .stamp = s, .values = values };
+    };
     return values;
 }
 
-/// What a top-level document's kept media values are valid for: its
-/// Browser's layout inputs counter and whether scripting is enabled, as one
-/// number; null for a child navigable's document and a window with no
-/// browsing context, whose values are built on every read.
-fn mediaValuesStamp(window: *runtime.Instance, scripting: bool) ?u64 {
+/// What a top-level document's kept media values are valid for, as one
+/// number (`styleMediaValues`); null for a child navigable's document and a
+/// window with no browsing context, whose values are built on every read.
+fn mediaValuesStamp(instance: *runtime.Instance, window: *runtime.Instance, scripting: bool) ?u64 {
+    const platform = @import("platform");
     const bc = @import("dom").browser_state.browsingContextOf(window) orelse return null;
     if (bc.parent != null) return null;
     const navigables = bc.navigables orelse return null;
-    return (navigables.layout_inputs << 1) | @intFromBool(scripting);
+    var hash = std.hash.Wyhash.init(0x6d65646961);
+    hash.update(std.mem.asBytes(&navigables.layout_inputs));
+    hash.update(&.{@intFromBool(scripting)});
+    if (@import("html").platform_state.of(instance.ctx)) |browser| {
+        const preferences = platform.userPreferences(browser);
+        hash.update(&.{
+            @backingInt(preferences.color_scheme),         @backingInt(preferences.reduced_motion),
+            @backingInt(preferences.contrast),             @intFromBool(preferences.forced_colors),
+            @backingInt(preferences.reduced_transparency),
+        });
+        if (bc.getTop().reported_screen == null) {
+            // Field by field: the extern struct's padding is no input.
+            const screen = platform.screenInfo(browser);
+            const fields = [_]i64{ screen.width, screen.height, screen.avail_width, screen.avail_height, screen.color_depth, screen.pixel_depth, @bitCast(screen.device_pixel_ratio), @backingInt(screen.orientation), screen.orientation_angle };
+            hash.update(std.mem.asBytes(&fields));
+        }
+    }
+    return hash.final();
 }
 
 /// `styleMediaValues` built from its inputs.
