@@ -160,6 +160,8 @@ fn instanceOf(node: *NodeBase) ?*runtime.Instance {
 fn factsOf(node: *NodeBase) ?Facts {
     if (node.node_type != NodeBase.ELEMENT_NODE) return null;
     const data = element_data.of(instanceOf(node) orelse return null) orelse return null;
+    // No attribute, no key: most nodes an insertion or a removal walks (lane ins653).
+    if (data.data.attrs == null) return .{ .named_type = .other, .id = "", .name = "" };
     return factsOfData(data);
 }
 
