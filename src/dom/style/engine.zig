@@ -3264,7 +3264,12 @@ fn readStyle(element: *runtime.Instance, pseudo: ?[]const u8, given_walk: ?*ance
     // The flat-tree lineage, the element first - with a reader, up to the
     // nearest ancestor it walked and may start below (`reuse`, its index in
     // the reader's lineage).
-    var lineage: std.ArrayList(LineageEntry) = .empty;
+    // A read with no lender - the first lone read after a change, say -
+    // keeps its first entries on the stack: a list allocated, grown twice
+    // and freed was about 900 instructions and 500 cycles of each (lane
+    // bst598's measurement).
+    var lineage_buffer: [inline_lineage]LineageEntry = undefined;
+    var lineage: std.ArrayList(LineageEntry) = if (lender == null) .initBuffer(&lineage_buffer) else .empty;
     if (lender) |r| {
         res.matched = r.lists.matched;
         res.candidates = r.lists.candidates;
@@ -3274,7 +3279,7 @@ fn readStyle(element: *runtime.Instance, pseudo: ?[]const u8, given_walk: ?*ance
     }
     defer if (lender) |r| r.takeBackLists(&res, &lineage) else {
         res.deinit();
-        lineage.deinit(engine.allocator);
+        if (lineage.items.ptr != &lineage_buffer) lineage.deinit(engine.allocator);
     };
     var reuse: ?usize = null;
     var current: *NodeBase = node;
@@ -3285,10 +3290,7 @@ fn readStyle(element: *runtime.Instance, pseudo: ?[]const u8, given_walk: ?*ance
         };
         var slotted = false;
         const parent = flatParent(current, &slotted);
-        if (builtin.mode == .debug) if (lender == null and lineage.items.len == 0) if (engine.rare) |rare| {
-            rare.heap_lineages += 1;
-        };
-        try lineage.append(engine.allocator, .{ .node = current, .slotted = slotted });
+        try appendLineage(engine, &lineage, &lineage_buffer, .{ .node = current, .slotted = slotted });
         switch (parent) {
             .root => break,
             .none => return null,
@@ -3983,6 +3985,21 @@ const LineageEntry = struct {
     node: *NodeBase,
     slotted: bool,
 };
+
+/// Appends to a read's lineage. A list that began in `buffer` and filled it
+/// moves to the heap first: the buffer is no allocation, so the list cannot
+/// grow it.
+fn appendLineage(engine: *StyleEngine, lineage: *std.ArrayList(LineageEntry), buffer: *[inline_lineage]LineageEntry, entry: LineageEntry) Error!void {
+    if (lineage.items.len == inline_lineage and lineage.items.ptr == buffer) {
+        if (builtin.mode == .debug) if (engine.rare) |rare| {
+            rare.heap_lineages += 1;
+        };
+        var moved: std.ArrayList(LineageEntry) = try .initCapacity(engine.allocator, 4 * inline_lineage);
+        moved.appendSliceAssumeCapacity(buffer);
+        lineage.* = moved;
+    }
+    try lineage.append(engine.allocator, entry);
+}
 
 /// What a resolution knows about the style change event it may be.
 const StyleChange = struct {
