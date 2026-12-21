@@ -87,11 +87,14 @@ pub fn elementsByName(list: *runtime.Instance, document: *runtime.Instance, name
 /// `document` and `name` before, while it lives, else a new one, kept.
 /// HTML 3.1.3: "When the method is invoked on a Document object again with
 /// the same argument, the user agent may return the same as the object
-/// returned by the earlier call." Blink and WebKit keep it in the
-/// document's NodeListsNodeData (kNameNodeListType), Gecko in
-/// nsContentList's function-string hashtable (GetFuncStringContentList),
-/// weakly, as dom.tree_ordered_map's `cachedList` does. The caller hands it
-/// to script and never frees it.
+/// returned by the earlier call." Kept WEAKLY, as WebKit's NodeListsNodeData
+/// (a raw pointer the list's destructor removes) and Gecko's function-string
+/// hashtable (GetFuncStringContentList; removed at the list's last release)
+/// keep theirs, never as Blink's strong Member (dom.tree_ordered_map
+/// `QueryCaches.lists` says why): the list's wrapper owns it, and once the
+/// collector took that wrapper the cache answers nothing and a new list is
+/// made (live_collections.Link.get; GitHub #687). The caller hands it to
+/// script and never frees it.
 pub fn elementsByNameFor(document: *runtime.Instance, name: []const u8) !*runtime.Instance {
     const tree_ordered_map = @import("tree_ordered_map.zig");
     const key: tree_ordered_map.ListKey = .{ .kind = .elements_by_name, .root = document, .root_generation = runtime.SlabAllocator.generationOf(document), .name = name };
