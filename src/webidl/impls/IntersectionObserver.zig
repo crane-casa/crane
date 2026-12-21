@@ -510,7 +510,7 @@ pub fn call_disconnect(instance: *runtime.Instance) anyerror!void {
     for (internal.queued_entries.items) |entry| {
         runtime.Instance.deinit(entry);
     }
-    internal.queued_entries.clearRetainingCapacity();
+    internal.queued_entries.clearAndFree(internal.allocator);
     holdWhileObserving(instance, internal);
 }
 
@@ -562,7 +562,12 @@ pub fn call_takeRecords(instance: *runtime.Instance) anyerror!runtime.JSValue {
 /// `keepWhileObserving` takes the hold when observing begins (observe), and
 /// fails - taking none - when the engine could not record it (lane
 /// traceerr1); `holdWhileObserving` lets it go when the observer observes
-/// nothing, after any step that only removed observations.
+/// nothing, after any step that only removed observations - and with it the
+/// observations' storage, which would otherwise wait for a collection with
+/// every observer a page disconnected and dropped (node650, GitHub #650:
+/// ResizeObserver's `holdWhileObserving` says how much). No script runs while
+/// the update steps walk the list, and what waits in [[QueuedEntries]] stays
+/// until it is delivered or taken.
 fn keepWhileObserving(instance: *runtime.Instance, internal: *InternalState) engine.Error!void {
     if (internal.observations.items.len > 0 and !internal.kept_alive) {
         try engine.keepPlatformObjectAliveChecked(instance);
@@ -575,6 +580,7 @@ fn holdWhileObserving(instance: *runtime.Instance, internal: *InternalState) voi
     if (internal.observations.items.len == 0) {
         if (internal.kept_alive) engine.releasePlatformObject(instance);
         internal.kept_alive = false;
+        internal.observations.clearAndFree(internal.allocator);
     }
     listWhileActive(instance, internal);
 }
