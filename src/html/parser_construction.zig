@@ -129,7 +129,7 @@ pub const Site = struct {
     /// declarative shadow root's template's contents are the shadow root ("in head",
     /// template start tag, step 7.11.6); any other template's are its template contents
     /// (HTML "appropriate place for inserting a node" step 3).
-    fn targetOf(self: *Site, parent: *TreeNode) !*runtime.Instance {
+    fn targetOf(self: *Site, parent: *TreeNode) anyerror!*runtime.Instance {
         if (parent == self.root) return self.root_node;
         if (parent == self.builder_document) return error.InvalidStateError;
         if (parser_mutation.declarativeShadowRoot(parent)) |shadow| return shadow;
@@ -147,7 +147,7 @@ pub const Site = struct {
     /// with no token (the implied html, head, body, p, tbody, tr, colgroup), a text node, a
     /// comment or a processing instruction, which the site makes when it is inserted and its
     /// parent - its node document - is known.
-    fn ensure(self: *Site, node: *TreeNode) !*runtime.Instance {
+    fn ensure(self: *Site, node: *TreeNode) anyerror!*runtime.Instance {
         if (domNode(node)) |instance| return instance;
         const parent = if (node.parent) |p| (if (self.outsideFragment(p)) self.root else p) else self.root;
         const target = try self.targetOf(parent);
