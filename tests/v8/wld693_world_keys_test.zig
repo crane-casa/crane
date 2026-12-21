@@ -26,6 +26,10 @@
 //! world leave is in both). What the edges leave over the control, per world,
 //! must be less than one key's worth.
 //!
+//! The second counts V8's API private-symbol registry itself, from a heap
+//! snapshot (v8_Debug_ApiPrivateSymbolCount): the same 1,000 worlds must add
+//! no name to it.
+//!
 //! The others pin what a world's end must still do, before and after the
 //! keys changed: two worlds on one realm each keep their own wrapper and
 //! their own mirrors, across a collection; a world realm that ends while its
@@ -225,6 +229,26 @@ const Page = struct {
         return protocol.heapStatistics(self.agent);
     }
 
+    /// How many private symbols V8's API registry holds - the table
+    /// Private::ForApi registers each name in for the isolate's life - from
+    /// a heap snapshot (v8_Debug_ApiPrivateSymbolCount); -1 when V8's
+    /// snapshot does not name the table.
+    fn apiPrivateSymbols(self: *Page) !i64 {
+        const Count = struct {
+            agent: *protocol.Agent,
+            count: i64 = -1,
+
+            fn steps(data: ?*anyopaque) void {
+                const out: *@This() = @ptrCast(@alignCast(data.?));
+                out.count = ffi.v8_Debug_ApiPrivateSymbolCount(@ptrCast(@alignCast(out.agent)));
+            }
+        };
+        try self.collect();
+        var count: Count = .{ .agent = self.agent };
+        try protocol.runInRealm(self.home, Count.steps, &count);
+        return count.count;
+    }
+
     /// The native contexts V8 holds for the agent, after collections.
     fn contextsAfterCollection(self: *Page) !usize {
         try self.collect();
@@ -267,6 +291,20 @@ test "1,000 isolated worlds that each link a wrapper and mirror a promise and a 
     try testing.expectEqual(base.realm_count, after_plain.realm_count);
     try testing.expectEqual(base.realm_count, after_edges.realm_count);
     try testing.expect(per_world < bytes_per_world_bar);
+}
+
+test "1,000 isolated worlds that each link a wrapper and mirror a promise and a frozen array add no name to V8's API private-symbol registry" {
+    var page = try Page.open();
+    defer page.close();
+    // The names every world shares are made by the first worlds.
+    try page.rounds(20, true);
+    const before = try page.apiPrivateSymbols();
+    try page.rounds(worlds, true);
+    const after = try page.apiPrivateSymbols();
+    std.debug.print("V8's API private symbols: {d} before, {d} after {d} worlds that link and mirror\n", .{ before, after, worlds });
+    // The count is V8's own: its heap snapshot names the registry.
+    try testing.expect(before >= 0);
+    try testing.expectEqual(before, after);
 }
 
 /// Each world marks what it reads of `ev` - its wrapper and its data's
