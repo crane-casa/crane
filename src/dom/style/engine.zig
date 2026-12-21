@@ -384,12 +384,6 @@ pub const StyleEngine = struct {
         /// Rare exists - void in every other build. A test reads it
         /// (tests/html/sel667_rule_collection_test.zig).
         covered_rules: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
-        /// Debug builds (lane sel667, GitHub #667, [ruling sel667-12]): the
-        /// lineage entries a read resolved (its styles computed, not taken
-        /// from their caches) while this Rare exists - void in every other
-        /// build. A test reads it (tests/html/sel667_insert_restyle_test.zig):
-        /// an insertion resolves what it reaches, not the whole page.
-        resolutions: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
         /// Debug builds (GitHub #119, [ruling load119-42]): the elements
         /// the update walks' ancestor filters pushed while this Rare
         /// exists. A test reads it
@@ -3051,9 +3045,6 @@ fn resolvedStyleWith(element: *runtime.Instance, pseudo: ?[]const u8, given_walk
             break :blk unmarked.validFor(res.key, is_focused_now) and cached.animations == animated and cached.parent_serial == parent_serial;
         } else false;
         if (must_resolve) {
-            if (builtin.mode == .debug) if (engine.rare) |rare| {
-                rare.resolutions += 1;
-            };
             // Resolved while the update still owes its subtree a walk: the
             // walk may not take its serial as its descendants' (Walk.resolved)
             // unless the resolution kept it - a kept serial is the one their
