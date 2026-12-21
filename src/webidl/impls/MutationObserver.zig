@@ -645,6 +645,25 @@ pub fn call_disconnect(instance: *runtime.Instance) anyerror!void {
     // No registration is left to use a filter.
     internal.releaseAllFilters();
 
+    // What disconnect emptied keeps no storage (node650, GitHub #650): the
+    // node list, the transient node set (step 1's removal took every
+    // transient registration of this observer) and the record queue. A
+    // script drops an observer almost always after disconnecting it - while
+    // it observes, its node keeps it - and V8 is told what an observer holds
+    // when its wrapper is made, before observe() grows a list, so kept
+    // capacity was memory no collection was scheduled for: six node
+    // references, about 198 bytes an observer with the heap block's cost,
+    // and the perf suite's observers.mutation-construct held 1.49x its
+    // base's steady memory (wpt-results/lanes/node650/diag/). A later
+    // observe() allocates again. Gecko frees the same storage
+    // (nsDOMMutationObserver::Disconnect: mReceivers.Clear(), which shrinks
+    // its capacity to zero, xpcom/ds/nsTArray.h); Blink and WebKit erase each
+    // registration from a hash set that keeps its minimum table - on Oilpan,
+    // which V8 counts, in Blink's case.
+    if (internal.node_list.items.len == 0) internal.node_list.clearAndFree(internal.allocator);
+    if (internal.transient_nodes.items.len == 0) internal.transient_nodes.clearAndFree(internal.allocator);
+    internal.record_queue.records.clearAndFree(internal.record_queue.allocator);
+
     // No node lists it now but a transient registration's.
     releaseYoungKeepIfUnlisted(instance, internal);
 }

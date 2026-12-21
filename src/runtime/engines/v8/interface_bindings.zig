@@ -28,6 +28,7 @@ const std = @import("std");
 const build_options = @import("build_options");
 const log = std.log.scoped(.v8_bindings);
 const v8 = @import("ffi.zig");
+const engine = @import("engine");
 const interface_mod = @import("interface.zig");
 const V8Interface = interface_mod.V8Interface;
 pub const V8Namespace = @import("namespace.zig").V8Namespace;
@@ -1491,7 +1492,72 @@ pub const StateBlock = struct {
     offset: u32,
     /// The size of the block it points at.
     bytes: u32,
+    /// The traced holds a block of this type keeps NOW - its fields that are
+    /// an engine.TracedHold or an engine.TracedCallback, each counted while
+    /// it holds a value (`tracedHoldCounter`) - or null for a type with no
+    /// such field. Each is a cell of the agent's hold slab the block owns
+    /// (`tracedHoldBytes`; node650, GitHub #650).
+    traced_holds: ?*const fn (block: *const anyopaque) u32 = null,
 };
+
+/// What one traced hold keeps outside the block that owns it: its cell in
+/// the agent's hold slab - a TracedReference and two stamps, two words
+/// (v8_wrapper.cpp `HoldCell`, whose static_assert pins the size). V8's own
+/// node behind the reference is V8's, and V8 counts none of it either way.
+pub const traced_hold_cell_bytes: usize = 16;
+
+/// How a field of an internal state keeps a traced value, read from its type.
+const HoldField = enum { none, hold, optional_hold, callback, optional_callback };
+
+fn holdFieldOf(comptime T: type) HoldField {
+    if (T == engine.TracedHold) return .hold;
+    if (T == ?engine.TracedHold) return .optional_hold;
+    if (T == engine.TracedCallback) return .callback;
+    if (T == ?engine.TracedCallback) return .optional_callback;
+    return .none;
+}
+
+/// The count of `Target`'s traced holds that hold a value now, as a function
+/// of a block of that type, or null when `Target` has no field that can keep
+/// one. Read from `Target`'s own field types: no impl is named. A hold kept
+/// deeper (in a list the block points at) is not counted.
+fn tracedHoldCounter(comptime Target: type) ?*const fn (block: *const anyopaque) u32 {
+    comptime {
+        if (@typeInfo(Target) != .@"struct") return null;
+        const info = @typeInfo(Target).@"struct";
+        var any = false;
+        for (info.field_types) |FieldType| {
+            if (holdFieldOf(FieldType) != .none) any = true;
+        }
+        if (!any) return null;
+        const Counter = struct {
+            fn count(block: *const anyopaque) u32 {
+                const target: *const Target = @ptrCast(@alignCast(block));
+                const fields = @typeInfo(Target).@"struct";
+                var n: u32 = 0;
+                inline for (fields.field_names, fields.field_types) |name, FieldType| {
+                    switch (comptime holdFieldOf(FieldType)) {
+                        .none => {},
+                        .hold => {
+                            if (@field(target, name).handle != null) n += 1;
+                        },
+                        .optional_hold => if (@field(target, name)) |hold| {
+                            if (hold.handle != null) n += 1;
+                        },
+                        .callback => {
+                            if (@field(target, name).hold.handle != null) n += 1;
+                        },
+                        .optional_callback => if (@field(target, name)) |callback| {
+                            if (callback.hold.handle != null) n += 1;
+                        },
+                    }
+                }
+                return n;
+            }
+        };
+        return &Counter.count;
+    }
+}
 
 /// The internal state blocks `State` - an interface's generated State - can
 /// name: one for each level of its inheritance chain that keeps its impl's
@@ -1516,6 +1582,7 @@ pub fn stateBlocksOf(comptime State: type) []const StateBlock {
                     blocks = blocks ++ [_]StateBlock{.{
                         .offset = offset + @offsetOf(Level, "own") + @offsetOf(Own, "_internal"),
                         .bytes = @sizeOf(Target),
+                        .traced_holds = tracedHoldCounter(Target),
                     }};
                 }
             }
@@ -1540,6 +1607,21 @@ pub fn stateBlockBytes(blocks: []const StateBlock, state: *const anyopaque) usiz
         if (pointer.* != null) total += block.bytes;
     }
     return total;
+}
+
+/// What the traced holds of `state`'s internal state blocks keep NOW outside
+/// those blocks: `traced_hold_cell_bytes` for each hold that holds a value,
+/// in each of `blocks` whose pointer is set (node650, GitHub #650: a
+/// MutationObserver's callback was 16 bytes the figure never had).
+pub fn tracedHoldBytes(blocks: []const StateBlock, state: *const anyopaque) usize {
+    const base: [*]const u8 = @ptrCast(state);
+    var holds: usize = 0;
+    for (blocks) |block| {
+        const counter = block.traced_holds orelse continue;
+        const pointer: *const ?*anyopaque = @ptrCast(@alignCast(base + block.offset));
+        if (pointer.*) |target| holds += counter(target);
+    }
+    return holds * traced_hold_cell_bytes;
 }
 
 /// What the wrapper cache needs to know of an interface when it takes a

@@ -6621,15 +6621,19 @@ static void tableEntriesPrologue(Isolate* isolate, GCType, GCCallbackFlags, void
 //   record's instance held when the cache took the wrapper.
 //
 // WHAT a record adds: its instance's slab slot, its generated State block,
-// the cache's record, and the internal state block its impl keeps for it
-// when its State names one (wrapper_cache.zig `instanceHeldBytes`: ONE
-// function of the instance) - for a wrapper of every shape. The record keeps
+// the cache's record and its slot in the realm's map, the internal state
+// block its impl keeps for it when its State names one, and the hold slab's
+// cell of each traced value such a block keeps (wrapper_cache.zig
+// `instanceHeldBytes`: ONE function of the instance) - for a wrapper of every
+// shape. The map slot and the hold cells joined with node650 (GitHub #650): a
+// MutationObserver held about 420 bytes and V8 was told 360. The record keeps
 // the amount in a byte of its own (wrapper_cache.zig `Cell.Stamp.held`), so
 // what leaves the figure for it is exactly what entered, and nothing of the
 // instance is read when it leaves. NOT COUNTED - so the figure is a floor:
-// the cache's map slot (about 22 bytes), and whatever the state allocates
-// beyond its block (a URLSearchParams' or Headers' list once it spills, a
-// Response's body, a stream's queue).
+// whatever the state allocates beyond its block after the wrap (a
+// URLSearchParams' or Headers' list once it spills, a Response's body, a
+// stream's queue); a state frees the storage of what it empties
+// (MutationObserver's disconnect()).
 //
 // WHEN it grows: at the wrap (v8_Isolate_NoteWrappedInstance: an add, no V8
 // call). WHEN it falls: where a collection FINDS THE WRAPPER DEAD
