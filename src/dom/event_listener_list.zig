@@ -589,6 +589,55 @@ pub const List = struct {
     }
 };
 
+/// Debug builds: what dispatch's fast paths did, per Browser (lane evt657,
+/// GitHub #657, round 3) - a BrowserScope supplement the tests read
+/// (`BrowserScope.existing`) to see that a fast path engaged. Outside Debug
+/// it has no fields, and `count` compiles to nothing: no build but Debug
+/// makes the supplement, reads the scope or touches a counter.
+pub const DispatchCounts = struct {
+    counts: if (builtin.mode == .debug) Fields else void = if (builtin.mode == .debug) .{} else {},
+
+    pub const Fields = struct {
+        /// Path items invoke visited with no listener and no local step:
+        /// returned from before currentTarget and inner invoke.
+        listless_visits: std.atomic.Value(u64) = .init(0),
+        /// targetGlobal's window found for a document (inner invoke step
+        /// 2.6): once per inner invoke and node document, not per listener.
+        target_window_lookups: std.atomic.Value(u64) = .init(0),
+        /// Listeners whose owned type was told apart from the event's by its
+        /// length and first word, with no byte compare.
+        type_word_rejects: std.atomic.Value(u64) = .init(0),
+    };
+
+    pub const Counter = enum { listless_visits, target_window_lookups, type_word_rejects };
+
+    pub fn init(_: std.mem.Allocator) DispatchCounts {
+        return .{};
+    }
+
+    pub fn deinit(_: *DispatchCounts) void {}
+
+    /// Count one `counter` for `instance`'s Browser. Debug builds only.
+    pub inline fn count(instance: *const runtime.Instance, comptime counter: Counter) void {
+        if (comptime builtin.mode != .debug) return;
+        const scope = instance.ctx.browser_scope orelse return;
+        const self = scope.of(DispatchCounts) catch return;
+        _ = @field(self.counts, @tagName(counter)).fetchAdd(1, .monotonic);
+    }
+
+    /// `scope`'s count of `counter` (0 when none was made). Debug builds only.
+    pub fn read(scope: *runtime.BrowserScope, comptime counter: Counter) u64 {
+        if (comptime builtin.mode != .debug) return 0;
+        const self = scope.existing(DispatchCounts) orelse return 0;
+        return @field(self.counts, @tagName(counter)).load(.monotonic);
+    }
+};
+
+comptime {
+    // Outside Debug the counters are nothing ([ruling evt657-11]).
+    if (builtin.mode != .debug and @sizeOf(DispatchCounts) != 0) @compileError("DispatchCounts must be empty outside Debug");
+}
+
 /// A walk over a list's clone (`List.clone`): where it is, and where the
 /// clone ends.
 pub const Cursor = struct {
