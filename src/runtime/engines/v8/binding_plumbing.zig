@@ -763,9 +763,25 @@ fn operationBody(info: *const v8.FunctionCallbackInfo, self: *const Operation, i
         return;
     }
 
+    operationSteps(info, self, isolate, instance, &frame, allocator);
+}
+
+/// An operation's steps once its receiver is known to implement the
+/// interface (WebIDL "create an operation function" step 2.4 passed): the
+/// argument count (step 3), HTML's access report, the arguments' conversion
+/// and the operation's own steps (`invoke`), the result set. Shared by the
+/// generic body (`operationBody`) and the lean path (`leanOperation`).
+fn operationSteps(
+    info: *const v8.FunctionCallbackInfo,
+    self: *const Operation,
+    isolate: *v8.Isolate,
+    instance: *runtime.Instance,
+    frame: *CallFrame,
+    allocator: std.mem.Allocator,
+) void {
     // Step 3: too few arguments is a TypeError, in the
     // operation's realm, before any is converted.
-    if (throwIfTooFewArguments(self, info, &frame)) return;
+    if (throwIfTooFewArguments(self, info, frame)) return;
 
     // HTML 7.1.3.3: the access is checked for a report before the steps.
     if (self.window_access) |property| @import("protocol_realms.zig").reportWindowAccess(instance, property);
@@ -774,7 +790,7 @@ fn operationBody(info: *const v8.FunctionCallbackInfo, self: *const Operation, i
     // CROSS-REALM SUPPORT: the frame gives the method's realm for a result
     // object made there
     var result_owned = false;
-    const result = self.invoke(instance, info, allocator, isolate, &frame, &result_owned) catch |err| {
+    const result = self.invoke(instance, info, allocator, isolate, frame, &result_owned) catch |err| {
         // ExceptionPending means an exception was already rethrown during conversion
         if (err == conv.ConversionError.ExceptionPending) {
             return;
@@ -1238,9 +1254,14 @@ pub fn getterFailed(info: *const v8.FunctionCallbackInfo, err: anyerror, error_r
 const engine_capabilities = @import("protocol.zig").capabilities;
 
 /// A [SameObject] attribute's edge from its owner's wrapper to the child's
-/// (`recordSameObjectEdge`), drawn once the child's value is made.
+/// (`linkSameObject`), drawn once the child's value is made, unless the
+/// child's wrapper is tied to this owner already.
 pub const SameObjectEdge = struct {
-    owner: *v8.Object,
+    /// The getter's call: `this`, the owner's wrapper, is read from it only
+    /// when an edge has to be drawn or checked.
+    info: *const v8.FunctionCallbackInfo,
+    /// The owner, the platform object the getter read.
+    owner: *runtime.Instance,
     prop_name: []const u8,
 };
 
@@ -1386,9 +1407,7 @@ pub fn finishGetter(
     // hold the child, so tie its wrapper to the owner's -
     // Blink traces the same edge - or a collection frees it
     // under the cache.
-    if (same_object) |edge| {
-        recordSameObjectEdge(isolate_inner, edge.owner, edge.prop_name, v8_value);
-    }
+    if (same_object) |edge| linkSameObject(isolate_inner, edge, v8_value);
 
     info.setReturnValue(v8_value);
     releaseGetterResultValue(PayloadType, v8_value, result, cleanup_allocator);
@@ -1553,6 +1572,7 @@ pub fn getterResultValue(
             // never undefined handed to script (lane traceerr1, ruling
             // traceerr1-4). A fresh result is then the binding's to free
             // (lane leak2).
+            if (existingNodeWrapper(result)) |wrapper| break :comptime_convert wrapper;
             break :comptime_convert @ptrCast(conv.instanceToV8Checked(isolate_inner, result) catch |err| {
                 if (comptime fresh) releaseFailedFreshResult(result);
                 conv.throwWebIDLError(isolate_inner, @errorName(err));
@@ -1562,6 +1582,7 @@ pub fn getterResultValue(
             // Optional Instance pointer - null or wrap
             if (result) |inst| {
                 // As the non-optional case (lanes traceerr1, leak2).
+                if (existingNodeWrapper(inst)) |wrapper| break :comptime_convert wrapper;
                 break :comptime_convert @ptrCast(conv.instanceToV8Checked(isolate_inner, inst) catch |err| {
                     if (comptime fresh) releaseFailedFreshResult(inst);
                     conv.throwWebIDLError(isolate_inner, @errorName(err));
@@ -1787,8 +1808,34 @@ fn allAscii(bytes: []const u8) bool {
 /// attribute and kept until the realm ends (GitHub #620: every read
 /// formatted both keys, looked them up and set both properties again,
 /// about 5,000 instructions of a `controller.signal` read).
-pub fn recordSameObjectEdge(isolate: *v8.Isolate, owner: *v8.Object, prop_name: []const u8, child: *v8.Value) void {
-    v8.v8_Object_LinkSameObject(isolate, owner, prop_name.ptr, prop_name.len, child);
+///
+/// `owner_instance` is the owner's platform object: a child whose wrapper has
+/// a platform anchor remembers it once both edges are in place, so that the
+/// next read by that owner draws and checks nothing (`linkSameObject`).
+pub fn recordSameObjectEdge(isolate: *v8.Isolate, owner: *v8.Object, owner_instance: *const runtime.Instance, prop_name: []const u8, child: *v8.Value) void {
+    v8.v8_Object_LinkSameObject(isolate, owner, owner_instance, prop_name.ptr, prop_name.len, child);
+}
+
+/// A [SameObject] attribute's read ties the child it made, `child`, to the
+/// owner it read (`edge`): nothing when the child's wrapper is tied to that
+/// owner already - its platform anchor names it (v8_Value_SameObjectLinkedTo;
+/// PlatformAnchor::same_object_owner_ in v8_wrapper.cpp says why a match can
+/// only name the linked owner) - else `recordSameObjectEdge`, through a
+/// handle for `this` made for it alone. Lane lean1, GitHub #621: after GitHub
+/// #620 the edges were drawn once per wrapper pair, but every read still
+/// checked both directions (two GetPrivate lookups), read the realm's id and
+/// hashed the keys, and made `this` a Global - about 1,500 instructions of a
+/// `controller.signal` or `el.classList` read on Linux. A node child (a
+/// MutationRecord's target) has no platform anchor to remember an owner, and
+/// a child several owners share (IDBIndex.objectStore) remembers the last:
+/// those reads run the full check, as before. The Debug read-path counter
+/// `same_object_links` counts each check run.
+pub fn linkSameObject(isolate: *v8.Isolate, edge: SameObjectEdge, child: *v8.Value) void {
+    if (v8.v8_Value_SameObjectLinkedTo(isolate, child, edge.owner)) return;
+    protocol_agents.countReadPath(isolate, "same_object_links");
+    const owner = edge.info.getThis();
+    defer v8.v8_Object_Dispose(owner);
+    recordSameObjectEdge(isolate, owner, edge.owner, edge.prop_name, child);
 }
 
 /// HTML: "The window, frames, and self getter steps are to return this's
@@ -2392,6 +2439,8 @@ pub fn convertReturnValue(
     // A [NewObject] operation's result whose wrap failed is then the
     // binding's to free (lane leak2; `releaseFailedFreshResult`).
     if (ReturnType == *runtime.Instance) {
+        // A node's wrapper it has already: the cache's, as below.
+        if (existingNodeWrapper(result)) |wrapper| return wrapper;
         const wrapper = conv.instanceToV8Checked(isolate, result) catch |err| {
             if (comptime fresh) releaseFailedFreshResult(result);
             return err;
@@ -2658,4 +2707,162 @@ pub fn registerMethod(
         @ptrCast(method_tmpl),
         attributes,
     );
+}
+
+// ============================================================================
+// The lean member path (lane lean1, GitHub #621)
+// ============================================================================
+//
+// A simple member of a node interface - an attribute whose result is a
+// number, a boolean, an enumeration value, a string or a platform object, an
+// operation with no [CEReactions], no overloads and no variadic argument,
+// none of them [Global], Location's, promise-typed or [LegacyLenientThis]
+// (interface.zig chooses at comptime: `leanAttribute`, `leanOperation`) -
+// called on a node's own wrapper that implements its interface. Its steps are
+// the generic callback's, in the generic callback's order: the brand check
+// (WebIDL 3.7.6 attribute getter step 1.2, operation step 2.4), the DOM
+// algorithm's bracket (dom_algorithm.zig: the exception text, the call roots'
+// frame and the deferred-teardown depth - lane wedge1's holder rule keeps a
+// callback's hand-offs until this frame returns, as for any binding call),
+// the member's own steps, the result. What it drops is how the generic
+// callback reached them: four or five calls across the FFI for the isolate,
+// the adapter's storage and the receiver (now one,
+// v8_FunctionCallbackInfo_LeanNodeReceiver), a runtime descriptor read field
+// by field, and the poison checks of a pointer read from an internal field -
+// a node's instance comes from its anchor's slot, which teardown severs
+// before the node is freed, so one poison check remains, on the instance the
+// brand check reads ([ruling lean1-5]), and a Debug build asserts the rest.
+//
+// Anything else - a receiver that is no node's own wrapper (an isolated
+// world's, a legacy platform object's proxy, a plain object, a severed
+// anchor), one that fails the brand check - runs the generic callback, from
+// its first step: nothing observable has happened by then. So every
+// guarantee the generic callback gives such a call it still gives, and its
+// errors - the brand check's TypeError, an impl's DOMException - are made by
+// the same code in the same realm.
+//
+// Blink's generated getter is the same shape - ToWrappableUnsafe (one inline
+// Object::Unwrap under the interface's tag range), the impl, V8SetReturnValue
+// (bind_gen/interface.py make_attribute_get_callback_def); Gecko's is a
+// JSJitGetterOp handed the unwrapped `self` after a protoID-at-depth check
+// (dom/bindings/BindingUtils.cpp GenericGetter); WebKit's
+// IDLAttribute::get<..., CastedThisErrorBehavior::Assert> after the engine's
+// classInfo check (JSDOMAttribute.h). None of the three has Crane's bracket:
+// Crane frees collected wrappers' objects at the binding exit that brings
+// the depth back to zero (refcount design 9), so a member run without it
+// would make any nested binding exit inside it an outermost one.
+
+const isolate_templates = @import("isolate_templates.zig");
+const node_wrappers = @import("node_wrappers.zig");
+
+/// The lean path's receiver: `this`'s instance when it is a node's own
+/// wrapper and the node implements the interface (`implements`, the state
+/// ancestry at the interface's depth), with the call's isolate and adapter
+/// storage in `out`; null for any other receiver, which the generic callback
+/// then reads.
+pub inline fn leanNodeReceiver(
+    info: *const v8.FunctionCallbackInfo,
+    implements: *const fn (instance: *const runtime.Instance) bool,
+    out: *v8.LeanReceiver,
+) ?*runtime.Instance {
+    const slot = v8.FunctionCallbackInfo.v8_FunctionCallbackInfo_LeanNodeReceiver(info, isolate_templates.TEMPLATE_SLOT, out) orelse return null;
+    const instance = node_wrappers.instanceOfSlot(slot) orelse return null;
+    // [ruling lean1-5]: the instance the brand check reads is checked for an
+    // allocator's poison in every build - the net for the day a severed
+    // anchor stops being the rule - and the rest in Debug.
+    if (isPoisoned(@intFromPtr(instance))) return null;
+    if (!implements(instance)) return null;
+    if (comptime @import("builtin").mode == .debug) {
+        invariant.assert(@intFromPtr(instance.ctx) != 0 and !isPoisoned(@intFromPtr(instance.ctx)), @src());
+        invariant.assert(!isPoisoned(@intFromPtr(instance.ctx.allocator.vtable)), @src());
+    }
+    protocol_agents.countReadPath(out.isolate, "lean_member_calls");
+    return instance;
+}
+
+/// A node's wrapper read from its slot, when `instance` is a node that has
+/// one and its Browser has made no isolated world: what
+/// `conv.instanceToV8Checked` answers for it (template_registry.
+/// wrapInstanceAsV8Object's node branch, after the world check and the
+/// Window test a node never meets), without the relevant realm's context
+/// lookup on the way (lane lean1, GitHub #621: about 100 instructions of an
+/// `el.firstChild` read). BORROWED, as that answer is: the slot's own handle.
+/// Null for anything else - a non-node, a node with no wrapper yet, any
+/// object of a Browser with a world - which the conversion reads.
+inline fn existingNodeWrapper(instance: *runtime.Instance) ?*v8.Value {
+    if (protocol_worlds.mayConvertInWorld(instance)) return null;
+    return @ptrCast(node_wrappers.wrapperOfInstance(instance) orelse return null);
+}
+
+fn adapterStorage(receiver: *const v8.LeanReceiver) ?*isolate_templates.IsolateTemplates {
+    return @ptrCast(@alignCast(receiver.storage orelse return null));
+}
+
+/// What a lean attribute getter needs that is its own: the generic callback's
+/// descriptor (its fallback and its brand check) and its impl's getter.
+pub fn LeanGetter(comptime PayloadType: type) type {
+    return struct {
+        generic: *const Getter,
+        get: *const fn (instance: *runtime.Instance) anyerror!PayloadType,
+        /// A [SameObject] attribute's name - its edge's key - or null.
+        same_object: ?[]const u8 = null,
+    };
+}
+
+/// Whether an attribute whose getter's result is `T` can take the lean path:
+/// a number or boolean, a string or enumeration value (`directGetterResult`),
+/// or a platform object, nullable or not. An allowlist; every other result
+/// type takes the generic callback.
+pub fn leanGetterResult(comptime T: type) bool {
+    if (interface.primitiveGetterResult(T)) return true;
+    if (directGetterResult(T)) return true;
+    if (T == *runtime.Instance or isRuntimeInstancePtr(T)) return true;
+    if (T == ?*runtime.Instance or isOptionalRuntimeInstancePtr(T)) return true;
+    return false;
+}
+
+/// A lean attribute getter (`LeanGetter`): instantiated per result type, the
+/// member's own part a function pointer, as the generic callback's is.
+pub fn leanAttributeGetter(comptime PayloadType: type, info: *const v8.FunctionCallbackInfo, self: *const LeanGetter(PayloadType)) void {
+    var receiver: v8.LeanReceiver = undefined;
+    const instance = leanNodeReceiver(info, self.generic.implements, &receiver) orelse return attributeGetter(info, self.generic);
+    const algorithm = dom_algorithm.enterWith(adapterStorage(&receiver));
+    defer dom_algorithm.leaveToScript(algorithm);
+    // Captured before the getter runs, as the generic read does: a
+    // collection the conversion triggers may free the instance's context.
+    const cleanup_allocator = instance.ctx.allocator;
+    const result = self.get(instance) catch |err| {
+        var error_realm: ErrorRealm = .{ .info = info, .isolate = receiver.isolate };
+        defer error_realm.release();
+        getterFailed(info, err, &error_realm);
+        return;
+    };
+    finishGetter(
+        PayloadType,
+        false,
+        info,
+        result,
+        cleanup_allocator,
+        if (self.same_object) |name| .{ .info = info, .owner = instance, .prop_name = name } else null,
+        instance.ctx,
+        false,
+        false,
+    );
+}
+
+/// A lean operation (`Operation`, the generic callback's descriptor, whose
+/// `invoke` converts the arguments and calls the impl).
+pub fn leanOperation(info: *const v8.FunctionCallbackInfo, self: *const Operation) void {
+    var receiver: v8.LeanReceiver = undefined;
+    const instance = leanNodeReceiver(info, self.implements, &receiver) orelse return operation(info, self);
+    const algorithm = dom_algorithm.enterWith(adapterStorage(&receiver));
+    defer dom_algorithm.leaveToScript(algorithm);
+    // CallFrame.init's frame, with the isolate the receiver's call read.
+    var frame: CallFrame = .{ .info = info, .isolate = receiver.isolate, .retain_current = self.params_retain_context };
+    defer frame.release();
+    const allocator = @import("isolate_allocator.zig").getOrInitAgentAllocator(receiver.isolate) catch {
+        conv.throwError(receiver.isolate, "Failed to get isolate allocator");
+        return;
+    };
+    operationSteps(info, self, receiver.isolate, instance, &frame, allocator);
 }
