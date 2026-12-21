@@ -330,6 +330,36 @@ pub const ComplexSelector = struct {
                 }
             }
         }
+        self.backtracking.easy_combinators = self.hasEasyCombinators();
+    }
+
+    /// BacktrackingInfo.easy_combinators: a combinator to walk, each one a
+    /// descendant or child combinator, and each compound left of one easy
+    /// (`easyCompound`); never a relative selector, whose last step is its
+    /// anchor (lane sel667, GitHub #667, [ruling sel667-9] R3-4).
+    fn hasEasyCombinators(self: *const ComplexSelector) bool {
+        if (self.is_relative or self.combinators.len == 0) return false;
+        for (self.combinators) |*pair| {
+            switch (pair.combinator) {
+                .Descendant, .Child => {},
+                .NextSibling, .SubsequentSibling => return false,
+            }
+            if (!easyCompound(&pair.compound)) return false;
+        }
+        return true;
+    }
+
+    /// A compound of type selectors, `*` of any namespace, classes and IDs
+    /// only - what the easy loop tests (no element state, no attribute, no
+    /// namespace declared by a sheet); never empty.
+    fn easyCompound(compound: *const CompoundSelector) bool {
+        if (compound.simple_selectors.len == 0) return false;
+        for (compound.simple_selectors) |*simple| switch (simple.*) {
+            .Type, .Class, .Id => {},
+            .Universal => |universal| if (universal.namespace != .any) return false,
+            else => return false,
+        };
+        return true;
     }
 
     /// Determine what kind of retry is appropriate after a match failure.

@@ -3793,7 +3793,13 @@ fn resolveOne(res: *Resolution, element: *runtime.Instance, node: *NodeBase, sta
     res.matched.clearRetainingCapacity();
     res.own_blocks = false;
     res.parent_non_inherited = false;
+    // Debug builds count the easy loop's chains for a test ([ruling
+    // sel667-9] R3-4; tests/html/sel667_easy_match_test.zig).
+    const easy_before = reads.easy_chains;
     try collectMatched(res, element, node, state, pseudo, reads);
+    if (builtin.mode == .debug) if (res.engine.rare) |rare| {
+        rare.easy_chains += reads.easy_chains - easy_before;
+    };
     var random_context: RandomContext = .{
         .engine = res.engine,
         .identity = .{
