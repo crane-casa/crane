@@ -415,8 +415,9 @@ pub fn get_offsetLeft(instance: *runtime.Instance) anyerror!i32 {
 pub fn get_offsetWidth(instance: *runtime.Instance) anyerror!i32 {
     // CSSOM View: update style first, as browsers do (dom.style.engine.updateStyleForRead).
     dom.style.engine.updateStyleForRead(instance);
-    const box = @import("html").layout_reads.layoutBox(instance) orelse return 0;
-    return rounded(box.offset.width);
+    // Its size alone: no position or offsetParent (GitHub #585).
+    const size = @import("html").layout_reads.boxSize(instance) orelse return 0;
+    return rounded(size.offset.width);
 }
 
 /// Getter for offsetHeight (CSSOM View 7): as offsetWidth.
@@ -424,8 +425,9 @@ pub fn get_offsetWidth(instance: *runtime.Instance) anyerror!i32 {
 pub fn get_offsetHeight(instance: *runtime.Instance) anyerror!i32 {
     // CSSOM View: update style first, as browsers do (dom.style.engine.updateStyleForRead).
     dom.style.engine.updateStyleForRead(instance);
-    const box = @import("html").layout_reads.layoutBox(instance) orelse return 0;
-    return rounded(box.offset.height);
+    // Its size alone: no position or offsetParent (GitHub #585).
+    const size = @import("html").layout_reads.boxSize(instance) orelse return 0;
+    return rounded(size.offset.height);
 }
 
 /// A CSS px value as a long: rounded to the nearest, as Blink's
