@@ -204,6 +204,11 @@ pub const BrowserScope = struct {
     /// The side tables made so far, by `Table`: published with a release
     /// store once made, so `table` reads one without the lock.
     tables: [table_count]std.atomic.Value(?*anyopaque) = @splat(.init(null)),
+    /// The slotted supplements made so far, by `Slot`: published by `of`
+    /// with a release store once made, under `mutex`, and cleared under it
+    /// when the scope's end takes the supplement list, so `existing` reads
+    /// one with no lock and finds what a search of the list would.
+    slots: [slot_count]std.atomic.Value(?*anyopaque) = @splat(.init(null)),
     /// How each made table ends, and the order they were made in.
     table_ends: [table_count]?*const fn (ptr: *anyopaque, allocator: Allocator) void = @splat(null),
     /// The allocator each table was made with (`general` or `allocator`,
@@ -316,6 +321,17 @@ pub const BrowserScope = struct {
         /// html.platform_state.PlatformState: the Browser's platform.
         platform_state,
     };
+    const slot_count = @typeInfo(Slot).@"enum".field_names.len;
+
+    /// The slot `T` declares (`scope_slot`), or null for a supplement found
+    /// by its name.
+    fn slotOf(comptime T: type) ?Slot {
+        // hasdecl: every supplement type of `of`/`existing`; only the hot
+        // ones declare `scope_slot` pub (html.platform_state.PlatformState).
+        if (!@hasDecl(T, "scope_slot")) return null;
+        if (@TypeOf(T.scope_slot) != Slot) return null;
+        return T.scope_slot;
+    }
 
     const Supplement = struct {
         /// `@typeName` of the supplement's type: its key.
@@ -472,6 +488,8 @@ pub const BrowserScope = struct {
         std.Io.Threaded.mutexLockUncancelable(&self.mutex);
         var supplements = self.supplements;
         self.supplements = .empty;
+        // With the list: from here no supplement is found, slotted or not.
+        for (&self.slots) |*slot| slot.store(null, .release);
         std.Io.Threaded.mutexUnlock(&self.mutex);
         var i = supplements.items.len;
         while (i > 0) {
@@ -792,6 +810,8 @@ pub const BrowserScope = struct {
     /// Profile owns when the Browser shares one.
     pub fn of(self: *BrowserScope, comptime T: type) Allocator.Error!*T {
         if (comptime ownedByProfile(T)) if (self.profile) |profile| return profile.of(T);
+        const slot = comptime slotOf(T);
+        if (slot) |tag| if (self.slots[@backingInt(tag)].load(.acquire)) |ptr| return @ptrCast(@alignCast(ptr));
         const key = @typeName(T);
         std.Io.Threaded.mutexLockUncancelable(&self.mutex);
         defer std.Io.Threaded.mutexUnlock(&self.mutex);
@@ -802,6 +822,11 @@ pub const BrowserScope = struct {
         const made = try allocator.create(T);
         made.* = T.init(allocator);
         self.supplements.appendAssumeCapacity(.{ .key = key, .ptr = made, .destroy = Destroy(T).destroy, .allocator = allocator });
+        // Published after it is in the list and initialized: a reader of
+        // the slot sees it whole (the release pairs with `existing`'s
+        // acquire), and the scope's end, which clears the slot under this
+        // lock, ends it with the list.
+        if (slot) |tag| self.slots[@backingInt(tag)].store(made, .release);
         return made;
     }
 
@@ -809,6 +834,13 @@ pub const BrowserScope = struct {
     /// as `of`.
     pub fn existing(self: *BrowserScope, comptime T: type) ?*T {
         if (comptime ownedByProfile(T)) if (self.profile) |profile| return profile.existing(T);
+        // A slotted supplement: one load (GitHub #598: a geometry read and
+        // every style read asked for the platform state under the lock,
+        // with a search of the list each time).
+        if (comptime slotOf(T)) |tag| {
+            const ptr = self.slots[@backingInt(tag)].load(.acquire) orelse return null;
+            return @ptrCast(@alignCast(ptr));
+        }
         std.Io.Threaded.mutexLockUncancelable(&self.mutex);
         defer std.Io.Threaded.mutexUnlock(&self.mutex);
         self.locked_lookups += 1;
