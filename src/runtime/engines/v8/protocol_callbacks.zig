@@ -730,7 +730,11 @@ fn cleanUpAfterCallbackCall(isolate: *ffi.Isolate, context: *ffi.Context) void {
 fn outermostCallbackCall(isolate: *ffi.Isolate) bool {
     // Any of the agent's queues: a window agent's checkpoint is one too.
     if (protocol_agents.inMicrotaskCheckpoint(isolate)) return false;
-    if (protocol_scripts.hasPreparedScript(isolate)) return false;
+    // protocol_scripts.hasPreparedScript, through the agent's record on the
+    // isolate when this thread has it entered: every callback call's clean up
+    // asks, and its registry lookup takes the lock (lane evt657, GitHub #665).
+    const prepared = if (protocol_agents.fastRecordOf(isolate)) |record| record.prepared_scripts > 0 else protocol_scripts.hasPreparedScript(isolate);
+    if (prepared) return false;
     const storage = isolate_templates.getTemplateStorage(isolate) orelse return !ffi.v8_Isolate_HasJavaScriptOnStack(isolate);
     const queue = storage.deferred_teardown orelse return !ffi.v8_Isolate_HasJavaScriptOnStack(isolate);
     return queue.algorithm_depth <= 1;
