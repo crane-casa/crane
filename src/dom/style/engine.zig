@@ -5194,6 +5194,10 @@ const KeyScratch = struct {
     names: [32][]const u8,
     name_buffers: [32][48]u8,
     class_tokens: [64][]const u8,
+    /// The keys' hashes, beside `names` and `class_tokens` (lane sel667
+    /// B2a: hashed once for every sheet's buckets).
+    name_hashes: [32]u64,
+    class_hashes: [64]u64,
 };
 
 fn collectMatchedWith(scratch: *KeyScratch, res: *Resolution, element: *runtime.Instance, node: *NodeBase, state: *ElementStyle, pseudo: ?[]const u8, reads: *selector_matching.StateReads) Error!void {
@@ -5269,13 +5273,36 @@ fn collectMatchedWith(scratch: *KeyScratch, res: *Resolution, element: *runtime.
     // list (Blink's ElementRuleCollector reads element.ClassNames(); GitHub
     // #119). A value of more tokens than the buffer is split by each sheet.
     const class_tokens = classTokensOf(data, &scratch.class_tokens);
+    // Each key hashed once for every sheet's buckets (lane sel667, GitHub
+    // #667, [ruling sel667-1] B2a): the bucket maps of the user agent's
+    // sheets and the author's were each probed with a hash of the key's
+    // bytes, 10.2 M instructions of a documentation page's restyle.
+    const id = data.idValue();
+    const class_hashes: ?[]const u64 = if (class_tokens) |tokens| hashes: {
+        for (tokens, 0..) |token, i| scratch.class_hashes[i] = sheet_mod.keyHash(token);
+        break :hashes scratch.class_hashes[0..tokens.len];
+    } else null;
+    for (names_storage[0..name_count], 0..) |name, i| scratch.name_hashes[i] = sheet_mod.keyHash(name);
+    const quirks = res.active.quirks;
+    // What bucket coverage may take for this element (sheet.Cover, B2c).
+    const local_lowercase = for (local) |c| {
+        if (std.ascii.isUpper(c)) break false;
+    } else true;
     const keys: sheet_mod.ElementKeys = .{
-        .id = data.idValue(),
+        .id = id,
         .class_name = data.classValue(),
         .classes = class_tokens,
         .local_name_lower = local_lower,
         .attribute_names = names_storage[0..name_count],
         .all_attribute_names = all_attribute_names,
+        .id_hash = if (id.len != 0) sheet_mod.keyHash(id) else null,
+        .local_hash = sheet_mod.keyHash(local_lower),
+        .class_hashes = class_hashes,
+        .attribute_hashes = scratch.name_hashes[0..name_count],
+        // The heading bucket's rules (B2b): an HTML h1-h6, the elements
+        // :heading can match (html.pseudo_classes `heading`).
+        .is_heading = pseudo == null and is_html and local.len == 2 and local[0] == 'h' and local[1] >= '1' and local[1] <= '6',
+        .cover_allows = if (pseudo == null) sheet_mod.Cover.allows(quirks, local_lowercase, is_html) else 0,
         .is_focused = pseudo == null and res.isFocused(element, node),
         .is_root = is_root,
         .is_link = is_link,
@@ -5289,7 +5316,6 @@ fn collectMatchedWith(scratch: *KeyScratch, res: *Resolution, element: *runtime.
     };
 
     var matcher = selector_matching.StyleMatcher.init(element, reads, res.has_cache) orelse return;
-    const quirks = res.active.quirks;
     var root = node;
     while (root.parent_node) |p| root = p;
     const own_scope = scopeSerial(root);
@@ -5745,6 +5771,20 @@ fn matchContents(res: *Resolution, matcher: *selector_matching.StyleMatcher, ele
         var proximity = css.cascade.no_scope;
         if (rule.scope) |scope_index| {
             proximity = (try scopedProximity(res, matcher, subject, contents, scope_index, Args{ .element = element, .complex = rule.complex, .pseudo = pseudo }, Run.run)) orelse continue;
+        } else if (sheet_mod.Cover.covers(rule.cover, keys.cover_allows)) {
+            // Bucket coverage (lane sel667, GitHub #667, [ruling sel667-1]
+            // B2c; sheet.Cover): the bucket proved the subject compound, so
+            // only its combinators are matched - none for `.a`, `#b`, `span`
+            // or `*` alone. Debug builds count it and match the rule in full
+            // too: a covered answer that differs is a wrong style, and panics.
+            const covered = rule.complex.combinators.len == 0 or matcher.matchesAfterSubject(node, rule.complex);
+            if (builtin.mode == .debug) {
+                if (res.engine.rare) |rare| rare.covered_rules += 1;
+                var check = matcher.*;
+                check.matcher.state_reads = null;
+                if (check.matches(element, rule.complex, pseudo) != covered) @panic("bucket coverage answered another match than the matcher");
+            }
+            if (!covered) continue;
         } else if (!matcher.matchesCandidate(node, rule.complex, pseudo)) continue;
         var source = base;
         source.order = base.order + rule.position;

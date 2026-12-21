@@ -1476,6 +1476,15 @@ pub const StyleMatcher = struct {
         return self.matcher.matchesComplex(.{ .node = node }, complex);
     }
 
+    /// The combinators of `complex` from `node`, the element whose style is
+    /// being resolved, its subject compound proven already - the bucket that
+    /// gave the rule as a candidate (sheet.Cover; lane sel667, GitHub #667,
+    /// [ruling sel667-1] B2c).
+    pub inline fn matchesAfterSubject(self: *StyleMatcher, node: *NodeBase, complex: *const ComplexSelector) bool {
+        if (debug_checks) invariant.assert(node.node_type == ELEMENT_NODE and !complex.is_relative, @src());
+        return self.matcher.matchCombinators(complex, 0, .{ .node = node }) == .matched;
+    }
+
     /// Whether `complex` matches `element` - or, with `pseudo`, that
     /// pseudo-element of it: the subject compound must name the
     /// pseudo-element exactly when one is asked for.
