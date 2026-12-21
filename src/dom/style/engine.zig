@@ -441,6 +441,7 @@ pub const StyleEngine = struct {
         /// flat parent is an entry the reader holds and its own cached style
         /// still holds. A test reads it (tests/html/style2_inner_text_test.zig).
         reader_fast_reads: usize = 0,
+        resolutions: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
         /// Debug builds (lane sel667, GitHub #667, [ruling sel667-9] R3-5):
         /// the pointer reads' checks of an element's cached style
         /// (`readerCachedReadAt`), hit or miss - void in every other build.
@@ -3313,6 +3314,9 @@ fn readStyle(element: *runtime.Instance, pseudo: ?[]const u8, given_walk: ?*ance
             break :blk unmarked.validFor(res.key, is_focused_now) and cached.animations == animated and cached.parent_serial == parent_serial;
         } else false;
         if (must_resolve) {
+            if (builtin.mode == .debug) if (engine.rare) |rare| {
+                rare.resolutions += 1;
+            };
             resolved_any = true;
             // Resolved while the update still owes its subtree a walk: the
             // walk may not take its serial as its descendants' (Walk.resolved)
