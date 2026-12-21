@@ -289,7 +289,18 @@ pub const Site = struct {
         const target = try self.targetOf(parent);
         const node = try self.ensure(child);
         const before: ?*runtime.Instance = if (child.next_sibling) |next| try self.ensure(next) else null;
-        _ = try interfaces.Node.call_insertBefore(target, node, before);
+        // HTML "insert an element at the adjusted insertion location" and "insert a
+        // character" insert with DOM "insert", not "pre-insert": the tree builder only ever
+        // makes an insertion the DOM allows, so its validity walk up the ancestors is not
+        // run (Blink's HTMLConstructionSite inserts with ParserAppendChild /
+        // ParserInsertBefore, which skip it too).
+        const node_base = dom.instance_bridge.getNodeBase(node) orelse return error.InvalidStateError;
+        const target_base = dom.instance_bridge.getNodeBase(target) orelse return error.InvalidStateError;
+        const before_base: ?*dom.NodeBase = if (before) |reference| dom.instance_bridge.getNodeBase(reference) orelse return error.InvalidStateError else null;
+        // The one check of pre-insert's the trees' mirroring could still need: the reference
+        // child is the target's (insert itself trusts it).
+        if (before_base) |reference| if (reference.parent_node != target_base) return error.InvalidStateError;
+        try dom.mutation.insert(node_base, target_base, before_base, false);
         // The Document's element child is its document element.
         if (self.is_document and target == self.root_node and child.node_type == .element)
             document_internals.setDocumentElement(self.root_node, node);
