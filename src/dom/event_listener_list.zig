@@ -146,16 +146,22 @@ comptime {
 
 /// A listener's type (DOM 2.7 "type (a string)"), 8 bytes: an id for a
 /// type in `static_types` (the low bit set), else the address of an owned
-/// copy (`Custom`, 4-byte aligned, so the low bit is clear). Which
+/// copy (`Custom`, 8-byte aligned, so the low bit is clear). Which
 /// representation a string gets depends only on the string, so two types
 /// are the same string exactly when they are the same id or equal copies.
 pub const EventType = struct {
     bits: usize,
 
-    /// An owned copy of a type the table does not list: its length, then
-    /// its bytes.
+    /// An owned copy of a type the table does not list: its length and its
+    /// first word (`firstWord`), then its bytes. The word tells a listener's
+    /// type from the event's with one compare where the length agrees, and
+    /// is the whole comparison for a type of 8 bytes or fewer (lane evt657
+    /// round 3: a byte compare a listener, on every dispatch of a type the
+    /// table does not list).
     const Custom = extern struct {
         len: u32,
+        reserved: u32 = 0,
+        word: u64,
 
         fn bytes(self: *const Custom) []const u8 {
             const base: [*]const u8 = @ptrCast(self);
@@ -170,7 +176,7 @@ pub const EventType = struct {
         const len = std.math.cast(u32, bytes.len) orelse return error.OutOfMemory;
         const block = try allocator.alignedAlloc(u8, .of(Custom), @sizeOf(Custom) + bytes.len);
         const copy: *Custom = @ptrCast(block.ptr);
-        copy.len = len;
+        copy.* = .{ .len = len, .word = firstWord(bytes) };
         @memcpy(block[@sizeOf(Custom)..], bytes);
         return .{ .bits = @intFromPtr(copy) };
     }
@@ -198,7 +204,19 @@ pub const EventType = struct {
     pub fn matches(self: EventType, key: Key) bool {
         if (key.static_bits != 0) return self.bits == key.static_bits;
         const owned = self.ownedCopy() orelse return false;
-        return std.mem.eql(u8, owned.bytes(), key.bytes);
+        // The length and the first word, then - past 8 bytes - the rest.
+        if (owned.len != key.bytes.len or owned.word != key.word) return false;
+        if (owned.len <= @sizeOf(u64)) return true;
+        return std.mem.eql(u8, owned.bytes()[@sizeOf(u64)..], key.bytes[@sizeOf(u64)..]);
+    }
+
+    /// Whether `matches` tells this from `key` by length or first word
+    /// alone: an owned type and a key the table does not list. Debug
+    /// counting (DispatchCounts.type_word_rejects).
+    pub fn rejectedByWord(self: EventType, key: Key) bool {
+        if (key.static_bits != 0) return false;
+        const owned = self.ownedCopy() orelse return false;
+        return owned.len != key.bytes.len or owned.word != key.word;
     }
 
     /// Whether two kept types are the same string.
@@ -217,12 +235,25 @@ pub const Key = struct {
     /// The listed type's bits, or 0 for a type the table does not list.
     static_bits: usize,
     bytes: []const u8,
+    /// For a type the table does not list, its first word (`firstWord`),
+    /// which an owned copy keeps too; 0 otherwise.
+    word: u64 = 0,
 
     pub fn of(bytes: []const u8) Key {
-        const id = static_ids.get(bytes) orelse return .{ .static_bits = 0, .bytes = bytes };
+        const id = static_ids.get(bytes) orelse return .{ .static_bits = 0, .bytes = bytes, .word = firstWord(bytes) };
         return .{ .static_bits = (@as(usize, id) << 1) | 1, .bytes = bytes };
     }
 };
+
+/// A type's first 8 bytes as one little-endian word, zero past its end: two
+/// strings of one length up to 8 bytes are equal exactly when their words
+/// are.
+fn firstWord(bytes: []const u8) u64 {
+    var word: [@sizeOf(u64)]u8 = @splat(0);
+    const n = @min(bytes.len, word.len);
+    @memcpy(word[0..n], bytes[0..n]);
+    return std.mem.readInt(u64, &word, .little);
+}
 
 // ============================================================================
 // Listeners
