@@ -155,7 +155,7 @@ fn build(allocator: Allocator, document: *runtime.Instance, case: Case, use_conv
     return dumper.out.toOwnedSlice(allocator);
 }
 
-const Tally = struct { inputs: usize = 0, differing: usize = 0, leaking: usize = 0 };
+const Tally = struct { inputs: usize = 0, differing: usize = 0, leaking: usize = 0, both_keep: usize = 0 };
 
 /// The Browser's live Instance slots: a parse that leaves one more than it found made a node
 /// it never freed.
@@ -166,17 +166,22 @@ fn liveInstances(document: *runtime.Instance) usize {
 
 fn compare(allocator: Allocator, document: *runtime.Instance, case: Case, tally: *Tally) !void {
     tally.inputs += 1;
+    // Each build's Instances left alive after it: the site's must be no more than the
+    // conversion's. (A parse can leave some to the Browser's end - a parsed document's template
+    // contents owner document - which both paths then leave alike.)
+    const start = liveInstances(document);
     const old = try build(allocator, document, case, true);
     defer allocator.free(old);
-    // After the conversion's build: anything made once per document (the template contents
-    // owner document) is made; the site's build must leave the count where it found it.
-    const before = liveInstances(document);
+    const middle = liveInstances(document);
     const new = try build(allocator, document, case, false);
     defer allocator.free(new);
-    const after = liveInstances(document);
-    if (after != before) {
+    const end = liveInstances(document);
+    const kept_old = middle -| start;
+    const kept_new = end -| middle;
+    if (kept_old != 0 and kept_old == kept_new) tally.both_keep += 1;
+    if (kept_new > kept_old) {
         tally.leaking += 1;
-        if (tally.leaking <= 3) std.log.err("input \"{f}\" (context {s}): the construction site's build left {d} Instance slots, {d} before", .{ std.zig.fmtString(case.data), case.context orelse "(document)", after, before });
+        if (tally.leaking <= 3) std.log.err("input \"{f}\" (context {s}): the construction site's build kept {d} Instances alive, the conversion's {d}", .{ std.zig.fmtString(case.data), case.context orelse "(document)", kept_new, kept_old });
     }
     if (std.mem.eql(u8, old, new)) return;
     tally.differing += 1;
