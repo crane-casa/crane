@@ -357,7 +357,23 @@ pub const NodeBase = extern struct {
         /// returns at this bit with no call (dom/style/invalidation.zig
         /// readEngine; tests/perf's dom.* rows mutate documents never read).
         styles_read: bool = false,
-        _unused: u5 = 0,
+        /// Whether a MutationObserver was ever registered on a node of the
+        /// document, a transient registration included (sticky, carried on
+        /// adopt): set by `appendRegisteredObserver`, which every
+        /// registration passes through. Until it is, a mutation's record
+        /// and transient-observer steps ask no observer list (dom.mutation,
+        /// mutation_observer_algorithms.hasInterestedObservers; Blink's and
+        /// WebKit's Document::hasMutationObserversOfType; lane ins653 D6).
+        mutation_observers_seen: bool = false,
+        /// Whether a live range was ever registered with the document
+        /// (document_internals.registerRange; sticky, carried on adopt):
+        /// until it is, insert and remove run no live range steps.
+        live_ranges_seen: bool = false,
+        /// Whether a NodeIterator was ever registered with the document
+        /// (document_internals.registerNodeIterator; sticky, carried on
+        /// adopt): until it is, remove runs no NodeIterator pre-removing steps.
+        node_iterators_seen: bool = false,
+        _unused: u2 = 0,
     };
 
     /// A Document's flags (`DocumentBits`), in this node's `element` byte.
