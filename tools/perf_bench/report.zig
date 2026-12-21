@@ -150,6 +150,10 @@ pub const Cell = struct {
     /// instructions between its marks over its samples' operations; a
     /// chain's, a start-up's or a gc_bench row's whole count.
     instr_per_op: ?f64 = null,
+    /// The cycles each operation took, as `instr_per_op` (GitHub #692: the
+    /// browser comparison reads cycles beside instructions, and their
+    /// quotient, instructions per cycle).
+    cycles_per_op: ?f64 = null,
     /// The median over runs of the processes the engine's set held at the
     /// workload's last mark.
     processes: ?u32 = null,
@@ -212,6 +216,15 @@ pub const Cell = struct {
         if (c.ok == 0) return null;
         return switch (c.kind) {
             .timed, .chain, .startup, .gc_bench => c.instr_per_op,
+            .idle, .instances, .retained => null,
+        };
+    }
+
+    /// The cycles compared (GitHub #692), as `instructionFigure`.
+    pub fn cycleFigure(c: Cell) ?f64 {
+        if (c.ok == 0) return null;
+        return switch (c.kind) {
+            .timed, .chain, .startup, .gc_bench => c.cycles_per_op,
             .idle, .instances, .retained => null,
         };
     }
@@ -471,6 +484,7 @@ fn summarise(arena: Allocator, c: *Cell, runs: []const journal.Record) !void {
     var js_deltas: std.ArrayList(f64) = .empty;
     var run_time: std.ArrayList(f64) = .empty;
     var run_instr: std.ArrayList(f64) = .empty;
+    var run_cycles: std.ArrayList(f64) = .empty;
     var run_steady: std.ArrayList(u64) = .empty;
     var run_peak: std.ArrayList(u64) = .empty;
     var procs: std.ArrayList(u64) = .empty;
@@ -501,6 +515,13 @@ fn summarise(arena: Allocator, c: *Cell, runs: []const journal.Record) !void {
             else
                 @floatFromInt(v);
             try run_instr.append(arena, per);
+        }
+        if (r.cycles) |v| {
+            const per: f64 = if (r.kind == .timed and r.ops > 0 and r.wall_ms.len > 0)
+                @as(f64, @floatFromInt(v)) / (@as(f64, @floatFromInt(r.ops)) * @as(f64, @floatFromInt(r.wall_ms.len)))
+            else
+                @floatFromInt(v);
+            try run_cycles.append(arena, per);
         }
         // The clock: cycles over CPU time, where the host counts cycles.
         if (r.cycles) |cyc| if (r.cpu_ms) |cpu| if (cpu > 0) try clocks.append(arena, @as(f64, @floatFromInt(cyc)) / (cpu * 1e6));
@@ -537,6 +558,7 @@ fn summarise(arena: Allocator, c: *Cell, runs: []const journal.Record) !void {
     c.run_steady = run_steady.items;
     c.run_peak = run_peak.items;
     c.instr_per_op = try stats.median(arena, run_instr.items);
+    c.cycles_per_op = try stats.median(arena, run_cycles.items);
     if (try stats.medianU64(arena, procs.items)) |p| c.processes = @intCast(p);
     c.time_ms = try stats.median(arena, times.items);
     c.spread = try stats.relativeMad(arena, times.items);
@@ -602,6 +624,12 @@ pub const Versus = struct {
     instr_n: usize = 0,
     peak_ratio: ?f64 = null,
     peak_n: usize = 0,
+    /// Cycles (GitHub #692): the CPU's work in its own time, beside the
+    /// instructions; and instructions per cycle, Crane's over the browser's
+    /// (over the rows with both).
+    cycles_ratio: ?f64 = null,
+    cycles_n: usize = 0,
+    ipc_ratio: ?f64 = null,
 };
 
 /// Whether a workload counts in the headline: start-up and the harness's own
@@ -653,6 +681,8 @@ pub fn compareOver(arena: Allocator, m: *const Model, round: u32, subject: Engin
     var mem: std.ArrayList(f64) = .empty;
     var ins: std.ArrayList(f64) = .empty;
     var pk: std.ArrayList(f64) = .empty;
+    var cy: std.ArrayList(f64) = .empty;
+    var ipc: std.ArrayList(f64) = .empty;
     for (try m.workloads(arena, round)) |w| {
         if (!inHeadline(w)) continue;
         if (only) |set| if (!containsStr(set, w)) continue;
@@ -667,7 +697,14 @@ pub fn compareOver(arena: Allocator, m: *const Model, round: u32, subject: Engin
         if (ratioOf(c.memoryFigure(), b.memoryFigure())) |r| try mem.append(arena, r);
         if (ratioOf(c.instructionFigure(), b.instructionFigure())) |r| try ins.append(arena, r);
         if (ratioOf(c.peakFigure(), b.peakFigure())) |r| try pk.append(arena, r);
+        if (ratioOf(c.cycleFigure(), b.cycleFigure())) |rc| {
+            try cy.append(arena, rc);
+            if (ratioOf(c.instructionFigure(), b.instructionFigure())) |ri| try ipc.append(arena, ri / rc);
+        }
     }
+    v.cycles_ratio = stats.geometricMean(cy.items);
+    v.cycles_n = cy.items.len;
+    v.ipc_ratio = stats.geometricMean(ipc.items);
     v.time_ratio = stats.geometricMean(t.items);
     v.time_n = t.items.len;
     v.memory_ratio = stats.geometricMean(mem.items);

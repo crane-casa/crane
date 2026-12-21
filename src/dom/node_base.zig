@@ -134,9 +134,10 @@ pub const NodeBase = extern struct {
 
     /// An element's flags (`ElementBits`): the custom element state, where
     /// its registry is, click()'s in-progress flag. On a Document, the same
-    /// byte is the Document's own flags (`DocumentBits`, `documentBits`): a
-    /// Document is never an element, and Element's impl reaches this byte
-    /// only through an element's state. All zero on every other node.
+    /// byte is the Document's own flags (`DocumentBits`, `documentBits`), and
+    /// on a DocumentFragment the fragment's (`FragmentBits`, `fragmentBits`):
+    /// neither is ever an element, and Element's impl reaches this byte only
+    /// through an element's state. All zero on every other node.
     /// Element's impl reads and writes them (`elementBits`); they are
     /// here, not in Element's own state, because five bytes there cost 8
     /// with its padding and one byte here costs none - Blink keeps the
@@ -363,6 +364,33 @@ pub const NodeBase = extern struct {
     /// The check is Debug only, as `leafWord`'s.
     pub inline fn documentBits(self: *NodeBase) *DocumentBits {
         if (builtin.mode == .debug and self.node_type != DOCUMENT_NODE) @panic("NodeBase.documentBits on a node that is not a Document");
+        return @ptrCast(&self.element);
+    }
+
+    /// A DocumentFragment's flags, in NodeBase's `element` byte (which only an element's
+    /// state uses as ElementBits, and a Document's as DocumentBits): zero on every fragment
+    /// as it is made, a shadow root and a template's contents included.
+    pub const FragmentBits = packed struct(u8) {
+        /// The fragment holds children no script can reach, whose insertion no step has
+        /// seen, so DOM insert step 4.1 takes them out with the unlink alone: every other
+        /// step of "remove" does nothing there (dom.mutation's
+        /// `forgetUnnotifiedChildren`; GitHub #677). Set only by the fast fragment
+        /// parser's build for a caller that inserts the fragment at once and then
+        /// destroys it (html.dom_parser.parseFragmentForInsertion), and cleared by the
+        /// insertion that takes the children. Blink keeps the same flag
+        /// (DocumentFragment::HoldsUnnotifiedChildren, document_fragment.h), set where
+        /// its fast path built an innerHTML or outerHTML fragment
+        /// (serialization.cc CreateFragmentForInnerOuterHTML). Its createContextualFragment
+        /// never takes that path (Range passes a content policy CanUseFastPath refuses);
+        /// Crane's does, so here the caller that consumes the fragment asks for the mark.
+        holds_unnotified_children: bool = false,
+        _unused: u7 = 0,
+    };
+
+    /// A DocumentFragment's flags (`FragmentBits`), in this node's `element` byte.
+    /// The check is Debug only, as `leafWord`'s.
+    pub inline fn fragmentBits(self: *NodeBase) *FragmentBits {
+        if (builtin.mode == .debug and self.node_type != DOCUMENT_FRAGMENT_NODE) @panic("NodeBase.fragmentBits on a node that is not a DocumentFragment");
         return @ptrCast(&self.element);
     }
 
