@@ -7,11 +7,14 @@
 //! - A scoped registry still remembers the document of every element that names it, uncustomized or
 //!   not (step 7.7.1's scoped document set).
 //! - A custom element, and no other, gets its connectedCallback and disconnectedCallback.
+//! - "Clone a single node" asks the same flags: the copy of an uncustomized element reads no is
+//!   value, and an element that names its document's registry takes the copy's document's once.
 
 const std = @import("std");
 const testing = std.testing;
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
+const webidl = @import("webidl");
 const dom = @import("dom");
 
 const Node = *runtime.Instance;
@@ -170,5 +173,31 @@ test "a custom element, and no other, gets connected and disconnected reactions"
     _ = try interfaces.Node.call_appendChild(page.html, root);
     _ = try interfaces.Node.call_removeChild(page.html, root);
     try testing.expectEqualSlices(custom_elements.CallbackType, &.{ .connected, .disconnected }, Count.callbacks[0..Count.callbacks_len]);
+    dom.node_creation.destroyUninserted(root);
+}
+
+test "a clone of elements no definition can name reads no custom element data, and keeps a scoped registry" {
+    var page: Page = undefined;
+    try page.open(testing.allocator);
+    defer page.close();
+    const registry = try interfaces.CustomElementRegistry.call_constructor(&page.ctx);
+    defer runtime.Instance.deinit(registry);
+    const root = try page.nested("div", "p");
+    const scoped = try page.element("span");
+    try custom_elements.setElementRegistry(scoped, registry);
+    _ = try interfaces.Node.call_appendChild(root, scoped);
+    const named = try page.element("x-a");
+    _ = try interfaces.Node.call_appendChild(root, named);
+    const counting = Count.install();
+    defer counting.restore();
+
+    const copy = try interfaces.Node.call_cloneNode(root, webidl.Opt(bool){ .was_passed = true, .value = true });
+    // x-a's alone: its is value (none here) is copied.
+    try testing.expectEqual(@as(usize, 1), Count.element_data);
+    const p_copy = (try interfaces.Node.get_firstChild(copy)).?;
+    const scoped_copy = (try interfaces.Node.get_nextSibling(p_copy)).?;
+    try testing.expectEqual(@as(?Node, null), try interfaces.Element.get_customElementRegistry(p_copy));
+    try testing.expectEqual(@as(?Node, registry), try interfaces.Element.get_customElementRegistry(scoped_copy));
+    dom.node_creation.destroyUninserted(copy);
     dom.node_creation.destroyUninserted(root);
 }
