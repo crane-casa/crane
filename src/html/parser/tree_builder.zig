@@ -3484,7 +3484,7 @@ pub const TreeBuilder = struct {
             }
             const element = try self.insertHtmlElement(tag);
             try self.pushOntoActiveFormattingElements(element, tag);
-        } else if (isFormattingElement(name)) {
+        } else if (formatting_tags.has(tag.id)) {
             try self.reconstructActiveFormattingElements();
             const element = try self.insertHtmlElement(tag);
             try self.pushOntoActiveFormattingElements(element, tag);
@@ -3503,7 +3503,7 @@ pub const TreeBuilder = struct {
             try self.reconstructActiveFormattingElements();
             try self.insertVoidHtmlElement(tag);
             self.frameset_ok = false;
-        } else if (isVoidElement(name)) {
+        } else if (void_tags.has(tag.id)) {
             try self.reconstructActiveFormattingElements();
             try self.insertVoidHtmlElement(tag);
         } else if (tag.is("math") or tag.is("svg")) {
@@ -3663,7 +3663,7 @@ pub const TreeBuilder = struct {
                 }
             }
             self.popUntilTagName(name);
-        } else if (isFormattingElement(name)) {
+        } else if (formatting_tags.has(tag.id)) {
             try self.adoptionAgencyAlgorithm(name);
         } else {
             // Any other end tag
