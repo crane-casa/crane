@@ -144,17 +144,20 @@
 //! file or a gate data file: a ruling naming one is refused.
 //!
 //! The kinds an evidence-stands ruling covers (lane mgtool3, GitHub #602):
-//! an optional last column, `<path>\t<tree>\t<why>\t<kinds>`, names them,
+//! its last column, `<path>\t<tree>\t<why>\t<kinds>`, names them,
 //! comma-separated, from `ab` (the A/B, its bug-finding gate and WPT
 //! verify), `native` (zig build test, test-browser, the wpt-runner build,
 //! test-verify, check-cross-links), `smoke`, `cost-instructions` (a Linux
 //! instruction window, or a Mac pair's default pass) and `cost-memory` (the
-//! memory pass, a Mac pair's own included). Such a ruling lets the file stand
-//! only for evidence of those kinds (`EvidenceKinds`, `Context.standing`):
-//! a refactor on a per-call path leaves the A/B and the memory window
-//! standing and not the instruction pair ([ruling clk574-10]). A ruling
-//! without the column covers every kind, as before; an unknown kind refuses
-//! the line.
+//! memory pass, a Mac pair's own included). `native` and
+//! `cost-instructions`, whose evidence comes from either OS, may end in
+//! `:linux` or `:macos`. Such a ruling lets the file stand only for evidence
+//! of those kinds (`EvidenceKinds`, `Context.standing`): a refactor on a
+//! per-call path leaves the A/B and the memory window standing and not the
+//! instruction pair ([ruling clk574-10]). The column is required (GitHub
+//! #732): a line without it covered every kind, so one whose kinds stood in
+//! its reason passed a macOS gate nobody had ruled on. The report names the
+//! kinds each ruling let stand.
 //!
 //! Known timing-bound results need no ruling (`TimingBound`): an A/B loss or
 //! an unstable WPT verify entry of a file whose latest disposition in
@@ -3124,6 +3127,10 @@ pub const CostRun = struct {
     confirm: ?Found = null,
     confirm_over: bool = false,
     tripped: []const []const u8 = &.{},
+
+    fn osNamed(run: CostRun) ?Os {
+        return std.meta.stringToEnum(Os, run.os);
+    }
 };
 
 /// One row of perf_bench cost's near-bar section: "  <workload>  <measure>:
@@ -3358,6 +3365,9 @@ pub const Ruling = struct {
     used: bool = false,
     /// A waiver's tree column (`waiverParts`): the tree it was ruled for.
     tree: ?[]const u8 = null,
+    /// The kinds of evidence an `evidence-stands` ruling let stand in this
+    /// check (GitHub #732).
+    stood: EvidenceKinds = .{},
 };
 
 /// A waiver line's key and its optional tree column (lane mgfix1, post-audit
@@ -3414,7 +3424,7 @@ pub fn parseRulings(arena: Allocator, text: []const u8, bad: *std.ArrayList([]co
             continue;
         }
         if (kind == .@"evidence-stands" and EvidenceStands.parse(key) == null) {
-            try bad.append(arena, try std.fmt.allocPrint(arena, "rulings.txt:{d}: evidence-stands wants <id>\\tevidence-stands\\t<path>\\t<the evidence's tree>\\t<why main's change cannot affect it>[\\t<kinds: ab, native, smoke, cost-instructions, cost-memory, comma-separated>]", .{n}));
+            try bad.append(arena, try std.fmt.allocPrint(arena, "rulings.txt:{d}: evidence-stands wants <id>\\tevidence-stands\\t<path>\\t<the evidence's tree>\\t<why main's change cannot affect it>\\t<kinds: ab, native, smoke, cost-instructions, cost-memory, comma-separated; native and cost-instructions may end in :linux or :macos>{s}", .{ n, try standsHint(arena, id, key) }));
             continue;
         }
         if (kind == .@"ab-base" and AbBaseKey.parse(key) == null) {
@@ -3475,61 +3485,129 @@ pub const EvidenceStands = struct {
     path: []const u8,
     tree: []const u8,
     reason: []const u8,
-    /// The kinds of evidence it covers (GitHub #602): the optional column
-    /// after the reason. Null: every kind, as before the column.
-    kinds: ?EvidenceKinds = null,
+    /// The kinds of evidence it covers (GitHub #602): the column after the
+    /// reason, which every line needs (GitHub #732).
+    kinds: EvidenceKinds,
 
     pub fn parse(key: []const u8) ?EvidenceStands {
         var it = mem.splitScalar(u8, key, '\t');
         const path = it.next() orelse return null;
         const tree = it.next() orelse return null;
-        var rest = it.rest();
-        var kinds: ?EvidenceKinds = null;
-        if (mem.lastIndexOfScalar(u8, rest, '\t')) |t| {
-            kinds = parseEvidenceKinds(rest[t + 1 ..]) orelse return null;
-            rest = rest[0..t];
-        }
-        const reason = mem.trim(u8, rest, " ");
+        const rest = it.rest();
+        const tab = mem.lastIndexOfScalar(u8, rest, '\t') orelse return null;
+        const kinds = parseEvidenceKinds(rest[tab + 1 ..]) orelse return null;
+        const reason = mem.trim(u8, rest[0..tab], " ");
         if (path.len == 0 or tree.len == 0 or reason.len == 0) return null;
         return .{ .path = path, .tree = tree, .reason = reason, .kinds = kinds };
     }
 };
 
+/// What a malformed `evidence-stands` line lacks, when it is the kinds
+/// column (GitHub #732), and what to write: the kinds its reason names, when
+/// it names any - the lane wrote them where nothing reads them.
+fn standsHint(arena: Allocator, id: []const u8, key: []const u8) ![]const u8 {
+    var it = mem.splitScalar(u8, key, '\t');
+    const path = it.next() orelse return "";
+    const tree = it.next() orelse return "";
+    const reason = it.next() orelse return "";
+    if (it.next() != null or mem.trim(u8, reason, " ").len == 0) return "";
+    var named: std.ArrayList(u8) = .empty;
+    var words = mem.tokenizeAny(u8, reason, " ,;:.()[]'\"`/");
+    while (words.next()) |w| {
+        const kind = for (evidence_kind_names) |k| {
+            if (mem.eql(u8, w, k)) break k;
+        } else continue;
+        if (mem.indexOf(u8, named.items, kind) == null) try named.print(arena, "{s}{s}", .{ if (named.items.len > 0) ", " else "", kind });
+    }
+    if (named.items.len > 0) return std.fmt.allocPrint(arena, ": {s} has no kinds column, and its reason names kinds ({s}), which nothing reads there; write: {s}\\tevidence-stands\\t{s}\\t{s}\\t<why>\\t{s}", .{ id, named.items, id, path, tree, named.items });
+    return std.fmt.allocPrint(arena, ": {s} has no kinds column, and a ruling covers only the kinds it names; write: {s}\\tevidence-stands\\t{s}\\t{s}\\t{s}\\t<kinds>", .{ id, id, path, tree, reason });
+}
+
 /// The kinds of evidence an `evidence-stands` ruling may name (lane mgtool3,
 /// GitHub #602): the A/B (with its bug-finding gate and WPT verify), the
-/// native gates (`zig build test`, test-browser, the wpt-runner build,
-/// test-verify, check-cross-links), the release smoke, and each half of a
-/// cost pair - its instruction (or a Mac pair's time) verdict and its memory
-/// pass. A refactor on a per-call path may leave the A/B and the memory
-/// window standing but not the instruction pair ([ruling clk574-10]).
-pub const EvidenceKind = enum { ab, native, smoke, @"cost-instructions", @"cost-memory" };
-pub const EvidenceKinds = std.EnumSet(EvidenceKind);
+/// release smoke, the native gates (`zig build test`, test-browser, the
+/// wpt-runner build, test-verify, check-cross-links), and each half of a cost
+/// pair - its instruction (or a Mac pair's time) verdict and its memory pass.
+/// A refactor on a per-call path may leave the A/B and the memory window
+/// standing but not the instruction pair ([ruling clk574-10]). The native
+/// gates and the instruction verdict come from either OS, and each is a kind
+/// of its own (GitHub #732): a hunk only macOS builds leaves the Linux gate
+/// standing.
+pub const EvidenceKind = enum {
+    ab,
+    smoke,
+    @"native:linux",
+    @"native:macos",
+    @"cost-instructions:linux",
+    @"cost-instructions:macos",
+    @"cost-memory",
+
+    /// The kinds a name covers: one, or both OSes' of `native` and
+    /// `cost-instructions`; null when it is no kind.
+    fn named(name: []const u8) ?EvidenceKinds {
+        if (std.meta.stringToEnum(EvidenceKind, name)) |k| return .initOne(k);
+        if (mem.eql(u8, name, "native")) return .native(null);
+        if (mem.eql(u8, name, "cost-instructions")) return .instructions(null);
+        return null;
+    }
+};
+
+/// The names a kinds column takes without an OS.
+const evidence_kind_names = [_][]const u8{ "ab", "native", "smoke", "cost-instructions", "cost-memory" };
+
+pub const EvidenceKinds = struct {
+    set: std.EnumSet(EvidenceKind) = .empty,
+
+    pub const full: EvidenceKinds = .{ .set = .full };
+
+    pub fn initOne(k: EvidenceKind) EvidenceKinds {
+        return .{ .set = .initOne(k) };
+    }
+    /// A native gate's run on `os`; on an OS its log does not name, a
+    /// ruling must cover both.
+    pub fn native(os: ?Os) EvidenceKinds {
+        const o = os orelse return .{ .set = .initMany(&.{ .@"native:linux", .@"native:macos" }) };
+        return .initOne(if (o == .linux) .@"native:linux" else .@"native:macos");
+    }
+    /// An instruction verdict from `os`; both, as `native`, when unnamed.
+    pub fn instructions(os: ?Os) EvidenceKinds {
+        const o = os orelse return .{ .set = .initMany(&.{ .@"cost-instructions:linux", .@"cost-instructions:macos" }) };
+        return .initOne(if (o == .linux) .@"cost-instructions:linux" else .@"cost-instructions:macos");
+    }
+    pub fn covers(k: EvidenceKinds, other: EvidenceKinds) bool {
+        return k.set.supersetOf(other.set);
+    }
+};
 
 /// A kinds column: kinds by name, comma-separated, at least one; null when a
 /// name is no kind.
 pub fn parseEvidenceKinds(text: []const u8) ?EvidenceKinds {
-    var set: EvidenceKinds = .empty;
+    var kinds: EvidenceKinds = .{};
     var it = mem.splitScalar(u8, text, ',');
-    while (it.next()) |raw| {
-        const name = mem.trim(u8, raw, " ");
-        set.insert(std.meta.stringToEnum(EvidenceKind, name) orelse return null);
-    }
-    if (set.count() == 0) return null;
-    return set;
+    while (it.next()) |raw| kinds.set.setUnion((EvidenceKind.named(mem.trim(u8, raw, " ")) orelse return null).set);
+    if (kinds.set.count() == 0) return null;
+    return kinds;
 }
 
-/// A set of kinds as a person reads it: `ab, cost-memory`.
-fn kindsText(arena: Allocator, set: EvidenceKinds) ![]const u8 {
+/// A set of kinds as a person writes it: `ab, native:linux`; a kind of both
+/// OSes by its name alone.
+fn kindsText(arena: Allocator, kinds: EvidenceKinds) ![]const u8 {
     var names: std.ArrayList([]const u8) = .empty;
-    var copy = set;
-    var it = copy.iterator();
-    while (it.next()) |k| try names.append(arena, @tagName(k));
+    for (evidence_kind_names) |name| {
+        const of = EvidenceKind.named(name).?;
+        if (kinds.covers(of)) {
+            try names.append(arena, name);
+            continue;
+        }
+        var it = of.set.intersectWith(kinds.set).iterator();
+        while (it.next()) |k| try names.append(arena, @tagName(k));
+    }
     return mem.join(arena, ", ", names.items);
 }
 
-/// The kind a native gate's run is.
-fn nativeEvidenceKind(kind: NativeKind) EvidenceKind {
-    return if (kind == .smoke) .smoke else .native;
+/// The kinds a native gate's run on `os` is.
+fn nativeEvidenceKinds(kind: NativeKind, os: ?Os) EvidenceKinds {
+    return if (kind == .smoke) .initOne(.smoke) else .native(os);
 }
 
 /// An `ab-base` ruling's key ([ruling abfast1-8]): an A/B whose base is not
@@ -4412,7 +4490,7 @@ pub const Context = struct {
             if (t.problem) |p| return .{ .problem = try std.fmt.allocPrint(c.arena, "at the train tree {s} ({s}): {s}", .{ short, t.file, p }), .how = "" };
             return .{ .problem = null, .how = t.how };
         }
-        return c.standing(it.tree, reachOf(it.kind), .initOne(nativeEvidenceKind(it.kind)));
+        return c.standing(it.tree, reachOf(it.kind), nativeEvidenceKinds(it.kind, it.os));
     }
 
     /// Whether an A/B (with its bug-finding run, timers and WPT verify)
@@ -4539,7 +4617,7 @@ pub const Context = struct {
     /// evidence is, which an `evidence-stands` ruling with a kinds column
     /// must cover (GitHub #602).
     pub fn standing(c: *Context, tree_text: []const u8, reach: Reach, kinds: EvidenceKinds) !Standing {
-        const key = try std.fmt.allocPrint(c.arena, "{s} {t} {x}", .{ tree_text, reach, kinds.bits.mask });
+        const key = try std.fmt.allocPrint(c.arena, "{s} {t} {x}", .{ tree_text, reach, kinds.set.bits.mask });
         if (c.standings.get(key)) |st| return st;
         const st = try c.standingNow(tree_text, reach, kinds);
         try c.standings.put(c.arena, key, st);
@@ -4556,6 +4634,7 @@ pub const Context = struct {
         var data: u32 = 0;
         var main_only: u32 = 0;
         var stood: std.ArrayList(u8) = .empty;
+        var by_rulings: std.ArrayList(*Ruling) = .empty;
         for (diff) |p| {
             const class = classifyPathAs(p, try c.isDocs(p, tree), &lane_e, &c.lane_at_tip);
             if (class == .lane) {
@@ -4564,10 +4643,8 @@ pub const Context = struct {
                 // file at this tree ([ruling tools2-1]).
                 switch (try c.evidenceStands(p, tree, kinds)) {
                     .stands => |by| {
-                        if (by.kinds) |k|
-                            try stood.print(c.arena, "; {s} stands by [ruling {s}] for {s}: {s}", .{ p, by.id, try kindsText(c.arena, k), by.reason })
-                        else
-                            try stood.print(c.arena, "; {s} stands by [ruling {s}]: {s}", .{ p, by.id, by.reason });
+                        try stood.print(c.arena, "; {s} stands by [ruling {s}] for {s}: {s}", .{ p, by.ruling.id, try kindsText(c.arena, by.key.kinds), by.key.reason });
+                        try by_rulings.append(c.arena, by.ruling);
                         continue;
                     },
                     .none => {},
@@ -4588,6 +4665,7 @@ pub const Context = struct {
                 .lane => unreachable,
             }
         }
+        for (by_rulings.items) |r| r.stood.set.setUnion(kinds.set);
         return .{ .problem = null, .how = try std.fmt.allocPrint(c.arena, "at {s}, which differs from the tip only in {d} docs, {d} test files, {d} gate data files and {d} files of main's the lane does not touch{s}", .{ tree[0..10], docs, tests, data, main_only, stood.items }) };
     }
 
@@ -4738,9 +4816,8 @@ pub const Context = struct {
     const Stands = union(enum) {
         /// No `evidence-stands` ruling names the file.
         none,
-        /// Main's ruling lets the file stand for evidence at this tree (for
-        /// `kinds` only, when it names them).
-        stands: struct { id: []const u8, reason: []const u8, kinds: ?EvidenceKinds = null },
+        /// Main's ruling lets the file stand for evidence at this tree.
+        stands: struct { ruling: *Ruling, key: EvidenceStands },
         /// A ruling names the file but not for this evidence: why.
         refused: []const u8,
     };
@@ -4750,8 +4827,8 @@ pub const Context = struct {
     /// must name this file and a tree git resolves to `tree`, and main's (or
     /// the user's) held-files line must carry its id. Never a test file or a
     /// gate data file (`checkEvidenceStandsRulings` refuses such a ruling).
-    /// A ruling with a kinds column covers only evidence whose every kind in
-    /// `kinds` it names (GitHub #602); one without covers every kind.
+    /// A ruling covers only evidence whose every kind in `kinds` it names
+    /// (GitHub #602).
     fn evidenceStands(c: *Context, path: []const u8, tree: []const u8, kinds: EvidenceKinds) !Stands {
         var other: ?[]const u8 = null;
         for (c.rulings) |*r| {
@@ -4767,17 +4844,17 @@ pub const Context = struct {
                 if (other == null) other = try std.fmt.allocPrint(c.arena, "[ruling {s}] lets {s} stand for evidence at {s} only", .{ r.id, path, named[0..@min(named.len, 10)] });
                 continue;
             }
-            if (key.kinds) |k| if (!k.supersetOf(kinds)) {
-                if (other == null) other = try std.fmt.allocPrint(c.arena, "[ruling {s}] lets {s} stand at {s} for {s} only, not for {s}", .{ r.id, path, named[0..@min(named.len, 10)], try kindsText(c.arena, k), try kindsText(c.arena, kinds.differenceWith(k)) });
+            if (!key.kinds.covers(kinds)) {
+                if (other == null) other = try std.fmt.allocPrint(c.arena, "[ruling {s}] lets {s} stand at {s} for {s} only, not for {s}", .{ r.id, path, named[0..@min(named.len, 10)], try kindsText(c.arena, key.kinds), try kindsText(c.arena, .{ .set = kinds.set.differenceWith(key.kinds.set) }) });
                 r.used = true;
                 continue;
-            };
+            }
             if (c.held.ruling(r.id) == null) {
                 if (other == null) other = try std.fmt.allocPrint(c.arena, "ruling {s}: rulings.txt:{d} cites it, but held-files has no `[ruling {s}]` line from main or the user", .{ r.id, r.line_no, r.id });
                 continue;
             }
             r.used = true;
-            return .{ .stands = .{ .id = r.id, .reason = key.reason, .kinds = key.kinds } };
+            return .{ .stands = .{ .ruling = r, .key = key } };
         }
         if (other) |why| return .{ .refused = why };
         return .none;
@@ -5024,7 +5101,7 @@ pub const WaiverFor = union(enum) { tip: Reach, evidence: []const u8 };
 fn waiverKinds(kind: RulingKind, key: []const u8) EvidenceKinds {
     return switch (kind) {
         .@"ab-waived" => .initOne(.ab),
-        .@"cost-waived" => if (mem.eql(u8, key, "memory")) .initOne(.@"cost-memory") else .initOne(.@"cost-instructions"),
+        .@"cost-waived" => if (mem.eql(u8, key, "memory")) .initOne(.@"cost-memory") else .instructions(null),
         else => .full,
     };
 }
@@ -6745,6 +6822,11 @@ pub fn check(arena: Allocator, asked: Git, opts: Options, ev: Evidence, held_md:
     // 4. The lists every addition to which is a ruling.
     try checkRuledFiles(arena, git, tip_base, tip, ev.rulings, held, &report);
 
+    for (ev.rulings) |r| {
+        if (r.kind != .@"evidence-stands" or r.stood.set.count() == 0) continue;
+        const key = EvidenceStands.parse(r.key).?;
+        try report.note("ruling {s} (evidence-stands {s} at {s}) let evidence stand for: {s}", .{ r.id, key.path, key.tree, try kindsText(arena, r.stood) });
+    }
     for (ev.rulings) |r| if (!r.used) try report.note("rulings.txt:{d}: {s} ({t} {s}) matched no finding", .{ r.line_no, r.id, r.kind, r.key });
     return report;
 }
@@ -6768,10 +6850,10 @@ const CostWant = enum {
     /// The kind of evidence such a window is to an `evidence-stands` ruling
     /// (GitHub #602). A Mac pair's own memory pass is checked as the memory
     /// half apart (`checkCostRows`).
-    fn evidenceKind(want: CostWant) EvidenceKind {
+    fn evidenceKinds(want: CostWant, run: CostRun) EvidenceKinds {
         return switch (want) {
-            .full, .instructions => .@"cost-instructions",
-            .memory => .@"cost-memory",
+            .full, .instructions => .instructions(run.osNamed()),
+            .memory => .initOne(.@"cost-memory"),
         };
     }
 
@@ -6795,7 +6877,7 @@ fn findCostRun(arena: Allocator, ctx: *Context, git: Git, opts: Options, ev: Evi
 
 /// Why a cost window does not stand as a pair (or a pair's part) for the
 /// tip, or null when it does.
-fn costRunProblem(arena: Allocator, ctx: *Context, git: Git, opts: Options, run: CostRun, kind: EvidenceKind) !?[]const u8 {
+fn costRunProblem(arena: Allocator, ctx: *Context, git: Git, opts: Options, run: CostRun, kinds: EvidenceKinds) !?[]const u8 {
     if (run.verdict == null) return "no VERDICT line";
     if (run.tip.len == 0) return "no WINDOW file naming the tip";
     if (run.exit) |e| if (e > 1) return try std.fmt.allocPrint(arena, "perf_bench window exited {d}: no verdict", .{e});
@@ -6804,7 +6886,7 @@ fn costRunProblem(arena: Allocator, ctx: *Context, git: Git, opts: Options, run:
     // lane's diff, and a train's tip holds several.
     if (try git.resolve(arena, run.tip)) |t| if (ctx.trainAt(t)) |tr|
         return try std.fmt.allocPrint(arena, "its tip {s} is the train {s}'s tree ({s}): a cost pair never stands from a train - a cost row must be attributable to one lane's diff (the user's ruling of 2026-12-21, \"share the comparisons\"); pair the lane's own tip", .{ run.tip, tr.tree[0..@min(10, tr.tree.len)], tr.file });
-    const st = try ctx.standing(run.tip, .build, .initOne(kind));
+    const st = try ctx.standing(run.tip, .build, kinds);
     if (st.problem) |p| {
         // A pair on the cost base of the day that a later merge of
         // main voided: say so, so main can rule on it at once.
@@ -6870,7 +6952,7 @@ fn findCostGroup(arena: Allocator, ctx: *Context, git: Git, opts: Options, ev: E
     var groups: std.ArrayList(Building) = .empty;
     for (ev.costs) |run| {
         if (!want.takes(run)) continue;
-        if (try costRunProblem(arena, ctx, git, opts, run, want.evidenceKind())) |w| {
+        if (try costRunProblem(arena, ctx, git, opts, run, want.evidenceKinds(run))) |w| {
             if (nearest == null) nearest = try std.fmt.allocPrint(arena, "{s}: {s}", .{ run.dir, w });
             continue;
         }
@@ -7091,15 +7173,15 @@ fn checkGroupRows(arena: Allocator, ctx: *Context, need: CostNeed, g: CostGroup,
 /// (GitHub #602: a Mac pair that stands for its instruction verdict by an
 /// `evidence-stands` ruling naming only that kind does not stand for its
 /// memory pass).
-fn groupStandsFor(ctx: *Context, g: CostGroup, kind: EvidenceKind) !bool {
-    for (g.runs) |r| if ((try ctx.standing(r.tip, .build, .initOne(kind))).problem != null) return false;
+fn groupStandsFor(ctx: *Context, g: CostGroup, kinds: EvidenceKinds) !bool {
+    for (g.runs) |r| if ((try ctx.standing(r.tip, .build, kinds)).problem != null) return false;
     return true;
 }
 
 /// The window found, what its base is to its tip, and its verdict line,
 /// quoted.
 fn reportCostRun(arena: Allocator, ctx: *Context, run: CostRun, why: []const u8, report: *Report) !void {
-    const st = try ctx.standing(run.tip, .build, .initOne(.@"cost-instructions"));
+    const st = try ctx.standing(run.tip, .build, .instructions(run.osNamed()));
     try report.ok("cost pair ({s}): {s}, tip {s} base {s}, {s}", .{ why, run.dir, run.tip, run.base, st.how });
     switch (try costBase(arena, ctx, run)) {
         .before => |ended| try report.ok("cost pair base: {s}: before the cost-base check: the window ended {s}, before its cut-over {s} ([ruling costbase1-2]): its base is read as it was, not checked", .{ run.base, try stampText(arena, ended), try stampText(arena, cost_base_check_from) }),
@@ -7432,7 +7514,7 @@ fn checkCostRows(arena: Allocator, ctx: *Context, git: Git, opts: Options, ev: E
     // or an earlier one (GitHub #582).
     var memory: ?CostGroup = null;
     if (need.memory) |m| {
-        if (pair.allMemory() and try groupStandsFor(ctx, pair, .@"cost-memory")) {
+        if (pair.allMemory() and try groupStandsFor(ctx, pair, .initOne(.@"cost-memory"))) {
             try report.ok("cost: the memory pass ran, as {s} needs", .{m});
         } else {
             const found_m = try findCostGroup(arena, ctx, git, opts, ev, .memory);
@@ -7567,7 +7649,7 @@ fn findGreen(ctx: *Context, ev: Evidence, f: FailingTest) !union(enum) { green: 
             }
         }
         const line = shown orelse continue;
-        const st = try ctx.standing(g.tree, .suites, .initOne(.native));
+        const st = try ctx.standing(g.tree, .suites, .native(g.os));
         if (st.problem) |p| {
             if (nearest == null) nearest = try std.fmt.allocPrint(arena, "{s} shows it passing, {s}", .{ g.file, p });
             continue;
@@ -11154,8 +11236,8 @@ test "mg733: an `evidence-stands` line ends in its kinds column; a line without 
     try testing.expect(mem.indexOf(u8, bad.items[5], "rulings.txt:8: evidence-stands wants") != null);
     try testing.expect(mem.indexOf(u8, bad.items[5], "native and cost-instructions may end in :linux or :macos") != null);
     try testing.expect(mem.indexOf(u8, bad.items[6], "rulings.txt:9: evidence-stands wants") != null);
-    try testing.expectEqualStrings("smoke, native:linux, cost-instructions:macos", try kindsText(ar, EvidenceStands.parse(r[1].key).?.kinds.?));
-    try testing.expectEqualStrings("native", try kindsText(ar, EvidenceStands.parse(r[2].key).?.kinds.?));
+    try testing.expectEqualStrings("smoke, native:linux, cost-instructions:macos", try kindsText(ar, EvidenceStands.parse(r[1].key).?.kinds));
+    try testing.expectEqualStrings("native", try kindsText(ar, EvidenceStands.parse(r[2].key).?.kinds));
 }
 
 test "mg733: a ruling limited to the Linux gate lets it stand and not the macOS one, and the report names the kinds each ruling let stand (GitHub #732)" {
