@@ -1931,9 +1931,12 @@ fn invokeDirect(
     if (this_instance) |instance| if (protocol_worlds.realmMayHaveWorlds(instance.ctx)) return null;
     // Nothing is called, thrown or reported for a refused callback.
     if (refusalOf(record, callback_realm)) |refused| return refused;
+    // Instantiated for what the one call covers only (checked above, at
+    // comptime): the generic path's types never reach invokeDirectIn.
     if (comptime R == void and directArgs(@TypeOf(args))) {
         return invokeDirectIn(R, identifier, isolate, record, caller_context, callable, is_function, callback_realm, context, callback_context, op, this_instance, args, behavior, deferred);
-    } else unreachable;
+    }
+    return null;
 }
 
 fn invokeDirectIn(
