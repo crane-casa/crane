@@ -5309,7 +5309,9 @@ fn collectMatchedWith(scratch: *KeyScratch, res: *Resolution, element: *runtime.
         // The :autofill bucket's rules (lane smalls3 item 1c): read through
         // the predicate selector matching answers :autofill with, which
         // matches HTML elements only.
-        .is_autofilled = pseudo == null and is_html and html_pseudo_classes.matches(element, .autofill),
+        // HTML 4.16.3: :autofill matches input elements, so no other
+        // element asks the predicate (a hook call each; lane sel667).
+        .is_autofilled = pseudo == null and is_html and std.mem.eql(u8, local, "input") and html_pseudo_classes.matches(element, .autofill),
         // Debug builds count the candidate collection's passes over the
         // class value with the values table's own (sheet.ElementKeys).
         .class_scans = if (comptime builtin.mode == .debug) (if (attribute_values.classTable(data.scope)) |table| &table.class_scans else null) else null,
