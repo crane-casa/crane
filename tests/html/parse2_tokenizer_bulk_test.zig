@@ -289,7 +289,7 @@ test "parse2: the bulk paths tokenize every html5lib input exactly as the per-ch
     const Each = struct {
         allocator: Allocator,
         tally: *Tally,
-        fn run(self: @This(), input: []const u8) !void {
+        fn run(self: @This(), input: []const u8) anyerror!void {
             try compare(self.allocator, input, self.tally);
         }
     };
