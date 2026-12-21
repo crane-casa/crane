@@ -3802,7 +3802,12 @@ const short_tags: ShortTags = blk: {
 /// for it, or unknown_tag when no short name is that word.
 fn shortTagId(name: []const u8) ?tag_name_intern.TagId {
     if (name.len == 0 or name.len > 8) return null;
-    const key = ShortTags.pack(name);
+    return tagIdOfWord(ShortTags.pack(name));
+}
+
+/// The id of the lower-case name whose bytes are `key`'s, from the lowest, zeros after them;
+/// unknown_tag when no short name is.
+pub fn tagIdOfWord(key: u64) tag_name_intern.TagId {
     var at = ShortTags.slot(key);
     while (true) : (at = (at + 1) & (ShortTags.size - 1)) {
         const stored = short_tags.keys[at];

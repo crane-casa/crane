@@ -86,9 +86,6 @@ pub const max_depth = 128;
 pub const scratch_bytes = 4096;
 
 const a_tag = tag_name_intern.knownTagId("a");
-const li_tag = tag_name_intern.knownTagId("li");
-const dt_tag = tag_name_intern.knownTagId("dt");
-const dd_tag = tag_name_intern.knownTagId("dd");
 const body_tag = tag_name_intern.knownTagId("body");
 const table_tag = tag_name_intern.knownTagId("table");
 const tbody_tag = tag_name_intern.knownTagId("tbody");
@@ -108,8 +105,7 @@ pub const max_attributes = 16;
 /// (`top_level` for a child of the fragment).
 pub const Node = struct {
     kind: enum(u8) { element, text },
-    /// An element's local name (lower case) and its id.
-    name: []const u8 = "",
+    /// An element's name.
     tag: TagId = tag_name_intern.unknown_tag,
     /// An element's attributes: `attributes[first_attribute..][0..attribute_count]`.
     first_attribute: u32 = 0,
@@ -119,6 +115,11 @@ pub const Node = struct {
     parent: u32,
 
     pub const top_level = std.math.maxInt(u32);
+
+    /// An element's local name (lower case).
+    pub fn name(self: *const Node) []const u8 {
+        return tag_name_intern.tree_tag_names[self.tag];
+    }
 };
 
 pub const Attribute = struct { name: []const u8, value: []const u8 };
@@ -133,11 +134,26 @@ pub const Spec = struct {
     formatting: bool = false,
     /// "In body", its start tag: "Set the frameset-ok flag to "not ok"".
     frameset_not_ok: bool = false,
+    /// The models that take it as a child.
+    parents: std.EnumSet(Model) = .empty,
 };
+
+/// The models an element of this name and spec goes straight into. A phrasing element goes
+/// into flow and phrasing content, any other into flow content; li, dt and dd only into their
+/// lists, so that none ever closes an open one; a table's parts only into their places.
+fn parentsOf(name: []const u8, spec: Spec) std.EnumSet(Model) {
+    const places = [_]struct { []const u8, Model }{
+        .{ "li", .list_items }, .{ "dt", .dl_items }, .{ "dd", .dl_items },
+        .{ "tbody", .table },   .{ "thead", .table }, .{ "tfoot", .table },
+        .{ "tr", .section },    .{ "td", .row },      .{ "th", .row },
+    };
+    for (places) |place| if (std.mem.eql(u8, name, place[0])) return .initOne(place[1]);
+    return if (spec.phrasing) .initMany(&.{ .flow, .phrasing }) else .initOne(.flow);
+}
 
 /// The element names the fast path takes, with what they hold.
 const supported = blk: {
-    @setEvalBranchQuota(20_000);
+    @setEvalBranchQuota(50_000);
     const flow_items = [_][]const u8{ "address", "article", "aside", "blockquote", "div", "figcaption", "figure", "footer", "header", "hgroup", "main", "nav", "section", "li", "dd", "dt" };
     const phrasing_holding_flow = [_][]const u8{ "p", "h1", "h2", "h3", "h4", "h5", "h6" };
     const phrasing_items = [_][]const u8{ "a", "abbr", "b", "bdi", "bdo", "cite", "code", "data", "dfn", "em", "i", "kbd", "mark", "q", "s", "samp", "small", "span", "strong", "sub", "sup", "time", "u", "var" };
@@ -179,6 +195,7 @@ const supported = blk: {
             if (std.mem.eql(u8, entry.name, name)) entry.spec.frameset_not_ok = true;
         }
     }
+    for (entries[0..n]) |*entry| entry.spec.parents = parentsOf(entry.name, entry.spec);
     const final = entries[0..n].*;
     break :blk final;
 };
@@ -305,9 +322,10 @@ pub const Parser = struct {
     const Extent = enum { whole, run };
 
     fn scan(self: *Parser, comptime extent: Extent, input: []const u8, start: usize, base: Base) Allocator.Error!?Run {
-        var stack: [max_depth]struct { node: u32, tag: TagId, spec: Spec } = undefined;
+        var stack: [max_depth]struct { word: u64, node: u32, tag: TagId, spec: Spec } = undefined;
         var depth: usize = 0;
         var open_a: usize = @intFromBool(base.open_a);
+        var open_formatting: usize = 0;
         var at: usize = start;
         var frameset_ok = true;
         // A run's end so far: the last token boundary, and what the lists held there.
@@ -338,28 +356,26 @@ pub const Parser = struct {
             if (at + 1 >= input.len) break :tokens false;
             if (input[at + 1] == '/') {
                 // An end tag: it must name the current node, and hold nothing else.
-                const name_end = nameEnd(input, at + 2) orelse break :tokens false;
-                var end = name_end;
+                const name = TagName.read(input, at + 2) orelse break :tokens false;
+                var end = name.end;
                 while (end < input.len and isWhitespace(input[end])) end += 1;
                 if (end >= input.len or input[end] != '>') break :tokens false;
-                if (depth == 0) break :tokens false;
-                // The name compared with the current node's, ASCII case-insensitively (the
-                // tag name state lowercases), with no lookup: it must be that name.
-                const raw = input[at + 2 .. name_end];
                 // "In table body", a "table" end tag: the open section (an implied tbody
                 // included) is popped first.
-                if (model == .section and std.ascii.eqlIgnoreCase(raw, "table")) depth -= 1;
+                if (depth > 1 and model == .section and name.word == table_word) depth -= 1;
                 if (depth == 0) break :tokens false;
-                const tag = stack[depth - 1].tag;
-                if (!std.ascii.eqlIgnoreCase(raw, tag_name_intern.tree_tag_names[tag])) break :tokens false;
-                if (tag == a_tag) open_a -= 1;
+                const open = &stack[depth - 1];
+                if (name.word != open.word) break :tokens false;
+                if (name.word == 0 and !std.ascii.eqlIgnoreCase(input[at + 2 .. name.end], tag_name_intern.tree_tag_names[open.tag])) break :tokens false;
+                if (open.tag == a_tag) open_a -= 1;
+                if (open.spec.formatting) open_formatting -= 1;
                 depth -= 1;
                 at = end + 1;
                 continue;
             }
             // A start tag.
-            const name_end = nameEnd(input, at + 1) orelse break :tokens false;
-            const tag = lookup(input[at + 1 .. name_end]) orelse break :tokens false;
+            const name = TagName.read(input, at + 1) orelse break :tokens false;
+            const tag = name.tagId(input, at + 1);
             const spec = specOf(tag) orelse break :tokens false;
             var element_parent = parent;
             var parent_model = model;
@@ -369,43 +385,31 @@ pub const Parser = struct {
                 const implied: u32 = @intCast(self.nodes.items.len);
                 try self.nodes.append(self.allocator, .{
                     .kind = .element,
-                    .name = tag_name_intern.tree_tag_names[tbody_tag],
                     .tag = tbody_tag,
                     .first_attribute = @intCast(self.attributes.items.len),
                     .attribute_count = 0,
                     .parent = parent,
                 });
-                stack[depth] = .{ .node = implied, .tag = tbody_tag, .spec = comptime specOf(tbody_tag).? };
+                stack[depth] = .{ .word = tbody_word, .node = implied, .tag = tbody_tag, .spec = comptime specOf(tbody_tag).? };
                 depth += 1;
                 element_parent = implied;
                 parent_model = .section;
             }
-            switch (parent_model) {
-                .flow => {},
-                .phrasing => if (!spec.phrasing) break :tokens false,
-                .list_items => if (tag != li_tag) break :tokens false,
-                .dl_items => if (tag != dt_tag and tag != dd_tag) break :tokens false,
-                .table => if (tag != tbody_tag and tag != thead_tag and tag != tfoot_tag) break :tokens false,
-                .section => if (tag != tr_tag) break :tokens false,
-                .row => if (tag != td_tag and tag != th_tag) break :tokens false,
-            }
-            // Table parts only in their places: never in flow content (a cell's included).
-            if (!isTableModel(parent_model) and spec.model != .table and (isTableModel(spec.model) or tag == td_tag or tag == th_tag)) break :tokens false;
-            // li, dt and dd only directly in their list: never inside an open one.
-            if (parent_model != .list_items and tag == li_tag) break :tokens false;
-            if (parent_model != .dl_items and (tag == dt_tag or tag == dd_tag)) break :tokens false;
+            if (!spec.parents.contains(parent_model)) break :tokens false;
             const is_a = tag == a_tag;
             if (is_a and open_a != 0) break :tokens false;
             if (extent == .run and spec.formatting) {
                 if (base.formatting) break :tokens false;
                 // The fourth equal entry removes the first from the list, which a run that
                 // leaves the first open would not show: it takes no fourth of a tag.
-                var equal: usize = 0;
-                for (stack[0..depth]) |open| equal += @intFromBool(open.tag == tag);
-                if (equal >= 3) break :tokens false;
+                if (open_formatting >= 3) {
+                    var equal: usize = 0;
+                    for (stack[0..depth]) |open| equal += @intFromBool(open.tag == tag);
+                    if (equal >= 3) break :tokens false;
+                }
             }
             const first_attribute: u32 = @intCast(self.attributes.items.len);
-            at = name_end;
+            at = name.end;
             // Attributes, then ">" or "/>".
             while (true) {
                 const before = at;
@@ -427,14 +431,14 @@ pub const Parser = struct {
             const index: u32 = @intCast(self.nodes.items.len);
             if (!spec.is_void) {
                 if (depth == max_depth) break :tokens false;
-                stack[depth] = .{ .node = index, .tag = tag, .spec = spec };
+                stack[depth] = .{ .word = name.word, .node = index, .tag = tag, .spec = spec };
                 depth += 1;
                 if (is_a) open_a += 1;
+                if (spec.formatting) open_formatting += 1;
             }
             if (spec.frameset_not_ok) frameset_ok = false;
             try self.nodes.append(self.allocator, .{
                 .kind = .element,
-                .name = tag_name_intern.tree_tag_names[tag],
                 .tag = tag,
                 .first_attribute = first_attribute,
                 .attribute_count = @intCast(self.attributes.items.len - first_attribute),
@@ -484,23 +488,20 @@ pub const Parser = struct {
         return true;
     }
 
-    /// A tag name's id, ASCII-lowercased first (13.2.5.8).
-    fn lookup(raw: []const u8) ?TagId {
-        var lower: [16]u8 = undefined;
-        if (raw.len > lower.len) return null;
-        for (raw, 0..) |c, i| lower[i] = std.ascii.toLower(c);
-        const tag = tokenizer.tokenTagId(lower[0..raw.len]);
-        return if (tag == tag_name_intern.unknown_tag) null else tag;
-    }
-
     /// One attribute at `at`: its end, or null to reject.
     fn attribute(self: *Parser, comptime extent: Extent, input: []const u8, start: usize, first_attribute: u32) Allocator.Error!?usize {
         var at = start;
-        while (at < input.len and isNameByte(input[at])) at += 1;
+        // The classes of the name's bytes: an upper-case one is lowered in a copy.
+        var classes: u8 = 0;
+        while (at < input.len and name_bytes[input[at]] != 0) : (at += 1) classes |= name_bytes[input[at]];
         if (at == start) return null;
         const raw = input[start..at];
-        const name = self.lowered(raw) orelse return null;
-        if (std.mem.eql(u8, name, "is") or std.mem.eql(u8, name, "customelementregistry")) return null;
+        const name = if (classes & upper_name_byte == 0) raw else self.lowered(raw) orelse return null;
+        switch (name.len) {
+            "is".len => if (std.mem.eql(u8, name, "is")) return null,
+            "customelementregistry".len => if (std.mem.eql(u8, name, "customelementregistry")) return null,
+            else => {},
+        }
         for (self.attributes.items[first_attribute..]) |existing| {
             if (std.mem.eql(u8, existing.name, name)) return null;
         }
@@ -548,12 +549,8 @@ pub const Parser = struct {
         return at;
     }
 
-    /// `raw` ASCII-lowercased: itself when it has no upper-case letter, else a copy in `bytes`
-    /// (null: no room for it).
+    /// `raw` ASCII-lowercased, a copy in `bytes` (null: no room for it).
     fn lowered(self: *Parser, raw: []const u8) ?[]const u8 {
-        for (raw) |c| {
-            if (c >= 'A' and c <= 'Z') break;
-        } else return raw;
         const start = self.bytes.items.len;
         if (!self.copy(raw)) return null;
         for (self.bytes.items[start..]) |*c| c.* = std.ascii.toLower(c.*);
@@ -626,17 +623,73 @@ fn endsText(input: []const u8, at: usize) bool {
     };
 }
 
-/// The end of a tag name starting at `start`: [A-Za-z][A-Za-z0-9]*, followed by whitespace,
-/// "/" or ">" (anything else - a hyphen, a quote - rejects).
-fn nameEnd(input: []const u8, start: usize) ?usize {
-    if (start >= input.len or !std.ascii.isAlphabetic(input[start])) return null;
-    var at = start + 1;
-    while (at < input.len and std.ascii.isAlphanumeric(input[at])) at += 1;
-    if (at >= input.len) return null;
-    const c = input[at];
-    if (!(isWhitespace(c) or c == '/' or c == '>')) return null;
-    return at;
-}
+/// A tag name in the input: [A-Za-z][A-Za-z0-9]* up to whitespace, "/" or ">" (anything else -
+/// a hyphen, a quote - is no name here), ASCII-lowercased as the tag name state does (13.2.5.8).
+///
+/// A name of at most seven bytes is read as one little-endian word: the bytes from its end on
+/// masked off, every letter's 0x20 bit set. Two names are equal when their words are, and the
+/// word is what the tokenizer's table of short names is keyed by (tokenizer.tagIdOfWord): the
+/// technique of Gecko's nsHtml5ElementName::bufToHash and Blink's LookupHTMLTag, whose keys
+/// are a few of the name's characters, with all of them in the key.
+const TagName = struct {
+    /// Zero for a longer name.
+    word: u64,
+    /// The index after the name.
+    end: usize,
+
+    fn read(input: []const u8, start: usize) ?TagName {
+        if (start + 8 <= input.len) {
+            const word = std.mem.readInt(u64, input[start..][0..8], .little);
+            const ones: u64 = 0x0101_0101_0101_0101;
+            const high: u64 = 0x8080_8080_8080_8080;
+            // The high bit of each byte below "0" - whitespace, "/", every ASCII character
+            // under them - and of each ">". A borrow can set a wrong bit only above the first
+            // right one, which is the one read.
+            const below = (word -% ones * '0') & ~word & high;
+            const bracket = word ^ (ones * '>');
+            const stops = below | ((bracket -% ones) & ~bracket & high);
+            if (stops != 0) {
+                // Bits of the bytes before the first stop: a multiple of eight, 0 to 56.
+                const bits: u6 = @intCast(@ctz(stops) - 7);
+                if (bits == 0) return null;
+                const end = start + bits / 8;
+                if (!endsName(input[end])) return null;
+                // A byte that is neither a letter nor a digit gives a word no name has: with
+                // its 0x20 bit set, it is still none of them.
+                return .{ .word = (word | ones * 0x20) & ((@as(u64, 1) << bits) - 1), .end = end };
+            }
+        }
+        if (start >= input.len or !std.ascii.isAlphabetic(input[start])) return null;
+        var end = start + 1;
+        while (end < input.len and std.ascii.isAlphanumeric(input[end])) end += 1;
+        if (end >= input.len or !endsName(input[end])) return null;
+        return .{ .word = if (end - start < 8) wordOf(input[start..end]) else 0, .end = end };
+    }
+
+    /// The word of a name of at most seven bytes.
+    fn wordOf(name: []const u8) u64 {
+        var word: u64 = 0;
+        for (name, 0..) |c, i| word |= @as(u64, c | 0x20) << @intCast(8 * i);
+        return word;
+    }
+
+    fn endsName(c: u8) bool {
+        return isWhitespace(c) or c == '/' or c == '>';
+    }
+
+    /// The id of the name at `start`, or unknown_tag.
+    fn tagId(self: TagName, input: []const u8, start: usize) TagId {
+        if (self.word != 0) return tokenizer.tagIdOfWord(self.word);
+        const raw = input[start..self.end];
+        var lower: [16]u8 = undefined;
+        if (raw.len > lower.len) return tag_name_intern.unknown_tag;
+        for (raw, 0..) |c, i| lower[i] = std.ascii.toLower(c);
+        return tokenizer.tokenTagId(lower[0..raw.len]);
+    }
+};
+
+const table_word = TagName.wordOf("table");
+const tbody_word = TagName.wordOf("tbody");
 
 /// The first index at or after `start` whose byte ends a run of plain text: "<", "&", NUL or
 /// CR (or the input's end), sixteen bytes a step. A content run, whose input is the page's
@@ -693,6 +746,14 @@ fn isWhitespace(c: u8) bool {
     return c == ' ' or c == '\t' or c == '\n' or c == 0x0C;
 }
 
-fn isNameByte(c: u8) bool {
-    return std.ascii.isAlphanumeric(c) or c == '-' or c == '_' or c == ':' or c == '.';
-}
+/// An attribute name's bytes: zero for one the fast path does not take in a name.
+const name_bytes: [256]u8 = blk: {
+    @setEvalBranchQuota(10_000);
+    var table: [256]u8 = @splat(0);
+    for (&table, 0..) |*class, c| {
+        if (std.ascii.isAlphanumeric(c) or c == '-' or c == '_' or c == ':' or c == '.') class.* = 1;
+        if (std.ascii.isUpper(c)) class.* |= upper_name_byte;
+    }
+    break :blk table;
+};
+const upper_name_byte = 2;

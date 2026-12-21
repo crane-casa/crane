@@ -677,7 +677,7 @@ fn destroyBuilt(root: *dom.NodeBase) void {
 pub fn createScannedElement(document: *runtime.Instance, registry: dom.custom_elements.RegistrySelection, node: *const fast_fragment.Node, attributes: []const fast_fragment.Attribute, attribute_run: ?*dom.element_attributes.ParserRun) !*runtime.Instance {
     const element = try @import("custom_elements/creation.zig").createInternal(.{
         .document = document,
-        .local_name = node.name,
+        .local_name = node.name(),
         .namespace = "http://www.w3.org/1999/xhtml",
         .is_value = null,
         .synchronous = false,

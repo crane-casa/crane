@@ -1501,7 +1501,7 @@ pub const TreeBuilder = struct {
         var parent = current;
         for (self.run_open.items) |*element| {
             const node = &nodes[element.index];
-            element.node = try TreeNode.initElementWithId(self.nodeAllocator(), node.name, .html, node.tag);
+            element.node = try TreeNode.initElementWithId(self.nodeAllocator(), node.name(), .html, node.tag);
             parent.appendChild(element.node);
             for (self.runAttributes(node)) |attribute| try element.node.addAttribute(attribute.name, attribute.value, null);
             parent = element.node;
