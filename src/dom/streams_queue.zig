@@ -22,6 +22,12 @@ const std = @import("std");
 const invariant = @import("invariant");
 
 pub fn Fifo(comptime T: type) type {
+    return FifoCounting(T, true);
+}
+
+/// `Fifo`, saying whether it counts the items it moves (`moved`).
+fn FifoCounting(comptime T: type, comptime counts_moves: bool) type {
+    _ = counts_moves;
     return struct {
         const Self = @This();
 
@@ -144,6 +150,12 @@ test "n items queued then taken, or taken as they come, move O(n) items in all" 
     }
     try testing.expect(q.moved <= 2 * n);
     try testing.expectEqual(@as(usize, lead), q.len());
+}
+
+test "a release build's queue is no larger than the list it replaced" {
+    // Every reader holds two and every controller one, and a page's dead
+    // streams wait for the collector with theirs.
+    try testing.expectEqual(@sizeOf(std.ArrayList(u64)), @sizeOf(FifoCounting(u64, false)));
 }
 
 test "shrinking keeps the first items, and to none resets the head" {
