@@ -30,6 +30,7 @@ const std = @import("std");
 const invariant = @import("invariant");
 const engine = @import("engine");
 const runtime = @import("runtime");
+const builtin = @import("builtin");
 
 const ffi = @import("ffi.zig");
 const js_scope = @import("js_scope.zig");
@@ -123,7 +124,11 @@ const CallbackRealm = struct {
     /// back/forward cache keeps (`.inactive`) is the cached-realm lesson's,
     /// for its phase C.
     fn runnable(self: CallbackRealm) bool {
-        const realm = self.realm orelse return true;
+        return realmRunnable(self.realm orelse return true);
+    }
+
+    /// `runnable` for `realm` (`invokeDirect`'s refusal too).
+    fn realmRunnable(realm: Context) bool {
         if (protocol_realms.isDetached(realm)) return false;
         // Only a frame's realm stays attached after its document is
         // destroyed (its end is a task of its own); a top-level page's realm
@@ -1231,6 +1236,10 @@ pub fn invokeCallbackFunctionAs(
     allocator: std.mem.Allocator,
     deferred: *DeferredReport,
 ) Error!engine.Returned(R) {
+    // The callback by one call into V8, where it covers the call (lane evt657).
+    if (support.handleOf(callback.function.value)) |handle| {
+        if (invokeDirect(R, return_options.identifier, realm, handle, callback.context, null, this_arg, args, behavior, deferred)) |answer| return answer;
+    }
     const entered = try support.enter(realm);
     defer entered.leave();
 
@@ -1555,6 +1564,10 @@ pub fn callUserObjectOperationAs(
     allocator: std.mem.Allocator,
     deferred: *DeferredReport,
 ) Error!engine.Returned(R) {
+    // The callback by one call into V8, where it covers the call (lane evt657).
+    if (support.handleOf(callback.object.value)) |handle| {
+        if (invokeDirect(R, return_options.identifier, realm, handle, callback.context, operation, this_arg, args, behavior, deferred)) |answer| return answer;
+    }
     const entered = try support.enter(realm);
     defer entered.leave();
 
@@ -1586,6 +1599,10 @@ pub fn callUserObjectOperationAs(
         allocator: std.mem.Allocator,
         callback_realm: *const CallbackRealm,
         got: ?*ffi.Value = null,
+        /// O, held by the call: the Get below runs script, which may let go
+        /// of the handle the caller lent (engine protocol: the callback is
+        /// read before any script runs and never after; lane evt657).
+        held_object: ?*ffi.Value = null,
         result: Error!Converted(R) = error.OperationFailed,
 
         pub fn run(self: *@This()) void {
@@ -1598,6 +1615,8 @@ pub fn callUserObjectOperationAs(
             var this_value = self.receiver;
             // 10. If IsCallable(O) is false, get O[opName].
             if (!ffi.v8_Value_IsFunction(self.object)) {
+                self.held_object = ffi.v8_Global_Clone(self.object) orelse return error.OperationFailed;
+                self.object = self.held_object.?;
                 var threw = false;
                 var site: ?*ffi.V8ErrorInfo = null;
                 const get_result = ffi.v8_Object_GetCatchingWithSite(self.context, self.object, self.operation.ptr, @intCast(self.operation.len), &threw, &site);
@@ -1642,6 +1661,7 @@ pub fn callUserObjectOperationAs(
         .callback_realm = &callback_realm,
     };
     defer if (body.got) |got| ffi.v8_Global_Dispose(got);
+    defer if (body.held_object) |held| ffi.v8_Global_Dispose(held);
 
     // 8 & 15.1. Prepare to run a callback / clean up after running a callback.
     withCallbackContext(entered.isolate, callback.context, &body);
@@ -1763,4 +1783,209 @@ fn tagWithCurrentRealm(isolate: *ffi.Isolate, value: JSValue) void {
     defer ffi.v8_Context_Dispose(current);
     const key = context_manager.keyOf(current) orelse return;
     ffi.v8_Global_TagRealm(handle, key);
+}
+
+// ============================================================================
+// Lane evt657 (GitHub #665, #657): a callback invoked by one call into V8
+// ============================================================================
+
+/// `invokeDirect`'s answer: the invocation's, or null - the generic path
+/// runs it, nothing of it done yet.
+fn DirectAnswer(comptime R: type) type {
+    return ?(Error!engine.Returned(R));
+}
+
+/// Whether a typed argument tuple converts with no realm entered: platform
+/// objects only (each its wrapper in its own relevant realm,
+/// `support.relevantWrapper`, which enters that realm itself), and sequences
+/// of them (a new Array of the callback's realm, made in it:
+/// `sequenceOfPlatformObjects`) - an event, an observer's records and the
+/// observer, nothing at all. Anything else (a string, a number, `any`) the
+/// generic path converts in the entered callback realm.
+fn directArgs(comptime Args: type) bool {
+    if (Args == []const JSValue) return false;
+    const info = @typeInfo(Args);
+    if (info != .@"struct") return false;
+    inline for (info.@"struct".field_types) |T| {
+        if (T != *runtime.Instance and T != ?*runtime.Instance and T != []const *runtime.Instance) return false;
+    }
+    return true;
+}
+
+/// The clean up `v8_Callback_Call` runs after the Get of the operation and
+/// after the call: `cleanUpAfterCallbackCall` in the callback's realm, as the
+/// generic path's callRaw and Get run it.
+const DirectCleanUp = struct {
+    isolate: *ffi.Isolate,
+    context: *ffi.Context,
+
+    fn run(data: ?*anyopaque) callconv(.c) void {
+        const self: *DirectCleanUp = @ptrCast(@alignCast(data.?));
+        cleanUpAfterCallbackCall(self.isolate, self.context);
+    }
+};
+
+/// What `v8_Callback_Call` hands Long Animation Frames 4.1 for a function the
+/// Get of the operation returned (the callable case records before the call).
+const DirectRecord = struct {
+    clean_up: DirectCleanUp,
+    isolate: *ffi.Isolate,
+    realm: Context,
+    identifier: []const u8,
+
+    fn record(data: ?*anyopaque, function: *ffi.Value) callconv(.c) void {
+        const clean_up: *DirectCleanUp = @ptrCast(@alignCast(data.?));
+        const self: *DirectRecord = @fieldParentPtr("clean_up", clean_up);
+        protocol_agents.recordTimingInfoForUserCallback(self.isolate, self.realm, self.identifier, function);
+    }
+};
+
+/// WebIDL "call a user object's operation" (3.11, `op` its name) or "invoke
+/// a callback function" (3.12, `op` null) with an `undefined` return, by one
+/// call into V8 (v8_Callback_Call): steps 7-12 on locals of one C++ frame,
+/// where the generic path entered the caller's realm, entered the callback's
+/// twice over (its creation context, once to enter it and once to name its
+/// realm), made a Global for each context and for the call's result, and
+/// built the arguments in a std::vector - about 8,300 instructions an event
+/// listener call, linux-2, main 081f928ea (Blink's generated invoker works
+/// on locals: bindings/core/v8/callback_invoke_helper.cc).
+///
+/// Every step stays, in its order: the callback read once, before any
+/// script runs (its realm's id, then the call's own local - so the caller
+/// may lend it borrowed from a list that script can change: engine
+/// protocol's callUserObjectOperationAs); its realm refused when killed or
+/// not fully active (`refusalOf`); the receiver and arguments converted
+/// (platform objects: `directArgs`); Long Animation Frames' user callback
+/// recorded just before the call; the stored callback context the backup
+/// incumbent; the Get of the operation for an object that is not callable,
+/// its TypeError; clean up after running script after the Get and after the
+/// call, in the callback's realm (`DirectCleanUp`); the report kept for after
+/// the invocation (`deferred`).
+///
+/// Null - the generic path runs everything - for what it does not cover: a
+/// return to convert, an argument that is no platform object, a `this` that
+/// is neither undefined nor a platform object, another thread, a realm the
+/// context manager does not host, a Browser that made an isolated world
+/// (whose conversions read the converting world from the entered context),
+/// an agent with a stale cached `document` (realm_entry.enter points it
+/// again before script runs), a callback that is not callable for 3.12
+/// (step 4's undefined is the generic path's).
+fn invokeDirect(
+    comptime R: type,
+    comptime identifier: []const u8,
+    realm: Context,
+    callable: *ffi.Value,
+    callback_context: ?Context,
+    op: ?[]const u8,
+    this_arg: engine.CallbackThis,
+    args: anytype,
+    behavior: engine.ExceptionBehavior,
+    deferred: *DeferredReport,
+) DirectAnswer(R) {
+    if (comptime R != void or !directArgs(@TypeOf(args))) return null;
+    const this_instance: ?*runtime.Instance = switch (this_arg) {
+        .undefined => null,
+        .value => |v| switch (v) {
+            .instance => |instance| instance,
+            else => return null,
+        },
+        .global_this => return null,
+    };
+    const isolate = realm_entry.agentOf(realm) orelse return null;
+    const record = protocol_agents.fastRecordOf(isolate) orelse return null;
+    if (record.stale_document_caches != 0) return null;
+    const caller_context: *ffi.Context = @ptrCast(@alignCast(realm.engine_ctx orelse return null));
+    // 3-5. The callback's object, and its associated realm.
+    var is_function = false;
+    const id = ffi.v8_Callback_RealmId(isolate, callable, &is_function);
+    if (id == 0) return null;
+    if (op == null and !is_function) return null;
+    const callback_realm = context_manager.getByKey(id) orelse return null;
+    const context: *ffi.Context = @ptrCast(@alignCast(callback_realm.engine_ctx orelse return null));
+    if (protocol_worlds.realmMayHaveWorlds(callback_realm) or protocol_worlds.realmMayHaveWorlds(realm)) return null;
+    if (this_instance) |instance| if (protocol_worlds.realmMayHaveWorlds(instance.ctx)) return null;
+    // Nothing is called, thrown or reported for a refused callback.
+    if (refusalOf(isolate, callback_realm)) |refused| return refused;
+    if (comptime R == void and directArgs(@TypeOf(args))) {
+        return invokeDirectIn(R, identifier, isolate, record, caller_context, callable, is_function, callback_realm, context, callback_context, op, this_instance, args, behavior, deferred);
+    } else unreachable;
+}
+
+fn invokeDirectIn(
+    comptime R: type,
+    comptime identifier: []const u8,
+    isolate: *ffi.Isolate,
+    record: *protocol_agents.AgentRecord,
+    caller_context: *ffi.Context,
+    callable: *ffi.Value,
+    is_function: bool,
+    callback_realm: Context,
+    context: *ffi.Context,
+    callback_context: ?Context,
+    op: ?[]const u8,
+    this_instance: ?*runtime.Instance,
+    args: anytype,
+    behavior: engine.ExceptionBehavior,
+    deferred: *DeferredReport,
+) Error!engine.Returned(R) {
+    // `this`: a platform object's wrapper, from the call roots when a recent
+    // hand-off kept it (Receiver.of's).
+    var receiver: Receiver = .{};
+    if (this_instance) |instance| {
+        if (dom_algorithm.handedOffHandle(isolate, instance)) |kept| {
+            receiver = .{ .value = kept };
+        } else {
+            const held = try support.relevantWrapper(isolate, instance);
+            receiver = .{ .value = held, .made = held, .handed = instance, .isolate = isolate };
+        }
+    }
+    defer receiver.release();
+    // 11 (3.11) / 10 (3.12). The arguments: platform objects.
+    var js_args: Arguments = .{};
+    defer js_args.release();
+    try js_args.convertTuple(isolate, context, args);
+    var recording: DirectRecord = .{
+        .clean_up = .{ .isolate = isolate, .context = context },
+        .isolate = isolate,
+        .realm = callback_realm,
+        .identifier = identifier,
+    };
+    // Long Animation Frames 4.1, just before the call: a callable callback
+    // here (nothing fails between this and the call, whose clean up finishes
+    // what it opens - [ruling geo2-24]); a function the Get returned, by
+    // v8_Callback_Call once it has it.
+    if (is_function) protocol_agents.recordTimingInfoForUserCallback(isolate, callback_realm, identifier, callable);
+    const operation = op orelse "";
+    const argv = js_args.slice();
+    var call: ffi.CallbackCall = .{
+        .isolate = isolate,
+        .callable = callable,
+        .incumbent = if (callback_context) |c| (if (c.engine_ctx) |engine_ctx| @ptrCast(@alignCast(engine_ctx)) else null) else null,
+        .receiver = receiver.value,
+        .argv = argv.ptr,
+        .argc = @intCast(argv.len),
+        .op_len = @intCast(operation.len),
+        .op = operation.ptr,
+        .data = &recording.clean_up,
+        .record_function = if (record.hooks.recordTimingInfoForUserCallback != null) &DirectRecord.record else null,
+        .clean_up = &DirectCleanUp.run,
+    };
+    if (builtin.mode == .debug) record.read_path_counts.callback_one_call_invokes += 1;
+    ffi.v8_Callback_Call(&call);
+    switch (call.status) {
+        0 => {
+            if (call.value) |value| ffi.v8_Global_Dispose(value);
+            return .{ .normal = .{ .value = {}, .js = .{ .value = JSValue.jsUndefined } } };
+        },
+        1 => return finishTyped(R, .{ .thrown = .{ .value = call.value.?, .site = call.site } }, caller_context, callback_realm, behavior, deferred),
+        2 => return terminated(),
+        else => return error.OperationFailed,
+    }
+}
+
+/// `CallbackRealm.refusal` for a realm named by id (`invokeDirect`).
+fn refusalOf(isolate: *ffi.Isolate, realm: Context) ?Error {
+    if (protocol_agents.memoryLimitExceeded(isolate)) return error.ScriptAborted;
+    if (!CallbackRealm.realmRunnable(realm)) return error.OperationFailed;
+    return null;
 }

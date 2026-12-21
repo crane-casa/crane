@@ -4443,6 +4443,38 @@ pub extern fn v8_Value_ToObject(context: *Context, value: *Value) ?*Value;
 /// value that is not an Error carries no position of its own.
 pub extern fn v8_Function_CallCatchingWithSite(context: *Context, function: *Value, recv: ?*Value, argc: c_int, argv: ?[*]const *Value, threw: *bool, site: *?*V8ErrorInfo) ?*Value;
 
+// ---- lane evt657 (GitHub #665, #657): a callback invoked by one call into V8 ----
+/// The Crane id of the context `value` (a callback's object) was created in,
+/// with no handle made; 0 for an empty handle, no object, or no creation
+/// context. `is_function`: whether it is callable. `isolate` must be current.
+pub extern fn v8_Callback_RealmId(isolate: *Isolate, value: *Value, is_function: *bool) usize;
+/// The Crane id of `value`'s function realm (GetFunctionRealm through bound
+/// functions and proxies), with no handle made; 0 for none, `revoked_proxy`
+/// for a revoked proxy on the way. `isolate` must be current.
+pub extern fn v8_Value_FunctionRealmId(isolate: *Isolate, value: *Value, revoked_proxy: *bool) usize;
+/// v8_wrapper.cpp's CraneCallbackCall: the same fields, in its order.
+pub const CallbackCall = extern struct {
+    isolate: *Isolate,
+    callable: *Value,
+    incumbent: ?*Context = null,
+    receiver: ?*Value = null,
+    argv: [*]const *Value,
+    argc: i32 = 0,
+    op_len: i32 = 0,
+    op: [*]const u8 = "",
+    data: ?*anyopaque = null,
+    record_function: ?*const fn (?*anyopaque, *Value) callconv(.c) void = null,
+    clean_up: ?*const fn (?*anyopaque) callconv(.c) void = null,
+    want_result: i32 = 0,
+    status: i32 = -1,
+    value: ?*Value = null,
+    site: ?*V8ErrorInfo = null,
+};
+/// WebIDL 3.11 / 3.12 steps 7-12 in one call (v8_wrapper.cpp): the callback's
+/// realm entered, `incumbent` the backup incumbent, Get of `op` for an object
+/// that is not callable, Call - `clean_up` after the Get and after the call.
+pub extern fn v8_Callback_Call(call: *CallbackCall) void;
+
 pub extern fn v8_RunCatchingWithSite(
     isolate: *Isolate,
     context: *Context,

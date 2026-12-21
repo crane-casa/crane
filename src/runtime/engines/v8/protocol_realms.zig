@@ -1503,6 +1503,13 @@ pub fn functionRealm(value: JSValue) ?Context {
         .instance => |instance| return instance.ctx,
         else => return null,
     };
+    // The realm by its context's id, with no handle made (lane evt657,
+    // GitHub #665): an event listener's realm is asked on every call.
+    if (ffi.v8_Isolate_GetCurrent()) |isolate| {
+        var revoked_proxy = false;
+        const id = ffi.v8_Value_FunctionRealmId(isolate, handle, &revoked_proxy);
+        return if (id == 0) null else context_manager.getByKey(id);
+    }
     var revoked = false;
     return realmOfOwnedContext(ffi.v8_Value_GetFunctionRealm(handle, &revoked));
 }
