@@ -58,9 +58,15 @@ pub fn installHooks() void {
     }
     // Hiding, when browsing-context connected: an HTML element's in the
     // post-connection steps, an SVG or MathML element's in the insertion
-    // steps (`nonceConnectionSteps`).
-    dom.node_steps.registerPostConnection(.{ .run = &nonceConnectionSteps, .filter = .{ .elements = true, .connected = true, .rare_data = true }, .phase = .after_kind });
-    dom.node_steps.registerInsertion(.{ .run = &nonceInsertionSteps, .filter = .{ .elements = true, .connected = true }, .phase = .after_kind });
+    // steps (`nonceConnectionSteps`). BEFORE the element's own steps: a
+    // script element's own steps prepare and run it - the HTML script's
+    // post-connection steps, the SVG script's insertion steps - and the
+    // script sees its nonce attribute already hidden, as it did when the
+    // global callback lists ran nonce hiding first (crane/cn-nonce-hidden-
+    // during-script.html; lane ins653's round-1 A/B caught these running
+    // after the script's steps).
+    dom.node_steps.registerPostConnection(.{ .run = &nonceConnectionSteps, .filter = .{ .elements = true, .connected = true, .rare_data = true }, .phase = .before_kind });
+    dom.node_steps.registerInsertion(.{ .run = &nonceInsertionSteps, .filter = .{ .elements = true, .connected = true }, .phase = .before_kind });
     dom.node_steps.registerCloning(.{ .run = &nonceCloningSteps, .filter = .{ .elements = true }, .phase = .after_kind });
     // The parser's html/body attribute merge (dom.nonce_hiding).
     dom.nonce_hiding.install(.{ .hide = &hideMergedNonce, .has_nonce = &hasNonceValue });

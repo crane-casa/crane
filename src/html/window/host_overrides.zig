@@ -101,6 +101,22 @@ pub const NetworkConditions = @import("fetch").algorithms.http_fetch.NetworkCond
 pub const NetworkRule = @import("fetch").algorithms.http_fetch.NetworkRule;
 
 pub const HostOverrides = struct {
+    /// Moves on every write of what the tab's media queries read here - the
+    /// emulated media, the emulated screen and the emulated forced colors
+    /// theme - the clear when the emulating session goes included
+    /// (`clearOwnedBy` calls the setters): an input of the layout revision
+    /// of every document of the tab (dom.layout_source; GitHub #585), as the
+    /// window's size is. The style engine pulls these values on each style
+    /// read; a geometry read with no style read between pulled none, and
+    /// kept the layout from before the change. Written and read on the
+    /// Browser's window agent thread, which every write of the tab's
+    /// overrides is made on.
+    layout_revision: u32 = 0,
+    /// Its Browser's `Navigables.layout_inputs`, which every move of
+    /// `layout_revision` moves too (GitHub #585): set when its browsing
+    /// context is made on the Browser's list, null for overrides made alone
+    /// (a unit test's). The Browser's list outlives its contexts.
+    layout_inputs: ?*u64 = null,
     media: ?Media = null,
     media_owner: Owner = 0,
     /// navigator.maxTouchPoints (Pointer Events 3).
@@ -198,7 +214,14 @@ pub const HostOverrides = struct {
         self.extra_headers_owner = 0;
     }
 
+    /// A write of what media queries read here (`layout_revision`).
+    fn layoutInputMoved(self: *HostOverrides) void {
+        self.layout_revision +%= 1;
+        if (self.layout_inputs) |inputs| inputs.* +%= 1;
+    }
+
     pub fn setMedia(self: *HostOverrides, owner: Owner, media: ?Media) void {
+        self.layoutInputMoved();
         self.media = media;
         self.media_owner = if (media != null) owner else 0;
     }
@@ -209,6 +232,7 @@ pub const HostOverrides = struct {
     }
 
     pub fn setScreen(self: *HostOverrides, owner: Owner, screen: ?Screen) void {
+        self.layoutInputMoved();
         self.screen = screen;
         self.screen_owner = if (screen != null) owner else 0;
     }
@@ -338,6 +362,7 @@ pub const HostOverrides = struct {
     /// a rendering opportunity, whose media queries step re-evaluates.
     pub fn setEmulatedForcedColorsTheme(self: *HostOverrides, owner: Owner, theme: ForcedColorsModeAutomationTheme) void {
         // Step 3.1.
+        self.layoutInputMoved();
         self.emulated_forced_colors_theme = theme;
         self.emulated_forced_colors_theme_owner = if (theme != .none) owner else 0;
     }
