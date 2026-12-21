@@ -12,8 +12,9 @@
 //! drawn (docs/lessons/testing-a-fast-reject-that-only-skips-work-needs-a-
 //! test-that-it-engaged.md); the next two pin what the edges are for, after
 //! 100 reads: each child keeps its identity across a collection (its owner
-//! keeps it), and a child script keeps alone keeps its owner. The last pins
-//! the keys the isolate keeps made for a realm: they go with the realm.
+//! keeps it), and a child script keeps alone keeps its owner. The next pins
+//! the keys the isolate keeps made: one pair per attribute, whatever realms
+//! read it (GitHub #673).
 //!
 //! Real V8, a real agent and Window realms of it, as
 //! tests/v8/bind1_imagedata_get_data_leak_test.zig.
@@ -197,7 +198,7 @@ test "after 100 reads a [SameObject] child script keeps alone keeps its owner" {
     try page.expect("kept.owners[0].deref().abort(); kept.list.add('x'); [kept.signal.aborted, kept.owners[1].deref().className].join()", "true,x");
 }
 
-test "the [SameObject] keys a realm's reads made are kept while the realm lives and go with it" {
+test "the [SameObject] keys are made once per attribute for the isolate: another realm's reads and a realm's end change none" {
     const page = try Page.open();
     defer page.close();
     const before = page.keyCount();
@@ -209,51 +210,24 @@ test "the [SameObject] keys a realm's reads made are kept while the realm lives 
         \\  const el = doc.createElement('div'); void el.classList; void el.style; void new AbortController().signal; return 'ok'; })()
     ;
     try Page.expectIn(second, reads, "ok");
-    const kept = page.keyCount();
-    std.debug.print("keys kept for the second realm's three attributes: {d}\n", .{kept - before});
-    try testing.expect(kept > before);
-    // The same attributes read again in that realm make no new key.
+    const made = page.keyCount();
+    std.debug.print("keys made for the attributes the second realm read: {d}\n", .{made - before});
+    try testing.expect(made > before);
+    // The same attributes read again, in that realm or in another, make no
+    // key: the keys are the attribute's, not the realm's (GitHub #673; V8's
+    // registry keeps every ForApi private for the isolate's life).
     try Page.expectIn(second, reads, "ok");
-    try testing.expectEqual(kept, page.keyCount());
-    // The first realm's own reads are its own keys.
+    try testing.expectEqual(made, page.keyCount());
     try page.expect(reads, "ok");
-    try testing.expect(page.keyCount() > kept);
-    const with_first = page.keyCount();
+    try testing.expectEqual(made, page.keyCount());
+    // And a realm's end takes none: nothing of a realm is in them.
     protocol.destroyWindowRealm(second, .global_detached);
     second_ended = true;
-    try testing.expectEqual(with_first - (kept - before), page.keyCount());
-}
-
-test "past the kept keys' cap a realm's reads make their keys each time and still draw each edge once" {
-    const page = try Page.open();
-    defer page.close();
-    try page.expect(make_doc, "ok");
-    // Room for one more pair than the realm has kept (make_doc read
-    // `implementation`, a [SameObject] attribute of Document).
-    const cap = page.keyCount() + 1;
-    ffi.v8_Isolate_SetSameObjectKeysCap(page.isolate(), cap);
-    try page.expect("void new AbortController().signal; 'ok'", "ok");
-    std.debug.print("keys kept: {d} after the document, {d} after a signal read (cap {d})\n", .{ cap - 1, page.keyCount(), cap });
-    try testing.expectEqual(cap, page.keyCount());
-    // Two pairs past the cap: no key kept, each read makes its keys - the
-    // path every read took before the keys were kept - and each edge is
-    // still drawn once, and kept.
-    const before = page.edgeWrites();
-    try page.expect(
-        \\globalThis.t = Symbol.for('gebn1');
-        \\globalThis.el = doc.createElement('div');
-        \\for (let k = 0; k < 100; k++) { void el.classList; void el.style; }
-        \\el.classList[t] = 1; el.style[t] = 2;
-        \\'ok'
-    , "ok");
-    try testing.expectEqual(cap, page.keyCount());
-    try testing.expectEqual(@as(u64, 4), page.edgeWrites() - before);
-    try page.collect();
-    try page.expect("[el.classList[t], el.style[t], el.classList === el.classList, el.style === el.style].join()", "1,2,true,true");
+    try testing.expectEqual(made, page.keyCount());
 }
 
 /// The Crane id of `realm`'s context (v8_Context_GetRawAddress: what the
-/// realm map and the kept [SameObject] keys are keyed by).
+/// realm map is keyed by).
 fn realmId(realm: runtime.Context, agent: *protocol.Agent) !usize {
     const Read = struct {
         isolate: *ffi.Isolate,
@@ -272,7 +246,7 @@ fn realmId(realm: runtime.Context, agent: *protocol.Agent) !usize {
     return read.id;
 }
 
-test "a realm made after another ended has a new, larger id: no key kept for one realm is ever another's" {
+test "a realm made after another ended has a new, larger id: nothing kept under one realm's id is ever another's" {
     const page = try Page.open();
     defer page.close();
     const page_id = try realmId(page.realm, page.agent);
@@ -284,9 +258,10 @@ test "a realm made after another ended has a new, larger id: no key kept for one
     defer protocol.destroyWindowRealm(second, .global_detached);
     const second_id = try realmId(second, page.agent);
     // Ids are drawn from one counter for the whole process, in order, and
-    // never given back (CraneContextIdOf): a key kept for a realm - one
-    // whose end never reached removeContextByKey included - can match no
-    // realm made after it.
+    // never given back (CraneContextIdOf): what is kept under a realm's id -
+    // the realm map's entry, a cross-origin function's name in the realm's
+    // cache - can match no realm made after it. (The [SameObject] keys were
+    // per realm id until GitHub #673; they are per attribute now.)
     try testing.expect(first_id > page_id);
     try testing.expect(second_id > first_id);
 }
