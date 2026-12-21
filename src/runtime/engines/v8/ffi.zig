@@ -124,6 +124,14 @@ pub const ArgumentRead = extern struct {
 pub extern fn v8_ArgumentRead_Size() usize;
 
 /// FunctionCallbackInfo - Encapsulates information about a function call from JavaScript
+/// What v8_FunctionCallbackInfo_LeanNodeReceiver reads besides the receiver
+/// (v8_wrapper.cpp CraneLeanReceiver): the callback's isolate and the
+/// embedder data in the slot it was asked for.
+pub const LeanReceiver = extern struct {
+    isolate: *Isolate,
+    storage: ?*anyopaque,
+};
+
 pub const FunctionCallbackInfo = opaque {
     /// Get the V8 isolate for this callback
     pub extern fn v8_FunctionCallbackInfo_GetIsolate(self: *const FunctionCallbackInfo) *Isolate;
@@ -149,6 +157,15 @@ pub const FunctionCallbackInfo = opaque {
     /// null for a receiver that is no node wrapper or one severed. Makes no
     /// handle.
     pub extern fn v8_FunctionCallbackInfo_ThisNodeSlot(self: *const FunctionCallbackInfo) ?*anyopaque;
+
+    /// The lean member path's one adapter call (lane lean1, GitHub #621):
+    /// the callback's isolate and its embedder data in `data_slot` (the
+    /// adapter's IsolateTemplates) into `out`, and the receiver's node
+    /// wrapper slot when `this` is a node's own API wrapper; null for any
+    /// other receiver - a legacy platform object's proxy, an isolated
+    /// world's wrapper, a plain object, a severed anchor - which the generic
+    /// callback reads instead. Makes no handle.
+    pub extern fn v8_FunctionCallbackInfo_LeanNodeReceiver(self: *const FunctionCallbackInfo, data_slot: c_int, out: *LeanReceiver) ?*anyopaque;
 
     /// Window's window, self and frames on the getter's own global: when
     /// `this` is the current context's global, it is set as the return value
@@ -4186,8 +4203,15 @@ pub extern fn v8_Object_SetPrivateRef(holder: *Object, key: [*]const u8, key_len
 /// Tie a [SameObject] child to its owner in the current realm, both ways
 /// (binding_plumbing.recordSameObjectEdge): `owner`'s private edge to
 /// `child` under the attribute `prop`, and the child's edge back to `owner`
-/// when it is an object. Neither handle is taken over.
-pub extern fn v8_Object_LinkSameObject(isolate: *Isolate, owner: *Object, prop: [*]const u8, prop_len: usize, child: *Value) void;
+/// when it is an object; then a child with a platform anchor remembers
+/// `owner_instance`, the owner's platform object (lane lean1). Neither handle
+/// is taken over.
+pub extern fn v8_Object_LinkSameObject(isolate: *Isolate, owner: *Object, owner_instance: *const anyopaque, prop: [*]const u8, prop_len: usize, child: *Value) void;
+/// Whether `child`'s wrapper - a [SameObject] attribute's value - is tied to
+/// `owner_instance` already (v8_Object_LinkSameObject remembered it on the
+/// child's platform anchor); false for a node's wrapper, a primitive, or a
+/// wrapper linked to another owner last. Inside an API callback only.
+pub extern fn v8_Value_SameObjectLinkedTo(isolate: *Isolate, child: *Value, owner_instance: *const anyopaque) bool;
 /// The [SameObject] edges v8_Object_LinkSameObject has drawn in `isolate`,
 /// each direction one. For tests.
 pub extern fn v8_Isolate_GetSameObjectEdgeWrites(isolate: *Isolate) u64;
