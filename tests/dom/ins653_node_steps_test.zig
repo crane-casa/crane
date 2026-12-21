@@ -422,6 +422,97 @@ test "a removal from a document that never used its top layer or designated an e
     try testing.expectEqual(@as(usize, 1), node_steps.genericSteps(.children_changed, node, true, false));
 }
 
+test "an inserted element with no content attribute calls no generic insertion step, and one with an attribute the steps that read them" {
+    // Red before D14: nonce hiding and the internal resource links ran for every connected element,
+    // and two more steps (autofocus, the style resources) for every node, through lists with no
+    // filter (lane ins653 D14).
+    var page: Page = undefined;
+    try page.open(testing.allocator);
+    defer page.close();
+    const base = dom.instance_bridge.getNodeBase;
+    const bare = try page.element("div");
+    try testing.expectEqual(@as(usize, 0), node_steps.genericSteps(.insertion, base(bare).?, true, true));
+    const text = try page.text("t");
+    try testing.expectEqual(@as(usize, 0), node_steps.genericSteps(.insertion, base(text).?, true, true));
+
+    // With an attribute: autofocus, the style resources and the internal resource links.
+    const named = try page.element("div");
+    try interfaces.Element.call_setAttribute(named, str("id"), str("a"));
+    try testing.expectEqual(@as(usize, 3), node_steps.genericSteps(.insertion, base(named).?, true, true));
+    // Detached, none of them can act.
+    try testing.expectEqual(@as(usize, 0), node_steps.genericSteps(.insertion, base(named).?, false, true));
+
+    // A nonce lives in the element's rare data: hidden at insertion for an SVG or MathML element,
+    // whose step waits for that.
+    const guarded = try page.element("div");
+    try interfaces.Element.call_setAttribute(guarded, str("nonce"), str("abc"));
+    try testing.expect(base(guarded).?.rare.block != null);
+    try testing.expectEqual(@as(usize, 4), node_steps.genericSteps(.insertion, base(guarded).?, true, true));
+}
+
+test "a step for elements with a content attribute runs for no other node" {
+    var page: Page = undefined;
+    try page.open(testing.allocator);
+    defer page.close();
+    const registries = dom.mutation.overrideRegistriesForTest();
+    defer registries.restore();
+    const no_audit = node_steps.overrideAuditForTest(false);
+    defer no_audit.restore();
+    node_steps.registerInsertion(.{ .run = &Count.connectedInsertion, .filter = .{ .elements = true, .connected = true, .attributes = true } });
+
+    Count.reset();
+    const div = try page.add(page.html, "div");
+    _ = try interfaces.Node.call_appendChild(div, try page.text("t"));
+    try testing.expectEqual(@as(usize, 0), Count.connected_insertion);
+
+    const span = try page.element("span");
+    try interfaces.Element.call_setAttribute(span, str("title"), str("x"));
+    _ = try interfaces.Node.call_appendChild(div, span);
+    try testing.expectEqual(@as(usize, 1), Count.connected_insertion);
+
+    // Its last attribute gone, an element may still be asked (its list may stay): never missed.
+    _ = try interfaces.Node.call_removeChild(div, span);
+    try interfaces.Element.call_setAttribute(span, str("lang"), str("en"));
+    _ = try interfaces.Node.call_appendChild(div, span);
+    try testing.expectEqual(@as(usize, 2), Count.connected_insertion);
+}
+
+/// Steps that give an element its first attribute during its own insertion.
+const Late = struct {
+    fn name(node: *NodeBase) bool {
+        const element = node.registeredInstance() orelse return false;
+        if (dom.element_data.of(element).?.getAttributeCount() != 0) return false;
+        dom.element_attributes.set(element, "data-late", "", .{}) catch return false;
+        return true;
+    }
+};
+
+test "an attribute an earlier step of the same insertion added lets the steps after it run" {
+    const filter: node_steps.Filter = .{ .elements = true, .connected = true };
+    var for_attributes = filter;
+    for_attributes.attributes = true;
+    // The step that adds the attribute runs in the phase before the one that reads it, then in the
+    // same phase.
+    for ([_]node_steps.Phase{ .before_kind, .after_kind }) |phase| {
+        var page: Page = undefined;
+        try page.open(testing.allocator);
+        defer page.close();
+        const registries = dom.mutation.overrideRegistriesForTest();
+        defer registries.restore();
+        const no_audit = node_steps.overrideAuditForTest(false);
+        defer no_audit.restore();
+        node_steps.registerInsertion(.{ .run = &Late.name, .filter = filter, .phase = phase });
+        node_steps.registerInsertion(.{ .run = &Count.connectedInsertion, .filter = for_attributes, .phase = .after_kind });
+        Count.reset();
+        _ = try page.add(page.html, "div");
+        try testing.expectEqual(@as(usize, 1), Count.connected_insertion);
+        // Detached, neither runs.
+        const div = try page.element("div");
+        _ = try page.add(div, "p");
+        try testing.expectEqual(@as(usize, 1), Count.connected_insertion);
+    }
+}
+
 test "a step registered after others have dispatched runs from the next dispatch on: each registration enters its phase's table" {
     // The table of a phase is rebuilt by each registration, in the same write - which the hook
     // slot allows only during the process start or into a test's override (src/process/hook.zig

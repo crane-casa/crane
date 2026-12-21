@@ -191,6 +191,9 @@ pub const Filter = struct {
     subtree_root: bool = false,
     /// Only a node with rare data (where a nonce slot lives).
     rare_data: bool = false,
+    /// Only an element that has a content attribute: a step that reads its attributes (autofocus,
+    /// style and presentation attributes, an id or a name) has nothing to read of any other.
+    attributes: bool = false,
     /// Only a node of this node type (for children changed, the parent): DOCUMENT_NODE, the one a
     /// filter names - a Document is any node of that type, whatever its interface.
     node_type: ?u8 = null,
