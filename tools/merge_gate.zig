@@ -8467,6 +8467,10 @@ test "ruled files: new exemptions, raised caps and new differences are found; lo
 /// output (missing: git failed).
 const FakeGit = struct {
     answers: std.StringHashMapUnmanaged([]const u8) = .empty,
+    /// The processes the real git would have started: every question asked,
+    /// and how often each (GitHub #733).
+    started: u32 = 0,
+    asked: std.StringHashMapUnmanaged(u32) = .empty,
 
     fn git(self: *FakeGit) Git {
         return .{ .ctx = self, .runFn = runImpl };
@@ -8477,6 +8481,9 @@ const FakeGit = struct {
     fn runImpl(ctx: *anyopaque, arena: Allocator, argv: []const []const u8) anyerror!?[]const u8 {
         const self: *FakeGit = @ptrCast(@alignCast(ctx));
         const key = try mem.join(arena, " ", argv);
+        self.started += 1;
+        const gop = try self.asked.getOrPutValue(arena, key, 0);
+        gop.value_ptr.* += 1;
         return self.answers.get(key);
     }
 };
@@ -9956,6 +9963,70 @@ test "the check: a test run must hold every suite the newest reference run held 
     const r5 = try check(ar, g.git(), opts, ev5, held_text, .{ .hot = "src/dom/**\twhy\n" });
     try testing.expectEqual(@as(u32, 0), r5.problems);
     try testing.expect(reportHas(&r5, "NOTE per-suite floor", "no reference"));
+}
+
+/// `n` commits of main before sha_m, oldest first, each an ancestor of it
+/// (`floorRepo`), as `git log --format='%H %ct %P'` lists them after sha_b,
+/// sha_a, sha_n and sha_m: the lane's history is sha_a on sha_m, then sha_b
+/// merging sha_n.
+fn floorHistory(ar: Allocator, g: *FakeGit, n: usize) ![]const []const u8 {
+    try floorRepo(ar, g);
+    try g.put(ar, "rev-parse --verify --quiet main^{commit}", sha_n);
+    try g.put(ar, "merge-base " ++ sha_b ++ " " ++ sha_n, sha_n);
+    try g.put(ar, "merge-base " ++ sha_a ++ " " ++ sha_n, sha_m);
+    const out = try ar.alloc([]const u8, n);
+    var log: std.ArrayList(u8) = .empty;
+    try log.print(ar, "{s} 400 {s} {s}\n{s} 300 {s}\n{s} 200 {s}\n{s} 100", .{ sha_b, sha_a, sha_n, sha_a, sha_m, sha_n, sha_m, sha_m });
+    for (out, 0..) |*o, i| o.* = try std.fmt.allocPrint(ar, "{x:0>40}", .{0xc0de0000 + i});
+    var i = n;
+    while (i > 0) {
+        i -= 1;
+        try log.print(ar, " {s}\n{s} {d}", .{ out[i], out[i], i + 1 });
+        try g.put(ar, try std.fmt.allocPrint(ar, "merge-base --is-ancestor {s} {s}", .{ out[i], sha_m }), "");
+        try g.put(ar, try std.fmt.allocPrint(ar, "log -1 --format=%ct {s}", .{out[i]}), try std.fmt.allocPrint(ar, "{d}\n", .{i + 1}));
+    }
+    try log.append(ar, '\n');
+    try g.put(ar, "log --format=%H %ct %P " ++ sha_n ++ " " ++ sha_b, log.items);
+    return out;
+}
+
+test "mg733: a check starts the same git processes however many floor candidates there are, and asks no question twice (GitHub #733)" {
+    // 2026-12-21: one check of lane ins653 took over 14 minutes, 92% of it in
+    // `floorReference`: a `merge-base --is-ancestor` and a `log -1` process
+    // for each of hundreds of candidates, again for each checked run.
+    var started: [2]u32 = undefined;
+    for ([_]usize{ 3, 60 }, &started) |n, *count| {
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        const ar = arena.allocator();
+        var g: FakeGit = .{};
+        const commits = try floorHistory(ar, &g, n);
+        var floor: std.ArrayList(Item) = .empty;
+        const at_m = try floorFiles(ar, sha_m, floor_body);
+        for (commits) |c| for (at_m) |it| {
+            var older = it;
+            older.tree = c;
+            older.file = try std.fmt.allocPrint(ar, "at-{s}/evidence/gate.log", .{c[32..]});
+            try floor.append(ar, older);
+        };
+        var ev = try randomEvidence(ar, floor_body);
+        ev.floor = floor.items;
+        const r = try check(ar, g.git(), .{ .lane = "lane1", .tip = sha_b, .evidence = ".", .held = "" }, ev, held_text, .{ .hot = "src/dom/**\twhy\n" });
+        // The newest candidate is the reference on each OS: the floor read
+        // every one of them.
+        const newest = try std.fmt.allocPrint(ar, "(tree {s}) all ran here", .{commits[n - 1][0..10]});
+        var held_to: u32 = 0;
+        for (r.lines.items) |l| held_to += @intFromBool(mem.startsWith(u8, l, "OK   per-suite floor") and mem.indexOf(u8, l, newest) != null);
+        if (held_to != 2) reportPrint(&r);
+        try testing.expectEqual(@as(u32, 2), held_to);
+        var it = g.asked.iterator();
+        while (it.next()) |e| if (e.value_ptr.* > 1) {
+            std.debug.print("asked {d} times: git {s}\n", .{ e.value_ptr.*, e.key_ptr.* });
+            return error.TestUnexpectedResult;
+        };
+        count.* = g.started;
+    }
+    try testing.expectEqual(started[0], started[1]);
 }
 
 test "a run made before a merge of main is held to the reference at its own merge base: tests main added since do not refuse it (queue 336)" {
