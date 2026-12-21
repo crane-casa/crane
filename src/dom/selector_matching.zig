@@ -112,6 +112,7 @@ pub fn querySelector(scope: *runtime.Instance, selectors: []const u8) Error!?*ru
     };
     if (try forEachById(&matcher, scope_node, list, fast, &first, Sink.take)) return if (first) |node| instanceOf(node) else null;
     if (try forEachByIndex(&matcher, scope_node, list, fast, &first, Sink.take)) return if (first) |node| instanceOf(node) else null;
+    if (try forEachByRoots(&matcher, scope_node, list, fast, &first, Sink.take)) return if (first) |node| instanceOf(node) else null;
     try walkMatches(&matcher, scope_node, list, fast, &first, Sink.take);
     return if (first) |node| instanceOf(node) else null;
 }
@@ -149,6 +150,11 @@ pub fn querySelectorAll(allocator: std.mem.Allocator, scope: *runtime.Instance, 
     const sink: Sink = .{ .list = out, .allocator = allocator };
     if (try forEachById(&matcher, scope_node, list, fast, &sink, Sink.take)) return;
     if (try forEachByIndex(&matcher, scope_node, list, fast, &sink, Sink.take)) return;
+    const start = out.items.len;
+    if (try forEachByRoots(&matcher, scope_node, list, fast, &sink, Sink.take)) {
+        if (debug_checks) try checkRootsAnswer(allocator, &matcher, scope_node, list, fast, out.items[start..]);
+        return;
+    }
     try walkMatches(&matcher, scope_node, list, fast, &sink, Sink.take);
 }
 
@@ -164,6 +170,11 @@ pub fn querySelectorAll(allocator: std.mem.Allocator, scope: *runtime.Instance, 
 /// and fail on another answer.
 fn walkMatches(matcher: *const Matcher, root: *NodeBase, list: *const SelectorList, fast: FastPath, context: anytype, comptime take: anytype) error{OutOfMemory}!void {
     var walk = Walk.init(root);
+    return testEach(matcher, &walk, list, fast, context, take);
+}
+
+/// `walkMatches` over the elements `walk` yields (a `Walk`, a `RootsWalk`).
+fn testEach(matcher: *const Matcher, walk: anytype, list: *const SelectorList, fast: FastPath, context: anytype, comptime take: anytype) error{OutOfMemory}!void {
     const reader = matcher.reader orelse {
         while (walk.next()) |node| {
             if (matcher.matchesForQuery(node, list, fast)) if (!try take(context, node)) return;
@@ -653,6 +664,134 @@ fn forEachByIndex(matcher: *const Matcher, scope_node: *NodeBase, list: *const S
 /// The most index candidates an element's query (not the document's) tests
 /// before it walks its own subtree instead.
 const max_scoped_candidates = 64;
+
+/// The roots path of querySelector and querySelectorAll (lane sel667 round
+/// 4, GitHub #689): a document query whose subject compound has nothing the
+/// index keys (`article .items > li span`) finds its candidates in the
+/// subtrees of the elements an ANCESTOR compound needs. Walking from the
+/// subject leftward through descendant and child combinators only, the
+/// first compound with a class or an attribute name the index lists
+/// (`IndexPlan.applies`) is matched by an ancestor of every match, so every
+/// match is a descendant of an element in that requirement's list - which
+/// the index makes at the second ask of a tree version, as it does for a
+/// subject's (`forEachByIndex`). Those subtrees are walked in tree order,
+/// each once: a root inside another root's subtree is passed over, its
+/// elements walked with the outer one (`RootsWalk`), so the answer is in
+/// tree order and no element is tested twice. Each element is tested by the
+/// query walk's own inline test (`testEach`), so the answer is the general
+/// walk's (tests/dom/sel667_query_roots_test.zig compares them; Debug
+/// builds compare querySelectorAll's answer with the plain walk's too).
+///
+/// The engines (read for the design): Blink's SelectorQuery took the
+/// elements with the nearest such class as traverse roots before its 2025
+/// rewrite (FindTraverseRootsAndExecute over a ClassElementList, walked
+/// again at every query), and since then searches forward from the root
+/// compound by compound, skipping subtrees whose Bloom filter of class and
+/// attribute hashes lacks the query's (selector_query.cc ExecuteSearch,
+/// CouldMatchFilter). Gecko skips subtrees by the same kind of filter
+/// (dom_apis.rs) and WebKit narrows by an ancestor's ID only
+/// (SelectorQuery.cpp filterRootById). Crane has no per-element filters -
+/// the insertion and attribute steps would keep them, which cost 1.5-8.5% on
+/// the DOM mutation rows ([ruling qperf1-10]) - and its index lists are
+/// kept for the tree version, so a page queried again and again reads the
+/// roots instead of walking for them.
+///
+/// The whole document only (the scope is the Document): from an element, an
+/// ancestor of the scope could match the compound, and then every element
+/// of the scope's subtree is a candidate; such queries walk. False when the
+/// path does not apply - one complex selector, not relative, with such a
+/// compound - or no list is made yet, and the caller walks. Neither does it
+/// apply after a mutation, which drops the index (GitHub #566).
+fn forEachByRoots(matcher: *const Matcher, scope_node: *NodeBase, list: *const SelectorList, fast: FastPath, context: anytype, comptime take: anytype) error{OutOfMemory}!bool {
+    if (list.selectors.len != 1) return false;
+    const complex = &list.selectors[0];
+    if (complex.is_relative) return false;
+    const document = matcher.document orelse return false;
+    const document_node = instance_bridge.getNodeBase(document) orelse return false;
+    if (scope_node != document_node) return false;
+    const compound = rootCompound(complex, matcher) orelse return false;
+    const scope = runtime.BrowserScope.ofInstance(document);
+    var plan: IndexPlan = .{};
+    switch (plan.read(compound, matcher, scope)) {
+        .none => return false,
+        // A requirement no element has: no ancestor matches the compound,
+        // so nothing matches.
+        .nothing => return true,
+        .some => {},
+    }
+    const index = tree_ordered_map.queryIndex(document) orelse return false;
+    const roots = plan.candidates(index, document_node, scope) orelse return false;
+    var walk: RootsWalk = .init(roots);
+    try testEach(matcher, &walk, list, fast, context, take);
+    return true;
+}
+
+/// The compound nearest the subject, left of a descendant or child
+/// combinator with no sibling combinator between it and the subject, that
+/// has a requirement the index lists; null when there is none. A compound
+/// left of a sibling combinator matches an element beside the match's
+/// ancestor, not above it.
+fn rootCompound(complex: *const ComplexSelector, matcher: *const Matcher) ?*const CompoundSelector {
+    // Each pair's combinator is the one right of its compound.
+    for (complex.combinators) |*pair| {
+        switch (pair.combinator) {
+            .Descendant, .Child => {},
+            .NextSibling, .SubsequentSibling => return null,
+        }
+        if (IndexPlan.applies(&pair.compound, matcher)) return &pair.compound;
+    }
+    return null;
+}
+
+/// The element descendants of a tree-ordered list of roots, in tree order:
+/// each root's subtree in turn (`Walk`), passing over a root its walk
+/// reaches - a root inside another's subtree, whose elements that walk
+/// yields - so each element comes once.
+const RootsWalk = struct {
+    roots: query_index.Candidates.Iterator,
+    /// The next root not yet walked or reached.
+    pending: ?*NodeBase,
+    walk: ?Walk = null,
+
+    fn init(candidates: query_index.Candidates) RootsWalk {
+        var roots = candidates.iterator();
+        const first = roots.next();
+        return .{ .roots = roots, .pending = first };
+    }
+
+    fn next(self: *RootsWalk) ?*NodeBase {
+        while (true) {
+            if (self.walk) |*walk| {
+                if (walk.next()) |node| {
+                    // A root inside this subtree: walked with it.
+                    if (node == self.pending) self.pending = self.roots.next();
+                    return node;
+                }
+                self.walk = null;
+            }
+            const root = self.pending orelse return null;
+            self.pending = self.roots.next();
+            self.walk = Walk.init(root);
+        }
+    }
+};
+
+/// Debug: the roots path's answer, `taken`, is the plain walk's.
+fn checkRootsAnswer(allocator: std.mem.Allocator, matcher: *const Matcher, scope_node: *NodeBase, list: *const SelectorList, fast: FastPath, taken: []const *NodeBase) error{OutOfMemory}!void {
+    var walked: std.ArrayList(*NodeBase) = .empty;
+    defer walked.deinit(allocator);
+    const Sink = struct {
+        list: *std.ArrayList(*NodeBase),
+        allocator: std.mem.Allocator,
+        fn take(self: *const @This(), node: *NodeBase) error{OutOfMemory}!bool {
+            try self.list.append(self.allocator, node);
+            return true;
+        }
+    };
+    const sink: Sink = .{ .list = &walked, .allocator = allocator };
+    try walkMatches(matcher, scope_node, list, fast, &sink, Sink.take);
+    if (!std.mem.eql(*NodeBase, walked.items, taken)) invariant.fail(@src(), "the roots path answered otherwise than the plain walk");
+}
 
 /// The subject compound's requirements the index answers (at most
 /// `query_index.max_keys`): each a list's key and, for an exact value every
