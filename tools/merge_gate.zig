@@ -12901,6 +12901,18 @@ test "train2: a plan reaches a WPT file when it is WIDE, a mapped directory hold
     try testing.expectEqualStrings("dom/a.html", findingPath("tests/wpt/dom/a.html"));
 }
 
+test "mg733: a finding of a generated test names the source file a list.txt names, whatever scope it ran in" {
+    try testing.expectEqualStrings("url/n.any.js", findingPath("/url/n.any.html"));
+    try testing.expectEqualStrings("url/n.any.js", findingPath("/url/n.any.worker.html?x=1"));
+    try testing.expectEqualStrings("url/n.https.any.js", findingPath("/url/n.https.any.serviceworker.html\tsub"));
+    try testing.expectEqualStrings("url/n.window.js", findingPath("/url/n.window.html"));
+    try testing.expectEqualStrings("url/n.worker.js", findingPath("/url/n.worker.html"));
+    try testing.expectEqualStrings("url/n.any.js", findingPath("url/n.any.js"));
+    // Not generated: a page that is only named like one of those words.
+    try testing.expectEqualStrings("url/any.html", findingPath("/url/any.html"));
+    try testing.expectEqualStrings("url/worker.html", findingPath("/url/worker.html"));
+}
+
 test "the check: a train whose members' WPT areas overlap, or are WIDE, still stands - the train's A/B measures the combined tree ([ruling train2-5], which flips lane gate2's area rule)" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
@@ -14013,6 +14025,170 @@ test "the check: an A/B list may lack the files main's per-file ab-waived ruling
     try testing.expect(reportHas(&r4, "OK A/B list", "ab/list.txt holds the 3 files the diff needs"));
     try testing.expect(reportHas(&r4, "NOTE rulings.txt:", "lane1-8 (ab-waived dom/nodes/b.html) matched no finding"));
     try testing.expectEqual(@as(u32, 0), r4.problems);
+}
+
+/// The lane's evidence at sha_a with its targeted A/B's list `list`, and in
+/// full/ an A/B of the lane's older tree sha_w (lane mg733).
+const FullAb = struct {
+    list: []const u8 = "css/p.html\ndom/nodes/a.html\ndom/nodes/b.html\nurl/a.html\nurl/c.html\nurl/d.html\nurl/e.html\n",
+    log: []const u8 = "A/B START 9:00 AM ET 2026-11-27: 7 files; steps ab bug rerun verify; out /f\n-- verify END 9:50 AM ET rc=0 over 2 files: STABLE\nA/B END 9:56 AM ET 2026-11-27 -> /f: exit 1 (findings)\n",
+    base: []const u8 = "1111111111",
+    compare: []const u8 = "  files whose record changed: 2 (2 lost subtests, 0 newly blocking, 0 new crashes); tests and subtests that differ: 2; changed files: 2\n" ++
+        "  LOST  dom/nodes/b.html: OK 9 -> OK 8\n" ++
+        "  LOST  url/a.html: OK 5 -> OK 3\n" ++
+        "    /dom/nodes/b.html :: deep  PASS -> FAIL\n" ++
+        "    /url/a.html :: older  PASS -> FAIL\n",
+    bug: []const u8 = bug_text,
+};
+
+const two_ab_list = "css/p.html\ndom/nodes/a.html\nurl/a.html\nurl/e.html\n";
+
+fn twoAbEvidence(ar: Allocator, list: []const u8, full: ?FullAb, extra_rulings: []const u8) !Evidence {
+    var all: std.ArrayList(EvidenceFile) = .empty;
+    try all.appendSlice(ar, try evidenceFiles(ar, sha_a));
+    try all.append(ar, .{ .path = "ab/list.txt", .text = list });
+    if (full) |f| try all.appendSlice(ar, &.{
+        .{ .path = "full/ab.log", .text = f.log },
+        .{ .path = "full/ab-compare.txt", .text = try std.fmt.allocPrint(ar, "==== THE A/B 9:40 AM ET: base {s} against tip 4444444444\n{s}", .{ f.base, f.compare }) },
+        .{ .path = "full/bug-compare.txt", .text = f.bug },
+        .{ .path = "full/list.txt", .text = f.list },
+    });
+    try all.append(ar, .{ .path = "rulings.txt", .text = try std.mem.concat(ar, u8, &.{ rulings_text, extra_rulings }) });
+    return readEvidence(ar, all.items);
+}
+
+fn twoAbRepo(ar: Allocator, g: *FakeGit) !void {
+    try abRepo(ar, g);
+    try addOlderLaneTree(ar, g);
+    try g.put(ar, "show " ++ sha_w ++ ":tests/wpt_0_1_worklist.txt", ab_worklist_text);
+    try g.put(ar, "show " ++ sha_w ++ ":tools/merge_gate_ab_dirs.txt", "");
+    // The targeted A/B's tip sha_a descends from the FULL A/B's, sha_w.
+    try g.put(ar, "merge-base --is-ancestor " ++ sha_w ++ " " ++ sha_a, "");
+}
+
+const two_ab_policy: CostPolicy = .{ .hot = "src/dom/**\twhy\n", .ab_dirs = ab_map_text };
+const two_ab_opts: Options = .{ .lane = "lane1", .tip = sha_b, .evidence = ".", .held = "" };
+const two_ab_held = held_text ++ "- 6:06 PM ET main: [ruling lane1-20] the files the targeted A/B lacks are the FULL A/B's\n" ++
+    "- 6:07 PM ET main: [ruling lane1-21] dom/nodes/b.html's loss is accepted\n";
+const two_ab_in = "lane1-20\tab-waived\tin:4444444444\t" ++ sha_b[0..10] ++ "\n";
+
+test "mg733: one ab-waived line names another A/B of the lane's for the files the first lacks, and that A/B's findings are judged too ([ruling mg733-2])" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    var g: FakeGit = .{};
+    try twoAbRepo(ar, &g);
+
+    // Without the line, the refusal names the form.
+    const bare = try check(ar, g.git(), two_ab_opts, try twoAbEvidence(ar, two_ab_list, .{}, ""), two_ab_held, two_ab_policy);
+    try testing.expect(reportHas(&bare, "MISSING A/B", "ab/list.txt lacks 1 of the 3 files the diff needs (the first: dom/nodes/b.html)"));
+    try testing.expect(reportHas(&bare, "MISSING A/B", "ab-waived in:<that A/B's tip>"));
+
+    // dom/nodes/b.html only the FULL A/B ran: its loss is judged. url/a.html
+    // is in both lists and the targeted A/B's tip descends from the FULL's:
+    // the newer run decides, and the older finding is printed.
+    const r1 = try check(ar, g.git(), two_ab_opts, try twoAbEvidence(ar, two_ab_list, .{}, two_ab_in), two_ab_held, two_ab_policy);
+    try testing.expect(reportHas(&r1, "OK A/B list: 1 file(s) not in ab/list.txt are in full/list.txt", "ruling lane1-20 (ab-waived in:4444444444) for " ++ sha_b[0..10]));
+    try testing.expect(reportHas(&r1, "OK A/B in full/ab.log", "tip 4444444444"));
+    try testing.expect(reportHas(&r1, "REFUSED A/B loss without a ruling: full/ab-compare.txt:3", "dom/nodes/b.html: OK 9 -> OK 8"));
+    try testing.expect(reportHas(&r1, "REFUSED A/B subtest loss without a ruling: full/ab-compare.txt:5", "/dom/nodes/b.html :: deep"));
+    try testing.expect(reportHas(&r1, "NOTE A/B loss decided by the newer ab/ab.log: full/ab-compare.txt:4", "url/a.html: OK 5 -> OK 3"));
+    try testing.expect(reportHas(&r1, "NOTE A/B subtest loss decided by the newer ab/ab.log: full/ab-compare.txt:6", "/url/a.html :: older"));
+    try testing.expectEqual(@as(u32, 2), r1.problems);
+
+    // Its findings ruled: the check passes.
+    const ruled_loss = "lane1-21\twpt-loss\tdom/nodes/b.html\nlane1-21\twpt-loss\t/dom/nodes/b.html :: deep\n";
+    const r2 = try check(ar, g.git(), two_ab_opts, try twoAbEvidence(ar, two_ab_list, .{}, two_ab_in ++ ruled_loss), two_ab_held, two_ab_policy);
+    try testing.expectEqual(@as(u32, 0), r2.problems);
+    try testing.expect(reportQuoted(&r2, "A/B list: 1 file(s) in full/list.txt, waived by [ruling lane1-20]"));
+
+    // The two tips on different histories: both findings are judged.
+    _ = g.answers.remove("merge-base --is-ancestor " ++ sha_w ++ " " ++ sha_a);
+    const r3 = try check(ar, g.git(), two_ab_opts, try twoAbEvidence(ar, two_ab_list, .{}, two_ab_in ++ ruled_loss), two_ab_held, two_ab_policy);
+    try testing.expect(reportHas(&r3, "REFUSED A/B subtest loss without a ruling: full/ab-compare.txt:6", "/url/a.html :: older"));
+    try testing.expectEqual(@as(u32, 1), r3.problems);
+
+    // A list that holds every file needs no other A/B: its line matches
+    // nothing and its findings are not read, as before.
+    const whole = try check(ar, g.git(), two_ab_opts, try twoAbEvidence(ar, "css/p.html\ndom/nodes/a.html\ndom/nodes/b.html\nurl/a.html\nurl/e.html\n", .{}, two_ab_in), two_ab_held, two_ab_policy);
+    try testing.expectEqual(@as(u32, 0), whole.problems);
+    try testing.expect(reportHas(&whole, "NOTE rulings.txt:", "lane1-20 (ab-waived in:4444444444) matched no finding"));
+}
+
+test "mg733: the other A/B's bug-finding gate and WPT verify are judged as the first's" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    var g: FakeGit = .{};
+    try twoAbRepo(ar, &g);
+    const nothing = "  files whose record changed: 0 (0 lost subtests, 0 newly blocking, 0 new crashes); tests and subtests that differ: 0; changed files: 0\n";
+    const crash = "build compare: production 7 files, bug-finding 7 files\n" ++
+        "bug-finding gate: FAIL - crashes 2, ownership violations 0, leaks 0, bad frees 0, panics 0, poison reads 0, refcount 0, heap leaks 0, unexpected rungs 0, handle leaks 0 (and 0 node(s) swept at Browser ends, not counted)\n" ++
+        "  handle gate: checked 7 of the bug-finding run's 7 OK file(s) (1 runner process summaries), 0 handle leak(s) over the baseline (first: -); baseline x\n" ++
+        "  CRASH dom/nodes/b.html\n" ++
+        "  CRASH url/e.html\n" ++
+        "differences: 0 (0 known, 0 NEW, 0 STALE)\n" ++
+        "build compare: PASS\n";
+    const r1 = try check(ar, g.git(), two_ab_opts, try twoAbEvidence(ar, two_ab_list, .{ .compare = nothing, .bug = crash }, two_ab_in), two_ab_held, two_ab_policy);
+    try testing.expect(reportHas(&r1, "REFUSED bug-finding gate: CRASH dom/nodes/b.html without a ruling", ""));
+    try testing.expect(reportHas(&r1, "NOTE bug-finding gate: CRASH url/e.html decided by the newer ab/ab.log", ""));
+    try testing.expectEqual(@as(u32, 1), r1.problems);
+
+    // It changed files and ran no verify.
+    const no_verify = "A/B START 9:00 AM ET 2026-11-27: 7 files; steps ab bug rerun; out /f\nA/B END 9:56 AM ET 2026-11-27 -> /f: exit 1 (findings)\n";
+    const r2 = try check(ar, g.git(), two_ab_opts, try twoAbEvidence(ar, two_ab_list, .{ .log = no_verify }, two_ab_in), two_ab_held, two_ab_policy);
+    try testing.expect(reportHas(&r2, "MISSING WPT --repeat=10 --verify", "full/ab.log has no"));
+}
+
+test "mg733: an ab-waived in: line is refused unless that A/B is in the evidence, finished, reconciled, on its own base and holds what the first lacks" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    var g: FakeGit = .{};
+    try twoAbRepo(ar, &g);
+    const Case = struct { full: ?FullAb, prefix: []const u8, needle: []const u8 };
+    const cases = [_]Case{
+        .{ .full = null, .prefix = "REFUSED ruling lane1-20 (ab-waived in:4444444444)", .needle = "no A/B of that tip is in the evidence" },
+        .{ .full = .{ .log = "A/B START 9:00 AM ET 2026-11-27: 7 files; steps ab bug; out /f\n" }, .prefix = "REFUSED ruling lane1-20 (ab-waived in:4444444444)", .needle = "full/ab.log: no `A/B END` line" },
+        .{ .full = .{ .compare = "  files whose record changed: 2 (2 lost subtests, 0 newly blocking, 0 new crashes); tests and subtests that differ: 2; changed files: 2\n  LOST  dom/nodes/b.html: OK 9 -> OK 8\n" }, .prefix = "REFUSED ruling lane1-20 (ab-waived in:4444444444)", .needle = "full/ab.log: NOT RECONCILED" },
+        .{ .full = .{ .base = "2222222222" }, .prefix = "REFUSED ruling lane1-20 (ab-waived in:4444444444)", .needle = "is not its tip's merge base" },
+        .{ .full = .{ .list = "dom/nodes/a.html\nurl/e.html\n" }, .prefix = "MISSING A/B", .needle = "lacks 1 of the 3 files the diff needs (the first: dom/nodes/b.html), and full/list.txt lacks them too" },
+    };
+    try g.put(ar, "diff --name-only --no-renames -z " ++ sha_n ++ " " ++ sha_m, "src/css/m.zig\x00");
+    for (cases) |cs| {
+        const r = try check(ar, g.git(), two_ab_opts, try twoAbEvidence(ar, two_ab_list, cs.full, two_ab_in), two_ab_held, two_ab_policy);
+        if (!reportHas(&r, cs.prefix, cs.needle) or !reportHas(&r, "MISSING A/B", "lacks 1 of the 3 files")) {
+            reportPrint(&r);
+            std.debug.print("case: {s}\n", .{cs.needle});
+            return error.TestUnexpectedResult;
+        }
+    }
+    // Ruled for a tree that does not stand for the tip, and by no line of main's.
+    const old = try check(ar, g.git(), two_ab_opts, try twoAbEvidence(ar, two_ab_list, .{}, "lane1-20\tab-waived\tin:4444444444\t" ++ sha_w[0..10] ++ "\n"), two_ab_held, two_ab_policy);
+    try testing.expect(reportHas(&old, "REFUSED ruling lane1-20 (ab-waived in:4444444444)", "binds to no tree"));
+    try testing.expect(reportHas(&old, "MISSING A/B", "lacks 1 of the 3 files"));
+    const own = try check(ar, g.git(), two_ab_opts, try twoAbEvidence(ar, two_ab_list, .{}, "lane1-29\tab-waived\tin:4444444444\t" ++ sha_b[0..10] ++ "\n"), two_ab_held, two_ab_policy);
+    try testing.expect(reportHas(&own, "REFUSED ruling lane1-29", "no `[ruling lane1-29]` line"));
+    // What follows in: is a commit.
+    const bad = try check(ar, g.git(), two_ab_opts, try twoAbEvidence(ar, two_ab_list, .{}, "lane1-20\tab-waived\tin:the FULL one\t" ++ sha_b[0..10] ++ "\n"), two_ab_held, two_ab_policy);
+    try testing.expect(reportHas(&bad, "REFUSED rulings.txt:4: ab-waived in: wants", "<the other A/B's tip>"));
+}
+
+test "mg733: a cited ruling id that two of main's lines define gets a warning, never a refusal" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    var g: FakeGit = .{};
+    try fakeRepo(ar, &g);
+    const ev = try evidenceFor(ar, sha_a, &.{.{ .path = "rulings.txt", .text = rulings_text }});
+    const opts: Options = .{ .lane = "lane1", .tip = sha_b, .evidence = ".", .held = "" };
+    const defined = "- 1:00 PM ET [ruling lane1-1] main: READY accepted\n";
+    const twice = try check(ar, g.git(), opts, ev, defined ++ "- 2:00 PM ET lane2: nothing\n- 3:00 PM ET [ruling lane1-1] main: the losses are accepted\n", .{ .hot = "src/dom/**\twhy\n" });
+    try testing.expect(reportHas(&twice, "NOTE WARNING ruling lane1-1: 2 of main's held-files lines define it (lines 1, 3)", "the newest decides"));
+    try testing.expectEqual(@as(u32, 0), twice.problems);
+    // A line that only cites the id does not define it, nor does a lane's.
+    const once = try check(ar, g.git(), opts, ev, defined ++ "- 2:00 PM ET main: lane2 may read it, as [ruling lane1-1] says\n- 3:00 PM ET lane1: [ruling lane1-1] done\n", .{ .hot = "src/dom/**\twhy\n" });
+    try testing.expect(!reportHas(&once, "NOTE WARNING", ""));
 }
 
 // ---------------------------------------------------------------------------
