@@ -72,6 +72,16 @@ fn nativeContexts(browser: *browser_mod.Browser) !usize {
     return engine.heapStatistics(agent).realm_count;
 }
 
+/// One of the engine's diagnostic counters (engine.diagnosticCounters) on
+/// the current agent - the B1b pool's, here.
+fn counter(name: []const u8) !i64 {
+    const counters = try engine.diagnosticCounters(testing.allocator);
+    defer testing.allocator.free(counters);
+    for (counters) |c| if (std.mem.eql(u8, c.name, name)) return c.value;
+    std.debug.print("no diagnostic counter {s}\n", .{name});
+    return error.NoSuchCounter;
+}
+
 /// One frame per round: made, its realm's streams piped to their end when
 /// `pipe` (each chunk a pull, a write and their reactions, settled - so the
 /// frame's realm pools reaction functions), then removed and every
@@ -120,6 +130,64 @@ test "a removed frame whose realm pooled reaction functions leaves no native con
     try onFreshThread(struct {
         fn body() !void {
             try frameRealmCollected(true);
+        }
+    }.body);
+}
+
+/// gc_bench's row 6 at its scale (2,000 pipes, each a pull through an
+/// identity TransformStream into a WritableStream, every step a reaction), in
+/// a frame: its realm's pool holds at most its cap while the frame lives, and
+/// the frame's removal lets every pooled holder of its realm go - counted
+/// directly (reaction_pool_live), and the realm itself collected.
+fn frameAtScale() !void {
+    const browser = try openPage();
+    defer browser.deinit();
+    try collect(browser);
+    const contexts_before = try nativeContexts(browser);
+    const live_before = try counter("reaction_pool_live");
+    const released_before = try counter("reaction_pool_released");
+    const p = try page(browser);
+    try p.runScript("globalThis.done = false; globalThis.frame = document.createElement('iframe'); document.body.append(frame);");
+    try p.runScript(
+        \\frame.contentWindow.eval(`
+        \\  (async () => {
+        \\    for (let k = 0; k < 2000; k++) {
+        \\      let i = 0;
+        \\      await new ReadableStream({ pull(c) { c.enqueue(i++); if (i === 4) c.close(); } })
+        \\        .pipeThrough(new TransformStream()).pipeTo(new WritableStream());
+        \\    }
+        \\    parent.done = true;
+        \\  })();
+        \\`);
+    );
+    try until(browser, "done === true", "done", 120_000);
+    _ = try browser.runEventLoopBlocking(20);
+    const live_with_frame = try counter("reaction_pool_live");
+    const made = try counter("reaction_functions_made");
+    const rearmed = try counter("reactions_rearmed");
+    std.debug.print("2,000 pipes in a frame: pool live {d} -> {d}; functions made {d}, re-armed {d}\n", .{ live_before, live_with_frame, made, rearmed });
+    // The frame's realm pooled functions, and no more than its cap.
+    try testing.expect(live_with_frame > live_before);
+    try testing.expect(live_with_frame - live_before <= 16);
+    // Re-arming carried the run: far more reactions re-armed than made.
+    try testing.expect(rearmed > 10 * made);
+    try p.runScript("frame.remove(); globalThis.frame = null;");
+    _ = try browser.runEventLoopBlocking(20);
+    try collect(browser);
+    const live_after = try counter("reaction_pool_live");
+    const released = (try counter("reaction_pool_released")) - released_before;
+    const contexts_after = try nativeContexts(browser);
+    std.debug.print("frame removed: pool live {d}, released {d}, native contexts {d} -> {d}\n", .{ live_after, released, contexts_before, contexts_after });
+    // Its realm's end drained its pool: back to the page's own.
+    try testing.expectEqual(live_before, live_after);
+    try testing.expect(released >= live_with_frame - live_before);
+    try testing.expectEqual(contexts_before, contexts_after);
+}
+
+test "gc_bench row 6 at scale in a frame: its realm's pool stays within its cap, and the frame's removal drains it" {
+    try onFreshThread(struct {
+        fn body() !void {
+            try frameAtScale();
         }
     }.body);
 }

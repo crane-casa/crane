@@ -250,6 +250,7 @@ test "a reaction whose function the collector took is dropped and its function i
 test "the pool keeps at most its cap of functions and its realm's end lets every one go" {
     defer test_agent.close();
     const isolate = try agent();
+    const live_before = ffi.v8_Debug_ReactionPoolLive(isolate);
     const w = try windowRealm();
     const n = 40;
     var capabilities: [n]protocol.PromiseCapability = undefined;
@@ -267,6 +268,38 @@ test "the pool keeps at most its cap of functions and its realm's end lets every
     // Forty functions freed at once: the pool keeps its cap, lets the rest go.
     const cap: u64 = 16;
     try std.testing.expectEqual(@as(u64, n - cap), settled.released);
+    // Counted directly: the realm's pool holds its cap, and nothing more.
+    try std.testing.expectEqual(live_before + cap, ffi.v8_Debug_ReactionPoolLive(isolate));
     protocol.destroyWindowRealm(w, .global_detached);
     try std.testing.expectEqual(@as(u64, n), start.since(isolate).released);
+    // The realm's end drained it: none of its holders is pooled any more.
+    try std.testing.expectEqual(live_before, ffi.v8_Debug_ReactionPoolLive(isolate));
+}
+
+test "a pooled function re-armed leaves the pool: the live count follows give, take and let-go" {
+    defer test_agent.close();
+    const isolate = try agent();
+    const live_before = ffi.v8_Debug_ReactionPoolLive(isolate);
+    const w = try windowRealm();
+    var first = try protocol.createPromise(w);
+    var first_reaction: Reaction = .{};
+    try protocol.reactToPromise(w, first.promiseValue().?, &Reaction.all, &first_reaction);
+    try protocol.resolvePromise(&first, runtime.JSValue.fromNumber(1));
+    try checkpoint(w);
+    protocol.releasePromiseCapability(&first);
+    // The settled reaction's function is pooled: one live.
+    try std.testing.expectEqual(live_before + 1, ffi.v8_Debug_ReactionPoolLive(isolate));
+    var second = try protocol.createPromise(w);
+    var second_reaction: Reaction = .{};
+    try protocol.reactToPromise(w, second.promiseValue().?, &Reaction.all, &second_reaction);
+    // Re-armed for the second reaction: out of the pool while it is armed.
+    try std.testing.expectEqual(live_before, ffi.v8_Debug_ReactionPoolLive(isolate));
+    try protocol.resolvePromise(&second, runtime.JSValue.fromNumber(2));
+    try checkpoint(w);
+    protocol.releasePromiseCapability(&second);
+    try std.testing.expectEqual(live_before + 1, ffi.v8_Debug_ReactionPoolLive(isolate));
+    try std.testing.expectEqual(@as(usize, 1), first_reaction.fulfilled);
+    try std.testing.expectEqual(@as(usize, 1), second_reaction.fulfilled);
+    protocol.destroyWindowRealm(w, .global_detached);
+    try std.testing.expectEqual(live_before, ffi.v8_Debug_ReactionPoolLive(isolate));
 }

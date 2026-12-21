@@ -1086,6 +1086,9 @@ pub extern fn v8_Debug_DictionaryTemplateObjects(isolate: ?*Isolate) u64;
 pub extern fn v8_Debug_ReactionFunctionsMade(isolate: ?*Isolate) u64;
 pub extern fn v8_Debug_ReactionsRearmed(isolate: ?*Isolate) u64;
 pub extern fn v8_Debug_ReactionPoolReleased(isolate: ?*Isolate) u64;
+/// The pooled holders `isolate`'s realms keep now (B1b): at most
+/// realm_finalizers.ReactionPool.cap a live realm, none of an ended realm's.
+pub extern fn v8_Debug_ReactionPoolLive(isolate: ?*Isolate) u64;
 
 /// One member's value for v8_Object_NewDictionary (v8_wrapper.cpp
 /// CraneDictionaryValue): `kind` 0 undefined, 1 null, 2 boolean, 3 number, 4

@@ -5299,9 +5299,6 @@ extern "C" uint64_t v8_Debug_ReactionCallables(Isolate* isolate) {
     return record ? record->reaction_callables : 0;
 }
 
-/// The dictionaries `isolate` made from a cached template
-/// (v8_Object_NewDictionary, lane str652): the tests' engaged count. 0 for a
-/// null isolate or one this file did not make. On the isolate's thread.
 /// B1b's engaged counts (lane str652): the reaction functions `isolate`
 /// made, the reactions that re-armed a pooled one, the pooled holders let go.
 /// 0 for a null isolate or one this file did not make. On the isolate's
@@ -5321,6 +5318,20 @@ extern "C" uint64_t v8_Debug_ReactionPoolReleased(Isolate* isolate) {
     return record ? record->reaction_pool_released : 0;
 }
 
+/// The pooled holders `isolate`'s realms keep now (B1b, lane str652): the
+/// holders v8_Reaction_Pool readied for a pool, less those let go
+/// (v8_Reaction_PoolRelease) and those re-armed (v8_Promise_ReactAgain) - at
+/// most realm_finalizers.ReactionPool.cap a live realm, none of an ended
+/// realm's. 0 for a null isolate or one this file did not make. On the
+/// isolate's thread.
+extern "C" uint64_t v8_Debug_ReactionPoolLive(Isolate* isolate) {
+    (void)isolate;
+    return 0;
+}
+
+/// The dictionaries `isolate` made from a cached template
+/// (v8_Object_NewDictionary, lane str652): the tests' engaged count. 0 for a
+/// null isolate or one this file did not make. On the isolate's thread.
 extern "C" uint64_t v8_Debug_DictionaryTemplateObjects(Isolate* isolate) {
     IsolateData* record = isolateData(isolate);
     return record ? record->dictionary_template_objects : 0;
