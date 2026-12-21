@@ -132,10 +132,11 @@ fn styleEngineOf(instance: *runtime.Instance) ?*@import("dom").style.StyleEngine
 /// browsing context and sandbox. A document with no window has no
 /// viewport of its own and evaluates against the defaults, scripting none.
 ///
-/// A top-level document's values are kept in its state while nothing they
-/// read moved (GitHub #598 round 2). Their inputs are the Browser's layout
-/// inputs counter (`Navigables.layout_inputs`), which every writer of the
-/// traversable's viewport, a requested window size and the host's emulated
+/// A top-level document's values are kept on its browsing context (they are
+/// the tab's; dom.kept_media) while nothing they read moved (GitHub #598
+/// round 2). Their inputs are the active Window (another one drops them:
+/// BrowsingContext.setActiveWindow); the Browser's layout inputs counter
+/// (`Navigables.layout_inputs`), which every writer of the traversable's viewport, a requested window size and the host's emulated
 /// media, screen and forced colors theme moves (BrowsingContext.
 /// layoutInputsMoved, HostOverrides), as do the platform's screen_changed and
 /// preferences_changed events (browser.platform_events); whether scripting is
@@ -155,37 +156,40 @@ fn styleMediaValues(instance: *runtime.Instance) @import("css").media_queries.Me
         return values;
     };
     const scripting = @import("dom").document_scripts.scriptingEnabled(instance);
-    const internal = getInternal(instance);
-    const stamp = mediaValuesStamp(instance, window, scripting);
-    if (stamp) |s| if (internal) |state| if (state.kept_media) |kept| if (kept.stamp.eql(s)) {
+    const bc = keepsMediaValues(window) orelse return buildMediaValues(instance, window, scripting);
+    const stamp = mediaValuesStamp(instance, bc, scripting);
+    if (bc.kept_media) |*kept| if (kept.stamp.eql(stamp)) {
         if (@import("builtin").mode == .debug) {
-            const built = buildMediaValues(instance, window, scripting);
-            @import("invariant").assert(kept.values.eql(built), @src());
+            @import("invariant").assert(kept.values.eql(buildMediaValues(instance, window, scripting)), @src());
+            bc.kept_media_reads += 1;
         }
-        state.kept_media_reads +%= 1;
         return kept.values;
     };
     const values = buildMediaValues(instance, window, scripting);
-    if (stamp) |s| if (internal) |state| {
-        state.kept_media = .{ .stamp = s, .values = values };
-    };
+    bc.kept_media = .{ .stamp = stamp, .values = values };
     return values;
 }
 
-/// What a top-level document's kept media values are valid for
-/// (`styleMediaValues`), compared field by field - a hash of them cost more
-/// than half of what keeping the values saved; null for a child navigable's
-/// document and a window with no browsing context, whose values are built
-/// on every read.
-fn mediaValuesStamp(instance: *runtime.Instance, window: *runtime.Instance, scripting: bool) ?@import("dom").document_state.MediaStamp {
-    const platform = @import("platform");
+/// The browsing context whose kept media values the active document of
+/// `window` reads (`styleMediaValues`): its own, when it is a top-level one.
+/// Null for a child navigable's document and for a window that is no
+/// context's active one (a document in the back/forward cache, a removed
+/// frame's): those build their values on every read, and never see another
+/// document's.
+fn keepsMediaValues(window: *runtime.Instance) ?*@import("html").BrowsingContext {
     const bc = @import("dom").browser_state.browsingContextOf(window) orelse return null;
-    if (bc.parent != null) return null;
-    const navigables = bc.navigables orelse return null;
-    var stamp: @import("dom").document_state.MediaStamp = .{ .layout_inputs = navigables.layout_inputs, .scripting = scripting };
+    return if (bc.parent == null and bc.navigables != null) bc else null;
+}
+
+/// What the values `buildMediaValues` builds now are valid for, compared
+/// field by field - a hash of them cost more than half of what keeping the
+/// values saved.
+fn mediaValuesStamp(instance: *runtime.Instance, bc: *const @import("html").BrowsingContext, scripting: bool) @import("dom").kept_media.MediaStamp {
+    const platform = @import("platform");
+    var stamp: @import("dom").kept_media.MediaStamp = .{ .layout_inputs = bc.navigables.?.layout_inputs, .scripting = scripting };
     if (@import("html").platform_state.of(instance.ctx)) |browser| {
         stamp.preferences = platform.userPreferences(browser);
-        if (bc.getTop().reported_screen == null) stamp.screen = platform.screenInfo(browser);
+        if (bc.reported_screen == null) stamp.screen = platform.screenInfo(browser);
     }
     return stamp;
 }

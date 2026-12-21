@@ -14,7 +14,6 @@ const testing = std.testing;
 const browser_mod = @import("browser");
 const html = @import("html");
 const dom = @import("dom");
-const runtime = @import("runtime");
 const platform = @import("platform");
 const Browser = browser_mod.Browser;
 
@@ -32,10 +31,6 @@ const Page = struct {
 
     fn close(self: Page) void {
         self.browser.deinit();
-    }
-
-    fn document(self: Page) *runtime.Instance {
-        return self.browser.current_context.?.document_instance.?;
     }
 
     fn run(self: Page, source: []const u8) !void {
@@ -81,9 +76,10 @@ const Page = struct {
         try browser_mod.viewport.setWindowBounds(self.browser.scope, tab, .{ .width = width, .height = height });
     }
 
+    /// The style reads that took the tab's kept media values (counted in
+    /// Debug builds, as the tests are).
     fn cacheHits(self: Page) !u64 {
-        const state = dom.document_state.Registry.get(self.document()) orelse return error.NoDocumentState;
-        return state.kept_media_reads;
+        return (try self.top()).kept_media_reads;
     }
 };
 

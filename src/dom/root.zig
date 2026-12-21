@@ -313,6 +313,7 @@ pub const slot_helpers = @import("slot_helpers.zig");
 pub const cookie_change_event = @import("cookie_change_event.zig");
 /// Document's state type: the impl owns the state, src/dom reads it here.
 pub const document_state = @import("document_state.zig");
+pub const kept_media = @import("kept_media.zig");
 /// What few Documents set, made on first use (lane perf2 batch 7).
 pub const document_rare_data = @import("document_rare_data.zig");
 pub const heading_offsets = @import("heading_offsets.zig");
