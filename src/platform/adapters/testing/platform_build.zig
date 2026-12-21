@@ -57,9 +57,11 @@ pub fn linkArtifact(module: *std.Build.Module, target: std.Build.ResolvedTarget)
     _ = .{ module, target };
 }
 
-/// Its implementation links nothing of its own beyond its kit parts.
+/// Its own host lookups (host_lookup.c: names under .test never reach the
+/// machine's resolver) beyond its kit parts.
 pub fn bind(impl: *std.Build.Module, target: std.Build.ResolvedTarget, request: platform_build.BindRequest) void {
-    _ = .{ impl, target, request };
+    _ = .{ target, request };
+    impl.addCSourceFile(.{ .file = impl.owner.path("src/platform/adapters/testing/host_lookup.c"), .flags = &.{"-std=gnu11"} });
 }
 
 /// A test executable's debug information needs nothing beside it.

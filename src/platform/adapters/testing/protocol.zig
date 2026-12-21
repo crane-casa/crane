@@ -385,6 +385,9 @@ const ClipboardHold = struct {
     }
 };
 
+extern fn crane_testing_test_name_lookups() c_uint;
+extern fn crane_testing_test_name_system_lookups() c_uint;
+
 /// Per-Browser test state: fresh for every Browser, so nothing one test does
 /// reaches the next (WebKitTestRunner's process-global mocks need a reset).
 const Extra = struct {
@@ -677,6 +680,13 @@ pub const protocol = struct {
     /// anchors (systemTrustAnchors).
     pub fn trustAnchorCalls(browser: *platform.BrowserPlatform) u32 {
         return State.of(browser).extra.trust_store.calls.load(.monotonic);
+    }
+
+    /// The process's host lookups of names under .test so far, and those of
+    /// them the machine's resolver was asked (host_lookup.c, GitHub #734). A
+    /// test compares two readings: the counts are the process's.
+    pub fn testNameLookups() struct { asked: u32, sent_to_system: u32 } {
+        return .{ .asked = crane_testing_test_name_lookups(), .sent_to_system = crane_testing_test_name_system_lookups() };
     }
 
     pub fn postEvent(browser: *platform.BrowserPlatform, event: *const platform.PlatformEvent) void {
