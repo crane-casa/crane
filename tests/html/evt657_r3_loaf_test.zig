@@ -181,3 +181,23 @@ test "evt657 r3: a listener that adopts its target into a document that is not f
         \\[seen.join(' '), moved.ownerDocument === gdoc].join(':')
     , "a:true");
 }
+
+test "evt657 r3: a removed frame's function, a listener on the page's target, is refused - plain or bound" {
+    const browser = try browser_mod.Browser.init(testing.allocator, .{ .snapshot_path = "" });
+    defer browser.deinit();
+    try loadPage(browser, "<iframe id=h srcdoc=\"<script>function frame_listener() { parent.ran.push('frame'); }</script>\"></iframe>");
+    try expectString(browser,
+        \\globalThis.ran = [];
+        \\const iframe = document.getElementById('h');
+        \\const fw = iframe.contentWindow;
+        \\const target = document.body.appendChild(document.createElement('p'));
+        \\target.addEventListener('x', fw.frame_listener);
+        \\target.addEventListener('y', fw.frame_listener.bind(null));
+        \\target.addEventListener('x', () => ran.push('page'));
+        \\target.dispatchEvent(new Event('x'));
+        \\iframe.remove();
+        \\target.dispatchEvent(new Event('x'));
+        \\target.dispatchEvent(new Event('y'));
+        \\ran.join(' ')
+    , "frame page page");
+}

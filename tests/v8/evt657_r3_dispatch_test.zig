@@ -199,7 +199,7 @@ test "evt657 r3: a page listener dispatched from a frame's script enters the pag
     if (builtin.mode == .debug) try testing.expectEqual(reentries_before, try reentriesSkipped(&page));
 }
 
-test "evt657 r3: a frame's listener on a page target is refused once the frame's realm has ended" {
+test "evt657 r3: a frame realm's listener on a page target still runs once that realm is destroyed with no document, as before" {
     var page = try fixture.Page.make();
     defer page.end();
     const frame = try page.frameRealm();
@@ -215,9 +215,14 @@ test "evt657 r3: a frame's listener on a page target is refused once the frame's
         \\target.removeAttribute('data-ran');
         \\ran
     , "yes");
+    // The fixture's frame realm has no navigable and no Document: none is
+    // "not fully active", so neither inner invoke's steps 2.7-2.8 nor the
+    // call's refusal skips it once destroyed - main before round 3 runs it
+    // (red run 6767e5df0), and round 3 must too. A real frame's listener is
+    // refused once its frame is removed: tests/html/evt657_r3_loaf_test.zig.
     engine.destroyWindowRealm(frame, .global_detached);
     page.frame = null;
-    try fixture.expect(page.realm, "const ok = target.dispatchEvent(new Event('x')); [ok, target.getAttribute('data-ran')].join(':')", "true:null");
+    try fixture.expect(page.realm, "const ok = target.dispatchEvent(new Event('x')); [ok, target.getAttribute('data-ran')].join(':')", "true:yes");
 }
 
 test "evt657 r3: a frame's listener on a page target reports its throw to the frame's global, plain or bound in either realm" {
