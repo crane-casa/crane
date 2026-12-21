@@ -4148,11 +4148,11 @@ pub const TreeBuilder = struct {
                 try self.pending_table_char_tokens.append(char);
             },
             .text_run => |text_run| {
-                // Add all characters from text run to pending tokens
-                // Text runs are ASCII, so each byte is a codepoint
-                for (text_run.data) |byte| {
-                    try self.pending_table_char_tokens.append(@intCast(byte));
-                }
+                // "Append the character token to the pending table character tokens list",
+                // for each of the run's characters: code points, which may be two, three or
+                // four bytes long (a run is valid UTF-8; lane parse2, [ruling parse2-2]).
+                var code_points = std.unicode.Utf8View.initUnchecked(text_run.data).iterator();
+                while (code_points.nextCodepoint()) |cp| try self.pending_table_char_tokens.append(cp);
             },
             else => {
                 // Anything else - process pending characters
@@ -4959,13 +4959,16 @@ pub const TreeBuilder = struct {
     /// frameset", "after frameset", "after after frameset" ignore it - while
     /// inserting whitespace: the run's characters one token each, so the
     /// whitespace after its first character is inserted and the rest ignored.
-    /// (Text runs are ASCII, so each byte is a code point.)
+    /// (A run is UTF-8: each character is a code point of one to four bytes.)
     fn processRunPerCharacter(
         self: *TreeBuilder,
         data: []const u8,
         comptime handler: fn (*TreeBuilder, Token) Allocator.Error!void,
     ) Allocator.Error!void {
-        for (data) |byte| try handler(self, .{ .character = byte });
+        // A run is valid UTF-8 (lane parse2, [ruling parse2-2]): its characters are its
+        // code points, which may be two, three or four bytes long.
+        var code_points = std.unicode.Utf8View.initUnchecked(data).iterator();
+        while (code_points.nextCodepoint()) |cp| try handler(self, .{ .character = cp });
     }
 
     // =========================================================================

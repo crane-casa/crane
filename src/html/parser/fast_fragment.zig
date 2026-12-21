@@ -50,8 +50,12 @@ const TagId = tag_name_intern.TagId;
 pub const max_depth = 128;
 
 /// The bytes of scratch a caller lends the parser for a small fragment's lists (lane parse2,
-/// GitHub #651 B2). TODO(parse2 B2): sized and used by dom_parser.fastFragment.
-pub const scratch_bytes = 16;
+/// GitHub #651 B2): dom_parser.fastFragment gives the parser a std.heap.BufferFirstAllocator
+/// over this many bytes of its own stack, so that an insertAdjacentHTML-sized fragment - a
+/// few nodes and attributes - validates with no allocation (the three lists were 6.9 k of
+/// the 66 k an insertAdjacentHTML of one paragraph cost). Larger input falls back to the
+/// caller's allocator.
+pub const scratch_bytes = 4096;
 
 const a_tag = tag_name_intern.knownTagId("a");
 const li_tag = tag_name_intern.knownTagId("li");
@@ -163,6 +167,11 @@ pub const Parser = struct {
         self.attributes.clearRetainingCapacity();
         self.bytes.clearRetainingCapacity();
         try self.bytes.ensureTotalCapacity(self.allocator, input.len);
+        // The lists sized once for a small input - one allocation each from the caller's
+        // scratch (scratch_bytes) instead of a growth step every few nodes; a large input
+        // grows them as it goes.
+        try self.nodes.ensureTotalCapacity(self.allocator, @min(input.len / 8 + 4, 512));
+        try self.attributes.ensureTotalCapacity(self.allocator, @min(input.len / 16 + 2, 256));
         var stack: [max_depth]struct { node: u32, tag: TagId, spec: Spec } = undefined;
         var depth: usize = 0;
         var open_a: usize = 0;

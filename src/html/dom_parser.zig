@@ -622,15 +622,20 @@ fn fastFragment(allocator: Allocator, ctx: runtime.Context, html: []const u8, co
     if (!(if (names.namespace) |ns| std.mem.eql(u8, ns, "http://www.w3.org/1999/xhtml") else false)) return null;
     if (names.prefix != null) return null;
     if (!fast.allowedContext(html_core.parser.tag_name_intern.tagId(names.local_name))) return null;
-    var parser = fast.Parser.init(allocator);
+    // The parser's lists and the node list below from scratch on this stack first (lane
+    // parse2 B2, fast_fragment.scratch_bytes): a small fragment allocates nothing for them.
+    var scratch: [fast.scratch_bytes]u8 align(16) = undefined;
+    var scratch_first = std.heap.BufferFirstAllocator.init(&scratch, allocator);
+    const scratch_allocator = scratch_first.allocator();
+    var parser = fast.Parser.init(scratch_allocator);
     defer parser.deinit();
     if (!(parser.parse(html) catch return error.OutOfMemory)) return null;
 
     const fragment = interfaces.DocumentFragment.init(allocator, ctx) catch return error.OutOfMemory;
     errdefer dom.node_creation.destroyUninserted(fragment);
     node_document.set(fragment, document) catch return error.InvalidStateError;
-    const made = allocator.alloc(*runtime.Instance, parser.nodes.items.len) catch return error.OutOfMemory;
-    defer allocator.free(made);
+    const made = scratch_allocator.alloc(*runtime.Instance, parser.nodes.items.len) catch return error.OutOfMemory;
+    defer scratch_allocator.free(made);
     for (parser.nodes.items, made) |node, *out| {
         const dom_node = switch (node.kind) {
             .element => try createFastElement(ctx, node.name, parser.attributes.items[node.first_attribute..][0..node.attribute_count], document, conversion),
