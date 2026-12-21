@@ -14251,7 +14251,11 @@ fn redRepo(ar: Allocator, g: *FakeGit) !void {
     for ([_][]const u8{ red_test_1, red_test_2 }) |t| {
         try g.put(ar, try std.fmt.allocPrint(ar, "grep -l --no-color -F -e {s} {s} --", .{ try testDeclSource(ar, testDecl(t).?), red_tip }), red_tip ++ ":src/xhr/x.zig\n");
     }
+    try g.put(ar, decls_at_red_tip, try std.fmt.allocPrint(ar, "{s} {{\n{s} {{\n", .{ try testDeclSource(ar, testDecl(red_test_1).?), try testDeclSource(ar, testDecl(red_test_2).?) }));
 }
+
+/// The one search of the tip for its test declarations.
+const decls_at_red_tip = "grep -h --no-color -F -e test \" " ++ red_tip ++ " -- *.zig";
 
 fn redOpts() Options {
     return .{ .lane = "flk502", .tip = red_tip, .evidence = ".", .held = "" };
@@ -14288,6 +14292,24 @@ test "the red: a clean red at an ancestor without the fix, its test passing at t
     // The red alone: nothing shows its tests passing at the tip.
     const alone = try check(ar, g.git(), redOpts(), try redEvidence(ar, &.{.{ .path = "red-395.log", .text = fixture_red }}, ""), held_text, .{ .red = red_policy });
     try testing.expect(reportHas(&alone, "REFUSED red: red-395.log", "none of the 2 test(s) it shows failing passes at the tip"));
+}
+
+test "mg733: the tip is searched for test declarations once, however many tests the reds name (GitHub #733)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    var g: FakeGit = .{};
+    try redRepo(ar, &g);
+    const ev = try redEvidence(ar, &.{ .{ .path = "red-395.log", .text = fixture_red }, .{ .path = "green-395.log", .text = fixture_green } }, "");
+    const r = try check(ar, g.git(), redOpts(), ev, held_text, .{ .red = red_policy });
+    try testing.expect(reportHas(&r, "OK red: red-395.log", ""));
+    var searches: u32 = 0;
+    var it = g.asked.iterator();
+    while (it.next()) |e| if (mem.startsWith(u8, e.key_ptr.*, "grep ") and mem.indexOf(u8, e.key_ptr.*, "test \"") != null) {
+        searches += e.value_ptr.*;
+    };
+    try testing.expectEqual(@as(u32, 1), searches);
+    try testing.expectEqual(@as(?u32, 1), g.asked.get(decls_at_red_tip));
 }
 
 test "the red: a dirty tree is refused with the remedy; a red with no red log; at the tip itself" {
@@ -14349,6 +14371,7 @@ test "the red: a test gone from the tip, a green whose tree does not stand, a sk
     try redRepo(ar, &g);
     // Renamed at the tip: the declarations are in no file of it.
     for ([_][]const u8{ red_test_1, red_test_2 }) |t| _ = g.answers.remove(try std.fmt.allocPrint(ar, "grep -l --no-color -F -e {s} {s} --", .{ try testDeclSource(ar, testDecl(t).?), red_tip }));
+    _ = g.answers.remove(decls_at_red_tip);
     const gone = try check(ar, g.git(), redOpts(), try redEvidence(ar, &.{ .{ .path = "red-395.log", .text = fixture_red }, .{ .path = "green-395.log", .text = fixture_green } }, ""), held_text, .{ .red = red_policy });
     try testing.expect(reportHas(&gone, "REFUSED red: red-395.log", "is in no file of the tip: the test was renamed or removed"));
 
