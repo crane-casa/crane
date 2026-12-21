@@ -86,11 +86,7 @@ pub fn removingSteps(node: *NodeBase, old_parent: ?*NodeBase) bool {
     const parent = old_parent orelse return false;
     if (!parent.is_connected and parent.node_type != NodeBase.DOCUMENT_NODE) return false;
     const impl = implementation.get() orelse return false;
-    const parent_instance = parent.registeredInstance() orelse return false;
-    const document = if (parent.node_type == NodeBase.DOCUMENT_NODE)
-        parent_instance
-    else
-        (interfaces.Node.get_ownerDocument(parent_instance) catch return false) orelse return false;
+    const document = documentOf(parent) orelse return false;
     // One read of the three states: removal is a hot path, and nearly
     // always nothing is designated.
     const designations = impl.get_all(document);
@@ -123,16 +119,23 @@ pub fn movingSteps(node: *NodeBase, old_parent: ?*NodeBase) bool {
     if (node.node_type != NodeBase.ELEMENT_NODE) return false;
     if (!parent.is_connected and parent.node_type != NodeBase.DOCUMENT_NODE) return false;
     const impl = implementation.get() orelse return false;
-    const parent_instance = parent.registeredInstance() orelse return false;
-    const document = if (parent.node_type == NodeBase.DOCUMENT_NODE)
-        parent_instance
-    else
-        (interfaces.Node.get_ownerDocument(parent_instance) catch return false) orelse return false;
+    const document = documentOf(parent) orelse return false;
     const element = impl.get(document, .hovered) orelse return false;
     const designated = instance_bridge.getNodeBase(element) orelse return false;
     if (!isShadowIncludingInclusiveDescendant(designated, node)) return false;
     impl.set(document, .hovered, successor(parent));
     return true;
+}
+
+/// `node`'s node document - a document is its own - read from the node's own document word (lane
+/// ins653 D7): the ownerDocument getter through the generated interface, which these steps
+/// called for every removal from a connected parent, cost about 150 instructions. A document freed
+/// under the node reads as none, as the getter's InvalidStateError did through `catch`.
+fn documentOf(node: *NodeBase) ?*runtime.Instance {
+    if (node.node_type == NodeBase.DOCUMENT_NODE) return node.registeredInstance();
+    const document = node.documentInstance() orelse return null;
+    if (!node.documentIsLive()) return null;
+    return document;
 }
 
 /// The element a designation passes to when its element is removed from

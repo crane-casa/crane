@@ -133,11 +133,18 @@ fn namedTypeOf(data: element_data.View) NamedType {
     if (!data.name.isHtml()) return .other;
     const local = data.localName();
     // Local names are case-sensitive: an HTML element made as "IMG" by
-    // createElementNS is no img element.
-    inline for (.{ "embed", "form", "iframe", "img", "object" }, .{ NamedType.embed, .form, .iframe, .img, .object }) |name, value| {
-        if (std.mem.eql(u8, local, name)) return value;
-    }
-    return .other;
+    // createElementNS is no img element. By length first: every element
+    // inserted or removed asks, and nearly none is one of the five (lane
+    // ins653 D7: five compares a node were 30-50 instructions of each insert
+    // and remove).
+    const candidate: struct { []const u8, NamedType } = switch (local.len) {
+        3 => .{ "img", .img },
+        4 => .{ "form", .form },
+        5 => .{ "embed", .embed },
+        6 => if (local[0] == 'i') .{ "iframe", .iframe } else .{ "object", .object },
+        else => return .other,
+    };
+    return if (std.mem.eql(u8, local, candidate[0])) candidate[1] else .other;
 }
 
 fn factsOfData(data: element_data.View) Facts {
