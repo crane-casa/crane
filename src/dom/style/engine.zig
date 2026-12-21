@@ -2624,7 +2624,14 @@ pub const TreeStyleReader = struct {
             checkReaderHit(hit, self, state.cached orelse invariant.fail(@src(), "a read the reader answered has a cached style"));
             return style;
         }
-        return resolvedStyleWith(element, null, &self.filter, self);
+        // GitHub #667 ([ruling sel667-9] R3-5): the full read, without its
+        // own pointer read - the one directHit just made and failed. Where
+        // directHit made none, the read prepares the reader again (its
+        // lineage emptied: none could hit), or the document keeps no DOM
+        // counts (rare: the full read's answer is the pointer read's, only
+        // slower - the pointer read is its shortcut, checked equal in Debug
+        // builds by checkReaderHit).
+        return readStyle(element, null, &self.filter, self, true);
     }
 
     /// GitHub #669: `walkStyle` of `element` - its node `node` - for a walk
@@ -2637,17 +2644,26 @@ pub const TreeStyleReader = struct {
     /// - `k` no longer `parent`'s entry (a read of another lineage in
     /// between), a miss - is `walkStyle`.
     pub fn walkChild(self: *TreeStyleReader, element: *runtime.Instance, node: *NodeBase, parent: *NodeBase, k: usize) Error!?*const ComputedStyle {
-        if (self.directChildHit(element, node, parent, k)) |hit| {
-            if (builtin.mode != .debug) {
-                try hit.commit(self);
-                return hit.entry.style;
-            }
-            const style = try resolvedStyleWith(element, null, &self.filter, self);
-            const state = element_style.existingOf(element) orelse invariant.fail(@src(), "a read the reader answered has a style state");
-            checkReaderHit(hit, self, state.cached orelse invariant.fail(@src(), "a read the reader answered has a cached style"));
-            return style;
+        switch (self.directChildRead(element, node, parent, k)) {
+            .hit => |hit| {
+                if (builtin.mode != .debug) {
+                    try hit.commit(self);
+                    return hit.entry.style;
+                }
+                const style = try resolvedStyleWith(element, null, &self.filter, self);
+                const state = element_style.existingOf(element) orelse invariant.fail(@src(), "a read the reader answered has a style state");
+                checkReaderHit(hit, self, state.cached orelse invariant.fail(@src(), "a read the reader answered has a cached style"));
+                return style;
+            },
+            // GitHub #667 ([ruling sel667-9] R3-5): the element's cache
+            // failed the check at `k`, its flat parent's entry - the one entry
+            // `parent` has, so walkStyle's directHit and the full read's own
+            // pointer read would make the same check and fail it again (three
+            // checks an element of a restyle walk). The full read, without
+            // them.
+            .missed => return readStyle(element, null, &self.filter, self, true),
+            .unchecked => return self.walkStyle(element),
         }
-        return self.walkStyle(element);
     }
 
     /// GitHub #669 B1: a walk of `root`'s subtree begins, after the walk's
@@ -2721,9 +2737,14 @@ pub const TreeStyleReader = struct {
     }
 
     /// `directHit` for `walkChild`: the same inputs checked, below entry `k`.
-    fn directChildHit(self: *const TreeStyleReader, element: *runtime.Instance, node: *NodeBase, parent: *NodeBase, k: usize) ?ReaderHit {
-        const p: *const Prepared = if (self.prepared) |*prepared| prepared else return null;
-        if (k >= self.lineage.items.len or self.lineage.items[k].node != parent) return null;
+    /// `directChildRead`'s answer: the pointer read's hit, its check that
+    /// failed, or no check made (a reader not prepared, `k` not `parent`'s
+    /// entry, the prepared inputs moved).
+    const ChildRead = union(enum) { hit: ReaderHit, missed, unchecked };
+
+    fn directChildRead(self: *const TreeStyleReader, element: *runtime.Instance, node: *NodeBase, parent: *NodeBase, k: usize) ChildRead {
+        const p: *const Prepared = if (self.prepared) |*prepared| prepared else return .unchecked;
+        if (k >= self.lineage.items.len or self.lineage.items[k].node != parent) return .unchecked;
         if (builtin.mode == .debug) {
             // What the walk vouches for, which directHit asks.
             invariant.assert(instance_bridge.getNodeBase(element) == node, @src());
@@ -2732,11 +2753,11 @@ pub const TreeStyleReader = struct {
             const flat = flatParent(node, &slotted);
             invariant.assert(flat == .element and flat.element == parent, @src());
         }
-        const counts = p.counts orelse return null;
+        const counts = p.counts orelse return .unchecked;
         const dom_version = counts.version.tree;
         if (dom_version != p.dom_version or p.engine.styleTreeVersionFrom(dom_version) != p.key.tree_version or
-            preparedGeneration(p) != p.key.generation or p.engine.slotVersion() != p.key.slot_version) return null;
-        return readerCachedReadAt(self, p, element, node, k);
+            preparedGeneration(p) != p.key.generation or p.engine.slotVersion() != p.key.slot_version) return .unchecked;
+        return if (readerCachedReadAt(self, p, element, node, k)) |hit| .{ .hit = hit } else .missed;
     }
 
     /// `walkStyle`'s pointer read, when it applies: a prepared reader whose
@@ -2988,6 +3009,14 @@ const reader_log = std.log.scoped(.style_reader);
 /// resolvedStyleIn, through a TreeStyleReader's prepared inputs and the
 /// lineage it last walked when `reader` is given.
 fn resolvedStyleWith(element: *runtime.Instance, pseudo: ?[]const u8, given_walk: ?*ancestor_filter.Walk, given_reader: ?*TreeStyleReader) Error!?*const ComputedStyle {
+    return readStyle(element, pseudo, given_walk, given_reader, false);
+}
+
+/// `resolvedStyleWith`, its reader's pointer read skipped when
+/// `pointer_tried`: the walk made it already for this element and it
+/// failed, or cannot hit (TreeStyleReader.walkStyle, walkChild; GitHub #667,
+/// [ruling sel667-9] R3-5).
+fn readStyle(element: *runtime.Instance, pseudo: ?[]const u8, given_walk: ?*ancestor_filter.Walk, given_reader: ?*TreeStyleReader, pointer_tried: bool) Error!?*const ComputedStyle {
     const node = instance_bridge.getNodeBase(element) orelse return null;
     if (node.node_type != NodeBase.ELEMENT_NODE or !node.is_connected) return null;
     // The element's node document, from its own node word (Node's
@@ -3037,7 +3066,7 @@ fn resolvedStyleWith(element: *runtime.Instance, pseudo: ?[]const u8, given_walk
     // builds run the full path below as well and panic if it answers
     // anything else (`checkReaderHit`).
     var reader_hit: ?ReaderHit = null;
-    if (pseudo == null) if (reader) |r| if (readerCachedRead(r, &prepared, element, node)) |hit| {
+    if (pseudo == null and !pointer_tried) if (reader) |r| if (readerCachedRead(r, &prepared, element, node)) |hit| {
         if (builtin.mode != .debug) {
             try hit.commit(r);
             return hit.entry.style;
