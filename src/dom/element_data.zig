@@ -1469,6 +1469,18 @@ pub const NodeReader = struct {
     /// `node`'s view; null for a node that is no element.
     pub inline fn view(self: NodeReader, node: *const NodeBase) ?View {
         if (node.node_type != NodeBase.ELEMENT_NODE) return null;
+        return self.viewOf(node);
+    }
+
+    /// `view` of a node the caller knows is an element: no optional to
+    /// build. An optional View made on two paths (a null and a value) was
+    /// kept in a stack slot by scalar stores and read back with one 16-byte
+    /// load, which no store forwards to: every element visited waited for
+    /// its stores to reach the cache, and a querySelectorAll spent 45% more
+    /// cycles on 6% fewer instructions (lane sel667; the cost pair's
+    /// tripwire caught it).
+    pub inline fn viewOf(self: NodeReader, node: *const NodeBase) View {
+        if (debug_checks) invariant.assert(node.node_type == NodeBase.ELEMENT_NODE, @src());
         const data: *const ElementData = @ptrFromInt(@intFromPtr(node) +% self.delta);
         const read: View = .{ .data = data, .name = data.name, .scope = self.scope };
         if (debug_checks) checkOfNode(node.registeredInstance() orelse invariant.fail(@src(), "a NodeReader read a node that is not registered: only a node reached through the tree"), read);

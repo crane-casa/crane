@@ -163,7 +163,7 @@ pub fn querySelectorAll(allocator: std.mem.Allocator, scope: *runtime.Instance, 
 /// document's cache.
 pub fn matches(element: *runtime.Instance, selectors: []const u8) Error!bool {
     const node = instance_bridge.getNodeBase(element) orelse return matchesGeneral(element, selectors);
-    const call = DomCall.of(node, element, false);
+    const call = DomCall.of(node, element, true);
     const matcher = call.matcher(node);
     // Steps 1-2: parse, or throw a SyntaxError.
     var parsed = try Selectors.get(call.caches(), element.ctx.getAllocator(), selectors);
@@ -205,10 +205,13 @@ pub fn closest(element: *runtime.Instance, selectors: []const u8) Error!?*runtim
         // One class: its table and operand once for the walk (ClassProbe).
         .class => |class| {
             const probe = ClassProbe.of(&matcher, class, call.browser orelse runtime.BrowserScope.ofInstance(call.instance));
+            // The call's reader (no reader: Element installed no element
+            // data at all, and the general path answers).
+            const reader = matcher.reader orelse return closestGeneral(element, selectors);
             var current: ?*NodeBase = node;
             while (current) |candidate| : (current = candidate.parent_node) {
                 if (candidate.node_type != ELEMENT_NODE) continue;
-                const data = matcher.dataOfIn(candidate) orelse continue;
+                const data = reader.viewOf(candidate);
                 const answer = probe.matches(&matcher, data);
                 if (debug_checks) matcher.checkForCall(candidate, list, .class, answer);
                 if (answer) return instanceOf(candidate);
@@ -2140,6 +2143,26 @@ const Matcher = struct {
         // Its own switch, not testCandidate's for each kind: expanded seven
         // times here it kept matchesFiltered out of line, and querySelectorAll
         // with a combinator read more instructions ([ruling match1-14]).
+        // With the call's reader, the element's view is made straight from
+        // scalars, never through an optional (element_data.NodeReader.viewOf
+        // says why: a store-forwarding stall on every element).
+        if (self.reader) |reader| switch (fast) {
+            .none => return self.matchesList(.{ .node = node }, list),
+            .all => return true,
+            else => {
+                if (node.node_type != ELEMENT_NODE) return false;
+                const data = reader.viewOf(node);
+                return switch (fast) {
+                    .filtered => |filter| self.passesFilter(data, filter) and
+                        @call(.always_inline, matchesFiltered, .{ self, node, &list.selectors[0], data }),
+                    .tag => |tag| self.matchesType(data, tag.name, tag.lower_name, .any),
+                    .class => |name| self.hasClass(data, name),
+                    .id => |id| self.idIs(data, id),
+                    .attribute => |attribute| self.matchesAttribute(data, attribute),
+                    .none, .all => unreachable,
+                };
+            },
+        };
         return switch (fast) {
             .none => self.matchesList(.{ .node = node }, list),
             // The subject filter rejects most elements: inline, with the
@@ -2165,6 +2188,22 @@ const Matcher = struct {
     /// FastPath field): one simple selector directly, a subject filter
     /// before the full matcher, or the full matcher.
     inline fn testCandidate(self: *const Matcher, node: *NodeBase, list: *const SelectorList, comptime kind: FastKind, payload: anytype) bool {
+        // The call's reader: the view straight from scalars (matchesForQuery).
+        switch (kind) {
+            .none, .all => {},
+            else => if (self.reader) |reader| {
+                if (node.node_type != ELEMENT_NODE) return false;
+                const data = reader.viewOf(node);
+                return switch (kind) {
+                    .filtered => self.passesFilter(data, payload) and self.matchesFiltered(node, &list.selectors[0], data),
+                    .tag => self.matchesType(data, payload.name, payload.lower_name, .any),
+                    .class => self.hasClass(data, payload),
+                    .id => self.idIs(data, payload),
+                    .attribute => self.matchesAttribute(data, payload),
+                    .none, .all => unreachable,
+                };
+            },
+        }
         return switch (kind) {
             .none => self.matchesList(.{ .node = node }, list),
             // The subject filter rejects most elements: inline, with the
@@ -2390,7 +2429,11 @@ const Matcher = struct {
         // `*` alone matches every element, with no element data to read.
         if (compound.simple_selectors.len == 1 and compound.simple_selectors[0] == .Universal and
             compound.simple_selectors[0].Universal.namespace == .any) return true;
-        const data = self.dataOfIn(subject.node) orelse return false;
+        if (subject.node.node_type != ELEMENT_NODE) return false;
+        // The reader's view goes straight into the compound's tests; the
+        // no-reader path (matches(), one element) through the optional.
+        if (self.reader) |reader| return self.matchesCompoundData(subject, compound, reader.viewOf(subject.node));
+        const data = dataOf(subject.node) orelse return false;
         return self.matchesCompoundData(subject, compound, data);
     }
 
