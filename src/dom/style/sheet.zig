@@ -47,6 +47,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
+const invariant = @import("invariant");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const css = @import("css");
@@ -726,6 +727,14 @@ pub const Contents = struct {
         /// (Blink's RuleSet buckets a pseudo-element rule by its subject
         /// compound, rule_set.cc ExtractBestSelectorValues).
         generated: Keyed = .{},
+        /// GitHub #667 ([ruling sel667-9] R3-6): a two-bit Bloom filter of
+        /// each keyed map's keys, by the hash the maps probe with, made once
+        /// the sheet is compiled (`Contents.compile`): an element key no
+        /// filter holds skips its map's probe - most of an element's class,
+        /// tag and attribute keys are in none of the user agent's maps, and
+        /// an author sheet holds only its own class names. A sheet's contents
+        /// never change after it is compiled.
+        filters: KeyFilters = .{},
         /// Debug builds: the rules filed under a key their subject
         /// compound's :is() or :where() arguments share (`sharedArgumentKey`),
         /// which style resolution checks match no element without that key
@@ -818,6 +827,7 @@ pub const Contents = struct {
         errdefer self.destroy();
         var compiler: Compiler = .{ .contents = self };
         try compiler.ruleList(items, null, null);
+        self.buckets.filters = .of(&self.buckets);
         return self;
     }
 
@@ -908,20 +918,21 @@ pub const Contents = struct {
         if (element.is_root and !out.add(self.buckets.root.items)) return false;
         if (element.is_link and !out.add(self.buckets.link.items)) return false;
         if (element.is_heading and !out.add(self.buckets.heading.items)) return false;
-        if (element.id.len != 0) if (getHashed(&self.buckets.id, element.id, element.id_hash)) |list| if (!out.add(list.items)) return false;
+        const f = &self.buckets.filters;
+        if (element.id.len != 0) if (getFiltered(&self.buckets.id, &f.id, element.id, element.id_hash)) |list| if (!out.add(list.items)) return false;
         if (self.buckets.class.count() != 0) {
             const tokens = element.classes orelse return false;
             for (tokens, 0..) |class, i| {
                 const hash = if (element.class_hashes) |hashes| hashes[i] else null;
-                if (getHashed(&self.buckets.class, class, hash)) |list| if (!out.add(list.items)) return false;
+                if (getFiltered(&self.buckets.class, &f.class, class, hash)) |list| if (!out.add(list.items)) return false;
             }
         }
-        if (getHashed(&self.buckets.tag, element.local_name_lower, element.local_hash)) |list| if (!out.add(list.items)) return false;
+        if (getFiltered(&self.buckets.tag, &f.tag, element.local_name_lower, element.local_hash)) |list| if (!out.add(list.items)) return false;
         if (self.buckets.attribute.count() != 0) {
             if (!element.all_attribute_names) return false;
             for (element.attribute_names, 0..) |name, i| {
                 const hash = if (element.attribute_hashes) |hashes| hashes[i] else null;
-                if (getHashed(&self.buckets.attribute, name, hash)) |list| if (!out.add(list.items)) return false;
+                if (getFiltered(&self.buckets.attribute, &f.attribute, name, hash)) |list| if (!out.add(list.items)) return false;
             }
         }
         return true;
@@ -1000,6 +1011,59 @@ const HashedContext = struct {
 
 /// `map.get(bytes)`, with `bytes`'s hash when the caller made it (null:
 /// hashed here). An empty map is answered without a hash.
+/// GitHub #667 ([ruling sel667-9] R3-6): the keys of a sheet's four keyed
+/// maps (Buckets.id, class, tag, attribute) as two-bit Bloom filters of 256
+/// bits each, by `keyHash`: a key a filter does not hold is in no list of
+/// its map, and is answered without a probe. Two bits from the hash's top
+/// bytes, which the map's slot index (its low bits) does not use.
+pub const KeyFilters = struct {
+    id: KeyFilter = .{},
+    class: KeyFilter = .{},
+    tag: KeyFilter = .{},
+    attribute: KeyFilter = .{},
+
+    fn of(buckets: *const Contents.Buckets) KeyFilters {
+        return .{ .id = .of(&buckets.id), .class = .of(&buckets.class), .tag = .of(&buckets.tag), .attribute = .of(&buckets.attribute) };
+    }
+};
+
+pub const KeyFilter = struct {
+    bits: [4]u64 = @splat(0),
+
+    fn of(map: *const std.StringHashMapUnmanaged(std.ArrayList(u32))) KeyFilter {
+        var filter: KeyFilter = .{};
+        var it = map.keyIterator();
+        while (it.next()) |key| filter.add(keyHash(key.*));
+        return filter;
+    }
+
+    fn add(self: *KeyFilter, hash: u64) void {
+        const a: u8 = @truncate(hash >> 56);
+        const b: u8 = @truncate(hash >> 48);
+        self.bits[a >> 6] |= @as(u64, 1) << @as(u6, @truncate(a));
+        self.bits[b >> 6] |= @as(u64, 1) << @as(u6, @truncate(b));
+    }
+
+    pub inline fn mayHold(self: *const KeyFilter, hash: u64) bool {
+        const a: u8 = @truncate(hash >> 56);
+        const b: u8 = @truncate(hash >> 48);
+        return (self.bits[a >> 6] >> @as(u6, @truncate(a))) & (self.bits[b >> 6] >> @as(u6, @truncate(b))) & 1 != 0;
+    }
+};
+
+/// `getHashed` after `filter`: a key the filter does not hold is in no list.
+inline fn getFiltered(map: *const std.StringHashMapUnmanaged(std.ArrayList(u32)), filter: *const KeyFilter, bytes: []const u8, hash: ?u64) ?std.ArrayList(u32) {
+    if (map.count() == 0) return null;
+    const h = hash orelse std.hash_map.hashString(bytes);
+    if (!filter.mayHold(h)) {
+        // Debug builds: a key the filter turns away is in no list.
+        if (builtin.mode == .debug and map.getAdapted(Hashed{ .bytes = bytes, .hash = h }, HashedContext{}) != null)
+            invariant.fail(@src(), "a sheet's key filter turned away a key its map holds");
+        return null;
+    }
+    return map.getAdapted(Hashed{ .bytes = bytes, .hash = h }, HashedContext{});
+}
+
 inline fn getHashed(map: *const std.StringHashMapUnmanaged(std.ArrayList(u32)), bytes: []const u8, hash: ?u64) ?std.ArrayList(u32) {
     if (map.count() == 0) return null;
     return map.getAdapted(Hashed{ .bytes = bytes, .hash = hash orelse std.hash_map.hashString(bytes) }, HashedContext{});
@@ -1862,4 +1926,31 @@ test "a record a second holder keeps outlives its owner's hold, its rules readab
     try testing.expectEqual(@as(usize, 1), record.rules.?.items.len);
     try testing.expect(record.rules.?.items[0].parent_sheet == record);
     record.unref();
+}
+
+test "a sheet's key filter holds every key of its map and turns most others away (lane sel667 R3-6)" {
+    const a = std.testing.allocator;
+    var map: std.StringHashMapUnmanaged(std.ArrayList(u32)) = .empty;
+    defer {
+        var it = map.valueIterator();
+        while (it.next()) |list| list.deinit(a);
+        map.deinit(a);
+    }
+    var names: [24][8]u8 = undefined;
+    for (&names, 0..) |*name, i| {
+        const text = try std.fmt.bufPrint(name, "k{d}", .{i});
+        try map.put(a, text, .empty);
+    }
+    const filter: KeyFilter = .of(&map);
+    // Every key the map holds passes: a filter never turns a rule away.
+    var it = map.keyIterator();
+    while (it.next()) |key| try std.testing.expect(filter.mayHold(keyHash(key.*)));
+    // Most keys it does not hold are turned away without a probe.
+    var turned: usize = 0;
+    for (0..1000) |i| {
+        var buffer: [16]u8 = undefined;
+        const other = try std.fmt.bufPrint(&buffer, "other-{d}", .{i});
+        if (!filter.mayHold(keyHash(other))) turned += 1;
+    }
+    try std.testing.expect(turned >= 900);
 }
