@@ -110,6 +110,11 @@ pub fn createDictionaryObject(realm: runtime.Context, members: []const runtime.D
     defer entered.leave();
     const context = entered.context();
 
+    // From the isolate's DictionaryTemplate for these names, in one call
+    // (v8_Object_NewDictionary: WebIDL's steps exactly, lane str652, GitHub
+    // #652); a list it does not take goes on below.
+    if (fromTemplate(context, members)) |object| return owned(@ptrCast(object));
+
     // Step 1: O = OrdinaryObjectCreate(%Object.prototype%) of this realm.
     const object = ffi.v8_Object_NewInContext(context) orelse return EngineError.ObjectCreationFailed;
     errdefer ffi.v8_Object_Dispose(object);
@@ -126,6 +131,30 @@ pub fn createDictionaryObject(realm: runtime.Context, members: []const runtime.D
 
     // Step 4.
     return owned(@ptrCast(object));
+}
+
+/// `members`' object from the isolate's cached template for their names, or
+/// null when that path does not take them: none, or more than eight; a name
+/// it does not take (v8_Object_NewDictionary); a value that is not
+/// undefined, null, a boolean, a number or an engine handle (a string is
+/// converted on the generic path).
+fn fromTemplate(context: *ffi.Context, members: []const runtime.DictionaryMember) ?*ffi.Value {
+    const max = 8;
+    if (members.len == 0 or members.len > max) return null;
+    var names: [max]ffi.DictionaryName = undefined;
+    var values: [max]ffi.DictionaryValue = undefined;
+    for (members, 0..) |member, i| {
+        names[i] = .{ .ptr = member.name.ptr, .len = member.name.len };
+        values[i] = switch (member.value) {
+            .undefined => .{ .kind = 0 },
+            .null => .{ .kind = 1 },
+            .boolean => |b| .{ .kind = 2, .boolean = @intFromBool(b) },
+            .number => |n| .{ .kind = 3, .number = n },
+            .handle => |h| .{ .kind = 4, .handle = @ptrCast(@alignCast(h.ptr)) },
+            else => return null,
+        };
+    }
+    return ffi.v8_Object_NewDictionary(context, &names, members.len, &values);
 }
 
 // ============================================================================

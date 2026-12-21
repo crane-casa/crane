@@ -45,7 +45,8 @@ These are the user's (2026-11-02 and 2026-11-04) and the runner enforces what it
   list only with an A/A of its own.
 - **Crane is timed in its release build**: its own binary, the browser that ships (`crane <url>`,
   GitHub #549), built with `zig build crane-release` - every part ReleaseSafe (Crane's modules,
-  the C libraries, the root), the C code at ReleaseSafe's `.trap` sanitizer, libc's malloc, V8
+  the C libraries, the root), the C code at ReleaseSafe's `.trap` sanitizer (zlib's excepted: none,
+  the user's ruling 2026-12-20, curl_build.zig `shipped_zlib_sanitize_c`), libc's malloc, V8
   linked statically (the production graph, `tests/wpt_runner/build_mode.zig`; `crane.modes` beside
   the binary names them). Never the correctness runner, whose Crane modules are Debug. Every
   headline compares this build (journal engine `crane`). Until #549's batch 3b the suite timed

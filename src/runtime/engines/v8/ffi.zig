@@ -1072,6 +1072,39 @@ pub extern fn v8_Debug_FullGCPauses(isolate: ?*Isolate, count: *u64, max_us: *u6
 /// mark-sweeps, counted at their prologue (v8_wrapper.cpp GCPauses::
 /// minor_count). 0 for a null isolate or one the adapter did not make.
 pub extern fn v8_Debug_MinorGCCount(isolate: ?*Isolate) u64;
+/// The reactions `isolate` made as one function over an instance of its
+/// reaction holder template (v8_Promise_React, lane str652): the tests'
+/// engaged count. 0 for a null
+/// isolate or one the adapter did not make.
+pub extern fn v8_Debug_ReactionCallables(isolate: ?*Isolate) u64;
+/// The dictionaries `isolate` made from a cached template
+/// (v8_Object_NewDictionary, lane str652): the tests' engaged count. 0 for a
+/// null isolate or one the adapter did not make.
+pub extern fn v8_Debug_DictionaryTemplateObjects(isolate: ?*Isolate) u64;
+
+/// One member's value for v8_Object_NewDictionary (v8_wrapper.cpp
+/// CraneDictionaryValue): `kind` 0 undefined, 1 null, 2 boolean, 3 number, 4
+/// `handle` (BORROWED).
+pub const DictionaryValue = extern struct {
+    kind: u32,
+    boolean: u32 = 0,
+    number: f64 = 0,
+    handle: ?*Value = null,
+};
+
+/// One member's name, UTF-8 (v8_wrapper.cpp CraneDictionaryName).
+pub const DictionaryName = extern struct {
+    ptr: [*]const u8,
+    len: usize,
+};
+
+/// WebIDL 3.2.17 for a dictionary whose present members are `names` with
+/// `values`, in `context`, from the isolate's DictionaryTemplate for that
+/// name list (lane str652): a new Global the caller owns, or null when the
+/// list is not one it takes (more than 8 names, a repeated, empty, long or
+/// index-like name) or the isolate keeps templates for 64 lists already -
+/// the caller's generic path then makes it.
+pub extern fn v8_Object_NewDictionary(context: *Context, names: [*]const DictionaryName, count: usize, values: [*]const DictionaryValue) ?*Value;
 /// `isolate`'s node anchors and where its full collections' atomic pauses go
 /// (v8_wrapper.cpp GCPhaseStats); mirrors CraneNodeAnchorStats. Each `_max`
 /// is the largest of one full collection so far.
@@ -2273,12 +2306,12 @@ pub const ZigReactionCallback = *const fn (data: ?*anyopaque, value: ?*Value, re
 
 /// WebIDL "react to" `promise`: `callback(data, value, rejected)` runs exactly
 /// once, when the promise settles - unless the reaction was disarmed first
-/// (`v8_Array_ClearElement(holder, reaction_data_slot)`). False (and no call,
-/// ever) if `promise` is not a promise. The derived promise is marked
-/// handled. `holder_out` receives the reaction's holder - the array both
-/// reaction functions share as their [[data]], `data` in slot
-/// `reaction_data_slot` - as a new STRONG Global the caller owns (weaken or
-/// dispose it: strong, it keeps the realm alive).
+/// (`v8_Reaction_Disarm(holder)`). False (and no call, ever) if `promise` is
+/// not a promise. The derived promise is marked handled. `holder_out`
+/// receives the reaction's holder - the [[data]] of its one function, both
+/// onFulfilled and onRejected (v8_wrapper.cpp, lane str652) - as a new
+/// STRONG Global the caller owns (weaken or dispose it: strong, it keeps the
+/// realm alive). The steps run in `context`'s realm.
 pub extern fn v8_Promise_React(
     context: *Context,
     promise: *Value,
@@ -2287,9 +2320,11 @@ pub extern fn v8_Promise_React(
     holder_out: *?*Value,
 ) bool;
 
-/// The slot of a reaction's holder that carries its `data` (v8_wrapper.cpp
-/// `kReactionData`).
-pub const reaction_data_slot: u32 = 0;
+/// Disarm a reaction (`v8_Promise_React`'s holder): a job that still runs its
+/// function - another realm's promise settling after the reaction's realm
+/// ended - does nothing. An empty handle is left alone. No script, no
+/// checkpoint.
+pub extern fn v8_Reaction_Disarm(holder: *Value) void;
 
 /// `array[index] = undefined` in the array's own creation context: how a
 /// reaction's holder or an asynchronous iterator's state is disarmed. `array`
