@@ -5111,6 +5111,8 @@ pub const TreeBuilder = struct {
     /// (HTMLConstructionSite::AttachOrFosterParent), and a foster-parented one
     /// is not bounded (Blink's FosterParent never reaches Attach's check).
     fn boundedLocation(self: *TreeBuilder, pushed: bool) InsertionLocation {
+        // Within the depth bound, the plain place needs no step (past it, the full one).
+        if (self.open_elements.len + @intFromBool(pushed) <= max_dom_tree_depth + 1) if (self.plainLocation()) |plain| return plain;
         const location = self.appropriateLocationIgnoringPatches(null);
         if (self.fostersParentAtCurrentNode()) return self.patchedLocation(location);
         return self.patchedLocation(self.depthBounded(location, self.open_elements.len + @intFromBool(pushed)));
@@ -5201,7 +5203,20 @@ pub const TreeBuilder = struct {
     /// HTML appropriate place for inserting a node, steps 1–3. The TreeNode
     /// models template contents as children; the DOM adapter resolves step 6.
     fn appropriateLocation(self: *TreeBuilder, override: ?*TreeNode) InsertionLocation {
+        // The common case, with no step to take (lane parse2): inside the current node, after
+        // its last child - no foster parenting, no patching template, no sanitizer redirect.
+        if (override == null) if (self.plainLocation()) |location| return location;
         return self.patchedLocation(self.appropriateLocationIgnoringPatches(override));
+    }
+
+    /// The appropriate place for inserting a node when none of its steps changes it: the
+    /// current node (or the document), when foster parenting is off, the node patches no
+    /// content and no parser sanitizer can redirect it. Null otherwise.
+    fn plainLocation(self: *TreeBuilder) ?InsertionLocation {
+        if (self.foster_parenting or self.parser_sanitizer != null) return null;
+        const target = self.currentNode() orelse self.document;
+        if (target.content_patch != null) return null;
+        return .{ .parent = target };
     }
 
     fn appropriateLocationIgnoringPatches(self: *TreeBuilder, override: ?*TreeNode) InsertionLocation {
