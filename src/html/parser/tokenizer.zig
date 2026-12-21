@@ -898,8 +898,7 @@ pub const Tokenizer = struct {
                 return self.leaveFast(cursor, .before_attribute_name);
             // Attribute name state.
             try tag.startNewAttribute();
-            const attribute = &tag.current_attribute.?;
-            try appendLowered(&attribute.name, cursor.takeName(data, .attribute_name));
+            try appendLoweredAttributeName(tag, cursor.takeName(data, .attribute_name));
             if (cursor.at >= data.len) return self.leaveFast(cursor, .attribute_name);
             switch (data[cursor.at]) {
                 '\t', '\n', 0x0C, ' ' => {
@@ -933,7 +932,7 @@ pub const Tokenizer = struct {
                 else
                     scanRun(data, cursor.at, .{ .ampersand = true, .quote = '\'' });
                 if (scan.end > cursor.at) {
-                    try attribute.value.appendSlice(data[cursor.at..scan.end]);
+                    try tag.appendSliceToAttributeValue(data[cursor.at..scan.end]);
                     if (count_fast_paths) self.fast_counts.attribute_value_bytes += scan.end - cursor.at;
                     cursor.take(scan);
                 }
@@ -951,7 +950,7 @@ pub const Tokenizer = struct {
             // Attribute value (unquoted).
             const start = cursor.at;
             while (cursor.at < data.len and isPlainNameByte(data[cursor.at], .unquoted_value)) cursor.step();
-            try attribute.value.appendSlice(data[start..cursor.at]);
+            try tag.appendSliceToAttributeValue(data[start..cursor.at]);
             if (count_fast_paths) self.fast_counts.attribute_value_bytes += cursor.at - start;
             if (cursor.at >= data.len) return self.leaveFast(cursor, .attribute_value_unquoted);
             switch (data[cursor.at]) {
@@ -1645,12 +1644,12 @@ pub const Tokenizer = struct {
         } else {
             const cp = char.getCodepoint().?;
             // As the tag name state: the plain run after it at once.
-            if (cp < 0x80) if (self.tag.current_attribute) |*attribute| {
+            if (cp < 0x80 and self.tag.hasCurrentAttribute()) {
                 const run = self.plainNameRun(.attribute_name);
-                try attribute.name.append(@intCast(cp));
-                try attribute.name.appendSlice(run);
+                try self.tag.appendToAttributeName(@intCast(cp));
+                try self.tag.appendSliceToAttributeName(run);
                 return null;
-            };
+            }
             try self.appendToCurrentAttributeName(cp);
             return null;
         }
@@ -3572,12 +3571,21 @@ fn isPlainNameByte(byte: u8, comptime kind: NameKind) bool {
     };
 }
 
-/// `name` appended to `into`, ASCII upper case lowered (the tag and attribute name states).
+/// `name` appended to `into`, ASCII upper case lowered (the tag name state).
 fn appendLowered(into: *tokens.SmallString, name: []const u8) !void {
     for (name) |byte| {
         if (byte >= 'A' and byte <= 'Z') break;
     } else return into.appendSlice(name);
     for (name) |byte| try into.append(std.ascii.toLower(byte));
+}
+
+/// `name` appended to the current attribute's name, ASCII upper case lowered (the attribute
+/// name state).
+fn appendLoweredAttributeName(tag: *TagToken, name: []const u8) !void {
+    for (name) |byte| {
+        if (byte >= 'A' and byte <= 'Z') break;
+    } else return tag.appendSliceToAttributeName(name);
+    for (name) |byte| try tag.appendToAttributeName(std.ascii.toLower(byte));
 }
 
 // =============================================================================

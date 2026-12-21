@@ -28,7 +28,6 @@ const dom = @import("dom");
 const Token = @import("tokens.zig").Token;
 const TagToken = @import("tokens.zig").TagToken;
 const tag_name_intern = @import("tag_name_intern.zig");
-const TokenAttribute = @import("tokens.zig").Attribute;
 const DoctypeToken = @import("tokens.zig").DoctypeToken;
 const CommentToken = @import("tokens.zig").CommentToken;
 const ProcessingInstructionToken = @import("tokens.zig").ProcessingInstructionToken;
@@ -6421,18 +6420,11 @@ fn isListedName(name: []const u8) bool {
 /// self-closing flag - for a structure that keeps a token past the
 /// tokenizer's next one (the tokenizer lends its token: tokens.Token).
 fn copyTagToken(allocator: Allocator, tag: *const TagToken) !TagToken {
-    var copy = TagToken.init(allocator, tag.is_end_tag);
-    errdefer copy.deinit();
-    copy.self_closing = tag.self_closing;
-    copy.id = tag.id;
-    try copy.tag_name.appendSlice(tag.getTagName());
-    for (tag.attributes.toSlice()) |attribute| {
-        var entry = TokenAttribute.init(allocator);
-        errdefer entry.deinit();
-        try entry.name.appendSlice(attribute.getName());
-        try entry.value.appendSlice(attribute.getValue());
-        try copy.attributes.append(entry);
-    }
+    var copy = try tag.clone(allocator);
+    // A copy keeps no parse-time state of its token's: the "in body" checks read only its
+    // name, flags and attributes.
+    copy.self_closing_acknowledged = false;
+    copy.had_duplicate_attribute = false;
     return copy;
 }
 
