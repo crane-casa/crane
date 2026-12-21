@@ -821,10 +821,18 @@ fn descendantTextContent(root: *NodeBase, allocator: std.mem.Allocator) !?[]u8 {
     return out;
 }
 
-/// A Text or CDATA node's data, borrowed; null for every other node.
+/// A Text or CDATA node's data, borrowed; null for every other node. Read from the node's own block
+/// (dom.character_data.Data.ofLeaf), with no hook and no brand check a node of the tree.
 fn textDataOf(node: *NodeBase) ?[]const u8 {
     if (node.node_type != NodeType.TEXT_NODE and node.node_type != NodeType.CDATA_SECTION_NODE) return null;
-    return dom_module.character_data.dataOf(node.registeredInstance() orelse return null);
+    return leafDataOf(node);
+}
+
+/// The data of `node`, a CharacterData node by its type, borrowed; null for one that has claimed no
+/// data yet, or no longer stands.
+inline fn leafDataOf(node: *NodeBase) ?[]const u8 {
+    if (!node.leaf or node.registeredInstance() == null) return null;
+    return dom_module.character_data.Data.ofLeaf(node).getData();
 }
 
 /// The node after `node` in `root`'s light subtree, in tree order; null past its end.
@@ -1435,7 +1443,7 @@ fn cloneSingleNode(scope: *CloneScope, node: *runtime.Instance, node_base: *Node
             const copy_ctx = if (document orelse node_base.documentInstance()) |owner| owner.ctx else node.ctx;
             // Borrowed from the node (character_data.dataOf), which nothing
             // changes before the copy has its own: the copy's creation copies it.
-            const data = dom_module.character_data.dataOf(node) orelse return error.InvalidStateError;
+            const data = leafDataOf(node_base) orelse return error.InvalidStateError;
 
             const copy = switch (node_base.node_type) {
                 NodeType.TEXT_NODE => try interfaces.Text.initWith(
