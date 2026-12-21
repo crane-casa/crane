@@ -62,7 +62,10 @@ pub const Reaction = struct {
     /// holder handle (disposing it cancels a finalizer still to come) -
     /// and return it to the agent's L1-hot freelist (or destroy it).
     /// Returns what the host's step needs.
-    fn end(self: *Reaction) struct { steps: *const engine.PromiseReactionSteps, data: ?*anyopaque } {
+    /// What the host's step needs once its record has ended.
+    const Host = struct { steps: *const engine.PromiseReactionSteps, data: ?*anyopaque };
+
+    fn end(self: *Reaction) Host {
         return self.endHow(.dispose);
     }
 
@@ -72,7 +75,7 @@ pub const Reaction = struct {
     /// other way - its realm's end, the collector, a failure - is never
     /// pooled: another realm's promise may still run it, and it must find
     /// nothing.
-    fn endHow(self: *Reaction, how: enum { dispose, pool }) struct { steps: *const engine.PromiseReactionSteps, data: ?*anyopaque } {
+    fn endHow(self: *Reaction, how: enum { dispose, pool }) Host {
         const steps = self.steps;
         const data = self.data;
         const list = self.node.list;
@@ -185,13 +188,15 @@ pub fn reactToPromise(realm: Context, promise: JSValue, steps: *const engine.Pro
     //    onRejected, newCapability).
     // A function of the realm's pool, re-armed (batch B1b), or a new one.
     var holder: ?*ffi.Value = null;
-    if (list) |l| while (l.reaction_pool.take()) |pooled| {
-        if (ffi.v8_Promise_ReactAgain(entered.context(), target, pooled, Reaction.settled, reaction)) {
-            holder = pooled;
-            break;
+    if (list) |l| {
+        while (l.reaction_pool.take()) |pooled| {
+            if (ffi.v8_Promise_ReactAgain(entered.context(), target, pooled, Reaction.settled, reaction)) {
+                holder = pooled;
+                break;
+            }
+            ffi.v8_Reaction_PoolRelease(pooled);
         }
-        ffi.v8_Reaction_PoolRelease(pooled);
-    };
+    }
     if (holder == null and !ffi.v8_Promise_React(entered.context(), target, Reaction.settled, reaction, &holder)) {
         protocol_agents.releaseReaction(reaction);
         return error.OperationFailed;
