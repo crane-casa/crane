@@ -5693,12 +5693,29 @@ pub const MemberPlan = struct { lane: []const u8, plan: ab_dirs.Plan };
 /// A finding's WPT path as the A/B map's prefixes name them: no leading
 /// tests/wpt/ or slash, no query or fragment, and a NEW difference's
 /// `<test>\t<subtest>` key cut to its test.
-pub fn findingPath(p: []const u8) []const u8 {
+pub fn findingPath(arena: Allocator, p: []const u8) ![]const u8 {
     var s = p;
     if (mem.indexOfScalar(u8, s, '\t')) |i| s = s[0..i];
     s = testPathBody(mem.trim(u8, s, " "));
     if (mem.indexOfAny(u8, s, "?#")) |i| s = s[0..i];
-    return s;
+    return sourceFile(arena, s);
+}
+
+/// The worklist's name of the test file a page comes from (lane mg733): wpt
+/// serves `x.any.js` as `x.any.html`, `x.any.worker.html`,
+/// `x.any.serviceworker.html` and more, `x.window.js` as `x.window.html` and
+/// `x.worker.js` as `x.worker.html`. A list.txt names the source; wpt_ab's
+/// subtest lines and wpt_build_compare's differences name the page.
+fn sourceFile(arena: Allocator, page: []const u8) ![]const u8 {
+    if (!mem.endsWith(u8, page, ".html")) return page;
+    const name = if (mem.lastIndexOfScalar(u8, page, '/')) |i| i + 1 else 0;
+    const end = if (mem.indexOfPos(u8, page, name, ".any.")) |i|
+        i + ".any".len
+    else if (mem.endsWith(u8, page[name..], ".window.html") or mem.endsWith(u8, page[name..], ".worker.html"))
+        page.len - ".html".len
+    else
+        return page;
+    return std.fmt.allocPrint(arena, "{s}.js", .{page[0..end]});
 }
 
 /// The area of plan `p` that reaches the WPT file `body`, or null: a WIDE
@@ -5900,7 +5917,7 @@ fn attrRun(arena: Allocator, git: Git, ev_abs: []const AbRun, tip: []const u8, b
         const rb = (try git.resolve(arena, run.compare.base)) orelse continue;
         if (!mem.eql(u8, rb, base)) continue;
         const list = run.list orelse continue;
-        for (list) |x| if (mem.eql(u8, findingPath(x), body)) return run;
+        for (list) |x| if (mem.eql(u8, try findingPath(arena, x), body)) return run;
     }
     return null;
 }
@@ -5935,7 +5952,7 @@ fn runShows(run: *const AbRun, f: TrainFinding) bool {
 /// there are no areas: every finding is ruled here, as before trains.
 pub fn attributeTrainFinding(arena: Allocator, git: Git, t: *const TrainStanding, lane: []const u8, base: []const u8, ev_abs: []const AbRun, f: TrainFinding, need: *AttrNeed) !TrainAttribution {
     if (t.plans.len == 0) return .{ .here = "" };
-    const body = findingPath(f.path);
+    const body = try findingPath(arena, f.path);
     var owners: std.ArrayList([]const u8) = .empty;
     var areas: std.ArrayList(u8) = .empty;
     for (t.plans) |mp| if (planReaches(mp.plan, body)) |area| {
@@ -12876,6 +12893,9 @@ test "the check: a train counts for a member only when git shows it is main plus
 }
 
 test "train2: a plan reaches a WPT file when it is WIDE, a mapped directory holds the file, or it changed that Crane file; the sample and a plan that needs no A/B reach nothing" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
     const P = ab_dirs.Plan;
     const H = ab_dirs.Hit;
     const dirs_hit: H = .{ .path = "src/x.zig", .line_no = 1, .pattern = "src/**", .reach = .{ .dirs = &.{"dom"} } };
@@ -12895,22 +12915,25 @@ test "train2: a plan reaches a WPT file when it is WIDE, a mapped directory hold
     try testing.expectEqualStrings("crane/a.html", planReaches(crane_a, "crane/a.html").?);
     try testing.expect(planReaches(crane_a, "crane/b.html") == null);
     // A finding's path as wpt_ab and wpt_build_compare print it.
-    try testing.expectEqualStrings("css/p.html", findingPath("/css/p.html"));
-    try testing.expectEqualStrings("css/p.html", findingPath("/css/p.html?x=1"));
-    try testing.expectEqualStrings("url/n.html", findingPath("/url/n.html\tsub"));
-    try testing.expectEqualStrings("dom/a.html", findingPath("tests/wpt/dom/a.html"));
+    try testing.expectEqualStrings("css/p.html", try findingPath(ar, "/css/p.html"));
+    try testing.expectEqualStrings("css/p.html", try findingPath(ar, "/css/p.html?x=1"));
+    try testing.expectEqualStrings("url/n.html", try findingPath(ar, "/url/n.html\tsub"));
+    try testing.expectEqualStrings("dom/a.html", try findingPath(ar, "tests/wpt/dom/a.html"));
 }
 
 test "mg733: a finding of a generated test names the source file a list.txt names, whatever scope it ran in" {
-    try testing.expectEqualStrings("url/n.any.js", findingPath("/url/n.any.html"));
-    try testing.expectEqualStrings("url/n.any.js", findingPath("/url/n.any.worker.html?x=1"));
-    try testing.expectEqualStrings("url/n.https.any.js", findingPath("/url/n.https.any.serviceworker.html\tsub"));
-    try testing.expectEqualStrings("url/n.window.js", findingPath("/url/n.window.html"));
-    try testing.expectEqualStrings("url/n.worker.js", findingPath("/url/n.worker.html"));
-    try testing.expectEqualStrings("url/n.any.js", findingPath("url/n.any.js"));
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    try testing.expectEqualStrings("url/n.any.js", try findingPath(ar, "/url/n.any.html"));
+    try testing.expectEqualStrings("url/n.any.js", try findingPath(ar, "/url/n.any.worker.html?x=1"));
+    try testing.expectEqualStrings("url/n.https.any.js", try findingPath(ar, "/url/n.https.any.serviceworker.html\tsub"));
+    try testing.expectEqualStrings("url/n.window.js", try findingPath(ar, "/url/n.window.html"));
+    try testing.expectEqualStrings("url/n.worker.js", try findingPath(ar, "/url/n.worker.html"));
+    try testing.expectEqualStrings("url/n.any.js", try findingPath(ar, "url/n.any.js"));
     // Not generated: a page that is only named like one of those words.
-    try testing.expectEqualStrings("url/any.html", findingPath("/url/any.html"));
-    try testing.expectEqualStrings("url/worker.html", findingPath("/url/worker.html"));
+    try testing.expectEqualStrings("url/any.html", try findingPath(ar, "/url/any.html"));
+    try testing.expectEqualStrings("url/worker.html", try findingPath(ar, "/url/worker.html"));
 }
 
 test "the check: a train whose members' WPT areas overlap, or are WIDE, still stands - the train's A/B measures the combined tree ([ruling train2-5], which flips lane gate2's area rule)" {
