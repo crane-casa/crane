@@ -3,6 +3,8 @@
 //! it - which the tree mutation algorithms read through a node's own document word before any
 //! walk of observers, ranges or iterators.
 //!
+//! - The top-layer bit ([ruling ins653-10]) is set when the document's top-layer state is first made,
+//!   what an element entering its top layer makes first, and the fullscreen removing steps ask it.
 //! - Each bit is set by the first registration, through the one place every registration passes
 //!   (NodeBase.appendRegisteredObserver, document_internals.registerRange/registerNodeIterator),
 //!   a transient registration included, and is never cleared.
@@ -147,6 +149,33 @@ test "adoption carries the old document's bits to the new one" {
     // The registration still answers a record's question in its new document.
     try testing.expect(dom.mutation_observer_algorithms.hasInterestedObservers(base(child), .child_list, null, null));
     base(child).removeRegisteredObserver(registered);
+}
+
+test "the top-layer bit is set when a document's top layer is first used, never cleared, and carried by adoption" {
+    // [ruling ins653-10]: every element that enters a top layer (a modal dialog, a popover, a
+    // fullscreen element) has its document's top-layer state made first (dom.top_layer.ofDocument
+    // with `create`), which sets the bit; the fullscreen removing steps ask it before any lookup.
+    var page: Page = undefined;
+    try page.open(testing.allocator);
+    defer page.close();
+    try testing.expect(!bits(page.document).top_layer_seen);
+    // A read that makes nothing sets nothing.
+    _ = try dom.top_layer.ofDocument(page.document, false);
+    try testing.expect(!bits(page.document).top_layer_seen);
+    _ = try dom.top_layer.ofDocument(page.document, true);
+    try testing.expect(bits(page.document).top_layer_seen);
+    _ = try dom.top_layer.ofDocument(page.document, false);
+    try testing.expect(bits(page.document).top_layer_seen);
+
+    const div = try page.element(page.document, "div");
+    _ = try interfaces.Node.call_appendChild(page.html, div);
+    const other = try newDocument(&page);
+    defer interfaces.Document.deinit(other);
+    const other_html = try page.element(other, "html");
+    _ = try interfaces.Node.call_appendChild(other, other_html);
+    try testing.expect(!bits(other).top_layer_seen);
+    _ = try interfaces.Node.call_appendChild(other_html, div);
+    try testing.expect(bits(other).top_layer_seen);
 }
 
 test "with the bit clear no observer is asked for, and with it set the observers are found" {

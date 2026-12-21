@@ -373,7 +373,13 @@ pub const NodeBase = extern struct {
         /// (document_internals.registerNodeIterator; sticky, carried on
         /// adopt): until it is, remove runs no NodeIterator pre-removing steps.
         node_iterators_seen: bool = false,
-        _unused: u2 = 0,
+        /// Whether the document's top-layer state was ever made - what an
+        /// element entering its top layer (a modal dialog, a popover, a
+        /// fullscreen element) makes first (dom.top_layer.ofDocument with
+        /// `create`; sticky, carried on adopt). Until it is, the fullscreen
+        /// removing steps look up no top-layer state ([ruling ins653-10]).
+        top_layer_seen: bool = false,
+        _unused: u1 = 0,
     };
 
     /// A Document's flags (`DocumentBits`), in this node's `element` byte.
