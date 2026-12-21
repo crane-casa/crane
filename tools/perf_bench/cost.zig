@@ -75,7 +75,11 @@
 //! with that level's launches apart is OVER (a real change on a level, which
 //! the medians of a two-level row can hide); a row above the bar whose every
 //! shared level reads within it is CLEARED (a): the medians only changed
-//! level. Sides that share no level are read by the plain rule. blob.slice
+//! level - provided the tip's median launch sits on a level the base
+//! reached (`tipMedianShared`; the user, 2026-12-21: a lucky launch never
+//! clears a row; lane train2, [ruling train2-3]). A row whose tip median is
+//! on a level no base launch reached is OVER, however its one or two other
+//! launches fell. Sides that share no level are read by the plain rule. blob.slice
 //! reads one of two levels in instructions and in its median sample, the
 //! same build against itself (lane tools2's A/A of main 3047b4ab2 on
 //! chat.local: 2763-2813 | 3119-3140 M, 9.1-9.75 | 11.25-11.9 ms), as other
@@ -377,6 +381,16 @@ pub fn fisherTwoSided(a: u32, b: u32, c: u32, d: u32) f64 {
     return @min(sum, 1);
 }
 
+/// What one launch's record shows of a collection inside its marks: its
+/// instructions, whether its footprint fell between the workload's first
+/// and last marks (`footprint_end` below `footprint_start`; null with no
+/// memory figure), and its `page_faults` counter (null without it).
+pub const LaunchMarks = struct {
+    instructions: f64,
+    fell: ?bool = null,
+    faults: ?f64 = null,
+};
+
 /// One side of one row in one pass: each ok launch's figure, per measure.
 pub const SideRuns = struct {
     version: []const u8 = "",
@@ -391,6 +405,10 @@ pub const SideRuns = struct {
     /// thread (instructions - the record's `main_thread_instructions`): Linux
     /// records with both (GitHub #443, `gcPlacement`).
     instr_off_main: std.ArrayList([2]f64) = .empty,
+    /// Each launch with an instruction count: what its record shows of a
+    /// collection on the main thread inside the marks (`mainThreadPlacement`,
+    /// lane train2).
+    marks: std.ArrayList(LaunchMarks) = .empty,
 
     pub fn of(s: *const SideRuns, m: Measure) []const f64 {
         return s.values[@backingInt(m)].items;
@@ -565,6 +583,15 @@ pub fn passOfEngines(arena: Allocator, records: []const journal.Record, tip_engi
             if (c.value >= 0 and c.value <= f64Of(all)) try side.instr_off_main.append(arena, .{ f64Of(all), f64Of(all) - c.value });
             break;
         };
+        if (r.instructions) |all| {
+            var lm: LaunchMarks = .{ .instructions = f64Of(all) };
+            if (r.memory) |mem| lm.fell = mem.footprint_end < mem.footprint_start;
+            for (r.counters) |c| if (std.mem.eql(u8, c.name, "page_faults")) {
+                lm.faults = c.value;
+                break;
+            };
+            try side.marks.append(arena, lm);
+        }
         if (try figureOf(arena, r, .peak) != null) {
             if (r.memory.?.footprint_peak_hw != null) pass.peak_hw += 1 else pass.peak_sampled += 1;
         }
@@ -811,21 +838,16 @@ pub fn verdictOf(r: Reading, collected: ?Reading, bar: f64) Verdict {
     return .over;
 }
 
-/// Whether the tip's median launch sits on a level the base reached (lane
-/// train2): a stub for the red - the rule is not in yet.
-pub fn tipMedianShared(l: Joint.Levels) bool {
-    _ = l;
-    return true;
-}
-
 /// The default pass's rule for a time or instruction reading `r`
 /// ([ruling tools2-6]). Where both sides' launches form two levels and the
 /// sides share one, level against level: OVER when a level both sides
 /// reached reads above the bar with that level's launches apart; CLEARED
-/// (a) when the medians read above the bar and every shared level reads
-/// within it. Otherwise - one level, or sides that share none - the plain
-/// rule: over when the ratio is above the bar and the two sides' launches
-/// are apart.
+/// (a) when the medians read above the bar, every shared level reads within
+/// it and the tip's median launch sits on a shared level - OVER when the
+/// medians read above the bar and the tip's median launch is on a level no
+/// base launch reached ([ruling train2-3], `tipMedianShared`). Otherwise -
+/// one level, or sides that share none - the plain rule: over when the
+/// ratio is above the bar and the two sides' launches are apart.
 pub fn speedVerdictOf(r: Reading, bar: f64) Verdict {
     if (r.levels) |l| if (l.shared()) {
         var all_within = true;
@@ -837,9 +859,33 @@ pub fn speedVerdictOf(r: Reading, bar: f64) Verdict {
             if (level.apart) return .over;
             all_within = false;
         };
-        if (all_within) return if (r.ratio > bar) .cleared_by_levels else .within;
+        if (all_within) {
+            if (!(r.ratio > bar)) return .within;
+            // A level a lucky launch makes shared clears nothing: the tip's
+            // median launch must sit on a level the base reached
+            // (`tipMedianShared`; [ruling train2-3]).
+            return if (tipMedianShared(l)) .cleared_by_levels else .over;
+        }
     };
     return if (r.ratio > bar and r.apart) .over else .within;
+}
+
+/// Whether the tip's median launch sits on a level the base reached: the
+/// level more than half the tip's launches are on, or - an even count split
+/// evenly, the median between the two - both levels. Rule (a) clears a time
+/// or instruction row only then (the user, 2026-12-21 4:25 AM ET: a lucky
+/// launch never clears a row; lane train2, [ruling train2-3], superseding
+/// [ruling tools2-6] on this point). Lane sel667's round 1 cleared a 6.5x
+/// row (style.geometry-read-atomic-insert, tip 1 low / 6 high, base 7 low /
+/// 0 high) because its one low tip launch made the low level shared; round
+/// 2, with no such launch, read it OVER (lesson testing-a-level-against-
+/// level-clearance-compares-only-the-launches-that-share-a-level.md).
+pub fn tipMedianShared(l: Joint.Levels) bool {
+    const n = l.tip_low + l.tip_high;
+    if (n == 0) return false;
+    if (l.tip_low * 2 >= n and l.base_low == 0) return false;
+    if (l.tip_high * 2 >= n and l.base_high == 0) return false;
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -1411,16 +1457,84 @@ pub fn gcPlacement(gpa: Allocator, row: *const Row, l: Joint.Levels) Allocator.E
     return .{ .off_main_share = share, .off_main_gap = off_gap, .gap = gap, .signature = share >= 0.5 };
 }
 
+/// The line under a time or instruction row OVER because its tip's median
+/// launch is on a level no base launch reached, though every level both
+/// sides reached reads within the bar ([ruling train2-3], `tipMedianShared`).
+fn writeTipMedianOff(w: W, r: Reading) !void {
+    const l = r.levels orelse return;
+    if (!l.shared() or tipMedianShared(l)) return;
+    const n = l.tip_low + l.tip_high;
+    const high = l.tip_high * 2 >= n;
+    const both = high and l.tip_low * 2 >= n;
+    if (both) {
+        try w.print("      OVER - NOT CLEARED BY (a): the tip's median falls between its {d} low and {d} high launches, and the base reached only one level; rule (a) clears a row only when the tip's median launch sits on a level both sides share - a lucky launch never clears a row ([ruling train2-3])\n", .{ l.tip_low, l.tip_high });
+    } else try w.print("      OVER - NOT CLEARED BY (a): the tip's median launch is on the {s} level ({d} of its {d} launches), which no base launch reached; rule (a) clears a row only when the tip's median launch sits on a level both sides share - a lucky launch never clears a row ([ruling train2-3])\n", .{ if (high) "high" else "low", if (high) l.tip_high else l.tip_low, n });
+}
+
+/// The smallest jump in page faults, between every launch of one level and
+/// every launch of the other, that reads as a collection's fresh pages
+/// (`mainThreadPlacement`): lane sel667's collected launches took 1,430-1,500
+/// and 2,690-2,790 faults against 56-75 and 0-3 (lesson testing-a-level-
+/// against-level-clearance-compares-only-the-launches-that-share-a-level.md).
+pub const fault_jump_min = 100;
+
+/// A collection on the main thread, read from the launches' records (lane
+/// train2, [ruling train2-3]; GitHub #443's signature reads only a concurrent
+/// one, whose work is off the main thread): on exactly one level's launches,
+/// the footprint fell inside the marks (every launch of that level, no launch
+/// of the other), or the page faults jumped (every launch of that level at
+/// least twice, and `fault_jump_min` more than, every launch of the other).
+pub const MainThreadPlacement = struct {
+    /// The level the collection's launches are on.
+    high: bool,
+    /// How it shows: the footprint fell, else the page faults jumped.
+    footprint_fell: bool,
+    /// The launches on that level, and on the other.
+    on: u32,
+    off: u32,
+    /// The page faults of that level's launches and of the other's (least,
+    /// most); zero when the footprint shows it.
+    faults_on: [2]f64 = .{ 0, 0 },
+    faults_off: [2]f64 = .{ 0, 0 },
+};
+
+/// Null when neither shows on exactly one level, or a launch lacks the
+/// figure (an older journal; a Mac record has no page_faults counter, and
+/// its footprint is read the same way).
+pub fn mainThreadPlacement(row: *const Row, l: Joint.Levels) ?MainThreadPlacement {
+    // The red's stub (lane train2): nothing read yet.
+    _ = row;
+    _ = l;
+    return null;
+}
+
 /// The label under an instruction row OVER the bar whose sides share no
-/// level (GitHub #443, [ruling build443-4]: evidence only - the row stays
-/// over, for a ruling to read): where the levels' gap was spent.
+/// level, or whose tip median is on a level no base launch reached (GitHub
+/// #443, [ruling build443-4]: evidence only - the row stays over, for a
+/// ruling to read): where the levels' gap was spent - off the main thread (a
+/// concurrent major collection), or on it, where the records show a
+/// collection's footprint or page faults on exactly one level (lane train2).
 fn writeSeparateLevels(w: W, gpa: Allocator, row: *const Row, m: Measure, r: Reading) !void {
     if (m != .instructions) return;
     const l = r.levels orelse return;
-    if (l.shared()) return;
-    const g = (try gcPlacement(gpa, row, l)) orelse return;
+    if (l.shared() and tipMedianShared(l)) return;
     const counts = "tip {d} low / {d} high, base {d} low / {d} high, the chance of these shares from one coin {d:.3}";
     const args = .{ l.tip_low, l.tip_high, l.base_low, l.base_high, l.share_chance };
+    const placement = try gcPlacement(gpa, row, l);
+    const concurrent = if (placement) |g| g.signature else false;
+    if (!concurrent) if (mainThreadPlacement(row, l)) |mt| {
+        try w.writeAll("      OVER - SEPARATE LEVELS WITH THE GC PLACEMENT SIGNATURE, ON THE MAIN THREAD: ");
+        const level = if (mt.high) "high" else "low";
+        if (mt.footprint_fell) {
+            try w.print("the footprint fell inside the marks in every launch on the {s} level ({d}) and in none of the {d} on the other", .{ level, mt.on, mt.off });
+        } else try w.print("the page faults jumped on the {s} level ({d:.0}-{d:.0} in its {d} launches against {d:.0}-{d:.0} in the other's {d})", .{ level, mt.faults_on[0], mt.faults_on[1], mt.on, mt.faults_off[0], mt.faults_off[1], mt.off });
+        if (placement) |g| try w.print("; {d:.1} M ({d:.0}%) of the levels' gap is off the main thread (the gap {d:.1} M)", .{ g.off_main_gap / 1e6, g.off_main_share * 100, g.gap / 1e6 });
+        try w.writeAll("; ");
+        try w.print(counts, args);
+        try w.writeAll(". A collection on the main thread - a scavenge or major collection, its weak callbacks, freeing collected trees, a fresh heap's page faults - that lands inside the marks in one level's launches reads so (docs/lessons/testing-a-level-against-level-clearance-compares-only-the-launches-that-share-a-level.md); a real change that allocates more reads so too: it stays over, for a ruling to read\n");
+        return;
+    };
+    const g = placement orelse return;
     if (g.signature) {
         try w.print("      OVER - SEPARATE LEVELS WITH THE GC PLACEMENT SIGNATURE: {d:.1} M ({d:.0}%) of the levels' gap is off the main thread (the gap {d:.1} M); ", .{ g.off_main_gap / 1e6, g.off_main_share * 100, g.gap / 1e6 });
         try w.print(counts, args);
@@ -1600,6 +1714,7 @@ pub fn write(w: W, gpa: Allocator, default: *const Pass, memory: ?*const Pass, o
                     any = true;
                     if (m == .time) summary.time_over += 1 else summary.instructions_over += 1;
                     try writeSpeedFinding(w, gpa, row, m, r);
+                    try writeTipMedianOff(w, r);
                     try writeSeparateLevels(w, gpa, row, m, r);
                 }
             };
@@ -3524,6 +3639,59 @@ test "separate levels WITHOUT the signature: a main-thread gap (load119's atomic
     try testing.expect(std.mem.indexOf(u8, text, "      OVER - SEPARATE LEVELS: ") != null);
     try testing.expect(std.mem.indexOf(u8, text, "GC PLACEMENT SIGNATURE") == null);
     try testing.expect(std.mem.indexOf(u8, text, "tip 0 low / 4 high, base 4 low / 0 high") != null);
+}
+
+test "train2: the GC placement signature reads a main-thread collection - lane sel667's round 1, the page faults jumping on atomic-insert's high level and the footprint falling inside the marks on dom-parser's; each stays OVER, labelled ([ruling train2-3])" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    // sel667's round-1 Linux window (tip 7bb77b2ed against the pin
+    // 260977c36d, linux-1), the default pass's records of three rows.
+    const pass = try passFromJournal(a, @embedFile("testdata/sel667-r1-7bb77b2ed-main-thread.jsonl"));
+
+    // atomic-insert: the tip's six high launches took 1,405-1,495 page
+    // faults, the eight low launches of both sides 54-177; the footprint
+    // never fell. Under 1% of the gap is off the main thread: GitHub #443's
+    // signature, which reads a concurrent collection only, says nothing.
+    const atomic = pass.row("style.geometry-read-atomic-insert").?;
+    const ra = (try reading(a, atomic, .instructions)).?;
+    const la = ra.levels.?;
+    try testing.expect(!(try gcPlacement(a, atomic, la)).?.signature);
+    const mta = mainThreadPlacement(atomic, la).?;
+    try testing.expect(mta.high and !mta.footprint_fell);
+    try testing.expectEqual(@as(u32, 6), mta.on);
+    try testing.expectEqual(@as(u32, 8), mta.off);
+    try testing.expectEqual(@as(f64, 1405), mta.faults_on[0]);
+    try testing.expectEqual(@as(f64, 177), mta.faults_off[1]);
+
+    // dom-parser: the footprint fell inside the marks in each of the tip's
+    // six high launches (88 MB to 67-70 MB) and in none of the eight low.
+    const dp = pass.row("parser.dom-parser").?;
+    const rd = (try reading(a, dp, .instructions)).?;
+    const mtd = mainThreadPlacement(dp, rd.levels.?).?;
+    try testing.expect(mtd.high and mtd.footprint_fell);
+    try testing.expectEqual(@as(u32, 6), mtd.on);
+    try testing.expectEqual(@as(u32, 8), mtd.off);
+
+    // has-insert-3000 reads within: no label at all.
+    var out: Io.Writer.Allocating = .init(a);
+    const s = try write(&out.writer, a, &pass, null, .{ .judge_time = false });
+    const text = out.written();
+    // Evidence only: both stay over (rule (a) no longer clears them,
+    // `tipMedianShared`), and the verdict fails.
+    try testing.expect(s.failed());
+    try testing.expectEqual(@as(usize, 2), s.instructions_over);
+    try testing.expect(std.mem.indexOf(u8, text, "      OVER - SEPARATE LEVELS WITH THE GC PLACEMENT SIGNATURE, ON THE MAIN THREAD: the page faults jumped on the high level (1405-1495 in its 6 launches against 54-177 in the other's 8)") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "      OVER - SEPARATE LEVELS WITH THE GC PLACEMENT SIGNATURE, ON THE MAIN THREAD: the footprint fell inside the marks in every launch on the high level (6) and in none of the 8 on the other") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "testing-a-level-against-level-clearance-compares-only-the-launches-that-share-a-level.md") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "no GC placement signature") == null);
+
+    // The same launches with the footprint and the page faults dropped (an
+    // older journal) say nothing of a main-thread collection.
+    var bare = atomic.*;
+    bare.tip.marks = .empty;
+    bare.base.marks = .empty;
+    try testing.expect(mainThreadPlacement(&bare, la) == null);
 }
 
 test "separate levels: no main-thread counter (a Mac record, an older journal) says nothing of placement, and a shared-level row is never labelled" {
