@@ -791,6 +791,12 @@ fn pulledFrom(source: *const Source, engine: ?*style_engine.StyleEngine) u64 {
     return combine(mix, if (navigables) |n| n.layout_inputs else 0);
 }
 
+/// The tab `document`'s realm is of (0: none), as html.platform_state.tabOf.
+fn tabOf(document: *runtime.Instance) platform.TabId {
+    const tab = runtime.TabScope.ofRealm(document.ctx) orelse return 0;
+    return tab.id;
+}
+
 /// What the revision reads of `document`'s Window: its viewport in CSS px
 /// (0 x 0 with none) and its tab's host overrides' layout revision (0 with
 /// no browsing context).
