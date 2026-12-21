@@ -92,7 +92,7 @@ const Page = struct {
 };
 
 const page_markup = "<!doctype html><head><style>" ++
-    "#t .c { color: rgb(1, 1, 1) } .on .c { color: rgb(2, 2, 2) } p:first-child .c { margin-left: 1px }" ++
+    "div .c { color: rgb(1, 1, 1) } .on .c { color: rgb(2, 2, 2) } p:first-child .c { margin-left: 1px }" ++
     ".c:focus { outline-color: rgb(4, 4, 4) } .c:target { padding-top: 5px } @media (max-width: 500px) { .c { padding-left: 7px } }" ++
     "</style>" ++ rare_state ++ "<script>" ++
     "window.probe = () => { const s = getComputedStyle(c); return [s.color, s.marginLeft, s.outlineColor, s.paddingTop, s.paddingLeft, s.opacity].join('|'); };" ++
@@ -181,7 +181,7 @@ test "an element adopted into another document, or read after the document it ca
         \\window.inFrame = () => frame.contentWindow.getComputedStyle(moved).color;
     );
     try p.expectText("inFrame(); inFrame(); inFrame()", "rgb(9, 0, 0)");
-    // Adopted into the top document, under #t: its sheets now (`#t .c`).
+    // Adopted into the top document, under #t: its sheets now (`div .c`).
     try p.run("t.appendChild(moved); window.probe = () => getComputedStyle(moved).color;");
     try p.expectText("probe()", "rgb(1, 1, 1)");
     try p.prove();
@@ -190,8 +190,8 @@ test "an element adopted into another document, or read after the document it ca
     // (its style engine torn down, a new document made) while the element
     // lives in the top document.
     try p.run(
-        \\const fd = frame.contentDocument;
-        \\window.second = fd.body.appendChild(fd.createElement('i'));
+        \\const fd2 = frame.contentDocument;
+        \\window.second = fd2.body.appendChild(fd2.createElement('i'));
         \\second.className = 'm';
         \\frame.contentWindow.getComputedStyle(second).color;
         \\frame.contentWindow.getComputedStyle(second).color;
