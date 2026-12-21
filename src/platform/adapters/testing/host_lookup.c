@@ -58,10 +58,13 @@ static int is_test_name(const char *name) {
 __attribute__((weak)) int getaddrinfo(const char *restrict name, const char *restrict service, const struct addrinfo *restrict hints, struct addrinfo **restrict result) {
   if (name != NULL && is_test_name(name)) {
     atomic_fetch_add(&asked, 1);
-    atomic_fetch_add(&sent_to_system, 1);
+    return EAI_NONAME; /* no such host: what the root's NXDOMAIN reads as */
   }
   lookup_fn next = system_lookup();
   if (next == NULL) return EAI_FAIL;
+  /* Counted where the system is asked: none while the answer above stands
+   * (tests/html/dns734_test_names_test.zig). */
+  if (name != NULL && is_test_name(name)) atomic_fetch_add(&sent_to_system, 1);
   return next(name, service, hints, result);
 }
 
