@@ -478,6 +478,97 @@ pub const RuleData = struct {
     /// (ancestor_filter.Hashes): what the update walk's ancestor filter
     /// rejects it on before it is matched ([ruling load119-34]).
     ancestor_hashes: @import("ancestor_filter.zig").Hashes = .{},
+    /// What its bucket proves of its subject compound (`Cover`): 0 when
+    /// the compound is matched in full.
+    cover: u8 = 0,
+};
+
+/// Bucket coverage (lane sel667, GitHub #667, [ruling sel667-1] B2c;
+/// Blink's RuleData::ComputeEntirelyCoveredByBucketing with
+/// ElementRuleCollector accepting a covered rule with no SelectorChecker
+/// call, rule_set.cc and element_rule_collector.cc; WebKit's
+/// RuleData::matchBasedOnRuleHash, RuleData.cpp and
+/// ElementRuleCollector::ruleMatches). A rule whose subject compound is
+/// exactly the key its bucket filed it under - one class, one ID, one type
+/// selector written in lowercase in any namespace, or `*` - and at most the
+/// HTML namespace its sheet declares as the default (html.css) is matched by
+/// any element that bucket gives it to, when the element's own facts say the
+/// key was compared exactly:
+/// - a class or an ID in a no-quirks document: the bucket looked the
+///   element's exact token up (in quirks mode every ID and class rule is a
+///   candidate, compared ASCII case-insensitively);
+/// - a type when the element's local name has no ASCII upper case: the
+///   bucket compared its lowercase (an element named `FOO` in another
+///   namespace, or an HTML element made as `DIV`, must still fail `foo`);
+/// - `*` always;
+/// - the HTML namespace when the element is an HTML element.
+/// A rule stores the facts it needs (`needs`); a resolution the facts its
+/// element has (`allows`); the rule is covered when `needs` is non-zero and
+/// within `allows`. Never an attribute selector (case and namespace rules,
+/// as Blink), never a scoped rule, never a pseudo-element rule.
+pub const Cover = struct {
+    pub const class_or_id: u8 = 1 << 0;
+    pub const lowercase_type: u8 = 1 << 1;
+    pub const universal: u8 = 1 << 2;
+    pub const html: u8 = 1 << 3;
+
+    /// Whether a rule needing `needs` is covered for an element whose
+    /// facts grant `granted` (`allows`).
+    pub inline fn covers(needs: u8, granted: u8) bool {
+        return needs != 0 and needs & ~granted == 0;
+    }
+
+    /// What an element of these facts allows.
+    pub fn allows(quirks: bool, local_name_lowercase: bool, is_html: bool) u8 {
+        var bits: u8 = universal;
+        if (!quirks) bits |= class_or_id;
+        if (local_name_lowercase) bits |= lowercase_type;
+        if (is_html) bits |= html;
+        return bits;
+    }
+
+    /// What `compound` needs to be covered when its bucket's key is `key`
+    /// of `kind` (null kind: the universal bucket), or 0.
+    pub fn needsOf(compound: *const selector.CompoundSelector, kind: ?BucketKey.Kind, key: []const u8) u8 {
+        var needs: u8 = 0;
+        var keyed = false;
+        for (compound.simple_selectors) |*simple| switch (simple.*) {
+            .NamespaceURI => |constraint| {
+                // Infra's interned HTML namespace string (selector.parser
+                // interns the six named namespaces): an HTML element.
+                const html_namespace: []const u8 = @import("infra").namespaces.HTML_NAMESPACE;
+                if (constraint.uri.ptr != html_namespace.ptr or needs & html != 0) return 0;
+                needs |= html;
+            },
+            .Class => |class| {
+                if (keyed or kind != .class or !std.mem.eql(u8, class.class_name, key)) return 0;
+                keyed = true;
+                needs |= class_or_id;
+            },
+            .Id => |id| {
+                if (keyed or kind != .id or !std.mem.eql(u8, id.id, key)) return 0;
+                keyed = true;
+                needs |= class_or_id;
+            },
+            .Type => |t| {
+                if (keyed or kind != .tag or t.namespace != .any or t.lower_name.ptr != t.tag_name.ptr or !std.mem.eql(u8, t.lower_name, key)) return 0;
+                keyed = true;
+                needs |= lowercase_type;
+            },
+            .Universal => |u| {
+                if (keyed or kind != null or u.namespace != .any) return 0;
+                keyed = true;
+                needs |= universal;
+            },
+            else => return 0,
+        };
+        // The default namespace alone (an implied `*`): `*` under it.
+        if (!keyed) {
+            if (kind != null or needs != html) return 0;
+            needs |= universal;
+        }
+        return needs;
+    }
 };
 
 /// An @scope rule (Cascade 6 3.5): its boundaries' selectors, in the rule
@@ -619,6 +710,14 @@ pub const Contents = struct {
         focus: std.ArrayList(u32) = .empty,
         root: std.ArrayList(u32) = .empty,
         link: std.ArrayList(u32) = .empty,
+        /// Rules whose subject compound requires :heading or :heading(n)
+        /// and has no ID, class, attribute or type key: collected only for
+        /// an HTML h1-h6 element, the only elements :heading matches (HTML
+        /// 4.16.3) - WebKit's RuleSet heading bucket (RuleSet::
+        /// addRuleToBucket: after tag, before universal). html.css has eight
+        /// such rules, which every element tested before (lane sel667,
+        /// GitHub #667, [ruling sel667-1] B2b).
+        heading: std.ArrayList(u32) = .empty,
         /// The ::before, ::after and ::marker rules (also in `pseudo`),
         /// filed by their subject compound's ID, class, attribute name or
         /// type as an element's rules are: a request for one of those
@@ -642,6 +741,11 @@ pub const Contents = struct {
             tag: std.StringHashMapUnmanaged(std.ArrayList(u32)) = .empty,
             attribute: std.StringHashMapUnmanaged(std.ArrayList(u32)) = .empty,
             universal: std.ArrayList(u32) = .empty,
+            /// How many rules were filed here: a sheet with none answers
+            /// every request at once (lane sel667, GitHub #667: the
+            /// ::before/::after/::marker question is asked of every sheet for
+            /// every element, and most author sheets have no such rule).
+            filed: u32 = 0,
 
             fn deinit(self: *Keyed, allocator: Allocator) void {
                 inline for (.{ &self.id, &self.class, &self.tag, &self.attribute }) |map| {
@@ -656,6 +760,7 @@ pub const Contents = struct {
             /// first; in quirks mode every ID and class rule, which match
             /// ASCII case-insensitively.
             pub fn collect(self: *const Keyed, element: ElementKeys, quirks: bool, out: *std.ArrayList(u32), allocator: Allocator) Allocator.Error!void {
+                if (self.filed == 0) return;
                 try out.appendSlice(allocator, self.universal.items);
                 if (quirks) {
                     inline for (.{ &self.id, &self.class }) |map| {
@@ -663,10 +768,10 @@ pub const Contents = struct {
                         while (it.next()) |list| try out.appendSlice(allocator, list.items);
                     }
                 } else {
-                    if (element.id.len != 0) if (self.id.get(element.id)) |list| try out.appendSlice(allocator, list.items);
+                    if (element.id.len != 0) if (getHashed(&self.id, element.id, element.id_hash)) |list| try out.appendSlice(allocator, list.items);
                     try element.collectClasses(&self.class, out, allocator);
                 }
-                if (self.tag.get(element.local_name_lower)) |list| try out.appendSlice(allocator, list.items);
+                if (getHashed(&self.tag, element.local_name_lower, element.local_hash)) |list| try out.appendSlice(allocator, list.items);
                 try element.collectAttributes(&self.attribute, out, allocator);
             }
         };
@@ -687,6 +792,7 @@ pub const Contents = struct {
             self.focus.deinit(allocator);
             self.root.deinit(allocator);
             self.link.deinit(allocator);
+            self.heading.deinit(allocator);
         }
     };
 
@@ -792,6 +898,35 @@ pub const Contents = struct {
     /// under the most selective simple selector of its subject compound).
     /// In quirks mode ids and classes match case-insensitively, so every id
     /// and class rule is a candidate.
+    /// `collectCandidates` for an element (no pseudo-element) in a no-quirks
+    /// document, as the bucket lists themselves (`CandidateLists`); false
+    /// when they do not fit, and `out` holds some of them.
+    pub fn candidateLists(self: *const Contents, element: ElementKeys, out: *CandidateLists) bool {
+        if (!out.add(self.buckets.universal.items)) return false;
+        if (element.is_autofilled and !out.add(self.buckets.autofill.items)) return false;
+        if (element.is_focused and !out.add(self.buckets.focus.items)) return false;
+        if (element.is_root and !out.add(self.buckets.root.items)) return false;
+        if (element.is_link and !out.add(self.buckets.link.items)) return false;
+        if (element.is_heading and !out.add(self.buckets.heading.items)) return false;
+        if (element.id.len != 0) if (getHashed(&self.buckets.id, element.id, element.id_hash)) |list| if (!out.add(list.items)) return false;
+        if (self.buckets.class.count() != 0) {
+            const tokens = element.classes orelse return false;
+            for (tokens, 0..) |class, i| {
+                const hash = if (element.class_hashes) |hashes| hashes[i] else null;
+                if (getHashed(&self.buckets.class, class, hash)) |list| if (!out.add(list.items)) return false;
+            }
+        }
+        if (getHashed(&self.buckets.tag, element.local_name_lower, element.local_hash)) |list| if (!out.add(list.items)) return false;
+        if (self.buckets.attribute.count() != 0) {
+            if (!element.all_attribute_names) return false;
+            for (element.attribute_names, 0..) |name, i| {
+                const hash = if (element.attribute_hashes) |hashes| hashes[i] else null;
+                if (getHashed(&self.buckets.attribute, name, hash)) |list| if (!out.add(list.items)) return false;
+            }
+        }
+        return true;
+    }
+
     pub fn collectCandidates(self: *const Contents, element: ElementKeys, pseudo: ?[]const u8, quirks: bool, out: *std.ArrayList(u32), allocator: Allocator) Allocator.Error!void {
         if (pseudo) |name| {
             if (isGenerated(name)) return self.buckets.generated.collect(element, quirks, out, allocator);
@@ -807,19 +942,73 @@ pub const Contents = struct {
         if (element.is_focused and self.buckets.focus.items.len != 0) try out.appendSlice(allocator, self.buckets.focus.items);
         if (element.is_root and self.buckets.root.items.len != 0) try out.appendSlice(allocator, self.buckets.root.items);
         if (element.is_link and self.buckets.link.items.len != 0) try out.appendSlice(allocator, self.buckets.link.items);
+        if (element.is_heading and self.buckets.heading.items.len != 0) try out.appendSlice(allocator, self.buckets.heading.items);
         if (quirks) {
             inline for (.{ &self.buckets.id, &self.buckets.class }) |map| {
                 var it = map.valueIterator();
                 while (it.next()) |list| try out.appendSlice(allocator, list.items);
             }
         } else {
-            if (element.id.len != 0) if (self.buckets.id.get(element.id)) |list| try out.appendSlice(allocator, list.items);
+            if (element.id.len != 0) if (getHashed(&self.buckets.id, element.id, element.id_hash)) |list| try out.appendSlice(allocator, list.items);
             try element.collectClasses(&self.buckets.class, out, allocator);
         }
-        if (self.buckets.tag.get(element.local_name_lower)) |list| try out.appendSlice(allocator, list.items);
+        if (getHashed(&self.buckets.tag, element.local_name_lower, element.local_hash)) |list| try out.appendSlice(allocator, list.items);
         try element.collectAttributes(&self.buckets.attribute, out, allocator);
     }
 };
+
+/// The bucket lists an element's candidates are read from in place (lane
+/// sel667, GitHub #667, [ruling sel667-3] B3c; Blink's ElementRuleCollector::
+/// CollectMatchingRulesForList walks each RuleSet bucket where it is), in
+/// `collectCandidates`' order. More than `max` lists - quirks mode's every
+/// ID and class list, an element of very many classes - and the caller
+/// copies them through `collectCandidates` instead.
+pub const CandidateLists = struct {
+    items: [max][]const u32 = undefined,
+    len: u8 = 0,
+
+    pub const max = 16;
+
+    pub inline fn add(self: *CandidateLists, list: []const u32) bool {
+        if (list.len == 0) return true;
+        if (self.len == max) return false;
+        self.items[self.len] = list;
+        self.len += 1;
+        return true;
+    }
+
+    pub fn lists(self: *const CandidateLists) []const []const u32 {
+        return self.items[0..self.len];
+    }
+};
+
+/// A bucket key with its hash, made once per resolution (`ElementKeys`):
+/// every sheet's map is probed with it (lane sel667, GitHub #667, [ruling
+/// sel667-1] B2a). The hash is std's StringContext's, so a probe finds what
+/// `get` finds. Blink's and WebKit's RuleSet maps are keyed by AtomicString,
+/// whose hash its StringImpl keeps; Stylo's by Atom.
+const Hashed = struct { bytes: []const u8, hash: u64 };
+
+const HashedContext = struct {
+    pub fn hash(_: HashedContext, key: Hashed) u64 {
+        return key.hash;
+    }
+    pub fn eql(_: HashedContext, a: Hashed, b: []const u8) bool {
+        return std.mem.eql(u8, a.bytes, b);
+    }
+};
+
+/// `map.get(bytes)`, with `bytes`'s hash when the caller made it (null:
+/// hashed here). An empty map is answered without a hash.
+inline fn getHashed(map: *const std.StringHashMapUnmanaged(std.ArrayList(u32)), bytes: []const u8, hash: ?u64) ?std.ArrayList(u32) {
+    if (map.count() == 0) return null;
+    return map.getAdapted(Hashed{ .bytes = bytes, .hash = hash orelse std.hash_map.hashString(bytes) }, HashedContext{});
+}
+
+/// The hash `getHashed` probes with: std's StringContext's.
+pub inline fn keyHash(bytes: []const u8) u64 {
+    return std.hash_map.hashString(bytes);
+}
 
 /// What the buckets key on, of one element.
 pub const ElementKeys = struct {
@@ -837,6 +1026,18 @@ pub const ElementKeys = struct {
     is_focused: bool = false,
     is_root: bool = false,
     is_link: bool = false,
+    /// An HTML h1-h6 element: the heading bucket's rules are candidates.
+    is_heading: bool = false,
+    /// What the element allows bucket coverage to take (`Cover.allows`).
+    cover_allows: u8 = 0,
+    /// The keys' hashes (`keyHash`), made once for the element's whole
+    /// resolution, every sheet's maps probed with them; null: hashed at
+    /// each probe. `class_hashes` and `attribute_hashes` run beside
+    /// `classes` and `attribute_names`.
+    id_hash: ?u64 = null,
+    local_hash: ?u64 = null,
+    class_hashes: ?[]const u64 = null,
+    attribute_hashes: ?[]const u64 = null,
     /// The element matches :autofill (HTML 4.16.3: an input the user agent
     /// autofilled), read through the same predicate selector matching uses
     /// (dom.html_pseudo_classes `.autofill`).
@@ -898,16 +1099,20 @@ pub const ElementKeys = struct {
             while (it.next()) |list| try out.appendSlice(allocator, list.items);
             return;
         }
-        for (self.attribute_names) |name| {
-            if (attributes.get(name)) |list| try out.appendSlice(allocator, list.items);
+        if (attributes.count() == 0) return;
+        for (self.attribute_names, 0..) |name, i| {
+            const hash = if (self.attribute_hashes) |hashes| hashes[i] else null;
+            if (getHashed(attributes, name, hash)) |list| try out.appendSlice(allocator, list.items);
         }
     }
     /// Append the rules `classes` files under each of the element's class
     /// tokens - its token list, or `class_name` split here.
     fn collectClasses(self: ElementKeys, classes: *const std.StringHashMapUnmanaged(std.ArrayList(u32)), out: *std.ArrayList(u32), allocator: Allocator) Allocator.Error!void {
+        if (classes.count() == 0) return;
         if (self.classes) |tokens| {
-            for (tokens) |class| {
-                if (classes.get(class)) |list| try out.appendSlice(allocator, list.items);
+            for (tokens, 0..) |class, i| {
+                const hash = if (self.class_hashes) |hashes| hashes[i] else null;
+                if (getHashed(classes, class, hash)) |list| try out.appendSlice(allocator, list.items);
             }
             return;
         }
@@ -1167,6 +1372,7 @@ const Compiler = struct {
                 else => {},
             };
             const g = &b.generated;
+            g.filed += 1;
             const key: ?struct { map: *std.StringHashMapUnmanaged(std.ArrayList(u32)), value: []const u8 } =
                 if (id) |k| .{ .map = &g.id, .value = k } else if (class) |k| .{ .map = &g.class, .value = k } else if (attribute) |k| .{ .map = &g.attribute, .value = k } else if (tag) |k| .{ .map = &g.tag, .value = k } else null;
             const found = key orelse {
@@ -1184,6 +1390,7 @@ const Compiler = struct {
         var has_focus = false;
         var has_root = false;
         var has_link = false;
+        var has_heading = false;
         for (complex.compound.simple_selectors) |*simple| switch (simple.*) {
             .Id => |s| id = id orelse s.id,
             .Class => |s| class = class orelse s.class_name,
@@ -1196,22 +1403,29 @@ const Compiler = struct {
                 .Focus, .FocusVisible => has_focus = true,
                 .Root => has_root = true,
                 .Link, .Visited, .AnyLink => has_link = true,
+                .Heading => has_heading = true,
                 else => {},
             },
             else => {},
         };
         if (has_focus) return b.focus.append(a, index);
         if (has_root) return b.root.append(a, index);
-        const target: ?struct { map: *std.StringHashMapUnmanaged(std.ArrayList(u32)), key: []const u8 } =
-            if (id) |k| .{ .map = &b.id, .key = k } else if (class) |k| .{ .map = &b.class, .key = k } else if (attribute) |k| .{ .map = &b.attribute, .key = k } else if (tag) |k| .{ .map = &b.tag, .key = k } else null;
+        const target: ?struct { map: *std.StringHashMapUnmanaged(std.ArrayList(u32)), key: []const u8, kind: BucketKey.Kind } =
+            if (id) |k| .{ .map = &b.id, .key = k, .kind = .id } else if (class) |k| .{ .map = &b.class, .key = k, .kind = .class } else if (attribute) |k| .{ .map = &b.attribute, .key = k, .kind = .attribute } else if (tag) |k| .{ .map = &b.tag, .key = k, .kind = .tag } else null;
+        // Bucket coverage (`Cover`): never for a scoped rule, whose match
+        // needs its scoping roots.
+        const rule = &self.contents.rules.items[index];
         const t = target orelse {
             // A key every argument of a top-level :is() or :where() names
             // is as selective as one of the compound's own, and more than
             // :link's bucket.
             if (sharedArgumentKey(&complex.compound)) |shared| return self.fileByArgumentKey(index, shared, false);
             if (has_link) return b.link.append(a, index);
+            if (has_heading) return b.heading.append(a, index);
+            if (rule.scope == null) rule.cover = Cover.needsOf(&complex.compound, null, "");
             return b.universal.append(a, index);
         };
+        if (rule.scope == null and t.kind != .attribute) rule.cover = Cover.needsOf(&complex.compound, t.kind, t.key);
         const slot = try t.map.getOrPut(a, t.key);
         if (!slot.found_existing) slot.value_ptr.* = .empty;
         try slot.value_ptr.append(a, index);
@@ -1223,6 +1437,7 @@ const Compiler = struct {
     fn fileByArgumentKey(self: *Compiler, index: u32, key: BucketKey, generated: bool) Allocator.Error!void {
         const a = self.contents.allocator;
         const b = &self.contents.buckets;
+        if (generated) b.generated.filed += 1;
         const map = if (generated) switch (key.kind) {
             .id => &b.generated.id,
             .class => &b.generated.class,
