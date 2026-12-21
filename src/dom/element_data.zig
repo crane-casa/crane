@@ -1403,6 +1403,15 @@ pub fn of(element: *runtime.Instance) ?View {
     return viewOfElement(impl.of(element) orelse return null, element);
 }
 
+/// Lane sel667 (GitHub #672, [ruling sel667-1] B1a): an element's view read
+/// from its NodeBase by field. STUB for the red test: answers nothing yet.
+pub fn ofNode(node: *const NodeBase) ?View {
+    _ = node;
+    return null;
+}
+
+const NodeBase = @import("node_base.zig").NodeBase;
+
 /// `element`'s rare data access, or null when it is no element:
 /// dom.node_rare_data.access.
 pub fn rareHolderOf(element: *runtime.Instance) ?node_rare_data.Access {
