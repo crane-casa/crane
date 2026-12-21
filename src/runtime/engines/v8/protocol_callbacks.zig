@@ -406,11 +406,15 @@ fn ArgumentsWith(comptime capacity: usize) type {
 
 const Arguments = ArgumentsWith(max_arguments);
 
-/// The one call's arguments (`invokeDirect`): eight at most (`directArgs`),
-/// so the struct a call declares is small - ReleaseSafe fills an undefined
-/// array with 0xaa on every declaration, and three 32-entry arrays were a
-/// 1,280-byte fill per listener call.
-const DirectArguments = ArgumentsWith(8);
+/// The one call's arguments (`invokeDirect`): exactly as many as the typed
+/// tuple has fields (`directArgs`: each converts to one value), so the struct
+/// a call declares is small - ReleaseSafe fills an undefined array with 0xaa
+/// on every declaration: three 32-entry arrays were a 1,280-byte fill per
+/// listener call, and three 8-entry ones still 320 bytes (lane evt657 round
+/// 3); a listener's one argument is 40.
+fn DirectArguments(comptime Args: type) type {
+    return ArgumentsWith(@typeInfo(Args).@"struct".field_types.len);
+}
 
 /// WebIDL 3.2.27 for a typed `sequence<T>` argument whose T is an interface
 /// type (step 10 of "invoke a callback function"): a new Array of `context` -
@@ -2014,7 +2018,7 @@ fn invokeDirectIn(
     }
     defer receiver.release();
     // 11 (3.11) / 10 (3.12). The arguments: platform objects.
-    var js_args: DirectArguments = .{};
+    var js_args: DirectArguments(@TypeOf(args)) = .{};
     defer js_args.release();
     try js_args.convertTuple(isolate, context, args);
     var recording: DirectRecord = .{
