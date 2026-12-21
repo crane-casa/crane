@@ -14772,6 +14772,12 @@ test "mg733: a cited ruling id that two of main's lines define gets a warning, n
     const twice = try check(ar, g.git(), opts, ev, defined ++ "- 2:00 PM ET lane2: nothing\n- 3:00 PM ET [ruling lane1-1] main: the losses are accepted\n", .{ .hot = "src/dom/**\twhy\n" });
     try testing.expect(reportHas(&twice, "NOTE WARNING ruling lane1-1: 2 of main's held-files lines define it (lines 1, 3)", "the newest decides"));
     try testing.expectEqual(@as(u32, 0), twice.problems);
+    // Main's correction of its own line is that ruling, not a second one
+    // ([ruling mg733-6]: parse2-24's second line corrects the first's key).
+    for ([_][]const u8{ "- 3:00 PM ET [ruling lane1-1] main: CORRECTION, the line keys another tree\n", "- 3:00 PM ET main: [ruling lane1-1] CORRECTION: the file is another\n" }) |fixed| {
+        const corrected = try check(ar, g.git(), opts, ev, try std.mem.concat(ar, u8, &.{ defined, fixed }), .{ .hot = "src/dom/**\twhy\n" });
+        try testing.expect(!reportHas(&corrected, "NOTE WARNING", ""));
+    }
     // A line that only cites the id does not define it, nor does a lane's.
     const once = try check(ar, g.git(), opts, ev, defined ++ "- 2:00 PM ET main: lane2 may read it, as [ruling lane1-1] says\n- 3:00 PM ET lane1: [ruling lane1-1] done\n", .{ .hot = "src/dom/**\twhy\n" });
     try testing.expect(!reportHas(&once, "NOTE WARNING", ""));
