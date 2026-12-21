@@ -990,6 +990,14 @@ pub const TreeBuilder = struct {
     dom_adapter_on_unclosed_script: ?*const fn (*TreeNode, ?*anyopaque) void = null,
     dom_adapter_finish_content_patching: ?*const fn (*ContentPatch, ?*anyopaque) void = null,
 
+    /// Records mode (lane parse2, GitHub #651 B3, [rulings parse2-9, parse2-17]): the DOM
+    /// adapter is the tree for text and comments - "insert a character" and "insert a
+    /// comment" hand it their insertion location and data, and this builder keeps no tree
+    /// node for them (its tree holds the elements, the processing instructions and the
+    /// doctype: what its stack, its pointers, its insertion locations and content patching's
+    /// markers read). Null: every node is a tree node.
+    dom_adapter_records: ?Records = null,
+
     /// HTML parser "parser sanitizer configuration" (initially null).
     parser_sanitizer: ?ParserSanitizer = null,
     /// HTML parser "insertion target redirection map", on the tree-then-
@@ -2617,7 +2625,9 @@ pub const TreeBuilder = struct {
         // Step 9.
         if (markers.end == start) return true;
         // Steps 10-13: every following sibling up to the end marker (all of
-        // them without one).
+        // them without one) - in records mode the text and comments, which only the adapter's
+        // tree holds, first.
+        if (self.dom_adapter_records) |records| records.remove_between(start, markers.end, self.dom_adapter_context);
         var current = start.next_sibling;
         while (current) |node| {
             if (node == markers.end) break;
@@ -5167,6 +5177,19 @@ pub const TreeBuilder = struct {
         return .{ .parent = grandparent };
     }
 
+    /// The records-mode adapter's steps (`dom_adapter_records`), each called with
+    /// `dom_adapter_context`.
+    pub const Records = struct {
+        /// "Insert a character" steps 4-5 for a run: the Text node immediately before
+        /// `location` takes `data`, or a new one with it is inserted there.
+        insert_text: *const fn (InsertionLocation, []const u8, ?*anyopaque) void,
+        /// "Insert a comment" step 3 onwards, at `location`.
+        insert_comment: *const fn (InsertionLocation, []const u8, ?*anyopaque) void,
+        /// "Prepare content patching" step 13 for what this tree does not hold: remove every
+        /// node after `start` up to `end` (to the last without one) in the adapter's tree.
+        remove_between: *const fn (*TreeNode, ?*TreeNode, ?*anyopaque) void,
+    };
+
     pub const InsertionLocation = struct {
         parent: *TreeNode,
         before: ?*TreeNode = null,
@@ -5276,6 +5299,8 @@ pub const TreeBuilder = struct {
         // adjusted insertion location, including foster-parented text.
         const location = self.appropriateLocation(null);
         if (location.parent.node_type == .document) return;
+        // Records mode: steps 4-5 are the adapter's, on its tree.
+        if (self.dom_adapter_records) |records| return records.insert_text(location, data, self.dom_adapter_context);
         const previous = if (location.before) |reference| reference.prev_sibling else location.parent.last_child;
         // Steps 4-5 against the LIVE DOM: the previous sibling is the DOM's,
         // not this tree's. Script between two tokens can have removed the
@@ -5391,12 +5416,17 @@ pub const TreeBuilder = struct {
         // Step 1: a parser sanitizer configuration that does not allow
         // comments drops it - the text on either side then coalesces.
         if (self.parser_sanitizer) |sanitizer| if (!sanitizer.allows_comments(sanitizer.context)) return;
-        const node = try TreeNode.initComment(self.nodeAllocator());
-        try node.appendText(comment.getData());
         // A patching template's comment goes to its insertion target; past
         // the depth bound, a comment goes to its parent's parent (Blink
         // InsertComment attaches it, never pushed: `depthBounded`).
         const location = self.patchedLocation(self.depthBounded(.{ .parent = parent }, self.open_elements.len));
+        // Records mode: the comment is the adapter's alone.
+        if (self.dom_adapter_records) |records| {
+            self.flushPendingText();
+            return records.insert_comment(location, comment.getData(), self.dom_adapter_context);
+        }
+        const node = try TreeNode.initComment(self.nodeAllocator());
+        try node.appendText(comment.getData());
         location.parent.insertBefore(node, location.before);
 
         // Notify DOM adapter of comment creation and parent-child relationship

@@ -300,6 +300,7 @@ fn parseHTMLThroughSite(allocator: Allocator, ctx: runtime.Context, tree_builder
         .attribute_run = &attribute_run,
     };
     site.attach(tree_builder);
+    defer site.deinit();
     // Step 4: Parse the document using full algorithm
     tree_builder.parse() catch return error.TreeBuilderError;
     site.finish(tree_builder) catch |err| return siteError(err);
@@ -630,6 +631,7 @@ pub fn parseFragmentWith(
             .attribute_run = &attribute_run,
         };
         site.attach(&tree_builder);
+        defer site.deinit();
         // Steps 22-23: Parse the fragment using the full algorithm, its DOM built as it goes.
         tree_builder.parse() catch return error.TreeBuilderError;
         site.finish(&tree_builder) catch |err| return siteError(err);

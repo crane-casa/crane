@@ -80,13 +80,23 @@ pub const Site = struct {
     /// template's start tag, before any child: `attachDeclarativeShadow` forgets the answer).
     resolved_parent: ?*TreeNode = null,
     resolved: Resolved = undefined,
-    /// A text node the tree builder inserted that has no DOM node yet: it is made, with its
-    /// data as it is then, before anything else reaches the DOM (`flushText`) - so a run of
-    /// character tokens ("a", "&amp;", "b") makes one Text node with its whole data, where
-    /// making it at its insertion and setting its data as it grew made and replaced the data
-    /// once per piece. The tree builder tells the site of every other step after the text's
-    /// insertion, so nothing reads the DOM between the two.
-    pending_text: ?*TreeNode = null,
+    /// The text the tree builder inserted at one place since the site's last other step
+    /// (records mode: no tree node holds it): "insert a character" appends each run to the
+    /// Text node before the insertion location, so the runs ("a", "&amp;", "b") go into one
+    /// Text node, made - or appended to - once, with their whole data, before anything else
+    /// reaches the DOM (`flushText`). The tree builder tells the site of every other step,
+    /// so nothing reads the DOM between the two.
+    pending_text: ?PendingText = null,
+    /// The pending text's bytes, one buffer reused.
+    text_buffer: std.ArrayListUnmanaged(u8) = .empty,
+
+    const PendingText = struct {
+        target: *runtime.Instance,
+        before: ?*runtime.Instance,
+        document: *runtime.Instance,
+        /// The Text node already before the location, which takes the data; null: a new one.
+        text: ?*runtime.Instance,
+    };
 
     const Resolved = struct {
         target: *runtime.Instance,
@@ -106,6 +116,8 @@ pub const Site = struct {
         builder.dom_adapter_on_removed = &onRemoved;
         builder.dom_adapter_on_children_finished = &onChildrenFinished;
         builder.dom_adapter_attach_declarative_shadow = &attachDeclarativeShadow;
+        builder.dom_adapter_on_children_moved = &onChildrenMoved;
+        builder.dom_adapter_records = .{ .insert_text = &onInsertText, .insert_comment = &onInsertComment, .remove_between = &onRemoveBetween };
         if (self.is_document) builder.setDomAdapterModeCallback(&onModeSet);
     }
 
@@ -124,6 +136,11 @@ pub const Site = struct {
             dom.node_creation.destroyUninserted(instance);
         }
         if (self.failed) |err| return err;
+    }
+
+    /// What the site holds for its parse, however the parse ended.
+    pub fn deinit(self: *Site) void {
+        self.text_buffer.deinit(self.ctx.allocator);
     }
 
     fn fail(self: *Site, err: anyerror) void {
@@ -168,12 +185,54 @@ pub const Site = struct {
         return answer;
     }
 
-    /// Make the pending text node (`pending_text`), with its data as it is now.
+    /// The pending text (`pending_text`) into the DOM: appended to the Text node before its
+    /// location, or a new Text node inserted there.
     fn flushText(self: *Site) void {
-        const text = self.pending_text orelse return;
+        const pending = self.pending_text orelse return;
         self.pending_text = null;
-        const parent = text.parent orelse return;
-        self.insert(parent, text) catch |err| self.fail(err);
+        self.writeText(pending) catch |err| self.fail(err);
+        self.text_buffer.clearRetainingCapacity();
+    }
+
+    fn writeText(self: *Site, pending: PendingText) !void {
+        if (pending.text) |text| {
+            // "Insert a character" step 5: append to the Text node already there.
+            var data = std.ArrayListUnmanaged(u8).empty;
+            defer data.deinit(self.ctx.allocator);
+            try data.appendSlice(self.ctx.allocator, dom.character_data.dataOf(text) orelse "");
+            try data.appendSlice(self.ctx.allocator, self.text_buffer.items);
+            return interfaces.CharacterData.set_data(text, runtime.DOMString.initInterned(data.items));
+        }
+        // Step 5's otherwise: a new Text node, its node document the location's.
+        const text = try interfaces.Text.initWith(self.ctx.allocator, self.ctx, .{ .data = self.text_buffer.items });
+        errdefer dom.node_creation.destroyUninserted(text);
+        try node_document.set(text, pending.document);
+        try self.domInsert(text, pending.target, pending.before);
+    }
+
+    /// DOM "insert" of `node` into `target` before `before` (HTML's insertions use it, not
+    /// pre-insert: the tree builder only ever makes an insertion the DOM allows).
+    fn domInsert(self: *Site, node: *runtime.Instance, target: *runtime.Instance, before: ?*runtime.Instance) !void {
+        _ = self;
+        const node_base = dom.instance_bridge.getNodeBase(node) orelse return error.InvalidStateError;
+        const target_base = dom.instance_bridge.getNodeBase(target) orelse return error.InvalidStateError;
+        const before_base: ?*dom.NodeBase = if (before) |reference| dom.instance_bridge.getNodeBase(reference) orelse return error.InvalidStateError else null;
+        try dom.mutation.insert(node_base, target_base, before_base, false);
+    }
+
+    /// An insertion location's DOM parent, reference child and node document.
+    fn locate(self: *Site, location: TreeBuilder.InsertionLocation) !struct { target: *runtime.Instance, before: ?*runtime.Instance, document: *runtime.Instance } {
+        const resolved = try self.resolve(location.parent);
+        // A reference child is an element: the table a node is foster-parented before, which
+        // is a child of the target - a template's contents, when the table is in one.
+        var before: ?*runtime.Instance = null;
+        if (location.before) |reference| {
+            const instance = try self.ensure(reference);
+            const base = dom.instance_bridge.getNodeBase(instance) orelse return error.InvalidStateError;
+            const target_base = dom.instance_bridge.getNodeBase(resolved.target) orelse return error.InvalidStateError;
+            if (base.parent_node == target_base) before = instance;
+        }
+        return .{ .target = resolved.target, .before = before, .document = resolved.document };
     }
 
     /// The node document of what is inserted into `target`.
@@ -316,11 +375,6 @@ pub const Site = struct {
         const self = of(context);
         self.flushText();
         if (self.outsideFragment(parent)) return;
-        // A new text node waits for its whole data (`pending_text`).
-        if (child.node_type == .text and domNode(child) == null) {
-            self.pending_text = child;
-            return;
-        }
         self.insert(parent, child) catch |err| self.fail(err);
     }
 
@@ -371,8 +425,6 @@ pub const Site = struct {
     /// before the insertion location): the DOM node takes the whole run, once.
     fn onTextChanged(node: *TreeNode, context: ?*anyopaque) void {
         const self = of(context);
-        // The pending text is made now, with the data it has grown to.
-        if (self.pending_text == node) return self.flushText();
         self.flushText();
         const instance = domNode(node) orelse return;
         interfaces.CharacterData.set_data(instance, runtime.DOMString.initInterned(node.text_content.toSlice())) catch |err| self.fail(err);
@@ -395,11 +447,6 @@ pub const Site = struct {
     /// body, content patching's markers, a sanitizer's element).
     fn onRemoved(node: *TreeNode, context: ?*anyopaque) void {
         const self = of(context);
-        // A pending text node removed before it was made is never made.
-        if (self.pending_text == node) {
-            self.pending_text = null;
-            return;
-        }
         self.flushText();
         const instance = domNode(node) orelse return;
         parser_mutation.remove(instance) catch |err| self.fail(err);
@@ -416,6 +463,85 @@ pub const Site = struct {
         const element = domNode(node) orelse return;
         if (node.script_already_started) return dom.script_elements.markAlreadyStarted(element);
         dom.script_elements.setScriptTextToChildTextContent(self.ctx.allocator, element) catch |err| self.fail(err);
+    }
+
+    /// Records mode, "insert a character" steps 4-5 for a run: it joins the pending text when
+    /// it goes where that goes; otherwise the pending text is written, and the run starts a
+    /// new one, taken by the Text node before its location if there is one.
+    fn onInsertText(location: TreeBuilder.InsertionLocation, data: []const u8, context: ?*anyopaque) void {
+        const self = of(context);
+        if (self.outsideFragment(location.parent)) return;
+        const place = self.locate(location) catch |err| return self.fail(err);
+        if (self.pending_text) |pending| {
+            if (pending.target == place.target and pending.before == place.before) {
+                self.text_buffer.appendSlice(self.ctx.allocator, data) catch |err| self.fail(err);
+                return;
+            }
+            self.flushText();
+        }
+        // Step 4: the node immediately before the location, in the DOM.
+        const target_base = dom.instance_bridge.getNodeBase(place.target) orelse return self.fail(error.InvalidStateError);
+        const previous_base: ?*dom.NodeBase = if (place.before) |reference|
+            (dom.instance_bridge.getNodeBase(reference) orelse return self.fail(error.InvalidStateError)).previousSibling()
+        else
+            target_base.lastChild();
+        const previous_text: ?*runtime.Instance = if (previous_base) |base|
+            (if (base.node_type == dom.NodeBase.TEXT_NODE) dom.instance_bridge.getInstanceTyped(runtime.Instance, base) else null)
+        else
+            null;
+        self.text_buffer.appendSlice(self.ctx.allocator, data) catch |err| return self.fail(err);
+        self.pending_text = .{ .target = place.target, .before = place.before, .document = place.document, .text = previous_text };
+    }
+
+    /// Records mode, "insert a comment" at `location`: a Comment node in its node document.
+    fn onInsertComment(location: TreeBuilder.InsertionLocation, data: []const u8, context: ?*anyopaque) void {
+        const self = of(context);
+        self.flushText();
+        if (self.outsideFragment(location.parent)) return;
+        self.insertComment(location, data) catch |err| self.fail(err);
+    }
+
+    fn insertComment(self: *Site, location: TreeBuilder.InsertionLocation, data: []const u8) !void {
+        const place = try self.locate(location);
+        const comment = try interfaces.Comment.initWith(self.ctx.allocator, self.ctx, .{ .data = data });
+        errdefer dom.node_creation.destroyUninserted(comment);
+        try node_document.set(comment, place.document);
+        try self.domInsert(comment, place.target, place.before);
+    }
+
+    /// Records mode, "prepare content patching" step 13 for the text and comments only the
+    /// DOM holds: every node after the start marker, up to the end marker (to the last
+    /// without one), removed.
+    fn onRemoveBetween(start: *TreeNode, end: ?*TreeNode, context: ?*anyopaque) void {
+        const self = of(context);
+        self.flushText();
+        const start_node = domNode(start) orelse return;
+        const end_node: ?*runtime.Instance = if (end) |marker| domNode(marker) else null;
+        const start_base = dom.instance_bridge.getNodeBase(start_node) orelse return;
+        while (start_base.next_sibling) |sibling| {
+            const instance = dom.instance_bridge.getInstanceTyped(runtime.Instance, sibling) orelse return;
+            if (end_node != null and instance == end_node.?) return;
+            parser_mutation.remove(instance) catch |err| return self.fail(err);
+        }
+    }
+
+    /// The adoption agency's step 30 in records mode: furthest block's DOM children - the
+    /// text and comments no tree node holds among them - appended to the new element, in
+    /// order (the tree builder moves its own tree's children with no other step).
+    fn onChildrenMoved(from: *TreeNode, to: *TreeNode, context: ?*anyopaque) void {
+        const self = of(context);
+        self.flushText();
+        self.moveChildren(from, to) catch |err| self.fail(err);
+    }
+
+    fn moveChildren(self: *Site, from: *TreeNode, to: *TreeNode) !void {
+        const source = try self.targetOf(from);
+        const destination = try self.targetOf(to);
+        const source_base = dom.instance_bridge.getNodeBase(source) orelse return error.InvalidStateError;
+        while (source_base.firstChild()) |child_base| {
+            const child = dom.instance_bridge.getInstanceTyped(runtime.Instance, child_base) orelse return error.InvalidStateError;
+            try self.domInsert(child, destination, null);
+        }
     }
 
     /// The document's mode, as the "initial" insertion mode sets it.
