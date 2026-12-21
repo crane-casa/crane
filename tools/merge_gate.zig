@@ -3108,9 +3108,9 @@ pub fn parseTimingBound(arena: Allocator, dispositions: []const u8, differences:
         const t = it.next() orelse continue;
         const sub = it.next() orelse continue;
         const prod = it.next() orelse continue;
-        const bug = it.next() orelse continue;
+        const other = it.next() orelse continue;
         const label = it.next() orelse "";
-        if (!bothOutcomes(prod) or !bothOutcomes(bug)) continue;
+        if (!bothOutcomes(prod) or !bothOutcomes(other)) continue;
         try tb.subtests.put(arena, try std.fmt.allocPrint(arena, "{s}\t{s}", .{ testPathBody(t), sub }), .{ .line_no = n, .label = label });
     }
     return tb;
