@@ -3,10 +3,12 @@
 //! every input of them is pushed to the Browser's layout inputs counter
 //! (Navigables.layout_inputs) - the window's size, the host's emulated
 //! media, print media and screen, the platform's screen and its user
-//! preferences - and a style read compares that counter with the one the
-//! kept values were built at. These tests pin that the kept values are
-//! taken on reads with nothing changed, and that each input changes the
-//! next read.
+//! preferences - and a style read compares that counter, with scripting,
+//! the platform's preferences and (with no reported screen) its screen read
+//! directly, with the stamp the kept values were built at. These tests pin
+//! that the kept values are taken on reads with nothing changed, and that
+//! each input changes the next read - a platform change read before its
+//! event's task runs too, with the Debug build's comparison silent.
 const std = @import("std");
 const testing = std.testing;
 const browser_mod = @import("browser");
@@ -176,4 +178,29 @@ test "bst598: a child navigable's media values follow its container's size" {
     try page.expectEval("f.contentWindow.getComputedStyle(f.contentDocument.getElementById('c')).color", "rgb(0, 0, 0)");
     try page.run("f.style.width = '400px'");
     try page.expectEval("f.contentWindow.getComputedStyle(f.contentDocument.getElementById('c')).color", "rgb(9, 0, 0)");
+}
+
+test "bst598: a platform user preference change read before its event's task runs answers the new value" {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    const page = try openPage();
+    defer page.close();
+    const bp = try page.bp();
+    // The platform answers the new preferences; its event has not been
+    // posted, so no task ran. The next read builds the values again (the
+    // stamp reads the preferences) and the Debug comparison stays silent.
+    platform.adapter.setUserPreferences(bp, .{ .color_scheme = .dark });
+    try page.expectEval("color('d')", "rgb(2, 0, 0)");
+    platform.adapter.setUserPreferences(bp, .{});
+    try page.expectEval("color('d')", "rgb(0, 0, 0)");
+}
+
+test "bst598: a platform screen change read before its event's task runs answers the new value" {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    const page = try openPage();
+    defer page.close();
+    const bp = try page.bp();
+    platform.adapter.setScreenInfo(bp, .{ .width = 400, .height = 800, .avail_width = 400, .avail_height = 780, .color_depth = 24, .pixel_depth = 24, .device_pixel_ratio = 2, .orientation = .portrait_primary, .orientation_angle = 0 });
+    try page.expectEval("color('s')", "rgb(4, 0, 0)");
+    platform.adapter.setScreenInfo(bp, null);
+    try page.expectEval("color('s')", "rgb(0, 0, 0)");
 }

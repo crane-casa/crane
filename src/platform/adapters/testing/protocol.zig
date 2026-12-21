@@ -412,6 +412,9 @@ const Extra = struct {
     trust_store: FakeTrustStore,
     /// The Browser's layout: a box tree per document (kit/html_layout).
     layout: html_layout.Layout,
+    /// The screen `screenInfo` answers, when a test set one (null: the
+    /// headless kit's). The window agent thread's, as the test that sets it.
+    screen: ?platform.ScreenInfo = null,
 
     pub fn init(allocator: std.mem.Allocator, options: *const platform.BrowserOptions) error{OutOfMemory}!Extra {
         return .{
@@ -956,7 +959,16 @@ pub const protocol = struct {
     pub const releasePickedFile = releaseUserFile;
     pub const userFile = openUserFile;
     pub const userDirectory = openUserDirectory;
-    pub const screenInfo = headless.screenInfo;
+    pub fn screenInfo(browser: *platform.BrowserPlatform) platform.ScreenInfo {
+        return State.of(browser).extra.screen orelse headless.screenInfo(browser);
+    }
+
+    /// Test control: what `screenInfo` answers from now on (null: the
+    /// headless kit's again) - a screen change, which a platform also posts
+    /// as `screen_changed` (GitHub #598).
+    pub fn setScreenInfo(browser: *platform.BrowserPlatform, screen: ?platform.ScreenInfo) void {
+        State.of(browser).extra.screen = screen;
+    }
     pub const isOnline = headless.isOnline;
     pub const userPreferences = State.userPreferences;
     pub const systemVisibility = headless.systemVisibility;
