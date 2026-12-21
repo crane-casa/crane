@@ -205,6 +205,20 @@ pub const ReadPathCounts = struct {
     /// linkSameObject): each a full check of both edges, drawing what is
     /// missing - a read whose child is tied to its owner already runs none.
     same_object_links: u64 = 0,
+    /// GitHub #657, #665: the agent's record found on its isolate's own
+    /// storage by the accessors that once took the registry's lock on every
+    /// call (`ownRecordOf`: realmsOf, preparedScriptsOf, deferredTeardownOf
+    /// and the rest), on the thread that has the isolate entered. Their
+    /// locked answers are `AgentRecord.locked_record_answers`.
+    record_fast_answers: u64 = 0,
+    /// GitHub #657: two callback values compared by the identity of the
+    /// objects they hold (protocol_values.sameValue's object arm), with no
+    /// realm entered and no handle made.
+    object_identity_compares: u64 = 0,
+    /// GitHub #657: a traced value read straight off its owner's wrapper
+    /// (protocol_tracing.tracedValue's direct read: CustomEvent's detail),
+    /// with no realm entered and no holder handle made.
+    traced_value_direct_reads: u64 = 0,
 };
 
 /// Count one call on the current agent's `read_path_counts` - in Debug
@@ -256,6 +270,12 @@ pub const AgentRecord = struct {
     /// where a test asks that an ordinary read made no such call and that the
     /// call still happens where it must.
     read_path_counts: ReadPathCounts = .{},
+    /// GitHub #657, #665: the times `ownRecordOf` found this record in the
+    /// registry, under its lock - from a thread without the isolate entered,
+    /// or before createAgent put it on the isolate's storage, or after
+    /// forgetAgent took it off. Debug builds only (a test pins that a
+    /// listener call takes none); atomic, as any thread may count one.
+    locked_record_answers: std.atomic.Value(u64) = .init(0),
     /// How many of the agent's realms have a stale cached `document`
     /// (WrapperCache.document_cache_stale, lane docfast1): above 0, an entry
     /// into any realm of the agent points them again (realm_entry.enter).
