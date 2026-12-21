@@ -19,6 +19,37 @@ perf.add('dom.getter-loop', {
   setup() { this.els = sixteen((e, i) => { e.id = 'x' + i; }); },
   run(n) { const els = this.els; let k = 0; for (let i = 0; i < n; i++) k += els[i & 15].id.length; this.sink = k; },
 });
+// The binding's fixed cost per member, each row one simple member (GitHub #621, #620): a number
+// result, a node result, a [SameObject] child of a node and of a non-node owner, and an operation
+// whose own steps are short. Each goes round 16 receivers, as dom.getter-loop does.
+perf.add('dom.node-type', {
+  ops: 200000,
+  setup() { this.els = sixteen(() => {}); },
+  run(n) { const els = this.els; let k = 0; for (let i = 0; i < n; i++) k += els[i & 15].nodeType; this.sink = k; },
+});
+perf.add('dom.first-child', {
+  ops: 200000,
+  setup() { this.els = sixteen((e) => { e.appendChild(document.createElement('span')); }); },
+  run(n) { const els = this.els; let k = 0; for (let i = 0; i < n; i++) if (els[i & 15].firstChild !== null) k++; this.sink = k; },
+});
+perf.add('dom.children-read', {
+  ops: 200000,
+  setup() { this.els = sixteen((e) => { e.appendChild(document.createElement('span')); }); },
+  run(n) { const els = this.els; let k = 0; for (let i = 0; i < n; i++) if (els[i & 15].children !== null) k++; this.sink = k; },
+});
+perf.add('dom.signal-read', {
+  ops: 200000,
+  setup() {
+    if (typeof AbortController !== 'function') throw new perf.Unsupported('AbortController');
+    this.ctrls = []; for (let i = 0; i < 16; i++) this.ctrls.push(new AbortController());
+  },
+  run(n) { const ctrls = this.ctrls; let k = 0; for (let i = 0; i < n; i++) if (ctrls[i & 15].signal !== null) k++; this.sink = k; },
+});
+perf.add('dom.matches-simple', {
+  ops: 200000,
+  setup() { this.els = sixteen(() => {}); },
+  run(n) { const els = this.els; let k = 0; for (let i = 0; i < n; i++) if (els[i & 15].matches('div')) k++; this.sink = k; },
+});
 perf.add('dom.setter-loop', {
   ops: 200000,
   setup() { this.el = document.createElement('div'); },

@@ -39,9 +39,10 @@
 //!   run after them, first lets the queue catch up (`catchUp`): the steps
 //!   appended before now run, as far as they go without waiting. The spec's
 //!   queue never waits for the event loop to start an item; Crane's service
-//!   task waits for the task running now. For a push/replace apply it runs
-//!   in parallel, at the loop's next task boundary, ahead of the page's
-//!   queued tasks (runtime Task.in_parallel; GH #220); for the others, whose
+//!   task waits for the task running now. For steps that run no script - a
+//!   push/replace apply's, and every apply's `proceed` steps - it runs in
+//!   parallel, at the loop's next task boundary, ahead of the page's queued
+//!   tasks (runtime Task.in_parallel; GH #220, #684); for the others, whose
 //!   steps fire events inline, it is a task behind the page's
 //!   (apply_history_step.scheduleService says why).
 //! - The service task and every waiter carry the traversable's ID - and a
