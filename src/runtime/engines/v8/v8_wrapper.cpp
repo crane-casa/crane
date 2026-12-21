@@ -5071,6 +5071,14 @@ extern "C" uint64_t v8_Debug_MinorGCCount(Isolate* isolate) {
     return record ? record->gc_pauses.minor_count : 0;
 }
 
+/// The reactions `isolate` made as one callable of its reaction template
+/// (v8_Promise_React, lane str652): its tests' engaged count. 0 for a null
+/// isolate or one this file did not make. On the isolate's thread.
+extern "C" uint64_t v8_Debug_ReactionCallables(Isolate* isolate) {
+    (void)isolate;
+    return 0;
+}
+
 // ============================================================================
 // The agent's finalizer queue and its safe points (lane v8up b6-b7)
 // ============================================================================

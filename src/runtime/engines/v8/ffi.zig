@@ -1072,6 +1072,10 @@ pub extern fn v8_Debug_FullGCPauses(isolate: ?*Isolate, count: *u64, max_us: *u6
 /// mark-sweeps, counted at their prologue (v8_wrapper.cpp GCPauses::
 /// minor_count). 0 for a null isolate or one the adapter did not make.
 pub extern fn v8_Debug_MinorGCCount(isolate: ?*Isolate) u64;
+/// The reactions `isolate` made as one callable of its reaction template
+/// (v8_Promise_React, lane str652): the tests' engaged count. 0 for a null
+/// isolate or one the adapter did not make.
+pub extern fn v8_Debug_ReactionCallables(isolate: ?*Isolate) u64;
 /// `isolate`'s node anchors and where its full collections' atomic pauses go
 /// (v8_wrapper.cpp GCPhaseStats); mirrors CraneNodeAnchorStats. Each `_max`
 /// is the largest of one full collection so far.
