@@ -945,6 +945,10 @@ pub fn insert(
 const InsertSteps = enum {
     /// Every step (DOM 4.2.3 "insert").
     all,
+    /// "Clone a node" step 4 for a copy and a parent the clone made ([ruling ins653-7]): every
+    /// step but adopt (7.1) and the tree mutation record (8), which do nothing there - see
+    /// appendClonedChild.
+    cloned_child,
     /// The fast fragment parser's build of a tree no document holds ([rulings parse1-8,
     /// parse1-9]): every step but 7.7's custom element and insertion steps, which do nothing
     /// for the nodes it makes there - see appendParserBuilt.
@@ -996,6 +1000,76 @@ pub const fast_parser_audited_kinds = [_][]const u8{
     "span",    "strong",  "sub",   "sup",        "time",    "u",          "var",    "ul",
     "ol",      "dl",      "br",    "wbr",        "hr",
 };
+
+/// DOM "clone a node" step 4 - "if parent is non-null, then append copy to parent" - for a copy
+/// and a parent both made by the clone that runs: a child's copy appended to its parent's copy
+/// (step 5), or to the copy of a clonable shadow root (step 6) ([ruling ins653-7]). "Append" is
+/// "pre-insert" before null: pre-insert validity, then "insert". Three of those steps cannot act
+/// on two nodes no script has seen and no tree holds, and do not run:
+/// - Pre-insert validity (pre-insert step 1): copy is a leaf - clone step 4 runs before step 5
+///   copies its children - copied from a child of the node parent was copied from, and that tree
+///   passed the same checks.
+/// - Adopt (insert step 7.1): copy has no parent (adopt step 2) and was created in parent's node
+///   document (adopt step 3: "if document is not oldDocument").
+/// - The tree mutation record (insert step 8): no observer is registered on parent or its
+///   inclusive ancestors - the copies the clone made, up to its root, which has no parent or one
+///   that `clonedChildrenAppendDirectly` found unobserved - because no script runs while a clone
+///   runs. A custom element is created with the synchronous custom elements flag unset ("clone a
+///   single node" step 2.1, "create an element" step 6.2: an upgrade reaction is enqueued, and it
+///   runs when cloneNode's [CEReactions] scope ends), a copied attribute's change steps queue
+///   their work, and no cloning step runs script.
+/// Every other step of "insert" runs: the link, the refcount holds, the style tree version, the
+/// tree's maps, connectedness (a document's copy has connected children), the slot steps, the
+/// insertion steps by kind, the form owner, children changed, post-connection. A Debug build -
+/// the unit tests and the bug-finding runner - asserts each premise (assertClonedChildPremises),
+/// and a test counts that this path ran (`overrideClonedAppendsForTest`).
+///
+/// WebKit's clone does less (ContainerNode::cloneChildNodes links each copy, runs
+/// notifyChildNodeInserted, and sends ONE childrenChanged per parent, Source::Clone); Blink
+/// appends with the full AppendChild (ContainerNode::CloneChildNodesFrom), Gecko with
+/// AppendChildTo(aNotify = true). Crane keeps every step that can act - the spec's children
+/// changed per append included - and drops only the three that cannot.
+pub fn appendClonedChild(copy: *NodeBase, parent: *NodeBase) DOMException!void {
+    if (builtin.mode == .debug) assertClonedChildPremises(copy, parent);
+    if (builtin.is_test) {
+        if (cloned_appends_for_test.get()) |count| count.* += 1;
+    }
+    var nodes_buf: [1]*NodeBase = undefined;
+    return insertWithBuffer(&nodes_buf, copy, parent, null, false, .cloned_child);
+}
+
+/// Whether "clone a node" may append the copies of `root`'s descendants with appendClonedChild:
+/// `parent` is the parent the clone's caller gave its root's copy (null for none). The copies
+/// below the root are appended to copies, so the only tree a record of theirs could reach beyond
+/// the clone's own nodes is the given parent's: a parent an observer watches (no caller gives one
+/// today - a template copy's contents and a selectedcontent's scratch fragment are new) makes the
+/// whole clone take the full append.
+pub fn clonedChildrenAppendDirectly(parent: ?*NodeBase) bool {
+    const given = parent orelse return true;
+    return !mutation_observer.hasInterestedObservers(given, .child_list, null, null);
+}
+
+/// appendClonedChild's premises, each a step of "append" that would do nothing.
+fn assertClonedChildPremises(copy: *NodeBase, parent: *NodeBase) void {
+    // Pre-insert validity holds; copy is a leaf, not a fragment whose children "insert" would take.
+    ensurePreInsertValidity(copy, parent, @as(?*NodeBase, null)) catch
+        invariant.fail(@src(), "a clone's copy fails pre-insert validity in the copy of its parent");
+    invariant.assert(copy.node_type != DOCUMENT_FRAGMENT_NODE and copy.firstChild() == null, @src());
+    // Adopt does nothing: no parent to remove copy from, and its node document is parent's.
+    invariant.assert(copy.parent_node == null, @src());
+    if (parent.getNodeDocument()) |document| invariant.assert(copy.documentBase() == document, @src());
+    // No observer would take the record.
+    invariant.assert(!mutation_observer.hasInterestedObservers(parent, .child_list, null, null), @src());
+}
+
+/// A test's count of appendClonedChild's appends: the counter that shows the path ran ([ruling
+/// ins653-7]); null but in the test that counts. Read in test builds only: a release build's
+/// append reads nothing. Process-wide, written once at start-up (hook.zig).
+var cloned_appends_for_test: hook.Hook(?*u64) = .init(null);
+
+pub fn overrideClonedAppendsForTest(count: *u64) @TypeOf(cloned_appends_for_test).Override {
+    return cloned_appends_for_test.overrideForTest(count);
+}
 
 fn insertWith(
     nodes_buf: *[256]*NodeBase,
@@ -1113,12 +1187,17 @@ fn insertWithBuffer(
         // first child became the moved node and the rest of its children
         // fell off the list. Emptying an element into a fragment one child
         // at a time (jQuery's append) never terminated.
-        const parent_base: *NodeBase = @ptrCast(parent);
-        if (parent_base.getNodeDocument()) |doc| {
-            try adoptHeld(n, doc);
-        } else if (n.parent_node != null) {
-            // No document to adopt into: still honour adopt's step 2.
-            try removeHeld(n, false);
+        //
+        // A clone's copy appended to its parent's copy has no parent and is in that document
+        // already (appendClonedChild): adopt does nothing.
+        if (steps != .cloned_child) {
+            const parent_base: *NodeBase = @ptrCast(parent);
+            if (parent_base.getNodeDocument()) |doc| {
+                try adoptHeld(n, doc);
+            } else if (n.parent_node != null) {
+                // No document to adopt into: still honour adopt's step 2.
+                try removeHeld(n, false);
+            }
         }
 
         // Step 7.2-3: Insert node into parent's children: the links are the
@@ -1176,7 +1255,7 @@ fn insertWithBuffer(
         // running browser: about 24 insertion hooks are; the R2 audit, lane parse1) - or for
         // the fast fragment parser's detached build (appendParserBuilt), whose nodes' steps
         // do nothing until the fragment is inserted in its target.
-        if (steps == .all and (hasInsertionStepsCallbacks() or (parent_is_connected and hasCustomElementDefinitions(parent)))) {
+        if (steps != .parser_detached and (hasInsertionStepsCallbacks() or (parent_is_connected and hasCustomElementDefinitions(parent)))) {
             runInsertionStepsForSubtree(allocator, n);
         }
 
@@ -1184,8 +1263,9 @@ fn insertWithBuffer(
         // Collect all nodes in staticNodeList before calling post-connection steps
     }
 
-    // Step 8: If suppress observers flag is unset, queue a tree mutation record
-    if (!suppress_observers) {
+    // Step 8: If suppress observers flag is unset, queue a tree mutation record - one no observer
+    // takes for a clone's copy in its parent's copy (appendClonedChild).
+    if (!suppress_observers and steps != .cloned_child) {
         queueTreeMutationRecord(
             allocator,
             parent,
