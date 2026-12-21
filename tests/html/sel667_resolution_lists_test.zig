@@ -171,7 +171,7 @@ fn pointerChecks(page: helpers.Page) !usize {
     const document = page.browser.current_context.?.document_instance.?;
     const style_engine = dom.style.engine.engineOf(document) orelse return error.NoStyleEngine;
     const rare = style_engine.rare orelse return error.NoRareState;
-    return if (builtin.mode == .debug) rare.reader_pointer_checks else 0;
+    return if (builtin.mode == .debug) rare.reader_pointer_misses else 0;
 }
 
 fn restyleChecksEachElementOnce() !void {
@@ -195,9 +195,9 @@ fn restyleChecksEachElementOnce() !void {
     );
     const checks = (try pointerChecks(page)) - before;
     // [ruling sel667-9] R3-5: a walk's read of an element whose cache fails
-    // checks it once - the walk's own check, not again in walkStyle and in
-    // the full read (three checks an element before). About 204 elements.
-    if (checks > 260) std.debug.print("pointer checks in the restyle walk: {d}\n", .{checks});
+    // fails one check - the walk's own, not again in walkStyle and in the
+    // full read (three failed checks an element before). About 204 elements.
+    if (checks > 260) std.debug.print("failed pointer checks in the restyle walk: {d}\n", .{checks});
     try std.testing.expect(checks <= 260);
 }
 

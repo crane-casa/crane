@@ -443,11 +443,13 @@ pub const StyleEngine = struct {
         reader_fast_reads: usize = 0,
         resolutions: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
         /// Debug builds (lane sel667, GitHub #667, [ruling sel667-9] R3-5):
-        /// the pointer reads' checks of an element's cached style
-        /// (`readerCachedReadAt`), hit or miss - void in every other build.
+        /// the pointer reads' checks of an element's cached style that failed
+        /// (`readerCachedReadAt` answering null) - void in every other build.
         /// A test reads it (tests/html/sel667_resolution_lists_test.zig): a
-        /// walk checks each element it reads once.
-        reader_pointer_checks: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
+        /// walk's read of a stale element fails one check, not three. (Hits
+        /// are not counted: a Debug build's full re-read of a hit makes a
+        /// check a release build does not.)
+        reader_pointer_misses: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
         /// Debug builds (lane sel667, GitHub #667, [rulings sel667-9, -10]
         /// R3-7): the lone reads (getComputedStyle: no walk, no reader)
         /// the read proof answered - void in every other build. A test reads
@@ -3609,9 +3611,15 @@ fn readerCachedRead(r: *const TreeStyleReader, prepared: *const Prepared, elemen
 
 /// `readerCachedRead` below lineage entry `k`, the element's flat parent's.
 fn readerCachedReadAt(r: *const TreeStyleReader, prepared: *const Prepared, element: *runtime.Instance, node: *NodeBase, k: usize) ?ReaderHit {
-    if (builtin.mode == .debug) if (prepared.engine.rare) |rare| {
-        rare.reader_pointer_checks += 1;
+    const hit = readerCachedReadCheck(r, prepared, element, node, k);
+    if (builtin.mode == .debug and hit == null) if (prepared.engine.rare) |rare| {
+        rare.reader_pointer_misses += 1;
     };
+    return hit;
+}
+
+/// `readerCachedReadAt`'s check itself.
+inline fn readerCachedReadCheck(r: *const TreeStyleReader, prepared: *const Prepared, element: *runtime.Instance, node: *NodeBase, k: usize) ?ReaderHit {
     if (!r.reusable(k)) return null;
     const above = r.lineage.items[k];
     // The loop's `must_resolve`, for its one entry: a volatile parent, no
