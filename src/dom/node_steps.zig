@@ -211,13 +211,16 @@ pub const Filter = struct {
             if (node_type != DOCUMENT_NODE) std.debug.panic("node_steps: a generic step's node_type filter names DOCUMENT_NODE or nothing, not {d}", .{node_type});
             mask |= Facts.document;
         }
+        if (self.top_layer_seen) mask |= Facts.top_layer_seen;
+        if (self.designations_seen) mask |= Facts.designations_seen;
+        if (self.use_trees_seen) mask |= Facts.use_trees_seen;
         return mask;
     }
 
     /// Whether `subject` passes - for tests; the dispatch reads its phase list's table.
     pub fn accepts(self: Filter, subject: *const NodeBase, connected: bool, subtree_root: bool) bool {
         const required = self.requires();
-        return Facts.of(subject, connected, subtree_root) & required == required;
+        return Facts.of(subject, connected, subtree_root, true) & required == required;
     }
 };
 
@@ -229,19 +232,39 @@ const Facts = struct {
     const subtree_root: u8 = 4;
     const rare_data: u8 = 8;
     const document: u8 = 16;
+    /// The node document's sticky bits a filter can name (NodeBase.DocumentBits).
+    const top_layer_seen: u8 = 32;
+    const designations_seen: u8 = 64;
+    const use_trees_seen: u8 = 128;
     /// How many values the bits take: a table has one entry each.
-    const count = 32;
+    const count = 256;
 
-    inline fn of(node: *const NodeBase, is_connected: bool, is_root: bool) u8 {
+    /// `node`'s facts; the three of its document only when `asks_document` - some step of the
+    /// kind being dispatched names one (`Lists.asks_document`), so a kind whose steps name none
+    /// never reads the document. A node that names no live document has all three: the step's own
+    /// guard then decides.
+    inline fn of(node: *const NodeBase, is_connected: bool, is_root: bool, asks_document: bool) u8 {
         var bits: u8 = 0;
         if (node.node_type == ELEMENT_NODE) bits |= element;
         if (node.node_type == DOCUMENT_NODE) bits |= document;
         if (is_connected) bits |= connected;
         if (is_root) bits |= subtree_root;
         if (node.rare.block != null) bits |= rare_data;
+        if (asks_document) bits |= ofDocument(node);
         return bits;
     }
 };
+
+/// The facts a node takes from its node document (`Facts.of`).
+inline fn ofDocument(node: *const NodeBase) u8 {
+    const document = node.getNodeDocumentConst() orelse return Facts.top_layer_seen | Facts.designations_seen | Facts.use_trees_seen;
+    const seen = @constCast(document).documentBits().*;
+    var bits: u8 = 0;
+    if (seen.top_layer_seen) bits |= Facts.top_layer_seen;
+    if (seen.designations_seen) bits |= Facts.designations_seen;
+    if (seen.use_trees_seen) bits |= Facts.use_trees_seen;
+    return bits;
+}
 
 /// Before or after the node's kind steps.
 pub const Phase = enum { before_kind, after_kind };
@@ -328,6 +351,8 @@ fn Lists(comptime F: type) type {
     return struct {
         before: PhaseList(F) = .{},
         after: PhaseList(F) = .{},
+        /// Whether a step's filter names one of the node document's bits (`Facts.of`).
+        asks_document: bool = false,
     };
 }
 
@@ -342,6 +367,7 @@ var generic_cloning: hook.Hook(Lists(Cloning)) = .init(.{});
 fn register(comptime F: type, slot: anytype, step: Generic(F)) void {
     const lists = slot.installing();
     const entry: Entry(F) = .{ .run = step.run, .requires = step.filter.requires() };
+    if (entry.requires & (Facts.top_layer_seen | Facts.designations_seen | Facts.use_trees_seen) != 0) lists.asks_document = true;
     switch (step.phase) {
         .before_kind => lists.before.append(entry),
         .after_kind => lists.after.append(entry),
@@ -383,7 +409,7 @@ pub fn genericMayActDetached(comptime which: DetachedStep, node: *const NodeBase
 /// How many generic steps of `which` the dispatch calls for `node` - for children changed, the
 /// parent - given whether its tree is connected and whether it is the subtree root.
 pub fn genericSteps(comptime which: DetachedStep, node: *const NodeBase, is_connected: bool, is_root: bool) usize {
-    const facts = Facts.of(node, is_connected, is_root);
+    const facts = Facts.of(node, is_connected, is_root, true);
     return switch (which) {
         .insertion => countOf(Insertion, generic_insertion.read(), facts),
         .removing => countOf(Removing, generic_removing.read(), facts),
@@ -453,7 +479,7 @@ inline fn runPhaseTry(list: anytype, facts: u8, args: anytype) !void {
 /// node's kind's, its parent's kind's steps for a child, the generic steps after.
 pub fn runInsertion(node: *NodeBase) void {
     const lists = generic_insertion.read();
-    const facts = Facts.of(node, node.is_connected, false);
+    const facts = Facts.of(node, node.is_connected, false, lists.asks_document);
     runPhase(&lists.before, facts, .{node});
     if (of(node)) |steps| if (steps.insertion) |run| {
         _ = run(node);
@@ -472,7 +498,7 @@ pub fn runInsertion(node: *NodeBase) void {
 pub fn runRemoving(node: *NodeBase, old_parent: ?*NodeBase) void {
     const root = node.parent_node == null;
     const lists = generic_removing.read();
-    const facts = Facts.of(node, if (old_parent) |p| connectedNode(p) else false, root);
+    const facts = Facts.of(node, if (old_parent) |p| connectedNode(p) else false, root, lists.asks_document);
     runPhase(&lists.before, facts, .{ node, old_parent });
     if (of(node)) |steps| if (steps.removing) |run| {
         _ = run(node, old_parent);
@@ -489,7 +515,7 @@ pub fn runRemoving(node: *NodeBase, old_parent: ?*NodeBase) void {
 /// DOM children changed steps for `parent`.
 pub fn runChildrenChanged(parent: *NodeBase, change: ChildrenChange) void {
     const lists = generic_children_changed.read();
-    const facts = Facts.of(parent, connectedNode(parent), false);
+    const facts = Facts.of(parent, connectedNode(parent), false, lists.asks_document);
     runPhase(&lists.before, facts, .{ parent, change });
     if (of(parent)) |steps| if (steps.children_changed) |run| {
         _ = run(parent, change);
@@ -503,7 +529,7 @@ pub fn runChildrenChanged(parent: *NodeBase, change: ChildrenChange) void {
 pub fn needsPostConnection(node: *const NodeBase) bool {
     if (of(node)) |steps| if (steps.post_connection != null) return true;
     const lists = generic_post_connection.read();
-    const facts = Facts.of(node, connectedNode(node), false);
+    const facts = Facts.of(node, connectedNode(node), false, lists.asks_document);
     if (lists.before.steps(facts) | lists.after.steps(facts) != 0) return true;
     // A Debug build snapshots every node, and runPostConnection audits the skipped steps.
     return auditing_now();
@@ -512,7 +538,7 @@ pub fn needsPostConnection(node: *const NodeBase) bool {
 /// DOM post-connection steps for `node`.
 pub fn runPostConnection(node: *NodeBase) void {
     const lists = generic_post_connection.read();
-    const facts = Facts.of(node, connectedNode(node), false);
+    const facts = Facts.of(node, connectedNode(node), false, lists.asks_document);
     runPhase(&lists.before, facts, .{node});
     if (of(node)) |steps| if (steps.post_connection) |run| {
         _ = run(node);
@@ -525,7 +551,7 @@ pub fn runPostConnection(node: *NodeBase) void {
 pub fn runMoving(node: *NodeBase, old_parent: ?*NodeBase) void {
     const root = old_parent != null;
     const lists = generic_moving.read();
-    const facts = Facts.of(node, node.is_connected, root);
+    const facts = Facts.of(node, node.is_connected, root, lists.asks_document);
     runPhase(&lists.before, facts, .{ node, old_parent });
     if (of(node)) |steps| if (steps.moving) |run| {
         _ = run(node, old_parent);
@@ -546,7 +572,7 @@ pub fn runMoving(node: *NodeBase, old_parent: ?*NodeBase) void {
 pub fn runCloning(node: *runtime.Instance, copy: *runtime.Instance, subtree: bool) !void {
     const base = nodeBaseOf(node) orelse return;
     const lists = generic_cloning.read();
-    const facts = Facts.of(base, connectedNode(base), false);
+    const facts = Facts.of(base, connectedNode(base), false, lists.asks_document);
     try runPhaseTry(&lists.before, facts, .{ node, copy, subtree });
     if (ofInstance(node)) |steps| if (steps.cloning) |run| {
         _ = try run(node, copy, subtree);
