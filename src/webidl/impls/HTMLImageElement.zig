@@ -689,9 +689,9 @@ pub fn installHooks() void {
     dom.image_sources.installImageElement(imageUsability, updateTheImageData);
     // The img/source steps that count as relevant image mutations. One
     // dispatcher for both names avoids two generic-DOM callback lookups.
-    dom.node_steps.registerInsertion(.{ .run = &pictureInsertionSteps, .filter = .{ .kinds = &picture_kinds }, .phase = .after_kind });
-    dom.node_steps.registerRemoving(.{ .run = &pictureRemovingSteps, .filter = .{ .kinds = &picture_kinds, .subtree_root = true }, .phase = .after_kind });
-    dom.node_steps.registerMoving(.{ .run = &pictureMovingSteps, .filter = .{ .kinds = &picture_kinds }, .phase = .after_kind });
+    dom.node_steps.registerInsertion(.{ .run = &pictureInsertionSteps, .filter = .{ .elements = true, .kinds = &picture_kinds }, .phase = .after_kind });
+    dom.node_steps.registerRemoving(.{ .run = &pictureRemovingSteps, .filter = .{ .elements = true, .kinds = &picture_kinds, .subtree_root = true }, .phase = .after_kind });
+    dom.node_steps.registerMoving(.{ .run = &pictureMovingSteps, .filter = .{ .elements = true, .kinds = &picture_kinds }, .phase = .after_kind });
     dom.teardown_sweeps.install(.element_types, &sweepRemaining);
 }
 
