@@ -1054,7 +1054,8 @@ pub const KeyFilter = struct {
     }
 };
 
-/// `getHashed` after `filter`: a key the filter does not hold is in no list.
+/// A probe of `map` for `bytes` by its hash (`keyHash`, given or made here)
+/// after `filter`: a key the filter does not hold is in no list.
 inline fn getFiltered(map: *const std.StringHashMapUnmanaged(std.ArrayList(u32)), filter: *const KeyFilter, bytes: []const u8, hash: ?u64) ?std.ArrayList(u32) {
     if (map.count() == 0) return null;
     const h = hash orelse std.hash_map.hashString(bytes);
@@ -1067,7 +1068,7 @@ inline fn getFiltered(map: *const std.StringHashMapUnmanaged(std.ArrayList(u32))
     return map.getAdapted(Hashed{ .bytes = bytes, .hash = h }, HashedContext{});
 }
 
-/// The hash `getHashed` probes with: std's StringContext's.
+/// The hash `getFiltered` probes with: std's StringContext's.
 pub inline fn keyHash(bytes: []const u8) u64 {
     return std.hash_map.hashString(bytes);
 }
