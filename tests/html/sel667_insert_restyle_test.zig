@@ -1,8 +1,12 @@
 //! Lane sel667 (GitHub #667, [ruling sel667-12]): an insertion resolves the
 //! styles it reaches, not the page. The round-2 cost pair read
 //! style.geometry-read-atomic-insert at 6.4x its base's instructions and
-//! style.geometry-read-has-insert-3000 at 1.35x - about one full restyle of
-//! the page per insert-and-read. These tests count the lineage entries the
+//! style.geometry-read-has-insert-3000 at 1.35x; this guard was written to
+//! catch a restyle of the whole page per insert-and-read, and passes at main
+//! and at the lane's tip alike - the rows' gap is a collection landing inside
+//! the cost pair's marks (docs/lessons/testing-a-level-against-level-
+//! clearance-compares-only-the-launches-that-share-a-level.md), and the
+//! guard stays for the work it rules out. These tests count the lineage entries the
 //! reads resolve (Debug builds: the engine's Rare `resolutions`) over ten
 //! insert-read-remove steps on smaller copies of the two pages:
 //! - a page of atomic CSS (every element carries 15 classes; one-class rules
