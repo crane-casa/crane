@@ -118,6 +118,11 @@ pub fn layoutBox(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNo
     return null;
 }
 
+pub fn boxSize(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) ?platform.BoxSize {
+    _ = .{ browser, document, node };
+    return null;
+}
+
 pub fn clientRects(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, allocator: std.mem.Allocator) Error![]platform.Rect {
     _ = .{ browser, document, node };
     return allocator.alloc(platform.Rect, 0);

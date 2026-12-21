@@ -222,6 +222,16 @@ pub const Navigables = struct {
     /// a host announces its main world context then, as Blink makes it
     /// lazily (LocalWindowProxy::Initialize on first access).
     frame_touched: ?FrameTouched = null,
+    /// Moves when an input of the layout of a document of this Browser
+    /// moves that no report to the layout names and the style engine does
+    /// not hold: a top-level traversable's viewport (its window's size, a
+    /// host's override of it, a requested window size) and a tab's host
+    /// overrides that media queries read (HostOverrides.layout_revision's
+    /// writers, which reach it through `HostOverrides.layout_inputs`). The
+    /// layout source's `pulledInputs` reads it in one load where it read each
+    /// document's Window and tab on every geometry read (dom.layout_source;
+    /// GitHub #585). The window agent thread's, as the rest of the list.
+    layout_inputs: u64 = 0,
 
     pub fn init(allocator: Allocator) Navigables {
         return .{ .allocator = allocator };
@@ -758,7 +768,18 @@ pub const BrowsingContext = struct {
             .children = .empty,
             .initial_url = null,
         };
+        ctx.host_overrides.layout_inputs = &navigables.layout_inputs;
         return ctx;
+    }
+
+    /// An input of the layout this context's documents read that no report
+    /// names moved - its traversable's viewport, its window's requested
+    /// size (`Navigables.layout_inputs`; GitHub #585). Every writer of one
+    /// calls it; a Debug geometry read of a layout kept current catches one
+    /// that does not (kit/html_layout Layout.cleanHolds).
+    pub fn layoutInputsMoved(self: *BrowsingContext) void {
+        const navigables = self.navigables orelse return;
+        navigables.layout_inputs +%= 1;
     }
 
     /// Create a new top-level browsing context, on `navigables`.
@@ -1210,6 +1231,7 @@ pub const BrowsingContext = struct {
         if (top.window_rect == null) return false;
         top.window_rect = rect;
         top.viewport = .{ .width = @max(rect.width, 0), .height = @max(rect.height, 0) };
+        top.layoutInputsMoved();
         return true;
     }
 
