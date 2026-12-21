@@ -1267,6 +1267,10 @@ const CloneScope = struct {
     /// its registry: "clone a single node" step 2.1.2 for a copy whose registry is not scoped.
     global_for: ?*runtime.Instance = null,
     global: ?*runtime.Instance = null,
+    /// The node document `own` was read for, and its effective global registry: the registry of
+    /// each cloned element that names its document's (`registryOfElement`).
+    own_for: ?*runtime.Instance = null,
+    own: ?*runtime.Instance = null,
 
     fn globalRegistryOf(self: *CloneScope, document: *runtime.Instance) !?*runtime.Instance {
         if (self.global_for != document) {
@@ -1274,6 +1278,25 @@ const CloneScope = struct {
             self.global_for = document;
         }
         return self.global;
+    }
+
+    /// `element`'s custom element registry, from its own flags (dom.custom_elements.
+    /// RegistryPlace): none, its node document's - read once per clone, since a tree has one node
+    /// document - or its own association. What Element.customElementRegistry answers.
+    fn registryOfElement(self: *CloneScope, element: *runtime.Instance, element_base: *const NodeBase) !?*runtime.Instance {
+        switch (element_base.element.registry_place) {
+            .none => return null,
+            .node_document => {
+                if (!element_base.documentIsLive()) return null;
+                const document = element_base.documentInstance() orelse return null;
+                if (self.own_for != document) {
+                    self.own = dom_module.custom_elements.effectiveGlobal(interfaces.Document.get_customElementRegistry(document) catch return null);
+                    self.own_for = document;
+                }
+                return self.own;
+            },
+            .rare => return interfaces.Element.get_customElementRegistry(element),
+        }
     }
 };
 
@@ -1468,8 +1491,10 @@ fn cloneSingleNode(scope: *CloneScope, node: *runtime.Instance, node_base: *Node
             // Clone-single-node steps 1.1–1.2: use the internal is value,
             // independently of any is attribute, and enqueue an asynchronous
             // upgrade. Attributes and descendants are copied before it runs.
-            const custom = dom_module.custom_elements.get(node);
-            var registry = (try interfaces.Element.get_customElementRegistry(node)) orelse fallback_registry;
+            // An "uncustomized" element has no is value: create an element
+            // step 6 makes one with an is value "undefined".
+            const custom = if (node_base.element.customElementState() == .uncustomized) null else dom_module.custom_elements.get(node);
+            var registry = (try scope.registryOfElement(node, node_base)) orelse fallback_registry;
             // Step 2.1.2: a registry that is not scoped becomes the
             // document's effective global one - read once per clone and
             // document (CloneScope).
