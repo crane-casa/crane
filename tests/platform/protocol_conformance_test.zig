@@ -108,8 +108,11 @@ test "conformance: the bound platform matches every operation" {
     // decodeImageMetadata (6.10: an image's header, without its pixels,
     // [ruling imgdecode1-1]); 271 since lane geo2 added setLayoutSource and
     // discardLayout (6.9: how a layout reads Crane's tree, and a document's
-    // end; GitHub #511).
-    try testing.expectEqual(@as(usize, 271), count);
+    // end; GitHub #511); 272 since lane bst598 added boxSize (6.9: a box's
+    // sizes alone, what offsetWidth and client* read; GitHub #585 - its
+    // LayoutSource.pulledInputs is a member of the source, not an
+    // operation, and is not counted here).
+    try testing.expectEqual(@as(usize, 272), count);
 }
 
 test "address space (6.11): this platform reserves, commits, decommits and releases" {
@@ -817,11 +820,18 @@ test "every built-in platform lays out through the source it is handed: the HTML
     const root: platform.LayoutNode = .{ .id = 2 };
     // No source yet: nothing has a box.
     try testing.expectEqual(@as(?platform.BoxMetrics, null), platform.adapter.layoutBox(browser, document, root));
+    try testing.expectEqual(@as(?platform.BoxSize, null), platform.adapter.boxSize(browser, document, root));
     platform.adapter.setLayoutSource(browser, TwoNodeSource.source);
     platform.adapter.forceLayout(browser, document);
     const box = platform.adapter.layoutBox(browser, document, root) orelse return error.NoBox;
     try testing.expectEqual(@as(f64, 800), box.offset.width);
     try testing.expectEqual(@as(f64, 30), box.offset.height);
+    // boxSize: layoutBox's sizes, the same answer (GitHub #585).
+    const size = platform.adapter.boxSize(browser, document, root) orelse return error.NoBox;
+    try testing.expectEqual(box.offset.width, size.offset.width);
+    try testing.expectEqual(box.offset.height, size.offset.height);
+    try testing.expectEqual(box.client, size.client);
+    try testing.expectEqual(@as(?platform.BoxSize, null), platform.adapter.boxSize(browser, document, .{ .id = 3 }));
     const rects = try platform.adapter.clientRects(browser, document, root, allocator);
     defer allocator.free(rects);
     try testing.expectEqual(@as(usize, 1), rects.len);
