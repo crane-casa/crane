@@ -36,6 +36,10 @@ pub const ImplError = error{
 /// a registry (orphan_states.Swept), whose sweep left the record behind
 /// (GH #411).
 pub const InternalState = struct {
+    /// The object element's post-connection and removing steps, dispatched
+    /// by kind (dom.node_steps; GitHub #653/#676).
+    pub const node_steps: dom.node_steps.Steps = .{ .removing = &removingSteps, .post_connection = &postConnectionSteps };
+
     /// The allocator the custom validity message came from: the context's.
     allocator: std.mem.Allocator,
     content: *embedded_content.Content,
@@ -100,9 +104,6 @@ pub fn installHooks() void {
     // "The element is popped off the stack of open elements of an HTML
     // parser": its children - the fallback content - are parsed.
     dom.finish_parsing_children.install("object", .{ .created = &createdByParser, .finished = &finishedParsingChildren });
-    // "Inserted into a document or removed from a document".
-    dom.mutation.registerPostConnectionStepsCallback(&postConnectionSteps) catch {};
-    dom.mutation.registerRemovingStepsCallback(&removingSteps) catch {};
     // "Its data attribute is set, changed, or removed", and its type.
     dom.attribute_change_steps.install("object", &attributeChangeSteps);
     // The states no deinit reached, at their Browser's end.
@@ -173,16 +174,18 @@ fn objectOf(node: *dom.NodeBase) ?*InternalState {
     return getInternal(@ptrCast(@alignCast(ptr)));
 }
 
-fn postConnectionSteps(node: *dom.NodeBase) void {
-    const internal = objectOf(node) orelse return;
-    if (!(interfaces.Node.get_isConnected(internal.content.element) catch false)) return;
+fn postConnectionSteps(node: *dom.NodeBase) bool {
+    const internal = objectOf(node) orelse return false;
+    if (!(interfaces.Node.get_isConnected(internal.content.element) catch false)) return false;
     embedded_content.inserted(internal.content);
+    return true;
 }
 
-fn removingSteps(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) void {
+fn removingSteps(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) bool {
     _ = old_parent;
-    const internal = objectOf(node) orelse return;
+    const internal = objectOf(node) orelse return false;
     embedded_content.removed(internal.content);
+    return true;
 }
 
 fn attributeChangeSteps(

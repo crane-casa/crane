@@ -28,6 +28,14 @@ pub const ImplError = error{
 ///   (SVGSVGElement::current_scale_), Gecko (mCurrentScale) and WebKit
 ///   (m_currentScale) keep it; its pan is its currentTranslate point's.
 pub const InternalState = struct {
+    /// The svg element's SMIL insertion and removing steps (its timeline),
+    /// dispatched by kind (dom.node_steps; GitHub #653/#676); the same
+    /// functions are SVGAnimationElement's.
+    pub const node_steps: dom.node_steps.Steps = .{
+        .insertion = &dom.smil.document_animations.insertionSteps,
+        .removing = &dom.smil.document_animations.removingSteps,
+    };
+
     timeline: ?smil.Timeline = null,
     current_scale: f32 = 1,
 

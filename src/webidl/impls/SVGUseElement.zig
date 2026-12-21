@@ -18,6 +18,10 @@ pub const ImplError = error{
 };
 
 pub const InternalState = struct {
+    /// The use element's insertion and removing steps, dispatched by kind
+    /// (dom.node_steps; GitHub #653/#676).
+    pub const node_steps: dom.node_steps.Steps = .{ .insertion = &insertionSteps, .removing = &removingSteps };
+
     load: ?*resources.UseLoad = null,
     pub fn deinit(self: *InternalState) void {
         const load = self.load;
@@ -33,11 +37,9 @@ pub fn installHooks() void {
         .svg_use_resource_changed = resourceChanged,
         .svg_parse_resource_document = parseResourceDocument,
     });
-    dom.mutation.registerInsertionStepsCallback(insertionSteps) catch {};
     // SVG 2 5.5.1: a referenced subtree's children and data are reflected
     // in the shadow trees cloned from it.
-    dom.mutation.registerChildrenChangedCallback(&dom.svg_use_shadow.childrenChanged) catch {};
-    dom.mutation.registerRemovingStepsCallback(removingSteps) catch {};
+    dom.node_steps.registerChildrenChanged(.{ .run = &dom.svg_use_shadow.childrenChanged, .filter = .{ .connected = true }, .phase = .after_kind });
     dom.adopting_steps.install(adoptingSteps);
     dom.orphan_states.installRegistrySweep(Registry);
     dom.document_fetches.install(.{ .discard = discardRealm, .prepare_abort = prepareAbort, .abort = abortDocument });
@@ -88,24 +90,26 @@ fn resourceChanged(instance: *runtime.Instance) void {
     internal.load.?.start(source) catch {};
 }
 
-fn insertionSteps(node: *dom.NodeBase) void {
-    if (node.node_type != dom.NodeBase.ELEMENT_NODE or !node.is_connected) return;
-    const instance: *runtime.Instance = @ptrCast(@alignCast(dom.instance_bridge.getInstance(node) orelse return));
-    if (Registry.get(instance) == null) return;
+fn insertionSteps(node: *dom.NodeBase) bool {
+    if (node.node_type != dom.NodeBase.ELEMENT_NODE or !node.is_connected) return false;
+    const instance: *runtime.Instance = @ptrCast(@alignCast(dom.instance_bridge.getInstance(node) orelse return false));
+    if (Registry.get(instance) == null) return false;
     resourceChanged(instance);
+    return true;
 }
 
 /// WebKit SVGUseElement::removingSteps detaches the external document
 /// client; the document cache itself may continue to serve other references.
-fn removingSteps(node: *dom.NodeBase, _: ?*dom.NodeBase) void {
-    const instance: *runtime.Instance = @ptrCast(@alignCast(dom.instance_bridge.getInstance(node) orelse return));
-    const internal = Registry.get(instance) orelse return;
+fn removingSteps(node: *dom.NodeBase, _: ?*dom.NodeBase) bool {
+    const instance: *runtime.Instance = @ptrCast(@alignCast(dom.instance_bridge.getInstance(node) orelse return false));
+    const internal = Registry.get(instance) orelse return false;
     if (internal.load) |load| load.cancel();
     // Blink SVGUseElement::RemovedFrom: ClearResourceReference +
     // CancelShadowTreeRecreation.
     if (node.getNodeDocument()) |document_node| {
         if (dom.instance_bridge.getInstanceTyped(runtime.Instance, document_node)) |document| dom.svg_use_shadow.forget(instance, document);
     }
+    return true;
 }
 
 fn adoptingSteps(instance: *runtime.Instance, old_document: ?*runtime.Instance) void {
