@@ -73,6 +73,26 @@ pub const Site = struct {
     attribute_run: ?*dom.element_attributes.ParserRun,
     /// The first error a callback met (they return nothing): the parse fails with it.
     failed: ?anyerror = null,
+    /// The parent `resolve` answered for last, and its answer: a parse puts most nodes into
+    /// the parent it put the one before into, and what a parent resolves to - its DOM node
+    /// or contents, their node document, the registry its children are created with - does
+    /// not change once its first child is made (a declarative shadow root is attached at its
+    /// template's start tag, before any child: `attachDeclarativeShadow` forgets the answer).
+    resolved_parent: ?*TreeNode = null,
+    resolved: Resolved = undefined,
+    /// A text node the tree builder inserted that has no DOM node yet: it is made, with its
+    /// data as it is then, before anything else reaches the DOM (`flushText`) - so a run of
+    /// character tokens ("a", "&amp;", "b") makes one Text node with its whole data, where
+    /// making it at its insertion and setting its data as it grew made and replaced the data
+    /// once per piece. The tree builder tells the site of every other step after the text's
+    /// insertion, so nothing reads the DOM between the two.
+    pending_text: ?*TreeNode = null,
+
+    const Resolved = struct {
+        target: *runtime.Instance,
+        document: *runtime.Instance,
+        registry: dom.custom_elements.RegistrySelection,
+    };
 
     /// Hear the tree builder's DOM adapter callbacks. Not its "inserted" callback: the tree
     /// builder then keeps deciding insertion locations on its own tree, as no script can
@@ -94,6 +114,7 @@ pub const Site = struct {
     /// root's template) - is freed with its DOM subtree, as the conversion never made one.
     /// The error a callback met, if any.
     pub fn finish(self: *Site, builder: *TreeBuilder) !void {
+        self.flushText();
         var detached = builder.detached_nodes;
         while (detached) |node| : (detached = node.detached_next) {
             const instance = domNode(node) orelse continue;
@@ -137,6 +158,24 @@ pub const Site = struct {
         return dom.template_contents.insertionTarget(instance) catch error.InvalidStateError;
     }
 
+    /// What `parent`'s children resolve to (`resolved`).
+    fn resolve(self: *Site, parent: *TreeNode) anyerror!Resolved {
+        if (self.resolved_parent == parent) return self.resolved;
+        const target = try self.targetOf(parent);
+        const answer: Resolved = .{ .target = target, .document = self.documentOf(target), .registry = try self.registryFor(parent, target) };
+        self.resolved_parent = parent;
+        self.resolved = answer;
+        return answer;
+    }
+
+    /// Make the pending text node (`pending_text`), with its data as it is now.
+    fn flushText(self: *Site) void {
+        const text = self.pending_text orelse return;
+        self.pending_text = null;
+        const parent = text.parent orelse return;
+        self.insert(parent, text) catch |err| self.fail(err);
+    }
+
     /// The node document of what is inserted into `target`.
     fn documentOf(self: *Site, target: *runtime.Instance) *runtime.Instance {
         if (target.stateAs(interfaces.Document.State) != null) return target;
@@ -150,10 +189,10 @@ pub const Site = struct {
     fn ensure(self: *Site, node: *TreeNode) anyerror!*runtime.Instance {
         if (domNode(node)) |instance| return instance;
         const parent = if (node.parent) |p| (if (self.outsideFragment(p)) self.root else p) else self.root;
-        const target = try self.targetOf(parent);
-        const document = self.documentOf(target);
+        const resolved = try self.resolve(parent);
+        const document = resolved.document;
         const instance: *runtime.Instance = switch (node.node_type) {
-            .element => try self.createElement(node, document, try self.registryFor(parent, target)),
+            .element => try self.createElement(node, document, resolved.registry),
             .text => blk: {
                 const text = try interfaces.Text.initWith(self.ctx.allocator, self.ctx, .{ .data = node.text_content.toSlice() });
                 errdefer dom.node_creation.destroyUninserted(text);
@@ -258,6 +297,7 @@ pub const Site = struct {
     fn onNodeCreated(node: *TreeNode, context: ?*anyopaque) void {
         const self = of(context);
         if (node.node_type != .element) return;
+        self.flushText();
         const location = node.creation_location orelse return;
         if (domNode(node) != null) return;
         if (self.outsideFragment(location.parent)) {
@@ -265,9 +305,8 @@ pub const Site = struct {
             const element = self.createElement(node, self.document, self.root_registry) catch |err| return self.fail(err);
             return setDomNode(node, element);
         }
-        const target = self.targetOf(location.parent) catch |err| return self.fail(err);
-        const registry = self.registryFor(location.parent, target) catch |err| return self.fail(err);
-        const element = self.createElement(node, self.documentOf(target), registry) catch |err| return self.fail(err);
+        const resolved = self.resolve(location.parent) catch |err| return self.fail(err);
+        const element = self.createElement(node, resolved.document, resolved.registry) catch |err| return self.fail(err);
         setDomNode(node, element);
     }
 
@@ -275,7 +314,13 @@ pub const Site = struct {
     /// `parent`, before its next sibling.
     fn onChildAppended(parent: *TreeNode, child: *TreeNode, context: ?*anyopaque) void {
         const self = of(context);
+        self.flushText();
         if (self.outsideFragment(parent)) return;
+        // A new text node waits for its whole data (`pending_text`).
+        if (child.node_type == .text and domNode(child) == null) {
+            self.pending_text = child;
+            return;
+        }
         self.insert(parent, child) catch |err| self.fail(err);
     }
 
@@ -286,9 +331,9 @@ pub const Site = struct {
     }
 
     fn insert(self: *Site, parent: *TreeNode, child: *TreeNode) !void {
-        const target = try self.targetOf(parent);
+        const target = (try self.resolve(parent)).target;
         const node = try self.ensure(child);
-        const before: ?*runtime.Instance = if (child.next_sibling) |next| try self.ensure(next) else null;
+        const before = try self.referenceAfter(child, target);
         // HTML "insert an element at the adjusted insertion location" and "insert a
         // character" insert with DOM "insert", not "pre-insert": the tree builder only ever
         // makes an insertion the DOM allows, so its validity walk up the ancestors is not
@@ -297,19 +342,38 @@ pub const Site = struct {
         const node_base = dom.instance_bridge.getNodeBase(node) orelse return error.InvalidStateError;
         const target_base = dom.instance_bridge.getNodeBase(target) orelse return error.InvalidStateError;
         const before_base: ?*dom.NodeBase = if (before) |reference| dom.instance_bridge.getNodeBase(reference) orelse return error.InvalidStateError else null;
-        // The one check of pre-insert's the trees' mirroring could still need: the reference
-        // child is the target's (insert itself trusts it).
-        if (before_base) |reference| if (reference.parent_node != target_base) return error.InvalidStateError;
         try dom.mutation.insert(node_base, target_base, before_base, false);
         // The Document's element child is its document element.
         if (self.is_document and target == self.root_node and child.node_type == .element)
             document_internals.setDocumentElement(self.root_node, node);
     }
 
+    /// The DOM node `child` goes before in `target`: its first following sibling that is in
+    /// the DOM already. A following sibling with no DOM node, or with one not inserted yet, is
+    /// one the tree builder put there after `child` - only a pending text node is inserted
+    /// after the step that follows it (`flushText`) - and is inserted after it in turn. One in
+    /// another parent means the two trees went apart.
+    fn referenceAfter(self: *Site, child: *TreeNode, target: *runtime.Instance) !?*runtime.Instance {
+        _ = self;
+        const target_base = dom.instance_bridge.getNodeBase(target) orelse return error.InvalidStateError;
+        var next = child.next_sibling;
+        while (next) |sibling| : (next = sibling.next_sibling) {
+            const instance = domNode(sibling) orelse continue;
+            const base = dom.instance_bridge.getNodeBase(instance) orelse return error.InvalidStateError;
+            const parent = base.parent_node orelse continue;
+            if (parent != target_base) return error.InvalidStateError;
+            return instance;
+        }
+        return null;
+    }
+
     /// A text node's data grew ("insert a character" step 5, appended to the Text node
     /// before the insertion location): the DOM node takes the whole run, once.
     fn onTextChanged(node: *TreeNode, context: ?*anyopaque) void {
         const self = of(context);
+        // The pending text is made now, with the data it has grown to.
+        if (self.pending_text == node) return self.flushText();
+        self.flushText();
         const instance = domNode(node) orelse return;
         interfaces.CharacterData.set_data(instance, runtime.DOMString.initInterned(node.text_content.toSlice())) catch |err| self.fail(err);
     }
@@ -318,6 +382,7 @@ pub const Site = struct {
     /// added to it.
     fn onAttributeAdded(node: *TreeNode, attribute: *const TreeNode.Attribute, context: ?*anyopaque) void {
         const self = of(context);
+        self.flushText();
         // A fragment parse's root is the parser's own html element, not the DocumentFragment
         // that stands for it here: an "html" start tag's attributes go on it, and the
         // fragment never shows them.
@@ -330,6 +395,12 @@ pub const Site = struct {
     /// body, content patching's markers, a sanitizer's element).
     fn onRemoved(node: *TreeNode, context: ?*anyopaque) void {
         const self = of(context);
+        // A pending text node removed before it was made is never made.
+        if (self.pending_text == node) {
+            self.pending_text = null;
+            return;
+        }
+        self.flushText();
         const instance = domNode(node) orelse return;
         parser_mutation.remove(instance) catch |err| self.fail(err);
     }
@@ -340,6 +411,7 @@ pub const Site = struct {
     /// the input ended inside is already started (HTML "text", an end-of-file token).
     fn onChildrenFinished(node: *TreeNode, context: ?*anyopaque) void {
         const self = of(context);
+        self.flushText();
         if (!self.fragment_scripts or !isScript(node)) return;
         const element = domNode(node) orelse return;
         if (node.script_already_started) return dom.script_elements.markAlreadyStarted(element);
@@ -349,6 +421,7 @@ pub const Site = struct {
     /// The document's mode, as the "initial" insertion mode sets it.
     fn onModeSet(mode: html_core.parser.QuirksMode, context: ?*anyopaque) void {
         const self = of(context);
+        self.flushText();
         document_internals.setMode(self.root_node, parser_script_execution.documentMode(mode)) catch |err| self.fail(err);
     }
 
@@ -358,6 +431,9 @@ pub const Site = struct {
     /// attaching threw.
     fn attachDeclarativeShadow(request: *html_core.parser.DeclarativeShadow, context: ?*anyopaque) bool {
         const self = of(context);
+        self.flushText();
+        // The template's children go into the shadow root from now on.
+        self.resolved_parent = null;
         const host = self.ensure(request.host) catch |err| {
             self.fail(err);
             return false;
