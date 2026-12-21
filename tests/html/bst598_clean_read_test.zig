@@ -157,7 +157,7 @@ test "bst598: a read after each input of the layout moves is not answered clean,
     // A style attribute, a class, a text change.
     try page.expectChangeReaches("b.style.width = '144px'", "String(b.offsetWidth)", "144");
     try page.expectChangeReaches("b.removeAttribute('style')", "String(b.offsetWidth)", "100");
-    try page.expectChangeReaches("b.className = 'x'; document.styleSheets[0].insertRule('.x { width: 155px }', 0)", "String(b.offsetWidth)", "155");
+    try page.expectChangeReaches("document.styleSheets[0].insertRule('#b.x { width: 155px }', 0); b.offsetWidth; b.className = 'x'", "String(b.offsetWidth)", "155");
     // A CSS environment variable of the platform's.
     try platform.adapter.setCssEnvironmentVariable(bp, 0, .safe_area_inset_left, 0, 0, 40);
     try page.expectReadAfterChange("String(e.offsetWidth)", "50", 1);
