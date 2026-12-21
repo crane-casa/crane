@@ -223,3 +223,287 @@ fn observerStillWorksAfterDisconnect() !void {
 test "node650: a MutationObserver observes, records and delivers again after disconnect" {
     try helpers.onFreshThread(observerStillWorksAfterDisconnect);
 }
+
+// ============================================================================
+// The three observer types ([ruling node650-16])
+// ============================================================================
+
+const siblings_script =
+    \\globalThis.mo = () => new MutationObserver(f);
+    \\globalThis.ro = () => new ResizeObserver(f);
+    \\globalThis.io = () => new IntersectionObserver(f);
+    \\globalThis.roCycled = () => { const o = ro(); o.observe(el); o.disconnect(); return o; };
+    \\globalThis.roUnobserved = () => { const o = ro(); o.observe(el); o.unobserve(el); return o; };
+    \\globalThis.roMany = () => { const o = ro(); o.observe(el); o.observe(parent); o.observe(child); o.disconnect(); return o; };
+    \\globalThis.ioCycled = () => { const o = io(); o.observe(el); o.disconnect(); return o; };
+    \\globalThis.ioUnobserved = () => { const o = io(); o.observe(el); o.unobserve(el); return o; };
+    \\globalThis.ioMany = () => { const o = io(); o.observe(el); o.observe(parent); o.observe(child); o.disconnect(); return o; };
+;
+
+fn siblingsKeepWhatConstructedKeeps() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(setup_script);
+    try page.run(siblings_script);
+    const types = [_]struct { made: []const u8, finished: []const []const u8 }{
+        .{ .made = "ro()", .finished = &.{ "roCycled()", "roUnobserved()", "roMany()" } },
+        .{ .made = "io()", .finished = &.{ "ioCycled()", "ioUnobserved()", "ioMany()" } },
+    };
+    var over: usize = 0;
+    inline for (types) |kind| {
+        const constructed = try keptPerObject(page, kind.made);
+        std.debug.print("node650: {s} keeps {d:.2} heap blocks, {d:.0} heap bytes; V8 is told {d:.0} B\n", .{ kind.made, constructed.blocks, constructed.bytes, constructed.told });
+        inline for (kind.finished) |maker| {
+            const got = try keptPerObject(page, maker);
+            std.debug.print("node650: {s} keeps {d:.2} heap blocks, {d:.0} heap bytes; V8 is told {d:.0} B\n", .{ maker, got.blocks, got.bytes, got.told });
+            if (got.blocks > constructed.blocks + 0.05 or got.bytes > constructed.bytes + 8.0) over += 1;
+        }
+    }
+    try testing.expectEqual(@as(usize, 0), over);
+}
+
+test "node650: a ResizeObserver and an IntersectionObserver that observe nothing keep only what constructed ones keep" {
+    try helpers.onFreshThread(siblingsKeepWhatConstructedKeeps);
+}
+
+fn idleMutationObserverIsSmall() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(setup_script);
+    try page.run(siblings_script);
+    // What only an observing observer uses - its node lists, its record
+    // queue, its filters - is not kept by one that observes nothing: it
+    // keeps a callback, as a ResizeObserver does.
+    const mutation = try keptPerObject(page, "mo()");
+    const resize = try keptPerObject(page, "ro()");
+    std.debug.print("node650: an idle MutationObserver keeps {d:.0} heap bytes, an idle ResizeObserver {d:.0}\n", .{ mutation.bytes, resize.bytes });
+    try testing.expect(mutation.bytes <= resize.bytes);
+}
+
+test "node650: a MutationObserver that observes nothing keeps no more than a ResizeObserver" {
+    try helpers.onFreshThread(idleMutationObserverIsSmall);
+}
+
+// ============================================================================
+// What V8 is told of the block an observing MutationObserver holds
+// ============================================================================
+
+/// The Browser's DOM memory: the figure V8 is given for what the page's
+/// nodes and their registrations hold (runtime.BrowserScope.dom_memory).
+fn domMemoryNow(page: helpers.Page) usize {
+    return page.browser.scope.dom_memory.live;
+}
+
+fn toldFollowsTheBlock() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(setup_script);
+    // Everything the nodes make once for a first registration and a first
+    // attribute exists before the figure is read.
+    try page.run(
+        \\el.setAttribute('data-n', 'x');
+        \\for (const n of [el, parent, child]) { const o = new MutationObserver(f); o.observe(n, { attributes: true }); o.disconnect(); }
+        \\globalThis.o = new MutationObserver(f);
+    );
+    try page.settle();
+    const idle = domMemoryNow(page);
+
+    // The first observe() makes the block: its bytes and the node's
+    // registration are told. A second node adds a registration, no block.
+    try page.run("o.observe(el, { attributes: true })");
+    const one = domMemoryNow(page);
+    try page.run("o.observe(parent, { childList: true })");
+    const two = domMemoryNow(page);
+    try testing.expect(two > one);
+    const registration = two - one;
+    std.debug.print("node650: the first observe() tells V8 {d} B more, a second node {d} B\n", .{ one - idle, registration });
+    // The block is at least the two list headers, the queue and the filters.
+    try testing.expect(one - idle >= registration + 96);
+
+    // Observing a node again replaces its options: nothing more is told.
+    try page.run("o.observe(el, { attributes: true, attributeOldValue: true })");
+    try testing.expectEqual(two, domMemoryNow(page));
+
+    // disconnect() frees the block: the figure is back where it was, once.
+    try page.run("o.disconnect()");
+    try testing.expectEqual(idle, domMemoryNow(page));
+    try page.run("o.disconnect(); o.takeRecords();");
+    try testing.expectEqual(idle, domMemoryNow(page));
+
+    // Each later observe() makes it again, each disconnect() frees it - with
+    // a record in the queue and a filter kept, too.
+    for (0..3) |_| {
+        try page.run("o.observe(el, { attributes: true })");
+        try testing.expectEqual(one, domMemoryNow(page));
+        try page.run("o.disconnect(); o.observe(el, { attributes: true, attributeFilter: ['data-n'] }); el.setAttribute('data-n', 'x'); o.disconnect();");
+        try testing.expectEqual(idle, domMemoryNow(page));
+    }
+
+    // An observe() that throws makes nothing that stays.
+    try page.run("try { o.observe(el, {}); } catch (e) {} try { o.observe(el, { attributes: false, attributeFilter: [] }); } catch (e) {}");
+    try testing.expectEqual(idle, domMemoryNow(page));
+
+    // The last node it was registered on going away frees the block as
+    // disconnect() does: the next observe() makes one again, told once.
+    try page.run("(() => { const gone = document.createElement('b'); o.observe(gone, { attributes: true }); })()");
+    for (0..2) |_| {
+        try page.run("collectNow();");
+        try page.settle();
+    }
+    const before = domMemoryNow(page);
+    try page.run("o.observe(el, { attributes: true })");
+    try testing.expectEqual(one - idle, domMemoryNow(page) - before);
+    try page.run("o.disconnect()");
+    try testing.expectEqual(before, domMemoryNow(page));
+}
+
+test "node650: V8 is told of an observing MutationObserver's block when it is made and again when it is freed, once each" {
+    try helpers.onFreshThread(toldFollowsTheBlock);
+}
+
+// ============================================================================
+// disconnect(), takeRecords(), observe() and unobserve() inside the callback
+// ============================================================================
+
+/// `log` collects what each delivery saw. Each case makes one observer whose
+/// callback runs `inside` on its first delivery and then reads every record
+/// (or entry) it was given again: what the call emptied is not what the
+/// delivery is reading.
+const callback_script =
+    \\globalThis.log = [];
+    \\globalThis.other = document.body.appendChild(document.createElement('aside'));
+    \\globalThis.nameOf = (r) => (r.target ? r.target.nodeName : '?');
+    \\globalThis.inCallback = (Type, start, inside) => {
+    \\  let first = true;
+    \\  const observer = new Type((list, self) => {
+    \\    if (first) { first = false; inside(self, list); }
+    \\    collectNow();
+    \\    log.push(list.map(nameOf).join('+') + (self === observer ? '' : '!'));
+    \\  });
+    \\  start(observer);
+    \\  return observer;
+    \\};
+    \\globalThis.touch = (n) => n.setAttribute('data-t', String(Math.random()));
+    \\globalThis.moStart = (o) => { o.observe(el, { attributes: true }); touch(el); touch(el); };
+    \\globalThis.roStart = (o) => { o.observe(el); };
+    \\globalThis.ioStart = (o) => { o.observe(el); };
+;
+
+fn expectLog(page: helpers.Page, expected: []const u8) !void {
+    try page.settle();
+    try expectScript(page, expected, "log.splice(0).join(',')");
+}
+
+fn callsInsideTheCallback() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(setup_script);
+    try page.run(callback_script);
+
+    // MutationObserver. disconnect(): the records it was given stay whole,
+    // and nothing is delivered after it.
+    try page.run("globalThis.m = inCallback(MutationObserver, moStart, (o) => { o.disconnect(); touch(el); })");
+    try expectLog(page, "DIV+DIV");
+    try page.run("touch(el)");
+    try expectLog(page, "");
+    // It observes again afterwards.
+    try page.run("m.observe(other, { attributes: true }); touch(other); touch(el);");
+    try expectLog(page, "ASIDE");
+    try page.run("m.disconnect()");
+    // disconnect() then observe() inside the callback.
+    try page.run("globalThis.m = inCallback(MutationObserver, moStart, (o) => { o.disconnect(); o.observe(other, { attributes: true, attributeFilter: ['data-t'] }); touch(other); })");
+    try expectLog(page, "DIV+DIV,ASIDE");
+    try page.run("m.disconnect()");
+    // takeRecords(): records queued during the callback are taken, not
+    // delivered again; the ones being delivered are not taken.
+    try page.run("globalThis.m = inCallback(MutationObserver, moStart, (o) => { log.push('taken ' + o.takeRecords().length); touch(el); log.push('taken ' + o.takeRecords().map(nameOf).join('+')); })");
+    try expectLog(page, "taken 0,taken DIV,DIV+DIV");
+    // takeRecords() of an observer disconnected in the callback.
+    try page.run("m.disconnect(); globalThis.m = inCallback(MutationObserver, moStart, (o) => { touch(el); o.disconnect(); log.push('taken ' + o.takeRecords().length); })");
+    try expectLog(page, "taken 0,DIV+DIV");
+    // observe(): another node, delivered next.
+    try page.run("m.disconnect(); globalThis.m = inCallback(MutationObserver, moStart, (o) => { o.observe(other, { attributes: true }); touch(other); })");
+    try expectLog(page, "DIV+DIV,ASIDE");
+    try page.run("m.disconnect()");
+    // Another observer's callback disconnects one whose turn is still to
+    // come: its records are gone, its block with them.
+    try page.run(
+        \\globalThis.late = new MutationObserver(() => log.push('late'));
+        \\globalThis.m = inCallback(MutationObserver, moStart, () => late.disconnect());
+        \\late.observe(other, { attributes: true }); touch(other);
+    );
+    try expectLog(page, "DIV+DIV");
+    try page.run("m.disconnect()");
+
+    // ResizeObserver: each observation reports once.
+    try page.run("globalThis.r = inCallback(ResizeObserver, roStart, (o) => o.disconnect())");
+    try expectLog(page, "DIV");
+    try page.run("r.observe(other)");
+    try expectLog(page, "ASIDE");
+    try page.run("r.disconnect(); globalThis.r = inCallback(ResizeObserver, roStart, (o) => { o.disconnect(); o.observe(other); })");
+    try expectLog(page, "DIV,ASIDE");
+    try page.run("r.disconnect(); globalThis.r = inCallback(ResizeObserver, roStart, (o) => o.unobserve(el))");
+    try expectLog(page, "DIV");
+    try page.run("r.disconnect(); globalThis.r = inCallback(ResizeObserver, roStart, (o) => o.observe(other))");
+    try expectLog(page, "DIV,ASIDE");
+    try page.run("r.disconnect(); globalThis.r = inCallback(ResizeObserver, (o) => { o.observe(el); o.observe(other); o.observe(child); }, (o) => { for (const n of [el, other, child]) o.unobserve(n); })");
+    try expectLog(page, "DIV+ASIDE+P");
+    try page.run("r.disconnect()");
+
+    // IntersectionObserver: each target's first notification.
+    try page.run("globalThis.i = inCallback(IntersectionObserver, ioStart, (o) => o.disconnect())");
+    try expectLog(page, "DIV");
+    try page.run("i.observe(other)");
+    try expectLog(page, "ASIDE");
+    try page.run("i.disconnect(); globalThis.i = inCallback(IntersectionObserver, ioStart, (o) => { o.disconnect(); o.observe(other); })");
+    try expectLog(page, "DIV,ASIDE");
+    try page.run("i.disconnect(); globalThis.i = inCallback(IntersectionObserver, ioStart, (o) => { log.push('taken ' + o.takeRecords().length); o.unobserve(el); })");
+    try expectLog(page, "taken 0,DIV");
+    try page.run("i.disconnect(); globalThis.i = inCallback(IntersectionObserver, ioStart, (o) => o.observe(other))");
+    try expectLog(page, "DIV,ASIDE");
+    try page.run("i.disconnect()");
+}
+
+test "node650: disconnect, takeRecords, observe and unobserve inside an observer's own callback leave the delivery whole" {
+    try helpers.onFreshThread(callsInsideTheCallback);
+}
+
+fn droppedDuringItsDelivery() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(setup_script);
+    try page.run(callback_script);
+    // Nothing but the delivery holds the observer: script's one reference is
+    // cleared in the callback, it observes nothing from there on, and the
+    // callback collects twice before it reads what it was given. The WeakRef
+    // is made in a job before the delivery's: its target is held to the end
+    // of the job that made it.
+    const kinds = [_]struct { type: []const u8, start: []const u8, expected: []const u8 }{
+        .{ .type = "MutationObserver", .start = "moStart", .expected = "DIV+DIV" },
+        .{ .type = "ResizeObserver", .start = "roStart", .expected = "DIV" },
+        .{ .type = "IntersectionObserver", .start = "ioStart", .expected = "DIV" },
+    };
+    inline for (kinds) |kind| {
+        inline for (.{ "ref.disconnect();", "" }) |disconnects| {
+            try page.run("globalThis.el = document.body.appendChild(document.createElement('div'));" ++
+                "globalThis.ref = new " ++ kind.type ++ "((list) => {" ++ disconnects ++
+                " ref = null; el.remove(); el = null;" ++
+                " collectNow(); collectNow(); log.push(list.map(nameOf).join('+')); });" ++
+                "globalThis.weak = new WeakRef(ref); 0;");
+            try page.turn();
+            try page.run(kind.start ++ "(ref)");
+            try expectLog(page, kind.expected);
+            for (0..3) |_| {
+                try page.turn();
+                try page.run("collectNow();");
+                try page.settle();
+            }
+            // The delivery over, the observer goes.
+            try expectScript(page, "gone", "weak.deref() === undefined ? 'gone' : 'kept'");
+        }
+    }
+}
+
+test "node650: an observer dropped during its own delivery is whole until its callback returns, and goes after" {
+    try helpers.onFreshThread(droppedDuringItsDelivery);
+}
