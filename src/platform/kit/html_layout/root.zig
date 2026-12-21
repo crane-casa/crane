@@ -107,6 +107,23 @@ pub const DocumentLayout = struct {
     /// pass clamps nothing again [ruling lazy635-36].
     clamped_epoch: u64 = 0,
 
+    /// The layout is current (GitHub #585): set when a pass succeeds, or
+    /// when a read found the revision unmoved with nothing reported, and
+    /// only if the source reads `pulledInputs`; cleared by every report for
+    /// the document (`Layout.invalidate`), by an input the platform owns
+    /// moving (`Layout.inputsMoved`), by a pass of any other document of the Browser (an iframe's viewport
+    /// is its container's box in its parent's layout, so a parent's pass may
+    /// move a child's input), and by a failed pass. While it is set a read
+    /// compares `pulledInputs` alone - the inputs no report names - and
+    /// computes no revision: Blink's NeedsLayout/NeedsLayoutTreeUpdate,
+    /// WebKit's needsLayout and Gecko's mNeedLayoutFlush are such bits, set
+    /// by the writers and tested by the reads (`Layout.ensure`). Owned by
+    /// this document's layout; set and read on its Browser's thread, which
+    /// makes every 6.9 call of the Browser.
+    clean: bool = false,
+    /// `pulledInputs` when `clean` was set.
+    pulled: u64 = 0,
+
     fn init(allocator: Allocator) DocumentLayout {
         return .{ .scratch = .init(allocator), .contexts = .init(allocator) };
     }
@@ -151,6 +168,26 @@ pub const Layout = struct {
     /// GitHub #637): what a test reads to see that a change reaching no box
     /// value (a colour) costs no style read in full.
     rechecks: Rechecks = .{},
+    /// The document `ensure` found last, and its layout: the next read of
+    /// the same document takes it with no lookup in `documents` (GitHub
+    /// #585: a loop of reads asks for one document). Cleared with the
+    /// layout it names (`discard`). The Browser's thread's, as the rest.
+    last_document: u64 = 0,
+    last_layout: ?*DocumentLayout = null,
+    /// The reads a clean layout answered (`DocumentLayout.clean`): what a
+    /// test reads to see that the fast path engaged, and that a read after
+    /// each kind of change did not take it.
+    clean_reads: u64 = 0,
+    /// The clean reads whose revision had moved after all - an input that
+    /// moved with no report and no move of `pulledInputs`. Checked only when
+    /// `check_clean` is not `.off`: each Debug read with a clean layout
+    /// compares the revision too, and in this count's place panics
+    /// (`.assert`, Debug's default) or counts and lays out as the revision
+    /// says (`.count`, a test that makes it fire).
+    stale_clean_reads: u64 = 0,
+    check_clean: CleanCheck = if (builtin.mode == .debug) .assert else .off,
+
+    pub const CleanCheck = enum { off, count, assert };
 
     pub fn init(allocator: Allocator) Layout {
         return .{ .allocator = allocator };
@@ -182,6 +219,13 @@ pub const Layout = struct {
         _ = self;
         doc.reports_overflowed = true;
         doc.reports.clearRetainingCapacity();
+    }
+
+    /// Every document's layout compares its revision at its next read: an
+    /// input the platform owns moved (its CSS environment), which no report
+    /// of Crane's names (protocol cssEnvironmentRevision).
+    pub fn inputsMoved(self: *Layout) void {
+        for (self.documents.values()) |doc| doc.clean = false;
     }
 
     pub fn discard(self: *Layout, document: LayoutNode) void {

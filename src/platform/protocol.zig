@@ -2057,6 +2057,18 @@ pub const LayoutSource = extern struct {
     /// true. A renderer that keeps boxes asks it before reading a reported
     /// node again in full. Optional: a renderer reads in full when null.
     styleChanged: ?*const fn (context: ?*anyopaque, node: LayoutNode) callconv(.c) bool = null,
+    /// The inputs of the document's revision that no report names - the
+    /// style engine's generation, its style sheets' and slots' versions, the
+    /// viewport's size, the host's emulated media and screen - as one
+    /// number, cheaper to read than the revision (GitHub #585). A renderer
+    /// that keeps a document's layout current between reads (no report
+    /// since its last layout or revision compare) answers a read from it
+    /// while this number is unmoved, with no revision read: every other
+    /// input reaches it as a report (`invalidateLayout`), or, the CSS
+    /// environment, from its own platform. Its move also moves the
+    /// revision's `document` part. Optional: a renderer compares the
+    /// revision at every read when null.
+    pulledInputs: ?*const fn (context: ?*anyopaque, document: LayoutNode) callconv(.c) u64 = null,
 };
 
 /// A document's layout input revision, in two parts (LayoutSource.revision;
@@ -2134,6 +2146,11 @@ pub inline fn cssEnvironmentVariable(browser: *BrowserPlatform, tab: TabId, vari
 /// engine compares it on reads and invalidates its cached computed styles.
 /// Immutable headless defaults have revision 0. Allocation-free; no layout
 /// capability required. TabId has the same scope as cssEnvironmentVariable.
+/// A platform whose revision moves must also tell its own layout: a
+/// renderer that keeps a document's layout current compares no revision
+/// while nothing reported a change and `LayoutSource.pulledInputs` is
+/// unmoved (GitHub #585), and the environment is the platform's input,
+/// which neither names.
 pub inline fn cssEnvironmentRevision(browser: *BrowserPlatform, tab: TabId) u64 {
     return impl.cssEnvironmentRevision(browser, tab);
 }
