@@ -173,14 +173,23 @@
 //! lane gate2, [ruling gate2-1]; `deriveMacosTsan`). With no list at the
 //! merge base, both OSes. `--verify-plan` prints a tip's files and OSes.
 //!
-//! A merge train (the same decision, "1 yes"): a `train.txt` in the evidence
-//! names a tree the integrator built from main and up to two ready lanes'
-//! tips. The macOS native gate, macOS plain verify (naming every member's
-//! changed tests) and the release smoke, run once at that tree, count for
-//! each member when git shows the tree is main plus exactly its members
+//! A merge train (the same decision, "1 yes"; widened by the user's ruling
+//! of 2026-12-21 9:58 AM ET, "share the comparisons", lane train2, [ruling
+//! train2-1]): a `train.txt` in the evidence names a tree the integrator
+//! built from main and up to three ready lanes' tips. Every native gate on
+//! both OSes (test, test-browser, the wpt-runner build, check-cross-links,
+//! test-verify plain and under ThreadSanitizer, naming every member's
+//! changed tests), the release smoke, and the FULL WPT A/B with its
+//! bug-finding run, timers x3 and WPT verify, run once at that tree, count
+//! for each member when git shows the tree is main plus exactly its members
 //! (docs aside: no gate reads them), their files and WPT areas disjoint
-//! (`checkTrain`): the tree that merges.
-//! Every other kind of evidence is the member's own, at its tip.
+//! (`checkTrain`): the tree that merges. A train A/B's losses and
+//! bug-finding findings go to the member whose WPT area (its A/B plan from
+//! the A/B map) they are in, and are ruled in that member's gate; one in no
+//! member's area is ruled in every member's, as any loss is
+//! (`TrainStanding.areaOf`). The cost pair is never a train's: a cost row
+//! must be attributable to one lane's diff (`costRunProblem`). The red is
+//! each lane's own, at its own commits.
 //!
 //! The release smoke (lane norepl1, [ruling norepl1-1]: the repl is retired,
 //! and the binary that ships is what the smoke proves): a macOS job builds
@@ -4193,11 +4202,26 @@ pub const Context = struct {
         if (it.store) return c.storeStanding(it);
         if (c.trainAt(it.tree)) |t| {
             const short = t.tree[0..@min(10, t.tree.len)];
-            if (!inTrainScope(it.kind, it.os)) return .{ .problem = try std.fmt.allocPrint(c.arena, "at the train tree {s}: a train stands for a member's macOS native gate, macOS plain test-verify and release smoke only; {s} on {s} is the lane's own, at its tip", .{ short, kindName(it.kind), if (it.os) |o| @tagName(o) else "an unknown OS" }), .how = "" };
+            if (!inTrainScope(it.kind, it.os)) return .{ .problem = try std.fmt.allocPrint(c.arena, "at the train tree {s}: {s} on an OS its log does not name stands for no OS", .{ short, kindName(it.kind) }), .how = "" };
             if (t.problem) |p| return .{ .problem = try std.fmt.allocPrint(c.arena, "at the train tree {s} ({s}): {s}", .{ short, t.file, p }), .how = "" };
             return .{ .problem = null, .how = t.how };
         }
         return c.standing(it.tree, reachOf(it.kind), .initOne(nativeEvidenceKind(it.kind)));
+    }
+
+    /// Whether an A/B (with its bug-finding run, timers and WPT verify)
+    /// whose tip is `tip_text` stands for the tip: from a train that stands
+    /// when it ran at that train's tree (the user's ruling of 2026-12-21,
+    /// "share the comparisons"; lane train2), else by `standing`. `train` is
+    /// the train it stands from: its findings go to the member whose WPT
+    /// area they are in (`TrainStanding.areaOf`).
+    fn abStanding(c: *Context, tip_text: []const u8) !struct { st: Standing, train: ?*const TrainStanding = null } {
+        if (try c.git.resolve(c.arena, tip_text)) |tree| if (c.trainAt(tree)) |t| {
+            const short = t.tree[0..@min(10, t.tree.len)];
+            if (t.problem) |p| return .{ .st = .{ .problem = try std.fmt.allocPrint(c.arena, "at the train tree {s} ({s}): {s}", .{ short, t.file, p }), .how = "" } };
+            return .{ .st = .{ .problem = null, .how = t.how }, .train = t };
+        };
+        return .{ .st = try c.standing(tip_text, .runner, .initOne(.ab)) };
     }
 
     /// Whether a smoke run from the console store stands for the tip (lane
@@ -5334,15 +5358,24 @@ pub fn writeVerifyPlan(arena: Allocator, w: *Io.Writer, git: Git, tip_rev: []con
 
 // ---------------------------------------------------------------------------
 // The merge train (the user's decision of 2026-12-14 2:23 PM ET, "1 yes";
-// lane gate2, [ruling gate2-1]). When several lanes are ready, the
-// integrator merges their tips onto main in one tree - the train - and runs
-// the macOS native gate (test, test-browser, the wpt-runner build), macOS
-// plain test-verify (-Dverify-files naming every member's changed tests:
-// main's addition to the decision) and the release smoke ONCE there. That
-// evidence counts for every member, because the train's tree is exactly the
-// tree that merges: main fast-forwards to it. Each member's Linux gates,
-// verify under ThreadSanitizer, check-cross-links, A/B and cost pair stay
-// its own, at its own tip. Start with pairs (`train_max_members`); a red
+// lane gate2, [ruling gate2-1]; widened by the user's ruling of 2026-12-21
+// 9:58 AM ET, "share the comparisons", lane train2, [ruling train2-1]). When
+// several lanes are ready, the integrator merges their tips onto main in one
+// tree - the train - and runs ONCE there: every native gate on both OSes
+// (test, test-browser, the wpt-runner build, check-cross-links), test-verify
+// plain and under ThreadSanitizer (-Dverify-files naming every member's
+// changed tests), the release smoke, and the FULL WPT A/B with its
+// bug-finding run, timers x3 and WPT verify. That evidence counts for every
+// member, because the train's tree is exactly the tree that merges: main
+// fast-forwards to it. The A/B's base is main, the train's merge base. Its
+// losses and bug-finding findings are each the member's whose WPT area they
+// are in (`TrainStanding.areaOf`): ruled in that member's gate, and one in no
+// member's area in every member's, as any lane's loss. Each member's COST
+// PAIR stays its own, at its own tip: a cost row must be attributable to one
+// lane's diff (`costRunProblem` refuses a window at a train's tree). Until
+// 2026-12-21 the Linux gates, TSan verify, check-cross-links and the A/B
+// stayed each member's own too: the two Linux hosts ran one 80-150-minute
+// A/B per lane per round. Up to three members (`train_max_members`); a red
 // train is split and re-run (docs/agents/working-on-crane.md, "The merge
 // train").
 //
@@ -5367,8 +5400,13 @@ pub fn writeVerifyPlan(arena: Allocator, w: *Io.Writer, git: Git, tip_rev: []con
 // stands from a train only at exactly its tree, and only for the kinds
 // `inTrainScope` names.
 
-/// "Start with pairs" (the user, 2026-12-14). Raising it is main's ruling.
-pub const train_max_members = 2;
+/// "Start with pairs" (the user, 2026-12-14); three since the A/B is shared
+/// (the user's ruling of 2026-12-21, "share the comparisons"; lane train2,
+/// [ruling train2-1]): every check is pairwise (`checkTrain`'s file owners,
+/// `abAreasOverlap` over each pair of plans), so nothing reads the number but
+/// this bound - the tests pin a train of three standing and one of four
+/// refused. Raising it is main's ruling.
+pub const train_max_members = 3;
 
 pub const TrainMember = struct { lane: []const u8, tip: []const u8 };
 
@@ -5414,14 +5452,20 @@ pub fn parseTrain(arena: Allocator, text: []const u8) !ParsedTrain {
 
 pub const TrainFile = struct { path: []const u8, parsed: ParsedTrain };
 
-/// Whether a run of `kind` on `os` may stand from a train: the macOS native
-/// gate, macOS plain test-verify and the release smoke ([ruling gate2-1]).
+/// Whether a run of `kind` on `os` may stand from a train. Since the user's
+/// ruling of 2026-12-21 ("share the comparisons"; lane train2, [ruling
+/// train2-1]) every native gate does, on both OSes - test, test-browser, the
+/// wpt-runner build, verify plain and under ThreadSanitizer, the release
+/// graph's check-cross-links and the release smoke - because the train's
+/// tree is the tree that merges. A run whose OS its log does not name stands
+/// for nothing. The cost pair is never a train's (`costRunProblem`): a cost
+/// row must be attributable to one lane's diff. Until 2026-12-21 only the
+/// macOS native gate, macOS plain verify and the smoke stood ([ruling
+/// gate2-1]).
 pub fn inTrainScope(kind: NativeKind, os: ?Os) bool {
-    const o = os orelse return false;
-    if (o != .macos) return false;
+    _ = os orelse return false;
     return switch (kind) {
-        .test_all, .test_browser, .wpt_runner, .verify_plain, .smoke => true,
-        .verify_tsan, .cross_links => false,
+        .test_all, .test_browser, .wpt_runner, .verify_plain, .verify_tsan, .cross_links, .smoke => true,
     };
 }
 
@@ -5463,7 +5507,60 @@ pub const TrainStanding = struct {
     /// Every member's changed paths: a FLAKY's test file is checked
     /// against them, not the lane's alone.
     paths: PathSet = .empty,
+    /// Each member's A/B plan from the A/B map at its merge base (lane
+    /// train2): a train A/B's findings go to the member whose WPT area they
+    /// are in (`TrainStanding.areaOf`). Empty with no map at the merge base.
+    plans: []const MemberPlan = &.{},
+
+    /// Whose WPT area the A/B finding at `path` (a worklist path or a test
+    /// id, as wpt_ab and wpt_build_compare print them) is in, for the member
+    /// `lane` being gated: `mine` when `lane`'s plan reaches it, `other`
+    /// (naming the members and areas) when only other members' plans do,
+    /// `nobody` when no member's does - the 1-in-4 sample, a Crane helper,
+    /// main's own area - which is ruled as any lane's loss is
+    /// (the user, 2026-12-21, "share the comparisons"; lane train2).
+    pub fn areaOf(t: *const TrainStanding, arena: Allocator, lane: []const u8, path: []const u8) !AreaOwner {
+        const body = findingPath(path);
+        var others: std.ArrayList(u8) = .empty;
+        for (t.plans) |mp| {
+            const area = planReaches(mp.plan, body) orelse continue;
+            if (mem.eql(u8, mp.lane, lane)) return .mine;
+            try others.print(arena, "{s}{s}'s {s}", .{ if (others.items.len > 0) ", " else "", mp.lane, area });
+        }
+        if (others.items.len > 0) return .{ .other = others.items };
+        return .nobody;
+    }
 };
+
+pub const MemberPlan = struct { lane: []const u8, plan: ab_dirs.Plan };
+
+pub const AreaOwner = union(enum) { mine, other: []const u8, nobody };
+
+/// A finding's WPT path as the A/B map's prefixes name them: no leading
+/// tests/wpt/ or slash, no query or fragment, and a NEW difference's
+/// `<test>\t<subtest>` key cut to its test.
+pub fn findingPath(p: []const u8) []const u8 {
+    var s = p;
+    if (mem.indexOfScalar(u8, s, '\t')) |i| s = s[0..i];
+    s = testPathBody(mem.trim(u8, s, " "));
+    if (mem.indexOfAny(u8, s, "?#")) |i| s = s[0..i];
+    return s;
+}
+
+/// The area of plan `p` that reaches the WPT file `body`, or null: a WIDE
+/// plan's whole worklist, a mapped directory it is in (or is), or a changed
+/// Crane file it is. A plan that needs no A/B reaches nothing; neither does
+/// the sample, which is no member's own (`abAreasOverlap`).
+pub fn planReaches(p: ab_dirs.Plan, body: []const u8) ?[]const u8 {
+    if (!p.required()) return null;
+    if (p.wide) return "whole worklist (a WIDE path)";
+    for (p.dirs) |d| {
+        const dd = mem.trim(u8, d, "/");
+        if (mem.eql(u8, body, dd) or ab_dirs.under(body, dd)) return d;
+    }
+    for (p.crane) |c| if (mem.eql(u8, body, mem.trim(u8, c, "/"))) return c;
+    return null;
+}
 
 /// `set`'s paths, sorted: a report names the same path on every machine.
 fn sortedPaths(arena: Allocator, set: PathSet) ![]const []const u8 {
@@ -5491,7 +5588,7 @@ pub fn checkTrain(c: *Context, t: Train, file: []const u8, lane: []const u8, pol
     };
     out.tree = tree;
     if (t.members.len > train_max_members) {
-        out.problem = try std.fmt.allocPrint(a, "{d} members: a train holds at most {d} (\"start with pairs\", the user's decision of 2026-12-14; [ruling gate2-1])", .{ t.members.len, train_max_members });
+        out.problem = try std.fmt.allocPrint(a, "{d} members: a train holds at most {d} (pairs from the user's decision of 2026-12-14, [ruling gate2-1]; three since the user's ruling of 2026-12-21, \"share the comparisons\", [ruling train2-1])", .{ t.members.len, train_max_members });
         return out;
     }
     const me = for (t.members) |m| {
@@ -5588,10 +5685,27 @@ pub fn checkTrain(c: *Context, t: Train, file: []const u8, lane: []const u8, pol
                 return out;
             }
         };
+        if (plans.items.len == t.members.len) {
+            var mps: std.ArrayList(MemberPlan) = .empty;
+            for (t.members, plans.items) |m, p| try mps.append(a, .{ .lane = m.lane, .plan = p });
+            out.plans = mps.items;
+        }
     }
     out.how = try std.fmt.allocPrint(a, "the train {s} (members {s}): the tree that merges", .{ tree[0..10], members_text.items });
     out.detail = try std.fmt.allocPrint(a, "{s} plus its members, their files disjoint (docs, which no gate reads, aside: {d} docs path(s) no member changes, as the lessons index lines the merge commits add); {s}", .{ c.main_ref, docs_added, areas });
     return out;
+}
+
+/// When `train` (the train an A/B stands from, lane train2) puts the finding
+/// at `path` in other members' WPT areas and not `lane`'s, those members and
+/// areas; else null - the lane's own A/B, the lane's area, or no member's,
+/// each ruled here as any finding is.
+fn trainOthers(arena: Allocator, train: ?*const TrainStanding, lane: []const u8, path: []const u8) !?[]const u8 {
+    const t = train orelse return null;
+    return switch (try t.areaOf(arena, lane, path)) {
+        .other => |who| who,
+        .mine, .nobody => null,
+    };
 }
 
 pub fn check(arena: Allocator, git: Git, opts: Options, ev: Evidence, held: []const u8, policy: CostPolicy) !Report {
@@ -5632,7 +5746,7 @@ pub fn check(arena: Allocator, git: Git, opts: Options, ev: Evidence, held: []co
             const short = ts.tree[0..@min(10, ts.tree.len)];
             if (ts.problem) |p| {
                 try report.note("train {s} ({s}): counts for no gate of {s}: {s}", .{ short, tf.path, opts.lane, p });
-            } else try report.note("train {s} ({s}): {s}; stands for {s}'s macOS native gate, its macOS plain test-verify and the release smoke ({s})", .{ short, tf.path, ts.how, opts.lane, ts.detail });
+            } else try report.note("train {s} ({s}): {s}; stands for {s}'s native gates and test-verify on both OSes, the release smoke and the A/B with its bug-finding run and WPT verify - never its cost pair ({s})", .{ short, tf.path, ts.how, opts.lane, ts.detail });
             try train_list.append(arena, ts);
         },
     };
@@ -5807,7 +5921,8 @@ pub fn check(arena: Allocator, git: Git, opts: Options, ev: Evidence, held: []co
                     if (nearest == null) nearest = try std.fmt.allocPrint(arena, "{s}: its arguments lack {s}", .{ it.file, w });
                     continue;
                 }
-                const st = try ctx.standing(it.tree, reachOf(it.kind), .initOne(.native));
+                // A train's check stands for each member (lane train2).
+                const st = try ctx.standingOf(it);
                 if (st.problem) |p| {
                     if (nearest == null) nearest = try std.fmt.allocPrint(arena, "{s}: {s}", .{ it.file, p });
                     continue;
@@ -5869,7 +5984,7 @@ pub fn check(arena: Allocator, git: Git, opts: Options, ev: Evidence, held: []co
             if (!run.hasStep("ab") or !run.hasStep("bug")) break :blk "its steps do not include both ab and bug";
             if (!run.compare.reconciled()) break :blk try std.fmt.allocPrint(arena, "NOT RECONCILED: the block declares {?d} files and {?d} subtests that changed, {s} lists {d} and {d} (a cut log head? give ab-compare.txt)", .{ run.compare.declared_files, run.compare.declared_subs, run.compare_file, run.compare.files.len, run.compare.subs.len });
             if (run.bug.gate == null or run.bug.differences == null or run.bug.build_compare == null) break :blk try std.fmt.allocPrint(arena, "{s} lacks wpt_build_compare's `bug-finding gate:`, `differences:` or `build compare:` line", .{run.bug_file});
-            const st = try ctx.standing(run.compare.tip, .runner, .initOne(.ab));
+            const st = (try ctx.abStanding(run.compare.tip)).st;
             if (st.problem) |p| break :blk p;
             // An A/B made before the map is held to the rules it was made under.
             if (!try abPredatesMap(arena, git, run)) {
@@ -5886,7 +6001,12 @@ pub fn check(arena: Allocator, git: Git, opts: Options, ev: Evidence, held: []co
         break;
     }
     if (ab_ok) |run| {
-        const st = try ctx.standing(run.compare.tip, .runner, .initOne(.ab));
+        const abs_st = try ctx.abStanding(run.compare.tip);
+        const st = abs_st.st;
+        // A train's A/B (lane train2): each finding is the member's whose
+        // WPT area it is in; one in another member's area is ruled in that
+        // member's gate, one in no member's area here as always.
+        const ab_train = abs_st.train;
         try report.ok("A/B: {s}, tip {s}", .{ run.file, st.how });
         try report.ok("  {s}:{d}: {s}", .{ run.compare_file, run.compare.header.?.line_no, run.compare.header.?.line });
         try report.ok("  {s}:{d}: {s}", .{ run.file, run.end.?.line_no, run.end.?.line });
@@ -5921,6 +6041,7 @@ pub fn check(arena: Allocator, git: Git, opts: Options, ev: Evidence, held: []co
         var lost_files: u32 = 0;
         var lost_subs: u32 = 0;
         var known: u32 = 0;
+        var others: u32 = 0;
         for (run.compare.files) |f| {
             if (!(f.lost() or f.newly_blocking or f.newCrash())) continue;
             // A lost subtest count of a timing-bound file, its status
@@ -5950,6 +6071,11 @@ pub fn check(arena: Allocator, git: Git, opts: Options, ev: Evidence, held: []co
                     continue;
                 }
             }
+            if (try trainOthers(arena, ab_train, opts.lane, f.path)) |who| {
+                others += 1;
+                try report.note("A/B loss in {s}, not {s}'s: {s}:{d}: {s} (the train's A/B: that member's gate rules it)", .{ who, opts.lane, run.compare_file, f.line.line_no, f.line.line });
+                continue;
+            }
             lost_files += 1;
             if (!try ruled(ev.rulings, held, .@"wpt-loss", f.path, &report))
                 try report.refused("A/B loss without a ruling: {s}:{d}: {s}", .{ run.compare_file, f.line.line_no, f.line.line });
@@ -5961,12 +6087,18 @@ pub fn check(arena: Allocator, git: Git, opts: Options, ev: Evidence, held: []co
                 try report.ok("A/B subtest loss, {s}: {s}:{d}: {s}", .{ why, run.compare_file, s.line.line_no, mem.trim(u8, s.line.line, " ") });
                 continue;
             }
+            if (try trainOthers(arena, ab_train, opts.lane, s.test_id)) |who| {
+                others += 1;
+                try report.note("A/B subtest loss in {s}, not {s}'s: {s}:{d}: {s} (the train's A/B: that member's gate rules it)", .{ who, opts.lane, run.compare_file, s.line.line_no, mem.trim(u8, s.line.line, " ") });
+                continue;
+            }
             lost_subs += 1;
             const key = try std.fmt.allocPrint(arena, "{s} :: {s}", .{ s.test_id, s.subtest });
             if (!try ruled(ev.rulings, held, .@"wpt-loss", key, &report))
                 try report.refused("A/B subtest loss without a ruling: {s}:{d}: {s}", .{ run.compare_file, s.line.line_no, mem.trim(u8, s.line.line, " ") });
         }
         try report.ok("A/B losses counted here: {d} file(s) lost, newly blocking or crashing; {d} subtest(s) PASS -> not PASS; {d} files and {d} subtests changed in all; {d} known timing-bound", .{ lost_files, lost_subs, run.compare.files.len, run.compare.subs.len, known });
+        if (ab_train != null) try report.ok("A/B losses in other members' WPT areas: {d}, each that member's to rule (the train's A/B; the user's ruling of 2026-12-21, \"share the comparisons\")", .{others});
         try report.quote(try std.fmt.allocPrint(arena, "A/B losses: {d} files, {d} subtests (PASS -> not PASS), each ruled or refused above", .{ lost_files, lost_subs }));
         // The bug-finding gate.
         const g = run.bug;
@@ -5980,10 +6112,18 @@ pub fn check(arena: Allocator, git: Git, opts: Options, ev: Evidence, held: []co
             var keyed: u32 = 0;
             for (g.crashes) |cr| {
                 keyed += 1;
+                if (try trainOthers(arena, ab_train, opts.lane, cr)) |who| {
+                    try report.note("bug-finding gate: CRASH {s} is in {s}, not {s}'s (the train's A/B: that member's gate rules it)", .{ cr, who, opts.lane });
+                    continue;
+                }
                 if (!try ruled(ev.rulings, held, .@"bug-gate", cr, &report)) try report.refused("bug-finding gate: CRASH {s} without a ruling", .{cr});
             }
             for (g.new_lines) |d| {
                 keyed += 1;
+                if (try trainOthers(arena, ab_train, opts.lane, d)) |who| {
+                    try report.note("bug-finding gate: NEW difference {s} is in {s}, not {s}'s (the train's A/B: that member's gate rules it)", .{ d, who, opts.lane });
+                    continue;
+                }
                 if (!try ruled(ev.rulings, held, .@"bug-gate", d, &report)) try report.refused("bug-finding gate: NEW difference {s} without a ruling", .{d});
             }
             // Counters with no key (leaks, poison reads, STALE entries...): the
@@ -6095,6 +6235,11 @@ fn costRunProblem(arena: Allocator, ctx: *Context, git: Git, opts: Options, run:
     if (run.verdict == null) return "no VERDICT line";
     if (run.tip.len == 0) return "no WINDOW file naming the tip";
     if (run.exit) |e| if (e > 1) return try std.fmt.allocPrint(arena, "perf_bench window exited {d}: no verdict", .{e});
+    // Never a train's (the user's ruling of 2026-12-21, "share the
+    // comparisons"; lane train2): a cost row must be attributable to one
+    // lane's diff, and a train's tip holds several.
+    if (try git.resolve(arena, run.tip)) |t| if (ctx.trainAt(t)) |tr|
+        return try std.fmt.allocPrint(arena, "its tip {s} is the train {s}'s tree ({s}): a cost pair never stands from a train - a cost row must be attributable to one lane's diff (the user's ruling of 2026-12-21, \"share the comparisons\"); pair the lane's own tip", .{ run.tip, tr.tree[0..@min(10, tr.tree.len)], tr.file });
     const st = try ctx.standing(run.tip, .build, .initOne(kind));
     if (st.problem) |p| {
         // A pair on the cost base of the day that a later merge of
@@ -7123,6 +7268,10 @@ const usage =
     \\       cost window must run, from the row map and the memory list at its merge base; --verify-plan
     \\       the files test-verify names and whether macOS runs it under ThreadSanitizer, from the
     \\       macOS list at its merge base)
+    \\       A train.txt in the evidence (train <tree>, member <lane> <tip>; up to 3 members) lets
+    \\       every native gate and verify on both OSes, the release smoke and the A/B (its bug-finding
+    \\       run, timers and WPT verify) run once at that tree count for each member, its findings
+    \\       going to the member whose WPT area they are in; never the cost pair (the user, 2026-12-21)
     \\
 ;
 
@@ -12162,7 +12311,7 @@ test "a train file: the train tree and its members, each a full commit; anything
     };
 }
 
-test "the check: a member's macOS native gate, its macOS plain verify and the smoke stand at its train's tree; its Linux gates, A/B and cost stay its own (the user, 2026-12-14; lane gate2)" {
+test "the check: a member's macOS native gate, its macOS plain verify and the smoke stand at its train's tree; since 2026-12-21 its Linux gates and macOS TSan verify too, its cost its own (the user, 2026-12-14; lane gate2)" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const ar = arena.allocator();
@@ -12177,15 +12326,15 @@ test "the check: a member's macOS native gate, its macOS plain verify and the sm
     try testing.expect(reportHas(&r, "OK zig build wpt-runner on macos: train-3333333333/gate-mac.log", how));
     try testing.expect(reportHas(&r, "OK test-verify (plain) on macos: train-3333333333/gate-mac.log", how));
     try testing.expect(reportHas(&r, "OK release smoke on macos: train-3333333333/smoke.log", how));
-    try testing.expect(reportHas(&r, "NOTE train 3333333333", "stands for lane1's macOS native gate, its macOS plain test-verify and the release smoke"));
+    try testing.expect(reportHas(&r, "NOTE train 3333333333", "stands for lane1's native gates and test-verify on both OSes, the release smoke and the A/B"));
     try testing.expect(reportHas(&r, "NOTE train 3333333333", "no A/B map at the merge base: WPT areas not compared"));
     try testing.expect(reportHas(&r, "OK zig build test on linux: gate-linux.log", ""));
 
-    // A Linux gate at the train tree is the lane's own kind of evidence:
-    // it never stands from a train.
+    // A Linux gate at the train tree stands from the train since the
+    // user's ruling of 2026-12-21 ("share the comparisons"; lane train2).
     const linux_at_train = try trainEvidence(ar, train_text, &.{.{ .path = "gate-linux.log", .text = plainVerifyGate(sha_t, "linux", "tests/dom/a_test.zig,tests/css/c_test.zig") }});
     const r2 = try check(ar, g.git(), train_opts, linux_at_train, held_text, train_policy);
-    try testing.expect(reportHas(&r2, "MISSING zig build test on linux", "at the train tree 3333333333: a train stands for a member's macOS native gate, macOS plain test-verify and release smoke only"));
+    try testing.expect(reportHas(&r2, "OK zig build test on linux: gate-linux.log", how));
 
     // The train's verify must name the member's own changed tests.
     const lane2_only = try trainEvidence(ar, train_text, &.{.{ .path = "train-3333333333/gate-mac.log", .text = plainVerifyGate(sha_t, "macos", "tests/css/c_test.zig") }});
@@ -12193,13 +12342,14 @@ test "the check: a member's macOS native gate, its macOS plain verify and the sm
     try testing.expect(reportHas(&r3, "MISSING test-verify (plain) on macos", "does not name tests/dom/a_test.zig"));
     try testing.expect(reportHas(&r3, "OK zig build test on macos", how));
 
-    // A diff that needs TSan on macOS: the member runs it itself.
+    // A diff that needs TSan on macOS: the train's run stands for it too
+    // since 2026-12-21 ([ruling train2-1]).
     var g4: FakeGit = .{};
     try trainRepo(ar, &g4);
     try g4.put(ar, gate2_diff_key, gate2_branch_diff);
     const tsan_at_train = try trainEvidence(ar, train_text, &.{.{ .path = "train-3333333333/tsan-mac.log", .text = remoteLog("tree " ++ sha_t ++ " clean", "macos", "zig build test-verify -Dverify-files=tests/dom/a_test.zig -Dsanitize-thread --summary line", "test_launcher: tests-dom: verify: 4 of 4 tests PASS, 0 FAIL; 1 processes\nBuild Summary: 62/62 steps succeeded\n", "0") }});
     const r4 = try check(ar, g4.git(), train_opts, tsan_at_train, held_text, train_policy);
-    try testing.expect(reportHas(&r4, "MISSING test-verify (-Dsanitize-thread) on macos", "at the train tree 3333333333: a train stands for"));
+    try testing.expect(reportHas(&r4, "OK test-verify (-Dsanitize-thread) on macos: train-3333333333/tsan-mac.log", how));
 
     // A red train run is the newest run of its kind: it decides for every
     // member until it is moved out of the evidence.
@@ -12216,7 +12366,7 @@ test "the check: a train counts for a member only when git shows it is main plus
     const cases = [_]Case{
         .{ .train = "train " ++ sha_t ++ "\nmember lane2 " ++ sha_c ++ "\n", .needle = "lane1 is not a member" },
         .{ .train = "train " ++ sha_t ++ "\nmember lane1 " ++ sha_a ++ "\nmember lane2 " ++ sha_c ++ "\n", .needle = "names aaaaaaaaaa for lane1, not the tip bbbbbbbbbb" },
-        .{ .train = train_text ++ "member lane3 " ++ sha_m ++ "\n", .needle = "3 members: a train holds at most 2" },
+        .{ .train = train_text ++ "member lane3 " ++ sha_m ++ "\nmember lane4 " ++ sha_a ++ "\n", .needle = "4 members: a train holds at most 3" },
         .{ .drop = "merge-base --is-ancestor main " ++ sha_t, .needle = "main is not an ancestor of the train tree" },
         .{ .drop = "merge-base --is-ancestor " ++ sha_c ++ " " ++ sha_t, .needle = "lane2's tip cccccccccc is not in the train tree" },
         .{ .put = &.{.{ "diff --name-only --no-renames -z main " ++ sha_t, train_paths ++ "src/x/evil.zig\x00" }}, .needle = "src/x/evil.zig differs between main and the train tree, and no member changes it" },
