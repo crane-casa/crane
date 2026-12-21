@@ -165,7 +165,13 @@
 //! fix, `resolved_by`: lane gatefix2), or of a subtest
 //! tools/wpt_build_differences.txt lists PASS|FAIL on both builds, is
 //! printed with that record and accepted; both files are read at the merge
-//! base.
+//! base. So is a bug in the test itself, filed upstream (`kind = test-bug`,
+//! GitHub #375: at least six lanes asked main for the same ruling): ONE
+//! listed subtest of the file that fails where the other side passes, in the
+//! A/B or as a NEW difference of the bug-finding run. A second one at once,
+//! another subtest, another outcome or a crash of that file needs a ruling
+//! as any finding does. The bug-finding gate reads a timing-bound file's
+//! PASS/FAIL difference the same way.
 //!
 //! Verify is required for every changed tests/**/*_test.zig, and for every
 //! changed tools/**/*.zig or tests/wpt_runner/*.zig that declares a test,
@@ -2769,6 +2775,10 @@ pub const BugGate = struct {
     handle_problem: ?Found = null,
     crashes: []const []const u8 = &.{},
     new_lines: []const []const u8 = &.{},
+    /// Whether NEW line `i` is a subtest PASS in one build and FAIL in the other.
+    new_flips: []const bool = &.{},
+    /// A `WRONG BUILD` line: a journal is not the side it was given as.
+    wrong_build: bool = false,
     /// `intermittent: seen|clean <test>\t<subtest>`: build_compare's note on
     /// each KNOWN intermittent entry of tools/wpt_build_differences.txt,
     /// whether this run showed it (for --history's STALE count) - never a
@@ -2786,6 +2796,7 @@ pub fn parseBugGate(arena: Allocator, text: []const u8, first_line: usize) !BugG
     var g: BugGate = .{};
     var crashes: std.ArrayList([]const u8) = .empty;
     var new_lines: std.ArrayList([]const u8) = .empty;
+    var new_flips: std.ArrayList(bool) = .empty;
     var in_new = false;
     var n = first_line;
     var lines = mem.splitScalar(u8, text, '\n');
@@ -2807,6 +2818,8 @@ pub fn parseBugGate(arena: Allocator, text: []const u8, first_line: usize) !BugG
             g.build_compare = .{ .line_no = n, .line = l[at..] };
             g.build_compare_pass = mem.startsWith(u8, l[at + "build compare: ".len ..], "PASS");
             in_new = false;
+        } else if (mem.startsWith(u8, l, "  WRONG BUILD: ")) {
+            g.wrong_build = true;
         } else if (isHandleProblem(l)) {
             if (g.handle_problem == null) g.handle_problem = .{ .line_no = n, .line = l };
         } else if (mem.startsWith(u8, mem.trimStart(u8, l, " "), "CRASH ")) {
@@ -2833,10 +2846,14 @@ pub fn parseBugGate(arena: Allocator, text: []const u8, first_line: usize) !BugG
             const t = it.next() orelse "";
             const s = it.next() orelse "";
             try new_lines.append(arena, try std.fmt.allocPrint(arena, "{s}\t{s}", .{ t, s }));
+            const production = it.next() orelse "";
+            const bug_finding = it.next() orelse "";
+            try new_flips.append(arena, (mem.eql(u8, production, "PASS") and mem.eql(u8, bug_finding, "FAIL")) or (mem.eql(u8, production, "FAIL") and mem.eql(u8, bug_finding, "PASS")));
         }
     }
     g.crashes = crashes.items;
     g.new_lines = new_lines.items;
+    g.new_flips = new_flips.items;
     return g;
 }
 
@@ -2975,6 +2992,29 @@ pub const TimingBound = struct {
     files: std.StringHashMapUnmanaged(u32) = .empty,
     /// "<path body>\t<subtest>" -> its build-differences line.
     subtests: std.StringHashMapUnmanaged(SubtestFlip) = .empty,
+    /// Path body -> its `kind = test-bug` entry (lane mg733, GitHub #375).
+    bugs: std.StringHashMapUnmanaged(TestBug) = .empty,
+
+    /// A bug in the test itself, filed upstream: what it can fail is chance.
+    pub const TestBug = struct {
+        generation: u32,
+        issue: []const u8 = "",
+        upstream: []const u8 = "",
+        /// Crane's copy of the test without the bug, which a real loss fails.
+        control: []const u8 = "",
+        subtests: []const []const u8 = &.{},
+    };
+
+    /// Why a listed subtest of `path` that failed on one side only is known,
+    /// or null. The caller shows it was the file's only finding.
+    pub fn explainBug(tb: *const TimingBound, arena: Allocator, path: []const u8, subtest: []const u8) !?[]const u8 {
+        const b = tb.bugs.get(testPathBody(path)) orelse return null;
+        for (b.subtests) |name| {
+            const cut = subtest.len == 160 and mem.startsWith(u8, name, subtest);
+            if (cut or mem.eql(u8, name, subtest)) return try std.fmt.allocPrint(arena, "known test bug (disposition {d}, {s}, {s}; its corrected copy: {s})", .{ b.generation, b.issue, b.upstream, b.control });
+        }
+        return null;
+    }
 
     pub const SubtestFlip = struct { line_no: usize, label: []const u8 };
 
@@ -3014,12 +3054,14 @@ pub fn parseTimingBound(arena: Allocator, dispositions: []const u8, differences:
     // The dispositions: per path, the entry of the highest generation. A
     // timing-bound entry resolved by a fix (`resolved_by`, lane gatefix2)
     // is not timing-bound: the merge base holds the fix.
-    const Latest = struct { gen: u32, timing_bound: bool };
+    const Latest = struct { gen: u32, timing_bound: bool, bug: ?TimingBound.TestBug };
     var latest: std.StringArrayHashMapUnmanaged(Latest) = .empty;
     var path: ?[]const u8 = null;
     var gen: ?u32 = null;
     var kind: []const u8 = "";
     var resolved = false;
+    var bug: TimingBound.TestBug = .{ .generation = 0 };
+    var bug_subtests: std.ArrayList([]const u8) = .empty;
     var lines = mem.splitScalar(u8, dispositions, '\n');
     while (true) {
         const raw = lines.next();
@@ -3030,22 +3072,31 @@ pub fn parseTimingBound(arena: Allocator, dispositions: []const u8, differences:
                 const key = testPathBody(pth);
                 const tbd = mem.eql(u8, kind, "timing-bound") and !resolved;
                 const gop = try latest.getOrPut(arena, key);
-                if (!gop.found_existing or g >= gop.value_ptr.gen) gop.value_ptr.* = .{ .gen = g, .timing_bound = tbd };
+                if (!gop.found_existing or g >= gop.value_ptr.gen) {
+                    bug.generation = g;
+                    bug.subtests = bug_subtests.items;
+                    gop.value_ptr.* = .{ .gen = g, .timing_bound = tbd, .bug = if (mem.eql(u8, kind, "test-bug")) bug else null };
+                }
             };
             if (raw == null) break;
             path = l[1 .. l.len - 1];
             gen = null;
             kind = "";
             resolved = false;
+            bug = .{ .generation = 0 };
+            bug_subtests = .empty;
             continue;
         }
         if (l.len == 0 or l[0] == '#' or path == null) continue;
         const eq = mem.indexOfScalar(u8, l, '=') orelse continue;
         const k = mem.trim(u8, l[0..eq], " ");
         const v = mem.trim(u8, l[eq + 1 ..], " ");
-        if (mem.eql(u8, k, "generation")) gen = std.fmt.parseInt(u32, v, 10) catch null else if (mem.eql(u8, k, "kind")) kind = v else if (mem.eql(u8, k, "resolved_by")) resolved = true;
+        if (mem.eql(u8, k, "generation")) gen = std.fmt.parseInt(u32, v, 10) catch null else if (mem.eql(u8, k, "kind")) kind = v else if (mem.eql(u8, k, "resolved_by")) resolved = true else if (mem.eql(u8, k, "issue")) bug.issue = v else if (mem.eql(u8, k, "upstream")) bug.upstream = v else if (mem.eql(u8, k, "control")) bug.control = v else if (mem.startsWith(u8, k, "subtest.")) try bug_subtests.append(arena, v);
     }
-    for (latest.keys(), latest.values()) |k, v| if (v.timing_bound) try tb.files.put(arena, k, v.gen);
+    for (latest.keys(), latest.values()) |k, v| {
+        if (v.timing_bound) try tb.files.put(arena, k, v.gen);
+        if (v.bug) |b| try tb.bugs.put(arena, k, b);
+    }
     // The build differences: a subtest PASS|FAIL on both builds.
     var n: usize = 0;
     var dl = mem.splitScalar(u8, differences, '\n');
@@ -6214,6 +6265,36 @@ fn descends(arena: Allocator, git: Git, a: []const u8, b: []const u8) !bool {
     return !mem.eql(u8, a, b) and try git.isAncestor(arena, b, a);
 }
 
+/// Why lost subtest `s` is a recorded test bug's, or null: the file's only
+/// lost one, and it failed (an id two tests drew fails one assertion, never
+/// two and never a timeout).
+fn bugLoss(arena: Allocator, tb: *const TimingBound, run: AbRun, s: SubLine) !?[]const u8 {
+    if (!mem.eql(u8, s.tip, "FAIL")) return null;
+    var lost: usize = 0;
+    for (run.compare.subs) |x| lost += @intFromBool(x.lost() and mem.eql(u8, testPathBody(x.test_id), testPathBody(s.test_id)));
+    if (lost != 1) return null;
+    return tb.explainBug(arena, s.test_id, s.subtest);
+}
+
+/// Why NEW difference `i` of a bug-finding run is known, or null: a subtest
+/// that passed in one build and failed in the other, of a timing-bound file
+/// or a recorded test bug's and the file's only one.
+fn differenceKnown(arena: Allocator, tb: *const TimingBound, g: BugGate, i: usize) !?[]const u8 {
+    if (!g.new_flips[i]) return null;
+    const of = findingKey(g.new_lines[i]);
+    if (try tb.explain(arena, of.test_id, of.subtest)) |w| return w;
+    var here: usize = 0;
+    for (g.new_lines) |l| here += @intFromBool(mem.eql(u8, testPathBody(findingKey(l).test_id), testPathBody(of.test_id)));
+    if (here != 1) return null;
+    return tb.explainBug(arena, of.test_id, of.subtest);
+}
+
+/// A NEW difference's `<test>\t<subtest>` key in its two parts.
+fn findingKey(line: []const u8) struct { test_id: []const u8, subtest: []const u8 } {
+    const t = mem.indexOfScalar(u8, line, '\t') orelse return .{ .test_id = line, .subtest = "" };
+    return .{ .test_id = line[0..t], .subtest = line[t + 1 ..] };
+}
+
 /// One A/B's findings, each ruled or refused: its lost files and subtests,
 /// its bug-finding gate and its WPT verify. `ab_train`: the train it stands
 /// from. A finding of a file one of `newer` ran is only printed.
@@ -6248,7 +6329,7 @@ fn judgeAb(ctx: *Context, opts: Options, ev: Evidence, run: AbRun, ab_train: ?*c
                 var last_why: ?[]const u8 = null;
                 for (run.compare.subs) |s| if (s.lost() and mem.eql(u8, testPathBody(s.test_id), testPathBody(f.path))) {
                     lost_here += 1;
-                    if (try tb.explain(arena, s.test_id, s.subtest)) |w| {
+                    if (try tb.explain(arena, s.test_id, s.subtest) orelse try bugLoss(arena, tb, run, s)) |w| {
                         known_here += 1;
                         last_why = w;
                     }
@@ -6283,7 +6364,7 @@ fn judgeAb(ctx: *Context, opts: Options, ev: Evidence, run: AbRun, ab_train: ?*c
             try report.note("A/B subtest loss decided by the newer {s}: {s}:{d}: {s}", .{ by, run.compare_file, s.line.line_no, mem.trim(u8, s.line.line, " ") });
             continue;
         }
-        if (try tb.explain(arena, s.test_id, s.subtest)) |why| {
+        if (try tb.explain(arena, s.test_id, s.subtest) orelse try bugLoss(arena, tb, run, s)) |why| {
             known += 1;
             try report.ok("A/B subtest loss, {s}: {s}:{d}: {s}", .{ why, run.compare_file, s.line.line_no, mem.trim(u8, s.line.line, " ") });
             continue;
@@ -6337,9 +6418,16 @@ fn judgeAb(ctx: *Context, opts: Options, ev: Evidence, run: AbRun, ab_train: ?*c
             };
             if (!try ruled(ev.rulings, held, .@"bug-gate", cr, report)) try report.refused("bug-finding gate: CRASH {s} without a ruling", .{cr});
         }
-        for (g.new_lines) |d| {
+        var known_new: u64 = 0;
+        for (g.new_lines, 0..) |d, di| {
             keyed += 1;
+            if (try differenceKnown(arena, tb, g, di)) |why| {
+                known_new += 1;
+                try report.ok("bug-finding gate: NEW difference {s}: {s}", .{ d, why });
+                continue;
+            }
             if (try decidedBy(arena, newer, d)) |by| {
+                known_new += 1;
                 try report.note("bug-finding gate: NEW difference {s} decided by the newer {s}", .{ d, by });
                 continue;
             }
@@ -6358,7 +6446,12 @@ fn judgeAb(ctx: *Context, opts: Options, ev: Evidence, run: AbRun, ab_train: ?*c
         }
         // Counters with no key (leaks, poison reads, STALE entries...): the
         // gate as a whole.
-        if (keyed == 0 or g.stale_differences > 0 or !g.build_compare_pass) {
+        // wpt_build_compare fails on any NEW difference: when each is known
+        // above and nothing else failed, there is nothing left to waive.
+        const only_known = g.passed and g.stale_differences == 0 and !g.wrong_build and known_new > 0 and known_new == g.new_lines.len and known_new == g.new_differences;
+        if (only_known) {
+            try report.ok("bug-finding gate: its {d} NEW difference(s) are each known above, and nothing else failed the build compare", .{known_new});
+        } else if (keyed == 0 or g.stale_differences > 0 or !g.build_compare_pass) {
             if (!try waiverRuled(ctx, .@"bug-gate", "*", .{ .evidence = run.compare.tip }, report)) try report.refused("bug-finding gate failed: {s} / {s} / {s}: needs a `bug-gate *` ruling", .{ g.gate.?.line, g.differences.?.line, g.build_compare.?.line });
         }
     }
