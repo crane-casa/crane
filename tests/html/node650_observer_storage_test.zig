@@ -284,6 +284,94 @@ test "node650: a MutationObserver that observes nothing keeps no more than a Res
     try helpers.onFreshThread(idleMutationObserverIsSmall);
 }
 
+/// Heap blocks per observer `maker` makes and the page keeps, whatever it
+/// observes: counted right after the script that made them, so no rendering
+/// step has run between.
+fn blocksPerObserver(page: helpers.Page, comptime maker: []const u8) !f64 {
+    try page.run("globalThis.keep = []; globalThis.make = (n) => { for (let i = 0; i < n; i++) keep.push(" ++ maker ++ "); };");
+    try page.run("make(100)");
+    const before = try heldNow(page);
+    try page.run("make(1000)");
+    const after = try heldNow(page);
+    try page.run("for (const o of keep) o.disconnect(); keep.length = 0;");
+    return @as(f64, @floatFromInt(after.blocks -| before.blocks)) / 1000.0;
+}
+
+fn firstObservationIsInPlace() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(setup_script);
+    try page.run(siblings_script);
+    try page.run(
+        \\globalThis.observing = (o) => { o.observe(el); return o; };
+        \\globalThis.observingThree = (o) => { o.observe(el); o.observe(parent); o.observe(child); return o; };
+    );
+    // An observer observes one element far more often than more: that one
+    // costs no block of its own, on top of what the constructor made.
+    const resize = try blocksPerObserver(page, "ro()");
+    const resize_one = try blocksPerObserver(page, "observing(ro())");
+    const resize_three = try blocksPerObserver(page, "observingThree(ro())");
+    const intersection = try blocksPerObserver(page, "io()");
+    const intersection_one = try blocksPerObserver(page, "observing(io())");
+    const intersection_three = try blocksPerObserver(page, "observingThree(io())");
+    std.debug.print("node650: heap blocks per observer, constructed / observing one / observing three: ResizeObserver {d:.2} / {d:.2} / {d:.2}, IntersectionObserver {d:.2} / {d:.2} / {d:.2}\n", .{ resize, resize_one, resize_three, intersection, intersection_one, intersection_three });
+    var over: usize = 0;
+    if (resize_one > resize + 0.05) over += 1;
+    if (intersection_one > intersection + 0.05) over += 1;
+    // The default threshold list, one 0, costs no block either: an
+    // IntersectionObserver given no options makes what a ResizeObserver does.
+    if (intersection > resize + 0.05) over += 1;
+    // More than one share one block.
+    if (resize_three > resize + 1.05) over += 1;
+    if (intersection_three > intersection + 1.05) over += 1;
+    try testing.expectEqual(@as(usize, 0), over);
+}
+
+test "node650: the first element an observer observes, and the default threshold, cost no heap block" {
+    try helpers.onFreshThread(firstObservationIsInPlace);
+}
+
+fn manyObservationsKeepTheirOrder() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(setup_script);
+    try page.run(
+        \\globalThis.log = [];
+        \\globalThis.many = Array.from({ length: 9 }, (_, i) => { const e = document.body.appendChild(document.createElement('i')); e.id = 'n' + i; return e; });
+        \\globalThis.ids = (list) => log.push(list.map((r) => r.target.id).join('+'));
+        \\globalThis.watch = (Type) => {
+        \\  const o = new Type(ids);
+        \\  for (const e of many) o.observe(e);
+        \\  o.unobserve(many[0]);
+        \\  o.unobserve(many[4]);
+        \\  o.unobserve(many[8]);
+        \\  o.observe(many[0]);
+        \\  return o;
+        \\};
+    );
+    // Each target observed is delivered once, in the order they are
+    // observed now: past the first entry, through a block that grew, with
+    // the first, a middle and the last one taken out again.
+    inline for (.{ "ResizeObserver", "IntersectionObserver" }) |name| {
+        try page.run("globalThis.w = watch(" ++ name ++ ")");
+        try page.settle();
+        try expectScript(page, "n1+n2+n3+n5+n6+n7+n0", "log.splice(0).join(',')");
+        // Down to nothing and up again: the list is as new.
+        try page.run("for (const e of many) w.unobserve(e); w.observe(many[3]);");
+        try page.settle();
+        try expectScript(page, "n3", "log.splice(0).join(',')");
+        try page.run("w.disconnect()");
+    }
+    // Thresholds: sorted, whole, the default one 0, an empty list one 0.
+    try expectScript(page, "0,0.25,0.5,0.75,1|0|0|0.5",
+        \\[[0.5, 1, 0.25, 0, 0.75], undefined, [], 0.5].map((t) => new IntersectionObserver(f, t === undefined ? {} : { threshold: t }).thresholds.join()).join('|')
+    );
+}
+
+test "node650: an observer of many elements delivers them in the order they are observed, and thresholds read back sorted" {
+    try helpers.onFreshThread(manyObservationsKeepTheirOrder);
+}
+
 // ============================================================================
 // What V8 is told of the block an observing MutationObserver holds
 // ============================================================================
