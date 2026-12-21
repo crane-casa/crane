@@ -682,6 +682,148 @@ pub const ProcessGit = struct {
     }
 };
 
+/// Every commit two commits reach, with its committer time and its parents,
+/// from one `git log --format='%H %ct %P' <a> <b>`: whether one of them is an
+/// ancestor of another, and when it was made, without a process per question
+/// (GitHub #733).
+pub const History = struct {
+    index: std.StringHashMapUnmanaged(u32) = .empty,
+    times: []const i64 = &.{},
+    parents: []const []const u32 = &.{},
+    /// A commit asked about -> the commits it reaches, itself included.
+    reached: std.AutoHashMapUnmanaged(u32, std.DynamicBitSetUnmanaged) = .empty,
+
+    /// Null when a line does not read or names a parent the log does not
+    /// list (a shallow clone): git answers then.
+    pub fn parse(arena: Allocator, log: []const u8) !?History {
+        var h: History = .{};
+        const n = mem.count(u8, log, "\n") + 1;
+        try h.index.ensureTotalCapacity(arena, @intCast(n));
+        var times: std.ArrayList(i64) = try .initCapacity(arena, n);
+        var lines = mem.tokenizeScalar(u8, log, '\n');
+        while (lines.next()) |l| {
+            var f = mem.tokenizeScalar(u8, l, ' ');
+            const sha = f.next() orelse return null;
+            if (!isFullSha(sha) or h.index.contains(sha)) return null;
+            h.index.putAssumeCapacity(sha, @intCast(times.items.len));
+            times.appendAssumeCapacity(std.fmt.parseInt(i64, f.next() orelse return null, 10) catch return null);
+        }
+        const parents = try arena.alloc([]const u32, times.items.len);
+        lines.reset();
+        for (parents) |*out| {
+            var f = mem.tokenizeScalar(u8, lines.next().?, ' ');
+            _ = f.next();
+            _ = f.next();
+            var of: std.ArrayList(u32) = .empty;
+            while (f.next()) |parent| try of.append(arena, h.index.get(parent) orelse return null);
+            out.* = of.items;
+        }
+        h.times = times.items;
+        h.parents = parents;
+        return h;
+    }
+
+    /// Whether the commit `a` is `b` or one of its ancestors, or null when
+    /// the log cannot say: `a` is no full commit id, or `b` is not listed. A
+    /// listed commit's ancestors are all listed.
+    pub fn isAncestor(h: *History, arena: Allocator, a: []const u8, b: []const u8) !?bool {
+        if (!isFullSha(a)) return null;
+        const to = h.index.get(b) orelse return null;
+        const from = h.index.get(a) orelse return false;
+        const gop = try h.reached.getOrPut(arena, to);
+        if (!gop.found_existing) {
+            gop.value_ptr.* = try .initEmpty(arena, h.times.len);
+            var queue: std.ArrayList(u32) = .empty;
+            try queue.append(arena, to);
+            gop.value_ptr.set(to);
+            while (queue.pop()) |c| for (h.parents[c]) |p| {
+                if (gop.value_ptr.isSet(p)) continue;
+                gop.value_ptr.set(p);
+                try queue.append(arena, p);
+            };
+        }
+        return gop.value_ptr.isSet(from);
+    }
+
+    /// The committer time of `rev`, or null when it is not listed.
+    pub fn commitTime(h: *const History, rev: []const u8) ?i64 {
+        return h.times[h.index.get(rev) orelse return null];
+    }
+};
+
+/// A git that starts one process per question, for one check (GitHub #733;
+/// before it, one check of lane ins653 took over 14 minutes, 92% of it in
+/// `floorReference`'s two processes per floor candidate per run).
+///
+/// Main's name is resolved once, at the first question, and every question
+/// that names it asks about that commit: a merge to main in the middle of a
+/// check moves none of its answers. What git says of a full commit id never
+/// changes, so an answer is kept for the whole check; of an abbreviation or
+/// another name, the check keeps the first answer. Ancestors and commit times
+/// come from `History` where it lists the commits, and from git where not.
+pub const GitMemo = struct {
+    arena: Allocator,
+    asked: Git,
+    main_ref: []const u8,
+    tip: []const u8,
+    /// main_ref's commit, or main_ref itself when git does not resolve it.
+    main: ?[]const u8 = null,
+    history: union(enum) { unread, none, read: History } = .unread,
+    answers: std.StringHashMapUnmanaged(?[]const u8) = .empty,
+
+    pub fn git(self: *GitMemo) Git {
+        return .{ .ctx = self, .runFn = runImpl };
+    }
+
+    fn runImpl(ctx: *anyopaque, arena: Allocator, argv: []const []const u8) anyerror!?[]const u8 {
+        const self: *GitMemo = @ptrCast(@alignCast(ctx));
+        _ = arena;
+        const a = self.arena;
+        if (self.main == null) self.main = (try self.asked.resolve(a, self.main_ref)) orelse self.main_ref;
+        const pinned = try a.alloc([]const u8, argv.len);
+        for (argv, pinned) |arg, *out| out.* = try self.pin(arg);
+        if (pinned.len == 4 and mem.eql(u8, pinned[0], "merge-base") and mem.eql(u8, pinned[1], "--is-ancestor")) {
+            if (try self.read()) |h| if (try h.isAncestor(a, pinned[2], pinned[3])) |yes| return if (yes) "" else null;
+        }
+        if (pinned.len == 4 and mem.eql(u8, pinned[0], "log") and mem.eql(u8, pinned[1], "-1") and mem.eql(u8, pinned[2], "--format=%ct")) {
+            if (try self.read()) |h| if (h.commitTime(pinned[3])) |t| return try std.fmt.allocPrint(a, "{d}\n", .{t});
+        }
+        const gop = try self.answers.getOrPut(a, try mem.join(a, "\x00", pinned));
+        if (!gop.found_existing) {
+            errdefer _ = self.answers.removeByPtr(gop.key_ptr);
+            gop.value_ptr.* = null;
+            const answer = try self.asked.run(a, pinned);
+            gop.value_ptr.* = answer;
+        }
+        return gop.value_ptr.*;
+    }
+
+    /// `arg` with main's name - alone, before a `:<path>`, a `^{...}` or a
+    /// `..<rev>`, or after a `<rev>..` - as its commit.
+    fn pin(self: *GitMemo, arg: []const u8) ![]const u8 {
+        if (mem.endsWith(u8, arg, self.main_ref) and mem.endsWith(u8, arg[0 .. arg.len - self.main_ref.len], ".."))
+            return mem.concat(self.arena, u8, &.{ arg[0 .. arg.len - self.main_ref.len], self.main.? });
+        if (!mem.startsWith(u8, arg, self.main_ref)) return arg;
+        const rest = arg[self.main_ref.len..];
+        if (rest.len == 0) return self.main.?;
+        if (rest[0] != ':' and rest[0] != '^' and !mem.startsWith(u8, rest, "..")) return arg;
+        return mem.concat(self.arena, u8, &.{ self.main.?, rest });
+    }
+
+    fn read(self: *GitMemo) !?*History {
+        if (self.history == .unread) {
+            self.history = .none;
+            if (try self.asked.run(self.arena, &.{ "log", "--format=%H %ct %P", self.main.?, self.tip })) |log| {
+                if (try History.parse(self.arena, log)) |h| self.history = .{ .read = h };
+            }
+        }
+        return switch (self.history) {
+            .read => |*h| h,
+            else => null,
+        };
+    }
+};
+
 /// The real issue states (GitHub #210): `gh api repos/<repo>/issues/<n>
 /// --jq .state`, run where main runs merge_gate, with gh signed in there.
 /// Anything but "open" or "closed" - gh missing, offline, signed out - is
@@ -3414,13 +3556,12 @@ fn sameCommitPrefix(a: []const u8, b: []const u8) bool {
 }
 
 /// Main's `ab-base` ruling for this A/B, with its held-files line, or null.
-fn abBaseRuling(rulings: []Ruling, held: []const u8, run: AbRun) ?*Ruling {
+fn abBaseRuling(rulings: []Ruling, held: *const HeldLog, run: AbRun) ?*Ruling {
     for (rulings) |*r| {
         if (r.kind != .@"ab-base") continue;
         const k = AbBaseKey.parse(r.key) orelse continue;
         if (!k.names(run)) continue;
-        var buf: [256]u8 = undefined;
-        if (rulingSource(held, r.id, &buf) == null) continue;
+        if (held.ruling(r.id) == null) continue;
         return r;
     }
     return null;
@@ -3432,13 +3573,12 @@ fn abBaseRuling(rulings: []Ruling, held: []const u8, run: AbRun) ?*Ruling {
 /// window's tip>\t<its base>\t<why the pair stands on that base>` - and is a
 /// kind of its own: a `cost-waived` ruling says no pair was needed, a
 /// `cost-base` ruling that this pair stands on another base.
-pub fn costBaseRuling(rulings: []Ruling, held: []const u8, tip: []const u8, base: []const u8) ?*Ruling {
+pub fn costBaseRuling(rulings: []Ruling, held: *const HeldLog, tip: []const u8, base: []const u8) ?*Ruling {
     for (rulings) |*r| {
         if (r.kind != .@"cost-base") continue;
         const k = AbBaseKey.parse(r.key) orelse continue;
         if (!sameCommitPrefix(k.tip, tip) or !sameCommitPrefix(k.base, base)) continue;
-        var buf: [256]u8 = undefined;
-        if (rulingSource(held, r.id, &buf) == null) continue;
+        if (held.ruling(r.id) == null) continue;
         return r;
     }
     return null;
@@ -3532,13 +3672,12 @@ pub const FloorMoved = struct {
 };
 
 /// Main's `floor-moved` ruling for `suite`, with its held-files line, or null.
-fn floorMovedRuling(arena: Allocator, rulings: []Ruling, held: []const u8, suite: []const u8) !?struct { ruling: *Ruling, key: FloorMoved } {
+fn floorMovedRuling(arena: Allocator, rulings: []Ruling, held: *const HeldLog, suite: []const u8) !?struct { ruling: *Ruling, key: FloorMoved } {
     for (rulings) |*r| {
         if (r.kind != .@"floor-moved") continue;
         const k = (try FloorMoved.parse(arena, r.key)) orelse continue;
         if (!mem.eql(u8, k.from, suite)) continue;
-        var buf: [256]u8 = undefined;
-        if (rulingSource(held, r.id, &buf) == null) continue;
+        if (held.ruling(r.id) == null) continue;
         return .{ .ruling = r, .key = k };
     }
     return null;
@@ -3617,13 +3756,12 @@ pub fn countTestBlocks(text: []const u8) u64 {
 }
 
 /// Main's `floor-retired` ruling for `suite`, with its held-files line, or null.
-fn floorRetiredRuling(arena: Allocator, rulings: []Ruling, held: []const u8, suite: []const u8) !?struct { ruling: *Ruling, key: FloorRetired } {
+fn floorRetiredRuling(arena: Allocator, rulings: []Ruling, held: *const HeldLog, suite: []const u8) !?struct { ruling: *Ruling, key: FloorRetired } {
     for (rulings) |*r| {
         if (r.kind != .@"floor-retired") continue;
         const k = (try FloorRetired.parse(arena, r.key)) orelse continue;
         if (!mem.eql(u8, k.suite, suite)) continue;
-        var buf: [256]u8 = undefined;
-        if (rulingSource(held, r.id, &buf) == null) continue;
+        if (held.ruling(r.id) == null) continue;
         return .{ .ruling = r, .key = k };
     }
     return null;
@@ -3669,11 +3807,10 @@ pub fn embedFileTargets(arena: Allocator, file: []const u8, text: []const u8) ![
 /// with its held-files line, or null. Its key is the suite alone: a suite
 /// the branch deletes from the build with its tool (drain1's
 /// tools-scope_leak_baseline, #409), which `floor-moved` cannot record.
-fn floorRemovedRuling(rulings: []Ruling, held: []const u8, suite: []const u8) ?*Ruling {
+fn floorRemovedRuling(rulings: []Ruling, held: *const HeldLog, suite: []const u8) ?*Ruling {
     for (rulings) |*r| {
         if (r.kind != .@"floor-removed" or !mem.eql(u8, r.key, suite)) continue;
-        var buf: [256]u8 = undefined;
-        if (rulingSource(held, r.id, &buf) == null) continue;
+        if (held.ruling(r.id) == null) continue;
         return r;
     }
     return null;
@@ -3838,21 +3975,56 @@ pub const Issues = struct {
     }
 };
 
-/// The held-files line that makes `id` a ruling: from main (` main:`) or the
-/// user (`USER RULING`), carrying `[ruling <id>]` - the NEWEST such line
-/// (held-files is appended to in time order). Two lanes that reuse a name
-/// reuse its ids: drain1's batch 4 `drain1-9` (2026-12-12) was matched to a
-/// 12-09 drain1 lane's `drain1-9`, the first line with the id (lane mgfix1).
-pub fn rulingSource(held: []const u8, id: []const u8, buf: []u8) ?[]const u8 {
-    const token = std.fmt.bufPrint(buf, "[ruling {s}]", .{id}) catch return null;
-    var found: ?[]const u8 = null;
-    var lines = mem.splitScalar(u8, held, '\n');
-    while (lines.next()) |l| {
-        if (mem.indexOf(u8, l, token) == null) continue;
-        if (isRulingLine(l)) found = l;
+/// held-files.md with its rulings by id, read once (GitHub #733: the log is
+/// 8.6 MB and ins653's rulings.txt had 12,679 lines, each of which read the
+/// whole of it).
+pub const HeldLog = struct {
+    text: []const u8,
+    /// A `[ruling <id>]`'s id -> main's and the user's lines that carry it,
+    /// in the log's order.
+    by_id: std.StringHashMapUnmanaged(std.ArrayList([]const u8)) = .empty,
+
+    const opening = "[ruling ";
+
+    pub fn init(arena: Allocator, text: []const u8) !HeldLog {
+        var h: HeldLog = .{ .text = text };
+        var from: usize = 0;
+        // From one `[ruling ` to the next, not line by line: most of the
+        // log's lines carry none.
+        while (mem.indexOfPos(u8, text, from, opening)) |at| {
+            const start = if (mem.lastIndexOfScalar(u8, text[0..at], '\n')) |nl| nl + 1 else 0;
+            const end = mem.indexOfScalarPos(u8, text, at, '\n') orelse text.len;
+            from = end;
+            const line = text[start..end];
+            if (!isRulingLine(line)) continue;
+            var in: usize = at - start;
+            while (mem.indexOfPos(u8, line, in, opening)) |o| {
+                in = o + opening.len;
+                const close = mem.indexOfScalarPos(u8, line, in, ']') orelse break;
+                const gop = try h.by_id.getOrPutValue(arena, line[in..close], .empty);
+                const of = gop.value_ptr;
+                if (of.items.len == 0 or of.getLast().ptr != line.ptr) try of.append(arena, line);
+            }
+        }
+        return h;
     }
-    return found;
-}
+
+    /// Main's and the user's lines that carry `[ruling <id>]`.
+    pub fn lines(h: *const HeldLog, id: []const u8) []const []const u8 {
+        return if (h.by_id.get(id)) |l| l.items else &.{};
+    }
+
+    /// The held-files line that makes `id` a ruling: from main (` main:`) or
+    /// the user (`USER RULING`), carrying `[ruling <id>]` - the NEWEST such
+    /// line (held-files is appended to in time order). Two lanes that reuse a
+    /// name reuse its ids: drain1's batch 4 `drain1-9` (2026-12-12) was
+    /// matched to a 12-09 drain1 lane's `drain1-9`, the first line with the id
+    /// (lane mgfix1).
+    pub fn ruling(h: *const HeldLog, id: []const u8) ?[]const u8 {
+        const of = h.lines(id);
+        return if (of.len > 0) of[of.len - 1] else null;
+    }
+};
 
 /// A held-files line a ruling may come from: main's or the user's.
 fn isRulingLine(l: []const u8) bool {
@@ -4176,7 +4348,7 @@ pub const Context = struct {
     lane_sets: std.StringHashMapUnmanaged(PathSet) = .empty,
     /// The evidence's rulings and held-files, for `evidence-stands`.
     rulings: []Ruling = &.{},
-    held: []const u8 = "",
+    held: *const HeldLog = &.{ .text = "" },
     /// Where a `flaky` ruling's issue state is read (GitHub #210).
     issues: ?Issues = null,
     /// The tip's files (cached): where a FLAKY test's file is found.
@@ -4184,6 +4356,9 @@ pub const Context = struct {
     /// The merge trains in the evidence, as each stands for this lane
     /// (`checkTrain`, lane gate2).
     trains: []const TrainStanding = &.{},
+    /// How a tree stands, by the tree as written, the reach and the kinds
+    /// (cached: ins653's 12,679 rulings asked it of a few trees, GitHub #733).
+    standings: std.StringHashMapUnmanaged(Standing) = .empty,
     /// tree -> what its build reads of Markdown (cached; `mdReadsAt`).
     md_reads: std.StringHashMapUnmanaged(MdReads) = .empty,
 
@@ -4283,8 +4458,7 @@ pub const Context = struct {
             } else return .{ .problem = try std.fmt.allocPrint(c.arena, "{s}: no `flaky` ruling names it (<id>\\tflaky\\t{s}\\t<the test's name>\\t#<the issue that owns it>\\t<the main commit it was seen at>)", .{ what, f.suite }) };
             r.used = true;
             const k = FlakyKey.parse(r.key).?;
-            var buf: [256]u8 = undefined;
-            const src = rulingSource(c.held, r.id, &buf) orelse
+            const src = c.held.ruling(r.id) orelse
                 return .{ .problem = try std.fmt.allocPrint(c.arena, "{s}: rulings.txt:{d} cites ruling {s}, but held-files has no `[ruling {s}]` line from main or the user", .{ what, r.line_no, r.id, r.id }) };
             const commit = (try c.git.resolve(c.arena, k.commit)) orelse
                 return .{ .problem = try std.fmt.allocPrint(c.arena, "{s}: [ruling {s}] names {s}, which is no commit here", .{ what, r.id, k.commit }) };
@@ -4338,6 +4512,14 @@ pub const Context = struct {
     /// evidence is, which an `evidence-stands` ruling with a kinds column
     /// must cover (GitHub #602).
     pub fn standing(c: *Context, tree_text: []const u8, reach: Reach, kinds: EvidenceKinds) !Standing {
+        const key = try std.fmt.allocPrint(c.arena, "{s} {t} {x}", .{ tree_text, reach, kinds.bits.mask });
+        if (c.standings.get(key)) |st| return st;
+        const st = try c.standingNow(tree_text, reach, kinds);
+        try c.standings.put(c.arena, key, st);
+        return st;
+    }
+
+    fn standingNow(c: *Context, tree_text: []const u8, reach: Reach, kinds: EvidenceKinds) !Standing {
         const tree = (try c.git.resolve(c.arena, tree_text)) orelse return .{ .problem = try std.fmt.allocPrint(c.arena, "names {s}, which is no commit here", .{tree_text}), .how = "" };
         if (mem.eql(u8, tree, c.tip)) return .{ .problem = null, .how = "the tip itself" };
         const diff = try c.git.names(c.arena, tree, c.tip, null);
@@ -4493,12 +4675,8 @@ pub const Context = struct {
     /// name - each word of 7 to 40 hex digits git resolves to a commit, as
     /// written - for a waiver whose rulings.txt line names no tree (`waiverRuled`).
     fn heldCommits(c: *Context, id: []const u8) ![]const []const u8 {
-        var buf: [256]u8 = undefined;
-        const token = std.fmt.bufPrint(&buf, "[ruling {s}]", .{id}) catch return &.{};
         var out: std.ArrayList([]const u8) = .empty;
-        var lines = mem.splitScalar(u8, c.held, '\n');
-        while (lines.next()) |l| {
-            if (mem.indexOf(u8, l, token) == null or !isRulingLine(l)) continue;
+        for (c.held.lines(id)) |l| {
             var words = mem.tokenizeAny(u8, l, " \t,;:.()[]'\"`/");
             while (words.next()) |w| {
                 if (!isCommitText(w)) continue;
@@ -4567,8 +4745,7 @@ pub const Context = struct {
                 r.used = true;
                 continue;
             };
-            var buf: [256]u8 = undefined;
-            if (rulingSource(c.held, r.id, &buf) == null) {
+            if (c.held.ruling(r.id) == null) {
                 if (other == null) other = try std.fmt.allocPrint(c.arena, "ruling {s}: rulings.txt:{d} cites it, but held-files has no `[ruling {s}]` line from main or the user", .{ r.id, r.line_no, r.id });
                 continue;
             }
@@ -4635,8 +4812,7 @@ fn floorProblem(ctx: *Context, it: Item, ref: Item, run_base: []const u8) !Floor
     for (rulings) |*r| {
         if (r.kind != .@"floor-retired") continue;
         const k = (try FloorRetired.parse(arena, r.key)) orelse continue;
-        var buf: [256]u8 = undefined;
-        if (rulingSource(held, r.id, &buf) == null) continue;
+        if (held.ruling(r.id) == null) continue;
         if (suiteTests(ref.suites, k.suite) != null) continue;
         r.used = true;
         return .{ .problem = try std.fmt.allocPrint(arena, "per-suite floor: [ruling {s}] (floor-retired) names {s}, which the reference ({s} at {s}) did not run", .{ r.id, k.suite, ref.file, at }) };
@@ -4792,11 +4968,10 @@ pub fn buildImports(arena: Allocator, build_zig: []const u8) ![]const []const u8
 }
 
 /// Finds a ruling of `kind` for `key`; marks it used.
-fn ruled(rulings: []Ruling, held: []const u8, kind: RulingKind, key: []const u8, report: *Report) !bool {
+fn ruled(rulings: []Ruling, held: *const HeldLog, kind: RulingKind, key: []const u8, report: *Report) !bool {
     for (rulings) |*r| {
         if (r.kind != kind or !keysMatch(key, r.key)) continue;
-        var buf: [256]u8 = undefined;
-        if (rulingSource(held, r.id, &buf)) |src| {
+        if (held.ruling(r.id)) |src| {
             r.used = true;
             try report.ok("ruling {s} ({t} {s}): {s}", .{ r.id, kind, key[0..@min(key.len, 200)], mem.trim(u8, src, " ")[0..@min(mem.trim(u8, src, " ").len, 240)] });
             return true;
@@ -4850,8 +5025,7 @@ fn waiverFind(ctx: *Context, kind: RulingKind, key: ?[]const u8, want: WaiverFor
     for (ctx.rulings) |*r| {
         if (r.kind != kind) continue;
         if (key) |k| if (!mem.eql(u8, r.key, k)) continue;
-        var buf: [256]u8 = undefined;
-        const src = rulingSource(ctx.held, r.id, &buf) orelse
+        const src = ctx.held.ruling(r.id) orelse
             return .{ .refused = .{ .ruling = r, .why = try std.fmt.allocPrint(arena, "rulings.txt:{d} cites it, but held-files has no `[ruling {s}]` line from main or the user", .{ r.line_no, r.id }), .unheld = true } };
         const trees: []const []const u8 = if (r.tree) |t| try arena.dupe([]const u8, &.{t}) else try ctx.heldCommits(r.id);
         if (trees.len == 0) try why.print(arena, "; rulings.txt:{d} names no tree, and main's [ruling {s}] line names no commit", .{ r.line_no, r.id });
@@ -5808,7 +5982,13 @@ pub fn attributeTrainFinding(arena: Allocator, git: Git, t: *const TrainStanding
     return .{ .here = try std.fmt.allocPrint(arena, "in {s}; no member's own tree reproduces it (targeted runs: {s}): main's, ruled as any loss", .{ where, runs_text.items }) };
 }
 
-pub fn check(arena: Allocator, git: Git, opts: Options, ev: Evidence, held: []const u8, policy: CostPolicy) !Report {
+pub fn check(arena: Allocator, asked: Git, opts: Options, ev: Evidence, held_md: []const u8, policy: CostPolicy) !Report {
+    // Every question of the check goes through one memo, and the held log is
+    // read once (GitHub #733).
+    var memo: GitMemo = .{ .arena = arena, .asked = asked, .main_ref = opts.main_ref, .tip = opts.tip };
+    const git = memo.git();
+    const held_log: HeldLog = try .init(arena, held_md);
+    const held = &held_log;
     const hot_text = policy.hot;
     var report: Report = .{ .arena = arena };
     const tip = (try git.resolve(arena, opts.tip)) orelse {
@@ -6392,7 +6572,7 @@ fn costRunProblem(arena: Allocator, ctx: *Context, git: Git, opts: Options, run:
     if (st.problem) |p| {
         // A pair on the cost base of the day that a later merge of
         // main voided: say so, so main can rule on it at once.
-        if (costBaseOfTheDay(ctx.held, run.base) != null) return try dayBaseVoided(arena, ctx, run, p);
+        if (costBaseOfTheDay(ctx.held.text, run.base) != null) return try dayBaseVoided(arena, ctx, run, p);
         return p;
     }
     const base = (try git.resolve(arena, run.base)) orelse return "its base is no commit here";
@@ -6756,7 +6936,7 @@ fn docsOnlyBetween(arena: Allocator, git: Git, a: []const u8, b: []const u8) !Ba
 /// lane merged a newer main after the pair.
 fn dayBaseText(arena: Allocator, ctx: *Context, run: CostRun) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
-    if (costBaseOfTheDay(ctx.held, run.base)) |line| {
+    if (costBaseOfTheDay(ctx.held.text, run.base)) |line| {
         const t = mem.trim(u8, line, " ");
         try out.print(arena, " - the cost base of the day {s} (held-files: {s})", .{ run.base, t[0..@min(t.len, 200)] });
     }
@@ -6801,7 +6981,7 @@ fn stampText(arena: Allocator, stamp: u64) ![]const u8 {
 }
 
 /// A verdict over the bar needs a ruling per row it names.
-fn costVerdict(ctx: *Context, run: CostRun, ev: Evidence, held: []const u8, report: *Report) !void {
+fn costVerdict(ctx: *Context, run: CostRun, ev: Evidence, held: *const HeldLog, report: *Report) !void {
     try secondReads(run, report);
     if (run.within) return;
     if (run.over.len == 0 and !try waiverRuled(ctx, .cost, "*", .{ .evidence = run.tip }, report))
@@ -6820,7 +7000,7 @@ fn costVerdict(ctx: *Context, run: CostRun, ev: Evidence, held: []const u8, repo
 /// `placement` ruling names that row's workload (a slowdown shown to be code
 /// placement, not the change's work) - the suite's own trip takes one keyed
 /// `suite`.
-pub fn checkTripwire(arena: Allocator, run: CostRun, ev: Evidence, held: []const u8, report: *Report) !void {
+pub fn checkTripwire(arena: Allocator, run: CostRun, ev: Evidence, held: *const HeldLog, report: *Report) !void {
     const line = run.tripwire orelse return;
     try report.note("cost: the speed tripwire: {s}/cost-tip-vs-base.txt:{d}: {s}", .{ run.dir, line.line_no, line.line });
     if (run.tripwire_pages.len == 0) return report.refused("cost: {s}/cost-tip-vs-base.txt:{d}: the TRIPWIRE line names no page (--only=...)", .{ run.dir, line.line_no });
@@ -6970,7 +7150,7 @@ fn someOf(arena: Allocator, items: []const []const u8, n: usize) ![]const u8 {
     return std.fmt.allocPrint(arena, "{s} and {d} more", .{ shown, items.len - n });
 }
 
-fn checkCostRows(arena: Allocator, ctx: *Context, git: Git, opts: Options, ev: Evidence, held: []const u8, base: []const u8, tip: []const u8, paths: []const []const u8, policy: CostPolicy, report: *Report) !void {
+fn checkCostRows(arena: Allocator, ctx: *Context, git: Git, opts: Options, ev: Evidence, held: *const HeldLog, base: []const u8, tip: []const u8, paths: []const []const u8, policy: CostPolicy, report: *Report) !void {
     const need = switch (try deriveCost(arena, git, base, tip, paths, policy)) {
         .bad => |why| return report.refused("cost: {s}", .{why}),
         .none => return report.note("cost: not required (no path the row map names changed)", .{}),
@@ -7056,7 +7236,7 @@ fn checkCostRows(arena: Allocator, ctx: *Context, git: Git, opts: Options, ev: E
 /// An unstable WPT verify passes only when every unstable entry's test file
 /// has a `verify` ruling (`<id>\tverify\t<test path>`): the ruling covers
 /// that file's entries and no other, and each entry it covered is printed.
-fn checkUnstableVerify(arena: Allocator, run: AbRun, v: Found, rulings: []Ruling, held: []const u8, tb: *const TimingBound, report: *Report) !void {
+fn checkUnstableVerify(arena: Allocator, run: AbRun, v: Found, rulings: []Ruling, held: *const HeldLog, tb: *const TimingBound, report: *Report) !void {
     const u = run.unstable;
     const header = u.header orelse {
         try report.refused("WPT verify not STABLE: {s}:{d}: {s}; and the evidence holds no tally of its unstable entries (copy the A/B out's verify.log or verify/repeat-tally.txt beside ab.log)", .{ run.file, v.line_no, v.line });
@@ -7080,8 +7260,7 @@ fn checkUnstableVerify(arena: Allocator, run: AbRun, v: Found, rulings: []Ruling
         for (u.entries, 0..) |e, i| count += @intFromBool(!covered[i] and verifyKeyMatches(e.path, r.key));
         if (count == 0) continue;
         r.used = true;
-        var buf: [256]u8 = undefined;
-        if (rulingSource(held, r.id, &buf)) |src| {
+        if (held.ruling(r.id)) |src| {
             const t = mem.trim(u8, src, " ");
             try report.ok("ruling {s} (verify {s}): covers {d} of the {d} unstable entries: {s}", .{ r.id, r.key, count, u.entries.len, t[0..@min(t.len, 240)] });
             for (u.entries, 0..) |e, i| if (!covered[i] and verifyKeyMatches(e.path, r.key)) {
@@ -7292,7 +7471,7 @@ fn checkRed(ctx: *Context, ev: Evidence, lane_paths: []const []const u8, policy:
 /// The speed tripwire's fence store (GitHub #692).
 pub const fences_path = "tests/perf/fences.tsv";
 
-fn checkRuledFiles(arena: Allocator, git: Git, base: []const u8, tip: []const u8, rulings: []Ruling, held: []const u8, report: *Report) !void {
+fn checkRuledFiles(arena: Allocator, git: Git, base: []const u8, tip: []const u8, rulings: []Ruling, held: *const HeldLog, report: *Report) !void {
     const empty = "";
     // Exemptions: a new or changed [path] block.
     {
@@ -8431,12 +8610,12 @@ test "rulings: an id counts only on main's or the user's held-files line" {
         \\- 6:52 PM ET USER RULING [ruling netnav2-1]: dropped
         \\
     ;
-    var buf: [64]u8 = undefined;
-    try testing.expect(rulingSource(held, "blk9-1", &buf) != null);
-    try testing.expect(rulingSource(held, "blk9-3", &buf) == null);
-    try testing.expect(rulingSource(held, "netnav2-1", &buf) != null);
+    const log: HeldLog = try .init(ar, held);
+    try testing.expect(log.ruling("blk9-1") != null);
+    try testing.expect(log.ruling("blk9-3") == null);
+    try testing.expect(log.ruling("netnav2-1") != null);
     // `blk9-1` must not match `[ruling blk9-10]`.
-    try testing.expect(rulingSource("- main: [ruling blk9-10] x\n", "blk9-1", &buf) == null);
+    try testing.expect((try HeldLog.init(ar, "- main: [ruling blk9-10] x\n")).ruling("blk9-1") == null);
     try testing.expect(keysMatch("/a :: b", "/a :: b"));
     try testing.expect(!keysMatch("/a :: b", "/a :: bc"));
     const s160 = comptime blk: {
@@ -10029,6 +10208,86 @@ test "mg733: a check starts the same git processes however many floor candidates
     try testing.expectEqual(started[0], started[1]);
 }
 
+test "mg733: the held log's index finds the line a scan of the whole log finds, for every id (GitHub #733)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    const text =
+        \\[ruling a-1] main: the first line, no newline before it
+        \\- 1:00 PM ET main: [ruling a-2] and [ruling a-3], and [ruling a-2] again
+        \\- 1:01 PM ET a: asks about [ruling a-3], [ruling a-4]
+        \\- 1:02 PM ET USER RULING [ruling a-4]: yes
+        \\- 1:03 PM ET main: no ruling here
+        \\- 1:04 PM ET main: [ruling cut
+        \\- 1:05 PM ET main: [ruling [ruling a-5] nested; [rulings a-6, a-7]
+        \\- 1:06 PM ET main: [ruling a-1] later, at the end of the log
+    ;
+    const log: HeldLog = try .init(ar, text);
+    for ([_][]const u8{ "a-1", "a-2", "a-3", "a-4", "a-5", "a-6", "a-7", "a", "cut", "" }) |id| {
+        const token = try std.fmt.allocPrint(ar, "[ruling {s}]", .{id});
+        var scanned: std.ArrayList([]const u8) = .empty;
+        var it = mem.splitScalar(u8, text, '\n');
+        while (it.next()) |l| if (mem.indexOf(u8, l, token) != null and isRulingLine(l)) try scanned.append(ar, l);
+        const got = log.lines(id);
+        try testing.expectEqual(scanned.items.len, got.len);
+        for (scanned.items, got) |want, l| try testing.expectEqualStrings(want, l);
+        if (got.len == 0) try testing.expect(log.ruling(id) == null) else try testing.expectEqualStrings(got[got.len - 1], log.ruling(id).?);
+    }
+}
+
+test "mg733: ancestors and commit times from one log; what it does not list is git's to answer (GitHub #733)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    // sha_b merges sha_n into sha_a; both are on sha_m, main's first commit.
+    const log = sha_b ++ " 400 " ++ sha_a ++ " " ++ sha_n ++ "\n" ++ sha_a ++ " 300 " ++ sha_m ++ "\n" ++ sha_n ++ " 200 " ++ sha_m ++ "\n" ++ sha_m ++ " 100 \n";
+    var h = (try History.parse(ar, log)).?;
+    const all = [_][]const u8{ sha_b, sha_a, sha_n, sha_m };
+    const want = [4][4]bool{
+        .{ true, false, false, false },
+        .{ true, true, false, false },
+        .{ true, false, true, false },
+        .{ true, true, true, true },
+    };
+    for (all, want) |a, row| for (all, row) |b, yes| try testing.expectEqual(@as(?bool, yes), try h.isAncestor(ar, a, b));
+    try testing.expectEqual(@as(?i64, 300), h.commitTime(sha_a));
+    // A commit the log does not list is no ancestor of one it does; of its
+    // own ancestors, and of an abbreviation, the log says nothing.
+    try testing.expectEqual(@as(?bool, false), try h.isAncestor(ar, sha_o, sha_b));
+    try testing.expectEqual(@as(?bool, null), try h.isAncestor(ar, sha_m, sha_o));
+    try testing.expectEqual(@as(?bool, null), try h.isAncestor(ar, sha_m[0..10], sha_b));
+    try testing.expectEqual(@as(?i64, null), h.commitTime(sha_o));
+    // A parent the log does not list: a shallow clone, never read.
+    try testing.expect((try History.parse(ar, sha_b ++ " 400 " ++ sha_a ++ "\n")) == null);
+    try testing.expect((try History.parse(ar, "fatal: bad revision\n")) == null);
+}
+
+test "mg733: main's name is the commit it named at the first question, for the whole check (GitHub #733)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    var g: FakeGit = .{};
+    try g.put(ar, "rev-parse --verify --quiet main^{commit}", sha_m ++ "\n");
+    try g.put(ar, "merge-base " ++ sha_a ++ " " ++ sha_m, sha_m ++ "\n");
+    try g.put(ar, "show " ++ sha_m ++ ":a.zig", "then\n");
+    try g.put(ar, "rev-list --first-parent --count " ++ sha_a ++ ".." ++ sha_m, "3\n");
+    var memo: GitMemo = .{ .arena = ar, .asked = g.git(), .main_ref = "main", .tip = sha_b };
+    const git = memo.git();
+    try testing.expectEqualStrings(sha_m, (try git.mergeBase(ar, sha_a, "main")).?);
+    // Main moves in the middle of the check.
+    try g.put(ar, "rev-parse --verify --quiet main^{commit}", sha_n ++ "\n");
+    try testing.expectEqualStrings("then\n", (try git.show(ar, "main", "a.zig")).?);
+    try testing.expectEqual(@as(?u64, 3), try firstParentCount(ar, git, sha_a, "main"));
+    // A path or another ref that only begins with the name is left alone.
+    try testing.expect((try git.show(ar, "mainline", "a.zig")) == null);
+    try testing.expectEqual(@as(?u32, 1), g.asked.get("show mainline:a.zig"));
+    // Asked again: nothing starts, a failure included.
+    const started = g.started;
+    try testing.expectEqualStrings(sha_m, (try git.mergeBase(ar, sha_a, "main")).?);
+    try testing.expect((try git.show(ar, "mainline", "a.zig")) == null);
+    try testing.expectEqual(started, g.started);
+}
+
 test "a run made before a merge of main is held to the reference at its own merge base: tests main added since do not refuse it (queue 336)" {
     // 2026-12-08: net2 and conc1 re-ran `zig build test` after every merge of
     // main (1-2 h each). Their runs predated the merge; the floor took its
@@ -10729,11 +10988,11 @@ test "the check: a Mac pair that stands for its instruction verdict by a ruling 
 
 /// checkCostRows alone, at `tip` (merge base `base`, the lane's `paths`).
 fn costRowsReport(ar: Allocator, git: Git, tip: []const u8, base: []const u8, paths: []const []const u8, ev: Evidence, policy: CostPolicy) !Report {
-    var ctx: Context = .{ .arena = ar, .git = git, .tip = tip, .main_ref = "main", .tip_base = base, .lane_at_tip = .empty, .rulings = ev.rulings, .held = "" };
+    var ctx: Context = .{ .arena = ar, .git = git, .tip = tip, .main_ref = "main", .tip_base = base, .lane_at_tip = .empty, .rulings = ev.rulings };
     for (paths) |p| try ctx.lane_at_tip.put(ar, p, {});
     var report: Report = .{ .arena = ar };
     const opts: Options = .{ .lane = "lane1", .tip = tip, .evidence = ".", .held = "", .linux_verdicts = .accepted };
-    try checkCostRows(ar, &ctx, git, opts, ev, "", base, tip, paths, policy, &report);
+    try checkCostRows(ar, &ctx, git, opts, ev, ctx.held, base, tip, paths, policy, &report);
     return report;
 }
 
@@ -11250,13 +11509,13 @@ test "a `cost-base` ruling: the window's tip, its base and why, each commit by a
     try testing.expectEqual(RulingKind.@"cost-base", rs[0].kind);
     try testing.expectEqual(@as(usize, 1), bad.items.len);
     try testing.expect(mem.indexOf(u8, bad.items[0], "rulings.txt:2: cost-base wants") != null);
-    const held = "- 3:05 PM ET main: [ruling x-5] cost-base: the pair stands on 2222222\n";
+    const held: *const HeldLog = &(try .init(ar, "- 3:05 PM ET main: [ruling x-5] cost-base: the pair stands on 2222222\n"));
     try testing.expect(costBaseRuling(rs, held, sha_a[0..10], "2222222222") != null);
     try testing.expect(costBaseRuling(rs, held, sha_a, sha_n) != null);
     try testing.expect(costBaseRuling(rs, held, sha_a[0..10], "1111111111") == null);
     try testing.expect(costBaseRuling(rs, held, sha_b[0..10], "2222222222") == null);
     // No `[ruling x-5]` line from main: nothing.
-    try testing.expect(costBaseRuling(rs, "", sha_a[0..10], "2222222222") == null);
+    try testing.expect(costBaseRuling(rs, &.{ .text = "" }, sha_a[0..10], "2222222222") == null);
     // An `ab-base` ruling is the A/B's: it never stands for a cost pair.
     const ab = try parseRulings(ar, "x-5\tab-base\taaaaaaaaaa\t2222222\tthe A/B's\n", &bad);
     try testing.expect(costBaseRuling(ab, held, sha_a[0..10], "2222222222") == null);
@@ -11513,6 +11772,9 @@ test "the check: a suite whose tests moved stands by main's `floor-moved` ruling
 // build (post-audit 407), and the gate log among red runs.
 
 test "rulings: an id two lanes reused is read from main's newest line that carries it (mgfix1)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
     // 2026-12-12: drain1's batch 4 ruling drain1-9 was matched to the 12-09
     // drain1 lane's drain1-9 - the first held-files line with the id.
     const held =
@@ -11521,11 +11783,10 @@ test "rulings: an id two lanes reused is read from main's newest line that carri
         \\- 7:01 AM ET main: [ruling drain1-9] ab-waived * and cost-waived * for drain1 batch 4 at 3a2c741ab
         \\
     ;
-    var buf: [64]u8 = undefined;
-    try testing.expect(mem.indexOf(u8, rulingSource(held, "drain1-9", &buf).?, "batch 4 at 3a2c741ab") != null);
+    try testing.expect(mem.indexOf(u8, (try HeldLog.init(ar, held)).ruling("drain1-9").?, "batch 4 at 3a2c741ab") != null);
     // A lane's own line after main's is still no source.
     const later = held ++ "- 8:00 AM ET drain1: [ruling drain1-9] done\n";
-    try testing.expect(mem.indexOf(u8, rulingSource(later, "drain1-9", &buf).?, "batch 4 at 3a2c741ab") != null);
+    try testing.expect(mem.indexOf(u8, (try HeldLog.init(ar, later)).ruling("drain1-9").?, "batch 4 at 3a2c741ab") != null);
 }
 
 /// An older tree of the lane's, sha_w (its batch 1 tip): the lane changed
