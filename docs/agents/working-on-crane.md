@@ -110,10 +110,15 @@ ReleaseSafe runner build about 12, and a sweep over an hour. Never pay those for
   A Mac memory window from an earlier tip still pairs with a later Linux window when every file of yours
   changed since stands by main's `evidence-stands` ruling for the memory window's tree: ask for the ruling
   instead of re-running the Mac window.
-- **An `evidence-stands` ruling may name the kinds of evidence it covers** (lane mgtool3, GitHub #602): an
-  optional last column, `ab`, `native`, `smoke`, `cost-instructions`, `cost-memory`, comma-separated. A refactor
-  on a per-call path leaves the A/B and the memory window standing, not the instruction pair; main names the
-  kinds, and you write them into the line. A line without the column covers every kind.
+- **An `evidence-stands` ruling names the kinds of evidence it covers** (lane mgtool3, GitHub #602; required
+  since lane mg733, GitHub #732): the last column, `ab`, `native`, `smoke`, `cost-instructions`, `cost-memory`,
+  comma-separated. `native` and `cost-instructions` may name one OS: `native:linux`, `cost-instructions:macos`.
+  A refactor on a per-call path leaves the A/B and the memory window standing, not the instruction pair; main
+  names the kinds, and you write them into the line. merge_gate refuses a line without the column and prints
+  what each ruling let stand.
+- **A second A/B can stand in for files the first one lacks** (lane mg733): main's `ab-waived` ruling with the
+  key `in:<the other A/B's tip>` says so. merge_gate judges the other A/B as it judges the first: every file its
+  list adds, every loss. When both lists hold a file, the A/B whose tip descends from the other's decides.
 - **Rows main added to the perf suite after your pair are not yours** (lane mgtool3, GitHub #619, [ruling
   mgtool3-1]): merge_gate holds a pair to the suite at its own tip. A new row is required only when a row-map
   line of your own diff names it (a WIDE line does not); then run a window over only the new rows at your
