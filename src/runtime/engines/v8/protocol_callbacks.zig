@@ -184,221 +184,233 @@ const CallbackRealm = struct {
 /// wedge1-2]), and stays until the frame below the callback returns - the
 /// native algorithm that passed it goes on holding it. A sequence argument's
 /// elements are the new Array's, which no native frame holds.
-const Arguments = struct {
-    values: [max_arguments]realm_entry.EngineValue = undefined,
-    pointers: [max_arguments]*ffi.Value = undefined,
-    count: usize = 0,
-    /// The isolate the arguments were converted in, once one was.
-    isolate: ?*ffi.Isolate = null,
-    /// The platform objects among the arguments, each with its index in
-    /// `values` (`noteHanded`).
-    handed: [max_arguments]Handed = undefined,
-    handed_count: usize = 0,
-    /// The callback's realm is of a Browser that made an isolated world
-    /// (`CallbackRealm.acrossWorlds`): an object argument of another world is converted
-    /// into the callback's (protocol_worlds.acrossWorlds) - an event's
-    /// detail a world's script stored, handed to a page listener. Off - the
-    /// fast path, every Browser with no world - nothing is compared.
-    across_worlds: bool = false,
+fn ArgumentsWith(comptime capacity: usize) type {
+    return struct {
+        const Self = @This();
 
-    fn convert(self: *Arguments, isolate: *ffi.Isolate, context: *ffi.Context, args: []const JSValue) Error!void {
-        if (args.len > max_arguments) return error.OperationFailed;
-        // 4. While i < args's size: append the converted value.
-        for (args) |arg| {
-            self.values[self.count] = switch (arg) {
-                .instance => |instance| converted: {
-                    if (self.keptHandOff(isolate, instance)) |kept| break :converted .{ .ptr = kept, .made = false };
-                    const wrapper = try support.relevantWrapper(isolate, instance);
-                    self.noteHanded(isolate, instance);
-                    break :converted .{ .ptr = wrapper, .made = true };
-                },
-                else => converted: {
-                    const value = realm_entry.EngineValue.of(isolate, context, arg) catch |err| return support.protocolError(err);
-                    // A held value of another world than the callback's:
-                    // its value in the callback's world, never the other
-                    // world's object. One branch when no world exists.
-                    if (self.across_worlds and arg == .handle) {
-                        // A platform object whose wrapper in the callback's
-                        // world could not be recorded fails the call, never
-                        // hands it null (lane traceerr1, ruling traceerr1-4).
-                        const across = protocol_worlds.acrossWorlds(isolate, value.ptr, context) catch |err| {
-                            value.release();
-                            return err;
-                        };
-                        if (across) |converted_across| {
-                            value.release();
-                            break :converted .{ .ptr = converted_across, .made = true };
+        values: [capacity]realm_entry.EngineValue = undefined,
+        pointers: [capacity]*ffi.Value = undefined,
+        count: usize = 0,
+        /// The isolate the arguments were converted in, once one was.
+        isolate: ?*ffi.Isolate = null,
+        /// The platform objects among the arguments, each with its index in
+        /// `values` (`noteHanded`).
+        handed: [capacity]Handed = undefined,
+        handed_count: usize = 0,
+        /// The callback's realm is of a Browser that made an isolated world
+        /// (`CallbackRealm.acrossWorlds`): an object argument of another world is converted
+        /// into the callback's (protocol_worlds.acrossWorlds) - an event's
+        /// detail a world's script stored, handed to a page listener. Off - the
+        /// fast path, every Browser with no world - nothing is compared.
+        across_worlds: bool = false,
+
+        fn convert(self: *Self, isolate: *ffi.Isolate, context: *ffi.Context, args: []const JSValue) Error!void {
+            if (args.len > capacity) return error.OperationFailed;
+            // 4. While i < args's size: append the converted value.
+            for (args) |arg| {
+                self.values[self.count] = switch (arg) {
+                    .instance => |instance| converted: {
+                        if (self.keptHandOff(isolate, instance)) |kept| break :converted .{ .ptr = kept, .made = false };
+                        const wrapper = try support.relevantWrapper(isolate, instance);
+                        self.noteHanded(isolate, instance);
+                        break :converted .{ .ptr = wrapper, .made = true };
+                    },
+                    else => converted: {
+                        const value = realm_entry.EngineValue.of(isolate, context, arg) catch |err| return support.protocolError(err);
+                        // A held value of another world than the callback's:
+                        // its value in the callback's world, never the other
+                        // world's object. One branch when no world exists.
+                        if (self.across_worlds and arg == .handle) {
+                            // A platform object whose wrapper in the callback's
+                            // world could not be recorded fails the call, never
+                            // hands it null (lane traceerr1, ruling traceerr1-4).
+                            const across = protocol_worlds.acrossWorlds(isolate, value.ptr, context) catch |err| {
+                                value.release();
+                                return err;
+                            };
+                            if (across) |converted_across| {
+                                value.release();
+                                break :converted .{ .ptr = converted_across, .made = true };
+                            }
                         }
-                    }
-                    break :converted value;
-                },
-            };
-            self.pointers[self.count] = self.values[self.count].ptr;
-            self.count += 1;
-        }
-    }
-
-    fn slice(self: *const Arguments) []const *ffi.Value {
-        return self.pointers[0..self.count];
-    }
-
-    /// The Global the call roots already keep of `instance`'s wrapper, for
-    /// an argument converted in the main world: the call passes it, BORROWED
-    /// (dom_algorithm.handedOffHandle). Null across worlds, where the
-    /// callback's world's wrapper is another object.
-    fn keptHandOff(self: *const Arguments, isolate: *ffi.Isolate, instance: *runtime.Instance) ?*ffi.Value {
-        if (self.across_worlds) return null;
-        return dom_algorithm.handedOffHandle(isolate, instance);
-    }
-
-    /// The argument about to be appended at `count` is `instance`'s wrapper.
-    fn noteHanded(self: *Arguments, isolate: *ffi.Isolate, instance: *runtime.Instance) void {
-        self.isolate = isolate;
-        self.handed[self.handed_count] = .{ .instance = instance, .index = self.count };
-        self.handed_count += 1;
-    }
-
-    /// The call is over: each platform object's wrapper Global goes to the
-    /// call roots (dom_algorithm.keepHandedOff), the rest is released.
-    fn release(self: *Arguments) void {
-        if (self.isolate) |isolate| for (self.handed[0..self.handed_count]) |handed| {
-            const value = &self.values[handed.index];
-            // The wrapper's Global, or - an instance with no interface to
-            // wrap it with - an undefined's, which keeps nothing: no V8 call
-            // to tell them apart on a listener call's path.
-            if (!value.made) continue;
-            value.made = false;
-            dom_algorithm.keepHandedOff(isolate, handed.instance, value.ptr);
-        };
-        for (self.values[0..self.count]) |value| value.release();
-    }
-
-    const Handed = struct { instance: *runtime.Instance, index: usize };
-
-    /// WebIDL "convert a Web IDL arguments list to a JavaScript arguments list"
-    /// for typed IDL arguments: a tuple of typed values (with `webidl.Opt(T)`
-    /// trailing-missing truncation and middle-missing -> `undefined`, plus an
-    /// optional trailing `[]const JSValue` variadic tail) or a `[]const JSValue`
-    /// slice directly.
-    fn convertTuple(self: *Arguments, isolate: *ffi.Isolate, context: *ffi.Context, args: anytype) Error!void {
-        const Args = @TypeOf(args);
-        if (comptime Args == []const JSValue) return self.convert(isolate, context, args);
-        const info = @typeInfo(Args);
-        if (comptime info != .@"struct") {
-            @compileError("callback args must be a tuple of WebIDL values or []const JSValue, got " ++ @typeName(Args));
-        }
-        const field_names = info.@"struct".field_names;
-        const field_types = info.@"struct".field_types;
-        if (comptime field_names.len == 0) return;
-
-        // WebIDL 3.11 / 3.12: compute the last present argument so trailing
-        // "missing" (`webidl.Opt.notPassed()`) items are truncated while middle
-        // missing items become `undefined`.
-        var present: [field_names.len]bool = undefined;
-        inline for (field_names, field_types, 0..) |field_name, FieldType, i| {
-            const val = @field(args, field_name);
-            if (comptime isWebIdlOpt(FieldType)) {
-                present[i] = val.wasPassed();
-            } else if (comptime FieldType == []const JSValue and i == field_names.len - 1) {
-                present[i] = val.len > 0;
-            } else {
-                present[i] = true;
+                        break :converted value;
+                    },
+                };
+                self.pointers[self.count] = self.values[self.count].ptr;
+                self.count += 1;
             }
         }
-        var last_present: usize = 0;
-        for (present, 0..) |p, i| {
-            if (p) last_present = i + 1;
+
+        fn slice(self: *const Self) []const *ffi.Value {
+            return self.pointers[0..self.count];
         }
 
-        inline for (field_names, field_types, 0..) |field_name, FieldType, i| {
-            if (i < last_present) {
+        /// The Global the call roots already keep of `instance`'s wrapper, for
+        /// an argument converted in the main world: the call passes it, BORROWED
+        /// (dom_algorithm.handedOffHandle). Null across worlds, where the
+        /// callback's world's wrapper is another object.
+        fn keptHandOff(self: *const Self, isolate: *ffi.Isolate, instance: *runtime.Instance) ?*ffi.Value {
+            if (self.across_worlds) return null;
+            return dom_algorithm.handedOffHandle(isolate, instance);
+        }
+
+        /// The argument about to be appended at `count` is `instance`'s wrapper.
+        fn noteHanded(self: *Self, isolate: *ffi.Isolate, instance: *runtime.Instance) void {
+            self.isolate = isolate;
+            self.handed[self.handed_count] = .{ .instance = instance, .index = self.count };
+            self.handed_count += 1;
+        }
+
+        /// The call is over: each platform object's wrapper Global goes to the
+        /// call roots (dom_algorithm.keepHandedOff), the rest is released.
+        fn release(self: *Self) void {
+            if (self.isolate) |isolate| for (self.handed[0..self.handed_count]) |handed| {
+                const value = &self.values[handed.index];
+                // The wrapper's Global, or - an instance with no interface to
+                // wrap it with - an undefined's, which keeps nothing: no V8 call
+                // to tell them apart on a listener call's path.
+                if (!value.made) continue;
+                value.made = false;
+                dom_algorithm.keepHandedOff(isolate, handed.instance, value.ptr);
+            };
+            for (self.values[0..self.count]) |value| value.release();
+        }
+
+        const Handed = struct { instance: *runtime.Instance, index: usize };
+
+        /// WebIDL "convert a Web IDL arguments list to a JavaScript arguments list"
+        /// for typed IDL arguments: a tuple of typed values (with `webidl.Opt(T)`
+        /// trailing-missing truncation and middle-missing -> `undefined`, plus an
+        /// optional trailing `[]const JSValue` variadic tail) or a `[]const JSValue`
+        /// slice directly.
+        fn convertTuple(self: *Self, isolate: *ffi.Isolate, context: *ffi.Context, args: anytype) Error!void {
+            const Args = @TypeOf(args);
+            if (comptime Args == []const JSValue) return self.convert(isolate, context, args);
+            const info = @typeInfo(Args);
+            if (comptime info != .@"struct") {
+                @compileError("callback args must be a tuple of WebIDL values or []const JSValue, got " ++ @typeName(Args));
+            }
+            const field_names = info.@"struct".field_names;
+            const field_types = info.@"struct".field_types;
+            if (comptime field_names.len == 0) return;
+
+            // WebIDL 3.11 / 3.12: compute the last present argument so trailing
+            // "missing" (`webidl.Opt.notPassed()`) items are truncated while middle
+            // missing items become `undefined`.
+            var present: [field_names.len]bool = undefined;
+            inline for (field_names, field_types, 0..) |field_name, FieldType, i| {
                 const val = @field(args, field_name);
                 if (comptime isWebIdlOpt(FieldType)) {
-                    if (!val.wasPassed()) {
-                        if (self.count >= max_arguments) return error.OperationFailed;
-                        const undef = ffi.v8_Undefined(isolate) orelse return error.OperationFailed;
-                        self.values[self.count] = .{ .ptr = undef, .made = true };
-                        self.pointers[self.count] = undef;
-                        self.count += 1;
-                    } else {
-                        try self.appendTyped(isolate, context, val.getValue());
-                    }
+                    present[i] = val.wasPassed();
                 } else if (comptime FieldType == []const JSValue and i == field_names.len - 1) {
-                    try self.convert(isolate, context, val);
+                    present[i] = val.len > 0;
                 } else {
-                    try self.appendTyped(isolate, context, val);
+                    present[i] = true;
+                }
+            }
+            var last_present: usize = 0;
+            for (present, 0..) |p, i| {
+                if (p) last_present = i + 1;
+            }
+
+            inline for (field_names, field_types, 0..) |field_name, FieldType, i| {
+                if (i < last_present) {
+                    const val = @field(args, field_name);
+                    if (comptime isWebIdlOpt(FieldType)) {
+                        if (!val.wasPassed()) {
+                            if (self.count >= capacity) return error.OperationFailed;
+                            const undef = ffi.v8_Undefined(isolate) orelse return error.OperationFailed;
+                            self.values[self.count] = .{ .ptr = undef, .made = true };
+                            self.pointers[self.count] = undef;
+                            self.count += 1;
+                        } else {
+                            try self.appendTyped(isolate, context, val.getValue());
+                        }
+                    } else if (comptime FieldType == []const JSValue and i == field_names.len - 1) {
+                        try self.convert(isolate, context, val);
+                    } else {
+                        try self.appendTyped(isolate, context, val);
+                    }
                 }
             }
         }
-    }
 
-    fn appendTyped(self: *Arguments, isolate: *ffi.Isolate, context: *ffi.Context, val: anytype) Error!void {
-        const T = @TypeOf(val);
-        if (comptime T == JSValue) return self.convert(isolate, context, &.{val});
-        if (self.count >= max_arguments) return error.OperationFailed;
-        if (comptime T == *runtime.Instance) {
-            if (self.keptHandOff(isolate, val)) |kept| {
-                self.values[self.count] = .{ .ptr = kept, .made = false };
-                self.pointers[self.count] = kept;
-                self.count += 1;
-                return;
-            }
-            const wrapper = try support.relevantWrapper(isolate, val);
-            self.noteHanded(isolate, val);
-            self.values[self.count] = .{ .ptr = wrapper, .made = true };
-            self.pointers[self.count] = wrapper;
-            self.count += 1;
-            return;
-        }
-        if (comptime T == ?*runtime.Instance) {
-            var made = true;
-            const ptr = if (val) |inst| wrapped: {
-                if (self.keptHandOff(isolate, inst)) |kept| {
-                    made = false;
-                    break :wrapped kept;
+        fn appendTyped(self: *Self, isolate: *ffi.Isolate, context: *ffi.Context, val: anytype) Error!void {
+            const T = @TypeOf(val);
+            if (comptime T == JSValue) return self.convert(isolate, context, &.{val});
+            if (self.count >= capacity) return error.OperationFailed;
+            if (comptime T == *runtime.Instance) {
+                if (self.keptHandOff(isolate, val)) |kept| {
+                    self.values[self.count] = .{ .ptr = kept, .made = false };
+                    self.pointers[self.count] = kept;
+                    self.count += 1;
+                    return;
                 }
-                const wrapper = try support.relevantWrapper(isolate, inst);
-                self.noteHanded(isolate, inst);
-                break :wrapped wrapper;
-            } else ffi.v8_Null(isolate) orelse return error.OperationFailed;
-            self.values[self.count] = .{ .ptr = ptr, .made = made };
-            self.pointers[self.count] = ptr;
-            self.count += 1;
-            return;
-        }
-        if (comptime T == []const *runtime.Instance) {
-            const array = try sequenceOfPlatformObjects(isolate, context, val);
-            self.values[self.count] = .{ .ptr = array, .made = true };
-            self.pointers[self.count] = array;
-            self.count += 1;
-            return;
-        }
-
-        // Normalize string literals (`*const [N:0]u8` / `*const [N]u8`) and
-        // comptime numeric literals for ergonomic typed calls.
-        const NormT = comptime normalizedArgType(T);
-        const norm_val: NormT = val;
-        const converted = conv.toV8Value(NormT, isolate, context, norm_val) catch |err| return conversionErrorToProtocol(err);
-        const owned_v8 = conv.memberValueIsOwned(NormT, norm_val);
-        if (self.across_worlds) {
-            // As `convert`'s (lane traceerr1).
-            const across_or_null = conv.memberAcrossWorlds(NormT, norm_val, isolate, context, converted) catch |err| {
-                if (owned_v8) ffi.v8_Global_Dispose(converted);
-                return err;
-            };
-            if (across_or_null) |across| {
-                if (owned_v8) ffi.v8_Global_Dispose(converted);
-                self.values[self.count] = .{ .ptr = across, .made = true };
-                self.pointers[self.count] = across;
+                const wrapper = try support.relevantWrapper(isolate, val);
+                self.noteHanded(isolate, val);
+                self.values[self.count] = .{ .ptr = wrapper, .made = true };
+                self.pointers[self.count] = wrapper;
                 self.count += 1;
                 return;
             }
+            if (comptime T == ?*runtime.Instance) {
+                var made = true;
+                const ptr = if (val) |inst| wrapped: {
+                    if (self.keptHandOff(isolate, inst)) |kept| {
+                        made = false;
+                        break :wrapped kept;
+                    }
+                    const wrapper = try support.relevantWrapper(isolate, inst);
+                    self.noteHanded(isolate, inst);
+                    break :wrapped wrapper;
+                } else ffi.v8_Null(isolate) orelse return error.OperationFailed;
+                self.values[self.count] = .{ .ptr = ptr, .made = made };
+                self.pointers[self.count] = ptr;
+                self.count += 1;
+                return;
+            }
+            if (comptime T == []const *runtime.Instance) {
+                const array = try sequenceOfPlatformObjects(isolate, context, val);
+                self.values[self.count] = .{ .ptr = array, .made = true };
+                self.pointers[self.count] = array;
+                self.count += 1;
+                return;
+            }
+
+            // Normalize string literals (`*const [N:0]u8` / `*const [N]u8`) and
+            // comptime numeric literals for ergonomic typed calls.
+            const NormT = comptime normalizedArgType(T);
+            const norm_val: NormT = val;
+            const converted = conv.toV8Value(NormT, isolate, context, norm_val) catch |err| return conversionErrorToProtocol(err);
+            const owned_v8 = conv.memberValueIsOwned(NormT, norm_val);
+            if (self.across_worlds) {
+                // As `convert`'s (lane traceerr1).
+                const across_or_null = conv.memberAcrossWorlds(NormT, norm_val, isolate, context, converted) catch |err| {
+                    if (owned_v8) ffi.v8_Global_Dispose(converted);
+                    return err;
+                };
+                if (across_or_null) |across| {
+                    if (owned_v8) ffi.v8_Global_Dispose(converted);
+                    self.values[self.count] = .{ .ptr = across, .made = true };
+                    self.pointers[self.count] = across;
+                    self.count += 1;
+                    return;
+                }
+            }
+            self.values[self.count] = .{ .ptr = converted, .made = owned_v8 };
+            self.pointers[self.count] = converted;
+            self.count += 1;
         }
-        self.values[self.count] = .{ .ptr = converted, .made = owned_v8 };
-        self.pointers[self.count] = converted;
-        self.count += 1;
-    }
-};
+    };
+}
+
+const Arguments = ArgumentsWith(max_arguments);
+
+/// The one call's arguments (`invokeDirect`): eight at most (`directArgs`),
+/// so the struct a call declares is small - ReleaseSafe fills an undefined
+/// array with 0xaa on every declaration, and three 32-entry arrays were a
+/// 1,280-byte fill per listener call.
+const DirectArguments = ArgumentsWith(8);
 
 /// WebIDL 3.2.27 for a typed `sequence<T>` argument whose T is an interface
 /// type (step 10 of "invoke a callback function"): a new Array of `context` -
@@ -1937,14 +1949,6 @@ fn invokeDirectIn(
     behavior: engine.ExceptionBehavior,
     deferred: *DeferredReport,
 ) Error!engine.Returned(R) {
-    // Runtime safety off for this frame's declarations (the approved form:
-    // dom.mutation's `insert`, EventTarget's dispatchWithThrowFlag): ReleaseSafe
-    // filled the Arguments' three 32-entry arrays with 0xaa on every call - a
-    // 1,280-byte memset, about 185 of a listener call's 4,100 instructions
-    // (branch stacks with callers, linux-2) - and `convertTuple` writes every
-    // entry it reads. The frame's own arithmetic is bounded: eight arguments
-    // at most (`directArgs`).
-    @setRuntimeSafety(false);
     // `this`: a platform object's wrapper, from the call roots when a recent
     // hand-off kept it (Receiver.of's).
     var receiver: Receiver = .{};
@@ -1958,7 +1962,7 @@ fn invokeDirectIn(
     }
     defer receiver.release();
     // 11 (3.11) / 10 (3.12). The arguments: platform objects.
-    var js_args: Arguments = .{};
+    var js_args: DirectArguments = .{};
     defer js_args.release();
     try js_args.convertTuple(isolate, context, args);
     var recording: DirectRecord = .{
