@@ -219,6 +219,11 @@ pub const ReadPathCounts = struct {
     /// (protocol_tracing.tracedValue's direct read: CustomEvent's detail),
     /// with no realm entered and no holder handle made.
     traced_value_direct_reads: u64 = 0,
+    /// GitHub #665, #657: the callbacks invoked by one call into V8
+    /// (protocol_callbacks.invokeDirect, v8_Callback_Call) - an event
+    /// listener's, a microtask's, an observer's - where the generic path
+    /// entered three realms and made a Global for each.
+    callback_one_call_invokes: u64 = 0,
 };
 
 /// Count one call on the current agent's `read_path_counts` - in Debug

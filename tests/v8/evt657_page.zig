@@ -99,6 +99,8 @@ pub const Page = struct {
         errdefer testing.allocator.destroy(browser);
         browser.* = runtime.BrowserScope.init(testing.allocator);
         errdefer browser.deinit();
+        // TestUtils.gc(): a test collects mid-call (crane's --enable-test-utils).
+        browser.test_utils = true;
         const hooks: *const engine.HostHooks = &.{};
         const agent = try engine.createAgent(.{ .can_block = false, .from_snapshot = false, .hooks = hooks, .allocator = testing.allocator });
         errdefer engine.destroyAgent(agent);
@@ -163,3 +165,18 @@ pub const Page = struct {
         return v8.protocol_agents.callbackRecordOf(isolate) orelse error.NoRecord;
     }
 };
+
+/// `globalThis[name]` of `realm` as the platform object it is.
+pub fn platformObject(realm: runtime.Context, name: []const u8) !*runtime.Instance {
+    const handle = try global(realm, name);
+    defer ffi.v8_Global_Dispose(handle);
+    return engine.convertToPlatformObject(realm, runtime.JSValue.fromHandle(@ptrCast(handle))) orelse error.NotAPlatformObject;
+}
+
+/// The user agent fires `globalThis[event]` at `globalThis[target]` of
+/// `realm` (DOM "fire an event": a trusted dispatch) from native code, with
+/// no script on the stack - as a task's dispatch runs, so each listener's
+/// clean up after running script performs a microtask checkpoint.
+pub fn fireFromNative(realm: runtime.Context, target: []const u8, event: []const u8) !bool {
+    return dom.fire_event.dispatchTrusted(try platformObject(realm, target), try platformObject(realm, event));
+}
