@@ -151,7 +151,7 @@ pub fn installHooks() void {
     dom.character_data.installProcessingInstruction(.{ .data_changed = &dataChanged });
     dom.style.hooks.install(.{ .pi_sheet_of = &sheetOf, .pi_sheet_arrived = &sheetArrived });
     dom.style_sheet_owners.installSheetRecord(&sheetOf);
-    dom.node_steps.registerChildrenChanged(.{ .run = &documentChildrenChanged, .filter = .{ .kinds = &.{dom.node_steps.Kind.of(interfaces.Document.State)} }, .phase = .after_kind });
+    dom.node_steps.registerChildrenChanged(.{ .run = &documentChildrenChanged, .filter = .{ .node_type = dom.NodeBase.DOCUMENT_NODE }, .phase = .after_kind });
 }
 
 /// Replace-data step 12. Consume the already-updated argument before step 13

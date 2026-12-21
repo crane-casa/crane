@@ -190,6 +190,9 @@ pub const Filter = struct {
     subtree_root: bool = false,
     /// Only a node with rare data (where a nonce slot lives).
     rare_data: bool = false,
+    /// Only a node of this node type (for children changed, the parent): a Document is any node
+    /// of type DOCUMENT_NODE, whatever its interface.
+    node_type: ?u8 = null,
     /// Only a node implementing one of these interfaces (for children changed, the parent).
     kinds: []const Kind = &.{},
 
@@ -198,6 +201,7 @@ pub const Filter = struct {
         if (self.connected and !connected) return false;
         if (self.subtree_root and !subtree_root) return false;
         if (self.rare_data and subject.rare.block == null) return false;
+        if (self.node_type) |node_type| if (subject.node_type != node_type) return false;
         if (self.kinds.len != 0) {
             const instance = subject.registeredInstance() orelse return false;
             for (self.kinds) |kind| {
@@ -314,7 +318,7 @@ pub fn runInsertion(node: *NodeBase) void {
     for (generic) |step| {
         if (step.phase == .after_kind and step.filter.accepts(node, connected, false)) _ = step.run(node);
     }
-    if (audits) auditInsertion(node, own, parent_steps, generic, connected);
+    if (auditing_now()) auditInsertion(node, own, parent_steps, generic, connected);
 }
 
 /// DOM removing steps for `node`, removed from `old_parent` (the subtree root's parent, for every
@@ -338,7 +342,7 @@ pub fn runRemoving(node: *NodeBase, old_parent: ?*NodeBase) void {
     for (generic) |step| {
         if (step.phase == .after_kind and step.filter.accepts(node, connected, root)) _ = step.run(node, old_parent);
     }
-    if (audits) auditRemoving(node, old_parent, own, parent_steps, generic, connected, root);
+    if (auditing_now()) auditRemoving(node, old_parent, own, parent_steps, generic, connected, root);
 }
 
 /// DOM children changed steps for `parent`.
@@ -355,7 +359,7 @@ pub fn runChildrenChanged(parent: *NodeBase, change: ChildrenChange) void {
     for (generic) |step| {
         if (step.phase == .after_kind and step.filter.accepts(parent, connected, false)) _ = step.run(parent, change);
     }
-    if (audits) auditChildrenChanged(parent, change, own, generic, connected);
+    if (auditing_now()) auditChildrenChanged(parent, change, own, generic, connected);
 }
 
 /// Whether `node` has post-connection steps to run: its kind declares some, or a generic step's
@@ -366,7 +370,7 @@ pub fn needsPostConnection(node: *const NodeBase) bool {
         if (step.filter.accepts(node, connectedNode(node), false)) return true;
     }
     // A Debug build snapshots every node, and runPostConnection audits the skipped steps.
-    return audits;
+    return auditing_now();
 }
 
 /// DOM post-connection steps for `node`.
@@ -383,7 +387,7 @@ pub fn runPostConnection(node: *NodeBase) void {
     for (generic) |step| {
         if (step.phase == .after_kind and step.filter.accepts(node, connected, false)) _ = step.run(node);
     }
-    if (audits) auditPostConnection(node, own, generic, connected);
+    if (auditing_now()) auditPostConnection(node, own, generic, connected);
 }
 
 /// DOM moving steps for `node`; `old_parent` is non-null for the subtree root alone.
@@ -409,7 +413,7 @@ pub fn runMoving(node: *NodeBase, old_parent: ?*NodeBase) void {
     for (generic) |step| {
         if (step.phase == .after_kind and step.filter.accepts(node, connected, root)) _ = step.run(node, old_parent);
     }
-    if (audits) auditMoving(node, old_parent, own, new_steps, old_steps, generic, connected, root);
+    if (auditing_now()) auditMoving(node, old_parent, own, new_steps, old_steps, generic, connected, root);
 }
 
 /// DOM cloning steps for `node` and its `copy` ("clone a node" step 3).
@@ -426,11 +430,11 @@ pub fn runCloning(node: *runtime.Instance, copy: *runtime.Instance, subtree: boo
     for (generic) |step| {
         if (step.phase == .after_kind and accepts(step.filter, base)) _ = try step.run(node, copy, subtree);
     }
-    if (audits) try auditCloning(node, copy, subtree, own, generic, base);
+    if (auditing_now()) try auditCloning(node, copy, subtree, own, generic, base);
 }
 
 fn accepts(filter: Filter, base: ?*NodeBase) bool {
-    const node = base orelse return filter.kinds.len == 0 and !filter.elements and !filter.connected and !filter.rare_data;
+    const node = base orelse return filter.kinds.len == 0 and !filter.elements and !filter.connected and !filter.rare_data and filter.node_type == null;
     return filter.accepts(node, connectedNode(node), false);
 }
 
@@ -444,6 +448,19 @@ fn nodeBaseOf(instance: *runtime.Instance) ?*NodeBase {
 
 /// Whether this build audits the dispatch: Debug, the unit tests and the bug-finding runner.
 pub const audits = builtin.mode == .debug;
+
+/// Process-wide, written once at start-up (hook.zig): whether a Debug build audits. Only a test
+/// turns it off (`overrideAuditForTest`) - one that counts how often a step of its own is called,
+/// which the audit's own calls of the steps it skipped would count too.
+var auditing: hook.Hook(bool) = .init(true);
+
+pub fn overrideAuditForTest(on: bool) @TypeOf(auditing).Override {
+    return auditing.overrideForTest(on);
+}
+
+inline fn auditing_now() bool {
+    return audits and auditing.get();
+}
 
 /// One level's declared steps and the interface that declares them.
 const Declared = struct { kind: Kind, steps: *const Steps, name: []const u8 };
@@ -501,7 +518,7 @@ fn dispatchedFor(subject: ?*const NodeBase, comptime field: []const u8, run: any
 }
 
 fn skippedActed(comptime what: []const u8, name: []const u8) noreturn {
-    std.log.scoped(.node_steps).err("audit: a skipped {s} step of {s} acted", .{ what, name });
+    std.log.scoped(.node_steps).err("audit: a skipped {s} step ({s}) acted", .{ what, name });
     invariant.fail(@src(), "a DOM step the dispatch by kind or a generic step's filter skipped would have acted");
 }
 

@@ -205,6 +205,10 @@ test "a connected-only generic insertion step runs for no node of a detached ins
     defer page.close();
     const registries = dom.mutation.overrideRegistriesForTest();
     defer registries.restore();
+    // The test's steps count every call; a Debug build's audit calls the steps the dispatch skipped
+    // too, so it is off while they count (node_steps.overrideAuditForTest).
+    const no_audit = node_steps.overrideAuditForTest(false);
+    defer no_audit.restore();
     node_steps.registerInsertion(.{ .run = &Count.connectedInsertion, .filter = .{ .connected = true } });
     node_steps.registerInsertion(.{ .run = &Count.elementInsertion, .filter = .{ .elements = true } });
 
@@ -230,6 +234,10 @@ test "a subtree-root removing step runs once per removal, and a connected-only o
     defer page.close();
     const registries = dom.mutation.overrideRegistriesForTest();
     defer registries.restore();
+    // The test's steps count every call; a Debug build's audit calls the steps the dispatch skipped
+    // too, so it is off while they count (node_steps.overrideAuditForTest).
+    const no_audit = node_steps.overrideAuditForTest(false);
+    defer no_audit.restore();
     node_steps.registerRemoving(.{ .run = &Count.rootRemoving, .filter = .{ .subtree_root = true } });
     node_steps.registerRemoving(.{ .run = &Count.connectedRemoving, .filter = .{ .connected = true } });
 
@@ -258,6 +266,10 @@ test "generic steps run before or after the node's kind steps, each in registrat
     defer page.close();
     const registries = dom.mutation.overrideRegistriesForTest();
     defer registries.restore();
+    // The test's steps count every call; a Debug build's audit calls the steps the dispatch skipped
+    // too, so it is off while they count (node_steps.overrideAuditForTest).
+    const no_audit = node_steps.overrideAuditForTest(false);
+    defer no_audit.restore();
     node_steps.registerInsertion(.{ .run = &Count.after, .phase = .after_kind });
     node_steps.registerInsertion(.{ .run = &Count.before, .phase = .before_kind });
 
@@ -265,4 +277,23 @@ test "generic steps run before or after the node's kind steps, each in registrat
     Count.reset();
     _ = try interfaces.Node.call_appendChild(page.html, div);
     try testing.expectEqualSlices(u8, "ba", Count.order[0..Count.order_len]);
+}
+
+test "a Kind matches the interface it was made from and the interfaces derived from it" {
+    var page: Page = undefined;
+    try page.open(testing.allocator);
+    defer page.close();
+    const Kind = node_steps.Kind;
+    try testing.expect(Kind.of(interfaces.Document.State).matches(page.document));
+    try testing.expect(Kind.of(interfaces.Node.State).matches(page.document));
+    const div = try page.add(page.html, "div");
+    try testing.expect(Kind.of(interfaces.HTMLElement.State).matches(div));
+    try testing.expect(Kind.of(interfaces.Element.State).matches(div));
+    try testing.expect(!Kind.of(interfaces.HTMLMediaElement.State).matches(div));
+    try testing.expect(!Kind.of(interfaces.Document.State).matches(div));
+    const video = try page.add(page.html, "video");
+    try testing.expect(Kind.of(interfaces.HTMLMediaElement.State).matches(video));
+    try testing.expect(Kind.of(interfaces.HTMLVideoElement.State).matches(video));
+    const style = try page.add(page.html, "style");
+    try testing.expect(Kind.of(interfaces.HTMLStyleElement.State).matches(style));
 }

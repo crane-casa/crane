@@ -359,7 +359,7 @@ pub fn installHooks() void {
             return true;
         }
     };
-    @import("dom").node_steps.registerCloning(.{ .run = &DocumentCloning.run, .filter = .{ .kinds = &.{@import("dom").node_steps.Kind.of(interfaces.Document.State)} }, .phase = .after_kind });
+    @import("dom").node_steps.registerCloning(.{ .run = &DocumentCloning.run, .filter = .{ .node_type = @import("dom").NodeBase.DOCUMENT_NODE }, .phase = .after_kind });
     // The target element :target matches and "scroll to the fragment" sets.
     @import("dom").target_element.install(.{ .get = &targetElement, .set = &setTargetElement });
     // The elements :hover and :active rest on (user input sets them), and
