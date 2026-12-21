@@ -5942,14 +5942,15 @@ pub const AnimationGate = struct {
 /// HTMLLinkElement::RemovedFrom calls RemoveStyleSheetCandidateNode during an
 /// atomic move, and InsertedInto adds it again
 /// (dom/nodes/moveBefore/stylesheet-cascade-order.html).
-pub fn movingSteps(node: *NodeBase, old_parent: ?*NodeBase) void {
+pub fn movingSteps(node: *NodeBase, old_parent: ?*NodeBase) bool {
     _ = old_parent;
-    if (node.node_type != NodeBase.ELEMENT_NODE and node.node_type != NodeBase.PROCESSING_INSTRUCTION_NODE) return;
-    const owner = instanceOf(node) orelse return;
-    if (hooks.sheetOf(owner) == null) return;
-    const document = (interfaces.Node.get_ownerDocument(owner) catch null) orelse return;
-    const engine = hooks.engineOf(document) orelse return;
+    if (node.node_type != NodeBase.ELEMENT_NODE and node.node_type != NodeBase.PROCESSING_INSTRUCTION_NODE) return false;
+    const owner = instanceOf(node) orelse return false;
+    if (hooks.sheetOf(owner) == null) return false;
+    const document = (interfaces.Node.get_ownerDocument(owner) catch null) orelse return false;
+    const engine = hooks.engineOf(document) orelse return false;
     engine.ownerMoved();
+    return true;
 }
 
 /// CSSOM View's layout-dependent reads of `element` - getBoundingClientRect,

@@ -175,19 +175,6 @@ pub const unassigned: SlottableState = .{};
 
 /// What the owners supply. Each reads only the instance it is given.
 pub const Implementation = struct {
-    /// TODO(ins653): both element hooks are read by nothing since D13 - an
-    /// element's state is read from its NodeBase (`stateOf`) and its name from
-    /// its attribute list (`nameOf`) - and go with the line of Element's
-    /// installHooks that sets them, once lane sel667 (which holds that file)
-    /// has merged.
-    ///
-    /// Element: its slottable state and its `slot` attribute value, null for
-    /// an instance that is not an Element. Never allocates: an element with
-    /// no state of its own answers `unassigned`.
-    element_slottable: ?*const fn (element: *runtime.Instance) ?Slottable = null,
-    /// Element: its slottable state, made now if it has none (its rare
-    /// data); null for an instance that is not an Element.
-    element_ensure_slottable: ?*const fn (element: *runtime.Instance) error{OutOfMemory}!?*SlottableState = null,
     /// HTMLSlotElement: its slot state, null for any other instance.
     slot_state: ?*const fn (slot: *runtime.Instance) ?*SlotState = null,
 };
@@ -200,8 +187,6 @@ var implementation: Hook(?Implementation) = .init(null);
 /// (process_start.zig). Each installs only its own members.
 pub fn install(impl: Implementation) void {
     var combined = implementation.get() orelse Implementation{};
-    if (impl.element_slottable) |f| combined.element_slottable = f;
-    if (impl.element_ensure_slottable) |f| combined.element_ensure_slottable = f;
     if (impl.slot_state) |f| combined.slot_state = f;
     implementation.install(combined);
 }
