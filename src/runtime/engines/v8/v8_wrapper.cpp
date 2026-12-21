@@ -2244,6 +2244,7 @@ static Local<ObjectTemplate> reactionHolderTemplate(Isolate* isolate);
 static void countReaction(Isolate* isolate);
 static void countReactionRearmed(Isolate* isolate);
 static void countReactionPoolReleased(Isolate* isolate);
+static void countReactionPooled(Isolate* isolate);
 }
 
 static void zigReactionTrampoline(const FunctionCallbackInfo<Value>& info) {
@@ -2411,6 +2412,10 @@ void v8_Reaction_Disarm(Global<Value>* holder) {
 /// promise. `holder` BORROWED.
 void v8_Reaction_Pool(Global<Value>* holder) {
     if (!holder) return;
+    // Counted as pooled whatever follows: the caller gives every holder made
+    // ready here to its realm's pool, which keeps it or lets it go
+    // (v8_Reaction_PoolRelease), an emptied one included.
+    if (Isolate* isolate = Isolate::GetCurrent()) countReactionPooled(isolate);
     releaseWeakArm(holder, WeakArmEnd::handle_survives);
     if (holder->IsEmpty()) return;
     // The settled promise - and with it its value, a stream's chunk say -
@@ -4962,6 +4967,11 @@ struct IsolateData {
     uint64_t reaction_functions_made = 0;
     uint64_t reactions_rearmed = 0;
     uint64_t reaction_pool_released = 0;
+    /// The holders the isolate's realms' pools keep now
+    /// (v8_Debug_ReactionPoolLive): +1 for each v8_Reaction_Pool, -1 for each
+    /// let go (v8_Reaction_PoolRelease) or re-armed (v8_Promise_ReactAgain).
+    /// A plain count: the pools are the isolate's thread's alone.
+    uint64_t reaction_pool_live = 0;
     /// GitHub #652: the dictionary templates (v8_Object_NewDictionary), one
     /// per name list, keyed by the names length-prefixed; at most
     /// kDictionaryTemplateCap, released at v8_Isolate_Dispose.
@@ -5020,12 +5030,23 @@ static void countReaction(Isolate* isolate) {
     }
 }
 
+// A re-armed holder and a let-go one have both left their pool.
 static void countReactionRearmed(Isolate* isolate) {
-    if (IsolateData* record = isolateData(isolate)) record->reactions_rearmed += 1;
+    if (IsolateData* record = isolateData(isolate)) {
+        record->reactions_rearmed += 1;
+        record->reaction_pool_live -= 1;
+    }
 }
 
 static void countReactionPoolReleased(Isolate* isolate) {
-    if (IsolateData* record = isolateData(isolate)) record->reaction_pool_released += 1;
+    if (IsolateData* record = isolateData(isolate)) {
+        record->reaction_pool_released += 1;
+        record->reaction_pool_live -= 1;
+    }
+}
+
+static void countReactionPooled(Isolate* isolate) {
+    if (IsolateData* record = isolateData(isolate)) record->reaction_pool_live += 1;
 }
 }
 
@@ -5325,8 +5346,8 @@ extern "C" uint64_t v8_Debug_ReactionPoolReleased(Isolate* isolate) {
 /// realm's. 0 for a null isolate or one this file did not make. On the
 /// isolate's thread.
 extern "C" uint64_t v8_Debug_ReactionPoolLive(Isolate* isolate) {
-    (void)isolate;
-    return 0;
+    IsolateData* record = isolateData(isolate);
+    return record ? record->reaction_pool_live : 0;
 }
 
 /// The dictionaries `isolate` made from a cached template
