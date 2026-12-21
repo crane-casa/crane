@@ -48,6 +48,7 @@
 #include <deque>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 #include <set>
 #include <span>
@@ -4322,27 +4323,64 @@ struct CraneFinalizerSliceStats {
 };
 static_assert(sizeof(CraneFinalizerSliceStats) == 11 * sizeof(uint64_t), "ffi.zig's FinalizerSliceStats mirrors CraneFinalizerSliceStats");
 
-/// The most attribute-and-realm pairs whose [SameObject] keys an isolate
-/// keeps made (IsolateData::same_object_keys_cap): the keys of realms that
-/// end through context_manager.removeContextByKey go with them, and this
-/// bounds what any other context's reads could leave until the isolate's
-/// end. A pair past it has its keys made on each read (sameObjectKeysOf),
-/// as every read made them before GitHub #620: the same keys, the same
-/// edges, at that read's old cost.
-static constexpr size_t kSameObjectKeysKept = 4096;
-
-/// The private keys of one [SameObject] attribute's edges in one realm
-/// (v8_Object_LinkSameObject), made once: "crane:SameObject:<prop>@<realm>"
-/// and "crane:SameObjectOwner:<prop>@<realm>", privates of the isolate's
-/// registry (Private::ForApi), which keeps them whatever is here - these
-/// handles spare a read the key's formatting, its string and the registry's
-/// lookup (GitHub #620).
+/// The private keys of one [SameObject] attribute's edges (v8_Object_LinkSameObject),
+/// made once per isolate (GitHub #673; [ruling sop673-1]): "crane:SameObject:<attribute>",
+/// on the owner's wrapper, holds its child's, and "crane:SameObjectOwner:<attribute>", on
+/// the child's, holds its owner's.
+///
+/// One pair per ATTRIBUTE, never per realm. The keys were per attribute and realm
+/// ("...@<realm id>"), made with Private::ForApi, and V8's registry keeps every ForApi
+/// name for the isolate's life: each realm that read such an attribute left two entries
+/// per attribute, about 80 bytes each, however soon Crane let its own handles go. The
+/// realm in the key dates from a time a non-node child had a wrapper per reading realm;
+/// since a platform object has one wrapper per world, made in its relevant realm whatever
+/// realm reads it (conversions.instanceToV8InWorld), an owner's wrapper is linked to the
+/// same child's wrapper from every realm, and one key per attribute is enough. The one
+/// case left with two children - an object whose relevant realm has ended is wrapped in
+/// the realm that reads it - keeps them in the value (drawOwnerEdge), not in the key.
+///
+/// So the keys are bounded by the IDL (two per [SameObject] attribute name, about 250
+/// names; only those read are made), need nothing at a realm's end, and stay ForApi
+/// privates: the same name answers the same private in the startup snapshot, after it and
+/// in an isolate with no record here, so no key is ever made twice for one attribute.
+/// Per-realm Private::New keys ending with their realm were the other choice; each realm
+/// would still make and drop a pair per attribute, and a read after its realm's keys went
+/// - teardown reads - would mint a new key and draw a second edge.
+///
+/// The browsers key a cached attribute value the same way, by attribute and never by
+/// realm:
+/// - Blink: [SaveSameObject] and [CachedAttribute] take a function-static SymbolKey per
+///   attribute, and V8PrivateProperty::GetSymbol keeps one v8::Private per isolate for
+///   it, in a map keyed by the key's address (Private::New, held as v8::Eternal; ForApi
+///   only where the private must survive the context snapshot, Window#DocumentCached-
+///   Accessor) - platform/bindings/v8_private_property.cc GetSymbol and bind_gen/
+///   interface.py make_return_value_cache_return_early, Chromium 157.0.8103.51. The value
+///   is wrapped in the receiver's creation context (v8_set_return_value.h
+///   V8SetReturnValue), one wrapper per world.
+/// - Gecko: [Cached] and [StoreInSlot] keep the value in a reserved slot whose index
+///   codegen fixes per attribute (dom/bindings/Codegen.py reservedSlot,
+///   memberReservedSlot: DOM_INSTANCE_RESERVED_SLOTS + n); a caller seeing the object
+///   through an Xray gets its own value in the same slot index of the Xray's expando
+///   (GetCachedSlotStorageObject, memberXrayExpandoReservedSlot) - the separation is in
+///   the holder, never in the key (firefox 9916acd6c2).
+/// - WebKit: [CachedAttribute] is a `mutable JSC::WriteBarrier<JSC::Unknown> m_<attr>`
+///   member per attribute on the wrapper class, visited by visitChildren; the value is
+///   wrapped in `*thisObject.realm()` (Source/WebCore/bindings/scripts/
+///   CodeGeneratorJS.pm, WebKit b86ba2bae9).
+/// Crane's DOM is reference counted rather than traced from the wrapper (Blink's cross-
+/// component tracing: Degenbaev et al., "Cross-Component Garbage Collection", OOPSLA
+/// 2018), so the edge is a private property of the collectible wrapper: it goes with its
+/// holder.
 struct SameObjectKeys {
-    /// The realm's Crane id (CraneContextIdOf).
-    uintptr_t realm = 0;
-    std::string prop;
     Global<Private> to_child;
     Global<Private> to_owner;
+};
+
+/// IsolateData::same_object_keys' hash: a link looks its attribute's name up
+/// in place, as a string_view, with no std::string made.
+struct SameObjectKeyHash {
+    using is_transparent = void;
+    size_t operator()(std::string_view name) const noexcept { return std::hash<std::string_view>{}(name); }
 };
 
 struct IsolateData {
@@ -4663,15 +4701,12 @@ struct IsolateData {
     /// [SameObject] edge it drew, either way (GitHub #620's count;
     /// v8_Isolate_GetSameObjectEdgeWrites).
     uint64_t same_object_edge_writes = 0;
-    /// Each realm's [SameObject] keys its reads made (sameObjectKeysOf), by
-    /// a hash of the attribute and the realm: from the realm's first read of
-    /// the attribute to its end (v8_Isolate_ForgetSameObjectKeys, from
-    /// context_manager.removeContextByKey) or the isolate's. Emptied by
-    /// v8_Isolate_Dispose while the isolate lives.
-    std::unordered_map<uint64_t, SameObjectKeys> same_object_keys;
-    /// The most pairs `same_object_keys` keeps (v8_Isolate_SetSameObjectKeysCap
-    /// lowers it for a test).
-    size_t same_object_keys_cap = kSameObjectKeysKept;
+    /// The [SameObject] keys, one pair per attribute name (sameObjectKeysOf):
+    /// made at the isolate's first link of the attribute and kept to its end -
+    /// at most two per [SameObject] attribute of the IDL, whatever number of
+    /// realms read them (GitHub #673). Emptied by v8_Isolate_Dispose while the
+    /// isolate lives.
+    std::unordered_map<std::string, SameObjectKeys, SameObjectKeyHash, std::equal_to<>> same_object_keys;
     /// The String arguments v8_FunctionCallbackInfo_ReadArgument read by
     /// UTF-8 encoding (String::WriteUtf8; v8_Isolate_GetArgumentUtf8Writes).
     uint64_t argument_utf8_writes = 0;
@@ -8704,9 +8739,8 @@ void v8_Isolate_Dispose(Isolate* isolate) {
             endWrappedInstances(record, isolate);
             // A wrapper cache that outlived its agent's realms left these.
             record->strong_wrappers.clear();
-            // And the [SameObject] keys of realms that never reached
-            // removeContextByKey: their handles are Reset while the isolate
-            // lives.
+            // And the [SameObject] keys: their handles are Reset while the
+            // isolate lives (the privates are the registry's, as ever).
             record->same_object_keys.clear();
             // Its anchors' registry, unrooted while the heap lives: the
             // heap's termination in Isolate::Dispose collects it and every
@@ -11448,15 +11482,14 @@ void v8_Object_SetPrivateRef(Global<Object>* holder, const char* key, int key_le
     notePlatformWrapperChanged(isolate, object);
 }
 
-/// The private key of one direction of a [SameObject] edge in a realm:
-/// "<prefix><prop>@<realm>", the realm its Crane id in hex
-/// (CraneContextIdOf). False when the key does not fit or its string could
-/// not be made: no edge rather than a truncated key two attributes share.
-static bool sameObjectPrivate(Isolate* isolate, const char* prefix, const char* prop, size_t prop_len, void* realm,
+/// The private key of one direction of a [SameObject] attribute's edges:
+/// "<prefix><prop>", a ForApi private (SameObjectKeys says why). False when
+/// the key does not fit or its string could not be made: no edge rather than
+/// a truncated key two attributes share.
+static bool sameObjectPrivate(Isolate* isolate, const char* prefix, const char* prop, size_t prop_len,
                               Local<Private>* out) {
     char key[256];
-    const int len = snprintf(key, sizeof key, "%s%.*s@%llx", prefix, static_cast<int>(prop_len), prop,
-                             static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(realm)));
+    const int len = snprintf(key, sizeof key, "%s%.*s", prefix, static_cast<int>(prop_len), prop);
     if (len < 0 || static_cast<size_t>(len) >= sizeof key) return false;
     Local<String> name;
     if (!String::NewFromUtf8(isolate, key, NewStringType::kInternalized, len).ToLocal(&name)) return false;
@@ -11464,44 +11497,28 @@ static bool sameObjectPrivate(Isolate* isolate, const char* prefix, const char* 
     return true;
 }
 
-/// FNV-1a over the attribute's name, from a basis of the realm's id.
-static uint64_t sameObjectKeysHash(const char* prop, size_t prop_len, uintptr_t realm) {
-    uint64_t hash = 0xcbf29ce484222325ull ^ static_cast<uint64_t>(realm);
-    for (size_t i = 0; i < prop_len; ++i) {
-        hash ^= static_cast<unsigned char>(prop[i]);
-        hash *= 0x100000001b3ull;
-    }
-    return hash;
-}
-
-/// `prop`'s two keys in the realm `realm`: made the first time a read in
-/// that realm asks, and kept in the isolate's record from then (IsolateData::
-/// same_object_keys). A pair whose hash another pair holds, or past the
-/// cap (kSameObjectKeysKept), has them made each time. False when they could
-/// not be made.
-static bool sameObjectKeysOf(Isolate* isolate, const char* prop, size_t prop_len, uintptr_t realm,
-                             Local<Private>* to_child, Local<Private>* to_owner) {
+/// `prop`'s two keys: made at the isolate's first link of the attribute and
+/// kept in its record from then (IsolateData::same_object_keys), whatever
+/// realm links it (GitHub #673). An isolate with no record has them made at
+/// each link: ForApi answers the same privates for the same names, so the
+/// edges are the same. False when they could not be made.
+static bool sameObjectKeysOf(Isolate* isolate, const char* prop, size_t prop_len, Local<Private>* to_child,
+                             Local<Private>* to_owner) {
     IsolateData* record = isolateData(isolate);
-    const uint64_t hash = record ? sameObjectKeysHash(prop, prop_len, realm) : 0;
+    const std::string_view name(prop, prop_len);
     if (record) {
-        auto found = record->same_object_keys.find(hash);
+        auto found = record->same_object_keys.find(name);
         if (found != record->same_object_keys.end()) {
-            const SameObjectKeys& keys = found->second;
-            if (keys.realm == realm && keys.prop.size() == prop_len && memcmp(keys.prop.data(), prop, prop_len) == 0) {
-                *to_child = keys.to_child.Get(isolate);
-                *to_owner = keys.to_owner.Get(isolate);
-                return true;
-            }
+            *to_child = found->second.to_child.Get(isolate);
+            *to_owner = found->second.to_owner.Get(isolate);
+            return true;
         }
     }
-    void* realm_id = reinterpret_cast<void*>(realm);
-    if (!sameObjectPrivate(isolate, "crane:SameObject:", prop, prop_len, realm_id, to_child)) return false;
-    if (!sameObjectPrivate(isolate, "crane:SameObjectOwner:", prop, prop_len, realm_id, to_owner)) return false;
-    if (!record || record->same_object_keys.size() >= record->same_object_keys_cap) return true;
-    auto [slot, made] = record->same_object_keys.try_emplace(hash);
+    if (!sameObjectPrivate(isolate, "crane:SameObject:", prop, prop_len, to_child)) return false;
+    if (!sameObjectPrivate(isolate, "crane:SameObjectOwner:", prop, prop_len, to_owner)) return false;
+    if (!record) return true;
+    auto [slot, made] = record->same_object_keys.try_emplace(std::string(name));
     if (!made) return true;
-    slot->second.realm = realm;
-    slot->second.prop.assign(prop, prop_len);
     slot->second.to_child.Reset(isolate, *to_child);
     slot->second.to_owner.Reset(isolate, *to_owner);
     return true;
@@ -11537,16 +11554,83 @@ static void drawSameObjectEdge(Isolate* isolate, Local<Context> context, Local<O
     if (IsolateData* record = isolateData(isolate)) record->same_object_edge_writes++;
 }
 
-/// Tie the wrapper of a [SameObject] child to its owner's in the current
-/// realm, both ways (binding_plumbing.recordSameObjectEdge): `owner`'s
-/// private "crane:SameObject:<prop>@<realm>" holds `child`, the edge Blink
-/// traces from the owner to the child it hands out, and - when the child is
-/// an object - the child's "crane:SameObjectOwner:<prop>@<realm>" holds
-/// `owner`: a child reads and writes through its owner, and script can keep
-/// the child and drop the owner (Blink traces the child to its element;
-/// WebKit forwards the child's refcount to it). JS-heap edges, never roots:
-/// the pair still collects as a unit. A key per realm: a node has one
-/// wrapper whatever realm reads it, but its child has one in each.
+/// The realm `value`'s wrapper was made in (its creation context); empty for
+/// a primitive or an object with none.
+static Local<Context> wrapperRealmOf(Isolate* isolate, Local<Value> value) {
+    Local<Context> realm;
+    if (value->IsObject()) (void)value.As<Object>()->GetCreationContext(isolate).ToLocal(&realm);
+    return realm;
+}
+
+/// The owner's edge to its child: `owner`'s private `key` holds `child` -
+/// one child per realm its wrapper is linked in (GitHub #673).
+///
+/// Almost always one: a platform object has one wrapper per world, made in
+/// its relevant realm whatever realm's getter reads it (conversions.
+/// instanceToV8InWorld), so every link of an owner's wrapper names the same
+/// child's wrapper, and every link after the first finds it in place (step
+/// 1, drawn once: drawSameObjectEdge). The exception: a child whose relevant
+/// realm has ENDED is wrapped in the realm that reads it, so live realms that
+/// read a dead realm's element each link a child of their own, and each must
+/// live as long as the element - a key per attribute and realm kept them
+/// apart before; the value does now, as the separation lives in the holder
+/// for Gecko's Xray callers (SameObjectKeys). Then the key holds an array
+/// with one child per creation context (steps 2 and 3), made only there; a
+/// [SameObject] child is a platform object's wrapper, never an array.
+static void drawOwnerEdge(Isolate* isolate, Local<Context> context, Local<Object> owner, Local<Private> key,
+                          Local<Value> child) {
+    IsolateData* record = isolateData(isolate);
+    // 1. In place: the key holds this child.
+    Local<Value> held;
+    if (!owner->GetPrivate(context, key).ToLocal(&held)) return;
+    if (held->StrictEquals(child)) return;
+    const Local<Context> realm = wrapperRealmOf(isolate, child);
+    // 2. One child of another realm held: both are kept, in an array.
+    if (!held->IsUndefined() && !held->IsArray() && !realm.IsEmpty()) {
+        const Local<Context> held_realm = wrapperRealmOf(isolate, held);
+        if (!held_realm.IsEmpty() && held_realm != realm) {
+            Local<Value> children[] = {held, child};
+            (void)owner->SetPrivate(context, key, Array::New(isolate, children, 2));
+            if (record) record->same_object_edge_writes++;
+            return;
+        }
+    }
+    // 3. An array: `child` is in it, or takes its realm's entry, or is added.
+    //    Its entries are written as own data properties (CreateDataProperty),
+    //    never through a setter Array.prototype could have.
+    if (held->IsArray()) {
+        Local<Array> children = held.As<Array>();
+        const uint32_t count = children->Length();
+        for (uint32_t i = 0; i < count; ++i) {
+            Local<Value> entry;
+            if (!children->Get(context, i).ToLocal(&entry)) return;
+            if (entry->StrictEquals(child)) return;
+            if (realm.IsEmpty() || wrapperRealmOf(isolate, entry) != realm) continue;
+            (void)children->CreateDataProperty(context, i, child);
+            if (record) record->same_object_edge_writes++;
+            return;
+        }
+        (void)children->CreateDataProperty(context, count, child);
+        if (record) record->same_object_edge_writes++;
+        return;
+    }
+    // 4. Nothing held, or what is held is no other realm's child - an earlier
+    //    child of this realm, a value with no realm: the key takes `child`.
+    (void)owner->SetPrivate(context, key, child);
+    notePlatformWrapperChanged(isolate, owner);
+    if (record) record->same_object_edge_writes++;
+}
+
+/// Tie the wrapper of a [SameObject] child to its owner's, both ways
+/// (binding_plumbing.recordSameObjectEdge): `owner`'s private
+/// "crane:SameObject:<prop>" holds `child` (drawOwnerEdge: one child per
+/// realm it is linked in), the edge Blink traces from the owner to the child
+/// it hands out, and - when the child is an object - the child's
+/// "crane:SameObjectOwner:<prop>" holds `owner`: a child reads and writes
+/// through its owner, and script can keep the child and drop the owner
+/// (Blink traces the child to its element; WebKit forwards the child's
+/// refcount to it). JS-heap edges, never roots: the pair still collects as a
+/// unit. The keys are the attribute's, one pair per isolate (SameObjectKeys).
 ///
 /// Both handles are read into Locals before anything here allocates (see
 /// v8_Object_SetPrivateRef: the child may be a wrapper the cache holds only
@@ -11567,11 +11651,10 @@ void v8_Object_LinkSameObject(Isolate* isolate, Global<Object>* owner_handle, vo
     if (owner.IsEmpty() || child.IsEmpty()) return;
     Local<Context> context = isolate->GetCurrentContext();
     if (context.IsEmpty()) return;
-    const uintptr_t realm = reinterpret_cast<uintptr_t>(CraneContextIdOf(context));
     Local<Private> to_child;
     Local<Private> to_owner;
-    if (!sameObjectKeysOf(isolate, prop, prop_len, realm, &to_child, &to_owner)) return;
-    drawSameObjectEdge(isolate, context, owner, to_child, child);
+    if (!sameObjectKeysOf(isolate, prop, prop_len, &to_child, &to_owner)) return;
+    drawOwnerEdge(isolate, context, owner, to_child, child);
     if (!child->IsObject()) return;
     drawSameObjectEdge(isolate, context, child.As<Object>(), to_owner, owner);
     if (PlatformAnchor* anchor = platformAnchorOf(isolate, child.As<Object>())) anchor->same_object_owner_ = owner_instance;
@@ -11604,27 +11687,12 @@ uint64_t v8_Isolate_GetSameObjectEdgeWrites(Isolate* isolate) {
     return record ? record->same_object_edge_writes : 0;
 }
 
-/// How many attribute-and-realm pairs' [SameObject] keys `isolate` keeps
-/// made (IsolateData::same_object_keys). For tests.
+/// How many attributes' [SameObject] keys `isolate` keeps made
+/// (IsolateData::same_object_keys): one pair each, whatever number of realms
+/// linked them. For tests.
 size_t v8_Isolate_GetSameObjectKeyCount(Isolate* isolate) {
     IsolateData* record = isolateData(isolate);
     return record ? record->same_object_keys.size() : 0;
-}
-
-/// The most attribute-and-realm pairs whose [SameObject] keys `isolate`
-/// keeps made (kSameObjectKeysKept unless a test lowers it). For tests.
-void v8_Isolate_SetSameObjectKeysCap(Isolate* isolate, size_t cap) {
-    if (IsolateData* record = isolateData(isolate)) record->same_object_keys_cap = cap;
-}
-
-/// The realm whose Crane id is `realm` ended (context_manager.
-/// removeContextByKey): the [SameObject] keys its reads made go, their
-/// handles Reset. The privates stay in the isolate's registry, as they
-/// always have. On the isolate's thread.
-void v8_Isolate_ForgetSameObjectKeys(Isolate* isolate, uintptr_t realm) {
-    IsolateData* record = isolateData(isolate);
-    if (!record || record->same_object_keys.empty()) return;
-    std::erase_if(record->same_object_keys, [realm](const auto& entry) { return entry.second.realm == realm; });
 }
 
 
