@@ -16,6 +16,7 @@ const interfaces = @import("interfaces");
 const dom = @import("dom");
 const html = @import("html");
 const dom_parser = html.dom_parser;
+const loop_settle = @import("loop_settle.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -40,6 +41,16 @@ fn openPage() !*browser_mod.Browser {
     const page = browser.current_context orelse return error.NoPage;
     try page.loadHTML("<!doctype html><body></body>", .{ .base_url = "about:blank" });
     return browser;
+}
+
+/// The page's end, after its microtask checkpoint and the tasks it queued, as a page parsed
+/// from script has them: a parse inserts an SVG image element into a connected document,
+/// whose insertion steps queue its fetch's update in a microtask holding the element - one a
+/// Browser ending first never runs, and never frees (a pre-existing leak of the event loop's
+/// end, not the parser's).
+fn closePage(browser: *browser_mod.Browser) void {
+    loop_settle.settle(browser) catch |err| std.log.err("settle: {s}", .{@errorName(err)});
+    browser.deinit();
 }
 
 /// Every node under `root`, one line each, with each node's document as the index of the
@@ -155,36 +166,18 @@ fn build(allocator: Allocator, document: *runtime.Instance, case: Case, use_conv
     return dumper.out.toOwnedSlice(allocator);
 }
 
-const Tally = struct { inputs: usize = 0, differing: usize = 0, leaking: usize = 0, both_keep: usize = 0 };
+const Tally = struct { inputs: usize = 0, differing: usize = 0 };
 
-/// The Browser's live Instance slots and live heap blocks (State blocks and general blocks,
-/// the leak report's count): a parse that leaves more than it found kept something.
-fn liveInstances(document: *runtime.Instance) usize {
-    const engine = runtime.BrowserScope.ofInstance(document).engine.load(.monotonic) orelse return 0;
-    return engine.instanceCounts().live + engine.leakReport({}, ignoreLeakLine);
-}
-
-fn ignoreLeakLine(_: void, _: runtime.heap.LeakLine) void {}
-
+/// Both builds of one input, dumped and compared. What each path leaves behind is held at
+/// the Browser's end, path by path (`onePathFuzz`), where the leak check is exact: a count
+/// of live blocks between two parses also counts what a parse frees later, in slices from
+/// the event loop, and the caches it filled.
 fn compare(allocator: Allocator, document: *runtime.Instance, case: Case, tally: *Tally) !void {
     tally.inputs += 1;
-    // Each build's Instances left alive after it: the site's must be no more than the
-    // conversion's. (A parse can leave some to the Browser's end - a parsed document's template
-    // contents owner document - which both paths then leave alike.)
-    const start = liveInstances(document);
     const old = try build(allocator, document, case, true);
     defer allocator.free(old);
-    const middle = liveInstances(document);
     const new = try build(allocator, document, case, false);
     defer allocator.free(new);
-    const end = liveInstances(document);
-    const kept_old = middle -| start;
-    const kept_new = end -| middle;
-    if (kept_old != 0 and kept_old == kept_new) tally.both_keep += 1;
-    if (kept_new > kept_old) {
-        tally.leaking += 1;
-        if (tally.leaking <= 3) std.log.err("input \"{f}\" (context {s}): the construction site's build kept {d} Instances alive, the conversion's {d}", .{ std.zig.fmtString(case.data), case.context orelse "(document)", kept_new, kept_old });
-    }
     if (std.mem.eql(u8, old, new)) return;
     tally.differing += 1;
     if (tally.differing <= 3) std.log.err("input \"{f}\" (context {s}): the construction site's DOM differs from the conversion's\n--- conversion\n{s}--- site\n{s}", .{ std.zig.fmtString(case.data), case.context orelse "(document)", old, new });
@@ -222,14 +215,13 @@ fn html5libCases(allocator: Allocator, document: *runtime.Instance, tally: *Tall
 
 fn differentialHtml5lib() !void {
     const browser = try openPage();
-    defer browser.deinit();
+    defer closePage(browser);
     const document = browser.current_context.?.document_instance orelse return error.NoDocument;
     var tally: Tally = .{};
     try html5libCases(testing.allocator, document, &tally);
     if (tally.differing > 0) std.log.err("{d} of {d} html5lib inputs differ", .{ tally.differing, tally.inputs });
     try testing.expect(tally.inputs > 1500);
     try testing.expectEqual(@as(usize, 0), tally.differing);
-    try testing.expectEqual(@as(usize, 0), tally.leaking);
 }
 
 test "parse2: the construction site builds the conversion's DOM for every html5lib input, document and fragment cases" {
@@ -238,7 +230,7 @@ test "parse2: the construction site builds the conversion's DOM for every html5l
 
 fn differentialFuzz() !void {
     const browser = try openPage();
-    defer browser.deinit();
+    defer closePage(browser);
     const document = browser.current_context.?.document_instance orelse return error.NoDocument;
     var tally: Tally = .{};
     var prng = std.Random.DefaultPrng.init(0x5eed_0b03);
@@ -254,7 +246,6 @@ fn differentialFuzz() !void {
     }
     if (tally.differing > 0) std.log.err("{d} of {d} random inputs differ", .{ tally.differing, tally.inputs });
     try testing.expectEqual(@as(usize, 0), tally.differing);
-    try testing.expectEqual(@as(usize, 0), tally.leaking);
 }
 
 const fuzz_pieces = [_][]const u8{
@@ -274,25 +265,18 @@ test "parse2: the construction site builds the conversion's DOM for 3,000 random
 /// end is that path's.
 fn onePathFuzz(comptime use_conversion: bool) !void {
     const browser = try openPage();
-    defer browser.deinit();
+    defer closePage(browser);
     const document = browser.current_context.?.document_instance orelse return error.NoDocument;
     var prng = std.Random.DefaultPrng.init(0x5eed_0b03);
     const random = prng.random();
     var input: std.ArrayList(u8) = .empty;
     defer input.deinit(testing.allocator);
-    var kept: usize = 0;
     for (0..3000) |_| {
         input.clearRetainingCapacity();
         for (0..random.intRangeAtMost(usize, 1, 16)) |_| try input.appendSlice(testing.allocator, fuzz_pieces[random.intRangeLessThan(usize, 0, fuzz_pieces.len)]);
         const context = fuzz_contexts[random.intRangeLessThan(usize, 0, fuzz_contexts.len)];
-        const before = liveInstances(document);
         const dump = try build(testing.allocator, document, .{ .data = input.items, .context = context }, use_conversion);
         testing.allocator.free(dump);
-        const after = liveInstances(document);
-        if (after > before) {
-            kept += 1;
-            if (kept <= 3) std.log.warn("{s}: input \"{f}\" (context {s}) kept {d} blocks", .{ if (use_conversion) "conversion" else "site", std.zig.fmtString(input.items), context orelse "(document)", after - before });
-        }
     }
 }
 
