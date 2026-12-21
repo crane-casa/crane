@@ -61,16 +61,33 @@ pub const ImplError = error{
 };
 
 /// The element's own state: its style block (src/html/style_block.zig),
-/// which an SVG style element has too.
-pub const InternalState = style_block.StyleBlock;
+/// which an SVG style element has too, and this kind's DOM steps.
+pub const InternalState = struct {
+    block: style_block.StyleBlock = .{},
+
+    /// Its HTML element insertion, removing and children changed steps, this
+    /// kind's own (dom.node_steps; lane ins653, [ruling ins653-8]): the block
+    /// is shared with the SVG style element, so the steps are declared here,
+    /// on the state only this kind has.
+    pub const node_steps: dom_module.node_steps.Steps = .{
+        .insertion = &insertionSteps,
+        .removing = &removingSteps,
+        .children_changed = &childrenChangedSteps,
+    };
+
+    pub fn deinit(self: *InternalState) void {
+        self.block.deinit();
+    }
+};
 
 /// In this interface's own State, by value (runtime.OwnState): no block of
 /// its own to leave behind, and the final sweep releases its sheet record
 /// for an element no deinit reached (`sweepRemaining`, GH #411).
 const Own = runtime.OwnState(State, InternalState);
 
-fn getInternal(instance: *runtime.Instance) ?*InternalState {
-    return Own.get(instance);
+fn getInternal(instance: *runtime.Instance) ?*style_block.StyleBlock {
+    const own = Own.get(instance) orelse return null;
+    return &own.block;
 }
 
 /// `dom.teardown_sweeps`: the sheet record of every style element of
@@ -78,8 +95,6 @@ fn getInternal(instance: *runtime.Instance) ?*InternalState {
 fn sweepRemaining(scope: *runtime.BrowserScope) void {
     Own.deinitAllAndClear(scope);
 }
-/// This element's kind, for the filter of its generic DOM steps (lane ins653).
-const own_kind = [_]dom_module.node_steps.Kind{dom_module.node_steps.Kind.of(State)};
 
 /// The hooks this type owns (src/dom), installed once, at process start,
 /// by crane.Process through the generated interface (docs/instances.md).
@@ -90,14 +105,6 @@ pub fn installHooks() void {
     dom_module.attribute_change_steps.install("style", &attributeChangeSteps);
     // The CSS style sheet the element owns, which the style engine applies.
     dom_module.style.hooks.install(.{ .style_sheet_of = &sheetOf });
-    // Its HTML element insertion, removing and children changed steps: GENERIC steps filtered to
-    // its own kind (dom.node_steps; lane ins653), because its InternalState is the StyleBlock it
-    // shares with the other style element, where no one kind's steps can be declared. Before the
-    // kind steps: HTML runs an element's own steps first (insertion step 1, removing step 3).
-    const kinds = &own_kind;
-    dom_module.node_steps.registerInsertion(.{ .run = &insertionSteps, .filter = .{ .elements = true, .connected = true, .kinds = kinds }, .phase = .before_kind });
-    dom_module.node_steps.registerRemoving(.{ .run = &removingSteps, .filter = .{ .elements = true, .kinds = kinds }, .phase = .before_kind });
-    dom_module.node_steps.registerChildrenChanged(.{ .run = &childrenChangedSteps, .filter = .{ .elements = true, .kinds = kinds }, .phase = .before_kind });
     dom_module.teardown_sweeps.install(.element_types, &sweepRemaining);
 }
 
@@ -119,7 +126,7 @@ pub fn init(
 
 /// Deinitialize instance: its style sheets' loads end with it.
 pub fn deinit(instance: *runtime.Instance) void {
-    if (Own.get(instance)) |internal| {
+    if (getInternal(instance)) |internal| {
         style_sheet_loading.elementGone(instance);
         style_block.removeSheet(instance, internal);
     }
