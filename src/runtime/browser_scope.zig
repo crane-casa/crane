@@ -197,6 +197,10 @@ pub const BrowserScope = struct {
     /// supplement's own steps beyond its `init`.
     mutex: std.Io.Mutex = .init,
     supplements: std.ArrayListUnmanaged(Supplement) = .empty,
+    /// The lookups `of` and `existing` made under `mutex` with a search of
+    /// `supplements`, counted under it: what a test reads to see that a
+    /// slotted supplement's read takes neither (GitHub #598).
+    locked_lookups: u64 = 0,
     /// The side tables made so far, by `Table`: published with a release
     /// store once made, so `table` reads one without the lock.
     tables: [table_count]std.atomic.Value(?*anyopaque) = @splat(.init(null)),
@@ -301,6 +305,17 @@ pub const BrowserScope = struct {
         event_timings,
     };
     const table_count = @typeInfo(Table).@"enum".field_names.len;
+
+    /// The supplements read on every style and geometry read, one slot each
+    /// (GitHub #598): a supplement type that declares `pub const scope_slot:
+    /// BrowserScope.Slot = .<tag>;` is found by `existing` with one acquire
+    /// load - no lock, no search - and stays a supplement in every other
+    /// respect: made on first use by `of`, ended with the scope in the order
+    /// it was made.
+    pub const Slot = enum(u8) {
+        /// html.platform_state.PlatformState: the Browser's platform.
+        platform_state,
+    };
 
     const Supplement = struct {
         /// `@typeName` of the supplement's type: its key.
@@ -780,6 +795,7 @@ pub const BrowserScope = struct {
         const key = @typeName(T);
         std.Io.Threaded.mutexLockUncancelable(&self.mutex);
         defer std.Io.Threaded.mutexUnlock(&self.mutex);
+        self.locked_lookups += 1;
         if (find(self, key)) |ptr| return @ptrCast(@alignCast(ptr));
         try self.supplements.ensureUnusedCapacity(self.host_allocator, 1);
         const allocator = self.allocator;
@@ -795,6 +811,7 @@ pub const BrowserScope = struct {
         if (comptime ownedByProfile(T)) if (self.profile) |profile| return profile.existing(T);
         std.Io.Threaded.mutexLockUncancelable(&self.mutex);
         defer std.Io.Threaded.mutexUnlock(&self.mutex);
+        self.locked_lookups += 1;
         const ptr = find(self, @typeName(T)) orelse return null;
         return @ptrCast(@alignCast(ptr));
     }
