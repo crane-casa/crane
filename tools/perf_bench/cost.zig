@@ -811,6 +811,13 @@ pub fn verdictOf(r: Reading, collected: ?Reading, bar: f64) Verdict {
     return .over;
 }
 
+/// Whether the tip's median launch sits on a level the base reached (lane
+/// train2): a stub for the red - the rule is not in yet.
+pub fn tipMedianShared(l: Joint.Levels) bool {
+    _ = l;
+    return true;
+}
+
 /// The default pass's rule for a time or instruction reading `r`
 /// ([ruling tools2-6]). Where both sides' launches form two levels and the
 /// sides share one, level against level: OVER when a level both sides
@@ -2901,7 +2908,7 @@ fn tableLine(text: []const u8, workload: []const u8) []const u8 {
     return table[at .. at + std.mem.indexOfScalar(u8, table[at..], '\n').?];
 }
 
-test "time and instructions level against level ([ruling tools2-6]): chat3's smalls3 pair, blob.slice high in 4 tip launches of 7 and no base launch - the level both sides reached reads within the bar, so the row is cleared, not '!'" {
+test "time and instructions level against level ([ruling tools2-6], superseded on this point by [ruling train2-3]): chat3's smalls3 pair, blob.slice high in 4 tip launches of 7 and no base launch - the tip's median launch is on a level no base launch reached, so the row is OVER, never cleared by the level its 3 low launches share" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const a = arena_state.allocator();
@@ -2915,17 +2922,22 @@ test "time and instructions level against level ([ruling tools2-6]): chat3's sma
     const summary = try write(&out.writer, a, &pass, null, .{});
     const text = out.written();
     // The medians read 1.082; the launches overlap, so the plain rule never
-    // put it over - but the table marked it '!' by chance.
-    try testing.expect(std.mem.indexOf(u8, tableLine(text, "blob.slice"), " 1.082c ") != null);
+    // put it over. [ruling tools2-6] cleared it level against level: the low
+    // level both sides reached reads 1.000. [ruling train2-3] (the user,
+    // 2026-12-21 4:25 AM ET: a lucky launch never clears a row): the tip's
+    // median launch is on the high level, which no base launch reached - the
+    // tip mostly runs where the base never did. OVER.
+    try testing.expect(std.mem.indexOf(u8, tableLine(text, "blob.slice"), " 1.082! ") != null);
     try testing.expect(std.mem.endsWith(u8, tableLine(text, "blob.slice"), " L"));
-    try testing.expect(std.mem.indexOf(u8, text, "TIME AND INSTRUCTIONS ABOVE THE BAR, CLEARED BY (a) LEVEL AGAINST LEVEL") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "CLEARED BY (a) LEVEL AGAINST LEVEL\n  none\n") != null);
     try testing.expect(std.mem.indexOf(u8, text, "  blob.slice  instructions: 1.082 (tip 2979.6 M | base 2753.0 M)") != null);
     try testing.expect(std.mem.indexOf(u8, text, " M; tip 3 low / 4 high, base 7 low / 0 high; level against level: low 1.000;") != null);
-    try testing.expect(std.mem.indexOf(u8, text, "VERDICT: CLEARED (a) - both sides reached a common level, and each level they share reads within the bar") != null);
-    try testing.expect(!summary.failed());
+    try testing.expect(std.mem.indexOf(u8, text, "      OVER - NOT CLEARED BY (a): the tip's median launch is on the high level (4 of its 7 launches), which no base launch reached") != null);
+    try testing.expectEqual(@as(usize, 1), summary.instructions_over);
+    try testing.expect(summary.failed());
 }
 
-test "time and instructions level against level: the tip's low launches a hair above every base launch - over by the plain rule (the sides apart), cleared level against level" {
+test "time and instructions level against level: the tip's low launches a hair above every base launch, its median launch on a level no base launch reached - over by the plain rule (the sides apart), and no longer cleared level against level ([ruling train2-3])" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const a = arena_state.allocator();
@@ -2936,10 +2948,60 @@ test "time and instructions level against level: the tip's low launches a hair a
     var out: Io.Writer.Allocating = .init(a);
     const summary = try write(&out.writer, a, &pass, null, .{});
     const text = out.written();
-    try testing.expectEqual(@as(usize, 0), summary.instructions_over);
-    try testing.expect(std.mem.indexOf(u8, tableLine(text, "blob.slice"), " 1.133c*") != null);
-    try testing.expect(std.mem.indexOf(u8, text, "TIME AND INSTRUCTIONS OVER THE BAR (default pass; over = above the bar with the two sides' launches apart") != null);
-    try testing.expect(std.mem.endsWith(u8, text, "VERDICT: within the bar on time and instructions; MEMORY NOT JUDGED (no memory pass)\n"));
+    try testing.expectEqual(@as(usize, 1), summary.instructions_over);
+    try testing.expect(std.mem.indexOf(u8, tableLine(text, "blob.slice"), " 1.133!*") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "OVER - NOT CLEARED BY (a): the tip's median launch is on the high level (4 of its 7 launches)") != null);
+    try testing.expect(summary.failed());
+}
+
+test "train2: rule (a) clears a time or instruction row only when the tip's median launch sits on a level the base reached - lane sel667's round 1, one low tip launch of 7, is OVER, not cleared ([ruling train2-3])" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const ms: [7]f64 = @splat(10);
+    // wpt-results/lanes/sel667/superseded/round-7bb77b2ed/cost-linux-window-
+    // 7bb77b2ed.log, the printed launches (M) - round 1's window cleared both
+    // by (a), its one low tip launch making the low level shared.
+    const Row7 = struct { workload: []const u8, tip: [7]f64, base: [7]f64, line: []const u8 };
+    const rows = [_]Row7{
+        .{ .workload = "style.geometry-read-atomic-insert", .tip = .{ 19.9, 132.4, 133.0, 136.4, 137.9, 139.0, 139.9 }, .base = .{ 20.9, 20.9, 20.9, 20.9, 20.9, 20.9, 30.1 }, .line = "  style.geometry-read-atomic-insert  instructions: 6.526 (tip 136.4 M | base 20.9 M)" },
+        .{ .workload = "parser.dom-parser", .tip = .{ 3738.9, 4529.9, 4536.6, 4537.4, 4538.6, 4540.5, 4540.8 }, .base = .{ 3717.4, 3735.9, 3739.7, 3740.5, 3740.7, 3741.1, 3746.9 }, .line = "  parser.dom-parser  instructions: 1.213 (tip 4537.4 M | base 3740.5 M)" },
+    };
+    for (rows) |r7| {
+        const pass = try levelPass(a, r7.workload, &r7.tip, &r7.base, &ms, &ms);
+        const row = pass.row(r7.workload).?;
+        const r = (try reading(a, row, .instructions)).?;
+        const l = r.levels.?;
+        try testing.expect(l.shared());
+        try testing.expect(!tipMedianShared(l));
+        try testing.expectEqual(Verdict.over, speedVerdictOf(r, default_bar));
+        var out: Io.Writer.Allocating = .init(a);
+        const summary = try write(&out.writer, a, &pass, null, .{ .judge_time = false });
+        const text = out.written();
+        try testing.expect(std.mem.indexOf(u8, text, r7.line) != null);
+        try testing.expect(std.mem.indexOf(u8, text, "tip 1 low / 6 high, base 7 low / 0 high") != null);
+        try testing.expect(std.mem.indexOf(u8, text, "      OVER - NOT CLEARED BY (a): the tip's median launch is on the high level (6 of its 7 launches), which no base launch reached") != null);
+        try testing.expect(std.mem.indexOf(u8, text, "CLEARED BY (a) LEVEL AGAINST LEVEL\n  none\n") != null);
+        try testing.expect(summary.failed());
+    }
+
+    // The base reached the tip's median level too: still cleared, the
+    // medians only changed level.
+    const tip = [_]f64{ 2760, 2761, 2762, 3120, 3121, 3122, 3123 };
+    const base = [_]f64{ 2750, 2751, 2752, 2753, 2754, 3110, 3111 };
+    const pass = try levelPass(a, "blob.slice", &tip, &base, &ms, &ms);
+    const r = (try reading(a, pass.row("blob.slice").?, .instructions)).?;
+    try testing.expect(tipMedianShared(r.levels.?));
+    try testing.expectEqual(Verdict.cleared_by_levels, speedVerdictOf(r, default_bar));
+
+    // An even count split evenly: the median lies between the levels, and
+    // the base must have reached both.
+    const even: Joint.Levels = .{ .low = 1, .high = 2, .tip_low = 4, .tip_high = 4, .base_low = 8, .base_high = 0, .share_chance = 0.01 };
+    try testing.expect(!tipMedianShared(even));
+    var even2 = even;
+    even2.base_low = 6;
+    even2.base_high = 2;
+    try testing.expect(tipMedianShared(even2));
 }
 
 test "time and instructions level against level: a real 5% regression on both levels is over, never cleared - and where it widens the groups past the levels' test, the plain rule reads it as before" {
