@@ -193,8 +193,9 @@ pub const WindowRealms = std.AutoHashMapUnmanaged(Context, *WindowRealmState);
 /// The Window realms of the agent whose isolate this is; null for an isolate
 /// createAgent did not make, which can make no Window realm.
 fn realmsOfAgent(isolate: *ffi.Isolate) ?*WindowRealms {
-    const record = protocol_agents.recordOf(isolate) orelse return null;
-    return &record.window_realms;
+    // Lock-free on the agent's thread (protocol_agents.windowRealmsOf): every
+    // callback call asks twice (lane evt657, GitHub #665).
+    return protocol_agents.windowRealmsOf(isolate);
 }
 
 /// The Window realms of `realm`'s agent.
