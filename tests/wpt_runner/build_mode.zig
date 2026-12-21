@@ -59,8 +59,10 @@ pub const RunnerModes = struct {
     /// the sanitizer they compile with - needs its own: under
     /// `-Doptimize=ReleaseSafe` the bug-finding runner's are ReleaseSafe like
     /// the shared graph's, but `.full`, not the shared graph's `.trap`.
+    /// A build of the kit as shipped (`kit_as_shipped`) always has its own:
+    /// the shared graph's never are, whatever its mode.
     pub fn ownCLibraries(self: RunnerModes, optimize: Mode) bool {
-        return self.c_libraries != optimize or
+        return self.kit_as_shipped or self.c_libraries != optimize or
             effectiveSanitizeC(self.sanitize_c, self.c_libraries) != effectiveSanitizeC(null, optimize);
     }
 
@@ -242,6 +244,7 @@ pub fn releaseRunner(release: Release) RunnerModes {
             .fast => .off,
         },
         .allocator = .production,
+        .kit_as_shipped = true,
     };
 }
 

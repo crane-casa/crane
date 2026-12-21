@@ -103,13 +103,15 @@ pub fn cImport(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarget
     return translate.createModule();
 }
 
-/// The C sanitizer a kit library keeps in every mode, whatever the modes of
-/// the build that links it say - what the root build's checkLinkedC holds it
-/// to: libcurl's own sources' (curl_build.zig `libcurl_sanitize_c`, which says
-/// why). Null for every other library, which takes its build's.
+/// The C sanitizer a kit library keeps whatever the modes of the build that
+/// links it say - what the root build's checkLinkedC holds it to: libcurl's
+/// own sources', in every mode (curl_build.zig `libcurl_sanitize_c`, which
+/// says why), and zlib's in a build of the kit as shipped (`as_shipped`:
+/// the release builds; curl_build.zig `shipped_zlib_sanitize_c`, which says
+/// why). Null for every other library and build, which takes its build's.
 pub fn expectedSanitizer(library: []const u8, as_shipped: bool) ?std.zig.SanitizeC {
-    _ = as_shipped;
     if (std.mem.eql(u8, library, "curl")) return curl.libcurl_sanitize_c;
+    if (as_shipped and std.mem.eql(u8, library, "z")) return curl.shipped_zlib_sanitize_c;
     return null;
 }
 
@@ -185,7 +187,7 @@ pub fn libraries(b: *std.Build, target: std.Build.ResolvedTarget, mode: std.buil
         if (std.mem.eql(u8, name, "brotli")) break false;
     } else true;
     const boringssl_libraries: ?boringssl.Libraries = if (request.options.system_library) null else boringssl.build(b, target, mode, sanitize_c, request.cxx, prepare);
-    const static_libcurl: ?curl.StaticLibcurl = if (boringssl_libraries) |tls| curl.buildStaticLibcurl(b, target, mode, request.options.http2, sanitize_c, if (brotli_enabled) brotli_libraries else null, tls, prepare) else null;
+    const static_libcurl: ?curl.StaticLibcurl = if (boringssl_libraries) |tls| curl.buildStaticLibcurl(b, target, mode, request.options.http2, sanitize_c, request.as_shipped, if (brotli_enabled) brotli_libraries else null, tls, prepare) else null;
     const sqlite_library = sqlite.buildSqlite(b, target, mode, sanitize_c, prepare);
     return .{ .brotli = brotli_libraries, .image_codecs = codecs, .static_libcurl = static_libcurl, .sqlite = sqlite_library, .boringssl = boringssl_libraries };
 }
