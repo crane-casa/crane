@@ -622,6 +622,14 @@ fn fastFragment(allocator: Allocator, ctx: runtime.Context, html: []const u8, co
     if (!(if (names.namespace) |ns| std.mem.eql(u8, ns, "http://www.w3.org/1999/xhtml") else false)) return null;
     if (names.prefix != null) return null;
     if (!fast.allowedContext(html_core.parser.tag_name_intern.tagId(names.local_name))) return null;
+    // No markup: the fragment the fast parser's empty list builds, with nothing to validate
+    // (in a context the fast path takes, the full parser makes no node from it either).
+    if (html.len == 0) {
+        const empty = interfaces.DocumentFragment.init(allocator, ctx) catch return error.OutOfMemory;
+        errdefer dom.node_creation.destroyUninserted(empty);
+        node_document.set(empty, document) catch return error.InvalidStateError;
+        return empty;
+    }
     // The parser's lists and the node list below from scratch on this stack first (lane
     // parse2 B2, fast_fragment.scratch_bytes): a small fragment allocates nothing for them.
     var scratch: [fast.scratch_bytes]u8 align(16) = undefined;
