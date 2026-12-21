@@ -52,10 +52,17 @@ fn isDocument(node: *Instance) bool {
     return node_type == interfaces.Node.get_DOCUMENT_NODE();
 }
 
-/// `node`'s node document (a Document is its own).
+/// `node`'s node document (a Document is its own), read from the node's own
+/// document word (lane ins653 D7): the nodeType and ownerDocument getters
+/// through the generated interface cost about 150 instructions a removal from
+/// a connected parent. A document freed under the node reads as none, as the
+/// getter's InvalidStateError did through `catch null`.
 fn nodeDocument(node: *Instance) ?*Instance {
-    if (isDocument(node)) return node;
-    return interfaces.Node.get_ownerDocument(node) catch null;
+    const base = dom.instance_bridge.getNodeBase(node) orelse return null;
+    if (base.node_type == dom.NodeBase.DOCUMENT_NODE) return node;
+    const document = base.documentInstance() orelse return null;
+    if (!base.documentIsLive()) return null;
+    return document;
 }
 
 fn windowOf(document: *Instance) ?*Instance {

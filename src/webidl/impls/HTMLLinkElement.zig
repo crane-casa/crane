@@ -744,7 +744,12 @@ fn htmlInsertionSteps(node: *NodeBase) bool {
     if (node.node_type != 1 or !node.is_connected) return false;
     const ptr = instance_bridge.getInstance(node) orelse return false;
     const element: *runtime.Instance = @ptrCast(@alignCast(ptr));
-    const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return false;
+    // Every connected element passes here: its node document from its own
+    // word, not the ownerDocument getter through the generated interface
+    // (about 150 instructions an insertion; lane ins653 D7). A document freed
+    // under the element reads as none, as the getter's error did.
+    const document = node.documentInstance() orelse return false;
+    if (!node.documentIsLive()) return false;
     if (!dom_module.document_rendering.hasExpectLinks(document)) return false;
     if (!dom_module.document_rendering.canBeIndicated(element)) return false;
     if (dom_module.document_rendering.onParserStack(document, element)) return false;
