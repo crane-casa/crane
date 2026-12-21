@@ -236,12 +236,15 @@ pub const Parser = struct {
                     while (end < input.len and isWhitespace(input[end])) end += 1;
                     if (end >= input.len or input[end] != '>') return false;
                     if (depth == 0) return false;
-                    const tag = self.lookup(input[at + 2 .. name_end]) orelse return false;
+                    // The name compared with the current node's, ASCII case-insensitively (the
+                    // tag name state lowercases), with no lookup: it must be that name.
+                    const raw = input[at + 2 .. name_end];
                     // "In table body", a "table" end tag: the open section (an implied tbody
                     // included) is popped first.
-                    if (tag == table_tag and stack[depth - 1].spec.model == .section) depth -= 1;
+                    if (stack[depth - 1].spec.model == .section and std.ascii.eqlIgnoreCase(raw, "table")) depth -= 1;
                     if (depth == 0) return false;
-                    if (tag != stack[depth - 1].tag) return false;
+                    const tag = stack[depth - 1].tag;
+                    if (!std.ascii.eqlIgnoreCase(raw, tag_name_intern.tree_tag_names[tag])) return false;
                     if (tag == a_tag) open_a -= 1;
                     depth -= 1;
                     at = end + 1;
@@ -381,20 +384,20 @@ pub const Parser = struct {
                 const raw_start = at;
                 var decoded = false;
                 while (true) {
+                    // The value's plain bytes up to the next one to read, sixteen a step.
+                    const run_end = quotedValueEnd(input, at, quote);
+                    if (decoded) self.bytes.appendSliceAssumeCapacity(input[at..run_end]);
+                    at = run_end;
                     if (at >= input.len) return null;
                     const c = input[at];
                     if (c == quote) break;
                     if (c == 0 or c == '\r') return null;
-                    if (c == '&') {
-                        if (!decoded) {
-                            self.bytes.appendSliceAssumeCapacity(input[raw_start..at]);
-                            decoded = true;
-                        }
-                        at = self.characterReference(input, at) orelse return null;
-                        continue;
+                    // "&".
+                    if (!decoded) {
+                        self.bytes.appendSliceAssumeCapacity(input[raw_start..at]);
+                        decoded = true;
                     }
-                    if (decoded) self.bytes.appendAssumeCapacity(c);
-                    at += 1;
+                    at = self.characterReference(input, at) orelse return null;
                 }
                 value = if (decoded) self.bytes.items[value_start..] else input[raw_start..at];
                 at += 1;
@@ -506,6 +509,25 @@ fn plainTextEnd(input: []const u8, start: usize) usize {
         '<', '&', 0, '\r' => return at,
         else => {},
     };
+    return at;
+}
+
+/// The first index at or after `start` whose byte ends a quoted value's plain run: the quote,
+/// "&", NUL or CR (or the input's end), sixteen bytes a step.
+fn quotedValueEnd(input: []const u8, start: usize, quote: u8) usize {
+    const V = @Vector(16, u8);
+    var at = start;
+    while (at + 16 <= input.len) : (at += 16) {
+        const block: V = input[at..][0..16].*;
+        const stops = (block == @as(V, @splat(quote))) | (block == @as(V, @splat('&'))) |
+            (block == @as(V, @splat(0))) | (block == @as(V, @splat('\r')));
+        const mask: u16 = @bitCast(stops);
+        if (mask != 0) return at + @ctz(mask);
+    }
+    while (at < input.len) : (at += 1) {
+        const c = input[at];
+        if (c == quote or c == '&' or c == 0 or c == '\r') return at;
+    }
     return at;
 }
 
