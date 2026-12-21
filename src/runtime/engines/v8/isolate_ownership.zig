@@ -134,6 +134,20 @@ pub const mode: Mode = switch (builtin.mode) {
     .ReleaseFast, .ReleaseSmall => .off,
 };
 
+/// Whether every check is counted (`check_count`), in a build of `optimize`:
+/// Debug only - the bug-finding run (Crane's modules in Debug) and the tests,
+/// whose "0 violations" needs its denominator. A release build compares and
+/// reports as before, and counts the violations it finds, but not each check:
+/// that count was a locked add on one process-wide cache line at every wrap -
+/// every `list[i]` and every getter returning a node - which several
+/// Browsers' threads wrote at once (lane lean1, GitHub #617).
+pub fn countsChecksIn(optimize: std.builtin.OptimizeMode) bool {
+    return optimize == .debug;
+}
+
+/// `countsChecksIn` for this build.
+pub const counts_checks = countsChecksIn(builtin.mode);
+
 /// How many violations have been seen, so a run can be summarised rather than
 /// read line by line. Atomic: every agent's thread counts, and a violation
 /// means threads are being mixed - the moment a plain count loses updates.
@@ -176,6 +190,13 @@ pub fn countCheck(violated: bool) void {
     if (violated) _ = violation_count.fetchAdd(1, .monotonic);
 }
 
+/// One violation found by a check that is not counted (`counts_checks`
+/// false: a release build). The atomic is written only here, on the path
+/// that means threads are being mixed.
+pub fn countViolation() void {
+    _ = violation_count.fetchAdd(1, .monotonic);
+}
+
 /// Take back `checks` checks and `violations` violations a test counted with
 /// countCheck: the counters are the process's, and a test gives back what it
 /// took (docs/lessons/testing-a-test-may-assume-only-what-the-process-start-makes.md).
@@ -192,7 +213,11 @@ pub inline fn assertOwned(isolate: *ffi.Isolate, comptime site: []const u8) void
     if (comptime mode == .off) return;
 
     const current = ffi.v8_Isolate_GetCurrent();
-    countCheck(current != isolate);
+    if (comptime counts_checks) {
+        countCheck(current != isolate);
+    } else if (current != isolate) {
+        countViolation();
+    }
     if (current == isolate) return;
 
     if (comptime mode == .panic) {
