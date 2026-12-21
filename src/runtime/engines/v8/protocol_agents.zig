@@ -276,6 +276,11 @@ pub const AgentRecord = struct {
     /// forgetAgent took it off. Debug builds only (a test pins that a
     /// listener call takes none); atomic, as any thread may count one.
     locked_record_answers: std.atomic.Value(u64) = .init(0),
+    /// The private keys of the traced slots the agent's script read
+    /// (protocol_tracing.TracedKeys; lane evt657, GitHub #657): one per slot
+    /// kind, made on the agent's thread by a slot's first direct read,
+    /// released by forgetAgent with the isolate entered.
+    traced_keys: @import("protocol_tracing.zig").TracedKeys = .{},
     /// How many of the agent's realms have a stale cached `document`
     /// (WrapperCache.document_cache_stale, lane docfast1): above 0, an entry
     /// into any realm of the agent points them again (realm_entry.enter).
@@ -660,6 +665,35 @@ pub fn callbackRecordOf(isolate: *ffi.Isolate) ?*AgentRecord {
     return fastRecordOf(isolate) orelse recordOf(isolate);
 }
 
+/// The record of the agent whose isolate this is, for the accessors of its
+/// state that answer through the agent's end (`realmsOf`,
+/// `preparedScriptsOf`, `deferredTeardownOf` and the rest): `fastRecordOf`
+/// on the thread that has the isolate entered, the registry under its lock
+/// anywhere else - ending or not, as each accessor answered before (it is
+/// the accessor's to decide what an ending agent answers).
+///
+/// The same answer either way, by the order of the record's two homes: the
+/// registry has it from before createAgent puts it on the isolate's storage
+/// until after forgetAgent takes it off (removeAgent), so whenever the
+/// storage answers, the registry would have answered the same record. Every
+/// listener call asked these four to six times, each a lock and a hash
+/// lookup: about 650 of its 8,300 instructions (lane evt657, GitHub #657,
+/// #665; linux-2, main 081f928ea). Blink, WebKit and Gecko reach their
+/// per-isolate state through a field (V8PerIsolateData from
+/// Isolate::GetData, JSVMClientData, CycleCollectedJSContext::Get), never a
+/// lock per call.
+fn ownRecordOf(isolate: *ffi.Isolate) ?*AgentRecord {
+    if (fastRecordOf(isolate)) |record| {
+        if (comptime @import("builtin").mode == .debug) record.read_path_counts.record_fast_answers += 1;
+        return record;
+    }
+    std.Io.Threaded.mutexLockUncancelable(&agents_lock);
+    defer std.Io.Threaded.mutexUnlock(&agents_lock);
+    const record = agents.get(isolate) orelse return null;
+    if (comptime @import("builtin").mode == .debug) _ = record.locked_record_answers.fetchAdd(1, .monotonic);
+    return record;
+}
+
 /// The record with no lock, for the thread that has `isolate` entered: the
 /// one createAgent put on the isolate's own storage
 /// (isolate_templates.IsolateTemplates.agent_record). A thread with the
@@ -724,9 +758,7 @@ fn noAgentAllocator(isolate: *ffi.Isolate) noreturn {
 /// through its end too; null for an isolate createAgent did not make. Called
 /// on the agent's own thread only.
 pub fn endingWindowRealmsOf(isolate: *ffi.Isolate) ?*?*const protocol_realms.EndingRealm {
-    std.Io.Threaded.mutexLockUncancelable(&agents_lock);
-    defer std.Io.Threaded.mutexUnlock(&agents_lock);
-    const record = agents.get(isolate) orelse return null;
+    const record = ownRecordOf(isolate) orelse return null;
     return &record.ending_window_realms;
 }
 
@@ -735,9 +767,7 @@ pub fn endingWindowRealmsOf(isolate: *ffi.Isolate) ?*?*const protocol_realms.End
 /// its end too; null for an isolate createAgent did not make. Called on the
 /// agent's own thread only.
 pub fn preparedScriptsOf(isolate: *ffi.Isolate) ?*u32 {
-    std.Io.Threaded.mutexLockUncancelable(&agents_lock);
-    defer std.Io.Threaded.mutexUnlock(&agents_lock);
-    const record = agents.get(isolate) orelse return null;
+    const record = ownRecordOf(isolate) orelse return null;
     return &record.prepared_scripts;
 }
 
@@ -746,9 +776,7 @@ pub fn preparedScriptsOf(isolate: *ffi.Isolate) ?*u32 {
 /// end; null for an isolate createAgent did not make. Called on the agent's
 /// own thread only.
 pub fn modulesOf(isolate: *ffi.Isolate) ?*protocol_modules.Records {
-    std.Io.Threaded.mutexLockUncancelable(&agents_lock);
-    defer std.Io.Threaded.mutexUnlock(&agents_lock);
-    const record = agents.get(isolate) orelse return null;
+    const record = ownRecordOf(isolate) orelse return null;
     return &record.modules;
 }
 
@@ -756,9 +784,7 @@ pub fn modulesOf(isolate: *ffi.Isolate) ?*protocol_modules.Records {
 /// (worker_realm.Records), until the agent's record goes; null for an isolate
 /// createAgent did not make. Called on the agent's own thread only.
 pub fn workerRealmsOf(isolate: *ffi.Isolate) ?*worker_realm.Records {
-    std.Io.Threaded.mutexLockUncancelable(&agents_lock);
-    defer std.Io.Threaded.mutexUnlock(&agents_lock);
-    const record = agents.get(isolate) orelse return null;
+    const record = ownRecordOf(isolate) orelse return null;
     return &record.worker_realms;
 }
 
@@ -767,9 +793,7 @@ pub fn workerRealmsOf(isolate: *ffi.Isolate) ?*worker_realm.Records {
 /// while its realms' caches end; null for an isolate createAgent did not
 /// make. Called on the agent's own thread only.
 pub fn cachesOf(isolate: *ffi.Isolate) ?*@import("wrapper_cache.zig").Caches {
-    std.Io.Threaded.mutexLockUncancelable(&agents_lock);
-    defer std.Io.Threaded.mutexUnlock(&agents_lock);
-    const record = agents.get(isolate) orelse return null;
+    const record = ownRecordOf(isolate) orelse return null;
     return &record.caches;
 }
 
@@ -779,9 +803,7 @@ pub fn cachesOf(isolate: *ffi.Isolate) ?*@import("wrapper_cache.zig").Caches {
 /// agent's allocator unless a test chose another (context_manager.
 /// useAllocator). Called on the agent's own thread only.
 pub fn realmsOf(isolate: *ffi.Isolate) ?*context_manager.Realms {
-    std.Io.Threaded.mutexLockUncancelable(&agents_lock);
-    defer std.Io.Threaded.mutexUnlock(&agents_lock);
-    const record = agents.get(isolate) orelse return null;
+    const record = ownRecordOf(isolate) orelse return null;
     return &record.realms;
 }
 
@@ -790,9 +812,7 @@ pub fn realmsOf(isolate: *ffi.Isolate) ?*context_manager.Realms {
 /// `realmsOf`; null for an isolate createAgent did not make. Called on the
 /// agent's own thread only.
 pub fn worldsOf(isolate: *ffi.Isolate) ?*@import("protocol_worlds.zig").AgentWorlds {
-    std.Io.Threaded.mutexLockUncancelable(&agents_lock);
-    defer std.Io.Threaded.mutexUnlock(&agents_lock);
-    const record = agents.get(isolate) orelse return null;
+    const record = ownRecordOf(isolate) orelse return null;
     return &record.worlds;
 }
 
@@ -872,9 +892,7 @@ pub fn hostStateOf(agent: *Agent) ?*engine.HostState {
 /// not make, once its record went (removeAgent), and - a host's queue - once
 /// its agent's end began.
 pub fn deferredTeardownOf(isolate: *ffi.Isolate) ?*runtime.gc.DeferredTeardown {
-    std.Io.Threaded.mutexLockUncancelable(&agents_lock);
-    defer std.Io.Threaded.mutexUnlock(&agents_lock);
-    const record = agents.get(isolate) orelse return null;
+    const record = ownRecordOf(isolate) orelse return null;
     // A host's queue is not answered once the agent's end began: the host
     // drained it, and freed what was left of its DOM (a Browser's sweeps,
     // Browser.deinit), before ending the agent. The agent's OWN queue (a test
@@ -2286,6 +2304,10 @@ pub fn forgetAgent(agent: *Agent) void {
         defer entered.leave();
         invariant.assert(ffi.v8_Isolate_GetCurrent() == isolate, @src());
         if (isolate_templates.getTemplateStorage(isolate)) |storage| storage.agent_record = null;
+        // The traced slots' keys (protocol_tracing.TracedKeys): read only
+        // through the storage's record, which is gone now - released with the
+        // isolate still alive.
+        record.traced_keys.deinit(record.allocator);
     }
     // This isolate's tracker alone: the dispatcher is every agent's.
     if (record.hooks.promiseRejectionTracker != null) ffi.v8_Isolate_ClearProtocolPromiseRejectCallback(isolate);

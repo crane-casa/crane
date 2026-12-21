@@ -10497,6 +10497,24 @@ bool v8_Value_StrictEquals(Global<Value>* value1, Global<Value>* value2) {
     return v1->StrictEquals(v2);
 }
 
+/// Lane evt657 (GitHub #657): engine.sameValue's object arm - whether `a` and
+/// `b` hold the same object. Each is a Global<Value>* or a traced hold's cell,
+/// whose TracedReference sits where a Global's slot does (HoldCell, "the
+/// agent's hold slab"), so both are read through Global::Get. 1 the same
+/// object, 0 two different ones, -1 when either is empty or holds no object:
+/// a string, a number or a BigInt is the same value by its contents, which
+/// the caller's general path compares. Local's operator== compares what the
+/// two locals refer to (HandleHelper::EqualHandles): no allocation, no
+/// context, nothing of script.
+int v8_Value_SameObject(Isolate* isolate, Global<Value>* a, Global<Value>* b) {
+    if (!isolate || !a || !b || a->IsEmpty() || b->IsEmpty()) return -1;
+    HandleScope handle_scope(isolate);
+    Local<Value> x = a->Get(isolate);
+    Local<Value> y = b->Get(isolate);
+    if (!x->IsObject() || !y->IsObject()) return -1;
+    return x == y ? 1 : 0;
+}
+
 void v8_Value_Dispose(Global<Value>* value) {
     // Snapshot mode: trackHandle queued this handle for bulk cleanup (see
     // v8_ObjectTemplate_Dispose), so deleting it here too is a double free.
@@ -22157,6 +22175,64 @@ Global<Value>* v8_Object_GetPrivateRef(Global<Object>* holder, const char* key, 
     if (!object->HasPrivate(context, priv).FromMaybe(false)) return nullptr;
     Local<Value> value;
     if (!object->GetPrivate(context, priv).ToLocal(&value)) return nullptr;
+    return trackHandle(new Global<Value>(isolate, value));
+}
+
+/// Lane evt657 (GitHub #657): a private key for an agent's life, one per traced
+/// slot kind (protocol_tracing.TracedKeys): Private::ForApi of `name`, which V8
+/// answers the same Private for every call with the name, kept so a read pays
+/// neither the name's internalization nor the registry's lookup. A Global the
+/// agent's record owns, released by v8_PrivateKey_Dispose before its isolate
+/// goes. Snapshot mode, like every Global the wrapper hands out: tracked for
+/// the bulk cleanup.
+Global<Private>* v8_PrivateKey_New(Isolate* isolate, const char* name, int name_len) {
+    if (!isolate) return nullptr;
+    HandleScope handle_scope(isolate);
+    Local<String> key;
+    if (!String::NewFromUtf8(isolate, name, NewStringType::kInternalized, name_len).ToLocal(&key)) return nullptr;
+    return trackHandle(new Global<Private>(isolate, Private::ForApi(isolate, key)));
+}
+
+void v8_PrivateKey_Dispose(Global<Private>* key) {
+    if (g_snapshot_mode) return;
+    if (!key) return;
+    key->Reset();
+    delete key;
+}
+
+/// Lane evt657 (GitHub #657): tracedValue's direct read - v8_Object_GetPrivateRef
+/// with the key kept (`key`) and the holder BORROWED (the wrapper cache's
+/// handle, read before anything allocates), on the agent's thread with its
+/// isolate current: no realm entered by the caller, no holder handle made. The
+/// read runs in the holder's own realm, its creation context, as tracedValue
+/// read it with the owner's realm entered: V8's API enters a context it is
+/// handed that is not the current one (CallDepthScope). One lookup where
+/// HasPrivate and GetPrivate made two: a private property's value is never
+/// the hole, so an undefined answer asks HasPrivate only then. `status`: 1 a
+/// value (a new Global the caller owns), 0 none, -1 not read (the caller reads
+/// the old way).
+Global<Value>* v8_Object_GetPrivateByKey(Isolate* isolate, Global<Value>* holder, Global<Private>* key, int* status) {
+    *status = -1;
+    if (!isolate || !holder || holder->IsEmpty() || !key || key->IsEmpty()) return nullptr;
+    NativeStepScope native_step(isolate);  // not a script call: no kAuto checkpoint (NativeStepScope)
+    HandleScope handle_scope(isolate);
+    Local<Value> held = holder->Get(isolate);
+    if (!held->IsObject()) {
+        // tracedValue's holder: no object, no edge to read.
+        *status = 0;
+        return nullptr;
+    }
+    Local<Object> object = held.As<Object>();
+    Local<Context> context;
+    if (!object->GetCreationContext(isolate).ToLocal(&context)) return nullptr;
+    Local<Private> priv = key->Get(isolate);
+    Local<Value> value;
+    if (!object->GetPrivate(context, priv).ToLocal(&value)) return nullptr;
+    if (value->IsUndefined() && !object->HasPrivate(context, priv).FromMaybe(false)) {
+        *status = 0;
+        return nullptr;
+    }
+    *status = 1;
     return trackHandle(new Global<Value>(isolate, value));
 }
 

@@ -42,6 +42,8 @@ const ffi = @import("ffi.zig");
 const support = @import("protocol_support.zig");
 const protocol_realms = @import("protocol_realms.zig");
 const protocol_worlds = @import("protocol_worlds.zig");
+const protocol_agents = @import("protocol_agents.zig");
+const realm_entry = @import("realm_entry.zig");
 const WrapperCache = @import("wrapper_cache.zig").WrapperCache;
 
 const Instance = engine.Instance;
@@ -301,6 +303,10 @@ pub fn traceValueChecked(owner: *Instance, value: engine.JSValue, slot: TracedSl
 /// wrapper, or the value waiting in its realm's wrapper cache for that
 /// wrapper; null when there is neither. Never makes a wrapper.
 pub fn tracedValue(owner: *Instance, slot: TracedSlot) ?engine.Owned {
+    switch (directTracedValue(owner, slot)) {
+        .read => |value| return value,
+        .not_read => {},
+    }
     var buffer: [128]u8 = undefined;
     const key = keyOf(&buffer, slot) orelse return null;
     if (owner.ctx.engine_ctx == null) return null;
@@ -320,6 +326,84 @@ pub fn tracedValue(owner: *Instance, slot: TracedSlot) ?engine.Owned {
         .none => return null,
     }
 }
+
+/// `tracedValue` read straight off `owner`'s wrapper (lane evt657, GitHub
+/// #657): on the thread that has the owner's agent's isolate entered, for an
+/// owner its realm has wrapped - every owner script reads a slot of - with the
+/// slot's key the agent's own (`TracedKeys`). The same holder the old way
+/// reads (`holderOf`: the realm's wrapper cache's handle) and the same read
+/// in the holder's own realm (v8_Object_GetPrivateByKey reads in its creation
+/// context, as the old way entered the owner's realm), so the same answer
+/// from any realm or world that asks; but no realm entered, no holder handle
+/// copied, the key neither formatted nor looked up in V8's registry of
+/// private symbols, one property lookup where there were two. An `e.detail`
+/// read cost 4,476 instructions so (linux-2, main 081f928ea). `.not_read`
+/// for anything else - a realm's Window (its edges hang from its realm's
+/// retained store), an owner its realm has not wrapped (the edge waits in
+/// the cache), another thread, a realm ending - which the old way reads.
+///
+/// Blink reads CustomEvent's detail from a TraceWrapperV8Reference in the
+/// object (CustomEvent::detail_, WorldSafeV8Reference), WebKit from a
+/// JSValueInWrappedObject, Gecko from a JS::Heap<JS::Value>: a field read
+/// each. Crane keeps the value on an edge from the wrapper (no root), and
+/// this makes reading that edge as near a field read as V8's API allows.
+fn directTracedValue(owner: *Instance, slot: TracedSlot) union(enum) { read: ?engine.Owned, not_read } {
+    if (owner.ctx.engine_ctx == null) return .not_read;
+    const isolate = realm_entry.agentOf(owner.ctx) orelse return .not_read;
+    const record = protocol_agents.fastRecordOf(isolate) orelse return .not_read;
+    if (protocol_realms.isRealmWindow(owner)) return .not_read;
+    const storage = owner.ctx.getV8WrapperCacheStorage() orelse return .not_read;
+    const cache: *WrapperCache = @ptrCast(@alignCast(storage));
+    if (cache.is_tearing_down) return .not_read;
+    const holder = cache.get(owner) orelse return .not_read;
+    const key = record.traced_keys.of(record.allocator, isolate, slot) orelse return .not_read;
+    var status: c_int = -1;
+    const value = ffi.v8_Object_GetPrivateByKey(isolate, @ptrCast(holder), key, &status);
+    if (status < 0) return .not_read;
+    if (builtin.mode == .debug) record.read_path_counts.traced_value_direct_reads += 1;
+    return .{ .read = if (value) |held| support.owned(held) else null };
+}
+
+/// The private keys of the slots an agent's script has read (lane evt657,
+/// GitHub #657): `keyOf`'s key for each slot name, made by its first direct
+/// read and kept on the agent's record until its end - one per slot kind,
+/// so bounded by the slot names the engine has (TracedSlot values are the
+/// impls' constants), never by what script does. The names are copied: a
+/// slot's name need outlive only its call.
+pub const TracedKeys = struct {
+    keys: std.StringHashMapUnmanaged(*ffi.PrivateKey) = .empty,
+
+    /// `slot`'s key, made on first use; null when it could not be made (the
+    /// caller reads the old way).
+    fn of(self: *TracedKeys, allocator: std.mem.Allocator, isolate: *ffi.Isolate, slot: TracedSlot) ?*ffi.PrivateKey {
+        if (self.keys.get(slot.name)) |key| return key;
+        var buffer: [128]u8 = undefined;
+        const name = keyOf(&buffer, slot) orelse return null;
+        const key = ffi.v8_PrivateKey_New(isolate, name.ptr, @intCast(name.len)) orelse return null;
+        const owned_name = allocator.dupe(u8, slot.name) catch {
+            ffi.v8_PrivateKey_Dispose(key);
+            return null;
+        };
+        self.keys.put(allocator, owned_name, key) catch {
+            allocator.free(owned_name);
+            ffi.v8_PrivateKey_Dispose(key);
+            return null;
+        };
+        return key;
+    }
+
+    /// The agent's end (protocol_agents.forgetAgent), on its thread with its
+    /// isolate entered, before the isolate goes: every key released.
+    pub fn deinit(self: *TracedKeys, allocator: std.mem.Allocator) void {
+        var entries = self.keys.iterator();
+        while (entries.next()) |entry| {
+            ffi.v8_PrivateKey_Dispose(entry.value_ptr.*);
+            allocator.free(entry.key_ptr.*);
+        }
+        self.keys.deinit(allocator);
+        self.* = .{};
+    }
+};
 
 /// THE DEBUG GUARD (lane wedge1, GitHub #604, [rulings wedge1-2,
 /// wedge1-5]): a traced value read from `owner` with no wrapper in its realm

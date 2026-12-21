@@ -1617,6 +1617,12 @@ pub extern fn v8_Value_Uint32Value(value: *Value, context: *Context) u32;
 pub extern fn v8_Value_IntegerValue(value: *Value, context: *Context) i64;
 pub extern fn v8_Value_ToString(value: *Value, context: *Context) ?*String;
 pub extern fn v8_Value_StrictEquals(value1: *Value, value2: *Value) bool;
+/// Lane evt657 (GitHub #657): whether two handles - a Global or a traced
+/// hold's cell, read alike - hold the same object: 1 the same, 0 two
+/// different objects, -1 not two objects (or an empty handle), which the
+/// caller answers another way. A HandleScope of its own on `isolate`, which
+/// must be current; no context needed, no handle made for the caller.
+pub extern fn v8_Value_SameObject(isolate: *Isolate, a: *Value, b: *Value) c_int;
 pub extern fn v8_Value_Dispose(value: *Value) void;
 
 // Name Functions
@@ -4475,6 +4481,20 @@ pub extern fn v8_Object_DeletePrivateRef(holder: *Object, key: [*]const u8, key_
 /// owned Global), or null when there is none (the engine protocol's
 /// tracedValue). Needs an entered context.
 pub extern fn v8_Object_GetPrivateRef(holder: *Object, key: [*]const u8, key_len: c_int) ?*Value;
+/// Lane evt657 (GitHub #657): a private key kept for an agent's life - one per
+/// traced slot kind (protocol_tracing.TracedKeys) - a Global<Private> of
+/// Private::ForApi(`name`); null when it could not be made. Released by
+/// `v8_PrivateKey_Dispose`, on the agent's thread, before its isolate goes.
+pub const PrivateKey = opaque {};
+pub extern fn v8_PrivateKey_New(isolate: *Isolate, name: [*]const u8, name_len: c_int) ?*PrivateKey;
+pub extern fn v8_PrivateKey_Dispose(key: ?*PrivateKey) void;
+/// The value `v8_Object_SetPrivateRef` keeps on `holder` under `key` - the
+/// owner's wrapper, a Global or the wrapper cache's handle, BORROWED and read
+/// first - as an owned Global, read in `holder`'s own realm (its creation
+/// context, as tracedValue entered it): `status` 1 with the value, 0 none
+/// there (or a holder that is no object), -1 not read (no creation context:
+/// the caller reads the old way). `isolate` must be current.
+pub extern fn v8_Object_GetPrivateByKey(isolate: *Isolate, holder: *Value, key: *PrivateKey, status: *c_int) ?*Value;
 /// Keep `value` alive exactly as long as `holder` (an object - a detached
 /// realm's retained store, which its global's GlobalAnchor traces): appended
 /// to an array in a private property (`key`) of it - an edge, never a root.
