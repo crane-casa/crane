@@ -4168,13 +4168,18 @@ pub const HeldLog = struct {
     }
 
     /// The numbers of main's lines that DEFINE `id` - `[ruling <id>] main:`
-    /// or `main: [ruling <id>]` - not those that only cite it.
+    /// or `main: [ruling <id>]` - not those that only cite it, nor main's
+    /// `CORRECTION` of its own earlier line: the same ruling, put right
+    /// ([ruling mg733-6]).
     pub fn definitions(h: *const HeldLog, arena: Allocator, id: []const u8) ![]const usize {
         const before = try std.fmt.allocPrint(arena, "[ruling {s}] main:", .{id});
         const after = try std.fmt.allocPrint(arena, " main: [ruling {s}]", .{id});
         var out: std.ArrayList(usize) = .empty;
         for (h.lines(id)) |l| {
-            if (mem.indexOf(u8, l, before) == null and mem.indexOf(u8, l, after) == null) continue;
+            const says = for ([_][]const u8{ before, after }) |form| {
+                if (mem.indexOf(u8, l, form)) |i| break mem.trimStart(u8, l[i + form.len ..], " ");
+            } else continue;
+            if (mem.startsWith(u8, says, "CORRECTION")) continue;
             const at = @intFromPtr(l.ptr) - @intFromPtr(h.text.ptr);
             try out.append(arena, mem.count(u8, h.text[0..at], "\n") + 1);
         }
