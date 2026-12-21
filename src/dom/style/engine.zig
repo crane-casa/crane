@@ -2174,6 +2174,9 @@ const Resolution = struct {
     /// read (`inTopLayer`): null in a document that never had one.
     top_layer: ?*top_layer_mod.State = null,
     top_layer_read: bool = false,
+    /// The prepared animation registry of the document's realm (R3-5):
+    /// `animationComponent` reads an element of that realm on it.
+    registry: ?*animations.registry.Registry = null,
     /// The element collectMatched is matching rules for, as an @container
     /// condition asks (`containerQueries`); a pseudo-element's originating
     /// element with `pseudo` set.
@@ -2971,6 +2974,11 @@ const Prepared = struct {
     /// every read - only the lookup, through the realm's tab, is done once.
     /// The registry is the realm's for the document's life.
     registry: ?*animations.registry.Registry,
+    /// The document's top-layer state (dom.top_layer), found once per
+    /// prepare (GitHub #667, [ruling sel667-9] R3-5): a top-layer change
+    /// moves the generation (`StyleEngine.observeTopLayer`), so it never
+    /// changes under prepared inputs that still hold.
+    top_layer: ?*top_layer_mod.State = null,
 };
 
 /// A lineage entry a reader walked, and the resolution's state after it -
@@ -3079,6 +3087,7 @@ fn prepare(engine: *StyleEngine, document: *runtime.Instance) Error!Prepared {
         .engine = engine,
         .counts = refcount.documentCounts(document),
         .registry = registry,
+        .top_layer = top_layer_mod.ofDocument(document, false) catch null,
     };
 }
 
@@ -3204,6 +3213,10 @@ fn readStyle(element: *runtime.Instance, pseudo: ?[]const u8, given_walk: ?*ance
         .page_color_scheme = prepared.page_color_scheme,
         .registered = prepared.registered,
         .has_cache = if (engine.rare) |rare| rare.has_cache.forRead(prepared.dom_version, prepared.key.generation) else null,
+        // R3-5: the prepared top-layer state, not a lookup per read.
+        .top_layer = prepared.top_layer,
+        .top_layer_read = true,
+        .registry = prepared.registry,
     };
     // The flat-tree lineage, the element first - with a reader, up to the
     // nearest ancestor it walked and may start below (`reuse`, its index in
@@ -3257,7 +3270,10 @@ fn readStyle(element: *runtime.Instance, pseudo: ?[]const u8, given_walk: ?*ance
     var generation: ?u64 = null;
     // H-R3-ENGINE-KEY: the effect stack's view for this read, found once
     // (again after a transition started or was canceled).
-    var animation_reader = animations.effect_stack.reader(element);
+    // R3-5: on the prepared registry when the element is of the document's
+    // realm (an adopted node can be of another, whose registry it finds
+    // itself) - the realm's registry looked up once per prepare.
+    var animation_reader = if (element.ctx == document.ctx) animations.effect_stack.readerOn(prepared.registry) else animations.effect_stack.reader(element);
     // A style of the lineage was resolved by this read (R3-7: only a read
     // that resolved nothing proves its element).
     var resolved_any = false;
@@ -3521,6 +3537,17 @@ fn preparedGeneration(p: *const Prepared) u64 {
     const generation = p.engine.generation +% animations.effect_stack.beginStyleReadOn(p.registry);
     if (builtin.mode == .debug) invariant.assert(generation == readGeneration(p.engine, p.document), @src());
     return generation;
+}
+
+/// effect_stack.component of (`element`, `pseudo`) on the resolution's
+/// prepared registry when the element is of the document's realm (R3-5:
+/// no registry lookup per resolution), else on its own realm's. Made after
+/// the style change events, which can start or cancel a transition.
+fn animationComponent(res: *const Resolution, element: *runtime.Instance, pseudo: ?[]const u8) u64 {
+    if (element.ctx != res.document.ctx or res.registry == null) return animations.effect_stack.component(element, pseudo);
+    const component = animations.effect_stack.readerOn(res.registry).component(element, pseudo);
+    if (builtin.mode == .debug) invariant.assert(component == animations.effect_stack.component(element, pseudo), @src());
+    return component;
 }
 
 /// `element`'s own animation component (effect_stack.component), read on
@@ -4064,7 +4091,7 @@ fn resolveOne(res: *Resolution, element: *runtime.Instance, node: *NodeBase, sta
         }) or transitions_changed;
     }
     // H-R3-ENGINE-RESOLVE.
-    if (animations.effect_stack.component(element, pseudo) != 0) {
+    if (animationComponent(res, element, pseudo) != 0) {
         if (try resolveAnimated(res, element, pseudo, ctx, base)) |style| {
             return .{ .style = style, .base = base, .rendered = rendered, .transitions_changed = transitions_changed };
         }
@@ -5736,8 +5763,14 @@ fn collectMatchedWith(scratch: *KeyScratch, res: *Resolution, element: *runtime.
     // slot's tree's (inner) context.
     var assigned = node;
     var hops: usize = 0;
-    while (slot_helpers.slottable(assigned)) |slottable| : (hops += 1) {
+    while (true) : (hops += 1) {
         if (hops == 64) break;
+        // DOM 4.2.2.3 "find a slot": only a shadow host's child has one -
+        // the slottable state, behind the element's registry, is read only
+        // there (R3-5; flatParent does the same).
+        const parent = assigned.parent_node orelse break;
+        if (!parent.is_shadow_host) break;
+        const slottable = slot_helpers.slottable(assigned) orelse break;
         const slot = slottable.state.assignedSlot() orelse break;
         const slot_instance = instanceOf(slot) orelse break;
         var slot_root = slot;
