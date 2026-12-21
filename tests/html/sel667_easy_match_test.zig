@@ -69,8 +69,8 @@ fn styleAndShadow() !void {
         \\// nothing inside it, as in Chrome, Firefox and Safari.
         \\const root = document.getElementById('host').attachShadow({ mode: 'open' });
         \\root.innerHTML = '<style>.h .in { color: rgb(4, 5, 6) } div .in { color: rgb(7, 7, 7) }</style><div><span class="in">s</span></div><span class="in" id="top-in">t</span>';
-        \\const [inner, top] = root.querySelectorAll('.in');
-        \\out.push(getComputedStyle(inner).color, getComputedStyle(top).color, String(root.querySelectorAll('.h .in').length), String(document.body.innerText.length > 0));
+        \\const [inner, topIn] = root.querySelectorAll('.in');
+        \\out.push(getComputedStyle(inner).color, getComputedStyle(topIn).color, String(root.querySelectorAll('.h .in').length), String(document.body.innerText.length > 0));
         \\out.join(' | ')
     );
     defer std.testing.allocator.free(got);
