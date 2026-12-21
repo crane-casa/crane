@@ -1963,7 +1963,8 @@ fn invokeDirect(
     if (comptime R == void and directArgs(@TypeOf(args))) {
         // With no hint to confirm, v8_Callback_Call never answers status 3.
         const found = invokeDirectIn(R, identifier, isolate, record, caller_context, callable, .{ .is_function = is_function }, callback_realm, context, callback_context, op, this_instance, args, behavior, deferred) catch |err| return err;
-        return found orelse error.OperationFailed;
+        if (found) |answer| return answer;
+        return error.OperationFailed;
     }
     return null;
 }
