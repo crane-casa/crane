@@ -198,8 +198,14 @@ fn testEach(matcher: *const Matcher, walk: anytype, list: *const SelectorList, f
                 .attribute => matcher.matchesAttribute(data, payload),
                 .none, .all => @compileError("walkMatches answers .none and .all in their own loops"),
             };
-            if (debug_checks and ok != matcher.matchesForQuery(node, list, fast))
-                invariant.fail(@src(), "the query walk's inline test answered otherwise than matchesForQuery");
+            if (debug_checks) {
+                // Without the query's :has() cache, whose counts a test reads
+                // (tests/html/has2_query_cache_test.zig).
+                var checker = matcher.*;
+                checker.has_cache = null;
+                if (ok != checker.matchesForQuery(node, list, fast))
+                    invariant.fail(@src(), "the query walk's inline test answered otherwise than matchesForQuery");
+            }
             if (ok) if (!try take(context, node)) return;
         },
     }
