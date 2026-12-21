@@ -7,12 +7,11 @@
 //! an Element's and a Text node's `SlottableState` in a field of the node's
 //! rare data (lane perf3 E1; one sparse block per node since lane nm2,
 //! dom.node_rare_data), HTMLSlotElement's `SlotState` in
-//! its InternalState. Element and HTMLSlotElement install functions here,
-//! once, at process start, that hand the algorithms a pointer to theirs; a
+//! its InternalState. HTMLSlotElement installs a function here, once, at
+//! process start, that hands the algorithms a pointer to its own; a
 //! slottable's is read from its NodeBase, which this module is given - an
 //! element's as a Text node's, one field of the same rare data (lane ins653
-//! D13; the element's went through a hook of Element's). The algorithms never
-//! name an impl.
+//! D13). The algorithms never name an impl.
 //!
 //! Two paths (lane perf3 E1). Readers - an event's path, innerText, the style
 //! engine, "find a slot", assignedSlot - visit every slottable they walk and
@@ -46,7 +45,7 @@
 //! the manually assigned nodes and the manual slot assignment "can be
 //! implemented using weak references".
 //!
-//! lint-impls: hook for Element, HTMLSlotElement
+//! lint-impls: hook for HTMLSlotElement
 
 const std = @import("std");
 const process_start = @import("process_start.zig");
@@ -173,22 +172,20 @@ pub const Slottable = struct {
 /// `const`); what `slottable` hands a reader instead of making rare data.
 pub const unassigned: SlottableState = .{};
 
-/// What the owners supply. Each reads only the instance it is given.
+/// What HTMLSlotElement supplies. It reads only the instance it is given.
 pub const Implementation = struct {
-    /// HTMLSlotElement: its slot state, null for any other instance.
-    slot_state: ?*const fn (slot: *runtime.Instance) ?*SlotState = null,
+    /// Its slot state, null for any other instance.
+    slot_state: *const fn (slot: *runtime.Instance) ?*SlotState,
 };
 
 /// Process-wide, written once at start-up (process_start.zig).
-// process-wide: function pointers Element, Text and HTMLSlotElement install once at process start (crane.Process); they read only the instance they are given, so every Browser and thread shares them
+// process-wide: a function pointer HTMLSlotElement installs once at process start (crane.Process); it reads only the instance it is given, so every Browser and thread shares it
 var implementation: Hook(?Implementation) = .init(null);
 
-/// Called by the owners' installHooks, once each, at process start
-/// (process_start.zig). Each installs only its own members.
+/// Called by HTMLSlotElement's installHooks, once, at process start
+/// (process_start.zig).
 pub fn install(impl: Implementation) void {
-    var combined = implementation.get() orelse Implementation{};
-    if (impl.slot_state) |f| combined.slot_state = f;
-    implementation.install(combined);
+    implementation.install(impl);
 }
 
 fn instanceOf(node: *NodeBase) ?*runtime.Instance {
@@ -266,8 +263,7 @@ pub fn slotState(node: *NodeBase) ?*SlotState {
     const instance = instanceOf(node) orelse return null;
     if (instance.vtable != &interfaces.HTMLSlotElement.vtable) return null;
     const impl = implementation.get() orelse return null;
-    const f = impl.slot_state orelse return null;
-    return f(instance);
+    return impl.slot_state(instance);
 }
 
 // NodeRef's test: tests/dom/wb1_moved_from_src_test.zig (a real node).

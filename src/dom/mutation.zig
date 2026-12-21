@@ -63,40 +63,9 @@ pub const DOMException = error{
     IndexOutOfBounds,
 };
 
-/// Children Changed Steps Callback
-/// Spec: https://dom.spec.whatwg.org/#concept-node-children-changed-ext
-///
-/// Specifications (like HTML) may define children changed steps for all or some nodes.
-/// The algorithm is passed the parent node and is called from insert, remove, and replace data.
-///
-/// Example usage (to be implemented by HTML spec):
-///   - Slot assignment algorithm (Shadow DOM)
-///   - Form-associated element connections
-///   - Custom element reactions
-///
-/// This is an extension point for specifications to hook into DOM mutations.
-/// `moved`: a child left (for the old parent) or joined (for the new one) by
-/// DOM "move" - `move`'s doc comment says why these steps run for it.
+/// Why a parent's children changed (dom.node_steps). `moved`: a child left (for the old parent) or
+/// joined (for the new one) by DOM "move" - `move`'s doc comment says why these steps run for it.
 pub const ChildrenChange = node_steps.ChildrenChange;
-pub const ChildrenChangedCallback = *const fn (parent: *NodeBase, change: ChildrenChange) void;
-
-/// Global registry for children changed steps callbacks
-/// This allows specifications (like HTML) to register their hooks.
-/// Process-wide, written once at start-up (hook.zig); the capacity bounds
-/// what start-up installs, with room to spare.
-var children_changed_callbacks: hook.Hook(hook.List(ChildrenChangedCallback, max_callbacks)) = .init(.empty);
-
-/// Room per registry: the most-registered (removing steps) has 22 owners.
-const max_callbacks = 48;
-
-/// Register a callback to be invoked when children change
-/// This should be called during initialization by specifications that need to hook into mutations
-pub fn registerChildrenChangedCallback(callback: ChildrenChangedCallback) error{OutOfMemory}!void {
-    const callbacks = children_changed_callbacks.installing();
-    // Once per function: a repeated install (a test that installs again) adds nothing.
-    if (callbacks.contains(callback)) return;
-    callbacks.append(callback);
-}
 
 /// Run the children changed steps for a parent node
 /// Spec: https://dom.spec.whatwg.org/#concept-node-children-changed-ext
@@ -109,147 +78,27 @@ pub fn runChildrenChangedSteps(parent: anytype, change: ChildrenChange) void {
     // Cast to *NodeBase for callbacks (all DOM types have Node fields duplicated)
     const parent_node: *NodeBase = @ptrCast(parent);
 
-    // The callbacks registered without a kind or a filter (dom.node_steps' header), then the
-    // parent's kind's steps and the generic ones.
-    for (children_changed_callbacks.read().slice()) |callback| {
-        callback(parent_node, change);
-    }
     node_steps.runChildrenChanged(parent_node, change);
 }
 
-/// Insertion Steps Callback
-/// Spec: Specifications may define insertion steps for all or some nodes.
-/// The algorithm is passed the inserted node.
-///
-/// Examples:
-///   - HTML: iframe loading, form-associated element connections
-///   - Custom elements: connectedCallback
-pub const InsertionStepsCallback = *const fn (node: *NodeBase) void;
+// The insertion, removing, post-connection, moving and children changed steps other specifications
+// define are declared by kind or registered with a filter in dom.node_steps - the one place a step
+// can be added. This file kept five lists of callbacks run for EVERY node until lane ins653
+// (GitHub #653, #675, #676): 24 insertion callbacks and 27 removing ones for each.
 
-/// Removing Steps Callback
-/// Spec: Specifications may define removing steps for all or some nodes.
-/// The algorithm is passed the removed node and optionally the old parent.
-///
-/// Examples:
-///   - HTML: iframe unloading, form-associated element disconnections
-///   - Custom elements: disconnectedCallback
-pub const RemovingStepsCallback = *const fn (node: *NodeBase, old_parent: ?*NodeBase) void;
-
-/// Post-connection Steps Callback
-/// Spec: The post-connection steps are run after a batch of nodes is inserted.
-/// This allows JavaScript to run after all mutations are complete.
-///
-/// Examples:
-///   - HTML: iframe loading after all tree mutations
-///   - Custom elements: batch reactions after insertion
-pub const PostConnectionStepsCallback = *const fn (node: *NodeBase) void;
-
-/// Moving Steps Callback
-/// Spec: Specifications may define moving steps for all or some nodes.
-/// The algorithm is passed the moved node and optionally the old parent.
-///
-/// Examples:
-///   - Custom elements: connectedMoveCallback
-///   - HTML: element relocation handling
-pub const MovingStepsCallback = *const fn (node: *NodeBase, old_parent: ?*NodeBase) void;
-
-/// Global registry for insertion steps callbacks.
-/// Process-wide, written once at start-up (hook.zig).
-var insertion_steps_callbacks: hook.Hook(hook.List(InsertionStepsCallback, max_callbacks)) = .init(.empty);
-
-/// Global registry for removing steps callbacks.
-/// Process-wide, written once at start-up (hook.zig).
-var removing_steps_callbacks: hook.Hook(hook.List(RemovingStepsCallback, max_callbacks)) = .init(.empty);
-
-/// Global registry for post-connection steps callbacks.
-/// Process-wide, written once at start-up (hook.zig).
-var post_connection_steps_callbacks: hook.Hook(hook.List(PostConnectionStepsCallback, max_callbacks)) = .init(.empty);
-
-/// Global registry for moving steps callbacks.
-/// Process-wide, written once at start-up (hook.zig).
-var moving_steps_callbacks: hook.Hook(hook.List(MovingStepsCallback, max_callbacks)) = .init(.empty);
-
-/// A test's own copies of the five registries, which the callbacks the test
-/// registers go into, until `restore()` takes them away again - so a test's
-/// callback never stays registered for the process's later tests.
-pub const RegistriesOverride = struct {
-    children_changed: @TypeOf(children_changed_callbacks).Override,
-    /// dom.node_steps' generic steps.
-    generic: node_steps.RegistriesOverride,
-    insertion: @TypeOf(insertion_steps_callbacks).Override,
-    removing: @TypeOf(removing_steps_callbacks).Override,
-    post_connection: @TypeOf(post_connection_steps_callbacks).Override,
-    moving: @TypeOf(moving_steps_callbacks).Override,
-
-    pub fn restore(self: RegistriesOverride) void {
-        self.moving.restore();
-        self.post_connection.restore();
-        self.removing.restore();
-        self.insertion.restore();
-        self.generic.restore();
-        self.children_changed.restore();
-    }
-};
+/// A test's own copy of the generic steps (dom.node_steps), which the steps
+/// the test registers go into, until `restore()` takes them away again - so a
+/// test's step never stays registered for the process's later tests.
+pub const RegistriesOverride = node_steps.RegistriesOverride;
 
 pub fn overrideRegistriesForTest() RegistriesOverride {
-    return .{
-        .children_changed = children_changed_callbacks.overrideForTest(children_changed_callbacks.get()),
-        .generic = node_steps.overrideRegistriesForTest(),
-        .insertion = insertion_steps_callbacks.overrideForTest(insertion_steps_callbacks.get()),
-        .removing = removing_steps_callbacks.overrideForTest(removing_steps_callbacks.get()),
-        .post_connection = post_connection_steps_callbacks.overrideForTest(post_connection_steps_callbacks.get()),
-        .moving = moving_steps_callbacks.overrideForTest(moving_steps_callbacks.get()),
-    };
+    return node_steps.overrideRegistriesForTest();
 }
 
-/// Register a callback for insertion steps
-pub fn registerInsertionStepsCallback(callback: InsertionStepsCallback) error{OutOfMemory}!void {
-    const callbacks = insertion_steps_callbacks.installing();
-    // Once per function: a repeated install (a test that installs again) adds nothing.
-    if (callbacks.contains(callback)) return;
-    callbacks.append(callback);
-}
-
-/// Register a callback for removing steps
-pub fn registerRemovingStepsCallback(callback: RemovingStepsCallback) error{OutOfMemory}!void {
-    const callbacks = removing_steps_callbacks.installing();
-    // Once per function: a repeated install (a test that installs again) adds nothing.
-    if (callbacks.contains(callback)) return;
-    callbacks.append(callback);
-}
-
-/// Register a callback for post-connection steps
-pub fn registerPostConnectionStepsCallback(callback: PostConnectionStepsCallback) error{OutOfMemory}!void {
-    const callbacks = post_connection_steps_callbacks.installing();
-    // Once per function: a repeated install (a test that installs again) adds nothing.
-    if (callbacks.contains(callback)) return;
-    callbacks.append(callback);
-}
-
-/// Register a callback for moving steps
-pub fn registerMovingStepsCallback(callback: MovingStepsCallback) error{OutOfMemory}!void {
-    const callbacks = moving_steps_callbacks.installing();
-    // Once per function: a repeated install (a test that installs again) adds nothing.
-    if (callbacks.contains(callback)) return;
-    callbacks.append(callback);
-}
-
-/// Run the insertion steps for a node (insert step 7.7.3): the callbacks registered without a
-/// kind or a filter, then dom.node_steps' - the generic steps its filters accept and the node's
-/// kind's (GitHub #653, #676).
+/// Run the insertion steps for a node (insert step 7.7.3): dom.node_steps' - the generic steps
+/// whose filter accepts the node, and its kind's (GitHub #653, #676).
 fn runInsertionSteps(node: anytype) void {
-    const node_ptr: *NodeBase = @ptrCast(node);
-    for (insertion_steps_callbacks.read().slice()) |callback| {
-        callback(node_ptr);
-    }
-    node_steps.runInsertion(node_ptr);
-}
-
-/// Whether insert step 7.7 has steps to run: always, now that a node's kind can declare its own
-/// (dom.node_steps), which a registry cannot answer for; the walk's per-node cost for a kind that
-/// declares none is a load and a test.
-pub fn hasInsertionStepsCallbacks() bool {
-    return true;
+    node_steps.runInsertion(@ptrCast(node));
 }
 
 /// Run the removing steps for a node
@@ -264,33 +113,13 @@ fn runRemovingSteps(node: anytype, old_parent: anytype) void {
     else
         @ptrCast(old_parent);
 
-    for (removing_steps_callbacks.read().slice()) |callback| {
-        callback(node_ptr, old_parent_ptr);
-    }
     node_steps.runRemoving(node_ptr, old_parent_ptr);
 }
 
 /// Run the post-connection steps for a node
 /// Called after a batch of insertions complete
 fn runPostConnectionSteps(node: anytype) void {
-    const node_ptr: *NodeBase = @ptrCast(node);
-    for (post_connection_steps_callbacks.read().slice()) |callback| {
-        callback(node_ptr);
-    }
-    node_steps.runPostConnection(node_ptr);
-}
-
-/// Whether insert steps 10-12 may have steps to run: always (a node's kind can declare its own,
-/// dom.node_steps); runPostConnectionStepsForTrees keeps only the nodes that have some.
-pub fn hasPostConnectionStepsCallbacks() bool {
-    return true;
-}
-
-/// Whether `node` has post-connection steps: a callback registered without a kind or a filter
-/// applies to every node; otherwise its kind's or a generic step's (dom.node_steps).
-fn needsPostConnectionSteps(node: *const NodeBase) bool {
-    if (post_connection_steps_callbacks.read().len > 0) return true;
-    return node_steps.needsPostConnection(node);
+    node_steps.runPostConnection(@ptrCast(node));
 }
 
 /// Run insertion steps for a node and all its light descendants, in tree
@@ -315,7 +144,7 @@ fn nextLightInTree(node: *NodeBase, root: *NodeBase) ?*NodeBase {
 
 /// DOM insert steps 10–12: snapshot the whole batch before a step can run
 /// script. A callback can remove nodes, retire a realm, and reuse slab slots.
-fn runPostConnectionStepsForTrees(allocator: std.mem.Allocator, roots: []const *NodeBase) !void {
+inline fn runPostConnectionStepsForTrees(allocator: std.mem.Allocator, roots: []const *NodeBase) !void {
     // Step 11 runs a node's post-connection steps "if node is connected". The
     // batch's nodes were just inserted under one parent, so each is
     // connected exactly when its root is (the flag is exact), and none can
@@ -325,8 +154,11 @@ fn runPostConnectionStepsForTrees(allocator: std.mem.Allocator, roots: []const *
     // (Range's subfragments) was walked here on every move, its steps all
     // skipped (lane crash1 batch 3).
     for (roots) |root| {
-        if (root.is_connected) break;
-    } else return;
+        if (root.is_connected) return runPostConnectionStepsForConnectedTrees(allocator, roots);
+    }
+}
+
+fn runPostConnectionStepsForConnectedTrees(allocator: std.mem.Allocator, roots: []const *NodeBase) !void {
     const Entry = struct {
         node: *NodeBase,
         instance: ?*runtime.Instance,
@@ -344,7 +176,7 @@ fn runPostConnectionStepsForTrees(allocator: std.mem.Allocator, roots: []const *
     for (roots) |root| {
         var walk = tree_helpers.ShadowIncludingWalk.init(root);
         while (walk.next()) |node| {
-            if (!needsPostConnectionSteps(node)) continue;
+            if (!node_steps.needsPostConnection(node)) continue;
             const instance: ?*runtime.Instance = if (instance_bridge.getInstance(node)) |object| @ptrCast(@alignCast(object)) else null;
             if (collected == null) collected = infra.List(Entry).init(allocator);
             try collected.?.append(.{
@@ -1311,13 +1143,9 @@ fn insertWithBuffer(
         // Spec: DOM §4.2.5 step 7.7
         // Note: We process only the current node `n`, not all nodes (that would be O(n²))
         //
-        // Skip the descendant walk only when no callback is registered (never, in a
-        // running browser: about 24 insertion hooks are; the R2 audit, lane parse1) - or for
-        // the fast fragment parser's detached build (appendParserBuilt), whose nodes' steps
-        // do nothing until the fragment is inserted in its target.
-        if (steps != .parser_detached and (hasInsertionStepsCallbacks() or (parent_is_connected and hasCustomElementDefinitions(parent)))) {
-            runInsertionStepsForSubtree(allocator, n);
-        }
+        // Skipped only for the fast fragment parser's detached build (appendParserBuilt), whose
+        // nodes' steps do nothing until the fragment is inserted in its target.
+        if (steps != .parser_detached) runInsertionStepsForSubtree(allocator, n);
 
         // TODO: Step 10-12 - Post-connection steps
         // Collect all nodes in staticNodeList before calling post-connection steps
@@ -1347,11 +1175,7 @@ fn insertWithBuffer(
     // Spec: The post-connection steps are run after a batch of nodes is inserted
     // This allows specifications to execute JavaScript or perform connection-related
     // operations after all tree mutations are complete
-    //
-    // OPTIMIZATION: Skip expensive descendant traversal if no callbacks registered.
-    if (hasPostConnectionStepsCallbacks()) {
-        try runPostConnectionStepsForTrees(allocator, nodes);
-    }
+    try runPostConnectionStepsForTrees(allocator, nodes);
 
     if (refcount.treeChecksOn()) {
         refcount.checkAround(@ptrCast(parent));
@@ -1456,12 +1280,9 @@ pub fn appendChildren(
     }
 
     // Step 7: Run insertion steps for all inserted nodes and their descendants
-    // OPTIMIZATION: Skip expensive descendant traversal if no callbacks registered.
-    if (hasInsertionStepsCallbacks() or (parent.is_connected and hasCustomElementDefinitions(parent))) {
-        // Steps 7.7.1-7.7.2, then 7.7.3 (the insertion steps), for each
-        // shadow-including inclusive descendant - as in `insert`.
-        for (children) |child| runInsertionStepsForSubtree(parent.allocator(), child);
-    }
+    // Steps 7.7.1-7.7.2, then 7.7.3 (the insertion steps), for each
+    // shadow-including inclusive descendant - as in `insert`.
+    for (children) |child| runInsertionStepsForSubtree(parent.allocator(), child);
 
     // Step 8: Queue a single tree mutation record for all insertions
     // TODO: Phase 6 (whatwg-9wkz8) - MutationObserver integration
@@ -1482,10 +1303,7 @@ pub fn appendChildren(
     runChildrenChangedSteps(parent, .inserted);
 
     // Step 10: Run post-connection steps for all inserted nodes
-    // OPTIMIZATION: Skip expensive descendant traversal if no callbacks registered.
-    if (hasPostConnectionStepsCallbacks()) {
-        try runPostConnectionStepsForTrees(parent.allocator(), children);
-    }
+    try runPostConnectionStepsForTrees(parent.allocator(), children);
 
     if (refcount.treeChecksOn()) refcount.checkAround(@ptrCast(parent));
 }
@@ -1576,29 +1394,8 @@ pub fn insertChildrenBefore(
     }
 
     // Run insertion steps for all inserted nodes
-    // OPTIMIZATION: Skip expensive descendant traversal if no callbacks registered.
-    if (hasInsertionStepsCallbacks() or (parent.is_connected and hasCustomElementDefinitions(parent))) {
-        for (children) |child| {
-            var descendants = tree_helpers.getShadowIncludingInclusiveDescendants(
-                parent.allocator(),
-                child,
-            ) catch {
-                runInsertionSteps(child);
-                var descendants_left = child.children();
-                while (descendants_left.next()) |descendant| {
-                    runInsertionStepsRecursive(descendant);
-                }
-                continue;
-            };
-            defer descendants.deinit();
-
-            // Steps 7.7.1-7.7.2, then 7.7.3 (the insertion steps), as in `insert`.
-            for (descendants.toSlice()) |inclusive_descendant| {
-                runCustomElementInsertionSteps(inclusive_descendant);
-                runInsertionSteps(inclusive_descendant);
-            }
-        }
-    }
+    // Steps 7.7.1-7.7.2, then 7.7.3 (the insertion steps), as in `insert`.
+    for (children) |child| runInsertionStepsForSubtree(parent.allocator(), child);
 
     // Queue single mutation record
     // TODO: Phase 6 (whatwg-9wkz8) - MutationObserver integration
@@ -1619,10 +1416,7 @@ pub fn insertChildrenBefore(
     runChildrenChangedSteps(parent, .inserted);
 
     // Run post-connection steps
-    // OPTIMIZATION: Skip expensive descendant traversal if no callbacks registered.
-    if (hasPostConnectionStepsCallbacks()) {
-        try runPostConnectionStepsForTrees(parent.allocator(), children);
-    }
+    try runPostConnectionStepsForTrees(parent.allocator(), children);
 
     if (refcount.treeChecksOn()) refcount.checkAround(@ptrCast(parent));
 }
@@ -3057,12 +2851,6 @@ fn carryDocumentBits(old: *NodeBase, new: *NodeBase) void {
     if (from.designations_seen) to.designations_seen = true;
 }
 
-fn hasCustomElementDefinitions(node: anytype) bool {
-    const object = instance_bridge.getInstance(@ptrCast(node)) orelse return false;
-    const instance: *runtime.Instance = @ptrCast(@alignCast(object));
-    return custom_elements.hasDefinitions(instance.ctx);
-}
-
 fn instanceOfNode(node: ?*NodeBase) ?*runtime.Instance {
     const object = instance_bridge.getInstance(node orelse return null) orelse return null;
     return @ptrCast(@alignCast(object));
@@ -3139,9 +2927,6 @@ fn enqueueCustomElementCallback(node: anytype, kind: custom_elements.CallbackTyp
 /// Spec: Moving steps are defined by specifications
 /// Called during the move algorithm for each shadow-including descendant
 fn runMovingSteps(node: *NodeBase, old_parent: ?*NodeBase) void {
-    for (moving_steps_callbacks.read().slice()) |callback| {
-        callback(node, old_parent);
-    }
     node_steps.runMoving(node, old_parent);
 }
 

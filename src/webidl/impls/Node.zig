@@ -1749,9 +1749,8 @@ fn followingInTree(node: *runtime.Instance, root: *runtime.Instance, descend: bo
 // This file should NOT contain tree manipulation logic.
 // Use dom_module.mutation.* functions for all tree operations.
 
-// TODO: Iframe insertion steps should be registered as a callback with
-// dom_module.mutation.registerInsertionStepsCallback() to handle
-// iframe-specific insertion per HTML Standard §4.8.5
+// A node type's insertion, removing, moving, children changed, post-connection
+// and cloning steps are its own impl's `node_steps` (dom.node_steps).
 
 /// Find the owner document for a node (walking up the tree if needed)
 fn findOwnerDocument(node: *runtime.Instance) ?*runtime.Instance {

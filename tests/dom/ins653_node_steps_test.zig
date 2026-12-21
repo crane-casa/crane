@@ -413,13 +413,14 @@ test "a removal from a document that never used its top layer or designated an e
     // The CSS transitions' alone, which ask the element's own style record: popover's and
     // fullscreen's wait for the top layer, the pointer states' and the focus fixup for a designation.
     try testing.expectEqual(@as(usize, 1), node_steps.genericSteps(.removing, node, true, true));
-    try testing.expectEqual(@as(usize, 0), node_steps.genericSteps(.children_changed, node, true, false));
+    // The style resources' alone; the use trees' waits for a use element.
+    try testing.expectEqual(@as(usize, 1), node_steps.genericSteps(.children_changed, node, true, false));
     const bits = dom.instance_bridge.getNodeBase(page.document).?.documentBits();
     bits.top_layer_seen = true;
     bits.designations_seen = true;
     bits.use_trees_seen = true;
     try testing.expectEqual(@as(usize, 5), node_steps.genericSteps(.removing, node, true, true));
-    try testing.expectEqual(@as(usize, 1), node_steps.genericSteps(.children_changed, node, true, false));
+    try testing.expectEqual(@as(usize, 2), node_steps.genericSteps(.children_changed, node, true, false));
 }
 
 test "an inserted element with no content attribute calls no generic insertion step, and one with an attribute the steps that read them" {
