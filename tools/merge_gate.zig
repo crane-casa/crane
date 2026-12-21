@@ -6683,7 +6683,7 @@ pub fn check(arena: Allocator, asked: Git, opts: Options, ev: Evidence, held_md:
         // its tip descends from the older's, whose finding is printed; on
         // different histories both are judged (main, 2026-12-21).
         const run_tip = (try git.resolve(arena, run.compare.tip)) orelse run.compare.tip;
-        const run_files = if (beside.items.len > 0) try listFiles(arena, run) else .empty;
+        const run_files = try listFiles(arena, run);
         {
             var newer: std.ArrayList(NewerAb) = .empty;
             for (beside.items) |o| if (try descends(arena, git, o.tip, run_tip)) try newer.append(arena, .{ .file = o.run.file, .files = o.files });
