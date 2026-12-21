@@ -1445,11 +1445,44 @@ pub inline fn ofNode(node: *const NodeBase) ?View {
     return view;
 }
 
+/// `ofNode` for a reader of many elements of ONE Browser in one step - a
+/// DOM query's walk, a style resolution's candidate rules (lane sel667,
+/// GitHub #672, [ruling sel667-3] B3a): the installed offsets composed and
+/// the Browser scope found once, so an element's view is its node plus a
+/// constant - no instance read, no scope found per element, no hook slot
+/// loaded. Its precondition is `ofNode`'s, and one more: every element it
+/// reads is of `scope`'s Browser (a walk stays in one Browser: an element
+/// adopted into another document of the same Browser still is). Debug
+/// builds check both at every read against the checked hook.
+pub const NodeReader = struct {
+    /// data_offset - node_state_offset - the NodeBase's offset, wrapping.
+    delta: usize,
+    scope: *runtime.BrowserScope,
+
+    /// The reader for elements of `scope`'s Browser; null when Element or
+    /// Node installed nothing.
+    pub fn of(scope: *runtime.BrowserScope) ?NodeReader {
+        const layout = implementation.get() orelse return null;
+        return .{ .delta = layout.data_offset -% layout.node_state_offset -% instance_bridge.nodeBaseOffset(), .scope = scope };
+    }
+
+    /// `node`'s view; null for a node that is no element.
+    pub inline fn view(self: NodeReader, node: *const NodeBase) ?View {
+        if (node.node_type != NodeBase.ELEMENT_NODE) return null;
+        const data: *const ElementData = @ptrFromInt(@intFromPtr(node) +% self.delta);
+        const read: View = .{ .data = data, .name = data.name, .scope = self.scope };
+        if (debug_checks) checkOfNode(node.registeredInstance() orelse invariant.fail(@src(), "a NodeReader read a node that is not registered: only a node reached through the tree"), read);
+        return read;
+    }
+};
+
 /// Debug builds: `ofNode`'s read is the checked hook's.
 fn checkOfNode(instance: *runtime.Instance, view: View) void {
     const checked = of(instance) orelse invariant.fail(@src(), "ofNode read an element whose checked data is gone: ofNode is only for a node reached through the tree");
-    if (checked.data != view.data or checked.name != view.name or checked.scope != view.scope)
+    if (checked.data != view.data or checked.name != view.name)
         invariant.fail(@src(), "ofNode read other element data than the checked hook: an owner's installed offset is wrong");
+    if (checked.scope != view.scope)
+        invariant.fail(@src(), "a NodeReader read an element of another Browser than its own");
 }
 
 const NodeBase = @import("node_base.zig").NodeBase;

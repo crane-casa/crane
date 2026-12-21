@@ -97,7 +97,7 @@ pub fn querySelector(scope: *runtime.Instance, selectors: []const u8) Error!?*ru
     matcher.nth_cache = &nth_cache;
     var operands: AttributeOperands = .{ .scope = undefined };
     if (plan.attribute_operands) {
-        operands.scope = runtime.BrowserScope.ofInstance(scope);
+        operands.scope = call.browser;
         matcher.attribute_operands = &operands;
     }
     QueryHas.begin(&matcher, plan.keeps_has);
@@ -135,7 +135,7 @@ pub fn querySelectorAll(allocator: std.mem.Allocator, scope: *runtime.Instance, 
     matcher.nth_cache = &nth_cache;
     var operands: AttributeOperands = .{ .scope = undefined };
     if (plan.attribute_operands) {
-        operands.scope = runtime.BrowserScope.ofInstance(scope);
+        operands.scope = call.browser;
         matcher.attribute_operands = &operands;
     }
     QueryHas.begin(&matcher, plan.keeps_has);
@@ -193,7 +193,7 @@ pub fn closest(element: *runtime.Instance, selectors: []const u8) Error!?*runtim
     const plan = parsed.plan();
     var operands: AttributeOperands = .{ .scope = undefined };
     if (plan.attribute_operands) {
-        operands.scope = runtime.BrowserScope.ofInstance(element);
+        operands.scope = call.browser;
         matcher.attribute_operands = &operands;
     }
     QueryHas.begin(&matcher, plan.keeps_has);
@@ -204,11 +204,11 @@ pub fn closest(element: *runtime.Instance, selectors: []const u8) Error!?*runtim
     switch (plan.fast) {
         // One class: its table and operand once for the walk (ClassProbe).
         .class => |class| {
-            const probe = ClassProbe.of(&matcher, class, runtime.BrowserScope.ofInstance(element));
+            const probe = ClassProbe.of(&matcher, class, call.browser);
             var current: ?*NodeBase = node;
             while (current) |candidate| : (current = candidate.parent_node) {
                 if (candidate.node_type != ELEMENT_NODE) continue;
-                const data = dataOf(candidate) orelse continue;
+                const data = matcher.dataOfIn(candidate) orelse continue;
                 const answer = probe.matches(&matcher, data);
                 if (debug_checks) matcher.checkForCall(candidate, list, .class, answer);
                 if (answer) return instanceOf(candidate);
@@ -272,10 +272,16 @@ const ClassProbe = struct {
 const DomCall = struct {
     document: ?*runtime.Instance,
     context: ?tree_ordered_map.QueryContext,
+    /// The scope's Browser: every element the call visits is of it.
+    browser: *runtime.BrowserScope,
 
     fn of(scope: *NodeBase, scope_instance: *runtime.Instance) DomCall {
         const document = nodeDocumentOf(scope, scope_instance);
-        return .{ .document = document, .context = if (document) |doc| tree_ordered_map.queryContext(doc) else null };
+        return .{
+            .document = document,
+            .context = if (document) |doc| tree_ordered_map.queryContext(doc) else null,
+            .browser = runtime.BrowserScope.ofInstance(scope_instance),
+        };
     }
 
     /// The document's query caches: none for no document state, a document
@@ -1430,7 +1436,7 @@ pub const StyleMatcher = struct {
         const at = for (simples, 0..) |*simple, i| {
             if (simple.* == .PseudoElement and std.mem.eql(u8, simple.PseudoElement.name, name)) break i;
         } else return false;
-        const outer_data = dataOf(outer) orelse return false;
+        const outer_data = self.matcher.dataOfIn(outer) orelse return false;
         for (simples[0..at]) |*simple| {
             if (!self.matcher.matchesSimple(outer, outer_data, simple)) return false;
         }
@@ -1441,7 +1447,7 @@ pub const StyleMatcher = struct {
         var inner = Matcher.init(root, root_instance);
         inner.state_reads = self.matcher.state_reads;
         inner.has_cache = self.matcher.has_cache;
-        const data = dataOf(element) orelse return false;
+        const data = inner.dataOfIn(element) orelse return false;
         const own = &simples[at].PseudoElement;
         if (own.argument) |list| if (!inner.matchesList(.{ .node = element }, list)) return false;
         if (own.part_names.len != 0 and !hasPartNames(exposed, own.part_names)) return false;
@@ -1989,6 +1995,10 @@ const Matcher = struct {
     document: ?*runtime.Instance,
     html_document: bool,
     quirks: bool,
+    /// Each element's data, read by field for the scope's Browser (lane
+    /// sel667, GitHub #672, [ruling sel667-3] B3a: element_data.NodeReader,
+    /// made once per call or resolution); null: through `dataOf`.
+    reader: ?element_data.NodeReader = null,
     /// The shadow root whose tree the selector is matched in, and its host.
     shadow_root: ?*NodeBase = null,
     shadow_host: ?*NodeBase = null,
@@ -2042,6 +2052,7 @@ const Matcher = struct {
             .document = document,
             .html_document = if (document) |doc| document_internals.getDocumentType(doc) == .html else false,
             .quirks = if (document) |doc| document_internals.getMode(doc) == .quirks else false,
+            .reader = element_data.NodeReader.of(runtime.BrowserScope.ofInstance(scope_instance)),
         };
         var root = scope;
         while (root.parent_node) |parent| root = parent;
@@ -2080,6 +2091,7 @@ const Matcher = struct {
             .document = call.document,
             .html_document = if (context) |c| c.html_document else false,
             .quirks = if (context) |c| c.quirks else false,
+            .reader = element_data.NodeReader.of(call.browser),
             .class_ids = true,
             .lazy_shadow = true,
         };
@@ -2087,6 +2099,13 @@ const Matcher = struct {
             matcher.query_stats = &caches.stats;
         };
         return matcher;
+    }
+
+    /// `node`'s element data, by this call's reader (`reader`): its node
+    /// plus a constant. Null for a node that is no element.
+    inline fn dataOfIn(self: *const Matcher, node: *NodeBase) ?ElementData {
+        if (self.reader) |reader| return reader.view(node);
+        return dataOf(node);
     }
 
     /// The shadow root of the tree being matched, and its host: known from
@@ -2125,13 +2144,13 @@ const Matcher = struct {
             // x86_64 release build, 8,299 of the samples; inlined into
             // matchesForQuery at main), a call per candidate the filter
             // passes, and that row read 3.6% more instructions.
-            .filtered => |filter| if (dataOf(node)) |data| self.passesFilter(data, filter) and
+            .filtered => |filter| if (self.dataOfIn(node)) |data| self.passesFilter(data, filter) and
                 @call(.always_inline, matchesFiltered, .{ self, node, &list.selectors[0], data }) else false,
             .all => true,
-            .tag => |tag| if (dataOf(node)) |data| self.matchesType(data, tag.name, tag.lower_name, .any) else false,
-            .class => |name| if (dataOf(node)) |data| self.hasClass(data, name) else false,
-            .id => |id| if (dataOf(node)) |data| self.idIs(data, id) else false,
-            .attribute => |attribute| if (dataOf(node)) |data| self.matchesAttribute(data, attribute) else false,
+            .tag => |tag| if (self.dataOfIn(node)) |data| self.matchesType(data, tag.name, tag.lower_name, .any) else false,
+            .class => |name| if (self.dataOfIn(node)) |data| self.hasClass(data, name) else false,
+            .id => |id| if (self.dataOfIn(node)) |data| self.idIs(data, id) else false,
+            .attribute => |attribute| if (self.dataOfIn(node)) |data| self.matchesAttribute(data, attribute) else false,
         };
     }
 
@@ -2143,13 +2162,13 @@ const Matcher = struct {
             .none => self.matchesList(.{ .node = node }, list),
             // The subject filter rejects most elements: inline, with the
             // element's data read once for it and the subject compound.
-            .filtered => if (dataOf(node)) |data| self.passesFilter(data, payload) and
+            .filtered => if (self.dataOfIn(node)) |data| self.passesFilter(data, payload) and
                 self.matchesFiltered(node, &list.selectors[0], data) else false,
             .all => true,
-            .tag => if (dataOf(node)) |data| self.matchesType(data, payload.name, payload.lower_name, .any) else false,
-            .class => if (dataOf(node)) |data| self.hasClass(data, payload) else false,
-            .id => if (dataOf(node)) |data| self.idIs(data, payload) else false,
-            .attribute => if (dataOf(node)) |data| self.matchesAttribute(data, payload) else false,
+            .tag => if (self.dataOfIn(node)) |data| self.matchesType(data, payload.name, payload.lower_name, .any) else false,
+            .class => if (self.dataOfIn(node)) |data| self.hasClass(data, payload) else false,
+            .id => if (self.dataOfIn(node)) |data| self.idIs(data, payload) else false,
+            .attribute => if (self.dataOfIn(node)) |data| self.matchesAttribute(data, payload) else false,
         };
     }
 
@@ -2364,7 +2383,7 @@ const Matcher = struct {
         // `*` alone matches every element, with no element data to read.
         if (compound.simple_selectors.len == 1 and compound.simple_selectors[0] == .Universal and
             compound.simple_selectors[0].Universal.namespace == .any) return true;
-        const data = dataOf(subject.node) orelse return false;
+        const data = self.dataOfIn(subject.node) orelse return false;
         return self.matchesCompoundData(subject, compound, data);
     }
 
@@ -2374,7 +2393,19 @@ const Matcher = struct {
     /// instructions.
     inline fn matchesCompoundData(self: *const Matcher, subject: Subject, compound: *const CompoundSelector, data: ElementData) bool {
         for (compound.simple_selectors) |*simple| {
-            if (!self.matchesSimple(subject.node, data, simple)) return false;
+            // The kinds most compounds are made of tested here, the rest
+            // through matchesSimple's out-of-line switch (lane sel667,
+            // GitHub #667, [ruling sel667-3] B3b): the call and its dispatch
+            // were about 10 M instructions of a documentation page's
+            // restyle. Each answers as matchesSimple's arm for it does.
+            const ok = switch (simple.*) {
+                .Type => |*type_selector| self.matchesType(data, type_selector.tag_name, type_selector.lower_name, type_selector.namespace),
+                .Class => |*class| self.hasClass(data, class),
+                .Id => |*id| self.idIs(data, id.id),
+                .NamespaceURI => |*constraint| namespaceMatches(data, constraint.uri),
+                else => self.matchesSimple(subject.node, data, simple),
+            };
+            if (!ok) return false;
         }
         // Quirks Mode 4.1: in quirks mode such a compound "must not match
         // elements that would not also match the :any-link selector".
@@ -3279,7 +3310,7 @@ pub fn languageOf(start: *NodeBase) []const u8 {
     var current: ?*NodeBase = start;
     while (current) |node| {
         if (node.node_type == ELEMENT_NODE) {
-            if (dataOf(node)) |data| {
+            if (self.dataOfIn(node)) |data| {
                 if (element_data.getAttributeByNamespaceAndLocalName(data, xml_namespace, "lang")) |attr| return attr.value;
                 if (isHtml(data) or namespaceIs(data, svg_namespace)) {
                     if (element_data.getAttributeByNamespaceAndLocalName(data, null, "lang")) |attr| return attr.value;
