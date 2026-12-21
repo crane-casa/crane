@@ -48,6 +48,7 @@
 #include <deque>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 #include <set>
 #include <span>
@@ -2200,51 +2201,81 @@ void v8_Isolate_QueueMicrotask(Isolate* isolate, ZigMicrotaskCallback callback, 
 /// whether the promise rejected.
 typedef void (*ZigReactionCallback)(void* data, Global<Value>* value, bool rejected);
 
-// A reaction's holder: the [[data]] both reaction functions share, a JS array
-// the collector frees with them. Slot 0 is the host's record (an External),
-// slot 1 the callback; disarming the reaction clears slot 0. Nothing on the C++
-// heap outlives the call that made it, so nothing here can dangle: a reaction
-// function run after its reaction ended - another realm's promise settling it
-// after this realm's end - finds slot 0 cleared and does nothing.
-static constexpr uint32_t kReactionData = 0;
-static constexpr uint32_t kReactionCallback = 1;
+// A reaction's function (lane str652, GitHub #652): ONE prototype-less
+// function per reaction (v8::Function::New with ConstructorBehavior::kThrow),
+// passed to PerformPromiseThen as both onFulfilled and onRejected. Its
+// [[data]] is its holder, an instance of the isolate's reaction holder
+// template (IsolateData::reaction_holder, made at the isolate's first
+// reaction), whose internal fields carry the host's record, the callback and
+// the promise reacted to; the outcome is that promise's [[PromiseState]] when
+// the job runs - a promise settles once, and only then does a reaction job
+// run. The function is made in the reacting realm, so V8 enters that realm to
+// call it, and the steps run there.
+//
+// Why: two constructible functions per reaction - each v8::Function::New a
+// FunctionTemplateInfo, an SFI, a JSFunction and a prototype object with its
+// map - a holder Array and two Externals were 21,900 instructions a reaction
+// (two-point, Linux, main a643262af), more than Chrome's whole
+// streams.enqueue-read operation. One prototype-less function over a template
+// holder is about 11,000. Blink's ScriptFunction is made the same way
+// (script_function.cc, ConstructorBehavior::kThrow).
+//
+// Not a call-as-function ObjectTemplate instance, though it measured about
+// 5,400: V8 calls a non-function callable through the native context's
+// call-as-function delegate, a native builtin that stack traces show (V8
+// isolate.cc IsNotHidden hides only API functions), so script a step runs
+// saw an extra "at Object.<anonymous> (<anonymous>)" frame that Chrome does
+// not show (tests/v8/str652_native_reaction_test.zig; ruling str652-5).
+//
+// Nothing on the C++ heap outlives the call that made it, so nothing here can
+// dangle: a function run after its reaction ended - another realm's promise
+// settling it after this realm's end - finds kReactionRecordField cleared
+// (v8_Reaction_Disarm) and does nothing.
+static constexpr int kReactionRecordField = 0;
+static constexpr int kReactionCallbackField = 1;
+static constexpr int kReactionPromiseField = 2;
+static constexpr int kReactionFieldCount = 3;
 
-static void zigReactionTrampoline(const FunctionCallbackInfo<Value>& info, bool rejected) {
+extern "C++" {
+static Local<ObjectTemplate> reactionHolderTemplate(Isolate* isolate);
+static void countReaction(Isolate* isolate);
+}
+
+static void zigReactionTrampoline(const FunctionCallbackInfo<Value>& info) {
     Isolate* isolate = info.GetIsolate();
     HandleScope scope(isolate);
-    Local<Context> ctx = isolate->GetCurrentContext();
-    if (!info.DataV2().As<Value>()->IsArray()) return;
-    Local<Array> holder = info.DataV2().As<Value>().As<Array>();
-    Local<Value> data_slot;
-    Local<Value> callback_slot;
-    if (!holder->Get(ctx, kReactionData).ToLocal(&data_slot) || !data_slot->IsExternal()) return;
-    if (!holder->Get(ctx, kReactionCallback).ToLocal(&callback_slot) || !callback_slot->IsExternal()) return;
-    void* data = data_slot.As<External>()->Value(kCraneExternalTag);
-    auto callback = reinterpret_cast<ZigReactionCallback>(callback_slot.As<External>()->Value(kCraneExternalTag));
-    // A promise settles once and `then` registered exactly one reaction, so the
-    // other function sharing this holder never runs; disarm it anyway before
-    // calling out, so nothing can reach the record the callback frees.
-    if (holder->Set(ctx, kReactionData, Undefined(isolate)).IsNothing()) return;
+    Local<Value> data_value = info.DataV2().As<Value>();
+    if (!data_value->IsObject()) return;
+    Local<Object> holder = data_value.As<Object>();
+    if (holder->InternalFieldCount() != kReactionFieldCount) return;
+    void* data = holder->GetAlignedPointerFromInternalField(isolate, kReactionRecordField, kCraneEmbedderDataTag);
+    if (!data) return;
+    auto callback = reinterpret_cast<ZigReactionCallback>(holder->GetAlignedPointerFromInternalField(isolate, kReactionCallbackField, kCraneEmbedderDataTag));
+    Local<Value> promise = holder->GetInternalField(kReactionPromiseField).As<Value>();
+    const bool rejected = promise->IsPromise() && promise.As<Promise>()->State() == Promise::kRejected;
+    // Disarmed before calling out, so nothing can reach the record the
+    // callback frees. A plain field write: no API call that could checkpoint.
+    holder->SetAlignedPointerInInternalField(kReactionRecordField, nullptr, kCraneEmbedderDataTag);
     Local<Value> arg = info.Length() > 0 ? info[0] : Undefined(isolate).As<Value>();
     Global<Value>* value = trackHandle(new Global<Value>(isolate, arg));
     callback(data, value, rejected);
 }
 
-/// WebIDL "react to" a promise: promise.then(onFulfilled, onRejected), where
-/// both call `callback(data, value, rejected)`. Exactly one of them runs,
-/// exactly once - unless the reaction is disarmed first (its holder's
-/// `kReactionData` cleared, `v8_Array_ClearElement`). Returns false - and `callback` never runs -
+/// WebIDL "react to" a promise: PerformPromiseThen(promise, F, F, a new
+/// capability), F the reaction's function, which calls
+/// `callback(data, value, rejected)` once - unless the reaction is disarmed
+/// first (v8_Reaction_Disarm). Returns false - and `callback` never runs -
 /// when the reaction could not be attached (`promise` is not a promise).
 ///
-/// `*holder_out` receives the reaction's holder (see `kReactionData`) as a
-/// new Global the caller owns - the handle to disarm it by. Strong as made:
-/// the caller weakens it (a strong one would keep the realm alive) or
-/// disposes it.
+/// `*holder_out` receives the reaction's holder (F's [[data]]) as a new Global
+/// the caller owns - the handle to disarm it by. Strong as made: the caller
+/// weakens it (a strong one would keep the realm alive) or disposes it.
 ///
 /// The promise `then` derives is marked handled: nothing observes it, and a
 /// throw escaping `callback` must not surface as an unhandled rejection.
-/// Uses Function::New rather than a FunctionTemplate per reaction - templates
-/// are cached per context for the context's lifetime.
+/// v8::Promise::Then always makes it (it calls NewJSPromise; the
+/// PerformPromiseThen builtin's undefined result is not public), and it costs
+/// about 500 instructions.
 bool v8_Promise_React(
     Global<Context>* context,
     Global<Value>* promise,
@@ -2262,35 +2293,26 @@ bool v8_Promise_React(
     Local<Value> value = promise->Get(isolate);
     if (!value->IsPromise()) return false;
 
-    Local<Value> slots[] = {
-        External::New(isolate, data, kCraneExternalTag),
-        External::New(isolate, reinterpret_cast<void*>(callback), kCraneExternalTag),
-    };
-    Local<Array> holder = Array::New(isolate, slots, 2);
-
-    Local<Function> on_fulfilled;
-    Local<Function> on_rejected;
-    if (!Function::New(ctx, [](const FunctionCallbackInfo<Value>& info) {
-            zigReactionTrampoline(info, false);
-        }, holder, 1).ToLocal(&on_fulfilled) ||
-        !Function::New(ctx, [](const FunctionCallbackInfo<Value>& info) {
-            zigReactionTrampoline(info, true);
-        }, holder, 1).ToLocal(&on_rejected)) {
-        return false;
-    }
-
+    Local<Object> holder;
+    if (!reactionHolderTemplate(isolate)->NewInstance(ctx).ToLocal(&holder)) return false;
+    holder->SetAlignedPointerInInternalField(kReactionRecordField, data, kCraneEmbedderDataTag);
+    holder->SetAlignedPointerInInternalField(kReactionCallbackField, reinterpret_cast<void*>(callback), kCraneEmbedderDataTag);
+    holder->SetInternalField(kReactionPromiseField, value);
+    Local<Function> handler;
+    if (!Function::New(ctx, zigReactionTrampoline, holder, 1, ConstructorBehavior::kThrow).ToLocal(&handler)) return false;
     Local<Promise> derived;
-    if (!value.As<Promise>()->Then(ctx, on_fulfilled, on_rejected).ToLocal(&derived)) {
+    if (!value.As<Promise>()->Then(ctx, handler, handler).ToLocal(&derived)) {
         return false;
     }
     derived->MarkAsHandled();
+    countReaction(isolate);
     *holder_out = trackHandle(new Global<Value>(isolate, holder));
     return true;
 }
 
 /// Set `array[index]` to undefined, in the array's own creation context -
-/// how a reaction (`kReactionData`) or an asynchronous iterator's state is
-/// disarmed when its realm ends. `array` BORROWED; an empty handle (the
+/// how an asynchronous iterator's state is disarmed when its realm ends (a
+/// reaction's holder: v8_Reaction_Disarm). `array` BORROWED; an empty handle (the
 /// collector took the array) or a value that is no array is left alone. The
 /// element is an own data element, so no setter - no script - runs.
 void v8_Array_ClearElement(Global<Value>* array, uint32_t index) {
@@ -2309,6 +2331,24 @@ void v8_Array_ClearElement(Global<Value>* array, uint32_t index) {
     if (!object->GetCreationContext(isolate).ToLocal(&ctx)) return;
     Context::Scope context_scope(ctx);
     if (object->Set(ctx, index, Undefined(isolate)).IsNothing()) return;
+}
+
+/// Disarm a reaction (v8_Promise_React): its holder's record field cleared,
+/// so a job that still runs its function - another realm's promise settling
+/// after this reaction's realm ended - does nothing. `holder` BORROWED; an
+/// empty handle (the collector took it) or anything else is left alone. A
+/// plain internal-field write: no script, no microtask checkpoint, no
+/// context.
+void v8_Reaction_Disarm(Global<Value>* holder) {
+    if (!holder || holder->IsEmpty()) return;
+    Isolate* isolate = Isolate::GetCurrent();
+    if (!isolate) return;
+    HandleScope handle_scope(isolate);
+    Local<Value> value = holder->Get(isolate);
+    if (!value->IsObject()) return;
+    Local<Object> holder_object = value.As<Object>();
+    if (holder_object->InternalFieldCount() != kReactionFieldCount) return;
+    holder_object->SetAlignedPointerInInternalField(kReactionRecordField, nullptr, kCraneEmbedderDataTag);
 }
 
 /// Compile an ES module with TryCatch error handling
@@ -4322,27 +4362,71 @@ struct CraneFinalizerSliceStats {
 };
 static_assert(sizeof(CraneFinalizerSliceStats) == 11 * sizeof(uint64_t), "ffi.zig's FinalizerSliceStats mirrors CraneFinalizerSliceStats");
 
-/// The most attribute-and-realm pairs whose [SameObject] keys an isolate
-/// keeps made (IsolateData::same_object_keys_cap): the keys of realms that
-/// end through context_manager.removeContextByKey go with them, and this
-/// bounds what any other context's reads could leave until the isolate's
-/// end. A pair past it has its keys made on each read (sameObjectKeysOf),
-/// as every read made them before GitHub #620: the same keys, the same
-/// edges, at that read's old cost.
-static constexpr size_t kSameObjectKeysKept = 4096;
-
-/// The private keys of one [SameObject] attribute's edges in one realm
-/// (v8_Object_LinkSameObject), made once: "crane:SameObject:<prop>@<realm>"
-/// and "crane:SameObjectOwner:<prop>@<realm>", privates of the isolate's
-/// registry (Private::ForApi), which keeps them whatever is here - these
-/// handles spare a read the key's formatting, its string and the registry's
-/// lookup (GitHub #620).
+/// The private keys of one [SameObject] attribute's edges (v8_Object_LinkSameObject),
+/// made once per isolate (GitHub #673; [ruling sop673-1]): "crane:SameObject:<attribute>",
+/// on the owner's wrapper, holds its child's, and "crane:SameObjectOwner:<attribute>", on
+/// the child's, holds its owner's.
+///
+/// One pair per ATTRIBUTE, never per realm. The keys were per attribute and realm
+/// ("...@<realm id>"), made with Private::ForApi, and V8's registry keeps every ForApi
+/// name for the isolate's life: each realm that read such an attribute left two entries
+/// per attribute, about 80 bytes each, however soon Crane let its own handles go. The
+/// realm in the key dates from a time a non-node child had a wrapper per reading realm;
+/// since a platform object has one wrapper per world, made in its relevant realm whatever
+/// realm reads it (conversions.instanceToV8InWorld), an owner's wrapper is linked to the
+/// same child's wrapper from every realm, and one key per attribute is enough. The one
+/// case left with two children - an object whose relevant realm has ended is wrapped in
+/// the realm that reads it - keeps them in the value (drawOwnerEdge), not in the key.
+///
+/// So the keys are bounded by the IDL (two per [SameObject] attribute name, about 250
+/// names; only those read are made), need nothing at a realm's end, and stay ForApi
+/// privates: the same name answers the same private in the startup snapshot, after it and
+/// in an isolate with no record here, so no key is ever made twice for one attribute.
+/// Per-realm Private::New keys ending with their realm were the other choice; each realm
+/// would still make and drop a pair per attribute, and a read after its realm's keys went
+/// - teardown reads - would mint a new key and draw a second edge.
+///
+/// The browsers key a cached attribute value the same way, by attribute and never by
+/// realm:
+/// - Blink: [SaveSameObject] and [CachedAttribute] take a function-static SymbolKey per
+///   attribute, and V8PrivateProperty::GetSymbol keeps one v8::Private per isolate for
+///   it, in a map keyed by the key's address (Private::New, held as v8::Eternal; ForApi
+///   only where the private must survive the context snapshot, Window#DocumentCached-
+///   Accessor) - platform/bindings/v8_private_property.cc GetSymbol and bind_gen/
+///   interface.py make_return_value_cache_return_early, Chromium 157.0.8103.51. The value
+///   is wrapped in the receiver's creation context (v8_set_return_value.h
+///   V8SetReturnValue), one wrapper per world.
+/// - Gecko: [Cached] and [StoreInSlot] keep the value in a reserved slot whose index
+///   codegen fixes per attribute (dom/bindings/Codegen.py reservedSlot,
+///   memberReservedSlot: DOM_INSTANCE_RESERVED_SLOTS + n); a caller seeing the object
+///   through an Xray gets its own value in the same slot index of the Xray's expando
+///   (GetCachedSlotStorageObject, memberXrayExpandoReservedSlot) - the separation is in
+///   the holder, never in the key (firefox 9916acd6c2).
+/// - WebKit: [CachedAttribute] is a `mutable JSC::WriteBarrier<JSC::Unknown> m_<attr>`
+///   member per attribute on the wrapper class, visited by visitChildren; the value is
+///   wrapped in `*thisObject.realm()` (Source/WebCore/bindings/scripts/
+///   CodeGeneratorJS.pm, WebKit b86ba2bae9).
+/// Crane's DOM is reference counted rather than traced from the wrapper (Blink's cross-
+/// component tracing: Degenbaev et al., "Cross-Component Garbage Collection", OOPSLA
+/// 2018), so the edge is a private property of the collectible wrapper: it goes with its
+/// holder.
 struct SameObjectKeys {
-    /// The realm's Crane id (CraneContextIdOf).
-    uintptr_t realm = 0;
-    std::string prop;
     Global<Private> to_child;
     Global<Private> to_owner;
+};
+
+/// v8_Object_NewDictionary's limits: the members of a list it takes, a
+/// member name's bytes (its key's one-byte length prefix), and the name
+/// lists an isolate keeps templates for.
+static constexpr size_t kDictionaryTemplateMembers = 8;
+static constexpr size_t kDictionaryTemplateNameBytes = 255;
+static constexpr size_t kDictionaryTemplateCap = 64;
+
+/// IsolateData::same_object_keys' hash: a link looks its attribute's name up
+/// in place, as a string_view, with no std::string made.
+struct SameObjectKeyHash {
+    using is_transparent = void;
+    size_t operator()(std::string_view name) const noexcept { return std::hash<std::string_view>{}(name); }
 };
 
 struct IsolateData {
@@ -4663,15 +4747,12 @@ struct IsolateData {
     /// [SameObject] edge it drew, either way (GitHub #620's count;
     /// v8_Isolate_GetSameObjectEdgeWrites).
     uint64_t same_object_edge_writes = 0;
-    /// Each realm's [SameObject] keys its reads made (sameObjectKeysOf), by
-    /// a hash of the attribute and the realm: from the realm's first read of
-    /// the attribute to its end (v8_Isolate_ForgetSameObjectKeys, from
-    /// context_manager.removeContextByKey) or the isolate's. Emptied by
-    /// v8_Isolate_Dispose while the isolate lives.
-    std::unordered_map<uint64_t, SameObjectKeys> same_object_keys;
-    /// The most pairs `same_object_keys` keeps (v8_Isolate_SetSameObjectKeysCap
-    /// lowers it for a test).
-    size_t same_object_keys_cap = kSameObjectKeysKept;
+    /// The [SameObject] keys, one pair per attribute name (sameObjectKeysOf):
+    /// made at the isolate's first link of the attribute and kept to its end -
+    /// at most two per [SameObject] attribute of the IDL, whatever number of
+    /// realms read them (GitHub #673). Emptied by v8_Isolate_Dispose while the
+    /// isolate lives.
+    std::unordered_map<std::string, SameObjectKeys, SameObjectKeyHash, std::equal_to<>> same_object_keys;
     /// The String arguments v8_FunctionCallbackInfo_ReadArgument read by
     /// UTF-8 encoding (String::WriteUtf8; v8_Isolate_GetArgumentUtf8Writes).
     uint64_t argument_utf8_writes = 0;
@@ -4781,6 +4862,21 @@ struct IsolateData {
         void* last_state = nullptr;
     } observable_array_handler;
 
+    /// GitHub #652: the template of every promise reaction's holder
+    /// (v8_Promise_React), made at the isolate's first reaction and released
+    /// at v8_Isolate_Dispose.
+    Global<ObjectTemplate> reaction_holder;
+    /// The reactions made with one function over a holder of it: the tests'
+    /// engaged count (v8_Debug_ReactionCallables). Isolate's thread only.
+    uint64_t reaction_callables = 0;
+    /// GitHub #652: the dictionary templates (v8_Object_NewDictionary), one
+    /// per name list, keyed by the names length-prefixed; at most
+    /// kDictionaryTemplateCap, released at v8_Isolate_Dispose.
+    std::vector<std::pair<std::string, Global<DictionaryTemplate>>> dictionary_templates;
+    /// The objects made from them: the tests' engaged count
+    /// (v8_Debug_DictionaryTemplateObjects). Isolate's thread only.
+    uint64_t dictionary_template_objects = 0;
+
     /// Take out the entry whose module is `module`, if any.
     SyntheticJsonExport* takeSyntheticExport(Local<Module> module) {
         for (size_t i = 0; i < synthetic_json_exports.size(); i++) {
@@ -4808,6 +4904,25 @@ static void adoptCppHeap(IsolateData* record) {
 /// snapshot creator's).
 static IsolateData* isolateData(Isolate* isolate) {
     return isolate ? static_cast<IsolateData*>(isolate->GetData(kIsolateDataSlot)) : nullptr;
+}
+
+extern "C++" {
+/// `isolate`'s reaction holder template (IsolateData::reaction_holder):
+/// instances with three internal fields (kReactionFieldCount). An isolate
+/// this file did not make (a snapshot creator's) gets a template per call,
+/// which it keeps nowhere.
+static Local<ObjectTemplate> reactionHolderTemplate(Isolate* isolate) {
+    IsolateData* record = isolateData(isolate);
+    if (record && !record->reaction_holder.IsEmpty()) return record->reaction_holder.Get(isolate);
+    Local<ObjectTemplate> templ = ObjectTemplate::New(isolate);
+    templ->SetInternalFieldCount(kReactionFieldCount);
+    if (record) record->reaction_holder.Reset(isolate, templ);
+    return templ;
+}
+
+static void countReaction(Isolate* isolate) {
+    if (IsolateData* record = isolateData(isolate)) record->reaction_callables += 1;
+}
 }
 
 // ----------------------------------------------------------------------------
@@ -5069,6 +5184,127 @@ extern "C" void v8_Debug_FullGCPauses(Isolate* isolate, uint64_t* count, uint64_
 extern "C" uint64_t v8_Debug_MinorGCCount(Isolate* isolate) {
     IsolateData* record = isolateData(isolate);
     return record ? record->gc_pauses.minor_count : 0;
+}
+
+/// The reactions `isolate` made as one function over an instance of its
+/// reaction holder template (v8_Promise_React, lane str652): its tests'
+/// engaged count. 0 for a null
+/// isolate or one this file did not make. On the isolate's thread.
+extern "C" uint64_t v8_Debug_ReactionCallables(Isolate* isolate) {
+    IsolateData* record = isolateData(isolate);
+    return record ? record->reaction_callables : 0;
+}
+
+/// The dictionaries `isolate` made from a cached template
+/// (v8_Object_NewDictionary, lane str652): the tests' engaged count. 0 for a
+/// null isolate or one this file did not make. On the isolate's thread.
+extern "C" uint64_t v8_Debug_DictionaryTemplateObjects(Isolate* isolate) {
+    IsolateData* record = isolateData(isolate);
+    return record ? record->dictionary_template_objects : 0;
+}
+
+// ============================================================================
+// WebIDL dictionaries from a cached DictionaryTemplate (lane str652, GitHub
+// #652)
+// ============================================================================
+//
+// engine.createDictionaryObject made an IDL dictionary's object member by
+// member through the API: a Global for the object, one for each key (a UTF-8
+// string to internalize) and one for each value, and a CreateDataProperty
+// each with its map transition - 9,300 instructions for a ReadableStream
+// read's { done, value } (two-point, Linux, main a643262af), every read() of
+// every stream. A v8::DictionaryTemplate declares the names once and makes
+// the object in one call: OrdinaryObjectCreate(%Object.prototype%) of the
+// context with each present value an own data property, writable, enumerable
+// and configurable, in the declared order, no setter run and no map
+// transition once the context has cached the map (templates.cc
+// DictionaryTemplateInfo::NewInstance) - WebIDL 3.2.17's steps exactly.
+
+/// One member's value (Zig: ffi.DictionaryValue). `kind`: 0 undefined, 1
+/// null, 2 boolean, 3 number, 4 `handle` (BORROWED).
+struct CraneDictionaryValue {
+    uint32_t kind;
+    uint32_t boolean;
+    double number;
+    Global<Value>* handle;
+};
+
+/// One member's name, UTF-8 (Zig: ffi.DictionaryName).
+struct CraneDictionaryName {
+    const char* ptr;
+    size_t len;
+};
+
+/// A name list this path takes: 1 to kDictionaryTemplateMembers names, each
+/// non-empty, none starting with a digit (an array index would be an
+/// element, not a property), all different. Anything else is the caller's
+/// generic path.
+static bool dictionaryTemplateTakes(const CraneDictionaryName* names, size_t count) {
+    if (count == 0 || count > kDictionaryTemplateMembers) return false;
+    for (size_t i = 0; i < count; i++) {
+        if (!names[i].ptr || names[i].len == 0 || names[i].len > kDictionaryTemplateNameBytes) return false;
+        const char first = names[i].ptr[0];
+        if (first >= '0' && first <= '9') return false;
+        for (size_t j = 0; j < i; j++) {
+            if (names[j].len == names[i].len && memcmp(names[j].ptr, names[i].ptr, names[i].len) == 0) return false;
+        }
+    }
+    return true;
+}
+
+/// WebIDL 3.2.17 for a dictionary whose present members are `names` with
+/// `values`, in `context`: a new object as a Global the caller owns, or null
+/// when this path does not take the list (dictionaryTemplateTakes) or the
+/// isolate's cache is full (kDictionaryTemplateCap shapes) - the caller then
+/// takes its generic path. The template for a name list is the isolate's,
+/// made at its first use and kept until v8_Isolate_Dispose; its key is the
+/// names, length-prefixed.
+extern "C" Global<Value>* v8_Object_NewDictionary(Global<Context>* context, const CraneDictionaryName* names, size_t count, const CraneDictionaryValue* values) {
+    if (!context || context->IsEmpty() || !dictionaryTemplateTakes(names, count)) return nullptr;
+    Isolate* isolate = Isolate::GetCurrent();
+    IsolateData* record = isolateData(isolate);
+    if (!record) return nullptr;
+    std::string key;
+    for (size_t i = 0; i < count; i++) {
+        key.push_back(static_cast<char>(names[i].len));
+        key.append(names[i].ptr, names[i].len);
+    }
+    HandleScope handle_scope(isolate);
+    Local<DictionaryTemplate> templ;
+    for (auto& entry : record->dictionary_templates) {
+        if (entry.first == key) {
+            templ = entry.second.Get(isolate);
+            break;
+        }
+    }
+    if (templ.IsEmpty()) {
+        if (record->dictionary_templates.size() >= kDictionaryTemplateCap) return nullptr;
+        std::string_view views[kDictionaryTemplateMembers];
+        for (size_t i = 0; i < count; i++) views[i] = std::string_view(names[i].ptr, names[i].len);
+        templ = DictionaryTemplate::New(isolate, std::span<const std::string_view>(views, count));
+        record->dictionary_templates.emplace_back(std::move(key), Global<DictionaryTemplate>(isolate, templ));
+    }
+    Local<Context> ctx = context->Get(isolate);
+    Context::Scope context_scope(ctx);
+    MaybeLocal<Value> property_values[kDictionaryTemplateMembers];
+    for (size_t i = 0; i < count; i++) {
+        const CraneDictionaryValue& v = values[i];
+        switch (v.kind) {
+            case 0: property_values[i] = Undefined(isolate); break;
+            case 1: property_values[i] = Null(isolate); break;
+            case 2: property_values[i] = Boolean::New(isolate, v.boolean != 0); break;
+            case 3: property_values[i] = Number::New(isolate, v.number); break;
+            case 4:
+                if (!v.handle || v.handle->IsEmpty()) return nullptr;
+                property_values[i] = v.handle->Get(isolate);
+                break;
+            default: return nullptr;
+        }
+    }
+    Local<Object> object = templ->NewInstance(ctx, std::span<MaybeLocal<Value>>(property_values, count));
+    if (object.IsEmpty()) return nullptr;
+    record->dictionary_template_objects += 1;
+    return trackHandle(new Global<Value>(isolate, object));
 }
 
 // ============================================================================
@@ -8704,9 +8940,8 @@ void v8_Isolate_Dispose(Isolate* isolate) {
             endWrappedInstances(record, isolate);
             // A wrapper cache that outlived its agent's realms left these.
             record->strong_wrappers.clear();
-            // And the [SameObject] keys of realms that never reached
-            // removeContextByKey: their handles are Reset while the isolate
-            // lives.
+            // And the [SameObject] keys: their handles are Reset while the
+            // isolate lives (the privates are the registry's, as ever).
             record->same_object_keys.clear();
             // Its anchors' registry, unrooted while the heap lives: the
             // heap's termination in Isolate::Dispose collects it and every
@@ -8763,6 +8998,8 @@ void v8_Isolate_Dispose(Isolate* isolate) {
             record->observable_array_handler.state_key.Reset();
             record->observable_array_handler.last_handler.Reset();
             record->observable_array_handler.last_state = nullptr;
+            record->reaction_holder.Reset();
+            record->dictionary_templates.clear();
         }
 
         // Records that a dispose detached from their Global while V8 still had
@@ -11448,15 +11685,14 @@ void v8_Object_SetPrivateRef(Global<Object>* holder, const char* key, int key_le
     notePlatformWrapperChanged(isolate, object);
 }
 
-/// The private key of one direction of a [SameObject] edge in a realm:
-/// "<prefix><prop>@<realm>", the realm its Crane id in hex
-/// (CraneContextIdOf). False when the key does not fit or its string could
-/// not be made: no edge rather than a truncated key two attributes share.
-static bool sameObjectPrivate(Isolate* isolate, const char* prefix, const char* prop, size_t prop_len, void* realm,
+/// The private key of one direction of a [SameObject] attribute's edges:
+/// "<prefix><prop>", a ForApi private (SameObjectKeys says why). False when
+/// the key does not fit or its string could not be made: no edge rather than
+/// a truncated key two attributes share.
+static bool sameObjectPrivate(Isolate* isolate, const char* prefix, const char* prop, size_t prop_len,
                               Local<Private>* out) {
     char key[256];
-    const int len = snprintf(key, sizeof key, "%s%.*s@%llx", prefix, static_cast<int>(prop_len), prop,
-                             static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(realm)));
+    const int len = snprintf(key, sizeof key, "%s%.*s", prefix, static_cast<int>(prop_len), prop);
     if (len < 0 || static_cast<size_t>(len) >= sizeof key) return false;
     Local<String> name;
     if (!String::NewFromUtf8(isolate, key, NewStringType::kInternalized, len).ToLocal(&name)) return false;
@@ -11464,44 +11700,28 @@ static bool sameObjectPrivate(Isolate* isolate, const char* prefix, const char* 
     return true;
 }
 
-/// FNV-1a over the attribute's name, from a basis of the realm's id.
-static uint64_t sameObjectKeysHash(const char* prop, size_t prop_len, uintptr_t realm) {
-    uint64_t hash = 0xcbf29ce484222325ull ^ static_cast<uint64_t>(realm);
-    for (size_t i = 0; i < prop_len; ++i) {
-        hash ^= static_cast<unsigned char>(prop[i]);
-        hash *= 0x100000001b3ull;
-    }
-    return hash;
-}
-
-/// `prop`'s two keys in the realm `realm`: made the first time a read in
-/// that realm asks, and kept in the isolate's record from then (IsolateData::
-/// same_object_keys). A pair whose hash another pair holds, or past the
-/// cap (kSameObjectKeysKept), has them made each time. False when they could
-/// not be made.
-static bool sameObjectKeysOf(Isolate* isolate, const char* prop, size_t prop_len, uintptr_t realm,
-                             Local<Private>* to_child, Local<Private>* to_owner) {
+/// `prop`'s two keys: made at the isolate's first link of the attribute and
+/// kept in its record from then (IsolateData::same_object_keys), whatever
+/// realm links it (GitHub #673). An isolate with no record has them made at
+/// each link: ForApi answers the same privates for the same names, so the
+/// edges are the same. False when they could not be made.
+static bool sameObjectKeysOf(Isolate* isolate, const char* prop, size_t prop_len, Local<Private>* to_child,
+                             Local<Private>* to_owner) {
     IsolateData* record = isolateData(isolate);
-    const uint64_t hash = record ? sameObjectKeysHash(prop, prop_len, realm) : 0;
+    const std::string_view name(prop, prop_len);
     if (record) {
-        auto found = record->same_object_keys.find(hash);
+        auto found = record->same_object_keys.find(name);
         if (found != record->same_object_keys.end()) {
-            const SameObjectKeys& keys = found->second;
-            if (keys.realm == realm && keys.prop.size() == prop_len && memcmp(keys.prop.data(), prop, prop_len) == 0) {
-                *to_child = keys.to_child.Get(isolate);
-                *to_owner = keys.to_owner.Get(isolate);
-                return true;
-            }
+            *to_child = found->second.to_child.Get(isolate);
+            *to_owner = found->second.to_owner.Get(isolate);
+            return true;
         }
     }
-    void* realm_id = reinterpret_cast<void*>(realm);
-    if (!sameObjectPrivate(isolate, "crane:SameObject:", prop, prop_len, realm_id, to_child)) return false;
-    if (!sameObjectPrivate(isolate, "crane:SameObjectOwner:", prop, prop_len, realm_id, to_owner)) return false;
-    if (!record || record->same_object_keys.size() >= record->same_object_keys_cap) return true;
-    auto [slot, made] = record->same_object_keys.try_emplace(hash);
+    if (!sameObjectPrivate(isolate, "crane:SameObject:", prop, prop_len, to_child)) return false;
+    if (!sameObjectPrivate(isolate, "crane:SameObjectOwner:", prop, prop_len, to_owner)) return false;
+    if (!record) return true;
+    auto [slot, made] = record->same_object_keys.try_emplace(std::string(name));
     if (!made) return true;
-    slot->second.realm = realm;
-    slot->second.prop.assign(prop, prop_len);
     slot->second.to_child.Reset(isolate, *to_child);
     slot->second.to_owner.Reset(isolate, *to_owner);
     return true;
@@ -11537,16 +11757,83 @@ static void drawSameObjectEdge(Isolate* isolate, Local<Context> context, Local<O
     if (IsolateData* record = isolateData(isolate)) record->same_object_edge_writes++;
 }
 
-/// Tie the wrapper of a [SameObject] child to its owner's in the current
-/// realm, both ways (binding_plumbing.recordSameObjectEdge): `owner`'s
-/// private "crane:SameObject:<prop>@<realm>" holds `child`, the edge Blink
-/// traces from the owner to the child it hands out, and - when the child is
-/// an object - the child's "crane:SameObjectOwner:<prop>@<realm>" holds
-/// `owner`: a child reads and writes through its owner, and script can keep
-/// the child and drop the owner (Blink traces the child to its element;
-/// WebKit forwards the child's refcount to it). JS-heap edges, never roots:
-/// the pair still collects as a unit. A key per realm: a node has one
-/// wrapper whatever realm reads it, but its child has one in each.
+/// The realm `value`'s wrapper was made in (its creation context); empty for
+/// a primitive or an object with none.
+static Local<Context> wrapperRealmOf(Isolate* isolate, Local<Value> value) {
+    Local<Context> realm;
+    if (value->IsObject()) (void)value.As<Object>()->GetCreationContext(isolate).ToLocal(&realm);
+    return realm;
+}
+
+/// The owner's edge to its child: `owner`'s private `key` holds `child` -
+/// one child per realm its wrapper is linked in (GitHub #673).
+///
+/// Almost always one: a platform object has one wrapper per world, made in
+/// its relevant realm whatever realm's getter reads it (conversions.
+/// instanceToV8InWorld), so every link of an owner's wrapper names the same
+/// child's wrapper, and every link after the first finds it in place (step
+/// 1, drawn once: drawSameObjectEdge). The exception: a child whose relevant
+/// realm has ENDED is wrapped in the realm that reads it, so live realms that
+/// read a dead realm's element each link a child of their own, and each must
+/// live as long as the element - a key per attribute and realm kept them
+/// apart before; the value does now, as the separation lives in the holder
+/// for Gecko's Xray callers (SameObjectKeys). Then the key holds an array
+/// with one child per creation context (steps 2 and 3), made only there; a
+/// [SameObject] child is a platform object's wrapper, never an array.
+static void drawOwnerEdge(Isolate* isolate, Local<Context> context, Local<Object> owner, Local<Private> key,
+                          Local<Value> child) {
+    IsolateData* record = isolateData(isolate);
+    // 1. In place: the key holds this child.
+    Local<Value> held;
+    if (!owner->GetPrivate(context, key).ToLocal(&held)) return;
+    if (held->StrictEquals(child)) return;
+    const Local<Context> realm = wrapperRealmOf(isolate, child);
+    // 2. One child of another realm held: both are kept, in an array.
+    if (!held->IsUndefined() && !held->IsArray() && !realm.IsEmpty()) {
+        const Local<Context> held_realm = wrapperRealmOf(isolate, held);
+        if (!held_realm.IsEmpty() && held_realm != realm) {
+            Local<Value> children[] = {held, child};
+            (void)owner->SetPrivate(context, key, Array::New(isolate, children, 2));
+            if (record) record->same_object_edge_writes++;
+            return;
+        }
+    }
+    // 3. An array: `child` is in it, or takes its realm's entry, or is added.
+    //    Its entries are written as own data properties (CreateDataProperty),
+    //    never through a setter Array.prototype could have.
+    if (held->IsArray()) {
+        Local<Array> children = held.As<Array>();
+        const uint32_t count = children->Length();
+        for (uint32_t i = 0; i < count; ++i) {
+            Local<Value> entry;
+            if (!children->Get(context, i).ToLocal(&entry)) return;
+            if (entry->StrictEquals(child)) return;
+            if (realm.IsEmpty() || wrapperRealmOf(isolate, entry) != realm) continue;
+            (void)children->CreateDataProperty(context, i, child);
+            if (record) record->same_object_edge_writes++;
+            return;
+        }
+        (void)children->CreateDataProperty(context, count, child);
+        if (record) record->same_object_edge_writes++;
+        return;
+    }
+    // 4. Nothing held, or what is held is no other realm's child - an earlier
+    //    child of this realm, a value with no realm: the key takes `child`.
+    (void)owner->SetPrivate(context, key, child);
+    notePlatformWrapperChanged(isolate, owner);
+    if (record) record->same_object_edge_writes++;
+}
+
+/// Tie the wrapper of a [SameObject] child to its owner's, both ways
+/// (binding_plumbing.recordSameObjectEdge): `owner`'s private
+/// "crane:SameObject:<prop>" holds `child` (drawOwnerEdge: one child per
+/// realm it is linked in), the edge Blink traces from the owner to the child
+/// it hands out, and - when the child is an object - the child's
+/// "crane:SameObjectOwner:<prop>" holds `owner`: a child reads and writes
+/// through its owner, and script can keep the child and drop the owner
+/// (Blink traces the child to its element; WebKit forwards the child's
+/// refcount to it). JS-heap edges, never roots: the pair still collects as a
+/// unit. The keys are the attribute's, one pair per isolate (SameObjectKeys).
 ///
 /// Both handles are read into Locals before anything here allocates (see
 /// v8_Object_SetPrivateRef: the child may be a wrapper the cache holds only
@@ -11567,11 +11854,10 @@ void v8_Object_LinkSameObject(Isolate* isolate, Global<Object>* owner_handle, vo
     if (owner.IsEmpty() || child.IsEmpty()) return;
     Local<Context> context = isolate->GetCurrentContext();
     if (context.IsEmpty()) return;
-    const uintptr_t realm = reinterpret_cast<uintptr_t>(CraneContextIdOf(context));
     Local<Private> to_child;
     Local<Private> to_owner;
-    if (!sameObjectKeysOf(isolate, prop, prop_len, realm, &to_child, &to_owner)) return;
-    drawSameObjectEdge(isolate, context, owner, to_child, child);
+    if (!sameObjectKeysOf(isolate, prop, prop_len, &to_child, &to_owner)) return;
+    drawOwnerEdge(isolate, context, owner, to_child, child);
     if (!child->IsObject()) return;
     drawSameObjectEdge(isolate, context, child.As<Object>(), to_owner, owner);
     if (PlatformAnchor* anchor = platformAnchorOf(isolate, child.As<Object>())) anchor->same_object_owner_ = owner_instance;
@@ -11604,27 +11890,12 @@ uint64_t v8_Isolate_GetSameObjectEdgeWrites(Isolate* isolate) {
     return record ? record->same_object_edge_writes : 0;
 }
 
-/// How many attribute-and-realm pairs' [SameObject] keys `isolate` keeps
-/// made (IsolateData::same_object_keys). For tests.
+/// How many attributes' [SameObject] keys `isolate` keeps made
+/// (IsolateData::same_object_keys): one pair each, whatever number of realms
+/// linked them. For tests.
 size_t v8_Isolate_GetSameObjectKeyCount(Isolate* isolate) {
     IsolateData* record = isolateData(isolate);
     return record ? record->same_object_keys.size() : 0;
-}
-
-/// The most attribute-and-realm pairs whose [SameObject] keys `isolate`
-/// keeps made (kSameObjectKeysKept unless a test lowers it). For tests.
-void v8_Isolate_SetSameObjectKeysCap(Isolate* isolate, size_t cap) {
-    if (IsolateData* record = isolateData(isolate)) record->same_object_keys_cap = cap;
-}
-
-/// The realm whose Crane id is `realm` ended (context_manager.
-/// removeContextByKey): the [SameObject] keys its reads made go, their
-/// handles Reset. The privates stay in the isolate's registry, as they
-/// always have. On the isolate's thread.
-void v8_Isolate_ForgetSameObjectKeys(Isolate* isolate, uintptr_t realm) {
-    IsolateData* record = isolateData(isolate);
-    if (!record || record->same_object_keys.empty()) return;
-    std::erase_if(record->same_object_keys, [realm](const auto& entry) { return entry.second.realm == realm; });
 }
 
 
@@ -22367,6 +22638,299 @@ size_t v8_Debug_RetainedTagMisses() {
 
 } // extern "C"
 // ---- end lane: realms ----
+
+// ---- lane: worlds' per-realm entries (wld693) ----
+//
+// The edges an isolated world's realm hangs on another realm's object
+// (protocol_worlds.zig): a LINK - an object's wrapper in its relevant realm
+// holds its wrapper in each other realm of its page, so a world's expandos
+// live as long as the object - and a MIRROR - a promise or a FrozenArray's
+// array of one world holds the promise or frozen array a world realm reads
+// for it, so that realm reads the same one every time.
+//
+// ONE private key per KIND of edge, and the realm an entry belongs to in the
+// VALUE (GitHub #693; [ruling wld693-1]). The keys were named per world
+// ("crane:world:wrapper:<world id>") and per world realm
+// ("crane:world-mirror:<the context's address>") and made with
+// Private::ForApi, whose registry V8 never prunes - a registered symbol can be
+// made again from its name, so it can never be collected (TC39 left
+// registered symbols out of WeakMap keys for the same reason) - so every
+// world, and every world realm (one per navigation per world), left its names
+// for the isolate's life. Each part of the old keys, against what needs it
+// today (docs/lessons/architecture-re-derive-a-keys-dimensions-from-todays-
+// invariants.md):
+// - the world id on a link: a wrapper can hold several realms' wrappers at
+//   once (two worlds on a page; an object a world's script made, linked to
+//   the page's wrapper and another world's), and each realm's end cuts only
+//   its own. Both are the value's work: one entry per realm, and the end
+//   removes the entries made in its context. No world id comes back on the
+//   same holder: every world realm of a page ends with the page, which then
+//   makes none, so nothing needs the id to replace an old entry;
+// - the realm's address on a mirror: several realms can mirror one source at
+//   once (two worlds on a page; world 1 of two pages reading a third realm's
+//   promise), and each realm's end takes only its own. Entries are found by
+//   their creation context - what the old lookup checked after reading the
+//   key (protocol_worlds' madeIn), since a later context can reuse an
+//   address.
+// So the names are two literals here, and no name crosses the FFI.
+//
+// The value is an Array made in the HOLDER's creation context, never in the
+// reader's: an array a world realm made, kept by another realm's object,
+// would keep that realm's native context after its entry left (docs/lessons/
+// architecture-an-edge-from-another-worlds-object-pins-the-world.md). Always
+// an array, even for one entry: a frozen array's mirror is itself an array,
+// so a bare entry could not be told from a list.
+//
+// The browsers key these edges by kind and keep the world in a table of the
+// world's or in the value, never in a property name:
+// - Blink: a non-main world's wrappers live in its DOMDataStore, an ephemeron
+//   map keyed by the object (platform/bindings/dom_data_store.h:278-281,
+//   owned by DOMWrapperWorld, dom_wrapper_world.h:273); a FrozenArray's
+//   per-world array is kept there too (frozen_array_base.cc
+//   AssociateWithWrapper); ScriptPromiseProperty keeps (promise, ScriptState)
+//   pairs and scans them for the world's (script_promise_property.h
+//   Promise(DOMWrapperWorld&), promises_); V8PrivateProperty::GetSymbol makes
+//   one Private::New per isolate per static SymbolKey, never per world
+//   (v8_private_property.cc) - Chromium 5b3864c3, BSD-3: the design, read.
+// - WebKit: each DOMWrapperWorld has its own wrapper map
+//   (DOMWrapperWorld.h m_wrappers; JSDOMWrapperCache.h getCachedWrapper);
+//   DOMPromiseProxy keeps a Vector<Ref<DeferredPromise>> and returns the one
+//   whose globalObject() is the reader's (DOMPromiseProxy.h, resolvePromise) -
+//   one entry per realm, in the value. WebKit 06ad45a1.
+// - Gecko: a target's Xray expandos are a chain kept in its scope's weak map
+//   (XPCWrappedNativeScope::GetExpandoChain, mXrayExpandos), each expando
+//   carrying its origin and exclusive holder in its slots, matched by
+//   expandoObjectMatchesConsumer (js/xpconnect/wrappers/XrayWrapper.cpp) -
+//   the key fixed, the consumer in the value. firefox 9916acd6, MPL: read for
+//   the design only.
+// Not chosen: Private::New per world realm (a bounded registry, but every
+// holder map - the page's Promise and Array maps, each linked wrapper's -
+// takes a map transition per world realm); a table owned by the world, as
+// Blink's DOMDataStore (no cut at its end, but V8's public API has no
+// ephemeron table, so each link and lookup would be a JS WeakMap call on a
+// conversion path).
+
+/// The kinds (ffi.zig RealmEntryKind mirrors them).
+enum CraneRealmEntryKind : int {
+    kRealmEntryWorldWrappers = 0,
+    kRealmEntryWorldMirrors = 1,
+};
+
+/// `kind`'s key: a ForApi private of a fixed name. False for no kind.
+static bool realmEntryKey(Isolate* isolate, int kind, Local<Private>* out) {
+    switch (kind) {
+        case kRealmEntryWorldWrappers:
+            *out = Private::ForApi(isolate, String::NewFromUtf8Literal(isolate, "crane:world:wrappers", NewStringType::kInternalized));
+            return true;
+        case kRealmEntryWorldMirrors:
+            *out = Private::ForApi(isolate, String::NewFromUtf8Literal(isolate, "crane:world-mirrors", NewStringType::kInternalized));
+            return true;
+        default:
+            return false;
+    }
+}
+
+/// Whether `entry` was made in `realm` (its creation context).
+static bool realmEntryMadeIn(Isolate* isolate, Local<Value> entry, Local<Context> realm) {
+    if (!entry->IsObject()) return false;
+    Local<Context> made;
+    if (!entry.As<Object>()->GetCreationContext(isolate).ToLocal(&made)) return false;
+    return made == realm;
+}
+
+/// The context `holder`'s entries are read and made in: its own creation
+/// context, or the current one for an object with none.
+static bool realmEntryHolderContext(Isolate* isolate, Local<Object> holder, Local<Context>* out) {
+    if (holder->GetCreationContext(isolate).ToLocal(out)) return true;
+    *out = isolate->GetCurrentContext();
+    return !out->IsEmpty();
+}
+
+extern "C" {
+
+/// `holder`'s entry of `kind` made in `realm` (its creation context), as a
+/// Global the caller owns; null when it has none. Script cannot reach the
+/// list. A no-op for empty handles.
+Global<Value>* v8_Object_RealmEntryGet(Global<Value>* holder, int kind, Global<Context>* realm) {
+    if (!holder || holder->IsEmpty() || !realm || realm->IsEmpty()) return nullptr;
+    Isolate* isolate = Isolate::GetCurrent();
+    if (!isolate) return nullptr;
+    NativeStepScope native_step(isolate);  // not a script call: no kAuto checkpoint (NativeStepScope)
+    HandleScope handle_scope(isolate);
+    // Read before anything below allocates (see v8_Object_SetPrivateRef): a
+    // weak holder can be collected and reset by then.
+    Local<Value> held = holder->Get(isolate);
+    Local<Context> target = realm->Get(isolate);
+    if (held.IsEmpty() || !held->IsObject() || target.IsEmpty()) return nullptr;
+    Local<Object> object = held.As<Object>();
+    Local<Context> ctx;
+    if (!realmEntryHolderContext(isolate, object, &ctx)) return nullptr;
+    Local<Private> key;
+    if (!realmEntryKey(isolate, kind, &key)) return nullptr;
+    Local<Value> list;
+    if (!object->GetPrivate(ctx, key).ToLocal(&list) || !list->IsArray()) return nullptr;
+    Local<Array> entries = list.As<Array>();
+    const uint32_t count = entries->Length();
+    for (uint32_t i = 0; i < count; ++i) {
+        Local<Value> entry;
+        if (!entries->Get(ctx, i).ToLocal(&entry)) return nullptr;
+        if (realmEntryMadeIn(isolate, entry, target)) return trackHandle(new Global<Value>(isolate, entry));
+    }
+    return nullptr;
+}
+
+/// `value` (an object) becomes `holder`'s entry of `kind` for the realm it
+/// was made in: added, or in place of that realm's entry. An edge from
+/// `holder` to `value`, never a root: the collector keeps `value` exactly as
+/// long as `holder`, as v8_Object_SetPrivateRef's. The list is made on the
+/// first entry, in `holder`'s creation context; a private property moves the
+/// holder off its constructor's initial map, which its wrapper cache record
+/// is told (notePlatformWrapperChanged, as v8_Object_SetPrivateRef). A no-op
+/// for empty handles or a value that is no object.
+void v8_Object_RealmEntrySet(Global<Value>* holder, int kind, Global<Value>* value) {
+    if (!holder || holder->IsEmpty() || !value || value->IsEmpty()) return;
+    Isolate* isolate = Isolate::GetCurrent();
+    if (!isolate) return;
+    NativeStepScope native_step(isolate);  // not a script call: no kAuto checkpoint (NativeStepScope)
+    HandleScope handle_scope(isolate);
+    // Both read before anything below allocates (see v8_Object_SetPrivateRef):
+    // either may be held only weakly - a wrapper the cache holds weakly, a
+    // source kept by a weak handle - and a collection started by the list
+    // would take it and empty the handle under us.
+    Local<Value> held = holder->Get(isolate);
+    Local<Value> entry = value->Get(isolate);
+    if (held.IsEmpty() || !held->IsObject() || entry.IsEmpty() || !entry->IsObject()) return;
+    Local<Context> realm;
+    if (!entry.As<Object>()->GetCreationContext(isolate).ToLocal(&realm)) return;
+    Local<Object> object = held.As<Object>();
+    Local<Context> ctx;
+    if (!realmEntryHolderContext(isolate, object, &ctx)) return;
+    Context::Scope context_scope(ctx);
+    Local<Private> key;
+    if (!realmEntryKey(isolate, kind, &key)) return;
+    Local<Value> list;
+    if (!object->GetPrivate(ctx, key).ToLocal(&list)) return;
+    if (list->IsArray()) {
+        // Entries are written as own data properties (CreateDataProperty),
+        // never through a setter Array.prototype could have.
+        Local<Array> entries = list.As<Array>();
+        const uint32_t count = entries->Length();
+        for (uint32_t i = 0; i < count; ++i) {
+            Local<Value> kept;
+            if (!entries->Get(ctx, i).ToLocal(&kept)) return;
+            if (kept->StrictEquals(entry)) return;
+            if (!realmEntryMadeIn(isolate, kept, realm)) continue;
+            (void)entries->CreateDataProperty(ctx, i, entry);
+            return;
+        }
+        (void)entries->CreateDataProperty(ctx, count, entry);
+        return;
+    }
+    Local<Value> first[] = {entry};
+    if (object->SetPrivate(ctx, key, Array::New(isolate, first, 1)).IsNothing()) return;
+    notePlatformWrapperChanged(isolate, object);
+}
+
+/// `holder`'s entries of `kind` made in `realm` are taken off - the private
+/// property itself with the last of them, as v8_Object_DeletePrivateRef took
+/// a per-realm key's - so the collector no longer reaches them through
+/// `holder`. What is left goes in a new list, made in `holder`'s creation
+/// context. A no-op for empty handles and for a holder with no such entry.
+void v8_Object_RealmEntryDelete(Global<Value>* holder, int kind, Global<Context>* realm) {
+    if (!holder || holder->IsEmpty() || !realm || realm->IsEmpty()) return;
+    Isolate* isolate = Isolate::GetCurrent();
+    if (!isolate) return;
+    NativeStepScope native_step(isolate);  // not a script call: no kAuto checkpoint (NativeStepScope)
+    HandleScope handle_scope(isolate);
+    // Read before anything below allocates (see v8_Object_SetPrivateRef).
+    Local<Value> held = holder->Get(isolate);
+    Local<Context> target = realm->Get(isolate);
+    if (held.IsEmpty() || !held->IsObject() || target.IsEmpty()) return;
+    Local<Object> object = held.As<Object>();
+    Local<Context> ctx;
+    if (!realmEntryHolderContext(isolate, object, &ctx)) return;
+    Context::Scope context_scope(ctx);
+    Local<Private> key;
+    if (!realmEntryKey(isolate, kind, &key)) return;
+    Local<Value> list;
+    if (!object->GetPrivate(ctx, key).ToLocal(&list) || !list->IsArray()) return;
+    Local<Array> entries = list.As<Array>();
+    const uint32_t count = entries->Length();
+    std::vector<Local<Value>> kept;
+    kept.reserve(count);
+    bool removed = false;
+    for (uint32_t i = 0; i < count; ++i) {
+        Local<Value> entry;
+        if (!entries->Get(ctx, i).ToLocal(&entry)) return;
+        if (realmEntryMadeIn(isolate, entry, target)) {
+            removed = true;
+        } else {
+            kept.push_back(entry);
+        }
+    }
+    if (!removed) return;
+    if (kept.empty()) {
+        (void)object->DeletePrivate(ctx, key);
+        return;
+    }
+    (void)object->SetPrivate(ctx, key, Array::New(isolate, kept.data(), kept.size()));
+}
+
+/// How many private symbols `isolate`'s API registry holds - the table
+/// Private::ForApi registers each name in, which V8 never prunes - read from
+/// a heap snapshot: the root list's "api_private_symbol_table" (V8HeapExplorer
+/// names each strong root after the roots table) and the symbols among its
+/// children. -1 when the snapshot names no such root. V8 has no public count
+/// of it. Diagnosis and tests only: it takes a snapshot of the whole heap,
+/// collecting first (GitHub #693).
+int64_t v8_Debug_ApiPrivateSymbolCount(Isolate* isolate) {
+    if (!isolate) return -1;
+    // TakeHeapSnapshot collects first: the collecting isolate is the current
+    // one (collectingRecord), as v8_Debug_WriteHeapSnapshot.
+    CollectingScope collecting(isolate);
+    HandleScope scope(isolate);
+    const HeapSnapshot* snapshot = isolate->GetHeapProfiler()->TakeHeapSnapshot();
+    if (!snapshot) return -1;
+    // The roots are synthetic nodes: the snapshot's root, "(GC roots)", then
+    // its subroots, whose edges are named after the roots they reach. Only
+    // synthetic nodes are descended, three levels at most.
+    const HeapGraphNode* table = nullptr;
+    std::vector<const HeapGraphNode*> level{snapshot->GetRoot()};
+    for (int depth = 0; depth < 3 && !table; ++depth) {
+        std::vector<const HeapGraphNode*> next;
+        for (const HeapGraphNode* node : level) {
+            const int children = node->GetChildrenCount();
+            for (int i = 0; i < children; ++i) {
+                const HeapGraphEdge* edge = node->GetChild(i);
+                const HeapGraphNode* to = edge->GetToNode();
+                Local<Value> name = edge->GetName();
+                if (!name.IsEmpty() && name->IsString()) {
+                    String::Utf8Value text(isolate, name);
+                    if (*text && std::strcmp(*text, "api_private_symbol_table") == 0) {
+                        table = to;
+                        break;
+                    }
+                }
+                if (to->GetType() == HeapGraphNode::kSynthetic) next.push_back(to);
+            }
+            if (table) break;
+        }
+        level.swap(next);
+    }
+    int64_t count = -1;
+    if (table) {
+        count = 0;
+        const int children = table->GetChildrenCount();
+        for (int i = 0; i < children; ++i) {
+            if (table->GetChild(i)->GetToNode()->GetType() == HeapGraphNode::kSymbol) ++count;
+        }
+    }
+    const_cast<HeapSnapshot*>(snapshot)->Delete();
+    return count;
+}
+
+} // extern "C"
+// ---- end lane: worlds' per-realm entries ----
 
 // ---- lane: speed ----
 // HTML "abort a running script" (engine.abortRunningScript / resumeScripts).

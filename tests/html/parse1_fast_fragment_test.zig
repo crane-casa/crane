@@ -132,12 +132,12 @@ test "parse1: the fast fragment parser rejects what needs the tree builder's fix
     var fast_parser = fast.Parser.init(testing.allocator);
     defer fast_parser.deinit();
     const rejected = [_][]const u8{
-        "<table><tr><td>x</td></tr></table>", "<p><div>x</div></p>", "<a><a>x</a></a>",    "<li>x</li>",
-        "<ul><div>x</div></ul>",              "<p>x",                "x</p>",              "<b><i>x</b></i>",
-        "a &foo; b",                          "a\r\nb",              "a\x00b",             "<!-- c -->",
-        "<my-el>x</my-el>",                   "<div is=x>y</div>",   "<p a=1 a=2>x</p>",   "<div/>",
-        "<br></br>",                          "<img src=x>",         "<script>x</script>", "<p class=\"a\"id=b>x</p>",
-        "<h1><h2>x</h2></h1>",                "&#0;",                "&#x80;",             "<span title='a&gt'>x</span>",
+        "<table><tr><td>x</table>", "<p><div>x</div></p>", "<a><a>x</a></a>",    "<li>x</li>",
+        "<ul><div>x</div></ul>",    "<p>x",                "x</p>",              "<b><i>x</b></i>",
+        "a &foo; b",                "a\r\nb",              "a\x00b",             "<!-- c -->",
+        "<my-el>x</my-el>",         "<div is=x>y</div>",   "<p a=1 a=2>x</p>",   "<div/>",
+        "<br></br>",                "<img src=x>",         "<script>x</script>", "<p class=\"a\"id=b>x</p>",
+        "<h1><h2>x</h2></h1>",      "&#0;",                "&#x80;",             "<span title='a&gt'>x</span>",
     };
     for (rejected) |input| {
         if (try fast_parser.parse(input)) {

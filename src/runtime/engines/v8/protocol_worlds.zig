@@ -808,12 +808,7 @@ pub fn frozenArrayAcrossWorlds(isolate: *ffi.Isolate, value: *ffi.Value, context
 fn mirrorFrozenArray(isolate: *ffi.Isolate, source: *ffi.Value, source_context: *ffi.Context, context: *ffi.Context) error{OutOfMemory}!*ffi.Value {
     const target_realm = context_manager.get(context) orelse return jsNull(isolate);
     const state = stateOf(target_realm);
-    var key_buffer: [48]u8 = undefined;
-    const key: ?[]const u8 = if (state) |w| mirrorKey(&key_buffer, w) else null;
-    if (key) |k| if (ffi.v8_Object_GetPrivateRef(@ptrCast(source), k.ptr, @intCast(k.len))) |kept| {
-        if (madeIn(kept, context)) return kept;
-        ffi.v8_Global_Dispose(kept);
-    };
+    if (state != null) if (ffi.v8_Object_RealmEntryGet(source, .world_mirrors, context)) |kept| return kept;
     const length = ffi.v8_Array_Length(@ptrCast(source));
     const array = ffi.v8_Array_NewInContext(context, @intCast(length)) orelse return jsNull(isolate);
     const made: *ffi.Value = @ptrCast(array);
@@ -838,7 +833,7 @@ fn mirrorFrozenArray(isolate: *ffi.Isolate, source: *ffi.Value, source_context: 
         ffi.v8_Global_Dispose(made);
         return jsNull(isolate);
     }
-    if (state) |w| keepMirror(w, source, key.?, made);
+    if (state) |w| keepMirror(w, source, made);
     return made;
 }
 
@@ -910,8 +905,9 @@ const Clone = struct {
 /// renderer/bindings/core/v8/script_promise_property.h, ScriptPromiseProperty
 /// ::Promise(DOMWrapperWorld&); BSD-3 - reproduced, not copied).
 ///
-/// For a world realm, one per (promise, realm): kept on `source` under a
-/// private key naming the realm, so the world reads one promise every time
+/// For a world realm, one per (promise, realm): kept on `source` as the
+/// realm's entry under the key every realm's mirrors share (`keepMirror`), so
+/// the world reads one promise every time
 /// (`document.fonts.ready === document.fonts.ready` in a world too). Nothing
 /// of `source` keeps the world realm once it ends (`dropMirrors`): the kept
 /// promise is taken off every source still alive, and the reaction that
@@ -925,14 +921,8 @@ const Clone = struct {
 fn mirrorPromise(isolate: *ffi.Isolate, source: *ffi.Value, source_realm: Context, context: *ffi.Context) *ffi.Value {
     const target_realm = context_manager.get(context) orelse return jsNull(isolate);
     const state = stateOf(target_realm);
-    var key_buffer: [48]u8 = undefined;
-    const key: ?[]const u8 = if (state) |w| mirrorKey(&key_buffer, w) else null;
-    if (key) |k| if (ffi.v8_Object_GetPrivateRef(@ptrCast(source), k.ptr, @intCast(k.len))) |kept| {
-        // Made in this realm (`madeIn`: a guard - the key names the realm,
-        // and the realm's end deletes it).
-        if (madeIn(kept, context)) return kept;
-        ffi.v8_Global_Dispose(kept);
-    };
+    // The one this realm made before, found by its creation context.
+    if (state != null) if (ffi.v8_Object_RealmEntryGet(source, .world_mirrors, context)) |kept| return kept;
     const resolver = ffi.v8_PromiseResolver_New(context) orelse return jsNull(isolate);
     const promise: *ffi.Value = @ptrCast(ffi.v8_PromiseResolver_GetPromise(resolver) orelse {
         ffi.v8_PromiseResolver_Dispose(resolver);
@@ -964,30 +954,26 @@ fn mirrorPromise(isolate: *ffi.Isolate, source: *ffi.Value, source_realm: Contex
         ffi.v8_Global_Dispose(promise);
         return jsNull(isolate);
     };
-    if (state) |w| keepMirror(w, source, key.?, promise);
+    if (state) |w| keepMirror(w, source, promise);
     return promise;
 }
 
-/// The private key `w`'s value for another world's - its promise for a
-/// promise, its frozen array for a FrozenArray - is kept under on it: one per
-/// realm (the context manager's key, unique while the realm lives,
-/// and deleted from every source at its end).
-fn mirrorKey(buffer: *[48]u8, w: *const WorldRealm) []const u8 {
-    return std.fmt.bufPrint(buffer, "crane:world-mirror:{x}", .{w.key}) catch |err| invariant.unexpected(err, @src());
-}
-
-/// Keep `kept`, `w`'s value for `source` (`mirrorKey`), on `source` under `key` -
-/// and a weak handle of `source` on `w`, to take it off at `w`'s end. When
-/// there is no room for the handle the promise is not kept (the next read
-/// makes another).
-fn keepMirror(w: *WorldRealm, source: *ffi.Value, key: []const u8, kept: *ffi.Value) void {
+/// Keep `kept`, `w`'s value for `source` - its promise for a promise, its
+/// frozen array for a FrozenArray - on `source`, as `w`'s entry under the
+/// one key every realm's mirrors share (ffi.RealmEntryKind.world_mirrors:
+/// the realm is the entry's creation context, never a part of the key - a
+/// key per realm was a name V8 registered for the isolate's life, GitHub
+/// #693) - and a weak handle of `source` on `w`, to take it off at `w`'s
+/// end. When there is no room for the handle the promise is not kept (the
+/// next read makes another).
+fn keepMirror(w: *WorldRealm, source: *ffi.Value, kept: *ffi.Value) void {
     const weak = ffi.v8_Global_Clone(source) orelse return;
     w.mirrored.append(w.allocator, weak) catch {
         ffi.v8_Global_Dispose(weak);
         return;
     };
     ffi.v8_Global_SetWeak(@ptrCast(weak), null, noteSourceCollected);
-    ffi.v8_Object_SetPrivateRef(@ptrCast(source), key.ptr, @intCast(key.len), kept);
+    ffi.v8_Object_RealmEntrySet(source, .world_mirrors, kept);
     if (w.mirrored.items.len < w.mirrored_sweep_at) return;
     // The sources the collector took: their handles are empty.
     var i: usize = 0;
@@ -1008,10 +994,11 @@ fn noteSourceCollected(data: ?*anyopaque, length_in_bytes: usize) callconv(.c) v
 }
 
 /// `w` ends: nothing of another world's promise keeps it alive after. Its
-/// promise kept on each source still alive is taken off it - the private
-/// edge deleted, in `w`'s context - and each mirror still pending lets go of
-/// its resolver (`Mirror.cut`): the reaction, the source realm's, settles
-/// or drops it later with nothing to do.
+/// entry on each source still alive is taken off it (the entries made in
+/// `w`'s context; the private property with the last of them) - and each
+/// mirror still pending lets go of its resolver (`Mirror.cut`): the
+/// reaction, the source realm's, settles or drops it later with nothing to
+/// do.
 fn dropMirrors(w: *WorldRealm) void {
     for (w.pending.items) |mirror| mirror.cut();
     w.pending.deinit(w.allocator);
@@ -1022,22 +1009,9 @@ fn dropMirrors(w: *WorldRealm) void {
         w.mirrored = .empty;
     }
     if (w.mirrored.items.len == 0 or !isLive(w.context)) return;
-    var key_buffer: [48]u8 = undefined;
-    const key = mirrorKey(&key_buffer, w);
-    ffi.v8_Context_Enter(w.context);
-    defer ffi.v8_Context_Exit(w.context);
     for (w.mirrored.items) |weak| {
-        if (!ffi.v8_Global_IsEmpty(weak)) ffi.v8_Object_DeletePrivateRef(@ptrCast(weak), key.ptr, @intCast(key.len));
+        if (!ffi.v8_Global_IsEmpty(weak)) ffi.v8_Object_RealmEntryDelete(weak, .world_mirrors, w.context);
     }
-}
-
-/// Whether `object`'s creation context is `context`.
-fn madeIn(object: *ffi.Value, context: *ffi.Context) bool {
-    const creation = ffi.v8_Object_GetCreationContext(@ptrCast(object)) orelse return false;
-    defer ffi.v8_Context_Dispose(creation);
-    const made = ffi.v8_Context_GetRawAddress(creation) orelse return false;
-    const target = ffi.v8_Context_GetRawAddress(context) orelse return false;
-    return made == target;
 }
 
 /// A world's promise for another world's (`mirrorPromise`): its resolver,
@@ -1316,30 +1290,33 @@ pub fn setPrivateOnOtherWorldWrappers(owner: *engine.Instance, key: []const u8, 
 // while any world's wrapper in it does. For any other object, R and each
 // other realm's wrapper of it (W) keep each other by two private
 // properties (lane worlds2, queue 143 and 144, GitHub #108 and #109): W's
-// `relevant_link_key` names R, and R's `worldLinkKey(W's world)` names W.
+// `relevant_link_key` names R, and R's entry for W's realm under the one key
+// every realm's links share (ffi.RealmEntryKind.world_wrappers) names W.
 // They are drawn when the second of a pair is made (`wrapped`, from
 // WrapperCache.set) and cut where a world realm ends (`cutWorldLinks`), so
 // an R that outlives the world - a main realm a navigation detached -
 // keeps nothing of it, as `dropMirrors` does for promise mirrors.
+//
+// R's key names no world (GitHub #693): it was `crane:world:wrapper:<world
+// id>`, a name V8 registered for the isolate's life with every world a page
+// made. What the id kept apart - the wrappers of several realms of a page on
+// one R, each realm's end cutting only its own - the entries do, one per
+// realm, found by their creation context; no world id comes back on an R
+// after its realm ends (its page's world realms all end with the page,
+// which makes none after).
 
 /// The private key, on W, of the relevant realm's wrapper R of the same
 /// object.
 const relevant_link_key = "crane:world:relevant";
 
-/// The private key, on R, of the object's wrapper in a realm of `world`.
-fn worldLinkKey(buffer: *[48]u8, world: WorldId) []const u8 {
-    return std.fmt.bufPrint(buffer, "crane:world:wrapper:{d}", .{world}) catch |err| invariant.unexpected(err, @src());
-}
-
-/// `relevant` (R) and `other` (W, a wrapper in a realm of `world`) of one
-/// object keep each other. Both BORROWED; the caller holds each by a Global
+/// `relevant` (R) and `other` (W, a wrapper in another realm of its page)
+/// of one object keep each other: W's `relevant_link_key` names R, and W is
+/// R's entry for W's realm. Both BORROWED; the caller holds each by a Global
 /// for the call (a private property's name allocates, and a collection then
 /// must not take either). The realm entered is any of the agent's.
-fn linkWrappers(relevant: *ffi.Object, other: *ffi.Object, world: WorldId) void {
-    var buffer: [48]u8 = undefined;
-    const key = worldLinkKey(&buffer, world);
+fn linkWrappers(relevant: *ffi.Object, other: *ffi.Object) void {
     ffi.v8_Object_SetPrivateRef(other, relevant_link_key.ptr, @intCast(relevant_link_key.len), @ptrCast(relevant));
-    ffi.v8_Object_SetPrivateRef(relevant, key.ptr, @intCast(key.len), @ptrCast(other));
+    ffi.v8_Object_RealmEntrySet(@ptrCast(relevant), .world_wrappers, @ptrCast(other));
 }
 
 /// WrapperCache.set took `wrapper` as `instance`'s wrapper in `cache`, in a
@@ -1367,11 +1344,11 @@ pub fn wrapped(instance: *engine.Instance, wrapper: *ffi.Object, cache: *Wrapper
         const Link = struct {
             relevant: *ffi.Object,
 
-            fn visit(self: *@This(), world: WorldId, borrowed: *ffi.Object) bool {
+            fn visit(self: *@This(), _: WorldId, borrowed: *ffi.Object) bool {
                 const other = ffi.v8_Global_Clone(@ptrCast(borrowed)) orelse return true;
                 defer ffi.v8_Global_Dispose(other);
                 if (!ffi.v8_Value_IsObject(other)) return true;
-                linkWrappers(self.relevant, @ptrCast(other), world);
+                linkWrappers(self.relevant, @ptrCast(other));
                 return true;
             }
         };
@@ -1388,7 +1365,7 @@ pub fn wrapped(instance: *engine.Instance, wrapper: *ffi.Object, cache: *Wrapper
     const relevant = ffi.v8_Global_Clone(@ptrCast(relevant_borrowed)) orelse return;
     defer ffi.v8_Global_Dispose(relevant);
     if (!ffi.v8_Value_IsObject(relevant)) return;
-    linkWrappers(@ptrCast(relevant), wrapper, worldOfContext(cache.context));
+    linkWrappers(@ptrCast(relevant), wrapper);
 }
 
 /// `instance`'s wrapper in its own realm, made (the caller saw edges wait
@@ -1405,11 +1382,11 @@ fn makeRelevantWrapper(instance: *engine.Instance) void {
 }
 
 /// A world realm is ending (`endWorldRealm`, its context still live): every
-/// link between its wrappers and other realms' is cut. R's names of this
-/// realm's wrappers go, so an R that outlives the world keeps none of them
-/// (nor, through them, the world's context); and W's elsewhere that name an
-/// R of this realm - an object whose own realm is this world realm - let it
-/// go. The wrappers are read into Globals first and the properties deleted
+/// link between its wrappers and other realms' is cut. R's entries for this
+/// realm's wrappers go (those made in its context), so an R that outlives
+/// the world keeps none of them (nor, through them, the world's context);
+/// and W's elsewhere that name an R of this realm - an object whose own
+/// realm is this world realm - let it go. The wrappers are read into Globals first and the properties deleted
 /// after: a deletion allocates, and the collection that may start must not
 /// run while the cache's map is walked.
 fn cutWorldLinks(w: *WorldRealm) void {
@@ -1460,8 +1437,6 @@ fn cutWorldLinks(w: *WorldRealm) void {
         };
     }
     if (cuts.items.len == 0) return;
-    var buffer: [48]u8 = undefined;
-    const key = worldLinkKey(&buffer, w.world);
     ffi.v8_Context_Enter(w.context);
     defer ffi.v8_Context_Exit(w.context);
     for (cuts.items) |cut| {
@@ -1469,7 +1444,7 @@ fn cutWorldLinks(w: *WorldRealm) void {
         if (cut.own_realm) {
             ffi.v8_Object_DeletePrivateRef(@ptrCast(cut.holder), relevant_link_key.ptr, @intCast(relevant_link_key.len));
         } else {
-            ffi.v8_Object_DeletePrivateRef(@ptrCast(cut.holder), key.ptr, @intCast(key.len));
+            ffi.v8_Object_RealmEntryDelete(cut.holder, .world_wrappers, w.context);
         }
     }
 }
