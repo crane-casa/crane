@@ -131,16 +131,59 @@ fn styleEngineOf(instance: *runtime.Instance) ?*@import("dom").style.StyleEngine
 /// platform's (protocol 6.10.4); scripting follows the document's
 /// browsing context and sandbox. A document with no window has no
 /// viewport of its own and evaluates against the defaults, scripting none.
+///
+/// A top-level document's values are kept in its style engine while nothing
+/// they read moved (GitHub #598 round 2): every input is pushed to its
+/// Browser's `Navigables.layout_inputs` - the traversable's viewport and a
+/// requested window size (BrowsingContext.layoutInputsMoved), the host's
+/// emulated media, screen and forced colors theme (HostOverrides), the
+/// platform's screen and user preferences (browser.platform_events) - so a
+/// read compares that counter, and whether scripting is enabled, with the
+/// pair the kept values were built at, instead of building them through the
+/// window, the tab, the screen and the platform on every style read (about
+/// 900 instructions of each getComputedStyle). A child navigable's are
+/// built on every read: its viewport is its container's box in its
+/// parent's layout, which moves no counter. Debug builds build them anyway
+/// and compare.
 fn styleMediaValues(instance: *runtime.Instance) @import("css").media_queries.MediaValues {
-    const platform = @import("platform");
-    var values: @import("css").media_queries.MediaValues = .{};
     const window = (get_defaultView(instance) catch null) orelse {
+        var values: @import("css").media_queries.MediaValues = .{};
         values.scripting = .none;
         return values;
     };
+    const scripting = @import("dom").document_scripts.scriptingEnabled(instance);
+    const style_engine = styleEngineOf(instance);
+    const stamp = mediaValuesStamp(window, scripting);
+    if (stamp) |s| if (style_engine) |e| if (e.keptMediaValues(s)) |kept| {
+        if (@import("builtin").mode == .debug) {
+            const built = buildMediaValues(instance, window, scripting);
+            @import("invariant").assert(kept.eql(built), @src());
+        }
+        return kept;
+    };
+    const values = buildMediaValues(instance, window, scripting);
+    if (stamp) |s| if (style_engine) |e| e.keepMediaValues(s, values);
+    return values;
+}
+
+/// What a top-level document's kept media values are valid for: its
+/// Browser's layout inputs counter and whether scripting is enabled, as one
+/// number; null for a child navigable's document and a window with no
+/// browsing context, whose values are built on every read.
+fn mediaValuesStamp(window: *runtime.Instance, scripting: bool) ?u64 {
+    const bc = @import("dom").browser_state.browsingContextOf(window) orelse return null;
+    if (bc.parent != null) return null;
+    const navigables = bc.navigables orelse return null;
+    return (navigables.layout_inputs << 1) | @intFromBool(scripting);
+}
+
+/// `styleMediaValues` built from its inputs.
+fn buildMediaValues(instance: *runtime.Instance, window: *runtime.Instance, scripting: bool) @import("css").media_queries.MediaValues {
+    const platform = @import("platform");
+    var values: @import("css").media_queries.MediaValues = .{};
     values.width = @floatFromInt(interfaces.Window.get_innerWidth(window) catch 1024);
     values.height = @floatFromInt(interfaces.Window.get_innerHeight(window) catch 768);
-    values.scripting = if (@import("dom").document_scripts.scriptingEnabled(instance)) .enabled else .none;
+    values.scripting = if (scripting) .enabled else .none;
     // The tab's screen - an emulated device's first (html.screen_info).
     const screen = @import("html").screen_info.ofWindow(window);
     values.device_width = @floatFromInt(screen.width);
