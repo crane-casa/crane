@@ -30,10 +30,13 @@
 //!   formatting element is always on the stack while it is in the list of active formatting
 //!   elements, so nothing is ever reconstructed), and the input ends with nothing open.
 //! - Void elements (br, hr, wbr) take no end tag; "/>" only on a void element.
-//! - Text with no NUL and no CR (newline normalization), character references only
-//!   `&amp; &lt; &gt; &quot; &apos; &nbsp;` and numeric ones whose code point the tokenizer
-//!   keeps as it is, each ending in ";"; an "&" followed by neither an alphanumeric nor "#" is
-//!   itself (13.2.5.72 "anything else").
+//! - Text with no NUL and no CR (newline normalization), character references each ending
+//!   in ";": a named one whose name with its ";" is in the table - the longest match the
+//!   tokenizer could make there (no name runs past a ";") - and numeric ones whose code point
+//!   the tokenizer keeps as it is; an "&" followed by neither an alphanumeric nor "#" is
+//!   itself (13.2.5.72 "anything else"). A reference with no ";" - the legacy names, whose
+//!   match depends on what follows - rejects, and so does one that decodes longer than it is
+//!   written ("&nGt;").
 //! - Attributes: names of ASCII alphanumerics, "-", "_", ":" and "." (ASCII-lowercased, as the
 //!   tag name state does), no duplicate, at most `max_attributes`; values quoted (no NUL, no
 //!   CR) or unquoted from alphanumerics, "-", "_" and ".", whitespace between attributes.
@@ -45,6 +48,16 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const tag_name_intern = @import("tag_name_intern.zig");
+const entities = @import("html_entities");
+
+/// The longest named character reference with its ";" ("&CounterClockwiseContourIntegral;").
+const longest_reference_name = blk: {
+    @setEvalBranchQuota(100_000);
+    var longest: usize = 0;
+    for (entities.entities) |entity| longest = @max(longest, entity.name.len);
+    break :blk longest;
+};
+
 const TagId = tag_name_intern.TagId;
 
 pub const max_depth = 128;
@@ -357,10 +370,32 @@ pub const Parser = struct {
             self.bytes.appendAssumeCapacity('&');
             return next;
         }
-        const semicolon = std.mem.indexOfScalarPos(u8, input, next, ';') orelse return null;
+        // The ";" within the longest name's reach, never a scan to the input's end.
+        const window = input[next..@min(input.len, next + longest_reference_name)];
+        const semicolon = next + (std.mem.indexOfScalar(u8, window, ';') orelse return null);
         const body = input[next..semicolon];
-        if (body.len == 0 or body.len > 10) return null;
+        if (body.len == 0) return null;
         var code_point: u21 = undefined;
+        if (body[0] != '#') {
+            // A named reference: exactly "name;" in the table (13.2.5.73 consumes the longest
+            // match, and no name runs past a ";").
+            const found = entities.lookup(input[next .. semicolon + 1]);
+            const entity = found.entity orelse return null;
+            if (found.consumed != body.len + 1 or !std.mem.eql(u8, entity.name, input[next .. semicolon + 1])) return null;
+            // `bytes` holds the decoded text within the input's length (parse reserves exactly
+            // that, and nodes point into it): the few references that decode longer than
+            // "&name;" ("&nGt;", two three-byte code points) reject.
+            var length: usize = 0;
+            for (entity.codepoints) |cp| length += std.unicode.utf8CodepointSequenceLength(cp) catch return null;
+            if (length > semicolon + 1 - at) return null;
+            for (entity.codepoints) |cp| {
+                var buffer: [4]u8 = undefined;
+                const len = std.unicode.utf8Encode(cp, &buffer) catch return null;
+                self.bytes.appendSliceAssumeCapacity(buffer[0..len]);
+            }
+            return semicolon + 1;
+        }
+        if (body.len > 10) return null;
         if (body[0] == '#') {
             const hex = body.len > 1 and (body[1] == 'x' or body[1] == 'X');
             const digits = if (hex) body[2..] else body[1..];
@@ -372,18 +407,6 @@ pub const Parser = struct {
                 (value >= 0xFDF0 and value <= 0x10FFFF and (value & 0xFFFE) != 0xFFFE);
             if (!keeps) return null;
             code_point = @intCast(value);
-        } else if (std.mem.eql(u8, body, "amp")) {
-            code_point = '&';
-        } else if (std.mem.eql(u8, body, "lt")) {
-            code_point = '<';
-        } else if (std.mem.eql(u8, body, "gt")) {
-            code_point = '>';
-        } else if (std.mem.eql(u8, body, "quot")) {
-            code_point = '"';
-        } else if (std.mem.eql(u8, body, "apos")) {
-            code_point = '\'';
-        } else if (std.mem.eql(u8, body, "nbsp")) {
-            code_point = 0xA0;
         } else return null;
         var buffer: [4]u8 = undefined;
         const len = std.unicode.utf8Encode(code_point, &buffer) catch return null;

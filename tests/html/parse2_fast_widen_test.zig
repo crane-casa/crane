@@ -123,7 +123,9 @@ test "parse2: the fast fragment parser equals the full parser on 20,000 random f
             "&AMP;",     "&amp",    "&;",      "&#;",      "&Aacute;",        "&aacute",     "&zwnj;&zwj;", "&",
             "&lt;b&gt;", "&fjlig;",
         };
-        const attrs = [_][]const u8{ " title=\"&mdash;\"", " title=\"a&copy;b\"", " href=\"?q=1&copy=2\"", " data-x=\"&not;&notit;\"", " alt=\"&hellip;&\"", " v=\"&amp\"" };
+        // In attribute values too, with the legacy rule (13.2.5.73: a name with no ";" before
+        // "=" or an alphanumeric stays as written): "&copy=2", "a&notb", "&amp" at the end.
+        const attrs = [_][]const u8{ " title=\"&mdash;\"", " title=\"a&copy;b\"", " href=\"?q=1&copy=2\"", " data-x=\"&not;&notit;\"", " alt=\"&hellip;&\"", " v=\"&amp\"", " q=\"a&notb\"", " r=\"&lt;&gtx\"" };
         const contexts = [_][]const u8{ "div", "body", "p", "span" };
         var input: std.ArrayList(u8) = .empty;
         defer input.deinit(allocator);
