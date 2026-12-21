@@ -418,11 +418,21 @@ pub fn call_getPropertyValue(instance: *runtime.Instance, property: typedefs.CSS
     const internal = getInternal(instance) orelse return runtime.DOMString.initEmpty();
     if (internal.kind == .rule) if (internal.rule) |rule| if (rule.kind() == .font_face)
         return ownedString(instance.ctx.allocator, dom.style.engine.resource_loading.font_loading.descriptorValue(rule.block().?, property.asSlice()));
+    if (internal.kind == .computed) {
+        // The resolved value is written into a buffer on the stack (a longer
+        // one moves to the heap): a list grown on the heap was an allocation
+        // and a free, or two, on every getComputedStyle read (GitHub #598).
+        var stack: [computed_value_stack_bytes]u8 = undefined;
+        var first: std.heap.BufferFirstAllocator = .init(&stack, internal.allocator);
+        const value_allocator = first.allocator();
+        var value: std.ArrayList(u8) = .empty;
+        defer value.deinit(value_allocator);
+        try computedValue(internal, value_allocator, property.asSlice(), &value);
+        return ownedString(instance.ctx.allocator, value.items);
+    }
     var out: std.ArrayList(u8) = .empty;
     defer out.deinit(internal.allocator);
-    if (internal.kind == .computed) {
-        try computedValue(internal, property.asSlice(), &out);
-    } else if (internal.kind == .rule and internal.rule != null and internal.rule.?.kind() == .page) {
+    if (internal.kind == .rule and internal.rule != null and internal.rule.?.kind() == .page) {
         try internal.rule.?.data.page.descriptors.getPropertyValue(property.asSlice(), &out);
     } else {
         const block = (try writableBlock(internal)) orelse return runtime.DOMString.initEmpty();
@@ -431,11 +441,19 @@ pub fn call_getPropertyValue(instance: *runtime.Instance, property: typedefs.CSS
     return ownedString(instance.ctx.allocator, out.items);
 }
 
+/// The stack a computed declaration's getPropertyValue writes a resolved
+/// value into before it needs the heap: every longhand's value but a long
+/// list (a grid template, a transform list, a font family list) fits.
+const computed_value_stack_bytes = 256;
+
 /// A computed declaration's getPropertyValue: a longhand's resolved value;
 /// a shorthand's serialization from its longhands' (6.6.1 step 2; every
 /// longhand of a supported shorthand is supported, so it always serializes
-/// unless the shorthand cannot represent them).
-fn computedValue(internal: *InternalState, name: []const u8, out: *std.ArrayList(u8)) !void {
+/// unless the shorthand cannot represent them). `out` grows through
+/// `out_allocator`, which the serializers' temporaries also take (each freed
+/// before they return); the resolved values a shorthand keeps until it is
+/// serialized are the declaration's allocator's.
+fn computedValue(internal: *InternalState, out_allocator: std.mem.Allocator, name: []const u8, out: *std.ArrayList(u8)) !void {
     const style_hold = (try heldStyleOf(internal)) orelse return;
     defer style_hold.release();
     const style = style_hold.style;
@@ -443,15 +461,15 @@ fn computedValue(internal: *InternalState, name: []const u8, out: *std.ArrayList
     // sensitively; "" for the guaranteed-invalid value; §4.1 writes an empty
     // value as one space.
     if (std.mem.startsWith(u8, name, "--")) {
-        if (style.customValue(name)) |value| try css.custom_properties.appendValue(value.bytes, out, internal.allocator);
+        if (style.customValue(name)) |value| try css.custom_properties.appendValue(value.bytes, out, out_allocator);
         return;
     }
     const property = properties.lookup(name) orelse return;
     switch (property) {
-        .longhand => |l| try style.serializeResolved(l, out, internal.allocator),
+        .longhand => |l| try style.serializeResolved(l, out, out_allocator),
         .shorthand => |s| {
             if (s == .all) return;
-            if (try style.serializeResolvedShorthand(s, out, internal.allocator)) return;
+            if (try style.serializeResolvedShorthand(s, out, out_allocator)) return;
             var resolved: [properties.max_non_all_assignments]css.style_values.Value = undefined;
             var assigned: [properties.max_non_all_assignments]properties.Assigned = undefined;
             var initialized: usize = 0;
@@ -483,7 +501,7 @@ fn computedValue(internal: *InternalState, name: []const u8, out: *std.ArrayList
                 assigned[i] = .{ .value = resolved[i] };
             }
             const start = out.items.len;
-            if (!try properties.serializeShorthand(s, assigned[0..s.longhands().len], .computed, out, internal.allocator)) out.shrinkRetainingCapacity(start);
+            if (!try properties.serializeShorthand(s, assigned[0..s.longhands().len], .computed, out, out_allocator)) out.shrinkRetainingCapacity(start);
         },
     }
 }
