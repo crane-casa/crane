@@ -1080,6 +1080,30 @@ pub extern fn v8_Debug_ReactionCallables(isolate: ?*Isolate) u64;
 /// (v8_Object_NewDictionary, lane str652): the tests' engaged count. 0 for a
 /// null isolate or one the adapter did not make.
 pub extern fn v8_Debug_DictionaryTemplateObjects(isolate: ?*Isolate) u64;
+
+/// One member's value for v8_Object_NewDictionary (v8_wrapper.cpp
+/// CraneDictionaryValue): `kind` 0 undefined, 1 null, 2 boolean, 3 number, 4
+/// `handle` (BORROWED).
+pub const DictionaryValue = extern struct {
+    kind: u32,
+    boolean: u32 = 0,
+    number: f64 = 0,
+    handle: ?*Value = null,
+};
+
+/// One member's name, UTF-8 (v8_wrapper.cpp CraneDictionaryName).
+pub const DictionaryName = extern struct {
+    ptr: [*]const u8,
+    len: usize,
+};
+
+/// WebIDL 3.2.17 for a dictionary whose present members are `names` with
+/// `values`, in `context`, from the isolate's DictionaryTemplate for that
+/// name list (lane str652): a new Global the caller owns, or null when the
+/// list is not one it takes (more than 8 names, a repeated, empty, long or
+/// index-like name) or the isolate keeps templates for 64 lists already -
+/// the caller's generic path then makes it.
+pub extern fn v8_Object_NewDictionary(context: *Context, names: [*]const DictionaryName, count: usize, values: [*]const DictionaryValue) ?*Value;
 /// `isolate`'s node anchors and where its full collections' atomic pauses go
 /// (v8_wrapper.cpp GCPhaseStats); mirrors CraneNodeAnchorStats. Each `_max`
 /// is the largest of one full collection so far.

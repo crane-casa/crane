@@ -4397,6 +4397,13 @@ struct SameObjectKeys {
     Global<Private> to_owner;
 };
 
+/// v8_Object_NewDictionary's limits: the members of a list it takes, a
+/// member name's bytes (its key's one-byte length prefix), and the name
+/// lists an isolate keeps templates for.
+static constexpr size_t kDictionaryTemplateMembers = 8;
+static constexpr size_t kDictionaryTemplateNameBytes = 255;
+static constexpr size_t kDictionaryTemplateCap = 64;
+
 struct IsolateData {
     /// The adapter's microtask suppression scopes open on the isolate's
     /// stack (SuppressHostMicrotasks): while not 0, the host performs no
@@ -4840,6 +4847,13 @@ struct IsolateData {
     /// The reactions made as callables of it: the tests' engaged count
     /// (v8_Debug_ReactionCallables). Isolate's thread only.
     uint64_t reaction_callables = 0;
+    /// GitHub #652: the dictionary templates (v8_Object_NewDictionary), one
+    /// per name list, keyed by the names length-prefixed; at most
+    /// kDictionaryTemplateCap, released at v8_Isolate_Dispose.
+    std::vector<std::pair<std::string, Global<DictionaryTemplate>>> dictionary_templates;
+    /// The objects made from them: the tests' engaged count
+    /// (v8_Debug_DictionaryTemplateObjects). Isolate's thread only.
+    uint64_t dictionary_template_objects = 0;
 
     /// Take out the entry whose module is `module`, if any.
     SyntheticJsonExport* takeSyntheticExport(Local<Module> module) {
@@ -5163,8 +5177,112 @@ extern "C" uint64_t v8_Debug_ReactionCallables(Isolate* isolate) {
 /// (v8_Object_NewDictionary, lane str652): the tests' engaged count. 0 for a
 /// null isolate or one this file did not make. On the isolate's thread.
 extern "C" uint64_t v8_Debug_DictionaryTemplateObjects(Isolate* isolate) {
-    (void)isolate;
-    return 0;
+    IsolateData* record = isolateData(isolate);
+    return record ? record->dictionary_template_objects : 0;
+}
+
+// ============================================================================
+// WebIDL dictionaries from a cached DictionaryTemplate (lane str652, GitHub
+// #652)
+// ============================================================================
+//
+// engine.createDictionaryObject made an IDL dictionary's object member by
+// member through the API: a Global for the object, one for each key (a UTF-8
+// string to internalize) and one for each value, and a CreateDataProperty
+// each with its map transition - 9,300 instructions for a ReadableStream
+// read's { done, value } (two-point, Linux, main a643262af), every read() of
+// every stream. A v8::DictionaryTemplate declares the names once and makes
+// the object in one call: OrdinaryObjectCreate(%Object.prototype%) of the
+// context with each present value an own data property, writable, enumerable
+// and configurable, in the declared order, no setter run and no map
+// transition once the context has cached the map (templates.cc
+// DictionaryTemplateInfo::NewInstance) - WebIDL 3.2.17's steps exactly.
+
+/// One member's value (Zig: ffi.DictionaryValue). `kind`: 0 undefined, 1
+/// null, 2 boolean, 3 number, 4 `handle` (BORROWED).
+struct CraneDictionaryValue {
+    uint32_t kind;
+    uint32_t boolean;
+    double number;
+    Global<Value>* handle;
+};
+
+/// One member's name, UTF-8 (Zig: ffi.DictionaryName).
+struct CraneDictionaryName {
+    const char* ptr;
+    size_t len;
+};
+
+/// A name list this path takes: 1 to kDictionaryTemplateMembers names, each
+/// non-empty, none starting with a digit (an array index would be an
+/// element, not a property), all different. Anything else is the caller's
+/// generic path.
+static bool dictionaryTemplateTakes(const CraneDictionaryName* names, size_t count) {
+    if (count == 0 || count > kDictionaryTemplateMembers) return false;
+    for (size_t i = 0; i < count; i++) {
+        if (!names[i].ptr || names[i].len == 0 || names[i].len > kDictionaryTemplateNameBytes) return false;
+        const char first = names[i].ptr[0];
+        if (first >= '0' && first <= '9') return false;
+        for (size_t j = 0; j < i; j++) {
+            if (names[j].len == names[i].len && memcmp(names[j].ptr, names[i].ptr, names[i].len) == 0) return false;
+        }
+    }
+    return true;
+}
+
+/// WebIDL 3.2.17 for a dictionary whose present members are `names` with
+/// `values`, in `context`: a new object as a Global the caller owns, or null
+/// when this path does not take the list (dictionaryTemplateTakes) or the
+/// isolate's cache is full (kDictionaryTemplateCap shapes) - the caller then
+/// takes its generic path. The template for a name list is the isolate's,
+/// made at its first use and kept until v8_Isolate_Dispose; its key is the
+/// names, length-prefixed.
+extern "C" Global<Value>* v8_Object_NewDictionary(Global<Context>* context, const CraneDictionaryName* names, size_t count, const CraneDictionaryValue* values) {
+    if (!context || context->IsEmpty() || !dictionaryTemplateTakes(names, count)) return nullptr;
+    Isolate* isolate = Isolate::GetCurrent();
+    IsolateData* record = isolateData(isolate);
+    if (!record) return nullptr;
+    std::string key;
+    for (size_t i = 0; i < count; i++) {
+        key.push_back(static_cast<char>(names[i].len));
+        key.append(names[i].ptr, names[i].len);
+    }
+    HandleScope handle_scope(isolate);
+    Local<DictionaryTemplate> templ;
+    for (auto& entry : record->dictionary_templates) {
+        if (entry.first == key) {
+            templ = entry.second.Get(isolate);
+            break;
+        }
+    }
+    if (templ.IsEmpty()) {
+        if (record->dictionary_templates.size() >= kDictionaryTemplateCap) return nullptr;
+        std::string_view views[kDictionaryTemplateMembers];
+        for (size_t i = 0; i < count; i++) views[i] = std::string_view(names[i].ptr, names[i].len);
+        templ = DictionaryTemplate::New(isolate, std::span<const std::string_view>(views, count));
+        record->dictionary_templates.emplace_back(std::move(key), Global<DictionaryTemplate>(isolate, templ));
+    }
+    Local<Context> ctx = context->Get(isolate);
+    Context::Scope context_scope(ctx);
+    MaybeLocal<Value> property_values[kDictionaryTemplateMembers];
+    for (size_t i = 0; i < count; i++) {
+        const CraneDictionaryValue& v = values[i];
+        switch (v.kind) {
+            case 0: property_values[i] = Undefined(isolate); break;
+            case 1: property_values[i] = Null(isolate); break;
+            case 2: property_values[i] = Boolean::New(isolate, v.boolean != 0); break;
+            case 3: property_values[i] = Number::New(isolate, v.number); break;
+            case 4:
+                if (!v.handle || v.handle->IsEmpty()) return nullptr;
+                property_values[i] = v.handle->Get(isolate);
+                break;
+            default: return nullptr;
+        }
+    }
+    Local<Object> object = templ->NewInstance(ctx, std::span<MaybeLocal<Value>>(property_values, count));
+    if (object.IsEmpty()) return nullptr;
+    record->dictionary_template_objects += 1;
+    return trackHandle(new Global<Value>(isolate, object));
 }
 
 // ============================================================================
@@ -8860,6 +8978,7 @@ void v8_Isolate_Dispose(Isolate* isolate) {
             record->observable_array_handler.last_handler.Reset();
             record->observable_array_handler.last_state = nullptr;
             record->reaction_callable.Reset();
+            record->dictionary_templates.clear();
         }
 
         // Records that a dispose detached from their Global while V8 still had
