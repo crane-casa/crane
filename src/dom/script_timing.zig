@@ -313,6 +313,24 @@ pub fn endPseudoTask(task: ?PseudoTask) void {
     frame_timing.recordPseudoTaskEndTime(t.document.instance, frame_timing.nowNs(t.document.instance));
 }
 
+/// The callback the event listener entry point `entered` opened reads when
+/// its attribution is taken, made `callback` (BORROWED for the entry point:
+/// the caller holds it until after `leave`). The listener's call reads its
+/// list's hold of the callback only before script runs, and the listener can
+/// let go of that hold while it runs (lane evt657, GitHub #665): the entry
+/// point, whose attribution may be taken after, reads a hold of the caller's
+/// instead. Nothing for null, or an entry point already finished.
+pub fn holdEventListenerCallback(entered: ?Entered, callback: runtime.JSValue) void {
+    const e = entered orelse return;
+    const found = frame_timing.currentFrameTimingInfoOf(e.root) orelse return;
+    const pending = if (found.info().pending_script) |*p| p else return;
+    if (pending.serial != e.serial) return;
+    switch (pending.inputs) {
+        .event_listener => |*listener| listener.callback = callback,
+        else => {},
+    }
+}
+
 /// The end of the invocation an entry point timed, which runs no script
 /// after: a script still pending - its invocation returned before a
 /// microtask checkpoint finished it - takes its attribution now, while what

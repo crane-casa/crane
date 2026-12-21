@@ -78,9 +78,12 @@ fn everyRoute() !void {
 
     for (routes) |route| {
         var source_buf: [512]u8 = undefined;
-        const source = try std.fmt.bufPrint(&source_buf, "globalThis.made = {s}; made.remove(); document.body.append(made)", .{route.make});
-        Attributed.seen = 0;
+        const source = try std.fmt.bufPrint(&source_buf, "globalThis.made = {s}; made.remove()", .{route.make});
         try page.run(source);
+        // The insertion alone: DOMParser's parser has inserted the element in its own document, which is a
+        // connected tree too.
+        Attributed.seen = 0;
+        try page.run("document.body.append(made)");
         testing.expectEqual(@as(usize, 1), Attributed.seen) catch |err| {
             std.debug.print("an attribute from {s}: the step ran {d} times\n", .{ route.name, Attributed.seen });
             return err;

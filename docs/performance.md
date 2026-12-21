@@ -1292,8 +1292,17 @@ uncollected; they are a pair's figures, compared only within the pass.
   level against level. A level both sides reached that reads above the bar, with that level's
   launches apart, is OVER - a real change the two-level medians can hide; a row above the bar
   whose every shared level reads within it is CLEARED (a), printed whole in a section of its own
-  (`TIME AND INSTRUCTIONS ABOVE THE BAR, CLEARED BY (a) LEVEL AGAINST LEVEL`). Sides that share
-  no level are read by the plain rule, every launch printed;
+  (`TIME AND INSTRUCTIONS ABOVE THE BAR, CLEARED BY (a) LEVEL AGAINST LEVEL`) - **but only when
+  the tip's median launch sits on a level the base reached** ([ruling train2-3], lane train2,
+  2026-12-21, superseding [ruling tools2-6] on this point; the user, 4:25 AM ET: a lucky launch
+  never clears a row). A row whose tip median is on a level no base launch reached reads
+  `OVER - NOT CLEARED BY (a)`: lane sel667's round 1 cleared a 6.5x row
+  (`style.geometry-read-atomic-insert`, tip 1 low / 6 high, base 7 low / 0 high) because one low
+  tip launch made the low level shared, and its round 2, with no such launch, read it OVER (lesson
+  testing-a-level-against-level-clearance-compares-only-the-launches-that-share-a-level.md). The
+  smalls3 pair below (blob.slice, tip 3 low / 4 high, base 7 low / 0 high) is OVER by the same rule.
+  The memory pass's rule (a) is unchanged. Sides that share no level are read by the plain rule,
+  every launch printed;
 - memory, on the steady figure and the peak of the **memory pass** - the medians of all its
   launches - and only there: the default pass's memory figures are printed for information (the
   ring is on, so the same bytes read in two levels by chance) and never fail the verdict. A
@@ -2026,7 +2035,18 @@ drained Mac: it runs as a `job` beside the builds.
   major collection that lands inside the timed loop in some launches and outside it in others, the same
   work in every launch. In main a94ffc201's A/A, `style.adopted-array-construct` read 2290 M against 3368 M,
   with 79% of the gap on the worker threads (lesson
-  testing-a-bimodal-instruction-row-is-a-gc-landing-in-the-timed-loop.md);
+  testing-a-bimodal-instruction-row-is-a-gc-landing-in-the-timed-loop.md). Since lane train2 ([ruling
+  train2-3], 2026-12-21) the label also reads a collection ON the main thread, which the off-main share
+  cannot see: on exactly one level's launches, the footprint fell inside the marks (`footprint_end` below
+  `footprint_start` in every launch of that level and none of the other's), or the page faults jumped
+  (every launch of that level at least twice, and 100 more than, every launch of the other's). That reads
+  `OVER - SEPARATE LEVELS WITH THE GC PLACEMENT SIGNATURE, ON THE MAIN THREAD`, naming which shows it. In
+  lane sel667's round 1, `style.geometry-read-atomic-insert`'s high launches took 1,405-1,495 page faults
+  against 54-177, and `parser.dom-parser`'s footprint fell from 88 MB to 67-70 MB in every high launch and in
+  no low one (lesson
+  testing-a-level-against-level-clearance-compares-only-the-launches-that-share-a-level.md). It applies too
+  to a row that is over because its tip median is on a level no base launch reached. Like the off-main
+  label, it is evidence and never a clearing;
 - every cost report now ends with a `SPREAD` line: the mean and median |tip / base - 1| of each figure over
   the headline's rows, an A/A's reading.
 

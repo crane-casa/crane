@@ -2185,16 +2185,16 @@ fn detachListener(listeners: Listeners, target: *runtime.Instance, id: u56) ?Lis
 /// callback, "handleEvent", « event », and event's currentTarget.
 ///
 /// `callback` is BORROWED: the record's, or the detached once listener's. The
-/// call holds a value of its own, since the callback can remove its listener
-/// and so release the record's.
+/// callback can remove its listener and so release the record's hold - which
+/// the call needs no copy of: the engine reads a callback lent for a call
+/// before any script runs and never after (engine.callUserObjectOperationAs;
+/// lane evt657, GitHub #665: the copy was an entry into the realm and a
+/// Global made and dropped on every listener call). Only what reads it after
+/// the call holds a value of its own: Long Animation Frames' entry point,
+/// whose attribution is taken at its end.
 fn callListener(callback: engine.CallbackInterface, event: *runtime.Instance, current_target: *runtime.Instance, in_shadow_tree: bool, did_throw: ?*bool, only_world: u32) void {
     const realm = current_target.ctx;
-    const object = engine.retainValue(realm, callback.object.value) catch |err| {
-        log.debug("listener not called: {}", .{err});
-        return;
-    };
-    const held: engine.CallbackInterface = .{ .object = object, .context = callback.context };
-    defer held.release();
+    const held = callback;
 
     // Steps 2.9-2.10: the global of the listener callback's associated realm
     // has the event as its current event for the duration of the call
@@ -2233,6 +2233,16 @@ fn callListener(callback: engine.CallbackInterface, event: *runtime.Instance, cu
     // info for event listener given event and listener" (Long Animation
     // Frames; its settings object is the listener callback's realm's).
     const timing = if (listener_window != null) dom_module.script_timing.recordTimingInfoForEventListener(listener_realm, event, current_target, held.object.value) else null;
+    // An entry point it opened reads the callback when its attribution is
+    // taken - at the checkpoint the call ends with, or at `leave` - after
+    // the listener may have let go of its list's hold: it reads a hold of
+    // its own, released after `leave` (defers run last first).
+    var timing_hold: ?engine.Owned = null;
+    defer if (timing_hold) |hold| hold.release();
+    if (timing != null) {
+        timing_hold = engine.retainValue(realm, held.object.value) catch null;
+        dom_module.script_timing.holdEventListenerCallback(timing, if (timing_hold) |hold| hold.value else runtime.JSValue.jsUndefined);
+    }
     defer dom_module.script_timing.leave(timing);
 
     // Step 2.11: call a user object's operation with the listener's callback,
