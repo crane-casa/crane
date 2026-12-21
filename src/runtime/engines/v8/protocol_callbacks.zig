@@ -129,12 +129,16 @@ const CallbackRealm = struct {
 
     /// `runnable` for `realm` (`invokeDirect`'s refusal too).
     fn realmRunnable(realm: Context) bool {
-        if (protocol_realms.isDetached(realm)) return false;
-        // Only a frame's realm stays attached after its document is
-        // destroyed (its end is a task of its own); a top-level page's realm
-        // ends or detaches with its document. (The activity check walks the
-        // Browser's navigables: keep it off every top-level callback.)
-        if (!protocol_realms.isAttachedFrame(realm)) return true;
+        switch (protocol_realms.frameRunState(realm)) {
+            .detached => return false,
+            // Only a frame's realm stays attached after its document is
+            // destroyed (its end is a task of its own); a top-level page's
+            // realm ends or detaches with its document. (The activity check
+            // walks the Browser's navigables: keep it off every top-level
+            // callback.)
+            .other => return true,
+            .attached_frame => {},
+        }
         // A realm no Browser made (WindowRealmOptions.browser_scope unset:
         // the engine's own tests) has no document state to consult - its
         // Window belongs to no navigable. (Not browserScope(), which falls
@@ -1900,12 +1904,15 @@ fn invokeDirect(
     const id = ffi.v8_Callback_RealmId(isolate, callable, &is_function);
     if (id == 0) return null;
     if (op == null and !is_function) return null;
-    const callback_realm = context_manager.getByKey(id) orelse return null;
+    // The context manager's entry for it, through the record in hand (what
+    // context_manager.getByKey answers, with no second record lookup).
+    const entry = record.realms.contexts.get(id) orelse return null;
+    const callback_realm: Context = &entry.runtime_ctx;
     const context: *ffi.Context = @ptrCast(@alignCast(callback_realm.engine_ctx orelse return null));
     if (protocol_worlds.realmMayHaveWorlds(callback_realm) or protocol_worlds.realmMayHaveWorlds(realm)) return null;
     if (this_instance) |instance| if (protocol_worlds.realmMayHaveWorlds(instance.ctx)) return null;
     // Nothing is called, thrown or reported for a refused callback.
-    if (refusalOf(isolate, callback_realm)) |refused| return refused;
+    if (refusalOf(record, callback_realm)) |refused| return refused;
     if (comptime R == void and directArgs(@TypeOf(args))) {
         return invokeDirectIn(R, identifier, isolate, record, caller_context, callable, is_function, callback_realm, context, callback_context, op, this_instance, args, behavior, deferred);
     } else unreachable;
@@ -1940,8 +1947,15 @@ fn invokeDirectIn(
         }
     }
     defer receiver.release();
-    // 11 (3.11) / 10 (3.12). The arguments: platform objects.
-    var js_args: Arguments = .{};
+    // 11 (3.11) / 10 (3.12). The arguments: platform objects. Runtime
+    // safety off for the declaration only: ReleaseSafe would fill the
+    // Arguments' three 32-entry arrays with 0xaa on every call (about 270
+    // instructions a listener call, linux-2), and `convertTuple` writes every
+    // entry it reads (the approved form: dom.mutation's `insert`).
+    var js_args: Arguments = blk: {
+        @setRuntimeSafety(false);
+        break :blk .{};
+    };
     defer js_args.release();
     try js_args.convertTuple(isolate, context, args);
     var recording: DirectRecord = .{
@@ -1983,9 +1997,10 @@ fn invokeDirectIn(
     }
 }
 
-/// `CallbackRealm.refusal` for a realm named by id (`invokeDirect`).
-fn refusalOf(isolate: *ffi.Isolate, realm: Context) ?Error {
-    if (protocol_agents.memoryLimitExceeded(isolate)) return error.ScriptAborted;
+/// `CallbackRealm.refusal` for a realm named by id (`invokeDirect`), the
+/// agent's record in hand (memoryLimitExceeded's).
+fn refusalOf(record: *protocol_agents.AgentRecord, realm: Context) ?Error {
+    if (record.memory_limit.isExceeded()) return error.ScriptAborted;
     if (!CallbackRealm.realmRunnable(realm)) return error.OperationFailed;
     return null;
 }

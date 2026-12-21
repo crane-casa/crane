@@ -169,6 +169,16 @@ pub fn isDetached(realm: Context) bool {
     return state.detached != null;
 }
 
+/// `isDetached` and `isAttachedFrame` in one lookup of the realm's state
+/// (lane evt657, GitHub #665): a callback's refusal check asks both on every
+/// call.
+pub const FrameRunState = enum { detached, attached_frame, other };
+pub fn frameRunState(realm: Context) FrameRunState {
+    const state = stateOf(realm) orelse return .other;
+    if (state.detached != null) return .detached;
+    return if (state.parent != null) .attached_frame else .other;
+}
+
 /// Whether `realm` is a frame's realm - made under a parent realm, an
 /// iframe's container document's - and not detached yet: the realms whose
 /// document can be destroyed while they stay attached (a removed frame's
