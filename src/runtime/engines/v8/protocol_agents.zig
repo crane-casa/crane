@@ -652,7 +652,9 @@ pub fn recordOf(isolate: *ffi.Isolate) ?*AgentRecord {
     std.Io.Threaded.mutexLockUncancelable(&agents_lock);
     defer std.Io.Threaded.mutexUnlock(&agents_lock);
     const record = agents.get(isolate) orelse return null;
-    return if (record.ending) null else record;
+    if (record.ending) return null;
+    if (comptime @import("builtin").mode == .debug) _ = record.locked_record_answers.fetchAdd(1, .monotonic);
+    return record;
 }
 
 /// `recordOf` for code only V8 reaches - a V8 callback, a binding, a
@@ -760,6 +762,19 @@ fn noAgentAllocator(isolate: *ffi.Isolate) noreturn {
 pub fn endingWindowRealmsOf(isolate: *ffi.Isolate) ?*?*const protocol_realms.EndingRealm {
     const record = ownRecordOf(isolate) orelse return null;
     return &record.ending_window_realms;
+}
+
+/// The agent's Window realms (`AgentRecord.window_realms`;
+/// protocol_realms.realmsOfAgent), until its end begins - as `recordOf`
+/// answered them, which the realms' every state lookup asked under the
+/// registry's lock: twice a callback call, in the callback realm's refusal
+/// check (protocol_realms.isDetached, isAttachedFrame; lane evt657, GitHub
+/// #665). Null for an isolate createAgent did not make, or once its end has
+/// begun (`AgentRecord.ending`).
+pub fn windowRealmsOf(isolate: *ffi.Isolate) ?*protocol_realms.WindowRealms {
+    const record = ownRecordOf(isolate) orelse return null;
+    if (record.ending) return null;
+    return &record.window_realms;
 }
 
 /// The count of the agent's open "prepare to run script"s

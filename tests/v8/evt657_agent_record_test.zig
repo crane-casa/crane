@@ -9,6 +9,10 @@
 //! about 650 of a listener call's 8,300 instructions (linux-2, main
 //! 081f928ea).
 //!
+//! The agent's Window realms too (windowRealmsOf), which every callback call
+//! asked twice through protocol_realms - its realm's refusal check - with
+//! recordOf, under the lock: the locked answers count recordOf's.
+//!
 //! The fast answer only skips the lock, so the tests count that it engaged
 //! - and where it must not (docs/lessons/testing-a-fast-reject-that-only-
 //! skips-work-needs-a-test-that-it-engaged.md): ReadPathCounts.
@@ -70,7 +74,7 @@ test "evt657: a thread that has not entered the isolate finds the agent's record
         found: bool = false,
         fn run(self: *@This(), on: *ffi.Isolate) void {
             // The isolate is the test thread's: not current here.
-            self.found = v8.protocol_agents.realmsOf(on) != null;
+            self.found = v8.protocol_agents.realmsOf(on) != null and v8.protocol_agents.windowRealmsOf(on) != null;
         }
     };
     var lookup: Lookup = .{};
@@ -78,7 +82,7 @@ test "evt657: a thread that has not entered the isolate finds the agent's record
     thread.join();
     try testing.expect(lookup.found);
     const after = try counts(&page);
-    try testing.expectEqual(before.locked + 1, after.locked);
+    try testing.expectEqual(before.locked + 2, after.locked);
     try testing.expectEqual(before.fast, after.fast);
 }
 
@@ -96,5 +100,6 @@ test "evt657: the agent's thread answers the same record either way" {
     try testing.expectEqual(&record.worker_realms, v8.protocol_agents.workerRealmsOf(isolate).?);
     try testing.expectEqual(&record.ending_window_realms, v8.protocol_agents.endingWindowRealmsOf(isolate).?);
     try testing.expectEqual(record.deferred_teardown, v8.protocol_agents.deferredTeardownOf(isolate));
+    try testing.expectEqual(&record.window_realms, v8.protocol_agents.windowRealmsOf(isolate).?);
     try testing.expectEqual(record, v8.protocol_agents.recordOf(isolate).?);
 }
