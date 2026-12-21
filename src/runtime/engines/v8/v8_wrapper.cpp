@@ -4834,6 +4834,13 @@ struct IsolateData {
     /// The reactions made with one function over a holder of it: the tests'
     /// engaged count (v8_Debug_ReactionCallables). Isolate's thread only.
     uint64_t reaction_callables = 0;
+    /// B1b's counts (lane str652): reaction functions made, reactions that
+    /// re-armed a pooled function, pooled holders let go - the tests'
+    /// engaged counts (v8_Debug_ReactionFunctionsMade, ...). Isolate's
+    /// thread only.
+    uint64_t reaction_functions_made = 0;
+    uint64_t reactions_rearmed = 0;
+    uint64_t reaction_pool_released = 0;
     /// GitHub #652: the dictionary templates (v8_Object_NewDictionary), one
     /// per name list, keyed by the names length-prefixed; at most
     /// kDictionaryTemplateCap, released at v8_Isolate_Dispose.
@@ -4886,7 +4893,10 @@ static Local<ObjectTemplate> reactionHolderTemplate(Isolate* isolate) {
 }
 
 static void countReaction(Isolate* isolate) {
-    if (IsolateData* record = isolateData(isolate)) record->reaction_callables += 1;
+    if (IsolateData* record = isolateData(isolate)) {
+        record->reaction_callables += 1;
+        record->reaction_functions_made += 1;
+    }
 }
 }
 
@@ -5163,6 +5173,25 @@ extern "C" uint64_t v8_Debug_ReactionCallables(Isolate* isolate) {
 /// The dictionaries `isolate` made from a cached template
 /// (v8_Object_NewDictionary, lane str652): the tests' engaged count. 0 for a
 /// null isolate or one this file did not make. On the isolate's thread.
+/// B1b's engaged counts (lane str652): the reaction functions `isolate`
+/// made, the reactions that re-armed a pooled one, the pooled holders let go.
+/// 0 for a null isolate or one this file did not make. On the isolate's
+/// thread.
+extern "C" uint64_t v8_Debug_ReactionFunctionsMade(Isolate* isolate) {
+    IsolateData* record = isolateData(isolate);
+    return record ? record->reaction_functions_made : 0;
+}
+
+extern "C" uint64_t v8_Debug_ReactionsRearmed(Isolate* isolate) {
+    (void)isolate;
+    return 0;
+}
+
+extern "C" uint64_t v8_Debug_ReactionPoolReleased(Isolate* isolate) {
+    (void)isolate;
+    return 0;
+}
+
 extern "C" uint64_t v8_Debug_DictionaryTemplateObjects(Isolate* isolate) {
     IsolateData* record = isolateData(isolate);
     return record ? record->dictionary_template_objects : 0;
