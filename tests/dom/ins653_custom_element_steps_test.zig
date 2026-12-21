@@ -158,6 +158,8 @@ test "a scoped registry remembers the document of an inserted element no definit
 
     _ = try interfaces.Node.call_appendChild(page.html, div);
     try testing.expectEqual(@as(usize, 1), Count.associated);
+    // Remembered, and not tried: no definition can name a div.
+    try testing.expectEqual(@as(usize, 0), Count.tried);
 }
 
 test "a custom element, and no other, gets connected and disconnected reactions" {

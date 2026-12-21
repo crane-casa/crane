@@ -9,6 +9,7 @@ const algorithms = dom.shadow_dom_algorithms;
 const slots = dom.slot_helpers;
 
 const Fixture = struct {
+    scope: runtime.BrowserScope,
     ctx: runtime.ContextData,
     document: *runtime.Instance,
     body: *runtime.Instance,
@@ -17,8 +18,9 @@ const Fixture = struct {
 
     fn init(self: *Fixture, allocator: std.mem.Allocator) !void {
         interfaces.process_hooks.startHooksForTest();
-        runtime.initializeRuntime(std.testing.allocator);
-        self.* = .{ .ctx = try runtime.ContextData.init(allocator, .{}), .document = undefined, .body = undefined, .host = undefined, .shadow = undefined };
+        // A Browser of its own, whose allocator the test counts.
+        self.* = .{ .scope = runtime.BrowserScope.init(allocator), .ctx = try runtime.ContextData.init(allocator, .{}), .document = undefined, .body = undefined, .host = undefined, .shadow = undefined };
+        self.ctx.browser_scope = &self.scope;
         self.document = try interfaces.Document.init(allocator, &self.ctx);
         try dom.document_internals.setContentType(self.document, "text/html");
         try dom.document_internals.setDocumentType(self.document, .html);
@@ -35,8 +37,9 @@ const Fixture = struct {
     fn deinit(self: *Fixture) void {
         interfaces.Document.deinit(self.document);
         interfaces.ShadowRoot.deinit(self.shadow);
+        dom.teardown_sweeps.runAll(&self.scope);
+        self.scope.deinit();
         self.ctx.deinit();
-        runtime.deinitializeRuntime();
     }
 
     fn element(self: *Fixture, name: []const u8) !*runtime.Instance {

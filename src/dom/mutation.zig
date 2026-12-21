@@ -3099,7 +3099,6 @@ fn runCustomElementInsertionSteps(node: *NodeBase) void {
         }
     }
     if (node.node_type != ELEMENT_NODE) return;
-    const data = custom_elements.get(instance) orelse return;
     // DOM insert 7.7.3.2: a custom element gets connectedCallback.
     //
     // Deviation from the cached spec text, stated (CE2-S3; the user's
@@ -3114,10 +3113,12 @@ fn runCustomElementInsertionSteps(node: *NodeBase) void {
     // element is connected whatever its registry. The scoped-document-set
     // append above and the try-to-upgrade below stay gated on a registry
     // (with none there is no definition to find).
-    if (data.state == .custom) {
-        custom_elements.enqueueCallback(instance, .connected, .none);
-    } else if (registry != null) {
-        custom_elements.tryUpgrade(instance);
+    switch (node.element.customElementState()) {
+        .custom => custom_elements.enqueueCallback(instance, .connected, .none),
+        // One a scoped registry names comes here to be remembered above; no definition of that
+        // registry can name it either.
+        .uncustomized => {},
+        else => if (registry != null) custom_elements.tryUpgrade(instance),
     }
 }
 
