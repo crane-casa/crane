@@ -19,6 +19,16 @@
 //!    anywhere but through `NodeBase.firstChild()`, a text node's bytes
 //!    become a pointer. A struct initialiser is not a field access (a bare
 //!    NodeBase starts with a null child).
+//!    `link-write`: every assignment to a node's sibling or child links
+//!    (`<expr>.next_sibling`, `<expr>.previous_or_last`,
+//!    `<expr>.child_or_leaf.first_child`), and every pointer taken to one,
+//!    outside NodeBase's `linkChildBefore` and `unlinkChild` (lane ins653).
+//!    Those two also move what the parent keeps about its children, the
+//!    count and the cursor of childNodes (dom.child_index): a third writer
+//!    leaves the count wrong and the cursor on a node that left, freed or
+//!    not. Struct initialisers are not writes: a node is born unlinked. The
+//!    parser's and the layout kit's own trees have fields of the same names
+//!    (`own_link_trees`).
 //! 2. `ref-in-node-state`: a field of a node's own state whose type holds a
 //!    counted reference (`Ref(...)`, `?Ref(...)`, `GCReachableRef(...)`,
 //!    however wrapped). A tree is the unit of lifetime (decision D1): a node
@@ -73,6 +83,20 @@ pub const structural_links = [_][]const u8{};
 
 /// Where the one parent setter lives, and the types themselves.
 const parent_owner_files = [_][]const u8{ "src/dom/node_base.zig", "src/dom/refcount.zig" };
+
+/// `link-write`: where a node's links live, and the two functions there that
+/// write them.
+const link_file = "src/dom/node_base.zig";
+const link_writers = [_][]const u8{ "linkChildBefore", "unlinkChild" };
+
+/// Trees of another type whose links have the same names: the parser's
+/// tokens-to-nodes tree and the layout kit's box tree. No NodeBase there.
+const own_link_trees = [_][]const u8{ "src/html/parser/tree_builder.zig", "src/platform/kit/html_layout/" };
+
+fn hasOwnLinks(path: []const u8) bool {
+    for (own_link_trees) |prefix| if (std.mem.startsWith(u8, path, prefix)) return true;
+    return false;
+}
 
 /// The tree held to the rules.
 const scanned_root = "src";
@@ -148,6 +172,18 @@ fn mentionsCountedRef(tree: *const std.zig.Ast, node: std.zig.Ast.Node.Index) bo
     return false;
 }
 
+/// Whether `node` names one of a node's links: a field access of
+/// `next_sibling` or `previous_or_last`, or of `child_or_leaf`'s
+/// `first_child`.
+fn namesNodeLink(tree: *const std.zig.Ast, node: std.zig.Ast.Node.Index) bool {
+    if (tree.nodeTag(node) != .field_access) return false;
+    const object, const field_token = tree.nodeData(node).node_and_token;
+    const field = tree.tokenSlice(field_token);
+    if (std.mem.eql(u8, field, "next_sibling") or std.mem.eql(u8, field, "previous_or_last")) return true;
+    if (!std.mem.eql(u8, field, "first_child") or tree.nodeTag(object) != .field_access) return false;
+    return std.mem.eql(u8, tree.tokenSlice(tree.nodeData(object).node_and_token[1]), "child_or_leaf");
+}
+
 /// Whether a field type is NodeBase by value: `NodeBase`, `dom.NodeBase`,
 /// `node_base.NodeBase`.
 fn isNodeBaseType(text: []const u8) bool {
@@ -186,6 +222,11 @@ pub fn findings(gpa: std.mem.Allocator, path: []const u8, source: [:0]const u8) 
     const every_container_is_node_state = isNodeStateFile(path);
     const moved_node_state = isMovedNodeStateFile(path);
 
+    // The links' two writers, by their tokens; no other file has one.
+    const checks_links = !hasOwnLinks(path);
+    var link_writer_ranges: std.ArrayList([2]u32) = .empty;
+    defer link_writer_ranges.deinit(gpa);
+
     // The names containers are bound to: `const Name = struct { ... }`.
     var names: std.AutoHashMapUnmanaged(std.zig.Ast.Node.Index, []const u8) = .empty;
     defer names.deinit(gpa);
@@ -197,6 +238,13 @@ pub fn findings(gpa: std.mem.Allocator, path: []const u8, source: [:0]const u8) 
     while (i < tree.nodes.len) : (i += 1) {
         const node: std.zig.Ast.Node.Index = @fromBackingInt(@intCast(i));
         if (tree.nodeTag(node) == .test_decl) try tests.append(gpa, .{ tree.firstToken(node), tree.lastToken(node) });
+        if (tree.nodeTag(node) == .fn_decl and std.mem.eql(u8, path, link_file)) {
+            var buffer: [1]std.zig.Ast.Node.Index = undefined;
+            const proto = tree.fullFnProto(&buffer, tree.nodeData(node).node_and_node[0]);
+            if (proto) |p| if (p.name_token) |name| for (link_writers) |writer| {
+                if (std.mem.eql(u8, tree.tokenSlice(name), writer)) try link_writer_ranges.append(gpa, .{ tree.firstToken(node), tree.lastToken(node) });
+            };
+        }
         if (tree.fullVarDecl(node)) |decl| {
             if (decl.ast.init_node.unwrap()) |init_node| {
                 try names.put(gpa, init_node, tree.tokenSlice(decl.ast.mut_token + 1));
@@ -247,6 +295,26 @@ pub fn findings(gpa: std.mem.Allocator, path: []const u8, source: [:0]const u8) 
                     .code = nodeText(&tree, node),
                 });
             }
+        }
+
+        // Rule 1, the links: written by linkChildBefore and unlinkChild alone.
+        if (checks_links) {
+            const target: ?std.zig.Ast.Node.Index = switch (tree.nodeTag(node)) {
+                .assign => tree.nodeData(node).node_and_node[0],
+                .address_of => tree.nodeData(node).node,
+                else => null,
+            };
+            if (target) |link| if (namesNodeLink(&tree, link)) {
+                var in_writer = false;
+                for (link_writer_ranges.items) |range| {
+                    if (first >= range[0] and first <= range[1]) in_writer = true;
+                }
+                if (!in_writer) try out.append(gpa, .{
+                    .line = @intCast(tree.tokenLocation(0, first).line + 1),
+                    .key = try gpa.dupe(u8, "link-write"),
+                    .code = nodeText(&tree, node),
+                });
+            };
         }
 
         // Rule 3: a node's own state block has an exit.
@@ -434,7 +502,8 @@ pub fn parseBaseline(gpa: std.mem.Allocator, text: []const u8) !Counts {
 
 const header =
     \\# Reference-counting rule breaches in src/: path rule count. Rules: `parent-write` (an
-    \\# assignment to `.parent_node` outside NodeBase's setter),
+    \\# assignment to `.parent_node` outside NodeBase's setter), `link-write` (a node's sibling
+    \\# or child link written outside NodeBase.linkChildBefore and unlinkChild),
     \\# `ref-in-node-state.<Container>.<field>` (a counted reference inside node state), and
     \\# `state-heap-block` / `state-no-sweep` (a node state with no exit for an orphan); see
     \\# tools/lint_refcount.zig. A ratchet - `zig build lint-refcount`, part of `zig build

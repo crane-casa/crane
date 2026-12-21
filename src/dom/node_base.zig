@@ -23,6 +23,7 @@ const Allocator = std.mem.Allocator;
 const interfaces = @import("interfaces");
 const custom_elements = @import("custom_elements.zig");
 const rare_data = @import("node_rare_data.zig");
+const child_index = @import("child_index.zig");
 const event_listener_list = @import("event_listener_list.zig");
 
 pub const RegisteredObserverType = @import("registered_observer.zig").RegisteredObserver;
@@ -89,10 +90,10 @@ pub const NodeBase = extern struct {
 
     // No child list (lane perf2 batch 5, R6 part 2): the links above ARE the
     // children, as in Blink, WebKit, Gecko and Lightpanda - `children()`,
-    // `childCount()`, `childAt()`, `index()`. Script's indexed reads
-    // (childNodes, children, every collection) go through
-    // live_collections.IndexCache over the links (Blink's
-    // CollectionIndexCache): sequential reads are O(1) each.
+    // `childCount()`, `childAt()`, `index()`. Script's indexed reads go over
+    // the links from a kept cursor: childNodes' through dom.child_index,
+    // which a change to the children moves, every other collection's through
+    // live_collections.IndexCache (Blink's CollectionIndexCache).
 
     /// DOM 4.4 nodeType: 1 to 12 (the constants below), in one byte since
     /// lane nm3 - it was a u16 whose high byte was always 0. WebKit keeps it
@@ -920,6 +921,9 @@ pub const NodeBase = extern struct {
         // pre-insert validity" step 1), so this is one predictable test.
         if (self.leaf) @panic("a child linked under a leaf node (a CharacterData node has no children)");
         invariant.assert(child.previous_or_last == null and child.next_sibling == null, @src());
+        // Last, over the links as they are then: a parent that keeps its child
+        // count and cursor moves them (dom.child_index).
+        defer if (self.rare.block != null) child_index.linked(self, child, before);
         if (before) |next| {
             invariant.assert(next.parent_node == self, @src());
             child.next_sibling = next;
@@ -952,6 +956,8 @@ pub const NodeBase = extern struct {
     pub fn unlinkChild(self: *NodeBase, child: *NodeBase) void {
         // A leaf has no child to unlink (`linkChildBefore` refuses one).
         const first = self.firstChild().?;
+        // First, while the links still say where the child is (`linkChildBefore`).
+        if (self.rare.block != null) child_index.unlinking(self, child);
         const next = child.next_sibling;
         if (child == first) {
             self.child_or_leaf.first_child = next;
