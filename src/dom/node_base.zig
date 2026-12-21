@@ -834,6 +834,10 @@ pub const NodeBase = extern struct {
     /// head is a block of its own that the rare block points at, made with
     /// the node's first registration and kept until its teardown.
     pub fn appendRegisteredObserver(self: *NodeBase, registered: RegisteredObserverType) error{OutOfMemory}!*RegisteredObserverType {
+        // Every registration - observe()'s and a removal's transient copy -
+        // tells its node document that observers may be asked for
+        // (DocumentBits.mutation_observers_seen; never cleared).
+        if (if (self.node_type == DOCUMENT_NODE) self else self.documentBase()) |document| document.documentBits().mutation_observers_seen = true;
         const list = try rare_data.ensureOwn(self.rareContext(), &self.rare, .registered_observers);
         const record = try self.satelliteAllocator().create(ObserverRegistration);
         record.* = .{ .registered = registered };

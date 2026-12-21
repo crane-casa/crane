@@ -522,6 +522,9 @@ fn setConnectedRecursive(node: anytype, connected: bool) void {
 /// root sees every mutation inside it.
 /// Spec: https://dom.spec.whatwg.org/#add-transient-registered-observers
 fn createTransientObserversForRemovedNode(node: anytype, parent: anytype) !void {
+    // No observer was ever registered on a node of the parent's document: none is on its
+    // ancestors to copy (DocumentBits.mutation_observers_seen; lane ins653 D6).
+    if (!mutation_observer.observersPossible(@ptrCast(parent))) return;
     const removed: *NodeBase = @ptrCast(node);
     const removed_instance: ?*runtime.Instance = if (instance_bridge.getInstance(removed)) |opaque_ptr|
         @ptrCast(@alignCast(opaque_ptr))
@@ -693,8 +696,20 @@ fn getChildIndex(child: anytype) ?usize {
 /// (DOM insert step 5, remove steps 4-7), as Blink does.
 fn hasLiveRanges(doc: anytype) bool {
     const doc_instance: *runtime.Instance = @ptrCast(@alignCast(doc));
+    if (!documentBitsOf(doc_instance).live_ranges_seen) return false;
     const ranges = document_internals.liveRanges(doc_instance) orelse return false;
     return !ranges.isEmpty();
+}
+
+/// The flags of `document`, a node document `nodeDocument` answered (NodeBase.DocumentBits):
+/// read from its own NodeBase, with no lookup of its Document state. Until a live range or a
+/// NodeIterator was ever registered with it, the steps that walk them have nothing to find (lane
+/// ins653 D6, [ruling ins653-8]; Blink's Document::NodeWillBeRemoved tests its sets the same
+/// way). An instance that is no Document answers every bit set, so the walks run as before.
+inline fn documentBitsOf(document: *const runtime.Instance) NodeBase.DocumentBits {
+    const base = node_base.ofState(document.state);
+    if (base.node_type != DOCUMENT_NODE) return .{ .mutation_observers_seen = true, .live_ranges_seen = true, .node_iterators_seen = true };
+    return base.documentBits().*;
 }
 
 /// Check if a doctype is following a given child in parent
@@ -2501,6 +2516,7 @@ fn holdTeardownsFor(document: *runtime.Instance) engine.TeardownHold {
 fn runLiveRangePreRemoveSteps(node: anytype) void {
     // Get the node's document to access the list of live ranges
     const doc_instance = nodeDocument(node) orelse return;
+    if (!documentBitsOf(doc_instance).live_ranges_seen) return;
 
     // The document's live ranges
     const ranges = document_internals.liveRanges(doc_instance) orelse return;
@@ -2779,6 +2795,7 @@ test "replace data moves a boundary inside the replaced units to offset, and one
 fn runNodeIteratorPreRemoveSteps(node: anytype) void {
     // Get the node's document to access the list of NodeIterators
     const doc_instance = nodeDocument(node) orelse return;
+    if (!documentBitsOf(doc_instance).node_iterators_seen) return;
 
     // The document's NodeIterators
     const iterators = document_internals.nodeIterators(doc_instance) orelse return;
@@ -2979,6 +2996,17 @@ fn runMovingStepsOn(descendant: *NodeBase, old_parent: ?*NodeBase, new_parent_co
     runMovingSteps(descendant, old_parent);
 }
 
+/// Adopt's share of the sticky document bits (NodeBase.DocumentBits): what the old document has
+/// seen, the new one has from now on. Never cleared.
+fn carryDocumentBits(old: *NodeBase, new: *NodeBase) void {
+    if (old.node_type != DOCUMENT_NODE or new.node_type != DOCUMENT_NODE) return;
+    const from = old.documentBits().*;
+    const to = new.documentBits();
+    if (from.mutation_observers_seen) to.mutation_observers_seen = true;
+    if (from.live_ranges_seen) to.live_ranges_seen = true;
+    if (from.node_iterators_seen) to.node_iterators_seen = true;
+}
+
 fn hasCustomElementDefinitions(node: anytype) bool {
     const object = instance_bridge.getInstance(@ptrCast(node)) orelse return false;
     const instance: *runtime.Instance = @ptrCast(@alignCast(object));
@@ -3118,6 +3146,10 @@ fn adoptHeld(
         // dom.svg_use_shadow: likewise a moved <use> element or referenced
         // subtree - the new document checks its mutations if the old did.
         if (oldDocument) |old_base| @import("svg_use_shadow.zig").adopted(old_base, document);
+        // And the old document's observer, live range and NodeIterator bits (lane ins653 D6): the
+        // moved nodes may carry a registered or transient observer, and a range or iterator may
+        // point into them.
+        if (oldDocument) |old_base| carryDocumentBits(old_base, document);
 
         // Step 3.1: For each shadow-including inclusive descendant in tree order
         for (0..descendants.len) |idx| {
