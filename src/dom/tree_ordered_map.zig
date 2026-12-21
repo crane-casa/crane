@@ -572,6 +572,18 @@ fn mapsOfRoot(root: *NodeBase) ?*Maps {
     return if (maps.ended) null else maps;
 }
 
+/// Whether `parent`'s tree surely has no maps: it is not connected (a connected tree's root is a
+/// document) and its root is an element - a detached tree's root that is no document and no
+/// fragment, which `mapsOfRoot` answers null for. Asked once per mutation, before the subtree
+/// walk reads each element's facts (its local-name compares in `namedTypeOf`): a detached build
+/// - the fragment parser's, cloneNode's, a script's tree before it is attached - read the facts of
+/// every node it inserted, for no map (lane ins653, GitHub #653). A fragment root (a shadow root,
+/// or one that is not) keeps the lazy check: only a shadow root has maps.
+fn cannotHaveMaps(parent: *NodeBase) bool {
+    if (parent.is_connected or parent.node_type == NodeBase.DOCUMENT_NODE) return false;
+    return rootOf(parent).node_type == NodeBase.ELEMENT_NODE;
+}
+
 fn rootOf(node: *NodeBase) *NodeBase {
     var at = node;
     while (at.parent_node) |parent| at = parent;
@@ -617,6 +629,7 @@ const LazyScope = struct {
 /// DOM insert step 7, at the link: `node` was just linked under `parent`.
 /// Its light subtree's elements join `parent`'s tree scope.
 pub fn inserted(node: *NodeBase, parent: *NodeBase) void {
+    if (cannotHaveMaps(parent)) return;
     var scope: LazyScope = .{ .parent = parent };
     var at: ?*NodeBase = node;
     while (at) |current| : (at = nextInTree(current, node)) {
@@ -630,6 +643,7 @@ pub fn inserted(node: *NodeBase, parent: *NodeBase) void {
 /// DOM remove step 7, at the unlink: `node` was just unlinked from
 /// `old_parent`. Its light subtree's elements leave `old_parent`'s scope.
 pub fn removed(node: *NodeBase, old_parent: *NodeBase) void {
+    if (cannotHaveMaps(old_parent)) return;
     var scope: LazyScope = .{ .parent = old_parent };
     var at: ?*NodeBase = node;
     while (at) |current| : (at = nextInTree(current, node)) {

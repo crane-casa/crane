@@ -412,16 +412,26 @@ pub fn installHooks() void {
     @import("dom").policy_containers.install(.{ .of = &policyContainerOf, .permissions = &permissionsPolicyOf });
     // A clone of a Document keeps its mode. Installed here, before any
     // Document exists to be cloned.
-    @import("dom").cloning_steps.install(&cloningSteps);
+    const DocumentCloning = struct {
+        fn run(node: *runtime.Instance, copy: *runtime.Instance, subtree: bool) anyerror!bool {
+            if (getInternal(node) == null) return false;
+            try cloningSteps(node, copy, subtree);
+            return true;
+        }
+    };
+    @import("dom").node_steps.registerCloning(.{ .run = &DocumentCloning.run, .filter = .{ .node_type = @import("dom").NodeBase.DOCUMENT_NODE }, .phase = .after_kind });
+    // A Debug build's audit of the dispatch by kind lists every interface's declared DOM steps
+    // (dom.node_steps.installDeclared), from the interfaces module only the process start links.
+    @import("dom").node_steps.installDeclared(interfaces);
     // The target element :target matches and "scroll to the fragment" sets.
     @import("dom").target_element.install(.{ .get = &targetElement, .set = &setTargetElement });
     // The elements :hover and :active rest on (user input sets them), and
     // the removing steps that pass them on when their element leaves.
     @import("dom").pointer_states.install(.{ .get = &pointerState, .set = &setPointerState, .get_all = &pointerStates });
-    @import("dom").mutation.registerRemovingStepsCallback(&@import("dom").pointer_states.removingSteps) catch @panic("pointer state removing steps allocation");
+    @import("dom").node_steps.registerRemoving(.{ .run = &@import("dom").pointer_states.removingSteps, .filter = .{ .elements = true, .connected = true, .subtree_root = true }, .phase = .before_kind });
     // A moved element under the pointer loses :hover as the browsers' next
     // hit test makes it (dom.pointer_states.movingSteps).
-    @import("dom").mutation.registerMovingStepsCallback(&@import("dom").pointer_states.movingSteps) catch @panic("pointer state moving steps allocation");
+    @import("dom").node_steps.registerMoving(.{ .run = &@import("dom").pointer_states.movingSteps, .filter = .{ .elements = true, .subtree_root = true }, .phase = .before_kind });
     // User input (testdriver lane): the focusing steps designate a document's
     // focused area (src/html/focus.zig), and a top-level traversable's system
     // visibility state updates its documents' visibility state, through these
@@ -429,7 +439,7 @@ pub fn installHooks() void {
     @import("dom").focused_area.install(.{ .get = &focusedArea, .set = &setFocusedArea, .start_range = &sequentialStartRange, .select_start = &selectSequentialStart, .clear_start = &clearSequentialStart });
     // HTML removing steps step 2: a removed focused area becomes the
     // viewport at the removal (html.focus.removingSteps).
-    @import("dom").mutation.registerRemovingStepsCallback(&@import("html").focus.removingSteps) catch @panic("focus removing steps allocation");
+    @import("dom").node_steps.registerRemoving(.{ .run = &@import("html").focus.removingSteps, .filter = .{ .connected = true, .subtree_root = true }, .phase = .before_kind });
     // HTML "update the rendering" step 6: reveal (dom.update_the_rendering).
     @import("dom").update_the_rendering.installStep(.reveal, &revealStep);
     // Step 12: Fullscreen "run the fullscreen steps"; the fullscreen
@@ -437,7 +447,7 @@ pub fn installHooks() void {
     // fullscreen") - html.fullscreen's. A document's alone: a worker's end
     // never runs it (dom.unloading_cleanup, lane crash1).
     @import("dom").update_the_rendering.installStep(.fullscreen, &fullscreenStep);
-    @import("dom").mutation.registerRemovingStepsCallback(&@import("html").fullscreen.removingSteps) catch @panic("fullscreen removing steps allocation");
+    @import("dom").node_steps.registerRemoving(.{ .run = &@import("html").fullscreen.removingSteps, .filter = .{ .elements = true, .connected = true }, .phase = .before_kind });
     @import("dom").unloading_cleanup.installDocumentOnly(&@import("html").fullscreen.unloadingCleanup);
     // The platform's layout of a document ends with it (protocol 6.9
     // discardLayout; html.platform_state).

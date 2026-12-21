@@ -2920,6 +2920,11 @@ pub inline fn constructCallbackFunctionAs(
 /// WebIDL "call a user object's operation" (3.11) with typed arguments
 /// (step 11) and typed return conversion to `R` (step 14, inside the
 /// callback's prepared realm and incumbent scope before step 15 clean-up).
+///
+/// `callback` is BORROWED for the call, and the engine reads its value before
+/// any script runs and never after - so a caller may lend it from a list the
+/// callback's own script can change (an event listener that removes itself:
+/// EventTarget's callListener holds no copy; lane evt657, GitHub #665).
 pub inline fn callUserObjectOperationAs(
     comptime R: type,
     comptime return_options: ReturnOptions,

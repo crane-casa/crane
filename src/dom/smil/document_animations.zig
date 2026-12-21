@@ -121,6 +121,11 @@ pub fn kindOf(local_name: []const u8) ?Kind {
 /// `deinit` in the element's own teardown, `deinit` alone in an orphan's
 /// sweep. Never moved once made: the timed element is pointed at.
 pub const AnimationState = struct {
+    /// The animation element's insertion and removing steps, dispatched by
+    /// kind (dom.node_steps; GitHub #653/#676): SVGAnimationElement's
+    /// InternalState is this type. SVGSVGElement declares the same two.
+    pub const node_steps: @import("../node_steps.zig").Steps = .{ .insertion = &insertionSteps, .removing = &removingSteps };
+
     allocator: Allocator,
     timed: TimedElement,
     /// The animation element. Its own state: never a hold.
@@ -453,30 +458,34 @@ fn canStart(document: *runtime.Instance) bool {
 // ============================================================================
 
 /// DOM insertion steps, for every inserted node (dom.mutation).
-pub fn insertionSteps(node: *NodeBase) void {
-    if (node.node_type != 1 or !node.is_connected) return;
-    const element = instanceOf(node) orelse return;
+pub fn insertionSteps(node: *NodeBase) bool {
+    if (node.node_type != 1 or !node.is_connected) return false;
+    const element = instanceOf(node) orelse return false;
     // Two brand checks (one ancestry entry each) before any lookup: nearly
     // every inserted element is neither an svg nor an animation element.
     if (isSvgElement(element)) {
-        if (isOutermost(element)) svgInserted(element);
-        return;
+        if (!isOutermost(element)) return false;
+        svgInserted(element);
+        return true;
     }
-    const state = stateOf(element) orelse return;
+    const state = stateOf(element) orelse return false;
     animationInserted(state);
+    return true;
 }
 
 /// DOM removing steps (dom.mutation): `node` left a connected tree.
-pub fn removingSteps(node: *NodeBase, old_parent: ?*NodeBase) void {
+pub fn removingSteps(node: *NodeBase, old_parent: ?*NodeBase) bool {
     _ = old_parent;
-    if (node.node_type != 1) return;
-    const element = instanceOf(node) orelse return;
+    if (node.node_type != 1) return false;
+    const element = instanceOf(node) orelse return false;
     if (isSvgElement(element)) {
-        if (documentOf(element)) |document| unregisterTimeline(element, document);
-        return;
+        const document = documentOf(element) orelse return false;
+        unregisterTimeline(element, document);
+        return true;
     }
-    const state = stateOf(element) orelse return;
+    const state = stateOf(element) orelse return false;
     animationRemoved(state);
+    return true;
 }
 
 /// Whether `element` is an svg element (SVGSVGElement's brand).

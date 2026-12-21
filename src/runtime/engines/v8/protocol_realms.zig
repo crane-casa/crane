@@ -169,6 +169,22 @@ pub fn isDetached(realm: Context) bool {
     return state.detached != null;
 }
 
+/// `isDetached` and `isAttachedFrame` in one lookup of the realm's state
+/// (lane evt657, GitHub #665): a callback's refusal check asks both on every
+/// call.
+pub const FrameRunState = enum { detached, attached_frame, other };
+pub fn frameRunState(realm: Context) FrameRunState {
+    // Code only V8 reaches (a callback's refusal): the agent's Window realms
+    // with no lock on its thread (protocol_agents.windowRealmsOf), where
+    // stateOf takes recordOf's - pure Zig for the executables that link no
+    // V8, under the registry's lock.
+    const agent = realm.agent orelse return .other;
+    const realms = protocol_agents.windowRealmsOf(@ptrCast(@alignCast(agent))) orelse return .other;
+    const state = realms.get(realm) orelse return .other;
+    if (state.detached != null) return .detached;
+    return if (state.parent != null) .attached_frame else .other;
+}
+
 /// Whether `realm` is a frame's realm - made under a parent realm, an
 /// iframe's container document's - and not detached yet: the realms whose
 /// document can be destroyed while they stay attached (a removed frame's
@@ -1502,6 +1518,20 @@ pub fn functionRealm(value: JSValue) ?Context {
         .instance => |instance| return instance.ctx,
         else => return null,
     };
+    // The realm by its context's id, with no handle made (lane evt657,
+    // GitHub #665): an event listener's realm is asked on every call.
+    if (ffi.v8_Isolate_GetCurrent()) |isolate| {
+        var revoked_proxy = false;
+        const id = ffi.v8_Value_FunctionRealmId(isolate, handle, &revoked_proxy);
+        if (id == 0) return null;
+        // The context manager's entry through the agent's record on the
+        // isolate (no registry lock), as getByKey answers it.
+        if (protocol_agents.fastRecordOf(isolate)) |record| {
+            const entry = record.realms.contexts.get(id) orelse return null;
+            return &entry.runtime_ctx;
+        }
+        return context_manager.getByKey(id);
+    }
     var revoked = false;
     return realmOfOwnedContext(ffi.v8_Value_GetFunctionRealm(handle, &revoked));
 }

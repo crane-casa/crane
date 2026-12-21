@@ -59,6 +59,9 @@ fn sweepRemaining(scope: *runtime.BrowserScope) void {
     Own.deinitAllAndClear(scope);
 }
 
+/// This element's kind, for the filter of its generic DOM steps (lane ins653).
+const own_kind = [_]dom_module.node_steps.Kind{dom_module.node_steps.Kind.of(State)};
+
 /// The hooks this type owns (src/dom), installed once, at process start.
 pub fn installHooks() void {
     dom_module.style_sheet_owners.installSvgStyleParserSteps(.{ .created = &createdByParser, .popped = &poppedByParser });
@@ -68,15 +71,13 @@ pub fn installHooks() void {
     // it leaves alone every element that is not an SVG style element.
     dom_module.attribute_change_steps.installForAttribute(svg_namespace, "media", .{ .change = &mediaChanged });
     dom_module.style.hooks.install(.{ .svg_style_sheet_of = &sheetOf });
-    dom_module.mutation.registerInsertionStepsCallback(&insertionSteps) catch |err| {
-        log.warn("SVG style insertion steps not registered: {}", .{err});
-    };
-    dom_module.mutation.registerRemovingStepsCallback(&removingSteps) catch |err| {
-        log.warn("SVG style removing steps not registered: {}", .{err});
-    };
-    dom_module.mutation.registerChildrenChangedCallback(&childrenChangedSteps) catch |err| {
-        log.warn("SVG style children changed steps not registered: {}", .{err});
-    };
+    // Its insertion, removing and children changed steps: GENERIC steps filtered to its own kind
+    // (dom.node_steps; lane ins653), because its InternalState is the StyleBlock it shares with
+    // the HTML style element. Before the kind steps, as an element's own steps run first.
+    const kinds = &own_kind;
+    dom_module.node_steps.registerInsertion(.{ .run = &insertionSteps, .filter = .{ .elements = true, .connected = true, .kinds = kinds }, .phase = .before_kind });
+    dom_module.node_steps.registerRemoving(.{ .run = &removingSteps, .filter = .{ .elements = true, .kinds = kinds }, .phase = .before_kind });
+    dom_module.node_steps.registerChildrenChanged(.{ .run = &childrenChangedSteps, .filter = .{ .elements = true, .kinds = kinds }, .phase = .before_kind });
     dom_module.teardown_sweeps.install(.element_types, &sweepRemaining);
 }
 
@@ -118,31 +119,34 @@ fn styleOf(node: *NodeBase) ?*runtime.Instance {
 
 /// "The element is not on the stack of open elements of an HTML parser or
 /// XML parser, and it becomes connected".
-fn insertionSteps(node: *NodeBase) void {
-    if (node.node_type != 1 or !node.is_connected) return;
-    const instance = styleOf(node) orelse return;
-    const internal = getInternal(instance) orelse return;
-    if (internal.parser_inserting) return;
+fn insertionSteps(node: *NodeBase) bool {
+    if (node.node_type != 1 or !node.is_connected) return false;
+    const instance = styleOf(node) orelse return false;
+    const internal = getInternal(instance) orelse return false;
+    if (internal.parser_inserting) return false;
     style_block.update(instance, internal);
+    return true;
 }
 
 /// "... or disconnected".
-fn removingSteps(node: *NodeBase, old_parent: ?*NodeBase) void {
+fn removingSteps(node: *NodeBase, old_parent: ?*NodeBase) bool {
     _ = old_parent;
-    if (node.node_type != 1) return;
-    const instance = styleOf(node) orelse return;
-    const internal = getInternal(instance) orelse return;
-    if (internal.parser_inserting) return;
+    if (node.node_type != 1) return false;
+    const instance = styleOf(node) orelse return false;
+    const internal = getInternal(instance) orelse return false;
+    if (internal.parser_inserting) return false;
     style_block.update(instance, internal);
+    return true;
 }
 
 /// "The element's children changed steps run."
-fn childrenChangedSteps(parent: *NodeBase, _: dom_module.mutation.ChildrenChange) void {
-    if (parent.node_type != 1) return;
-    const instance = styleOf(parent) orelse return;
-    const internal = getInternal(instance) orelse return;
-    if (internal.parser_inserting) return;
+fn childrenChangedSteps(parent: *NodeBase, _: dom_module.mutation.ChildrenChange) bool {
+    if (parent.node_type != 1) return false;
+    const instance = styleOf(parent) orelse return false;
+    const internal = getInternal(instance) orelse return false;
+    if (internal.parser_inserting) return false;
     style_block.update(instance, internal);
+    return true;
 }
 
 /// dom.style_sheet_owners: the HTML parser made `element`, whose text starts

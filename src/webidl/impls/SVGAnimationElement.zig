@@ -57,8 +57,6 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
 pub fn installHooks() void {
     States.installSweep();
     animations.installAnimationElement(.{ .state_of = &getInternal });
-    dom.mutation.registerInsertionStepsCallback(&animations.insertionSteps) catch @panic("SMIL insertion steps allocation");
-    dom.mutation.registerRemovingStepsCallback(&animations.removingSteps) catch @panic("SMIL removing steps allocation");
     inline for (.{ "set", "animate", "animateMotion", "animateTransform" }) |name| {
         dom.attribute_change_steps.installForSvgElement(name, &animations.attributeChanged);
     }

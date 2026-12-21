@@ -54,6 +54,8 @@ pub const retarget = @import("retarget.zig");
 pub const html_pseudo_classes = @import("html_pseudo_classes.zig");
 pub const tree_helpers = @import("tree_helpers.zig");
 pub const mutation = @import("mutation.zig");
+/// A node type's DOM steps by kind, and the generic steps (lane ins653).
+pub const node_steps = @import("node_steps.zig");
 pub const abort_algorithms = @import("abort_algorithms.zig");
 pub const crypto_keys = @import("crypto_keys.zig");
 pub const dom_exceptions = @import("dom_exceptions.zig");
