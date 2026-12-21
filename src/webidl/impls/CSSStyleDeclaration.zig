@@ -55,7 +55,11 @@ pub const construction_args = .{ "inline_owner", "computed_for", "rule_block_of"
 /// getComputedStyle's object: its element and pseudo-element.
 pub const ComputedFor = dom.style.ComputedFor;
 
-const Registry = runtime.InstanceRegistry(.css_style_declaration, InternalState);
+/// Its state, kept by value in its own generated State (runtime.OwnState;
+/// GitHub #598 round 2): every getComputedStyle makes one, and the address-
+/// keyed side table it was kept in cost each a table insert, a removal at its
+/// collection, and a lookup on every read - about 700 instructions a call.
+const Own = runtime.OwnState(State, InternalState);
 
 /// The edge from a computed declaration to its element (dom.node_holds).
 const element_slot: @import("engine").TracedSlot = .{ .name = "CSSStyleDeclaration:element" };
@@ -79,6 +83,9 @@ pub const InternalState = struct {
     extra: ?*Extra = null,
 
     pub const Kind = enum { inline_style, computed, rule, detached };
+
+    /// Kept in the instance's own State (runtime.OwnState).
+    pub const embedded_in_state = true;
 
     /// A computed declaration's element, pseudo-element and no-object flag;
     /// a detached one's own block.
@@ -160,8 +167,8 @@ pub const InternalState = struct {
     }
 
     /// What the state holds, let go - from deinitOwn (the instance's own
-    /// teardown) and a failed make, never from InstanceRegistry's sweeps: it
-    /// needs its instance, which a stale entry's slot no longer is. Not named
+    /// teardown) and a failed make, never from a sweep at its Browser's end:
+    /// it needs its instance, which the sweep does not give. Not named
     /// `deinit` - that name is the registry's optional no-argument hook
     /// (`@hasDecl(T, "deinit")`), which a private declaration never answered
     /// (Zig 0.17's @hasDecl sees only `pub` ones; tools/lint_hasdecl.zig).
@@ -185,7 +192,7 @@ pub const InternalState = struct {
     /// atomic pause (Blink's CSSComputedStyleDeclaration::Trace visits its
     /// element_). Makes no wrapper.
     pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *@import("engine").Tracer) void {
-        const self = Registry.get(instance) orelse return;
+        const self = Own.get(instance) orelse return;
         if (self.kind == .computed) if (self.extra) |extra| extra.computed_element.trace(tracer);
     }
 
@@ -197,25 +204,24 @@ pub const InternalState = struct {
 };
 
 pub fn getInternal(instance: *runtime.Instance) ?*InternalState {
-    return Registry.get(instance);
+    return Own.get(instance);
 }
 
 /// The construction chain's own step: the state, and the facts given.
 pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, comptime StateType: type, args: anytype) !void {
     _ = StateType;
-    // The registry owns this block, so `Registry.remove` returns it to the
-    // arena.
-    const internal = try Registry.createIn(instance, runtime.arenaOf(instance));
+    // In the instance's own State block, which goes with it (`Own.remove`
+    // clears its live bit).
+    const internal = try Own.create(instance);
     internal.* = .{ .allocator = allocator };
     // A failure below (the out-of-line part, the pseudo-element's copy)
     // frees the instance without its deinit (the construction chain's
-    // errdefer): the state goes now, or the registry keeps an entry its
-    // address's next object would inherit ("stale ... a teardown missed
-    // it": tests/dom/bx1_transform_alias_test.zig's allocation-failure
-    // reads, once `extra` became an allocation of its own).
+    // errdefer): what the state holds goes now (tests/dom/
+    // bx1_transform_alias_test.zig's allocation-failure reads, once `extra`
+    // became an allocation of its own).
     errdefer {
         internal.release(instance);
-        Registry.remove(instance);
+        Own.remove(instance);
     }
     if (@hasField(@TypeOf(args), "inline_owner")) {
         const owner: *runtime.Instance = args.inline_owner;
@@ -242,8 +248,8 @@ pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, compti
 }
 
 pub fn deinitOwn(instance: *runtime.Instance) void {
-    if (Registry.get(instance)) |internal| internal.release(instance);
-    Registry.remove(instance);
+    if (Own.get(instance)) |internal| internal.release(instance);
+    Own.remove(instance);
 }
 
 // ============================================================================
