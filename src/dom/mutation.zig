@@ -338,21 +338,24 @@ fn runPostConnectionStepsForTrees(allocator: std.mem.Allocator, roots: []const *
     // attach, wpt-results/lanes/ins653/measure/fn-main.log). Blink keeps only the nodes whose
     // InsertedInto asked for kInsertionShouldCallDidNotifySubtreeInsertions. The walk runs no
     // step, so it needs no list of its own.
-    var entries = infra.List(Entry).init(allocator);
-    defer entries.deinit();
+    // The list itself is made for the first of them.
+    var collected: ?infra.List(Entry) = null;
+    defer if (collected) |*list| list.deinit();
     for (roots) |root| {
         var walk = tree_helpers.ShadowIncludingWalk.init(root);
         while (walk.next()) |node| {
             if (!needsPostConnectionSteps(node)) continue;
             const instance: ?*runtime.Instance = if (instance_bridge.getInstance(node)) |object| @ptrCast(@alignCast(object)) else null;
-            try entries.append(.{
+            if (collected == null) collected = infra.List(Entry).init(allocator);
+            try collected.?.append(.{
                 .node = node,
                 .instance = instance,
                 .generation = if (instance) |object| runtime.SlabAllocator.generationOf(object) else 0,
             });
         }
     }
-    for (entries.toSlice()) |entry| {
+    const entries = if (collected) |*list| list.toSlice() else return;
+    for (entries) |entry| {
         if (entry.instance) |object| {
             if (runtime.SlabAllocator.generationOf(object) != entry.generation) continue;
         }
@@ -400,6 +403,13 @@ fn runRemovingStepsForDescendants(node: anytype, old_parent: anytype, parent_con
 /// node (the user's approval, 2026-11-06 18:04 UTC: "ok to turn off ReleaseSafe's safety
 /// around the buffer"). runInsertionStepsForSnapshot, which uses it, keeps every check.
 fn runInsertionStepsForSubtree(allocator: std.mem.Allocator, node: *NodeBase) void {
+    // A node with no child and no shadow root is its own only shadow-including inclusive
+    // descendant: its steps, with no snapshot.
+    if (isShadowIncludingLeaf(node)) {
+        runCustomElementInsertionSteps(node);
+        runInsertionSteps(node);
+        return;
+    }
     @setRuntimeSafety(false);
     var inline_nodes: [tree_helpers.snapshot_inline_capacity]*NodeBase = undefined;
     runInsertionStepsForSnapshot(allocator, node, &inline_nodes);
@@ -429,13 +439,14 @@ fn runInsertionStepsForSnapshot(
 /// `old_parent`. The descendants are a snapshot, in this function's buffer up to
 /// tree_helpers.snapshot_inline_capacity nodes (GitHub #674); the function declares the
 /// buffer and nothing else, with runtime safety off for that declaration only, as
-/// runInsertionStepsForSubtree (the same approval).
+/// runInsertionStepsForSubtree (the same approval), after the leaf's early return.
 fn runRemovingStepsForSubtree(
     allocator: std.mem.Allocator,
     node: *NodeBase,
     old_parent: *NodeBase,
     parent_connected: bool,
 ) void {
+    if (isShadowIncludingLeaf(node)) return;
     @setRuntimeSafety(false);
     var inline_nodes: [tree_helpers.snapshot_inline_capacity]*NodeBase = undefined;
     runRemovingStepsForSnapshot(allocator, node, old_parent, parent_connected, &inline_nodes);
@@ -480,6 +491,12 @@ fn resetRemovedFormControl(node: *NodeBase) void {
     custom_elements.refreshForm(@ptrCast(@alignCast(object)));
 }
 
+/// Whether `node` has no shadow-including descendant: no child, and no shadow root (its host flag,
+/// dom.shadow_hosts). Most mutations move one such node - a Text, an empty element.
+inline fn isShadowIncludingLeaf(node: *const NodeBase) bool {
+    return !node.is_shadow_host and @constCast(node).firstChild() == null;
+}
+
 /// Set the is_connected flag of a node and all its shadow-including
 /// descendants - connectedness follows the shadow-including root, so a host
 /// changes its shadow trees too. Called during insert (connected=true) and
@@ -487,6 +504,10 @@ fn resetRemovedFormControl(node: *NodeBase) void {
 /// (tree_helpers.ShadowIncludingWalk), no frame per level: a deep tree moved
 /// into or out of a document overflowed the stack here (lane crash1 batch 3).
 fn setConnectedRecursive(node: anytype, connected: bool) void {
+    if (isShadowIncludingLeaf(@ptrCast(node))) {
+        node.is_connected = connected;
+        return;
+    }
     var walk = tree_helpers.ShadowIncludingWalk.init(@ptrCast(node));
     while (walk.next()) |descendant| descendant.is_connected = connected;
 }
@@ -628,7 +649,22 @@ fn isText(node: anytype) bool {
 /// @param removed_nodes - Array of NodeBase pointers that were removed
 /// @param previous_sibling - The sibling before the mutation (or null)
 /// @param next_sibling - The sibling after the mutation (or null)
-fn queueTreeMutationRecord(
+///
+/// A target whose document never had an observer registered on one of its nodes makes no call at
+/// all (DocumentBits.mutation_observers_seen).
+inline fn queueTreeMutationRecord(
+    allocator: std.mem.Allocator,
+    target: anytype,
+    added_nodes: []const *NodeBase,
+    removed_nodes: []const *NodeBase,
+    previous_sibling: ?*NodeBase,
+    next_sibling: ?*NodeBase,
+) void {
+    if (!mutation_observer.observersPossible(@ptrCast(target))) return;
+    queueTreeMutationRecordForObservers(allocator, target, added_nodes, removed_nodes, previous_sibling, next_sibling);
+}
+
+fn queueTreeMutationRecordForObservers(
     allocator: std.mem.Allocator,
     target: anytype,
     added_nodes: []const *NodeBase,
@@ -1967,11 +2003,17 @@ fn removeHeldMoving(
     // The parent's Browser's allocator, looked up once (lane ins653).
     const allocator = parent.allocator();
 
-    // Step 3: Run the live range pre-remove steps
-    runLiveRangePreRemoveSteps(node);
+    // Steps 3-4 walk the live ranges and NodeIterators of node's document: one read of the
+    // document's bits says whether it ever had either (NodeBase.DocumentBits; both are null
+    // for a node that names no live document, whose steps find none).
+    if (@as(*NodeBase, @ptrCast(node)).getNodeDocument()) |document| {
+        const seen = document.documentBits().*;
+        // Step 3: Run the live range pre-remove steps
+        if (seen.live_ranges_seen) runLiveRangePreRemoveSteps(node);
 
-    // Step 4: For each NodeIterator, run pre-remove steps
-    runNodeIteratorPreRemoveSteps(node);
+        // Step 4: For each NodeIterator, run pre-remove steps
+        if (seen.node_iterators_seen) runNodeIteratorPreRemoveSteps(node);
+    }
 
     // Step 5: Let oldPreviousSibling be node's previous sibling
     const oldPreviousSibling: ?*NodeBase = node.previousSibling();
@@ -2041,14 +2083,17 @@ fn removeHeldMoving(
 
     // Step 15: transient registered observers on node, for every observer
     // of an inclusive ancestor of parent that observes its subtree.
-    try createTransientObserversForRemovedNode(node, parent);
+    // Steps 15 and 16 ask the document's bit once: no observer was ever
+    // registered on one of its nodes, and neither step has anything to do.
+    const observed = mutation_observer.observersPossible(@ptrCast(parent));
+    if (observed) try createTransientObserversForRemovedNode(node, parent);
 
     // Step 16: If suppress observers flag is unset, queue a tree mutation record
-    if (!suppress_observers) {
+    if (observed and !suppress_observers) {
         var removed_nodes_buf: [1]*NodeBase = undefined;
         removed_nodes_buf[0] = node;
         // TODO: Phase 6 (whatwg-9wkz8) - MutationObserver integration
-        queueTreeMutationRecord(
+        queueTreeMutationRecordForObservers(
             allocator,
             parent,
             &[_]*NodeBase{},
