@@ -413,6 +413,9 @@ pub const StyleEngine = struct {
         /// GitHub #669 B1: the last walk's proof that its subtree's cached
         /// styles hold (`WalkProof`), or none.
         walk_proof: ?WalkProof = null,
+        /// GitHub #667 ([rulings sel667-9, -10] R3-7; bst598's (D)): the
+        /// stamp of the inputs the last lone read saw (`ReadProof`).
+        read_proof: ReadProof = .{},
         /// Debug builds (GitHub #669): the walks that took a proof
         /// (`TreeStyleReader.beginWalk`) and the proofs walks made
         /// (`endWalk`). A test reads them.
@@ -2460,6 +2463,81 @@ pub const WalkProof = struct {
     stamp: ProofStamp,
 };
 
+/// GitHub #667 ([rulings sel667-9, sel667-10] R3-7; bst598's (D)): a lone
+/// style read's proof - getComputedStyle with no walk and no reader. The
+/// stamp of the inputs the last lone read saw (`ProofStamp`, the walk
+/// proof's) and an epoch that moves whenever a read finds the stamp moved;
+/// and the elements a full lone read validated under the current epoch with
+/// nothing resolved: its whole flat-tree lineage checked from the root
+/// against those inputs. A read whose stamp equals the kept one, of an
+/// element its table holds at the current epoch, takes the element's cached
+/// style without the lineage walk - the proof TreeStyleReader's readerInputs
+/// makes for a whole walk, made per element.
+///
+/// The table is small and direct-mapped (a lone read is usually of the few
+/// elements a script keeps reading) and lives with the document's engine:
+/// an element in it is one of the document's, at the epoch the document
+/// gave it. The stamp's counters only grow, so no stamp comes back (no
+/// A->B->A); every removal and insertion moves the DOM tree version, so an
+/// element that left the document - adopted elsewhere, or with its document
+/// replaced - never matches its old entry; a freed element left the tree
+/// first. The epoch saturates instead of wrapping: past it no read is
+/// proven, so an old entry can never match again. Debug builds read in full
+/// as well and fail on another style.
+pub const ReadProof = struct {
+    stamp: ?ProofStamp = null,
+    epoch: u32 = 0,
+    proven: [slots]Entry = @splat(.{}),
+
+    pub const slots = 32;
+    const saturated = std.math.maxInt(u32);
+
+    const Entry = struct { node: ?*NodeBase = null, epoch: u32 = 0 };
+
+    fn slotOf(node: *const NodeBase) usize {
+        const address = @intFromPtr(node);
+        return ((address >> 4) ^ (address >> 11)) % slots;
+    }
+
+    /// The read's stamp `now`: moves the epoch when the inputs moved since
+    /// the last lone read. Answers whether `node` is proven under it.
+    fn check(self: *ReadProof, now: ProofStamp, node: *NodeBase) bool {
+        if (self.stamp == null or !self.stamp.?.eql(now)) {
+            self.stamp = now;
+            if (self.epoch != saturated) self.epoch += 1;
+            return false;
+        }
+        if (self.epoch == saturated) return false;
+        const entry = self.proven[slotOf(node)];
+        return entry.node == node and entry.epoch == self.epoch;
+    }
+
+    /// `node`'s cached style was validated, its lineage from the root with
+    /// it, by a read that resolved nothing under the stamp kept now.
+    fn prove(self: *ReadProof, node: *NodeBase) void {
+        if (self.epoch == saturated or self.epoch == 0) return;
+        self.proven[slotOf(node)] = .{ .node = node, .epoch = self.epoch };
+    }
+};
+
+/// The stamp of the inputs a lone read prepared (`ReadProof`): the walk
+/// proof's (TreeStyleReader.stamp), from inputs prepared just now. Null
+/// without the realm's animation registry.
+fn readStampOf(p: *const Prepared) ?ProofStamp {
+    const registry = p.registry orelse return null;
+    return .{
+        .dom_version = p.dom_version,
+        .key = p.key,
+        .focused = p.focused_element,
+        .focus_matches = if (p.focused_element) |focused| @import("../focus_matching.zig").matchesFocus(focused) else false,
+        .state_changes = p.engine.dynamicStateChanges(),
+        .rules_epoch = if (p.engine.rare) |rare| rare.rules_epoch else 0,
+        .style_serial = registry.style_serial,
+        .values_revision = registry.values_revision,
+        .animations = registry.animations.items.len,
+    };
+}
+
 /// A walk of a subtree through a reader (`TreeStyleReader.beginWalk`).
 pub const Walk = struct {
     root: *NodeBase,
@@ -3073,6 +3151,19 @@ fn readStyle(element: *runtime.Instance, pseudo: ?[]const u8, given_walk: ?*ance
     // GitHub #655: the reader's pointer read (`readerCachedRead`). Debug
     // builds run the full path below as well and panic if it answers
     // anything else (`checkReaderHit`).
+    // GitHub #667 ([rulings sel667-9, -10] R3-7): a lone read of an
+    // element the read proof holds takes its cached style (ReadProof).
+    // Debug builds read in full as well and compare at the end.
+    const lone = pseudo == null and reader == null and walk == null;
+    const read_stamp: ?ProofStamp = if (lone) readStampOf(&prepared) else null;
+    var proven_style: ?*const ComputedStyle = null;
+    if (read_stamp) |now| if (engine.rare) |rare| if (rare.read_proof.check(now, node)) {
+        if (element_style.existingOf(element)) |state| if (state.cached) |cached| {
+            if (builtin.mode != .debug) return cached.style;
+            if (builtin.mode == .debug) rare.proven_reads += 1;
+            proven_style = cached.style;
+        };
+    };
     var reader_hit: ?ReaderHit = null;
     if (pseudo == null and !pointer_tried) if (reader) |r| if (readerCachedRead(r, &prepared, element, node)) |hit| {
         if (builtin.mode != .debug) {
@@ -3154,6 +3245,9 @@ fn readStyle(element: *runtime.Instance, pseudo: ?[]const u8, given_walk: ?*ance
     // H-R3-ENGINE-KEY: the effect stack's view for this read, found once
     // (again after a transition started or was canceled).
     var animation_reader = animations.effect_stack.reader(element);
+    // A style of the lineage was resolved by this read (R3-7: only a read
+    // that resolved nothing proves its element).
+    var resolved_any = false;
     if (reader) |r| {
         // The length set directly: shrinkRetainingCapacity fills the dropped
         // entries with undefined, which ReleaseSafe writes as 0xaa bytes
@@ -3209,6 +3303,7 @@ fn readStyle(element: *runtime.Instance, pseudo: ?[]const u8, given_walk: ?*ance
             break :blk unmarked.validFor(res.key, is_focused_now) and cached.animations == animated and cached.parent_serial == parent_serial;
         } else false;
         if (must_resolve) {
+            resolved_any = true;
             // Resolved while the update still owes its subtree a walk: the
             // walk may not take its serial as its descendants' (Walk.resolved)
             // unless the resolution kept it - a kept serial is the one their
@@ -3371,6 +3466,13 @@ fn readStyle(element: *runtime.Instance, pseudo: ?[]const u8, given_walk: ?*ance
     const state = element_style.existingOf(element) orelse return null;
     const own = state.cached orelse return null;
     if (reader_hit) |hit| checkReaderHit(hit, reader.?, own);
+    if (proven_style) |proven| if (proven != own.style or resolved_any)
+        invariant.fail(@src(), "a proven lone read answered a style the full read did not: the read proof misses an input");
+    // R3-7: a lone read that checked its whole lineage from the root under
+    // the stamp it took, and resolved nothing, proves its element.
+    if (read_stamp != null and !resolved_any) if (engine.ensureRare() catch null) |rare| {
+        if (rare.read_proof.stamp) |kept| if (kept.eql(read_stamp.?)) rare.read_proof.prove(node);
+    };
     const p = pseudo orelse return own.style;
     if (!hasPseudoElement(element, p)) return null;
     return (try pseudoStyle(&res, element, node, state, p, &animation_reader, &generation)).style;
