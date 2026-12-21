@@ -520,8 +520,13 @@ const ChildrenWalk = struct {
         const base = dom.instance_bridge.getNodeBase(self.root) orelse return null;
         return instanceOf(base.firstChild());
     }
+    /// A child the walk returned (or the cursor kept, its slot checked by its
+    /// Link) is a node in a live slot: its NodeBase is read at its State's
+    /// fixed offset (dom.node_base.ofLiveNode), not through Node's hook and its
+    /// brand check - which cost about 50 instructions a step, more than the
+    /// generated getter it replaced (lane ins653 D3, measure/r2-split).
     pub fn next(_: *@This(), node: *runtime.Instance) ?*runtime.Instance {
-        const base = dom.instance_bridge.getNodeBase(node) orelse return null;
+        const base = dom.node_base.ofLiveNode(node) orelse return null;
         return instanceOf(base.next_sibling);
     }
 
