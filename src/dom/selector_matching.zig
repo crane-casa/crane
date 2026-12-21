@@ -602,10 +602,7 @@ fn forEachById(matcher: *const Matcher, scope_node: *NodeBase, list: *const Sele
     if (isDescendant(id_node, scope_node)) {
         start = if (plan.sibling) id_node.parent_node.? else id_node;
     }
-    var walk = Walk.init(start);
-    while (walk.next()) |node| {
-        if (matcher.matchesForQuery(node, list, fast) and !try take(context, node)) return true;
-    }
+    try walkMatches(matcher, start, list, fast, context, take);
     return true;
 }
 
