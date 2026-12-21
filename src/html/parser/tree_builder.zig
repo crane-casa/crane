@@ -697,6 +697,18 @@ pub const TreeNode = struct {
         });
     }
 
+    /// Remove the attribute at `index` (below `attributes.len`), freeing its bytes where
+    /// addNamespacedAttribute took them: the node's own allocator (the node arena's, when
+    /// the parse has one). A node's bytes are freed only here and in deinit, so no caller
+    /// picks an allocator for them (lane parse2: the sanitizer freed them with the
+    /// builder's general allocator, and a node-arena parse handed the heap an arena
+    /// address).
+    pub fn removeAttributeAt(self: *TreeNode, index: usize) void {
+        const removed = self.attributes.remove(index) catch unreachable;
+        self.allocator.free(removed.name);
+        self.allocator.free(removed.value);
+    }
+
     /// The value of the attribute in no namespace named `name`, if any.
     pub fn getAttribute(self: *const TreeNode, name: []const u8) ?[]const u8 {
         for (self.attributes.toSlice()) |attr| {
@@ -5013,11 +5025,7 @@ pub const TreeBuilder = struct {
                 index += 1;
                 continue;
             }
-            const removed = element.attributes.remove(index) catch break;
-            // Where the element's attribute bytes came from (TreeNode.addAttribute): the node
-            // arena's elements' are the arena's, never the builder's general allocator.
-            element.allocator.free(removed.name);
-            element.allocator.free(removed.value);
+            element.removeAttributeAt(index);
         }
     }
 
