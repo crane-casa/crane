@@ -90,7 +90,7 @@ const Fixture = struct {
 
     fn shows(self: *Fixture, comptime path: []const u8) !bool {
         const shown = self.document() orelse return false;
-        if (try interfaces.Document.get_readyState(shown) != .complete) return false;
+        if (try interfaces.Document.get_readyState(shown) != ._complete_) return false;
         const state = dom.document_state.Registry.get(shown) orelse return false;
         return std.mem.endsWith(u8, state.url, path);
     }
