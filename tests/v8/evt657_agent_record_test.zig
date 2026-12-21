@@ -1,17 +1,14 @@
-//! Lane evt657 (GitHub #657, #665): the adapter's accessors of an agent's
-//! state - its realms, its open "prepare to run script"s, its deferred
-//! teardown queue, its worlds, caches, modules and worker realms - find the
-//! agent's record on the isolate's own storage on the thread that has the
-//! isolate entered (protocol_agents.fastRecordOf), as callbackRecordOf
-//! already did, and take the registry's lock only anywhere else. Every one
-//! of them ran on each listener call - realmsOf alone through each
-//! context_manager.get - and took the lock and a hash lookup every time:
-//! about 650 of a listener call's 8,300 instructions (linux-2, main
-//! 081f928ea).
-//!
-//! The agent's Window realms too (windowRealmsOf), which every callback call
-//! asked twice through protocol_realms - its realm's refusal check - with
-//! recordOf, under the lock: the locked answers count recordOf's.
+//! Lane evt657 (GitHub #657, #665): a callback call finds its agent's state
+//! with no registry lock on the thread that has the isolate entered. At main
+//! 081f928ea each listener call took the lock four to six times - about 650
+//! of its 8,300 instructions (linux-2) - two of them in its realm's refusal
+//! check, which asked recordOf for the agent's Window realms. The one call
+//! into V8 reads the realm and its refusal through the record in hand
+//! (protocol_callbacks.invokeDirect), the generic path's refusal through
+//! windowRealmsOf (fastRecordOf on the isolate's thread, the registry
+//! anywhere else). The pure-Zig accessors (realmsOf and the rest) and recordOf
+//! stay locked: the src/dom module's tests link them with no V8, and
+//! fastRecordOf calls V8. The locked answers count every one of them.
 //!
 //! The fast answer only skips the lock, so the tests count that it engaged
 //! - and where it must not (docs/lessons/testing-a-fast-reject-that-only-
@@ -46,29 +43,27 @@ test "evt657: a listener call finds its agent's record with no registry lock on 
     var page = try fixture.Page.make();
     defer page.end();
     try fixture.ok(page.realm,
-        \\globalThis.target = document.body.appendChild(document.createElement('div'));
         \\globalThis.calls = 0;
-        \\target.addEventListener('ping', () => { calls++; });
+        \\globalThis.one = document.body.appendChild(document.createElement('div'));
+        \\globalThis.four = document.body.appendChild(document.createElement('div'));
+        \\one.addEventListener('ping', () => { calls++; });
+        \\for (let i = 0; i < 4; i++) four.addEventListener('ping', () => { calls++; });
         \\globalThis.ping = new Event('ping');
-        \\globalThis.dispatchN = (n) => { for (let i = 0; i < n; i++) target.dispatchEvent(ping); return 'ok'; };
+        \\globalThis.dispatchN = (target, n) => { for (let i = 0; i < n; i++) target.dispatchEvent(ping); return 'ok'; };
         \\'ok'
     );
-    // The same script with no dispatch, then with 50: what the dispatches
-    // add is their own.
-    const none = try moved(&page, "dispatchN(0)");
-    const fifty = try moved(&page, "dispatchN(50)");
-    try fixture.expect(page.realm, "String(calls)", "50");
-    // At most one locked answer a listener call - and that one is this
-    // test's: its agent was made with no host state, so the listener's Long
-    // Animation Frames entry point asks the registry for it
-    // (dom.agent_hosts.ofOwnAgent from script_timing.agentScriptsOf), where a
-    // Browser's realm answers from the host state it cached (runtime.
-    // ContextData.host_state). At main 081f928ea a call took three: the two
-    // Window-realm lookups of its realm's refusal check (protocol_realms.
-    // isDetached, isAttachedFrame) and that one.
-    try testing.expect(fifty.locked - none.locked <= 50);
-    // The rest were answered on the isolate.
-    try testing.expect(fifty.fast >= none.fast + 50);
+    // The same dispatches to a target with one listener and to one with
+    // four: what the 150 more listener calls take is their own.
+    const with_one = try moved(&page, "dispatchN(one, 50)");
+    const with_four = try moved(&page, "dispatchN(four, 50)");
+    try fixture.expect(page.realm, "String(calls)", "250");
+    // Not one locked answer for 150 listener calls: at main 081f928ea each
+    // took two - its realm's refusal check (protocol_realms.isDetached,
+    // isAttachedFrame) asked recordOf for the agent's Window realms. (What a
+    // dispatch takes besides its listener calls - this test agent has no host
+    // state, so a Long Animation Frames lookup asks the registry, where a
+    // Browser's realm answers from its cache - is the same in both runs.)
+    try testing.expectEqual(with_one.locked, with_four.locked);
 }
 
 test "evt657: the agent's Window realms are found on the isolate on its thread" {

@@ -174,7 +174,13 @@ pub fn isDetached(realm: Context) bool {
 /// call.
 pub const FrameRunState = enum { detached, attached_frame, other };
 pub fn frameRunState(realm: Context) FrameRunState {
-    const state = stateOf(realm) orelse return .other;
+    // Code only V8 reaches (a callback's refusal): the agent's Window realms
+    // with no lock on its thread (protocol_agents.windowRealmsOf), where
+    // stateOf takes recordOf's - pure Zig for the executables that link no
+    // V8, under the registry's lock.
+    const agent = realm.agent orelse return .other;
+    const realms = protocol_agents.windowRealmsOf(@ptrCast(@alignCast(agent))) orelse return .other;
+    const state = realms.get(realm) orelse return .other;
     if (state.detached != null) return .detached;
     return if (state.parent != null) .attached_frame else .other;
 }
@@ -203,9 +209,8 @@ pub const WindowRealms = std.AutoHashMapUnmanaged(Context, *WindowRealmState);
 /// The Window realms of the agent whose isolate this is; null for an isolate
 /// createAgent did not make, which can make no Window realm.
 fn realmsOfAgent(isolate: *ffi.Isolate) ?*WindowRealms {
-    // Lock-free on the agent's thread (protocol_agents.windowRealmsOf): every
-    // callback call asks twice (lane evt657, GitHub #665).
-    return protocol_agents.windowRealmsOf(isolate);
+    const record = protocol_agents.recordOf(isolate) orelse return null;
+    return &record.window_realms;
 }
 
 /// The Window realms of `realm`'s agent.
@@ -1518,7 +1523,14 @@ pub fn functionRealm(value: JSValue) ?Context {
     if (ffi.v8_Isolate_GetCurrent()) |isolate| {
         var revoked_proxy = false;
         const id = ffi.v8_Value_FunctionRealmId(isolate, handle, &revoked_proxy);
-        return if (id == 0) null else context_manager.getByKey(id);
+        if (id == 0) return null;
+        // The context manager's entry through the agent's record on the
+        // isolate (no registry lock), as getByKey answers it.
+        if (protocol_agents.fastRecordOf(isolate)) |record| {
+            const entry = record.realms.contexts.get(id) orelse return null;
+            return &entry.runtime_ctx;
+        }
+        return context_manager.getByKey(id);
     }
     var revoked = false;
     return realmOfOwnedContext(ffi.v8_Value_GetFunctionRealm(handle, &revoked));
