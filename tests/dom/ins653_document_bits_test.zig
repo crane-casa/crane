@@ -3,6 +3,9 @@
 //! it - which the tree mutation algorithms read through a node's own document word before any
 //! walk of observers, ranges or iterators.
 //!
+//! - The designations bit ([ruling ins653-16]) is set when a pointer state or the focused area
+//!   first names an element (dom.pointer_states.set, dom.focused_area.set); the pointer-state and
+//!   focus removing steps ask it, and a focused or hovered element removed still has its steps run.
 //! - The top-layer bit ([ruling ins653-10]) is set when the document's top-layer state is first made,
 //!   what an element entering its top layer makes first, and the fullscreen removing steps ask it.
 //! - Each bit is set by the first registration, through the one place every registration passes
@@ -176,6 +179,97 @@ test "the top-layer bit is set when a document's top layer is first used, never 
     try testing.expect(!bits(other).top_layer_seen);
     _ = try interfaces.Node.call_appendChild(other_html, div);
     try testing.expect(bits(other).top_layer_seen);
+}
+
+test "the designations bit is set when a pointer state or the focused area first names an element, never cleared, and carried by adoption" {
+    // [ruling ins653-16]: dom.pointer_states.set and dom.focused_area.set - the one way each
+    // designation is made - set it; the pointer-state and focus removing steps ask it first.
+    var page: Page = undefined;
+    try page.open(testing.allocator);
+    defer page.close();
+    const div = try page.element(page.document, "div");
+    _ = try interfaces.Node.call_appendChild(page.html, div);
+    try testing.expect(!bits(page.document).designations_seen);
+    // Naming nothing names no element.
+    dom.pointer_states.set(page.document, .hovered, null);
+    dom.focused_area.set(page.document, null);
+    try testing.expect(!bits(page.document).designations_seen);
+    dom.pointer_states.set(page.document, .hovered, div);
+    try testing.expect(bits(page.document).designations_seen);
+    dom.pointer_states.set(page.document, .hovered, null);
+    try testing.expect(bits(page.document).designations_seen);
+
+    // The focused area alone sets it in another document.
+    const other = try newDocument(&page);
+    defer interfaces.Document.deinit(other);
+    const other_html = try page.element(other, "html");
+    _ = try interfaces.Node.call_appendChild(other, other_html);
+    const input = try page.element(other, "input");
+    _ = try interfaces.Node.call_appendChild(other_html, input);
+    try testing.expect(!bits(other).designations_seen);
+    dom.focused_area.set(other, input);
+    try testing.expect(bits(other).designations_seen);
+    dom.focused_area.set(other, null);
+    try testing.expect(bits(other).designations_seen);
+
+    // A third document, never designated, gets the bit with an adopted subtree.
+    const third = try newDocument(&page);
+    defer interfaces.Document.deinit(third);
+    const third_html = try page.element(third, "html");
+    _ = try interfaces.Node.call_appendChild(third, third_html);
+    try testing.expect(!bits(third).designations_seen);
+    _ = try interfaces.Node.call_appendChild(third_html, div);
+    try testing.expect(bits(third).designations_seen);
+}
+
+test "a focused element removed from a document that only focused still has its focus fixed up" {
+    // The bit set by focus alone (no pointer state ever) lets the focus removing steps run.
+    var page: Page = undefined;
+    try page.open(testing.allocator);
+    defer page.close();
+    const body = try page.element(page.document, "body");
+    _ = try interfaces.Node.call_appendChild(page.html, body);
+    const input = try page.element(page.document, "input");
+    _ = try interfaces.Node.call_appendChild(body, input);
+    dom.focused_area.set(page.document, input);
+    try testing.expect(dom.focused_area.get(page.document).?.element == input);
+    _ = try interfaces.Node.call_removeChild(body, input);
+    // HTML removing step 2: the document's focused area becomes its viewport.
+    try testing.expect(dom.focused_area.get(page.document) == null);
+    _ = try interfaces.Node.call_appendChild(body, input);
+}
+
+test "a hovered element that is removed passes the hover to its parent" {
+    var page: Page = undefined;
+    try page.open(testing.allocator);
+    defer page.close();
+    const parent = try page.element(page.document, "section");
+    _ = try interfaces.Node.call_appendChild(page.html, parent);
+    const child = try page.element(page.document, "span");
+    _ = try interfaces.Node.call_appendChild(parent, child);
+    dom.pointer_states.set(page.document, .hovered, child);
+    try testing.expect(dom.pointer_states.get(page.document, .hovered) == child);
+    _ = try interfaces.Node.call_removeChild(parent, child);
+    try testing.expect(dom.pointer_states.get(page.document, .hovered) == parent);
+    _ = try interfaces.Node.call_appendChild(parent, child);
+}
+
+test "a hover in one document carries the bit into the document its element is adopted into" {
+    var page: Page = undefined;
+    try page.open(testing.allocator);
+    defer page.close();
+    const other = try newDocument(&page);
+    defer interfaces.Document.deinit(other);
+    const other_html = try page.element(other, "html");
+    _ = try interfaces.Node.call_appendChild(other, other_html);
+    const hovered = try page.element(other, "p");
+    _ = try interfaces.Node.call_appendChild(other_html, hovered);
+    dom.pointer_states.set(other, .hovered, hovered);
+    try testing.expect(bits(other).designations_seen);
+    try testing.expect(!bits(page.document).designations_seen);
+    // Adopted into the page's document (adoptHeld): the bit comes along.
+    _ = try interfaces.Node.call_appendChild(page.html, hovered);
+    try testing.expect(bits(page.document).designations_seen);
 }
 
 test "with the bit clear no observer is asked for, and with it set the observers are found" {

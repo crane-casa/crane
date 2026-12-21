@@ -379,8 +379,26 @@ pub const NodeBase = extern struct {
         /// `create`; sticky, carried on adopt). Until it is, the fullscreen
         /// removing steps look up no top-layer state ([ruling ins653-10]).
         top_layer_seen: bool = false,
-        _unused: u1 = 0,
+        /// Whether a pointer state (:hover, :active, the pointed element) or
+        /// the focused area ever named an element of the document
+        /// (dom.pointer_states.set, dom.focused_area.set; sticky, carried on
+        /// adopt). Until one has, the pointer-state and focus removing steps
+        /// look up no designation ([ruling ins653-16]).
+        designations_seen: bool = false,
     };
+
+    // FULL since [ruling ins653-16]: every bit of the byte is named. A ninth
+    // bit widens the word - ask main. The assert pins the width and the names,
+    // so the next lane that wants a bit meets the limit by name.
+    comptime {
+        if (@bitSizeOf(DocumentBits) != 8) @compileError("NodeBase.DocumentBits is one byte (it overlays `element`); full since [ruling ins653-16] - a ninth bit widens the word, ask main");
+        const names = [_][]const u8{ "heading_offsets_seen", "use_trees_seen", "styles_read", "mutation_observers_seen", "live_ranges_seen", "node_iterators_seen", "top_layer_seen", "designations_seen" };
+        const fields = @typeInfo(DocumentBits).@"struct".field_names;
+        if (fields.len != names.len) @compileError("NodeBase.DocumentBits: full since [ruling ins653-16] - a ninth bit widens the word, ask main");
+        for (fields, names) |field, name| {
+            if (!std.mem.eql(u8, field, name)) @compileError("NodeBase.DocumentBits: its eight named bits changed - full since [ruling ins653-16], ask main");
+        }
+    }
 
     /// A Document's flags (`DocumentBits`), in this node's `element` byte.
     /// The check is Debug only, as `leafWord`'s.
