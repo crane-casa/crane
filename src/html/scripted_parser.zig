@@ -472,9 +472,8 @@ pub const DocumentParser = struct {
         if (dom.inspector_probes.titlesObserved() and node.node_type == .element and node.hasTagName("style")) {
             if (node.dom_node) |opaque_node| {
                 const instance: *runtime.Instance = @ptrCast(@alignCast(opaque_node));
-                const line = self.tokenizer.input.line;
-                const col = self.tokenizer.input.column;
-                dom.inspector_probes.styleElementCreated(instance, line -| 1, col -| 1);
+                const at = self.tokenizer.input.location();
+                dom.inspector_probes.styleElementCreated(instance, at.line -| 1, at.column -| 1);
             }
         }
     }

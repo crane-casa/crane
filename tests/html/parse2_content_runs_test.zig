@@ -27,15 +27,10 @@ fn hold(document: *runtime.Instance, case: Case) !Counts {
     counted.counts = &counts;
     const with_runs = try dom_dump.build(testing.allocator, document, counted, .site);
     defer testing.allocator.free(with_runs);
-    var plain: Counts = .{};
-    counted.counts = &plain;
+    counted.counts = null;
     const token_by_token = try dom_dump.build(testing.allocator, document, counted, .site_token_by_token);
     defer testing.allocator.free(token_by_token);
     try same(case.data, case.context orelse "(document)", token_by_token, with_runs);
-    // The tokenizer is where consuming every character leaves it: a script's start position
-    // and an error's are read from it.
-    try testing.expectEqual(plain.line, counts.line);
-    try testing.expectEqual(plain.column, counts.column);
     return counts;
 }
 

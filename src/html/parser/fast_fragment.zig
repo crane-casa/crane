@@ -643,7 +643,7 @@ fn nameEnd(input: []const u8, start: usize) ?usize {
 /// own bytes, stops where the tokenizer's text run does as well: at a control character, a
 /// noncharacter and bad UTF-8, which it reports or replaces.
 fn plainTextEnd(comptime extent: Parser.Extent, input: []const u8, start: usize) usize {
-    if (extent == .run) return tokenizer.scanRun(input, start, .{ .less_than = true, .ampersand = true }).end;
+    if (extent == .run) return tokenizer.scanRun(input, start, .{ .less_than = true, .ampersand = true });
     const V = @Vector(16, u8);
     var at = start;
     while (at + 16 <= input.len) : (at += 16) {
@@ -665,9 +665,9 @@ fn plainTextEnd(comptime extent: Parser.Extent, input: []const u8, start: usize)
 /// `plainTextEnd`'s.
 fn quotedValueEnd(comptime extent: Parser.Extent, input: []const u8, start: usize, quote: u8) usize {
     if (extent == .run) return if (quote == '"')
-        tokenizer.scanRun(input, start, .{ .ampersand = true, .quote = '"' }).end
+        tokenizer.scanRun(input, start, .{ .ampersand = true, .quote = '"' })
     else
-        tokenizer.scanRun(input, start, .{ .ampersand = true, .quote = '\'' }).end;
+        tokenizer.scanRun(input, start, .{ .ampersand = true, .quote = '\'' });
     const V = @Vector(16, u8);
     var at = start;
     while (at + 16 <= input.len) : (at += 16) {

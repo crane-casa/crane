@@ -800,9 +800,6 @@ pub const ContentRunCounts = struct {
     runs: usize = 0,
     /// Elements and text in them.
     nodes: usize = 0,
-    /// The tokenizer's line and column when the parse stopped.
-    line: u32 = 0,
-    column: u32 = 0,
 };
 
 /// HTML Tree Builder.
@@ -1399,10 +1396,6 @@ pub const TreeBuilder = struct {
             std.log.scoped(.tree_builder).err("a tree node's structure count disagrees with the structures that name it", .{});
         // Whatever stops the loop, the adapter hears the last run of text.
         defer self.flushPendingText();
-        defer if (builtin.is_test) {
-            self.run_counts.line = self.tokenizer.input.line;
-            self.run_counts.column = self.tokenizer.input.column;
-        };
         while (true) {
             if (self.input_stream_manager) |stream| {
                 if (stream.aborted) return;
