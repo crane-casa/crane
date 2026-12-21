@@ -770,7 +770,7 @@ pub const Contents = struct {
             /// Every rule a key of `element` selects, the universal ones
             /// first; in quirks mode every ID and class rule, which match
             /// ASCII case-insensitively.
-            pub fn collect(self: *const Keyed, element: ElementKeys, quirks: bool, out: *std.ArrayList(u32), allocator: Allocator) Allocator.Error!void {
+            pub fn collect(self: *const Keyed, element: *const ElementKeys, quirks: bool, out: *std.ArrayList(u32), allocator: Allocator) Allocator.Error!void {
                 if (self.filed == 0) return;
                 try out.appendSlice(allocator, self.universal.items);
                 if (quirks) {
@@ -914,7 +914,7 @@ pub const Contents = struct {
     /// `collectCandidates` for an element (no pseudo-element) in a no-quirks
     /// document, as the bucket lists themselves (`CandidateLists`); false
     /// when they do not fit, and `out` holds some of them.
-    pub fn candidateLists(self: *const Contents, element: ElementKeys, out: *CandidateLists) bool {
+    pub fn candidateLists(self: *const Contents, element: *const ElementKeys, out: *CandidateLists) bool {
         if (!out.add(self.buckets.universal.items)) return false;
         if (element.is_autofilled and !out.add(self.buckets.autofill.items)) return false;
         if (element.is_focused and !out.add(self.buckets.focus.items)) return false;
@@ -941,7 +941,7 @@ pub const Contents = struct {
         return true;
     }
 
-    pub fn collectCandidates(self: *const Contents, element: ElementKeys, pseudo: ?[]const u8, quirks: bool, out: *std.ArrayList(u32), allocator: Allocator) Allocator.Error!void {
+    pub fn collectCandidates(self: *const Contents, element: *const ElementKeys, pseudo: ?[]const u8, quirks: bool, out: *std.ArrayList(u32), allocator: Allocator) Allocator.Error!void {
         if (pseudo) |name| {
             if (isGenerated(name)) return self.buckets.generated.collect(element, quirks, out, allocator);
             return out.appendSlice(allocator, self.buckets.pseudo.items);
@@ -1123,7 +1123,7 @@ pub const ElementKeys = struct {
     /// Null in every other build.
     class_scans: ?*usize = null,
 
-    fn noteClassSplit(self: ElementKeys) void {
+    fn noteClassSplit(self: *const ElementKeys) void {
         if (self.class_name.len == 0) return;
         if (self.class_scans) |count| count.* += 1;
     }
@@ -1132,7 +1132,7 @@ pub const ElementKeys = struct {
     /// in quirks mode every ID and class rule is a candidate. Debug builds'
     /// check of the rules filed by their :is() arguments' shared key
     /// (engine.checkArgumentKeyed).
-    pub fn carries(self: ElementKeys, key: BucketKey, quirks: bool) bool {
+    pub fn carries(self: *const ElementKeys, key: BucketKey, quirks: bool) bool {
         switch (key.kind) {
             .id => return quirks or std.mem.eql(u8, self.id, key.value),
             .class => {
@@ -1156,7 +1156,7 @@ pub const ElementKeys = struct {
 
     /// Append the rules `attributes` files under the element's attribute
     /// names - all of them when the element's list is not complete.
-    fn collectAttributes(self: ElementKeys, attributes: *const std.StringHashMapUnmanaged(std.ArrayList(u32)), filter: *const KeyFilter, out: *std.ArrayList(u32), allocator: Allocator) Allocator.Error!void {
+    fn collectAttributes(self: *const ElementKeys, attributes: *const std.StringHashMapUnmanaged(std.ArrayList(u32)), filter: *const KeyFilter, out: *std.ArrayList(u32), allocator: Allocator) Allocator.Error!void {
         if (!self.all_attribute_names) {
             var it = attributes.valueIterator();
             while (it.next()) |list| try out.appendSlice(allocator, list.items);
@@ -1170,7 +1170,7 @@ pub const ElementKeys = struct {
     }
     /// Append the rules `classes` files under each of the element's class
     /// tokens - its token list, or `class_name` split here.
-    fn collectClasses(self: ElementKeys, classes: *const std.StringHashMapUnmanaged(std.ArrayList(u32)), filter: *const KeyFilter, out: *std.ArrayList(u32), allocator: Allocator) Allocator.Error!void {
+    fn collectClasses(self: *const ElementKeys, classes: *const std.StringHashMapUnmanaged(std.ArrayList(u32)), filter: *const KeyFilter, out: *std.ArrayList(u32), allocator: Allocator) Allocator.Error!void {
         if (classes.count() == 0) return;
         if (self.classes) |tokens| {
             for (tokens, 0..) |class, i| {
@@ -1724,23 +1724,23 @@ test "::before, ::after and ::marker rules are filed by their subject's key; oth
     var out: std.ArrayList(u32) = .empty;
     defer out.deinit(testing.allocator);
     // An element with class a: the universal rule and .a's.
-    try contents.collectCandidates(.{ .id = "", .class_name = "b a", .local_name_lower = "div", .attribute_names = &.{} }, "before", false, &out, testing.allocator);
+    try contents.collectCandidates(&.{ .id = "", .class_name = "b a", .local_name_lower = "div", .attribute_names = &.{} }, "before", false, &out, testing.allocator);
     try testing.expectEqualSlices(u32, &.{ 3, 0 }, out.items);
     // An element with none of the keys: the universal rule alone.
     out.clearRetainingCapacity();
-    try contents.collectCandidates(.{ .id = "y", .class_name = "", .local_name_lower = "span", .attribute_names = &.{} }, "after", false, &out, testing.allocator);
+    try contents.collectCandidates(&.{ .id = "y", .class_name = "", .local_name_lower = "span", .attribute_names = &.{} }, "after", false, &out, testing.allocator);
     try testing.expectEqualSlices(u32, &.{3}, out.items);
     // ID, type and attribute keys.
     out.clearRetainingCapacity();
-    try contents.collectCandidates(.{ .id = "x", .class_name = "", .local_name_lower = "li", .attribute_names = &.{"data-k"} }, "after", false, &out, testing.allocator);
+    try contents.collectCandidates(&.{ .id = "x", .class_name = "", .local_name_lower = "li", .attribute_names = &.{"data-k"} }, "after", false, &out, testing.allocator);
     try testing.expectEqualSlices(u32, &.{ 3, 1, 2, 5 }, out.items);
     // Quirks mode: every ID and class rule (they match case-insensitively).
     out.clearRetainingCapacity();
-    try contents.collectCandidates(.{ .id = "", .class_name = "A", .local_name_lower = "div", .attribute_names = &.{} }, "before", true, &out, testing.allocator);
+    try contents.collectCandidates(&.{ .id = "", .class_name = "A", .local_name_lower = "div", .attribute_names = &.{} }, "before", true, &out, testing.allocator);
     try testing.expect(std.mem.indexOfScalar(u32, out.items, 0) != null);
     // Any other pseudo-element: the whole list.
     out.clearRetainingCapacity();
-    try contents.collectCandidates(.{ .id = "", .class_name = "", .local_name_lower = "input", .attribute_names = &.{} }, "placeholder", false, &out, testing.allocator);
+    try contents.collectCandidates(&.{ .id = "", .class_name = "", .local_name_lower = "input", .attribute_names = &.{} }, "placeholder", false, &out, testing.allocator);
     try testing.expectEqual(@as(usize, 6), out.items.len);
 }
 
@@ -1784,23 +1784,23 @@ test "dedicated pseudo-class buckets keep :autofill, :focus/:focus-visible, :roo
     // An ordinary unfocused non-root non-link input gets only universal (1 rule).
     var out: std.ArrayList(u32) = .empty;
     defer out.deinit(testing.allocator);
-    try contents.collectCandidates(.{ .id = "", .class_name = "field", .local_name_lower = "input", .attribute_names = &.{} }, null, false, &out, testing.allocator);
+    try contents.collectCandidates(&.{ .id = "", .class_name = "field", .local_name_lower = "input", .attribute_names = &.{} }, null, false, &out, testing.allocator);
     try testing.expectEqual(@as(usize, 1), out.items.len);
     // Focusing it adds the 2 focus bucket rules.
     out.clearRetainingCapacity();
-    try contents.collectCandidates(.{ .id = "", .class_name = "field", .local_name_lower = "input", .attribute_names = &.{}, .is_focused = true }, null, false, &out, testing.allocator);
+    try contents.collectCandidates(&.{ .id = "", .class_name = "field", .local_name_lower = "input", .attribute_names = &.{}, .is_focused = true }, null, false, &out, testing.allocator);
     try testing.expectEqual(@as(usize, 3), out.items.len);
     // Root element gets root bucket; link element gets link bucket.
     out.clearRetainingCapacity();
-    try contents.collectCandidates(.{ .id = "", .class_name = "", .local_name_lower = "html", .attribute_names = &.{}, .is_root = true }, null, false, &out, testing.allocator);
+    try contents.collectCandidates(&.{ .id = "", .class_name = "", .local_name_lower = "html", .attribute_names = &.{}, .is_root = true }, null, false, &out, testing.allocator);
     try testing.expectEqual(@as(usize, 2), out.items.len);
     out.clearRetainingCapacity();
-    try contents.collectCandidates(.{ .id = "", .class_name = "", .local_name_lower = "a", .attribute_names = &.{"href"}, .is_link = true }, null, false, &out, testing.allocator);
+    try contents.collectCandidates(&.{ .id = "", .class_name = "", .local_name_lower = "a", .attribute_names = &.{"href"}, .is_link = true }, null, false, &out, testing.allocator);
     try testing.expectEqual(@as(usize, 3), out.items.len);
     // An autofilled input gets the 2 autofill bucket rules (lane smalls3
     // item 1c: the bucket was filled and never read).
     out.clearRetainingCapacity();
-    try contents.collectCandidates(.{ .id = "", .class_name = "field", .local_name_lower = "input", .attribute_names = &.{}, .is_autofilled = true }, null, false, &out, testing.allocator);
+    try contents.collectCandidates(&.{ .id = "", .class_name = "field", .local_name_lower = "input", .attribute_names = &.{}, .is_autofilled = true }, null, false, &out, testing.allocator);
     try testing.expectEqual(@as(usize, 3), out.items.len);
 }
 

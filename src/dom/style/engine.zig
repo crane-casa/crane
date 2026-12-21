@@ -5653,23 +5653,23 @@ fn collectMatchedWith(scratch: *KeyScratch, res: *Resolution, element: *runtime.
 
     // The UA origin, and HTML's presentational hints.
     if (ua_sheet.get()) |ua| {
-        try matchContents(res, &matcher, element, node, keys, ua.rules, pseudo, is_html, quirks, .{ .origin = .user_agent, .tree_scope = .{ .serial = own_scope } }, null, null, &scratch.candidate_lists);
+        try matchContents(res, &matcher, element, node, &keys, ua.rules, pseudo, is_html, quirks, .{ .origin = .user_agent, .tree_scope = .{ .serial = own_scope } }, null, null, &scratch.candidate_lists);
         // Fullscreen 5.2's rules, only while the document has a fullscreen
         // element (StyleEngine.observeFullscreen). Their order is between
         // html.css's last rule and html-quirks.css's first (1 << 20), where
         // html.css's last block had them: every tie resolves as before.
         if (res.engine.rare) |rare| if (rare.fullscreen_rules) {
-            try matchContents(res, &matcher, element, node, keys, ua.fullscreen, pseudo, is_html, quirks, .{ .origin = .user_agent, .order = 1 << 19, .tree_scope = .{ .serial = own_scope } }, null, null, &scratch.candidate_lists);
+            try matchContents(res, &matcher, element, node, &keys, ua.fullscreen, pseudo, is_html, quirks, .{ .origin = .user_agent, .order = 1 << 19, .tree_scope = .{ .serial = own_scope } }, null, null, &scratch.candidate_lists);
         };
         // View Transitions 1 §7.1.1: the dynamic view transition style sheet,
         // "in the user-agent origin, ordered after the global view
         // transition user agent style sheet" (html.css): its rules style the
         // ::view-transition-* pseudo-elements only.
         if (pseudo != null) if (res.engine.rare) |rare| if (rare.view_transition_sheet) |dynamic| {
-            try matchContents(res, &matcher, element, node, keys, dynamic, pseudo, is_html, quirks, .{ .origin = .user_agent, .order = (1 << 19) + (1 << 18), .tree_scope = .{ .serial = own_scope } }, null, null, &scratch.candidate_lists);
+            try matchContents(res, &matcher, element, node, &keys, dynamic, pseudo, is_html, quirks, .{ .origin = .user_agent, .order = (1 << 19) + (1 << 18), .tree_scope = .{ .serial = own_scope } }, null, null, &scratch.candidate_lists);
         };
-        if (quirks) try matchContents(res, &matcher, element, node, keys, ua.quirks, pseudo, is_html, quirks, .{ .origin = .user_agent, .order = 1 << 20, .tree_scope = .{ .serial = own_scope } }, null, null, &scratch.candidate_lists);
-        try matchContents(res, &matcher, element, node, keys, ua.hints, pseudo, is_html, quirks, .{ .origin = .presentational_hint, .tree_scope = .{ .serial = own_scope } }, null, .zero, &scratch.candidate_lists);
+        if (quirks) try matchContents(res, &matcher, element, node, &keys, ua.quirks, pseudo, is_html, quirks, .{ .origin = .user_agent, .order = 1 << 20, .tree_scope = .{ .serial = own_scope } }, null, null, &scratch.candidate_lists);
+        try matchContents(res, &matcher, element, node, &keys, ua.hints, pseudo, is_html, quirks, .{ .origin = .presentational_hint, .tree_scope = .{ .serial = own_scope } }, null, .zero, &scratch.candidate_lists);
     }
     if (background_eligible) if (try resource_loading.backgroundHint(element, state, background)) |hint| {
         try res.matched.append(res.allocator, .{ .block = hint, .source = .{ .origin = .presentational_hint, .per_element = true, .tree_scope = .{ .serial = own_scope } } });
@@ -5704,12 +5704,12 @@ fn collectMatchedWith(scratch: *KeyScratch, res: *Resolution, element: *runtime.
     var own_depth: u16 = 0;
     if (root.node_type == NodeBase.DOCUMENT_NODE) {
         for (res.active.sheets.items) |*s| {
-            try matchContents(res, &matcher, element, node, keys, s.contents, pseudo, is_html, quirks, .{ .origin = .author, .order = s.order_base }, s, null, &scratch.candidate_lists);
+            try matchContents(res, &matcher, element, node, &keys, s.contents, pseudo, is_html, quirks, .{ .origin = .author, .order = s.order_base }, s, null, &scratch.candidate_lists);
         }
     } else if (res.active.scopeOf(root)) |scope| {
         own_depth = scope.depth;
         for (scope.sheets.items) |*s| {
-            try matchContents(res, &matcher, element, node, keys, s.contents, pseudo, is_html, quirks, .{ .origin = .author, .order = s.order_base, .tree_depth = scope.depth, .tree_scope = .{ .serial = scopeSerial(scope.root) } }, s, null, &scratch.candidate_lists);
+            try matchContents(res, &matcher, element, node, &keys, s.contents, pseudo, is_html, quirks, .{ .origin = .author, .order = s.order_base, .tree_depth = scope.depth, .tree_scope = .{ .serial = scopeSerial(scope.root) } }, s, null, &scratch.candidate_lists);
         }
     } else if (isShadowRoot(root)) {
         own_depth = shadowDepth(root);
@@ -5733,15 +5733,15 @@ fn collectMatchedWith(scratch: *KeyScratch, res: *Resolution, element: *runtime.
         if (svg_use_shadow.ruleSourceOf(root)) |source| switch (source) {
             .tree => |tree| if (tree.node_type == NodeBase.DOCUMENT_NODE) {
                 for (res.active.sheets.items) |*s| {
-                    try matchContents(res, &matcher, element, node, keys, s.contents, pseudo, is_html, quirks, .{ .origin = .author, .order = s.order_base, .tree_depth = own_depth }, s, null, &scratch.candidate_lists);
+                    try matchContents(res, &matcher, element, node, &keys, s.contents, pseudo, is_html, quirks, .{ .origin = .author, .order = s.order_base, .tree_depth = own_depth }, s, null, &scratch.candidate_lists);
                 }
             } else if (res.active.scopeOf(tree)) |scope| {
                 for (scope.sheets.items) |*s| {
-                    try matchContents(res, &matcher, element, node, keys, s.contents, pseudo, is_html, quirks, .{ .origin = .author, .order = s.order_base, .tree_depth = own_depth, .tree_scope = .{ .serial = scopeSerial(scope.root) } }, s, null, &scratch.candidate_lists);
+                    try matchContents(res, &matcher, element, node, &keys, s.contents, pseudo, is_html, quirks, .{ .origin = .author, .order = s.order_base, .tree_depth = own_depth, .tree_scope = .{ .serial = scopeSerial(scope.root) } }, s, null, &scratch.candidate_lists);
                 }
             },
             .document => |other| for (try otherDocumentSheets(res, other)) |*s| {
-                try matchContents(res, &matcher, element, node, keys, s.contents, pseudo, is_html, quirks, .{ .origin = .author, .order = s.order_base, .tree_depth = own_depth, .tree_scope = .{ .serial = own_scope } }, s, null, &scratch.candidate_lists);
+                try matchContents(res, &matcher, element, node, &keys, s.contents, pseudo, is_html, quirks, .{ .origin = .author, .order = s.order_base, .tree_depth = own_depth, .tree_scope = .{ .serial = own_scope } }, s, null, &scratch.candidate_lists);
             },
             .none => {},
         };
@@ -5851,7 +5851,7 @@ fn collectMatchedWith(scratch: *KeyScratch, res: *Resolution, element: *runtime.
     };
     // The pseudo-elements with a box of their own a rule can match: the
     // ones the step-16 update resolves without a read (Cached.generated).
-    if (pseudo == null) res.generated = try pseudoRulesFor(res, &matcher, element, node, root, keys, quirks);
+    if (pseudo == null) res.generated = try pseudoRulesFor(res, &matcher, element, node, root, &keys, quirks);
 }
 
 /// ::before, ::after and ::marker of `element` that a rule of its sheets -
@@ -5865,7 +5865,7 @@ fn collectMatchedWith(scratch: *KeyScratch, res: *Resolution, element: *runtime.
 /// element's instance's are reached by other trees' rules (:host::before,
 /// ::slotted(x)::before, ::part(x)::before, another document's sheets): all
 /// three taken as possible.
-fn pseudoRulesFor(res: *Resolution, matcher: *selector_matching.StyleMatcher, element: *runtime.Instance, node: *NodeBase, root: *NodeBase, keys: sheet_mod.ElementKeys, quirks: bool) Error!element_style.Generated {
+fn pseudoRulesFor(res: *Resolution, matcher: *selector_matching.StyleMatcher, element: *runtime.Instance, node: *NodeBase, root: *NodeBase, keys: *const sheet_mod.ElementKeys, quirks: bool) Error!element_style.Generated {
     if (node.is_shadow_host) return .all;
     if (slot_helpers.slottable(node)) |slottable| if (slottable.state.assignedSlot() != null) return .all;
     if (isShadowRoot(root)) {
@@ -5886,7 +5886,7 @@ fn pseudoRulesFor(res: *Resolution, matcher: *selector_matching.StyleMatcher, el
     return found;
 }
 
-fn generatedIn(res: *Resolution, matcher: *selector_matching.StyleMatcher, node: *NodeBase, keys: sheet_mod.ElementKeys, contents: *const Contents, quirks: bool, found: *element_style.Generated) Error!void {
+fn generatedIn(res: *Resolution, matcher: *selector_matching.StyleMatcher, node: *NodeBase, keys: *const sheet_mod.ElementKeys, contents: *const Contents, quirks: bool, found: *element_style.Generated) Error!void {
     if (found.before and found.after and found.marker) return;
     // A sheet with no ::before, ::after or ::marker rule (most author
     // sheets): nothing to collect (lane sel667, GitHub #667).
@@ -6046,7 +6046,7 @@ fn matchAroundRules(res: *Resolution, matcher: *selector_matching.StyleMatcher, 
 /// (sheet.sharedArgumentKey) matches no element without that key - the
 /// elements whose candidates leave it out. A scoped rule's match needs its
 /// scoping roots, and is not checked here.
-fn checkArgumentKeyed(matcher: *selector_matching.StyleMatcher, element: *runtime.Instance, keys: sheet_mod.ElementKeys, contents: *const Contents, pseudo: ?[]const u8, quirks: bool) void {
+fn checkArgumentKeyed(matcher: *selector_matching.StyleMatcher, element: *runtime.Instance, keys: *const sheet_mod.ElementKeys, contents: *const Contents, pseudo: ?[]const u8, quirks: bool) void {
     const generated = if (pseudo) |name| sheet_mod.isGenerated(name) else false;
     if (pseudo != null and !generated) return;
     for (contents.buckets.argument_keyed.items) |entry| {
@@ -6059,7 +6059,7 @@ fn checkArgumentKeyed(matcher: *selector_matching.StyleMatcher, element: *runtim
     }
 }
 
-fn matchContents(res: *Resolution, matcher: *selector_matching.StyleMatcher, element: *runtime.Instance, node: *NodeBase, keys: sheet_mod.ElementKeys, contents: *const Contents, pseudo: ?[]const u8, is_html: bool, quirks: bool, base: css.cascade.Source, active_sheet: ?*const ActiveSheet, specificity: ?SpecificityOverride, in_place: *sheet_mod.CandidateLists) Error!void {
+fn matchContents(res: *Resolution, matcher: *selector_matching.StyleMatcher, element: *runtime.Instance, node: *NodeBase, keys: *const sheet_mod.ElementKeys, contents: *const Contents, pseudo: ?[]const u8, is_html: bool, quirks: bool, base: css.cascade.Source, active_sheet: ?*const ActiveSheet, specificity: ?SpecificityOverride, in_place: *sheet_mod.CandidateLists) Error!void {
     if (contents.html_only and !is_html) return;
     // The candidates: an element's (no pseudo-element, no quirks mode) read
     // in place from the bucket lists (lane sel667, GitHub #667, [ruling
