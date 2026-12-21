@@ -111,3 +111,33 @@ test "evt657: a Window's traced value hangs from its realm's retained store and 
     if (builtin.mode == .debug) try testing.expectEqual(before, try directReads(&page));
     try testing.expect(engine.sameValue(page.realm, read.value, runtime.JSValue.fromHandle(@ptrCast(value))));
 }
+
+test "evt657: a slot name made in a buffer reads its own value, never the key of the name its bytes held before" {
+    var page = try fixture.Page.make();
+    defer page.end();
+    try fixture.ok(page.realm, "globalThis.owner = new EventTarget(); globalThis.first = { n: 1 }; globalThis.second = { n: 2 }; 'ok'");
+    const owner_handle = try fixture.global(page.realm, "owner");
+    defer ffi.v8_Global_Dispose(owner_handle);
+    const owner = engine.convertToPlatformObject(page.realm, runtime.JSValue.fromHandle(@ptrCast(owner_handle))) orelse return error.NotAPlatformObject;
+    const first = try fixture.global(page.realm, "first");
+    defer ffi.v8_Global_Dispose(first);
+    const second = try fixture.global(page.realm, "second");
+    defer ffi.v8_Global_Dispose(second);
+    // One buffer, two names of one length at its address in turn.
+    var name: [10]u8 = "evt657:aa_".*;
+    const slot: engine.TracedSlot = .{ .name = &name };
+    try engine.traceValueChecked(owner, runtime.JSValue.fromHandle(@ptrCast(first)), slot);
+    {
+        const read = engine.tracedValue(owner, slot) orelse return error.NoValue;
+        defer read.release();
+        try testing.expect(engine.sameValue(page.realm, read.value, runtime.JSValue.fromHandle(@ptrCast(first))));
+    }
+    engine.forgetTracedChild(owner, slot);
+    name = "evt657:bb_".*;
+    try engine.traceValueChecked(owner, runtime.JSValue.fromHandle(@ptrCast(second)), slot);
+    defer engine.forgetTracedChild(owner, slot);
+    const read = engine.tracedValue(owner, slot) orelse return error.NoValue;
+    defer read.release();
+    try testing.expect(engine.sameValue(page.realm, read.value, runtime.JSValue.fromHandle(@ptrCast(second))));
+    try fixture.ok(page.realm, "delete globalThis.owner; 'ok'");
+}

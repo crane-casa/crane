@@ -366,17 +366,27 @@ fn directTracedValue(owner: *Instance, slot: TracedSlot) union(enum) { read: ?en
 
 /// The private keys of the slots an agent's script has read (lane evt657,
 /// GitHub #657): `keyOf`'s key for each slot name, made by its first direct
-/// read and kept on the agent's record until its end - one per slot kind,
-/// so bounded by the slot names the engine has (TracedSlot values are the
-/// impls' constants), never by what script does. The names are copied: a
-/// slot's name need outlive only its call.
+/// read and kept on the agent's record until its end - one per slot kind, so
+/// bounded by the slot names the engine has (TracedSlot values are the
+/// impls' constants), never by what script does. Found by where the name's
+/// bytes are (a slot name is a constant: one address for every read of it),
+/// then checked against the copy kept with it: a name at an address another
+/// name was at before (a name made in a buffer) is no hit, and is read the
+/// old way - never with another slot's key.
 pub const TracedKeys = struct {
-    keys: std.StringHashMapUnmanaged(*ffi.PrivateKey) = .empty,
+    keys: std.AutoHashMapUnmanaged(Site, Entry) = .empty,
 
-    /// `slot`'s key, made on first use; null when it could not be made (the
-    /// caller reads the old way).
+    const Site = struct { ptr: usize, len: usize };
+    const Entry = struct { name: []u8, key: *ffi.PrivateKey };
+
+    /// `slot`'s key, made on first use; null when it could not be made or
+    /// the name's address now holds another name (the caller reads the old
+    /// way).
     fn of(self: *TracedKeys, allocator: std.mem.Allocator, isolate: *ffi.Isolate, slot: TracedSlot) ?*ffi.PrivateKey {
-        if (self.keys.get(slot.name)) |key| return key;
+        const site: Site = .{ .ptr = @intFromPtr(slot.name.ptr), .len = slot.name.len };
+        if (self.keys.get(site)) |entry| {
+            return if (std.mem.eql(u8, entry.name, slot.name)) entry.key else null;
+        }
         var buffer: [128]u8 = undefined;
         const name = keyOf(&buffer, slot) orelse return null;
         const key = ffi.v8_PrivateKey_New(isolate, name.ptr, @intCast(name.len)) orelse return null;
@@ -384,7 +394,7 @@ pub const TracedKeys = struct {
             ffi.v8_PrivateKey_Dispose(key);
             return null;
         };
-        self.keys.put(allocator, owned_name, key) catch {
+        self.keys.put(allocator, site, .{ .name = owned_name, .key = key }) catch {
             allocator.free(owned_name);
             ffi.v8_PrivateKey_Dispose(key);
             return null;
@@ -395,10 +405,10 @@ pub const TracedKeys = struct {
     /// The agent's end (protocol_agents.forgetAgent), on its thread with its
     /// isolate entered, before the isolate goes: every key released.
     pub fn deinit(self: *TracedKeys, allocator: std.mem.Allocator) void {
-        var entries = self.keys.iterator();
+        var entries = self.keys.valueIterator();
         while (entries.next()) |entry| {
-            ffi.v8_PrivateKey_Dispose(entry.value_ptr.*);
-            allocator.free(entry.key_ptr.*);
+            ffi.v8_PrivateKey_Dispose(entry.key);
+            allocator.free(entry.name);
         }
         self.keys.deinit(allocator);
         self.* = .{};
