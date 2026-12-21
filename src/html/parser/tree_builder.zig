@@ -5621,7 +5621,10 @@ pub const TreeBuilder = struct {
     /// Copy the complete creation token. Reconstructed elements must retain
     /// attributes even after script changes the original DOM element.
     fn copyFormattingToken(self: *TreeBuilder, tag: *const TagToken) !TagToken {
-        var copy = try copyTagToken(self.allocator, tag);
+        // From the node arena when the parse has one (lane parse2): a copy of an `<a href>`
+        // token was an allocation and a free of its attribute bytes, and the copies live as
+        // long as the builder's other parse data at most.
+        var copy = try copyTagToken(self.nodeAllocator(), tag);
         copy.self_closing = false;
         return copy;
     }

@@ -155,14 +155,29 @@ fn build(allocator: Allocator, document: *runtime.Instance, case: Case, use_conv
     return dumper.out.toOwnedSlice(allocator);
 }
 
-const Tally = struct { inputs: usize = 0, differing: usize = 0 };
+const Tally = struct { inputs: usize = 0, differing: usize = 0, leaking: usize = 0 };
+
+/// The Browser's live Instance slots: a parse that leaves one more than it found made a node
+/// it never freed.
+fn liveInstances(document: *runtime.Instance) usize {
+    const engine = runtime.BrowserScope.ofInstance(document).engine.load(.monotonic) orelse return 0;
+    return engine.instanceCounts().live;
+}
 
 fn compare(allocator: Allocator, document: *runtime.Instance, case: Case, tally: *Tally) !void {
     tally.inputs += 1;
     const old = try build(allocator, document, case, true);
     defer allocator.free(old);
+    // After the conversion's build: anything made once per document (the template contents
+    // owner document) is made; the site's build must leave the count where it found it.
+    const before = liveInstances(document);
     const new = try build(allocator, document, case, false);
     defer allocator.free(new);
+    const after = liveInstances(document);
+    if (after != before) {
+        tally.leaking += 1;
+        if (tally.leaking <= 3) std.log.err("input \"{f}\" (context {s}): the construction site's build left {d} Instance slots, {d} before", .{ std.zig.fmtString(case.data), case.context orelse "(document)", after, before });
+    }
     if (std.mem.eql(u8, old, new)) return;
     tally.differing += 1;
     if (tally.differing <= 3) std.log.err("input \"{f}\" (context {s}): the construction site's DOM differs from the conversion's\n--- conversion\n{s}--- site\n{s}", .{ std.zig.fmtString(case.data), case.context orelse "(document)", old, new });
@@ -207,6 +222,7 @@ fn differentialHtml5lib() !void {
     if (tally.differing > 0) std.log.err("{d} of {d} html5lib inputs differ", .{ tally.differing, tally.inputs });
     try testing.expect(tally.inputs > 1500);
     try testing.expectEqual(@as(usize, 0), tally.differing);
+    try testing.expectEqual(@as(usize, 0), tally.leaking);
 }
 
 test "parse2: the construction site builds the conversion's DOM for every html5lib input, document and fragment cases" {
@@ -236,6 +252,7 @@ fn differentialFuzz() !void {
     }
     if (tally.differing > 0) std.log.err("{d} of {d} random inputs differ", .{ tally.differing, tally.inputs });
     try testing.expectEqual(@as(usize, 0), tally.differing);
+    try testing.expectEqual(@as(usize, 0), tally.leaking);
 }
 
 test "parse2: the construction site builds the conversion's DOM for 3,000 random inputs and contexts" {
@@ -351,10 +368,10 @@ fn sanitizerSetHTML() !void {
     try scriptResult(
         \\(() => {
         \\  const div = document.createElement('div');
-        \\  div.setHTML('<b onclick="x()">t</b><script>y()</script><img src=z onerror=w()>u');
+        \\  div.setHTML('<b onclick="x()">t</b><script>y()</script><i onerror=w()>u</i>v');
         \\  return div.innerHTML;
         \\})()
-    , "<b>t</b><img src=\"z\">u");
+    , "<b>t</b><i>u</i>v");
 }
 
 test "parse2: setHTML's sanitizer drops what it removes before anything is built for it" {
