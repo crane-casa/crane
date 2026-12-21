@@ -53,6 +53,9 @@ pub fn getInternal(instance: *runtime.Instance) ?*InternalState {
     return Registry.get(instance);
 }
 
+/// This element's kind, for the filter of its generic DOM steps (lane ins653).
+const own_kind = [_]dom_module.node_steps.Kind{dom_module.node_steps.Kind.of(State)};
+
 /// The hooks this type owns (src/dom), installed once, at process start,
 /// by crane.Process through the generated interface (docs/instances.md).
 pub fn installHooks() void {
@@ -60,21 +63,19 @@ pub fn installHooks() void {
     @import("dom").teardown_sweeps.install(.script_elements, &sweepRemaining);
     // A script element that becomes connected must run "prepare the script
     // element", and one whose children change may too.
-    dom_module.mutation.registerPostConnectionStepsCallback(&scriptPostConnectionStepsCallback) catch |err| {
-        log.warn("script post-connection steps not registered: {}", .{err});
-    };
-    dom_module.mutation.registerChildrenChangedCallback(&scriptChildrenChangedCallback) catch |err| {
-        log.warn("script children changed steps not registered: {}", .{err});
-    };
-    dom_module.mutation.registerRemovingStepsCallback(&scriptRemovingStepsCallback) catch |err| {
-        log.warn("script removing steps not registered: {}", .{err});
-    };
+    // They are GENERIC steps filtered to its own kind (dom.node_steps; lane ins653): its
+    // InternalState is html's script element state, where no impl's steps can be declared.
+    // Before the kind steps, as an element's own steps run first.
+    const kinds = &own_kind;
+    dom_module.node_steps.registerPostConnection(.{ .run = &scriptPostConnectionStepsCallback, .filter = .{ .elements = true, .connected = true, .kinds = kinds }, .phase = .before_kind });
+    dom_module.node_steps.registerChildrenChanged(.{ .run = &scriptChildrenChangedCallback, .filter = .{ .elements = true, .kinds = kinds }, .phase = .before_kind });
+    dom_module.node_steps.registerRemoving(.{ .run = &scriptRemovingStepsCallback, .filter = .{ .elements = true, .kinds = kinds }, .phase = .before_kind });
     // html's script processing model reaches its state.
     script_element_state.install(.{ .state = &getInternal });
     @import("html").script_execution.installFetchHooks();
     // And a clone of one must not run again: the cloning steps copy "already
     // started" (HTML § 4.12.1.1).
-    dom_module.cloning_steps.install(&cloningSteps);
+    dom_module.node_steps.registerCloning(.{ .run = &cloningSteps, .filter = .{ .elements = true, .kinds = kinds } });
     // And a connected one whose src is set prepares itself again.
     dom_module.attribute_change_steps.install("script", &attributeChangeSteps);
     // The parsers set its parser document, force async and already started.
@@ -564,15 +565,16 @@ pub fn call_static_supports(instance: *runtime.Instance, @"type": runtime.DOMStr
 /// HTML 3.1.6: becoming browsing-context disconnected unblocks rendering.
 /// The DOM invokes this for every shadow-including descendant, after clearing
 /// connectedness and before adoption changes the node document.
-fn scriptRemovingStepsCallback(node: *NodeBase, _: ?*NodeBase) void {
+fn scriptRemovingStepsCallback(node: *NodeBase, _: ?*NodeBase) bool {
     // The remove algorithm invokes these steps after detaching the subtree.
     // A cached flag must not suppress cleanup for a shadow-tree descendant.
     // State-preserving moves invoke moving steps instead of this callback.
-    if (node.node_type != 1) return;
-    const instance_ptr = instance_bridge.getInstance(node) orelse return;
+    if (node.node_type != 1) return false;
+    const instance_ptr = instance_bridge.getInstance(node) orelse return false;
     const instance: *runtime.Instance = @ptrCast(@alignCast(instance_ptr));
-    if (getInternal(instance) == null) return;
+    if (getInternal(instance) == null) return false;
     dom_module.document_rendering.unblock(instance);
+    return true;
 }
 
 /// The script element's HTML element post-connection steps.
@@ -589,33 +591,34 @@ fn scriptRemovingStepsCallback(node: *NodeBase, _: ?*NodeBase) void {
 /// so `isParserInserted` is already true by the time this runs for them. That
 /// matters: the parser appends the script element while it is still empty,
 /// then prepares it at the end tag after adding its text children.
-fn scriptPostConnectionStepsCallback(node: *NodeBase) void {
+fn scriptPostConnectionStepsCallback(node: *NodeBase) bool {
     // ELEMENT_NODE only.
-    if (node.node_type != 1) return;
-    if (!std.ascii.eqlIgnoreCase(node.nodeName(), "script")) return;
+    if (node.node_type != 1) return false;
+    if (!std.ascii.eqlIgnoreCase(node.nodeName(), "script")) return false;
 
     // HTML element post-connection steps run only while the element is still
     // connected. An earlier script in the atomically inserted batch may have
     // removed this one before its turn.
-    if (!node.is_connected) return;
+    if (!node.is_connected) return false;
 
-    const instance_ptr = instance_bridge.getInstance(node) orelse return;
+    const instance_ptr = instance_bridge.getInstance(node) orelse return false;
     const instance: *runtime.Instance = @ptrCast(@alignCast(instance_ptr));
     // Only an HTML script element: an SVG script's steps are
     // SVGScriptElement's.
-    if (getInternal(instance) == null) return;
+    if (getInternal(instance) == null) return false;
 
     // Prepare step 1 short-circuits on already started, and the parser owns its
     // own elements. Checking both here keeps a re-insertion from paying for a
     // full prepare that would return immediately anyway.
-    if (hasAlreadyStarted(instance)) return;
-    if (isParserInserted(instance)) return;
+    if (hasAlreadyStarted(instance)) return false;
+    if (isParserInserted(instance)) return false;
 
     const allocator = instance.ctx.allocator;
     _ = prepareScriptElement(allocator, instance) catch |err| {
         // A script that fails to prepare is not a document that fails to load.
         log.debug("post-connection steps: prepare failed: {}", .{err});
     };
+    return true;
 }
 
 /// The script element's children changed steps.
@@ -631,7 +634,7 @@ fn scriptPostConnectionStepsCallback(node: *NodeBase) void {
 /// returned at step 6 without setting already started - runs once text is put
 /// in it: `s.append("code")`, `s.textContent = "code"`, or a Text child's data
 /// changing (DOM "replace data" runs the parent's children changed steps).
-fn scriptChildrenChangedCallback(parent: *NodeBase, change: dom_module.mutation.ChildrenChange) void {
+fn scriptChildrenChangedCallback(parent: *NodeBase, change: dom_module.mutation.ChildrenChange) bool {
     // Golden rule 2: all three browsers skip pure child removal. DOM
     // issues 808/1261 and HTML 10188/4354 track this difference from the
     // current text; insertion and CharacterData replacement still prepare.
@@ -642,27 +645,28 @@ fn scriptChildrenChangedCallback(parent: *NodeBase, change: dom_module.mutation.
     // while Document::StatePreservingAtomicMoveInProgress, Gecko's
     // ScriptElement::ContentInserted returns when aInfo.mOldParent is set
     // (dom/nodes/moveBefore/script-move-before.html).
-    if (change == .removed or change == .moved) return;
-    if (parent.node_type != 1) return;
-    if (!std.ascii.eqlIgnoreCase(parent.nodeName(), "script")) return;
+    if (change == .removed or change == .moved) return false;
+    if (parent.node_type != 1) return false;
+    if (!std.ascii.eqlIgnoreCase(parent.nodeName(), "script")) return false;
     // Step 1.
-    if (!parent.is_connected) return;
+    if (!parent.is_connected) return false;
 
-    const instance_ptr = instance_bridge.getInstance(parent) orelse return;
+    const instance_ptr = instance_bridge.getInstance(parent) orelse return false;
     const instance: *runtime.Instance = @ptrCast(@alignCast(instance_ptr));
     // Only an HTML script element: an SVG script's steps are
     // SVGScriptElement's.
-    if (getInternal(instance) == null) return;
+    if (getInternal(instance) == null) return false;
 
     // Prepare step 1 returns for an already-started script; checking it here
     // keeps every text edit of a script that has run from paying for a call.
-    if (hasAlreadyStarted(instance)) return;
+    if (hasAlreadyStarted(instance)) return false;
     // Post-connection step 1.
-    if (isParserInserted(instance)) return;
+    if (isParserInserted(instance)) return false;
 
     _ = prepareScriptElement(instance.ctx.allocator, instance) catch |err| {
         log.debug("children changed steps: prepare failed: {}", .{err});
     };
+    return true;
 }
 
 /// HTML § 4.12.1.1: "The cloning steps for script elements given node, copy,
@@ -673,13 +677,15 @@ fn scriptChildrenChangedCallback(parent: *NodeBase, change: dom_module.mutation.
 /// Without them a clone of a script that has run is a script that has not, and
 /// inserting it runs the source again: `document.cloneNode(true)` from a page's
 /// own script re-ran that script, which cloned the document again, forever.
-fn cloningSteps(node: *runtime.Instance, copy: *runtime.Instance, subtree: bool) anyerror!void {
+fn cloningSteps(node: *runtime.Instance, copy: *runtime.Instance, subtree: bool) anyerror!bool {
     _ = subtree;
-    // Every clone runs every installed set; this one is for scripts only.
-    if (node.stateAs(State) == null) return;
-    const source = getInternal(node) orelse return;
-    const target = getInternal(copy) orelse return;
+    // A script's alone (the dispatch filters by kind; the Debug audit calls it for every other
+    // node and requires false).
+    if (node.stateAs(State) == null) return false;
+    const source = getInternal(node) orelse return false;
+    const target = getInternal(copy) orelse return false;
     target.already_started = source.already_started;
+    return true;
 }
 
 /// dom.script_elements: "Set the element's parser document to the Document"

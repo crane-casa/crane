@@ -70,6 +70,10 @@ pub const ImplError = error{
 /// The element's own state. relList, the DOMTokenList, is the generated
 /// interface's ([SameObject]).
 pub const InternalState = struct {
+    /// The link element's DOM steps, dispatched by kind (dom.node_steps;
+    /// GitHub #653/#676): its insertion steps run as its post-connection steps.
+    pub const node_steps: dom_module.node_steps.Steps = .{ .post_connection = &insertionSteps, .removing = &removingSteps };
+
     /// The stylesheet link's load (`style_sheet_loading`), by id, while it
     /// fetches or its event waits; 0 when there is none.
     load: u64 = 0,
@@ -134,20 +138,12 @@ pub fn installHooks() void {
     dom_module.style_sheet_owners.installSheetRecord(&sheetOf);
     // The CSS style sheet the element owns, which the style engine applies.
     dom_module.style.hooks.install(.{ .link_sheet_of = &sheetOf, .link_sheet_arrived = &sheetArrived });
-    dom_module.mutation.registerPostConnectionStepsCallback(&insertionSteps) catch |err| {
-        log.warn("link insertion steps not registered: {}", .{err});
-    };
-    dom_module.mutation.registerRemovingStepsCallback(&removingSteps) catch |err| {
-        log.warn("link removing steps not registered: {}", .{err});
-    };
     // The expect link type (4.6.8.6): its processing, reached from the
     // document's render-blocking set; the HTML insertion steps' step 3; and
     // the attribute change steps that keep expect links current with id and
     // name changes - on every element an expect link can indicate.
     dom_module.document_rendering.installInternalResourceLinks(.{ .process = &processFromSet });
-    dom_module.mutation.registerInsertionStepsCallback(&htmlInsertionSteps) catch |err| {
-        log.warn("expect link insertion steps not registered: {}", .{err});
-    };
+    dom_module.node_steps.registerInsertion(.{ .run = &htmlInsertionSteps, .filter = .{ .elements = true, .connected = true }, .phase = .after_kind });
     dom_module.attribute_change_steps.installForAttribute(html_namespace, "id", .{ .change = &indicatorAttributeChanged });
     dom_module.attribute_change_steps.installForAttribute(svg_namespace, "id", .{ .change = &indicatorAttributeChanged });
     dom_module.attribute_change_steps.installForAttribute(html_namespace, "name", .{ .change = &indicatorAttributeChanged });
@@ -474,24 +470,25 @@ fn typeAllows(element: *runtime.Instance, type_attr: ?[]const u8) bool {
 
 /// The element becomes connected: an appropriate time to fetch and process
 /// its stylesheet link. Called for every node inserted.
-fn insertionSteps(node: *NodeBase) void {
-    if (node.node_type != 1 or !node.is_connected) return;
-    const instance = linkOf(node) orelse return;
+fn insertionSteps(node: *NodeBase) bool {
+    if (node.node_type != 1 or !node.is_connected) return false;
+    const instance = linkOf(node) orelse return false;
     fetchAndProcess(instance);
     // 4.6.8.6: "an expect internal resource link has been created on el and
     // el becomes browsing-context connected".
     processExpect(instance);
     if (hasToken(attribute(instance, "rel") orelse "", "icon")) notifyIconLinkChanged(instance);
+    return true;
 }
 
 /// The element is no longer connected: it no longer creates a link that
 /// contributes to the styling processing model, and its load ends. Called
 /// for every node removed.
-fn removingSteps(node: *NodeBase, old_parent: ?*NodeBase) void {
+fn removingSteps(node: *NodeBase, old_parent: ?*NodeBase) bool {
     _ = old_parent;
-    if (node.node_type != 1) return;
-    const instance = linkOf(node) orelse return;
-    const internal = getInternal(instance) orelse return;
+    if (node.node_type != 1) return false;
+    const instance = linkOf(node) orelse return false;
+    const internal = getInternal(instance) orelse return false;
     if (hasToken(attribute(instance, "rel") orelse "", "icon")) notifyIconLinkChanged(instance);
     // HTML 3.1.6: a render-blocking element that becomes browsing-context
     // disconnected is unblocked - as an expect link here; a stylesheet
@@ -500,10 +497,11 @@ fn removingSteps(node: *NodeBase, old_parent: ?*NodeBase) void {
     // No longer connected: the link no longer contributes to styling, and
     // its sheet goes.
     removeSheet(instance, internal);
-    if (internal.load == 0) return;
+    if (internal.load == 0) return true;
     const load = internal.load;
     internal.load = 0;
     style_sheet_loading.cancel(instance, load);
+    return true;
 }
 
 /// Whether the element creates a stylesheet link that contributes to the
@@ -742,15 +740,16 @@ fn fragmentOf(url: []const u8) ?[]const u8 {
 /// internal resource links given insertedNode's node document." An element
 /// the parser inserts counts as on its stack (DocumentParser
 /// .isOnStackOfOpenElements): it unblocks when the parser pops it.
-fn htmlInsertionSteps(node: *NodeBase) void {
-    if (node.node_type != 1 or !node.is_connected) return;
-    const ptr = instance_bridge.getInstance(node) orelse return;
+fn htmlInsertionSteps(node: *NodeBase) bool {
+    if (node.node_type != 1 or !node.is_connected) return false;
+    const ptr = instance_bridge.getInstance(node) orelse return false;
     const element: *runtime.Instance = @ptrCast(@alignCast(ptr));
-    const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return;
-    if (!dom_module.document_rendering.hasExpectLinks(document)) return;
-    if (!dom_module.document_rendering.canBeIndicated(element)) return;
-    if (dom_module.document_rendering.onParserStack(document, element)) return;
+    const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return false;
+    if (!dom_module.document_rendering.hasExpectLinks(document)) return false;
+    if (!dom_module.document_rendering.canBeIndicated(element)) return false;
+    if (dom_module.document_rendering.onParserStack(document, element)) return false;
     dom_module.document_rendering.processInternalResourceLinks(document, element);
+    return true;
 }
 
 /// The attribute change steps 4.6.8.6 gives every element, so that expect

@@ -194,7 +194,6 @@ pub const Filter = struct {
     kinds: []const Kind = &.{},
 
     pub inline fn accepts(self: Filter, subject: *const NodeBase, connected: bool, subtree_root: bool) bool {
-        if (red_stub) return true;
         if (self.elements and subject.node_type != ELEMENT_NODE) return false;
         if (self.connected and !connected) return false;
         if (self.subtree_root and !subtree_root) return false;
@@ -209,10 +208,6 @@ pub const Filter = struct {
         return true;
     }
 };
-
-/// RED (lane ins653): the filters and phases are not applied yet - every generic step runs for every
-/// node, in registration order, as the callbacks did. The next commit applies them.
-const red_stub = true;
 
 /// Before or after the node's kind steps.
 pub const Phase = enum { before_kind, after_kind };
@@ -305,7 +300,7 @@ pub fn runInsertion(node: *NodeBase) void {
     const connected = node.is_connected;
     const generic = generic_insertion.read().slice();
     for (generic) |step| {
-        if ((red_stub or step.phase == .before_kind) and step.filter.accepts(node, connected, false)) _ = step.run(node);
+        if (step.phase == .before_kind and step.filter.accepts(node, connected, false)) _ = step.run(node);
     }
     const own = of(node);
     if (own) |steps| if (steps.insertion) |run| {
@@ -317,7 +312,7 @@ pub fn runInsertion(node: *NodeBase) void {
         _ = run(node, parent.?);
     };
     for (generic) |step| {
-        if ((!red_stub and step.phase == .after_kind) and step.filter.accepts(node, connected, false)) _ = step.run(node);
+        if (step.phase == .after_kind and step.filter.accepts(node, connected, false)) _ = step.run(node);
     }
     if (audits) auditInsertion(node, own, parent_steps, generic, connected);
 }
@@ -329,7 +324,7 @@ pub fn runRemoving(node: *NodeBase, old_parent: ?*NodeBase) void {
     const root = node.parent_node == null;
     const generic = generic_removing.read().slice();
     for (generic) |step| {
-        if ((red_stub or step.phase == .before_kind) and step.filter.accepts(node, connected, root)) _ = step.run(node, old_parent);
+        if (step.phase == .before_kind and step.filter.accepts(node, connected, root)) _ = step.run(node, old_parent);
     }
     const own = of(node);
     if (own) |steps| if (steps.removing) |run| {
@@ -341,7 +336,7 @@ pub fn runRemoving(node: *NodeBase, old_parent: ?*NodeBase) void {
         _ = run(node, old_parent.?);
     };
     for (generic) |step| {
-        if ((!red_stub and step.phase == .after_kind) and step.filter.accepts(node, connected, root)) _ = step.run(node, old_parent);
+        if (step.phase == .after_kind and step.filter.accepts(node, connected, root)) _ = step.run(node, old_parent);
     }
     if (audits) auditRemoving(node, old_parent, own, parent_steps, generic, connected, root);
 }
@@ -351,14 +346,14 @@ pub fn runChildrenChanged(parent: *NodeBase, change: ChildrenChange) void {
     const connected = connectedNode(parent);
     const generic = generic_children_changed.read().slice();
     for (generic) |step| {
-        if ((red_stub or step.phase == .before_kind) and step.filter.accepts(parent, connected, false)) _ = step.run(parent, change);
+        if (step.phase == .before_kind and step.filter.accepts(parent, connected, false)) _ = step.run(parent, change);
     }
     const own = of(parent);
     if (own) |steps| if (steps.children_changed) |run| {
         _ = run(parent, change);
     };
     for (generic) |step| {
-        if ((!red_stub and step.phase == .after_kind) and step.filter.accepts(parent, connected, false)) _ = step.run(parent, change);
+        if (step.phase == .after_kind and step.filter.accepts(parent, connected, false)) _ = step.run(parent, change);
     }
     if (audits) auditChildrenChanged(parent, change, own, generic, connected);
 }
@@ -379,14 +374,14 @@ pub fn runPostConnection(node: *NodeBase) void {
     const connected = connectedNode(node);
     const generic = generic_post_connection.read().slice();
     for (generic) |step| {
-        if ((red_stub or step.phase == .before_kind) and step.filter.accepts(node, connected, false)) _ = step.run(node);
+        if (step.phase == .before_kind and step.filter.accepts(node, connected, false)) _ = step.run(node);
     }
     const own = of(node);
     if (own) |steps| if (steps.post_connection) |run| {
         _ = run(node);
     };
     for (generic) |step| {
-        if ((!red_stub and step.phase == .after_kind) and step.filter.accepts(node, connected, false)) _ = step.run(node);
+        if (step.phase == .after_kind and step.filter.accepts(node, connected, false)) _ = step.run(node);
     }
     if (audits) auditPostConnection(node, own, generic, connected);
 }
@@ -397,7 +392,7 @@ pub fn runMoving(node: *NodeBase, old_parent: ?*NodeBase) void {
     const root = old_parent != null;
     const generic = generic_moving.read().slice();
     for (generic) |step| {
-        if ((red_stub or step.phase == .before_kind) and step.filter.accepts(node, connected, root)) _ = step.run(node, old_parent);
+        if (step.phase == .before_kind and step.filter.accepts(node, connected, root)) _ = step.run(node, old_parent);
     }
     const own = of(node);
     if (own) |steps| if (steps.moving) |run| {
@@ -412,7 +407,7 @@ pub fn runMoving(node: *NodeBase, old_parent: ?*NodeBase) void {
         if (new_run == null or new_run.? != run) _ = run(node, old_parent);
     };
     for (generic) |step| {
-        if ((!red_stub and step.phase == .after_kind) and step.filter.accepts(node, connected, root)) _ = step.run(node, old_parent);
+        if (step.phase == .after_kind and step.filter.accepts(node, connected, root)) _ = step.run(node, old_parent);
     }
     if (audits) auditMoving(node, old_parent, own, new_steps, old_steps, generic, connected, root);
 }
@@ -422,14 +417,14 @@ pub fn runCloning(node: *runtime.Instance, copy: *runtime.Instance, subtree: boo
     const base = nodeBaseOf(node);
     const generic = generic_cloning.read().slice();
     for (generic) |step| {
-        if ((red_stub or step.phase == .before_kind) and accepts(step.filter, base)) _ = try step.run(node, copy, subtree);
+        if (step.phase == .before_kind and accepts(step.filter, base)) _ = try step.run(node, copy, subtree);
     }
     const own = ofInstance(node);
     if (own) |steps| if (steps.cloning) |run| {
         _ = try run(node, copy, subtree);
     };
     for (generic) |step| {
-        if ((!red_stub and step.phase == .after_kind) and accepts(step.filter, base)) _ = try step.run(node, copy, subtree);
+        if (step.phase == .after_kind and accepts(step.filter, base)) _ = try step.run(node, copy, subtree);
     }
     if (audits) try auditCloning(node, copy, subtree, own, generic, base);
 }

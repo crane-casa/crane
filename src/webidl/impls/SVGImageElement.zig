@@ -20,6 +20,10 @@ pub const ImplError = error{
 };
 
 pub const InternalState = struct {
+    /// The SVG image element's insertion steps, dispatched by kind
+    /// (dom.node_steps; GitHub #653/#676).
+    pub const node_steps: dom.node_steps.Steps = .{ .insertion = &insertionSteps };
+
     loader: ?*images.Loader = null,
     /// A fetch queued for the next microtask checkpoint (`queueUpdate`) that
     /// has not run: until it runs it holds a keep of the element and a delay
@@ -64,7 +68,6 @@ const Registry = runtime.InstanceRegistry(.svg_image_element, InternalState);
 pub fn installHooks() void {
     resources.installAttributeSteps();
     dom.style.hooks.install(.{ .svg_image_resource_changed = queueUpdate });
-    dom.mutation.registerInsertionStepsCallback(insertionSteps) catch {};
     dom.adopting_steps.install(adoptingSteps);
     dom.orphan_states.installRegistrySweep(Registry);
     dom.document_fetches.install(.{ .discard = discardRealm, .prepare_abort = prepareAbort, .abort = abortDocument });
@@ -179,15 +182,16 @@ fn updateNow(instance: *runtime.Instance) void {
     }) catch {};
 }
 
-fn insertionSteps(node: *dom.NodeBase) void {
-    if (node.node_type != dom.NodeBase.ELEMENT_NODE or !node.is_connected) return;
-    const instance: *runtime.Instance = @ptrCast(@alignCast(dom.instance_bridge.getInstance(node) orelse return));
-    const internal = Registry.get(instance) orelse return;
+fn insertionSteps(node: *dom.NodeBase) bool {
+    if (node.node_type != dom.NodeBase.ELEMENT_NODE or !node.is_connected) return false;
+    const instance: *runtime.Instance = @ptrCast(@alignCast(dom.instance_bridge.getInstance(node) orelse return false));
+    const internal = Registry.get(instance) orelse return false;
     // An href set while detached may already have started, or be queued.
     // Insertion must not duplicate it; an inert document's attempt has no
     // document owner.
-    if (internal.loader) |loader| if (loader.document != null) return;
+    if (internal.loader) |loader| if (loader.document != null) return false;
     queueUpdate(instance);
+    return true;
 }
 
 fn adoptingSteps(instance: *runtime.Instance, _: ?*runtime.Instance) void {

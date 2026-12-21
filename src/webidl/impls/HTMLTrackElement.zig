@@ -41,6 +41,11 @@ const webvtt = html.webvtt;
 /// orphan nothing deinits; its state is freed by the sweep at its Browser's
 /// end (`sweepRemaining`, lane orphanleak).
 pub const InternalState = struct {
+    /// The track element's insertion and removing steps, dispatched by kind
+    /// (dom.node_steps; GitHub #676: they found their node by comparing the
+    /// interface name of every inserted and removed node).
+    pub const node_steps: dom.node_steps.Steps = .{ .insertion = &inserted, .removing = &removed };
+
     /// The arena the block came from: its element's Browser's.
     arena: *runtime.ArenaAllocator,
     activity: common.Activity,
@@ -413,8 +418,6 @@ fn kindOf(instance: *runtime.Instance) !hooks.Kind {
 pub fn installHooks() void {
     hooks.installTrackElement(modeChanged);
     dom.attribute_change_steps.install("track", attributeChanged);
-    dom.mutation.registerInsertionStepsCallback(inserted) catch @panic("track insertion hook allocation");
-    dom.mutation.registerRemovingStepsCallback(removed) catch @panic("track removing hook allocation");
     dom.document_fetches.install(.{ .discard = cancelRealm, .prepare_abort = prepareDocumentAbort, .abort = abortDocument });
     dom.unloading_cleanup.install(cancelRealm);
     // The states no deinit reached - orphaned tracks' - at their Browser's
@@ -476,9 +479,11 @@ fn attributeChanged(instance: *runtime.Instance, name: []const u8, _: ?[]const u
         self.start() catch self.cancel();
     } else if (std.mem.eql(u8, name, "kind") or std.mem.eql(u8, name, "label") or std.mem.eql(u8, name, "srclang") or std.mem.eql(u8, name, "id")) updateAttributes(instance) catch {};
 }
-fn inserted(node: *dom.NodeBase) void {
-    const instance = dom.instance_bridge.getInstanceTyped(runtime.Instance, node) orelse return;
-    if (!std.mem.eql(u8, instance.vtable.name, "HTMLTrackElement")) return;
+fn inserted(node: *dom.NodeBase) bool {
+    const instance = dom.instance_bridge.getInstanceTyped(runtime.Instance, node) orelse return false;
+    // The brand check (a node of another kind is never dispatched here; the
+    // Debug audit calls this for every other node and requires false).
+    if (instance.stateAs(State) == null) return false;
     const self = data(instance);
     const old = if (self.parent) |link| (if (link.isLive()) link.instance else null) else null;
     const current = interfaces.Node.get_parentNode(instance) catch null;
@@ -487,21 +492,22 @@ fn inserted(node: *dom.NodeBase) void {
         hooks.trackElementParentChanged(instance, old, current);
     }
     data(instance).start() catch data(instance).cancel();
+    return true;
 }
-fn removed(node: *dom.NodeBase, _: ?*dom.NodeBase) void {
-    const instance = dom.instance_bridge.getInstanceTyped(runtime.Instance, node) orelse return;
-    if (std.mem.eql(u8, instance.vtable.name, "HTMLTrackElement")) {
-        const self = data(instance);
-        self.cancel();
-        // DOM passes the removed subtree's old ancestor to every descendant.
-        // HTML track membership follows changes to this track's direct parent.
-        const old = if (self.parent) |link| (if (link.isLive()) link.instance else null) else null;
-        const current = interfaces.Node.get_parentNode(instance) catch null;
-        if (old != current) {
-            self.parent = if (current) |parent| same_object.Link.to(parent) else null;
-            hooks.trackElementParentChanged(instance, old, current);
-        }
+fn removed(node: *dom.NodeBase, _: ?*dom.NodeBase) bool {
+    const instance = dom.instance_bridge.getInstanceTyped(runtime.Instance, node) orelse return false;
+    if (instance.stateAs(State) == null) return false;
+    const self = data(instance);
+    self.cancel();
+    // DOM passes the removed subtree's old ancestor to every descendant.
+    // HTML track membership follows changes to this track's direct parent.
+    const old = if (self.parent) |link| (if (link.isLive()) link.instance else null) else null;
+    const current = interfaces.Node.get_parentNode(instance) catch null;
+    if (old != current) {
+        self.parent = if (current) |parent| same_object.Link.to(parent) else null;
+        hooks.trackElementParentChanged(instance, old, current);
     }
+    return true;
 }
 fn cancelRealm(ctx: runtime.Context) void {
     const registry = common.liveRegistry(ctx) orelse return;
