@@ -755,6 +755,8 @@ pub const Contents = struct {
             /// ::before/::after/::marker question is asked of every sheet for
             /// every element, and most author sheets have no such rule).
             filed: u32 = 0,
+            /// Its maps' key filters (`KeyFilters`, R3-6), made at compile.
+            filters: KeyFilters = .{},
 
             fn deinit(self: *Keyed, allocator: Allocator) void {
                 inline for (.{ &self.id, &self.class, &self.tag, &self.attribute }) |map| {
@@ -777,11 +779,11 @@ pub const Contents = struct {
                         while (it.next()) |list| try out.appendSlice(allocator, list.items);
                     }
                 } else {
-                    if (element.id.len != 0) if (getHashed(&self.id, element.id, element.id_hash)) |list| try out.appendSlice(allocator, list.items);
-                    try element.collectClasses(&self.class, out, allocator);
+                    if (element.id.len != 0) if (getFiltered(&self.id, &self.filters.id, element.id, element.id_hash)) |list| try out.appendSlice(allocator, list.items);
+                    try element.collectClasses(&self.class, &self.filters.class, out, allocator);
                 }
-                if (getHashed(&self.tag, element.local_name_lower, element.local_hash)) |list| try out.appendSlice(allocator, list.items);
-                try element.collectAttributes(&self.attribute, out, allocator);
+                if (getFiltered(&self.tag, &self.filters.tag, element.local_name_lower, element.local_hash)) |list| try out.appendSlice(allocator, list.items);
+                try element.collectAttributes(&self.attribute, &self.filters.attribute, out, allocator);
             }
         };
 
@@ -828,6 +830,7 @@ pub const Contents = struct {
         var compiler: Compiler = .{ .contents = self };
         try compiler.ruleList(items, null, null);
         self.buckets.filters = .of(&self.buckets);
+        self.buckets.generated.filters = .of(&self.buckets.generated);
         return self;
     }
 
@@ -960,11 +963,11 @@ pub const Contents = struct {
                 while (it.next()) |list| try out.appendSlice(allocator, list.items);
             }
         } else {
-            if (element.id.len != 0) if (getHashed(&self.buckets.id, element.id, element.id_hash)) |list| try out.appendSlice(allocator, list.items);
-            try element.collectClasses(&self.buckets.class, out, allocator);
+            if (element.id.len != 0) if (getFiltered(&self.buckets.id, &self.buckets.filters.id, element.id, element.id_hash)) |list| try out.appendSlice(allocator, list.items);
+            try element.collectClasses(&self.buckets.class, &self.buckets.filters.class, out, allocator);
         }
-        if (getHashed(&self.buckets.tag, element.local_name_lower, element.local_hash)) |list| try out.appendSlice(allocator, list.items);
-        try element.collectAttributes(&self.buckets.attribute, out, allocator);
+        if (getFiltered(&self.buckets.tag, &self.buckets.filters.tag, element.local_name_lower, element.local_hash)) |list| try out.appendSlice(allocator, list.items);
+        try element.collectAttributes(&self.buckets.attribute, &self.buckets.filters.attribute, out, allocator);
     }
 };
 
@@ -1022,8 +1025,8 @@ pub const KeyFilters = struct {
     tag: KeyFilter = .{},
     attribute: KeyFilter = .{},
 
-    fn of(buckets: *const Contents.Buckets) KeyFilters {
-        return .{ .id = .of(&buckets.id), .class = .of(&buckets.class), .tag = .of(&buckets.tag), .attribute = .of(&buckets.attribute) };
+    fn of(maps: anytype) KeyFilters {
+        return .{ .id = .of(&maps.id), .class = .of(&maps.class), .tag = .of(&maps.tag), .attribute = .of(&maps.attribute) };
     }
 };
 
@@ -1062,11 +1065,6 @@ inline fn getFiltered(map: *const std.StringHashMapUnmanaged(std.ArrayList(u32))
         return null;
     }
     return map.getAdapted(Hashed{ .bytes = bytes, .hash = h }, HashedContext{});
-}
-
-inline fn getHashed(map: *const std.StringHashMapUnmanaged(std.ArrayList(u32)), bytes: []const u8, hash: ?u64) ?std.ArrayList(u32) {
-    if (map.count() == 0) return null;
-    return map.getAdapted(Hashed{ .bytes = bytes, .hash = hash orelse std.hash_map.hashString(bytes) }, HashedContext{});
 }
 
 /// The hash `getHashed` probes with: std's StringContext's.
@@ -1157,7 +1155,7 @@ pub const ElementKeys = struct {
 
     /// Append the rules `attributes` files under the element's attribute
     /// names - all of them when the element's list is not complete.
-    fn collectAttributes(self: ElementKeys, attributes: *const std.StringHashMapUnmanaged(std.ArrayList(u32)), out: *std.ArrayList(u32), allocator: Allocator) Allocator.Error!void {
+    fn collectAttributes(self: ElementKeys, attributes: *const std.StringHashMapUnmanaged(std.ArrayList(u32)), filter: *const KeyFilter, out: *std.ArrayList(u32), allocator: Allocator) Allocator.Error!void {
         if (!self.all_attribute_names) {
             var it = attributes.valueIterator();
             while (it.next()) |list| try out.appendSlice(allocator, list.items);
@@ -1166,17 +1164,17 @@ pub const ElementKeys = struct {
         if (attributes.count() == 0) return;
         for (self.attribute_names, 0..) |name, i| {
             const hash = if (self.attribute_hashes) |hashes| hashes[i] else null;
-            if (getHashed(attributes, name, hash)) |list| try out.appendSlice(allocator, list.items);
+            if (getFiltered(attributes, filter, name, hash)) |list| try out.appendSlice(allocator, list.items);
         }
     }
     /// Append the rules `classes` files under each of the element's class
     /// tokens - its token list, or `class_name` split here.
-    fn collectClasses(self: ElementKeys, classes: *const std.StringHashMapUnmanaged(std.ArrayList(u32)), out: *std.ArrayList(u32), allocator: Allocator) Allocator.Error!void {
+    fn collectClasses(self: ElementKeys, classes: *const std.StringHashMapUnmanaged(std.ArrayList(u32)), filter: *const KeyFilter, out: *std.ArrayList(u32), allocator: Allocator) Allocator.Error!void {
         if (classes.count() == 0) return;
         if (self.classes) |tokens| {
             for (tokens, 0..) |class, i| {
                 const hash = if (self.class_hashes) |hashes| hashes[i] else null;
-                if (getHashed(classes, class, hash)) |list| try out.appendSlice(allocator, list.items);
+                if (getFiltered(classes, filter, class, hash)) |list| try out.appendSlice(allocator, list.items);
             }
             return;
         }
