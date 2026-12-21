@@ -2461,6 +2461,44 @@ pub const ProofStamp = struct {
     }
 };
 
+test "a stamp that differs in one field, or in one field of its key, is another stamp" {
+    const was: ProofStamp = .{
+        .dom_version = 1,
+        .key = .{ .tree_version = 2, .generation = 3, .slot_version = 4, .singletons = .{ 5, 6, 7, 8, 9 } },
+        .focused = null,
+        .focus_matches = false,
+        .state_changes = 10,
+        .rules_epoch = 11,
+        .style_serial = 12,
+        .values_revision = 13,
+        .animations = 14,
+    };
+    try std.testing.expect(was.eql(was));
+    var element: runtime.Instance = undefined;
+    inline for (@typeInfo(ProofStamp).@"struct".field_names) |name| {
+        if (comptime std.mem.eql(u8, name, "key")) continue;
+        var moved = was;
+        const field = &@field(moved, name);
+        field.* = switch (@TypeOf(field.*)) {
+            bool => !field.*,
+            ?*runtime.Instance => &element,
+            else => field.* + 1,
+        };
+        try std.testing.expect(!was.eql(moved));
+    }
+    inline for (@typeInfo(Key).@"struct".field_names) |name| {
+        if (comptime std.mem.eql(u8, name, "singletons")) continue;
+        var moved = was;
+        @field(moved.key, name) += 1;
+        try std.testing.expect(!was.eql(moved));
+    }
+    for (0..was.key.singletons.len) |i| {
+        var moved = was;
+        moved.key.singletons[i] += 1;
+        try std.testing.expect(!was.eql(moved));
+    }
+}
+
 /// A proof: the root of the walk that made it, and its stamp. The root is
 /// compared by address only: no node is freed before a removal moves the
 /// DOM tree version.
