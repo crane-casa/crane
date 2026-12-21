@@ -2037,6 +2037,51 @@ fn singletonKey(document: *runtime.Instance) [5]u64 {
 }
 
 /// What resolving one lineage shares.
+/// GitHub #667 ([ruling sel667-9] R3-1): the lists one style read's
+/// resolutions use - the matched declarations, the candidate copies, the
+/// scoping spans and activations (Resolution), and the read's flat-tree
+/// lineage (`resolvedStyleWith`). Their items borrow (rule blocks, nodes,
+/// spans), so emptying them releases nothing. A tree reader keeps them from
+/// one read to the next (TreeStyleReader.takeLists): Blink's
+/// ElementRuleCollector and WebKit's keep the matched rules in
+/// inline-capacity vectors (HeapVector<MatchedRule, 32>,
+/// Vector<MatchedRule, 64>), Stylo in a SmallVec<[_; 16]> - none puts
+/// per-element matching on the heap. Kept capacity grows with the largest
+/// element the walk read and has no cap; a stack buffer would take
+/// ReleaseSafe's fill at every read.
+const ResolutionLists = struct {
+    /// What the lists' capacity came from; null while they have none.
+    allocator: ?Allocator = null,
+    matched: std.ArrayList(Matched) = .empty,
+    candidates: std.ArrayList(u32) = .empty,
+    scope_spans: std.ArrayList(?ScopeSpan) = .empty,
+    activations: std.ArrayList(Activation) = .empty,
+    lineage: std.ArrayList(LineageEntry) = .empty,
+
+    fn clear(self: *ResolutionLists) void {
+        self.matched.clearRetainingCapacity();
+        self.candidates.clearRetainingCapacity();
+        self.scope_spans.clearRetainingCapacity();
+        self.activations.clearRetainingCapacity();
+        self.lineage.clearRetainingCapacity();
+    }
+
+    /// Whether an earlier read grew them (a Debug count's question).
+    fn grown(self: *const ResolutionLists) bool {
+        return self.matched.capacity != 0 or self.lineage.capacity != 0;
+    }
+
+    fn deinit(self: *ResolutionLists) void {
+        const allocator = self.allocator orelse return;
+        self.matched.deinit(allocator);
+        self.candidates.deinit(allocator);
+        self.scope_spans.deinit(allocator);
+        self.activations.deinit(allocator);
+        self.lineage.deinit(allocator);
+        self.* = .{};
+    }
+};
+
 const Resolution = struct {
     /// The update walk's ancestor filter (ancestor_filter.Walk) for
     /// `ancestor_node`, the element being resolved: a candidate it rules out
@@ -2413,6 +2458,12 @@ pub const TreeStyleReader = struct {
     allocator: Allocator,
     filter: ancestor_filter.Walk,
     prepared: ?Prepared = null,
+    /// GitHub #667 ([ruling sel667-9] R3-1): the lists of the resolutions
+    /// this reader serves, kept with their capacity from one read to the
+    /// next (`takeLists`, `giveLists`), so a walk's resolution allocates
+    /// nothing but its style. Out while a resolution has them.
+    lists: ResolutionLists = .{},
+    lists_out: bool = false,
     /// The last read's flat-tree lineage below the reuse point, root first,
     /// each entry with the resolution's state after it.
     lineage: std.ArrayList(LineageState) = .empty,
@@ -2438,6 +2489,37 @@ pub const TreeStyleReader = struct {
     pub fn deinit(self: *TreeStyleReader) void {
         self.filter.deinit();
         self.lineage.deinit(self.allocator);
+        invariant.assert(!self.lists_out, @src());
+        self.lists.deinit();
+    }
+
+    /// The lists for a resolution of a read through this reader (R3-1):
+    /// the kept ones, empty and with the capacity earlier reads grew, their
+    /// allocator `allocator` - or null while another resolution has them
+    /// (a read inside a read takes lists of its own and frees them; a
+    /// same-document one is never made: `StyleEngine.enterResolution`). A
+    /// reader serves one walk on one thread: the lists are never another
+    /// Browser's or another thread's. `giveLists` takes them back.
+    fn takeLists(self: *TreeStyleReader, allocator: Allocator) ?ResolutionLists {
+        if (self.lists_out) return null;
+        // Lists another allocator grew (a reader that served another
+        // document's reads) go back to it.
+        if (self.lists.allocator) |kept| if (kept.ptr != allocator.ptr or kept.vtable != allocator.vtable) self.lists.deinit();
+        var lists = self.lists;
+        self.lists = .{};
+        self.lists_out = true;
+        lists.allocator = allocator;
+        return lists;
+    }
+
+    /// `takeLists`' lists back, emptied with their capacity kept, for the
+    /// next resolution.
+    fn giveLists(self: *TreeStyleReader, lists: ResolutionLists) void {
+        invariant.assert(self.lists_out, @src());
+        var kept = lists;
+        kept.clear();
+        self.lists = kept;
+        self.lists_out = false;
     }
 
     /// Forget what the reader knows - its prepared inputs, its lineage and
@@ -2951,6 +3033,14 @@ fn resolvedStyleWith(element: *runtime.Instance, pseudo: ?[]const u8, given_walk
         if (engine.rare) |rare| rare.reader_fast_reads += 1;
         reader_hit = hit;
     };
+    // GitHub #667 ([ruling sel667-9] R3-1): the read's lists - its
+    // reader's kept ones when it has a reader and no other resolution has
+    // them, else lists of its own - given back (or freed) when it returns.
+    const kept_lists: ?ResolutionLists = if (reader) |r| r.takeLists(engine.allocator) else null;
+    var lists: ResolutionLists = kept_lists orelse .{ .allocator = engine.allocator };
+    if (builtin.mode == .debug) if (kept_lists) |kept| if (kept.grown()) if (engine.rare) |rare| {
+        rare.kept_resolution_lists += 1;
+    };
     var res: Resolution = .{
         .allocator = engine.allocator,
         .document = document,
@@ -2962,14 +3052,23 @@ fn resolvedStyleWith(element: *runtime.Instance, pseudo: ?[]const u8, given_walk
         .page_color_scheme = prepared.page_color_scheme,
         .registered = prepared.registered,
         .has_cache = if (engine.rare) |rare| rare.has_cache.forRead(prepared.dom_version, prepared.key.generation) else null,
+        .matched = lists.matched,
+        .candidates = lists.candidates,
+        .scope_spans = lists.scope_spans,
+        .activations = lists.activations,
     };
-    defer res.deinit();
-
     // The flat-tree lineage, the element first - with a reader, up to the
     // nearest ancestor it walked and may start below (`reuse`, its index in
     // the reader's lineage).
-    var lineage: std.ArrayList(LineageEntry) = .empty;
-    defer lineage.deinit(engine.allocator);
+    var lineage = lists.lineage;
+    defer {
+        lists.matched = res.matched;
+        lists.candidates = res.candidates;
+        lists.scope_spans = res.scope_spans;
+        lists.activations = res.activations;
+        lists.lineage = lineage;
+        if (kept_lists != null) reader.?.giveLists(lists) else lists.deinit();
+    }
     var reuse: ?usize = null;
     var current: *NodeBase = node;
     while (true) {
@@ -5216,6 +5315,9 @@ const KeyScratch = struct {
     /// B2a: hashed once for every sheet's buckets).
     name_hashes: [32]u64,
     class_hashes: [64]u64,
+    /// One sheet's candidate lists at a time (matchContents; [ruling
+    /// sel667-9] R3-1: declared here, it takes no fill per sheet).
+    candidate_lists: sheet_mod.CandidateLists,
 };
 
 fn collectMatchedWith(scratch: *KeyScratch, res: *Resolution, element: *runtime.Instance, node: *NodeBase, state: *ElementStyle, pseudo: ?[]const u8, reads: *selector_matching.StateReads) Error!void {
@@ -5342,23 +5444,23 @@ fn collectMatchedWith(scratch: *KeyScratch, res: *Resolution, element: *runtime.
 
     // The UA origin, and HTML's presentational hints.
     if (ua_sheet.get()) |ua| {
-        try matchContents(res, &matcher, element, node, keys, ua.rules, pseudo, is_html, quirks, .{ .origin = .user_agent, .tree_scope = .{ .serial = own_scope } }, null, null);
+        try matchContents(res, &matcher, element, node, keys, ua.rules, pseudo, is_html, quirks, .{ .origin = .user_agent, .tree_scope = .{ .serial = own_scope } }, null, null, &scratch.candidate_lists);
         // Fullscreen 5.2's rules, only while the document has a fullscreen
         // element (StyleEngine.observeFullscreen). Their order is between
         // html.css's last rule and html-quirks.css's first (1 << 20), where
         // html.css's last block had them: every tie resolves as before.
         if (res.engine.rare) |rare| if (rare.fullscreen_rules) {
-            try matchContents(res, &matcher, element, node, keys, ua.fullscreen, pseudo, is_html, quirks, .{ .origin = .user_agent, .order = 1 << 19, .tree_scope = .{ .serial = own_scope } }, null, null);
+            try matchContents(res, &matcher, element, node, keys, ua.fullscreen, pseudo, is_html, quirks, .{ .origin = .user_agent, .order = 1 << 19, .tree_scope = .{ .serial = own_scope } }, null, null, &scratch.candidate_lists);
         };
         // View Transitions 1 §7.1.1: the dynamic view transition style sheet,
         // "in the user-agent origin, ordered after the global view
         // transition user agent style sheet" (html.css): its rules style the
         // ::view-transition-* pseudo-elements only.
         if (pseudo != null) if (res.engine.rare) |rare| if (rare.view_transition_sheet) |dynamic| {
-            try matchContents(res, &matcher, element, node, keys, dynamic, pseudo, is_html, quirks, .{ .origin = .user_agent, .order = (1 << 19) + (1 << 18), .tree_scope = .{ .serial = own_scope } }, null, null);
+            try matchContents(res, &matcher, element, node, keys, dynamic, pseudo, is_html, quirks, .{ .origin = .user_agent, .order = (1 << 19) + (1 << 18), .tree_scope = .{ .serial = own_scope } }, null, null, &scratch.candidate_lists);
         };
-        if (quirks) try matchContents(res, &matcher, element, node, keys, ua.quirks, pseudo, is_html, quirks, .{ .origin = .user_agent, .order = 1 << 20, .tree_scope = .{ .serial = own_scope } }, null, null);
-        try matchContents(res, &matcher, element, node, keys, ua.hints, pseudo, is_html, quirks, .{ .origin = .presentational_hint, .tree_scope = .{ .serial = own_scope } }, null, .zero);
+        if (quirks) try matchContents(res, &matcher, element, node, keys, ua.quirks, pseudo, is_html, quirks, .{ .origin = .user_agent, .order = 1 << 20, .tree_scope = .{ .serial = own_scope } }, null, null, &scratch.candidate_lists);
+        try matchContents(res, &matcher, element, node, keys, ua.hints, pseudo, is_html, quirks, .{ .origin = .presentational_hint, .tree_scope = .{ .serial = own_scope } }, null, .zero, &scratch.candidate_lists);
     }
     if (background_eligible) if (try resource_loading.backgroundHint(element, state, background)) |hint| {
         try res.matched.append(res.allocator, .{ .block = hint, .source = .{ .origin = .presentational_hint, .per_element = true, .tree_scope = .{ .serial = own_scope } } });
@@ -5393,12 +5495,12 @@ fn collectMatchedWith(scratch: *KeyScratch, res: *Resolution, element: *runtime.
     var own_depth: u16 = 0;
     if (root.node_type == NodeBase.DOCUMENT_NODE) {
         for (res.active.sheets.items) |*s| {
-            try matchContents(res, &matcher, element, node, keys, s.contents, pseudo, is_html, quirks, .{ .origin = .author, .order = s.order_base }, s, null);
+            try matchContents(res, &matcher, element, node, keys, s.contents, pseudo, is_html, quirks, .{ .origin = .author, .order = s.order_base }, s, null, &scratch.candidate_lists);
         }
     } else if (res.active.scopeOf(root)) |scope| {
         own_depth = scope.depth;
         for (scope.sheets.items) |*s| {
-            try matchContents(res, &matcher, element, node, keys, s.contents, pseudo, is_html, quirks, .{ .origin = .author, .order = s.order_base, .tree_depth = scope.depth, .tree_scope = .{ .serial = scopeSerial(scope.root) } }, s, null);
+            try matchContents(res, &matcher, element, node, keys, s.contents, pseudo, is_html, quirks, .{ .origin = .author, .order = s.order_base, .tree_depth = scope.depth, .tree_scope = .{ .serial = scopeSerial(scope.root) } }, s, null, &scratch.candidate_lists);
         }
     } else if (isShadowRoot(root)) {
         own_depth = shadowDepth(root);
@@ -5422,15 +5524,15 @@ fn collectMatchedWith(scratch: *KeyScratch, res: *Resolution, element: *runtime.
         if (svg_use_shadow.ruleSourceOf(root)) |source| switch (source) {
             .tree => |tree| if (tree.node_type == NodeBase.DOCUMENT_NODE) {
                 for (res.active.sheets.items) |*s| {
-                    try matchContents(res, &matcher, element, node, keys, s.contents, pseudo, is_html, quirks, .{ .origin = .author, .order = s.order_base, .tree_depth = own_depth }, s, null);
+                    try matchContents(res, &matcher, element, node, keys, s.contents, pseudo, is_html, quirks, .{ .origin = .author, .order = s.order_base, .tree_depth = own_depth }, s, null, &scratch.candidate_lists);
                 }
             } else if (res.active.scopeOf(tree)) |scope| {
                 for (scope.sheets.items) |*s| {
-                    try matchContents(res, &matcher, element, node, keys, s.contents, pseudo, is_html, quirks, .{ .origin = .author, .order = s.order_base, .tree_depth = own_depth, .tree_scope = .{ .serial = scopeSerial(scope.root) } }, s, null);
+                    try matchContents(res, &matcher, element, node, keys, s.contents, pseudo, is_html, quirks, .{ .origin = .author, .order = s.order_base, .tree_depth = own_depth, .tree_scope = .{ .serial = scopeSerial(scope.root) } }, s, null, &scratch.candidate_lists);
                 }
             },
             .document => |other| for (try otherDocumentSheets(res, other)) |*s| {
-                try matchContents(res, &matcher, element, node, keys, s.contents, pseudo, is_html, quirks, .{ .origin = .author, .order = s.order_base, .tree_depth = own_depth, .tree_scope = .{ .serial = own_scope } }, s, null);
+                try matchContents(res, &matcher, element, node, keys, s.contents, pseudo, is_html, quirks, .{ .origin = .author, .order = s.order_base, .tree_depth = own_depth, .tree_scope = .{ .serial = own_scope } }, s, null, &scratch.candidate_lists);
             },
             .none => {},
         };
@@ -5742,13 +5844,15 @@ fn checkArgumentKeyed(matcher: *selector_matching.StyleMatcher, element: *runtim
     }
 }
 
-fn matchContents(res: *Resolution, matcher: *selector_matching.StyleMatcher, element: *runtime.Instance, node: *NodeBase, keys: sheet_mod.ElementKeys, contents: *const Contents, pseudo: ?[]const u8, is_html: bool, quirks: bool, base: css.cascade.Source, active_sheet: ?*const ActiveSheet, specificity: ?SpecificityOverride) Error!void {
+fn matchContents(res: *Resolution, matcher: *selector_matching.StyleMatcher, element: *runtime.Instance, node: *NodeBase, keys: sheet_mod.ElementKeys, contents: *const Contents, pseudo: ?[]const u8, is_html: bool, quirks: bool, base: css.cascade.Source, active_sheet: ?*const ActiveSheet, specificity: ?SpecificityOverride, in_place: *sheet_mod.CandidateLists) Error!void {
     if (contents.html_only and !is_html) return;
     // The candidates: an element's (no pseudo-element, no quirks mode) read
     // in place from the bucket lists (lane sel667, GitHub #667, [ruling
-    // sel667-3] B3c); otherwise copied into res.candidates.
-    var in_place: sheet_mod.CandidateLists = .{};
-    if (pseudo != null or quirks or !contents.candidateLists(keys, &in_place)) {
+    // sel667-3] B3c); otherwise copied into res.candidates. The lists'
+    // array is collectMatched's (KeyScratch: no ReleaseSafe fill per sheet,
+    // [ruling sel667-9] R3-1).
+    in_place.len = 0;
+    if (pseudo != null or quirks or !contents.candidateLists(keys, in_place)) {
         res.candidates.clearRetainingCapacity();
         try contents.collectCandidates(keys, pseudo, quirks, &res.candidates, res.allocator);
         in_place.len = 0;
