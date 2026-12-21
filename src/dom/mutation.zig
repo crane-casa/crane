@@ -46,6 +46,7 @@ const custom_elements = @import("custom_elements.zig");
 const tree_ordered_map = @import("tree_ordered_map.zig");
 const heading_offsets = @import("heading_offsets.zig");
 const inspector_probes = @import("inspector_probes.zig");
+const node_steps = @import("node_steps.zig");
 
 // Interface types needed for mutation observer integration
 const interfaces = @import("interfaces");
@@ -76,7 +77,7 @@ pub const DOMException = error{
 /// This is an extension point for specifications to hook into DOM mutations.
 /// `moved`: a child left (for the old parent) or joined (for the new one) by
 /// DOM "move" - `move`'s doc comment says why these steps run for it.
-pub const ChildrenChange = enum { inserted, removed, replaced_data, moved };
+pub const ChildrenChange = node_steps.ChildrenChange;
 pub const ChildrenChangedCallback = *const fn (parent: *NodeBase, change: ChildrenChange) void;
 
 /// Global registry for children changed steps callbacks
@@ -108,13 +109,12 @@ pub fn runChildrenChangedSteps(parent: anytype, change: ChildrenChange) void {
     // Cast to *NodeBase for callbacks (all DOM types have Node fields duplicated)
     const parent_node: *NodeBase = @ptrCast(parent);
 
-    // Call all registered callbacks
+    // The callbacks registered without a kind or a filter (dom.node_steps' header), then the
+    // parent's kind's steps and the generic ones.
     for (children_changed_callbacks.read().slice()) |callback| {
         callback(parent_node, change);
     }
-
-    // Note: If no callbacks are registered, this is a no-op
-    // This is expected until HTML or other specifications register their hooks
+    node_steps.runChildrenChanged(parent_node, change);
 }
 
 /// Insertion Steps Callback
@@ -174,6 +174,8 @@ var moving_steps_callbacks: hook.Hook(hook.List(MovingStepsCallback, max_callbac
 /// callback never stays registered for the process's later tests.
 pub const RegistriesOverride = struct {
     children_changed: @TypeOf(children_changed_callbacks).Override,
+    /// dom.node_steps' generic steps.
+    generic: node_steps.RegistriesOverride,
     insertion: @TypeOf(insertion_steps_callbacks).Override,
     removing: @TypeOf(removing_steps_callbacks).Override,
     post_connection: @TypeOf(post_connection_steps_callbacks).Override,
@@ -184,6 +186,7 @@ pub const RegistriesOverride = struct {
         self.post_connection.restore();
         self.removing.restore();
         self.insertion.restore();
+        self.generic.restore();
         self.children_changed.restore();
     }
 };
@@ -191,6 +194,7 @@ pub const RegistriesOverride = struct {
 pub fn overrideRegistriesForTest() RegistriesOverride {
     return .{
         .children_changed = children_changed_callbacks.overrideForTest(children_changed_callbacks.get()),
+        .generic = node_steps.overrideRegistriesForTest(),
         .insertion = insertion_steps_callbacks.overrideForTest(insertion_steps_callbacks.get()),
         .removing = removing_steps_callbacks.overrideForTest(removing_steps_callbacks.get()),
         .post_connection = post_connection_steps_callbacks.overrideForTest(post_connection_steps_callbacks.get()),
@@ -230,23 +234,22 @@ pub fn registerMovingStepsCallback(callback: MovingStepsCallback) error{OutOfMem
     callbacks.append(callback);
 }
 
-/// Run the insertion steps for a node
-/// Called during the insert algorithm for each shadow-including descendant
+/// Run the insertion steps for a node (insert step 7.7.3): the callbacks registered without a
+/// kind or a filter, then dom.node_steps' - the generic steps its filters accept and the node's
+/// kind's (GitHub #653, #676).
 fn runInsertionSteps(node: anytype) void {
-    // Fast path: if no callbacks are registered, skip entirely
-    const callbacks = insertion_steps_callbacks.read().slice();
-    if (callbacks.len == 0) return;
-
     const node_ptr: *NodeBase = @ptrCast(node);
-    for (callbacks) |callback| {
+    for (insertion_steps_callbacks.read().slice()) |callback| {
         callback(node_ptr);
     }
+    node_steps.runInsertion(node_ptr);
 }
 
-/// Check if there are any insertion steps callbacks registered
-/// Used to skip expensive descendant traversal when no callbacks exist
+/// Whether insert step 7.7 has steps to run: always, now that a node's kind can declare its own
+/// (dom.node_steps), which a registry cannot answer for; the walk's per-node cost for a kind that
+/// declares none is a load and a test.
 pub fn hasInsertionStepsCallbacks() bool {
-    return insertion_steps_callbacks.read().len > 0;
+    return true;
 }
 
 /// Run the removing steps for a node
@@ -264,25 +267,30 @@ fn runRemovingSteps(node: anytype, old_parent: anytype) void {
     for (removing_steps_callbacks.read().slice()) |callback| {
         callback(node_ptr, old_parent_ptr);
     }
+    node_steps.runRemoving(node_ptr, old_parent_ptr);
 }
 
 /// Run the post-connection steps for a node
 /// Called after a batch of insertions complete
 fn runPostConnectionSteps(node: anytype) void {
-    // Fast path: if no callbacks are registered, skip entirely
-    const callbacks = post_connection_steps_callbacks.read().slice();
-    if (callbacks.len == 0) return;
-
     const node_ptr: *NodeBase = @ptrCast(node);
-    for (callbacks) |callback| {
+    for (post_connection_steps_callbacks.read().slice()) |callback| {
         callback(node_ptr);
     }
+    node_steps.runPostConnection(node_ptr);
 }
 
-/// Check if there are any post-connection steps callbacks registered
-/// Used to skip expensive descendant traversal when no callbacks exist
+/// Whether insert steps 10-12 may have steps to run: always (a node's kind can declare its own,
+/// dom.node_steps); runPostConnectionStepsForTrees keeps only the nodes that have some.
 pub fn hasPostConnectionStepsCallbacks() bool {
-    return post_connection_steps_callbacks.read().len > 0;
+    return true;
+}
+
+/// Whether `node` has post-connection steps: a callback registered without a kind or a filter
+/// applies to every node; otherwise its kind's or a generic step's (dom.node_steps).
+fn needsPostConnectionSteps(node: *const NodeBase) bool {
+    if (post_connection_steps_callbacks.read().len > 0) return true;
+    return node_steps.needsPostConnection(node);
 }
 
 /// Run insertion steps for a node and all its light descendants, in tree
@@ -324,12 +332,18 @@ fn runPostConnectionStepsForTrees(allocator: std.mem.Allocator, roots: []const *
         instance: ?*runtime.Instance,
         generation: u64,
     };
+    // Only the nodes that have post-connection steps (their kind's or a generic one's,
+    // dom.node_steps): a connected insertion of a tree of divs collects nothing, where it listed
+    // every node with its Instance and generation (91 instructions a node on the 1,001-node
+    // attach, wpt-results/lanes/ins653/measure/fn-main.log). Blink keeps only the nodes whose
+    // InsertedInto asked for kInsertionShouldCallDidNotifySubtreeInsertions. The walk runs no
+    // step, so it needs no list of its own.
     var entries = infra.List(Entry).init(allocator);
     defer entries.deinit();
     for (roots) |root| {
-        var descendants = try tree_helpers.getShadowIncludingInclusiveDescendants(allocator, root);
-        defer descendants.deinit();
-        for (descendants.toSlice()) |node| {
+        var walk = tree_helpers.ShadowIncludingWalk.init(root);
+        while (walk.next()) |node| {
+            if (!needsPostConnectionSteps(node)) continue;
             const instance: ?*runtime.Instance = if (instance_bridge.getInstance(node)) |object| @ptrCast(@alignCast(object)) else null;
             try entries.append(.{
                 .node = node,
@@ -2936,6 +2950,7 @@ fn runMovingSteps(node: *NodeBase, old_parent: ?*NodeBase) void {
     for (moving_steps_callbacks.read().slice()) |callback| {
         callback(node, old_parent);
     }
+    node_steps.runMoving(node, old_parent);
 }
 
 /// DOM §4.2.5 - Adopt

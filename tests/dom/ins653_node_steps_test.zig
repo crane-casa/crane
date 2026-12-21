@@ -1,0 +1,268 @@
+//! ins653 (GitHub #653, #675, #676; [ruling ins653-2]): a node type's DOM steps are dispatched
+//! by its kind (dom.node_steps), and the steps every element shares by a filter tested before any
+//! call.
+//!
+//! - The kinds the tree rows insert (div, section, li, a, p, span, ul, h2, Text) declare no steps:
+//!   their insertion and removal read one vtable word and call nothing (the engaged half: the
+//!   dispatch skips them). The kinds whose steps the HTML Standard defines by local name declare
+//!   theirs, composed base first along the State chain (the not-engaged half: their steps run).
+//! - A generic step runs exactly where its filter accepts: a connected-only step is called 0 times
+//!   for a detached insertion of a subtree and once per node for a connected one; an elements-only
+//!   step never for a Text; a subtree-root step once per removal; before_kind before after_kind.
+//!   Red at main: every registered step was called for every node.
+
+const std = @import("std");
+const testing = std.testing;
+const runtime = @import("runtime");
+const interfaces = @import("interfaces");
+const dom = @import("dom");
+
+const Node = *runtime.Instance;
+const NodeBase = dom.NodeBase;
+const node_steps = dom.node_steps;
+
+fn str(text: []const u8) runtime.DOMString {
+    return runtime.DOMString.initInterned(text);
+}
+
+const Page = struct {
+    scope: runtime.BrowserScope,
+    ctx: runtime.ContextData,
+    document: Node = undefined,
+    html: Node = undefined,
+
+    fn open(self: *Page, allocator: std.mem.Allocator) !void {
+        interfaces.process_hooks.startHooksForTest();
+        self.* = .{ .scope = runtime.BrowserScope.init(allocator), .ctx = try runtime.ContextData.init(allocator, .{}) };
+        self.ctx.browser_scope = &self.scope;
+        self.document = try interfaces.Document.init(allocator, &self.ctx);
+        try dom.document_internals.setContentType(self.document, "text/html");
+        try dom.document_internals.setDocumentType(self.document, .html);
+        self.html = try self.element("html");
+        _ = try interfaces.Node.call_appendChild(self.document, self.html);
+    }
+
+    fn close(self: *Page) void {
+        interfaces.Document.deinit(self.document);
+        dom.teardown_sweeps.runAll(&self.scope);
+        self.scope.deinit();
+        self.ctx.deinit();
+    }
+
+    fn element(self: *Page, name: []const u8) !Node {
+        return interfaces.Document.call_createElement(self.document, str(name), .notPassed());
+    }
+
+    fn text(self: *Page, data: []const u8) !Node {
+        return interfaces.Document.call_createTextNode(self.document, str(data));
+    }
+
+    fn add(self: *Page, parent: Node, name: []const u8) !Node {
+        const node = try self.element(name);
+        _ = try interfaces.Node.call_appendChild(parent, node);
+        return node;
+    }
+
+    /// A detached li holding an a (with a Text) and a Text: four nodes, the tree rows' shape.
+    fn item(self: *Page) !Node {
+        const li = try self.element("li");
+        const a = try self.add(li, "a");
+        _ = try interfaces.Node.call_appendChild(a, try self.text("Item"));
+        _ = try interfaces.Node.call_appendChild(li, try self.text(" details"));
+        return li;
+    }
+};
+
+/// How often the test's generic steps ran, and in what order, by filter.
+const Count = struct {
+    var connected_insertion: usize = 0;
+    var element_insertion: usize = 0;
+    var root_removing: usize = 0;
+    var connected_removing: usize = 0;
+    var order: [8]u8 = undefined;
+    var order_len: usize = 0;
+
+    fn reset() void {
+        connected_insertion = 0;
+        element_insertion = 0;
+        root_removing = 0;
+        connected_removing = 0;
+        order_len = 0;
+    }
+
+    fn connectedInsertion(_: *NodeBase) bool {
+        connected_insertion += 1;
+        return true;
+    }
+    fn elementInsertion(_: *NodeBase) bool {
+        element_insertion += 1;
+        return true;
+    }
+    fn rootRemoving(_: *NodeBase, _: ?*NodeBase) bool {
+        root_removing += 1;
+        return true;
+    }
+    fn connectedRemoving(_: *NodeBase, _: ?*NodeBase) bool {
+        connected_removing += 1;
+        return true;
+    }
+    fn before(node: *NodeBase) bool {
+        if (node.node_type != NodeBase.ELEMENT_NODE) return false;
+        if (order_len < order.len) order[order_len] = 'b';
+        order_len += 1;
+        return true;
+    }
+    fn after(node: *NodeBase) bool {
+        if (node.node_type != NodeBase.ELEMENT_NODE) return false;
+        if (order_len < order.len) order[order_len] = 'a';
+        order_len += 1;
+        return true;
+    }
+};
+
+test "the kinds the tree rows insert declare no node steps" {
+    // One vtable word and a null test per node: nothing is called for them.
+    inline for (.{
+        interfaces.HTMLDivElement,     interfaces.HTMLSpanElement,      interfaces.HTMLLIElement,
+        interfaces.HTMLAnchorElement,  interfaces.HTMLParagraphElement, interfaces.HTMLUListElement,
+        interfaces.HTMLHeadingElement, interfaces.HTMLElement,          interfaces.Text,
+        interfaces.Comment,            interfaces.DocumentFragment,
+    }) |Interface| {
+        try testing.expectEqual(@as(?*const anyopaque, null), Interface.vtable.node_steps);
+    }
+}
+
+/// The steps `Interface`'s vtable declares, or a test failure.
+fn stepsOf(comptime Interface: type) !*const node_steps.Steps {
+    const steps = Interface.vtable.node_steps orelse return error.TestExpectedSteps;
+    return @ptrCast(@alignCast(steps));
+}
+
+test "the kinds whose steps the HTML Standard defines by local name declare them" {
+    // The element's own HTML element insertion / removing / post-connection / moving steps.
+    const track = try stepsOf(interfaces.HTMLTrackElement);
+    try testing.expect(track.insertion != null and track.removing != null);
+    const base = try stepsOf(interfaces.HTMLBaseElement);
+    try testing.expect(base.insertion != null and base.removing != null and base.moving != null);
+    // (The HTML and SVG style elements and the HTML script element keep their state in a type
+    // they share - html's StyleBlock, the script element state - so their steps are generic
+    // steps filtered to their kind; dom.node_steps.Filter.kinds.)
+    const iframe = try stepsOf(interfaces.HTMLIFrameElement);
+    try testing.expect(iframe.removing != null and iframe.post_connection != null);
+    const dialog = try stepsOf(interfaces.HTMLDialogElement);
+    try testing.expect(dialog.insertion != null and dialog.removing != null);
+    const option = try stepsOf(interfaces.HTMLOptionElement);
+    try testing.expect(option.insertion != null and option.removing != null and option.post_connection != null);
+    const template = try stepsOf(interfaces.HTMLTemplateElement);
+    try testing.expect(template.cloning != null and template.insertion == null);
+    // A media element's own steps and its children's (the source, track and cursor steps run for
+    // a node whose PARENT is a media element), reaching audio and video through the State chain.
+    inline for (.{ interfaces.HTMLMediaElement, interfaces.HTMLAudioElement, interfaces.HTMLVideoElement }) |Media| {
+        const media = try stepsOf(Media);
+        try testing.expect(media.insertion != null and media.removing != null);
+        try testing.expect(media.child_insertion != null and media.child_removing != null and media.child_moving != null);
+    }
+}
+
+/// The type names of the levels of `State`'s chain that declare steps, most derived first, as a
+/// runtime slice (an empty one fails its length check by name, not the build).
+fn levelNames(comptime State: type) []const []const u8 {
+    const names = comptime blk: {
+        const levels = runtime.nodeStepsLevels(State);
+        var out: [levels.len][]const u8 = undefined;
+        for (levels, 0..) |Level, i| out[i] = @typeName(Level);
+        break :blk out;
+    };
+    return &names;
+}
+
+test "a kind's steps are its State chain's declarations, base first" {
+    // The order a node's own steps run in: every level of its chain that declares steps, the base
+    // first (runtime.buildVTable composes them, dom.node_steps.Steps.compose joins them).
+    var video: []const []const u8 = undefined;
+    video = levelNames(interfaces.HTMLVideoElement.State);
+    try testing.expectEqual(@as(usize, 2), video.len);
+    try testing.expect(std.mem.endsWith(u8, video[0], "HTMLVideoElement.InternalState"));
+    try testing.expect(std.mem.endsWith(u8, video[1], "HTMLMediaElement.InternalState"));
+    var audio: []const []const u8 = undefined;
+    audio = levelNames(interfaces.HTMLAudioElement.State);
+    try testing.expectEqual(@as(usize, 1), audio.len);
+    try testing.expect(std.mem.endsWith(u8, audio[0], "HTMLMediaElement.InternalState"));
+    // Every other kind with steps has them on one level of its own.
+    inline for (.{
+        interfaces.HTMLTrackElement,  interfaces.HTMLBaseElement,   interfaces.HTMLIFrameElement,
+        interfaces.HTMLDialogElement, interfaces.HTMLOptionElement, interfaces.HTMLTemplateElement,
+        interfaces.HTMLSelectElement, interfaces.HTMLLinkElement,   interfaces.HTMLMetaElement,
+        interfaces.HTMLTitleElement,
+    }) |Interface| {
+        try testing.expectEqual(@as(usize, 1), levelNames(Interface.State).len);
+    }
+}
+
+test "a connected-only generic insertion step runs for no node of a detached insertion and once per node of a connected one" {
+    var page: Page = undefined;
+    try page.open(testing.allocator);
+    defer page.close();
+    const registries = dom.mutation.overrideRegistriesForTest();
+    defer registries.restore();
+    node_steps.registerInsertion(.{ .run = &Count.connectedInsertion, .filter = .{ .connected = true } });
+    node_steps.registerInsertion(.{ .run = &Count.elementInsertion, .filter = .{ .elements = true } });
+
+    // Detached: a section in no document gets an li (li, a, Text, Text).
+    const section = try page.element("section");
+    const li = try page.item();
+    Count.reset();
+    _ = try interfaces.Node.call_appendChild(section, li);
+    try testing.expectEqual(@as(usize, 0), Count.connected_insertion);
+    // Elements only: the li and the a of the appended subtree, never its two Text nodes.
+    try testing.expectEqual(@as(usize, 2), Count.element_insertion);
+
+    // Connected: the section (now holding 5 nodes) goes into the document.
+    Count.reset();
+    _ = try interfaces.Node.call_appendChild(page.html, section);
+    try testing.expectEqual(@as(usize, 5), Count.connected_insertion);
+    try testing.expectEqual(@as(usize, 3), Count.element_insertion);
+}
+
+test "a subtree-root removing step runs once per removal, and a connected-only one never for a removal from a detached parent" {
+    var page: Page = undefined;
+    try page.open(testing.allocator);
+    defer page.close();
+    const registries = dom.mutation.overrideRegistriesForTest();
+    defer registries.restore();
+    node_steps.registerRemoving(.{ .run = &Count.rootRemoving, .filter = .{ .subtree_root = true } });
+    node_steps.registerRemoving(.{ .run = &Count.connectedRemoving, .filter = .{ .connected = true } });
+
+    const list = try page.add(page.html, "ul");
+    const li = try page.item();
+    _ = try interfaces.Node.call_appendChild(list, li);
+    Count.reset();
+    _ = try interfaces.Node.call_removeChild(list, li);
+    // The li alone is the subtree root; all four nodes were removed from a connected parent.
+    try testing.expectEqual(@as(usize, 1), Count.root_removing);
+    try testing.expectEqual(@as(usize, 4), Count.connected_removing);
+
+    // From a detached parent: the root step once, the connected-only step not at all.
+    const detached = try page.element("ul");
+    _ = try interfaces.Node.call_appendChild(detached, li);
+    Count.reset();
+    _ = try interfaces.Node.call_removeChild(detached, li);
+    try testing.expectEqual(@as(usize, 1), Count.root_removing);
+    try testing.expectEqual(@as(usize, 0), Count.connected_removing);
+    dom.node_creation.destroyUninserted(detached);
+}
+
+test "generic steps run before or after the node's kind steps, each in registration order" {
+    var page: Page = undefined;
+    try page.open(testing.allocator);
+    defer page.close();
+    const registries = dom.mutation.overrideRegistriesForTest();
+    defer registries.restore();
+    node_steps.registerInsertion(.{ .run = &Count.after, .phase = .after_kind });
+    node_steps.registerInsertion(.{ .run = &Count.before, .phase = .before_kind });
+
+    const div = try page.element("div");
+    Count.reset();
+    _ = try interfaces.Node.call_appendChild(page.html, div);
+    try testing.expectEqualSlices(u8, "ba", Count.order[0..Count.order_len]);
+}
