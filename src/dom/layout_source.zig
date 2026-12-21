@@ -42,6 +42,7 @@ const style_engine = @import("style/engine.zig");
 const style_hooks = @import("style/hooks.zig");
 const element_style = @import("style/element_style.zig");
 const refcount = @import("refcount.zig");
+const browser_state = @import("browser_state.zig");
 const document_internals = @import("document_internals.zig");
 const character_data = @import("character_data.zig");
 const image_sources = @import("image_sources.zig");
@@ -740,11 +741,16 @@ fn revision(context: ?*anyopaque, id: LayoutNode, out: *platform.LayoutRevision)
     mix = combine(mix, environment);
     // The viewport: innerWidth and innerHeight, what the media values'
     // width and height are (viewportSize) - read alone, not through the
-    // whole media environment (preferences, the screen, the host's
-    // overrides), which no box reads and every read would pay for.
-    const width, const height = innerSize(document);
-    mix = combine(mix, @as(u32, @bitCast(width)));
-    mix = combine(mix, @as(u32, @bitCast(height)));
+    // whole media environment (preferences, the screen), which every read
+    // would pay for. And the host's emulated media, screen and forced
+    // colors theme, as their writers' revision (HostOverrides.
+    // layout_revision; GitHub #696): the style engine pulls those values on
+    // a style read only, so a geometry read with none between kept the
+    // layout from before an emulation change.
+    const inputs = windowInputs(document);
+    mix = combine(mix, @as(u32, @bitCast(inputs.width)));
+    mix = combine(mix, @as(u32, @bitCast(inputs.height)));
+    mix = combine(mix, inputs.host);
     out.document = mix;
 }
 
@@ -754,10 +760,18 @@ fn tabOf(document: *runtime.Instance) platform.TabId {
     return tab.id;
 }
 
-/// The viewport of `document`'s Window, in CSS px; 0 x 0 with none.
-fn innerSize(document: *runtime.Instance) struct { i32, i32 } {
-    const window = (interfaces.Document.get_defaultView(document) catch null) orelse return .{ 0, 0 };
-    return .{ interfaces.Window.get_innerWidth(window) catch 0, interfaces.Window.get_innerHeight(window) catch 0 };
+/// What the revision reads of `document`'s Window: its viewport in CSS px
+/// (0 x 0 with none) and its tab's host overrides' layout revision (0 with
+/// no browsing context).
+const WindowInputs = struct { width: i32 = 0, height: i32 = 0, host: u32 = 0 };
+
+fn windowInputs(document: *runtime.Instance) WindowInputs {
+    const window = (interfaces.Document.get_defaultView(document) catch null) orelse return .{};
+    return .{
+        .width = interfaces.Window.get_innerWidth(window) catch 0,
+        .height = interfaces.Window.get_innerHeight(window) catch 0,
+        .host = if (browser_state.browsingContextOf(window)) |bc| bc.getTop().host_overrides.layout_revision else 0,
+    };
 }
 
 /// One more number into a revision: a multiply-xorshift step, so a move of
