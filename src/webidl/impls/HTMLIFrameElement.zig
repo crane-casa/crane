@@ -62,6 +62,10 @@ pub const ImplError = error{
 /// Internal state for HTMLIFrameElement
 /// Tracks the nested browsing context and related state
 pub const InternalState = struct {
+    /// The iframe element's removing and post-connection steps (HTML 4.8.5),
+    /// dispatched by kind (dom.node_steps; GitHub #653/#676).
+    pub const node_steps: dom_module.node_steps.Steps = .{ .removing = &iframeRemovingStepsCallback, .post_connection = &iframePostConnectionSteps };
+
     /// The iframe integration managing the browsing context lifecycle
     integration: *IFrameIntegration,
     /// Whether `integration` is still this state's to release: the
@@ -188,13 +192,6 @@ pub fn getInternal(instance: *runtime.Instance) ?*InternalState {
 /// The hooks this type owns (src/dom), installed once, at process start,
 /// by crane.Process through the generated interface (docs/instances.md).
 pub fn installHooks() void {
-    // The iframe's removing and post-connection steps (HTML 4.8.5).
-    dom_module.mutation.registerRemovingStepsCallback(&iframeRemovingStepsCallback) catch |err| {
-        log.warn("iframe removing steps not registered: {}", .{err});
-    };
-    dom_module.mutation.registerPostConnectionStepsCallback(&iframePostConnectionSteps) catch |err| {
-        log.warn("iframe post-connection steps not registered: {}", .{err});
-    };
     // The WindowProxy's frames[index] finds a child browsing context before
     // its container made the navigable's Window: the container makes it.
     dom_module.child_navigables.install(.{ .window = &windowOfChildNavigable });
@@ -11185,24 +11182,25 @@ pub fn call_getSVGDocument(instance: *runtime.Instance) anyerror!?*runtime.Insta
 /// 1. The nested browsing context is discarded
 /// 2. The browsing context is removed from its parent's children list
 /// 3. window.frames.length should reflect the change immediately
-fn iframeRemovingStepsCallback(node: *NodeBase, old_parent: ?*NodeBase) void {
+fn iframeRemovingStepsCallback(node: *NodeBase, old_parent: ?*NodeBase) bool {
     _ = old_parent;
 
     // Only process ELEMENT_NODE (nodeType == 1)
-    if (node.node_type != 1) return;
+    if (node.node_type != 1) return false;
 
     // Check if this is an iframe element by looking at the node_name.
     // For HTML elements, node_name is the uppercase tag name (e.g., "IFRAME").
     // We also check for lowercase "iframe" for robustness.
-    if (!std.ascii.eqlIgnoreCase(node.nodeName(), "iframe")) return;
+    if (!std.ascii.eqlIgnoreCase(node.nodeName(), "iframe")) return false;
 
     // Get the runtime.Instance from the NodeBase using the instance bridge
-    const instance_ptr = instance_bridge.getInstance(node) orelse return;
+    const instance_ptr = instance_bridge.getInstance(node) orelse return false;
     const instance: *runtime.Instance = @ptrCast(@alignCast(instance_ptr));
 
     // HTML "destroy a child navigable" (dom.navigables).
-    const internal = getInternal(instance) orelse return;
+    const internal = getInternal(instance) orelse return false;
     dom_module.navigables.destroyChildNavigable(instance, internal.integration);
+    return true;
 }
 
 // ============================================================================
@@ -11221,17 +11219,17 @@ fn iframeRemovingStepsCallback(node: *NodeBase, old_parent: ?*NodeBase) void {
 /// An element that was removed and is inserted again gets a NEW navigable
 /// and a new initial about:blank document; its old context is retired, not
 /// destroyed (see `IFrameIntegration.retireRealmContext`).
-fn iframePostConnectionSteps(node: *NodeBase) void {
-    if (node.node_type != 1) return;
-    if (!std.ascii.eqlIgnoreCase(node.nodeName(), "iframe")) return;
-    const instance_ptr = instance_bridge.getInstance(node) orelse return;
+fn iframePostConnectionSteps(node: *NodeBase) bool {
+    if (node.node_type != 1) return false;
+    if (!std.ascii.eqlIgnoreCase(node.nodeName(), "iframe")) return false;
+    const instance_ptr = instance_bridge.getInstance(node) orelse return false;
     const instance: *runtime.Instance = @ptrCast(@alignCast(instance_ptr));
-    const internal = getInternal(instance) orelse return;
-    if (!(interfaces.Node.get_isConnected(instance) catch false)) return;
+    const internal = getInternal(instance) orelse return false;
+    if (!(interfaces.Node.get_isConnected(instance) catch false)) return false;
 
     // Inserted again after a removal: the old navigable is gone.
     if (internal.integration.state == .discarded) {
-        internal.integration.retireRealmContext() catch return;
+        internal.integration.retireRealmContext() catch return true;
     }
 
     // Step 2 comes first here: the sandboxing flags decide the new context's
@@ -11244,7 +11242,7 @@ fn iframePostConnectionSteps(node: *NodeBase) void {
 
     // Step 1: create a new child navigable.
     if (!internal.integration.hasRealmContext()) {
-        if (!createChildNavigable(instance)) return;
+        if (!createChildNavigable(instance)) return true;
     }
 
     // The navigable's target name is the element's name attribute. The
@@ -11261,7 +11259,7 @@ fn iframePostConnectionSteps(node: *NodeBase) void {
     };
     if (name) |n| {
         if (n.len > 0) {
-            const owned = internal.allocator.dupe(u8, n) catch return;
+            const owned = internal.allocator.dupe(u8, n) catch return true;
             defer internal.allocator.free(owned);
             internal.integration.setName(owned) catch {};
         }
@@ -11269,6 +11267,7 @@ fn iframePostConnectionSteps(node: *NodeBase) void {
 
     // Step 3.
     processIframeAttributes(instance, true);
+    return true;
 }
 
 /// dom.child_navigables: the Window of `bc_ptr`'s navigable (an html_core

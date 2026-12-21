@@ -807,7 +807,9 @@ pub fn parseSelectorList(allocator: Allocator, source: []const u8) ParserError!S
 }
 
 /// A stylesheet's namespace bindings, borrowed ONLY for the parse. Each
-/// URI used by the AST is copied into the outer list's owned strings.
+/// URI used by the AST is copied into the outer list's owned strings - but
+/// one of the six named namespaces, which is Infra's static string
+/// (`internedNamespace`).
 pub const NamespaceResolver = struct {
     context: ?*const anyopaque = null,
     resolve: *const fn (?*const anyopaque, []const u8) ?[]const u8,
@@ -815,6 +817,20 @@ pub const NamespaceResolver = struct {
 };
 
 pub const NestingContext = enum { style, scope };
+
+/// Infra's static string for `uri` when it is one of the six named
+/// namespaces (Infra 8), else null: the string dom.element_name gives every
+/// element in that namespace.
+fn internedNamespace(uri: []const u8) ?[]const u8 {
+    const named = [_][]const u8{
+        infra.namespaces.HTML_NAMESPACE,  infra.namespaces.SVG_NAMESPACE, infra.namespaces.MATHML_NAMESPACE,
+        infra.namespaces.XLINK_NAMESPACE, infra.namespaces.XML_NAMESPACE, infra.namespaces.XMLNS_NAMESPACE,
+    };
+    inline for (named) |ns| {
+        if (std.mem.eql(u8, uri, ns)) return ns;
+    }
+    return null;
+}
 
 /// The most blocks a selector opens one inside another: Firefox 159's
 /// bound, cssparser's REASONABLE_NESTED_BLOCK_LIMIT (servo/rust-cssparser
@@ -1539,6 +1555,12 @@ pub const Parser = struct {
     };
 
     fn ownUri(self: *Parser, uri: []const u8) ParserError![]const u8 {
+        // One of the six named namespaces: Infra's static string, the one
+        // every element in it holds (dom.element_name.internNamespace), so
+        // the matcher compares the two by identity (lane sel667, GitHub
+        // #667, [ruling sel667-1] B1d). Static: not in `strings`, never
+        // freed.
+        if (internedNamespace(uri)) |interned| return interned;
         const owned = try self.allocator.dupe(u8, uri);
         errdefer self.allocator.free(owned);
         try self.strings.append(self.allocator, owned);

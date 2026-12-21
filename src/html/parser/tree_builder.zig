@@ -28,7 +28,6 @@ const dom = @import("dom");
 const Token = @import("tokens.zig").Token;
 const TagToken = @import("tokens.zig").TagToken;
 const tag_name_intern = @import("tag_name_intern.zig");
-const TokenAttribute = @import("tokens.zig").Attribute;
 const DoctypeToken = @import("tokens.zig").DoctypeToken;
 const CommentToken = @import("tokens.zig").CommentToken;
 const ProcessingInstructionToken = @import("tokens.zig").ProcessingInstructionToken;
@@ -520,6 +519,45 @@ pub const TreeNode = struct {
         return node;
     }
 
+    /// `initElement` for a name whose element-name id the caller has (a tag token's,
+    /// `TagToken.id`): an HTML element's interned name is the id's, with no lookup - two
+    /// hash lookups an element (lane parse2, B5). A name the id does not name falls back.
+    pub fn initElementWithId(allocator: Allocator, local_name: []const u8, namespace: Namespace, id: tag_name_intern.TagId) !*TreeNode {
+        if (namespace != .html or id >= tag_name_intern.html_tag_names.len) return initElement(allocator, local_name, namespace);
+        const interned = tag_name_intern.html_tag_names[id];
+        if (!std.mem.eql(u8, interned, local_name)) return initElement(allocator, local_name, namespace);
+        const node = try allocator.create(TreeNode);
+        node.* = TreeNode{
+            .node_type = .element,
+            .local_name = interned,
+            .local_name_interned = true,
+            .namespace = namespace,
+            .parent = null,
+            .first_child = null,
+            .last_child = null,
+            .prev_sibling = null,
+            .next_sibling = null,
+            .attributes = infra.List(Attribute).init(allocator),
+            .text_content = infra.List(u8).init(allocator),
+            .doctype_name = null,
+            .doctype_public_id = null,
+            .doctype_system_id = null,
+            .force_quirks = false,
+            .allocator = allocator,
+        };
+        node.tag_id = id;
+        return node;
+    }
+
+    comptime {
+        // An HTML name's id is its index in html_tag_names: tree_tag_names starts with them,
+        // in order (initElementWithId).
+        @setEvalBranchQuota(1_000_000);
+        for (tag_name_intern.html_tag_names, 0..) |name, i| {
+            if (!std.mem.eql(u8, tag_name_intern.tree_tag_names[i], name)) @compileError("tree_tag_names does not start with html_tag_names: " ++ name);
+        }
+    }
+
     /// Create a new text node.
     pub fn initText(allocator: Allocator) !*TreeNode {
         const node = try allocator.create(TreeNode);
@@ -696,6 +734,18 @@ pub const TreeNode = struct {
             .namespace = namespace,
             .prefix = prefix,
         });
+    }
+
+    /// Remove the attribute at `index` (below `attributes.len`), freeing its bytes where
+    /// addNamespacedAttribute took them: the node's own allocator (the node arena's, when
+    /// the parse has one). A node's bytes are freed only here and in deinit, so no caller
+    /// picks an allocator for them (lane parse2: the sanitizer freed them with the
+    /// builder's general allocator, and a node-arena parse handed the heap an arena
+    /// address).
+    pub fn removeAttributeAt(self: *TreeNode, index: usize) void {
+        const removed = self.attributes.remove(index) catch |err| invariant.unexpected(err, @src());
+        self.allocator.free(removed.name);
+        self.allocator.free(removed.value);
     }
 
     /// The value of the attribute in no namespace named `name`, if any.
@@ -939,6 +989,14 @@ pub const TreeBuilder = struct {
     /// started (`TreeNode.script_already_started`).
     dom_adapter_on_unclosed_script: ?*const fn (*TreeNode, ?*anyopaque) void = null,
     dom_adapter_finish_content_patching: ?*const fn (*ContentPatch, ?*anyopaque) void = null,
+
+    /// Records mode (lane parse2, GitHub #651 B3, [rulings parse2-9, parse2-17]): the DOM
+    /// adapter is the tree for text and comments - "insert a character" and "insert a
+    /// comment" hand it their insertion location and data, and this builder keeps no tree
+    /// node for them (its tree holds the elements, the processing instructions and the
+    /// doctype: what its stack, its pointers, its insertion locations and content patching's
+    /// markers read). Null: every node is a tree node.
+    dom_adapter_records: ?Records = null,
 
     /// HTML parser "parser sanitizer configuration" (initially null).
     parser_sanitizer: ?ParserSanitizer = null,
@@ -2567,13 +2625,16 @@ pub const TreeBuilder = struct {
         // Step 9.
         if (markers.end == start) return true;
         // Steps 10-13: every following sibling up to the end marker (all of
-        // them without one).
+        // them without one) - in records mode the text and comments, which only the adapter's
+        // tree holds, first.
+        if (self.dom_adapter_records) |records| records.remove_between(start, markers.end, self.dom_adapter_context);
         var current = start.next_sibling;
         while (current) |node| {
             if (node == markers.end) break;
             current = node.next_sibling;
-            node.remove();
-            self.keepDetached(node);
+            // Removed from the tree and from the DOM a construction site builds from it
+            // (html.parser_construction: lane parse2).
+            self.removeFromTree(node);
         }
         return true;
     }
@@ -2782,15 +2843,9 @@ pub const TreeBuilder = struct {
         if (self.dom_adapter_finish_content_patching) |finish| {
             finish(patch, self.dom_adapter_context);
         } else {
-            // Steps 4.4-4.5.
-            if (patch.start_node) |start| if (start.parent != null) {
-                start.remove();
-                self.keepDetached(start);
-            };
-            if (patch.end_node) |end| if (end.parent != null) {
-                end.remove();
-                self.keepDetached(end);
-            };
+            // Steps 4.4-4.5, in the tree and in the DOM a construction site builds from it.
+            if (patch.start_node) |start| if (start.parent != null) self.removeFromTree(start);
+            if (patch.end_node) |end| if (end.parent != null) self.removeFromTree(end);
         }
         template.content_patch = null;
         template.allocator.destroy(patch);
@@ -3118,12 +3173,7 @@ pub const TreeBuilder = struct {
         // In-body start tags caption/col/colgroup/frame/head/tbody/td/tfoot/
         // th/thead/tr: parse error, ignore. Other modes handle these before
         // delegating here; in particular a template must not create a head.
-        if (std.StaticStringMap(void).initComptime(.{
-            .{ "caption", {} }, .{ "col", {} },   .{ "colgroup", {} },
-            .{ "frame", {} },   .{ "head", {} },  .{ "tbody", {} },
-            .{ "td", {} },      .{ "tfoot", {} }, .{ "th", {} },
-            .{ "thead", {} },   .{ "tr", {} },
-        }).has(name)) {
+        if (table_parts_and_head.has(tag.id)) {
             self.reportError(.invalid_first_character_of_tag_name);
             return;
         }
@@ -3403,7 +3453,7 @@ pub const TreeBuilder = struct {
             }
             // 3. Insert an HTML element for the token.
             _ = try self.insertHtmlElement(tag);
-        } else if (isSpecialBlockElement(name)) {
+        } else if (special_block_tags.has(tag.id)) {
             try self.closePElementIfInButtonScope();
             _ = try self.insertHtmlElement(tag);
         } else if (tag.is("a")) {
@@ -3434,7 +3484,7 @@ pub const TreeBuilder = struct {
             }
             const element = try self.insertHtmlElement(tag);
             try self.pushOntoActiveFormattingElements(element, tag);
-        } else if (isFormattingElement(name)) {
+        } else if (formatting_tags.has(tag.id)) {
             try self.reconstructActiveFormattingElements();
             const element = try self.insertHtmlElement(tag);
             try self.pushOntoActiveFormattingElements(element, tag);
@@ -3453,7 +3503,7 @@ pub const TreeBuilder = struct {
             try self.reconstructActiveFormattingElements();
             try self.insertVoidHtmlElement(tag);
             self.frameset_ok = false;
-        } else if (isVoidElement(name)) {
+        } else if (void_tags.has(tag.id)) {
             try self.reconstructActiveFormattingElements();
             try self.insertVoidHtmlElement(tag);
         } else if (tag.is("math") or tag.is("svg")) {
@@ -3599,7 +3649,7 @@ pub const TreeBuilder = struct {
             while (self.popCurrentNode()) |popped| {
                 if (popped.namespace == .html and popped.local_name != null and isHeadingName(popped.local_name.?)) break;
             }
-        } else if (isSpecialBlockElement(name) or tag.is("button") or tag.is("select")) {
+        } else if (special_block_tags.has(tag.id) or tag.is("button") or tag.is("select")) {
             // The block end tags: "address" ... "ul", with "button" and
             // "select" (a select start tag no longer leaves "in body").
             if (!self.hasElementInScope(name)) {
@@ -3613,7 +3663,7 @@ pub const TreeBuilder = struct {
                 }
             }
             self.popUntilTagName(name);
-        } else if (isFormattingElement(name)) {
+        } else if (formatting_tags.has(tag.id)) {
             try self.adoptionAgencyAlgorithm(name);
         } else {
             // Any other end tag
@@ -4148,11 +4198,11 @@ pub const TreeBuilder = struct {
                 try self.pending_table_char_tokens.append(char);
             },
             .text_run => |text_run| {
-                // Add all characters from text run to pending tokens
-                // Text runs are ASCII, so each byte is a codepoint
-                for (text_run.data) |byte| {
-                    try self.pending_table_char_tokens.append(@intCast(byte));
-                }
+                // "Append the character token to the pending table character tokens list",
+                // for each of the run's characters: code points, which may be two, three or
+                // four bytes long (a run is valid UTF-8; lane parse2, [ruling parse2-2]).
+                var code_points = std.unicode.Utf8View.initUnchecked(text_run.data).iterator();
+                while (code_points.nextCodepoint()) |cp| try self.pending_table_char_tokens.append(cp);
             },
             else => {
                 // Anything else - process pending characters
@@ -4959,13 +5009,16 @@ pub const TreeBuilder = struct {
     /// frameset", "after frameset", "after after frameset" ignore it - while
     /// inserting whitespace: the run's characters one token each, so the
     /// whitespace after its first character is inserted and the rest ignored.
-    /// (Text runs are ASCII, so each byte is a code point.)
+    /// (A run is UTF-8: each character is a code point of one to four bytes.)
     fn processRunPerCharacter(
         self: *TreeBuilder,
         data: []const u8,
         comptime handler: fn (*TreeBuilder, Token) Allocator.Error!void,
     ) Allocator.Error!void {
-        for (data) |byte| try handler(self, .{ .character = byte });
+        // A run is valid UTF-8 (lane parse2, [ruling parse2-2]): its characters are its
+        // code points, which may be two, three or four bytes long.
+        var code_points = std.unicode.Utf8View.initUnchecked(data).iterator();
+        while (code_points.nextCodepoint()) |cp| try handler(self, .{ .character = cp });
     }
 
     // =========================================================================
@@ -4975,7 +5028,7 @@ pub const TreeBuilder = struct {
     /// Create element for token.
     fn createElementForToken(self: *TreeBuilder, tag: *const TagToken, namespace: Namespace, intended: InsertionLocation) !*TreeNode {
         const name = tag.getTagName();
-        const element = try TreeNode.initElement(self.nodeAllocator(), name, namespace);
+        const element = try TreeNode.initElementWithId(self.nodeAllocator(), name, namespace, tag.id);
         errdefer element.deinit();
         element.creation_location = intended;
         element.had_duplicate_attribute = tag.had_duplicate_attribute;
@@ -5007,7 +5060,7 @@ pub const TreeBuilder = struct {
 
     /// The attributes of `element`, just created from its token, that the
     /// parser's sanitizer configuration does not allow, removed.
-    fn sanitizeAttributes(self: *TreeBuilder, element: *TreeNode, sanitizer: ParserSanitizer) void {
+    fn sanitizeAttributes(_: *TreeBuilder, element: *TreeNode, sanitizer: ParserSanitizer) void {
         const local_name = element.local_name orelse return;
         var index: usize = 0;
         while (index < element.attributes.len) {
@@ -5016,9 +5069,7 @@ pub const TreeBuilder = struct {
                 index += 1;
                 continue;
             }
-            const removed = element.attributes.remove(index) catch break;
-            self.allocator.free(removed.name);
-            self.allocator.free(removed.value);
+            element.removeAttributeAt(index);
         }
     }
 
@@ -5060,6 +5111,8 @@ pub const TreeBuilder = struct {
     /// (HTMLConstructionSite::AttachOrFosterParent), and a foster-parented one
     /// is not bounded (Blink's FosterParent never reaches Attach's check).
     fn boundedLocation(self: *TreeBuilder, pushed: bool) InsertionLocation {
+        // Within the depth bound, the plain place needs no step (past it, the full one).
+        if (self.open_elements.len + @intFromBool(pushed) <= max_dom_tree_depth + 1) if (self.plainLocation()) |plain| return plain;
         const location = self.appropriateLocationIgnoringPatches(null);
         if (self.fostersParentAtCurrentNode()) return self.patchedLocation(location);
         return self.patchedLocation(self.depthBounded(location, self.open_elements.len + @intFromBool(pushed)));
@@ -5126,6 +5179,19 @@ pub const TreeBuilder = struct {
         return .{ .parent = grandparent };
     }
 
+    /// The records-mode adapter's steps (`dom_adapter_records`), each called with
+    /// `dom_adapter_context`.
+    pub const Records = struct {
+        /// "Insert a character" steps 4-5 for a run: the Text node immediately before
+        /// `location` takes `data`, or a new one with it is inserted there.
+        insert_text: *const fn (InsertionLocation, []const u8, ?*anyopaque) void,
+        /// "Insert a comment" step 3 onwards, at `location`.
+        insert_comment: *const fn (InsertionLocation, []const u8, ?*anyopaque) void,
+        /// "Prepare content patching" step 13 for what this tree does not hold: remove every
+        /// node after `start` up to `end` (to the last without one) in the adapter's tree.
+        remove_between: *const fn (*TreeNode, ?*TreeNode, ?*anyopaque) void,
+    };
+
     pub const InsertionLocation = struct {
         parent: *TreeNode,
         before: ?*TreeNode = null,
@@ -5137,7 +5203,20 @@ pub const TreeBuilder = struct {
     /// HTML appropriate place for inserting a node, steps 1–3. The TreeNode
     /// models template contents as children; the DOM adapter resolves step 6.
     fn appropriateLocation(self: *TreeBuilder, override: ?*TreeNode) InsertionLocation {
+        // The common case, with no step to take (lane parse2): inside the current node, after
+        // its last child - no foster parenting, no patching template, no sanitizer redirect.
+        if (override == null) if (self.plainLocation()) |location| return location;
         return self.patchedLocation(self.appropriateLocationIgnoringPatches(override));
+    }
+
+    /// The appropriate place for inserting a node when none of its steps changes it: the
+    /// current node (or the document), when foster parenting is off, the node patches no
+    /// content and no parser sanitizer can redirect it. Null otherwise.
+    fn plainLocation(self: *TreeBuilder) ?InsertionLocation {
+        if (self.foster_parenting or self.parser_sanitizer != null) return null;
+        const target = self.currentNode() orelse self.document;
+        if (target.content_patch != null) return null;
+        return .{ .parent = target };
     }
 
     fn appropriateLocationIgnoringPatches(self: *TreeBuilder, override: ?*TreeNode) InsertionLocation {
@@ -5235,6 +5314,8 @@ pub const TreeBuilder = struct {
         // adjusted insertion location, including foster-parented text.
         const location = self.appropriateLocation(null);
         if (location.parent.node_type == .document) return;
+        // Records mode: steps 4-5 are the adapter's, on its tree.
+        if (self.dom_adapter_records) |records| return records.insert_text(location, data, self.dom_adapter_context);
         const previous = if (location.before) |reference| reference.prev_sibling else location.parent.last_child;
         // Steps 4-5 against the LIVE DOM: the previous sibling is the DOM's,
         // not this tree's. Script between two tokens can have removed the
@@ -5350,12 +5431,17 @@ pub const TreeBuilder = struct {
         // Step 1: a parser sanitizer configuration that does not allow
         // comments drops it - the text on either side then coalesces.
         if (self.parser_sanitizer) |sanitizer| if (!sanitizer.allows_comments(sanitizer.context)) return;
-        const node = try TreeNode.initComment(self.nodeAllocator());
-        try node.appendText(comment.getData());
         // A patching template's comment goes to its insertion target; past
         // the depth bound, a comment goes to its parent's parent (Blink
         // InsertComment attaches it, never pushed: `depthBounded`).
         const location = self.patchedLocation(self.depthBounded(.{ .parent = parent }, self.open_elements.len));
+        // Records mode: the comment is the adapter's alone.
+        if (self.dom_adapter_records) |records| {
+            self.flushPendingText();
+            return records.insert_comment(location, comment.getData(), self.dom_adapter_context);
+        }
+        const node = try TreeNode.initComment(self.nodeAllocator());
+        try node.appendText(comment.getData());
         location.parent.insertBefore(node, location.before);
 
         // Notify DOM adapter of comment creation and parent-child relationship
@@ -5624,7 +5710,10 @@ pub const TreeBuilder = struct {
     /// Copy the complete creation token. Reconstructed elements must retain
     /// attributes even after script changes the original DOM element.
     fn copyFormattingToken(self: *TreeBuilder, tag: *const TagToken) !TagToken {
-        var copy = try copyTagToken(self.allocator, tag);
+        // From the node arena when the parse has one (lane parse2): a copy of an `<a href>`
+        // token was an allocation and a free of its attribute bytes, and the copies live as
+        // long as the builder's other parse data at most.
+        var copy = try copyTagToken(self.nodeAllocator(), tag);
         copy.self_closing = false;
         return copy;
     }
@@ -5997,93 +6086,9 @@ pub const TreeBuilder = struct {
     fn isSpecialElement(self: *TreeBuilder, node: *TreeNode) bool {
         _ = self;
         if (node.namespace != .html) return isForeignScopeBoundary(node);
-        // HTML 13.2.4.2's special category is larger than block/void tags.
-        const special = std.StaticStringMap(void).initComptime(.{
-            .{ "address", {} },
-            .{ "applet", {} },
-            .{ "area", {} },
-            .{ "article", {} },
-            .{ "aside", {} },
-            .{ "base", {} },
-            .{ "basefont", {} },
-            .{ "bgsound", {} },
-            .{ "blockquote", {} },
-            .{ "body", {} },
-            .{ "br", {} },
-            .{ "button", {} },
-            .{ "caption", {} },
-            .{ "center", {} },
-            .{ "col", {} },
-            .{ "colgroup", {} },
-            .{ "dd", {} },
-            .{ "details", {} },
-            .{ "dir", {} },
-            .{ "div", {} },
-            .{ "dl", {} },
-            .{ "dt", {} },
-            .{ "embed", {} },
-            .{ "fieldset", {} },
-            .{ "figcaption", {} },
-            .{ "figure", {} },
-            .{ "footer", {} },
-            .{ "form", {} },
-            .{ "frame", {} },
-            .{ "frameset", {} },
-            .{ "h1", {} },
-            .{ "h2", {} },
-            .{ "h3", {} },
-            .{ "h4", {} },
-            .{ "h5", {} },
-            .{ "h6", {} },
-            .{ "head", {} },
-            .{ "header", {} },
-            .{ "hgroup", {} },
-            .{ "hr", {} },
-            .{ "html", {} },
-            .{ "iframe", {} },
-            .{ "img", {} },
-            .{ "input", {} },
-            .{ "keygen", {} },
-            .{ "li", {} },
-            .{ "link", {} },
-            .{ "listing", {} },
-            .{ "main", {} },
-            .{ "marquee", {} },
-            .{ "menu", {} },
-            .{ "meta", {} },
-            .{ "nav", {} },
-            .{ "noembed", {} },
-            .{ "noframes", {} },
-            .{ "noscript", {} },
-            .{ "object", {} },
-            .{ "ol", {} },
-            .{ "p", {} },
-            .{ "param", {} },
-            .{ "plaintext", {} },
-            .{ "pre", {} },
-            .{ "script", {} },
-            .{ "search", {} },
-            .{ "section", {} },
-            .{ "select", {} },
-            .{ "source", {} },
-            .{ "style", {} },
-            .{ "summary", {} },
-            .{ "table", {} },
-            .{ "tbody", {} },
-            .{ "td", {} },
-            .{ "template", {} },
-            .{ "textarea", {} },
-            .{ "tfoot", {} },
-            .{ "th", {} },
-            .{ "thead", {} },
-            .{ "title", {} },
-            .{ "tr", {} },
-            .{ "track", {} },
-            .{ "ul", {} },
-            .{ "wbr", {} },
-            .{ "xmp", {} },
-        });
-        return special.has(node.local_name orelse "");
+        // HTML 13.2.4.2's special category is larger than block/void tags: one bit test on
+        // the node's element-name id (lane parse2, B5; a name no table has is not special).
+        return special_html_tags.has(node.tag_id);
     }
 
     fn isForeignScopeBoundary(node: *TreeNode) bool {
@@ -6381,9 +6386,26 @@ fn isHtmlWhitespace(char: u21) bool {
 }
 
 /// Check if tag name is a special block element.
-fn isSpecialBlockElement(name: []const u8) bool {
-    return special_block_tags.has(tag_name_intern.tagId(name));
-}
+/// HTML 13.2.4.2's special elements in the HTML namespace (isSpecialElement).
+const special_html_tags = tag_name_intern.TagSet(&.{
+    "address",    "applet",   "area",   "article", "aside",     "base",     "basefont", "bgsound",
+    "blockquote", "body",     "br",     "button",  "caption",   "center",   "col",      "colgroup",
+    "dd",         "details",  "dir",    "div",     "dl",        "dt",       "embed",    "fieldset",
+    "figcaption", "figure",   "footer", "form",    "frame",     "frameset", "h1",       "h2",
+    "h3",         "h4",       "h5",     "h6",      "head",      "header",   "hgroup",   "hr",
+    "html",       "iframe",   "img",    "input",   "keygen",    "li",       "link",     "listing",
+    "main",       "marquee",  "menu",   "meta",    "nav",       "noembed",  "noframes", "noscript",
+    "object",     "ol",       "p",      "param",   "plaintext", "pre",      "script",   "search",
+    "section",    "select",   "source", "style",   "summary",   "table",    "tbody",    "td",
+    "template",   "textarea", "tfoot",  "th",      "thead",     "title",    "tr",       "track",
+    "ul",         "wbr",      "xmp",
+});
+
+/// "In body": the start tags that are a parse error and ignored there - the table parts and
+/// head (the other modes take them before they reach it).
+const table_parts_and_head = tag_name_intern.TagSet(&.{
+    "caption", "col", "colgroup", "frame", "head", "tbody", "td", "tfoot", "th", "thead", "tr",
+});
 
 const special_block_tags = tag_name_intern.TagSet(&.{
     "address", "article", "aside",   "blockquote", "center",     "details", "dialog",
@@ -6418,18 +6440,11 @@ fn isListedName(name: []const u8) bool {
 /// self-closing flag - for a structure that keeps a token past the
 /// tokenizer's next one (the tokenizer lends its token: tokens.Token).
 fn copyTagToken(allocator: Allocator, tag: *const TagToken) !TagToken {
-    var copy = TagToken.init(allocator, tag.is_end_tag);
-    errdefer copy.deinit();
-    copy.self_closing = tag.self_closing;
-    copy.id = tag.id;
-    try copy.tag_name.appendSlice(tag.getTagName());
-    for (tag.attributes.toSlice()) |attribute| {
-        var entry = TokenAttribute.init(allocator);
-        errdefer entry.deinit();
-        try entry.name.appendSlice(attribute.getName());
-        try entry.value.appendSlice(attribute.getValue());
-        try copy.attributes.append(entry);
-    }
+    var copy = try tag.clone(allocator);
+    // A copy keeps no parse-time state of its token's: the "in body" checks read only its
+    // name, flags and attributes.
+    copy.self_closing_acknowledged = false;
+    copy.had_duplicate_attribute = false;
     return copy;
 }
 

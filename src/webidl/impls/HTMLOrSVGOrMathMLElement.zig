@@ -58,10 +58,16 @@ pub fn installHooks() void {
     }
     // Hiding, when browsing-context connected: an HTML element's in the
     // post-connection steps, an SVG or MathML element's in the insertion
-    // steps (`nonceConnectionSteps`).
-    dom.mutation.registerPostConnectionStepsCallback(&nonceConnectionSteps) catch @panic("out of memory installing nonce connection steps");
-    dom.mutation.registerInsertionStepsCallback(&nonceInsertionSteps) catch @panic("out of memory installing nonce insertion steps");
-    dom.cloning_steps.install(&nonceCloningSteps);
+    // steps (`nonceConnectionSteps`). BEFORE the element's own steps: a
+    // script element's own steps prepare and run it - the HTML script's
+    // post-connection steps, the SVG script's insertion steps - and the
+    // script sees its nonce attribute already hidden, as it did when the
+    // global callback lists ran nonce hiding first (crane/cn-nonce-hidden-
+    // during-script.html; lane ins653's round-1 A/B caught these running
+    // after the script's steps).
+    dom.node_steps.registerPostConnection(.{ .run = &nonceConnectionSteps, .filter = .{ .elements = true, .connected = true, .rare_data = true }, .phase = .before_kind });
+    dom.node_steps.registerInsertion(.{ .run = &nonceInsertionSteps, .filter = .{ .elements = true, .connected = true }, .phase = .before_kind });
+    dom.node_steps.registerCloning(.{ .run = &nonceCloningSteps, .filter = .{ .elements = true }, .phase = .after_kind });
     // The parser's html/body attribute merge (dom.nonce_hiding).
     dom.nonce_hiding.install(.{ .hide = &hideMergedNonce, .has_nonce = &hasNonceValue });
 }
@@ -146,17 +152,19 @@ fn nonceAttributeChanged(instance: *runtime.Instance, _: []const u8, _: ?[]const
 /// script-nonces-hidden.html 12/12 (cc74d2669f, 2026-10-06), which needs a
 /// custom element's connectedCallback enqueued before the hiding's
 /// attributeChangedCallback - and only HTML elements are custom elements.
-fn nonceInsertionSteps(node: *dom.NodeBase) void {
-    const instance = nonceCandidate(node) orelse return;
-    if (instance.stateAs(interfaces.HTMLElement.State) != null) return;
+fn nonceInsertionSteps(node: *dom.NodeBase) bool {
+    const instance = nonceCandidate(node) orelse return false;
+    if (instance.stateAs(interfaces.HTMLElement.State) != null) return false;
     hideNonce(instance);
+    return true;
 }
 
 /// The post-connection half of `nonceInsertionSteps`: an HTML element's.
-fn nonceConnectionSteps(node: *dom.NodeBase) void {
-    const instance = nonceCandidate(node) orelse return;
-    if (instance.stateAs(interfaces.HTMLElement.State) == null) return;
+fn nonceConnectionSteps(node: *dom.NodeBase) bool {
+    const instance = nonceCandidate(node) orelse return false;
+    if (instance.stateAs(interfaces.HTMLElement.State) == null) return false;
     hideNonce(instance);
+    return true;
 }
 
 /// A connected element with a nonce slot: every connected element passes
@@ -212,12 +220,17 @@ fn hideNonce(instance: *runtime.Instance) void {
 /// [[CryptographicNonce]]" - an owned copy, not the source buffer. Copying
 /// the attributes may have set the copy's slot from the nonce attribute; a
 /// node with no slot leaves the copy with none.
-fn nonceCloningSteps(node: *runtime.Instance, copy: *runtime.Instance, _: bool) anyerror!void {
+fn nonceCloningSteps(node: *runtime.Instance, copy: *runtime.Instance, _: bool) anyerror!bool {
+    // An element (the step's filter, dom.node_steps). Not filtered on the source's rare data: a
+    // copy whose attributes gave it a slot the source does not have is cleared below.
+    const base = dom.instance_bridge.getNodeBase(node) orelse return false;
+    if (base.node_type != dom.NodeBase.ELEMENT_NODE) return false;
     if (rare_data.getBytes(rare_data.of(node), .nonce)) |value| {
         try set_nonce(copy, runtime.DOMString.initInterned(value));
     } else if (rare_data.getBytes(rare_data.of(copy), .nonce) != null) {
         clearNonce(copy);
-    }
+    } else return false;
+    return true;
 }
 
 /// [[CryptographicNonce]] becomes null; nothing to do for an element with no
