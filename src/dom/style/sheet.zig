@@ -512,10 +512,10 @@ pub const Cover = struct {
     pub const universal: u8 = 1 << 2;
     pub const html: u8 = 1 << 3;
 
-    /// Whether a rule needing `needs` is covered for an element allowing
-    /// `allows`.
-    pub inline fn covers(needs: u8, allows: u8) bool {
-        return needs != 0 and needs & ~allows == 0;
+    /// Whether a rule needing `needs` is covered for an element whose
+    /// facts grant `granted` (`allows`).
+    pub inline fn covers(needs: u8, granted: u8) bool {
+        return needs != 0 and needs & ~granted == 0;
     }
 
     /// What an element of these facts allows.
