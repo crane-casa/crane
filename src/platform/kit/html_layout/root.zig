@@ -106,7 +106,6 @@ pub const DocumentLayout = struct {
     /// The epoch `scroll` was last clamped at (`readFrame`): a read after no
     /// pass clamps nothing again [ruling lazy635-36].
     clamped_epoch: u64 = 0,
-
     /// The layout is current (GitHub #585): set when a pass succeeds, or
     /// when a read found the revision unmoved with nothing reported, and
     /// only if the source reads `pulledInputs`; cleared by every report for
@@ -210,6 +209,7 @@ pub const Layout = struct {
     /// laid out yet: its first read lays it all out.
     pub fn invalidate(self: *Layout, document: LayoutNode, node: LayoutNode, reason: platform.InvalidationReason, child: LayoutNode) void {
         const doc = self.documents.get(document.id) orelse return;
+        doc.clean = false;
         if (doc.reports_overflowed) return;
         if (doc.reports.items.len >= doc.reportLimit()) return self.overflow(doc);
         doc.reports.append(self.allocator, .{ .node = node, .reason = reason, .child = child }) catch self.overflow(doc);
@@ -229,6 +229,10 @@ pub const Layout = struct {
     }
 
     pub fn discard(self: *Layout, document: LayoutNode) void {
+        if (self.last_document == document.id) {
+            self.last_document = 0;
+            self.last_layout = null;
+        }
         const entry = self.documents.fetchSwapRemove(document.id) orelse return;
         entry.value.deinit(self.allocator);
         self.allocator.destroy(entry.value);
@@ -240,17 +244,7 @@ pub const Layout = struct {
     pub fn ensure(self: *Layout, document: LayoutNode) ?*DocumentLayout {
         const src = self.source orelse return null;
         if (document.id == 0) return null;
-        const now = source.revision(src, document);
-        const entry = self.documents.getOrPut(self.allocator, document.id) catch return null;
-        if (!entry.found_existing) {
-            const doc = self.allocator.create(DocumentLayout) catch {
-                _ = self.documents.swapRemove(document.id);
-                return null;
-            };
-            doc.* = .init(self.allocator);
-            entry.value_ptr.* = doc;
-        }
-        const doc = entry.value_ptr.*;
+        const doc = self.layoutOf(document) orelse return null;
         // A pass of this document is running and a read it made asked for
         // the document's layout again (protocol 6.9: a pass nests only
         // inside another document's). Its tree is half made: a Debug build
@@ -262,10 +256,82 @@ pub const Layout = struct {
             if (builtin.mode == .debug) std.debug.panic("html_layout: a layout pass of document {d} re-entered while one is running for it", .{document.id});
             return null;
         }
+        // Current, and the inputs no report moves did not move: the kept
+        // layout, with no revision read (GitHub #585). Those inputs are read
+        // first: reading an iframe's viewport reads its container's box,
+        // and a pass of the parent that read makes clears this one's `clean`.
+        if (doc.clean) clean: {
+            const pulled = pulledInputs(src, document) orelse break :clean;
+            if (!doc.clean or pulled != doc.pulled) break :clean;
+            if (self.check_clean != .off and !self.cleanHolds(doc, src, document)) break :clean;
+            self.clean_reads += 1;
+            return doc;
+        }
+        doc.clean = false;
+        const now = source.revision(src, document);
         if (doc.revision) |was| {
-            if (was.tree == now.tree and was.document == now.document and doc.reports.items.len == 0 and !doc.reports_overflowed) return doc;
+            if (was.tree == now.tree and was.document == now.document and doc.reports.items.len == 0 and !doc.reports_overflowed) {
+                self.markClean(doc, src, document);
+                return doc;
+            }
         }
         return self.pass(doc, src, document, now);
+    }
+
+    /// `document`'s layout, made empty if it has none yet; null when it
+    /// cannot be made. The last one found is taken with no lookup.
+    inline fn layoutOf(self: *Layout, document: LayoutNode) ?*DocumentLayout {
+        if (self.last_layout) |doc| if (self.last_document == document.id) return doc;
+        return self.findLayout(document);
+    }
+
+    noinline fn findLayout(self: *Layout, document: LayoutNode) ?*DocumentLayout {
+        const entry = self.documents.getOrPut(self.allocator, document.id) catch return null;
+        if (!entry.found_existing) {
+            const doc = self.allocator.create(DocumentLayout) catch {
+                _ = self.documents.swapRemove(document.id);
+                return null;
+            };
+            doc.* = .init(self.allocator);
+            entry.value_ptr.* = doc;
+        }
+        self.last_document = document.id;
+        self.last_layout = entry.value_ptr.*;
+        return entry.value_ptr.*;
+    }
+
+    /// The source's `pulledInputs` for `document`, or null when it reads
+    /// none (a layout is then never kept clean: each read compares the
+    /// revision).
+    fn pulledInputs(src: platform.LayoutSource, document: LayoutNode) ?u64 {
+        const read = src.pulledInputs orelse return null;
+        return read(src.context, document);
+    }
+
+    /// `doc` is current as of now: its revision is the source's, and no
+    /// report is pending.
+    fn markClean(self: *Layout, doc: *DocumentLayout, src: platform.LayoutSource, document: LayoutNode) void {
+        _ = self;
+        doc.pulled = pulledInputs(src, document) orelse return;
+        doc.clean = true;
+    }
+
+    /// Debug builds: whether a clean layout's revision is the source's - an
+    /// input that moved with no report and no move of `pulledInputs` would
+    /// leave the layout clean but its revision moved. Names the part
+    /// that moved, then panics (`check_clean` .assert) or counts it and
+    /// lets the read lay out as the revision says (.count).
+    noinline fn cleanHolds(self: *Layout, doc: *DocumentLayout, src: platform.LayoutSource, document: LayoutNode) bool {
+        const was = doc.revision orelse return false;
+        const now = source.revision(src, document);
+        if (now.tree == was.tree and now.document == was.document and doc.reports.items.len == 0 and !doc.reports_overflowed) return true;
+        self.stale_clean_reads += 1;
+        if (self.check_clean == .assert) std.debug.panic("html_layout: document {d} read as clean, but its revision moved ({s}) with no report and no move of its pulled inputs", .{
+            document.id,
+            if (now.tree != was.tree) "tree" else if (now.document != was.document) "document" else "reports",
+        });
+        doc.clean = false;
+        return false;
     }
 
     /// `ensure`'s layout pass of `document`, whose input moved since `doc`
@@ -303,6 +369,11 @@ pub const Layout = struct {
                 // the revision it started from is the one it read (a
                 // generation it moved anyway lays the next read out whole).
                 doc.revision = now;
+                // Kept clean only if its reads moved nothing: otherwise the
+                // next read compares the revision and lays out whole, as
+                // before.
+                const after = source.revision(src, document);
+                self.passed(doc, src, document, after.tree == now.tree and after.document == now.document);
                 return doc;
             } else |err| switch (err) {
                 // What the pass met is the whole document's to lay out.
@@ -314,7 +385,28 @@ pub const Layout = struct {
         layOut(doc, self.allocator, src, document) catch return self.failed(doc);
         if (ranOutOfMemory(src, document)) return self.failed(doc);
         doc.revision = laidOutAt(src, document);
+        self.passed(doc, src, document, true);
         return doc;
+    }
+
+    /// A pass of `doc` succeeded: it is current, and every other document's
+    /// layout compares its revision at its next read - a child navigable's
+    /// viewport is its container's box in this layout (Blink's
+    /// Document::UpdateStyleAndLayout, Gecko's Document::
+    /// FlushPendingNotifications and WebKit's Document::
+    /// updateLayoutIfDimensionsOutOfDate update the parent document first
+    /// for the same reason).
+    /// `current`: the revision `doc` keeps is the source's as of now - a
+    /// generation the pass's own style reads moved is in it.
+    fn passed(self: *Layout, doc: *DocumentLayout, src: platform.LayoutSource, document: LayoutNode, current: bool) void {
+        for (self.documents.values()) |other| {
+            if (other != doc) other.clean = false;
+        }
+        if (!current or doc.revision == null) {
+            doc.clean = false;
+            return;
+        }
+        self.markClean(doc, src, document);
     }
 
     /// Whether a read of `document`'s open pass ran out of memory (protocol
@@ -341,6 +433,7 @@ pub const Layout = struct {
     fn failed(self: *Layout, doc: *DocumentLayout) *DocumentLayout {
         doc.tree.clear(self.allocator);
         doc.revision = null;
+        doc.clean = false;
         return doc;
     }
 

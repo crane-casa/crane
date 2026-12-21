@@ -216,6 +216,7 @@ pub const Source = struct {
             .endPass = endPass,
             .passRanOutOfMemory = passRanOutOfMemory,
             .styleChanged = styleChanged,
+            .pulledInputs = pulledInputs,
         };
     }
 };
@@ -719,19 +720,18 @@ fn quirksMode(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Quirks
 /// invalidation could not narrow), its style tree version (a mutation the
 /// style invalidation left to the whole document: StyleEngine.
 /// styleTreeVersion, the tree version less the changes it handled), its
-/// environment revision, and the viewport. A style change the invalidation
-/// narrowed moves neither: each element it reaches is reported (`changed`).
+/// environment revision, the viewport and the host's emulated media and
+/// screen (`pulledFrom`). A style change the invalidation narrowed moves
+/// neither: each element it reaches is reported (`changed`).
 fn revision(context: ?*anyopaque, id: LayoutNode, out: *platform.LayoutRevision) callconv(.c) void {
     out.* = .{};
     const resolved = sourceOf(context).resolveId(id) orelse return;
     const document = resolved.node;
     out.tree = refcount.treeVersion(document) orelse 0;
     var mix: u64 = 0x6c61796f7574;
-    if (style_hooks.engineOf(document)) |engine| {
-        mix = combine(mix, engine.styleTreeVersionFrom(out.tree));
-        mix = combine(mix, engine.generation);
-        mix = combine(mix, engine.sheets_version);
-        mix = combine(mix, engine.slotVersion());
+    const engine = style_hooks.engineOf(document);
+    if (engine) |e| {
+        mix = combine(mix, e.styleTreeVersionFrom(out.tree));
     } else {
         // No style engine: no change is narrowed.
         mix = combine(mix, out.tree);
@@ -739,19 +739,43 @@ fn revision(context: ?*anyopaque, id: LayoutNode, out: *platform.LayoutRevision)
     const source = sourceOf(context);
     const environment = if (source.browser) |browser| platform.cssEnvironmentRevision(browser, tabOf(document)) else style_hooks.environmentRevision(document);
     mix = combine(mix, environment);
-    // The viewport: innerWidth and innerHeight, what the media values'
-    // width and height are (viewportSize) - read alone, not through the
-    // whole media environment (preferences, the screen), which every read
-    // would pay for. And the host's emulated media, screen and forced
-    // colors theme, as their writers' revision (HostOverrides.
-    // layout_revision; GitHub #696): the style engine pulls those values on
-    // a style read only, so a geometry read with none between kept the
-    // layout from before an emulation change.
+    mix = combine(mix, pulledFrom(document, engine));
+    out.document = mix;
+}
+
+/// The inputs of `document`'s revision that no report names (protocol 6.9
+/// LayoutSource.pulledInputs; GitHub #585), as one number: a renderer that
+/// kept the document's layout current reads this alone while no report
+/// came, where it read the whole revision on every geometry read (about a
+/// sixth of layout.read-1000's instructions).
+fn pulledInputs(context: ?*anyopaque, id: LayoutNode) callconv(.c) u64 {
+    const resolved = sourceOf(context).resolveId(id) orelse return 0;
+    return pulledFrom(resolved.node, style_hooks.engineOf(resolved.node));
+}
+
+/// What may change any box of `document` that no report names: its style
+/// engine's generation, sheets version and slot version (a style sheet, a
+/// media query, a font; an assignment the style invalidation could not
+/// narrow), the viewport - innerWidth and innerHeight, what the media
+/// values' width and height are (viewportSize), read alone, not through the
+/// whole media environment, which every read would pay for - and the host's
+/// emulated media, screen and forced colors theme, as their writers'
+/// revision (HostOverrides.layout_revision; GitHub #696): the style engine
+/// pulls those values on a style read only, so a geometry read with none
+/// between kept the layout from before an emulation change. A style change
+/// the invalidation narrowed moves none of these: each element it reaches
+/// is reported (`changed`).
+fn pulledFrom(document: *runtime.Instance, engine: ?*style_engine.StyleEngine) u64 {
+    var mix: u64 = 0x70756c6c6564;
+    if (engine) |e| {
+        mix = combine(mix, e.generation);
+        mix = combine(mix, e.sheets_version);
+        mix = combine(mix, e.slotVersion());
+    }
     const inputs = windowInputs(document);
     mix = combine(mix, @as(u32, @bitCast(inputs.width)));
     mix = combine(mix, @as(u32, @bitCast(inputs.height)));
-    mix = combine(mix, inputs.host);
-    out.document = mix;
+    return combine(mix, inputs.host);
 }
 
 /// The tab `document`'s realm is of (0: none), as html.platform_state.tabOf.
