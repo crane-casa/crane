@@ -465,13 +465,24 @@ inline fn auditing_now() bool {
 /// One level's declared steps and the interface that declares them.
 const Declared = struct { kind: Kind, steps: *const Steps, name: []const u8 };
 
-/// Every interface whose OWN impl level declares steps (`declaredSteps`), computed once.
-const declared_steps: []const Declared = if (audits) declaredSteps() else &.{};
+/// Process-wide, written once at start-up (hook.zig): every interface whose OWN impl level
+/// declares steps, for the audit (`installDeclared`). Installed by the interfaces' process start
+/// (Document's installHooks), never computed here: listing them names every interface's steps,
+/// and so links every impl into whatever links this file (src/dom's own tests link no engine).
+var declared: hook.Hook([]const Declared) = .init(&.{});
 
-/// Every interface whose OWN impl level declares steps: found through each generated State's
-/// `internal_state` (runtime.FlattenedState), as runtime finds them, so nothing names an impl.
-fn declaredSteps() []const Declared {
-    const interfaces = @import("interfaces");
+/// Install the audit's list of declared steps from the generated interfaces module (a Debug
+/// build's; a release build lists none).
+pub fn installDeclared(comptime Interfaces: type) void {
+    if (!audits) return;
+    declared.install(comptime declaredStepsOf(Interfaces));
+}
+
+/// Every interface of `Interfaces` whose OWN impl level declares steps: found through each
+/// generated State's `internal_state` (runtime.FlattenedState), as runtime finds them, so nothing
+/// names an impl.
+fn declaredStepsOf(comptime Interfaces: type) []const Declared {
+    const interfaces = Interfaces;
     comptime {
         @setEvalBranchQuota(2_000_000);
         var out: []const Declared = &.{};
@@ -510,9 +521,9 @@ fn implementsKind(node: ?*const NodeBase, kind: Kind) bool {
 /// declares that same function is `subject`'s (one step function can serve two kinds, as the
 /// SMIL steps serve the svg element and the animation elements).
 fn dispatchedFor(subject: ?*const NodeBase, comptime field: []const u8, run: anytype) bool {
-    for (declared_steps) |d| {
-        const declared = @field(d.steps.*, field) orelse continue;
-        if (declared == run and implementsKind(subject, d.kind)) return true;
+    for (declared.get()) |d| {
+        const declared_step = @field(d.steps.*, field) orelse continue;
+        if (declared_step == run and implementsKind(subject, d.kind)) return true;
     }
     return false;
 }
@@ -526,7 +537,7 @@ fn auditInsertion(node: *NodeBase, own: ?*const Steps, parent_steps: ?*const Ste
     for (generic) |step| {
         if (!step.filter.accepts(node, connected, false) and step.run(node)) skippedActed("generic insertion", "a generic step");
     }
-    for (declared_steps) |d| {
+    for (declared.get()) |d| {
         if (d.steps.insertion) |run| if (!dispatchedFor(node, "insertion", run) and run(node)) skippedActed("insertion", d.name);
         if (d.steps.child_insertion) |run| if (node.parent_node) |p| if (!dispatchedFor(p, "child_insertion", run) and run(node, p)) skippedActed("child insertion", d.name);
     }
@@ -538,7 +549,7 @@ fn auditRemoving(node: *NodeBase, old_parent: ?*NodeBase, own: ?*const Steps, pa
     for (generic) |step| {
         if (!step.filter.accepts(node, connected, root) and step.run(node, old_parent)) skippedActed("generic removing", "a generic step");
     }
-    for (declared_steps) |d| {
+    for (declared.get()) |d| {
         if (d.steps.removing) |run| if (!dispatchedFor(node, "removing", run) and run(node, old_parent)) skippedActed("removing", d.name);
         if (d.steps.child_removing) |run| if (old_parent) |p| {
             const dispatched = root and dispatchedFor(p, "child_removing", run);
@@ -553,7 +564,7 @@ fn auditChildrenChanged(parent: *NodeBase, change: ChildrenChange, own: ?*const 
     for (generic) |step| {
         if (!step.filter.accepts(parent, connected, false) and step.run(parent, change)) skippedActed("generic children changed", "a generic step");
     }
-    for (declared_steps) |d| {
+    for (declared.get()) |d| {
         if (d.steps.children_changed) |run| if (!dispatchedFor(parent, "children_changed", run) and run(parent, change)) skippedActed("children changed", d.name);
     }
     _ = own;
@@ -563,7 +574,7 @@ fn auditPostConnection(node: *NodeBase, own: ?*const Steps, generic: []const Gen
     for (generic) |step| {
         if (!step.filter.accepts(node, connected, false) and step.run(node)) skippedActed("generic post-connection", "a generic step");
     }
-    for (declared_steps) |d| {
+    for (declared.get()) |d| {
         if (d.steps.post_connection) |run| if (!dispatchedFor(node, "post_connection", run) and run(node)) skippedActed("post-connection", d.name);
     }
     _ = own;
@@ -573,7 +584,7 @@ fn auditMoving(node: *NodeBase, old_parent: ?*NodeBase, own: ?*const Steps, new_
     for (generic) |step| {
         if (!step.filter.accepts(node, connected, root) and step.run(node, old_parent)) skippedActed("generic moving", "a generic step");
     }
-    for (declared_steps) |d| {
+    for (declared.get()) |d| {
         if (d.steps.moving) |run| if (!dispatchedFor(node, "moving", run) and run(node, old_parent)) skippedActed("moving", d.name);
         if (d.steps.child_moving) |run| {
             const dispatched = dispatchedFor(node.parent_node, "child_moving", run) or dispatchedFor(old_parent, "child_moving", run);
@@ -589,7 +600,7 @@ fn auditCloning(node: *runtime.Instance, copy: *runtime.Instance, subtree: bool,
     for (generic) |step| {
         if (!accepts(step.filter, base) and try step.run(node, copy, subtree)) skippedActed("generic cloning", "a generic step");
     }
-    for (declared_steps) |d| {
+    for (declared.get()) |d| {
         if (d.steps.cloning) |run| if (!dispatchedFor(base, "cloning", run) and try run(node, copy, subtree)) skippedActed("cloning", d.name);
     }
     _ = own;

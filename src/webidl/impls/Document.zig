@@ -360,6 +360,9 @@ pub fn installHooks() void {
         }
     };
     @import("dom").node_steps.registerCloning(.{ .run = &DocumentCloning.run, .filter = .{ .node_type = @import("dom").NodeBase.DOCUMENT_NODE }, .phase = .after_kind });
+    // A Debug build's audit of the dispatch by kind lists every interface's declared DOM steps
+    // (dom.node_steps.installDeclared), from the interfaces module only the process start links.
+    @import("dom").node_steps.installDeclared(interfaces);
     // The target element :target matches and "scroll to the fragment" sets.
     @import("dom").target_element.install(.{ .get = &targetElement, .set = &setTargetElement });
     // The elements :hover and :active rest on (user input sets them), and
