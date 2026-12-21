@@ -112,6 +112,27 @@ pub const Tokenizer = struct {
     /// Error context.
     error_context: ?*anyopaque,
 
+    /// The bulk paths (lane parse2, GitHub #651): runs of text and raw text, quoted
+    /// attribute values and whole tags consumed at once instead of one character per state
+    /// step. False: the state machine alone, character by character - the reference that
+    /// tests/html/parse2_tokenizer_bulk_test.zig holds the bulk paths to.
+    fast_paths: bool = true,
+
+    /// How much each bulk path took, under test (lesson testing-a-fast-reject-that-only-
+    /// skips-work-needs-a-test-that-it-engaged.md); nothing is counted outside a test build.
+    fast_counts: FastCounts = .{},
+
+    pub const FastCounts = struct {
+        /// Start and end tags the tag fast path took whole.
+        tags: usize = 0,
+        /// Bytes in data-state text runs.
+        data_run_bytes: usize = 0,
+        /// Attribute value bytes taken in bulk.
+        attribute_value_bytes: usize = 0,
+        /// Bytes in RCDATA, RAWTEXT, script data and PLAINTEXT runs.
+        raw_run_bytes: usize = 0,
+    };
+
     /// Initialize a new tokenizer with static input.
     pub fn init(allocator: Allocator, input: []const u8) Tokenizer {
         return Tokenizer{
@@ -607,6 +628,7 @@ pub const Tokenizer = struct {
         // The current_char has already been consumed, so we need to work backwards
         // to find its start position. We know the input.position is AFTER current_char.
         // For ASCII chars (most common), it's 1 byte back.
+        if (!self.fast_paths) return .{ .data = &.{}, .len = 0 };
         const current_cp = self.current_char.getCodepoint() orelse return .{ .data = &.{}, .len = 0 };
 
         // Determine how many bytes the current character took
@@ -848,6 +870,7 @@ pub const Tokenizer = struct {
     /// that-advances-the-input-must-clear-the-state-the-slow-path-keeps.md):
     /// so does this.
     fn plainNameRun(self: *Tokenizer, comptime kind: enum { tag_name, attribute_name }) []const u8 {
+        if (!self.fast_paths) return &.{};
         const data = self.input.data;
         const start = self.input.position;
         var end = start;
@@ -3143,6 +3166,7 @@ pub const Tokenizer = struct {
     fn batchAppendAttributeValue(self: *Tokenizer, quote: u8) struct { consumed: usize } {
         // Get the raw input data starting at current position
         // Note: We've already consumed current_char, so we're looking at remaining input
+        if (!self.fast_paths) return .{ .consumed = 0 };
         const remaining = self.input.remaining();
         if (remaining == 0) {
             return .{ .consumed = 0 };

@@ -49,6 +49,10 @@ const TagId = tag_name_intern.TagId;
 
 pub const max_depth = 128;
 
+/// The bytes of scratch a caller lends the parser for a small fragment's lists (lane parse2,
+/// GitHub #651 B2). TODO(parse2 B2): sized and used by dom_parser.fastFragment.
+pub const scratch_bytes = 16;
+
 const a_tag = tag_name_intern.knownTagId("a");
 const li_tag = tag_name_intern.knownTagId("li");
 const dt_tag = tag_name_intern.knownTagId("dt");
