@@ -5643,11 +5643,9 @@ pub const TreeBuilder = struct {
 
     /// A copy of `tag` with the tag name `name`: the "image" start tag's
     /// "change the token's tag name to img and reprocess it".
-    fn renamedToken(self: *TreeBuilder, tag: *const TagToken, name: []const u8) !TagToken {
+    fn renamedToken(self: *TreeBuilder, tag: *const TagToken, comptime name: []const u8) !TagToken {
         var copy = try copyTagToken(self.allocator, tag);
-        copy.tag_name.clear();
-        try copy.tag_name.appendSlice(name);
-        copy.id = tag_name_intern.tagId(name);
+        copy.rename(name);
         return copy;
     }
 
