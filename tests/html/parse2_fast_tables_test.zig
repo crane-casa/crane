@@ -118,6 +118,7 @@ test "parse2: the fast fragment parser equals the full parser on 20,000 random t
     var churn = @import("root").poisoning.ChurnAllocator.init("parse2_fast_tables_test: random tables through both parsers");
     const allocator = churn.allocator();
     var taken: usize = 0;
+    var taken_rows: usize = 0;
     {
         var fast_parser = fast.Parser.init(allocator);
         defer fast_parser.deinit();
@@ -162,10 +163,14 @@ test "parse2: the fast fragment parser equals the full parser on 20,000 random t
                 depth -= 1;
                 try input.print(allocator, "</{s}>", .{open[depth]});
             }
-            if (try compare(allocator, &fast_parser, contexts[random.intRangeLessThan(usize, 0, contexts.len)], input.items)) taken += 1;
+            if (try compare(allocator, &fast_parser, contexts[random.intRangeLessThan(usize, 0, contexts.len)], input.items)) {
+                taken += 1;
+                if (std.mem.indexOf(u8, input.items, "<tr>") != null) taken_rows += 1;
+            }
         }
     }
     try churn.deinit();
-    // The fuzzer reaches the fast path often: a well-formed table is most of its inputs.
+    // The fuzzer reaches the fast path often, tables with rows included.
     try testing.expect(taken > 2_000);
+    try testing.expect(taken_rows > 500);
 }

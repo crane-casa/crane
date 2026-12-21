@@ -973,6 +973,11 @@ pub fn appendParserBuilt(node: *NodeBase, parent: *NodeBase) DOMException!void {
 /// object, link, meta, style, script, title, dialog, use, a processing instruction) - and
 /// each children changed step returns for a DocumentFragment parent. A new kind is audited
 /// against both.
+///
+/// The table kinds (lane parse2, [ruling parse2-14]): HTMLTableElement, HTMLTableSectionElement,
+/// HTMLTableRowElement and HTMLTableCellElement register no insertion, removing or
+/// children-changed step; every hook that acts on a disconnected node is keyed on another
+/// kind, and the generic ones test is_connected first.
 pub const fast_parser_audited_kinds = [_][]const u8{
     "address", "article", "aside", "blockquote", "div",     "figcaption", "figure", "footer",
     "header",  "hgroup",  "main",  "nav",        "section", "li",         "dd",     "dt",
@@ -980,7 +985,8 @@ pub const fast_parser_audited_kinds = [_][]const u8{
     "abbr",    "b",       "bdi",   "bdo",        "cite",    "code",       "data",   "dfn",
     "em",      "i",       "kbd",   "mark",       "q",       "s",          "samp",   "small",
     "span",    "strong",  "sub",   "sup",        "time",    "u",          "var",    "ul",
-    "ol",      "dl",      "br",    "wbr",        "hr",
+    "ol",      "dl",      "br",    "wbr",        "hr",      "table",      "tbody",  "thead",
+    "tfoot",   "tr",      "td",    "th",
 };
 
 fn insertWith(
