@@ -22,6 +22,8 @@ const webidl = @import("webidl");
 const js = @import("streams_js.zig");
 const engine = @import("engine");
 const sw = @import("streams_writable.zig");
+/// The queues' first-in, first-out list (lane str652, GitHub #652).
+const streams_queue = @import("streams_queue.zig");
 /// DOM § 3.3's hook: pipeTo adds an abort algorithm to its signal.
 const abort_algorithms = @import("abort_algorithms.zig");
 
@@ -3990,3 +3992,7 @@ const noop_source_vtable = Source.VTable{
         fn f(_: ?*anyopaque, _: std.mem.Allocator) void {}
     }.f,
 };
+
+test {
+    _ = streams_queue;
+}
