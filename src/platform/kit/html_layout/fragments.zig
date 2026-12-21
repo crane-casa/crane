@@ -121,6 +121,14 @@ pub fn metrics(tree: *Tree, frame: Frame, index: Index) platform.BoxMetrics {
     };
 }
 
+/// The node's sizes (protocol 6.9 boxSize; GitHub #585): what `metrics`
+/// answers for offset width and height - the border box's - and its client
+/// box, with nothing else `metrics` reads.
+pub fn sizes(tree: *const Tree, frame: Frame, index: Index) platform.BoxSize {
+    const box = tree.get(index);
+    return .{ .offset = .{ .width = box.width, .height = box.height }, .client = clientBox(tree, frame, index) };
+}
+
 /// The node's client box (CSSOM View 6, `metrics`' client*): the padding
 /// box less scroll bars - none are rendered here; zero for an inline box;
 /// the viewport's for the root in no-quirks mode and the body in quirks

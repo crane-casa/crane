@@ -1721,6 +1721,15 @@ pub const Rect = extern struct {
     height: f64 = 0,
 };
 
+/// What a size read of a box answers (`boxSize`; GitHub #585): its border
+/// box's size, which offsetWidth and offsetHeight read, and its client box
+/// (`BoxMetrics.client`), which clientTop, clientLeft, clientWidth and
+/// clientHeight read - no position, no offsetParent, no scroll extent.
+pub const BoxSize = extern struct {
+    offset: Size,
+    client: Rect,
+};
+
 /// A box's CSSOM View metrics (offset*, client*, scroll*).
 pub const BoxMetrics = extern struct {
     offset: Rect,
@@ -2057,6 +2066,18 @@ pub const LayoutSource = extern struct {
     /// true. A renderer that keeps boxes asks it before reading a reported
     /// node again in full. Optional: a renderer reads in full when null.
     styleChanged: ?*const fn (context: ?*anyopaque, node: LayoutNode) callconv(.c) bool = null,
+    /// The inputs of the document's revision that no report names - the
+    /// style engine's generation, its style sheets' and slots' versions, the
+    /// viewport's size, the host's emulated media and screen - as one
+    /// number, cheaper to read than the revision (GitHub #585). A renderer
+    /// that keeps a document's layout current between reads (no report
+    /// since its last layout or revision compare) answers a read from it
+    /// while this number is unmoved, with no revision read: every other
+    /// input reaches it as a report (`invalidateLayout`), or, the CSS
+    /// environment, from its own platform. Its move also moves the
+    /// revision's `document` part. Optional: a renderer compares the
+    /// revision at every read when null.
+    pulledInputs: ?*const fn (context: ?*anyopaque, document: LayoutNode) callconv(.c) u64 = null,
 };
 
 /// A document's layout input revision, in two parts (LayoutSource.revision;
@@ -2134,6 +2155,11 @@ pub inline fn cssEnvironmentVariable(browser: *BrowserPlatform, tab: TabId, vari
 /// engine compares it on reads and invalidates its cached computed styles.
 /// Immutable headless defaults have revision 0. Allocation-free; no layout
 /// capability required. TabId has the same scope as cssEnvironmentVariable.
+/// A platform whose revision moves must also tell its own layout: a
+/// renderer that keeps a document's layout current compares no revision
+/// while nothing reported a change and `LayoutSource.pulledInputs` is
+/// unmoved (GitHub #585), and the environment is the platform's input,
+/// which neither names.
 pub inline fn cssEnvironmentRevision(browser: *BrowserPlatform, tab: TabId) u64 {
     return impl.cssEnvironmentRevision(browser, tab);
 }
@@ -2175,6 +2201,17 @@ pub const InvalidationReason = enum(u8) {
 pub inline fn layoutBox(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) ?BoxMetrics {
     comptime gate(.layout, "layoutBox");
     return impl.layoutBox(browser, document, node);
+}
+
+/// The node's box's sizes (GitHub #585): `layoutBox`'s offset width and
+/// height and its client rect, the same answer, without what a size read
+/// needs no part of - the box's position, its offsetParent, its scrollable
+/// overflow. Blink's HTMLElement::offsetWidthForBinding reads only
+/// LayoutBoxModelObject::OffsetWidth, WebKit's Element::offsetWidth only
+/// its renderer's offsetWidth(). Null: no layout box.
+pub inline fn boxSize(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) ?BoxSize {
+    comptime gate(.layout, "boxSize");
+    return impl.boxSize(browser, document, node);
 }
 
 /// getClientRects (CSSOM View 6): the border box of each of the node's box
