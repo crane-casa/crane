@@ -71,6 +71,14 @@ const PerObject = struct { blocks: f64, bytes: f64, told: f64 };
 
 fn keptPerObject(page: helpers.Page, comptime maker: []const u8) !PerObject {
     try page.run("globalThis.keep = []; globalThis.make = (n) => { for (let i = 0; i < n; i++) keep.push(" ++ maker ++ "); };");
+    // The realm's wrapper map grows by doubling and never shrinks: made and
+    // collected first, 3,000 objects leave it room for the 1,100 counted,
+    // so a doubling inside the count is not charged to them.
+    try page.run("make(3000); keep.length = 0;");
+    for (0..2) |_| {
+        try page.run("collectNow();");
+        try page.settle();
+    }
     try page.run("make(100)");
     const held_before = try heldNow(page);
     const told_before = try toldNow(page);
@@ -173,6 +181,7 @@ fn observerStillWorksAfterDisconnect() !void {
         \\o1.observe(el, { attributes: true, attributeFilter: ['data-b'] });
         \\el.setAttribute('data-a', '2');
         \\el.setAttribute('data-b', '1');
+        \\for (const r of o1.takeRecords()) seen.push('taken:' + r.attributeName);
         \\o1.disconnect();
         \\o1.observe(parent, { childList: true, subtree: true });
         \\parent.removeChild(child);
@@ -180,7 +189,9 @@ fn observerStillWorksAfterDisconnect() !void {
         \\parent.appendChild(child);
     );
     try page.settle();
-    try expectScript(page, "attributes:data-b,childList:SECTION,childList:SECTION", "seen.join()");
+    // disconnect() empties the record queue (DOM 4.3.1 disconnect step 2), so
+    // the filtered attribute record is taken before it.
+    try expectScript(page, "taken:data-b,childList:SECTION,childList:SECTION", "seen.join()");
     // takeRecords() after disconnect() is empty, and a record queued before
     // it is gone; observing again starts from an empty queue.
     try expectScript(page, "0,1",
