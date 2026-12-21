@@ -2070,17 +2070,16 @@ const ResolutionLists = struct {
     activations: std.ArrayList(Activation) = .empty,
     lineage: std.ArrayList(LineageEntry) = .empty,
 
+    /// Each list emptied with its capacity kept. The lengths set directly:
+    /// clearRetainingCapacity writes undefined over the dropped items,
+    /// which ReleaseSafe fills with 0xAA - a pass over every matched
+    /// declaration of every read ([ruling sel667-9] R3-1, measured).
     fn clear(self: *ResolutionLists) void {
-        self.matched.clearRetainingCapacity();
-        self.candidates.clearRetainingCapacity();
-        self.scope_spans.clearRetainingCapacity();
-        self.activations.clearRetainingCapacity();
-        self.lineage.clearRetainingCapacity();
-    }
-
-    /// Whether an earlier read grew them (a Debug count's question).
-    fn grown(self: *const ResolutionLists) bool {
-        return self.matched.capacity != 0 or self.lineage.capacity != 0;
+        self.matched.items.len = 0;
+        self.candidates.items.len = 0;
+        self.scope_spans.items.len = 0;
+        self.activations.items.len = 0;
+        self.lineage.items.len = 0;
     }
 
     fn deinit(self: *ResolutionLists) void {
@@ -2233,8 +2232,9 @@ const ScopeSpan = struct { start: u32, len: u32 };
 /// A sheet with no owner node (a constructed sheet) takes the tree it applies
 /// to: the one `tree_node` is in.
 fn beginScopes(res: *Resolution, contents: *const Contents, active_sheet: ?*const ActiveSheet, tree_node: *NodeBase) Error!void {
-    res.activations.clearRetainingCapacity();
-    res.scope_spans.clearRetainingCapacity();
+    // The lengths set directly (no ReleaseSafe fill; R3-1).
+    res.activations.items.len = 0;
+    res.scope_spans.items.len = 0;
     try res.scope_spans.appendNTimes(res.allocator, null, contents.scopes.items.len);
     res.implicit_root = null;
     const sheet = active_sheet orelse return;
@@ -2505,32 +2505,35 @@ pub const TreeStyleReader = struct {
         self.lists.deinit();
     }
 
-    /// The lists for a resolution of a read through this reader (R3-1):
-    /// the kept ones, empty and with the capacity earlier reads grew, their
-    /// allocator `allocator` - or null while another resolution has them
-    /// (a read inside a read takes lists of its own and frees them; a
-    /// same-document one is never made: `StyleEngine.enterResolution`). A
-    /// reader serves one walk on one thread: the lists are never another
-    /// Browser's or another thread's. `giveLists` takes them back.
-    fn takeLists(self: *TreeStyleReader, allocator: Allocator) ?ResolutionLists {
-        if (self.lists_out) return null;
+    /// Lend the reader's lists to a resolution of a read through it (R3-1):
+    /// empty, with the capacity earlier reads grew, their allocator
+    /// `allocator` - or false while another resolution has them (a read
+    /// inside a read takes lists of its own and frees them; a same-document
+    /// one is never made: `StyleEngine.enterResolution`). A reader serves
+    /// one walk on one thread: the lists are never another Browser's or
+    /// another thread's. The resolution moves each list in by field and
+    /// back (`takeBackLists`): a list is a few words and a safety lock in
+    /// ReleaseSafe, and copies of the whole struct were measurable.
+    fn lendLists(self: *TreeStyleReader, allocator: Allocator) bool {
+        if (self.lists_out) return false;
         // Lists another allocator grew (a reader that served another
         // document's reads) go back to it.
         if (self.lists.allocator) |kept| if (kept.ptr != allocator.ptr or kept.vtable != allocator.vtable) self.lists.deinit();
-        var lists = self.lists;
-        self.lists = .{};
+        self.lists.allocator = allocator;
         self.lists_out = true;
-        lists.allocator = allocator;
-        return lists;
+        return true;
     }
 
-    /// `takeLists`' lists back, emptied with their capacity kept, for the
-    /// next resolution.
-    fn giveLists(self: *TreeStyleReader, lists: ResolutionLists) void {
+    /// The lent lists back from `res` and `lineage`, emptied with their
+    /// capacity kept, for the next resolution.
+    fn takeBackLists(self: *TreeStyleReader, res: *const Resolution, lineage: *const std.ArrayList(LineageEntry)) void {
         invariant.assert(self.lists_out, @src());
-        var kept = lists;
-        kept.clear();
-        self.lists = kept;
+        self.lists.matched = res.matched;
+        self.lists.candidates = res.candidates;
+        self.lists.scope_spans = res.scope_spans;
+        self.lists.activations = res.activations;
+        self.lists.lineage = lineage.*;
+        self.lists.clear();
         self.lists_out = false;
     }
 
@@ -3077,9 +3080,8 @@ fn readStyle(element: *runtime.Instance, pseudo: ?[]const u8, given_walk: ?*ance
     // GitHub #667 ([ruling sel667-9] R3-1): the read's lists - its
     // reader's kept ones when it has a reader and no other resolution has
     // them, else lists of its own - given back (or freed) when it returns.
-    const kept_lists: ?ResolutionLists = if (reader) |r| r.takeLists(engine.allocator) else null;
-    var lists: ResolutionLists = kept_lists orelse .{ .allocator = engine.allocator };
-    if (builtin.mode == .debug) if (kept_lists) |kept| if (kept.grown()) if (engine.rare) |rare| {
+    const lender: ?*TreeStyleReader = if (reader) |r| (if (r.lendLists(engine.allocator)) r else null) else null;
+    if (builtin.mode == .debug) if (lender) |r| if (r.lists.matched.capacity != 0 or r.lists.lineage.capacity != 0) if (engine.rare) |rare| {
         rare.kept_resolution_lists += 1;
     };
     var res: Resolution = .{
@@ -3093,23 +3095,22 @@ fn readStyle(element: *runtime.Instance, pseudo: ?[]const u8, given_walk: ?*ance
         .page_color_scheme = prepared.page_color_scheme,
         .registered = prepared.registered,
         .has_cache = if (engine.rare) |rare| rare.has_cache.forRead(prepared.dom_version, prepared.key.generation) else null,
-        .matched = lists.matched,
-        .candidates = lists.candidates,
-        .scope_spans = lists.scope_spans,
-        .activations = lists.activations,
     };
     // The flat-tree lineage, the element first - with a reader, up to the
     // nearest ancestor it walked and may start below (`reuse`, its index in
     // the reader's lineage).
-    var lineage = lists.lineage;
-    defer {
-        lists.matched = res.matched;
-        lists.candidates = res.candidates;
-        lists.scope_spans = res.scope_spans;
-        lists.activations = res.activations;
-        lists.lineage = lineage;
-        if (kept_lists != null) reader.?.giveLists(lists) else lists.deinit();
+    var lineage: std.ArrayList(LineageEntry) = .empty;
+    if (lender) |r| {
+        res.matched = r.lists.matched;
+        res.candidates = r.lists.candidates;
+        res.scope_spans = r.lists.scope_spans;
+        res.activations = r.lists.activations;
+        lineage = r.lists.lineage;
     }
+    defer if (lender) |r| r.takeBackLists(&res, &lineage) else {
+        res.deinit();
+        lineage.deinit(engine.allocator);
+    };
     var reuse: ?usize = null;
     var current: *NodeBase = node;
     while (true) {
@@ -3828,7 +3829,9 @@ const Resolved = struct {
 /// CalculateAfterChangeStyle: `state.base_style`); the transitions run
 /// before the animated cascade, so a new transition's value applies at once.
 fn resolveOne(res: *Resolution, element: *runtime.Instance, node: *NodeBase, state: *ElementStyle, pseudo: ?[]const u8, parent: ?*const ComputedStyle, is_root: bool, reads: *selector_matching.StateReads, change: StyleChange) Error!Resolved {
-    res.matched.clearRetainingCapacity();
+    // The length set directly (no ReleaseSafe fill of the last element's
+    // declarations; [ruling sel667-9] R3-1).
+    res.matched.items.len = 0;
     res.own_blocks = false;
     res.parent_non_inherited = false;
     // Debug builds count the easy loop's chains for a test ([ruling
@@ -5726,7 +5729,7 @@ fn generatedIn(res: *Resolution, matcher: *selector_matching.StyleMatcher, node:
     // A sheet with no ::before, ::after or ::marker rule (most author
     // sheets): nothing to collect (lane sel667, GitHub #667).
     if (contents.buckets.generated.filed == 0) return;
-    res.candidates.clearRetainingCapacity();
+    res.candidates.items.len = 0; // no ReleaseSafe fill (R3-1)
     try contents.buckets.generated.collect(keys, quirks, &res.candidates, res.allocator);
     for (res.candidates.items) |index| {
         const rule = &contents.rules.items[index];
@@ -5903,7 +5906,7 @@ fn matchContents(res: *Resolution, matcher: *selector_matching.StyleMatcher, ele
     // [ruling sel667-9] R3-1).
     in_place.len = 0;
     if (pseudo != null or quirks or !contents.candidateLists(keys, in_place)) {
-        res.candidates.clearRetainingCapacity();
+        res.candidates.items.len = 0; // no ReleaseSafe fill (R3-1)
         try contents.collectCandidates(keys, pseudo, quirks, &res.candidates, res.allocator);
         in_place.len = 0;
         _ = in_place.add(res.candidates.items);
