@@ -57,6 +57,9 @@ const Recorder = struct {
     fn onNodeCreated(node: *TreeNode, context: ?*anyopaque) void {
         const self: *Recorder = @ptrCast(@alignCast(context.?));
         if (node.node_type == .element) self.add("created:{s}", .{nameOf(node)});
+        // A text node is made with the text it has then: a whole run of the tokenizer's
+        // (lane parse2: data, script data and UTF-8 text all come in runs), or one character.
+        if (node.node_type == .text) self.add("textmade:{d}", .{node.text_content.toSlice().len});
     }
 
     fn onChildAppended(parent: *TreeNode, child: *TreeNode, context: ?*anyopaque) void {
@@ -175,20 +178,42 @@ test "parsing that stops at the end of the input pops every open element, curren
     try testing.expectEqual(@as(usize, 1), recorder.count("finished:html"));
 }
 
-const e_acute = "\u{e9}"; // two bytes of UTF-8: never batched into a text run
+const e_acute = "\u{e9}"; // two bytes of UTF-8
+
+/// The index of the event that gave the adapter a text node of `len` bytes - made with them,
+/// or changed to them - which must have been heard exactly once.
+fn textReached(recorder: *const Recorder, comptime len: usize) !usize {
+    const made = std.fmt.comptimePrint("textmade:{d}", .{len});
+    const changed = std.fmt.comptimePrint("text:{d}", .{len});
+    try testing.expectEqual(@as(usize, 1), recorder.count(made) + recorder.count(changed));
+    return if (recorder.count(made) == 1) try recorder.indexOf(made) else try recorder.indexOf(changed);
+}
 
 test "the popped element's text reaches the adapter first, once" {
     var recorder: Recorder = .{ .allocator = testing.allocator };
     defer recorder.deinit();
-    // A text node is made with its first character; the rest of its run is
-    // one change notification.
+    // Each element's text is one run (lane parse2: UTF-8 is batched too): its node is made
+    // with all of it, before the pop, and never told of it again.
     try parse(testing.allocator, "<!DOCTYPE html><body><object>" ++ repeat(e_acute, 4) ++ "</object><p>" ++ repeat(e_acute, 2) ++ "</p>", &recorder);
 
-    const text = try recorder.indexOf("text:8");
-    try testing.expect(text < try recorder.indexOf("finished:object"));
-    try testing.expectEqual(@as(usize, 1), recorder.count("text:8"));
-    try testing.expect(try recorder.indexOf("text:4") < try recorder.indexOf("finished:p"));
-    try testing.expectEqual(@as(usize, 1), recorder.count("text:4"));
+    try testing.expect(try textReached(&recorder, 8) < try recorder.indexOf("finished:object"));
+    try testing.expect(try textReached(&recorder, 4) < try recorder.indexOf("finished:p"));
+}
+
+test "text that grows after its node is made reaches the adapter in one change, before the pop" {
+    var recorder: Recorder = .{ .allocator = testing.allocator };
+    defer recorder.deinit();
+    // A character reference mid-text: the node is made with the run before it, then the
+    // reference and the run after it are appended and held, and the pop flushes them as one
+    // change notification of all nine bytes.
+    try parse(testing.allocator, "<!DOCTYPE html><body><object>" ++ repeat(e_acute, 2) ++ "&amp;" ++ repeat(e_acute, 2) ++ "</object>", &recorder);
+
+    const made = try recorder.indexOf("textmade:4");
+    const changed = try recorder.indexOf("text:9");
+    try testing.expect(made < changed);
+    try testing.expect(changed < try recorder.indexOf("finished:object"));
+    try testing.expectEqual(@as(usize, 1), recorder.count("text:9"));
+    try testing.expectEqual(@as(usize, 0), recorder.count("textmade:9"));
 }
 
 test "a script is popped before it runs, and a text mode element after its own steps" {

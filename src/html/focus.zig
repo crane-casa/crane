@@ -327,20 +327,23 @@ pub fn designatedAreaOf(document: *Instance) ?*Instance {
 /// removed subtree; they are answered once, at its root, for the one element
 /// that can match - the designated one, when it is in the subtree - so a
 /// large removal pays one designation read (as pointer_states.removingSteps).
-pub fn removingSteps(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) void {
+pub fn removingSteps(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) bool {
     // The removal's root alone: its descendants still have their parents.
-    if (node.parent_node != null) return;
-    const parent = old_parent orelse return;
-    const parent_instance: *Instance = @ptrCast(@alignCast(dom.instance_bridge.getInstance(parent) orelse return));
+    if (node.parent_node != null) return false;
+    // Removed from a connected tree (the step's filter, dom.node_steps).
+    const parent = old_parent orelse return false;
+    if (!parent.is_connected and parent.node_type != dom.NodeBase.DOCUMENT_NODE) return false;
+    const parent_instance: *Instance = @ptrCast(@alignCast(dom.instance_bridge.getInstance(parent) orelse return false));
     // 1. "Let document be removedNode's node document" - the old parent's.
-    const document = nodeDocument(parent_instance) orelse return;
+    const document = nodeDocument(parent_instance) orelse return false;
     // 2.
-    const designation = dom.focused_area.get(document) orelse return;
-    if (!designation.isLive()) return;
-    const designated = dom.instance_bridge.getNodeBase(designation.element) orelse return;
-    if (!dom.pointer_states.isShadowIncludingInclusiveDescendant(designated, node)) return;
+    const designation = dom.focused_area.get(document) orelse return false;
+    if (!designation.isLive()) return false;
+    const designated = dom.instance_bridge.getNodeBase(designation.element) orelse return false;
+    if (!dom.pointer_states.isShadowIncludingInclusiveDescendant(designated, node)) return false;
     dom.focused_area.set(document, null);
     if (windowOf(document)) |window| dom.navigation_api.setFocusChanged(window, false);
+    return true;
 }
 
 /// Apply rendering-time focus fixup and return the document's focused area.

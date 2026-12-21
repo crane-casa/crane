@@ -27,6 +27,16 @@ pub const ImplError = error{
 /// its deinit, or its Browser's final sweep for an orphan no deinit reached,
 /// which once left a block of the arena behind (GH #411).
 pub const InternalState = struct {
+    /// The selectedcontent element's insertion, removing, moving and
+    /// post-connection steps, dispatched by kind (dom.node_steps; GitHub
+    /// #653/#676).
+    pub const node_steps: dom.node_steps.Steps = .{
+        .insertion = &insertionSteps,
+        .removing = &removingSteps,
+        .moving = &movingSteps,
+        .post_connection = &postConnectionSteps,
+    };
+
     disabled: bool = false,
     cached_select: ?WeakNode = null,
 
@@ -83,10 +93,6 @@ fn recalculate(content: *runtime.Instance) ?*runtime.Instance {
 
 pub fn installHooks() void {
     dom.selected_content.install(&isDisabled);
-    dom.mutation.registerInsertionStepsCallback(&insertionSteps) catch {};
-    dom.mutation.registerRemovingStepsCallback(&removingSteps) catch {};
-    dom.mutation.registerMovingStepsCallback(&movingSteps) catch {};
-    dom.mutation.registerPostConnectionStepsCallback(&postConnectionSteps) catch {};
 }
 
 fn instanceOf(node: *dom.NodeBase) ?*runtime.Instance {
@@ -107,8 +113,8 @@ fn leftSelect(old: ?*runtime.Instance, new: ?*runtime.Instance) void {
 }
 
 /// HTML selectedcontent insertion steps, given selectedcontent.
-fn insertionSteps(node: *dom.NodeBase) void {
-    const content = instanceOf(node) orelse return;
+fn insertionSteps(node: *dom.NodeBase) bool {
+    const content = instanceOf(node) orelse return false;
     const old = cachedSelect(content);
     // 1. Let select be the result of recalculate a selectedcontent
     // element's disabledness given selectedcontent.
@@ -116,28 +122,30 @@ fn insertionSteps(node: *dom.NodeBase) void {
     leftSelect(old, select);
     selected_content.inserted(content);
     // 2. If selectedcontent is not connected, then return.
-    if (!isConnected(node)) return;
+    if (!isConnected(node)) return true;
     // 3. If selectedcontent's disabled is true, select is null, or select
     // has the multiple attribute, then return.
-    if (isDisabled(content)) return;
-    const owner = select orelse return;
-    if (associated.hasAttribute(owner, "multiple")) return;
+    if (isDisabled(content)) return true;
+    const owner = select orelse return true;
+    if (associated.hasAttribute(owner, "multiple")) return true;
     // 4. Queue an update of a select's descendant selectedcontent elements
     // given select.
     selected_content.queueUpdate(owner.ctx.allocator, owner) catch {};
+    return true;
 }
 
 /// HTML selectedcontent removing steps: recalculate a selectedcontent
 /// element's disabledness given removedNode.
-fn removingSteps(node: *dom.NodeBase, _: ?*dom.NodeBase) void {
-    const content = instanceOf(node) orelse return;
+fn removingSteps(node: *dom.NodeBase, _: ?*dom.NodeBase) bool {
+    const content = instanceOf(node) orelse return false;
     const old = cachedSelect(content);
     leftSelect(old, recalculate(content));
+    return true;
 }
 
 /// HTML selectedcontent moving steps, given movedNode.
-fn movingSteps(node: *dom.NodeBase, _: ?*dom.NodeBase) void {
-    const content = instanceOf(node) orelse return;
+fn movingSteps(node: *dom.NodeBase, _: ?*dom.NodeBase) bool {
+    const content = instanceOf(node) orelse return false;
     // 1. Let oldSelect be movedNode's cached select.
     const old_select = cachedSelect(content);
     // 2. Let wasDisabled be movedNode's disabled.
@@ -149,27 +157,29 @@ fn movingSteps(node: *dom.NodeBase, _: ?*dom.NodeBase) void {
     selected_content.inserted(content);
     // 4. If movedNode's disabled is true, select is null, or select has the
     // multiple attribute, then return.
-    if (isDisabled(content)) return;
-    const owner = select orelse return;
-    if (associated.hasAttribute(owner, "multiple")) return;
+    if (isDisabled(content)) return true;
+    const owner = select orelse return true;
+    if (associated.hasAttribute(owner, "multiple")) return true;
     // 5. If wasDisabled is false and select is oldSelect, then return:
     // moving an ancestor of select does not change what movedNode reflects.
-    if (!was_disabled and old_select == owner) return;
+    if (!was_disabled and old_select == owner) return true;
     // 6. Queue an update of a select's descendant selectedcontent elements
     // given select.
     selected_content.queueUpdate(owner.ctx.allocator, owner) catch {};
+    return true;
 }
 
 /// HTML selectedcontent post-connection steps, given selectedcontent.
-fn postConnectionSteps(node: *dom.NodeBase) void {
-    const content = instanceOf(node) orelse return;
+fn postConnectionSteps(node: *dom.NodeBase) bool {
+    const content = instanceOf(node) orelse return false;
     // 1. Let select be selectedcontent's cached select.
     // 2. If select is null or select's pending selectedcontent update is
     // false, then return.
-    const select = cachedSelect(content) orelse return;
-    if (!dom.form_controls.selectedcontentPending(select)) return;
+    const select = cachedSelect(content) orelse return false;
+    if (!dom.form_controls.selectedcontentPending(select)) return false;
     // 3. Update a select's descendant selectedcontent elements given select.
     selected_content.updateAll(select) catch {};
+    return true;
 }
 
 /// Constructor implementation

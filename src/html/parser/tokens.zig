@@ -232,67 +232,33 @@ pub const SmallString = struct {
 /// "Start and end tag tokens have a tag name, a self-closing flag, and a list
 /// of attributes, each of which has a name and a value."
 ///
-/// Uses SmallString for name and value to avoid heap allocation for common
-/// short attribute names (id, class, href, etc.) and values.
+/// Its name and value are spans of the token's one byte buffer (TagToken.bytes; lane parse2,
+/// GitHub #651): an attribute is four offsets and the two slices they make, kept current by
+/// the token - no per-attribute strings to make, copy into the list and free (they were
+/// about 1.4 M of the tokenizer's 13.4 M on a 300 KB innerHTML). The slices are valid while
+/// the token is: until the tokenizer starts its next tag (tokens.Token), or for a copy
+/// (TagToken.clone) until it is deinit'ed.
 pub const Attribute = struct {
-    /// Attribute name (uses SmallString - 31 bytes inline).
-    name: SmallString,
-
-    /// Attribute value (uses SmallString - 31 bytes inline).
-    value: SmallString,
-
-    /// Initialize a new attribute.
-    pub fn init(allocator: Allocator) Attribute {
-        return Attribute{
-            .name = SmallString.init(allocator),
-            .value = SmallString.init(allocator),
-        };
-    }
-
-    /// Free all resources.
-    pub fn deinit(self: *Attribute) void {
-        self.name.deinit();
-        self.value.deinit();
-    }
+    name: []const u8 = "",
+    value: []const u8 = "",
+    name_start: u32 = 0,
+    name_end: u32 = 0,
+    value_start: u32 = 0,
+    value_end: u32 = 0,
 
     /// Get the name as a string slice.
     pub fn getName(self: *const Attribute) []const u8 {
-        return self.name.toSlice();
+        return self.name;
     }
 
     /// Get the value as a string slice.
     pub fn getValue(self: *const Attribute) []const u8 {
-        return self.value.toSlice();
+        return self.value;
     }
 
-    /// Append a character to the name.
-    pub fn appendToName(self: *Attribute, char: u8) !void {
-        try self.name.append(char);
-    }
-
-    /// Append a Unicode codepoint to the name (UTF-8 encoded).
-    pub fn appendCodepointToName(self: *Attribute, codepoint: u21) !void {
-        var buf: [4]u8 = undefined;
-        const length = std.unicode.utf8Encode(codepoint, &buf) catch {
-            try self.name.appendSlice(&[_]u8{ 0xEF, 0xBF, 0xBD });
-            return;
-        };
-        try self.name.appendSlice(buf[0..length]);
-    }
-
-    /// Append a character to the value.
-    pub fn appendToValue(self: *Attribute, char: u8) !void {
-        try self.value.append(char);
-    }
-
-    /// Append a Unicode codepoint to the value (UTF-8 encoded).
-    pub fn appendCodepointToValue(self: *Attribute, codepoint: u21) !void {
-        var buf: [4]u8 = undefined;
-        const length = std.unicode.utf8Encode(codepoint, &buf) catch {
-            try self.value.appendSlice(&[_]u8{ 0xEF, 0xBF, 0xBD });
-            return;
-        };
-        try self.value.appendSlice(buf[0..length]);
+    fn fix(self: *Attribute, bytes: []const u8) void {
+        self.name = bytes[self.name_start..self.name_end];
+        self.value = bytes[self.value_start..self.value_end];
     }
 };
 
@@ -482,20 +448,23 @@ pub const TagToken = struct {
     /// be unset (its other state is that it be set)"
     self_closing: bool,
 
-    /// List of attributes.
+    /// List of attributes, in token order: spans of `bytes` (Attribute).
     /// HTML Standard §13.2.5:
     /// "When a start or end tag token is created... its attributes list must be empty."
-    /// Note: infra.List already uses 4-element inline storage, avoiding heap
-    /// allocation for elements with ≤4 attributes (covers most HTML elements).
     attributes: infra.List(Attribute),
 
-    /// Hash set for O(1) duplicate attribute detection.
-    /// Only allocated when there are many attributes (>4).
-    /// For small attribute counts, linear scan is faster due to lower overhead.
-    attribute_names: ?std.StringHashMapUnmanaged(void),
+    /// The attributes' names and values, back to back: the current attribute's are always
+    /// the last bytes, so dropping it (a duplicate, an empty name) is a truncation. Reused
+    /// from one tag to the next.
+    bytes: std.ArrayListUnmanaged(u8) = .empty,
 
-    /// Current attribute being built.
-    current_attribute: ?Attribute,
+    /// The attribute being built (its name, then its value, at the end of `bytes`), not yet
+    /// in `attributes`.
+    current: ?Attribute = null,
+
+    /// The hashes of the attribute names, for the duplicate check once a token has more
+    /// attributes than a scan is cheap for (`hash_set_from`); empty below that.
+    name_hashes: std.AutoHashMapUnmanaged(u64, void) = .empty,
 
     /// Self-closing acknowledged flag.
     /// Used to detect non-void elements with self-closing tags.
@@ -516,6 +485,11 @@ pub const TagToken = struct {
     /// Allocator for memory management.
     allocator: Allocator,
 
+    /// Past this many attributes the duplicate check hashes names instead of scanning them
+    /// all (Blink's kMinimumNumAttributesToDedupWithHash is 10; a scan of a few names is
+    /// cheaper than a hash).
+    const hash_set_from = 16;
+
     /// Whether the tag name is `name` (comptime: a name the tables know).
     pub fn is(self: *const TagToken, comptime name: []const u8) bool {
         if (self.id != tag_name_intern.unknown_tag) return self.id == comptime tag_name_intern.knownTagId(name);
@@ -529,8 +503,6 @@ pub const TagToken = struct {
             .is_end_tag = is_end_tag,
             .self_closing = false,
             .attributes = infra.List(Attribute).init(allocator),
-            .attribute_names = null,
-            .current_attribute = null,
             .self_closing_acknowledged = false,
             .had_duplicate_attribute = false,
             .allocator = allocator,
@@ -540,22 +512,9 @@ pub const TagToken = struct {
     /// Free all resources.
     pub fn deinit(self: *TagToken) void {
         self.tag_name.deinit();
-        const slice = self.attributes.toSliceMut();
-        for (slice) |*attr| {
-            attr.deinit();
-        }
         self.attributes.deinit();
-        if (self.attribute_names) |*names| {
-            // The keys are copies this token made - see rememberAttributeName.
-            var keys = names.keyIterator();
-            while (keys.next()) |key| {
-                self.allocator.free(key.*);
-            }
-            names.deinit(self.allocator);
-        }
-        if (self.current_attribute) |*attr| {
-            attr.deinit();
-        }
+        self.bytes.deinit(self.allocator);
+        self.name_hashes.deinit(self.allocator);
     }
 
     /// Make this a new, empty start or end tag token (HTML 13.2.5: "Create a
@@ -566,21 +525,34 @@ pub const TagToken = struct {
     /// token is copied between the tokenizer and the tree builder.
     pub fn reset(self: *TagToken, is_end_tag: bool) void {
         self.tag_name.clear();
-        for (self.attributes.toSliceMut()) |*attr| attr.deinit();
         self.attributes.clear();
-        if (self.attribute_names) |*names| {
-            var keys = names.keyIterator();
-            while (keys.next()) |key| self.allocator.free(key.*);
-            names.deinit(self.allocator);
-            self.attribute_names = null;
-        }
-        if (self.current_attribute) |*attr| attr.deinit();
-        self.current_attribute = null;
+        self.bytes.clearRetainingCapacity();
+        self.current = null;
+        if (self.name_hashes.count() != 0) self.name_hashes.clearRetainingCapacity();
         self.is_end_tag = is_end_tag;
         self.self_closing = false;
         self.self_closing_acknowledged = false;
         self.had_duplicate_attribute = false;
         self.id = tag_name_intern.unknown_tag;
+    }
+
+    /// An owned copy of this token - its name, flags and attributes in order - whose
+    /// attributes are spans of its own bytes.
+    pub fn clone(self: *const TagToken, allocator: Allocator) Allocator.Error!TagToken {
+        var copy = TagToken.init(allocator, self.is_end_tag);
+        errdefer copy.deinit();
+        copy.self_closing = self.self_closing;
+        copy.self_closing_acknowledged = self.self_closing_acknowledged;
+        copy.had_duplicate_attribute = self.had_duplicate_attribute;
+        copy.id = self.id;
+        try copy.tag_name.appendSlice(self.getTagName());
+        try copy.bytes.appendSlice(allocator, self.bytes.items);
+        for (self.attributes.toSlice()) |attribute| {
+            var entry = attribute;
+            entry.fix(copy.bytes.items);
+            try copy.attributes.append(entry);
+        }
+        return copy;
     }
 
     /// Get the tag name as a string slice.
@@ -609,139 +581,115 @@ pub const TagToken = struct {
     pub fn startNewAttribute(self: *TagToken) !void {
         // Finish any current attribute first
         try self.finishCurrentAttribute();
-        self.current_attribute = Attribute.init(self.allocator);
+        const at: u32 = @intCast(self.bytes.items.len);
+        self.current = .{ .name_start = at, .name_end = at, .value_start = at, .value_end = at };
+    }
+
+    /// Whether an attribute is being built.
+    pub fn hasCurrentAttribute(self: *const TagToken) bool {
+        return self.current != null;
+    }
+
+    /// `slice` appended to `bytes`, keeping every finished attribute's slices current when
+    /// the buffer moves.
+    fn appendBytes(self: *TagToken, slice: []const u8) !void {
+        const before = self.bytes.items.ptr;
+        try self.bytes.appendSlice(self.allocator, slice);
+        if (self.bytes.items.ptr != before) {
+            for (self.attributes.toSliceMut()) |*attribute| attribute.fix(self.bytes.items);
+        }
     }
 
     /// Finish the current attribute and add it to the list.
     pub fn finishCurrentAttribute(self: *TagToken) !void {
-        if (self.current_attribute) |attr| {
-            // Check for duplicate attributes
-            // HTML Standard §13.2.5:
-            // "If there is already an attribute on the token with the exact same
-            // name, then this is a duplicate-attribute parse error"
-            const name = attr.name.toSlice();
-            if (name.len == 0) {
-                // Discard empty attribute
-                var mutable_attr = attr;
-                mutable_attr.deinit();
-                self.current_attribute = null;
-                return;
-            }
-
-            // Use hash set for O(1) duplicate detection when many attributes
-            // For small counts (≤4), linear scan is faster due to lower overhead
-            const attr_count = self.attributes.len;
-            var is_duplicate = false;
-
-            if (attr_count > 4) {
-                // Use hash set for larger attribute counts.
-                //
-                // The keys are OWNED copies, not slices into an Attribute. A
-                // `SmallString` keeps up to 31 bytes INLINE, so `toSlice()`
-                // returns a pointer into the struct it was called on - and
-                // every Attribute reachable here is a temporary: `attr` above
-                // is the `if (self.current_attribute) |attr|` payload copy,
-                // and a `for (slice) |existing|` binding is a stack slot the
-                // next iteration reuses. Seeding the set from those handed it
-                // N keys all aliasing ONE address, so the next rehash found
-                // them all equal and `grow`'s `putAssumeCapacityNoClobber`
-                // asserted - `panic: reached unreachable code`, taking the
-                // process with it on any tag with seven or more attributes.
-                // `infra.List.append` reallocates, so a pointer into
-                // `self.attributes` is no more stable. Duping is the only
-                // answer that survives both.
-                if (self.attribute_names == null) {
-                    // Initialize hash set and populate with existing attributes
-                    self.attribute_names = std.StringHashMapUnmanaged(void){};
-                    const slice = self.attributes.toSlice();
-                    for (slice) |*existing| {
-                        try self.rememberAttributeName(existing.name.toSlice());
-                    }
-                }
-
-                // Check hash set for duplicate
-                if (self.attribute_names.?.contains(name)) {
-                    is_duplicate = true;
-                } else {
-                    // Add to hash set
-                    try self.rememberAttributeName(name);
-                }
-            } else {
-                // Linear scan for small attribute counts
-                const slice = self.attributes.toSlice();
-                for (slice) |existing| {
-                    if (std.mem.eql(u8, existing.name.toSlice(), name)) {
-                        is_duplicate = true;
-                        break;
-                    }
-                }
-            }
-
-            if (!is_duplicate) {
-                try self.attributes.append(attr);
-            } else {
-                // Discard duplicate attribute ("the new attribute must be
-                // removed from the token"), and remember the parse error.
-                self.had_duplicate_attribute = true;
-                var mutable_attr = attr;
-                mutable_attr.deinit();
-            }
-            self.current_attribute = null;
+        var attr = self.current orelse return;
+        self.current = null;
+        attr.fix(self.bytes.items);
+        // "When the user agent leaves the attribute name state (and before emitting the tag
+        // token, if appropriate), the complete attribute's name must be compared to the other
+        // attributes on the same token; if there is already an attribute on the token with the
+        // exact same name, then this is a duplicate-attribute parse error and the new
+        // attribute must be removed from the token." An attribute with no name is dropped too.
+        if (attr.name.len == 0 or try self.isDuplicate(attr.name)) {
+            if (attr.name.len != 0) self.had_duplicate_attribute = true;
+            // Its bytes are the buffer's last: gone with a truncation.
+            self.bytes.shrinkRetainingCapacity(attr.name_start);
+            return;
         }
+        try self.attributes.append(attr);
     }
 
-    /// Record `name` in the duplicate-detection set, taking a copy of it.
-    ///
-    /// The copy is what makes the key outlive the Attribute it came from; see
-    /// the note in `finishCurrentAttribute`. `deinit` frees every key.
-    fn rememberAttributeName(self: *TagToken, name: []const u8) !void {
-        const gop = try self.attribute_names.?.getOrPut(self.allocator, name);
-        if (gop.found_existing) return;
-
-        // getOrPut stored the BORROWED slice as the key. Replace it with a copy
-        // before anything can observe it, and take the entry back out if the
-        // copy fails - leaving the borrowed key in place would reintroduce the
-        // dangling key this function exists to prevent.
-        gop.key_ptr.* = self.allocator.dupe(u8, name) catch |err| {
-            _ = self.attribute_names.?.remove(name);
-            return err;
-        };
+    /// Whether `name` is the name of an attribute already on the token; records it for the
+    /// hashed check when it is not and the token is past `hash_set_from` attributes.
+    fn isDuplicate(self: *TagToken, name: []const u8) !bool {
+        const existing = self.attributes.toSlice();
+        if (existing.len < hash_set_from) {
+            for (existing) |attribute| {
+                if (std.mem.eql(u8, attribute.name, name)) return true;
+            }
+            if (existing.len + 1 == hash_set_from) {
+                // The next check hashes: seed the set with every name so far and this one.
+                for (existing) |attribute| try self.name_hashes.put(self.allocator, std.hash.Wyhash.hash(0, attribute.name), {});
+                try self.name_hashes.put(self.allocator, std.hash.Wyhash.hash(0, name), {});
+            }
+            return false;
+        }
+        const hash = std.hash.Wyhash.hash(0, name);
+        if (self.name_hashes.contains(hash)) {
+            // A hash seen before: confirm by name (two names can share a hash).
+            for (existing) |attribute| {
+                if (std.mem.eql(u8, attribute.name, name)) return true;
+            }
+            return false;
+        }
+        try self.name_hashes.put(self.allocator, hash, {});
+        return false;
     }
 
     /// Append a character to the current attribute's name.
     pub fn appendToAttributeName(self: *TagToken, char: u8) !void {
-        if (self.current_attribute) |*attr| {
-            try attr.appendToName(char);
-        }
+        return self.appendSliceToAttributeName(&.{char});
+    }
+
+    /// Append bytes to the current attribute's name (its value is still empty).
+    pub fn appendSliceToAttributeName(self: *TagToken, slice: []const u8) !void {
+        if (self.current == null) return;
+        try self.appendBytes(slice);
+        const end: u32 = @intCast(self.bytes.items.len);
+        const current = &self.current.?;
+        current.name_end = end;
+        current.value_start = end;
+        current.value_end = end;
     }
 
     /// Append a Unicode codepoint to the current attribute's name (UTF-8 encoded).
     pub fn appendCodepointToAttributeName(self: *TagToken, codepoint: u21) !void {
-        if (self.current_attribute) |*attr| {
-            try attr.appendCodepointToName(codepoint);
-        }
+        var buf: [4]u8 = undefined;
+        const length = std.unicode.utf8Encode(codepoint, &buf) catch {
+            return self.appendSliceToAttributeName(&[_]u8{ 0xEF, 0xBF, 0xBD });
+        };
+        try self.appendSliceToAttributeName(buf[0..length]);
     }
 
     /// Append a character to the current attribute's value.
     pub fn appendToAttributeValue(self: *TagToken, char: u8) !void {
-        if (self.current_attribute) |*attr| {
-            try attr.appendToValue(char);
-        }
+        return self.appendSliceToAttributeValue(&.{char});
     }
 
     /// Append a Unicode codepoint to the current attribute's value (UTF-8 encoded).
     pub fn appendCodepointToAttributeValue(self: *TagToken, codepoint: u21) !void {
-        if (self.current_attribute) |*attr| {
-            try attr.appendCodepointToValue(codepoint);
-        }
+        var buf: [4]u8 = undefined;
+        const length = std.unicode.utf8Encode(codepoint, &buf) catch {
+            return self.appendSliceToAttributeValue(&[_]u8{ 0xEF, 0xBF, 0xBD });
+        };
+        try self.appendSliceToAttributeValue(buf[0..length]);
     }
 
     /// Append a slice of bytes to the current attribute's value (batch append).
-    /// More efficient than appending characters one at a time.
     pub fn appendSliceToAttributeValue(self: *TagToken, slice: []const u8) !void {
-        if (self.current_attribute) |*attr| {
-            try attr.value.appendSlice(slice);
-        }
+        if (self.current == null) return;
+        try self.appendBytes(slice);
+        self.current.?.value_end = @intCast(self.bytes.items.len);
     }
 
     /// Get an attribute by name.

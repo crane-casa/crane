@@ -20,13 +20,14 @@ pub const ImplError = error{
 /// Implementations can replace this with a real struct containing:
 /// - Private data not exposed via WebIDL attributes
 /// - Cached computations, buffers, etc.
-pub const InternalState = struct {};
+pub const InternalState = struct {
+    /// The base element's insertion, removing and moving steps, dispatched by
+    /// kind (dom.node_steps; GitHub #653/#676).
+    pub const node_steps: dom.node_steps.Steps = .{ .insertion = &inserted, .removing = &removed, .moving = &moved };
+};
 
 /// Installed at process start through this type's generated interface.
 pub fn installHooks() void {
-    dom.mutation.registerInsertionStepsCallback(inserted) catch @panic("base insertion hook allocation");
-    dom.mutation.registerRemovingStepsCallback(removed) catch @panic("base removing hook allocation");
-    dom.mutation.registerMovingStepsCallback(moved) catch @panic("base moving hook allocation");
     dom.attribute_change_steps.install("base", attributeChanged);
 }
 
@@ -44,21 +45,23 @@ fn documentRoot(node: *dom.NodeBase) ?*runtime.Instance {
     return dom.instance_bridge.getInstanceTyped(runtime.Instance, root);
 }
 
-fn inserted(node: *dom.NodeBase) void {
-    _ = baseInstance(node) orelse return;
-    refreshBaseURL(documentRoot(node) orelse return);
+fn inserted(node: *dom.NodeBase) bool {
+    _ = baseInstance(node) orelse return false;
+    refreshBaseURL(documentRoot(node) orelse return false);
+    return true;
 }
 
-fn removed(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) void {
-    _ = baseInstance(node) orelse return;
+fn removed(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) bool {
+    _ = baseInstance(node) orelse return false;
     // A removed host's shadow descendants receive that host's old parent
     // too. They remain rooted in a ShadowRoot and never supplied a base.
     var root = node;
     while (root.parent_node) |parent| root = parent;
-    if (root.node_type == 11) return;
+    if (root.node_type == 11) return false;
     // DOM removing steps run after unlinking; descendants receive the removed
     // subtree's original parent, which still identifies the old document.
-    refreshBaseURL(documentRoot(old_parent orelse return) orelse return);
+    refreshBaseURL(documentRoot(old_parent orelse return false) orelse return false);
+    return true;
 }
 
 /// DOM moving steps: a move can change which base element is the first one
@@ -68,9 +71,10 @@ fn removed(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) void {
 /// (Document::ProcessBaseElement) - the atomic move keeps them - and Gecko's
 /// runs HTMLSharedElement::BindToTree/UnbindFromTree
 /// (SetBaseURIUsingFirstBaseWithHref).
-fn moved(node: *dom.NodeBase, _: ?*dom.NodeBase) void {
-    _ = baseInstance(node) orelse return;
-    refreshBaseURL(documentRoot(node) orelse return);
+fn moved(node: *dom.NodeBase, _: ?*dom.NodeBase) bool {
+    _ = baseInstance(node) orelse return false;
+    refreshBaseURL(documentRoot(node) orelse return false);
+    return true;
 }
 
 fn attributeChanged(instance: *runtime.Instance, name: []const u8, _: ?[]const u8, _: ?[]const u8, namespace: ?[]const u8) void {

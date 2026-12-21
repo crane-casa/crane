@@ -43,6 +43,10 @@ pub const ImplError = error{
 /// Browser's final sweep for an orphan no deinit reached, which once left a
 /// block of the arena behind (GH #411).
 pub const InternalState = struct {
+    /// The details element's insertion steps, dispatched by kind
+    /// (dom.node_steps; GitHub #653/#676).
+    pub const node_steps: dom_module.node_steps.Steps = .{ .insertion = &insertionStepsCallback };
+
     allocator: std.mem.Allocator,
 
     pub const embedded_in_state = true;
@@ -60,9 +64,6 @@ pub fn installHooks() void {
     @import("html").details.installHooks();
     dom_module.attribute_change_steps.install("details", &attributeChangeSteps);
     dom_module.activation.install(.{ .has = &hasSummaryActivation, .run = &runSummaryActivation });
-    dom_module.mutation.registerInsertionStepsCallback(&insertionStepsCallback) catch |err| {
-        log.warn("details insertion steps not registered: {}", .{err});
-    };
 }
 
 /// HTML 4.11.2: every HTML summary has activation behavior. The behavior
@@ -198,16 +199,17 @@ fn attributeChangeSteps(
 /// The details element's HTML element insertion steps, given insertedNode:
 /// ensure details exclusivity by closing the given element if needed. Called
 /// for every node inserted; acts on details elements only.
-fn insertionStepsCallback(node: *NodeBase) void {
-    if (node.node_type != 1) return;
-    const instance_ptr = instance_bridge.getInstance(node) orelse return;
+fn insertionStepsCallback(node: *NodeBase) bool {
+    if (node.node_type != 1) return false;
+    const instance_ptr = instance_bridge.getInstance(node) orelse return false;
     const instance: *runtime.Instance = @ptrCast(@alignCast(instance_ptr));
     // A details element is one whose state chain has this interface's (the
     // brand check). `node.node_name` cannot say: it is "" for every element
     // whose impl does not set it, and setting it (NodeImpl.setLocalName)
     // allocates a name some teardown paths never free.
-    if (getInternal(instance) == null) return;
+    if (getInternal(instance) == null) return false;
     ensureExclusivityClosingGiven(instance);
+    return true;
 }
 
 // ============================================================================
