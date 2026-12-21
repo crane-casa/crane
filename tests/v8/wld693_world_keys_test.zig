@@ -319,8 +319,10 @@ const read_marks = "[ev.who, ev.data.who, portsRef.deref() === ev.ports].join()"
 /// the page's worlds ended: a promise of the page's realm (`instanceof` the
 /// reader's Promise would answer false) and the page's empty frozen array,
 /// with none of a world's marks. (They are shared before the page's frame
-/// goes: a detached page's MessageEvent getters throw "Illegal invocation"
-/// with or without a world.)
+/// goes: in this file's realms - made with no host, document or navigable -
+/// a detached page's MessageEvent getters throw "Illegal invocation", with or
+/// without a world, though a page's removed frame's event reads in the crane,
+/// as in Chrome, Firefox and Safari.)
 const kept_as_the_page_made_it = "[typeof data.then, typeof data.who, Object.isFrozen(ports), ports.length].join()";
 const keep_from_home = "globalThis.data = ev.data; globalThis.ports = ev.ports; 'ok'";
 const drop_from_home = "delete globalThis.data; delete globalThis.ports; 'ok'";
