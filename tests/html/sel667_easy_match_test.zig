@@ -59,23 +59,22 @@ test "easy combinators answer as the general matcher: restarts, the root, matche
 fn styleAndShadow() !void {
     const page = try helpers.Page.open();
     defer page.close();
-    try page.run(
-        \\const fail = (what) => { throw new Error(what); };
+    // Each answer joined, so a difference shows the value read.
+    const got = try page.evaluate(
         \\document.head.innerHTML = '<style>.a > .b .c { color: rgb(1, 2, 3) } .h .in { color: rgb(9, 9, 9) }</style>';
         \\document.body.innerHTML = '<div class="a"><div class="b"><div class="b"><span class="c">x</span></div></div></div><div class="b"><span class="c">y</span></div><div class="h" id="host"></div>';
         \\const [x, y] = document.querySelectorAll('.c');
-        \\if (getComputedStyle(x).color !== 'rgb(1, 2, 3)') fail('style restart: ' + getComputedStyle(x).color);
-        \\if (getComputedStyle(y).color !== 'rgb(0, 0, 0)') fail('style no .a: ' + getComputedStyle(y).color);
+        \\const out = [getComputedStyle(x).color, getComputedStyle(y).color];
         \\// A shadow tree's rule: its host is featureless, so `.h .in` matches
         \\// nothing inside it, as in Chrome, Firefox and Safari.
         \\const root = document.getElementById('host').attachShadow({ mode: 'open' });
         \\root.innerHTML = '<style>.h .in { color: rgb(4, 5, 6) } div .in { color: rgb(7, 7, 7) }</style><div><span class="in">s</span></div><span class="in" id="top-in">t</span>';
         \\const [inner, top] = root.querySelectorAll('.in');
-        \\if (getComputedStyle(inner).color !== 'rgb(7, 7, 7)') fail('shadow inner: ' + getComputedStyle(inner).color);
-        \\if (getComputedStyle(top).color !== 'rgb(0, 0, 0)') fail('shadow top: ' + getComputedStyle(top).color);
-        \\if (root.querySelectorAll('.h .in').length !== 0) fail('shadow query crossed the host');
-        \\if (document.body.innerText.length === 0) fail('innerText');
+        \\out.push(getComputedStyle(inner).color, getComputedStyle(top).color, String(root.querySelectorAll('.h .in').length), String(document.body.innerText.length > 0));
+        \\out.join(' | ')
     );
+    defer std.testing.allocator.free(got);
+    try std.testing.expectEqualStrings("rgb(1, 2, 3) | rgb(0, 0, 0) | rgb(7, 7, 7) | rgb(0, 0, 0) | 0 | true", got);
 }
 
 test "easy combinators in style, and a shadow tree's top stops the walk" {
