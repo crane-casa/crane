@@ -107,7 +107,8 @@ pub fn cImport(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarget
 /// the build that links it say - what the root build's checkLinkedC holds it
 /// to: libcurl's own sources' (curl_build.zig `libcurl_sanitize_c`, which says
 /// why). Null for every other library, which takes its build's.
-pub fn expectedSanitizer(library: []const u8) ?std.zig.SanitizeC {
+pub fn expectedSanitizer(library: []const u8, as_shipped: bool) ?std.zig.SanitizeC {
+    _ = as_shipped;
     if (std.mem.eql(u8, library, "curl")) return curl.libcurl_sanitize_c;
     return null;
 }
@@ -163,6 +164,9 @@ pub const LibrariesRequest = struct {
     /// compiles against; null when the build's engine names none (BoringSSL
     /// then fails to build, saying so).
     cxx: ?CxxLibrary = null,
+    /// The libraries are built as they ship (build_mode.RunnerModes.
+    /// kit_as_shipped: the release builds).
+    as_shipped: bool = false,
 };
 
 /// A graph's C libraries for `target`, in `mode` with `sanitize_c` (null:
@@ -586,11 +590,17 @@ test "the lint's library keys are the kit parts' words, in the parts' order" {
     try testing.expectEqualStrings("curl,mbedtls,nghttp2,zlib,boringssl,brotli,jpeg,expat,nanosvg,sqlite", lint_words);
 }
 
-test "libcurl keeps its own C sanitizer, off in every mode; every other kit library takes its build's" {
-    try testing.expectEqual(@as(?std.zig.SanitizeC, .off), expectedSanitizer("curl"));
-    for ([_][]const u8{ "mbedtls", "z", "nghttp2", boringssl.crypto_name, boringssl.ssl_name, boringssl.pki_name, boringssl.verifier_name, "brotlicommon", "brotlidec", "brotlienc", "jpeg", "expat", "crane_image_codecs", "sqlite3" }) |name| {
-        try testing.expectEqual(@as(?std.zig.SanitizeC, null), expectedSanitizer(name));
+test "libcurl keeps its own C sanitizer, off in every mode; zlib none as shipped; every other kit library takes its build's" {
+    for ([_]bool{ false, true }) |as_shipped| {
+        try testing.expectEqual(@as(?std.zig.SanitizeC, .off), expectedSanitizer("curl", as_shipped));
+        for ([_][]const u8{ "mbedtls", "nghttp2", boringssl.crypto_name, boringssl.ssl_name, boringssl.pki_name, boringssl.verifier_name, "brotlicommon", "brotlidec", "brotlienc", "jpeg", "expat", "crane_image_codecs", "sqlite3" }) |name| {
+            try testing.expectEqual(@as(?std.zig.SanitizeC, null), expectedSanitizer(name, as_shipped));
+        }
     }
+    // The user's ruling (2026-12-20): the shipped zlib has no C sanitizer;
+    // every build that detects bugs keeps its build's.
+    try testing.expectEqual(@as(?std.zig.SanitizeC, .off), expectedSanitizer("z", true));
+    try testing.expectEqual(@as(?std.zig.SanitizeC, null), expectedSanitizer("z", false));
 }
 
 test "the linked-versions test is its directory's suite, named as the launcher names every tests/ directory's" {
