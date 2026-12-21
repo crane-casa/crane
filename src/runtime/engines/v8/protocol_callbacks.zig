@@ -1937,6 +1937,14 @@ fn invokeDirectIn(
     behavior: engine.ExceptionBehavior,
     deferred: *DeferredReport,
 ) Error!engine.Returned(R) {
+    // Runtime safety off for this frame's declarations (the approved form:
+    // dom.mutation's `insert`, EventTarget's dispatchWithThrowFlag): ReleaseSafe
+    // filled the Arguments' three 32-entry arrays with 0xaa on every call - a
+    // 1,280-byte memset, about 185 of a listener call's 4,100 instructions
+    // (branch stacks with callers, linux-2) - and `convertTuple` writes every
+    // entry it reads. The frame's own arithmetic is bounded: eight arguments
+    // at most (`directArgs`).
+    @setRuntimeSafety(false);
     // `this`: a platform object's wrapper, from the call roots when a recent
     // hand-off kept it (Receiver.of's).
     var receiver: Receiver = .{};
@@ -1949,15 +1957,8 @@ fn invokeDirectIn(
         }
     }
     defer receiver.release();
-    // 11 (3.11) / 10 (3.12). The arguments: platform objects. Runtime
-    // safety off for the declaration only: ReleaseSafe would fill the
-    // Arguments' three 32-entry arrays with 0xaa on every call (about 270
-    // instructions a listener call, linux-2), and `convertTuple` writes every
-    // entry it reads (the approved form: dom.mutation's `insert`).
-    var js_args: Arguments = blk: {
-        @setRuntimeSafety(false);
-        break :blk .{};
-    };
+    // 11 (3.11) / 10 (3.12). The arguments: platform objects.
+    var js_args: Arguments = .{};
     defer js_args.release();
     try js_args.convertTuple(isolate, context, args);
     var recording: DirectRecord = .{
