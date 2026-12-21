@@ -2474,8 +2474,10 @@ pub const WalkProof = struct {
 /// style without the lineage walk - the proof TreeStyleReader's readerInputs
 /// makes for a whole walk, made per element.
 ///
-/// The table is small and direct-mapped (a lone read is usually of the few
-/// elements a script keeps reading) and lives with the document's engine:
+/// The table is small - 32 elements, searched in full, the oldest entry
+/// replaced (a lone read is usually of the few elements a script keeps
+/// reading: style.computed-read cycles through 16) - and lives with the
+/// document's engine:
 /// an element in it is one of the document's, at the epoch the document
 /// gave it. The stamp's counters only grow, so no stamp comes back (no
 /// A->B->A); every removal and insertion moves the DOM tree version, so an
@@ -2489,14 +2491,17 @@ pub const ReadProof = struct {
     epoch: u32 = 0,
     proven: [slots]Entry = @splat(.{}),
 
+    /// The entry `prove` replaces next.
+    next: u8 = 0,
+
     pub const slots = 32;
     const saturated = std.math.maxInt(u32);
 
     const Entry = struct { node: ?*NodeBase = null, epoch: u32 = 0 };
 
-    fn slotOf(node: *const NodeBase) usize {
-        const address = @intFromPtr(node);
-        return ((address >> 4) ^ (address >> 11)) % slots;
+    fn indexOf(self: *const ReadProof, node: *NodeBase) ?usize {
+        for (self.proven, 0..) |entry, i| if (entry.node == node) return i;
+        return null;
     }
 
     /// The read's stamp `now`: moves the epoch when the inputs moved since
@@ -2508,15 +2513,20 @@ pub const ReadProof = struct {
             return false;
         }
         if (self.epoch == saturated) return false;
-        const entry = self.proven[slotOf(node)];
-        return entry.node == node and entry.epoch == self.epoch;
+        const i = self.indexOf(node) orelse return false;
+        return self.proven[i].epoch == self.epoch;
     }
 
     /// `node`'s cached style was validated, its lineage from the root with
     /// it, by a read that resolved nothing under the stamp kept now.
     fn prove(self: *ReadProof, node: *NodeBase) void {
         if (self.epoch == saturated or self.epoch == 0) return;
-        self.proven[slotOf(node)] = .{ .node = node, .epoch = self.epoch };
+        const i = self.indexOf(node) orelse replaced: {
+            const oldest = self.next;
+            self.next = @intCast((oldest + 1) % slots);
+            break :replaced oldest;
+        };
+        self.proven[i] = .{ .node = node, .epoch = self.epoch };
     }
 };
 
