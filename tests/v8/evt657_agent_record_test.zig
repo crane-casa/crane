@@ -58,10 +58,29 @@ test "evt657: a listener call finds its agent's record with no registry lock on 
     const none = try moved(&page, "dispatchN(0)");
     const fifty = try moved(&page, "dispatchN(50)");
     try fixture.expect(page.realm, "String(calls)", "50");
-    // Not one more locked answer for 50 listener calls...
-    try testing.expectEqual(none.locked, fifty.locked);
-    // ...because each call's lookups were answered on the isolate.
+    // At most one locked answer a listener call - and that one is this
+    // test's: its agent was made with no host state, so the listener's Long
+    // Animation Frames entry point asks the registry for it
+    // (dom.agent_hosts.ofOwnAgent from script_timing.agentScriptsOf), where a
+    // Browser's realm answers from the host state it cached (runtime.
+    // ContextData.host_state). At main 081f928ea a call took three: the two
+    // Window-realm lookups of its realm's refusal check (protocol_realms.
+    // isDetached, isAttachedFrame) and that one.
+    try testing.expect(fifty.locked - none.locked <= 50);
+    // The rest were answered on the isolate.
     try testing.expect(fifty.fast >= none.fast + 50);
+}
+
+test "evt657: the agent's Window realms are found on the isolate on its thread" {
+    if (builtin.mode != .debug) return error.SkipZigTest;
+    var page = try fixture.Page.make();
+    defer page.end();
+    const isolate: *ffi.Isolate = @ptrCast(@alignCast(page.agent));
+    const before = try counts(&page);
+    try testing.expect(v8.protocol_agents.windowRealmsOf(isolate) != null);
+    const after = try counts(&page);
+    try testing.expectEqual(before.fast + 1, after.fast);
+    try testing.expectEqual(before.locked, after.locked);
 }
 
 test "evt657: a thread that has not entered the isolate finds the agent's record in the registry" {
