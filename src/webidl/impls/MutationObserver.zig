@@ -18,6 +18,7 @@ const dictionaries = @import("dictionaries");
 const callbacks = @import("callbacks");
 const webidl = @import("webidl");
 const engine = @import("engine");
+const invariant = @import("invariant");
 const InternalStateAccessor = @import("webidl").utils.InternalStateAccessor;
 const MutationObserver = interfaces.MutationObserver;
 
@@ -540,6 +541,11 @@ pub fn call_observe(instance: *runtime.Instance, target: *runtime.Instance, opti
         .observer_generation = runtime.SlabAllocator.generationOf(instance),
         .options = reg_options,
     });
+    // Checked where Crane is built in Debug (its tests, the bug-finding WPT
+    // run), since observe() asks the node's registrations, not this list.
+    if (comptime @import("builtin").mode == std.builtin.OptimizeMode.Debug) {
+        for (observing.node_list.items()) |listed| invariant.assert(!namesNode(listed, target), @src());
+    }
     observing.node_list.appendAssumeCapacity(weak_target);
     // Registered: the walk keeps this observer from the target
     // (dom.wrapper_tracing.traceNodeValues) in a full
