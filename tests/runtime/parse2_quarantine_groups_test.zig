@@ -237,6 +237,8 @@ test "G5: a write after free into a block held in a word is caught when the bloc
         for (again._embedded.words) |word| try testing.expectEqual(@as(u64, 0), word);
     }
     try testing.expectEqual(@as(usize, 1), caught);
+    // The same 64 blocks, all issued again.
+    for (blocks) |block| scope.arena.destroy(ElementState, block);
 }
 
 test "G6: after a task's end the next blocks issued are the lowest free ones, in address order" {
@@ -260,6 +262,7 @@ test "G6: after a task's end the next blocks issued are the lowest free ones, in
         const again = try scope.arena.create(ElementState);
         try testing.expectEqual(addressOf(expected), addressOf(again));
     }
+    for (blocks) |block| scope.arena.destroy(ElementState, block);
 }
 
 test "G7: a span whose every block one task freed empties at the task's end, and the bug-finding run makes it inaccessible" {
@@ -362,11 +365,14 @@ test "G9: a purge in the middle of a word - a teardown slice's end - lets the wo
     for (blocks[10..20]) |block| try testing.expect(engine.isQuarantined(block));
     try testing.expectEqual(@as(usize, 10), engine.stats().quarantine_blocks);
     // The purged ones may be issued again in the same task; the held may not.
-    for (0..10) |_| {
-        const again = try scope.arena.create(ElementState);
-        for (blocks[10..20]) |block| try testing.expect(addressOf(again) != addressOf(block));
+    var again: [10]*ElementState = undefined;
+    for (&again) |*made| {
+        made.* = try scope.arena.create(ElementState);
+        for (blocks[10..20]) |block| try testing.expect(addressOf(made.*) != addressOf(block));
     }
     engine.endTask();
+    for (again) |block| scope.arena.destroy(ElementState, block);
+    for (blocks[20..]) |block| scope.arena.destroy(ElementState, block);
 }
 
 fn freeSlotOnce(slab: *runtime.SlabAllocator, slot: *runtime.Instance) void {
