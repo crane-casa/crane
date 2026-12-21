@@ -130,6 +130,8 @@ test "childNodes.item(i) follows every change to its parent's children" {
     while (try interfaces.Node.get_firstChild(list_parent)) |child| _ = try interfaces.Node.call_removeChild(list_parent, child);
     try testing.expectEqual(@as(u32, 0), try interfaces.NodeList.get_length(list));
     try testing.expectEqual(@as(?Node, null), try item(list, 0));
+    // A NodeList made from Zig is its caller's until a wrapper takes it.
+    interfaces.NodeList.deinit(list);
     dom.node_creation.destroyUninserted(list_parent);
 }
 
@@ -147,7 +149,9 @@ test "childNodes.item(i) follows its parent into another document" {
 
     const parent = try page.add(page.html, "div");
     for (0..5) |_| _ = try page.add(parent, "p");
+    // A NodeList made from Zig is its caller's until a wrapper takes it.
     const list = try interfaces.Node.get_childNodes(parent);
+    defer interfaces.NodeList.deinit(list);
     try expectListMatches(list, parent);
     _ = try item(list, 3);
     // Adopted: the list's root now names the other document, whose version is its own.
