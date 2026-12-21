@@ -378,6 +378,12 @@ pub const StyleEngine = struct {
         /// (matchContents) while this Rare exists. A test reads it
         /// (tests/html/load119_ancestor_filter_walk_test.zig).
         ancestor_filter_rejections: usize = 0,
+        /// Debug builds (lane sel667, GitHub #667, [rulings sel667-1, -2]
+        /// B2c): the candidate rules bucket coverage took without matching
+        /// their subject compound (matchContents, sheet.Cover) while this
+        /// Rare exists - void in every other build. A test reads it
+        /// (tests/html/sel667_rule_collection_test.zig).
+        covered_rules: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
         /// Debug builds (GitHub #119, [ruling load119-42]): the elements
         /// the update walks' ancestor filters pushed while this Rare
         /// exists. A test reads it
