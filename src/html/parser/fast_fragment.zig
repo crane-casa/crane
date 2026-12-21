@@ -1,7 +1,7 @@
 //! The fast HTML fragment parser (lane parse1, GitHub #651, [rulings parse1-2] R1 and
 //! [parse1-8]): for markup that is simple, a single pass over the input that VALIDATES it
 //! into a flat list of nodes, so that the caller builds DOM nodes straight from the list -
-//! no tokenizer state machine, no tree builder, no intermediate tree. Anything this parser
+//! no tokenizer state machine, no tree builder, no intermediate tree. Anything `parse`
 //! does not take, it rejects whole, before any node exists, and the caller runs the full
 //! HTML fragment parsing algorithm instead: the tree this builds is always the one the full
 //! parser builds (tests/html/parse1_fast_fragment_test.zig compares them over html5lib's
@@ -52,11 +52,18 @@
 //!   at most `max_depth` open elements (the tree builder's bound is 512).
 //! The caller allows it only for a context element whose insertion mode resets to "in body"
 //! and whose tokenizer state is the data state (`allowedContext`).
+//!
+//! `Parser.run` (lane parse2 round 3) applies the same rules to a stretch of any input the
+//! tree builder is parsing: from a start tag to the first token the rules do not take. That
+//! token's rejection costs only itself, so one image in a page does not send the rest of its
+//! markup down the token-by-token path (TreeBuilder.takeContentRun, which says where a run may
+//! start and what it leaves for the next token).
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const tag_name_intern = @import("tag_name_intern.zig");
 const entities = @import("html_entities");
+const tokenizer = @import("tokenizer.zig");
 
 /// The longest named character reference with its ";" ("&CounterClockwiseContourIntegral;").
 const longest_reference_name = blk: {
@@ -79,9 +86,6 @@ pub const max_depth = 128;
 pub const scratch_bytes = 4096;
 
 const a_tag = tag_name_intern.knownTagId("a");
-const li_tag = tag_name_intern.knownTagId("li");
-const dt_tag = tag_name_intern.knownTagId("dt");
-const dd_tag = tag_name_intern.knownTagId("dd");
 const body_tag = tag_name_intern.knownTagId("body");
 const table_tag = tag_name_intern.knownTagId("table");
 const tbody_tag = tag_name_intern.knownTagId("tbody");
@@ -101,8 +105,7 @@ pub const max_attributes = 16;
 /// (`top_level` for a child of the fragment).
 pub const Node = struct {
     kind: enum(u8) { element, text },
-    /// An element's local name (lower case) and its id.
-    name: []const u8 = "",
+    /// An element's name.
     tag: TagId = tag_name_intern.unknown_tag,
     /// An element's attributes: `attributes[first_attribute..][0..attribute_count]`.
     first_attribute: u32 = 0,
@@ -112,15 +115,45 @@ pub const Node = struct {
     parent: u32,
 
     pub const top_level = std.math.maxInt(u32);
+
+    /// An element's local name (lower case).
+    pub fn name(self: *const Node) []const u8 {
+        return tag_name_intern.tree_tag_names[self.tag];
+    }
 };
 
 pub const Attribute = struct { name: []const u8, value: []const u8 };
 
-const Model = enum { flow, phrasing, list_items, dl_items, table, section, row };
-const Spec = struct { is_void: bool = false, phrasing: bool = false, model: Model = .flow };
+pub const Model = enum { flow, phrasing, list_items, dl_items, table, section, row };
+pub const Spec = struct {
+    is_void: bool = false,
+    phrasing: bool = false,
+    model: Model = .flow,
+    /// A formatting element (13.2.4.2): its start tag goes onto the list of active formatting
+    /// elements.
+    formatting: bool = false,
+    /// "In body", its start tag: "Set the frameset-ok flag to "not ok"".
+    frameset_not_ok: bool = false,
+    /// The models that take it as a child.
+    parents: std.EnumSet(Model) = .empty,
+};
+
+/// The models an element of this name and spec goes straight into. A phrasing element goes
+/// into flow and phrasing content, any other into flow content; li, dt and dd only into their
+/// lists, so that none ever closes an open one; a table's parts only into their places.
+fn parentsOf(name: []const u8, spec: Spec) std.EnumSet(Model) {
+    const places = [_]struct { []const u8, Model }{
+        .{ "li", .list_items }, .{ "dt", .dl_items }, .{ "dd", .dl_items },
+        .{ "tbody", .table },   .{ "thead", .table }, .{ "tfoot", .table },
+        .{ "tr", .section },    .{ "td", .row },      .{ "th", .row },
+    };
+    for (places) |place| if (std.mem.eql(u8, name, place[0])) return .initOne(place[1]);
+    return if (spec.phrasing) .initMany(&.{ .flow, .phrasing }) else .initOne(.flow);
+}
 
 /// The element names the fast path takes, with what they hold.
 const supported = blk: {
+    @setEvalBranchQuota(50_000);
     const flow_items = [_][]const u8{ "address", "article", "aside", "blockquote", "div", "figcaption", "figure", "footer", "header", "hgroup", "main", "nav", "section", "li", "dd", "dt" };
     const phrasing_holding_flow = [_][]const u8{ "p", "h1", "h2", "h3", "h4", "h5", "h6" };
     const phrasing_items = [_][]const u8{ "a", "abbr", "b", "bdi", "bdo", "cite", "code", "data", "dfn", "em", "i", "kbd", "mark", "q", "s", "samp", "small", "span", "strong", "sub", "sup", "time", "u", "var" };
@@ -154,6 +187,15 @@ const supported = blk: {
     entries[n + 5] = .{ .name = "td", .spec = .{} };
     entries[n + 6] = .{ .name = "th", .spec = .{} };
     n += 7;
+    for (entries[0..n]) |*entry| {
+        for ([_][]const u8{ "a", "b", "code", "em", "i", "s", "small", "strong", "u" }) |name| {
+            if (std.mem.eql(u8, entry.name, name)) entry.spec.formatting = true;
+        }
+        for ([_][]const u8{ "li", "dd", "dt", "table", "br", "wbr", "hr" }) |name| {
+            if (std.mem.eql(u8, entry.name, name)) entry.spec.frameset_not_ok = true;
+        }
+    }
+    for (entries[0..n]) |*entry| entry.spec.parents = parentsOf(entry.name, entry.spec);
     const final = entries[0..n].*;
     break :blk final;
 };
@@ -167,11 +209,17 @@ pub const supported_names = blk: {
     break :blk final;
 };
 
-fn specOf(tag: TagId) ?Spec {
-    inline for (supported) |entry| {
-        if (tag == comptime tag_name_intern.knownTagId(entry.name)) return entry.spec;
-    }
-    return null;
+const specs = blk: {
+    @setEvalBranchQuota(1_000_000);
+    var table: [tag_name_intern.tree_tag_names.len]?Spec = @splat(null);
+    for (supported) |entry| table[tag_name_intern.knownTagId(entry.name)] = entry.spec;
+    const final = table;
+    break :blk final;
+};
+
+/// What an element of this tag holds, for one the fast path takes.
+pub fn specOf(tag: TagId) ?Spec {
+    return if (tag < specs.len) specs[tag] else null;
 }
 
 /// Whether a fragment parse with an HTML context element of this tag may take the fast path:
@@ -185,13 +233,46 @@ pub fn allowedContext(tag: TagId) bool {
     return !spec.is_void;
 }
 
+/// The nodes after which a content run ends (`Parser.run`), at the first start tag from there:
+/// the next run goes on from it. It bounds the lists, and the time between two looks at what
+/// may stop the parser.
+pub const max_run_nodes = 256;
+/// The bytes of decoded text, attribute values and lowered names a content run has room for:
+/// a token that needs more ends the run.
+const run_bytes = 8 * 1024;
+
+/// Where a content run starts: the current node, and what is left of the list of active
+/// formatting elements since its last marker.
+pub const Base = struct {
+    /// What the current node holds.
+    model: Model,
+    /// The list has an entry: a formatting element's start tag could be the fourth of its
+    /// kind, whose push removes the earliest ("push onto the list of active formatting
+    /// elements") - it ends the run.
+    formatting: bool = false,
+    /// The list has an `a` element: an `a` start tag runs the adoption agency - it ends the
+    /// run.
+    open_a: bool = false,
+};
+
+/// What `Parser.run` took.
+pub const Run = struct {
+    /// The first byte of the input it did not take: a token boundary.
+    end: usize,
+    /// The innermost element still open there, of `nodes` (its parents are the other ones);
+    /// `Node.top_level` when none is.
+    open: u32 = Node.top_level,
+    /// Whether every token taken left the frameset-ok flag as it was.
+    frameset_ok: bool = true,
+};
+
 /// The parser's lists, reused from one parse to the next.
 pub const Parser = struct {
     allocator: Allocator,
     nodes: std.ArrayListUnmanaged(Node) = .empty,
     attributes: std.ArrayListUnmanaged(Attribute) = .empty,
-    /// Decoded text and lower-cased names: never longer than the input, so reserved once and
-    /// never moved while the slices into it are alive.
+    /// Decoded text and lower-cased names, reserved before a parse and never moved while the
+    /// slices into it are alive: a whole parse's are never longer than its input.
     bytes: std.ArrayListUnmanaged(u8) = .empty,
 
     pub fn init(allocator: Allocator) Parser {
@@ -205,170 +286,222 @@ pub const Parser = struct {
     }
 
     /// Validate `input` into `nodes` and `attributes`: true when the fast path takes it,
-    /// false when the full parser must (nothing is to be built then).
+    /// false when the full parser must (nothing is to be built then). The nodes point into
+    /// `input`.
     pub fn parse(self: *Parser, input: []const u8) Allocator.Error!bool {
+        try self.reserve(input.len, input.len);
+        return try self.scan(.whole, input, 0, .{ .model = .flow }) != null;
+    }
+
+    /// Scan `input` from `start` - a token boundary, at a "<" - into `nodes` and `attributes`
+    /// up to the first token the fast path does not take, for the tree builder
+    /// (TreeBuilder.takeContentRun, lane parse2 round 3): the elements and the text tree
+    /// construction would insert for those tokens inside the current node `base` describes.
+    /// Unlike `parse`, a run leaves elements open. The nodes point into `input`.
+    ///
+    /// The end of the input ends a run before the text it cuts: more of it may come.
+    pub fn run(self: *Parser, input: []const u8, start: usize, base: Base) Allocator.Error!Run {
+        try self.reserve(input.len - start, run_bytes);
+        return (try self.scan(.run, input, start, base)).?;
+    }
+
+    fn reserve(self: *Parser, input_len: usize, max_bytes: usize) Allocator.Error!void {
         self.nodes.clearRetainingCapacity();
         self.attributes.clearRetainingCapacity();
         self.bytes.clearRetainingCapacity();
-        try self.bytes.ensureTotalCapacity(self.allocator, input.len);
+        try self.bytes.ensureTotalCapacity(self.allocator, @min(input_len, max_bytes));
         // The lists sized once for a small input - one allocation each from the caller's
         // scratch (scratch_bytes) instead of a growth step every few nodes; a large input
         // grows them as it goes.
-        try self.nodes.ensureTotalCapacity(self.allocator, @min(input.len / 8 + 4, 512));
-        try self.attributes.ensureTotalCapacity(self.allocator, @min(input.len / 16 + 2, 256));
-        var stack: [max_depth]struct { node: u32, tag: TagId, spec: Spec } = undefined;
+        try self.nodes.ensureTotalCapacity(self.allocator, @min(input_len / 8 + 4, 512));
+        try self.attributes.ensureTotalCapacity(self.allocator, @min(input_len / 16 + 2, 256));
+    }
+
+    /// `.whole`: all of the input with nothing left open, or null. `.run`: as many of its
+    /// tokens as the rules take.
+    const Extent = enum { whole, run };
+
+    fn scan(self: *Parser, comptime extent: Extent, input: []const u8, start: usize, base: Base) Allocator.Error!?Run {
+        var stack: [max_depth]struct { word: u64, node: u32, tag: TagId, spec: Spec } = undefined;
         var depth: usize = 0;
-        var open_a: usize = 0;
-        var at: usize = 0;
-        var text_start: ?usize = null; // an open text node's start in `bytes`
-        while (at < input.len) {
-            const c = input[at];
-            if (c == '<') {
-                if (text_start) |start| {
-                    try self.endText(start, if (depth == 0) Node.top_level else stack[depth - 1].node);
-                    text_start = null;
-                }
-                if (at + 1 >= input.len) return false;
-                if (input[at + 1] == '/') {
-                    // An end tag: it must name the current node, and hold nothing else.
-                    const name_end = nameEnd(input, at + 2) orelse return false;
-                    var end = name_end;
-                    while (end < input.len and isWhitespace(input[end])) end += 1;
-                    if (end >= input.len or input[end] != '>') return false;
-                    if (depth == 0) return false;
-                    // The name compared with the current node's, ASCII case-insensitively (the
-                    // tag name state lowercases), with no lookup: it must be that name.
-                    const raw = input[at + 2 .. name_end];
-                    // "In table body", a "table" end tag: the open section (an implied tbody
-                    // included) is popped first.
-                    if (stack[depth - 1].spec.model == .section and std.ascii.eqlIgnoreCase(raw, "table")) depth -= 1;
-                    if (depth == 0) return false;
-                    const tag = stack[depth - 1].tag;
-                    if (!std.ascii.eqlIgnoreCase(raw, tag_name_intern.tree_tag_names[tag])) return false;
-                    if (tag == a_tag) open_a -= 1;
-                    depth -= 1;
-                    at = end + 1;
-                    continue;
-                }
-                // A start tag.
-                const name_end = nameEnd(input, at + 1) orelse return false;
-                const tag = self.lookup(input[at + 1 .. name_end]) orelse return false;
-                const spec = specOf(tag) orelse return false;
-                var parent_spec: Spec = if (depth == 0) .{} else stack[depth - 1].spec;
-                // "In table", a "tr" start tag: insert an implied tbody, then the row in it.
-                if (parent_spec.model == .table and tag == tr_tag) {
-                    if (depth == max_depth) return false;
-                    const implied: u32 = @intCast(self.nodes.items.len);
-                    try self.nodes.append(self.allocator, .{
-                        .kind = .element,
-                        .name = tag_name_intern.tree_tag_names[tbody_tag],
-                        .tag = tbody_tag,
-                        .first_attribute = @intCast(self.attributes.items.len),
-                        .attribute_count = 0,
-                        .parent = stack[depth - 1].node,
-                    });
-                    const section_spec = specOf(tbody_tag).?;
-                    stack[depth] = .{ .node = implied, .tag = tbody_tag, .spec = section_spec };
-                    depth += 1;
-                    parent_spec = section_spec;
-                }
-                switch (parent_spec.model) {
-                    .flow => {},
-                    .phrasing => if (!spec.phrasing) return false,
-                    .list_items => if (tag != li_tag) return false,
-                    .dl_items => if (tag != dt_tag and tag != dd_tag) return false,
-                    .table => if (tag != tbody_tag and tag != thead_tag and tag != tfoot_tag) return false,
-                    .section => if (tag != tr_tag) return false,
-                    .row => if (tag != td_tag and tag != th_tag) return false,
-                }
-                // Table parts only in their places: never in flow content (a cell's included).
-                if (!isTableModel(parent_spec.model) and spec.model != .table and (isTableModel(spec.model) or tag == td_tag or tag == th_tag)) return false;
-                // li, dt and dd only directly in their list: never inside an open one.
-                if (parent_spec.model != .list_items and tag == li_tag) return false;
-                if (parent_spec.model != .dl_items and (tag == dt_tag or tag == dd_tag)) return false;
-                const is_a = tag == a_tag;
-                if (is_a and open_a != 0) return false;
-                const index: u32 = @intCast(self.nodes.items.len);
-                const first_attribute: u32 = @intCast(self.attributes.items.len);
-                at = name_end;
-                // Attributes, then ">" or "/>".
-                while (true) {
-                    const before = at;
-                    while (at < input.len and isWhitespace(input[at])) at += 1;
-                    if (at >= input.len) return false;
-                    if (input[at] == '>') {
-                        at += 1;
-                        break;
-                    }
-                    if (input[at] == '/') {
-                        if (!spec.is_void or at + 1 >= input.len or input[at + 1] != '>') return false;
-                        at += 2;
-                        break;
-                    }
-                    // Whitespace before every attribute.
-                    if (at == before) return false;
-                    at = try self.attribute(input, at, first_attribute) orelse return false;
-                }
-                const count = self.attributes.items.len - first_attribute;
+        var open_a: usize = @intFromBool(base.open_a);
+        var open_formatting: usize = 0;
+        var at: usize = start;
+        var frameset_ok = true;
+        // A run's end so far: the last token boundary, and what the lists held there.
+        var taken: Run = .{ .end = start };
+        var taken_nodes: usize = 0;
+        var taken_attributes: usize = 0;
+        const complete = tokens: while (at < input.len) {
+            if (extent == .run) {
+                taken = .{ .end = at, .open = if (depth == 0) Node.top_level else stack[depth - 1].node, .frameset_ok = frameset_ok };
+                taken_nodes = self.nodes.items.len;
+                taken_attributes = self.attributes.items.len;
+                if (taken_nodes >= max_run_nodes and input[at] == '<' and at + 1 < input.len and std.ascii.isAlphabetic(input[at + 1])) break :tokens false;
+            }
+            const parent: u32 = if (depth == 0) Node.top_level else stack[depth - 1].node;
+            const model: Model = if (depth == 0) base.model else stack[depth - 1].spec.model;
+            if (input[at] != '<') {
+                const text = self.takeText(extent, input, &at) orelse break :tokens false;
+                // Text in a table, a section or a row: whitespace only ("in table text"; any
+                // other character - a reference included - is foster-parented). A phrasing or
+                // list model takes it as a flow one does ("in body" inserts it).
+                if (isTableModel(model)) {
+                    if (!isWhitespaceOnly(text)) break :tokens false;
+                    if (extent == .run and !endsText(input, at)) break :tokens false;
+                } else if (frameset_ok and !isWhitespaceOnly(text)) frameset_ok = false;
+                try self.nodes.append(self.allocator, .{ .kind = .text, .text = text, .parent = parent });
+                continue;
+            }
+            if (at + 1 >= input.len) break :tokens false;
+            if (input[at + 1] == '/') {
+                // An end tag: it must name the current node, and hold nothing else.
+                const name = TagName.read(input, at + 2) orelse break :tokens false;
+                var end = name.end;
+                while (end < input.len and isWhitespace(input[end])) end += 1;
+                if (end >= input.len or input[end] != '>') break :tokens false;
+                // "In table body", a "table" end tag: the open section (an implied tbody
+                // included) is popped first.
+                if (depth > 1 and model == .section and name.word == table_word) depth -= 1;
+                if (depth == 0) break :tokens false;
+                const open = &stack[depth - 1];
+                if (name.word != open.word) break :tokens false;
+                if (name.word == 0 and !std.ascii.eqlIgnoreCase(input[at + 2 .. name.end], tag_name_intern.tree_tag_names[open.tag])) break :tokens false;
+                if (open.tag == a_tag) open_a -= 1;
+                if (open.spec.formatting) open_formatting -= 1;
+                depth -= 1;
+                at = end + 1;
+                continue;
+            }
+            // A start tag.
+            const name = TagName.read(input, at + 1) orelse break :tokens false;
+            const tag = name.tagId(input, at + 1);
+            const spec = specOf(tag) orelse break :tokens false;
+            var element_parent = parent;
+            var parent_model = model;
+            // "In table", a "tr" start tag: insert an implied tbody, then the row in it.
+            if (parent_model == .table and tag == tr_tag) {
+                if (depth == max_depth) break :tokens false;
+                const implied: u32 = @intCast(self.nodes.items.len);
                 try self.nodes.append(self.allocator, .{
                     .kind = .element,
-                    .name = tag_name_intern.tree_tag_names[tag],
-                    .tag = tag,
-                    .first_attribute = first_attribute,
-                    .attribute_count = @intCast(count),
-                    .parent = if (depth == 0) Node.top_level else stack[depth - 1].node,
+                    .tag = tbody_tag,
+                    .first_attribute = @intCast(self.attributes.items.len),
+                    .attribute_count = 0,
+                    .parent = parent,
                 });
-                if (!spec.is_void) {
-                    if (depth == max_depth) return false;
-                    stack[depth] = .{ .node = index, .tag = tag, .spec = spec };
-                    depth += 1;
-                    if (is_a) open_a += 1;
+                stack[depth] = .{ .word = tbody_word, .node = implied, .tag = tbody_tag, .spec = comptime specOf(tbody_tag).? };
+                depth += 1;
+                element_parent = implied;
+                parent_model = .section;
+            }
+            if (!spec.parents.contains(parent_model)) break :tokens false;
+            const is_a = tag == a_tag;
+            if (is_a and open_a != 0) break :tokens false;
+            if (extent == .run and spec.formatting) {
+                if (base.formatting) break :tokens false;
+                // The fourth equal entry removes the first from the list, which a run that
+                // leaves the first open would not show: it takes no fourth of a tag.
+                if (open_formatting >= 3) {
+                    var equal: usize = 0;
+                    for (stack[0..depth]) |open| equal += @intFromBool(open.tag == tag);
+                    if (equal >= 3) break :tokens false;
                 }
-                continue;
             }
-            if (c == 0 or c == '\r') return false;
-            // Text in a table, a section or a row: whitespace only ("in table text"; any other
-            // character - a reference included - is foster-parented).
-            if (depth != 0 and isTableModel(stack[depth - 1].spec.model) and !isWhitespace(c)) return false;
-            // Text: a phrasing or list model takes it as a flow one does (list items admit
-            // text: "in body" inserts it).
-            if (text_start == null) text_start = self.bytes.items.len;
-            if (c == '&') {
-                at = self.characterReference(input, at) orelse return false;
-                continue;
+            const first_attribute: u32 = @intCast(self.attributes.items.len);
+            at = name.end;
+            // Attributes, then ">" or "/>".
+            while (true) {
+                const before = at;
+                while (at < input.len and isWhitespace(input[at])) at += 1;
+                if (at >= input.len) break :tokens false;
+                if (input[at] == '>') {
+                    at += 1;
+                    break;
+                }
+                if (input[at] == '/') {
+                    if (!spec.is_void or at + 1 >= input.len or input[at + 1] != '>') break :tokens false;
+                    at += 2;
+                    break;
+                }
+                // Whitespace before every attribute.
+                if (at == before) break :tokens false;
+                at = try self.attribute(extent, input, at, first_attribute) orelse break :tokens false;
             }
-            // A run of plain text, copied whole: up to the next byte the loop must read
-            // ("<", "&", NUL, CR). Whitespace in a table is checked a byte at a time above.
-            const run_end = if (depth != 0 and isTableModel(stack[depth - 1].spec.model)) at + 1 else plainTextEnd(input, at + 1);
-            self.bytes.appendSliceAssumeCapacity(input[at..run_end]);
-            at = run_end;
+            const index: u32 = @intCast(self.nodes.items.len);
+            if (!spec.is_void) {
+                if (depth == max_depth) break :tokens false;
+                stack[depth] = .{ .word = name.word, .node = index, .tag = tag, .spec = spec };
+                depth += 1;
+                if (is_a) open_a += 1;
+                if (spec.formatting) open_formatting += 1;
+            }
+            if (spec.frameset_not_ok) frameset_ok = false;
+            try self.nodes.append(self.allocator, .{
+                .kind = .element,
+                .tag = tag,
+                .first_attribute = first_attribute,
+                .attribute_count = @intCast(self.attributes.items.len - first_attribute),
+                .parent = element_parent,
+            });
+        } else true;
+        if (extent == .whole) return if (complete and depth == 0) .{ .end = at } else null;
+        if (complete) return .{ .end = at, .open = if (depth == 0) Node.top_level else stack[depth - 1].node, .frameset_ok = frameset_ok };
+        self.nodes.shrinkRetainingCapacity(taken_nodes);
+        self.attributes.shrinkRetainingCapacity(taken_attributes);
+        return taken;
+    }
+
+    /// The text from `at` to the next "<" (or a whole input's end), its character references
+    /// decoded: the input's own bytes when it has none. Null, for text the fast path does not
+    /// take.
+    fn takeText(self: *Parser, comptime extent: Extent, input: []const u8, at: *usize) ?[]const u8 {
+        const start = at.*;
+        var end = plainTextEnd(extent, input, start);
+        const plain = if (end == input.len) extent == .whole else input[end] == '<';
+        if (plain) {
+            at.* = end;
+            return input[start..end];
         }
-        if (text_start) |start| try self.endText(start, if (depth == 0) Node.top_level else stack[depth - 1].node);
-        return depth == 0;
+        const decoded = self.bytes.items.len;
+        var from = start;
+        while (true) {
+            if (!self.copy(input[from..end])) return null;
+            if (end == input.len) {
+                if (extent == .run) return null;
+                break;
+            }
+            if (input[end] == '<') break;
+            if (input[end] != '&') return null;
+            from = self.characterReference(input, end) orelse return null;
+            end = plainTextEnd(extent, input, from);
+        }
+        at.* = end;
+        return self.bytes.items[decoded..];
     }
 
-    fn endText(self: *Parser, start: usize, parent: u32) Allocator.Error!void {
-        try self.nodes.append(self.allocator, .{ .kind = .text, .text = self.bytes.items[start..], .parent = parent });
-    }
-
-    /// A tag name's id, ASCII-lowercased first (13.2.5.8).
-    fn lookup(self: *Parser, raw: []const u8) ?TagId {
-        var lower: [16]u8 = undefined;
-        if (raw.len > lower.len) return null;
-        for (raw, 0..) |c, i| lower[i] = std.ascii.toLower(c);
-        _ = self;
-        const tag = tag_name_intern.tagId(lower[0..raw.len]);
-        return if (tag == tag_name_intern.unknown_tag) null else tag;
+    /// `data` appended to `bytes`: false when it does not fit (a run's; a whole parse's
+    /// always does).
+    fn copy(self: *Parser, data: []const u8) bool {
+        if (self.bytes.capacity - self.bytes.items.len < data.len) return false;
+        self.bytes.appendSliceAssumeCapacity(data);
+        return true;
     }
 
     /// One attribute at `at`: its end, or null to reject.
-    fn attribute(self: *Parser, input: []const u8, start: usize, first_attribute: u32) Allocator.Error!?usize {
+    fn attribute(self: *Parser, comptime extent: Extent, input: []const u8, start: usize, first_attribute: u32) Allocator.Error!?usize {
         var at = start;
-        while (at < input.len and isNameByte(input[at])) at += 1;
+        // The classes of the name's bytes: an upper-case one is lowered in a copy.
+        var classes: u8 = 0;
+        while (at < input.len and name_bytes[input[at]] != 0) : (at += 1) classes |= name_bytes[input[at]];
         if (at == start) return null;
         const raw = input[start..at];
-        const name = self.lowered(raw);
-        if (std.mem.eql(u8, name, "is") or std.mem.eql(u8, name, "customelementregistry")) return null;
+        const name = if (classes & upper_name_byte == 0) raw else self.lowered(raw) orelse return null;
+        switch (name.len) {
+            "is".len => if (std.mem.eql(u8, name, "is")) return null,
+            "customelementregistry".len => if (std.mem.eql(u8, name, "customelementregistry")) return null,
+            else => {},
+        }
         for (self.attributes.items[first_attribute..]) |existing| {
             if (std.mem.eql(u8, existing.name, name)) return null;
         }
@@ -385,16 +518,15 @@ pub const Parser = struct {
                 var decoded = false;
                 while (true) {
                     // The value's plain bytes up to the next one to read, sixteen a step.
-                    const run_end = quotedValueEnd(input, at, quote);
-                    if (decoded) self.bytes.appendSliceAssumeCapacity(input[at..run_end]);
+                    const run_end = quotedValueEnd(extent, input, at, quote);
+                    if (decoded and !self.copy(input[at..run_end])) return null;
                     at = run_end;
                     if (at >= input.len) return null;
                     const c = input[at];
                     if (c == quote) break;
-                    if (c == 0 or c == '\r') return null;
-                    // "&".
+                    if (c != '&') return null;
                     if (!decoded) {
-                        self.bytes.appendSliceAssumeCapacity(input[raw_start..at]);
+                        if (!self.copy(input[raw_start..at])) return null;
                         decoded = true;
                     }
                     at = self.characterReference(input, at) orelse return null;
@@ -417,13 +549,11 @@ pub const Parser = struct {
         return at;
     }
 
-    /// `raw` ASCII-lowercased: itself when it has no upper-case letter, else a copy in `bytes`.
-    fn lowered(self: *Parser, raw: []const u8) []const u8 {
-        for (raw) |c| {
-            if (c >= 'A' and c <= 'Z') break;
-        } else return raw;
+    /// `raw` ASCII-lowercased, a copy in `bytes` (null: no room for it).
+    fn lowered(self: *Parser, raw: []const u8) ?[]const u8 {
         const start = self.bytes.items.len;
-        for (raw) |c| self.bytes.appendAssumeCapacity(std.ascii.toLower(c));
+        if (!self.copy(raw)) return null;
+        for (self.bytes.items[start..]) |*c| c.* = std.ascii.toLower(c.*);
         return self.bytes.items[start..];
     }
 
@@ -433,8 +563,7 @@ pub const Parser = struct {
         const next = at + 1;
         // "&" followed by neither an alphanumeric nor "#": itself.
         if (next >= input.len or !(std.ascii.isAlphanumeric(input[next]) or input[next] == '#')) {
-            self.bytes.appendAssumeCapacity('&');
-            return next;
+            return if (self.copy("&")) next else null;
         }
         // The ";" within the longest name's reach, never a scan to the input's end.
         const window = input[next..@min(input.len, next + longest_reference_name)];
@@ -457,7 +586,7 @@ pub const Parser = struct {
             for (entity.codepoints) |cp| {
                 var buffer: [4]u8 = undefined;
                 const len = std.unicode.utf8Encode(cp, &buffer) catch return null;
-                self.bytes.appendSliceAssumeCapacity(buffer[0..len]);
+                if (!self.copy(buffer[0..len])) return null;
             }
             return semicolon + 1;
         }
@@ -476,26 +605,98 @@ pub const Parser = struct {
         } else return null;
         var buffer: [4]u8 = undefined;
         const len = std.unicode.utf8Encode(code_point, &buffer) catch return null;
-        self.bytes.appendSliceAssumeCapacity(buffer[0..len]);
-        return semicolon + 1;
+        return if (self.copy(buffer[0..len])) semicolon + 1 else null;
     }
 };
 
-/// The end of a tag name starting at `start`: [A-Za-z][A-Za-z0-9]*, followed by whitespace,
-/// "/" or ">" (anything else - a hyphen, a quote - rejects).
-fn nameEnd(input: []const u8, start: usize) ?usize {
-    if (start >= input.len or !std.ascii.isAlphabetic(input[start])) return null;
-    var at = start + 1;
-    while (at < input.len and std.ascii.isAlphanumeric(input[at])) at += 1;
-    if (at >= input.len) return null;
-    const c = input[at];
-    if (!(isWhitespace(c) or c == '/' or c == '>')) return null;
-    return at;
+/// Whether the "<" at `at` ends the character tokens before it, whatever comes after: it opens a
+/// tag, a comment or a DOCTYPE. A "<" alone and "</" at the input's end are characters
+/// themselves, and "</>" is no token at all (13.2.5.6, 13.2.5.7): the characters after them
+/// belong to the same "in table text", which foster-parents its whitespace as well when they
+/// are not whitespace.
+fn endsText(input: []const u8, at: usize) bool {
+    if (at + 1 >= input.len) return false;
+    return switch (input[at + 1]) {
+        'a'...'z', 'A'...'Z', '!', '?' => true,
+        '/' => at + 2 < input.len and input[at + 2] != '>',
+        else => false,
+    };
 }
 
+/// A tag name in the input: [A-Za-z][A-Za-z0-9]* up to whitespace, "/" or ">" (anything else -
+/// a hyphen, a quote - is no name here), ASCII-lowercased as the tag name state does (13.2.5.8).
+///
+/// A name of at most seven bytes is read as one little-endian word: the bytes from its end on
+/// masked off, every letter's 0x20 bit set. Two names are equal when their words are, and the
+/// word is what the tokenizer's table of short names is keyed by (tokenizer.tagIdOfWord): the
+/// technique of Gecko's nsHtml5ElementName::bufToHash and Blink's LookupHTMLTag, whose keys
+/// are a few of the name's characters, with all of them in the key.
+const TagName = struct {
+    /// Zero for a longer name.
+    word: u64,
+    /// The index after the name.
+    end: usize,
+
+    fn read(input: []const u8, start: usize) ?TagName {
+        if (start + 8 <= input.len) {
+            const word = std.mem.readInt(u64, input[start..][0..8], .little);
+            const ones: u64 = 0x0101_0101_0101_0101;
+            const high: u64 = 0x8080_8080_8080_8080;
+            // The high bit of each byte below "0" - whitespace, "/", every ASCII character
+            // under them - and of each ">". A borrow can set a wrong bit only above the first
+            // right one, which is the one read.
+            const below = (word -% ones * '0') & ~word & high;
+            const bracket = word ^ (ones * '>');
+            const stops = below | ((bracket -% ones) & ~bracket & high);
+            if (stops != 0) {
+                // Bits of the bytes before the first stop: a multiple of eight, 0 to 56.
+                const bits: u6 = @intCast(@ctz(stops) - 7);
+                if (bits == 0) return null;
+                const end = start + bits / 8;
+                if (!endsName(input[end])) return null;
+                // A byte that is neither a letter nor a digit gives a word no name has: with
+                // its 0x20 bit set, it is still none of them.
+                return .{ .word = (word | ones * 0x20) & ((@as(u64, 1) << bits) - 1), .end = end };
+            }
+        }
+        if (start >= input.len or !std.ascii.isAlphabetic(input[start])) return null;
+        var end = start + 1;
+        while (end < input.len and std.ascii.isAlphanumeric(input[end])) end += 1;
+        if (end >= input.len or !endsName(input[end])) return null;
+        return .{ .word = if (end - start < 8) wordOf(input[start..end]) else 0, .end = end };
+    }
+
+    /// The word of a name of at most seven bytes.
+    fn wordOf(name: []const u8) u64 {
+        var word: u64 = 0;
+        for (name, 0..) |c, i| word |= @as(u64, c | 0x20) << @intCast(8 * i);
+        return word;
+    }
+
+    fn endsName(c: u8) bool {
+        return isWhitespace(c) or c == '/' or c == '>';
+    }
+
+    /// The id of the name at `start`, or unknown_tag.
+    fn tagId(self: TagName, input: []const u8, start: usize) TagId {
+        if (self.word != 0) return tokenizer.tagIdOfWord(self.word);
+        const raw = input[start..self.end];
+        var lower: [16]u8 = undefined;
+        if (raw.len > lower.len) return tag_name_intern.unknown_tag;
+        for (raw, 0..) |c, i| lower[i] = std.ascii.toLower(c);
+        return tokenizer.tokenTagId(lower[0..raw.len]);
+    }
+};
+
+const table_word = TagName.wordOf("table");
+const tbody_word = TagName.wordOf("tbody");
+
 /// The first index at or after `start` whose byte ends a run of plain text: "<", "&", NUL or
-/// CR (or the input's end), sixteen bytes a step.
-fn plainTextEnd(input: []const u8, start: usize) usize {
+/// CR (or the input's end), sixteen bytes a step. A content run, whose input is the page's
+/// own bytes, stops where the tokenizer's text run does as well: at a control character, a
+/// noncharacter and bad UTF-8, which it reports or replaces.
+fn plainTextEnd(comptime extent: Parser.Extent, input: []const u8, start: usize) usize {
+    if (extent == .run) return tokenizer.scanRun(input, start, .{ .less_than = true, .ampersand = true });
     const V = @Vector(16, u8);
     var at = start;
     while (at + 16 <= input.len) : (at += 16) {
@@ -513,8 +714,13 @@ fn plainTextEnd(input: []const u8, start: usize) usize {
 }
 
 /// The first index at or after `start` whose byte ends a quoted value's plain run: the quote,
-/// "&", NUL or CR (or the input's end), sixteen bytes a step.
-fn quotedValueEnd(input: []const u8, start: usize, quote: u8) usize {
+/// "&", NUL or CR (or the input's end), sixteen bytes a step; a content run's as
+/// `plainTextEnd`'s.
+fn quotedValueEnd(comptime extent: Parser.Extent, input: []const u8, start: usize, quote: u8) usize {
+    if (extent == .run) return if (quote == '"')
+        tokenizer.scanRun(input, start, .{ .ampersand = true, .quote = '"' })
+    else
+        tokenizer.scanRun(input, start, .{ .ampersand = true, .quote = '\'' });
     const V = @Vector(16, u8);
     var at = start;
     while (at + 16 <= input.len) : (at += 16) {
@@ -531,10 +737,23 @@ fn quotedValueEnd(input: []const u8, start: usize, quote: u8) usize {
     return at;
 }
 
+fn isWhitespaceOnly(text: []const u8) bool {
+    for (text) |c| if (!isWhitespace(c)) return false;
+    return true;
+}
+
 fn isWhitespace(c: u8) bool {
     return c == ' ' or c == '\t' or c == '\n' or c == 0x0C;
 }
 
-fn isNameByte(c: u8) bool {
-    return std.ascii.isAlphanumeric(c) or c == '-' or c == '_' or c == ':' or c == '.';
-}
+/// An attribute name's bytes: zero for one the fast path does not take in a name.
+const name_bytes: [256]u8 = blk: {
+    @setEvalBranchQuota(10_000);
+    var table: [256]u8 = @splat(0);
+    for (&table, 0..) |*class, c| {
+        if (std.ascii.isAlphanumeric(c) or c == '-' or c == '_' or c == ':' or c == '.') class.* = 1;
+        if (std.ascii.isUpper(c)) class.* |= upper_name_byte;
+    }
+    break :blk table;
+};
+const upper_name_byte = 2;
