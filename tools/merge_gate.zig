@@ -5783,7 +5783,7 @@ pub fn attributeTrainFinding(arena: Allocator, git: Git, t: *const TrainStanding
         }
         try cands.append(arena, m);
     }
-    const where = if (owners.items.len > 0) try std.fmt.allocPrint(arena, "in several members' WPT areas ({s})", .{areas.items}) else "in no member's WPT area";
+    const where = if (owners.items.len > 0) try std.fmt.allocPrint(arena, "several members' WPT areas ({s})", .{areas.items}) else "no member's WPT area";
     var missing = false;
     var mine_shows = false;
     var shown_by: std.ArrayList(u8) = .empty;
@@ -5803,9 +5803,9 @@ pub fn attributeTrainFinding(arena: Allocator, git: Git, t: *const TrainStanding
         }
     }
     if (missing) return .pending;
-    if (mine_shows) return .{ .here = try std.fmt.allocPrint(arena, "{s}; reproduced at {s}'s own tree (targeted runs: {s})", .{ where, lane, runs_text.items }) };
+    if (mine_shows) return .{ .here = try std.fmt.allocPrint(arena, "in {s}; reproduced at {s}'s own tree (targeted runs: {s})", .{ where, lane, runs_text.items }) };
     if (shown_by.items.len > 0) return .{ .other = try std.fmt.allocPrint(arena, "{s}; reproduced at {s}'s own tree, not at {s}'s (targeted runs: {s})", .{ where, shown_by.items, lane, runs_text.items }) };
-    return .{ .here = try std.fmt.allocPrint(arena, "{s}; no member's own tree reproduces it (targeted runs: {s}): main's, ruled as any loss", .{ where, runs_text.items }) };
+    return .{ .here = try std.fmt.allocPrint(arena, "in {s}; no member's own tree reproduces it (targeted runs: {s}): main's, ruled as any loss", .{ where, runs_text.items }) };
 }
 
 pub fn check(arena: Allocator, git: Git, opts: Options, ev: Evidence, held: []const u8, policy: CostPolicy) !Report {
