@@ -1076,6 +1076,10 @@ pub extern fn v8_Debug_MinorGCCount(isolate: ?*Isolate) u64;
 /// (v8_Promise_React, lane str652): the tests' engaged count. 0 for a null
 /// isolate or one the adapter did not make.
 pub extern fn v8_Debug_ReactionCallables(isolate: ?*Isolate) u64;
+/// The dictionaries `isolate` made from a cached template
+/// (v8_Object_NewDictionary, lane str652): the tests' engaged count. 0 for a
+/// null isolate or one the adapter did not make.
+pub extern fn v8_Debug_DictionaryTemplateObjects(isolate: ?*Isolate) u64;
 /// `isolate`'s node anchors and where its full collections' atomic pauses go
 /// (v8_wrapper.cpp GCPhaseStats); mirrors CraneNodeAnchorStats. Each `_max`
 /// is the largest of one full collection so far.

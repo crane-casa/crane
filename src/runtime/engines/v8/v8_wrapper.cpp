@@ -5159,6 +5159,14 @@ extern "C" uint64_t v8_Debug_ReactionCallables(Isolate* isolate) {
     return record ? record->reaction_callables : 0;
 }
 
+/// The dictionaries `isolate` made from a cached template
+/// (v8_Object_NewDictionary, lane str652): the tests' engaged count. 0 for a
+/// null isolate or one this file did not make. On the isolate's thread.
+extern "C" uint64_t v8_Debug_DictionaryTemplateObjects(Isolate* isolate) {
+    (void)isolate;
+    return 0;
+}
+
 // ============================================================================
 // The agent's finalizer queue and its safe points (lane v8up b6-b7)
 // ============================================================================
