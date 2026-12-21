@@ -36,6 +36,7 @@ const State = @import("tokenizer_states.zig").State;
 const ParseErrorCode = @import("parse_errors.zig").ParseErrorCode;
 const ParseErrorCallback = @import("parse_errors.zig").ParseErrorCallback;
 const document_write = @import("document_write.zig");
+const fast_fragment = @import("fast_fragment.zig");
 const InputStreamManager = document_write.InputStreamManager;
 
 /// The 21 insertion modes defined in HTML Standard §13.2.6.4. The current
@@ -799,6 +800,9 @@ pub const ContentRunCounts = struct {
     runs: usize = 0,
     /// Elements and text in them.
     nodes: usize = 0,
+    /// The tokenizer's line and column when the parse stopped.
+    line: u32 = 0,
+    column: u32 = 0,
 };
 
 /// HTML Tree Builder.
@@ -1006,9 +1010,16 @@ pub const TreeBuilder = struct {
     /// markers read). Null: every node is a tree node.
     dom_adapter_records: ?Records = null,
 
+    /// The DOM adapter's side of content runs (`takeContentRun`); null: every token goes
+    /// through the insertion modes.
+    dom_adapter_runs: ?Runs = null,
     /// Content runs (lane parse2 round 3): false sends every token through the tree builder -
     /// the reference tests/html/parse2_content_runs_test.zig holds the runs to.
     content_runs: bool = true,
+    /// The scanner of content runs, its lists reused from one run to the next.
+    run_scanner: fast_fragment.Parser,
+    /// The elements the last content run left open, outermost first.
+    run_open: std.ArrayListUnmanaged(RunElement) = .empty,
     /// What this parse took in content runs, under test (lesson testing-a-fast-reject-that-
     /// only-skips-work-needs-a-test-that-it-engaged.md); not counted outside a test build.
     run_counts: ContentRunCounts = .{},
@@ -1085,6 +1096,7 @@ pub const TreeBuilder = struct {
             .dom_adapter_on_child_appended = null,
             .dom_adapter_on_text_content_changed = null,
             .input_stream_manager = tokenizer.getInputStreamManager(),
+            .run_scanner = .init(allocator),
         };
     }
 
@@ -1124,6 +1136,7 @@ pub const TreeBuilder = struct {
             .dom_adapter_on_child_appended = null,
             .dom_adapter_on_text_content_changed = null,
             .input_stream_manager = stream_manager,
+            .run_scanner = .init(allocator),
         };
     }
 
@@ -1275,6 +1288,8 @@ pub const TreeBuilder = struct {
         self.scripts_to_process.deinit();
         self.template_insertion_modes.deinit();
         self.pending_table_char_tokens.deinit();
+        self.run_scanner.deinit();
+        self.run_open.deinit(self.allocator);
         // Every node freed above into the arena (each frees with its own
         // allocator), the arena's blocks go back now.
         if (self.node_arena) |*arena| arena.deinit();
@@ -1384,6 +1399,10 @@ pub const TreeBuilder = struct {
             std.log.scoped(.tree_builder).err("a tree node's structure count disagrees with the structures that name it", .{});
         // Whatever stops the loop, the adapter hears the last run of text.
         defer self.flushPendingText();
+        defer if (builtin.is_test) {
+            self.run_counts.line = self.tokenizer.input.line;
+            self.run_counts.column = self.tokenizer.input.column;
+        };
         while (true) {
             if (self.input_stream_manager) |stream| {
                 if (stream.aborted) return;
@@ -1393,6 +1412,8 @@ pub const TreeBuilder = struct {
             // here, and the outer one resumes when the script that paused it
             // has returned.
             if (self.parser_pause_flag) return;
+
+            if (try self.takeContentRun()) continue;
 
             // The markup declaration open state asks whether the adjusted
             // current node is foreign before it opens a CDATA section.
@@ -1436,6 +1457,162 @@ pub const TreeBuilder = struct {
         self.popAllOpenElements();
         if (self.input_stream_manager) |stream| stream.eof_processed = true;
     }
+
+    // =========================================================================
+    // Content runs (lane parse2 round 3, GitHub #651)
+    // =========================================================================
+    //
+    // A stretch of simple markup - elements the fast fragment parser takes, properly nested,
+    // and text - is what most of most pages is, and for each of its tokens tree construction
+    // only inserts a node or pops the current one. Blink, WebKit and Gecko take such markup in
+    // one pass for innerHTML alone, and only when all of it is simple (HTMLFastPathParser,
+    // HTMLDocumentParserFastPath, nsHtml5FragmentFastPath: fast_fragment.zig's file comment);
+    // a document's parse, or a fragment with one image in it, goes token by token.
+    //
+    // Here a run is a step of the tree builder itself, so it starts and ends at any token
+    // boundary: the scan stops before the first token that is not simple, the nodes of the
+    // tokens it took go into the DOM together, and the elements it leaves open go onto the
+    // stack of open elements - with their entries in the list of active formatting elements,
+    // the markers and the insertion mode their start tags leave - as if every token had come
+    // through the insertion modes. No script runs between a run's tokens: none of its
+    // elements is a custom element, a script or anything else that calls out.
+    //
+    // The elements a run closes, and its text, have no tree node: the DOM is the only tree
+    // that holds them. A live parser's insertion modes read positions in the DOM anyway, as
+    // script changes it between tokens (`dom_adapter_text_before`), and in records mode no
+    // text has a tree node; the tree-then-convert path takes no runs.
+
+    /// An element a content run left open: its place in the run's list, and its tree node.
+    pub const RunElement = struct { index: u32, node: *TreeNode };
+
+    /// Take a content run at the tokenizer's position, when it is at a start tag in the data
+    /// state and this builder's state is one a run starts in (`runBase`): true when it took
+    /// at least one token.
+    fn takeContentRun(self: *TreeBuilder) Allocator.Error!bool {
+        const runs = if (self.dom_adapter_runs) |*runs| runs else return false;
+        if (!self.content_runs or !self.tokenizer.atStartTag()) return false;
+        const base = self.runBase() orelse return false;
+        const current = self.currentNode().?;
+        if (runs.may_start) |may_start| if (!may_start(current, self.dom_adapter_context)) return false;
+        const start = self.tokenizer.nextInputPosition();
+        const run = try self.run_scanner.run(self.tokenizer.input.data, start, base);
+        if (run.end == start) return false;
+        const nodes = self.run_scanner.nodes.items;
+
+        // The elements left open, as tree nodes under the current node.
+        self.run_open.clearRetainingCapacity();
+        var open = run.open;
+        while (open != fast_fragment.Node.top_level) : (open = nodes[open].parent)
+            try self.run_open.append(self.allocator, .{ .index = open, .node = undefined });
+        std.mem.reverse(RunElement, self.run_open.items);
+        var parent = current;
+        for (self.run_open.items) |*element| {
+            const node = &nodes[element.index];
+            element.node = try TreeNode.initElementWithId(self.nodeAllocator(), node.name, .html, node.tag);
+            parent.appendChild(element.node);
+            for (self.runAttributes(node)) |attribute| try element.node.addAttribute(attribute.name, attribute.value, null);
+            parent = element.node;
+        }
+        self.flushPendingText();
+        runs.insert(current, &self.run_scanner, self.run_open.items, self.dom_adapter_context);
+
+        for (self.run_open.items) |element| {
+            const node = &nodes[element.index];
+            const spec = fast_fragment.specOf(node.tag).?;
+            try self.pushOpenElement(element.node);
+            // "In body", a formatting element's start tag: "push onto the list of active
+            // formatting elements that element".
+            if (spec.formatting) try self.pushOntoActiveFormattingElements(element.node, try self.tokenizer.lendStartTag(node.tag, self.runAttributes(node)));
+            switch (spec.model) {
+                // "In body", a start tag "table".
+                .table => self.insertion_mode = .in_table,
+                // "In table", a start tag "tbody", "tfoot", "thead" (or "tr": the implied one).
+                .section => self.insertion_mode = .in_table_body,
+                // "In table body", a start tag "tr".
+                .row => self.insertion_mode = .in_row,
+                // "In row", a start tag "th", "td".
+                .flow => if (element.node.is("td") or element.node.is("th")) {
+                    self.insertion_mode = .in_cell;
+                    try self.active_formatting_elements.append(.marker);
+                },
+                .phrasing, .list_items, .dl_items => {},
+            }
+        }
+        if (!run.frameset_ok) self.frameset_ok = false;
+        self.tokenizer.skipTo(run.end);
+        if (builtin.is_test) {
+            self.run_counts.runs += 1;
+            self.run_counts.nodes += nodes.len;
+        }
+        return true;
+    }
+
+    fn runAttributes(self: *const TreeBuilder, node: *const fast_fragment.Node) []const fast_fragment.Attribute {
+        return self.run_scanner.attributes.items[node.first_attribute..][0..node.attribute_count];
+    }
+
+    /// What a content run starts in here, or null when it cannot: when some step of the
+    /// insertion mode's rules would do more for its tokens than insert at the end of the
+    /// current node and pop.
+    fn runBase(self: *TreeBuilder) ?fast_fragment.Base {
+        // A next line feed to ignore, a sanitizer's redirects, foster parenting, parse errors
+        // someone hears, the DOM depth bound (`depthBounded`).
+        if (self.skip_next_lf or self.parser_sanitizer != null or self.foster_parenting or self.error_callback != null) return null;
+        const elements = self.open_elements.toSlice();
+        if (elements.len == 0 or elements.len + fast_fragment.max_depth > max_dom_tree_depth) return null;
+        const current = elements[elements.len - 1];
+        if (current.namespace != .html or current.content_patch != null or current.insertion_redirect != null) return null;
+        const model: fast_fragment.Model = model: {
+            // The fragment case's root: the adjusted current node is the context element, and
+            // the root takes what "in body" inserts whatever the context is.
+            if (elements.len == 1) {
+                const context = self.fragment_context orelse return null;
+                if (self.insertion_mode != .in_body or context.namespace != .html) return null;
+                break :model .flow;
+            }
+            if (current.is("body")) break :model if (self.insertion_mode == .in_body) .flow else return null;
+            const spec = fast_fragment.specOf(current.tag_id) orelse return null;
+            const mode: InsertionMode = switch (spec.model) {
+                .table => .in_table,
+                .section => .in_table_body,
+                .row => .in_row,
+                else => switch (self.insertion_mode) {
+                    .in_body => if (current.is("td") or current.is("th")) return null else .in_body,
+                    // "In cell": every token a run takes is "anything else", "in body"'s.
+                    else => .in_cell,
+                },
+            };
+            if (self.insertion_mode != mode) return null;
+            break :model spec.model;
+        };
+        // A start tag that is no phrasing element's closes a p element in button scope, and an
+        // hr's an option in a select: none around the run, up to an element both scopes end at.
+        if (model != .phrasing) {
+            var i = elements.len;
+            while (i > 0) {
+                i -= 1;
+                if (run_scope_ends.has(elements[i].tag_id)) break;
+                if (run_scope_stops.has(elements[i].tag_id)) return null;
+            }
+        }
+        var base: fast_fragment.Base = .{ .model = model };
+        // "Reconstruct the active formatting elements" does nothing: the last entry, if any,
+        // is a marker or an open element - before the run, and after each pop inside it, which
+        // takes the run's own entry off the list.
+        var i = self.active_formatting_elements.len;
+        while (i > 0) {
+            i -= 1;
+            const entry = &self.active_formatting_elements.items()[i];
+            if (entry.* == .marker) break;
+            if (!base.formatting and self.openIndex(entry.element.node) == null) return null;
+            base.formatting = true;
+            if (entry.element.node.is("a")) base.open_a = true;
+        }
+        return base;
+    }
+
+    const run_scope_ends = tag_name_intern.TagSet(&.{ "table", "td", "th", "template", "html" });
+    const run_scope_stops = tag_name_intern.TagSet(&.{ "p", "select" });
 
     /// HTML "abort a parser" step 4. This is an actual stack removal, with
     /// the same finished-parsing-children callbacks as the normal end, but
@@ -5193,6 +5370,16 @@ pub const TreeBuilder = struct {
         if (grandparent.node_type == .document) return location;
         return .{ .parent = grandparent };
     }
+
+    /// The DOM adapter's side of content runs (`dom_adapter_runs`), each step called with
+    /// `dom_adapter_context`.
+    pub const Runs = struct {
+        /// Whether a run may go into the tree node now; null: always.
+        may_start: ?*const fn (*TreeNode, ?*anyopaque) bool = null,
+        /// What the scanner's `nodes` list, inserted at the end of the tree node, and each
+        /// open element's DOM node made its tree node's.
+        insert: *const fn (*TreeNode, *const fast_fragment.Parser, []const RunElement, ?*anyopaque) void,
+    };
 
     /// The records-mode adapter's steps (`dom_adapter_records`), each called with
     /// `dom_adapter_context`.

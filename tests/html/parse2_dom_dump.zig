@@ -173,3 +173,38 @@ pub fn build(allocator: Allocator, document: *runtime.Instance, case: Case, path
     }
     return dumper.out.toOwnedSlice(allocator);
 }
+
+pub const WriteOptions = struct {
+    /// Splits the input at random between document.write() calls; null: one call.
+    pieces: ?std.Random = null,
+    content_runs: bool = true,
+    counts: ?*html.parser.ContentRunCounts = null,
+};
+
+/// `input` through the live parser: document.open(), document.write() and document.close() on
+/// a Document with no browsing context, where no script runs - as in `build`'s documents -
+/// dumped as `build` dumps a document.
+pub fn write(allocator: Allocator, page_document: *runtime.Instance, input: []const u8, options: WriteOptions) ![]u8 {
+    const implementation = try interfaces.Document.get_implementation(page_document);
+    const document = try interfaces.DOMImplementation.call_createHTMLDocument(implementation, .notPassed());
+    defer dom.node_creation.destroyUninserted(document);
+    // Reopened for `build`'s "allow declarative shadow roots".
+    dom.document_internals.setAllowDeclarativeShadowRoots(document, false);
+    _ = try interfaces.Document.call_open(document, .notPassed(), .notPassed());
+    const parser: *html.scripted_parser.DocumentParser = dom.document_internals.getInternal(document).?.active_parser orelse return error.NoParser;
+    parser.tree_builder.content_runs = options.content_runs;
+    var at: usize = 0;
+    while (at < input.len) {
+        var end = if (options.pieces) |random| @min(input.len, at + random.intRangeAtMost(usize, 1, 60)) else input.len;
+        while (end < input.len and input[end] & 0xC0 == 0x80) end += 1;
+        try interfaces.Document.call_write(document, &.{.{ .domstring = runtime.DOMString.initInterned(input[at..end]) }});
+        at = end;
+    }
+    if (options.counts) |counts| counts.* = parser.tree_builder.run_counts;
+    try interfaces.Document.call_close(document);
+    var dumper: Dumper = .{ .allocator = allocator };
+    defer dumper.deinit();
+    try dumper.out.print(allocator, "mode {s} @{d}\n", .{ @tagName(dom.document_internals.getMode(document) orelse .no_quirks), try dumper.documentIndex(document) });
+    try dumper.children(document, 0);
+    return dumper.out.toOwnedSlice(allocator);
+}

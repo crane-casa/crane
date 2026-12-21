@@ -745,10 +745,10 @@ fn fastFragment(allocator: Allocator, ctx: runtime.Context, html: []const u8, co
     node_document.set(fragment, document) catch return error.InvalidStateError;
     const made = scratch_allocator.alloc(*runtime.Instance, parser.nodes.items.len) catch return error.OutOfMemory;
     defer scratch_allocator.free(made);
-    for (parser.nodes.items, made) |node, *out| {
+    for (parser.nodes.items, made) |*node, *out| {
         const dom_node = switch (node.kind) {
-            .element => try createFastElement(ctx, node.name, parser.attributes.items[node.first_attribute..][0..node.attribute_count], document, conversion),
-            .text => try createText(ctx, node.text, document),
+            .element => construction.createScannedElement(document, conversion.registry, node, parser.attributes.items, conversion.attribute_run) catch |err| return siteError(err),
+            .text => construction.createText(ctx, node.text, document) catch |err| return siteError(err),
         };
         const parent = if (node.parent == fast.Node.top_level) fragment else made[node.parent];
         // DOM "append" with insert step 7.7 left to the fragment's insertion in its target
@@ -767,39 +767,6 @@ fn fastFragment(allocator: Allocator, ctx: runtime.Context, html: []const u8, co
         fragment_base.fragmentBits().holds_unnotified_children = true;
     }
     return fragment;
-}
-
-/// createElementNode for an HTML element of the fast fragment parser: no `is` value, no
-/// customelementregistry attribute, no script, no form association (its markup has none).
-fn createFastElement(ctx: runtime.Context, local_name: []const u8, attributes: []const html_core.parser.fast_fragment.Attribute, document: *runtime.Instance, conversion: Conversion) ParseError!*runtime.Instance {
-    _ = ctx;
-    const namespace = Namespace.html.toUri();
-    const parser_ce = @import("custom_elements/parser.zig");
-    const scope = parser_ce.Scope.beginWithRegistry(document, local_name, namespace, null, conversion.fragment, conversion.registry) catch return error.InvalidStateError;
-    defer scope.end();
-    const element = @import("custom_elements/creation.zig").create(.{
-        .document = document,
-        .local_name = local_name,
-        .namespace = namespace,
-        .is_value = null,
-        .synchronous = scope.synchronous,
-        .registry = conversion.registry,
-    }) catch return error.InvalidStateError;
-    errdefer dom.node_creation.destroyUninserted(element);
-    if (attributes.len > 0) {
-        var converted: [html_core.parser.fast_fragment.max_attributes]TreeNode.Attribute = undefined;
-        for (attributes, converted[0..attributes.len]) |attribute, *out| out.* = .{ .name = attribute.name, .value = attribute.value, .namespace = null };
-        parser_script_execution.appendParsedAttributeSlice(element, converted[0..attributes.len], conversion.attribute_run);
-    }
-    return element;
-}
-
-/// createTextNode for data that is not a tree node's.
-fn createText(ctx: runtime.Context, data: []const u8, document: *runtime.Instance) ParseError!*runtime.Instance {
-    const text = interfaces.Text.initWith(ctx.allocator, ctx, .{ .data = data }) catch return error.OutOfMemory;
-    errdefer dom.node_creation.destroyUninserted(text);
-    node_document.set(text, document) catch return error.InvalidStateError;
-    return text;
 }
 
 /// HTML "initialize an HTML fragment parser", the steps that set up a tree

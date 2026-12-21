@@ -409,6 +409,8 @@ pub const DocumentParser = struct {
             &parser_scripts.domAdapterPrepareContentPatching,
             &parser_scripts.domAdapterFinishContentPatching,
         );
+        // Simple markup goes into the DOM a stretch at a time.
+        self.tree_builder.dom_adapter_runs = .{ .may_start = &parser_scripts.domAdapterMayStartRun, .insert = &parser_scripts.domAdapterOnInsertRun };
         // A script the input ended inside is already started.
         self.tree_builder.dom_adapter_on_unclosed_script = &parser_scripts.domAdapterOnUnclosedScript;
         // The parser's "allow declarative shadow roots" is its document's:

@@ -37,6 +37,7 @@ const dom = @import("dom");
 const html_core = @import("html_core");
 const TreeBuilder = html_core.parser.TreeBuilder;
 const TreeNode = html_core.parser.TreeNode;
+const fast_fragment = html_core.parser.fast_fragment;
 const parser_script_execution = @import("parser_script_execution.zig");
 const parser_mutation = @import("parser_dom_mutation.zig");
 const node_document = dom.node_document;
@@ -89,6 +90,8 @@ pub const Site = struct {
     pending_text: ?PendingText = null,
     /// The pending text's bytes, one buffer reused.
     text_buffer: std.ArrayListUnmanaged(u8) = .empty,
+    /// The DOM nodes of a content run being inserted, one buffer reused.
+    run_nodes: std.ArrayListUnmanaged(*dom.NodeBase) = .empty,
 
     const PendingText = struct {
         target: *runtime.Instance,
@@ -118,6 +121,7 @@ pub const Site = struct {
         builder.dom_adapter_attach_declarative_shadow = &attachDeclarativeShadow;
         builder.dom_adapter_on_children_moved = &onChildrenMoved;
         builder.dom_adapter_records = .{ .insert_text = &onInsertText, .insert_comment = &onInsertComment, .remove_between = &onRemoveBetween };
+        builder.dom_adapter_runs = .{ .insert = &onInsertRun };
         if (self.is_document) builder.setDomAdapterModeCallback(&onModeSet);
     }
 
@@ -141,6 +145,7 @@ pub const Site = struct {
     /// What the site holds for its parse, however the parse ended.
     pub fn deinit(self: *Site) void {
         self.text_buffer.deinit(self.ctx.allocator);
+        self.run_nodes.deinit(self.ctx.allocator);
     }
 
     fn fail(self: *Site, err: anyerror) void {
@@ -493,6 +498,23 @@ pub const Site = struct {
         self.pending_text = .{ .target = place.target, .before = place.before, .document = place.document, .text = previous_text };
     }
 
+    /// A content run (TreeBuilder.takeContentRun): its nodes made in tree order and put at the
+    /// end of `parent`, and `open`'s tree nodes mapped to theirs.
+    fn onInsertRun(parent: *TreeNode, run: *const fast_fragment.Parser, open: []const TreeBuilder.RunElement, context: ?*anyopaque) void {
+        const self = of(context);
+        self.flushText();
+        self.insertRun(parent, run, open) catch |err| self.fail(err);
+    }
+
+    fn insertRun(self: *Site, parent: *TreeNode, run: *const fast_fragment.Parser, open: []const TreeBuilder.RunElement) !void {
+        const place = try self.resolve(parent);
+        try insertContentRun(self.ctx.allocator, self.ctx, .{ .target = place.target, .document = place.document, .registry = place.registry }, run, self.attribute_run, &self.run_nodes);
+        for (open) |element| {
+            const instance = dom.instance_bridge.getInstanceTyped(runtime.Instance, self.run_nodes.items[element.index]) orelse return error.InvalidStateError;
+            setDomNode(element.node, instance);
+        }
+    }
+
     /// Records mode, "insert a comment" at `location`: a Comment node in its node document.
     fn onInsertComment(location: TreeBuilder.InsertionLocation, data: []const u8, context: ?*anyopaque) void {
         const self = of(context);
@@ -579,3 +601,102 @@ pub const Site = struct {
         return true;
     }
 };
+
+/// Where a content run's nodes go, and what they are created with.
+pub const RunPlace = struct {
+    /// The DOM node they go at the end of.
+    target: *runtime.Instance,
+    /// Its node document (itself, for a document).
+    document: *runtime.Instance,
+    /// Create-an-element step 6 for its children - and for theirs: an element a run makes has
+    /// the registry it is created with.
+    registry: dom.custom_elements.RegistrySelection,
+};
+
+/// The nodes a content run's scan lists (TreeBuilder.takeContentRun), made in tree order and
+/// inserted in `place`, with their bases in `made` in the same order. Every step the insertion
+/// modes' rules would run for them, a node at a time, runs here or does nothing for the kinds
+/// a run has (dom.mutation.fast_parser_audited_kinds): no custom element, script or form
+/// control is among them, and none has steps when the parser pops it
+/// (dom.finish_parsing_children).
+///
+/// A node goes under its parent while no document holds either
+/// (dom.mutation.appendParserBuilt: no step of "insert" it skips does anything then). One
+/// whose parent is the connected target waits for the rest of its subtree and is inserted with
+/// it: its insertion steps run once, over the subtree, as for a fragment's child - unless
+/// something hears each insertion: a MutationObserver, whose records are one an insertion, or
+/// CDP's DOM agents. Then each node is inserted in its connected parent in turn.
+pub fn insertContentRun(allocator: Allocator, ctx: runtime.Context, place: RunPlace, run: *const fast_fragment.Parser, attribute_run: ?*dom.element_attributes.ParserRun, made: *std.ArrayListUnmanaged(*dom.NodeBase)) !void {
+    const target = dom.instance_bridge.getNodeBase(place.target) orelse return error.InvalidStateError;
+    const connected = target.is_connected or target.node_type == dom.NodeBase.DOCUMENT_NODE;
+    const heard = connected and (dom.inspector_probes.active() or dom.mutation_observer_algorithms.anyObserverMade(target));
+    made.clearRetainingCapacity();
+    try made.ensureTotalCapacity(allocator, run.nodes.items.len);
+    var waiting: ?*dom.NodeBase = null;
+    errdefer if (waiting) |root| destroyBuilt(root);
+    for (run.nodes.items) |*node| {
+        const instance = switch (node.kind) {
+            .element => try createScannedElement(place.document, place.registry, node, run.attributes.items, attribute_run),
+            .text => try createText(ctx, node.text, place.document),
+        };
+        const base = dom.instance_bridge.getNodeBase(instance) orelse return error.InvalidStateError;
+        const parent = if (node.parent == fast_fragment.Node.top_level) target else made.items[node.parent];
+        if (heard) {
+            try insertBuilt(base, parent);
+        } else if (connected and parent == target) {
+            const complete = waiting;
+            waiting = base;
+            if (complete) |root| try insertBuilt(root, target);
+        } else {
+            errdefer destroyBuilt(base);
+            try dom.mutation.appendParserBuilt(base, parent);
+        }
+        made.appendAssumeCapacity(base);
+    }
+    if (waiting) |root| {
+        waiting = null;
+        try insertBuilt(root, target);
+    }
+}
+
+/// `root`, a node just made, with the subtree built under it, at the end of `target`.
+fn insertBuilt(root: *dom.NodeBase, target: *dom.NodeBase) !void {
+    errdefer destroyBuilt(root);
+    try dom.mutation.insert(root, target, null, false);
+}
+
+fn destroyBuilt(root: *dom.NodeBase) void {
+    if (dom.instance_bridge.getInstanceTyped(runtime.Instance, root)) |instance| dom.node_creation.destroyUninserted(instance);
+}
+
+/// HTML "create an element for a token" for an element the fast fragment parser's scanner
+/// took (html_core.parser.fast_fragment): an HTML element whose name is no custom element's,
+/// with no `is` value and no customelementregistry attribute - so it has no custom element
+/// definition and is created uncustomized (DOM "create an element" step 6) with no lookup and
+/// no reaction scope (create-for-token steps 7-9 and 12) - no script, and no form association.
+pub fn createScannedElement(document: *runtime.Instance, registry: dom.custom_elements.RegistrySelection, node: *const fast_fragment.Node, attributes: []const fast_fragment.Attribute, attribute_run: ?*dom.element_attributes.ParserRun) !*runtime.Instance {
+    const element = try @import("custom_elements/creation.zig").createInternal(.{
+        .document = document,
+        .local_name = node.name,
+        .namespace = "http://www.w3.org/1999/xhtml",
+        .is_value = null,
+        .synchronous = false,
+        .registry = registry,
+    }, .uncustomized, .appropriate);
+    errdefer dom.node_creation.destroyUninserted(element);
+    if (node.attribute_count > 0) {
+        var converted: [fast_fragment.max_attributes]TreeNode.Attribute = undefined;
+        const list = attributes[node.first_attribute..][0..node.attribute_count];
+        for (list, converted[0..list.len]) |attribute, *out| out.* = .{ .name = attribute.name, .value = attribute.value, .namespace = null };
+        parser_script_execution.appendParsedAttributeSlice(element, converted[0..list.len], attribute_run);
+    }
+    return element;
+}
+
+/// A Text node with `data` in `document`, not inserted.
+pub fn createText(ctx: runtime.Context, data: []const u8, document: *runtime.Instance) !*runtime.Instance {
+    const text = try interfaces.Text.initWith(ctx.allocator, ctx, .{ .data = data });
+    errdefer dom.node_creation.destroyUninserted(text);
+    try node_document.set(text, document);
+    return text;
+}

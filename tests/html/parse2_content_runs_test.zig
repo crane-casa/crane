@@ -10,6 +10,7 @@ const std = @import("std");
 const testing = std.testing;
 const runtime = @import("runtime");
 const html = @import("html");
+const dom = @import("dom");
 const parser = html.parser;
 
 const dom_dump = @import("parse2_dom_dump.zig");
@@ -26,13 +27,28 @@ fn hold(document: *runtime.Instance, case: Case) !Counts {
     counted.counts = &counts;
     const with_runs = try dom_dump.build(testing.allocator, document, counted, .site);
     defer testing.allocator.free(with_runs);
-    const token_by_token = try dom_dump.build(testing.allocator, document, case, .site_token_by_token);
+    var plain: Counts = .{};
+    counted.counts = &plain;
+    const token_by_token = try dom_dump.build(testing.allocator, document, counted, .site_token_by_token);
     defer testing.allocator.free(token_by_token);
-    if (!std.mem.eql(u8, with_runs, token_by_token)) {
-        std.log.err("input \"{f}\" (context {s}): content runs build another DOM\n--- token by token\n{s}--- content runs\n{s}", .{ std.zig.fmtString(case.data), case.context orelse "(document)", token_by_token, with_runs });
-        return error.DomDiffers;
-    }
+    try same(case.data, case.context orelse "(document)", token_by_token, with_runs);
+    // The tokenizer is where consuming every character leaves it: a script's start position
+    // and an error's are read from it.
+    try testing.expectEqual(plain.line, counts.line);
+    try testing.expectEqual(plain.column, counts.column);
     return counts;
+}
+
+fn same(input: []const u8, where: []const u8, token_by_token: []const u8, with_runs: []const u8) !void {
+    if (std.mem.eql(u8, with_runs, token_by_token)) return;
+    std.log.err("input \"{f}\" ({s}): content runs build another DOM\n--- token by token\n{s}--- content runs\n{s}", .{ std.zig.fmtString(input), where, token_by_token, with_runs });
+    return error.DomDiffers;
+}
+
+fn expectAtLeast(least: usize, actual: usize) !void {
+    if (actual >= least) return;
+    std.log.err("expected at least {d}, found {d}", .{ least, actual });
+    return error.TooFew;
 }
 
 /// The parser rows' post (tests/perf/workloads/parser.html), and what real pages put between
@@ -49,13 +65,15 @@ fn engages() !void {
     for (0..10) |_| try posts.appendSlice(testing.allocator, post);
     const ten = posts.items;
     {
-        // A document of posts: one post is 22 nodes; every one of them in a run.
+        // A document of posts: one post is 22 nodes. All are in runs but the text after an
+        // element that was open where one run ended and the next began: its end tag ends the
+        // next run, and a run starts at a start tag.
         const input = try std.mem.concat(testing.allocator, u8, &.{ "<!doctype html><html><head><title>Big</title></head><body>", ten, ten, ten, ten, "</body></html>" });
         defer testing.allocator.free(input);
         const counts = try hold(document, .{ .data = input });
-        try testing.expect(counts.nodes >= 40 * 22);
+        try expectAtLeast(40 * 22 - 2 * counts.runs, counts.nodes);
         // The runs are long: bounded by max_run_nodes, not a run a post.
-        try testing.expect(counts.runs <= 12);
+        try expectAtLeast(counts.runs, 12);
     }
     {
         // Markup the fast fragment parser rejects whole for its first element: the rest of it
@@ -63,7 +81,7 @@ fn engages() !void {
         const input = try std.mem.concat(testing.allocator, u8, &.{ "<main><img src=x.png>", ten, "<input value=1>", ten, "<!-- c -->", ten, "</main>" });
         defer testing.allocator.free(input);
         const counts = try hold(document, .{ .data = input, .context = "div" });
-        try testing.expect(counts.nodes >= 30 * 22);
+        try expectAtLeast(30 * 22 - 2 * counts.runs, counts.nodes);
     }
 }
 
@@ -84,6 +102,7 @@ const boundaries = [_]Case{
     .{ .data = "<body><div><a href=1>one<!--c-->two<a href=2>three</a>four</div>five" },
     .{ .data = "<body><p><b><b><b><b>x<br><img></p>y" },
     .{ .data = "<body><p><b id=1><img></p><div><b id=1><b id=1><b id=1><img></div>z" },
+    .{ .data = "<body><p><b><b><b><b>x</b><img></p>y" },
     .{ .data = "<body><i><div>a<div>b</i>c</div>d</div>e" },
     // Inside open formatting elements: `a` in `a`, and a fourth equal one.
     .{ .data = "<body><a href=1><img><span>x</span><a href=2>y</a>z" },
@@ -98,6 +117,13 @@ const boundaries = [_]Case{
     .{ .data = "<body><table> <tr> <td>a</td> </tr> &nbsp;<tr><td>b</td></tr></table>" },
     .{ .data = "<body><table><tbody><tr><td>a</td></tr><!--c--><tr><td>b</td></tr></tbody><tr><td>c</td></tr></table>" },
     .{ .data = "<body><b>x<table><tr><td>a<b>c</b></td></tr></table>y</b>z" },
+    // "In table text" goes on over a "<" that opens nothing: foster-parented as a whole.
+    .{ .data = "<body><table><tr><td>a</td> <x</tr></table>" },
+    .{ .data = "<body><table><tr><td>a</td> < x</tr></table>" },
+    .{ .data = "<body><table><tr><td>a</td> </>x</tr></table>" },
+    .{ .data = "<body><table><tr><td>a</td> </" },
+    .{ .data = "<body><table><tr><td>a</td> <" },
+    .{ .data = "<body><table><tr><td>a</td> <?x</tr></table>" },
     // Text on either side of a run's end: one Text node.
     .{ .data = "<body><p>a</p>b&copy c<p>d&copy e&#0;f</p>g" },
     .{ .data = "<body><div>one\r\ntwo\x00three</div>\r\n<div>four</div>" },
@@ -204,6 +230,122 @@ fn randomMarkup(random: std.Random, allocator: Allocator, out: *std.ArrayList(u8
         depth -= 1;
         try out.print(allocator, "</{s}>", .{open[depth]});
     }
+}
+
+/// `input` through the live parser (document.write), in one write and in random pieces, with
+/// content runs and token by token: the dumps equal. What the runs took of the whole write.
+fn holdWritten(document: *runtime.Instance, input: []const u8, random: std.Random) !Counts {
+    var counts: Counts = .{};
+    const token_by_token = try dom_dump.write(testing.allocator, document, input, .{ .content_runs = false });
+    defer testing.allocator.free(token_by_token);
+    const with_runs = try dom_dump.write(testing.allocator, document, input, .{ .counts = &counts });
+    defer testing.allocator.free(with_runs);
+    try same(input, "one document.write", token_by_token, with_runs);
+    const in_pieces = try dom_dump.write(testing.allocator, document, input, .{ .pieces = random });
+    defer testing.allocator.free(in_pieces);
+    try same(input, "document.write in pieces", token_by_token, in_pieces);
+    return counts;
+}
+
+fn written() !void {
+    const browser = try dom_dump.openPage();
+    defer dom_dump.closePage(browser);
+    const document = browser.current_context.?.document_instance orelse return error.NoDocument;
+    var prng = std.Random.DefaultPrng.init(0x5eed_d0c5);
+    const random = prng.random();
+    {
+        var posts: std.ArrayList(u8) = .empty;
+        defer posts.deinit(testing.allocator);
+        try posts.appendSlice(testing.allocator, "<!doctype html><body>");
+        for (0..20) |_| try posts.appendSlice(testing.allocator, post);
+        const counts = try holdWritten(document, posts.items, random);
+        // The last post's "\n" ends the input: more text may come.
+        try expectAtLeast(20 * 22 - 1 - 2 * counts.runs, counts.nodes);
+        try expectAtLeast(counts.runs, 6);
+    }
+    for (boundaries) |case| if (case.context == null) {
+        _ = try holdWritten(document, case.data, random);
+    };
+    var input: std.ArrayList(u8) = .empty;
+    defer input.deinit(testing.allocator);
+    var total: Counts = .{};
+    const inputs = 1500;
+    for (0..inputs) |_| {
+        input.clearRetainingCapacity();
+        if (random.boolean()) try input.appendSlice(testing.allocator, "<!doctype html>");
+        try randomMarkup(random, testing.allocator, &input);
+        const counts = try holdWritten(document, input.items, random);
+        total.runs += counts.runs;
+        total.nodes += counts.nodes;
+    }
+    try testing.expect(total.nodes > 4 * inputs);
+}
+
+test "parse2: the live parser takes content runs, in one document.write or in pieces, and builds the token-by-token DOM" {
+    try onFreshThread(written);
+}
+
+/// What page script sees of a run: the records a MutationObserver gets are one an insertion,
+/// in tree order, as for a parser that inserts each node at its token; a node a run made has
+/// the interface, the attributes and the event handlers its start tag gives it.
+fn observed() !void {
+    const browser = try dom_dump.openPage();
+    defer dom_dump.closePage(browser);
+    const page = browser.current_context.?;
+    const result = try page.evaluateScriptToString(
+        \\(() => {
+        \\  const markup = '<div id=a class="x y"><p>one <b onclick="this.hit = 1">two</b> &amp; three</p><ul><li>i</li><li>j</li></ul></div>' +
+        \\    '<table><tr><td>c</td></tr></table>';
+        \\  const text = '<!doctype html><html><head></head><body>' + markup + '</body></html>';
+        \\  const order = (d) => {
+        \\    const out = [];
+        \\    const walk = (n) => { for (const c of n.childNodes) { out.push(n.nodeName + '>' + c.nodeName); walk(c); } };
+        \\    walk(d);
+        \\    return out.join(' ');
+        \\  };
+        \\  const write = (observe) => {
+        \\    const d = document.implementation.createHTMLDocument('');
+        \\    d.open();
+        \\    const o = observe ? new MutationObserver(() => {}) : null;
+        \\    if (o) o.observe(d, { childList: true, subtree: true });
+        \\    d.write(text);
+        \\    d.close();
+        \\    return [d, o && o.takeRecords()];
+        \\  };
+        \\  const [plain] = write(false);
+        \\  const [seen, records] = write(true);
+        \\  const parsed = new DOMParser().parseFromString(text, 'text/html');
+        \\  const heard = records.map((r) => r.addedNodes.length === 1 && r.removedNodes.length === 0 ? r.target.nodeName + '>' + r.addedNodes[0].nodeName : '?').join(' ');
+        \\  const b = plain.querySelector('b');
+        \\  b.click();
+        \\  return [heard === order(seen), plain.isEqualNode(seen), plain.isEqualNode(parsed), order(plain) === order(parsed),
+        \\    b.hit, b.constructor === HTMLElement, plain.getElementById('a').classList.length, plain.querySelectorAll('li').length,
+        \\    plain.querySelector('table').rows[0].cells.length, plain.getElementById('a').ownerDocument === plain].join('|');
+        \\})()
+    , testing.allocator);
+    defer testing.allocator.free(result);
+    try testing.expectEqualStrings("true|true|true|true||true|2|2|1|true", result);
+}
+
+test "parse2: a MutationObserver hears a content run's insertions one node at a time" {
+    try onFreshThread(observed);
+}
+
+/// A run tells nobody that it pushed an element or popped it, so none of its kinds may have
+/// steps that wait for that (dom.finish_parsing_children).
+fn audited() !void {
+    const browser = try dom_dump.openPage();
+    defer dom_dump.closePage(browser);
+    try testing.expect(dom.finish_parsing_children.hasSteps("option"));
+    for (parser.fast_fragment.supported_names) |name| {
+        if (!dom.finish_parsing_children.hasSteps(name)) continue;
+        std.log.err("{s} has steps for the parser's pop: a content run would skip them", .{name});
+        return error.KindNotAudited;
+    }
+}
+
+test "parse2: no element kind a content run takes has steps when the parser pushes or pops it" {
+    try onFreshThread(audited);
 }
 
 const contexts = [_]?[]const u8{ null, null, null, "div", "body", "ul", "table", "tr", "td", "template", "p", "select", "svg desc" };

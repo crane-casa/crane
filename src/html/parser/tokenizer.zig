@@ -210,6 +210,60 @@ pub const Tokenizer = struct {
         return self.input.position;
     }
 
+    /// Whether the next token is a start tag taken from the data state at the input's
+    /// position, with nothing before it: where the tree builder looks for a content run
+    /// (TreeBuilder.takeContentRun).
+    pub fn atStartTag(self: *const Tokenizer) bool {
+        if (self.state != .data or self.reconsume or !self.fast_paths or self.error_callback != null) return false;
+        if (self.token_queue_head < self.token_queue.len) return false;
+        const data = self.input.data;
+        const at = self.input.position;
+        return at + 1 < data.len and data[at] == '<' and std.ascii.isAlphabetic(data[at + 1]);
+    }
+
+    /// The input after a content run took what is before `end`: the position, line and column
+    /// consuming those characters one at a time leaves. A run has no CR, and only UTF-8.
+    pub fn skipTo(self: *Tokenizer, end: usize) void {
+        const taken = self.input.data[self.input.position..end];
+        var characters: u32 = 0;
+        var lines: u32 = 0;
+        var at: usize = 0;
+        while (at + 16 <= taken.len) : (at += 16) {
+            const block: Block = taken[at..][0..16].*;
+            const newlines = blockEquals(block, '\n');
+            // A character's first byte is any but a continuation byte (10xxxxxx).
+            const first: u16 = @bitCast(block & @as(Block, @splat(0xC0)) != @as(Block, @splat(0x80)));
+            if (newlines == 0) {
+                characters += @popCount(first);
+                continue;
+            }
+            lines += @popCount(newlines);
+            const last: u4 = @intCast(15 - @clz(newlines));
+            characters = @popCount(@as(u16, @truncate(@as(u32, first) >> last >> 1)));
+        }
+        for (taken[at..]) |byte| {
+            if (byte == '\n') {
+                lines += 1;
+                characters = 0;
+            } else if (byte & 0xC0 != 0x80) characters += 1;
+        }
+        self.input.position = end;
+        self.input.line += lines;
+        self.input.column = if (lines == 0) self.input.column + characters else 1 + characters;
+        self.input.last_was_cr = false;
+    }
+
+    /// The tokenizer's tag token as a start tag of the interned name `id` names, lending
+    /// `attributes`: for a content run's formatting elements, whose tokens the tree builder's
+    /// list of active formatting elements copies.
+    pub fn lendStartTag(self: *Tokenizer, id: tag_name_intern.TagId, attributes: anytype) !*const TagToken {
+        const tag = self.newTag(false);
+        self.tag.id = id;
+        self.tag.lent_name = tag_name_intern.tree_tag_names[id];
+        for (attributes) |attribute| try self.tag.attributes.append(.{ .name = attribute.name, .value = attribute.value });
+        return tag;
+    }
+
     /// Out of readable input with more to come: the stream ends at the
     /// insertion point document.write() is being processed to, or the parser
     /// is waiting for input that has not arrived. The tokenizer stops before
@@ -3828,14 +3882,13 @@ fn isPlainNameByte(byte: u8, comptime kind: NameKind) bool {
     };
 }
 
-/// `name` appended to `into`, ASCII upper case lowered (the tag name state).
 /// The element-name id of a tag token's (lower-case) name (lane parse2, B5): a name of at
 /// most eight bytes is one little-endian word, looked up with one multiply in a table of the
 /// short lower-case names - Gecko keys its element names by a hash of the length and a few
 /// bytes (nsHtml5ElementName::bufToHash), Blink by the name's characters
 /// (LookupHtmlTag); a longer name takes the names' perfect hash. In Debug builds every
 /// answer is checked against the perfect hash's.
-fn tokenTagId(name: []const u8) tag_name_intern.TagId {
+pub fn tokenTagId(name: []const u8) tag_name_intern.TagId {
     const id = shortTagId(name) orelse tag_name_intern.tagId(name);
     if (builtin.mode == .debug) invariant.assert(id == tag_name_intern.tagId(name), @src());
     return id;
@@ -4007,7 +4060,7 @@ fn goodSequence(data: []const u8, at: usize) usize {
 }
 
 /// The run from `data[start]` (see RunScan), by 16-byte vector steps.
-fn scanRun(data: []const u8, start: usize, comptime stops: RunStops) RunScan {
+pub fn scanRun(data: []const u8, start: usize, comptime stops: RunStops) RunScan {
     const scan = scanRunVector(data, start, stops);
     if (builtin.mode == .debug) {
         const scalar = scanRunScalar(data, start, stops);
