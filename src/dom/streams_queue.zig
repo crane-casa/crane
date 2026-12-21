@@ -63,10 +63,13 @@ pub fn Fifo(comptime T: type) type {
         /// Take the first item. The queue must not be empty.
         pub fn popFront(self: *Self) T {
             std.debug.assert(self.len() > 0);
-            // Red stub: the ArrayList's own head removal, which moves every
-            // item behind the head.
-            self.moved += self.len() - 1;
-            return self.list.orderedRemove(self.head);
+            const item = self.list.items[self.head];
+            self.head += 1;
+            if (self.head == self.list.items.len) {
+                self.list.clearRetainingCapacity();
+                self.head = 0;
+            }
+            return item;
         }
 
         /// Keep the first `n` items queued, drop the rest (the caller has
