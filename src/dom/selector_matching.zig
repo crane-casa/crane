@@ -112,11 +112,8 @@ pub fn querySelector(scope: *runtime.Instance, selectors: []const u8) Error!?*ru
     };
     if (try forEachById(&matcher, scope_node, list, fast, &first, Sink.take)) return if (first) |node| instanceOf(node) else null;
     if (try forEachByIndex(&matcher, scope_node, list, fast, &first, Sink.take)) return if (first) |node| instanceOf(node) else null;
-    var walk = Walk.init(scope_node);
-    while (walk.next()) |node| {
-        if (matcher.matchesForQuery(node, list, fast)) return instanceOf(node);
-    }
-    return null;
+    try walkMatches(&matcher, scope_node, list, fast, &first, Sink.take);
+    return if (first) |node| instanceOf(node) else null;
 }
 
 /// DOM querySelectorAll(selectors): every element among `scope`'s
@@ -152,9 +149,48 @@ pub fn querySelectorAll(allocator: std.mem.Allocator, scope: *runtime.Instance, 
     const sink: Sink = .{ .list = out, .allocator = allocator };
     if (try forEachById(&matcher, scope_node, list, fast, &sink, Sink.take)) return;
     if (try forEachByIndex(&matcher, scope_node, list, fast, &sink, Sink.take)) return;
-    var walk = Walk.init(scope_node);
-    while (walk.next()) |node| {
-        if (matcher.matchesForQuery(node, list, fast)) try out.append(allocator, node);
+    try walkMatches(&matcher, scope_node, list, fast, &sink, Sink.take);
+}
+
+/// The tree walk of querySelector and querySelectorAll: each element of
+/// `root`'s descendants in tree order that matches `list` goes to
+/// `take(context, element)`, until it answers false (GitHub #689, lane
+/// sel667 round 4, R4-1). The loop is made once per fast path (`plan.fast`)
+/// with the element's test inline in it: called through matchesForQuery,
+/// the test was an out-of-line call per element with its frame, saved
+/// registers and stack guard - about a fifth of querySelectorAll's
+/// instructions on a 3,600-element tree. The walk yields elements only, so
+/// no node type is tested again. Debug builds ask matchesForQuery as well
+/// and fail on another answer.
+fn walkMatches(matcher: *const Matcher, root: *NodeBase, list: *const SelectorList, fast: FastPath, context: anytype, comptime take: anytype) error{OutOfMemory}!void {
+    var walk = Walk.init(root);
+    const reader = matcher.reader orelse {
+        while (walk.next()) |node| {
+            if (matcher.matchesForQuery(node, list, fast)) if (!try take(context, node)) return;
+        }
+        return;
+    };
+    switch (fast) {
+        .none => while (walk.next()) |node| {
+            if (matcher.matchesList(.{ .node = node }, list)) if (!try take(context, node)) return;
+        },
+        .all => while (walk.next()) |node| {
+            if (!try take(context, node)) return;
+        },
+        inline .filtered, .tag, .class, .id, .attribute => |payload, kind| while (walk.next()) |node| {
+            const data = reader.viewOf(node);
+            const ok = switch (kind) {
+                .filtered => matcher.passesFilter(data, payload) and matcher.matchesFiltered(node, &list.selectors[0], data),
+                .tag => matcher.matchesType(data, payload.name, payload.lower_name, .any),
+                .class => matcher.hasClass(data, payload),
+                .id => matcher.idIs(data, payload),
+                .attribute => matcher.matchesAttribute(data, payload),
+                .none, .all => @compileError("walkMatches answers .none and .all in their own loops"),
+            };
+            if (debug_checks and ok != matcher.matchesForQuery(node, list, fast))
+                invariant.fail(@src(), "the query walk's inline test answered otherwise than matchesForQuery");
+            if (ok) if (!try take(context, node)) return;
+        },
     }
 }
 
