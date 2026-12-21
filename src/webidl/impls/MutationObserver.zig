@@ -19,6 +19,7 @@ const callbacks = @import("callbacks");
 const webidl = @import("webidl");
 const engine = @import("engine");
 const invariant = @import("invariant");
+const infra = @import("infra");
 const InternalStateAccessor = @import("webidl").utils.InternalStateAccessor;
 const MutationObserver = interfaces.MutationObserver;
 
@@ -266,55 +267,20 @@ const Observing = struct {
     }
 };
 
-/// An observer's node list, its first node in the block itself: an observer
-/// is registered on one node far more often than on more, and that one costs
-/// no allocation of its own. In no order (the spec's list is walked whole,
-/// each node on its own).
-const NodeList = struct {
-    len: usize = 0,
-    first: [1]WeakNode = undefined,
-    /// Where every node is once there have been more than one; until then
-    /// empty.
-    spilled: []WeakNode = &.{},
+/// An observer's node list. Its first node is in the block itself: an
+/// observer is registered on one node far more often than on more, and that
+/// one costs no allocation of its own. In no order (the spec's list is walked
+/// whole, each node on its own). No step keeps a pointer to an entry past a
+/// change of the list.
+const NodeList = infra.FirstInPlaceList(WeakNode);
 
-    fn items(self: *NodeList) []WeakNode {
-        return if (self.spilled.len != 0) self.spilled[0..self.len] else self.first[0..self.len];
+/// Take every entry that names `node` off `list`.
+fn forgetNode(list: *NodeList, node: *const runtime.Instance) void {
+    var i: usize = 0;
+    while (i < list.len) {
+        if (list.items()[i].instance == node) _ = list.swapRemove(i) else i += 1;
     }
-
-    /// Room for one node more.
-    fn ensureUnusedCapacity(self: *NodeList, allocator: std.mem.Allocator) error{OutOfMemory}!void {
-        const capacity = @max(self.spilled.len, self.first.len);
-        if (self.len < capacity) return;
-        const grown = try allocator.alloc(WeakNode, @max(4, capacity * 2));
-        @memcpy(grown[0..self.len], self.items());
-        allocator.free(self.spilled);
-        self.spilled = grown;
-    }
-
-    fn appendAssumeCapacity(self: *NodeList, node: WeakNode) void {
-        self.len += 1;
-        self.items()[self.len - 1] = node;
-    }
-
-    /// Take every entry that names `node` off the list.
-    fn forget(self: *NodeList, node: *const runtime.Instance) void {
-        var i: usize = 0;
-        while (i < self.len) {
-            const all = self.items();
-            if (all[i].instance != node) {
-                i += 1;
-                continue;
-            }
-            all[i] = all[self.len - 1];
-            self.len -= 1;
-        }
-    }
-
-    fn deinit(self: *NodeList, allocator: std.mem.Allocator) void {
-        allocator.free(self.spilled);
-        self.* = undefined;
-    }
-};
+}
 
 /// Helper to access internal state from instance
 /// Get internal state from instance using shared accessor (pointer cast variant)
@@ -535,7 +501,7 @@ pub fn call_observe(instance: *runtime.Instance, target: *runtime.Instance, opti
     // borrow a filter this observer frees without it. The list does not name
     // target yet: a node is on it exactly while it lists a registration that
     // is not transient.
-    try observing.node_list.ensureUnusedCapacity(allocator);
+    try observing.node_list.ensureUnusedCapacity(allocator, 1);
     _ = try nodebase.appendRegisteredObserver(.{
         .observer = observer_handle,
         .observer_generation = runtime.SlabAllocator.generationOf(instance),
@@ -727,7 +693,7 @@ fn nodeReleasedHook(observer: *runtime.Instance, generation: u64, node: *runtime
     const internal: *InternalState = @ptrCast(@alignCast(internal_ptr));
 
     const observing = internal.observing orelse return;
-    observing.node_list.forget(node);
+    forgetNode(&observing.node_list, node);
     var i: usize = 0;
     while (i < observing.transient_nodes.items.len) {
         if (observing.transient_nodes.items[i].instance == node) {

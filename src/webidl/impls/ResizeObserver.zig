@@ -32,6 +32,7 @@ const callbacks = @import("callbacks");
 const webidl = @import("webidl");
 const engine = @import("engine");
 const dom = @import("dom");
+const infra = @import("infra");
 const same_object = dom.same_object;
 const browser_object_lists = dom.browser_object_lists;
 const ResizeObserver = interfaces.ResizeObserver;
@@ -56,16 +57,19 @@ const Observation = struct {
     last_reported: Size = .{ .inline_size = -1, .block_size = -1 },
 };
 
+/// What an observer keeps allocated is in `runtime.allocatorOf` it.
 pub const InternalState = struct {
-    allocator: std.mem.Allocator,
     /// [[callback]], OWNED - released in deinit - a TRACED hold
     /// (engine.TracedHold; refcount step 8, decision D7): the observer's holder
     /// anchor keeps it (`traceHeldNodes`), so a callback that closes over its
     /// observer or its target pins neither past the observer's own lifetime.
     /// Strong on an engine with no traced values.
     callback: ?engine.TracedCallback = null,
-    /// [[observationTargets]].
-    observations: std.ArrayListUnmanaged(Observation) = .empty,
+    /// [[observationTargets]]. The first one is in place: an observer that
+    /// observes one element, as most do, allocates nothing for it (node650,
+    /// GitHub #650). No step keeps a pointer to an entry past a change of the
+    /// list.
+    observations: infra.FirstInPlaceList(Observation) = .{},
     /// [[activeTargets]]: the targets, looked up again at the broadcast
     /// (another observer's callback may unobserve one in between).
     active: std.ArrayListUnmanaged(same_object.Link) = .empty,
@@ -77,11 +81,11 @@ pub const InternalState = struct {
     /// the sequence holds them.
     delivering: []const *runtime.Instance = &.{},
 
-    fn deinit(self: *InternalState) void {
+    fn deinit(self: *InternalState, allocator: std.mem.Allocator) void {
         if (self.callback) |callback| callback.release();
         self.callback = null;
-        self.observations.deinit(self.allocator);
-        self.active.deinit(self.allocator);
+        self.observations.deinit(allocator);
+        self.active.deinit(allocator);
     }
 
     /// runtime.VTable.trace_held_nodes: trace the callback and entries being
@@ -136,8 +140,8 @@ fn targetDestroyed(node: *runtime.Instance) void {
         const internal = getInternal(observer);
         var forgot = false;
         var j: usize = 0;
-        while (j < internal.observations.items.len) {
-            if (internal.observations.items[j].target.instance == node) {
+        while (j < internal.observations.len) {
+            if (internal.observations.items()[j].target.instance == node) {
                 _ = internal.observations.orderedRemove(j);
                 forgot = true;
             } else j += 1;
@@ -199,7 +203,7 @@ pub fn init(
     const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
     errdefer runtime.Instance.deinit(instance);
     const internal = try runtime.arenaOf(instance).create(InternalState);
-    internal.* = .{ .allocator = allocator };
+    internal.* = .{};
     instance.getState(State).own._internal = internal;
     return instance;
 }
@@ -210,7 +214,7 @@ pub fn deinit(instance: *runtime.Instance) void {
     const state = instance.getState(State);
     if (state.own._internal) |internal_ptr| {
         const internal: *InternalState = @ptrCast(@alignCast(internal_ptr));
-        internal.deinit();
+        internal.deinit(runtime.allocatorOf(instance));
         runtime.arenaOf(instance).destroy(InternalState, internal);
         state.own._internal = null;
     }
@@ -237,13 +241,13 @@ pub fn call_observe(instance: *runtime.Instance, target: *runtime.Instance, opti
     const opts = if (options.was_passed) options.value else dictionaries.ResizeObserverOptions{};
     const observed_box: Box = opts.box orelse ._content_box_;
     // 3-4. A new ResizeObservation(target, observedBox), added.
-    internal.observations.append(internal.allocator, .{ .target = same_object.Link.to(target), .observed_box = observed_box }) catch |err| {
+    internal.observations.append(runtime.allocatorOf(instance), .{ .target = same_object.Link.to(target), .observed_box = observed_box }) catch |err| {
         if (replaced) holdWhileObserving(instance, internal);
         return err;
     };
     // An observer that could not be kept observes nothing (lane traceerr1).
     keepWhileObserving(instance, internal) catch |err| {
-        _ = internal.observations.pop();
+        _ = internal.observations.orderedRemove(internal.observations.len - 1);
         holdWhileObserving(instance, internal);
         return err;
     };
@@ -264,7 +268,7 @@ pub fn call_unobserve(instance: *runtime.Instance, target: *runtime.Instance) an
 /// was one. What the observer holds while it observes is the caller's
 /// (`holdWhileObserving`).
 fn removeObservation(internal: *InternalState, target: *runtime.Instance) bool {
-    for (internal.observations.items, 0..) |observation, i| {
+    for (internal.observations.items(), 0..) |observation, i| {
         if (observation.target.instance == target and observation.target.isLive()) {
             _ = internal.observations.orderedRemove(i);
             return true;
@@ -281,7 +285,7 @@ pub fn call_disconnect(instance: *runtime.Instance) anyerror!void {
 /// The observer observes nothing from now on: no observation, no active or
 /// skipped target, and nothing it held while it observed.
 fn observeNothing(instance: *runtime.Instance, internal: *InternalState) void {
-    internal.observations.clearRetainingCapacity();
+    internal.observations.len = 0;
     internal.active.clearRetainingCapacity();
     internal.skipped = false;
     holdWhileObserving(instance, internal);
@@ -312,7 +316,7 @@ fn observeNothing(instance: *runtime.Instance, internal: *InternalState) void {
 /// resize_observer/resize_observer.cc), and Gecko's moves its active targets
 /// out (std::move(mActiveTargets), dom/base/ResizeObserver.cpp).
 fn keepWhileObserving(instance: *runtime.Instance, internal: *InternalState) engine.Error!void {
-    if (internal.observations.items.len > 0 and !internal.kept_alive) {
+    if (internal.observations.len > 0 and !internal.kept_alive) {
         try engine.keepPlatformObjectAliveChecked(instance);
         internal.kept_alive = true;
     }
@@ -320,14 +324,15 @@ fn keepWhileObserving(instance: *runtime.Instance, internal: *InternalState) eng
 }
 
 fn holdWhileObserving(instance: *runtime.Instance, internal: *InternalState) void {
-    if (internal.observations.items.len > 0) {
+    if (internal.observations.len > 0) {
         const observing = browser_object_lists.of(instance, .resize_observers) catch return;
         observing.add(instance) catch {};
     } else {
         if (internal.kept_alive) engine.releasePlatformObject(instance);
         internal.kept_alive = false;
-        internal.observations.clearAndFree(internal.allocator);
-        internal.active.clearAndFree(internal.allocator);
+        const allocator = runtime.allocatorOf(instance);
+        internal.observations.clearAndFree(allocator);
+        internal.active.clearAndFree(allocator);
         leaveObserving(instance);
     }
 }
@@ -341,8 +346,8 @@ fn leaveObserving(instance: *runtime.Instance) void {
 fn forgetCollectedTargets(instance: *runtime.Instance, internal: *InternalState) void {
     var i: usize = 0;
     var forgot = false;
-    while (i < internal.observations.items.len) {
-        if (!internal.observations.items[i].target.isLive()) {
+    while (i < internal.observations.len) {
+        if (!internal.observations.items()[i].target.isLive()) {
             _ = internal.observations.orderedRemove(i);
             forgot = true;
         } else i += 1;
@@ -423,12 +428,12 @@ fn gather(document: *runtime.Instance, allocator: std.mem.Allocator, depth: usiz
         internal.skipped = false;
         // 2. For each observation: active ones deeper than depth are
         //    active, the rest skipped.
-        for (internal.observations.items) |observation| {
+        for (internal.observations.items()) |observation| {
             const target = observation.target.instance;
             const current = calculateBoxSize(target, observation.observed_box);
             if (current.inline_size == observation.last_reported.inline_size and current.block_size == observation.last_reported.block_size) continue;
             if (depthOf(target) > depth) {
-                internal.active.append(internal.allocator, observation.target) catch {};
+                internal.active.append(runtime.allocatorOf(held.observer), observation.target) catch {};
             } else internal.skipped = true;
         }
     }
@@ -497,7 +502,7 @@ fn broadcast(document: *runtime.Instance, allocator: std.mem.Allocator) usize {
 }
 
 fn findObservation(internal: *InternalState, target: *runtime.Instance) ?*Observation {
-    for (internal.observations.items) |*observation| {
+    for (internal.observations.items()) |*observation| {
         if (observation.target.instance == target and observation.target.isLive()) return observation;
     }
     return null;
@@ -556,6 +561,7 @@ fn invokeCallback(observer: *runtime.Instance, internal: *InternalState, entries
     }
     const callback = traced.asFunction();
     const realm = observer.ctx;
+    const allocator = runtime.allocatorOf(observer);
     // The entries are handed to the generated invoker, which makes them a
     // sequence<ResizeObserverEntry> in the callback's realm and world (WebIDL
     // invoke steps 5 and 10) - each wrap hands an entry to its wrapper cache.
@@ -563,7 +569,7 @@ fn invokeCallback(observer: *runtime.Instance, internal: *InternalState, entries
     // (dom.callback_sequences.HandedObjects): freeing all of them when the
     // sequence failed part-way freed the wrapped ones twice.
     var handed: dom.callback_sequences.HandedObjects = undefined;
-    handed.init(internal.allocator, entries) catch |err| {
+    handed.init(allocator, entries) catch |err| {
         dom.callback_sequences.HandedObjects.freeAllUnhanded(entries);
         return err;
     };
@@ -575,9 +581,9 @@ fn invokeCallback(observer: *runtime.Instance, internal: *InternalState, entries
     const returned = try callbacks.call.ResizeObserverCallback.invoke(realm, &callback, .{ .value = .{ .instance = observer } }, .{
         .entries = entries,
         .observer = observer,
-    }, .{ .report = .{ .report = reportException, .host = realm } }, internal.allocator);
+    }, .{ .report = .{ .report = reportException, .host = realm } }, allocator);
     switch (returned) {
-        .normal => |held| held.release(internal.allocator),
+        .normal => |held| held.release(allocator),
         .throw => |thrown| thrown.release(),
     }
 }
