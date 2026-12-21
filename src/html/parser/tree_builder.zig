@@ -743,7 +743,7 @@ pub const TreeNode = struct {
     /// builder's general allocator, and a node-arena parse handed the heap an arena
     /// address).
     pub fn removeAttributeAt(self: *TreeNode, index: usize) void {
-        const removed = self.attributes.remove(index) catch unreachable;
+        const removed = self.attributes.remove(index) catch |err| invariant.unexpected(err, @src());
         self.allocator.free(removed.name);
         self.allocator.free(removed.value);
     }
