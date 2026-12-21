@@ -19,6 +19,7 @@
 //! length halves: O(1) amortized per item (`moved` counts it).
 
 const std = @import("std");
+const invariant = @import("invariant");
 
 pub fn Fifo(comptime T: type) type {
     return struct {
@@ -62,7 +63,7 @@ pub fn Fifo(comptime T: type) type {
 
         /// Take the first item. The queue must not be empty.
         pub fn popFront(self: *Self) T {
-            std.debug.assert(self.len() > 0);
+            invariant.assert(self.len() > 0, @src());
             const item = self.list.items[self.head];
             self.head += 1;
             if (self.head == self.list.items.len) {
@@ -75,7 +76,7 @@ pub fn Fifo(comptime T: type) type {
         /// Keep the first `n` items queued, drop the rest (the caller has
         /// let go of what they held).
         pub fn shrinkRetainingCapacity(self: *Self, n: usize) void {
-            std.debug.assert(n <= self.len());
+            invariant.assert(n <= self.len(), @src());
             self.list.shrinkRetainingCapacity(self.head + n);
             if (n == 0) {
                 self.list.clearRetainingCapacity();
