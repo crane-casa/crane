@@ -171,6 +171,9 @@ pub fn setOverride(scope: *runtime.BrowserScope, traversable_id: u64, size: ?Vie
 /// active document asks for a rendering opportunity, whose resize and media
 /// query steps tell its script.
 fn changed(traversable: *BrowsingContext, before: ?ViewportSize) void {
+    // An input of its documents' layouts (GitHub #585): every writer of the
+    // viewport above comes here.
+    traversable.layoutInputsMoved();
     const after = traversable.traversableViewport();
     if (before) |b| if (after) |a| {
         if (a.width == b.width and a.height == b.height) return;

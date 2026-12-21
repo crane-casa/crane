@@ -17,6 +17,10 @@ const dom = @import("dom");
 
 /// The scope's supplement: its Browser's BrowserPlatform, once made.
 pub const PlatformState = struct {
+    /// Read on every style read and every geometry read (`of`): found in
+    /// its scope's slot, with no lock and no search (GitHub #598).
+    pub const scope_slot: runtime.BrowserScope.Slot = .platform_state;
+
     allocator: std.mem.Allocator,
     browser: ?*platform.BrowserPlatform = null,
     /// The Browser's request ids (contract: `RequestId` is "unique per

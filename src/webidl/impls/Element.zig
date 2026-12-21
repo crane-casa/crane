@@ -931,16 +931,18 @@ pub fn get_scrollHeight(instance: *runtime.Instance) anyerror!i32 {
 pub fn get_clientTop(instance: *runtime.Instance) anyerror!i32 {
     // CSSOM View: update style first, as browsers do (dom.style.engine.updateStyleForRead).
     dom.style.engine.updateStyleForRead(instance);
-    const box = clientBox(instance) orelse return 0;
-    return roundedLength(box.client.y);
+    // Its sizes alone: no position or scroll extent (GitHub #585).
+    const size = @import("html").layout_reads.boxSize(instance) orelse return 0;
+    return roundedLength(size.client.y);
 }
 
 /// Getter for clientLeft (CSSOM View 6): as clientTop, for the left border.
 pub fn get_clientLeft(instance: *runtime.Instance) anyerror!i32 {
     // CSSOM View: update style first, as browsers do (dom.style.engine.updateStyleForRead).
     dom.style.engine.updateStyleForRead(instance);
-    const box = clientBox(instance) orelse return 0;
-    return roundedLength(box.client.x);
+    // Its sizes alone: no position or scroll extent (GitHub #585).
+    const size = @import("html").layout_reads.boxSize(instance) orelse return 0;
+    return roundedLength(size.client.x);
 }
 
 /// Getter for clientWidth
@@ -953,8 +955,9 @@ pub fn get_clientLeft(instance: *runtime.Instance) anyerror!i32 {
 pub fn get_clientWidth(instance: *runtime.Instance) anyerror!i32 {
     // CSSOM View: update style first, as browsers do (dom.style.engine.updateStyleForRead).
     dom.style.engine.updateStyleForRead(instance);
-    const box = clientBox(instance) orelse return 0;
-    return roundedLength(box.client.width);
+    // Its sizes alone: no position or scroll extent (GitHub #585).
+    const size = @import("html").layout_reads.boxSize(instance) orelse return 0;
+    return roundedLength(size.client.width);
 }
 
 /// Getter for clientHeight
@@ -962,8 +965,9 @@ pub fn get_clientWidth(instance: *runtime.Instance) anyerror!i32 {
 pub fn get_clientHeight(instance: *runtime.Instance) anyerror!i32 {
     // CSSOM View: update style first, as browsers do (dom.style.engine.updateStyleForRead).
     dom.style.engine.updateStyleForRead(instance);
-    const box = clientBox(instance) orelse return 0;
-    return roundedLength(box.client.height);
+    // Its sizes alone: no position or scroll extent (GitHub #585).
+    const size = @import("html").layout_reads.boxSize(instance) orelse return 0;
+    return roundedLength(size.client.height);
 }
 
 /// The element's layout box, if the platform lays out and gives it one: the
