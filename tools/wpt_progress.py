@@ -6016,6 +6016,58 @@ def _check_crane_tests():
         CRASHTESTS = saved
 
 
+_TEST_BUG_ENTRY = """[a.html]
+generation = 240
+kind = test-bug
+why = two tests of the file can draw one id
+upstream = https://github.com/web-platform-tests/wpt/issues/1
+issue = #375
+control = crane/a-unique.html
+subtest.1 = a sends one
+subtest.2 = b sends two
+"""
+
+
+def _check_test_bug_disposition():
+    """A bug in the test itself, filed upstream (lane mg733, GitHub #375): the entry names
+    the issue, Crane's corrected copy and the subtests it can fail. It explains a loss of
+    ONE subtest of the path, in its generation and every later one."""
+    wl = ['a.html', 'crane/a-unique.html']
+    parsed = parse_loss_dispositions(_TEST_BUG_ENTRY, wl)
+    entry = parsed[('a.html', 240)]
+    assert entry['subtest.2'] == 'b sends two'
+
+    def invalid(text, needle):
+        try:
+            parse_loss_dispositions(text, wl)
+        except LossDispositionError as err:
+            assert needle in str(err), (needle, str(err))
+            return
+        raise AssertionError('accepted invalid test-bug disposition: ' + needle)
+
+    for key in ('upstream', 'issue', 'control', 'subtest.1'):
+        invalid('\n'.join(l for l in _TEST_BUG_ENTRY.splitlines() if not l.startswith(key + ' =')),
+                f'missing "{key}" for test-bug')
+    invalid(_TEST_BUG_ENTRY.replace('https://github.com/web-platform-tests/wpt/issues/1', 'soon'), 'upstream must be')
+    invalid(_TEST_BUG_ENTRY.replace('#375', '375'), 'issue must be')
+    invalid(_TEST_BUG_ENTRY.replace('crane/a-unique.html', 'crane/none.html'), 'control must be')
+    invalid(_TEST_BUG_ENTRY.replace('crane/a-unique.html', 'a.html'), 'control must be')
+    invalid(_TEST_BUG_ENTRY.replace('subtest.2', 'subtest.3'), 'numbered from 1')
+    invalid(_TEST_BUG_ENTRY.replace('subtest.2', 'subtest.x'), 'unknown key')
+    invalid(_LOSS_FIXTURE + 'subtest.1 = x\n', 'not evidence for flake')
+
+    one = {'path': 'a.html', 'before': 7, 'after': 6, 'best': 7}
+    assert loss_disposition(240, one, parsed) == entry
+    assert loss_disposition(247, one, parsed) == entry
+    assert loss_disposition(239, one, parsed) is None
+    # Two subtests at once are no id drawn twice.
+    assert loss_disposition(247, dict(one, after=5), parsed) is None
+    assert loss_disposition(240, dict(one, after=5), parsed) is None
+    # The latest entry for the path decides, whatever its kind.
+    later = parse_loss_dispositions(_TEST_BUG_ENTRY + _TEST_BUG_ENTRY.replace('240', '244'), wl)
+    assert loss_disposition(245, one, later)['generation'] == '244'
+
+
 if __name__ == '__main__':
     if sys.argv[1:] == ['--self-test']:
         _check_production_journal_only()
@@ -6042,6 +6094,7 @@ if __name__ == '__main__':
         _check_fixed_disposition()
         _check_timing_bound_disposition()
         _check_timing_bound_resolved()
+        _check_test_bug_disposition()
         _check_upstream_test_change()
         _check_flaky_count()
         _check_retry_counts()

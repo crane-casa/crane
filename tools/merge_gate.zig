@@ -9407,7 +9407,7 @@ test "a memory window at an earlier tip pairs with a later instruction window wh
     try testing.expect(reportHas(&r1, "REFUSED cost: the memory pass is required", "cost-m: at aaaaaaaaaa, which differs from the tip in src/dom/a.zig"));
     // main's ruling for that file at the memory window's tree: the split pair, across the two tips.
     const held2 = held_text ++ "- 11:00 AM ET main: [ruling lane1-2] evidence-stands: src/dom/a.zig at aaaaaaaaaa (a pure refactor)\n";
-    const stands = try evidenceWithCostRulings(ar, sha_a, &windows, rulings_text ++ "lane1-2\tevidence-stands\tsrc/dom/a.zig\t" ++ sha_a[0..10] ++ "\ta pure refactor\n");
+    const stands = try evidenceWithCostRulings(ar, sha_a, &windows, rulings_text ++ "lane1-2\tevidence-stands\tsrc/dom/a.zig\t" ++ sha_a[0..10] ++ "\ta pure refactor\tab,native,smoke,cost-instructions,cost-memory\n");
     const r2 = try check(ar, g.git(), opts, stands, held2, by_path);
     printProblems(&r2);
     try testing.expectEqual(@as(u32, 0), r2.problems);
@@ -9821,7 +9821,7 @@ test "the check: a file of the lane's that main's merge changed after the eviden
     // The merge of main that made the tip also changed src/dom/a.zig, a file
     // the lane changes, after the evidence was taken at sha_a.
     try g.put(ar, "diff --name-only --no-renames -z " ++ sha_a ++ " " ++ sha_b, "src/dom/a.zig\x00src/css/m.zig\x00docs/lessons/l.md\x00");
-    const stands_line = "lane1-2\tevidence-stands\tsrc/dom/a.zig\t" ++ sha_a[0..10] ++ "\tmain's hunk renames a comment only\n";
+    const stands_line = "lane1-2\tevidence-stands\tsrc/dom/a.zig\t" ++ sha_a[0..10] ++ "\tmain's hunk renames a comment only\tab,native,smoke,cost-instructions,cost-memory\n";
     const held2 = held_text ++ "- 11:00 AM ET main: [ruling lane1-2] evidence-stands: src/dom/a.zig at aaaaaaaaaa (main's hunk renames a comment only)\n";
 
     // 1. No ruling: every gate's evidence is refused.
@@ -9837,14 +9837,14 @@ test "the check: a file of the lane's that main's merge changed after the eviden
     const r2 = try check(ar, g.git(), .{ .lane = "lane1", .tip = sha_b, .evidence = ".", .held = "" }, stands, held2, .{ .hot = "src/dom/**\twhy\n" });
     for (r2.lines.items) |l| if (mem.startsWith(u8, l, "MISSING") or mem.startsWith(u8, l, "REFUSED")) std.debug.print("{s}\n", .{l});
     try testing.expectEqual(@as(u32, 0), r2.problems);
-    try testing.expect(reportHas(&r2, "OK zig build test on macos", "src/dom/a.zig stands by [ruling lane1-2]: main's hunk renames a comment only"));
+    try testing.expect(reportHas(&r2, "OK zig build test on macos", "src/dom/a.zig stands by [ruling lane1-2] for ab, native, smoke, cost-instructions, cost-memory: main's hunk renames a comment only"));
     try testing.expect(reportHas(&r2, "OK A/B", "src/dom/a.zig stands by [ruling lane1-2]"));
     try testing.expect(reportHas(&r2, "OK release smoke on macos", "src/dom/a.zig stands by [ruling lane1-2]"));
     try testing.expect(reportHas(&r2, "OK cost pair", "src/dom/a.zig stands by [ruling lane1-2]"));
 
     // 3. The ruling names another tree: refused again, and the report says
     // which tree the ruling is for.
-    const other_line = "lane1-2\tevidence-stands\tsrc/dom/a.zig\t" ++ sha_m[0..10] ++ "\tmain's hunk renames a comment only\n";
+    const other_line = "lane1-2\tevidence-stands\tsrc/dom/a.zig\t" ++ sha_m[0..10] ++ "\tmain's hunk renames a comment only\tab,native,smoke,cost-instructions,cost-memory\n";
     const other = try evidenceFor(ar, sha_a, &.{.{ .path = "rulings.txt", .text = rulings_text ++ other_line }});
     const r3 = try check(ar, g.git(), .{ .lane = "lane1", .tip = sha_b, .evidence = ".", .held = "" }, other, held2, .{ .hot = "src/dom/**\twhy\n" });
     try testing.expect(reportHas(&r3, "MISSING zig build test on macos", "[ruling lane1-2] lets src/dom/a.zig stand for evidence at 1111111111 only"));
@@ -9865,8 +9865,8 @@ test "the check: an `evidence-stands` ruling never covers a test file or a gate 
     // The lane changed its test file after the gates.
     try g.put(ar, "diff --name-only --no-renames -z " ++ sha_a ++ " " ++ sha_b, "tests/dom/a_test.zig\x00");
     const lines = rulings_text ++
-        "lane1-2\tevidence-stands\ttests/dom/a_test.zig\t" ++ sha_a[0..10] ++ "\ta comment\n" ++
-        "lane1-3\tevidence-stands\ttools/wpt_build_differences.txt\t" ++ sha_a[0..10] ++ "\tone line\n";
+        "lane1-2\tevidence-stands\ttests/dom/a_test.zig\t" ++ sha_a[0..10] ++ "\ta comment\tnative\n" ++
+        "lane1-3\tevidence-stands\ttools/wpt_build_differences.txt\t" ++ sha_a[0..10] ++ "\tone line\tab\n";
     const held2 = held_text ++
         "- 11:00 AM ET main: [ruling lane1-2] evidence-stands tests/dom/a_test.zig\n" ++
         "- 11:01 AM ET main: [ruling lane1-3] evidence-stands tools/wpt_build_differences.txt\n";
@@ -9883,7 +9883,7 @@ test "rulings: an `evidence-stands` line names the file, the evidence's tree and
     defer arena.deinit();
     const ar = arena.allocator();
     var bad: std.ArrayList([]const u8) = .empty;
-    const r = try parseRulings(ar, "x-1\tevidence-stands\tbuild.zig\tabc1234\tmain's hunk is another step's\n" ++
+    const r = try parseRulings(ar, "x-1\tevidence-stands\tbuild.zig\tabc1234\tmain's hunk is another step's\tnative\n" ++
         "x-2\tevidence-stands\tbuild.zig\tabc1234\n" ++
         "x-3\tevidence-stands\tbuild.zig\n", &bad);
     try testing.expectEqual(@as(usize, 1), r.len);
@@ -11120,7 +11120,7 @@ test "the check: a ruled FLAKY clears in an `&&`-chained gate, and the steps the
 // An evidence-stands ruling names the kinds of evidence it covers (lane
 // mgtool3, GitHub #602).
 
-test "rulings: an `evidence-stands` line may end in a kinds column; a line without it covers every kind (GitHub #602)" {
+test "mg733: an `evidence-stands` line ends in its kinds column; a line without it is malformed, and the message says what to write (GitHub #602, #732)" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const ar = arena.allocator();
@@ -11129,19 +11129,58 @@ test "rulings: an `evidence-stands` line may end in a kinds column; a line witho
         "x-2\tevidence-stands\tsrc/a.zig\tabc1234\ta pure refactor\n" ++
         "x-3\tevidence-stands\tsrc/a.zig\tabc1234\ta pure refactor\tcost\n" ++
         "x-4\tevidence-stands\tsrc/a.zig\tabc1234\ta pure refactor\t\n" ++
-        "x-5\tevidence-stands\tsrc/a.zig\tabc1234\tab,native,smoke,cost-instructions,cost-memory\n", &bad);
-    // x-5's last column is its reason: a line needs a reason before its kinds.
+        "x-5\tevidence-stands\tsrc/a.zig\tabc1234\tab,native,smoke,cost-instructions,cost-memory\n" ++
+        "x-6\tevidence-stands\tsrc/a.zig\tabc1234\tkinds native, smoke: the hunk is a comment\n" ++
+        "x-7\tevidence-stands\tsrc/a.zig\tabc1234\ta comment\tnative:linux, cost-instructions:macos, smoke\n" ++
+        "x-8\tevidence-stands\tsrc/a.zig\tabc1234\ta comment\tab:linux\n" ++
+        "x-9\tevidence-stands\tsrc/a.zig\tabc1234\ta comment\tnative:windows\n" ++
+        "x-10\tevidence-stands\tsrc/a.zig\tabc1234\ta comment\tnative:linux,native:macos\n", &bad);
     try testing.expectEqual(@as(usize, 3), r.len);
     const one = EvidenceStands.parse(r[0].key).?;
     try testing.expectEqualStrings("a pure refactor", one.reason);
-    try testing.expect(one.kinds.?.contains(.ab) and one.kinds.?.contains(.@"cost-memory"));
-    try testing.expectEqual(@as(usize, 2), one.kinds.?.count());
-    try testing.expect(EvidenceStands.parse(r[1].key).?.kinds == null);
-    try testing.expect(EvidenceStands.parse(r[2].key).?.kinds == null);
-    try testing.expectEqual(@as(usize, 2), bad.items.len);
-    try testing.expect(mem.indexOf(u8, bad.items[0], "rulings.txt:3: evidence-stands wants") != null);
-    try testing.expect(mem.indexOf(u8, bad.items[0], "cost-instructions, cost-memory") != null);
-    try testing.expect(mem.indexOf(u8, bad.items[1], "rulings.txt:4: evidence-stands wants") != null);
+    try testing.expectEqual(@as(usize, 7), bad.items.len);
+    // x-2: no column. The message says what to write, on the line's own words.
+    try testing.expect(mem.indexOf(u8, bad.items[0], "rulings.txt:2: evidence-stands wants") != null);
+    try testing.expect(mem.indexOf(u8, bad.items[0], "x-2 has no kinds column") != null);
+    try testing.expect(mem.indexOf(u8, bad.items[0], "write: x-2\\tevidence-stands\\tsrc/a.zig\\tabc1234\\ta pure refactor\\t<kinds>") != null);
+    // x-3, x-4: a column that names no kind.
+    try testing.expect(mem.indexOf(u8, bad.items[1], "rulings.txt:3: evidence-stands wants") != null);
+    try testing.expect(mem.indexOf(u8, bad.items[1], "cost-instructions, cost-memory") != null);
+    try testing.expect(mem.indexOf(u8, bad.items[2], "rulings.txt:4: evidence-stands wants") != null);
+    // x-5, x-6: the kinds are in the reason.
+    try testing.expect(mem.indexOf(u8, bad.items[3], "its reason names kinds (ab, native, smoke, cost-instructions, cost-memory)") != null);
+    try testing.expect(mem.indexOf(u8, bad.items[4], "its reason names kinds (native, smoke)") != null);
+    // x-8, x-9: a kind takes an operating system only where its evidence has one of two.
+    try testing.expect(mem.indexOf(u8, bad.items[5], "rulings.txt:8: evidence-stands wants") != null);
+    try testing.expect(mem.indexOf(u8, bad.items[5], "native and cost-instructions may end in :linux or :macos") != null);
+    try testing.expect(mem.indexOf(u8, bad.items[6], "rulings.txt:9: evidence-stands wants") != null);
+    try testing.expectEqualStrings("smoke, native:linux, cost-instructions:macos", try kindsText(ar, EvidenceStands.parse(r[1].key).?.kinds.?));
+    try testing.expectEqualStrings("native", try kindsText(ar, EvidenceStands.parse(r[2].key).?.kinds.?));
+}
+
+test "mg733: a ruling limited to the Linux gate lets it stand and not the macOS one, and the report names the kinds each ruling let stand (GitHub #732)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    var g: FakeGit = .{};
+    try fakeRepo(ar, &g);
+    try g.put(ar, "diff --name-only --no-renames -z " ++ sha_a ++ " " ++ sha_b, "src/dom/a.zig\x00src/css/m.zig\x00docs/lessons/l.md\x00");
+    const held = held_text ++ "- 11:00 AM ET main: [ruling lane1-2] evidence-stands: src/dom/a.zig at aaaaaaaaaa, the Linux gate and the A/B\n";
+    const opts: Options = .{ .lane = "lane1", .tip = sha_b, .evidence = ".", .held = "" };
+    const head = "lane1-2\tevidence-stands\tsrc/dom/a.zig\t" ++ sha_a[0..10] ++ "\ta hunk only the macOS build reads";
+    const linux = try check(ar, g.git(), opts, try evidenceFor(ar, sha_a, &.{.{ .path = "rulings.txt", .text = rulings_text ++ head ++ "\tab,native:linux\n" }}), held, .{ .hot = "src/dom/**\twhy\n" });
+    for ([_][]const u8{ "zig build test", "test-browser", "test-verify (plain)" }) |k| {
+        try testing.expect(reportHas(&linux, try std.fmt.allocPrint(ar, "OK {s} on linux", .{k}), "stands by [ruling lane1-2] for ab, native:linux"));
+        try testing.expect(reportHas(&linux, try std.fmt.allocPrint(ar, "MISSING {s} on macos", .{k}), "for ab, native:linux only, not for native:macos"));
+    }
+    try testing.expect(reportHas(&linux, "MISSING release smoke on macos", "not for smoke"));
+    try testing.expect(reportHas(&linux, "MISSING cost pair", "not for cost-instructions"));
+    try testing.expect(reportHas(&linux, "NOTE ruling lane1-2 (evidence-stands src/dom/a.zig at aaaaaaaaaa) let evidence stand for: ab, native:linux", ""));
+    // Without the column no gate stands by it, and the line is refused.
+    const none = try check(ar, g.git(), opts, try evidenceFor(ar, sha_a, &.{.{ .path = "rulings.txt", .text = rulings_text ++ head ++ "\n" }}), held, .{ .hot = "src/dom/**\twhy\n" });
+    try testing.expect(reportHas(&none, "REFUSED rulings.txt:4: evidence-stands wants", "lane1-2 has no kinds column"));
+    for ([_][]const u8{ "MISSING zig build test on macos", "MISSING zig build test on linux", "MISSING release smoke on macos", "MISSING A/B" }) |want|
+        try testing.expect(reportHas(&none, want, "a file the lane changes"));
 }
 
 test "the check: an `evidence-stands` ruling that names the A/B, the native gates, the smoke and the memory window lets those stand and refuses the instruction window at the same tree (clk574-10's case, GitHub #602)" {
@@ -11180,9 +11219,8 @@ test "the check: an `evidence-stands` ruling that names the A/B, the native gate
     try testing.expect(reportHas(&r2, "OK cost: the memory pass ran", "memory on chat3 (cost-m) at aaaaaaaaaa, instructions at bbbbbbbbbb"));
     try testing.expect(reportHas(&r2, "OK cost: the memory pass ran", "stands by [ruling lane1-2] for ab, native, smoke, cost-memory"));
 
-    // 3. The same ruling without the kinds column keeps today's meaning: it
-    // lets the instruction window at sha_a stand too.
-    const all_line = "lane1-2\tevidence-stands\tsrc/dom/a.zig\t" ++ sha_a[0..10] ++ "\ta pure refactor on a per-call path\n";
+    // 3. Naming both halves of the pair, the instruction window stands too.
+    const all_line = "lane1-2\tevidence-stands\tsrc/dom/a.zig\t" ++ sha_a[0..10] ++ "\ta pure refactor on a per-call path\tab,native,smoke,cost-instructions,cost-memory\n";
     const r3 = try check(ar, g.git(), opts, try evidenceWithCostRulings(ar, sha_a, &at_a, rulings_text ++ all_line), held2, by_path);
     printProblems(&r3);
     try testing.expectEqual(@as(u32, 0), r3.problems);
@@ -14270,6 +14308,104 @@ test "the check: an A/B list may lack the files main's per-file ab-waived ruling
     try testing.expect(reportHas(&r4, "OK A/B list", "ab/list.txt holds the 3 files the diff needs"));
     try testing.expect(reportHas(&r4, "NOTE rulings.txt:", "lane1-8 (ab-waived dom/nodes/b.html) matched no finding"));
     try testing.expectEqual(@as(u32, 0), r4.problems);
+}
+
+const test_bug_disposition =
+    \\[url/uid.html]
+    \\generation = 240
+    \\kind = test-bug
+    \\why = two tests of the file can draw one id
+    \\upstream = https://github.com/web-platform-tests/wpt/issues/1
+    \\issue = #375
+    \\control = crane/uid-unique.html
+    \\subtest.1 = a sends one
+    \\subtest.2 = b sends two
+    \\
+    \\[url/tick.html]
+    \\generation = 240
+    \\kind = timing-bound
+    \\why = z
+    \\
+;
+
+/// wpt_build_compare's report of the NEW differences `new`, with `crash` or
+/// not: it fails on either, as the real one does.
+fn newDifferences(ar: Allocator, new: []const []const u8, crash: ?[]const u8, wrong_build: bool) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    try out.appendSlice(ar, "build compare: production 3 files, bug-finding 3 files\n");
+    if (wrong_build) try out.appendSlice(ar, "  WRONG BUILD: 3 journal record(s) are not the side they were given as (a production journal as --production, a bug-finding one as --bug-finding)\n");
+    try out.print(ar, "bug-finding gate: {s} - crashes {d}, ownership violations 0, leaks 0, bad frees 0, panics 0, poison reads 0, refcount 0, heap leaks 0, unexpected rungs 0, handle leaks 0 (and 0 node(s) swept at Browser ends, not counted)\n  handle gate: checked 3 of the bug-finding run's 3 OK file(s) (1 runner process summaries), 0 handle leak(s) over the baseline (first: -); baseline x\n", .{ if (crash == null) "PASS" else "FAIL", @intFromBool(crash != null) });
+    if (crash) |c| try out.print(ar, "  CRASH {s}\n", .{c});
+    try out.print(ar, "differences: {d} (0 known, {d} NEW, 0 STALE)\nNEW differences - each is a bug to investigate\n", .{ new.len, new.len });
+    for (new) |n| try out.print(ar, "{s}\t<owner>\t<evidence>\n", .{n});
+    try out.print(ar, "build compare: {s}\n", .{if (new.len == 0 and crash == null and !wrong_build) "PASS" else "FAIL"});
+    return out.items;
+}
+
+test "mg733: a NEW difference of a recorded test bug's subtest needs no ruling, and the report prints the disposition; any other finding of the file still does (GitHub #375)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    var g: FakeGit = .{};
+    try fakeRepo(ar, &g);
+    try g.put(ar, "show " ++ sha_n ++ ":tools/wpt_loss_dispositions.txt", test_bug_disposition);
+    const opts: Options = .{ .lane = "lane1", .tip = sha_b, .evidence = ".", .held = "" };
+    const Case = struct { new: []const []const u8, crash: ?[]const u8 = null, wrong_build: bool = false, ok: ?[]const u8 = null, refused: ?[]const u8 = null, problems: u32 };
+    for ([_]Case{
+        .{ .new = &.{"/url/uid.html\ta sends one\tPASS\tFAIL"}, .ok = "/url/uid.html\ta sends one", .problems = 0 },
+        .{ .new = &.{"/url/uid.html\tb sends two\tFAIL\tPASS"}, .ok = "/url/uid.html\tb sends two", .problems = 0 },
+        // A subtest the entry does not list; a listed one that did not fail; a crash.
+        .{ .new = &.{"/url/uid.html\tthe default\tPASS\tFAIL"}, .refused = "NEW difference /url/uid.html\tthe default without a ruling", .problems = 2 },
+        .{ .new = &.{"/url/uid.html\ta sends one\tPASS\tTIMEOUT"}, .refused = "NEW difference /url/uid.html\ta sends one without a ruling", .problems = 2 },
+        .{ .new = &.{}, .crash = "url/uid.html", .refused = "CRASH url/uid.html without a ruling", .problems = 2 },
+        // Two at once is no id drawn twice: both are refused.
+        .{ .new = &.{ "/url/uid.html\ta sends one\tPASS\tFAIL", "/url/uid.html\tb sends two\tPASS\tFAIL" }, .refused = "NEW difference /url/uid.html\tb sends two without a ruling", .problems = 3 },
+        // The report fails by more than the known difference.
+        .{ .new = &.{"/url/uid.html\ta sends one\tPASS\tFAIL"}, .wrong_build = true, .refused = "gate failed", .problems = 1 },
+        // The same name in another file.
+        .{ .new = &.{"/url/other.html\ta sends one\tPASS\tFAIL"}, .refused = "NEW difference /url/other.html\ta sends one without a ruling", .problems = 2 },
+    }) |cs| {
+        const files = [_]EvidenceFile{ .{ .path = "ab/bug-compare.txt", .text = try newDifferences(ar, cs.new, cs.crash, cs.wrong_build) }, .{ .path = "ab/list.txt", .text = "url/a.html\n" } };
+        const r = try check(ar, g.git(), opts, try waiverEvidence(ar, &.{}, files[0..1], rulings_text), held_text, .{ .hot = "src/dom/**\twhy\n" });
+        const ok = if (cs.ok) |k| reportHas(&r, "OK bug-finding gate: NEW difference", try std.fmt.allocPrint(ar, "{s}: known test bug (disposition 240, #375, https://github.com/web-platform-tests/wpt/issues/1; its corrected copy: crane/uid-unique.html)", .{k})) else true;
+        const refused = if (cs.refused) |k| reportHas(&r, "REFUSED bug-finding gate", k) else true;
+        if (!ok or !refused or r.problems != cs.problems) {
+            reportPrint(&r);
+            std.debug.print("case: {s}{s}\n", .{ cs.ok orelse "", cs.refused orelse "" });
+            return error.TestUnexpectedResult;
+        }
+    }
+    // A timing-bound file's flip between the builds is read as its A/B loss is.
+    const tick = [_]EvidenceFile{.{ .path = "ab/bug-compare.txt", .text = try newDifferences(ar, &.{"/url/tick.html\tt\tPASS\tFAIL"}, null, false) }};
+    const r = try check(ar, g.git(), opts, try waiverEvidence(ar, &.{}, &tick, rulings_text), held_text, .{ .hot = "src/dom/**\twhy\n" });
+    try testing.expect(reportHas(&r, "OK bug-finding gate: NEW difference /url/tick.html\tt: known timing-bound (disposition 240)", ""));
+    try testing.expectEqual(@as(u32, 0), r.problems);
+}
+
+test "mg733: a recorded test bug's lost subtest is known in the A/B too, one of them at most, and never a status change (GitHub #375)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    var g: FakeGit = .{};
+    try fakeRepo(ar, &g);
+    try g.put(ar, "show " ++ sha_n ++ ":tools/wpt_loss_dispositions.txt", test_bug_disposition);
+    const opts: Options = .{ .lane = "lane1", .tip = sha_b, .evidence = ".", .held = "" };
+    const header = "==== THE A/B 3:14 PM ET: base 1111111111 against tip aaaaaaaaaa\n  files whose record changed: 1 (1 lost subtests, 0 newly blocking, 0 new crashes); tests and subtests that differ: ";
+    const Case = struct { body: []const u8, problems: u32 };
+    for ([_]Case{
+        .{ .body = "1; changed files: 1\n  LOST  url/uid.html: OK 7 -> OK 6\n    /url/uid.html :: a sends one  PASS -> FAIL\n", .problems = 0 },
+        .{ .body = "2; changed files: 1\n  LOST  url/uid.html: OK 7 -> OK 5\n    /url/uid.html :: a sends one  PASS -> FAIL\n    /url/uid.html :: b sends two  PASS -> FAIL\n", .problems = 3 },
+        .{ .body = "1; changed files: 1\n  LOST  url/uid.html: OK 7 -> TIMEOUT 6\n    /url/uid.html :: a sends one  PASS -> TIMEOUT\n", .problems = 2 },
+        .{ .body = "1; changed files: 1\n  LOST  url/uid.html: OK 7 -> OK 6\n    /url/uid.html :: the default  PASS -> FAIL\n", .problems = 2 },
+    }) |cs| {
+        const files = [_]EvidenceFile{.{ .path = "ab/ab-compare.txt", .text = try std.mem.concat(ar, u8, &.{ header, cs.body }) }};
+        const r = try check(ar, g.git(), opts, try waiverEvidence(ar, &.{}, &files, rulings_text), held_text, .{ .hot = "src/dom/**\twhy\n" });
+        if (r.problems != cs.problems or (cs.problems == 0) != reportHas(&r, "OK A/B subtest loss, known test bug (disposition 240, #375", "/url/uid.html :: a sends one")) {
+            reportPrint(&r);
+            std.debug.print("case: {s}\n", .{cs.body});
+            return error.TestUnexpectedResult;
+        }
+    }
 }
 
 /// The lane's evidence at sha_a with its targeted A/B's list `list`, and in
