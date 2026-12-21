@@ -2406,11 +2406,23 @@ void v8_Reaction_Disarm(Global<Value>* holder) {
 /// A settled reaction's holder goes to its realm's pool (batch B1b): its
 /// weak handle loses the reaction's finalizer and stays weak without one - a
 /// pooled function roots nothing, and one the collector takes leaves the
-/// handle empty (the pool then lets it go). `holder` BORROWED.
+/// handle empty (the pool then lets it go) - and it lets go of the settled
+/// promise. `holder` BORROWED.
 void v8_Reaction_Pool(Global<Value>* holder) {
     if (!holder) return;
     releaseWeakArm(holder, WeakArmEnd::handle_survives);
-    if (!holder->IsEmpty()) holder->SetWeak();
+    if (holder->IsEmpty()) return;
+    // The settled promise - and with it its value, a stream's chunk say -
+    // is the pooled holder's no longer.
+    Isolate* isolate = Isolate::GetCurrent();
+    if (isolate) {
+        HandleScope handle_scope(isolate);
+        Local<Value> value = holder->Get(isolate);
+        if (value->IsObject() && value.As<Object>()->InternalFieldCount() == kReactionFieldCount) {
+            value.As<Object>()->SetInternalField(kReactionPromiseField, Undefined(isolate));
+        }
+    }
+    holder->SetWeak();
 }
 
 void v8_Global_Dispose(Global<Value>* global);
