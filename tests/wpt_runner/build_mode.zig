@@ -781,11 +781,14 @@ test "a runner whose C sanitizer differs from the shared graph's has C libraries
     try testing.expectEqual(Mode.ReleaseSafe, bug.crane_modules);
     try testing.expect(bug.ownCLibraries(.ReleaseSafe));
     try testing.expect(bug.ownGraph(.ReleaseSafe));
-    // The production run IS the shared graph there: ReleaseSafe throughout,
-    // `.trap` being ReleaseSafe's own default.
+    // The production run is ReleaseSafe throughout there, `.trap` being
+    // ReleaseSafe's own default, but it builds the kit as shipped - its
+    // zlib has no C sanitizer (the user's ruling, 2026-12-20) - so its C
+    // libraries, and with them its graph, are its own, never the shared
+    // graph's.
     const production = runnerBuild(.production, null, null, .ReleaseSafe, true).modes;
-    try testing.expect(!production.ownCLibraries(.ReleaseSafe));
-    try testing.expect(!production.ownGraph(.ReleaseSafe));
+    try testing.expect(production.ownCLibraries(.ReleaseSafe));
+    try testing.expect(production.ownGraph(.ReleaseSafe));
 }
 
 test "Zig's default C sanitizer per mode, and an explicit one, compare as compiled" {
