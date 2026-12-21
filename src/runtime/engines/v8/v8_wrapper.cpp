@@ -22941,6 +22941,299 @@ size_t v8_Debug_RetainedTagMisses() {
 } // extern "C"
 // ---- end lane: realms ----
 
+// ---- lane: worlds' per-realm entries (wld693) ----
+//
+// The edges an isolated world's realm hangs on another realm's object
+// (protocol_worlds.zig): a LINK - an object's wrapper in its relevant realm
+// holds its wrapper in each other realm of its page, so a world's expandos
+// live as long as the object - and a MIRROR - a promise or a FrozenArray's
+// array of one world holds the promise or frozen array a world realm reads
+// for it, so that realm reads the same one every time.
+//
+// ONE private key per KIND of edge, and the realm an entry belongs to in the
+// VALUE (GitHub #693; [ruling wld693-1]). The keys were named per world
+// ("crane:world:wrapper:<world id>") and per world realm
+// ("crane:world-mirror:<the context's address>") and made with
+// Private::ForApi, whose registry V8 never prunes - a registered symbol can be
+// made again from its name, so it can never be collected (TC39 left
+// registered symbols out of WeakMap keys for the same reason) - so every
+// world, and every world realm (one per navigation per world), left its names
+// for the isolate's life. Each part of the old keys, against what needs it
+// today (docs/lessons/architecture-re-derive-a-keys-dimensions-from-todays-
+// invariants.md):
+// - the world id on a link: a wrapper can hold several realms' wrappers at
+//   once (two worlds on a page; an object a world's script made, linked to
+//   the page's wrapper and another world's), and each realm's end cuts only
+//   its own. Both are the value's work: one entry per realm, and the end
+//   removes the entries made in its context. No world id comes back on the
+//   same holder: every world realm of a page ends with the page, which then
+//   makes none, so nothing needs the id to replace an old entry;
+// - the realm's address on a mirror: several realms can mirror one source at
+//   once (two worlds on a page; world 1 of two pages reading a third realm's
+//   promise), and each realm's end takes only its own. Entries are found by
+//   their creation context - what the old lookup checked after reading the
+//   key (protocol_worlds' madeIn), since a later context can reuse an
+//   address.
+// So the names are two literals here, and no name crosses the FFI.
+//
+// The value is an Array made in the HOLDER's creation context, never in the
+// reader's: an array a world realm made, kept by another realm's object,
+// would keep that realm's native context after its entry left (docs/lessons/
+// architecture-an-edge-from-another-worlds-object-pins-the-world.md). Always
+// an array, even for one entry: a frozen array's mirror is itself an array,
+// so a bare entry could not be told from a list.
+//
+// The browsers key these edges by kind and keep the world in a table of the
+// world's or in the value, never in a property name:
+// - Blink: a non-main world's wrappers live in its DOMDataStore, an ephemeron
+//   map keyed by the object (platform/bindings/dom_data_store.h:278-281,
+//   owned by DOMWrapperWorld, dom_wrapper_world.h:273); a FrozenArray's
+//   per-world array is kept there too (frozen_array_base.cc
+//   AssociateWithWrapper); ScriptPromiseProperty keeps (promise, ScriptState)
+//   pairs and scans them for the world's (script_promise_property.h
+//   Promise(DOMWrapperWorld&), promises_); V8PrivateProperty::GetSymbol makes
+//   one Private::New per isolate per static SymbolKey, never per world
+//   (v8_private_property.cc) - Chromium 5b3864c3, BSD-3: the design, read.
+// - WebKit: each DOMWrapperWorld has its own wrapper map
+//   (DOMWrapperWorld.h m_wrappers; JSDOMWrapperCache.h getCachedWrapper);
+//   DOMPromiseProxy keeps a Vector<Ref<DeferredPromise>> and returns the one
+//   whose globalObject() is the reader's (DOMPromiseProxy.h, resolvePromise) -
+//   one entry per realm, in the value. WebKit 06ad45a1.
+// - Gecko: a target's Xray expandos are a chain kept in its scope's weak map
+//   (XPCWrappedNativeScope::GetExpandoChain, mXrayExpandos), each expando
+//   carrying its origin and exclusive holder in its slots, matched by
+//   expandoObjectMatchesConsumer (js/xpconnect/wrappers/XrayWrapper.cpp) -
+//   the key fixed, the consumer in the value. firefox 9916acd6, MPL: read for
+//   the design only.
+// Not chosen: Private::New per world realm (a bounded registry, but every
+// holder map - the page's Promise and Array maps, each linked wrapper's -
+// takes a map transition per world realm); a table owned by the world, as
+// Blink's DOMDataStore (no cut at its end, but V8's public API has no
+// ephemeron table, so each link and lookup would be a JS WeakMap call on a
+// conversion path).
+
+/// The kinds (ffi.zig RealmEntryKind mirrors them).
+enum CraneRealmEntryKind : int {
+    kRealmEntryWorldWrappers = 0,
+    kRealmEntryWorldMirrors = 1,
+};
+
+/// `kind`'s key: a ForApi private of a fixed name. False for no kind.
+static bool realmEntryKey(Isolate* isolate, int kind, Local<Private>* out) {
+    switch (kind) {
+        case kRealmEntryWorldWrappers:
+            *out = Private::ForApi(isolate, String::NewFromUtf8Literal(isolate, "crane:world:wrappers", NewStringType::kInternalized));
+            return true;
+        case kRealmEntryWorldMirrors:
+            *out = Private::ForApi(isolate, String::NewFromUtf8Literal(isolate, "crane:world-mirrors", NewStringType::kInternalized));
+            return true;
+        default:
+            return false;
+    }
+}
+
+/// Whether `entry` was made in `realm` (its creation context).
+static bool realmEntryMadeIn(Isolate* isolate, Local<Value> entry, Local<Context> realm) {
+    if (!entry->IsObject()) return false;
+    Local<Context> made;
+    if (!entry.As<Object>()->GetCreationContext(isolate).ToLocal(&made)) return false;
+    return made == realm;
+}
+
+/// The context `holder`'s entries are read and made in: its own creation
+/// context, or the current one for an object with none.
+static bool realmEntryHolderContext(Isolate* isolate, Local<Object> holder, Local<Context>* out) {
+    if (holder->GetCreationContext(isolate).ToLocal(out)) return true;
+    *out = isolate->GetCurrentContext();
+    return !out->IsEmpty();
+}
+
+extern "C" {
+
+/// `holder`'s entry of `kind` made in `realm` (its creation context), as a
+/// Global the caller owns; null when it has none. Script cannot reach the
+/// list. A no-op for empty handles.
+Global<Value>* v8_Object_RealmEntryGet(Global<Value>* holder, int kind, Global<Context>* realm) {
+    if (!holder || holder->IsEmpty() || !realm || realm->IsEmpty()) return nullptr;
+    Isolate* isolate = Isolate::GetCurrent();
+    if (!isolate) return nullptr;
+    NativeStepScope native_step(isolate);  // not a script call: no kAuto checkpoint (NativeStepScope)
+    HandleScope handle_scope(isolate);
+    // Read before anything below allocates (see v8_Object_SetPrivateRef): a
+    // weak holder can be collected and reset by then.
+    Local<Value> held = holder->Get(isolate);
+    Local<Context> target = realm->Get(isolate);
+    if (held.IsEmpty() || !held->IsObject() || target.IsEmpty()) return nullptr;
+    Local<Object> object = held.As<Object>();
+    Local<Context> ctx;
+    if (!realmEntryHolderContext(isolate, object, &ctx)) return nullptr;
+    Local<Private> key;
+    if (!realmEntryKey(isolate, kind, &key)) return nullptr;
+    Local<Value> list;
+    if (!object->GetPrivate(ctx, key).ToLocal(&list) || !list->IsArray()) return nullptr;
+    Local<Array> entries = list.As<Array>();
+    const uint32_t count = entries->Length();
+    for (uint32_t i = 0; i < count; ++i) {
+        Local<Value> entry;
+        if (!entries->Get(ctx, i).ToLocal(&entry)) return nullptr;
+        if (realmEntryMadeIn(isolate, entry, target)) return trackHandle(new Global<Value>(isolate, entry));
+    }
+    return nullptr;
+}
+
+/// `value` (an object) becomes `holder`'s entry of `kind` for the realm it
+/// was made in: added, or in place of that realm's entry. An edge from
+/// `holder` to `value`, never a root: the collector keeps `value` exactly as
+/// long as `holder`, as v8_Object_SetPrivateRef's. The list is made on the
+/// first entry, in `holder`'s creation context; a private property moves the
+/// holder off its constructor's initial map, which its wrapper cache record
+/// is told (notePlatformWrapperChanged, as v8_Object_SetPrivateRef). A no-op
+/// for empty handles or a value that is no object.
+void v8_Object_RealmEntrySet(Global<Value>* holder, int kind, Global<Value>* value) {
+    if (!holder || holder->IsEmpty() || !value || value->IsEmpty()) return;
+    Isolate* isolate = Isolate::GetCurrent();
+    if (!isolate) return;
+    NativeStepScope native_step(isolate);  // not a script call: no kAuto checkpoint (NativeStepScope)
+    HandleScope handle_scope(isolate);
+    // Both read before anything below allocates (see v8_Object_SetPrivateRef):
+    // either may be held only weakly - a wrapper the cache holds weakly, a
+    // source kept by a weak handle - and a collection started by the list
+    // would take it and empty the handle under us.
+    Local<Value> held = holder->Get(isolate);
+    Local<Value> entry = value->Get(isolate);
+    if (held.IsEmpty() || !held->IsObject() || entry.IsEmpty() || !entry->IsObject()) return;
+    Local<Context> realm;
+    if (!entry.As<Object>()->GetCreationContext(isolate).ToLocal(&realm)) return;
+    Local<Object> object = held.As<Object>();
+    Local<Context> ctx;
+    if (!realmEntryHolderContext(isolate, object, &ctx)) return;
+    Context::Scope context_scope(ctx);
+    Local<Private> key;
+    if (!realmEntryKey(isolate, kind, &key)) return;
+    Local<Value> list;
+    if (!object->GetPrivate(ctx, key).ToLocal(&list)) return;
+    if (list->IsArray()) {
+        // Entries are written as own data properties (CreateDataProperty),
+        // never through a setter Array.prototype could have.
+        Local<Array> entries = list.As<Array>();
+        const uint32_t count = entries->Length();
+        for (uint32_t i = 0; i < count; ++i) {
+            Local<Value> kept;
+            if (!entries->Get(ctx, i).ToLocal(&kept)) return;
+            if (kept->StrictEquals(entry)) return;
+            if (!realmEntryMadeIn(isolate, kept, realm)) continue;
+            (void)entries->CreateDataProperty(ctx, i, entry);
+            return;
+        }
+        (void)entries->CreateDataProperty(ctx, count, entry);
+        return;
+    }
+    Local<Value> first[] = {entry};
+    if (object->SetPrivate(ctx, key, Array::New(isolate, first, 1)).IsNothing()) return;
+    notePlatformWrapperChanged(isolate, object);
+}
+
+/// `holder`'s entries of `kind` made in `realm` are taken off - the private
+/// property itself with the last of them, as v8_Object_DeletePrivateRef took
+/// a per-realm key's - so the collector no longer reaches them through
+/// `holder`. What is left goes in a new list, made in `holder`'s creation
+/// context. A no-op for empty handles and for a holder with no such entry.
+void v8_Object_RealmEntryDelete(Global<Value>* holder, int kind, Global<Context>* realm) {
+    if (!holder || holder->IsEmpty() || !realm || realm->IsEmpty()) return;
+    Isolate* isolate = Isolate::GetCurrent();
+    if (!isolate) return;
+    NativeStepScope native_step(isolate);  // not a script call: no kAuto checkpoint (NativeStepScope)
+    HandleScope handle_scope(isolate);
+    // Read before anything below allocates (see v8_Object_SetPrivateRef).
+    Local<Value> held = holder->Get(isolate);
+    Local<Context> target = realm->Get(isolate);
+    if (held.IsEmpty() || !held->IsObject() || target.IsEmpty()) return;
+    Local<Object> object = held.As<Object>();
+    Local<Context> ctx;
+    if (!realmEntryHolderContext(isolate, object, &ctx)) return;
+    Context::Scope context_scope(ctx);
+    Local<Private> key;
+    if (!realmEntryKey(isolate, kind, &key)) return;
+    Local<Value> list;
+    if (!object->GetPrivate(ctx, key).ToLocal(&list) || !list->IsArray()) return;
+    Local<Array> entries = list.As<Array>();
+    const uint32_t count = entries->Length();
+    std::vector<Local<Value>> kept;
+    kept.reserve(count);
+    bool removed = false;
+    for (uint32_t i = 0; i < count; ++i) {
+        Local<Value> entry;
+        if (!entries->Get(ctx, i).ToLocal(&entry)) return;
+        if (realmEntryMadeIn(isolate, entry, target)) {
+            removed = true;
+        } else {
+            kept.push_back(entry);
+        }
+    }
+    if (!removed) return;
+    if (kept.empty()) {
+        (void)object->DeletePrivate(ctx, key);
+        return;
+    }
+    (void)object->SetPrivate(ctx, key, Array::New(isolate, kept.data(), kept.size()));
+}
+
+/// How many private symbols `isolate`'s API registry holds - the table
+/// Private::ForApi registers each name in, which V8 never prunes - read from
+/// a heap snapshot: the root list's "api_private_symbol_table" (V8HeapExplorer
+/// names each strong root after the roots table) and the symbols among its
+/// children. -1 when the snapshot names no such root. V8 has no public count
+/// of it. Diagnosis and tests only: it takes a snapshot of the whole heap,
+/// collecting first (GitHub #693).
+int64_t v8_Debug_ApiPrivateSymbolCount(Isolate* isolate) {
+    if (!isolate) return -1;
+    // TakeHeapSnapshot collects first: the collecting isolate is the current
+    // one (collectingRecord), as v8_Debug_WriteHeapSnapshot.
+    CollectingScope collecting(isolate);
+    HandleScope scope(isolate);
+    const HeapSnapshot* snapshot = isolate->GetHeapProfiler()->TakeHeapSnapshot();
+    if (!snapshot) return -1;
+    // The roots are synthetic nodes: the snapshot's root, "(GC roots)", then
+    // its subroots, whose edges are named after the roots they reach. Only
+    // synthetic nodes are descended, three levels at most.
+    const HeapGraphNode* table = nullptr;
+    std::vector<const HeapGraphNode*> level{snapshot->GetRoot()};
+    for (int depth = 0; depth < 3 && !table; ++depth) {
+        std::vector<const HeapGraphNode*> next;
+        for (const HeapGraphNode* node : level) {
+            const int children = node->GetChildrenCount();
+            for (int i = 0; i < children; ++i) {
+                const HeapGraphEdge* edge = node->GetChild(i);
+                const HeapGraphNode* to = edge->GetToNode();
+                Local<Value> name = edge->GetName();
+                if (!name.IsEmpty() && name->IsString()) {
+                    String::Utf8Value text(isolate, name);
+                    if (*text && std::strcmp(*text, "api_private_symbol_table") == 0) {
+                        table = to;
+                        break;
+                    }
+                }
+                if (to->GetType() == HeapGraphNode::kSynthetic) next.push_back(to);
+            }
+            if (table) break;
+        }
+        level.swap(next);
+    }
+    int64_t count = -1;
+    if (table) {
+        count = 0;
+        const int children = table->GetChildrenCount();
+        for (int i = 0; i < children; ++i) {
+            if (table->GetChild(i)->GetToNode()->GetType() == HeapGraphNode::kSymbol) ++count;
+        }
+    }
+    const_cast<HeapSnapshot*>(snapshot)->Delete();
+    return count;
+}
+
+} // extern "C"
+// ---- end lane: worlds' per-realm entries ----
+
 // ---- lane: speed ----
 // HTML "abort a running script" (engine.abortRunningScript / resumeScripts).
 extern "C" {
