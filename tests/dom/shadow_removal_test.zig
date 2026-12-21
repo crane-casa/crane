@@ -113,6 +113,11 @@ test "allocation failure after detaching a host still removes nested shadow bloc
     var fixture: Fixture = undefined;
     try fixture.init();
     defer fixture.deinit();
+    // Remove step 14 keeps the host's descendants in a 32-node buffer before it allocates
+    // (dom.tree_helpers.snapshot_inline_capacity; GitHub #674): 30 more light children make
+    // its snapshot spill, so the failure below is the snapshot's and drives the walk that
+    // needs no list.
+    for (0..30) |_| _ = try interfaces.Node.call_appendChild(fixture.light, try fixture.element("span"));
     try fixture.connect();
     for (fixture.scripts) |script| {
         try dom.document_rendering.block(script);

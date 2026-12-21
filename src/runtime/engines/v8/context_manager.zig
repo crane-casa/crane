@@ -752,11 +752,6 @@ pub fn removeContextByKey(key: usize) void {
         // wrapper cache, as `get` finds no realm - before the teardown below
         // dismantles the cache (`markInRealmMap`).
         markInRealmMap(&entry.runtime_ctx, false);
-        // The [SameObject] keys the realm's reads made go with it, once its
-        // teardown - which may still read one - is done (deferred, so after
-        // the retirement below; v8_Object_LinkSameObject). The isolate is
-        // current: `currentRealms` found this realm through it.
-        defer if (v8.v8_Isolate_GetCurrent()) |isolate| v8.v8_Isolate_ForgetSameObjectKeys(isolate, key);
         // Retire rather than destroy: Instances created in this context are not
         // destroyed below (they go with the slab) and their `ctx` points into
         // this entry. See ManagerState.retired.
