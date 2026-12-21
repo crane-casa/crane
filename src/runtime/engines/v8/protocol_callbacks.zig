@@ -30,6 +30,7 @@ const std = @import("std");
 const invariant = @import("invariant");
 const engine = @import("engine");
 const runtime = @import("runtime");
+const builtin = @import("builtin");
 
 const ffi = @import("ffi.zig");
 const js_scope = @import("js_scope.zig");
@@ -123,13 +124,21 @@ const CallbackRealm = struct {
     /// back/forward cache keeps (`.inactive`) is the cached-realm lesson's,
     /// for its phase C.
     fn runnable(self: CallbackRealm) bool {
-        const realm = self.realm orelse return true;
-        if (protocol_realms.isDetached(realm)) return false;
-        // Only a frame's realm stays attached after its document is
-        // destroyed (its end is a task of its own); a top-level page's realm
-        // ends or detaches with its document. (The activity check walks the
-        // Browser's navigables: keep it off every top-level callback.)
-        if (!protocol_realms.isAttachedFrame(realm)) return true;
+        return realmRunnable(self.realm orelse return true);
+    }
+
+    /// `runnable` for `realm` (`invokeDirect`'s refusal too).
+    fn realmRunnable(realm: Context) bool {
+        switch (protocol_realms.frameRunState(realm)) {
+            .detached => return false,
+            // Only a frame's realm stays attached after its document is
+            // destroyed (its end is a task of its own); a top-level page's
+            // realm ends or detaches with its document. (The activity check
+            // walks the Browser's navigables: keep it off every top-level
+            // callback.)
+            .other => return true,
+            .attached_frame => {},
+        }
         // A realm no Browser made (WindowRealmOptions.browser_scope unset:
         // the engine's own tests) has no document state to consult - its
         // Window belongs to no navigable. (Not browserScope(), which falls
@@ -175,221 +184,233 @@ const CallbackRealm = struct {
 /// wedge1-2]), and stays until the frame below the callback returns - the
 /// native algorithm that passed it goes on holding it. A sequence argument's
 /// elements are the new Array's, which no native frame holds.
-const Arguments = struct {
-    values: [max_arguments]realm_entry.EngineValue = undefined,
-    pointers: [max_arguments]*ffi.Value = undefined,
-    count: usize = 0,
-    /// The isolate the arguments were converted in, once one was.
-    isolate: ?*ffi.Isolate = null,
-    /// The platform objects among the arguments, each with its index in
-    /// `values` (`noteHanded`).
-    handed: [max_arguments]Handed = undefined,
-    handed_count: usize = 0,
-    /// The callback's realm is of a Browser that made an isolated world
-    /// (`CallbackRealm.acrossWorlds`): an object argument of another world is converted
-    /// into the callback's (protocol_worlds.acrossWorlds) - an event's
-    /// detail a world's script stored, handed to a page listener. Off - the
-    /// fast path, every Browser with no world - nothing is compared.
-    across_worlds: bool = false,
+fn ArgumentsWith(comptime capacity: usize) type {
+    return struct {
+        const Self = @This();
 
-    fn convert(self: *Arguments, isolate: *ffi.Isolate, context: *ffi.Context, args: []const JSValue) Error!void {
-        if (args.len > max_arguments) return error.OperationFailed;
-        // 4. While i < args's size: append the converted value.
-        for (args) |arg| {
-            self.values[self.count] = switch (arg) {
-                .instance => |instance| converted: {
-                    if (self.keptHandOff(isolate, instance)) |kept| break :converted .{ .ptr = kept, .made = false };
-                    const wrapper = try support.relevantWrapper(isolate, instance);
-                    self.noteHanded(isolate, instance);
-                    break :converted .{ .ptr = wrapper, .made = true };
-                },
-                else => converted: {
-                    const value = realm_entry.EngineValue.of(isolate, context, arg) catch |err| return support.protocolError(err);
-                    // A held value of another world than the callback's:
-                    // its value in the callback's world, never the other
-                    // world's object. One branch when no world exists.
-                    if (self.across_worlds and arg == .handle) {
-                        // A platform object whose wrapper in the callback's
-                        // world could not be recorded fails the call, never
-                        // hands it null (lane traceerr1, ruling traceerr1-4).
-                        const across = protocol_worlds.acrossWorlds(isolate, value.ptr, context) catch |err| {
-                            value.release();
-                            return err;
-                        };
-                        if (across) |converted_across| {
-                            value.release();
-                            break :converted .{ .ptr = converted_across, .made = true };
+        values: [capacity]realm_entry.EngineValue = undefined,
+        pointers: [capacity]*ffi.Value = undefined,
+        count: usize = 0,
+        /// The isolate the arguments were converted in, once one was.
+        isolate: ?*ffi.Isolate = null,
+        /// The platform objects among the arguments, each with its index in
+        /// `values` (`noteHanded`).
+        handed: [capacity]Handed = undefined,
+        handed_count: usize = 0,
+        /// The callback's realm is of a Browser that made an isolated world
+        /// (`CallbackRealm.acrossWorlds`): an object argument of another world is converted
+        /// into the callback's (protocol_worlds.acrossWorlds) - an event's
+        /// detail a world's script stored, handed to a page listener. Off - the
+        /// fast path, every Browser with no world - nothing is compared.
+        across_worlds: bool = false,
+
+        fn convert(self: *Self, isolate: *ffi.Isolate, context: *ffi.Context, args: []const JSValue) Error!void {
+            if (args.len > capacity) return error.OperationFailed;
+            // 4. While i < args's size: append the converted value.
+            for (args) |arg| {
+                self.values[self.count] = switch (arg) {
+                    .instance => |instance| converted: {
+                        if (self.keptHandOff(isolate, instance)) |kept| break :converted .{ .ptr = kept, .made = false };
+                        const wrapper = try support.relevantWrapper(isolate, instance);
+                        self.noteHanded(isolate, instance);
+                        break :converted .{ .ptr = wrapper, .made = true };
+                    },
+                    else => converted: {
+                        const value = realm_entry.EngineValue.of(isolate, context, arg) catch |err| return support.protocolError(err);
+                        // A held value of another world than the callback's:
+                        // its value in the callback's world, never the other
+                        // world's object. One branch when no world exists.
+                        if (self.across_worlds and arg == .handle) {
+                            // A platform object whose wrapper in the callback's
+                            // world could not be recorded fails the call, never
+                            // hands it null (lane traceerr1, ruling traceerr1-4).
+                            const across = protocol_worlds.acrossWorlds(isolate, value.ptr, context) catch |err| {
+                                value.release();
+                                return err;
+                            };
+                            if (across) |converted_across| {
+                                value.release();
+                                break :converted .{ .ptr = converted_across, .made = true };
+                            }
                         }
-                    }
-                    break :converted value;
-                },
-            };
-            self.pointers[self.count] = self.values[self.count].ptr;
-            self.count += 1;
-        }
-    }
-
-    fn slice(self: *const Arguments) []const *ffi.Value {
-        return self.pointers[0..self.count];
-    }
-
-    /// The Global the call roots already keep of `instance`'s wrapper, for
-    /// an argument converted in the main world: the call passes it, BORROWED
-    /// (dom_algorithm.handedOffHandle). Null across worlds, where the
-    /// callback's world's wrapper is another object.
-    fn keptHandOff(self: *const Arguments, isolate: *ffi.Isolate, instance: *runtime.Instance) ?*ffi.Value {
-        if (self.across_worlds) return null;
-        return dom_algorithm.handedOffHandle(isolate, instance);
-    }
-
-    /// The argument about to be appended at `count` is `instance`'s wrapper.
-    fn noteHanded(self: *Arguments, isolate: *ffi.Isolate, instance: *runtime.Instance) void {
-        self.isolate = isolate;
-        self.handed[self.handed_count] = .{ .instance = instance, .index = self.count };
-        self.handed_count += 1;
-    }
-
-    /// The call is over: each platform object's wrapper Global goes to the
-    /// call roots (dom_algorithm.keepHandedOff), the rest is released.
-    fn release(self: *Arguments) void {
-        if (self.isolate) |isolate| for (self.handed[0..self.handed_count]) |handed| {
-            const value = &self.values[handed.index];
-            // The wrapper's Global, or - an instance with no interface to
-            // wrap it with - an undefined's, which keeps nothing: no V8 call
-            // to tell them apart on a listener call's path.
-            if (!value.made) continue;
-            value.made = false;
-            dom_algorithm.keepHandedOff(isolate, handed.instance, value.ptr);
-        };
-        for (self.values[0..self.count]) |value| value.release();
-    }
-
-    const Handed = struct { instance: *runtime.Instance, index: usize };
-
-    /// WebIDL "convert a Web IDL arguments list to a JavaScript arguments list"
-    /// for typed IDL arguments: a tuple of typed values (with `webidl.Opt(T)`
-    /// trailing-missing truncation and middle-missing -> `undefined`, plus an
-    /// optional trailing `[]const JSValue` variadic tail) or a `[]const JSValue`
-    /// slice directly.
-    fn convertTuple(self: *Arguments, isolate: *ffi.Isolate, context: *ffi.Context, args: anytype) Error!void {
-        const Args = @TypeOf(args);
-        if (comptime Args == []const JSValue) return self.convert(isolate, context, args);
-        const info = @typeInfo(Args);
-        if (comptime info != .@"struct") {
-            @compileError("callback args must be a tuple of WebIDL values or []const JSValue, got " ++ @typeName(Args));
-        }
-        const field_names = info.@"struct".field_names;
-        const field_types = info.@"struct".field_types;
-        if (comptime field_names.len == 0) return;
-
-        // WebIDL 3.11 / 3.12: compute the last present argument so trailing
-        // "missing" (`webidl.Opt.notPassed()`) items are truncated while middle
-        // missing items become `undefined`.
-        var present: [field_names.len]bool = undefined;
-        inline for (field_names, field_types, 0..) |field_name, FieldType, i| {
-            const val = @field(args, field_name);
-            if (comptime isWebIdlOpt(FieldType)) {
-                present[i] = val.wasPassed();
-            } else if (comptime FieldType == []const JSValue and i == field_names.len - 1) {
-                present[i] = val.len > 0;
-            } else {
-                present[i] = true;
+                        break :converted value;
+                    },
+                };
+                self.pointers[self.count] = self.values[self.count].ptr;
+                self.count += 1;
             }
         }
-        var last_present: usize = 0;
-        for (present, 0..) |p, i| {
-            if (p) last_present = i + 1;
+
+        fn slice(self: *const Self) []const *ffi.Value {
+            return self.pointers[0..self.count];
         }
 
-        inline for (field_names, field_types, 0..) |field_name, FieldType, i| {
-            if (i < last_present) {
+        /// The Global the call roots already keep of `instance`'s wrapper, for
+        /// an argument converted in the main world: the call passes it, BORROWED
+        /// (dom_algorithm.handedOffHandle). Null across worlds, where the
+        /// callback's world's wrapper is another object.
+        fn keptHandOff(self: *const Self, isolate: *ffi.Isolate, instance: *runtime.Instance) ?*ffi.Value {
+            if (self.across_worlds) return null;
+            return dom_algorithm.handedOffHandle(isolate, instance);
+        }
+
+        /// The argument about to be appended at `count` is `instance`'s wrapper.
+        fn noteHanded(self: *Self, isolate: *ffi.Isolate, instance: *runtime.Instance) void {
+            self.isolate = isolate;
+            self.handed[self.handed_count] = .{ .instance = instance, .index = self.count };
+            self.handed_count += 1;
+        }
+
+        /// The call is over: each platform object's wrapper Global goes to the
+        /// call roots (dom_algorithm.keepHandedOff), the rest is released.
+        fn release(self: *Self) void {
+            if (self.isolate) |isolate| for (self.handed[0..self.handed_count]) |handed| {
+                const value = &self.values[handed.index];
+                // The wrapper's Global, or - an instance with no interface to
+                // wrap it with - an undefined's, which keeps nothing: no V8 call
+                // to tell them apart on a listener call's path.
+                if (!value.made) continue;
+                value.made = false;
+                dom_algorithm.keepHandedOff(isolate, handed.instance, value.ptr);
+            };
+            for (self.values[0..self.count]) |value| value.release();
+        }
+
+        const Handed = struct { instance: *runtime.Instance, index: usize };
+
+        /// WebIDL "convert a Web IDL arguments list to a JavaScript arguments list"
+        /// for typed IDL arguments: a tuple of typed values (with `webidl.Opt(T)`
+        /// trailing-missing truncation and middle-missing -> `undefined`, plus an
+        /// optional trailing `[]const JSValue` variadic tail) or a `[]const JSValue`
+        /// slice directly.
+        fn convertTuple(self: *Self, isolate: *ffi.Isolate, context: *ffi.Context, args: anytype) Error!void {
+            const Args = @TypeOf(args);
+            if (comptime Args == []const JSValue) return self.convert(isolate, context, args);
+            const info = @typeInfo(Args);
+            if (comptime info != .@"struct") {
+                @compileError("callback args must be a tuple of WebIDL values or []const JSValue, got " ++ @typeName(Args));
+            }
+            const field_names = info.@"struct".field_names;
+            const field_types = info.@"struct".field_types;
+            if (comptime field_names.len == 0) return;
+
+            // WebIDL 3.11 / 3.12: compute the last present argument so trailing
+            // "missing" (`webidl.Opt.notPassed()`) items are truncated while middle
+            // missing items become `undefined`.
+            var present: [field_names.len]bool = undefined;
+            inline for (field_names, field_types, 0..) |field_name, FieldType, i| {
                 const val = @field(args, field_name);
                 if (comptime isWebIdlOpt(FieldType)) {
-                    if (!val.wasPassed()) {
-                        if (self.count >= max_arguments) return error.OperationFailed;
-                        const undef = ffi.v8_Undefined(isolate) orelse return error.OperationFailed;
-                        self.values[self.count] = .{ .ptr = undef, .made = true };
-                        self.pointers[self.count] = undef;
-                        self.count += 1;
-                    } else {
-                        try self.appendTyped(isolate, context, val.getValue());
-                    }
+                    present[i] = val.wasPassed();
                 } else if (comptime FieldType == []const JSValue and i == field_names.len - 1) {
-                    try self.convert(isolate, context, val);
+                    present[i] = val.len > 0;
                 } else {
-                    try self.appendTyped(isolate, context, val);
+                    present[i] = true;
+                }
+            }
+            var last_present: usize = 0;
+            for (present, 0..) |p, i| {
+                if (p) last_present = i + 1;
+            }
+
+            inline for (field_names, field_types, 0..) |field_name, FieldType, i| {
+                if (i < last_present) {
+                    const val = @field(args, field_name);
+                    if (comptime isWebIdlOpt(FieldType)) {
+                        if (!val.wasPassed()) {
+                            if (self.count >= capacity) return error.OperationFailed;
+                            const undef = ffi.v8_Undefined(isolate) orelse return error.OperationFailed;
+                            self.values[self.count] = .{ .ptr = undef, .made = true };
+                            self.pointers[self.count] = undef;
+                            self.count += 1;
+                        } else {
+                            try self.appendTyped(isolate, context, val.getValue());
+                        }
+                    } else if (comptime FieldType == []const JSValue and i == field_names.len - 1) {
+                        try self.convert(isolate, context, val);
+                    } else {
+                        try self.appendTyped(isolate, context, val);
+                    }
                 }
             }
         }
-    }
 
-    fn appendTyped(self: *Arguments, isolate: *ffi.Isolate, context: *ffi.Context, val: anytype) Error!void {
-        const T = @TypeOf(val);
-        if (comptime T == JSValue) return self.convert(isolate, context, &.{val});
-        if (self.count >= max_arguments) return error.OperationFailed;
-        if (comptime T == *runtime.Instance) {
-            if (self.keptHandOff(isolate, val)) |kept| {
-                self.values[self.count] = .{ .ptr = kept, .made = false };
-                self.pointers[self.count] = kept;
-                self.count += 1;
-                return;
-            }
-            const wrapper = try support.relevantWrapper(isolate, val);
-            self.noteHanded(isolate, val);
-            self.values[self.count] = .{ .ptr = wrapper, .made = true };
-            self.pointers[self.count] = wrapper;
-            self.count += 1;
-            return;
-        }
-        if (comptime T == ?*runtime.Instance) {
-            var made = true;
-            const ptr = if (val) |inst| wrapped: {
-                if (self.keptHandOff(isolate, inst)) |kept| {
-                    made = false;
-                    break :wrapped kept;
+        fn appendTyped(self: *Self, isolate: *ffi.Isolate, context: *ffi.Context, val: anytype) Error!void {
+            const T = @TypeOf(val);
+            if (comptime T == JSValue) return self.convert(isolate, context, &.{val});
+            if (self.count >= capacity) return error.OperationFailed;
+            if (comptime T == *runtime.Instance) {
+                if (self.keptHandOff(isolate, val)) |kept| {
+                    self.values[self.count] = .{ .ptr = kept, .made = false };
+                    self.pointers[self.count] = kept;
+                    self.count += 1;
+                    return;
                 }
-                const wrapper = try support.relevantWrapper(isolate, inst);
-                self.noteHanded(isolate, inst);
-                break :wrapped wrapper;
-            } else ffi.v8_Null(isolate) orelse return error.OperationFailed;
-            self.values[self.count] = .{ .ptr = ptr, .made = made };
-            self.pointers[self.count] = ptr;
-            self.count += 1;
-            return;
-        }
-        if (comptime T == []const *runtime.Instance) {
-            const array = try sequenceOfPlatformObjects(isolate, context, val);
-            self.values[self.count] = .{ .ptr = array, .made = true };
-            self.pointers[self.count] = array;
-            self.count += 1;
-            return;
-        }
-
-        // Normalize string literals (`*const [N:0]u8` / `*const [N]u8`) and
-        // comptime numeric literals for ergonomic typed calls.
-        const NormT = comptime normalizedArgType(T);
-        const norm_val: NormT = val;
-        const converted = conv.toV8Value(NormT, isolate, context, norm_val) catch |err| return conversionErrorToProtocol(err);
-        const owned_v8 = conv.memberValueIsOwned(NormT, norm_val);
-        if (self.across_worlds) {
-            // As `convert`'s (lane traceerr1).
-            const across_or_null = conv.memberAcrossWorlds(NormT, norm_val, isolate, context, converted) catch |err| {
-                if (owned_v8) ffi.v8_Global_Dispose(converted);
-                return err;
-            };
-            if (across_or_null) |across| {
-                if (owned_v8) ffi.v8_Global_Dispose(converted);
-                self.values[self.count] = .{ .ptr = across, .made = true };
-                self.pointers[self.count] = across;
+                const wrapper = try support.relevantWrapper(isolate, val);
+                self.noteHanded(isolate, val);
+                self.values[self.count] = .{ .ptr = wrapper, .made = true };
+                self.pointers[self.count] = wrapper;
                 self.count += 1;
                 return;
             }
+            if (comptime T == ?*runtime.Instance) {
+                var made = true;
+                const ptr = if (val) |inst| wrapped: {
+                    if (self.keptHandOff(isolate, inst)) |kept| {
+                        made = false;
+                        break :wrapped kept;
+                    }
+                    const wrapper = try support.relevantWrapper(isolate, inst);
+                    self.noteHanded(isolate, inst);
+                    break :wrapped wrapper;
+                } else ffi.v8_Null(isolate) orelse return error.OperationFailed;
+                self.values[self.count] = .{ .ptr = ptr, .made = made };
+                self.pointers[self.count] = ptr;
+                self.count += 1;
+                return;
+            }
+            if (comptime T == []const *runtime.Instance) {
+                const array = try sequenceOfPlatformObjects(isolate, context, val);
+                self.values[self.count] = .{ .ptr = array, .made = true };
+                self.pointers[self.count] = array;
+                self.count += 1;
+                return;
+            }
+
+            // Normalize string literals (`*const [N:0]u8` / `*const [N]u8`) and
+            // comptime numeric literals for ergonomic typed calls.
+            const NormT = comptime normalizedArgType(T);
+            const norm_val: NormT = val;
+            const converted = conv.toV8Value(NormT, isolate, context, norm_val) catch |err| return conversionErrorToProtocol(err);
+            const owned_v8 = conv.memberValueIsOwned(NormT, norm_val);
+            if (self.across_worlds) {
+                // As `convert`'s (lane traceerr1).
+                const across_or_null = conv.memberAcrossWorlds(NormT, norm_val, isolate, context, converted) catch |err| {
+                    if (owned_v8) ffi.v8_Global_Dispose(converted);
+                    return err;
+                };
+                if (across_or_null) |across| {
+                    if (owned_v8) ffi.v8_Global_Dispose(converted);
+                    self.values[self.count] = .{ .ptr = across, .made = true };
+                    self.pointers[self.count] = across;
+                    self.count += 1;
+                    return;
+                }
+            }
+            self.values[self.count] = .{ .ptr = converted, .made = owned_v8 };
+            self.pointers[self.count] = converted;
+            self.count += 1;
         }
-        self.values[self.count] = .{ .ptr = converted, .made = owned_v8 };
-        self.pointers[self.count] = converted;
-        self.count += 1;
-    }
-};
+    };
+}
+
+const Arguments = ArgumentsWith(max_arguments);
+
+/// The one call's arguments (`invokeDirect`): eight at most (`directArgs`),
+/// so the struct a call declares is small - ReleaseSafe fills an undefined
+/// array with 0xaa on every declaration, and three 32-entry arrays were a
+/// 1,280-byte fill per listener call.
+const DirectArguments = ArgumentsWith(8);
 
 /// WebIDL 3.2.27 for a typed `sequence<T>` argument whose T is an interface
 /// type (step 10 of "invoke a callback function"): a new Array of `context` -
@@ -709,7 +730,11 @@ fn cleanUpAfterCallbackCall(isolate: *ffi.Isolate, context: *ffi.Context) void {
 fn outermostCallbackCall(isolate: *ffi.Isolate) bool {
     // Any of the agent's queues: a window agent's checkpoint is one too.
     if (protocol_agents.inMicrotaskCheckpoint(isolate)) return false;
-    if (protocol_scripts.hasPreparedScript(isolate)) return false;
+    // protocol_scripts.hasPreparedScript, through the agent's record on the
+    // isolate when this thread has it entered: every callback call's clean up
+    // asks, and its registry lookup takes the lock (lane evt657, GitHub #665).
+    const prepared = if (protocol_agents.fastRecordOf(isolate)) |record| record.prepared_scripts > 0 else protocol_scripts.hasPreparedScript(isolate);
+    if (prepared) return false;
     const storage = isolate_templates.getTemplateStorage(isolate) orelse return !ffi.v8_Isolate_HasJavaScriptOnStack(isolate);
     const queue = storage.deferred_teardown orelse return !ffi.v8_Isolate_HasJavaScriptOnStack(isolate);
     return queue.algorithm_depth <= 1;
@@ -1231,6 +1256,10 @@ pub fn invokeCallbackFunctionAs(
     allocator: std.mem.Allocator,
     deferred: *DeferredReport,
 ) Error!engine.Returned(R) {
+    // The callback by one call into V8, where it covers the call (lane evt657).
+    if (support.handleOf(callback.function.value)) |handle| {
+        if (invokeDirect(R, return_options.identifier, realm, handle, callback.context, null, this_arg, args, behavior, deferred)) |answer| return answer;
+    }
     const entered = try support.enter(realm);
     defer entered.leave();
 
@@ -1555,6 +1584,10 @@ pub fn callUserObjectOperationAs(
     allocator: std.mem.Allocator,
     deferred: *DeferredReport,
 ) Error!engine.Returned(R) {
+    // The callback by one call into V8, where it covers the call (lane evt657).
+    if (support.handleOf(callback.object.value)) |handle| {
+        if (invokeDirect(R, return_options.identifier, realm, handle, callback.context, operation, this_arg, args, behavior, deferred)) |answer| return answer;
+    }
     const entered = try support.enter(realm);
     defer entered.leave();
 
@@ -1586,6 +1619,10 @@ pub fn callUserObjectOperationAs(
         allocator: std.mem.Allocator,
         callback_realm: *const CallbackRealm,
         got: ?*ffi.Value = null,
+        /// O, held by the call: the Get below runs script, which may let go
+        /// of the handle the caller lent (engine protocol: the callback is
+        /// read before any script runs and never after; lane evt657).
+        held_object: ?*ffi.Value = null,
         result: Error!Converted(R) = error.OperationFailed,
 
         pub fn run(self: *@This()) void {
@@ -1598,6 +1635,8 @@ pub fn callUserObjectOperationAs(
             var this_value = self.receiver;
             // 10. If IsCallable(O) is false, get O[opName].
             if (!ffi.v8_Value_IsFunction(self.object)) {
+                self.held_object = ffi.v8_Global_Clone(self.object) orelse return error.OperationFailed;
+                self.object = self.held_object.?;
                 var threw = false;
                 var site: ?*ffi.V8ErrorInfo = null;
                 const get_result = ffi.v8_Object_GetCatchingWithSite(self.context, self.object, self.operation.ptr, @intCast(self.operation.len), &threw, &site);
@@ -1642,6 +1681,7 @@ pub fn callUserObjectOperationAs(
         .callback_realm = &callback_realm,
     };
     defer if (body.got) |got| ffi.v8_Global_Dispose(got);
+    defer if (body.held_object) |held| ffi.v8_Global_Dispose(held);
 
     // 8 & 15.1. Prepare to run a callback / clean up after running a callback.
     withCallbackContext(entered.isolate, callback.context, &body);
@@ -1763,4 +1803,218 @@ fn tagWithCurrentRealm(isolate: *ffi.Isolate, value: JSValue) void {
     defer ffi.v8_Context_Dispose(current);
     const key = context_manager.keyOf(current) orelse return;
     ffi.v8_Global_TagRealm(handle, key);
+}
+
+// ============================================================================
+// Lane evt657 (GitHub #665, #657): a callback invoked by one call into V8
+// ============================================================================
+
+/// `invokeDirect`'s answer: the invocation's, or null - the generic path
+/// runs it, nothing of it done yet.
+fn DirectAnswer(comptime R: type) type {
+    return ?(Error!engine.Returned(R));
+}
+
+/// Whether a typed argument tuple converts with no realm entered: platform
+/// objects only (each its wrapper in its own relevant realm,
+/// `support.relevantWrapper`, which enters that realm itself), and sequences
+/// of them (a new Array of the callback's realm, made in it:
+/// `sequenceOfPlatformObjects`) - an event, an observer's records and the
+/// observer, nothing at all. Anything else (a string, a number, `any`) the
+/// generic path converts in the entered callback realm.
+fn directArgs(comptime Args: type) bool {
+    if (Args == []const JSValue) return false;
+    const info = @typeInfo(Args);
+    if (info != .@"struct") return false;
+    // At most eight: v8_Callback_Call reads them into eight locals.
+    if (info.@"struct".field_types.len > 8) return false;
+    inline for (info.@"struct".field_types) |T| {
+        if (T != *runtime.Instance and T != ?*runtime.Instance and T != []const *runtime.Instance) return false;
+    }
+    return true;
+}
+
+/// The clean up `v8_Callback_Call` runs after the Get of the operation and
+/// after the call: `cleanUpAfterCallbackCall` in the callback's realm, as the
+/// generic path's callRaw and Get run it.
+const DirectCleanUp = struct {
+    isolate: *ffi.Isolate,
+    context: *ffi.Context,
+
+    fn run(data: ?*anyopaque) callconv(.c) void {
+        const self: *DirectCleanUp = @ptrCast(@alignCast(data.?));
+        cleanUpAfterCallbackCall(self.isolate, self.context);
+    }
+};
+
+/// What `v8_Callback_Call` hands Long Animation Frames 4.1 for a function the
+/// Get of the operation returned (the callable case records before the call).
+const DirectRecord = struct {
+    clean_up: DirectCleanUp,
+    isolate: *ffi.Isolate,
+    realm: Context,
+    identifier: []const u8,
+
+    fn record(data: ?*anyopaque, function: *ffi.Value) callconv(.c) void {
+        const clean_up: *DirectCleanUp = @ptrCast(@alignCast(data.?));
+        const self: *DirectRecord = @fieldParentPtr("clean_up", clean_up);
+        protocol_agents.recordTimingInfoForUserCallback(self.isolate, self.realm, self.identifier, function);
+    }
+};
+
+/// WebIDL "call a user object's operation" (3.11, `op` its name) or "invoke
+/// a callback function" (3.12, `op` null) with an `undefined` return, by one
+/// call into V8 (v8_Callback_Call): steps 7-12 on locals of one C++ frame,
+/// where the generic path entered the caller's realm, entered the callback's
+/// twice over (its creation context, once to enter it and once to name its
+/// realm), made a Global for each context and for the call's result, and
+/// built the arguments in a std::vector - about 8,300 instructions an event
+/// listener call, linux-2, main 081f928ea (Blink's generated invoker works
+/// on locals: bindings/core/v8/callback_invoke_helper.cc).
+///
+/// Every step stays, in its order: the callback read once, before any
+/// script runs (its realm's id, then the call's own local - so the caller
+/// may lend it borrowed from a list that script can change: engine
+/// protocol's callUserObjectOperationAs); its realm refused when killed or
+/// not fully active (`refusalOf`); the receiver and arguments converted
+/// (platform objects: `directArgs`); Long Animation Frames' user callback
+/// recorded just before the call; the stored callback context the backup
+/// incumbent; the Get of the operation for an object that is not callable,
+/// its TypeError; clean up after running script after the Get and after the
+/// call, in the callback's realm (`DirectCleanUp`); the report kept for after
+/// the invocation (`deferred`).
+///
+/// Null - the generic path runs everything - for what it does not cover: a
+/// return to convert, an argument that is no platform object, a `this` that
+/// is neither undefined nor a platform object, another thread, a realm the
+/// context manager does not host, a Browser that made an isolated world
+/// (whose conversions read the converting world from the entered context),
+/// an agent with a stale cached `document` (realm_entry.enter points it
+/// again before script runs), a callback that is not callable for 3.12
+/// (step 4's undefined is the generic path's).
+fn invokeDirect(
+    comptime R: type,
+    comptime identifier: []const u8,
+    realm: Context,
+    callable: *ffi.Value,
+    callback_context: ?Context,
+    op: ?[]const u8,
+    this_arg: engine.CallbackThis,
+    args: anytype,
+    behavior: engine.ExceptionBehavior,
+    deferred: *DeferredReport,
+) DirectAnswer(R) {
+    if (comptime R != void or !directArgs(@TypeOf(args))) return null;
+    const this_instance: ?*runtime.Instance = switch (this_arg) {
+        .undefined => null,
+        .value => |v| switch (v) {
+            .instance => |instance| instance,
+            else => return null,
+        },
+        .global_this => return null,
+    };
+    const isolate = realm_entry.agentOf(realm) orelse return null;
+    const record = protocol_agents.fastRecordOf(isolate) orelse return null;
+    if (record.stale_document_caches != 0) return null;
+    const caller_context: *ffi.Context = @ptrCast(@alignCast(realm.engine_ctx orelse return null));
+    // 3-5. The callback's object, and its associated realm.
+    var is_function = false;
+    const id = ffi.v8_Callback_RealmId(isolate, callable, &is_function);
+    if (id == 0) return null;
+    if (op == null and !is_function) return null;
+    // The context manager's entry for it, through the record in hand (what
+    // context_manager.getByKey answers, with no second record lookup).
+    const entry = record.realms.contexts.get(id) orelse return null;
+    const callback_realm: Context = &entry.runtime_ctx;
+    const context: *ffi.Context = @ptrCast(@alignCast(callback_realm.engine_ctx orelse return null));
+    if (protocol_worlds.realmMayHaveWorlds(callback_realm) or protocol_worlds.realmMayHaveWorlds(realm)) return null;
+    if (this_instance) |instance| if (protocol_worlds.realmMayHaveWorlds(instance.ctx)) return null;
+    // Nothing is called, thrown or reported for a refused callback.
+    if (refusalOf(record, callback_realm)) |refused| return refused;
+    // Instantiated for what the one call covers only (checked above, at
+    // comptime): the generic path's types never reach invokeDirectIn.
+    if (comptime R == void and directArgs(@TypeOf(args))) {
+        return invokeDirectIn(R, identifier, isolate, record, caller_context, callable, is_function, callback_realm, context, callback_context, op, this_instance, args, behavior, deferred);
+    }
+    return null;
+}
+
+fn invokeDirectIn(
+    comptime R: type,
+    comptime identifier: []const u8,
+    isolate: *ffi.Isolate,
+    record: *protocol_agents.AgentRecord,
+    caller_context: *ffi.Context,
+    callable: *ffi.Value,
+    is_function: bool,
+    callback_realm: Context,
+    context: *ffi.Context,
+    callback_context: ?Context,
+    op: ?[]const u8,
+    this_instance: ?*runtime.Instance,
+    args: anytype,
+    behavior: engine.ExceptionBehavior,
+    deferred: *DeferredReport,
+) Error!engine.Returned(R) {
+    // `this`: a platform object's wrapper, from the call roots when a recent
+    // hand-off kept it (Receiver.of's).
+    var receiver: Receiver = .{};
+    if (this_instance) |instance| {
+        if (dom_algorithm.handedOffHandle(isolate, instance)) |kept| {
+            receiver = .{ .value = kept };
+        } else {
+            const held = try support.relevantWrapper(isolate, instance);
+            receiver = .{ .value = held, .made = held, .handed = instance, .isolate = isolate };
+        }
+    }
+    defer receiver.release();
+    // 11 (3.11) / 10 (3.12). The arguments: platform objects.
+    var js_args: DirectArguments = .{};
+    defer js_args.release();
+    try js_args.convertTuple(isolate, context, args);
+    var recording: DirectRecord = .{
+        .clean_up = .{ .isolate = isolate, .context = context },
+        .isolate = isolate,
+        .realm = callback_realm,
+        .identifier = identifier,
+    };
+    // Long Animation Frames 4.1, just before the call: a callable callback
+    // here (nothing fails between this and the call, whose clean up finishes
+    // what it opens - [ruling geo2-24]); a function the Get returned, by
+    // v8_Callback_Call once it has it.
+    if (is_function) protocol_agents.recordTimingInfoForUserCallback(isolate, callback_realm, identifier, callable);
+    const operation = op orelse "";
+    const argv = js_args.slice();
+    var call: ffi.CallbackCall = .{
+        .isolate = isolate,
+        .callable = callable,
+        .incumbent = if (callback_context) |c| (if (c.engine_ctx) |engine_ctx| @ptrCast(@alignCast(engine_ctx)) else null) else null,
+        .receiver = receiver.value,
+        .argv = argv.ptr,
+        .argc = @intCast(argv.len),
+        .op_len = @intCast(operation.len),
+        .op = operation.ptr,
+        .data = &recording.clean_up,
+        .record_function = if (record.hooks.recordTimingInfoForUserCallback != null) &DirectRecord.record else null,
+        .clean_up = &DirectCleanUp.run,
+    };
+    if (builtin.mode == .debug) record.read_path_counts.callback_one_call_invokes += 1;
+    ffi.v8_Callback_Call(&call);
+    switch (call.status) {
+        0 => {
+            if (call.value) |value| ffi.v8_Global_Dispose(value);
+            return .{ .normal = .{ .value = {}, .js = .{ .value = JSValue.jsUndefined } } };
+        },
+        1 => return finishTyped(R, .{ .thrown = .{ .value = call.value.?, .site = call.site } }, caller_context, callback_realm, behavior, deferred),
+        2 => return terminated(),
+        else => return error.OperationFailed,
+    }
+}
+
+/// `CallbackRealm.refusal` for a realm named by id (`invokeDirect`), the
+/// agent's record in hand (memoryLimitExceeded's).
+fn refusalOf(record: *protocol_agents.AgentRecord, realm: Context) ?Error {
+    if (record.memory_limit.isExceeded()) return error.ScriptAborted;
+    if (!CallbackRealm.realmRunnable(realm)) return error.OperationFailed;
+    return null;
 }
