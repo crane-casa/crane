@@ -2233,11 +2233,16 @@ typedef void (*ZigReactionCallback)(void* data, Global<Value>* value, bool rejec
 static constexpr int kReactionRecordField = 0;
 static constexpr int kReactionCallbackField = 1;
 static constexpr int kReactionPromiseField = 2;
-static constexpr int kReactionFieldCount = 3;
+/// The reaction's function itself, so that a realm's pool can re-arm it from
+/// its holder (v8_Promise_ReactAgain, batch B1b).
+static constexpr int kReactionFunctionField = 3;
+static constexpr int kReactionFieldCount = 4;
 
 extern "C++" {
 static Local<ObjectTemplate> reactionHolderTemplate(Isolate* isolate);
 static void countReaction(Isolate* isolate);
+static void countReactionRearmed(Isolate* isolate);
+static void countReactionPoolReleased(Isolate* isolate);
 }
 
 static void zigReactionTrampoline(const FunctionCallbackInfo<Value>& info) {
@@ -2299,6 +2304,7 @@ bool v8_Promise_React(
     holder->SetInternalField(kReactionPromiseField, value);
     Local<Function> handler;
     if (!Function::New(ctx, zigReactionTrampoline, holder, 1, ConstructorBehavior::kThrow).ToLocal(&handler)) return false;
+    holder->SetInternalField(kReactionFunctionField, handler);
     Local<Promise> derived;
     if (!value.As<Promise>()->Then(ctx, handler, handler).ToLocal(&derived)) {
         return false;
@@ -2306,6 +2312,53 @@ bool v8_Promise_React(
     derived->MarkAsHandled();
     countReaction(isolate);
     *holder_out = trackHandle(new Global<Value>(isolate, holder));
+    return true;
+}
+
+/// v8_Promise_React with a function a realm's pool kept (batch B1b, lane
+/// str652): `holder` - a reaction holder of `context`'s realm whose reaction
+/// ended by its own settlement (its record field cleared), BORROWED - is
+/// re-armed with `callback(data)` and the new promise, and its function
+/// reacts to `promise` as both handlers. V8 calls a reaction's handler once,
+/// when its promise settles, so a settled reaction's function is free; one
+/// whose reaction ended any other way is never pooled. Returns false - the
+/// holder disarmed, `callback` never run - when `holder` is empty (the
+/// collector took it), still armed, or not a reaction holder, or the
+/// reaction could not be attached; the caller then makes a new function.
+/// Blink reuses a ThenCallable per stream controller the same way
+/// (readable_stream_default_controller.cc CallPullIfNeeded).
+bool v8_Promise_ReactAgain(
+    Global<Context>* context,
+    Global<Value>* promise,
+    Global<Value>* holder,
+    ZigReactionCallback callback,
+    void* data
+) {
+    if (!context || !promise || promise->IsEmpty() || !holder || holder->IsEmpty() || !callback) return false;
+    Isolate* isolate = Isolate::GetCurrent();
+    HandleScope handle_scope(isolate);
+    Local<Context> ctx = context->Get(isolate);
+    Context::Scope context_scope(ctx);
+    Local<Value> value = promise->Get(isolate);
+    if (!value->IsPromise()) return false;
+    Local<Value> holder_value = holder->Get(isolate);
+    if (!holder_value->IsObject()) return false;
+    Local<Object> h = holder_value.As<Object>();
+    if (h->InternalFieldCount() != kReactionFieldCount) return false;
+    if (h->GetAlignedPointerFromInternalField(isolate, kReactionRecordField, kCraneEmbedderDataTag) != nullptr) return false;
+    Local<Value> function_value = h->GetInternalField(kReactionFunctionField).As<Value>();
+    if (!function_value->IsFunction()) return false;
+    Local<Function> handler = function_value.As<Function>();
+    h->SetAlignedPointerInInternalField(kReactionRecordField, data, kCraneEmbedderDataTag);
+    h->SetAlignedPointerInInternalField(kReactionCallbackField, reinterpret_cast<void*>(callback), kCraneEmbedderDataTag);
+    h->SetInternalField(kReactionPromiseField, value);
+    Local<Promise> derived;
+    if (!value.As<Promise>()->Then(ctx, handler, handler).ToLocal(&derived)) {
+        h->SetAlignedPointerInInternalField(kReactionRecordField, nullptr, kCraneEmbedderDataTag);
+        return false;
+    }
+    derived->MarkAsHandled();
+    countReactionRearmed(isolate);
     return true;
 }
 
@@ -2348,6 +2401,27 @@ void v8_Reaction_Disarm(Global<Value>* holder) {
     Local<Object> holder_object = value.As<Object>();
     if (holder_object->InternalFieldCount() != kReactionFieldCount) return;
     holder_object->SetAlignedPointerInInternalField(kReactionRecordField, nullptr, kCraneEmbedderDataTag);
+}
+
+/// A settled reaction's holder goes to its realm's pool (batch B1b): its
+/// weak handle loses the reaction's finalizer and stays weak without one - a
+/// pooled function roots nothing, and one the collector takes leaves the
+/// handle empty (the pool then lets it go). `holder` BORROWED.
+void v8_Reaction_Pool(Global<Value>* holder) {
+    if (!holder) return;
+    releaseWeakArm(holder, WeakArmEnd::handle_survives);
+    if (!holder->IsEmpty()) holder->SetWeak();
+}
+
+void v8_Global_Dispose(Global<Value>* global);
+
+/// A pooled holder let go - the pool full, the collector took it, its realm
+/// ended: disposed, and counted (v8_Debug_ReactionPoolReleased). `holder`
+/// OWNED.
+void v8_Reaction_PoolRelease(Global<Value>* holder) {
+    if (!holder) return;
+    if (Isolate* isolate = Isolate::GetCurrent()) countReactionPoolReleased(isolate);
+    v8_Global_Dispose(holder);
 }
 
 /// Compile an ES module with TryCatch error handling
@@ -4898,6 +4972,14 @@ static void countReaction(Isolate* isolate) {
         record->reaction_functions_made += 1;
     }
 }
+
+static void countReactionRearmed(Isolate* isolate) {
+    if (IsolateData* record = isolateData(isolate)) record->reactions_rearmed += 1;
+}
+
+static void countReactionPoolReleased(Isolate* isolate) {
+    if (IsolateData* record = isolateData(isolate)) record->reaction_pool_released += 1;
+}
 }
 
 // ----------------------------------------------------------------------------
@@ -5183,13 +5265,13 @@ extern "C" uint64_t v8_Debug_ReactionFunctionsMade(Isolate* isolate) {
 }
 
 extern "C" uint64_t v8_Debug_ReactionsRearmed(Isolate* isolate) {
-    (void)isolate;
-    return 0;
+    IsolateData* record = isolateData(isolate);
+    return record ? record->reactions_rearmed : 0;
 }
 
 extern "C" uint64_t v8_Debug_ReactionPoolReleased(Isolate* isolate) {
-    (void)isolate;
-    return 0;
+    IsolateData* record = isolateData(isolate);
+    return record ? record->reaction_pool_released : 0;
 }
 
 extern "C" uint64_t v8_Debug_DictionaryTemplateObjects(Isolate* isolate) {

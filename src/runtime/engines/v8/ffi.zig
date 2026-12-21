@@ -2331,6 +2331,27 @@ pub extern fn v8_Promise_React(
 /// checkpoint.
 pub extern fn v8_Reaction_Disarm(holder: *Value) void;
 
+/// `v8_Promise_React` with a function its realm's pool kept (batch B1b):
+/// `holder` (BORROWED) - a reaction holder of `context`'s realm whose
+/// reaction ended by its own settlement - re-armed with `callback(data)`,
+/// its function reacting to `promise`. False - `callback` never runs - when
+/// the holder is empty, still armed or no holder, or the reaction could not
+/// be attached: the caller makes a new function.
+pub extern fn v8_Promise_ReactAgain(
+    context: *Context,
+    promise: *Value,
+    holder: *Value,
+    callback: ZigReactionCallback,
+    data: ?*anyopaque,
+) bool;
+
+/// A settled reaction's holder made ready for its realm's pool: weak with no
+/// finalizer.
+pub extern fn v8_Reaction_Pool(holder: *Value) void;
+
+/// A pooled holder let go (disposed and counted).
+pub extern fn v8_Reaction_PoolRelease(holder: *Value) void;
+
 /// `array[index] = undefined` in the array's own creation context: how a
 /// reaction's holder or an asynchronous iterator's state is disarmed. `array`
 /// BORROWED; an empty handle or a non-array is left alone. Runs no script.
