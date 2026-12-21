@@ -38,6 +38,7 @@ const Tokenizer = html_core.parser.Tokenizer;
 const TreeBuilder = html_core.parser.TreeBuilder;
 const TreeNode = html_core.parser.TreeNode;
 const DeclarativeShadow = html_core.parser.DeclarativeShadow;
+const construction = @import("parser_construction.zig");
 const QuirksMode = html_core.parser.QuirksMode;
 const ParserNamespace = html_core.parser.Namespace;
 
@@ -90,6 +91,9 @@ pub const ParseOptions = struct {
     /// the markup as it is parsed - Document.parseHTML and, given a
     /// sanitizer, parseHTMLUnsafe. BORROWED for the parse.
     parser_sanitizer: ?html_core.parser.ParserSanitizer = null,
+    /// Build through the old tree-then-convert pass instead of the construction site (lane
+    /// parse2): kept only for the differential test until the conversion is deleted.
+    use_conversion: bool = false,
 };
 
 /// HTML 13.2.4.5 "parser scripting mode": the two the HTML fragment parsing
@@ -151,6 +155,9 @@ pub const FragmentOptions = struct {
     /// parse1-14, parse1-15]). Never for a fragment that goes to script: a
     /// MutationObserver or a range there must see its children's removal.
     for_insertion: bool = false,
+    /// Build through the old tree-then-convert pass instead of the construction site (lane
+    /// parse2): kept only for the differential test until the conversion is deleted.
+    use_conversion: bool = false,
 };
 
 /// The shortest input whose parse takes its tree nodes from an arena
@@ -223,6 +230,8 @@ pub fn parseHTML(
     // configuration is the given configuration.
     tree_builder.parser_sanitizer = options.parser_sanitizer;
 
+    if (!options.use_conversion) return parseHTMLThroughSite(allocator, ctx, &tree_builder, options);
+
     // Step 4: Parse the document using full algorithm
     tree_builder.parse() catch return error.TreeBuilderError;
 
@@ -257,6 +266,55 @@ pub fn parseHTML(
     associateParsedControls(associations.items) catch return error.OutOfMemory;
 
     return document;
+}
+
+/// `parseHTML` building its Document through the construction site (lane parse2, GitHub #651
+/// B3): the tree builder's DOM nodes made and inserted as it parses, in the Document made
+/// first - no tree converted after.
+fn parseHTMLThroughSite(allocator: Allocator, ctx: runtime.Context, tree_builder: *TreeBuilder, options: ParseOptions) ParseError!*runtime.Instance {
+    _ = allocator;
+    const document = interfaces.Document.initWith(
+        ctx.allocator,
+        ctx,
+        .{ .origin = options.origin, .ready_state = ._complete_, .last_modified = options.last_modified },
+    ) catch return error.OutOfMemory;
+    errdefer dom.node_creation.destroyUninserted(document);
+    document_internals.setDocumentType(document, .html) catch {};
+    // A document parsed without a browsing context has disabled scripting;
+    // serialization (notably noscript) consults this document state too.
+    document_internals.setScriptingEnabled(document, options.scripting_enabled);
+    document_internals.setAllowDeclarativeShadowRoots(document, options.allow_declarative_shadow_roots);
+    // The document's parse: its elements share attribute blocks through the
+    // document's cache, which lives 10 s past this run (dom.attribute_block_cache).
+    var attribute_run = dom.element_attributes.ParserRun.begin(document, .document);
+    defer attribute_run.end();
+    var site: construction.Site = .{
+        .ctx = ctx,
+        .document = document,
+        .root = tree_builder.document,
+        .root_node = document,
+        .builder_document = tree_builder.document,
+        .root_registry = .default,
+        .fragment_case = false,
+        .is_document = true,
+        .attribute_run = &attribute_run,
+    };
+    site.attach(tree_builder);
+    defer site.deinit();
+    // Step 4: Parse the document using full algorithm
+    tree_builder.parse() catch return error.TreeBuilderError;
+    site.finish(tree_builder) catch |err| return siteError(err);
+    // The document's mode, as the "initial" insertion mode set it (the site set it then).
+    document_internals.setMode(document, parser_script_execution.documentMode(tree_builder.quirks_mode)) catch {};
+    return document;
+}
+
+/// A construction site's failure as the parser's error.
+fn siteError(err: anyerror) ParseError {
+    return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        else => error.InvalidStateError,
+    };
 }
 
 /// Type-safe script loader for external script loading.
@@ -549,6 +607,37 @@ pub fn parseFragmentWith(
     // Step 9: the parser's sanitizer configuration.
     tree_builder.parser_sanitizer = options.parser_sanitizer;
 
+    if (!options.use_conversion) if (context_document) |document| {
+        // The fragment's node document - and the one its nodes are made in when nothing
+        // else gives one: the context's, or for a template context and an inert build that
+        // document's template contents owner document (see below).
+        const owner = if (options.inert_document or is_template)
+            dom.template_contents.ownerDocument(document) catch return error.InvalidStateError
+        else
+            document;
+        const fragment = interfaces.DocumentFragment.init(allocator, ctx) catch return error.OutOfMemory;
+        errdefer dom.node_creation.destroyUninserted(fragment);
+        node_document.set(fragment, owner) catch return error.InvalidStateError;
+        var site: construction.Site = .{
+            .ctx = ctx,
+            .document = owner,
+            .root = fragment_case.root,
+            .root_node = fragment,
+            .builder_document = tree_builder.document,
+            .root_registry = registry,
+            .fragment_case = true,
+            .fragment_scripts = conversion.scripting_mode == .fragment,
+            .is_document = false,
+            .attribute_run = &attribute_run,
+        };
+        site.attach(&tree_builder);
+        defer site.deinit();
+        // Steps 22-23: Parse the fragment using the full algorithm, its DOM built as it goes.
+        tree_builder.parse() catch return error.TreeBuilderError;
+        site.finish(&tree_builder) catch |err| return siteError(err);
+        return fragment;
+    };
+
     // Steps 22–23: Parse the fragment using the full algorithm.
     tree_builder.parse() catch return error.TreeBuilderError;
 
@@ -622,15 +711,28 @@ fn fastFragment(allocator: Allocator, ctx: runtime.Context, html: []const u8, co
     if (!(if (names.namespace) |ns| std.mem.eql(u8, ns, "http://www.w3.org/1999/xhtml") else false)) return null;
     if (names.prefix != null) return null;
     if (!fast.allowedContext(html_core.parser.tag_name_intern.tagId(names.local_name))) return null;
-    var parser = fast.Parser.init(allocator);
+    // No markup: the fragment the fast parser's empty list builds, with nothing to validate
+    // (in a context the fast path takes, the full parser makes no node from it either).
+    if (html.len == 0) {
+        const empty = interfaces.DocumentFragment.init(allocator, ctx) catch return error.OutOfMemory;
+        errdefer dom.node_creation.destroyUninserted(empty);
+        node_document.set(empty, document) catch return error.InvalidStateError;
+        return empty;
+    }
+    // The parser's lists and the node list below from scratch on this stack first (lane
+    // parse2 B2, fast_fragment.scratch_bytes): a small fragment allocates nothing for them.
+    var scratch: [fast.scratch_bytes]u8 align(16) = undefined;
+    var scratch_first = std.heap.BufferFirstAllocator.init(&scratch, allocator);
+    const scratch_allocator = scratch_first.allocator();
+    var parser = fast.Parser.init(scratch_allocator);
     defer parser.deinit();
     if (!(parser.parse(html) catch return error.OutOfMemory)) return null;
 
     const fragment = interfaces.DocumentFragment.init(allocator, ctx) catch return error.OutOfMemory;
     errdefer dom.node_creation.destroyUninserted(fragment);
     node_document.set(fragment, document) catch return error.InvalidStateError;
-    const made = allocator.alloc(*runtime.Instance, parser.nodes.items.len) catch return error.OutOfMemory;
-    defer allocator.free(made);
+    const made = scratch_allocator.alloc(*runtime.Instance, parser.nodes.items.len) catch return error.OutOfMemory;
+    defer scratch_allocator.free(made);
     for (parser.nodes.items, made) |node, *out| {
         const dom_node = switch (node.kind) {
             .element => try createFastElement(ctx, node.name, parser.attributes.items[node.first_attribute..][0..node.attribute_count], document, conversion),

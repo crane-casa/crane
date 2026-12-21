@@ -2268,6 +2268,13 @@ pub const entity_count = entities.len;
 /// Returns the longest matching entity and the number of characters consumed.
 /// The input should NOT include the leading '&'.
 pub fn lookup(input: []const u8) LookupResult {
+    // The tokenizer's run ends at the first ";" (13.2.5.73): a run that ends in one and is
+    // itself a name is the longest match there can be - one binary search instead of one per
+    // prefix length (lane parse2: "&mdash;" cost 3.2 k instructions, six searches).
+    if (input.len > 0 and input[input.len - 1] == ';') {
+        if (binarySearch(input)) |entity| return .{ .entity = entity, .consumed = input.len };
+    }
+
     var best_match: ?Entity = null;
     var best_len: usize = 0;
 
