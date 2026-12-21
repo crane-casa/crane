@@ -277,11 +277,15 @@ const mark_edges = "(() => {{ ev.who = '{s}'; ev.data.who = '{s}'; globalThis.po
     "return [ev.data === ev.data, ev.ports === ev.ports, Object.isFrozen(ev.ports)].join(); }})()";
 const read_marks = "[ev.who, ev.data.who, portsRef.deref() === ev.ports].join()";
 
-/// The page's event as another realm (home) reads it once the page's worlds
-/// ended: its data a promise (of the page's realm: `instanceof` the reader's
-/// Promise would answer false), its ports the page's empty frozen array, and
-/// none of a world's expandos.
-const kept_as_the_page_made_it = "[typeof ev.data.then, Object.isFrozen(ev.ports), ev.ports.length, typeof ev.who].join()";
+/// The page's event's data and ports as another realm (home) reads them once
+/// the page's worlds ended: a promise of the page's realm (`instanceof` the
+/// reader's Promise would answer false) and the page's empty frozen array,
+/// with none of a world's marks. (They are shared before the page's frame
+/// goes: a detached page's MessageEvent getters throw "Illegal invocation"
+/// with or without a world.)
+const kept_as_the_page_made_it = "[typeof data.then, typeof data.who, Object.isFrozen(ports), ports.length].join()";
+const keep_from_home = "globalThis.data = ev.data; globalThis.ports = ev.ports; 'ok'";
+const drop_from_home = "delete globalThis.data; delete globalThis.ports; 'ok'";
 
 test "two worlds on one page each keep their own wrapper and their own mirrors of the page's object across a collection, and both go with the page" {
     var page = try Page.open();
@@ -311,15 +315,17 @@ test "two worlds on one page each keep their own wrapper and their own mirrors o
     try expectIn(two, read_marks, "two,two,true");
     try expectIn(main, "[typeof ev.who, typeof ev.data.who].join()", "undefined,undefined");
 
-    // The page's frame goes: both worlds end with it. The page's object -
-    // kept by the home realm, as anything a browser keeps of a page after it
-    // goes might keep it - and its data and ports live on, with the page's
+    // The page's frame goes: both worlds end with it. The page's event's
+    // data and ports - kept by the home realm, as anything a browser keeps of
+    // a page after it goes might keep them - live on, with the page's
     // context, and keep nothing of either world.
     try share(main, "ev", page.home, "ev");
+    try expectOk(page.home, keep_from_home);
+    try expectOk(page.home, "delete globalThis.ev; 'ok'");
     protocol.detachWindowRealm(main);
     try testing.expectEqual(contexts_before + 1, try page.contextsAfterCollection());
-    try expectIn(page.home, kept_as_the_page_made_it, "function,true,0,undefined");
-    try expectOk(page.home, "delete globalThis.ev; 'ok'");
+    try expectIn(page.home, kept_as_the_page_made_it, "function,undefined,true,0");
+    try expectOk(page.home, drop_from_home);
     main_live = false;
     protocol.destroyWindowRealm(main, .global_detached);
     try testing.expectEqual(contexts_before, try page.contextsAfterCollection());
@@ -394,14 +400,16 @@ test "a world ended while its script still holds the page's object, its promise 
     try expectOk(one, "globalThis.held = [ev, ev.data, ev.ports, ev.data.then(() => {})]; ev.who = 'one'; 'ok'");
     try testing.expectEqual(contexts_before + 2, try page.contextsAfterCollection());
 
-    // The home realm keeps the page's object past the page (as in the test
-    // above); the world's context goes, the page's stays with its object.
+    // The home realm keeps the page's data and ports past the page (as in
+    // the test above); the world's context goes, the page's stays with them.
     try share(main, "ev", page.home, "ev");
+    try expectOk(page.home, keep_from_home);
+    try expectOk(page.home, "delete globalThis.ev; 'ok'");
     protocol.detachWindowRealm(main);
     try testing.expectEqual(contexts_before + 1, try page.contextsAfterCollection());
-    // The page's own object is as it was: its data and ports are its own.
-    try expectIn(page.home, kept_as_the_page_made_it, "function,true,0,undefined");
-    try expectOk(page.home, "delete globalThis.ev; 'ok'");
+    // The page's own data and ports are as it made them.
+    try expectIn(page.home, kept_as_the_page_made_it, "function,undefined,true,0");
+    try expectOk(page.home, drop_from_home);
     main_live = false;
     protocol.destroyWindowRealm(main, .global_detached);
     try testing.expectEqual(contexts_before, try page.contextsAfterCollection());
