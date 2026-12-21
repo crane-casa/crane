@@ -3006,6 +3006,7 @@ fn carryDocumentBits(old: *NodeBase, new: *NodeBase) void {
     if (from.live_ranges_seen) to.live_ranges_seen = true;
     if (from.node_iterators_seen) to.node_iterators_seen = true;
     if (from.top_layer_seen) to.top_layer_seen = true;
+    if (from.designations_seen) to.designations_seen = true;
 }
 
 fn hasCustomElementDefinitions(node: anytype) bool {

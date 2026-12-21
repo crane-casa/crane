@@ -340,6 +340,9 @@ pub fn removingSteps(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) bool {
     // Removed from a connected tree (the step's filter, dom.node_steps).
     const parent = old_parent orelse return false;
     if (!parent.is_connected and parent.node_type != dom.NodeBase.DOCUMENT_NODE) return false;
+    // A document whose focused area never named an element has nothing to fix
+    // up ([ruling ins653-16]: dom.focused_area.set sets the bit).
+    if (!dom.pointer_states.designationsSeen(parent)) return false;
     const parent_instance: *Instance = @ptrCast(@alignCast(dom.instance_bridge.getInstance(parent) orelse return false));
     // 1. "Let document be removedNode's node document" - the old parent's.
     const document = nodeDocument(parent_instance) orelse return false;
