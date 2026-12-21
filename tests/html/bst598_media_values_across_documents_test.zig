@@ -85,18 +85,20 @@ const Fixture = struct {
             }
             _ = try self.browser.runEventLoopBlocking(10);
         }
+        if (self.document()) |shown| std.debug.print("waiting for {s}: the tab shows {s}, {t}\n", .{ path, dom.document_internals.documentURL(shown) orelse "(no URL)", try interfaces.Document.get_readyState(shown) });
         return error.TimedOut;
     }
 
     fn shows(self: *Fixture, comptime path: []const u8) !bool {
         const shown = self.document() orelse return false;
         if (try interfaces.Document.get_readyState(shown) != ._complete_) return false;
-        const state = dom.document_state.Registry.get(shown) orelse return false;
-        return std.mem.endsWith(u8, state.url, path);
+        const url = dom.document_internals.documentURL(shown) orelse return false;
+        return std.mem.endsWith(u8, url, path);
     }
 
     fn document(self: *Fixture) ?*runtime.Instance {
-        return @ptrCast(@alignCast(self.bc.getActiveDocument() orelse return null));
+        const window: *runtime.Instance = @ptrCast(@alignCast(self.bc.getActiveWindow() orelse return null));
+        return interfaces.Window.get_document(window) catch null;
     }
 
     fn realm(self: *Fixture) !runtime.Context {
