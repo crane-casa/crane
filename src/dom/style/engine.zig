@@ -2486,7 +2486,14 @@ pub const TreeStyleReader = struct {
         if (rare.tree_reads == 0) rare.tree_reader = self;
         rare.tree_reads += 1;
         rare.has_cache.open(engine.allocator);
-        return .{ .rare = rare, .hold = script_engine.holdTeardowns(document.ctx) };
+        // GitHub #667 (R3-2): the walk keeps each selector class name's
+        // look-up in the Browser's values table, as a style update does
+        // (`beginClassLookups`; attribute_values.Table.findForStyle) - one
+        // look-up per name for the scope, not a hash of the name at every
+        // check. Sound for the same reason: no script runs while the scope
+        // is open, so no sheet or selector changes under the kept look-ups.
+        // An inert scope keeps none (it holds nothing against script).
+        return .{ .rare = rare, .hold = script_engine.holdTeardowns(document.ctx), .class_table = beginClassLookups(document) };
     }
 
     /// `computedStyle(element, null)`, resolved with the reader's filter and
@@ -2691,6 +2698,10 @@ pub const ReadScope = struct {
     /// The document's engine's Rare state, or null for an inert scope.
     rare: ?*StyleEngine.Rare,
     hold: script_engine.TeardownHold,
+    /// The values table whose class look-ups the scope keeps (R3-2;
+    /// `beginClassLookups`), ended at the close; null for an inert scope or
+    /// a Browser with no values table yet.
+    class_table: ?*attribute_values.Table = null,
 
     /// The reader every read of the scope's document goes through while it
     /// is open - the outermost walk's, which a nested scope shares - for a
@@ -2707,6 +2718,7 @@ pub const ReadScope = struct {
             if (rare.tree_reads == 0) rare.tree_reader = null;
             rare.has_cache.close();
         }
+        endClassLookups(self.class_table);
         self.hold.release();
     }
 };
