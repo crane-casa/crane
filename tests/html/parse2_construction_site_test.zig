@@ -47,7 +47,8 @@ fn openPage() !*browser_mod.Browser {
 /// from script has them: a parse inserts an SVG image element into a connected document,
 /// whose insertion steps queue its fetch's update in a microtask holding the element - one a
 /// Browser ending first never runs, and never frees (a pre-existing leak of the event loop's
-/// end, not the parser's).
+/// end, not the parser's: GitHub #702, a queued microtask has no drop step). Once #702 lands
+/// this is a plain `browser.deinit()`.
 fn closePage(browser: *browser_mod.Browser) void {
     loop_settle.settle(browser) catch |err| std.log.err("settle: {s}", .{@errorName(err)});
     browser.deinit();
