@@ -27,7 +27,9 @@
 //!       (runner.Order), as a shared window runs; rotate (the default) as
 //!       every other run
 //!   perf_bench cost [--default=<dir>] [--memory=<dir>] [--pressure=<dir>] [--bar=<ratio>]
-//!                  [--second=<dir>] [--judge=instructions|all]
+//!                  [--second=<dir>] [--judge=instructions|confirm|all]
+//!                  [--fences=<tests/perf/fences.tsv>] [--load=<n> | --regime=quiet|loaded]
+//!                  [--suite-bar=1.015]
 //!       a lane's cost pair (crane against crane_base) read against the 3%
 //!       bar: time, CPU and instructions from the default pass's journals,
 //!       memory judged on the memory pass alone (the default pass's memory
@@ -37,6 +39,23 @@
 //!       docs/performance.md, "A lane's cost pair"). With --memory and no
 //!       --default, memory alone is judged. Exit 1 when a row is over the bar
 //!       and not cleared
+//!   perf_bench daily-check --journals=<round dir> [--fences=<file>]
+//!                  [--fingerprint=<file> --previous-fingerprint=<file>] [--out=<file>]
+//!                  [--base-engine=crane_control|crane_base]
+//!       the daily Linux round's checks (daily_check.zig, GitHub #692):
+//!       today (crane) against the last round's console (crane_control) - the
+//!       speed tripwire per row at the quiet bars, the trimmed cycles and wall
+//!       geomeans at 1.01, each waiting subsystem's wall geomean at 1.03 - the
+//!       host's fingerprint against the last round's, and the anchor
+//!       (crane_base) for the long view. Exit 1 on an alert
+//!   perf_bench fences update --store=<tests/perf/fences.tsv> [--skip-taken] <window out>...
+//!   perf_bench fences seed --store=<file> --replay=<tripwire-replay.tsv.gz>
+//!       the speed tripwire's per-row history (fences.zig, GitHub #692):
+//!       each Linux window's real-pair rows whose work did not change give
+//!       |cycles - 1| and |wall - 1| to their row, in the regime its default
+//!       pass's load gives; a window the store has is refused (or, with
+//!       --skip-taken, skipped); the same inputs write the same bytes. seed
+//!       makes the store from the replay fixture's windows
 //!   perf_bench window --tip=<console dir> --tip-commit=<sha>
 //!                  (--base=<console dir> --base-commit=<sha> | --alone)
 //!                  --out=<dir> [--out-exists=refuse|move-aside]
@@ -147,6 +166,9 @@ pub const report = @import("report.zig");
 pub const card = @import("card.zig");
 pub const chart = @import("chart.zig");
 pub const cost = @import("cost.zig");
+pub const fences = @import("fences.zig");
+pub const tripwire = @import("tripwire.zig");
+pub const daily_check = @import("daily_check.zig");
 pub const window = @import("window.zig");
 pub const load = @import("load.zig");
 pub const daily = @import("daily.zig");
@@ -172,7 +194,7 @@ const crash_handler = @import("crash_handler");
 const fatal_deadline_s = 15;
 
 const usage =
-    \\usage: perf_bench run|check|check-suite|gc-bench|validate|report|relabel|cost|window|shadow|toolchain|serve|load [options]
+    \\usage: perf_bench run|check|check-suite|gc-bench|validate|report|relabel|cost|fences|daily-check|window|shadow|toolchain|serve|load [options]
     \\       (docs/performance.md; tools/perf_bench/main.zig lists every option)
     \\
 ;
@@ -366,6 +388,10 @@ pub fn main(init: std.process.Init) !void {
         try runShadow(arena, io, &args);
     } else if (std.mem.eql(u8, cmd, "cost")) {
         try writeCost(arena, io, &args);
+    } else if (std.mem.eql(u8, cmd, "fences")) {
+        try runFences(arena, io, &args);
+    } else if (std.mem.eql(u8, cmd, "daily-check")) {
+        try runDailyCheck(arena, io, &args);
     } else if (std.mem.eql(u8, cmd, "daily-report")) {
         const read = struct {
             fn f(a: Allocator, i: Io, path: []const u8) []const u8 {
@@ -856,6 +882,134 @@ fn costPass(arena: Allocator, io: Io, dir: []const u8) !cost.Pass {
     };
 }
 
+/// `perf_bench daily-check`: the daily Linux round's checks (daily_check.zig).
+fn runDailyCheck(arena: Allocator, io: Io, args: *const Args) !void {
+    const dir = args.need("journals");
+    const records = try readJournals(arena, io, dir);
+    // --base-engine: the side today is read against - the last round's
+    // console (crane_control, the round's) or a window's base (crane_base:
+    // the checks read over a cost window's pass, a dry run on real rows).
+    const base_engine = if (args.get("base-engine")) |t| (std.meta.stringToEnum(journal.EngineName, t) orelse fail("--base-engine={s}: no such engine", .{t})) else journal.EngineName.crane_control;
+    const pass = cost.passOfEngines(arena, records, .crane, base_engine) catch |err| switch (err) {
+        error.NoTip => fail("{s}: no row of crane (today's main)", .{dir}),
+        error.NoBase => fail("{s}: no row of {t} (the side today is read against)", .{ dir, base_engine }),
+        error.TwoTips, error.TwoBases => fail("{s}: two versions of one side", .{dir}),
+        error.OutOfMemory => return err,
+    };
+    // The anchor, where the round pinned one.
+    const anchor: ?cost.Pass = if (base_engine == .crane_base) null else cost.passOfEngines(arena, records, .crane, .crane_base) catch null;
+    var store: fences.Store = .{};
+    if (args.get("fences")) |path| store = fences.parse(arena, Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(16 << 20)) catch |err| fail("--fences={s}: {t}", .{ path, err })) catch |err| fail("--fences={s}: not a fence store ({t})", .{ path, err });
+    const fp: ?[]const u8 = if (args.get("fingerprint")) |p| (Io.Dir.cwd().readFileAlloc(io, p, arena, .limited(64 << 10)) catch null) else null;
+    const prev: ?[]const u8 = if (args.get("previous-fingerprint")) |p| (Io.Dir.cwd().readFileAlloc(io, p, arena, .limited(64 << 10)) catch null) else null;
+    var out: Io.Writer.Allocating = .init(arena);
+    const res = try daily_check.check(arena, &out.writer, &pass, &store, fp, prev, if (anchor) |*ap| ap else null);
+    if (args.get("out")) |path| try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = out.written() });
+    try Io.File.stdout().writeStreamingAll(io, out.written());
+    std.process.exit(if (res.alert()) 1 else 0);
+}
+
+/// `perf_bench fences`: the speed tripwire's store (fences.zig).
+fn runFences(arena: Allocator, io: Io, args: *const Args) !void {
+    const verb = if (args.positional.items.len > 0) args.positional.items[0] else fail("fences: seed or update", .{});
+    const store_path = args.need("store");
+    var store: fences.Store = .{};
+    if (std.mem.eql(u8, verb, "seed")) {
+        const path = args.need("replay");
+        const raw = Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(64 << 20)) catch |err| fail("{s}: {t}", .{ path, err });
+        const text = if (std.mem.endsWith(u8, path, ".gz")) blk: {
+            var in: Io.Reader = .fixed(raw);
+            var out: Io.Writer.Allocating = .init(arena);
+            var d: std.compress.flate.Decompress = .init(&in, .gzip, &.{});
+            _ = d.reader.streamRemaining(&out.writer) catch |err| fail("{s}: {t}", .{ path, err });
+            break :blk out.written();
+        } else raw;
+        const wins = fences.parseReplay(arena, text) catch |err| fail("{s}: not a replay ({t})", .{ path, err });
+        store = try fences.seedFromReplay(arena, wins);
+    } else if (std.mem.eql(u8, verb, "update")) {
+        const existing = Io.Dir.cwd().readFileAlloc(io, store_path, arena, .limited(16 << 20)) catch |err| fail("{s}: {t}", .{ store_path, err });
+        store = fences.parse(arena, existing) catch |err| fail("{s}: not a fence store ({t})", .{ store_path, err });
+        const skip_taken = args.get("skip-taken") != null;
+        const dirs = args.positional.items[1..];
+        if (dirs.len == 0) fail("fences update: name one or more window directories", .{});
+        const Win = struct { dir: []const u8, end: []const u8, samples: fences.WindowSamples };
+        var wins: std.ArrayList(Win) = .empty;
+        for (dirs) |dir| {
+            const window_text = readIn(arena, io, dir, "WINDOW") orelse fail("{s}: no WINDOW - not a window's out", .{dir});
+            const facts = fences.windowFacts(window_text);
+            if (!std.mem.eql(u8, facts.os, "linux")) fail("{s}: os={s}: the fences are Linux windows' (a Mac's cycles are another host's)", .{ dir, facts.os });
+            const log = readIn(arena, io, dir, "window.log") orelse "";
+            const load_avg = fences.defaultLoadOf(log) orelse fail("{s}/window.log: no default pass's load - its regime is unknown", .{dir});
+            const default_dir = try std.fs.path.join(arena, &.{ dir, "default" });
+            const files = try journalFiles(arena, io, default_dir);
+            const id = fences.windowId(files);
+            const base_engine = std.meta.stringToEnum(journal.EngineName, facts.base_engine) orelse fail("{s}/WINDOW: base_engine={s} is no engine", .{ dir, facts.base_engine });
+            const pass = cost.passOfEngines(arena, try readJournals(arena, io, default_dir), .crane, base_engine) catch |err| fail("{s}: no pair of crane and {t} ({t})", .{ default_dir, base_engine, err });
+            const stats_rows = try cost.tripwireStats(arena, &pass, .{});
+            try wins.append(arena, .{ .dir = dir, .end = (try fences.endStampOf(arena, log)) orelse "", .samples = .{
+                .id = try arena.dupe(u8, &id),
+                .regime = .ofLoad(load_avg),
+                .samples = if (facts.samePair()) &.{} else try fences.samplesOf(arena, stats_rows),
+            } });
+        }
+        // Oldest first, whatever order they were named in: the same inputs
+        // write the same bytes.
+        std.mem.sort(Win, wins.items, {}, struct {
+            fn lt(_: void, x: Win, y: Win) bool {
+                const o = std.mem.order(u8, x.end, y.end);
+                if (o != .eq) return o == .lt;
+                return std.mem.lessThan(u8, x.samples.id, y.samples.id);
+            }
+        }.lt);
+        for (wins.items) |w| {
+            fences.update(arena, &store, w.samples) catch |err| switch (err) {
+                error.AlreadyTaken => if (skip_taken) {
+                    std.debug.print("perf_bench fences: {s}: window {s} taken in already - skipped\n", .{ w.dir, w.samples.id });
+                    continue;
+                } else fail("{s}: window {s} is in the store already: nothing written (--skip-taken skips such windows)", .{ w.dir, w.samples.id }),
+                error.OutOfMemory => return err,
+            };
+            std.debug.print("perf_bench fences: {s}: window {s}, {t}, {d} samples\n", .{ w.dir, w.samples.id, w.samples.regime, w.samples.samples.len });
+        }
+    } else fail("fences: {s}: seed or update", .{verb});
+    var out: Io.Writer.Allocating = .init(arena);
+    try fences.write(&out.writer, arena, &store);
+    // Written whole, then moved into place.
+    const tmp_path = try std.fmt.allocPrint(arena, "{s}.tmp", .{store_path});
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = tmp_path, .data = out.written() });
+    try Io.Dir.cwd().rename(tmp_path, Io.Dir.cwd(), store_path, io);
+    std.debug.print("perf_bench fences: {s}: {d} windows, {d} keys\n", .{ store_path, store.windows.items.len, store.lines.items.len });
+}
+
+/// `name` in `dir`, whole; null when it cannot be read.
+fn readIn(arena: Allocator, io: Io, dir: []const u8, name: []const u8) ?[]const u8 {
+    const path = std.fs.path.join(arena, &.{ dir, name }) catch return null;
+    return Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(64 << 20)) catch null;
+}
+
+/// Every journal.jsonl below `dir_path`, its path relative to it and its
+/// bytes (a window's id, fences.windowId).
+fn journalFiles(arena: Allocator, io: Io, dir_path: []const u8) ![]fences.JournalFile {
+    var dir = Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true }) catch |err| fail("{s}: {t}", .{ dir_path, err });
+    defer dir.close(io);
+    var walker = try dir.walk(arena);
+    defer walker.deinit();
+    var out: std.ArrayList(fences.JournalFile) = .empty;
+    while (try walker.next(io)) |e| {
+        if (e.kind != .file or !std.mem.eql(u8, e.basename, "journal.jsonl")) continue;
+        const path = try arena.dupe(u8, e.path);
+        try out.append(arena, .{ .path = path, .bytes = try dir.readFileAlloc(io, path, arena, .limited(1 << 30)) });
+    }
+    return out.items;
+}
+
+/// Whether any row of `pass` has cycles on both sides (the speed tripwire's
+/// figure: Linux counts them, and macOS).
+fn passHasCycles(pass: *const cost.Pass) bool {
+    for (pass.rows) |*r| if (r.tip.of(.cycles).len > 0 and r.base.of(.cycles).len > 0) return true;
+    return false;
+}
+
 fn writeCost(arena: Allocator, io: Io, args: *const Args) !void {
     // --memory alone (a window run with --steps=M,C): the memory pass is
     // judged by the rule, and time and instructions are not (cost.Options
@@ -879,8 +1033,34 @@ fn writeCost(arena: Allocator, io: Io, args: *const Args) !void {
     }
     const bar = if (args.get("bar")) |text| std.fmt.parseFloat(f64, text) catch fail("--bar={s} is not a ratio", .{text}) else cost.default_bar;
     if (!(bar > 1)) fail("--bar={d} is not above 1: the bar is the tip's figure over the base's", .{bar});
+    // The speed tripwire (GitHub #692): read on a default pass with cycles.
+    // Its regime from --regime, or from the load the window's default pass
+    // read (--load: quiet under 3); beside the builds where neither is given
+    // (the wider bars). Its fences from --fences (tests/perf/fences.tsv);
+    // none given: every work-unchanged row at the cap.
+    var store: fences.Store = .{};
+    var trip: ?cost.TripwireOptions = null;
+    const judge = args.get("judge") orelse "all";
+    const confirm = std.mem.eql(u8, judge, "confirm");
+    if (confirm and (memory_only or !passHasCycles(&default))) fail("--judge=confirm: a confirm judges a default pass's cycles and wall time, and {s} has no cycles", .{default_dir});
+    if (!memory_only and passHasCycles(&default)) {
+        const load_avg: ?f64 = if (args.get("load")) |text| std.fmt.parseFloat(f64, text) catch fail("--load={s} is not a number", .{text}) else null;
+        const regime: fences.Regime = if (confirm) .quiet else if (args.get("regime")) |text|
+            (std.meta.stringToEnum(fences.Regime, text) orelse fail("--regime={s}: quiet or loaded", .{text}))
+        else if (load_avg) |l| fences.Regime.ofLoad(l) else .loaded;
+        if (args.get("fences")) |path| store = fences.parse(arena, Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(16 << 20)) catch |err| fail("--fences={s}: {t}", .{ path, err })) catch |err| fail("--fences={s}: not a fence store ({t})", .{ path, err });
+        trip = .{
+            .regime = regime,
+            .load = load_avg,
+            .store = &store,
+            .store_name = args.get("fences") orelse "",
+            .suite_bar = if (args.get("suite-bar")) |text| std.fmt.parseFloat(f64, text) catch fail("--suite-bar={s} is not a ratio", .{text}) else tripwire.suite_bar_job,
+            .all_rows = confirm,
+        };
+    }
     var out: Io.Writer.Allocating = .init(arena);
     const summary = try cost.write(&out.writer, arena, &default, if (memory) |*p| p else null, .{
+        .tripwire = trip,
         .bar = bar,
         .default_name = default_dir,
         .memory_name = args.get("memory") orelse "",
@@ -891,7 +1071,9 @@ fn writeCost(arena: Allocator, io: Io, args: *const Args) !void {
         .second_name = args.get("second") orelse "",
         // --judge=instructions: an instruction verdict (a Linux job): time
         // reported, never judged (lane linperf1).
-        .judge_time = if (args.get("judge")) |j| (if (std.mem.eql(u8, j, "instructions")) false else if (std.mem.eql(u8, j, "all")) true else fail("--judge={s}: instructions or all", .{j})) else true,
+        // --judge=confirm: the speed tripwire's confirm (GitHub #692).
+        .judge_time = if (std.mem.eql(u8, judge, "instructions") or confirm) false else if (std.mem.eql(u8, judge, "all")) true else fail("--judge={s}: instructions, confirm or all", .{judge}),
+        .confirm = confirm,
     });
     // The table is the command's result: on stdout, appended (a streaming
     // write: stdout may be a log other processes write to).
@@ -1107,6 +1289,9 @@ test {
     _ = card;
     _ = chart;
     _ = cost;
+    _ = fences;
+    _ = tripwire;
+    _ = daily_check;
     _ = window;
     _ = load;
     _ = daily;

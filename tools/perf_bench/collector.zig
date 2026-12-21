@@ -114,6 +114,43 @@ const Pending = struct {
     hw: bool = false,
 };
 
+/// A record's named counters from a launch's counts (#692; lane icount1's
+/// main thread before it): the main thread's instructions where it was
+/// counted, and where the launch has its own counters (Linux) - the main
+/// thread's cycles, the branch and level-1 data cache misses, the OS's
+/// waiting figures (the time on a CPU, context switches, page faults, user
+/// and system CPU apart) and the share of their enabled time the hardware
+/// counters ran (1: none multiplexed). A host without them (macOS) writes
+/// none, so its lines are what they were.
+pub fn launchCounters(arena: Allocator, d: proc.Delta) Allocator.Error![]const journal.Counter {
+    var out: std.ArrayList(journal.Counter) = .empty;
+    const f = struct {
+        fn of(v: u64) f64 {
+            return @floatFromInt(v);
+        }
+    }.of;
+    if (d.main_instructions > 0) try out.append(arena, .{ .name = "main_thread_instructions", .value = f(d.main_instructions) });
+    if (d.counted) {
+        try out.appendSlice(arena, &.{
+            // 1: the main_thread_* counters are the page's thread's (Crane's
+            // Browser thread), 0: the process's first thread's (a browser).
+            .{ .name = "page_thread", .value = if (d.page_thread) 1 else 0 },
+            .{ .name = "main_thread_cycles", .value = f(d.main_cycles) },
+            .{ .name = "branch_misses", .value = f(d.branch_misses) },
+            .{ .name = "l1d_misses", .value = f(d.l1d_misses) },
+            .{ .name = "task_clock_ms", .value = journal.roundUs(f(d.task_clock_ns) / 1e6) },
+            // Named by where it came from: the launch's own counter, or
+            // /proc's live threads where the host refused the kernel event.
+            .{ .name = if (d.context_switches_counted) "context_switches" else "context_switches_proc", .value = f(d.context_switches) },
+            .{ .name = "page_faults", .value = f(d.page_faults) },
+            .{ .name = "user_ms", .value = journal.roundUs(f(d.user_ns) / 1e6) },
+            .{ .name = "system_ms", .value = journal.roundUs(f(d.system_ns) / 1e6) },
+        });
+        if (d.hw_enabled_ns > 0) try out.append(arena, .{ .name = "pmu_running_share", .value = @round(f(d.hw_running_ns) / f(d.hw_enabled_ns) * 1e4) / 1e4 });
+    }
+    return out.items;
+}
+
 pub const Collector = struct {
     arena: Allocator,
     base: Base,
@@ -131,6 +168,9 @@ pub const Collector = struct {
     peak_run: u64 = 0,
     chain_wall: std.ArrayList(f64) = .empty,
     chain_series: std.ArrayList(u64) = .empty,
+    /// A chain's readings at its first step mark and at its latest (#692).
+    chain_first: ?*proc.Reading = null,
+    chain_last: ?*proc.Reading = null,
     /// Workloads the page reported an error for: name -> (message, unsupported).
     failed: std.StringArrayHashMapUnmanaged(Failure) = .empty,
     /// An `mcp` page's workloads whose MCP calls failed (runner.zig
@@ -216,15 +256,7 @@ pub const Collector = struct {
             var r = self.record(p.workload, .timed);
             r.ops = mark.ops;
             r.wall_ms = try self.arena.dupe(f64, mark.wall_ms);
-            r.cpu_ms = delta.cpuMs();
-            r.instructions = if (delta.instructions > 0) delta.instructions else null;
-            r.cycles = if (delta.cycles > 0) delta.cycles else null;
-            // The engine's main thread alone, where the launch counts it
-            // (Linux, lane icount1): the rest of `instructions` is its other
-            // threads' and processes' (V8's compiler and collector threads).
-            if (delta.main_instructions > 0) r.counters = try self.arena.dupe(journal.Counter, &.{
-                .{ .name = "main_thread_instructions", .value = @floatFromInt(delta.main_instructions) },
-            });
+            try self.setCounts(&r, delta);
             if (mark.warmup) |wu| r.warmup = .{
                 .min_runs = self.warmup_min_runs,
                 .min_ms = @floatFromInt(self.warmup_min_ms),
@@ -294,6 +326,19 @@ pub const Collector = struct {
             try self.records.append(self.arena, r);
         } else if (std.mem.eql(u8, t, "step")) {
             if (self.launch_ms == null) self.launch_ms = at_ms;
+            // A chain is counted from its first document's step mark to its
+            // last's (#692): the loads after the first, each a navigation,
+            // its parse, its scripts and its load event - never the
+            // engine's start-up, which has its own row.
+            if (self.chain_first == null) {
+                const first = try self.arena.create(proc.Reading);
+                first.* = reading.*;
+                self.chain_first = first;
+            } else {
+                const last = self.chain_last orelse try self.arena.create(proc.Reading);
+                last.* = reading.*;
+                self.chain_last = last;
+            }
             try self.chain_wall.append(self.arena, mark.load_ms orelse 0);
             try self.chain_series.append(self.arena, footprint);
         } else if (std.mem.eql(u8, t, "error")) {
@@ -338,6 +383,16 @@ pub const Collector = struct {
         } else {
             try self.note("unknown mark type: {s}", .{t});
         }
+    }
+
+    /// A record's counts between two readings: CPU, instructions and cycles,
+    /// and where the launch counts them (Linux), its other figures as named
+    /// counters (`launchCounters`).
+    fn setCounts(self: *Collector, r: *journal.Record, delta: proc.Delta) !void {
+        r.cpu_ms = delta.cpuMs();
+        r.instructions = if (delta.instructions > 0) delta.instructions else null;
+        r.cycles = if (delta.cycles > 0) delta.cycles else null;
+        r.counters = try launchCounters(self.arena, delta);
     }
 
     /// The high-water figure: the kernel's mark, never below a footprint
@@ -466,6 +521,7 @@ pub const Collector = struct {
                 .processes = 0,
             };
             r.ops = 1;
+            if (self.chain_first) |from| if (self.chain_last) |to| try self.setCounts(&r, to.since(from));
             if (self.chain_wall.items.len < self.page.steps) {
                 r.status = statusOf(ending);
                 r.message = try self.why(ending, workload);
@@ -626,9 +682,103 @@ test "a host that counts through the launch's counters (Linux, lane icount1): th
     try journal.validate(r);
     try testing.expectEqual(@as(?u64, 40_000_000), r.instructions);
     try testing.expectEqual(@as(?u64, 60_000_000), r.cycles);
-    try testing.expectEqual(@as(usize, 1), r.counters.len);
     try testing.expectEqualStrings("main_thread_instructions", r.counters[0].name);
     try testing.expectEqual(@as(f64, 30_000_000), r.counters[0].value);
+}
+
+fn counterOf(r: journal.Record, name: []const u8) ?f64 {
+    for (r.counters) |c| if (std.mem.eql(u8, c.name, name)) return c.value;
+    return null;
+}
+
+/// A Linux reading: the launch's counters `counted`, and one process's
+/// /proc figures.
+fn linuxReading(cpu_ns: u64, user_ns: u64, faults: u64, switches: u64, counted: proc.LaunchCounts) proc.Reading {
+    var r = fakeReading(9, cpu_ns, 200);
+    r.usages[0].instructions = 0;
+    r.usages[0].cycles = 0;
+    r.usages[0].user_ns = user_ns;
+    r.usages[0].system_ns = cpu_ns - user_ns;
+    r.usages[0].page_faults = faults;
+    r.counted = counted;
+    r.counted.context_switches = switches;
+    return r;
+}
+
+test "#692: a Linux timed record carries the six counters and the OS's waiting counters, every one named; the PMU's running share says no counter was multiplexed" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var c: Collector = .{ .arena = a, .base = test_base, .page = .{ .page = "p.html", .kind = .timed, .workloads = &.{"dom.a"} } };
+    const begin = linuxReading(20_000_000, 15_000_000, 1000, 50, .{ .instructions = 1_000_000, .cycles = 2_000_000, .main_instructions = 700_000, .main_cycles = 1_500_000, .branch_misses = 100, .l1d_misses = 2_000, .task_clock_ns = 3_000_000, .hw_enabled_ns = 6_000, .hw_running_ns = 6_000 });
+    const end = linuxReading(50_000_000, 40_000_000, 1300, 62, .{ .instructions = 41_000_000, .cycles = 62_000_000, .main_instructions = 30_700_000, .main_cycles = 51_500_000, .branch_misses = 9_100, .l1d_misses = 402_000, .task_clock_ns = 33_250_000, .hw_enabled_ns = 186_000, .hw_running_ns = 186_000 });
+    try c.onMark(.{ .type = "loaded", .load_ms = 20 }, 300, &begin);
+    try c.onMark(.{ .type = "begin", .workload = "dom.a" }, 310, &begin);
+    try c.onMark(.{ .type = "end", .workload = "dom.a", .ops = 1000, .wall_ms = &.{5.0} }, 330, &end);
+    const r = c.records.items[0];
+    try journal.validate(r);
+    try testing.expectEqual(@as(?u64, 40_000_000), r.instructions);
+    try testing.expectEqual(@as(?u64, 60_000_000), r.cycles);
+    try testing.expectEqual(@as(?f64, 30_000_000), counterOf(r, "main_thread_instructions"));
+    try testing.expectEqual(@as(?f64, 50_000_000), counterOf(r, "main_thread_cycles"));
+    // Not found by name here: the process's first thread's, said so.
+    try testing.expectEqual(@as(?f64, 0), counterOf(r, "page_thread"));
+    try testing.expectEqual(@as(?f64, 9_000), counterOf(r, "branch_misses"));
+    try testing.expectEqual(@as(?f64, 400_000), counterOf(r, "l1d_misses"));
+    try testing.expectEqual(@as(?f64, 30.25), counterOf(r, "task_clock_ms"));
+    // /proc's, the launch counting none: named so.
+    try testing.expectEqual(@as(?f64, null), counterOf(r, "context_switches"));
+    try testing.expectEqual(@as(?f64, 12), counterOf(r, "context_switches_proc"));
+    try testing.expectEqual(@as(?f64, 300), counterOf(r, "page_faults"));
+    try testing.expectEqual(@as(?f64, 25), counterOf(r, "user_ms"));
+    try testing.expectEqual(@as(?f64, 5), counterOf(r, "system_ms"));
+    try testing.expectEqual(@as(?f64, 1), counterOf(r, "pmu_running_share"));
+    // A multiplexed counter shows as a share under 1.
+    var d = end.since(&begin);
+    d.hw_running_ns = d.hw_enabled_ns * 5 / 6;
+    // The launch's own switch counter: named plainly.
+    var counted = d;
+    counted.context_switches_counted = true;
+    try testing.expect(counterOf(.{ .format = "", .round = 0, .time = "", .host = test_base.host, .engine = test_base.engine, .page = "", .workload = "", .kind = .timed, .run = 0, .status = .ok, .counters = try launchCounters(a, counted) }, "context_switches") != null);
+    try testing.expectEqual(@as(?f64, 0.8333), counterOf(.{ .format = "", .round = 0, .time = "", .host = test_base.host, .engine = test_base.engine, .page = "", .workload = "", .kind = .timed, .run = 0, .status = .ok, .counters = try launchCounters(a, d) }, "pmu_running_share"));
+}
+
+test "#692: a macOS timed record's counters are what they were - none of the launch's" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var c: Collector = .{ .arena = a, .base = test_base, .page = .{ .page = "p.html", .kind = .timed, .workloads = &.{"dom.a"} } };
+    try c.onMark(.{ .type = "begin", .workload = "dom.a" }, 310, &fakeReading(9, 2_000_000, 150));
+    try c.onMark(.{ .type = "end", .workload = "dom.a", .ops = 1000, .wall_ms = &.{5.0} }, 330, &fakeReading(9, 12_000_000, 200));
+    try testing.expectEqual(@as(usize, 0), c.records.items[0].counters.len);
+}
+
+test "#692: a chain is counted from its first step mark to its last - the loads after the first, never the start-up" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var c: Collector = .{ .arena = a, .base = test_base, .page = .{ .page = "load/news.html", .kind = .chain, .steps = 3, .workloads = &.{"load.news"} } };
+    try c.onMark(.{ .type = "step", .workload = "load.news", .step = 0, .load_ms = 40 }, 500, &linuxReading(100_000_000, 80_000_000, 5000, 40, .{ .instructions = 900_000_000, .cycles = 1_000_000_000, .main_instructions = 600_000_000, .main_cycles = 700_000_000, .task_clock_ns = 100_000_000, .hw_enabled_ns = 10, .hw_running_ns = 10 }));
+    try c.onMark(.{ .type = "step", .workload = "load.news", .step = 1, .load_ms = 30 }, 550, &linuxReading(130_000_000, 100_000_000, 5600, 50, .{ .instructions = 1_000_000_000, .cycles = 1_150_000_000, .main_instructions = 670_000_000, .main_cycles = 800_000_000, .task_clock_ns = 130_000_000, .hw_enabled_ns = 20, .hw_running_ns = 20 }));
+    try c.onMark(.{ .type = "step", .workload = "load.news", .step = 2, .load_ms = 31 }, 600, &linuxReading(160_000_000, 120_000_000, 6100, 61, .{ .instructions = 1_100_000_000, .cycles = 1_300_000_000, .main_instructions = 740_000_000, .main_cycles = 900_000_000, .task_clock_ns = 160_000_000, .hw_enabled_ns = 30, .hw_running_ns = 30 }));
+    try c.onMark(.{ .type = "done" }, 601, &linuxReading(160_000_000, 120_000_000, 6100, 61, .{}));
+    const records = try c.finish(.done);
+    const r = records[0];
+    try journal.validate(r);
+    try testing.expectEqual(journal.Kind.chain, r.kind);
+    // Steps 1 and 2: from the first step's reading to the last's.
+    try testing.expectEqual(@as(?u64, 200_000_000), r.instructions);
+    try testing.expectEqual(@as(?u64, 300_000_000), r.cycles);
+    try testing.expectEqual(@as(?f64, 60), r.cpu_ms);
+    try testing.expectEqual(@as(?f64, 140_000_000), counterOf(r, "main_thread_instructions"));
+    try testing.expectEqual(@as(?f64, 60), counterOf(r, "task_clock_ms"));
+    try testing.expectEqual(@as(?f64, 21), counterOf(r, "context_switches_proc"));
+    try testing.expectEqual(@as(?f64, 1100), counterOf(r, "page_faults"));
+    // A chain of one step has nothing counted between two marks.
+    var d: Collector = .{ .arena = a, .base = test_base, .page = .{ .page = "load/news.html", .kind = .chain, .steps = 3, .workloads = &.{"load.news"} } };
+    try d.onMark(.{ .type = "step", .workload = "load.news", .load_ms = 40 }, 500, &fakeReading(9, 0, 1000));
+    const cut = try d.finish(.{ .timeout = 60 });
+    try testing.expectEqual(@as(?u64, null), cut[0].instructions);
 }
 
 test "timed: the warm-up the page ran is recorded with the run's floor; a page that did not honour the floor fails the row, naming both" {
