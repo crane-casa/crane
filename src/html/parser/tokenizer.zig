@@ -598,6 +598,9 @@ pub const Tokenizer = struct {
             return null;
         } else if (char.is('<')) {
             self.state = .tag_open;
+            // A tag's "<" and its name's first letter (or "</" and it) in this step, not one
+            // main-loop pass each (`tagAfterLessThan`).
+            if (self.fast_paths) return try self.tagAfterLessThan();
             return null;
         } else if (char.is(0x00)) {
             self.reportError(.unexpected_null_character);
@@ -822,6 +825,32 @@ pub const Tokenizer = struct {
             self.state = .bogus_comment;
             return null;
         }
+    }
+
+    /// The data state has consumed "<" and switched to the tag open state: when the next input
+    /// character is an ASCII letter - or "/" and then one - consume them as the tag open and
+    /// end tag open states would (an ASCII letter: no newline, nothing reported) and go
+    /// straight to the tag fast path. Anything else, and the end of the readable input, is
+    /// the tag open state's, in the next main-loop pass.
+    fn tagAfterLessThan(self: *Tokenizer) !?Token {
+        const data = self.input.data;
+        const at = self.input.position;
+        if (at >= data.len) return null;
+        var is_end_tag = false;
+        var letter_at = at;
+        if (data[at] == '/') {
+            if (at + 1 >= data.len) return null;
+            is_end_tag = true;
+            letter_at = at + 1;
+        }
+        const letter = data[letter_at];
+        if (!std.ascii.isAlphabetic(letter)) return null;
+        // Consumed: the input stream passes each on as it is.
+        self.input.position = letter_at + 1;
+        self.input.column += @intCast(letter_at + 1 - at);
+        self.input.last_was_cr = false;
+        self.current_char = .{ .codepoint = letter };
+        return try self.tagFast(is_end_tag);
     }
 
     /// The tag fast path (lane parse2 B1): the rest of a tag whose name's first letter is the
