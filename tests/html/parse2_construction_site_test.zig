@@ -157,12 +157,14 @@ fn build(allocator: Allocator, document: *runtime.Instance, case: Case, use_conv
 
 const Tally = struct { inputs: usize = 0, differing: usize = 0, leaking: usize = 0, both_keep: usize = 0 };
 
-/// The Browser's live Instance slots: a parse that leaves one more than it found made a node
-/// it never freed.
+/// The Browser's live Instance slots and live heap blocks (State blocks and general blocks,
+/// the leak report's count): a parse that leaves more than it found kept something.
 fn liveInstances(document: *runtime.Instance) usize {
     const engine = runtime.BrowserScope.ofInstance(document).engine.load(.monotonic) orelse return 0;
-    return engine.instanceCounts().live;
+    return engine.instanceCounts().live + engine.leakReport({}, ignoreLeakLine);
 }
+
+fn ignoreLeakLine(_: void, _: runtime.heap.LeakLine) void {}
 
 fn compare(allocator: Allocator, document: *runtime.Instance, case: Case, tally: *Tally) !void {
     tally.inputs += 1;
@@ -241,13 +243,8 @@ fn differentialFuzz() !void {
     var tally: Tally = .{};
     var prng = std.Random.DefaultPrng.init(0x5eed_0b03);
     const random = prng.random();
-    const pieces = [_][]const u8{
-        "<table>",    "</table>",           "<tr>",       "<td>",        "x",                              " ",        "\n",              "<b>",                         "</b>",       "<i>",                    "</i>",                   "<a href=1>",     "</a>",     "<p>",      "</p>",
-        "<div>",      "</div>",             "<template>", "</template>", "<template shadowrootmode=open>", "<svg>",    "</svg>",          "<math>",                      "<mi>",       "<form>",                 "</form>",                "<input>",        "<select>", "<option>", "<script>s</script>",
-        "<script>",   "<style>p{}</style>", "<!--c-->",   "<?pi d?>",    "<my-el>",                        "</my-el>", "<button is=x-y>", "<div customelementregistry>", "<frameset>", "<template for=m>",       "<?start name=m?>",       "<?end name=m?>", "&amp;",    "&mdash;",  "<body a=1>",
-        "<html b=2>", "<caption>",          "<colgroup>", "<col>",       "<li>",                           "<ul>",     "<h1>",            "<nobr>",                      "<image>",    "<textarea>t</textarea>", "<noscript>n</noscript>",
-    };
-    const contexts = [_]?[]const u8{ null, "div", "body", "table", "tr", "template", "select", "svg path", "html", "p" };
+    const pieces = fuzz_pieces;
+    const contexts = fuzz_contexts;
     var input: std.ArrayList(u8) = .empty;
     defer input.deinit(testing.allocator);
     for (0..3000) |_| {
@@ -260,8 +257,59 @@ fn differentialFuzz() !void {
     try testing.expectEqual(@as(usize, 0), tally.leaking);
 }
 
+const fuzz_pieces = [_][]const u8{
+    "<table>",    "</table>",           "<tr>",       "<td>",        "x",                              " ",        "\n",              "<b>",                         "</b>",       "<i>",                    "</i>",                   "<a href=1>",     "</a>",     "<p>",      "</p>",
+    "<div>",      "</div>",             "<template>", "</template>", "<template shadowrootmode=open>", "<svg>",    "</svg>",          "<math>",                      "<mi>",       "<form>",                 "</form>",                "<input>",        "<select>", "<option>", "<script>s</script>",
+    "<script>",   "<style>p{}</style>", "<!--c-->",   "<?pi d?>",    "<my-el>",                        "</my-el>", "<button is=x-y>", "<div customelementregistry>", "<frameset>", "<template for=m>",       "<?start name=m?>",       "<?end name=m?>", "&amp;",    "&mdash;",  "<body a=1>",
+    "<html b=2>", "<caption>",          "<colgroup>", "<col>",       "<li>",                           "<ul>",     "<h1>",            "<nobr>",                      "<image>",    "<textarea>t</textarea>", "<noscript>n</noscript>",
+};
+
+const fuzz_contexts = [_]?[]const u8{ null, "div", "body", "table", "tr", "template", "select", "svg path", "html", "p" };
+
 test "parse2: the construction site builds the conversion's DOM for 3,000 random inputs and contexts" {
     try onFreshThread(differentialFuzz);
+}
+
+/// The fuzzer's inputs through one path alone, in a Browser of its own: a heap leak at its
+/// end is that path's.
+fn onePathFuzz(comptime use_conversion: bool) !void {
+    const browser = try openPage();
+    defer browser.deinit();
+    const document = browser.current_context.?.document_instance orelse return error.NoDocument;
+    var prng = std.Random.DefaultPrng.init(0x5eed_0b03);
+    const random = prng.random();
+    var input: std.ArrayList(u8) = .empty;
+    defer input.deinit(testing.allocator);
+    var kept: usize = 0;
+    for (0..3000) |_| {
+        input.clearRetainingCapacity();
+        for (0..random.intRangeAtMost(usize, 1, 16)) |_| try input.appendSlice(testing.allocator, fuzz_pieces[random.intRangeLessThan(usize, 0, fuzz_pieces.len)]);
+        const context = fuzz_contexts[random.intRangeLessThan(usize, 0, fuzz_contexts.len)];
+        const before = liveInstances(document);
+        const dump = try build(testing.allocator, document, .{ .data = input.items, .context = context }, use_conversion);
+        testing.allocator.free(dump);
+        const after = liveInstances(document);
+        if (after > before) {
+            kept += 1;
+            if (kept <= 3) std.log.warn("{s}: input \"{f}\" (context {s}) kept {d} blocks", .{ if (use_conversion) "conversion" else "site", std.zig.fmtString(input.items), context orelse "(document)", after - before });
+        }
+    }
+}
+
+test "parse2: the fuzzer's inputs through the construction site alone leave no heap block at the Browser's end" {
+    try onFreshThread(struct {
+        fn run() !void {
+            return onePathFuzz(false);
+        }
+    }.run);
+}
+
+test "parse2: the fuzzer's inputs through the conversion alone (the reference while it exists)" {
+    try onFreshThread(struct {
+        fn run() !void {
+            return onePathFuzz(true);
+        }
+    }.run);
 }
 
 // =============================================================================
