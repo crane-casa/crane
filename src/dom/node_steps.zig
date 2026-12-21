@@ -194,6 +194,11 @@ pub const Filter = struct {
     /// Only a node of this node type (for children changed, the parent): DOCUMENT_NODE, the one a
     /// filter names - a Document is any node of that type, whatever its interface.
     node_type: ?u8 = null,
+    /// Only in a document whose sticky bit of this name is set (NodeBase.DocumentBits): the step
+    /// acts on nothing until something set it, so a document that never had one calls no step.
+    top_layer_seen: bool = false,
+    designations_seen: bool = false,
+    use_trees_seen: bool = false,
 
     /// The facts this filter requires (`Facts`): its tests as one mask.
     fn requires(self: Filter) u8 {
@@ -372,16 +377,22 @@ pub const DetachedStep = enum { insertion, removing, children_changed };
 /// fragment parser's audit (mutation.fast_parser_audited_kinds) rests on the answer being false for
 /// every kind it makes; tests/dom/ins653_node_steps_test.zig holds it to that.
 pub fn genericMayActDetached(comptime which: DetachedStep, node: *const NodeBase) bool {
-    const facts = Facts.of(node, false, true);
+    return genericSteps(which, node, false, true) != 0;
+}
+
+/// How many generic steps of `which` the dispatch calls for `node` - for children changed, the
+/// parent - given whether its tree is connected and whether it is the subtree root.
+pub fn genericSteps(comptime which: DetachedStep, node: *const NodeBase, is_connected: bool, is_root: bool) usize {
+    const facts = Facts.of(node, is_connected, is_root);
     return switch (which) {
-        .insertion => anyPasses(Insertion, generic_insertion.read(), facts),
-        .removing => anyPasses(Removing, generic_removing.read(), facts),
-        .children_changed => anyPasses(ChildrenChanged, generic_children_changed.read(), facts),
+        .insertion => countOf(Insertion, generic_insertion.read(), facts),
+        .removing => countOf(Removing, generic_removing.read(), facts),
+        .children_changed => countOf(ChildrenChanged, generic_children_changed.read(), facts),
     };
 }
 
-fn anyPasses(comptime F: type, lists: *const Lists(F), facts: u8) bool {
-    return lists.before.steps(facts) | lists.after.steps(facts) != 0;
+fn countOf(comptime F: type, lists: *const Lists(F), facts: u8) usize {
+    return @as(usize, @popCount(lists.before.steps(facts))) + @popCount(lists.after.steps(facts));
 }
 
 /// A test's own copies of the generic registries, until `restore()`.

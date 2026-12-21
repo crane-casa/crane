@@ -363,6 +363,65 @@ test "a document-only generic step runs for a document parent and for no element
     try testing.expectEqual(@as(usize, 2), Count.document_children_changed);
 }
 
+test "a step that needs one of its document's bits runs only once the document has it" {
+    var page: Page = undefined;
+    try page.open(testing.allocator);
+    defer page.close();
+    const registries = dom.mutation.overrideRegistriesForTest();
+    defer registries.restore();
+    const no_audit = node_steps.overrideAuditForTest(false);
+    defer no_audit.restore();
+    node_steps.registerRemoving(.{ .run = &Count.connectedRemoving, .filter = .{ .connected = true, .designations_seen = true } });
+    node_steps.registerRemoving(.{ .run = &Count.rootRemoving, .filter = .{ .connected = true, .top_layer_seen = true } });
+    node_steps.registerChildrenChanged(.{ .run = &Count.documentChildrenChanged, .filter = .{ .connected = true, .use_trees_seen = true } });
+    const bits = dom.instance_bridge.getNodeBase(page.document).?.documentBits();
+    try testing.expect(!bits.designations_seen and !bits.top_layer_seen and !bits.use_trees_seen);
+
+    // None: no step runs, for the document's own children either.
+    Count.reset();
+    _ = try interfaces.Node.call_removeChild(page.html, try page.add(page.html, "div"));
+    const comment = try interfaces.Document.call_createComment(page.document, str("c"));
+    _ = try interfaces.Node.call_appendChild(page.document, comment);
+    try testing.expectEqual(@as(usize, 0), Count.connected_removing);
+    try testing.expectEqual(@as(usize, 0), Count.root_removing);
+    try testing.expectEqual(@as(usize, 0), Count.document_children_changed);
+
+    // Each bit lets its own step through, and no other's.
+    bits.designations_seen = true;
+    Count.reset();
+    _ = try interfaces.Node.call_removeChild(page.html, try page.add(page.html, "div"));
+    try testing.expectEqual(@as(usize, 1), Count.connected_removing);
+    try testing.expectEqual(@as(usize, 0), Count.root_removing);
+    try testing.expectEqual(@as(usize, 0), Count.document_children_changed);
+    bits.top_layer_seen = true;
+    bits.use_trees_seen = true;
+    Count.reset();
+    _ = try interfaces.Node.call_removeChild(page.html, try page.add(page.html, "div"));
+    _ = try interfaces.Node.call_removeChild(page.document, comment);
+    try testing.expectEqual(@as(usize, 2), Count.connected_removing);
+    try testing.expectEqual(@as(usize, 2), Count.root_removing);
+    // The div in and out of html, the comment out of the document.
+    try testing.expectEqual(@as(usize, 3), Count.document_children_changed);
+}
+
+test "a removal from a document that never used its top layer or designated an element calls one generic step" {
+    var page: Page = undefined;
+    try page.open(testing.allocator);
+    defer page.close();
+    const div = try page.add(page.html, "div");
+    const node = dom.instance_bridge.getNodeBase(div).?;
+    // The CSS transitions' alone, which ask the element's own style record: popover's and
+    // fullscreen's wait for the top layer, the pointer states' and the focus fixup for a designation.
+    try testing.expectEqual(@as(usize, 1), node_steps.genericSteps(.removing, node, true, true));
+    try testing.expectEqual(@as(usize, 0), node_steps.genericSteps(.children_changed, node, true, false));
+    const bits = dom.instance_bridge.getNodeBase(page.document).?.documentBits();
+    bits.top_layer_seen = true;
+    bits.designations_seen = true;
+    bits.use_trees_seen = true;
+    try testing.expectEqual(@as(usize, 5), node_steps.genericSteps(.removing, node, true, true));
+    try testing.expectEqual(@as(usize, 1), node_steps.genericSteps(.children_changed, node, true, false));
+}
+
 test "a step registered after others have dispatched runs from the next dispatch on: each registration enters its phase's table" {
     // The table of a phase is rebuilt by each registration, in the same write - which the hook
     // slot allows only during the process start or into a test's override (src/process/hook.zig
