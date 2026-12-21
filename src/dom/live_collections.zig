@@ -43,15 +43,25 @@ pub const Link = struct {
         return .{ .instance = instance, .generation = runtime.SlabAllocator.generationOf(instance) };
     }
 
-    /// The instance while its slot holds it and its teardown has not
-    /// finished. The generation and the cleanup bit are both in the slot's
+    /// The instance while its slot holds it, its teardown has not finished
+    /// and - an object script reached - the collector has not taken its
+    /// wrapper. The generation and the lifecycle bits are both in the slot's
     /// stamp (runtime.SlabAllocator, runtime.instance_lifecycle): no
     /// registry read. Every read of a cached entry or cursor makes this
     /// check, because the tree version does not move on frees
     /// (refcount.nodeFreed).
+    ///
+    /// A cached collection whose wrapper the collector took waits for its
+    /// finalizer at the agent's next safe point, its slot still its own: it
+    /// reads as gone from the collection's pause on
+    /// (instance_lifecycle.isCleanedUpOrCollected), so the document's caches
+    /// (tree_ordered_map `cachedList`, `cachedCollection`) make a new one
+    /// instead of handing script the dropped one with a new wrapper and
+    /// none of what its old wrapper carried (lane nl687, GitHub #687). A
+    /// node is never marked so (its wrapper's end is `wrapper_gone`'s).
     pub fn get(self: Link) ?*runtime.Instance {
         if (runtime.SlabAllocator.generationOf(self.instance) != self.generation or
-            runtime.instance_lifecycle.isCleanedUp(self.instance)) return null;
+            runtime.instance_lifecycle.isCleanedUpOrCollected(self.instance)) return null;
         return self.instance;
     }
 
