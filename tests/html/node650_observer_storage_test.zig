@@ -426,10 +426,11 @@ fn callsInsideTheCallback() !void {
     try expectLog(page, "DIV+DIV,ASIDE");
     try page.run("m.disconnect()");
     // Another observer's callback disconnects one whose turn is still to
-    // come: its records are gone, its block with them.
+    // come (observers are notified in the order they were made): its records
+    // are gone, its block with them.
     try page.run(
-        \\globalThis.late = new MutationObserver(() => log.push('late'));
         \\globalThis.m = inCallback(MutationObserver, moStart, () => late.disconnect());
+        \\globalThis.late = new MutationObserver(() => log.push('late'));
         \\late.observe(other, { attributes: true }); touch(other);
     );
     try expectLog(page, "DIV+DIV");
