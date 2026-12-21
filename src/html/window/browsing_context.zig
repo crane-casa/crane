@@ -1282,8 +1282,9 @@ pub const BrowsingContext = struct {
     pub fn setActiveWindow(self: *BrowsingContext, window: InstancePtr) void {
         // Media values are read through the active Window (its innerWidth
         // answers its own size while the tab has no viewport), so another
-        // one's documents build theirs.
-        if (self.active_window != window) self.kept_media = null;
+        // one's documents build theirs. Dropped every time: a new Window can
+        // be made at the address the old one was freed from.
+        self.kept_media = null;
         self.active_window = window;
     }
 
