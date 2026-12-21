@@ -157,7 +157,7 @@ fn styleMediaValues(instance: *runtime.Instance) @import("css").media_queries.Me
     const scripting = @import("dom").document_scripts.scriptingEnabled(instance);
     const internal = getInternal(instance);
     const stamp = mediaValuesStamp(instance, window, scripting);
-    if (stamp) |s| if (internal) |state| if (state.kept_media) |kept| if (kept.stamp == s) {
+    if (stamp) |s| if (internal) |state| if (state.kept_media) |kept| if (kept.stamp.eql(s)) {
         if (@import("builtin").mode == .debug) {
             const built = buildMediaValues(instance, window, scripting);
             @import("invariant").assert(kept.values.eql(built), @src());
@@ -172,32 +172,22 @@ fn styleMediaValues(instance: *runtime.Instance) @import("css").media_queries.Me
     return values;
 }
 
-/// What a top-level document's kept media values are valid for, as one
-/// number (`styleMediaValues`); null for a child navigable's document and a
-/// window with no browsing context, whose values are built on every read.
-fn mediaValuesStamp(instance: *runtime.Instance, window: *runtime.Instance, scripting: bool) ?u64 {
+/// What a top-level document's kept media values are valid for
+/// (`styleMediaValues`), compared field by field - a hash of them cost more
+/// than half of what keeping the values saved; null for a child navigable's
+/// document and a window with no browsing context, whose values are built
+/// on every read.
+fn mediaValuesStamp(instance: *runtime.Instance, window: *runtime.Instance, scripting: bool) ?@import("dom").document_state.MediaStamp {
     const platform = @import("platform");
     const bc = @import("dom").browser_state.browsingContextOf(window) orelse return null;
     if (bc.parent != null) return null;
     const navigables = bc.navigables orelse return null;
-    var hash = std.hash.Wyhash.init(0x6d65646961);
-    hash.update(std.mem.asBytes(&navigables.layout_inputs));
-    hash.update(&.{@intFromBool(scripting)});
+    var stamp: @import("dom").document_state.MediaStamp = .{ .layout_inputs = navigables.layout_inputs, .scripting = scripting };
     if (@import("html").platform_state.of(instance.ctx)) |browser| {
-        const preferences = platform.userPreferences(browser);
-        hash.update(&.{
-            @backingInt(preferences.color_scheme),         @backingInt(preferences.reduced_motion),
-            @backingInt(preferences.contrast),             @intFromBool(preferences.forced_colors),
-            @backingInt(preferences.reduced_transparency),
-        });
-        if (bc.getTop().reported_screen == null) {
-            // Field by field: the extern struct's padding is no input.
-            const screen = platform.screenInfo(browser);
-            const fields = [_]i64{ screen.width, screen.height, screen.avail_width, screen.avail_height, screen.color_depth, screen.pixel_depth, @bitCast(screen.device_pixel_ratio), @backingInt(screen.orientation), screen.orientation_angle };
-            hash.update(std.mem.asBytes(&fields));
-        }
+        stamp.preferences = platform.userPreferences(browser);
+        if (bc.getTop().reported_screen == null) stamp.screen = platform.screenInfo(browser);
     }
-    return hash.final();
+    return stamp;
 }
 
 /// `styleMediaValues` built from its inputs.
