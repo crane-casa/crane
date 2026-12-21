@@ -2277,12 +2277,12 @@ pub const ZigReactionCallback = *const fn (data: ?*anyopaque, value: ?*Value, re
 
 /// WebIDL "react to" `promise`: `callback(data, value, rejected)` runs exactly
 /// once, when the promise settles - unless the reaction was disarmed first
-/// (`v8_Array_ClearElement(holder, reaction_data_slot)`). False (and no call,
-/// ever) if `promise` is not a promise. The derived promise is marked
-/// handled. `holder_out` receives the reaction's holder - the array both
-/// reaction functions share as their [[data]], `data` in slot
-/// `reaction_data_slot` - as a new STRONG Global the caller owns (weaken or
-/// dispose it: strong, it keeps the realm alive).
+/// (`v8_Reaction_Disarm(holder)`). False (and no call, ever) if `promise` is
+/// not a promise. The derived promise is marked handled. `holder_out`
+/// receives the reaction's callable - one instance of the isolate's reaction
+/// template, both onFulfilled and onRejected (v8_wrapper.cpp, lane str652) -
+/// as a new STRONG Global the caller owns (weaken or dispose it: strong, it
+/// keeps the realm alive). The steps run in `context`'s realm.
 pub extern fn v8_Promise_React(
     context: *Context,
     promise: *Value,
@@ -2291,9 +2291,11 @@ pub extern fn v8_Promise_React(
     holder_out: *?*Value,
 ) bool;
 
-/// The slot of a reaction's holder that carries its `data` (v8_wrapper.cpp
-/// `kReactionData`).
-pub const reaction_data_slot: u32 = 0;
+/// Disarm a reaction (`v8_Promise_React`'s holder): a job that still runs its
+/// callable - another realm's promise settling after the reaction's realm
+/// ended - does nothing. An empty handle is left alone. No script, no
+/// checkpoint.
+pub extern fn v8_Reaction_Disarm(holder: *Value) void;
 
 /// `array[index] = undefined` in the array's own creation context: how a
 /// reaction's holder or an asynchronous iterator's state is disarmed. `array`
