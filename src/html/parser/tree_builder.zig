@@ -3163,12 +3163,7 @@ pub const TreeBuilder = struct {
         // In-body start tags caption/col/colgroup/frame/head/tbody/td/tfoot/
         // th/thead/tr: parse error, ignore. Other modes handle these before
         // delegating here; in particular a template must not create a head.
-        if (std.StaticStringMap(void).initComptime(.{
-            .{ "caption", {} }, .{ "col", {} },   .{ "colgroup", {} },
-            .{ "frame", {} },   .{ "head", {} },  .{ "tbody", {} },
-            .{ "td", {} },      .{ "tfoot", {} }, .{ "th", {} },
-            .{ "thead", {} },   .{ "tr", {} },
-        }).has(name)) {
+        if (table_parts_and_head.has(tag.id)) {
             self.reportError(.invalid_first_character_of_tag_name);
             return;
         }
@@ -3448,7 +3443,7 @@ pub const TreeBuilder = struct {
             }
             // 3. Insert an HTML element for the token.
             _ = try self.insertHtmlElement(tag);
-        } else if (isSpecialBlockElement(name)) {
+        } else if (special_block_tags.has(tag.id)) {
             try self.closePElementIfInButtonScope();
             _ = try self.insertHtmlElement(tag);
         } else if (tag.is("a")) {
@@ -3644,7 +3639,7 @@ pub const TreeBuilder = struct {
             while (self.popCurrentNode()) |popped| {
                 if (popped.namespace == .html and popped.local_name != null and isHeadingName(popped.local_name.?)) break;
             }
-        } else if (isSpecialBlockElement(name) or tag.is("button") or tag.is("select")) {
+        } else if (special_block_tags.has(tag.id) or tag.is("button") or tag.is("select")) {
             // The block end tags: "address" ... "ul", with "button" and
             // "select" (a select start tag no longer leaves "in body").
             if (!self.hasElementInScope(name)) {
@@ -6046,93 +6041,9 @@ pub const TreeBuilder = struct {
     fn isSpecialElement(self: *TreeBuilder, node: *TreeNode) bool {
         _ = self;
         if (node.namespace != .html) return isForeignScopeBoundary(node);
-        // HTML 13.2.4.2's special category is larger than block/void tags.
-        const special = std.StaticStringMap(void).initComptime(.{
-            .{ "address", {} },
-            .{ "applet", {} },
-            .{ "area", {} },
-            .{ "article", {} },
-            .{ "aside", {} },
-            .{ "base", {} },
-            .{ "basefont", {} },
-            .{ "bgsound", {} },
-            .{ "blockquote", {} },
-            .{ "body", {} },
-            .{ "br", {} },
-            .{ "button", {} },
-            .{ "caption", {} },
-            .{ "center", {} },
-            .{ "col", {} },
-            .{ "colgroup", {} },
-            .{ "dd", {} },
-            .{ "details", {} },
-            .{ "dir", {} },
-            .{ "div", {} },
-            .{ "dl", {} },
-            .{ "dt", {} },
-            .{ "embed", {} },
-            .{ "fieldset", {} },
-            .{ "figcaption", {} },
-            .{ "figure", {} },
-            .{ "footer", {} },
-            .{ "form", {} },
-            .{ "frame", {} },
-            .{ "frameset", {} },
-            .{ "h1", {} },
-            .{ "h2", {} },
-            .{ "h3", {} },
-            .{ "h4", {} },
-            .{ "h5", {} },
-            .{ "h6", {} },
-            .{ "head", {} },
-            .{ "header", {} },
-            .{ "hgroup", {} },
-            .{ "hr", {} },
-            .{ "html", {} },
-            .{ "iframe", {} },
-            .{ "img", {} },
-            .{ "input", {} },
-            .{ "keygen", {} },
-            .{ "li", {} },
-            .{ "link", {} },
-            .{ "listing", {} },
-            .{ "main", {} },
-            .{ "marquee", {} },
-            .{ "menu", {} },
-            .{ "meta", {} },
-            .{ "nav", {} },
-            .{ "noembed", {} },
-            .{ "noframes", {} },
-            .{ "noscript", {} },
-            .{ "object", {} },
-            .{ "ol", {} },
-            .{ "p", {} },
-            .{ "param", {} },
-            .{ "plaintext", {} },
-            .{ "pre", {} },
-            .{ "script", {} },
-            .{ "search", {} },
-            .{ "section", {} },
-            .{ "select", {} },
-            .{ "source", {} },
-            .{ "style", {} },
-            .{ "summary", {} },
-            .{ "table", {} },
-            .{ "tbody", {} },
-            .{ "td", {} },
-            .{ "template", {} },
-            .{ "textarea", {} },
-            .{ "tfoot", {} },
-            .{ "th", {} },
-            .{ "thead", {} },
-            .{ "title", {} },
-            .{ "tr", {} },
-            .{ "track", {} },
-            .{ "ul", {} },
-            .{ "wbr", {} },
-            .{ "xmp", {} },
-        });
-        return special.has(node.local_name orelse "");
+        // HTML 13.2.4.2's special category is larger than block/void tags: one bit test on
+        // the node's element-name id (lane parse2, B5; a name no table has is not special).
+        return special_html_tags.has(node.tag_id);
     }
 
     fn isForeignScopeBoundary(node: *TreeNode) bool {
@@ -6430,9 +6341,26 @@ fn isHtmlWhitespace(char: u21) bool {
 }
 
 /// Check if tag name is a special block element.
-fn isSpecialBlockElement(name: []const u8) bool {
-    return special_block_tags.has(tag_name_intern.tagId(name));
-}
+/// HTML 13.2.4.2's special elements in the HTML namespace (isSpecialElement).
+const special_html_tags = tag_name_intern.TagSet(&.{
+    "address",    "applet",   "area",   "article", "aside",     "base",     "basefont", "bgsound",
+    "blockquote", "body",     "br",     "button",  "caption",   "center",   "col",      "colgroup",
+    "dd",         "details",  "dir",    "div",     "dl",        "dt",       "embed",    "fieldset",
+    "figcaption", "figure",   "footer", "form",    "frame",     "frameset", "h1",       "h2",
+    "h3",         "h4",       "h5",     "h6",      "head",      "header",   "hgroup",   "hr",
+    "html",       "iframe",   "img",    "input",   "keygen",    "li",       "link",     "listing",
+    "main",       "marquee",  "menu",   "meta",    "nav",       "noembed",  "noframes", "noscript",
+    "object",     "ol",       "p",      "param",   "plaintext", "pre",      "script",   "search",
+    "section",    "select",   "source", "style",   "summary",   "table",    "tbody",    "td",
+    "template",   "textarea", "tfoot",  "th",      "thead",     "title",    "tr",       "track",
+    "ul",         "wbr",      "xmp",
+});
+
+/// "In body": the start tags that are a parse error and ignored there - the table parts and
+/// head (the other modes take them before they reach it).
+const table_parts_and_head = tag_name_intern.TagSet(&.{
+    "caption", "col", "colgroup", "frame", "head", "tbody", "td", "tfoot", "th", "thead", "tr",
+});
 
 const special_block_tags = tag_name_intern.TagSet(&.{
     "address", "article", "aside",   "blockquote", "center",     "details", "dialog",
