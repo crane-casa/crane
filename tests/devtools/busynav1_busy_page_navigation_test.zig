@@ -55,6 +55,15 @@
 //! whole wait failed a starved host whose page was still working, and so
 //! did a 30 s give-up on the count alone, when one rendering update outlasted
 //! it.
+//!
+//! Every other wait of the tests reads the Browser's thread the same way (GH
+//! #682): the DevTools stream's (busynav1_stream.zig `Stream.watching`: the
+//! navigation's events read by `readLegs`), its page-session commands'
+//! (`Stream.call`, `Stream.observe`: Page.navigate's answer, the enables),
+//! and the poll for a new page's load (`untilShows`). Each goes on while the
+//! thread works and fails, naming itself, once it stopped or at the whole
+//! limit - never on a wall-clock span a starved host's rendering update can
+//! outlast, and never blocked on the wire with no give-up.
 
 const std = @import("std");
 const testing = std.testing;
@@ -71,11 +80,9 @@ const Site = site_mod.Site;
 const LeakChecked = fixture.LeakChecked;
 
 const guard_ms = stream_mod.guard_ms;
-const sleepMs = stream_mod.sleepMs;
 const give_up = @import("give_up");
 const Stream = stream_mod.Stream;
 const Legs = stream_mod.Legs;
-const observe = stream_mod.observe;
 const readLegs = stream_mod.readLegs;
 
 /// /heavy.html's chains: its queue holds one task of each.
@@ -153,10 +160,10 @@ test "busy page 2: the address bar navigates away from an infinite scroll that h
 /// chain 0 has started its second round: the moment a test starts its
 /// navigation.
 fn openHeavy(allocator: std.mem.Allocator, site: *Site, stream: *Stream, fx: *fixture.Fixture) !void {
-    try observe(fx.client.?, fx.page_session);
+    stream.* = .watching(fx.client.?, allocator, fx.host);
+    try stream.observe(fx.page_session);
     var url_buffer: [128]u8 = undefined;
     allocator.free(try fx.host.navigate(allocator, fx.tab, try site.url(&url_buffer, "/heavy.html"), .{ .wait = .complete, .timeout_ms = give_up.hostCall(guard_ms) }));
-    stream.* = .init(fx.client.?, allocator);
     try stream.untilChainZero(2);
 }
 
@@ -178,27 +185,6 @@ test "busy page 3: the address bar navigates away from a page whose every task r
     try expectOrder("the address bar", try readLegs(&stream, "/other.html", .response_received));
 }
 
-/// The answer to command `id`, if it comes before the give-up: each round
-/// is a DevTools-thread round trip (Browser.getVersion). OWNED, or null.
-fn answerWithin(fx: *fixture.Fixture, id: i64) !?std.json.Parsed(std.json.Value) {
-    const client = fx.client.?;
-    var prefix_buffer: [32]u8 = undefined;
-    const prefix = try std.fmt.bufPrint(&prefix_buffer, "{{\"id\":{d},", .{id});
-    const deadline: give_up.Deadline = .start(guard_ms);
-    while (true) {
-        for (client.queued.items, 0..) |text, i| {
-            if (!std.mem.startsWith(u8, text, prefix)) continue;
-            const owned = client.queued.orderedRemove(i);
-            defer fx.allocator.free(owned);
-            return try std.json.parseFromSlice(std.json.Value, fx.allocator, owned, .{});
-        }
-        if (deadline.expired()) return null;
-        const r = try fx.call("Browser.getVersion", "{}", "");
-        r.deinit();
-        sleepMs(5);
-    }
-}
-
 test "busy page 4: CDP Page.navigate away from a page that posts tasks, messages and fetches back to back is answered and the new page loads" {
     var gpa: LeakChecked = .init;
     defer testing.expect(gpa.deinit() == .ok) catch @panic("leak");
@@ -213,25 +199,14 @@ test "busy page 4: CDP Page.navigate away from a page that posts tasks, messages
     allocator.free(try fx.host.navigate(allocator, fx.tab, try site.url(&url_buffer, "/mixed.html"), .{ .wait = .complete, .timeout_ms = give_up.hostCall(guard_ms) }));
     try stream_mod.untilWork(allocator, fx.host, fx.tab, 2_000, stream_mod.host_give_up);
 
-    const nav = try fx.sendOnly("Page.navigate", try std.fmt.bufPrint(&params_buffer, "{{\"url\":\"{s}\"}}", .{try site.url(&url_buffer, "/other.html")}), fx.page_session);
-    const answered = (try answerWithin(&fx, nav)) orelse {
-        std.debug.print("/mixed.html: Page.navigate not answered\n", .{});
-        return error.NoAnswer;
-    };
-    defer answered.deinit();
-    try testing.expect(cdp.at(answered.value, "result.frameId") != null);
+    // Its answer is awaited as the stream awaits a message: the wait goes on
+    // while the Browser's thread works (GH #682).
+    var stream: Stream = .watching(fx.client.?, allocator, fx.host);
+    const answered = try stream.call("Page.navigate", try std.fmt.bufPrint(&params_buffer, "{{\"url\":\"{s}\"}}", .{try site.url(&url_buffer, "/other.html")}), fx.page_session);
+    defer answered.value.deinit();
+    try testing.expect(cdp.at(answered.value.value, "result.frameId") != null);
     // The new page loads: the tab shows it, complete.
-    const deadline: give_up.Deadline = .start(guard_ms);
-    while (true) {
-        const result = try fx.host.evaluate(allocator, fx.tab, "location.pathname + ' ' + document.readyState", .{}, give_up.hostCall(guard_ms));
-        defer result.deinit(allocator);
-        if (std.mem.indexOf(u8, result.json, "/other.html complete") != null) break;
-        if (deadline.expired()) {
-            std.debug.print("/mixed.html: the new page not loaded: {s}\n", .{result.json});
-            return error.NeverLoaded;
-        }
-        sleepMs(20);
-    }
+    try stream_mod.untilShows(allocator, fx.host, fx.tab, "location.pathname + ' ' + document.readyState", "/other.html complete", stream_mod.host_give_up);
 }
 
 test "busy page 5: CDP Page.navigate away from a page whose every task runs 500 ms: neither the command nor its response waits for the page's queued tasks, the answer comes before the commit's queue, and none of the old page's tasks runs after the commit" {
@@ -291,8 +266,8 @@ test "busy page 6: MCP navigate_page away from a page whose every task runs 500 
     var page_id: [32]u8 = undefined;
     const session = try fixture.Fixture.attachPage(allocator, client, heavy, &page_id);
     defer allocator.free(session);
-    try observe(client, session);
-    var stream: Stream = .init(client, allocator);
+    var stream: Stream = .watching(client, allocator, host);
+    try stream.observe(session);
     // What Runtime.enable replayed came before its answer: the page's tasks
     // from before the observer, dropped.
     stream.dropInHand();
@@ -314,11 +289,11 @@ test "busy page 7: the old page's tasks that run while the navigation commits se
     defer site.stop();
     var fx = try fixture.Fixture.open(allocator, .{ .give_up = stream_mod.host_give_up });
     defer fx.close();
-    try observe(fx.client.?, fx.page_session);
+    var stream: Stream = .watching(fx.client.?, allocator, fx.host);
+    try stream.observe(fx.page_session);
 
     var url_buffer: [128]u8 = undefined;
     allocator.free(try fx.host.navigate(allocator, fx.tab, try site.url(&url_buffer, "/heavy-log.html"), .{ .wait = .complete, .timeout_ms = give_up.hostCall(guard_ms) }));
-    var stream: Stream = .init(fx.client.?, allocator);
     try stream.untilChainZero(2);
     const loaded = try fx.host.navigate(allocator, fx.tab, try site.url(&url_buffer, "/other.html"), .{ .wait = .complete, .timeout_ms = give_up.hostCall(guard_ms) });
     allocator.free(loaded);

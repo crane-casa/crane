@@ -197,6 +197,14 @@ pub const ReadPathCounts = struct {
     /// GitHub #659: the sets of WebIDL's eight trap functions made for
     /// ObservableArray handlers (observable_array.zig `create`).
     observable_array_trap_sets: u64 = 0,
+    /// The member calls the binding's lean path answered (lane lean1, GitHub
+    /// #621; binding_plumbing.leanNodeReceiver): a simple member of a node
+    /// interface called on a node's own wrapper that implements it.
+    lean_member_calls: u64 = 0,
+    /// The [SameObject] links the binding ran (binding_plumbing.
+    /// linkSameObject): each a full check of both edges, drawing what is
+    /// missing - a read whose child is tied to its owner already runs none.
+    same_object_links: u64 = 0,
 };
 
 /// Count one call on the current agent's `read_path_counts` - in Debug

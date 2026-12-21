@@ -170,6 +170,18 @@ pub const Verdict = enum {
     /// memory pass is calibrated); both consoles built on one of the servers
     /// and copied byte for byte (SHA256SUMS hold on the timing host).
     instructions,
+    /// The speed tripwire's confirm (GitHub #692): a short window on a
+    /// Linux server drained for it (the quiet gate), the tripped pages
+    /// (`--only`, the TRIPWIRE line's) timed again at seven launches a side,
+    /// D and C; its verdict judges cycles and wall time at the quiet bars
+    /// (`perf_bench cost --judge=confirm`). The same consoles as the job's:
+    /// built on either server, byte copies on the other.
+    confirm,
+
+    /// A verdict timed on the Linux servers.
+    pub fn linux(v: Verdict) bool {
+        return v != .full;
+    }
 };
 
 /// The hosts an instruction verdict is timed on: the two Linux servers, as
@@ -194,6 +206,10 @@ pub fn hostProblem(arena: Allocator, verdict: Verdict, hosts: []const []const u8
             if (os == .linux and isTimingHost(&linux_instruction_hosts, host_name)) return null;
             return try std.fmt.allocPrint(arena, "an instruction verdict is timed on linux-1 or linux-2 only, as a job; this is {s} ({t})", .{ host_name, os });
         },
+        .confirm => {
+            if (os == .linux and isTimingHost(&linux_instruction_hosts, host_name)) return null;
+            return try std.fmt.allocPrint(arena, "a confirm is timed on linux-1 or linux-2 only, in a drained window; this is {s} ({t})", .{ host_name, os });
+        },
     }
 }
 
@@ -204,7 +220,7 @@ pub fn hostProblem(arena: Allocator, verdict: Verdict, hosts: []const []const u8
 pub fn consoleHostProblemFor(arena: Allocator, c: Console, host: []const u8, verdict: Verdict) Allocator.Error!?[]const u8 {
     switch (verdict) {
         .full => return consoleHostProblem(arena, c, host),
-        .instructions => {
+        .instructions, .confirm => {
             const built = hostOf(c.build_info) orelse return try std.fmt.allocPrint(arena, "{s}/BUILD_INFO names no host=<name>: an instruction verdict's console is built on linux-1 or linux-2 and says which", .{c.dir});
             if (!isTimingHost(&linux_instruction_hosts, built)) return try std.fmt.allocPrint(arena, "{s} was built on {s}: an instruction verdict's console is built on linux-1 or linux-2 (a byte copy of that build may be timed on the other)", .{ c.dir, built });
             return null;
@@ -217,7 +233,10 @@ pub fn consoleHostProblemFor(arena: Allocator, c: Console, host: []const u8, ver
 pub fn stepsProblem(verdict: Verdict, steps: []const Step) ?[]const u8 {
     if (verdict == .full) return null;
     for (steps) |st| switch (st) {
-        .M, .P => return "an instruction verdict runs the default pass and the verdict (--steps=D,C): the memory pass stays on the Macs until the Linux memory pass is calibrated",
+        .M, .P => return if (verdict == .confirm)
+            "a confirm runs the default pass and the verdict (--steps=D,C): it times cycles and wall time, never memory"
+        else
+            "an instruction verdict runs the default pass and the verdict (--steps=D,C): the memory pass stays on the Macs until the Linux memory pass is calibrated",
         .D, .C => {},
     };
     return null;
@@ -225,7 +244,8 @@ pub fn stepsProblem(verdict: Verdict, steps: []const Step) ?[]const u8 {
 
 /// Whether a window of `verdict` waits for a quiet host before each pass.
 pub fn quietGateFor(verdict: Verdict) bool {
-    return verdict == .full;
+    // A confirm is drained: it reads time at the quiet bars (GitHub #692).
+    return verdict == .full or verdict == .confirm;
 }
 
 /// "D,M,C" (or "D M C"): the steps, in order.
@@ -812,6 +832,16 @@ const Window = struct {
     shared: bool = false,
     /// The suite, for an adaptive pass's extension (`selectedWorkloads`).
     suite: suite_mod.Suite = .{ .format = "", .pages = &.{} },
+    /// The most load the default pass's parts read at their starts and ends
+    /// (GitHub #692): the speed tripwire's regime, quiet under 3.
+    default_load: ?f64 = null,
+
+    /// Notes a load the default pass read.
+    fn noteDefaultLoad(w: *Window, kind: PassKind) void {
+        if (kind != .default) return;
+        const l = loadNow() orelse return;
+        w.default_load = if (w.default_load) |d| @max(d, l) else l;
+    }
 
     fn nowS(w: *const Window) i64 {
         return @intCast(@divFloor(Io.Clock.real.now(w.io).nanoseconds, std.time.ns_per_s));
@@ -1000,6 +1030,7 @@ const Window = struct {
             .pressure => "pressure",
         };
         const part = if (first_run > 0) try std.fmt.allocPrint(arena, " (runs {d}-{d})", .{ first_run + 1, end_run }) else "";
+        w.noteDefaultLoad(kind);
         w.say("-- {t} {s} pass{s} START {s}: {d} runs x {d} workloads x {d} consoles{s}, load {s}", .{ step, label, part, w.when(false), runs, workloads.len, sides.len, switch (kind) {
             .default => "",
             .memory => try std.fmt.allocPrint(arena, ", {s} on every side, --collected", .{TimingOs.host().memoryEnvText()}),
@@ -1018,6 +1049,7 @@ const Window = struct {
         const count = try countRecordsFrom(arena, records, workloads, first_run, end_run, sides);
         var line: Io.Writer.Allocating = .init(arena);
         try writeCount(&line.writer, count, runs, workloads.len, sides.len);
+        w.noteDefaultLoad(kind);
         w.say("-- {t} END {s} rc={d}: {s}, load {s}", .{ step, w.when(false), rc, line.written(), w.loadText() });
         if (rc != 0) {
             // perf_bench run's own last word (its STOPPED line).
@@ -1121,6 +1153,7 @@ pub fn run(gpa: Allocator, arena: Allocator, io: Io, opts: Options, s: suite_mod
     }
     if (stepsProblem(opts.verdict, opts.steps)) |p| return input(&w, "{s}", .{p});
     if (opts.verdict == .instructions) w.say("check: an INSTRUCTION VERDICT on {s}: a job beside the builds, no quiet gate; instructions judged, time reported and never judged; memory judged on a Mac", .{host_name});
+    if (opts.verdict == .confirm) w.say("check: a CONFIRM on {s} (GitHub #692): drained for it, the quiet gate before its pass; cycles and wall time judged at the quiet bars, the speed tripwire's rule; instructions and memory were judged by the job", .{host_name});
     if (!std.fs.path.isAbsolute(opts.out)) return input(&w, "--out={s}: name it by its absolute path", .{opts.out});
 
     // The consoles.
@@ -1155,7 +1188,7 @@ pub fn run(gpa: Allocator, arena: Allocator, io: Io, opts: Options, s: suite_mod
         if (opts.verdict == .full) if (try copyNote(arena, base.?, host_name)) |n| w.say("{s}", .{n});
         if (try pairCheck(arena, tip, base.?, .{ .same_commit = opts.same_commit, .same_console = opts.same_console })) |p| return input(&w, "{s}", .{p});
         if (opts.same_console) w.say("check: --same-console: the tip ({s}) and the base ({s}) are ONE console's bytes ({s} {s}): this pair measures the harness - the tip's perf_bench drives both - never the console", .{ tip.commit, base.?.commit, tip.binary, tip.binary_sha256 });
-        if (opts.verdict == .instructions) if (hostOf(tip.build_info)) |built| if (!sameHost(built, host_name))
+        if (opts.verdict.linux()) if (hostOf(tip.build_info)) |built| if (!sameHost(built, host_name))
             w.say("check: both consoles were built on {s} and are timed on {s}: byte copies of that build (their SHA256SUMS hold here)", .{ built, host_name });
         if (try pairKindNote(arena, tip, base.?, opts.same_commit, opts.same_console)) |n| w.say("{s}", .{n});
     }
@@ -1319,10 +1352,11 @@ pub fn run(gpa: Allocator, arena: Allocator, io: Io, opts: Options, s: suite_mod
                         }
                     }
                 }
-                const args = (try costArgsFor(arena, opts.out, have_default, have_memory, have_pressure, have_second, opts.verdict)) orelse {
+                const plain_args = (try costArgsFor(arena, opts.out, have_default, have_memory, have_pressure, have_second, opts.verdict)) orelse {
                     w.say("== C: no complete pass in this window: no verdict", .{});
                     return ended(&w, opts.out, .incomplete);
                 };
+                const args = try tripwireArgs(arena, io, plain_args, opts, w.default_load);
                 w.say("==== THE VERDICT {s}: perf_bench cost, the tip (crane) against the base (crane_base){s}{s}{s}", .{
                     w.when(false),
                     if (!have_default) " - NO DEFAULT PASS: memory only, time and instructions not judged" else if (have_memory) "" else " - NO MEMORY PASS: memory not judged",
@@ -1399,8 +1433,32 @@ pub fn costArgsFor(arena: Allocator, out: []const u8, have_default: bool, have_m
     if (verdict == .full) return base;
     var args: std.ArrayList([]const u8) = .empty;
     try args.appendSlice(arena, base);
-    try args.append(arena, "--judge=instructions");
+    try args.append(arena, if (verdict == .confirm) "--judge=confirm" else "--judge=instructions");
     return args.items;
+}
+
+/// The speed tripwire's words for the verdict (GitHub #692): the fences of
+/// the suite's root (`<root>/fences.tsv`, the tree the window times) where
+/// the file is there, and the regime: the load the default pass read.
+pub fn tripwireArgs(arena: Allocator, io: Io, base: []const []const u8, opts: Options, default_load: ?f64) Allocator.Error![]const []const u8 {
+    var args: std.ArrayList([]const u8) = .empty;
+    try args.appendSlice(arena, base);
+    const path = try std.fs.path.join(arena, &.{ opts.root, "fences.tsv" });
+    if (Io.Dir.cwd().access(io, path, .{})) |_| {
+        try args.append(arena, try std.fmt.allocPrint(arena, "--fences={s}", .{path}));
+    } else |_| {}
+    try args.appendSlice(arena, try tripwireRegimeArgs(arena, opts.verdict, default_load));
+    return args.items;
+}
+
+/// The regime's words: `--regime=quiet` for a confirm, `--load=<l>` where
+/// the default pass's load was read, none otherwise (the verdict then reads the
+/// wider bars of a host beside the builds).
+pub fn tripwireRegimeArgs(arena: Allocator, verdict: Verdict, default_load: ?f64) Allocator.Error![]const []const u8 {
+    // A confirm is drained: the quiet bars, whatever load it read.
+    if (verdict == .confirm) return try arena.dupe([]const u8, &.{"--regime=quiet"});
+    const l = default_load orelse return &.{};
+    return try arena.dupe([]const u8, &.{try std.fmt.allocPrint(arena, "--load={d:.2}", .{l})});
 }
 
 /// The rows of the default pass that are read a second time, with their
@@ -1420,6 +1478,9 @@ pub fn nearBarPlanFor(arena: Allocator, default_records: []const journal.Record,
         error.OutOfMemory => return err,
         else => return .{ .rows = &.{}, .pages = &.{} },
     };
+    // A confirm reads no near-bar row a second time: it is itself the
+    // second reading, in cycles and wall time.
+    if (verdict == .confirm) return .{ .rows = &.{}, .pages = &.{} };
     const rows = try cost.nearBarRowsFor(arena, &pass, cost.default_bar, verdict == .full);
     return .{ .rows = rows, .pages = try cost.nearBarPages(arena, rows) };
 }
@@ -1533,10 +1594,10 @@ pub fn parseOptions(arena: Allocator, words: []const []const u8, strict: bool) A
     const max_timeouts = Num.of(u32, k, v, "max-timeouts", 3) orelse return bad(arena, "--max-timeouts is not a number", .{});
     const check_timeout_s = Num.of(u32, k, v, "check-timeout-s", runner.check_page.timeout_s) orelse return bad(arena, "--check-timeout-s is not a number", .{});
     const verdict_text = get(k, v, "verdict") orelse "full";
-    const verdict = std.meta.stringToEnum(Verdict, verdict_text) orelse return bad(arena, "--verdict={s}: full or instructions", .{verdict_text});
+    const verdict = std.meta.stringToEnum(Verdict, verdict_text) orelse return bad(arena, "--verdict={s}: full, instructions or confirm", .{verdict_text});
     // An instruction verdict runs seven launches a side (the user's approval
     // of 2026-12-10), unless --launches says otherwise.
-    const launches = get(k, v, "launches") orelse if (verdict == .instructions) "full" else "adaptive";
+    const launches = get(k, v, "launches") orelse if (verdict.linux()) "full" else "adaptive";
     const adaptive = if (std.mem.eql(u8, launches, "adaptive")) true else if (std.mem.eql(u8, launches, "full")) false else return bad(arena, "--launches={s}: adaptive or full", .{launches});
     const load_text = get(k, v, "load-max") orelse "3";
     const load_max = std.fmt.parseFloat(f64, load_text) catch return bad(arena, "--load-max={s} is not a number", .{load_text});
@@ -1859,7 +1920,11 @@ pub fn tipArgsLine(arena: Allocator, args: ?[]const u8) Allocator.Error![]const 
 /// (lane nearbar1: a window without this line has no second read).
 pub fn windowTail(arena: Allocator, opts: Options, workloads: []const []const u8, os: TimingOs) Allocator.Error![]const u8 {
     const launches = if (opts.adaptive) try std.fmt.allocPrint(arena, "adaptive {d}", .{cost.start_launches}) else "full";
-    return std.fmt.allocPrint(arena, "launches={s}\nworkloads={s}\nos={t}\nsecond_read=near-bar, full launches\n{s}{s}", .{ launches, try std.mem.join(arena, ",", workloads), os, if (opts.verdict == .instructions) "verdict=instructions\n" else "", if (opts.same_console) "same_console=1\n" else "" });
+    return std.fmt.allocPrint(arena, "launches={s}\nworkloads={s}\nos={t}\nsecond_read=near-bar, full launches\n{s}{s}", .{ launches, try std.mem.join(arena, ",", workloads), os, switch (opts.verdict) {
+        .full => "",
+        .instructions => "verdict=instructions\n",
+        .confirm => "verdict=confirm\n",
+    }, if (opts.same_console) "same_console=1\n" else "" });
 }
 
 /// The rows a cost report puts over the bar and leaves uncleared, as
@@ -3420,4 +3485,35 @@ test "--tip-args: the tip's console run with more flags - its pin's args, a WIND
     try testing.expect(std.mem.indexOf(u8, try argsNote(a, "--renderer-process-limit=2"), "RUN WITH --renderer-process-limit=2: another configuration of the tip") != null);
     try testing.expectEqualStrings("", try tipArgsLine(a, null));
     try testing.expect(std.mem.startsWith(u8, try tipArgsLine(a, "--renderer-process-limit=2"), "tip_args=--renderer-process-limit=2\nconfiguration="));
+}
+
+test "#692: --verdict=confirm - a drained Linux window of D and C at seven launches a side, its verdict the confirm's at the quiet bars, its WINDOW says so" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const words = [_][]const u8{ "--tip=/w/t", "--tip-commit=aa3c9ffd5", "--base=/w/b", "--base-commit=0d3ce3b39", "--out=/w/o", "--steps=D,C", "--only=workloads/query.html", "--verdict=confirm" };
+    const o = (try parseOptions(a, &words, true)).ok;
+    try testing.expectEqual(Verdict.confirm, o.verdict);
+    try testing.expect(!o.adaptive);
+    // Drained: the quiet gate before its pass (a job's instruction verdict
+    // has none).
+    try testing.expect(quietGateFor(.confirm));
+    try testing.expect(!quietGateFor(.instructions));
+    // Timed on the Linux servers only.
+    try testing.expectEqual(@as(?[]const u8, null), try hostProblem(a, .confirm, &timing_hosts, "linux-1", .linux));
+    try testing.expect((try hostProblem(a, .confirm, &timing_hosts, "macos-2", .macos)) != null);
+    // D and C: no memory pass.
+    try testing.expectEqual(@as(?[]const u8, null), stepsProblem(.confirm, &.{ .D, .C }));
+    try testing.expect(std.mem.indexOf(u8, stepsProblem(.confirm, &.{ .D, .M, .C }).?, "a confirm runs the default pass") != null);
+    // Its verdict: cost --judge=confirm at the quiet bars, whatever the load.
+    const args = (try costArgsFor(a, "/w/o", true, false, false, false, .confirm)).?;
+    try testing.expectEqualStrings("--judge=confirm", args[args.len - 1]);
+    const regime = try tripwireRegimeArgs(a, .confirm, 22.4);
+    try testing.expectEqual(@as(usize, 1), regime.len);
+    try testing.expectEqualStrings("--regime=quiet", regime[0]);
+    // A job's regime is its load's.
+    try testing.expectEqualStrings("--load=22.40", (try tripwireRegimeArgs(a, .instructions, 22.4))[0]);
+    try testing.expectEqual(@as(usize, 0), (try tripwireRegimeArgs(a, .instructions, null)).len);
+    // No near-bar second read: the confirm is the second reading.
+    try testing.expect(std.mem.indexOf(u8, try windowTail(a, o, &.{"dom.matches"}, .linux), "verdict=confirm\n") != null);
 }

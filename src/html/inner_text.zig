@@ -48,19 +48,40 @@ pub fn getTextCounting(element: *runtime.Instance, stats: ?*Stats) !runtime.DOMS
     defer styles.deinit();
     const styles_scope = openStyles(&styles, element);
     defer if (styles_scope) |s| s.close();
+    const reader = if (styles_scope) |scope| scope.reader() else null;
+    // GitHub #669 B1: a walk the document proved, when its proof for this
+    // root still holds, reads every style by pointer from its cache; a walk
+    // that resolved nothing leaves the proof (TreeStyleReader.beginWalk).
+    // The root's own read prepares the reader first.
+    const walk: ?dom.style.engine.Walk = if (reader) |r| begin: {
+        _ = try r.walkStyle(element);
+        break :begin r.beginWalk(node);
+    } else null;
+    const proven = if (walk) |w| w.proven else false;
     // Step 1. display:contents uses collection too: all three browsers do
     // this (WHATWG/html#1837), even though the element has no box of its own.
-    if (!try rootParticipates(element, node)) return (try interfaces.Node.get_textContent(element)) orelse .empty;
+    // A proven walk's root took these steps when its proof was made, and
+    // every input they read - the root's and its ancestors' styles and
+    // attributes - is in the proof's stamp (GitHub #669 B2); Debug builds
+    // take them anyway and check they still pass.
+    if (!proven) {
+        if (!try rootParticipates(element, node)) return (try interfaces.Node.get_textContent(element)) orelse .empty;
+    } else if (builtin.mode == .debug) {
+        invariant.assert(try rootParticipates(element, node), @src());
+    }
     const allocator = element.ctx.allocator;
-    const reader = if (styles_scope) |scope| scope.reader() else null;
     var result = TextResult{ .allocator = allocator };
     defer result.deinit();
-    var collector = Collector{ .allocator = allocator, .reader = reader, .result = &result };
+    // Room for a small element's text at once (GitHub #669 B2: the result
+    // grew from empty, copied at each doubling).
+    try result.bytes.ensureTotalCapacity(allocator, 256);
+    var collector = Collector{ .allocator = allocator, .reader = reader, .result = &result, .proven = proven };
     defer collector.deinit();
     // Room for a small tree's open elements (GitHub #655: the list grew
     // from empty, copied at every doubling, on every call).
     try collector.frames.ensureTotalCapacity(allocator, 16);
     try collector.collect(node);
+    if (reader) |r| r.endWalk(walk.?);
     // Every separator is decided when its context closes, the root's last.
     invariant.assert(collector.pending == 0 and collector.tokens.items.len == 0, @src());
     if (stats) |s| s.tokens = collector.kept;
@@ -144,6 +165,11 @@ pub fn getRenderedText(common: *runtime.Instance, bounds: ?dom.range_boundaries.
 /// collection's extent (dom.style.engine.TreeStyleReader.open: no script
 /// runs in it): null for a node in no document.
 fn openStyles(styles: *dom.style.engine.TreeStyleReader, node: *runtime.Instance) ?dom.style.engine.ReadScope {
+    // An element's node document from its own node word (GitHub #669 B2:
+    // ownerDocument asks the impl's registry, about 200 instructions).
+    if (dom.instance_bridge.getNodeBase(node)) |base| if (base.node_type == NodeBase.ELEMENT_NODE and base.documentIsLive()) {
+        if (base.documentInstance()) |document| return styles.open(document);
+    };
     const document = if (node.implements(interfaces.Document.State)) node else (interfaces.Node.get_ownerDocument(node) catch null) orelse return null;
     return styles.open(document);
 }
@@ -377,14 +403,57 @@ const html_kinds = std.StaticStringMap(Kind).initComptime(.{
     .{ "option", .option }, .{ "optgroup", .optgroup }, .{ "select", .select },
 });
 
-fn kindOf(name: *const dom.element_name.ElementName) Kind {
+inline fn kindOf(name: *const dom.element_name.ElementName) Kind {
     return switch (name.namespace) {
-        .html => html_kinds.get(name.local_name) orelse .other,
+        .html => htmlKind(name.local_name),
         // SVG 2's text content elements, the ones whose text renders.
         .svg => if (std.mem.eql(u8, name.local_name, "text") or std.mem.eql(u8, name.local_name, "tspan") or
             std.mem.eql(u8, name.local_name, "textPath")) .svg_text else .svg,
         else => .other,
     };
+}
+
+/// `html_kinds.get(local_name) orelse .other`, decided by the name's length
+/// and first letter before one compare (GitHub #669 B2: nearly every
+/// element is none of the fifteen names, and most are told so by their
+/// length or first letter alone; a test pins it against the map for every
+/// HTML tag name).
+inline fn htmlKind(local_name: []const u8) Kind {
+    const Candidate = struct { name: []const u8, kind: Kind };
+    const candidate: Candidate = switch (local_name.len) {
+        1 => return if (local_name[0] == 'p') .p else .other,
+        2 => return if (local_name[0] == 'b' and local_name[1] == 'r') .br else .other,
+        3 => if (local_name[0] == 'i') .{ .name = "img", .kind = .img } else return .other,
+        5 => switch (local_name[0]) {
+            'i' => .{ .name = "input", .kind = .input },
+            'v' => .{ .name = "video", .kind = .video },
+            'a' => .{ .name = "audio", .kind = .audio },
+            'e' => .{ .name = "embed", .kind = .embed },
+            else => return .other,
+        },
+        6 => switch (local_name[0]) {
+            'c' => .{ .name = "canvas", .kind = .canvas },
+            'i' => .{ .name = "iframe", .kind = .iframe },
+            'o' => if (local_name[1] == 'b') .{ .name = "object", .kind = .object } else .{ .name = "option", .kind = .option },
+            's' => .{ .name = "select", .kind = .select },
+            else => return .other,
+        },
+        7 => if (local_name[0] == 'd') .{ .name = "details", .kind = .details } else return .other,
+        8 => switch (local_name[0]) {
+            't' => .{ .name = "textarea", .kind = .textarea },
+            'o' => .{ .name = "optgroup", .kind = .optgroup },
+            else => return .other,
+        },
+        else => return .other,
+    };
+    return if (std.mem.eql(u8, local_name, candidate.name)) candidate.kind else .other;
+}
+
+test "an HTML name's kind is the map's, for every HTML tag name and the odd one" {
+    const tag_names = @import("html_core").tag_name_intern.html_tag_names;
+    for (tag_names) |name| try std.testing.expectEqual(html_kinds.get(name) orelse .other, htmlKind(name));
+    for ([_][]const u8{ "", "P", "pp", "bR", "imgs", "inpuT", "obxect", "optiom", "optgroup ", "textarea", "zzzzzzzz", "o", "detail" }) |name|
+        try std.testing.expectEqual(html_kinds.get(name) orelse .other, htmlKind(name));
 }
 
 fn rootParticipates(element: *runtime.Instance, node: *NodeBase) !bool {
@@ -403,8 +472,11 @@ fn rootParticipates(element: *runtime.Instance, node: *NodeBase) !bool {
     var ancestor = parentElement(child);
     while (ancestor) |parent| {
         const e = instanceOf(parent) orelse return false;
-        if (ignoresChildren(e)) return false;
-        if (isHtml(e, "details") and !hasAttribute(e, "open") and firstSummary(parent) != child) return false;
+        // Its kind from its name record, once (GitHub #669 B2: two name
+        // tests compared strings at every ancestor of every call).
+        const kind = if (dom.element_data.of(e)) |data| kindOf(data.name) else .other;
+        if (kind.ignoresChildren()) return false;
+        if (kind == .details and !hasAttribute(e, "open") and firstSummary(parent) != child) return false;
         // For a contents root, validate the first ancestor that has its own
         // box; isBeingRendered checks the rest of the flat-tree lineage.
         if (display.box == .contents) {
@@ -447,6 +519,13 @@ const Style = struct {
         return of(element, style, bounded);
     }
 
+    /// `readWith` in a walk the document proved (GitHub #669 B1): the
+    /// cached style, by pointer (TreeStyleReader.provenStyle).
+    inline fn readProven(reader: *dom.style.engine.TreeStyleReader, element: *runtime.Instance, node: *NodeBase, comptime bounded: bool) !?Style {
+        const style = (try reader.provenStyle(element, node)) orelse return null;
+        return of(element, style, bounded);
+    }
+
     /// `readWith` for a child of frame `parent`'s element (GitHub #669): the
     /// reader starts below the parent's lineage entry, with no flat-parent
     /// step and no lineage search, unless the parent is a shadow host (its
@@ -462,7 +541,7 @@ const Style = struct {
 
     /// GitHub #669: each value read in place (ComputedStyle.at), with no
     /// run-time longhand lookup and no Value copied.
-    fn of(element: *runtime.Instance, style: *const css.computed_style.ComputedStyle, comptime bounded: bool) Style {
+    inline fn of(element: *runtime.Instance, style: *const css.computed_style.ComputedStyle, comptime bounded: bool) Style {
         const transform = style.at(.text_transform);
         return .{
             .display = style.at(.display).display,
@@ -585,7 +664,7 @@ const WordState = struct {
     /// its last code point that is no word character, or is a letter or a
     /// number, decides; any other word character leaves the state as it was.
     /// One code point for nearly every run.
-    fn advance(self: *WordState, bytes: []const u8) void {
+    inline fn advance(self: *WordState, bytes: []const u8) void {
         var end = bytes.len;
         while (end > 0) {
             var start = end - 1;
@@ -710,6 +789,9 @@ const Collector = struct {
     points: std.ArrayList(u21) = .empty,
     /// The items the list kept (Stats.tokens).
     kept: usize = 0,
+    /// The walk's styles hold by the document's proof (GitHub #669 B1):
+    /// each is read by pointer from its cache (TreeStyleReader.provenStyle).
+    proven: bool = false,
 
     fn deinit(self: *Collector) void {
         for (self.tokens.items) |token| {
@@ -730,7 +812,7 @@ const Collector = struct {
     /// The walk's item `token`: into the stream's result when no separator
     /// before it waits, else kept in the list (with its range span when
     /// bounded).
-    fn emitForRange(self: *Collector, comptime bounded: bool, token: Token) !void {
+    inline fn emitForRange(self: *Collector, comptime bounded: bool, token: Token) !void {
         if (!bounded) if (self.result) |result| if (self.pending == 0) {
             try self.stream(result, token);
             if (token == .text and token.text.owned) self.allocator.free(token.text.bytes);
@@ -747,7 +829,7 @@ const Collector = struct {
     /// fold (TextResult.apply), after text-transform (`transformRun`) and the
     /// capitalize context each item moves - the list's `transformText` pass,
     /// item by item.
-    fn stream(self: *Collector, result: *TextResult, token: Token) !void {
+    inline fn stream(self: *Collector, result: *TextResult, token: Token) !void {
         switch (token) {
             .text => |text| {
                 if (text.visible and transforms(text.transform)) {
@@ -854,13 +936,15 @@ const Collector = struct {
     fn collectFrames(self: *Collector, comptime bounded: bool) !void {
         while (self.frames.items.len > 0) {
             const index = self.frames.items.len - 1;
-            if (self.frames.items[index].next_child) |child| {
-                self.frames.items[index].next_child = if (self.frames.items[index].only_child) null else child.next_sibling;
+            // The open element; no frame is added before `enter` below.
+            const top = &self.frames.items[index];
+            if (top.next_child) |child| {
+                top.next_child = if (top.only_child) null else child.next_sibling;
                 // HTML collection uses DOM children, never shadow-tree
                 // expansion. Unassigned light children produce no text box.
                 var assigned_text_style: ?Style = null;
                 var assigned_user_select: ?Keyword = null;
-                if (self.frames.items[index].node.is_shadow_host) {
+                if (top.node.is_shadow_host) {
                     const slottable = dom.slot_helpers.slottable(child) orelse continue;
                     const slot = slottable.state.assignedSlot() orelse continue;
                     const slot_element = instanceOf(slot) orelse continue;
@@ -877,8 +961,7 @@ const Collector = struct {
                     }
                 }
                 if (child.node_type == NodeBase.TEXT_NODE or child.node_type == NodeBase.CDATA_SECTION_NODE) {
-                    // No frame is added below: the pointer stays good.
-                    const frame = &self.frames.items[index];
+                    const frame = top;
                     if (!frame.text_allowed or frame.selection != .none) continue;
                     const text_node = instanceOf(child) orelse continue;
                     const data = dom.character_data.dataOf(text_node) orelse continue;
@@ -926,14 +1009,21 @@ const Collector = struct {
         }
     }
 
-    fn enter(self: *Collector, node: *NodeBase, parent_index: ?usize, comptime bounded: bool) !void {
+    /// An element of the walk: its style read, its frame made and, for the
+    /// ordinary element, its edges emitted here (GitHub #669 B2: inline in
+    /// the walk's loop, where nearly every element ends); every other one
+    /// takes the whole chain (`enterChain`, out of line).
+    inline fn enter(self: *Collector, node: *NodeBase, parent_index: ?usize, comptime bounded: bool) !void {
         const element = instanceOf(node) orelse return;
-        const style = (try if (parent_index) |index|
+        const style = (try if (self.proven)
+            Style.readProven(self.reader.?, element, node, bounded)
+        else if (parent_index) |index|
             Style.readChildWith(self.reader, element, node, &self.frames.items[index], bounded)
         else
             Style.readWith(self.reader, element, bounded)) orelse return;
-        // Its children's reads start at its entry.
-        const entry: u32 = if (self.reader) |r| (if (r.lastEntry()) |k| @intCast(k) else no_entry) else no_entry;
+        // Its children's reads start at its entry (a proven walk reads no
+        // lineage).
+        const entry: u32 = if (self.proven) no_entry else if (self.reader) |r| (if (r.lastEntry()) |k| @intCast(k) else no_entry) else no_entry;
         // Steps 1-3: a display:none subtree has no rendered descendants.
         if (style.display.box == .none) return;
         const data = dom.element_data.of(element) orelse return;
@@ -943,7 +1033,7 @@ const Collector = struct {
         // The frame is made in place (GitHub #669: built aside and appended,
         // it was copied twice), with room made first so that the parent's
         // stays where it is; an element that adds no frame drops it.
-        try self.frames.ensureUnusedCapacity(self.allocator, 1);
+        if (self.frames.items.len == self.frames.capacity) try self.frames.ensureUnusedCapacity(self.allocator, 1);
         const parent: ?*const Frame = if (parent_index) |index| &self.frames.items[index] else null;
         const own_index: u32 = @intCast(self.frames.items.len);
         const frame = self.frames.addOneAssumeCapacity();
@@ -953,13 +1043,13 @@ const Collector = struct {
             frame.row = p.row;
         }
         // GitHub #669: the ordinary element - no table box, no select,
-        // option, optgroup, br, paragraph, details or replaced element,
-        // visible, not inside a select, contents not skipped - adds at most
-        // a block's one required break or an atomic inline's edges, which
-        // its display alone decides. Every other element takes the whole
+        // option, optgroup, br, paragraph or details, visible, not inside a
+        // select, contents not skipped - adds at most a block's one required
+        // break or an atomic inline's edges, which its display (and, for a
+        // replaced or embedded element, its kind) alone decides. Every other element takes the whole
         // chain below; Debug builds take it for this one too and check the
         // two agree.
-        if (!bounded and kind == .other and style.visible and style.display.box == .normal and
+        if (!bounded and (kind == .other or kind.ignoresChildren()) and style.visible and style.display.box == .normal and
             style.display.inner != .table and !style.skips_contents and (parent == null or parent.?.selection == .none))
         {
             if (parent_index != null) {
@@ -967,9 +1057,14 @@ const Collector = struct {
                     frame.breaks = 1;
                     frame.word_boundary = wordBoundary(style, parent);
                 } else {
-                    frame.atomic = style.display.outer == .inline_ and style.display.inner != .flow and style.display.inner != .ruby;
+                    // A replaced element is an atomic inline whatever its
+                    // inner display.
+                    frame.atomic = kind.ignoresChildren() or
+                        (style.display.outer == .inline_ and style.display.inner != .flow and style.display.inner != .ruby);
                 }
             }
+            // The replaced and embedded elements render no child text.
+            if (kind.ignoresChildren()) frame.next_child = null;
             if (builtin.mode == .debug) {
                 const chain = decide(kind, style, parent, parent_index != null, .text, false);
                 invariant.assert(!chain.skip and !chain.context_break and chain.selection == .none and
@@ -980,6 +1075,14 @@ const Collector = struct {
             if (frame.atomic) try self.emitForRange(false, .open_atomic);
             return;
         }
+        return self.enterChain(node, element, style, data, kind, parent_index, own_index, bounded);
+    }
+
+    /// `enter` for an element the ordinary path does not decide: its frame
+    /// (the last) made, its table and row copied from its parent's.
+    noinline fn enterChain(self: *Collector, node: *NodeBase, element: *runtime.Instance, style: Style, data: dom.element_data.View, kind: Kind, parent_index: ?usize, own_index: u32, comptime bounded: bool) !void {
+        const parent: ?*const Frame = if (parent_index) |index| &self.frames.items[index] else null;
+        const frame = &self.frames.items[own_index];
         if (bounded) {
             const inherited = if (parent != null and parentElement(node) == parent.?.node)
                 parent.?.used_user_select
@@ -1311,7 +1414,7 @@ const TextResult = struct {
     }
 
     /// One list item folded (steps 4-7), its string as the list holds it.
-    fn apply(self: *TextResult, token: Token) !void {
+    inline fn apply(self: *TextResult, token: Token) !void {
         switch (token) {
             .nothing => {},
             .required => |boundary| self.requireBreaks(boundary.count),
@@ -1329,12 +1432,15 @@ const TextResult = struct {
         if (self.bytes.items.len > 0) self.pending_breaks = @max(self.pending_breaks, count);
     }
 
-    fn flushBreaks(self: *TextResult) !void {
+    /// GitHub #669 B2: nothing to do when no break is pending - nearly
+    /// always - where appendNTimes of none still made room and filled none.
+    inline fn flushBreaks(self: *TextResult) !void {
+        if (self.pending_breaks == 0) return;
         try self.bytes.appendNTimes(self.allocator, '\n', self.pending_breaks);
         self.pending_breaks = 0;
     }
 
-    fn flushSpace(self: *TextResult) !void {
+    inline fn flushSpace(self: *TextResult) !void {
         if (self.pending_space) {
             if (self.pending_space_visible) {
                 const count = self.pending_breaks;
