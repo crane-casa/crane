@@ -70,13 +70,15 @@ pub const tls_backend: TlsBackend = .boringssl;
 /// end of configuration (checkLinkedC).
 ///
 /// `sanitize_c` is the C sanitizer of mbedTLS, zlib and nghttp2 (libcurl's own
-/// sources keep theirs off, `libcurl_sanitize_c`, below).
+/// sources keep theirs off, `libcurl_sanitize_c`, below); `as_shipped`, the
+/// release builds', gives zlib `shipped_zlib_sanitize_c` instead.
 pub fn buildStaticLibcurl(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
     optimize: std.builtin.OptimizeMode,
     enable_http2: bool,
     sanitize_c: ?std.zig.SanitizeC,
+    as_shipped: bool,
     brotli: ?brotli_build.BrotliLibraries,
     tls: boringssl_build.Libraries,
     prepare: ?kit_build.PrepareC,
@@ -227,7 +229,7 @@ pub fn buildStaticLibcurl(
     // WebCrypto's, kit/posix's TLS server's and the tests' TLS servers' (not
     // libcurl's since queue 276).
     const mbedtls = buildMbedtls(b, target, optimize, sanitize_c) orelse return null;
-    const zlib = copyCLibrary(b, zlib_dep.artifact("z"), optimize, sanitize_c);
+    const zlib = copyCLibrary(b, zlib_dep.artifact("z"), optimize, if (as_shipped) shipped_zlib_sanitize_c else sanitize_c);
     replaceLinkedLibrary(libcurl, "openssl", tls.ssl);
     libcurl.root_module.linkLibrary(tls.crypto);
     replaceLinkedLibrary(libcurl, "z", zlib);
@@ -323,6 +325,25 @@ pub fn buildStaticLibcurl(
 /// libcurl's own C sanitizer, in every mode: off (buildStaticLibcurl says
 /// why). checkLinkedC holds libcurl to it.
 pub const libcurl_sanitize_c: std.zig.SanitizeC = .off;
+
+/// zlib's C sanitizer in a build of the kit as shipped - the release crane,
+/// the production WPT runner and the perf consoles, one graph
+/// (build_mode.releaseRunner, RunnerModes.kit_as_shipped): off. Every other
+/// build keeps its own - the bug-finding runner's `.full`, Debug's, the
+/// tests' - so UBSan still runs over zlib wherever Crane looks for bugs.
+/// checkLinkedC holds the shipped zlib to it (kit_build.expectedSanitizer).
+///
+/// The user's ruling (2026-12-20): zlib's inflate decodes every gzip and
+/// deflate body (fetch's content codings, the kit's deflate_decoding), and
+/// under UBSan's trap checks it cost about 13 instructions per decoded byte:
+/// fetch.loopback-gzip, one 1 MiB HTML body read to its end, was 24.8M
+/// instructions per operation with them and 11.5M without (two-point, Linux,
+/// -Dcpu=baseline; the body unencoded, 2.5M either way) - 2.4x Chrome's
+/// 10.27M before, 1.12x after (GitHub #652). Chromium ships its zlib
+/// without UBSan in release builds (UBSan is a separate sanitizer build
+/// there), and zlib is continuously fuzzed by OSS-Fuzz; Crane's own
+/// bug-finding runner and Debug tests keep the checks.
+pub const shipped_zlib_sanitize_c: std.zig.SanitizeC = .off;
 
 /// A C library of the calling graph's own, compiled from `recipe` - a static
 /// library a dependency's build.zig declares - in `optimize` with `sanitize_c`

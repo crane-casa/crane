@@ -8265,10 +8265,12 @@ pub fn build(b: *std.Build) void {
 const CModes = struct {
     optimize: std.builtin.OptimizeMode,
     sanitize_c: ?std.zig.SanitizeC,
+    /// The kit builds them as they ship (RunnerModes.kit_as_shipped).
+    as_shipped: bool = false,
 
     /// What `modes` give the C libraries.
     fn libraries(modes: runner_build_mode.RunnerModes) CModes {
-        return .{ .optimize = modes.c_libraries, .sanitize_c = modes.sanitize_c };
+        return .{ .optimize = modes.c_libraries, .sanitize_c = modes.sanitize_c, .as_shipped = modes.kit_as_shipped };
     }
 
     /// What `modes` give the root (the engine adapter's C++).
@@ -8352,7 +8354,7 @@ fn checkLinkedC(b: *std.Build, builds: []const CheckedBuild) void {
                 .optimize = library.root_module.optimize orelse .debug,
                 .sanitize_c = library.root_module.sanitize_c,
                 .want_optimize = checked.c.optimize,
-                .want_sanitize_c = kit_build.expectedSanitizer(library.name) orelse checked.c.sanitize_c,
+                .want_sanitize_c = kit_build.expectedSanitizer(library.name, checked.c.as_shipped) orelse checked.c.sanitize_c,
             }) catch @panic("OOM");
         }
     }
@@ -8622,6 +8624,7 @@ fn runnerGraph(b: *std.Build, target: std.Build.ResolvedTarget, runner: runner_b
         .options = config.kit_options,
         .without = config.platform_without,
         .cxx = kitCxxLibrary(b, config.engine),
+        .as_shipped = runner.modes.kit_as_shipped,
     });
     // A private graph (`public` false).
     return addCraneModules(b, target, platform, config, false);
