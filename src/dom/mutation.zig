@@ -980,7 +980,11 @@ pub fn appendParserBuilt(node: *NodeBase, parent: *NodeBase) DOMException!void {
 
 /// The element kinds appendParserBuilt was audited for (the R2 audit above): a kind the fast
 /// fragment parser starts to make must be audited against every insertion hook and added
-/// here, or its test (tests/html/parse1_fast_fragment_test.zig) fails.
+/// here, or its test (tests/html/parse1_fast_fragment_test.zig) fails. The steps dispatched by
+/// kind hold the audit to the steps as they are (lane ins653): for every kind listed here, and
+/// Text, tests/dom/ins653_node_steps_test.zig checks that the kind declares no insertion, removing
+/// or children changed step and that no generic one passes its filter in a detached tree
+/// (node_steps.genericMayActDetached).
 ///
 /// forgetUnnotifiedChildren rests on the same list ([ruling parse1-14], GitHub #677): each
 /// removing step returns at its first test for these kinds and Text, removed from a

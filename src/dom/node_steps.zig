@@ -345,6 +345,30 @@ pub fn registerCloning(step: Generic(Cloning)) void {
     register(Cloning, &generic_cloning, step);
 }
 
+/// The step kinds a node gets while the fast fragment parser builds its tree (mutation.
+/// appendParserBuilt) and when that tree's fragment gives its children up (forgetUnnotifiedChildren).
+pub const DetachedStep = enum { insertion, removing, children_changed };
+
+/// Whether a generic step of `which` could act on `node` - for children changed, the parent - in a
+/// tree no document holds: a step whose filter `node` passes as a disconnected subtree root (the
+/// most a filter can be passed by such a node). Its own kind's steps are `of(node)`'s. The fast
+/// fragment parser's audit (mutation.fast_parser_audited_kinds) rests on the answer being false for
+/// every kind it makes; tests/dom/ins653_node_steps_test.zig holds it to that.
+pub fn genericMayActDetached(comptime which: DetachedStep, node: *const NodeBase) bool {
+    const facts = Facts.of(node, false, true);
+    return switch (which) {
+        .insertion => anyPasses(Insertion, generic_insertion.read(), facts, node),
+        .removing => anyPasses(Removing, generic_removing.read(), facts, node),
+        .children_changed => anyPasses(ChildrenChanged, generic_children_changed.read(), facts, node),
+    };
+}
+
+fn anyPasses(comptime F: type, lists: *const Lists(F), facts: u8, node: *const NodeBase) bool {
+    for (lists.before.slice()) |*entry| if (entry.passes(facts, node)) return true;
+    for (lists.after.slice()) |*entry| if (entry.passes(facts, node)) return true;
+    return false;
+}
+
 /// A test's own copies of the generic registries, until `restore()`.
 pub const RegistriesOverride = struct {
     insertion: @TypeOf(generic_insertion).Override,
