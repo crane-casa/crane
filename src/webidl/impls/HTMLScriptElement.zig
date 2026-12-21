@@ -67,7 +67,12 @@ pub fn installHooks() void {
     // InternalState is html's script element state, where no impl's steps can be declared.
     // Before the kind steps, as an element's own steps run first.
     const kinds = &own_kind;
-    dom_module.node_steps.registerPostConnection(.{ .run = &scriptPostConnectionStepsCallback, .filter = .{ .elements = true, .connected = true, .kinds = kinds }, .phase = .before_kind });
+    // Its post-connection steps (prepare the script) after the generic steps that run before the
+    // kind steps - nonce hiding among them: interfaces install before mixins, so a before_kind
+    // registration here would run ahead of HTMLOrSVGOrMathMLElement's, and the script would see
+    // its nonce attribute not yet hidden (crane/cn-nonce-hidden-during-script.html). A script
+    // element has no other kind steps for this to move past.
+    dom_module.node_steps.registerPostConnection(.{ .run = &scriptPostConnectionStepsCallback, .filter = .{ .elements = true, .connected = true, .kinds = kinds }, .phase = .after_kind });
     dom_module.node_steps.registerChildrenChanged(.{ .run = &scriptChildrenChangedCallback, .filter = .{ .elements = true, .kinds = kinds }, .phase = .before_kind });
     dom_module.node_steps.registerRemoving(.{ .run = &scriptRemovingStepsCallback, .filter = .{ .elements = true, .kinds = kinds }, .phase = .before_kind });
     // html's script processing model reaches its state.
