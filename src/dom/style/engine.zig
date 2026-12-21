@@ -378,6 +378,12 @@ pub const StyleEngine = struct {
         /// (matchContents) while this Rare exists. A test reads it
         /// (tests/html/load119_ancestor_filter_walk_test.zig).
         ancestor_filter_rejections: usize = 0,
+        /// Debug builds (lane sel667, GitHub #667, [rulings sel667-1, -2]
+        /// B2c): the candidate rules bucket coverage took without matching
+        /// their subject compound (matchContents, sheet.Cover) while this
+        /// Rare exists - void in every other build. A test reads it
+        /// (tests/html/sel667_rule_collection_test.zig).
+        covered_rules: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
         /// Debug builds (GitHub #119, [ruling load119-42]): the elements
         /// the update walks' ancestor filters pushed while this Rare
         /// exists. A test reads it
@@ -5168,15 +5174,44 @@ fn rootOf(element: *runtime.Instance) ?*NodeBase {
 /// Cascade 5 section 5: every declaration block that applies to the
 /// element, with where it enters the cascade.
 fn collectMatched(res: *Resolution, element: *runtime.Instance, node: *NodeBase, state: *ElementStyle, pseudo: ?[]const u8, reads: *selector_matching.StateReads) Error!void {
+    // The keys' buffers, and nothing else: ReleaseSafe writes 0xAA over an
+    // `undefined` buffer where it is declared - 3 KB on every resolution,
+    // 2.3 M instructions of a documentation page's restyle (lane sel667,
+    // GitHub #667, [ruling sel667-1] B1c). Runtime safety is off for this
+    // declaration only - the user's approval, 2026-11-06 18:04 UTC ("ok to
+    // turn off ReleaseSafe's safety around the buffer"): collectMatchedWith,
+    // which uses the buffers, keeps every check (@setRuntimeSafety is
+    // lexically scoped, so a callee keeps its own, inlined or not).
+    @setRuntimeSafety(false);
+    var scratch: KeyScratch = undefined;
+    return collectMatchedWith(&scratch, res, element, node, state, pseudo, reads);
+}
+
+/// collectMatched's key buffers: the local name and the attribute names
+/// lowercased, and the class tokens.
+const KeyScratch = struct {
+    lower: [64]u8,
+    names: [32][]const u8,
+    name_buffers: [32][48]u8,
+    class_tokens: [64][]const u8,
+    /// The keys' hashes, beside `names` and `class_tokens` (lane sel667
+    /// B2a: hashed once for every sheet's buckets).
+    name_hashes: [32]u64,
+    class_hashes: [64]u64,
+};
+
+fn collectMatchedWith(scratch: *KeyScratch, res: *Resolution, element: *runtime.Instance, node: *NodeBase, state: *ElementStyle, pseudo: ?[]const u8, reads: *selector_matching.StateReads) Error!void {
     // CSS Conditional 5 5.4: an @container rule's style rules match this
     // element where its query is true for this element's query container.
     res.query_subject = .{ .node = node, .pseudo = pseudo != null };
-    const data = element_data.of(element) orelse return;
-    const ns = data.namespaceSlice();
-    const is_html = if (ns) |n| std.mem.eql(u8, n, html_namespace) else false;
+    // The element under resolution: its data by field (lane sel667, GitHub
+    // #672: element_data.ofNode; its node came through the checked
+    // getNodeBase or the walk).
+    const data = element_data.ofNode(node) orelse return;
+    const is_html = data.name.isHtml();
 
     // The keys the rule buckets file rules under.
-    var lower_buffer: [64]u8 = undefined;
+    const lower_buffer = &scratch.lower;
     const local = data.localName();
     const local_lower = if (local.len <= lower_buffer.len) std.ascii.lowerString(lower_buffer[0..local.len], local) else local;
     // Its attribute names, lowercased, for the attribute buckets: a name
@@ -5186,8 +5221,8 @@ fn collectMatched(res: *Resolution, element: *runtime.Instance, node: *NodeBase,
     // (ElementKeys.all_attribute_names) - never one rule fewer (GitHub
     // #425: the 33rd name and every name over 48 bytes were skipped, and
     // a rule keyed on them never matched).
-    var names_storage: [32][]const u8 = undefined;
-    var name_buffers: [32][48]u8 = undefined;
+    const names_storage = &scratch.names;
+    const name_buffers = &scratch.name_buffers;
     var name_count: usize = 0;
     var all_attribute_names = true;
     const background_eligible = pseudo == null and is_html and resource_loading.hasBackgroundHint(local);
@@ -5196,7 +5231,7 @@ fn collectMatched(res: *Resolution, element: *runtime.Instance, node: *NodeBase,
     const font_eligible = pseudo == null and is_html and std.mem.eql(u8, local, "font");
     // SVG 2 §6.6: an SVG element's presentation attributes. An HTML element
     // pays only the `is_html` test here.
-    const svg_eligible = pseudo == null and !is_html and if (ns) |n| std.mem.eql(u8, n, svg_namespace) else false;
+    const svg_eligible = pseudo == null and data.name.namespace == .svg;
     var font_attributes: font_hints.Attributes = .{};
     // HTML 15's dimension, pixel length and aspect-ratio hints
     // (dimension_hints.zig; GitHub #522).
@@ -5232,57 +5267,80 @@ fn collectMatched(res: *Resolution, element: *runtime.Instance, node: *NodeBase,
     }
     const is_root = pseudo == null and node.parent_node != null and node.parent_node.?.node_type == NodeBase.DOCUMENT_NODE;
     const is_link = pseudo == null and has_href and ((is_html and (std.mem.eql(u8, local, "a") or std.mem.eql(u8, local, "area"))) or
-        (!is_html and ns != null and std.mem.eql(u8, ns.?, mathml_namespace) and std.mem.eql(u8, local, "a")));
+        (data.name.namespace == .mathml and std.mem.eql(u8, local, "a")));
     // The element's class tokens, split once for every sheet and every
     // generated-content request of this resolution: its class value's token
     // list (Blink's ElementRuleCollector reads element.ClassNames(); GitHub
     // #119). A value of more tokens than the buffer is split by each sheet.
-    var class_token_buffer: [64][]const u8 = undefined;
-    const class_tokens = classTokensOf(data, &class_token_buffer);
+    const class_tokens = classTokensOf(data, &scratch.class_tokens);
+    // Each key hashed once for every sheet's buckets (lane sel667, GitHub
+    // #667, [ruling sel667-1] B2a): the bucket maps of the user agent's
+    // sheets and the author's were each probed with a hash of the key's
+    // bytes, 10.2 M instructions of a documentation page's restyle.
+    const id = data.idValue();
+    const class_hashes: ?[]const u64 = if (class_tokens) |tokens| hashes: {
+        for (tokens, 0..) |token, i| scratch.class_hashes[i] = sheet_mod.keyHash(token);
+        break :hashes scratch.class_hashes[0..tokens.len];
+    } else null;
+    for (names_storage[0..name_count], 0..) |name, i| scratch.name_hashes[i] = sheet_mod.keyHash(name);
+    const quirks = res.active.quirks;
+    // What bucket coverage may take for this element (sheet.Cover, B2c).
+    const local_lowercase = for (local) |c| {
+        if (std.ascii.isUpper(c)) break false;
+    } else true;
     const keys: sheet_mod.ElementKeys = .{
-        .id = data.idValue(),
+        .id = id,
         .class_name = data.classValue(),
         .classes = class_tokens,
         .local_name_lower = local_lower,
         .attribute_names = names_storage[0..name_count],
         .all_attribute_names = all_attribute_names,
+        .id_hash = if (id.len != 0) sheet_mod.keyHash(id) else null,
+        .local_hash = sheet_mod.keyHash(local_lower),
+        .class_hashes = class_hashes,
+        .attribute_hashes = scratch.name_hashes[0..name_count],
+        // The heading bucket's rules (B2b): an HTML h1-h6, the elements
+        // :heading can match (html.pseudo_classes `heading`).
+        .is_heading = pseudo == null and is_html and local.len == 2 and local[0] == 'h' and local[1] >= '1' and local[1] <= '6',
+        .cover_allows = if (pseudo == null) sheet_mod.Cover.allows(quirks, local_lowercase, is_html) else 0,
         .is_focused = pseudo == null and res.isFocused(element, node),
         .is_root = is_root,
         .is_link = is_link,
         // The :autofill bucket's rules (lane smalls3 item 1c): read through
         // the predicate selector matching answers :autofill with, which
         // matches HTML elements only.
-        .is_autofilled = pseudo == null and is_html and html_pseudo_classes.matches(element, .autofill),
+        // HTML 4.16.3: :autofill matches input elements, so no other
+        // element asks the predicate (a hook call each; lane sel667).
+        .is_autofilled = pseudo == null and is_html and std.mem.eql(u8, local, "input") and html_pseudo_classes.matches(element, .autofill),
         // Debug builds count the candidate collection's passes over the
         // class value with the values table's own (sheet.ElementKeys).
         .class_scans = if (comptime builtin.mode == .debug) (if (attribute_values.classTable(data.scope)) |table| &table.class_scans else null) else null,
     };
 
     var matcher = selector_matching.StyleMatcher.init(element, reads, res.has_cache) orelse return;
-    const quirks = res.active.quirks;
     var root = node;
     while (root.parent_node) |p| root = p;
     const own_scope = scopeSerial(root);
 
     // The UA origin, and HTML's presentational hints.
     if (ua_sheet.get()) |ua| {
-        try matchContents(res, &matcher, element, keys, ua.rules, pseudo, is_html, quirks, .{ .origin = .user_agent, .tree_scope = .{ .serial = own_scope } }, null, null);
+        try matchContents(res, &matcher, element, node, keys, ua.rules, pseudo, is_html, quirks, .{ .origin = .user_agent, .tree_scope = .{ .serial = own_scope } }, null, null);
         // Fullscreen 5.2's rules, only while the document has a fullscreen
         // element (StyleEngine.observeFullscreen). Their order is between
         // html.css's last rule and html-quirks.css's first (1 << 20), where
         // html.css's last block had them: every tie resolves as before.
         if (res.engine.rare) |rare| if (rare.fullscreen_rules) {
-            try matchContents(res, &matcher, element, keys, ua.fullscreen, pseudo, is_html, quirks, .{ .origin = .user_agent, .order = 1 << 19, .tree_scope = .{ .serial = own_scope } }, null, null);
+            try matchContents(res, &matcher, element, node, keys, ua.fullscreen, pseudo, is_html, quirks, .{ .origin = .user_agent, .order = 1 << 19, .tree_scope = .{ .serial = own_scope } }, null, null);
         };
         // View Transitions 1 §7.1.1: the dynamic view transition style sheet,
         // "in the user-agent origin, ordered after the global view
         // transition user agent style sheet" (html.css): its rules style the
         // ::view-transition-* pseudo-elements only.
         if (pseudo != null) if (res.engine.rare) |rare| if (rare.view_transition_sheet) |dynamic| {
-            try matchContents(res, &matcher, element, keys, dynamic, pseudo, is_html, quirks, .{ .origin = .user_agent, .order = (1 << 19) + (1 << 18), .tree_scope = .{ .serial = own_scope } }, null, null);
+            try matchContents(res, &matcher, element, node, keys, dynamic, pseudo, is_html, quirks, .{ .origin = .user_agent, .order = (1 << 19) + (1 << 18), .tree_scope = .{ .serial = own_scope } }, null, null);
         };
-        if (quirks) try matchContents(res, &matcher, element, keys, ua.quirks, pseudo, is_html, quirks, .{ .origin = .user_agent, .order = 1 << 20, .tree_scope = .{ .serial = own_scope } }, null, null);
-        try matchContents(res, &matcher, element, keys, ua.hints, pseudo, is_html, quirks, .{ .origin = .presentational_hint, .tree_scope = .{ .serial = own_scope } }, null, .zero);
+        if (quirks) try matchContents(res, &matcher, element, node, keys, ua.quirks, pseudo, is_html, quirks, .{ .origin = .user_agent, .order = 1 << 20, .tree_scope = .{ .serial = own_scope } }, null, null);
+        try matchContents(res, &matcher, element, node, keys, ua.hints, pseudo, is_html, quirks, .{ .origin = .presentational_hint, .tree_scope = .{ .serial = own_scope } }, null, .zero);
     }
     if (background_eligible) if (try resource_loading.backgroundHint(element, state, background)) |hint| {
         try res.matched.append(res.allocator, .{ .block = hint, .source = .{ .origin = .presentational_hint, .per_element = true, .tree_scope = .{ .serial = own_scope } } });
@@ -5317,12 +5375,12 @@ fn collectMatched(res: *Resolution, element: *runtime.Instance, node: *NodeBase,
     var own_depth: u16 = 0;
     if (root.node_type == NodeBase.DOCUMENT_NODE) {
         for (res.active.sheets.items) |*s| {
-            try matchContents(res, &matcher, element, keys, s.contents, pseudo, is_html, quirks, .{ .origin = .author, .order = s.order_base }, s, null);
+            try matchContents(res, &matcher, element, node, keys, s.contents, pseudo, is_html, quirks, .{ .origin = .author, .order = s.order_base }, s, null);
         }
     } else if (res.active.scopeOf(root)) |scope| {
         own_depth = scope.depth;
         for (scope.sheets.items) |*s| {
-            try matchContents(res, &matcher, element, keys, s.contents, pseudo, is_html, quirks, .{ .origin = .author, .order = s.order_base, .tree_depth = scope.depth, .tree_scope = .{ .serial = scopeSerial(scope.root) } }, s, null);
+            try matchContents(res, &matcher, element, node, keys, s.contents, pseudo, is_html, quirks, .{ .origin = .author, .order = s.order_base, .tree_depth = scope.depth, .tree_scope = .{ .serial = scopeSerial(scope.root) } }, s, null);
         }
     } else if (isShadowRoot(root)) {
         own_depth = shadowDepth(root);
@@ -5346,15 +5404,15 @@ fn collectMatched(res: *Resolution, element: *runtime.Instance, node: *NodeBase,
         if (svg_use_shadow.ruleSourceOf(root)) |source| switch (source) {
             .tree => |tree| if (tree.node_type == NodeBase.DOCUMENT_NODE) {
                 for (res.active.sheets.items) |*s| {
-                    try matchContents(res, &matcher, element, keys, s.contents, pseudo, is_html, quirks, .{ .origin = .author, .order = s.order_base, .tree_depth = own_depth }, s, null);
+                    try matchContents(res, &matcher, element, node, keys, s.contents, pseudo, is_html, quirks, .{ .origin = .author, .order = s.order_base, .tree_depth = own_depth }, s, null);
                 }
             } else if (res.active.scopeOf(tree)) |scope| {
                 for (scope.sheets.items) |*s| {
-                    try matchContents(res, &matcher, element, keys, s.contents, pseudo, is_html, quirks, .{ .origin = .author, .order = s.order_base, .tree_depth = own_depth, .tree_scope = .{ .serial = scopeSerial(scope.root) } }, s, null);
+                    try matchContents(res, &matcher, element, node, keys, s.contents, pseudo, is_html, quirks, .{ .origin = .author, .order = s.order_base, .tree_depth = own_depth, .tree_scope = .{ .serial = scopeSerial(scope.root) } }, s, null);
                 }
             },
             .document => |other| for (try otherDocumentSheets(res, other)) |*s| {
-                try matchContents(res, &matcher, element, keys, s.contents, pseudo, is_html, quirks, .{ .origin = .author, .order = s.order_base, .tree_depth = own_depth, .tree_scope = .{ .serial = own_scope } }, s, null);
+                try matchContents(res, &matcher, element, node, keys, s.contents, pseudo, is_html, quirks, .{ .origin = .author, .order = s.order_base, .tree_depth = own_depth, .tree_scope = .{ .serial = own_scope } }, s, null);
             },
             .none => {},
         };
@@ -5430,9 +5488,11 @@ fn collectMatched(res: *Resolution, element: *runtime.Instance, node: *NodeBase,
 
     // Element-attached declarations: the style attribute (CSS Style
     // Attributes, Cascade 5 6.1 "Element-Attached Styles").
-    if (pseudo == null and ns != null) {
-        const n = ns.?;
-        if (std.mem.eql(u8, n, html_namespace) or std.mem.eql(u8, n, svg_namespace) or std.mem.eql(u8, n, mathml_namespace)) {
+    if (pseudo == null) {
+        if (switch (data.name.namespace) {
+            .html, .svg, .mathml => true,
+            else => false,
+        }) {
             if (try inlineBlock(element, state, quirks)) |block| {
                 try res.matched.append(res.allocator, .{ .block = block, .source = .{ .origin = .author, .element_attached = true, .per_element = true, .tree_depth = own_depth, .tree_scope = .{ .serial = own_scope } } });
                 res.own_blocks = true;
@@ -5479,20 +5539,23 @@ fn pseudoRulesFor(res: *Resolution, matcher: *selector_matching.StyleMatcher, el
     }
     var found: element_style.Generated = .{};
     if (ua_sheet.get()) |ua| {
-        try generatedIn(res, matcher, element, keys, ua.rules, quirks, &found);
-        if (res.engine.rare) |rare| if (rare.fullscreen_rules) try generatedIn(res, matcher, element, keys, ua.fullscreen, quirks, &found);
-        if (quirks) try generatedIn(res, matcher, element, keys, ua.quirks, quirks, &found);
+        try generatedIn(res, matcher, node, keys, ua.rules, quirks, &found);
+        if (res.engine.rare) |rare| if (rare.fullscreen_rules) try generatedIn(res, matcher, node, keys, ua.fullscreen, quirks, &found);
+        if (quirks) try generatedIn(res, matcher, node, keys, ua.quirks, quirks, &found);
     }
     if (root.node_type == NodeBase.DOCUMENT_NODE) {
-        for (res.active.sheets.items) |*s| try generatedIn(res, matcher, element, keys, s.contents, quirks, &found);
+        for (res.active.sheets.items) |*s| try generatedIn(res, matcher, node, keys, s.contents, quirks, &found);
     } else if (res.active.scopeOf(root)) |scope| {
-        for (scope.sheets.items) |*s| try generatedIn(res, matcher, element, keys, s.contents, quirks, &found);
+        for (scope.sheets.items) |*s| try generatedIn(res, matcher, node, keys, s.contents, quirks, &found);
     }
     return found;
 }
 
-fn generatedIn(res: *Resolution, matcher: *selector_matching.StyleMatcher, element: *runtime.Instance, keys: sheet_mod.ElementKeys, contents: *const Contents, quirks: bool, found: *element_style.Generated) Error!void {
+fn generatedIn(res: *Resolution, matcher: *selector_matching.StyleMatcher, node: *NodeBase, keys: sheet_mod.ElementKeys, contents: *const Contents, quirks: bool, found: *element_style.Generated) Error!void {
     if (found.before and found.after and found.marker) return;
+    // A sheet with no ::before, ::after or ::marker rule (most author
+    // sheets): nothing to collect (lane sel667, GitHub #667).
+    if (contents.buckets.generated.filed == 0) return;
     res.candidates.clearRetainingCapacity();
     try contents.buckets.generated.collect(keys, quirks, &res.candidates, res.allocator);
     for (res.candidates.items) |index| {
@@ -5506,7 +5569,7 @@ fn generatedIn(res: *Resolution, matcher: *selector_matching.StyleMatcher, eleme
         // bit for such a rule (`*::before { box-sizing: border-box }` would
         // otherwise give every element both).
         if (!std.mem.eql(u8, name, "marker") and !declaresContent(rule.block)) continue;
-        if (rule.scope == null and !matcher.matches(element, rule.complex, name)) continue;
+        if (rule.scope == null and !matcher.matchesCandidate(node, rule.complex, name)) continue;
         if (std.mem.eql(u8, name, "before")) found.before = true else if (std.mem.eql(u8, name, "after")) found.after = true else if (std.mem.eql(u8, name, "marker")) found.marker = true;
     }
 }
@@ -5661,10 +5724,18 @@ fn checkArgumentKeyed(matcher: *selector_matching.StyleMatcher, element: *runtim
     }
 }
 
-fn matchContents(res: *Resolution, matcher: *selector_matching.StyleMatcher, element: *runtime.Instance, keys: sheet_mod.ElementKeys, contents: *const Contents, pseudo: ?[]const u8, is_html: bool, quirks: bool, base: css.cascade.Source, active_sheet: ?*const ActiveSheet, specificity: ?SpecificityOverride) Error!void {
+fn matchContents(res: *Resolution, matcher: *selector_matching.StyleMatcher, element: *runtime.Instance, node: *NodeBase, keys: sheet_mod.ElementKeys, contents: *const Contents, pseudo: ?[]const u8, is_html: bool, quirks: bool, base: css.cascade.Source, active_sheet: ?*const ActiveSheet, specificity: ?SpecificityOverride) Error!void {
     if (contents.html_only and !is_html) return;
-    res.candidates.clearRetainingCapacity();
-    try contents.collectCandidates(keys, pseudo, quirks, &res.candidates, res.allocator);
+    // The candidates: an element's (no pseudo-element, no quirks mode) read
+    // in place from the bucket lists (lane sel667, GitHub #667, [ruling
+    // sel667-3] B3c); otherwise copied into res.candidates.
+    var in_place: sheet_mod.CandidateLists = .{};
+    if (pseudo != null or quirks or !contents.candidateLists(keys, &in_place)) {
+        res.candidates.clearRetainingCapacity();
+        try contents.collectCandidates(keys, pseudo, quirks, &res.candidates, res.allocator);
+        in_place.len = 0;
+        _ = in_place.add(res.candidates.items);
+    }
     if (builtin.mode == .debug) checkArgumentKeyed(matcher, element, keys, contents, pseudo, quirks);
     // Cascade 6 3.5: only a sheet with @scope rules pays for scoping - a
     // length test here, and one null test per candidate below.
@@ -5683,7 +5754,7 @@ fn matchContents(res: *Resolution, matcher: *selector_matching.StyleMatcher, ele
     // ancestor hashes.
     var filter: ?*const ancestor_filter.Filter = null;
     var filter_asked = false;
-    for (res.candidates.items) |index| {
+    for (in_place.lists()) |candidates| for (candidates) |index| {
         const rule = &contents.rules.items[index];
         // The walk's ancestor filter: a hash of the rule's ancestor
         // compounds no ancestor carries ([ruling load119-34]; Blink's
@@ -5707,11 +5778,27 @@ fn matchContents(res: *Resolution, matcher: *selector_matching.StyleMatcher, ele
         // apply to after-change style."
         if (rule.starting and !res.starting) continue;
         if (res.container_probe) |probe| probe.pending = false;
-        if (!contents.conditionHoldsFor(rule.condition, &res.active.media, res.containerQueries())) continue;
+        // A rule with no @media or @container around it - most - holds with
+        // no call (lane sel667, GitHub #667, [ruling sel667-1] B1b).
+        if (rule.condition != null and !contents.conditionHoldsFor(rule.condition, &res.active.media, res.containerQueries())) continue;
         var proximity = css.cascade.no_scope;
         if (rule.scope) |scope_index| {
             proximity = (try scopedProximity(res, matcher, subject, contents, scope_index, Args{ .element = element, .complex = rule.complex, .pseudo = pseudo }, Run.run)) orelse continue;
-        } else if (!matcher.matches(element, rule.complex, pseudo)) continue;
+        } else if (sheet_mod.Cover.covers(rule.cover, keys.cover_allows)) {
+            // Bucket coverage (lane sel667, GitHub #667, [ruling sel667-1]
+            // B2c; sheet.Cover): the bucket proved the subject compound, so
+            // only its combinators are matched - none for `.a`, `#b`, `span`
+            // or `*` alone. Debug builds count it and match the rule in full
+            // too: a covered answer that differs is a wrong style, and panics.
+            const covered = rule.complex.combinators.len == 0 or matcher.matchesAfterSubject(node, rule.complex);
+            if (builtin.mode == .debug) {
+                if (res.engine.rare) |rare| rare.covered_rules += 1;
+                var check = matcher.*;
+                check.matcher.state_reads = null;
+                if (check.matches(element, rule.complex, pseudo) != covered) @panic("bucket coverage answered another match than the matcher");
+            }
+            if (!covered) continue;
+        } else if (!matcher.matchesCandidate(node, rule.complex, pseudo)) continue;
         var source = base;
         source.order = base.order + rule.position;
         source.specificity = if (specificity != null) .{} else rule.specificity;
@@ -5725,7 +5812,7 @@ fn matchContents(res: *Resolution, matcher: *selector_matching.StyleMatcher, ele
         if (res.container_probe) |probe| if (probe.pending) {
             probe.hit = true;
         };
-    }
+    };
 }
 
 /// The element's style attribute's declarations (parsed on first use
