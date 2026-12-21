@@ -106,6 +106,40 @@ pub const DocumentLayout = struct {
     /// The epoch `scroll` was last clamped at (`readFrame`): a read after no
     /// pass clamps nothing again [ruling lazy635-36].
     clamped_epoch: u64 = 0,
+    /// The layout is current (GitHub #585): set when a pass succeeds, or
+    /// when a read found the revision unmoved with nothing reported, and
+    /// only if the source reads `pulledInputs`; cleared by every report for
+    /// any document of the Browser (`Layout.invalidate`: an iframe's viewport
+    /// is its container's box in its parent's layout), by an input the platform owns
+    /// moving (`Layout.inputsMoved`), by a pass of any other document of the Browser (an iframe's viewport
+    /// is its container's box in its parent's layout, so a parent's pass may
+    /// move a child's input), and by a failed pass. While it is set a read
+    /// compares `pulledInputs` alone - the inputs no report names - and
+    /// computes no revision. The three engines test such bits, set by the
+    /// writers, on each geometry read, and hash no input per read (read for
+    /// the design, not the code):
+    /// - Blink: Document::UpdateStyleAndLayout's `is_potentially_clean`
+    ///   (NeedsLayoutTreeUpdate, LocalFrameView::NeedsLayout), which
+    ///   HTMLElement::offsetWidthForBinding reaches through
+    ///   UpdateStyleAndLayoutForNode; LocalFrameView::SetLayoutSizeInternal
+    ///   sets the bit on a viewport change. https://github.com/chromium/
+    ///   chromium/blob/5b79e4ff74ab799786544ac008ccfee2a7b90749/third_party/
+    ///   blink/renderer/core/dom/document.cc (and frame/local_frame_view.cc).
+    /// - WebKit: Element::offsetWidth calls Document::
+    ///   updateLayoutIfDimensionsOutOfDate, which returns at once when
+    ///   `layoutContext().needsLayout()` is false. https://github.com/WebKit/
+    ///   WebKit/blob/0e6ec28d14f807e30539b137a55a0e4011d03f9b/Source/WebCore/
+    ///   dom/Document.cpp (and dom/Element.cpp).
+    /// - Gecko: Element's offset reads take GetPrimaryFrame(FlushType::
+    ///   Layout), and PresShell flushes only when NeedFlush (mNeedStyleFlush,
+    ///   mNeedLayoutFlush) says so. https://github.com/mozilla-firefox/
+    ///   firefox/blob/9916acd6c27344b937bb7311902f6718f640a97d/layout/base/
+    ///   PresShell.h (and dom/base/Element.cpp).
+    /// Owned by this document's layout; set and read on its Browser's
+    /// thread, which makes every 6.9 call of the Browser.
+    clean: bool = false,
+    /// `pulledInputs` when `clean` was set.
+    pulled: u64 = 0,
 
     fn init(allocator: Allocator) DocumentLayout {
         return .{ .scratch = .init(allocator), .contexts = .init(allocator) };
@@ -151,6 +185,31 @@ pub const Layout = struct {
     /// GitHub #637): what a test reads to see that a change reaching no box
     /// value (a colour) costs no style read in full.
     rechecks: Rechecks = .{},
+    /// The document `ensure` found last, and its layout: the next read of
+    /// the same document takes it with no lookup in `documents` (GitHub
+    /// #585: a loop of reads asks for one document). Cleared with the
+    /// layout it names (`discard`). The Browser's thread's, as the rest.
+    last_document: u64 = 0,
+    last_layout: ?*DocumentLayout = null,
+    /// The reads a clean layout answered (`DocumentLayout.clean`): what a
+    /// test reads to see that the fast path engaged, and that a read after
+    /// each kind of change did not take it.
+    clean_reads: u64 = 0,
+    /// The clean reads whose revision had moved after all - an input that
+    /// moved with no report and no move of `pulledInputs`. Checked only when
+    /// `check_clean` is not `.off`: each Debug read with a clean layout
+    /// compares the revision too, and in this count's place panics
+    /// (`.assert`, Debug's default) or counts and lays out as the revision
+    /// says (`.count`, a test that makes it fire).
+    stale_clean_reads: u64 = 0,
+    /// The reads that built a box's whole metrics (`layoutBox`) and those
+    /// that read its sizes alone (`boxSize`; GitHub #585): what a test reads
+    /// to see that a size read builds no metrics.
+    metrics_reads: u64 = 0,
+    size_reads: u64 = 0,
+    check_clean: CleanCheck = if (builtin.mode == .debug) .assert else .off,
+
+    pub const CleanCheck = enum { off, count, assert };
 
     pub fn init(allocator: Allocator) Layout {
         return .{ .allocator = allocator };
@@ -173,6 +232,10 @@ pub const Layout = struct {
     /// laid out yet: its first read lays it all out.
     pub fn invalidate(self: *Layout, document: LayoutNode, node: LayoutNode, reason: platform.InvalidationReason, child: LayoutNode) void {
         const doc = self.documents.get(document.id) orelse return;
+        // Every document's: a child navigable's viewport is its container's
+        // box in this document's layout, which this change may move before
+        // any pass of it (GitHub #585).
+        self.inputsMoved();
         if (doc.reports_overflowed) return;
         if (doc.reports.items.len >= doc.reportLimit()) return self.overflow(doc);
         doc.reports.append(self.allocator, .{ .node = node, .reason = reason, .child = child }) catch self.overflow(doc);
@@ -184,7 +247,19 @@ pub const Layout = struct {
         doc.reports.clearRetainingCapacity();
     }
 
+    /// Every document's layout compares its revision at its next read: an
+    /// input the platform owns moved (its CSS environment, which no report
+    /// of Crane's names: protocol cssEnvironmentRevision), or a report of a
+    /// document that may hold another's container came (`invalidate`).
+    pub fn inputsMoved(self: *Layout) void {
+        for (self.documents.values()) |doc| doc.clean = false;
+    }
+
     pub fn discard(self: *Layout, document: LayoutNode) void {
+        if (self.last_document == document.id) {
+            self.last_document = 0;
+            self.last_layout = null;
+        }
         const entry = self.documents.fetchSwapRemove(document.id) orelse return;
         entry.value.deinit(self.allocator);
         self.allocator.destroy(entry.value);
@@ -196,17 +271,7 @@ pub const Layout = struct {
     pub fn ensure(self: *Layout, document: LayoutNode) ?*DocumentLayout {
         const src = self.source orelse return null;
         if (document.id == 0) return null;
-        const now = source.revision(src, document);
-        const entry = self.documents.getOrPut(self.allocator, document.id) catch return null;
-        if (!entry.found_existing) {
-            const doc = self.allocator.create(DocumentLayout) catch {
-                _ = self.documents.swapRemove(document.id);
-                return null;
-            };
-            doc.* = .init(self.allocator);
-            entry.value_ptr.* = doc;
-        }
-        const doc = entry.value_ptr.*;
+        const doc = self.layoutOf(document) orelse return null;
         // A pass of this document is running and a read it made asked for
         // the document's layout again (protocol 6.9: a pass nests only
         // inside another document's). Its tree is half made: a Debug build
@@ -218,10 +283,82 @@ pub const Layout = struct {
             if (builtin.mode == .debug) std.debug.panic("html_layout: a layout pass of document {d} re-entered while one is running for it", .{document.id});
             return null;
         }
+        // Current, and the inputs no report moves did not move: the kept
+        // layout, with no revision read (GitHub #585). Those inputs are read
+        // first: reading an iframe's viewport reads its container's box,
+        // and a pass of the parent that read makes clears this one's `clean`.
+        if (doc.clean) clean: {
+            const pulled = pulledInputs(src, document) orelse break :clean;
+            if (!doc.clean or pulled != doc.pulled) break :clean;
+            if (self.check_clean != .off and !self.cleanHolds(doc, src, document)) break :clean;
+            self.clean_reads += 1;
+            return doc;
+        }
+        doc.clean = false;
+        const now = source.revision(src, document);
         if (doc.revision) |was| {
-            if (was.tree == now.tree and was.document == now.document and doc.reports.items.len == 0 and !doc.reports_overflowed) return doc;
+            if (was.tree == now.tree and was.document == now.document and doc.reports.items.len == 0 and !doc.reports_overflowed) {
+                self.markClean(doc, src, document);
+                return doc;
+            }
         }
         return self.pass(doc, src, document, now);
+    }
+
+    /// `document`'s layout, made empty if it has none yet; null when it
+    /// cannot be made. The last one found is taken with no lookup.
+    inline fn layoutOf(self: *Layout, document: LayoutNode) ?*DocumentLayout {
+        if (self.last_layout) |doc| if (self.last_document == document.id) return doc;
+        return self.findLayout(document);
+    }
+
+    noinline fn findLayout(self: *Layout, document: LayoutNode) ?*DocumentLayout {
+        const entry = self.documents.getOrPut(self.allocator, document.id) catch return null;
+        if (!entry.found_existing) {
+            const doc = self.allocator.create(DocumentLayout) catch {
+                _ = self.documents.swapRemove(document.id);
+                return null;
+            };
+            doc.* = .init(self.allocator);
+            entry.value_ptr.* = doc;
+        }
+        self.last_document = document.id;
+        self.last_layout = entry.value_ptr.*;
+        return entry.value_ptr.*;
+    }
+
+    /// The source's `pulledInputs` for `document`, or null when it reads
+    /// none (a layout is then never kept clean: each read compares the
+    /// revision).
+    fn pulledInputs(src: platform.LayoutSource, document: LayoutNode) ?u64 {
+        const read = src.pulledInputs orelse return null;
+        return read(src.context, document);
+    }
+
+    /// `doc` is current as of now: its revision is the source's, and no
+    /// report is pending.
+    fn markClean(self: *Layout, doc: *DocumentLayout, src: platform.LayoutSource, document: LayoutNode) void {
+        _ = self;
+        doc.pulled = pulledInputs(src, document) orelse return;
+        doc.clean = true;
+    }
+
+    /// Debug builds: whether a clean layout's revision is the source's - an
+    /// input that moved with no report and no move of `pulledInputs` would
+    /// leave the layout clean but its revision moved. Names the part
+    /// that moved, then panics (`check_clean` .assert) or counts it and
+    /// lets the read lay out as the revision says (.count).
+    noinline fn cleanHolds(self: *Layout, doc: *DocumentLayout, src: platform.LayoutSource, document: LayoutNode) bool {
+        const was = doc.revision orelse return false;
+        const now = source.revision(src, document);
+        if (now.tree == was.tree and now.document == was.document and doc.reports.items.len == 0 and !doc.reports_overflowed) return true;
+        self.stale_clean_reads += 1;
+        if (self.check_clean == .assert) std.debug.panic("html_layout: document {d} read as clean, but its revision moved ({s}) with no report and no move of its pulled inputs", .{
+            document.id,
+            if (now.tree != was.tree) "tree" else if (now.document != was.document) "document" else "reports",
+        });
+        doc.clean = false;
+        return false;
     }
 
     /// `ensure`'s layout pass of `document`, whose input moved since `doc`
@@ -259,6 +396,11 @@ pub const Layout = struct {
                 // the revision it started from is the one it read (a
                 // generation it moved anyway lays the next read out whole).
                 doc.revision = now;
+                // Kept clean only if its reads moved nothing: otherwise the
+                // next read compares the revision and lays out whole, as
+                // before.
+                const after = source.revision(src, document);
+                self.passed(doc, src, document, after.tree == now.tree and after.document == now.document);
                 return doc;
             } else |err| switch (err) {
                 // What the pass met is the whole document's to lay out.
@@ -270,7 +412,32 @@ pub const Layout = struct {
         layOut(doc, self.allocator, src, document) catch return self.failed(doc);
         if (ranOutOfMemory(src, document)) return self.failed(doc);
         doc.revision = laidOutAt(src, document);
+        self.passed(doc, src, document, true);
         return doc;
+    }
+
+    /// A pass of `doc` succeeded: it is current, and every other document's
+    /// layout compares its revision at its next read - a child navigable's
+    /// viewport is its container's box in this layout. Blink's Document::
+    /// UpdateStyleAndLayout (`owner->GetDocument().UpdateStyleAndLayout`),
+    /// Gecko's Document::FlushPendingNotifications (`mParentDocument->
+    /// FlushPendingNotifications`) and WebKit's Document::
+    /// updateLayoutIfDimensionsOutOfDate (the owner's document first) bring
+    /// the parent's layout up to date before a child's read for the same
+    /// reason (at the revisions cited at `DocumentLayout.clean`). Clearing
+    /// every other document's bit is the conservative form: a Browser holds
+    /// few documents, and only those a read lays out.
+    /// `current`: the revision `doc` keeps is the source's as of now - a
+    /// generation the pass's own style reads moved is in it.
+    fn passed(self: *Layout, doc: *DocumentLayout, src: platform.LayoutSource, document: LayoutNode, current: bool) void {
+        for (self.documents.values()) |other| {
+            if (other != doc) other.clean = false;
+        }
+        if (!current or doc.revision == null) {
+            doc.clean = false;
+            return;
+        }
+        self.markClean(doc, src, document);
     }
 
     /// Whether a read of `document`'s open pass ran out of memory (protocol
@@ -297,6 +464,7 @@ pub const Layout = struct {
     fn failed(self: *Layout, doc: *DocumentLayout) *DocumentLayout {
         doc.tree.clear(self.allocator);
         doc.revision = null;
+        doc.clean = false;
         return doc;
     }
 
@@ -347,7 +515,27 @@ pub const Layout = struct {
 
     pub fn layoutBox(self: *Layout, document: LayoutNode, node: LayoutNode) ?platform.BoxMetrics {
         const doc, const index = self.boxOf(document, node) orelse return null;
+        self.metrics_reads += 1;
         return fragments.metrics(&doc.tree, readFrame(doc), index);
+    }
+
+    /// Protocol 6.9 boxSize: `layoutBox`'s sizes alone (fragments.sizes):
+    /// no position walk, no offsetParent, no scroll extent. It still takes
+    /// the frame through `readFrame`, as every read does: its re-clamp of
+    /// the viewport's scroll after a pass (one compare at the origin) is
+    /// what scrollX and scrollY read next, whichever geometry read made the
+    /// pass. Debug builds compare it with `layoutBox`'s answer on every read.
+    pub fn boxSize(self: *Layout, document: LayoutNode, node: LayoutNode) ?platform.BoxSize {
+        const doc, const index = self.boxOf(document, node) orelse return null;
+        self.size_reads += 1;
+        const frame = readFrame(doc);
+        const size = fragments.sizes(&doc.tree, frame, index);
+        if (builtin.mode == .debug) {
+            const full = fragments.metrics(&doc.tree, frame, index);
+            if (full.offset.width != size.offset.width or full.offset.height != size.offset.height or !std.meta.eql(full.client, size.client))
+                std.debug.panic("html_layout: boxSize of node {d} differs from layoutBox's sizes", .{node.id});
+        }
+        return size;
     }
 
     pub fn clientRects(self: *Layout, document: LayoutNode, node: LayoutNode, allocator: Allocator) platform.Error![]platform.Rect {
@@ -458,6 +646,10 @@ pub fn Operations(comptime layoutOf: fn (*BrowserPlatform) *Layout) type {
     return struct {
         pub fn layoutBox(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) ?platform.BoxMetrics {
             return layoutOf(browser).layoutBox(document, node);
+        }
+
+        pub fn boxSize(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) ?platform.BoxSize {
+            return layoutOf(browser).boxSize(document, node);
         }
 
         pub fn clientRects(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, allocator: Allocator) platform.Error![]platform.Rect {

@@ -1367,6 +1367,9 @@ fn applyRequestedWindow(internal: *InternalState) void {
     if (requested.y) |y| internal.screen_y = y;
     if (requested.width) |width| internal.inner_width = width;
     if (requested.height) |height| internal.inner_height = height;
+    // innerWidth and innerHeight are an input of its documents' layouts
+    // (GitHub #585).
+    if (requested.width != null or requested.height != null) internal.browsing_context.layoutInputsMoved();
 }
 
 /// Set the document associated with this Window.
@@ -4326,7 +4329,10 @@ pub fn call_open(this: *runtime.Instance, url: webidl.Opt(runtime.USVString), ta
         // html/browsers/the-window-object/noopener-noreferrer-sizing.window.js).
         if (!is_popup and window_features.geometry.width == null and window_features.geometry.height == null) {
             if (getInternal(this)) |opener_internal| {
-                if (opener_internal.browsing_context.getTop().viewport) |size| created_internal.browsing_context.viewport = size;
+                if (opener_internal.browsing_context.getTop().viewport) |size| {
+                    created_internal.browsing_context.viewport = size;
+                    created_internal.browsing_context.layoutInputsMoved();
+                }
             }
         }
     }

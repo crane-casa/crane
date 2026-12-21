@@ -823,6 +823,7 @@ pub const protocol = struct {
     pub const rsaEncrypt = crypto.rsaEncrypt;
     pub const rsaDecrypt = crypto.rsaDecrypt;
     pub const layoutBox = layout_ops.layoutBox;
+    pub const boxSize = layout_ops.boxSize;
     pub const clientRects = layout_ops.clientRects;
     pub const scrollPosition = layout_ops.scrollPosition;
     pub const setScrollPosition = layout_ops.setScrollPosition;
@@ -843,7 +844,11 @@ pub const protocol = struct {
     /// Test control: change this Browser's value (null makes it undefined).
     /// The reserved tab argument is ignored until recipes step 7.
     pub fn setCssEnvironmentVariable(browser: *platform.BrowserPlatform, tab: platform.TabId, variable: platform.CssEnvironmentVariable, x: u32, y: u32, value: ?f64) error{OutOfMemory}!void {
-        return State.of(browser).extra.environment.set(browser, tab, variable, x, y, value);
+        try State.of(browser).extra.environment.set(browser, tab, variable, x, y, value);
+        // The environment is this platform's input: its layouts compare
+        // their revisions, which read it, at their next read (protocol
+        // cssEnvironmentRevision; GitHub #585).
+        State.of(browser).extra.layout.inputsMoved();
     }
 
     pub const invalidateLayout = layout_ops.invalidateLayout;
@@ -1092,6 +1097,46 @@ pub const protocol = struct {
     /// (kit/html_layout Layout.full_passes; GitHub #547).
     pub fn layoutFullPasses(browser: *platform.BrowserPlatform) u64 {
         return State.of(browser).extra.layout.full_passes;
+    }
+
+    /// Test control: a CSS environment change this platform's layout is NOT
+    /// told of - the writer that forgets, which a Debug read of a layout
+    /// kept clean must catch (Layout.stale_clean_reads; GitHub #585).
+    pub fn setCssEnvironmentVariableUntold(browser: *platform.BrowserPlatform, tab: platform.TabId, variable: platform.CssEnvironmentVariable, x: u32, y: u32, value: ?f64) error{OutOfMemory}!void {
+        try State.of(browser).extra.environment.set(browser, tab, variable, x, y, value);
+    }
+
+    /// Test control: the reads that built a box's whole metrics (layoutBox)
+    /// and those that read its sizes alone (boxSize; GitHub #585).
+    pub fn layoutMetricsReads(browser: *platform.BrowserPlatform) u64 {
+        return State.of(browser).extra.layout.metrics_reads;
+    }
+
+    pub fn layoutSizeReads(browser: *platform.BrowserPlatform) u64 {
+        return State.of(browser).extra.layout.size_reads;
+    }
+
+    /// Test control: the geometry reads this Browser's layout answered from
+    /// a layout it kept current, with no revision read (kit/html_layout
+    /// Layout.clean_reads; GitHub #585).
+    pub fn layoutCleanReads(browser: *platform.BrowserPlatform) u64 {
+        return State.of(browser).extra.layout.clean_reads;
+    }
+
+    /// Test control: the clean reads whose revision had moved with no report
+    /// (Layout.stale_clean_reads), counted while `setLayoutCleanCheck` says
+    /// `.count`.
+    pub fn layoutStaleCleanReads(browser: *platform.BrowserPlatform) u64 {
+        return State.of(browser).extra.layout.stale_clean_reads;
+    }
+
+    /// Test control: how a clean read is checked against the revision
+    /// (Layout.check_clean: Debug builds `.assert`), returning what it was.
+    pub fn setLayoutCleanCheck(browser: *platform.BrowserPlatform, check: html_layout.Layout.CleanCheck) html_layout.Layout.CleanCheck {
+        const layout = &State.of(browser).extra.layout;
+        const was = layout.check_clean;
+        layout.check_clean = check;
+        return was;
     }
 
     /// Test control: the incremental layouts compared with a whole-document

@@ -2201,51 +2201,81 @@ void v8_Isolate_QueueMicrotask(Isolate* isolate, ZigMicrotaskCallback callback, 
 /// whether the promise rejected.
 typedef void (*ZigReactionCallback)(void* data, Global<Value>* value, bool rejected);
 
-// A reaction's holder: the [[data]] both reaction functions share, a JS array
-// the collector frees with them. Slot 0 is the host's record (an External),
-// slot 1 the callback; disarming the reaction clears slot 0. Nothing on the C++
-// heap outlives the call that made it, so nothing here can dangle: a reaction
-// function run after its reaction ended - another realm's promise settling it
-// after this realm's end - finds slot 0 cleared and does nothing.
-static constexpr uint32_t kReactionData = 0;
-static constexpr uint32_t kReactionCallback = 1;
+// A reaction's function (lane str652, GitHub #652): ONE prototype-less
+// function per reaction (v8::Function::New with ConstructorBehavior::kThrow),
+// passed to PerformPromiseThen as both onFulfilled and onRejected. Its
+// [[data]] is its holder, an instance of the isolate's reaction holder
+// template (IsolateData::reaction_holder, made at the isolate's first
+// reaction), whose internal fields carry the host's record, the callback and
+// the promise reacted to; the outcome is that promise's [[PromiseState]] when
+// the job runs - a promise settles once, and only then does a reaction job
+// run. The function is made in the reacting realm, so V8 enters that realm to
+// call it, and the steps run there.
+//
+// Why: two constructible functions per reaction - each v8::Function::New a
+// FunctionTemplateInfo, an SFI, a JSFunction and a prototype object with its
+// map - a holder Array and two Externals were 21,900 instructions a reaction
+// (two-point, Linux, main a643262af), more than Chrome's whole
+// streams.enqueue-read operation. One prototype-less function over a template
+// holder is about 11,000. Blink's ScriptFunction is made the same way
+// (script_function.cc, ConstructorBehavior::kThrow).
+//
+// Not a call-as-function ObjectTemplate instance, though it measured about
+// 5,400: V8 calls a non-function callable through the native context's
+// call-as-function delegate, a native builtin that stack traces show (V8
+// isolate.cc IsNotHidden hides only API functions), so script a step runs
+// saw an extra "at Object.<anonymous> (<anonymous>)" frame that Chrome does
+// not show (tests/v8/str652_native_reaction_test.zig; ruling str652-5).
+//
+// Nothing on the C++ heap outlives the call that made it, so nothing here can
+// dangle: a function run after its reaction ended - another realm's promise
+// settling it after this realm's end - finds kReactionRecordField cleared
+// (v8_Reaction_Disarm) and does nothing.
+static constexpr int kReactionRecordField = 0;
+static constexpr int kReactionCallbackField = 1;
+static constexpr int kReactionPromiseField = 2;
+static constexpr int kReactionFieldCount = 3;
 
-static void zigReactionTrampoline(const FunctionCallbackInfo<Value>& info, bool rejected) {
+extern "C++" {
+static Local<ObjectTemplate> reactionHolderTemplate(Isolate* isolate);
+static void countReaction(Isolate* isolate);
+}
+
+static void zigReactionTrampoline(const FunctionCallbackInfo<Value>& info) {
     Isolate* isolate = info.GetIsolate();
     HandleScope scope(isolate);
-    Local<Context> ctx = isolate->GetCurrentContext();
-    if (!info.DataV2().As<Value>()->IsArray()) return;
-    Local<Array> holder = info.DataV2().As<Value>().As<Array>();
-    Local<Value> data_slot;
-    Local<Value> callback_slot;
-    if (!holder->Get(ctx, kReactionData).ToLocal(&data_slot) || !data_slot->IsExternal()) return;
-    if (!holder->Get(ctx, kReactionCallback).ToLocal(&callback_slot) || !callback_slot->IsExternal()) return;
-    void* data = data_slot.As<External>()->Value(kCraneExternalTag);
-    auto callback = reinterpret_cast<ZigReactionCallback>(callback_slot.As<External>()->Value(kCraneExternalTag));
-    // A promise settles once and `then` registered exactly one reaction, so the
-    // other function sharing this holder never runs; disarm it anyway before
-    // calling out, so nothing can reach the record the callback frees.
-    if (holder->Set(ctx, kReactionData, Undefined(isolate)).IsNothing()) return;
+    Local<Value> data_value = info.DataV2().As<Value>();
+    if (!data_value->IsObject()) return;
+    Local<Object> holder = data_value.As<Object>();
+    if (holder->InternalFieldCount() != kReactionFieldCount) return;
+    void* data = holder->GetAlignedPointerFromInternalField(isolate, kReactionRecordField, kCraneEmbedderDataTag);
+    if (!data) return;
+    auto callback = reinterpret_cast<ZigReactionCallback>(holder->GetAlignedPointerFromInternalField(isolate, kReactionCallbackField, kCraneEmbedderDataTag));
+    Local<Value> promise = holder->GetInternalField(kReactionPromiseField).As<Value>();
+    const bool rejected = promise->IsPromise() && promise.As<Promise>()->State() == Promise::kRejected;
+    // Disarmed before calling out, so nothing can reach the record the
+    // callback frees. A plain field write: no API call that could checkpoint.
+    holder->SetAlignedPointerInInternalField(kReactionRecordField, nullptr, kCraneEmbedderDataTag);
     Local<Value> arg = info.Length() > 0 ? info[0] : Undefined(isolate).As<Value>();
     Global<Value>* value = trackHandle(new Global<Value>(isolate, arg));
     callback(data, value, rejected);
 }
 
-/// WebIDL "react to" a promise: promise.then(onFulfilled, onRejected), where
-/// both call `callback(data, value, rejected)`. Exactly one of them runs,
-/// exactly once - unless the reaction is disarmed first (its holder's
-/// `kReactionData` cleared, `v8_Array_ClearElement`). Returns false - and `callback` never runs -
+/// WebIDL "react to" a promise: PerformPromiseThen(promise, F, F, a new
+/// capability), F the reaction's function, which calls
+/// `callback(data, value, rejected)` once - unless the reaction is disarmed
+/// first (v8_Reaction_Disarm). Returns false - and `callback` never runs -
 /// when the reaction could not be attached (`promise` is not a promise).
 ///
-/// `*holder_out` receives the reaction's holder (see `kReactionData`) as a
-/// new Global the caller owns - the handle to disarm it by. Strong as made:
-/// the caller weakens it (a strong one would keep the realm alive) or
-/// disposes it.
+/// `*holder_out` receives the reaction's holder (F's [[data]]) as a new Global
+/// the caller owns - the handle to disarm it by. Strong as made: the caller
+/// weakens it (a strong one would keep the realm alive) or disposes it.
 ///
 /// The promise `then` derives is marked handled: nothing observes it, and a
 /// throw escaping `callback` must not surface as an unhandled rejection.
-/// Uses Function::New rather than a FunctionTemplate per reaction - templates
-/// are cached per context for the context's lifetime.
+/// v8::Promise::Then always makes it (it calls NewJSPromise; the
+/// PerformPromiseThen builtin's undefined result is not public), and it costs
+/// about 500 instructions.
 bool v8_Promise_React(
     Global<Context>* context,
     Global<Value>* promise,
@@ -2263,35 +2293,26 @@ bool v8_Promise_React(
     Local<Value> value = promise->Get(isolate);
     if (!value->IsPromise()) return false;
 
-    Local<Value> slots[] = {
-        External::New(isolate, data, kCraneExternalTag),
-        External::New(isolate, reinterpret_cast<void*>(callback), kCraneExternalTag),
-    };
-    Local<Array> holder = Array::New(isolate, slots, 2);
-
-    Local<Function> on_fulfilled;
-    Local<Function> on_rejected;
-    if (!Function::New(ctx, [](const FunctionCallbackInfo<Value>& info) {
-            zigReactionTrampoline(info, false);
-        }, holder, 1).ToLocal(&on_fulfilled) ||
-        !Function::New(ctx, [](const FunctionCallbackInfo<Value>& info) {
-            zigReactionTrampoline(info, true);
-        }, holder, 1).ToLocal(&on_rejected)) {
-        return false;
-    }
-
+    Local<Object> holder;
+    if (!reactionHolderTemplate(isolate)->NewInstance(ctx).ToLocal(&holder)) return false;
+    holder->SetAlignedPointerInInternalField(kReactionRecordField, data, kCraneEmbedderDataTag);
+    holder->SetAlignedPointerInInternalField(kReactionCallbackField, reinterpret_cast<void*>(callback), kCraneEmbedderDataTag);
+    holder->SetInternalField(kReactionPromiseField, value);
+    Local<Function> handler;
+    if (!Function::New(ctx, zigReactionTrampoline, holder, 1, ConstructorBehavior::kThrow).ToLocal(&handler)) return false;
     Local<Promise> derived;
-    if (!value.As<Promise>()->Then(ctx, on_fulfilled, on_rejected).ToLocal(&derived)) {
+    if (!value.As<Promise>()->Then(ctx, handler, handler).ToLocal(&derived)) {
         return false;
     }
     derived->MarkAsHandled();
+    countReaction(isolate);
     *holder_out = trackHandle(new Global<Value>(isolate, holder));
     return true;
 }
 
 /// Set `array[index]` to undefined, in the array's own creation context -
-/// how a reaction (`kReactionData`) or an asynchronous iterator's state is
-/// disarmed when its realm ends. `array` BORROWED; an empty handle (the
+/// how an asynchronous iterator's state is disarmed when its realm ends (a
+/// reaction's holder: v8_Reaction_Disarm). `array` BORROWED; an empty handle (the
 /// collector took the array) or a value that is no array is left alone. The
 /// element is an own data element, so no setter - no script - runs.
 void v8_Array_ClearElement(Global<Value>* array, uint32_t index) {
@@ -2310,6 +2331,24 @@ void v8_Array_ClearElement(Global<Value>* array, uint32_t index) {
     if (!object->GetCreationContext(isolate).ToLocal(&ctx)) return;
     Context::Scope context_scope(ctx);
     if (object->Set(ctx, index, Undefined(isolate)).IsNothing()) return;
+}
+
+/// Disarm a reaction (v8_Promise_React): its holder's record field cleared,
+/// so a job that still runs its function - another realm's promise settling
+/// after this reaction's realm ended - does nothing. `holder` BORROWED; an
+/// empty handle (the collector took it) or anything else is left alone. A
+/// plain internal-field write: no script, no microtask checkpoint, no
+/// context.
+void v8_Reaction_Disarm(Global<Value>* holder) {
+    if (!holder || holder->IsEmpty()) return;
+    Isolate* isolate = Isolate::GetCurrent();
+    if (!isolate) return;
+    HandleScope handle_scope(isolate);
+    Local<Value> value = holder->Get(isolate);
+    if (!value->IsObject()) return;
+    Local<Object> holder_object = value.As<Object>();
+    if (holder_object->InternalFieldCount() != kReactionFieldCount) return;
+    holder_object->SetAlignedPointerInInternalField(kReactionRecordField, nullptr, kCraneEmbedderDataTag);
 }
 
 /// Compile an ES module with TryCatch error handling
@@ -4376,6 +4415,13 @@ struct SameObjectKeys {
     Global<Private> to_owner;
 };
 
+/// v8_Object_NewDictionary's limits: the members of a list it takes, a
+/// member name's bytes (its key's one-byte length prefix), and the name
+/// lists an isolate keeps templates for.
+static constexpr size_t kDictionaryTemplateMembers = 8;
+static constexpr size_t kDictionaryTemplateNameBytes = 255;
+static constexpr size_t kDictionaryTemplateCap = 64;
+
 /// IsolateData::same_object_keys' hash: a link looks its attribute's name up
 /// in place, as a string_view, with no std::string made.
 struct SameObjectKeyHash {
@@ -4816,6 +4862,21 @@ struct IsolateData {
         void* last_state = nullptr;
     } observable_array_handler;
 
+    /// GitHub #652: the template of every promise reaction's holder
+    /// (v8_Promise_React), made at the isolate's first reaction and released
+    /// at v8_Isolate_Dispose.
+    Global<ObjectTemplate> reaction_holder;
+    /// The reactions made with one function over a holder of it: the tests'
+    /// engaged count (v8_Debug_ReactionCallables). Isolate's thread only.
+    uint64_t reaction_callables = 0;
+    /// GitHub #652: the dictionary templates (v8_Object_NewDictionary), one
+    /// per name list, keyed by the names length-prefixed; at most
+    /// kDictionaryTemplateCap, released at v8_Isolate_Dispose.
+    std::vector<std::pair<std::string, Global<DictionaryTemplate>>> dictionary_templates;
+    /// The objects made from them: the tests' engaged count
+    /// (v8_Debug_DictionaryTemplateObjects). Isolate's thread only.
+    uint64_t dictionary_template_objects = 0;
+
     /// Take out the entry whose module is `module`, if any.
     SyntheticJsonExport* takeSyntheticExport(Local<Module> module) {
         for (size_t i = 0; i < synthetic_json_exports.size(); i++) {
@@ -4843,6 +4904,25 @@ static void adoptCppHeap(IsolateData* record) {
 /// snapshot creator's).
 static IsolateData* isolateData(Isolate* isolate) {
     return isolate ? static_cast<IsolateData*>(isolate->GetData(kIsolateDataSlot)) : nullptr;
+}
+
+extern "C++" {
+/// `isolate`'s reaction holder template (IsolateData::reaction_holder):
+/// instances with three internal fields (kReactionFieldCount). An isolate
+/// this file did not make (a snapshot creator's) gets a template per call,
+/// which it keeps nowhere.
+static Local<ObjectTemplate> reactionHolderTemplate(Isolate* isolate) {
+    IsolateData* record = isolateData(isolate);
+    if (record && !record->reaction_holder.IsEmpty()) return record->reaction_holder.Get(isolate);
+    Local<ObjectTemplate> templ = ObjectTemplate::New(isolate);
+    templ->SetInternalFieldCount(kReactionFieldCount);
+    if (record) record->reaction_holder.Reset(isolate, templ);
+    return templ;
+}
+
+static void countReaction(Isolate* isolate) {
+    if (IsolateData* record = isolateData(isolate)) record->reaction_callables += 1;
+}
 }
 
 // ----------------------------------------------------------------------------
@@ -5104,6 +5184,127 @@ extern "C" void v8_Debug_FullGCPauses(Isolate* isolate, uint64_t* count, uint64_
 extern "C" uint64_t v8_Debug_MinorGCCount(Isolate* isolate) {
     IsolateData* record = isolateData(isolate);
     return record ? record->gc_pauses.minor_count : 0;
+}
+
+/// The reactions `isolate` made as one function over an instance of its
+/// reaction holder template (v8_Promise_React, lane str652): its tests'
+/// engaged count. 0 for a null
+/// isolate or one this file did not make. On the isolate's thread.
+extern "C" uint64_t v8_Debug_ReactionCallables(Isolate* isolate) {
+    IsolateData* record = isolateData(isolate);
+    return record ? record->reaction_callables : 0;
+}
+
+/// The dictionaries `isolate` made from a cached template
+/// (v8_Object_NewDictionary, lane str652): the tests' engaged count. 0 for a
+/// null isolate or one this file did not make. On the isolate's thread.
+extern "C" uint64_t v8_Debug_DictionaryTemplateObjects(Isolate* isolate) {
+    IsolateData* record = isolateData(isolate);
+    return record ? record->dictionary_template_objects : 0;
+}
+
+// ============================================================================
+// WebIDL dictionaries from a cached DictionaryTemplate (lane str652, GitHub
+// #652)
+// ============================================================================
+//
+// engine.createDictionaryObject made an IDL dictionary's object member by
+// member through the API: a Global for the object, one for each key (a UTF-8
+// string to internalize) and one for each value, and a CreateDataProperty
+// each with its map transition - 9,300 instructions for a ReadableStream
+// read's { done, value } (two-point, Linux, main a643262af), every read() of
+// every stream. A v8::DictionaryTemplate declares the names once and makes
+// the object in one call: OrdinaryObjectCreate(%Object.prototype%) of the
+// context with each present value an own data property, writable, enumerable
+// and configurable, in the declared order, no setter run and no map
+// transition once the context has cached the map (templates.cc
+// DictionaryTemplateInfo::NewInstance) - WebIDL 3.2.17's steps exactly.
+
+/// One member's value (Zig: ffi.DictionaryValue). `kind`: 0 undefined, 1
+/// null, 2 boolean, 3 number, 4 `handle` (BORROWED).
+struct CraneDictionaryValue {
+    uint32_t kind;
+    uint32_t boolean;
+    double number;
+    Global<Value>* handle;
+};
+
+/// One member's name, UTF-8 (Zig: ffi.DictionaryName).
+struct CraneDictionaryName {
+    const char* ptr;
+    size_t len;
+};
+
+/// A name list this path takes: 1 to kDictionaryTemplateMembers names, each
+/// non-empty, none starting with a digit (an array index would be an
+/// element, not a property), all different. Anything else is the caller's
+/// generic path.
+static bool dictionaryTemplateTakes(const CraneDictionaryName* names, size_t count) {
+    if (count == 0 || count > kDictionaryTemplateMembers) return false;
+    for (size_t i = 0; i < count; i++) {
+        if (!names[i].ptr || names[i].len == 0 || names[i].len > kDictionaryTemplateNameBytes) return false;
+        const char first = names[i].ptr[0];
+        if (first >= '0' && first <= '9') return false;
+        for (size_t j = 0; j < i; j++) {
+            if (names[j].len == names[i].len && memcmp(names[j].ptr, names[i].ptr, names[i].len) == 0) return false;
+        }
+    }
+    return true;
+}
+
+/// WebIDL 3.2.17 for a dictionary whose present members are `names` with
+/// `values`, in `context`: a new object as a Global the caller owns, or null
+/// when this path does not take the list (dictionaryTemplateTakes) or the
+/// isolate's cache is full (kDictionaryTemplateCap shapes) - the caller then
+/// takes its generic path. The template for a name list is the isolate's,
+/// made at its first use and kept until v8_Isolate_Dispose; its key is the
+/// names, length-prefixed.
+extern "C" Global<Value>* v8_Object_NewDictionary(Global<Context>* context, const CraneDictionaryName* names, size_t count, const CraneDictionaryValue* values) {
+    if (!context || context->IsEmpty() || !dictionaryTemplateTakes(names, count)) return nullptr;
+    Isolate* isolate = Isolate::GetCurrent();
+    IsolateData* record = isolateData(isolate);
+    if (!record) return nullptr;
+    std::string key;
+    for (size_t i = 0; i < count; i++) {
+        key.push_back(static_cast<char>(names[i].len));
+        key.append(names[i].ptr, names[i].len);
+    }
+    HandleScope handle_scope(isolate);
+    Local<DictionaryTemplate> templ;
+    for (auto& entry : record->dictionary_templates) {
+        if (entry.first == key) {
+            templ = entry.second.Get(isolate);
+            break;
+        }
+    }
+    if (templ.IsEmpty()) {
+        if (record->dictionary_templates.size() >= kDictionaryTemplateCap) return nullptr;
+        std::string_view views[kDictionaryTemplateMembers];
+        for (size_t i = 0; i < count; i++) views[i] = std::string_view(names[i].ptr, names[i].len);
+        templ = DictionaryTemplate::New(isolate, std::span<const std::string_view>(views, count));
+        record->dictionary_templates.emplace_back(std::move(key), Global<DictionaryTemplate>(isolate, templ));
+    }
+    Local<Context> ctx = context->Get(isolate);
+    Context::Scope context_scope(ctx);
+    MaybeLocal<Value> property_values[kDictionaryTemplateMembers];
+    for (size_t i = 0; i < count; i++) {
+        const CraneDictionaryValue& v = values[i];
+        switch (v.kind) {
+            case 0: property_values[i] = Undefined(isolate); break;
+            case 1: property_values[i] = Null(isolate); break;
+            case 2: property_values[i] = Boolean::New(isolate, v.boolean != 0); break;
+            case 3: property_values[i] = Number::New(isolate, v.number); break;
+            case 4:
+                if (!v.handle || v.handle->IsEmpty()) return nullptr;
+                property_values[i] = v.handle->Get(isolate);
+                break;
+            default: return nullptr;
+        }
+    }
+    Local<Object> object = templ->NewInstance(ctx, std::span<MaybeLocal<Value>>(property_values, count));
+    if (object.IsEmpty()) return nullptr;
+    record->dictionary_template_objects += 1;
+    return trackHandle(new Global<Value>(isolate, object));
 }
 
 // ============================================================================
@@ -8797,6 +8998,8 @@ void v8_Isolate_Dispose(Isolate* isolate) {
             record->observable_array_handler.state_key.Reset();
             record->observable_array_handler.last_handler.Reset();
             record->observable_array_handler.last_state = nullptr;
+            record->reaction_holder.Reset();
+            record->dictionary_templates.clear();
         }
 
         // Records that a dispose detached from their Global while V8 still had
