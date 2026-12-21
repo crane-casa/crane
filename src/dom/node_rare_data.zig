@@ -229,6 +229,15 @@ pub const Field = enum(u5) {
     /// weak-pointer control block the listener map lives in
     /// (WeakPtrImplWithEventTargetData, dom/EventTarget.h).
     event_listeners,
+    /// DOM 4.2.1: the kept number of the node's children and the index of
+    /// its cursor (dom.child_index.Index): made when script counts or
+    /// indexes more than a few (Blink's CollectionIndexCache, in the list
+    /// Blink's NodeListsNodeData holds). Written only by dom.child_index.
+    child_index,
+    /// The child that cursor is at: a child of this node, moved or cleared
+    /// before the child is unlinked (NodeBase.unlinkChild), so never one
+    /// that left. Written only by dom.child_index.
+    child_cursor,
 };
 
 /// A node's name brand: borrowed bytes (a literal), or bytes the node owns.
@@ -242,7 +251,8 @@ pub fn Value(comptime field: Field) type {
     return switch (field) {
         .class_list, .style, .named_node_map, .shadow_root, .element_internals => *runtime.Instance,
         .dataset, .children, .part, .attribute_style_map, .inline_style, .svg_class_name, .child_nodes => *runtime.Instance,
-        .style_generation, .named_node_map_generation, .shadow_root_generation => u64,
+        .style_generation, .named_node_map_generation, .shadow_root_generation, .child_index => u64,
+        .child_cursor => *NodeBase,
         .attr_nodes => *element_data.AttrNodeList,
         .custom_element_definition => *custom_elements.Definition,
         .custom_element_registry => *custom_elements.RegistryAssociation,
@@ -777,7 +787,7 @@ fn keptClear(holder: *Holder, comptime kept: Kept) void {
 /// block (`releaseElementFields`) for its NodeBase's (`destroy`).
 fn isNodeField(comptime field: Field) bool {
     return switch (field) {
-        .registered_observers, .node_name, .child_nodes, .event_listeners => true,
+        .registered_observers, .node_name, .child_nodes, .event_listeners, .child_index, .child_cursor => true,
         else => false,
     };
 }

@@ -612,7 +612,7 @@ test "parent-write: an assignment to .parent_node outside NodeBase's setter" {
         \\    child.next_sibling = null;
         \\    other.base.parent_node = null;
         \\}
-    , &.{ "2:parent-write", "4:parent-write" });
+    , &.{ "2:parent-write", "3:link-write", "4:parent-write" });
 }
 
 test "child-word: the first-child word is named in NodeBase's file only" {
@@ -630,6 +630,41 @@ test "child-word: the first-child word is named in NodeBase's file only" {
     try expectFindings("src/dom/mutation.zig", source, &.{"5:child-word"});
     try expectFindings("src/webidl/impls/Node.zig", source, &.{"5:child-word"});
     try expectFindings("src/dom/node_base.zig", source, &.{});
+}
+
+test "link-write: a node's links are written by linkChildBefore and unlinkChild alone" {
+    const source =
+        \\const NodeBase = struct {
+        \\    next_sibling: ?*NodeBase = null,
+        \\    pub fn linkChildBefore(self: *NodeBase, child: *NodeBase, before: ?*NodeBase) void {
+        \\        child.next_sibling = before;
+        \\        child.previous_or_last = before;
+        \\        self.child_or_leaf.first_child = child;
+        \\    }
+        \\    pub fn unlinkChild(_: *NodeBase, child: *NodeBase) void {
+        \\        child.next_sibling = null;
+        \\    }
+        \\    pub fn third(self: *NodeBase, child: *NodeBase) *?*NodeBase {
+        \\        const bare: NodeBase = .{ .next_sibling = null };
+        \\        if (self.next_sibling == bare.next_sibling) child.next_sibling = null;
+        \\        child.previous_or_last = null;
+        \\        self.child_or_leaf.first_child = child;
+        \\        return &child.next_sibling;
+        \\    }
+        \\};
+    ;
+    try expectFindings("src/dom/node_base.zig", source, &.{ "13:link-write", "14:link-write", "15:link-write", "16:link-write" });
+    // Anywhere else no function is a writer, whatever its name.
+    const elsewhere =
+        \\fn linkChildBefore(child: *NodeBase, state: anytype) void {
+        \\    child.next_sibling = null;
+        \\    state.structure.first_child = true;
+        \\}
+    ;
+    try expectFindings("src/dom/mutation.zig", elsewhere, &.{"2:link-write"});
+    // The parser's and the layout kit's trees have links of their own.
+    try expectFindings("src/html/parser/tree_builder.zig", elsewhere, &.{});
+    try expectFindings("src/platform/kit/html_layout/box_tree.zig", elsewhere, &.{});
 }
 
 test "parent-write: struct initialisers, reads and comparisons are not writes" {
