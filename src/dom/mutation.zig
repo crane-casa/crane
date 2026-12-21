@@ -1022,13 +1022,16 @@ fn insertWithBuffer(
     // children out (it was once a slice into a child list step 4.1 shrank:
     // `el.append("A","B","C","D","E")` read freed memory). The copy goes to
     // `nodes_buf` (insert's) or, past 256, to the heap.
+    // The parent's Browser's allocator, looked up once (each lookup walks owner -> Browser scope ->
+    // heap; this algorithm asked four times; lane ins653).
+    const allocator = parent.allocator();
     var nodes_heap: ?[]*NodeBase = null;
-    defer if (nodes_heap) |heap| parent.allocator().free(heap);
+    defer if (nodes_heap) |heap| allocator.free(heap);
     var nodes: []*NodeBase = undefined;
     var nodes_count: usize = 0;
 
     if (isDocumentFragment(node)) {
-        nodes = copyChildren(parent.allocator(), node, nodes_buf) catch return error.OutOfMemory;
+        nodes = copyChildren(allocator, node, nodes_buf) catch return error.OutOfMemory;
         nodes_count = nodes.len;
         if (nodes_count > nodes_buf.len) nodes_heap = nodes;
     } else {
@@ -1075,7 +1078,7 @@ fn insertWithBuffer(
         // Step 4.2: Queue a tree mutation record for node
         // addedNodes is empty, removedNodes is the children that were removed
         queueTreeMutationRecord(
-            parent.allocator(),
+            allocator,
             node,
             &[_]*NodeBase{},
             nodes[0..nodes_count],
@@ -1155,7 +1158,7 @@ fn insertWithBuffer(
         // signal a slot change for an empty slot parent in a shadow tree,
         // and assign slottables for node's tree when it is a shadow tree
         // that node brings a slot into.
-        insertionSlotSteps(parent.allocator(), n, @ptrCast(parent));
+        insertionSlotSteps(allocator, n, @ptrCast(parent));
 
         // CDP's DOM agents (dom.inspector_probes; one load while none is
         // enabled): Blink's probe::DidInsertDOMNode, after the link and the
@@ -1174,7 +1177,7 @@ fn insertWithBuffer(
         // the fast fragment parser's detached build (appendParserBuilt), whose nodes' steps
         // do nothing until the fragment is inserted in its target.
         if (steps == .all and (hasInsertionStepsCallbacks() or (parent_is_connected and hasCustomElementDefinitions(parent)))) {
-            runInsertionStepsForSubtree(parent.allocator(), n);
+            runInsertionStepsForSubtree(allocator, n);
         }
 
         // TODO: Step 10-12 - Post-connection steps
@@ -1184,7 +1187,7 @@ fn insertWithBuffer(
     // Step 8: If suppress observers flag is unset, queue a tree mutation record
     if (!suppress_observers) {
         queueTreeMutationRecord(
-            parent.allocator(),
+            allocator,
             parent,
             nodes[0..nodes_count],
             &[_]*NodeBase{},
@@ -1207,7 +1210,7 @@ fn insertWithBuffer(
     //
     // OPTIMIZATION: Skip expensive descendant traversal if no callbacks registered.
     if (hasPostConnectionStepsCallbacks()) {
-        try runPostConnectionStepsForTrees(parent.allocator(), nodes);
+        try runPostConnectionStepsForTrees(allocator, nodes);
     }
 
     if (refcount.treeChecksOn()) {
@@ -1863,6 +1866,9 @@ fn removeHeldMoving(
     // the removal and before any frame in it is disconnected).
     if (inspector_probes.active()) inspector_probes.willRemoveDOMNode(node);
 
+    // The parent's Browser's allocator, looked up once (lane ins653).
+    const allocator = parent.allocator();
+
     // Step 3: Run the live range pre-remove steps
     runLiveRangePreRemoveSteps(node);
 
@@ -1910,7 +1916,7 @@ fn removeHeldMoving(
     // Steps 8-10: re-assign node's assigned slot, signal a slot change for
     // an empty slot parent in a shadow tree, and re-assign both trees when
     // node takes a slot out of a shadow tree.
-    removingSlotSteps(parent.allocator(), @ptrCast(node), @ptrCast(parent));
+    removingSlotSteps(allocator, @ptrCast(node), @ptrCast(parent));
 
     // Steps 11-14 enqueue each disconnectedCallback BEFORE the removing
     // steps of the same node, so a reaction its removing steps enqueue
@@ -1935,7 +1941,7 @@ fn removeHeldMoving(
 
     // Step 14: For each shadow-including descendant of node, in
     // shadow-including tree order.
-    runRemovingStepsForSubtree(parent.allocator(), @ptrCast(node), parent, parent_connected, resets_form_controls);
+    runRemovingStepsForSubtree(allocator, @ptrCast(node), parent, parent_connected, resets_form_controls);
 
     // Step 15: transient registered observers on node, for every observer
     // of an inclusive ancestor of parent that observes its subtree.
@@ -1947,7 +1953,7 @@ fn removeHeldMoving(
         removed_nodes_buf[0] = node;
         // TODO: Phase 6 (whatwg-9wkz8) - MutationObserver integration
         queueTreeMutationRecord(
-            parent.allocator(),
+            allocator,
             parent,
             &[_]*NodeBase{},
             removed_nodes_buf[0..1],
@@ -2360,12 +2366,21 @@ fn hostsTemplateContents(node: *const NodeBase) bool {
 /// `node`'s node document, which the live-range and NodeIterator steps key
 /// their lists on, read through the Node interface. A document is its own node
 /// document.
+///
+/// Read from the node's own document word (NodeBase.documentInstance, one load), with its net
+/// (documentIsLive) - what Node.get_ownerDocument answers, without the generated interface's
+/// call and Node's state lookup around it, which every removal paid two or three times for its
+/// live range and NodeIterator pre-remove steps (~690 instructions on dom.insert-remove; lane
+/// ins653).
 fn nodeDocument(node: anytype) ?*runtime.Instance {
     const base: *NodeBase = @ptrCast(@constCast(node));
-    const instance_opaque = instance_bridge.getInstance(base) orelse return null;
-    const instance: *runtime.Instance = @ptrCast(@alignCast(instance_opaque));
+    const instance = base.registeredInstance() orelse return null;
     if (base.node_type == DOCUMENT_NODE) return instance;
-    return interfaces.Node.get_ownerDocument(instance) catch null;
+    const document = base.documentInstance() orelse return null;
+    // A document freed under a node that names it reads as none, as ownerDocument's
+    // InvalidStateError did through `catch null`.
+    if (!base.documentIsLive()) return null;
+    return document;
 }
 
 /// Hold the teardowns of `document`'s agent for a walk of its live ranges
