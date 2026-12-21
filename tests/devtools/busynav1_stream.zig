@@ -135,6 +135,49 @@ pub fn untilWork(allocator: std.mem.Allocator, host: *BrowserHost, tab: Browser.
     }
 }
 
+/// Wait until `expression`, evaluated in tab `tab`, answers with JSON that
+/// contains `want` (a page that has loaded: its path and readyState). Each
+/// read is a host call, and the wait between reads watches the Browser's
+/// thread as `untilWork` does (BrowserHost.TestWorkWatch, GH #682): it goes
+/// on while the thread works or the answer changes - a starved host makes
+/// it longer, never failing - and fails as stopped once, over the last
+/// `watch_give_up.quiet_ms`, the answer stayed the same while the thread
+/// used at most 1% CPU and was runnable in at most 1 look in 10
+/// (error.PageStoppedWorking), or at `watch_give_up.limit_ms` in all
+/// (error.PageTooSlow), naming what it waited for and what it last read.
+pub fn untilShows(allocator: std.mem.Allocator, host: *BrowserHost, tab: Browser.TabId, expression: []const u8, want: []const u8, watch_give_up: BrowserHost.TestGiveUp) !void {
+    var watch: BrowserHost.TestWorkWatch = .start(host, watch_give_up);
+    var last: ?[]u8 = null;
+    defer if (last) |l| allocator.free(l);
+    while (true) {
+        const r = try host.evaluate(allocator, tab, expression, .{}, give_up.hostCall(guard_ms));
+        defer r.deinit(allocator);
+        if (std.mem.indexOf(u8, r.json, want) != null) return;
+        const changed = if (last) |l| !std.mem.eql(u8, l, r.json) else true;
+        if (changed) {
+            if (last) |l| allocator.free(l);
+            last = try allocator.dupe(u8, r.json);
+        }
+        watch.skip();
+        sleepMs(probe_gap_ms);
+        switch (watch.look(changed)) {
+            .working, .quiet => {},
+            .stopped => {
+                var line: [160]u8 = undefined;
+                appendNote(std.fmt.bufPrint(&line, "shows-wait note: outcome=stopped waited_ms={d} window_ms={d}\n", .{ watch.waitedMs(), watch.windowMs() }) catch "");
+                std.debug.print("gave up after {d} ms waiting for the tab to show {s} (it shows {s}): over the last {d} ms the Browser's thread used at most 1% CPU and was runnable in at most 1 look in 10 (it stopped)\n", .{ watch.waitedMs(), want, r.json, watch.windowMs() });
+                return error.PageStoppedWorking;
+            },
+            .limit => {
+                var line: [160]u8 = undefined;
+                appendNote(std.fmt.bufPrint(&line, "shows-wait note: outcome=limit waited_ms={d} longest_quiet_ms={d}\n", .{ watch.waitedMs(), watch.longestQuietMs() }) catch "");
+                std.debug.print("gave up after {d} ms, the whole limit, waiting for the tab to show {s} (it shows {s}): the Browser's thread worked all along\n", .{ watch.waitedMs(), want, r.json });
+                return error.PageTooSlow;
+            },
+        }
+    }
+}
+
 /// The messages of a DevTools client, in the order they came: the order the
 /// Browser's thread sent them in (one link per client).
 pub const Stream = struct {
@@ -289,16 +332,6 @@ pub const Stream = struct {
         self.dropInHand();
     }
 };
-
-/// Page, Runtime and Network on `session`: the page's console, the
-/// navigation's events and its document's response, in one stream.
-pub fn observe(client: *cdp.Client, session: []const u8) !void {
-    for ([_][]const u8{ "Page.enable", "Runtime.enable", "Network.enable" }) |method| {
-        const r = try client.call(method, "{}", session);
-        defer r.deinit();
-        if (cdp.at(r.value, "result") == null) return error.EnableFailed;
-    }
-}
 
 /// The chain of a busy page's task that has just started (its console log),
 /// or null for any other message.

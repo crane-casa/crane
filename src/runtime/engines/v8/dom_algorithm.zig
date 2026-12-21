@@ -51,10 +51,17 @@ pub const Frame = struct {
 /// A DOM algorithm begins - a binding call: the agent's queue, its depth
 /// raised, and the call's roots begun (`keepForCall`).
 pub inline fn enter(isolate: *v8.Isolate) Frame {
+    return enterWith(isolate_templates.getTemplateStorage(isolate));
+}
+
+/// `enter` with the isolate's adapter storage already read - the binding's
+/// lean member path reads it in the same adapter call as its receiver (lane
+/// lean1, GitHub #621; binding_plumbing.leanNodeReceiver): the same steps.
+pub inline fn enterWith(found: ?*isolate_templates.IsolateTemplates) Frame {
     // A binding call begins: an exception text an earlier call recorded is
     // not this call's (runtime.exception_text).
     runtime.exception_text.beginBindingCall();
-    const storage = isolate_templates.getTemplateStorage(isolate) orelse return .{ .queue = null, .storage = null, .roots_mark = 0 };
+    const storage = found orelse return .{ .queue = null, .storage = null, .roots_mark = 0 };
     const roots_mark = storage.call_roots.enter();
     const queue = storage.deferred_teardown orelse return .{ .queue = null, .storage = storage, .roots_mark = roots_mark };
     queue.enterAlgorithm();

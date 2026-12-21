@@ -282,11 +282,12 @@ test "a transition a cold read starts inside innerText's walk is read by the wal
 
 test "every kind the ordinary element's fast path leaves to the whole chain answers as before" {
     // [ruling itext669-3]: an element with a table role, a select, option
-    // or optgroup, a br, a paragraph, details, a replaced element, a hidden
-    // or display: contents box, an element inside a select, a float, an
-    // absolutely positioned box, SVG text and audio take the whole chain
-    // (Debug builds also check, at each ordinary element, that the fast
-    // path decides what the chain would). The expected text is main
+    // or optgroup, a br, a paragraph, details, a hidden or display: contents
+    // box, an element inside a select, SVG text and audio without controls
+    // take the whole chain; a replaced element, a float and an absolutely
+    // positioned box take the ordinary path (Debug builds check, at each
+    // element the ordinary path decides, that the chain would decide the
+    // same). The expected text is main
     // eda79415a's answer for this page, read with its release crane.
     var p = try Page.open("<!doctype html><meta charset=\"utf-8\"><body><div id=t>a <span style=\"display:inline-block\"> b </span> <p>c</p>d<br>e <img alt=i> <input value=x> f" ++
         "<select><optgroup label=g><option>o1</option><optgroup><option>o2</option></optgroup></optgroup><option>o3</option><div>w<span>x</span></div></select>" ++
