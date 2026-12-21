@@ -371,13 +371,13 @@ fn runPostConnectionStepsForTrees(allocator: std.mem.Allocator, roots: []const *
 /// (lane crash1 batch 3); its next node is read before a node's steps run,
 /// as the recursion read a node's children after them - a fallback for when
 /// no list can be allocated, whose steps run no script.
-fn runRemovingStepsForDescendants(node: anytype, old_parent: anytype, parent_connected: bool, resets_form_controls: bool) void {
+fn runRemovingStepsForDescendants(node: anytype, old_parent: anytype, parent_connected: bool) void {
     var walk = tree_helpers.ShadowIncludingWalk.init(@ptrCast(node));
     _ = walk.next(); // `node` itself: its own steps ran
     while (walk.next()) |descendant| {
         // Remove steps 14.1-14.2: the callback, then the removing steps.
         if (parent_connected) enqueueCustomElementCallback(descendant, .disconnected, .none);
-        if (resets_form_controls) resetRemovedFormControl(descendant);
+        resetRemovedFormControl(descendant);
         runRemovingSteps(descendant, old_parent);
     }
 }
@@ -435,11 +435,10 @@ fn runRemovingStepsForSubtree(
     node: *NodeBase,
     old_parent: *NodeBase,
     parent_connected: bool,
-    resets_form_controls: bool,
 ) void {
     @setRuntimeSafety(false);
     var inline_nodes: [tree_helpers.snapshot_inline_capacity]*NodeBase = undefined;
-    runRemovingStepsForSnapshot(allocator, node, old_parent, parent_connected, resets_form_controls, &inline_nodes);
+    runRemovingStepsForSnapshot(allocator, node, old_parent, parent_connected, &inline_nodes);
 }
 
 fn runRemovingStepsForSnapshot(
@@ -447,13 +446,12 @@ fn runRemovingStepsForSnapshot(
     node: *NodeBase,
     old_parent: *NodeBase,
     parent_connected: bool,
-    resets_form_controls: bool,
     inline_nodes: *[tree_helpers.snapshot_inline_capacity]*NodeBase,
 ) void {
     var descendants = tree_helpers.DescendantSnapshot.take(allocator, inline_nodes, node, .exclusive) catch {
         // The node is already detached: allocation failure must not skip
         // shadow descendant cleanup or repeat the root's removing steps.
-        runRemovingStepsForDescendants(node, old_parent, parent_connected, resets_form_controls);
+        runRemovingStepsForDescendants(node, old_parent, parent_connected);
         return;
     };
     defer descendants.deinit(allocator);
@@ -461,7 +459,7 @@ fn runRemovingStepsForSnapshot(
         // Step 14.1: disconnectedCallback for a custom descendant.
         if (parent_connected) enqueueCustomElementCallback(descendant, .disconnected, .none);
         // Step 14.2: its removing steps, with false and parent.
-        if (resets_form_controls) resetRemovedFormControl(descendant);
+        resetRemovedFormControl(descendant);
         runRemovingSteps(descendant, old_parent);
     }
 }
@@ -476,7 +474,8 @@ fn runRemovingStepsForSnapshot(
 /// parser associations, past names, the elements whose form attribute named
 /// an ID in the subtree - stays in `formSubtreeMoved`.
 fn resetRemovedFormControl(node: *NodeBase) void {
-    if (node.node_type != ELEMENT_NODE) return;
+    // A form-associated custom element is a custom one (custom_elements.isFormAssociated).
+    if (node.node_type != ELEMENT_NODE or node.element.customElementState() != .custom) return;
     const object = instance_bridge.getInstance(node) orelse return;
     custom_elements.refreshForm(@ptrCast(@alignCast(object)));
 }
@@ -2026,21 +2025,19 @@ fn removeHeldMoving(
     // any removing step runs.
     const parent_connected = parent.is_connected or parent.node_type == DOCUMENT_NODE;
 
-    // Whether a form-associated custom element can be in the subtree: its
-    // form owner reset, part of its HTML element removing steps, then runs
-    // per node after its disconnectedCallback (`resetRemovedFormControl`).
-    const resets_form_controls = hasCustomElementDefinitions(parent);
-
     // Step 12: a custom node gets disconnectedCallback when isParentConnected.
     if (parent_connected) enqueueCustomElementCallback(node, .disconnected, .none);
 
-    // Step 13: Run the removing steps with node, true, and parent.
-    if (resets_form_controls) resetRemovedFormControl(node);
+    // Step 13: Run the removing steps with node, true, and parent. A
+    // form-associated custom element's form owner reset, part of its HTML
+    // element removing steps, comes after its disconnectedCallback
+    // (`resetRemovedFormControl`), here and for each descendant.
+    resetRemovedFormControl(node);
     runRemovingSteps(node, parent);
 
     // Step 14: For each shadow-including descendant of node, in
     // shadow-including tree order.
-    runRemovingStepsForSubtree(allocator, @ptrCast(node), parent, parent_connected, resets_form_controls);
+    runRemovingStepsForSubtree(allocator, @ptrCast(node), parent, parent_connected);
 
     // Step 15: transient registered observers on node, for every observer
     // of an inclusive ancestor of parent that observes its subtree.
@@ -3029,6 +3026,19 @@ fn formSubtreeMoved(node: *NodeBase, old_parent: ?*NodeBase, new_parent: ?*NodeB
 
 fn runCustomElementInsertionSteps(node: *NodeBase) void {
     if (!node.is_connected) return;
+    switch (node.node_type) {
+        // The element's own flags answer for nearly every element (lane ins653 D8): one in the
+        // "uncustomized" state was made with neither a valid custom element name nor an is value
+        // (DOM "create an element" step 6), so no registry has a definition for it to be upgraded
+        // to, and one whose registry is its node document's, or none, has no scoped registry to
+        // remember the document. Blink (Element::InsertedInto), Gecko
+        // (Element::BindToTree) and WebKit (Element::insertedIntoAncestor) test the element's
+        // own custom element state here too.
+        ELEMENT_NODE => if (node.element.registry_place != .rare and node.element.customElementState() == .uncustomized) return,
+        // A shadow root, below.
+        DOCUMENT_FRAGMENT_NODE => {},
+        else => return,
+    }
     const object = instance_bridge.getInstance(node) orelse return;
     const instance: *runtime.Instance = @ptrCast(@alignCast(object));
     const registry = if (node.node_type == ELEMENT_NODE)
@@ -3067,7 +3077,8 @@ fn runCustomElementInsertionSteps(node: *NodeBase) void {
 }
 
 fn enqueueCustomElementCallback(node: anytype, kind: custom_elements.CallbackType, args: custom_elements.CallbackArgs) void {
-    if (node.node_type != ELEMENT_NODE) return;
+    // "If element is custom" (DOM; HTML "enqueue a custom element callback reaction"): its own flags.
+    if (node.node_type != ELEMENT_NODE or node.element.customElementState() != .custom) return;
     const object = instance_bridge.getInstance(@ptrCast(node)) orelse return;
     custom_elements.enqueueCallback(@ptrCast(@alignCast(object)), kind, args);
 }
