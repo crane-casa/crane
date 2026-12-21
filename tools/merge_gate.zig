@@ -11236,7 +11236,7 @@ test "mg733: an `evidence-stands` line ends in its kinds column; a line without 
     try testing.expect(mem.indexOf(u8, bad.items[5], "rulings.txt:8: evidence-stands wants") != null);
     try testing.expect(mem.indexOf(u8, bad.items[5], "native and cost-instructions may end in :linux or :macos") != null);
     try testing.expect(mem.indexOf(u8, bad.items[6], "rulings.txt:9: evidence-stands wants") != null);
-    try testing.expectEqualStrings("smoke, native:linux, cost-instructions:macos", try kindsText(ar, EvidenceStands.parse(r[1].key).?.kinds));
+    try testing.expectEqualStrings("native:linux, smoke, cost-instructions:macos", try kindsText(ar, EvidenceStands.parse(r[1].key).?.kinds));
     try testing.expectEqualStrings("native", try kindsText(ar, EvidenceStands.parse(r[2].key).?.kinds));
 }
 
@@ -11251,7 +11251,7 @@ test "mg733: a ruling limited to the Linux gate lets it stand and not the macOS 
     const opts: Options = .{ .lane = "lane1", .tip = sha_b, .evidence = ".", .held = "" };
     const head = "lane1-2\tevidence-stands\tsrc/dom/a.zig\t" ++ sha_a[0..10] ++ "\ta hunk only the macOS build reads";
     const linux = try check(ar, g.git(), opts, try evidenceFor(ar, sha_a, &.{.{ .path = "rulings.txt", .text = rulings_text ++ head ++ "\tab,native:linux\n" }}), held, .{ .hot = "src/dom/**\twhy\n" });
-    for ([_][]const u8{ "zig build test", "test-browser", "test-verify (plain)" }) |k| {
+    for ([_][]const u8{ "zig build test", "zig build test-browser", "test-verify (plain)" }) |k| {
         try testing.expect(reportHas(&linux, try std.fmt.allocPrint(ar, "OK {s} on linux", .{k}), "stands by [ruling lane1-2] for ab, native:linux"));
         try testing.expect(reportHas(&linux, try std.fmt.allocPrint(ar, "MISSING {s} on macos", .{k}), "for ab, native:linux only, not for native:macos"));
     }
