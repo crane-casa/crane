@@ -38,7 +38,42 @@ const linux = std.os.linux;
 /// Whether this host's runner counts through these counters at all.
 pub const supported = builtin.os.tag == .linux;
 
-pub const Kind = enum { instructions, cycles };
+/// What a counter counts (#692: six hardware counters, none multiplexed, and
+/// the OS's waiting counters beside them):
+/// - instructions, cycles: the whole launch's, and the main thread's apart;
+/// - branch_misses, l1d_misses: mispredicted branches and level-1 data cache
+///   read misses (`perf stat`'s branch-misses and L1-dcache-load-misses) -
+///   what a change that runs fewer, slower instructions costs;
+/// - task_clock: the time the launch's threads were on a CPU (ns), a
+///   software clock (no hardware counter; exact where CPU time moves in
+///   10 ms ticks);
+/// - context_switches: how often its threads left a CPU, waiting or
+///   preempted - a kernel-side event, so counted only where the host lets
+///   this user count the kernel (kernel.perf_event_paranoid 1 or less); at 2
+///   the runner reads each thread's /proc counts instead (proc.zig).
+pub const Kind = enum {
+    instructions,
+    cycles,
+    branch_misses,
+    l1d_misses,
+    task_clock,
+    context_switches,
+
+    /// A hardware counter: one of the PMU's registers, which the kernel
+    /// multiplexes when more are asked for than it has.
+    pub fn hardware(k: Kind) bool {
+        return switch (k) {
+            .instructions, .cycles, .branch_misses, .l1d_misses => true,
+            .task_clock, .context_switches => false,
+        };
+    }
+};
+
+/// PERF_TYPE_HW_CACHE's config: the cache, the operation and the result, a
+/// byte each (<linux/perf_event.h>).
+pub fn cacheConfig(cache: linux.PERF.COUNT.HW.CACHE, op: linux.PERF.COUNT.HW.CACHE.OP, result: linux.PERF.COUNT.HW.CACHE.RESULT) u64 {
+    return @as(u64, @backingInt(cache)) | (@as(u64, @backingInt(op)) << 8) | (@as(u64, @backingInt(result)) << 16);
+}
 
 /// read_format: the count, then the time the counter was enabled and the
 /// time it was on the PMU (<linux/perf_event.h> PERF_FORMAT_TOTAL_TIME_*):
@@ -46,21 +81,52 @@ pub const Kind = enum { instructions, cycles };
 const format_total_time_enabled: u64 = 1 << 0;
 const format_total_time_running: u64 = 1 << 1;
 
-/// The attributes of one counter: a hardware event, user space only, on any
-/// CPU, enabled from the moment it is opened; `inherit` copies it into every
+/// The attributes of one counter: a hardware or software event (`Kind`),
+/// user space only but for a context switch, on any CPU, enabled from the
+/// moment it is opened; `inherit` copies it into every
 /// thread and process the counted thread creates from then on.
 pub fn attrFor(kind: Kind, inherit: bool) linux.perf_event_attr {
     var attr: linux.perf_event_attr = .{};
-    attr.type = .HARDWARE;
-    attr.config = @backingInt(switch (kind) {
-        .instructions => linux.PERF.COUNT.HW.INSTRUCTIONS,
-        .cycles => linux.PERF.COUNT.HW.CPU_CYCLES,
-    });
+    switch (kind) {
+        .instructions, .cycles, .branch_misses => {
+            attr.type = .HARDWARE;
+            attr.config = @backingInt(switch (kind) {
+                .instructions => linux.PERF.COUNT.HW.INSTRUCTIONS,
+                .cycles => linux.PERF.COUNT.HW.CPU_CYCLES,
+                .branch_misses => linux.PERF.COUNT.HW.BRANCH_MISSES,
+                else => unreachable,
+            });
+        },
+        .l1d_misses => {
+            attr.type = .HW_CACHE;
+            attr.config = cacheConfig(.L1D, .READ, .MISS);
+        },
+        .task_clock, .context_switches => {
+            attr.type = .SOFTWARE;
+            attr.config = @backingInt(switch (kind) {
+                .task_clock => linux.PERF.COUNT.SW.TASK_CLOCK,
+                .context_switches => linux.PERF.COUNT.SW.CONTEXT_SWITCHES,
+                else => unreachable,
+            });
+        },
+    }
     attr.read_format = format_total_time_enabled | format_total_time_running;
     attr.flags.disabled = false;
     attr.flags.inherit = inherit;
-    attr.flags.exclude_kernel = true;
+    // User space only, what kernel.perf_event_paranoid = 2 allows - except a
+    // context switch, which the kernel records in its own mode: excluding
+    // the kernel would count none (`perf stat -e cs:u` reads 0), so it asks
+    // for the kernel and is refused where the host does not allow that.
+    attr.flags.exclude_kernel = kind != .context_switches;
     attr.flags.exclude_hv = true;
+    // Instructions and cycles - the instruction gate's figure and the speed
+    // tripwire's - are pinned to the PMU: the kernel never multiplexes them.
+    // The branch and cache misses take the registers left; where a host
+    // keeps one for itself (the NMI watchdog's), they share it and their
+    // counts are scaled estimates (`Value.estimate`), the record's
+    // `pmu_running_share` under 1 says so, and the gate's figures stay
+    // exact.
+    attr.flags.pinned = kind == .instructions or kind == .cycles;
     return attr;
 }
 
@@ -128,12 +194,44 @@ pub const Counter = struct {
     }
 };
 
+/// The names of the thread an engine runs its page on: Crane's Browser
+/// thread (src/browser/BrowserHost.zig, `spawnThread(.{ .name =
+/// "crane-browser" })`). The crane binary's first thread only starts that
+/// thread and waits: a perf record of one timers.html launch put 3,313
+/// samples on crane-browser and 2 on the first thread (lane mc688,
+/// [ruling perfm692-4]), so the first thread's count read an idle thread.
+/// An engine with none of these names (a browser) keeps its first thread's.
+pub const page_thread_names = [_][]const u8{"crane-browser"};
+
 /// One launch's counters: opened by `spawn`, read at each mark, closed by
-/// `finish` after the launch's processes ended.
+/// `finish` after the launch's processes ended. The inherited ones count
+/// every process and thread of the engine; `main_*` the thread that runs
+/// the page alone - the first thread at the spawn, moved to the page's
+/// thread at the first reading where it is found by name
+/// (`page_thread_names`; the first reading is the page's first mark, before
+/// any workload begins, so no delta spans the move).
+/// Six hardware counters in all (four inherited, two on the main thread),
+/// which the main thread carries at once: as many as the servers' cores
+/// have registers (AMD Zen 5: six), so none is multiplexed where the host
+/// keeps no register for itself (kernel.nmi_watchdog = 0). Where it keeps
+/// one, the pinned instructions and cycles still count throughout and the
+/// misses share the rest - each reading's running time over its enabled
+/// time says which (`LaunchCounts.hw_running_ns`).
 pub const Launch = struct {
     instructions: ?Counter = null,
     cycles: ?Counter = null,
+    branch_misses: ?Counter = null,
+    l1d_misses: ?Counter = null,
+    task_clock: ?Counter = null,
+    context_switches: ?Counter = null,
     main_instructions: ?Counter = null,
+    main_cycles: ?Counter = null,
+    /// Whether the main counters were moved to the page's thread: pending
+    /// until the first reading.
+    page_thread: enum { pending, found, first_thread } = .pending,
+    /// The engine's process (its tid is its main thread's): where the
+    /// context switches are read from /proc when the kernel event is refused.
+    pid: linux.pid_t = 0,
     /// Why the counters are absent, when the host refused them.
     open_error: ?OpenError = null,
     /// The launcher thread, waiting for `finish`; and the end of the pipe
@@ -141,13 +239,65 @@ pub const Launch = struct {
     thread: ?std.Thread = null,
     release_fd: linux.fd_t = -1,
 
+    const fields = .{ "instructions", "cycles", "branch_misses", "l1d_misses", "task_clock", "context_switches", "main_instructions", "main_cycles" };
+    /// The hardware counters, whose enabled and running times are summed.
+    const hardware_fields = .{ "instructions", "cycles", "branch_misses", "l1d_misses", "main_instructions", "main_cycles" };
+
     /// What the counters read now.
-    pub fn counts(self: *const Launch) proc.LaunchCounts {
-        return .{
+    pub fn counts(self: *Launch) proc.LaunchCounts {
+        if (comptime !supported) return .{};
+        self.attachPageThread();
+        var out: proc.LaunchCounts = .{
+            .page_thread = self.page_thread == .found,
             .instructions = estimateOf(self.instructions),
             .cycles = estimateOf(self.cycles),
             .main_instructions = estimateOf(self.main_instructions),
+            .main_cycles = estimateOf(self.main_cycles),
+            .branch_misses = estimateOf(self.branch_misses),
+            .l1d_misses = estimateOf(self.l1d_misses),
+            .task_clock_ns = estimateOf(self.task_clock),
+            .context_switches = estimateOf(self.context_switches),
+            .has_context_switches = self.context_switches != null,
         };
+        inline for (hardware_fields) |field| if (@field(self, field)) |c| if (c.read()) |v| {
+            out.hw_enabled_ns += v.enabled_ns;
+            out.hw_running_ns += v.running_ns;
+        };
+        // Refused (the kernel's own event at perf_event_paranoid 2): each
+        // live thread's /proc counts, over the engine's process set - a
+        // lower bound across a thread that ends between two readings.
+        if (self.context_switches == null and self.pid > 0) {
+            var pids: [proc.max_processes]i32 = undefined;
+            const n = proc.members(.{ .root = self.pid }, &pids);
+            for (pids[0..n]) |p| out.context_switches += proc.linux.contextSwitches(p);
+        }
+        return out;
+    }
+
+    /// Moves the main counters to the thread that runs the page, once: at
+    /// the first reading, where a thread of `page_thread_names` is there.
+    pub fn attachPageThread(self: *Launch) void {
+        if (self.page_thread != .pending) return;
+        self.page_thread = .first_thread;
+        if (self.pid <= 0 or self.main_instructions == null) return;
+        const tid = proc.linux.threadNamed(self.pid, &page_thread_names) orelse return;
+        if (!self.attachThread(tid)) return;
+        self.page_thread = .found;
+    }
+
+    /// The main counters on thread `tid` in place of the ones open; false
+    /// (and the old ones kept) where it cannot be counted.
+    fn attachThread(self: *Launch, tid: linux.pid_t) bool {
+        const ins = Counter.open(.instructions, tid, false) catch return false;
+        const cyc = Counter.open(.cycles, tid, false) catch {
+            ins.close();
+            return false;
+        };
+        if (self.main_instructions) |c| c.close();
+        if (self.main_cycles) |c| c.close();
+        self.main_instructions = ins;
+        self.main_cycles = cyc;
+        return true;
     }
 
     fn estimateOf(c: ?Counter) u64 {
@@ -162,7 +312,9 @@ pub const Launch = struct {
     }
 
     fn readCounts(ctx: *const anyopaque) proc.LaunchCounts {
-        const self: *const Launch = @ptrCast(@alignCast(ctx));
+        // The first reading may move the main counters (`attachPageThread`):
+        // the launch is the runner's own, read under its lock.
+        const self: *Launch = @ptrCast(@alignCast(@constCast(ctx)));
         return self.counts();
     }
 
@@ -176,7 +328,7 @@ pub const Launch = struct {
         }
         if (self.thread) |t| t.join();
         self.thread = null;
-        inline for (.{ "instructions", "cycles", "main_instructions" }) |field| {
+        inline for (fields) |field| {
             if (@field(self, field)) |c| c.close();
             @field(self, field) = null;
         }
@@ -219,8 +371,10 @@ pub fn spawn(launch: *Launch, io: Io, options: std.process.SpawnOptions) std.pro
     };
     // The engine's main thread alone (its tid is its pid): opened after the
     // exec, before any page could send a mark.
+    if (child.id) |pid| launch.pid = pid;
     if (launch.instructions != null) if (child.id) |pid| {
         launch.main_instructions = Counter.open(.instructions, pid, false) catch null;
+        launch.main_cycles = Counter.open(.cycles, pid, false) catch null;
     };
     return child;
 }
@@ -251,6 +405,11 @@ fn launcher(job: *Job) void {
     if (Counter.open(.instructions, 0, true)) |c| {
         launch.instructions = c;
         launch.cycles = Counter.open(.cycles, 0, true) catch null;
+        launch.branch_misses = Counter.open(.branch_misses, 0, true) catch null;
+        launch.l1d_misses = Counter.open(.l1d_misses, 0, true) catch null;
+        launch.task_clock = Counter.open(.task_clock, 0, true) catch null;
+        // Refused at kernel.perf_event_paranoid 2: /proc's counts stand in.
+        launch.context_switches = Counter.open(.context_switches, 0, true) catch null;
     } else |err| {
         launch.open_error = err;
     }
@@ -291,11 +450,45 @@ test "a counter's attributes: a hardware count of user-space instructions or cyc
     try testing.expect(ins.flags.exclude_kernel);
     try testing.expect(ins.flags.exclude_hv);
     try testing.expect(!ins.flags.disabled);
+    // The gate's figures are pinned: never multiplexed (#692).
+    try testing.expect(ins.flags.pinned);
+    try testing.expect(attrFor(.cycles, false).flags.pinned);
+    try testing.expect(!attrFor(.branch_misses, true).flags.pinned);
+    try testing.expect(!attrFor(.l1d_misses, true).flags.pinned);
     try testing.expectEqual(@as(u64, 3), ins.read_format);
     const cyc = attrFor(.cycles, false);
     try testing.expectEqual(@as(u64, @backingInt(linux.PERF.COUNT.HW.CPU_CYCLES)), cyc.config);
     try testing.expect(!cyc.flags.inherit);
     try testing.expectEqual(@as(u32, @sizeOf(linux.perf_event_attr)), cyc.size);
+}
+
+test "the six hardware counters and the waiting counters: their types and configs, and which ask for the kernel (#692)" {
+    const bm = attrFor(.branch_misses, true);
+    try testing.expectEqual(linux.PERF.TYPE.HARDWARE, bm.type);
+    try testing.expectEqual(@as(u64, @backingInt(linux.PERF.COUNT.HW.BRANCH_MISSES)), bm.config);
+    try testing.expect(bm.flags.exclude_kernel);
+    const l1 = attrFor(.l1d_misses, true);
+    try testing.expectEqual(linux.PERF.TYPE.HW_CACHE, l1.type);
+    // L1D (0) | READ (0) << 8 | MISS (1) << 16: perf's L1-dcache-load-misses.
+    try testing.expectEqual(@as(u64, 0x10000), l1.config);
+    const tc = attrFor(.task_clock, true);
+    try testing.expectEqual(linux.PERF.TYPE.SOFTWARE, tc.type);
+    try testing.expectEqual(@as(u64, @backingInt(linux.PERF.COUNT.SW.TASK_CLOCK)), tc.config);
+    try testing.expect(tc.flags.exclude_kernel);
+    // A context switch is the kernel's own event: excluding the kernel
+    // counts none.
+    const cs = attrFor(.context_switches, true);
+    try testing.expectEqual(linux.PERF.TYPE.SOFTWARE, cs.type);
+    try testing.expectEqual(@as(u64, @backingInt(linux.PERF.COUNT.SW.CONTEXT_SWITCHES)), cs.config);
+    try testing.expect(!cs.flags.exclude_kernel);
+    // Six hardware counters in all: the four inherited and the main thread's
+    // two (`Launch.hardware_fields`).
+    var n: usize = 0;
+    inline for (@typeInfo(Kind).@"enum".field_names) |name| {
+        if (@field(Kind, name).hardware()) n += 1;
+    }
+    try testing.expectEqual(@as(usize, 4), n);
+    try testing.expectEqual(@as(usize, 6), Launch.hardware_fields.len);
 }
 
 test "a multiplexed count is scaled by its enabled over running time; a count that ran throughout is itself" {
@@ -360,12 +553,26 @@ test "a counted spawn counts the engine from its first instruction with every pr
     _ = try child.wait(io);
     // Read after the whole tree exited: the exited copies were folded in.
     const n = launch.counts();
+    errdefer std.debug.print("perf_event_linux: the launch's counts: {any}\n", .{n});
     // 20,000 rounds of a shell loop are tens of millions of instructions.
     try testing.expect(n.instructions > 10_000_000);
     try testing.expect(n.cycles > 0);
     // The outer shell's main thread did a small part of it.
     try testing.expect(n.main_instructions > 0);
     try testing.expect(n.main_instructions * 4 < n.instructions);
+    // #692: the branch and cache misses and the time on a CPU, inherited by
+    // the inner shell, which carries four hardware counters.
+    try testing.expect(n.branch_misses > 0);
+    try testing.expect(n.l1d_misses > 0);
+    try testing.expect(n.task_clock_ns > 0);
+    try testing.expect(n.hw_enabled_ns > 0);
+    // The outer shell's main thread carries six; its instructions and
+    // cycles are pinned, so they count however brief it is. Where the host
+    // keeps a register for itself (the NMI watchdog's: AMD Zen 5 has six)
+    // the misses share what is left: said, never assumed - the record's
+    // `pmu_running_share` says it for every row.
+    try testing.expect(n.main_cycles > 0);
+    if (n.hw_running_ns < n.hw_enabled_ns) std.debug.print("perf_event_linux: this host multiplexed the misses: the hardware counters ran {d} of {d} ns (kernel.nmi_watchdog holds a register?)\n", .{ n.hw_running_ns, n.hw_enabled_ns });
 }
 
 test "a counted spawn of a program that does not exist fails as std.process.spawn does, and leaves nothing open" {
@@ -381,4 +588,71 @@ test "a counted spawn of a program that does not exist fails as std.process.spaw
     }));
     try testing.expect(launch.thread == null);
     try testing.expect(launch.instructions == null);
+}
+
+/// A thread of this process that waits for `go`, then spins `n` rounds, then
+/// sets `done`.
+const Spinner = struct {
+    go: std.atomic.Value(bool) = .init(false),
+    done: std.atomic.Value(bool) = .init(false),
+    n: u64,
+
+    fn run(self: *Spinner) void {
+        while (!self.go.load(.acquire)) std.atomic.spinLoopHint();
+        _ = spin(self.n);
+        self.done.store(true, .release);
+    }
+};
+
+test "a thread found by its name, and none for a name no thread has ([ruling perfm692-4])" {
+    if (!supported) return error.SkipZigTest;
+    var s: Spinner = .{ .n = 0 };
+    const t = try std.Thread.spawn(.{}, Spinner.run, .{&s});
+    defer {
+        s.go.store(true, .release);
+        t.join();
+    }
+    try t.setName(testing.io, "perfm692-page");
+    const me: i32 = @intCast(std.c.getpid());
+    const tid = proc.linux.threadNamed(me, &.{ "no-such-thread", "perfm692-page" }) orelse return error.TestUnexpectedResult;
+    try testing.expect(tid != me);
+    try testing.expectEqual(@as(?i32, null), proc.linux.threadNamed(me, &.{"no-such-thread"}));
+}
+
+test "the main counters move to the thread that runs the page: its count is the large share of the process's on a page's work ([ruling perfm692-4])" {
+    if (!supported) return error.SkipZigTest;
+    // The process's count, inherited by the thread made after it: as a
+    // launch's launcher counts the engine.
+    const all = try openOrSkip(.instructions, 0, true);
+    defer all.close();
+    var s: Spinner = .{ .n = 20_000_000 };
+    const t = try std.Thread.spawn(.{}, Spinner.run, .{&s});
+    var joined = false;
+    defer if (!joined) {
+        s.go.store(true, .release);
+        t.join();
+    };
+    try t.setName(testing.io, page_thread_names[0]);
+    // A launch of this process: its first thread's counters, as `spawn`
+    // opens them; the first reading moves them to the page's thread.
+    const me: linux.pid_t = @intCast(std.c.getpid());
+    var launch: Launch = .{ .pid = me };
+    launch.main_instructions = try Counter.open(.instructions, me, false);
+    launch.main_cycles = try Counter.open(.cycles, me, false);
+    defer launch.finish();
+    const before = launch.counts();
+    try testing.expect(before.page_thread);
+    const all0 = all.read() orelse return error.TestUnexpectedResult;
+    // The page's work, on its thread; this thread waits in the kernel.
+    s.go.store(true, .release);
+    t.join();
+    joined = true;
+    const all1 = all.read() orelse return error.TestUnexpectedResult;
+    const after = launch.counts();
+    const page = after.main_instructions - before.main_instructions;
+    // The page's thread did nine tenths or more of what the process did
+    // (the first thread only woke it and joined it), the 20 M rounds' worth.
+    try testing.expect(page >= 20_000_000);
+    try testing.expect(page * 10 >= (all1.count - all0.count) * 9);
+    try testing.expect(after.main_cycles > before.main_cycles);
 }

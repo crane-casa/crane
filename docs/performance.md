@@ -17,6 +17,13 @@ carries its memory beside its time.
 
 These are the user's (2026-11-02 and 2026-11-04) and the runner enforces what it can:
 
+- **Since 2026-12-20 a change's speed is read in three layers** (the user's approval of the research of 2026-12-20;
+  GitHub #692; "The speed tripwire, the confirm and the daily checks" below): the **instruction gate** (unchanged:
+  `instructions:u` over 1.03 in the Linux pair job, Mac steady and peak memory over 1.03), a **speed tripwire** in
+  the same job that reads cycles and wall time on the rows the gate passes, and a short **drained confirm** of the
+  pages it trips. The daily round checks main the same way at the quiet bars; the browsers are compared by drained
+  wall time and memory first. No figure is compared across hosts or across windows.
+
 - **Since 2026-12-10 the published series is measured on Linux** (the user's "yes" at 8:26 PM ET to lane icount1's
   proposal; lane linperf1): every day on linux-1, in a closed timed window, read in instructions first ("The Linux
   series", "The daily Linux report, Safari's week, and the browsers on the servers"); Safari, which runs on macOS
@@ -337,8 +344,8 @@ has to end right before the samples.)
 | `streams.blob-stream` | `new Blob(...).stream()` read to the end | blob-stream |
 | `streams.pipe-to` | 10,000 pulled chunks `pipeTo` a WritableStream, nothing between (from crane/xs1-pipe-cost.html) | |
 | `streams.body-pipe-to` | a 2 MiB `blob:` URL fetched and its body `pipeThrough(new TransformStream()).pipeTo(...)` to the end (from crane/xs1-fetch-pipe-cost.html) | |
-| `timers.set-timeout-batch` | 1,000 `setTimeout(0)` scheduled together (no nesting clamp) | |
-| `timers.promise-chain` | a chain of 100,000 `then` | |
+| `timers.set-timeout-batch` | 5,000 `setTimeout(0)` scheduled together (no nesting clamp); 1,000 until GitHub #692, whose samples (1.0-1.1 ms on the Linux servers) sat under the speed tripwire's 2.5 ms wall floor | |
+| `timers.promise-chain` | a chain of 300,000 `then` (100,000 until GitHub #692: 1.9-2.0 ms a sample); the rows' figures before and after the change are different workloads - the series bridges them | |
 | `timers.queue-microtask` | 100,000 `queueMicrotask` one after another | |
 | `timers.message-channel` | 2,000 `MessageChannel` round trips | |
 | `timers.post-message-self` | 5,000 `window.postMessage` to this window, heard here (from crane/bfa-cost-tasks.html) | |
@@ -2048,9 +2055,9 @@ in the code (`Options.linux_verdicts`) for the tests and for a spot check.
 crane-remote.sh --os linux --copy=<bins>/tip-<sha> --copy-to=linux-1 <wN-l> 'zig build crane-release perf-bench -j2 -Dcpu=baseline --summary line && <freeze>'
 # 2. the base: the cost base of the day's Linux store (built once on linux-2, copied to linux-1)
 tmp/remote/costbase.sh ensure linux-2        # and `ensure linux-1` when the job goes there
-# 3. the server a job starts on first: a job waits only for a running window, and when both servers are free it
-#    goes to linux-1 (no lane builds there; its A/A read .0029 against linux-2's .0047 beside the builds, near the
-#    .005 limit - the integrator, 2026-12-10)
+# 3. the server a job starts on first: a job waits only for a running window; both servers take lane builds
+#    (since 2026-12-14, the user: "jobs can go where the compute is available"), so either is "beside the builds"
+#    and the speed tripwire reads the wider bars there unless the default pass's load was under 3 (GitHub #692)
 tmp/remote/crane-pool.sh cost-host --os linux --job
 # 4. on linux-1, the tip console is the byte copy step 1 made (or: crane-pool.sh copy <wN-l> <bins>/tip-<sha> linux-1):
 #    SHA256SUMS checked there, copied_to=linux-1 in its BUILD_INFO
@@ -2081,6 +2088,114 @@ oom418, cdp417, leak325, cookie2, conf3, crt1, survey1-d, nyt1, dialog396, sweep
 358232feb against 83955295f: Mac and Linux both read `style.geometry-read-ancestor-toggle-100` and `-3000` over; the one
 disagreement, `streams.enqueue-read` Mac 1.085 against Linux 1.000, is the Mac's GC placement, and Linux is the steadier
 reader). That is 12 + 1 pairs; lane cost checks run on Linux. `shadow-pair.sh` and `perf_bench shadow` stay for a spot check.
+
+## The speed tripwire, the confirm and the daily checks (GitHub #692)
+
+**Why** (the research of 2026-12-20, `tmp/research/perf-method/final.md`, two researchers in five rounds; the user's
+approval the same day). Instructions stay the gate: they are the one per-row figure steady enough on a shared pool
+(about .5% between identical runs beside the builds, against about 5.6% for cycles and wall time). But a count of
+instructions cannot see code that does fewer, slower instructions - cache and branch misses, contention, allocation,
+page faults, time spent waiting. A replay of 100 kept lane windows found two changes that passed the gate while
+running 15-41% slower: match1 (`dom.matches` 0.938 in instructions, 1.227 in cycles; `dom.query-selector-all` 0.994
+and 1.271) and abort1 (five agent rows 15-41% slower at identical instructions; it merged). A fixed 5% cycles gate
+would have failed 62% of quiet real pairs - as many rows read faster as slower - so cycles and wall time are a
+tripwire whose trips a drained window confirms, never a gate on the shared pool.
+
+**What every Linux launch records** (`tools/perf_bench/perf_event_linux.zig`, `collector.zig`), at no extra launch:
+six hardware counters - the launch's instructions and cycles, the main thread's instructions and cycles, branch
+misses and L1D read misses (`perf stat`'s `branch-misses`, `L1-dcache-load-misses`) - and the OS's waiting
+counters: the time the threads were on a CPU (the task clock, exact where `/proc` moves in 10 ms ticks), context
+switches, page faults (minor and major, `/proc/<pid>/stat`), user and system CPU apart. A record carries them as
+named counters: `main_thread_instructions`, `main_thread_cycles`, `branch_misses`, `l1d_misses`, `task_clock_ms`,
+`context_switches` (the kernel's event; `context_switches_proc` where the host refuses it and each live thread's
+`/proc` count stands in - a lower bound across a thread that ends between two marks), `page_faults`, `user_ms`,
+`system_ms`, and `pmu_running_share` - the hardware counters' running time over their enabled time: 1 when none was
+multiplexed. Instructions and cycles are pinned to the PMU, so the gate's figure and the tripwire's are exact even
+where a host keeps a register for itself; the misses share what is left. The servers run `kernel.nmi_watchdog=0`
+(the AMD watchdog holds one of Zen 5's six registers) and `kernel.perf_event_paranoid=1` (a user may count its own
+processes in kernel mode: the context-switch event is the kernel's), set 2026-12-20 by
+`tmp/perfm692-host-perf.sh` in `/etc/sysctl.d/60-crane-perf.conf`. Instructions and cycles still exclude the kernel
+(`instructions:u`). A Mac line is what it was. **A page-load chain (`load.*`) is counted** from its first
+document's step mark to its last: the loads after the first, never the start-up, which has its own row.
+
+**The tripwire** (`tools/perf_bench/tripwire.zig`; the `SPEED TRIPWIRE` section of `perf_bench cost`), in the same
+job, on every row the instruction gate passes (not over the bar, or cleared), with five launches a side or more:
+- **the statistic**: Mann-Whitney U - the launch pairs in which the tip is not the slower, ties a half - at most
+  1/7 of the pairs (7 of 49 at seven a side; Cliff's delta at least 5/7);
+- **code moved** (the instructions' medians moved more than 1%): cycles over **1.05** on a quiet host, **1.10**
+  beside the builds. A change that moves code moves its layout too (two builds of one commit read `dom.matches`
+  8.7% apart in cycles, U 0 of 36, at identical instructions), so a row's own history does not apply;
+- **work unchanged**: cycles over the row's own **fence** - Q3 + 3 IQR of its history (rustc-perf's significance
+  threshold), held between a floor of 1.05 quiet / 1.10 beside the builds and a cap of 1.15 / 1.20;
+- **wall time**: the same rule against the row's wall fence, only where the base's median sample is **2.5 ms or
+  more**: Crane's page clock ticks every 125 us, and one tick is 5% of 2.5 ms;
+- **the suite**: the 10%-trimmed geometric mean of the rows' cycles ratios over **1.015** (a pass of 50 rows or
+  more) sends every page to the confirm.
+- **The regime**: quiet when the window's default pass started and ended at a load under 3, beside the builds
+  otherwise (`perf_bench window` passes `--load=<the larger>`; `perf_bench cost --regime=quiet|loaded` says it).
+A trip fails nothing. Its line, before the VERDICT, names the pages to confirm:
+`TRIPWIRE: TRIPPED - <n> rows on <p> pages: confirm them in a drained window (perf_bench window --verdict=confirm
+--only=<pages>)`, or `TRIPWIRE: none - no row tripped, and the suite within`. The cost table's `ALL ROWS` carries a
+`cycles` column beside the others, never judged by the 3% bar.
+
+**The fences** (`tools/perf_bench/fences.zig`; [ruling perfm692-1]) live in `tests/perf/fences.tsv`, committed: a
+window reads the fences of the tree it times (`<root>/fences.tsv`), a verdict is reproduced from that tree, and the
+two servers read the same file. One line per regime, figure and row holds the newest 60 samples of |ratio - 1|;
+a sample is a real pair's row (two commits: never a byte-copy A/A or two builds of one commit) with five launches a
+side or more whose instructions moved at most 0.5%. A row with fewer than 8 samples in its regime is judged at the
+cap. `perf_bench fences update --store=tests/perf/fences.tsv [--skip-taken] <window out>...` takes each Linux window
+once (its id: SHA-256 over its default pass's journals - two copies of one window are one id), refuses one it has
+(`--skip-taken` skips it), and writes the same bytes from the same inputs (windows taken oldest first by their
+`WINDOW END`). Main's daily step runs it over the day's new kept Linux windows in `wpt-results/lanes/` (lane jobs:
+mostly beside the builds) and the daily round's window (`~/crane-perf/fences-windows/<round>` on linux-1: quiet) and
+commits the file; merge_gate refuses a lane diff that changes it without main's `fences` ruling. The seed (2026-12-20)
+is the 115 kept windows the research replayed (`perf_bench fences seed --replay=tools/perf_bench/testdata/
+tripwire-replay.tsv.gz`): 112 windows (three retro copies are one id each), 888 keys.
+
+**The replay** (tripwire.zig's test over `testdata/tripwire-replay.tsv.gz`, those windows cut to each row's
+figures): 37 rows trip in 21 of 100 real windows (20 on a quiet host, 17 beside the builds) - all six of match1's
+rows and all six of abort1's - and none of 539 byte-copy A/A rows.
+
+**The confirm** (`perf_bench window --verdict=confirm`): a short window on linux-1 or linux-2, drained for it (the
+quiet gate before its pass; queued as a window, never a job), the same consoles as the job's (byte copies across
+the servers), `--steps=D,C`, seven launches a side, `--only=` the TRIPWIRE line's pages. Its verdict
+(`perf_bench cost --judge=confirm`) reads every row by the tripwire's rule at the **quiet bars**, the 3% bar judging
+neither time nor instructions (the job judged them): `CONFIRM: within ...` clears the trip; `CONFIRM: OVER - <n>
+rows over the quiet bars ...` and `VERDICT: OVER THE BAR on the confirm` mean the change is over the bar for each row
+named, unless main rules a row is code placement (`<id>\tplacement\t<workload>` in rulings.txt; `suite` for the
+suite's own trip). Placement is shown, never assumed: Top-Down counters, then the inert-function probe (lane geo6).
+**merge_gate** reads a pair window's TRIPWIRE line: each tripped page needs a confirm of the same tip and base whose
+`only=` names it (or the whole suite); without one it refuses; a confirm over needs a placement ruling per row; a
+confirm window is never read as a pair's window. A **pinned core partition** (cpuset, one CCD of linux-1 for the
+confirm while the other builds) may replace the drained window once it passes an admission A/A taken while builds
+use the other cores: no row trips, cycles mean |r - 1| at most .012, the trimmed suite geomean within .005, and the
+memory-heavy rows (`query.*-large`, `dom.clone-node`, `parser.inner-html-large`) within 2% of a drained read. It needs
+cpuset delegation on linux-1, a step from the user; until it passes, the confirm is the drained window.
+
+**The daily round's checks** (`perf_bench daily-check`, `tools/perf_bench/daily_check.zig`; run by
+`daily-linux.sh run` after the round): today's main (`crane`) against the last round's console (`crane_control`),
+both in the one drained window, at the quiet bars:
+- the tripwire on every row;
+- the 10%-trimmed cycles and wall geomeans at **1.01**;
+- each waiting subsystem's **untrimmed** wall geomean at **1.03**: `fetch` with `xhr` (one row alone is no group),
+  `storage`, `workers`, `frames`, `load`, `timers`, two rows a group or more. A wait confined to one subsystem
+  disappears in a suite-wide mean, and in a trimmed one entirely (the research's replay: win456's cookie and
+  storage rows read 1.037 in their group and 1.014 pooled);
+- the **host's fingerprint** (`fingerprint.txt`: kernel, CPU and microcode, SMT, governor, boost, watchdog,
+  paranoid, CPUs, memory) against the last round's. A changed host is a **bridge**: the last round's console is
+  timed in the same window, so the series goes on by ratios taken within one window, and the page marks the band;
+- a frozen **anchor** console (`~/crane-work/daily-linux-bins/anchor/`, timed as `crane_base` where it is there)
+  for the long view, judged by nothing.
+Its last line, `DAILY CHECK: within` or `DAILY CHECK: ALERT - <what>`, goes into the round's events line; an alert is
+an ALERT event (the round is still published). Its out is `~/crane-perf/linux/<round>/daily-check.txt`.
+
+**The browser comparison** reads drained wall time and memory first, then cycles, then instructions and
+instructions per cycle ("The Linux series", item 1): instructions summed over a multi-process browser's set charge it
+for parallel work a page never waits for (round 14L: Crane against Chrome read 1.96x in instructions, 1.62x in
+cycles and 2.07x in wall time). Only ratios taken within one window are published; a host change is a bridged band.
+
+**Macs**: memory only. macos-3 (M2) times nothing. A drained Mac window stands in for the instruction gate only when
+both Linux servers are down.
 
 ## Concurrent page loads: `perf_bench load`
 
@@ -2222,7 +2337,9 @@ text you generate. Focus on the important things people will give a fuck about".
 answer, each section opens with one short sentence (`<p class="lead">`), and everything else is behind a
 `<details>` summary - words removed, never a number. In order:
 1. **Crane against each browser**: each Linux browser's geometric means (Chrome, Firefox, Lightpanda,
-   Ladybird) over the workloads every browser ran - instructions, wall time, steady, peak; behind a summary,
+   Ladybird) over the workloads every browser ran - since GitHub #692 in the order a page meets them: wall time
+   (the daily round's window is drained), steady and peak memory, then cycles, then instructions and
+   instructions per cycle (Crane's over the browser's); behind a summary,
    each browser's rows left out of its means (failed or not run). At phone width each browser is a 2x2 grid.
 2. **Progress since round 0**: two full-width charts, work and memory (below), each under one line - the
    latest value, the best and the change since the round before (`writeTrendStat`); one line on the eras;

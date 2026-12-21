@@ -387,10 +387,11 @@ fn describe(arena: Allocator, round_label: []const u8, vs: []const report.Versus
     try w.print("Crane performance, round {s}, on Linux: ", .{round_label});
     var any = false;
     for (vs) |v| {
-        const r = v.instr_ratio orelse continue;
+        // Wall time first (GitHub #692).
+        const r = v.time_ratio orelse continue;
         if (any) try w.writeAll("; ");
         any = true;
-        try w.print("{d}% of {s}'s instructions", .{ report.percent(r), v.browser.label() });
+        try w.print("{d}% of {s}'s wall time", .{ report.percent(r), v.browser.label() });
         if (v.memory_ratio) |mr| try w.print(" and {d}% of its memory", .{report.percent(mr)});
     }
     if (!any) try w.writeAll("no browser comparison yet");
@@ -398,20 +399,29 @@ fn describe(arena: Allocator, round_label: []const u8, vs: []const report.Versus
     return out.written();
 }
 
+/// The headline's columns, in the order the browser comparison reads them (GitHub #692).
+pub const headline_columns = [_][]const u8{ "Wall time", "Steady memory", "Peak memory", "Cycles", "Instructions", "Instructions per cycle" };
+
 /// "Crane against each browser": one line, the table, and the rows the means leave out behind a
 /// summary.
 fn writeHeadline(w: W, arena: Allocator, m: *const Model, round: u32, vs: []const report.Versus) !void {
     const common = try report.commonWorkloads(arena, m, round);
     try w.print("<section id=\"headline\"><h2>Crane against each browser</h2>\n<p class=\"lead\">Crane&rsquo;s figure as a percentage of each browser&rsquo;s, over the {d} workloads they all ran: under 100% Crane uses less.</p>\n", .{common.len});
+    // GitHub #692: what a page waits for first - wall time on a drained
+    // host - and memory; then the CPU's work in cycles; then instructions
+    // and instructions per cycle. Instructions summed over a multi-process
+    // browser's set count work it does in parallel that the page never
+    // waits for (round 14L: Crane against Chrome read 1.96x in
+    // instructions, 1.62x in cycles, 2.07x in wall time).
     try w.writeAll("<div class=\"table-wrap versus-wrap\"><table class=\"listing versus\"><thead><tr><th scope=\"col\">Browser</th>");
-    inline for (.{ report.Figure.instructions, report.Figure.time, report.Figure.steady, report.Figure.peak }) |f| try w.print("<th scope=\"col\" class=\"n\">{s}</th>", .{figureTitle(f)});
+    for (headline_columns) |c| try w.print("<th scope=\"col\" class=\"n\">{s}</th>", .{c});
     try w.writeAll("<th scope=\"col\" class=\"n\">Workloads</th></tr></thead><tbody>\n");
     for (vs) |v| {
         if (v.instr_n == 0 and v.time_n == 0 and v.memory_n == 0) continue;
         try w.print("<tr><th scope=\"row\">{s} ", .{v.browser.label()});
         try html.text(w, v.version orelse "");
         try w.writeAll("</th>");
-        const cells = [_]struct { []const u8, ?f64 }{ .{ "Instructions", v.instr_ratio }, .{ "Wall time", v.time_ratio }, .{ "Steady memory", v.memory_ratio }, .{ "Peak memory", v.peak_ratio } };
+        const cells = [_]struct { []const u8, ?f64 }{ .{ headline_columns[0], v.time_ratio }, .{ headline_columns[1], v.memory_ratio }, .{ headline_columns[2], v.peak_ratio }, .{ headline_columns[3], v.cycles_ratio }, .{ headline_columns[4], v.instr_ratio }, .{ headline_columns[5], v.ipc_ratio } };
         for (cells) |c| {
             try w.print("<td class=\"n\" data-label=\"{s}\">", .{c[0]});
             try writePct(w, c[1]);
@@ -419,7 +429,7 @@ fn writeHeadline(w: W, arena: Allocator, m: *const Model, round: u32, vs: []cons
         }
         try w.print("<td class=\"n\" data-label=\"Workloads\">{d}</td></tr>\n", .{v.instr_n});
     }
-    try w.writeAll("</tbody></table></div>\n");
+    try w.writeAll("</tbody></table></div>\n<p class=\"chart-note\">Wall time on a host drained for the round, and memory, first: what a page waits for and holds. Then cycles, the CPU&rsquo;s work, and instructions; instructions per cycle is Crane&rsquo;s over the browser&rsquo;s, where over 100% Crane does more in each cycle. Every ratio is taken within this one round&rsquo;s window.</p>\n");
     try writeLeftOut(w, arena, m, round);
     try w.writeAll("</section>\n");
 }
@@ -983,6 +993,7 @@ const Row = struct {
     run: u32 = 0,
     ms: f64 = 10,
     instr: ?u64 = 1_000_000,
+    cycles: ?u64 = null,
     steady: u64 = 100,
     peak: u64 = 120,
     processes: u32 = 1,
@@ -1008,6 +1019,7 @@ fn rec(a: Allocator, r: Row) !journal.Record {
         .wall_ms = try a.dupe(f64, &.{ r.ms, r.ms }),
         .cpu_ms = r.ms,
         .instructions = r.instr,
+        .cycles = r.cycles,
         .memory = .{ .footprint_start = r.steady, .footprint_end = r.steady, .footprint_peak = r.peak, .resident_end = 0, .processes = r.processes, .footprint_settled = r.steady },
     };
 }
@@ -1018,12 +1030,12 @@ fn round14L(a: Allocator) ![]journal.Record {
     var out: std.ArrayList(journal.Record) = .empty;
     for ([_][]const u8{ "dom.a", "dom.b" }) |w| for (0..3) |i| {
         const run: u32 = @intCast(i);
-        try out.append(a, try rec(a, .{ .round = 14, .name = .crane, .version = "9e612343f15", .workload = w, .run = run, .ms = 20, .instr = 4_000_000, .steady = 50, .peak = 60 }));
+        try out.append(a, try rec(a, .{ .round = 14, .name = .crane, .version = "9e612343f15", .workload = w, .run = run, .ms = 20, .instr = 4_000_000, .cycles = 2_000_000, .steady = 50, .peak = 60 }));
         try out.append(a, try rec(a, .{ .round = 14, .name = .crane_control, .version = "9e612343f15", .workload = w, .run = run, .ms = 20, .instr = 4_040_000, .steady = 50, .peak = 60 }));
         // Chrome's instructions spread 20% on dom.b: noisy there.
         const chrome_instr: u64 = if (std.mem.eql(u8, w, "dom.b")) 1_800_000 + 200_000 * @as(u64, run) else 2_000_000;
-        try out.append(a, try rec(a, .{ .round = 14, .name = .chrome, .version = "160.0.8195.19", .workload = w, .run = run, .ms = 10, .instr = chrome_instr, .steady = 500, .peak = 700, .processes = 9 }));
-        try out.append(a, try rec(a, .{ .round = 14, .name = .firefox, .version = "162.0", .workload = w, .run = run, .ms = 8, .instr = 1_000_000, .steady = 1000, .peak = 1200, .processes = 7 }));
+        try out.append(a, try rec(a, .{ .round = 14, .name = .chrome, .version = "160.0.8195.19", .workload = w, .run = run, .ms = 10, .instr = chrome_instr, .cycles = 1_000_000, .steady = 500, .peak = 700, .processes = 9 }));
+        try out.append(a, try rec(a, .{ .round = 14, .name = .firefox, .version = "162.0", .workload = w, .run = run, .ms = 8, .instr = 1_000_000, .cycles = 400_000, .steady = 1000, .peak = 1200, .processes = 7 }));
     };
     return out.items;
 }
@@ -1034,7 +1046,7 @@ test "a Linux round's label" {
     try testing.expectEqualStrings("14L", try label(arena.allocator(), 14));
 }
 
-test "the Linux headline: Crane's instructions first, then time, steady memory and peak, each a geometric mean over the workloads every browser ran" {
+test "the Linux headline: wall time, steady memory and peak, cycles, instructions and instructions per cycle, each a geometric mean over the workloads every browser ran" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -1050,6 +1062,14 @@ test "the Linux headline: Crane's instructions first, then time, steady memory a
     const firefox = try headline(a, &m, 14, .firefox);
     try testing.expectApproxEqAbs(@as(f64, 4.0), firefox.instr_ratio.?, 1e-9);
     try testing.expectApproxEqAbs(@as(f64, 2.5), firefox.time_ratio.?, 1e-9);
+    // GitHub #692: cycles, and instructions per cycle (Crane's over the
+    // browser's): Chrome 2.0 in cycles and 2.0 in instructions - the same
+    // work per cycle; Firefox 5.0 in cycles, 4.0 in instructions - Crane
+    // does 0.8 of Firefox's work per cycle.
+    try testing.expectApproxEqAbs(@as(f64, 2.0), chrome.cycles_ratio.?, 1e-9);
+    try testing.expectApproxEqAbs(@as(f64, 1.0), chrome.ipc_ratio.?, 1e-9);
+    try testing.expectApproxEqAbs(@as(f64, 5.0), firefox.cycles_ratio.?, 1e-9);
+    try testing.expectApproxEqAbs(@as(f64, 0.8), firefox.ipc_ratio.?, 1e-9);
     // No Safari on Linux.
     const safari = try headline(a, &m, 14, .safari);
     try testing.expectEqual(@as(?f64, null), safari.instr_ratio);
@@ -1177,7 +1197,7 @@ fn has(page: []const u8, text: []const u8) bool {
     return std.mem.indexOf(u8, page, text) != null;
 }
 
-test "the Linux page: the headline in instructions, the method change and the archive, the fairness and host lines, ranges and noisy rows, the A/A, Safari's week apart" {
+test "the Linux page: the headline in wall time first, the method change and the archive, the fairness and host lines, ranges and noisy rows, the A/A, Safari's week apart" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -1194,10 +1214,17 @@ test "the Linux page: the headline in instructions, the method change and the ar
     const page = out.index_html;
     try testing.expect(std.mem.startsWith(u8, page, "<!doctype html>"));
     try testing.expect(has(page, "<title>Crane performance: round 14L</title>"));
-    // The headline: instructions first, every Linux browser, no Safari column.
+    // The headline (GitHub #692): wall time and memory first, then cycles,
+    // then instructions and instructions per cycle; every Linux browser, no
+    // Safari column.
     try testing.expect(has(page, "id=\"headline\""));
-    try testing.expect(has(page, "Instructions"));
-    try testing.expect(std.mem.indexOf(u8, page, "Instructions").? < std.mem.indexOf(u8, page, "Wall time").?);
+    const hl = page[std.mem.indexOf(u8, page, "id=\"headline\"").?..];
+    var at: usize = 0;
+    for ([_][]const u8{ ">Wall time</th>", ">Steady memory</th>", ">Peak memory</th>", ">Cycles</th>", ">Instructions</th>", ">Instructions per cycle</th>" }) |col| {
+        const i = std.mem.indexOf(u8, hl, col) orelse return error.TestUnexpectedResult;
+        try testing.expect(i > at);
+        at = i;
+    }
     try testing.expect(has(page, "Chrome 160.0.8195.19"));
     try testing.expect(has(page, "Firefox 162.0"));
     // The method change, and the archive's link.
