@@ -444,6 +444,11 @@ pub const StyleEngine = struct {
         /// A test reads it (tests/html/sel667_resolution_lists_test.zig): a
         /// walk checks each element it reads once.
         reader_pointer_checks: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
+        /// Debug builds (lane sel667, GitHub #667, [rulings sel667-9, -10]
+        /// R3-7): the lone reads (getComputedStyle: no walk, no reader)
+        /// the read proof answered - void in every other build. A test reads
+        /// it (tests/html/sel667_proven_read_test.zig).
+        proven_reads: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
         /// Debug builds (GitHub #436): the freshness checks of the active
         /// sheets that compared each sheet's contents version
         /// (`contentsFresh`), while this Rare exists. A test reads it
