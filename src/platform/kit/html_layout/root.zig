@@ -514,11 +514,23 @@ pub const Layout = struct {
         return fragments.metrics(&doc.tree, readFrame(doc), index);
     }
 
-    /// Protocol 6.9 boxSize: the sizes of `layoutBox`'s answer.
+    /// Protocol 6.9 boxSize: `layoutBox`'s sizes alone (fragments.sizes):
+    /// no position walk, no offsetParent, no scroll extent. It still takes
+    /// the frame through `readFrame`, as every read does: its re-clamp of
+    /// the viewport's scroll after a pass (one compare at the origin) is
+    /// what scrollX and scrollY read next, whichever geometry read made the
+    /// pass. Debug builds compare it with `layoutBox`'s answer on every read.
     pub fn boxSize(self: *Layout, document: LayoutNode, node: LayoutNode) ?platform.BoxSize {
-        const full = self.layoutBox(document, node) orelse return null;
+        const doc, const index = self.boxOf(document, node) orelse return null;
         self.size_reads += 1;
-        return .{ .offset = .{ .width = full.offset.width, .height = full.offset.height }, .client = full.client };
+        const frame = readFrame(doc);
+        const size = fragments.sizes(&doc.tree, frame, index);
+        if (builtin.mode == .debug) {
+            const full = fragments.metrics(&doc.tree, frame, index);
+            if (full.offset.width != size.offset.width or full.offset.height != size.offset.height or !std.meta.eql(full.client, size.client))
+                std.debug.panic("html_layout: boxSize of node {d} differs from layoutBox's sizes", .{node.id});
+        }
+        return size;
     }
 
     pub fn clientRects(self: *Layout, document: LayoutNode, node: LayoutNode, allocator: Allocator) platform.Error![]platform.Rect {
