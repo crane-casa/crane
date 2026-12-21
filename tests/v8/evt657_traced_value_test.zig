@@ -40,7 +40,7 @@ test "evt657: a CustomEvent's detail read from its own realm takes the direct re
         \\for (let i = 0; i < 10; i++) sum += e.detail.n;
         \\const none = new CustomEvent('y');
         \\const prim = new CustomEvent('z', { detail: 'text' });
-        \\[sum, e.detail === d, none.detail, prim.detail, typeof e.detail].join(' ')
+        \\[sum, e.detail === d, String(none.detail), prim.detail, typeof e.detail].join(' ')
     , "50 true null text object");
     if (builtin.mode == .debug) try testing.expect(try directReads(&page) >= before + 10);
 }
