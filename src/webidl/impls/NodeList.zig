@@ -508,14 +508,25 @@ fn dropItems(internal: *InternalState) void {
     if (internal.named) |named| named.items.drop();
 }
 
+/// A childNodes list's walk: the root's children, over the tree's own links (NodeBase
+/// firstChild / next_sibling) - a load a step, where a call through Node's generated getters
+/// cost about 45 instructions a child, and childNodes[i] walks from the first child after every
+/// change to the tree (lane ins653, GitHub #653: 2,700 of dom.insert-remove's 17,000). Blink's
+/// ChildNodeList and WebKit's walk the links the same way (NodeTraversal::NextSibling).
 const ChildrenWalk = struct {
     root: *runtime.Instance,
 
     pub fn first(self: *@This()) ?*runtime.Instance {
-        return interfaces.Node.get_firstChild(self.root) catch null;
+        const base = dom.instance_bridge.getNodeBase(self.root) orelse return null;
+        return instanceOf(base.firstChild());
     }
     pub fn next(_: *@This(), node: *runtime.Instance) ?*runtime.Instance {
-        return interfaces.Node.get_nextSibling(node) catch null;
+        const base = dom.instance_bridge.getNodeBase(node) orelse return null;
+        return instanceOf(base.next_sibling);
+    }
+
+    fn instanceOf(base: ?*dom.NodeBase) ?*runtime.Instance {
+        return (base orelse return null).registeredInstance();
     }
 };
 

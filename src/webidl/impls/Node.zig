@@ -799,32 +799,43 @@ pub fn get_nodeValue(instance: *runtime.Instance) anyerror!?runtime.DOMString {
     };
 }
 
-/// Helper to recursively collect text content from descendants
-fn collectTextContent(node: *runtime.Instance, allocator: std.mem.Allocator, result: *std.ArrayListUnmanaged(u8)) !void {
-    const node_internal = getInternal(node) orelse return;
-
-    // If this is a text node, add its content from CharacterData storage
-    if (node_internal.base.node_type == NodeType.TEXT_NODE or
-        node_internal.base.node_type == NodeType.CDATA_SECTION_NODE)
-    {
-        if (dom_module.character_data.dataOf(node)) |data_slice| {
-            try result.appendSlice(allocator, data_slice);
-        }
-        return;
+/// DOM "descendant text content" of `root`: the data of its Text descendants (CDATA sections
+/// included), in tree order, concatenated - into one exact allocation of `allocator`, or null
+/// for none. Two walks over the tree's own links (NodeBase), the lengths and then the copies,
+/// where a recursion through every child's Instance grew a list as it went (lane ins653, GitHub
+/// #653: dom.text-content's read). Blink's Node::textContent and WebKit's walk the links the same
+/// way (NodeTraversal); a shadow tree is no descendant.
+fn descendantTextContent(root: *NodeBase, allocator: std.mem.Allocator) !?[]u8 {
+    var total: usize = 0;
+    var at = nextInSubtree(root, root);
+    while (at) |node| : (at = nextInSubtree(node, root)) total += (textDataOf(node) orelse continue).len;
+    if (total == 0) return null;
+    const out = try allocator.alloc(u8, total);
+    var written: usize = 0;
+    at = nextInSubtree(root, root);
+    while (at) |node| : (at = nextInSubtree(node, root)) {
+        const data = textDataOf(node) orelse continue;
+        @memcpy(out[written..][0..data.len], data);
+        written += data.len;
     }
+    return out;
+}
 
-    // Otherwise, recursively collect from children using NodeBase
-    const node_base = &node_internal.base;
-    var child_base = node_base.firstChild();
-    while (child_base) |c| {
-        const child_opaque = instance_bridge.getInstance(c) orelse {
-            child_base = c.next_sibling;
-            continue;
-        };
-        const child_instance: *runtime.Instance = @ptrCast(@alignCast(child_opaque));
-        try collectTextContent(child_instance, allocator, result);
-        child_base = c.next_sibling;
+/// A Text or CDATA node's data, borrowed; null for every other node.
+fn textDataOf(node: *NodeBase) ?[]const u8 {
+    if (node.node_type != NodeType.TEXT_NODE and node.node_type != NodeType.CDATA_SECTION_NODE) return null;
+    return dom_module.character_data.dataOf(node.registeredInstance() orelse return null);
+}
+
+/// The node after `node` in `root`'s light subtree, in tree order; null past its end.
+fn nextInSubtree(node: *NodeBase, root: *NodeBase) ?*NodeBase {
+    if (node.firstChild()) |child| return child;
+    var current = node;
+    while (current != root) {
+        if (current.next_sibling) |sibling| return sibling;
+        current = current.parent_node orelse return null;
     }
+    return null;
 }
 
 /// Getter for textContent
@@ -852,25 +863,10 @@ pub fn get_textContent(instance: *runtime.Instance) anyerror!?runtime.DOMString 
         // Attr: this's value, as for nodeValue.
         NodeType.ATTRIBUTE_NODE => interfaces.Attr.get_value(instance) catch runtime.DOMString.initEmpty(),
         NodeType.ELEMENT_NODE, NodeType.DOCUMENT_FRAGMENT_NODE => {
-            // IMPORTANT: Use instance.ctx.allocator for returned DOMStrings
-            // The V8 callback will free returned strings using instance.ctx.allocator
-            // Note: This returns ?runtime.DOMString so may not be auto-cleaned, but we use
-            // ctx.allocator for consistency and to prevent issues if cleanup behavior changes
-            const allocator = instance.ctx.allocator;
-
-            // Returns concatenation of descendant text content
-            var result = std.ArrayListUnmanaged(u8).empty;
-            errdefer result.deinit(allocator);
-
-            // Recursively collect text from all descendants
-            try collectTextContent(instance, allocator, &result);
-
-            if (result.items.len == 0) {
-                return runtime.DOMString.initEmpty();
-            }
-
-            // Create DOMString from collected text - take ownership of the array
-            return runtime.DOMString.initOwned(result.toOwnedSlice(allocator) catch return runtime.DOMString.initEmpty());
+            // The descendant text content, in instance.ctx.allocator: the V8 callback frees a
+            // returned string with it.
+            const text = (try descendantTextContent(&internal.base, instance.ctx.allocator)) orelse return runtime.DOMString.initEmpty();
+            return runtime.DOMString.initOwned(text);
         },
         else => runtime.DOMString.initEmpty(),
     };
