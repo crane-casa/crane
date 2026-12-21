@@ -85,7 +85,7 @@ pub const Error = error{ SyntaxError, OutOfMemory };
 /// map (`IdPlan`): the general walk's answer, without walking the tree.
 pub fn querySelector(scope: *runtime.Instance, selectors: []const u8) Error!?*runtime.Instance {
     const scope_node = instance_bridge.getNodeBase(scope) orelse return querySelectorGeneral(scope, selectors);
-    const call = DomCall.of(scope_node, scope);
+    const call = DomCall.of(scope_node, scope, true);
     var matcher = call.matcher(scope_node);
     // DOM "scope-match a selectors string" steps 1-2: parse, or throw.
     var parsed = try Selectors.get(call.caches(), scope.ctx.getAllocator(), selectors);
@@ -97,7 +97,7 @@ pub fn querySelector(scope: *runtime.Instance, selectors: []const u8) Error!?*ru
     matcher.nth_cache = &nth_cache;
     var operands: AttributeOperands = .{ .scope = undefined };
     if (plan.attribute_operands) {
-        operands.scope = call.browser;
+        operands.scope = call.browser orelse runtime.BrowserScope.ofInstance(call.instance);
         matcher.attribute_operands = &operands;
     }
     QueryHas.begin(&matcher, plan.keeps_has);
@@ -124,7 +124,7 @@ pub fn querySelector(scope: *runtime.Instance, selectors: []const u8) Error!?*ru
 /// `out` as tree nodes. Parsed and searched as `querySelector` is.
 pub fn querySelectorAll(allocator: std.mem.Allocator, scope: *runtime.Instance, selectors: []const u8, out: *std.ArrayList(*NodeBase)) Error!void {
     const scope_node = instance_bridge.getNodeBase(scope) orelse return querySelectorAllGeneral(allocator, scope, selectors, out);
-    const call = DomCall.of(scope_node, scope);
+    const call = DomCall.of(scope_node, scope, true);
     var matcher = call.matcher(scope_node);
     var parsed = try Selectors.get(call.caches(), scope.ctx.getAllocator(), selectors);
     defer parsed.deinit();
@@ -135,7 +135,7 @@ pub fn querySelectorAll(allocator: std.mem.Allocator, scope: *runtime.Instance, 
     matcher.nth_cache = &nth_cache;
     var operands: AttributeOperands = .{ .scope = undefined };
     if (plan.attribute_operands) {
-        operands.scope = call.browser;
+        operands.scope = call.browser orelse runtime.BrowserScope.ofInstance(call.instance);
         matcher.attribute_operands = &operands;
     }
     QueryHas.begin(&matcher, plan.keeps_has);
@@ -163,7 +163,7 @@ pub fn querySelectorAll(allocator: std.mem.Allocator, scope: *runtime.Instance, 
 /// document's cache.
 pub fn matches(element: *runtime.Instance, selectors: []const u8) Error!bool {
     const node = instance_bridge.getNodeBase(element) orelse return matchesGeneral(element, selectors);
-    const call = DomCall.of(node, element);
+    const call = DomCall.of(node, element, false);
     const matcher = call.matcher(node);
     // Steps 1-2: parse, or throw a SyntaxError.
     var parsed = try Selectors.get(call.caches(), element.ctx.getAllocator(), selectors);
@@ -185,7 +185,7 @@ pub fn matches(element: *runtime.Instance, selectors: []const u8) Error!bool {
 /// Parsed through the document's cache.
 pub fn closest(element: *runtime.Instance, selectors: []const u8) Error!?*runtime.Instance {
     const node = instance_bridge.getNodeBase(element) orelse return closestGeneral(element, selectors);
-    const call = DomCall.of(node, element);
+    const call = DomCall.of(node, element, true);
     var matcher = call.matcher(node);
     var parsed = try Selectors.get(call.caches(), element.ctx.getAllocator(), selectors);
     defer parsed.deinit();
@@ -193,7 +193,7 @@ pub fn closest(element: *runtime.Instance, selectors: []const u8) Error!?*runtim
     const plan = parsed.plan();
     var operands: AttributeOperands = .{ .scope = undefined };
     if (plan.attribute_operands) {
-        operands.scope = call.browser;
+        operands.scope = call.browser orelse runtime.BrowserScope.ofInstance(call.instance);
         matcher.attribute_operands = &operands;
     }
     QueryHas.begin(&matcher, plan.keeps_has);
@@ -204,7 +204,7 @@ pub fn closest(element: *runtime.Instance, selectors: []const u8) Error!?*runtim
     switch (plan.fast) {
         // One class: its table and operand once for the walk (ClassProbe).
         .class => |class| {
-            const probe = ClassProbe.of(&matcher, class, call.browser);
+            const probe = ClassProbe.of(&matcher, class, call.browser orelse runtime.BrowserScope.ofInstance(call.instance));
             var current: ?*NodeBase = node;
             while (current) |candidate| : (current = candidate.parent_node) {
                 if (candidate.node_type != ELEMENT_NODE) continue;
@@ -272,15 +272,22 @@ const ClassProbe = struct {
 const DomCall = struct {
     document: ?*runtime.Instance,
     context: ?tree_ordered_map.QueryContext,
-    /// The scope's Browser: every element the call visits is of it.
-    browser: *runtime.BrowserScope,
+    instance: *runtime.Instance,
+    /// The scope's Browser - every element the call visits is of it - for
+    /// a call that walks many elements (`walks`: closest() and the
+    /// querySelector family), whose matcher reads them through one
+    /// element_data.NodeReader. matches() tests one element: it makes no
+    /// reader (lane sel667, [ruling sel667-3] B3a; the reader cost such a
+    /// call about 25 instructions).
+    browser: ?*runtime.BrowserScope,
 
-    fn of(scope: *NodeBase, scope_instance: *runtime.Instance) DomCall {
+    fn of(scope: *NodeBase, scope_instance: *runtime.Instance, comptime walks: bool) DomCall {
         const document = nodeDocumentOf(scope, scope_instance);
         return .{
             .document = document,
             .context = if (document) |doc| tree_ordered_map.queryContext(doc) else null,
-            .browser = runtime.BrowserScope.ofInstance(scope_instance),
+            .instance = scope_instance,
+            .browser = if (walks) runtime.BrowserScope.ofInstance(scope_instance) else null,
         };
     }
 
@@ -2091,7 +2098,7 @@ const Matcher = struct {
             .document = call.document,
             .html_document = if (context) |c| c.html_document else false,
             .quirks = if (context) |c| c.quirks else false,
-            .reader = element_data.NodeReader.of(call.browser),
+            .reader = if (call.browser) |browser| element_data.NodeReader.of(browser) else null,
             .class_ids = true,
             .lazy_shadow = true,
         };
