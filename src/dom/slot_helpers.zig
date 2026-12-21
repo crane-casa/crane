@@ -119,6 +119,8 @@ pub const SlotState = struct {
     name: []const u8 = "",
     assigned_nodes: std.ArrayListUnmanaged(NodeRef) = .empty,
     manually_assigned_nodes: std.ArrayListUnmanaged(NodeRef) = .empty,
+    /// Whether `assigned_nodes` is what "find slottables" finds (no writer yet).
+    exact: bool = true,
 
     pub fn init(allocator: std.mem.Allocator) SlotState {
         return .{ .allocator = allocator, .satellite = allocator };
