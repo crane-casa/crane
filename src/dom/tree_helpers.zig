@@ -669,6 +669,71 @@ pub fn shadowRootForHost(node: *const NodeBase) ?*NodeBase {
     return instance_bridge.getNodeBase(shadow);
 }
 
+/// The nodes a DescendantSnapshot keeps in its caller's buffer before it allocates: a
+/// leaf, a paragraph, a list item or a table row of a few cells fits (GitHub #674).
+pub const snapshot_inline_capacity = 32;
+
+/// The heap capacity a DescendantSnapshot starts at once its buffer is full: four times
+/// the buffer, so a large subtree's list grows a few times fewer than from eight.
+const snapshot_first_heap_capacity = snapshot_inline_capacity * 4;
+
+/// `root`'s shadow-including descendants - inclusive or not - in shadow-including tree
+/// order (ShadowIncludingWalk), taken before any step over them runs: what DOM insert step
+/// 7.7 and remove step 14 walk, since a step can change the tree. The first
+/// `snapshot_inline_capacity` nodes go to a buffer the caller declares, and past it all of
+/// them to the heap (GitHub #674; the infra.List it replaced allocated from the fifth node).
+pub const DescendantSnapshot = struct {
+    inline_nodes: *[snapshot_inline_capacity]*NodeBase,
+    heap: std.ArrayList(*NodeBase) = .empty,
+    len: usize = 0,
+
+    pub const Which = enum { inclusive, exclusive };
+
+    /// The snapshot of `root`'s descendants (`which`: with `root` first, or without it),
+    /// in `inline_nodes` while they fit. The caller deinits it.
+    pub fn take(
+        allocator: Allocator,
+        inline_nodes: *[snapshot_inline_capacity]*NodeBase,
+        root: *NodeBase,
+        which: Which,
+    ) Allocator.Error!DescendantSnapshot {
+        var snapshot: DescendantSnapshot = .{ .inline_nodes = inline_nodes };
+        errdefer snapshot.deinit(allocator);
+        var walk = ShadowIncludingWalk.init(root);
+        if (which == .exclusive) _ = walk.next();
+        while (walk.next()) |node| try snapshot.append(allocator, node);
+        return snapshot;
+    }
+
+    fn append(self: *DescendantSnapshot, allocator: Allocator, node: *NodeBase) Allocator.Error!void {
+        if (self.len < snapshot_inline_capacity) {
+            self.inline_nodes[self.len] = node;
+            self.len += 1;
+            return;
+        }
+        if (self.len == snapshot_inline_capacity and self.heap.items.len == 0) {
+            try self.heap.ensureTotalCapacity(allocator, snapshot_first_heap_capacity);
+            self.heap.appendSliceAssumeCapacity(self.inline_nodes);
+        }
+        try self.heap.append(allocator, node);
+        self.len += 1;
+    }
+
+    /// The nodes, in shadow-including tree order.
+    pub fn nodes(self: *const DescendantSnapshot) []const *NodeBase {
+        return if (self.len <= snapshot_inline_capacity) self.inline_nodes[0..self.len] else self.heap.items;
+    }
+
+    /// Whether the nodes outgrew the caller's buffer.
+    pub fn onHeap(self: *const DescendantSnapshot) bool {
+        return self.len > snapshot_inline_capacity;
+    }
+
+    pub fn deinit(self: *DescendantSnapshot, allocator: Allocator) void {
+        self.heap.deinit(allocator);
+    }
+};
+
 /// Get all shadow-including descendants (not including root) in shadow-including tree order
 pub fn getShadowIncludingDescendants(allocator: Allocator, root: *NodeBase) !infra.List(*NodeBase) {
     var result = infra.List(*NodeBase).init(allocator);
