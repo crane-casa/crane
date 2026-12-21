@@ -79,6 +79,8 @@ const Count = struct {
     var element_insertion: usize = 0;
     var root_removing: usize = 0;
     var connected_removing: usize = 0;
+    var document_children_changed: usize = 0;
+    var late_insertion: usize = 0;
     var order: [8]u8 = undefined;
     var order_len: usize = 0;
 
@@ -87,7 +89,18 @@ const Count = struct {
         element_insertion = 0;
         root_removing = 0;
         connected_removing = 0;
+        document_children_changed = 0;
+        late_insertion = 0;
         order_len = 0;
+    }
+
+    fn documentChildrenChanged(_: *NodeBase, _: node_steps.ChildrenChange) bool {
+        document_children_changed += 1;
+        return true;
+    }
+    fn lateInsertion(_: *NodeBase) bool {
+        late_insertion += 1;
+        return true;
     }
 
     fn connectedInsertion(_: *NodeBase) bool {
@@ -183,9 +196,21 @@ test "the kinds whose steps the HTML Standard defines by local name declare them
     try testing.expect(track.insertion != null and track.removing != null);
     const base = try stepsOf(interfaces.HTMLBaseElement);
     try testing.expect(base.insertion != null and base.removing != null and base.moving != null);
-    // (The HTML and SVG style elements and the HTML script element keep their state in a type
-    // they share - html's StyleBlock, the script element state - so their steps are generic
-    // steps filtered to their kind; dom.node_steps.Filter.kinds.)
+    // The HTML and SVG style elements and the HTML script element share html's state types (the
+    // style block, the script element state), and declare their steps on a state of their own
+    // that holds it; img and source each their picture steps ([ruling ins653-8], D5).
+    inline for (.{ interfaces.HTMLStyleElement, interfaces.SVGStyleElement }) |Style| {
+        const style = try stepsOf(Style);
+        try testing.expect(style.insertion != null and style.removing != null and style.children_changed != null);
+    }
+    const script = try stepsOf(interfaces.HTMLScriptElement);
+    try testing.expect(script.post_connection != null and script.children_changed != null and script.removing != null and script.cloning != null);
+    inline for (.{ interfaces.HTMLImageElement, interfaces.HTMLSourceElement }) |Picture| {
+        const picture = try stepsOf(Picture);
+        try testing.expect(picture.insertion != null and picture.removing != null and picture.moving != null);
+    }
+    // The two style kinds' steps are their own, not one function deciding by kind.
+    try testing.expect((try stepsOf(interfaces.HTMLStyleElement)).insertion.? != (try stepsOf(interfaces.SVGStyleElement)).insertion.?);
     const iframe = try stepsOf(interfaces.HTMLIFrameElement);
     try testing.expect(iframe.removing != null and iframe.post_connection != null);
     const dialog = try stepsOf(interfaces.HTMLDialogElement);
@@ -316,6 +341,53 @@ test "generic steps run before or after the node's kind steps, each in registrat
     Count.reset();
     _ = try interfaces.Node.call_appendChild(page.html, div);
     try testing.expectEqualSlices(u8, "ba", Count.order[0..Count.order_len]);
+}
+
+test "a document-only generic step runs for a document parent and for no element" {
+    var page: Page = undefined;
+    try page.open(testing.allocator);
+    defer page.close();
+    const registries = dom.mutation.overrideRegistriesForTest();
+    defer registries.restore();
+    const no_audit = node_steps.overrideAuditForTest(false);
+    defer no_audit.restore();
+    node_steps.registerChildrenChanged(.{ .run = &Count.documentChildrenChanged, .filter = .{ .node_type = NodeBase.DOCUMENT_NODE } });
+
+    Count.reset();
+    const comment = try interfaces.Document.call_createComment(page.document, str("c"));
+    _ = try interfaces.Node.call_appendChild(page.document, comment);
+    try testing.expectEqual(@as(usize, 1), Count.document_children_changed);
+    _ = try page.add(page.html, "div");
+    try testing.expectEqual(@as(usize, 1), Count.document_children_changed);
+    _ = try interfaces.Node.call_removeChild(page.document, comment);
+    try testing.expectEqual(@as(usize, 2), Count.document_children_changed);
+}
+
+test "a step registered after others have dispatched runs from the next dispatch on: each registration enters its phase's table" {
+    // The table of a phase is rebuilt by each registration, in the same write - which the hook
+    // slot allows only during the process start or into a test's override (src/process/hook.zig
+    // `installing`; a registration after start panics in every build). A Debug build checks the
+    // table against the steps at every dispatch (node_steps.auditTable), with the audit on here.
+    var page: Page = undefined;
+    try page.open(testing.allocator);
+    defer page.close();
+    const registries = dom.mutation.overrideRegistriesForTest();
+    defer registries.restore();
+    _ = try page.add(page.html, "div");
+    // With the audit on, a step that acts must be one the dispatch runs: off while it counts.
+    {
+        const no_audit = node_steps.overrideAuditForTest(false);
+        defer no_audit.restore();
+        node_steps.registerInsertion(.{ .run = &Count.lateInsertion, .filter = .{ .elements = true, .connected = true } });
+        Count.reset();
+        _ = try page.add(page.html, "p");
+        try testing.expectEqual(@as(usize, 1), Count.late_insertion);
+        const detached = try page.element("span");
+        _ = try interfaces.Node.call_appendChild(detached, try page.element("b"));
+        try testing.expectEqual(@as(usize, 1), Count.late_insertion);
+        _ = try interfaces.Node.call_appendChild(page.html, detached);
+        try testing.expectEqual(@as(usize, 3), Count.late_insertion);
+    }
 }
 
 test "a Kind matches the interface it was made from and the interfaces derived from it" {
