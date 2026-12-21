@@ -5168,15 +5168,40 @@ fn rootOf(element: *runtime.Instance) ?*NodeBase {
 /// Cascade 5 section 5: every declaration block that applies to the
 /// element, with where it enters the cascade.
 fn collectMatched(res: *Resolution, element: *runtime.Instance, node: *NodeBase, state: *ElementStyle, pseudo: ?[]const u8, reads: *selector_matching.StateReads) Error!void {
+    // The keys' buffers, and nothing else: ReleaseSafe writes 0xAA over an
+    // `undefined` buffer where it is declared - 3 KB on every resolution,
+    // 2.3 M instructions of a documentation page's restyle (lane sel667,
+    // GitHub #667, [ruling sel667-1] B1c). Runtime safety is off for this
+    // declaration only - the user's approval, 2026-11-06 18:04 UTC ("ok to
+    // turn off ReleaseSafe's safety around the buffer"): collectMatchedWith,
+    // which uses the buffers, keeps every check (@setRuntimeSafety is
+    // lexically scoped, so a callee keeps its own, inlined or not).
+    @setRuntimeSafety(false);
+    var scratch: KeyScratch = undefined;
+    return collectMatchedWith(&scratch, res, element, node, state, pseudo, reads);
+}
+
+/// collectMatched's key buffers: the local name and the attribute names
+/// lowercased, and the class tokens.
+const KeyScratch = struct {
+    lower: [64]u8,
+    names: [32][]const u8,
+    name_buffers: [32][48]u8,
+    class_tokens: [64][]const u8,
+};
+
+fn collectMatchedWith(scratch: *KeyScratch, res: *Resolution, element: *runtime.Instance, node: *NodeBase, state: *ElementStyle, pseudo: ?[]const u8, reads: *selector_matching.StateReads) Error!void {
     // CSS Conditional 5 5.4: an @container rule's style rules match this
     // element where its query is true for this element's query container.
     res.query_subject = .{ .node = node, .pseudo = pseudo != null };
-    const data = element_data.of(element) orelse return;
-    const ns = data.namespaceSlice();
-    const is_html = if (ns) |n| std.mem.eql(u8, n, html_namespace) else false;
+    // The element under resolution: its data by field (lane sel667, GitHub
+    // #672: element_data.ofNode; its node came through the checked
+    // getNodeBase or the walk).
+    const data = element_data.ofNode(node) orelse return;
+    const is_html = data.name.isHtml();
 
     // The keys the rule buckets file rules under.
-    var lower_buffer: [64]u8 = undefined;
+    const lower_buffer = &scratch.lower;
     const local = data.localName();
     const local_lower = if (local.len <= lower_buffer.len) std.ascii.lowerString(lower_buffer[0..local.len], local) else local;
     // Its attribute names, lowercased, for the attribute buckets: a name
@@ -5186,8 +5211,8 @@ fn collectMatched(res: *Resolution, element: *runtime.Instance, node: *NodeBase,
     // (ElementKeys.all_attribute_names) - never one rule fewer (GitHub
     // #425: the 33rd name and every name over 48 bytes were skipped, and
     // a rule keyed on them never matched).
-    var names_storage: [32][]const u8 = undefined;
-    var name_buffers: [32][48]u8 = undefined;
+    const names_storage = &scratch.names;
+    const name_buffers = &scratch.name_buffers;
     var name_count: usize = 0;
     var all_attribute_names = true;
     const background_eligible = pseudo == null and is_html and resource_loading.hasBackgroundHint(local);
@@ -5196,7 +5221,7 @@ fn collectMatched(res: *Resolution, element: *runtime.Instance, node: *NodeBase,
     const font_eligible = pseudo == null and is_html and std.mem.eql(u8, local, "font");
     // SVG 2 §6.6: an SVG element's presentation attributes. An HTML element
     // pays only the `is_html` test here.
-    const svg_eligible = pseudo == null and !is_html and if (ns) |n| std.mem.eql(u8, n, svg_namespace) else false;
+    const svg_eligible = pseudo == null and data.name.namespace == .svg;
     var font_attributes: font_hints.Attributes = .{};
     // HTML 15's dimension, pixel length and aspect-ratio hints
     // (dimension_hints.zig; GitHub #522).
@@ -5232,13 +5257,12 @@ fn collectMatched(res: *Resolution, element: *runtime.Instance, node: *NodeBase,
     }
     const is_root = pseudo == null and node.parent_node != null and node.parent_node.?.node_type == NodeBase.DOCUMENT_NODE;
     const is_link = pseudo == null and has_href and ((is_html and (std.mem.eql(u8, local, "a") or std.mem.eql(u8, local, "area"))) or
-        (!is_html and ns != null and std.mem.eql(u8, ns.?, mathml_namespace) and std.mem.eql(u8, local, "a")));
+        (data.name.namespace == .mathml and std.mem.eql(u8, local, "a")));
     // The element's class tokens, split once for every sheet and every
     // generated-content request of this resolution: its class value's token
     // list (Blink's ElementRuleCollector reads element.ClassNames(); GitHub
     // #119). A value of more tokens than the buffer is split by each sheet.
-    var class_token_buffer: [64][]const u8 = undefined;
-    const class_tokens = classTokensOf(data, &class_token_buffer);
+    const class_tokens = classTokensOf(data, &scratch.class_tokens);
     const keys: sheet_mod.ElementKeys = .{
         .id = data.idValue(),
         .class_name = data.classValue(),
@@ -5266,23 +5290,23 @@ fn collectMatched(res: *Resolution, element: *runtime.Instance, node: *NodeBase,
 
     // The UA origin, and HTML's presentational hints.
     if (ua_sheet.get()) |ua| {
-        try matchContents(res, &matcher, element, keys, ua.rules, pseudo, is_html, quirks, .{ .origin = .user_agent, .tree_scope = .{ .serial = own_scope } }, null, null);
+        try matchContents(res, &matcher, element, node, keys, ua.rules, pseudo, is_html, quirks, .{ .origin = .user_agent, .tree_scope = .{ .serial = own_scope } }, null, null);
         // Fullscreen 5.2's rules, only while the document has a fullscreen
         // element (StyleEngine.observeFullscreen). Their order is between
         // html.css's last rule and html-quirks.css's first (1 << 20), where
         // html.css's last block had them: every tie resolves as before.
         if (res.engine.rare) |rare| if (rare.fullscreen_rules) {
-            try matchContents(res, &matcher, element, keys, ua.fullscreen, pseudo, is_html, quirks, .{ .origin = .user_agent, .order = 1 << 19, .tree_scope = .{ .serial = own_scope } }, null, null);
+            try matchContents(res, &matcher, element, node, keys, ua.fullscreen, pseudo, is_html, quirks, .{ .origin = .user_agent, .order = 1 << 19, .tree_scope = .{ .serial = own_scope } }, null, null);
         };
         // View Transitions 1 §7.1.1: the dynamic view transition style sheet,
         // "in the user-agent origin, ordered after the global view
         // transition user agent style sheet" (html.css): its rules style the
         // ::view-transition-* pseudo-elements only.
         if (pseudo != null) if (res.engine.rare) |rare| if (rare.view_transition_sheet) |dynamic| {
-            try matchContents(res, &matcher, element, keys, dynamic, pseudo, is_html, quirks, .{ .origin = .user_agent, .order = (1 << 19) + (1 << 18), .tree_scope = .{ .serial = own_scope } }, null, null);
+            try matchContents(res, &matcher, element, node, keys, dynamic, pseudo, is_html, quirks, .{ .origin = .user_agent, .order = (1 << 19) + (1 << 18), .tree_scope = .{ .serial = own_scope } }, null, null);
         };
-        if (quirks) try matchContents(res, &matcher, element, keys, ua.quirks, pseudo, is_html, quirks, .{ .origin = .user_agent, .order = 1 << 20, .tree_scope = .{ .serial = own_scope } }, null, null);
-        try matchContents(res, &matcher, element, keys, ua.hints, pseudo, is_html, quirks, .{ .origin = .presentational_hint, .tree_scope = .{ .serial = own_scope } }, null, .zero);
+        if (quirks) try matchContents(res, &matcher, element, node, keys, ua.quirks, pseudo, is_html, quirks, .{ .origin = .user_agent, .order = 1 << 20, .tree_scope = .{ .serial = own_scope } }, null, null);
+        try matchContents(res, &matcher, element, node, keys, ua.hints, pseudo, is_html, quirks, .{ .origin = .presentational_hint, .tree_scope = .{ .serial = own_scope } }, null, .zero);
     }
     if (background_eligible) if (try resource_loading.backgroundHint(element, state, background)) |hint| {
         try res.matched.append(res.allocator, .{ .block = hint, .source = .{ .origin = .presentational_hint, .per_element = true, .tree_scope = .{ .serial = own_scope } } });
@@ -5317,12 +5341,12 @@ fn collectMatched(res: *Resolution, element: *runtime.Instance, node: *NodeBase,
     var own_depth: u16 = 0;
     if (root.node_type == NodeBase.DOCUMENT_NODE) {
         for (res.active.sheets.items) |*s| {
-            try matchContents(res, &matcher, element, keys, s.contents, pseudo, is_html, quirks, .{ .origin = .author, .order = s.order_base }, s, null);
+            try matchContents(res, &matcher, element, node, keys, s.contents, pseudo, is_html, quirks, .{ .origin = .author, .order = s.order_base }, s, null);
         }
     } else if (res.active.scopeOf(root)) |scope| {
         own_depth = scope.depth;
         for (scope.sheets.items) |*s| {
-            try matchContents(res, &matcher, element, keys, s.contents, pseudo, is_html, quirks, .{ .origin = .author, .order = s.order_base, .tree_depth = scope.depth, .tree_scope = .{ .serial = scopeSerial(scope.root) } }, s, null);
+            try matchContents(res, &matcher, element, node, keys, s.contents, pseudo, is_html, quirks, .{ .origin = .author, .order = s.order_base, .tree_depth = scope.depth, .tree_scope = .{ .serial = scopeSerial(scope.root) } }, s, null);
         }
     } else if (isShadowRoot(root)) {
         own_depth = shadowDepth(root);
@@ -5346,15 +5370,15 @@ fn collectMatched(res: *Resolution, element: *runtime.Instance, node: *NodeBase,
         if (svg_use_shadow.ruleSourceOf(root)) |source| switch (source) {
             .tree => |tree| if (tree.node_type == NodeBase.DOCUMENT_NODE) {
                 for (res.active.sheets.items) |*s| {
-                    try matchContents(res, &matcher, element, keys, s.contents, pseudo, is_html, quirks, .{ .origin = .author, .order = s.order_base, .tree_depth = own_depth }, s, null);
+                    try matchContents(res, &matcher, element, node, keys, s.contents, pseudo, is_html, quirks, .{ .origin = .author, .order = s.order_base, .tree_depth = own_depth }, s, null);
                 }
             } else if (res.active.scopeOf(tree)) |scope| {
                 for (scope.sheets.items) |*s| {
-                    try matchContents(res, &matcher, element, keys, s.contents, pseudo, is_html, quirks, .{ .origin = .author, .order = s.order_base, .tree_depth = own_depth, .tree_scope = .{ .serial = scopeSerial(scope.root) } }, s, null);
+                    try matchContents(res, &matcher, element, node, keys, s.contents, pseudo, is_html, quirks, .{ .origin = .author, .order = s.order_base, .tree_depth = own_depth, .tree_scope = .{ .serial = scopeSerial(scope.root) } }, s, null);
                 }
             },
             .document => |other| for (try otherDocumentSheets(res, other)) |*s| {
-                try matchContents(res, &matcher, element, keys, s.contents, pseudo, is_html, quirks, .{ .origin = .author, .order = s.order_base, .tree_depth = own_depth, .tree_scope = .{ .serial = own_scope } }, s, null);
+                try matchContents(res, &matcher, element, node, keys, s.contents, pseudo, is_html, quirks, .{ .origin = .author, .order = s.order_base, .tree_depth = own_depth, .tree_scope = .{ .serial = own_scope } }, s, null);
             },
             .none => {},
         };
@@ -5430,9 +5454,11 @@ fn collectMatched(res: *Resolution, element: *runtime.Instance, node: *NodeBase,
 
     // Element-attached declarations: the style attribute (CSS Style
     // Attributes, Cascade 5 6.1 "Element-Attached Styles").
-    if (pseudo == null and ns != null) {
-        const n = ns.?;
-        if (std.mem.eql(u8, n, html_namespace) or std.mem.eql(u8, n, svg_namespace) or std.mem.eql(u8, n, mathml_namespace)) {
+    if (pseudo == null) {
+        if (switch (data.name.namespace) {
+            .html, .svg, .mathml => true,
+            else => false,
+        }) {
             if (try inlineBlock(element, state, quirks)) |block| {
                 try res.matched.append(res.allocator, .{ .block = block, .source = .{ .origin = .author, .element_attached = true, .per_element = true, .tree_depth = own_depth, .tree_scope = .{ .serial = own_scope } } });
                 res.own_blocks = true;
@@ -5479,19 +5505,19 @@ fn pseudoRulesFor(res: *Resolution, matcher: *selector_matching.StyleMatcher, el
     }
     var found: element_style.Generated = .{};
     if (ua_sheet.get()) |ua| {
-        try generatedIn(res, matcher, element, keys, ua.rules, quirks, &found);
-        if (res.engine.rare) |rare| if (rare.fullscreen_rules) try generatedIn(res, matcher, element, keys, ua.fullscreen, quirks, &found);
-        if (quirks) try generatedIn(res, matcher, element, keys, ua.quirks, quirks, &found);
+        try generatedIn(res, matcher, node, keys, ua.rules, quirks, &found);
+        if (res.engine.rare) |rare| if (rare.fullscreen_rules) try generatedIn(res, matcher, node, keys, ua.fullscreen, quirks, &found);
+        if (quirks) try generatedIn(res, matcher, node, keys, ua.quirks, quirks, &found);
     }
     if (root.node_type == NodeBase.DOCUMENT_NODE) {
-        for (res.active.sheets.items) |*s| try generatedIn(res, matcher, element, keys, s.contents, quirks, &found);
+        for (res.active.sheets.items) |*s| try generatedIn(res, matcher, node, keys, s.contents, quirks, &found);
     } else if (res.active.scopeOf(root)) |scope| {
-        for (scope.sheets.items) |*s| try generatedIn(res, matcher, element, keys, s.contents, quirks, &found);
+        for (scope.sheets.items) |*s| try generatedIn(res, matcher, node, keys, s.contents, quirks, &found);
     }
     return found;
 }
 
-fn generatedIn(res: *Resolution, matcher: *selector_matching.StyleMatcher, element: *runtime.Instance, keys: sheet_mod.ElementKeys, contents: *const Contents, quirks: bool, found: *element_style.Generated) Error!void {
+fn generatedIn(res: *Resolution, matcher: *selector_matching.StyleMatcher, node: *NodeBase, keys: sheet_mod.ElementKeys, contents: *const Contents, quirks: bool, found: *element_style.Generated) Error!void {
     if (found.before and found.after and found.marker) return;
     res.candidates.clearRetainingCapacity();
     try contents.buckets.generated.collect(keys, quirks, &res.candidates, res.allocator);
@@ -5506,7 +5532,7 @@ fn generatedIn(res: *Resolution, matcher: *selector_matching.StyleMatcher, eleme
         // bit for such a rule (`*::before { box-sizing: border-box }` would
         // otherwise give every element both).
         if (!std.mem.eql(u8, name, "marker") and !declaresContent(rule.block)) continue;
-        if (rule.scope == null and !matcher.matches(element, rule.complex, name)) continue;
+        if (rule.scope == null and !matcher.matchesCandidate(node, rule.complex, name)) continue;
         if (std.mem.eql(u8, name, "before")) found.before = true else if (std.mem.eql(u8, name, "after")) found.after = true else if (std.mem.eql(u8, name, "marker")) found.marker = true;
     }
 }
@@ -5661,7 +5687,7 @@ fn checkArgumentKeyed(matcher: *selector_matching.StyleMatcher, element: *runtim
     }
 }
 
-fn matchContents(res: *Resolution, matcher: *selector_matching.StyleMatcher, element: *runtime.Instance, keys: sheet_mod.ElementKeys, contents: *const Contents, pseudo: ?[]const u8, is_html: bool, quirks: bool, base: css.cascade.Source, active_sheet: ?*const ActiveSheet, specificity: ?SpecificityOverride) Error!void {
+fn matchContents(res: *Resolution, matcher: *selector_matching.StyleMatcher, element: *runtime.Instance, node: *NodeBase, keys: sheet_mod.ElementKeys, contents: *const Contents, pseudo: ?[]const u8, is_html: bool, quirks: bool, base: css.cascade.Source, active_sheet: ?*const ActiveSheet, specificity: ?SpecificityOverride) Error!void {
     if (contents.html_only and !is_html) return;
     res.candidates.clearRetainingCapacity();
     try contents.collectCandidates(keys, pseudo, quirks, &res.candidates, res.allocator);
@@ -5707,11 +5733,13 @@ fn matchContents(res: *Resolution, matcher: *selector_matching.StyleMatcher, ele
         // apply to after-change style."
         if (rule.starting and !res.starting) continue;
         if (res.container_probe) |probe| probe.pending = false;
-        if (!contents.conditionHoldsFor(rule.condition, &res.active.media, res.containerQueries())) continue;
+        // A rule with no @media or @container around it - most - holds with
+        // no call (lane sel667, GitHub #667, [ruling sel667-1] B1b).
+        if (rule.condition != null and !contents.conditionHoldsFor(rule.condition, &res.active.media, res.containerQueries())) continue;
         var proximity = css.cascade.no_scope;
         if (rule.scope) |scope_index| {
             proximity = (try scopedProximity(res, matcher, subject, contents, scope_index, Args{ .element = element, .complex = rule.complex, .pseudo = pseudo }, Run.run)) orelse continue;
-        } else if (!matcher.matches(element, rule.complex, pseudo)) continue;
+        } else if (!matcher.matchesCandidate(node, rule.complex, pseudo)) continue;
         var source = base;
         source.order = base.order + rule.position;
         source.specificity = if (specificity != null) .{} else rule.specificity;

@@ -1458,6 +1458,24 @@ pub const StyleMatcher = struct {
         return self.matcher.matchCombinators(complex, 0, .{ .node = outer }) == .matched;
     }
 
+    /// `matches` for a candidate rule of the element whose style is being
+    /// resolved, its node read once for the resolution (lane sel667, GitHub
+    /// #667, [ruling sel667-1] B1b): no node lookup per candidate (two slab
+    /// stamp checks and Node's hook, about 20 instructions of each), and no
+    /// scan of the subject compound for a pseudo-element - a rule a bucket
+    /// gives names one exactly when the request does (sheet.Compiler.bucket
+    /// files every pseudo-element rule apart from the element rules: pseudo,
+    /// generated, slotted, part), which Debug builds check.
+    pub inline fn matchesCandidate(self: *StyleMatcher, node: *NodeBase, complex: *const ComplexSelector, pseudo: ?[]const u8) bool {
+        if (debug_checks) {
+            invariant.assert(node.node_type == ELEMENT_NODE, @src());
+            invariant.assert(complex.compound.hasPseudoElement() == (pseudo != null), @src());
+        }
+        self.matcher.pseudo_target = pseudo;
+        defer self.matcher.pseudo_target = null;
+        return self.matcher.matchesComplex(.{ .node = node }, complex);
+    }
+
     /// Whether `complex` matches `element` - or, with `pseudo`, that
     /// pseudo-element of it: the subject compound must name the
     /// pseudo-element exactly when one is asked for.
@@ -1783,8 +1801,13 @@ fn instanceOf(node: *NodeBase) ?*runtime.Instance {
     return node.registeredInstance();
 }
 
-fn dataOf(node: *NodeBase) ?ElementData {
-    return element_data.of(instanceOf(node) orelse return null);
+/// The element data of `node`, an element every caller here reached through
+/// the tree (a match's walks, closest()'s ancestors, the style engine's
+/// element) or just read through the checked instance_bridge.getNodeBase:
+/// read by field (element_data.ofNode; lane sel667, GitHub #672), not
+/// through Element's checked hook. Null for a node that is no element.
+inline fn dataOf(node: *NodeBase) ?ElementData {
+    return element_data.ofNode(node);
 }
 
 /// Selectors 4 3.2.1: whether a featureless element (the shadow host seen
@@ -1895,6 +1918,20 @@ inline fn sameName(a: []const u8, b: []const u8) bool {
 
 inline fn isHtml(data: ElementData) bool {
     return data.name.isHtml();
+}
+
+/// A compound's namespace constraint (CSS Namespaces 3): the element's
+/// namespace is `uri`. Both sides hold Infra's static string for the six
+/// named namespaces - an element's name record (element_name.internNamespace)
+/// and a parsed selector (selector.parser's interned URIs) - so the HTML
+/// default namespace html.css puts on every compound is one pointer compare;
+/// the bytes only for another namespace (lane sel667, GitHub #667: the
+/// 28-byte compare was 4.0 M instructions of a documentation page's
+/// restyle).
+inline fn namespaceMatches(data: ElementData, uri: []const u8) bool {
+    const own = data.namespaceSlice() orelse "";
+    if (own.ptr == uri.ptr and own.len == uri.len) return true;
+    return std.mem.eql(u8, own, uri);
 }
 
 fn namespaceIs(data: ElementData, ns: []const u8) bool {
@@ -2451,7 +2488,7 @@ const Matcher = struct {
             .Class => |*class| self.hasClass(data, class),
             .Id => |id| self.idIs(data, id.id),
             .Attribute => |*attribute| self.matchesAttribute(data, attribute),
-            .NamespaceURI => |constraint| std.mem.eql(u8, data.namespaceSlice() orelse "", constraint.uri),
+            .NamespaceURI => |constraint| namespaceMatches(data, constraint.uri),
             .NamespacedAttribute => |attribute| self.matchesNamespacedAttribute(data, &attribute.attribute, attribute.uri),
             .PseudoClass => |*pseudo| self.matchesPseudoClassRead(node, data, pseudo.kind),
             // A pseudo-element is no element of the tree - except to the
