@@ -3709,7 +3709,9 @@ fn scanRunVector(data: []const u8, start: usize, comptime stops: RunStops) RunSc
     return scan;
 }
 
-/// The same run, a byte at a time: the Debug build's check of the vector scan.
+/// The same run, a byte at a time: the Debug build's check of the vector scan (every test
+/// that tokenizes runs it; tests/html/parse2_tokenizer_bulk_test.zig puts each stop at
+/// every offset of a block).
 fn scanRunScalar(data: []const u8, start: usize, comptime stops: RunStops) RunScan {
     var scan: RunScan = .{ .end = start };
     var at = start;
@@ -3733,24 +3735,4 @@ fn scanRunScalar(data: []const u8, start: usize, comptime stops: RunStops) RunSc
     }
     scan.end = at;
     return scan;
-}
-
-test "parse2: the vector scan of a run equals the scalar scan at every offset of a block" {
-    const specials = [_][]const u8{ "<", "&", "\r", "\x00", "\x01", "\x7f", "\n", "\"", "é", "€", "😀", "\u{80}", "\u{fdd0}", "\xed\xa0\x80", "\xff", "\xe2\x82" };
-    var buffer: [96]u8 = undefined;
-    for (specials) |special| for (0..64) |offset| {
-        @memset(&buffer, 'a');
-        buffer[3] = '\n';
-        @memcpy(buffer[offset..][0..special.len], special);
-        const data = buffer[0 .. offset + special.len + 20];
-        inline for (.{ RunStops{}, RunStops{ .less_than = true }, RunStops{ .less_than = true, .ampersand = true }, RunStops{ .ampersand = true, .quote = '"' } }) |stops| {
-            for (0..4) |start| {
-                const vector = scanRunVector(data, start, stops);
-                const scalar = scanRunScalar(data, start, stops);
-                try std.testing.expectEqual(scalar.end, vector.end);
-                try std.testing.expectEqual(scalar.lines, vector.lines);
-                try std.testing.expectEqual(scalar.tail, vector.tail);
-            }
-        }
-    };
 }
