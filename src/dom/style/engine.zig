@@ -438,6 +438,12 @@ pub const StyleEngine = struct {
         /// flat parent is an entry the reader holds and its own cached style
         /// still holds. A test reads it (tests/html/style2_inner_text_test.zig).
         reader_fast_reads: usize = 0,
+        /// Debug builds (lane sel667, GitHub #667, [ruling sel667-9] R3-5):
+        /// the pointer reads' checks of an element's cached style
+        /// (`readerCachedReadAt`), hit or miss - void in every other build.
+        /// A test reads it (tests/html/sel667_resolution_lists_test.zig): a
+        /// walk checks each element it reads once.
+        reader_pointer_checks: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
         /// Debug builds (GitHub #436): the freshness checks of the active
         /// sheets that compared each sheet's contents version
         /// (`contentsFresh`), while this Rare exists. A test reads it
@@ -3452,6 +3458,9 @@ fn readerCachedRead(r: *const TreeStyleReader, prepared: *const Prepared, elemen
 
 /// `readerCachedRead` below lineage entry `k`, the element's flat parent's.
 fn readerCachedReadAt(r: *const TreeStyleReader, prepared: *const Prepared, element: *runtime.Instance, node: *NodeBase, k: usize) ?ReaderHit {
+    if (builtin.mode == .debug) if (prepared.engine.rare) |rare| {
+        rare.reader_pointer_checks += 1;
+    };
     if (!r.reusable(k)) return null;
     const above = r.lineage.items[k];
     // The loop's `must_resolve`, for its one entry: a volatile parent, no

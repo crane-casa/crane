@@ -166,3 +166,41 @@ test "two Browsers walk their own documents on two threads at once, each on its 
     for (threads) |thread| thread.join();
     for (sides) |side| if (side.failure) |err| return err;
 }
+
+fn pointerChecks(page: helpers.Page) !usize {
+    const document = page.browser.current_context.?.document_instance.?;
+    const style_engine = dom.style.engine.engineOf(document) orelse return error.NoStyleEngine;
+    const rare = style_engine.rare orelse return error.NoRareState;
+    return if (builtin.mode == .debug) rare.reader_pointer_checks else 0;
+}
+
+fn restyleChecksEachElementOnce() !void {
+    if (builtin.mode != .debug) return error.SkipZigTest;
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(
+        \\document.head.innerHTML = '<style>.restyled * { outline-offset: 0px } .card { color: rgb(1, 2, 3) }</style>';
+        \\let html = '<div>';
+        \\for (let i = 0; i < 100; i++) html += '<p><span class="card">' + i + '</span></p>';
+        \\document.body.innerHTML = html + '</div>';
+        \\document.body.innerText;
+        \\globalThis.elements = document.getElementsByTagName('*').length;
+    );
+    const before = try pointerChecks(page);
+    // The root's class flips: every element's cached style is stale, and the
+    // walk resolves each one again.
+    try page.run(
+        \\document.documentElement.classList.toggle('restyled');
+        \\document.body.innerText;
+    );
+    const checks = (try pointerChecks(page)) - before;
+    // [ruling sel667-9] R3-5: a walk's read of an element whose cache fails
+    // checks it once - the walk's own check, not again in walkStyle and in
+    // the full read (three checks an element before). About 204 elements.
+    if (checks > 260) std.debug.print("pointer checks in the restyle walk: {d}\n", .{checks});
+    try std.testing.expect(checks <= 260);
+}
+
+test "a restyle walk checks each element's cached style once" {
+    try helpers.onFreshThread(restyleChecksEachElementOnce);
+}
