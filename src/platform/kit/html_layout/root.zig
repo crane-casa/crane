@@ -109,7 +109,8 @@ pub const DocumentLayout = struct {
     /// The layout is current (GitHub #585): set when a pass succeeds, or
     /// when a read found the revision unmoved with nothing reported, and
     /// only if the source reads `pulledInputs`; cleared by every report for
-    /// the document (`Layout.invalidate`), by an input the platform owns
+    /// any document of the Browser (`Layout.invalidate`: an iframe's viewport
+    /// is its container's box in its parent's layout), by an input the platform owns
     /// moving (`Layout.inputsMoved`), by a pass of any other document of the Browser (an iframe's viewport
     /// is its container's box in its parent's layout, so a parent's pass may
     /// move a child's input), and by a failed pass. While it is set a read
@@ -231,7 +232,10 @@ pub const Layout = struct {
     /// laid out yet: its first read lays it all out.
     pub fn invalidate(self: *Layout, document: LayoutNode, node: LayoutNode, reason: platform.InvalidationReason, child: LayoutNode) void {
         const doc = self.documents.get(document.id) orelse return;
-        doc.clean = false;
+        // Every document's: a child navigable's viewport is its container's
+        // box in this document's layout, which this change may move before
+        // any pass of it (GitHub #585).
+        self.inputsMoved();
         if (doc.reports_overflowed) return;
         if (doc.reports.items.len >= doc.reportLimit()) return self.overflow(doc);
         doc.reports.append(self.allocator, .{ .node = node, .reason = reason, .child = child }) catch self.overflow(doc);
@@ -244,8 +248,9 @@ pub const Layout = struct {
     }
 
     /// Every document's layout compares its revision at its next read: an
-    /// input the platform owns moved (its CSS environment), which no report
-    /// of Crane's names (protocol cssEnvironmentRevision).
+    /// input the platform owns moved (its CSS environment, which no report
+    /// of Crane's names: protocol cssEnvironmentRevision), or a report of a
+    /// document that may hold another's container came (`invalidate`).
     pub fn inputsMoved(self: *Layout) void {
         for (self.documents.values()) |doc| doc.clean = false;
     }

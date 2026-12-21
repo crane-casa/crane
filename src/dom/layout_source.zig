@@ -739,49 +739,56 @@ fn revision(context: ?*anyopaque, id: LayoutNode, out: *platform.LayoutRevision)
     const source = sourceOf(context);
     const environment = if (source.browser) |browser| platform.cssEnvironmentRevision(browser, tabOf(document)) else style_hooks.environmentRevision(document);
     mix = combine(mix, environment);
-    mix = combine(mix, pulledFrom(document, engine));
+    mix = combine(mix, pulledFrom(source, engine));
+    // The viewport: innerWidth and innerHeight, what the media values'
+    // width and height are (viewportSize) - read alone, not through the
+    // whole media environment, which every read would pay for - and the
+    // host's emulated media, screen and forced colors theme, as their
+    // writers' revision (HostOverrides.layout_revision; GitHub #696): the
+    // style engine pulls those values on a style read only, so a geometry
+    // read with none between kept the layout from before an emulation
+    // change. Their writers also move `pulledInputs` (Navigables.
+    // layout_inputs); reading them here too is what lets a Debug read of a
+    // layout kept current catch a writer that did not.
+    const inputs = windowInputs(document);
+    mix = combine(mix, @as(u32, @bitCast(inputs.width)));
+    mix = combine(mix, @as(u32, @bitCast(inputs.height)));
+    mix = combine(mix, inputs.host);
     out.document = mix;
 }
 
 /// The inputs of `document`'s revision that no report names (protocol 6.9
 /// LayoutSource.pulledInputs; GitHub #585), as one number: a renderer that
 /// kept the document's layout current reads this alone while no report
-/// came, where it read the whole revision on every geometry read (about a
-/// sixth of layout.read-1000's instructions).
+/// came, where it read the whole revision on every geometry read.
 fn pulledInputs(context: ?*anyopaque, id: LayoutNode) callconv(.c) u64 {
-    const resolved = sourceOf(context).resolveId(id) orelse return 0;
-    return pulledFrom(resolved.node, style_hooks.engineOf(resolved.node));
+    const source = sourceOf(context);
+    const resolved = source.resolveId(id) orelse return 0;
+    return pulledFrom(source, style_hooks.engineOf(resolved.node));
 }
 
-/// What may change any box of `document` that no report names: its style
+/// What may change any box of a document that no report names: its style
 /// engine's generation, sheets version and slot version (a style sheet, a
 /// media query, a font; an assignment the style invalidation could not
-/// narrow), the viewport - innerWidth and innerHeight, what the media
-/// values' width and height are (viewportSize), read alone, not through the
-/// whole media environment, which every read would pay for - and the host's
-/// emulated media, screen and forced colors theme, as their writers'
-/// revision (HostOverrides.layout_revision; GitHub #696): the style engine
-/// pulls those values on a style read only, so a geometry read with none
-/// between kept the layout from before an emulation change. A style change
-/// the invalidation narrowed moves none of these: each element it reaches
-/// is reported (`changed`).
-fn pulledFrom(document: *runtime.Instance, engine: ?*style_engine.StyleEngine) u64 {
+/// narrow), read from the engine, and its Browser's layout inputs (Navigables.
+/// layout_inputs: a top-level traversable's viewport, a requested window
+/// size, the host's emulated media and screen), which their writers move -
+/// one load, where a read of each document's Window, viewport and tab cost
+/// more than the revision it replaced (GitHub #585). A child navigable's
+/// viewport, its container's box, moves with its parent's layout, which
+/// every report and every pass of the parent makes the child's renderer
+/// read again (kit/html_layout `Layout.invalidate`, `passed`). A style
+/// change the invalidation narrowed moves none of these: each element it
+/// reaches is reported (`changed`).
+fn pulledFrom(source: *const Source, engine: ?*style_engine.StyleEngine) u64 {
     var mix: u64 = 0x70756c6c6564;
     if (engine) |e| {
         mix = combine(mix, e.generation);
         mix = combine(mix, e.sheets_version);
         mix = combine(mix, e.slotVersion());
     }
-    const inputs = windowInputs(document);
-    mix = combine(mix, @as(u32, @bitCast(inputs.width)));
-    mix = combine(mix, @as(u32, @bitCast(inputs.height)));
-    return combine(mix, inputs.host);
-}
-
-/// The tab `document`'s realm is of (0: none), as html.platform_state.tabOf.
-fn tabOf(document: *runtime.Instance) platform.TabId {
-    const tab = runtime.TabScope.ofRealm(document.ctx) orelse return 0;
-    return tab.id;
+    const navigables = browser_state.existingNavigablesIn(source.scope);
+    return combine(mix, if (navigables) |n| n.layout_inputs else 0);
 }
 
 /// What the revision reads of `document`'s Window: its viewport in CSS px
