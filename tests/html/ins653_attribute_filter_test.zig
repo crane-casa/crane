@@ -20,12 +20,13 @@ const helpers = @import("edges_node_holders_helpers.zig");
 /// refused port fails its fetch at once, as in the browsers.
 const Unanswered = @import("unanswered_listener.zig").Unanswered;
 
-/// A step behind the filter, which acts on an element that has an attribute as the checked
-/// reader tells it.
+/// A step behind the filter, which acts on a connected element that has an attribute as the
+/// checked reader tells it (the audit runs it for the nodes the filter skipped, connected or not).
 const Attributed = struct {
     var seen: usize = 0;
 
     fn step(node: *dom.NodeBase) bool {
+        if (!node.is_connected) return false;
         const instance = node.registeredInstance() orelse return false;
         const data = dom.element_data.of(instance) orelse return false;
         if (data.getAttributeCount() == 0) return false;
