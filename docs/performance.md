@@ -158,6 +158,11 @@ has to end right before the samples.)
 | `overhead.empty` | nothing: the harness's own cost per sample, the floor under every row | |
 | `dom.create-element` | `document.createElement('div')`, discarded | create-element |
 | `dom.getter-loop` | `el.id` (an attribute getter), over 16 elements in turn so no JIT hoists a getter it knows is pure | getter-loop |
+| `dom.node-type` | `el.nodeType`: a number result, the binding's fixed cost per member with almost no steps of its own (GitHub #621) | |
+| `dom.first-child` | `el.firstChild`: a node result, wrapped (GitHub #621) | |
+| `dom.children-read` | `el.children`: a [SameObject] child of a node (GitHub #620) | |
+| `dom.signal-read` | `controller.signal`: a [SameObject] child of a non-node owner (GitHub #620) | |
+| `dom.matches-simple` | `el.matches('div')`: an operation with a string argument whose own steps are short (GitHub #621) | |
 | `dom.setter-loop` | `el.id = ...` (an attribute setter) | setter-loop |
 | `dom.method-loop` | `el.hasAttribute('x')` (an operation), over 16 elements in turn | method-loop |
 | `dom.event-ctor` | `new Event('x')` (a constructor) | ctor-loop |
