@@ -114,11 +114,28 @@ pub const DocumentLayout = struct {
     /// is its container's box in its parent's layout, so a parent's pass may
     /// move a child's input), and by a failed pass. While it is set a read
     /// compares `pulledInputs` alone - the inputs no report names - and
-    /// computes no revision: Blink's NeedsLayout/NeedsLayoutTreeUpdate,
-    /// WebKit's needsLayout and Gecko's mNeedLayoutFlush are such bits, set
-    /// by the writers and tested by the reads (`Layout.ensure`). Owned by
-    /// this document's layout; set and read on its Browser's thread, which
-    /// makes every 6.9 call of the Browser.
+    /// computes no revision. The three engines test such bits, set by the
+    /// writers, on each geometry read, and hash no input per read (read for
+    /// the design, not the code):
+    /// - Blink: Document::UpdateStyleAndLayout's `is_potentially_clean`
+    ///   (NeedsLayoutTreeUpdate, LocalFrameView::NeedsLayout), which
+    ///   HTMLElement::offsetWidthForBinding reaches through
+    ///   UpdateStyleAndLayoutForNode; LocalFrameView::SetLayoutSizeInternal
+    ///   sets the bit on a viewport change. https://github.com/chromium/
+    ///   chromium/blob/5b79e4ff74ab799786544ac008ccfee2a7b90749/third_party/
+    ///   blink/renderer/core/dom/document.cc (and frame/local_frame_view.cc).
+    /// - WebKit: Element::offsetWidth calls Document::
+    ///   updateLayoutIfDimensionsOutOfDate, which returns at once when
+    ///   `layoutContext().needsLayout()` is false. https://github.com/WebKit/
+    ///   WebKit/blob/0e6ec28d14f807e30539b137a55a0e4011d03f9b/Source/WebCore/
+    ///   dom/Document.cpp (and dom/Element.cpp).
+    /// - Gecko: Element's offset reads take GetPrimaryFrame(FlushType::
+    ///   Layout), and PresShell flushes only when NeedFlush (mNeedStyleFlush,
+    ///   mNeedLayoutFlush) says so. https://github.com/mozilla-firefox/
+    ///   firefox/blob/9916acd6c27344b937bb7311902f6718f640a97d/layout/base/
+    ///   PresShell.h (and dom/base/Element.cpp).
+    /// Owned by this document's layout; set and read on its Browser's
+    /// thread, which makes every 6.9 call of the Browser.
     clean: bool = false,
     /// `pulledInputs` when `clean` was set.
     pulled: u64 = 0,
@@ -391,11 +408,15 @@ pub const Layout = struct {
 
     /// A pass of `doc` succeeded: it is current, and every other document's
     /// layout compares its revision at its next read - a child navigable's
-    /// viewport is its container's box in this layout (Blink's
-    /// Document::UpdateStyleAndLayout, Gecko's Document::
-    /// FlushPendingNotifications and WebKit's Document::
-    /// updateLayoutIfDimensionsOutOfDate update the parent document first
-    /// for the same reason).
+    /// viewport is its container's box in this layout. Blink's Document::
+    /// UpdateStyleAndLayout (`owner->GetDocument().UpdateStyleAndLayout`),
+    /// Gecko's Document::FlushPendingNotifications (`mParentDocument->
+    /// FlushPendingNotifications`) and WebKit's Document::
+    /// updateLayoutIfDimensionsOutOfDate (the owner's document first) bring
+    /// the parent's layout up to date before a child's read for the same
+    /// reason (at the revisions cited at `DocumentLayout.clean`). Clearing
+    /// every other document's bit is the conservative form: a Browser holds
+    /// few documents, and only those a read lays out.
     /// `current`: the revision `doc` keeps is the source's as of now - a
     /// generation the pass's own style reads moved is in it.
     fn passed(self: *Layout, doc: *DocumentLayout, src: platform.LayoutSource, document: LayoutNode, current: bool) void {

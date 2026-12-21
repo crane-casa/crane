@@ -609,7 +609,7 @@ values typed (`LayoutStyle`, versioned and sized so it can grow), a replaced ele
 the document's viewport and quirks mode, a node's flat-tree parent, and a per-document input revision
 in two parts (`LayoutRevision`: `tree`, the DOM tree version, and `document`, every input no node
 reports - style sheets and media, style changes the style engine cannot narrow to elements, the
-viewport) - run no script and change nothing. While a document is laid out, Crane reports each change
+viewport, the host's emulated media and screen (GitHub #696)) - run no script and change nothing. While a document is laid out, Crane reports each change
 as it happens (`invalidateLayout`: every DOM tree version move with the node whose children, data or
 attributes moved it - an insertion or a removal names the parent and the child, as Blink's
 ContainerNode::ChildrenChanged and Gecko's ContentInserted / ContentRemoved do (GitHub #584); every
@@ -638,7 +638,18 @@ style group by group - Blink decides the same at its style recalc (LayoutObject:
 ComputedStyle::VisualInvalidationDiff), Gecko (ComputedStyle::CalcStyleDifference) and WebKit
 (RenderElement::setStyle, Style::difference) - so a change resolved to values no box reads (a colour)
 costs the layout one question and no read; anything the source cannot tell answers true, and a renderer
-reads in full when it is null. Platforms that lay nothing out (headless) read no source and call neither. Crane's side
+reads in full when it is null. **A renderer may keep a document's layout current between reads**
+(GitHub #585): the source's optional `pulledInputs(document)` is one number over the inputs of
+`document` that no report names - the style engine's generation, its sheets' and slots' versions, the
+viewport's size, the host's emulated media and screen - and its move moves `document` too. A layout
+with no report since its last pass or revision compare answers a read while that number is unmoved,
+computing no revision, as Blink's NeedsLayout, WebKit's needsLayout and Gecko's mNeedLayoutFlush are
+bits the writers set and the reads test. Every other input reaches it as a report, except the CSS
+environment, which the platform owns and tells its own layout of (below). The HTML headless renderer
+keeps the bit (kit/html_layout `DocumentLayout.clean`), clears it on every report, on a pass of any
+other document of the Browser (a child navigable's viewport is its container's box) and on an
+environment change, and in Debug builds compares the revision on every clean read, panicking when it
+moved unreported; a renderer compares the revision on every read when the member is null. Platforms that lay nothing out (headless) read no source and call neither. Crane's side
 (src/dom/layout_source.zig) answers what the DOM holds and CSS computed, never a size or a position: a
 SwiftUI or Compose renderer reads the same. `discardLayout` ends a document's layout at the document's
 end. The HTML headless renderer's approximate layout (src/platform/kit/html_layout, imported only by
@@ -684,7 +695,7 @@ asks the realm's BrowserPlatform and serializes the finite number into CSS token
 | Operation | Signature | Thread | Notes |
 |---|---|---|---|
 | `cssEnvironmentVariable` | `(browser, tab, variable: CssEnvironmentVariable, x: u32, y: u32) ?f64` | agent, sync | Allocation-free. CSS pixels, except the unitless `preferred_text_scale`. `null` means undefined: `env()` uses its fallback. A defined zero remains a value. `x` and `y` are the horizontal and vertical segment indices; ignored for scalars. |
-| `cssEnvironmentRevision` | `(browser, tab) u64` | agent, sync | Allocation-free revision advanced whenever any environment value changes. The style engine checks it on reads and invalidates cached styles when it moves. Immutable defaults return 0. |
+| `cssEnvironmentRevision` | `(browser, tab) u64` | agent, sync | Allocation-free revision advanced whenever any environment value changes. The style engine checks it on reads and invalidates cached styles when it moves. Immutable defaults return 0. A platform whose revision moves also tells its own layout, which may keep a layout current without reading the revision (6.9, `pulledInputs`; GitHub #585): the testing adapter's setter marks every layout to compare its revision. |
 
 `CssEnvironmentVariable` names every standard variable, with underscores in place of CSS hyphens.
 The defaults below follow CSS Env 1, VirtualKeyboard and Window Controls Overlay, checked in Chrome
