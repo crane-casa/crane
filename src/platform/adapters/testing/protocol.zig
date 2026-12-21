@@ -679,6 +679,13 @@ pub const protocol = struct {
         return State.of(browser).extra.trust_store.calls.load(.monotonic);
     }
 
+    /// Test control: what `userPreferences` answers from now on - a user's
+    /// change of their system's settings; a test posts the platform's
+    /// `preferences_changed` event too, as a platform does (GitHub #598).
+    pub fn setUserPreferences(browser: *platform.BrowserPlatform, preferences: platform.UserPreferences) void {
+        State.of(browser).preferences = preferences;
+    }
+
     pub fn postEvent(browser: *platform.BrowserPlatform, event: *const platform.PlatformEvent) void {
         const events = State.of(browser).events;
         events.post(events.context, event);

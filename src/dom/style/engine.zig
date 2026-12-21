@@ -275,6 +275,9 @@ pub const StyleEngine = struct {
 
     /// What `rare` holds.
     pub const Rare = struct {
+        /// The reads that took the document's kept media values
+        /// (`mediaValuesKept`; GitHub #598 round 2).
+        media_values_kept: u64 = 0,
         /// Moves at every build of the active sheets that keeps the
         /// generation (a change scoped to some styles, `ensureActive`): with
         /// the generation it keys what holds a rule by address - the
@@ -611,6 +614,14 @@ pub const StyleEngine = struct {
     fn rulesEpoch(self: *const StyleEngine) u64 {
         const epoch: u64 = if (self.rare) |rare| rare.rules_epoch else 0;
         return self.generation +% epoch;
+    }
+
+    /// How many style reads took the document's kept media values instead
+    /// of building them (`keptMediaValues`): what a test reads to see that
+    /// the cache engaged.
+    pub fn mediaValuesKept(self: *const StyleEngine) u64 {
+        const rare = self.rare orelse return 0;
+        return rare.media_values_kept;
     }
 
     fn ensureRare(self: *StyleEngine) Error!*Rare {
