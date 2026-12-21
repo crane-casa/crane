@@ -641,3 +641,84 @@ test "parse2: in frameset, a run's whitespace is inserted and its other characte
         "| <html>\n|   <head>\n|   <frameset>\n|     \" \n \"\n|     <frame>\n|   \" \n\"\n",
     );
 }
+
+// =============================================================================
+// The token's attributes: spans of one buffer (round 2)
+// =============================================================================
+
+/// An allocator that counts the allocations (and moving remaps) it passes on.
+const Counting = struct {
+    parent: Allocator,
+    allocations: usize = 0,
+
+    fn allocator(self: *Counting) Allocator {
+        return .{ .ptr = self, .vtable = &.{ .alloc = alloc, .resize = resize, .remap = remap, .free = free } };
+    }
+
+    fn alloc(context: *anyopaque, len: usize, alignment: std.mem.Alignment, ret_addr: usize) ?[*]u8 {
+        const self: *Counting = @ptrCast(@alignCast(context));
+        self.allocations += 1;
+        return self.parent.rawAlloc(len, alignment, ret_addr);
+    }
+
+    fn resize(context: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) bool {
+        const self: *Counting = @ptrCast(@alignCast(context));
+        return self.parent.rawResize(memory, alignment, new_len, ret_addr);
+    }
+
+    fn remap(context: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) ?[*]u8 {
+        const self: *Counting = @ptrCast(@alignCast(context));
+        const moved = self.parent.rawRemap(memory, alignment, new_len, ret_addr);
+        if (moved != null and moved.? != memory.ptr) self.allocations += 1;
+        return moved;
+    }
+
+    fn free(context: *anyopaque, memory: []u8, alignment: std.mem.Alignment, ret_addr: usize) void {
+        const self: *Counting = @ptrCast(@alignCast(context));
+        self.parent.rawFree(memory, alignment, ret_addr);
+    }
+};
+
+test "parse2: a tag's attributes are spans of one buffer the token reuses - 1,000 tags with long values allocate a handful of times" {
+    var markup: std.ArrayList(u8) = .empty;
+    defer markup.deinit(testing.allocator);
+    for (0..1000) |i| try markup.print(testing.allocator, "<a href=\"/a/long/path/to/item/number/{d:0>6}\" title='a title long enough to leave a small string' data-x=y>t</a>", .{i});
+    var counting: Counting = .{ .parent = testing.allocator };
+    var tokenizer = Tokenizer.init(counting.allocator(), markup.items);
+    defer tokenizer.deinit();
+    var tags: usize = 0;
+    while (try tokenizer.nextToken()) |token| {
+        var owned = token;
+        defer owned.deinit();
+        if (owned == .start_tag) {
+            tags += 1;
+            const attributes = owned.start_tag.attributes.toSlice();
+            try testing.expectEqual(@as(usize, 3), attributes.len);
+            try testing.expectEqualStrings("href", attributes[0].getName());
+            try testing.expect(std.mem.startsWith(u8, attributes[0].getValue(), "/a/long/path/to/item/number/"));
+            try testing.expectEqualStrings("a title long enough to leave a small string", attributes[1].getValue());
+            try testing.expectEqualStrings("y", attributes[2].getValue());
+        }
+        if (owned == .eof) break;
+    }
+    try testing.expectEqual(@as(usize, 1000), tags);
+    // At round 1: a heap buffer for every long value of every tag (2,000 and more).
+    if (counting.allocations > 16) std.log.err("tokenizing 1,000 tags made {d} allocations", .{counting.allocations});
+    try testing.expect(counting.allocations <= 16);
+}
+
+test "parse2: duplicate attributes are dropped past the hashed check's start, and their bytes with them" {
+    var markup: std.ArrayList(u8) = .empty;
+    defer markup.deinit(testing.allocator);
+    try markup.appendSlice(testing.allocator, "<p");
+    for (0..40) |i| try markup.print(testing.allocator, " a{d}=v{d}", .{ i, i });
+    // Duplicates of an early name, a name past the 16th, and the last one, each with a new value.
+    try markup.appendSlice(testing.allocator, " a3=x a20=x a39=x a40=w a3=x>");
+    var recording = try record(testing.allocator, markup.items, true);
+    defer recording.deinit();
+    var reference = try record(testing.allocator, markup.items, false);
+    defer reference.deinit();
+    try testing.expectEqualStrings(reference.tokens.items, recording.tokens.items);
+    try testing.expect(std.mem.indexOf(u8, recording.tokens.items, " a40=\"w\"> dup") != null);
+    try testing.expect(std.mem.indexOf(u8, recording.tokens.items, "=\"x\"") == null);
+}
