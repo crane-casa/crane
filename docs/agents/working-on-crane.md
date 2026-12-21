@@ -129,7 +129,7 @@ ReleaseSafe runner build about 12, and a sweep over an hour. Never pay those for
 
 ### The merge train (the user, 2026-12-14; widened 2026-12-21)
 
-The user decided this at 2:23 PM ET on 2026-12-14 ("1 yes"), on the scheduling research (tmp/research/sched/report-reconciled.md); [ruling gate2-1]. The user widened it at 9:58 AM ET on 2026-12-21 ("share the comparisons"; lane train2, [rulings train2-1, train2-3]).
+The user decided this at 2:23 PM ET on 2026-12-14 ("1 yes"), on the scheduling research (tmp/research/sched/report-reconciled.md); [ruling gate2-1]. The user widened it at 9:58 AM ET on 2026-12-21 ("share the comparisons"; lane train2, [rulings train2-1, train2-3, train2-5]).
 
 In 2026-12 the Macs were the pool's binding constraint first: a macOS gate takes 24-36 min alone and 51-104 min beside other jobs. Then the two Linux hosts were. In two days they held about 90 hours of exclusive windows, 54 of the last 80 windows, most of them an 80-150-minute FULL A/B or a whole-suite cost pair, one per lane per round. So when lanes are ready together, the integrator builds their combined merge tree and runs these ONCE on it:
 - every native gate on both OSes: test, test-browser, the wpt-runner build, and check-cross-links when a member's diff needs it;
@@ -139,18 +139,24 @@ In 2026-12 the Macs were the pool's binding constraint first: a macOS gate takes
 
 That evidence counts for every member, because the combined tree is exactly the tree that merges: main fast-forwards to it. merge_gate checks this against git (tools/merge_gate.zig, `checkTrain`).
 
-**How the train's A/B is read.** Its base is main, the train tree's merge base. Each loss and each bug-finding finding (a CRASH, a NEW difference) belongs to the member whose WPT area it falls in. A member's area is its A/B plan from the A/B map at its merge base (`merge_gate --ab-plan`). That member's gate rules on the finding, and the other members' gates note it and pass over it. A finding in no member's area, such as a sample file or main's own area, is ruled in every member's gate, as any lane's loss is. merge_gate does this with `TrainStanding.areaOf`. Counters with no key, such as leaks or STALE entries, still need the gate-wide `bug-gate *` ruling.
+**How the train's A/B is read.** Its base is main, the train tree's merge base. Its list is the union of the members' lists, which is the whole worklist when any member is WIDE. Each loss and each bug-finding finding (a CRASH, a NEW difference) is attributed to a member ([ruling train2-5]; merge_gate's `attributeTrainFinding`). A member's area is its A/B plan from the A/B map at its merge base (`merge_gate --ab-plan`).
+- **Exactly one member's area reaches it.** That member's gate rules on it, and the other gates note it and pass over it.
+- **Several members' areas reach it** (a WIDE plan reaches every file), **or none does** (a sample file, main's own area). The finding's file is re-run in a targeted A/B at each such member's own tree, against the same base. "Own tree" means main plus that member alone, which is its tip once it has merged main. merge_gate names each missing run in a MISSING line with its exact `wpt_ab` options (`--tip-commit=<tip> --base-shared=<base> --files=<list> --steps=ab,bug,rerun`). Copy each run's out into the train's evidence. Each gate then rules on what its own tree shows. A finding that no member's tree reproduces is main's, ruled in every member's gate as any loss is.
+- **Never write one ruling id blind into every member's rulings.txt.** A targeted run takes a few minutes and keeps every loss attributable to one diff.
+
+Counters with no key, such as leaks or STALE entries, still need the gate-wide `bug-gate *` ruling.
 
 **What stays each lane's own, at its own tip:**
 - its cost pair. A cost row must be attributable to one lane's diff, so merge_gate refuses a window at a train's tree, with a line that says so;
-- its red, which comes from its own commits.
+- its red, which comes from its own commits;
+- the targeted attribution runs at its own tree, when the train's A/B has a finding that several members' areas reach or none does.
 
 Before 2026-12-21, each member's Linux gates, TSan verify, check-cross-links and A/B also stayed its own.
 
 **Who qualifies:**
 - merge_gate refuses the lane for nothing but evidence the train will provide. Its red and cost pair pass at its own tip first.
 - The members' files are disjoint: no path is changed by two members. Docs are the exception, because no gate reads them (merge_gate's `isDocsPath`). Two members may each change a section of one AGENTS.md, and the integrator resolves that while building the train.
-- Their WPT areas are disjoint. Run `merge_gate --ab-plan --tip=<tip>` for each: a `--full` plan meets every other plan, and no two plans' `--dirs` may nest. merge_gate reads the same A/B map at the merge base. Disjoint areas are what let a train A/B's findings be attributed to one member.
+- Their WPT areas may overlap, and WIDE members may train together ([ruling train2-5]). The train's A/B runs at the combined tree, so it measures how the members interact in a shared area. The areas only decide how its findings are attributed (above). Until 2026-12-21, disjoint areas were a qualification. On that day every in-flight lane that needed an A/B was WIDE, so under that rule no two of them could have shared one.
 - Main has changed none of a member's files since that member last merged main. If it has, that member merges main first.
 - At most three members (`train_max_members`). Pairs came first, from 2026-12-14 to 2026-12-21. Every check is pairwise, so the bound is the only place the number appears. Raising it is main's ruling.
 
@@ -177,6 +183,7 @@ Before 2026-12-21, each member's Linux gates, TSan verify, check-cross-links and
      ```
    - The Linux gate with both verifies, as one job (the same command, plus `&& zig build test-verify -j2 -Dverify-files=<every member's files> -Dsanitize-thread --summary line`, `--os linux`). Add check-cross-links when a member's diff changes a release build's graph.
    - The FULL A/B with its bug-finding run, timers and WPT verify, at the train tree against main, the train's merge base. Its list is the union of the members' `merge_gate --ab-plan` lists, or the whole worklist. Queue it as any lane's A/B (`crane-pool.sh queue linux ...`), and copy its out (ab.log, ab-compare.txt, bug-compare.txt, list.txt and any verify tally) into the train's evidence.
+   - Then run merge_gate for each member. For every MISSING `A/B attribution` line, run the targeted A/B it prints at that member's own tree. Copy each out into the train's evidence (for example `train-<T10>/attr-<lane>/`), and copy the train's directory into each member's evidence again.
    - The release smoke, as one macOS job whose last command is the release crane's dump of the smoke page (AGENTS.md "The release crane runs before every merge"). The job's command:
      ```
      zig build crane-release -j2 -Dcpu=apple_m1 --summary line && ./zig-out/bin/crane --dump-dom 'data:text/html,<body><script>document.body.textContent=6*7</script>'
