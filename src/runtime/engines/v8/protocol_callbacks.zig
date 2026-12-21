@@ -1810,6 +1810,8 @@ fn directArgs(comptime Args: type) bool {
     if (Args == []const JSValue) return false;
     const info = @typeInfo(Args);
     if (info != .@"struct") return false;
+    // At most eight: v8_Callback_Call reads them into eight locals.
+    if (info.@"struct".field_types.len > 8) return false;
     inline for (info.@"struct".field_types) |T| {
         if (T != *runtime.Instance and T != ?*runtime.Instance and T != []const *runtime.Instance) return false;
     }

@@ -22117,7 +22117,10 @@ static void callbackCallIn(CraneCallbackCall* call, Local<Context> context, Loca
         }
     }
     // 11. The arguments the caller converted, read now: no script ran since.
-    Local<Value> argv[32];
+    // Eight at most (protocol_callbacks.directArgs): a 32-entry array of
+    // locals, each zeroed by its constructor, was a memset of 256 bytes on
+    // every call.
+    Local<Value> argv[8];
     for (int32_t i = 0; i < call->argc; i++) {
         argv[i] = call->argv[i] ? call->argv[i]->Get(isolate) : Undefined(isolate).As<Value>();
     }
@@ -22156,7 +22159,7 @@ void v8_Callback_Call(CraneCallbackCall* call) {
     call->status = -1;
     call->value = nullptr;
     call->site = nullptr;
-    if (!isolate || !call->callable || call->callable->IsEmpty() || call->argc < 0 || call->argc > 32) return;
+    if (!isolate || !call->callable || call->callable->IsEmpty() || call->argc < 0 || call->argc > 8) return;
     HandleScope handle_scope(isolate);
     Local<Value> callable = call->callable->Get(isolate);
     if (!callable->IsObject()) return;
