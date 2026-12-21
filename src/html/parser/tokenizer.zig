@@ -71,8 +71,13 @@ pub const Tokenizer = struct {
     /// Temporary buffer for various uses.
     temporary_buffer: infra.List(u8),
 
-    /// Last emitted start tag name (for appropriate end tag check).
+    /// Last emitted start tag name (for appropriate end tag check): a copy, kept only for a
+    /// name with no element-name id (`last_start_tag_id`).
     last_start_tag_name: ?infra.List(u8),
+    /// The last emitted start tag's element-name id, which names it with no copy - every tag
+    /// whose end tag the RCDATA, RAWTEXT and script data states look for has one;
+    /// `unknown_tag` with `last_start_tag_name` holding the name; null before any.
+    last_start_tag_id: ?tag_name_intern.TagId = null,
 
     /// Character reference code being built.
     character_reference_code: u32,
@@ -3233,14 +3238,16 @@ pub const Tokenizer = struct {
 
     /// Check if current end tag is appropriate.
     fn isAppropriateEndTag(self: *Tokenizer) bool {
-        if (self.last_start_tag_name) |last_name| {
-            if (self.current_token) |*token| {
-                const tag = switch (token.*) {
-                    .end_tag => &self.tag,
-                    else => return false,
-                };
-                return std.mem.eql(u8, tag.getTagName(), last_name.toSlice());
-            }
+        const id = self.last_start_tag_id orelse return false;
+        const last_name = if (id != tag_name_intern.unknown_tag)
+            tag_name_intern.tree_tag_names[id]
+        else if (self.last_start_tag_name) |*name| name.toSlice() else return false;
+        if (self.current_token) |*token| {
+            const tag = switch (token.*) {
+                .end_tag => &self.tag,
+                else => return false,
+            };
+            return std.mem.eql(u8, tag.getTagName(), last_name);
         }
         return false;
     }
@@ -3368,14 +3375,17 @@ pub const Tokenizer = struct {
             switch (token) {
                 .start_tag => {
                     try self.tag.finishCurrentAttribute();
-                    // The last start tag's name, for "an appropriate end tag
-                    // token": one buffer, reused.
-                    if (self.last_start_tag_name) |*name| {
-                        name.clear();
-                    } else {
-                        self.last_start_tag_name = infra.List(u8).init(self.allocator);
+                    // The last start tag's name, for "an appropriate end tag token": its id,
+                    // or for a name with none a copy in one buffer, reused.
+                    self.last_start_tag_id = self.tag.id;
+                    if (self.tag.id == tag_name_intern.unknown_tag) {
+                        if (self.last_start_tag_name) |*name| {
+                            name.clear();
+                        } else {
+                            self.last_start_tag_name = infra.List(u8).init(self.allocator);
+                        }
+                        try self.last_start_tag_name.?.appendSlice(self.tag.tag_name.toSlice());
                     }
-                    try self.last_start_tag_name.?.appendSlice(self.tag.tag_name.toSlice());
                 },
                 .end_tag => try self.tag.finishCurrentAttribute(),
                 else => {},

@@ -519,6 +519,45 @@ pub const TreeNode = struct {
         return node;
     }
 
+    /// `initElement` for a name whose element-name id the caller has (a tag token's,
+    /// `TagToken.id`): an HTML element's interned name is the id's, with no lookup - two
+    /// hash lookups an element (lane parse2, B5). A name the id does not name falls back.
+    pub fn initElementWithId(allocator: Allocator, local_name: []const u8, namespace: Namespace, id: tag_name_intern.TagId) !*TreeNode {
+        if (namespace != .html or id >= tag_name_intern.html_tag_names.len) return initElement(allocator, local_name, namespace);
+        const interned = tag_name_intern.html_tag_names[id];
+        if (!std.mem.eql(u8, interned, local_name)) return initElement(allocator, local_name, namespace);
+        const node = try allocator.create(TreeNode);
+        node.* = TreeNode{
+            .node_type = .element,
+            .local_name = interned,
+            .local_name_interned = true,
+            .namespace = namespace,
+            .parent = null,
+            .first_child = null,
+            .last_child = null,
+            .prev_sibling = null,
+            .next_sibling = null,
+            .attributes = infra.List(Attribute).init(allocator),
+            .text_content = infra.List(u8).init(allocator),
+            .doctype_name = null,
+            .doctype_public_id = null,
+            .doctype_system_id = null,
+            .force_quirks = false,
+            .allocator = allocator,
+        };
+        node.tag_id = id;
+        return node;
+    }
+
+    comptime {
+        // An HTML name's id is its index in html_tag_names: tree_tag_names starts with them,
+        // in order (initElementWithId).
+        @setEvalBranchQuota(1_000_000);
+        for (tag_name_intern.html_tag_names, 0..) |name, i| {
+            if (!std.mem.eql(u8, tag_name_intern.tree_tag_names[i], name)) @compileError("tree_tag_names does not start with html_tag_names: " ++ name);
+        }
+    }
+
     /// Create a new text node.
     pub fn initText(allocator: Allocator) !*TreeNode {
         const node = try allocator.create(TreeNode);
@@ -4984,7 +5023,7 @@ pub const TreeBuilder = struct {
     /// Create element for token.
     fn createElementForToken(self: *TreeBuilder, tag: *const TagToken, namespace: Namespace, intended: InsertionLocation) !*TreeNode {
         const name = tag.getTagName();
-        const element = try TreeNode.initElement(self.nodeAllocator(), name, namespace);
+        const element = try TreeNode.initElementWithId(self.nodeAllocator(), name, namespace, tag.id);
         errdefer element.deinit();
         element.creation_location = intended;
         element.had_duplicate_attribute = tag.had_duplicate_attribute;
