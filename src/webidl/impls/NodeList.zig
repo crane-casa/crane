@@ -505,11 +505,6 @@ fn dropItems(internal: *InternalState) void {
     if (internal.named) |named| named.items.drop();
 }
 
-/// A childNodes list's walk: the root's children, over the tree's own links (NodeBase
-/// firstChild / next_sibling) - a load a step, where a call through Node's generated getters
-/// cost about 45 instructions a child, and childNodes[i] walks from the first child after every
-/// change to the tree (lane ins653, GitHub #653: 2,700 of dom.insert-remove's 17,000). Blink's
-/// ChildNodeList and WebKit's walk the links the same way (NodeTraversal::NextSibling).
 /// `cache.item` (live_collections.IndexCache) for a childNodes list, walked
 /// along the NodeBase sibling links: the cursor and the length it remembers
 /// are the generic walk's, read and written the same way, and only the node
@@ -547,6 +542,11 @@ fn childAt(cache: *live_collections.IndexCache, root: *runtime.Instance, index: 
     return null;
 }
 
+/// A childNodes list's walk: the root's children, over the tree's own links (NodeBase
+/// firstChild / next_sibling) - a load a step, where a call through Node's generated getters
+/// cost about 45 instructions a child, and childNodes[i] walks from the first child after every
+/// change to the tree (lane ins653, GitHub #653: 2,700 of dom.insert-remove's 17,000). Blink's
+/// ChildNodeList and WebKit's walk the links the same way (NodeTraversal::NextSibling).
 const ChildrenWalk = struct {
     root: *runtime.Instance,
 
