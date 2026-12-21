@@ -3551,7 +3551,7 @@ pub const Engine = struct {
         const b = &self.buckets(pid)[e.bucket];
         if (b.general or b.kind == .large or b.block_bytes > self.config.quarantine_cap) return null;
         // What `freeIn` compares a free's class with.
-        const valid: u16 = if (pid == .node) e.bucket % Classes.count else e.bucket;
+        const valid: u16 = if (pid == .node) @intCast(e.bucket % Classes.count) else e.bucket;
         if (valid != want) return null;
         const q = &self.quarantine;
         const at: usize = q.open_next;
