@@ -4509,6 +4509,8 @@ pub const Context = struct {
     issues: ?Issues = null,
     /// The tip's files (cached): where a FLAKY test's file is found.
     tip_files: ?[]const []const u8 = null,
+    /// The tip's test declarations (cached; `tipTests`).
+    tip_tests: ?[]const u8 = null,
     /// The merge trains in the evidence, as each stands for this lane
     /// (`checkTrain`, lane gate2).
     trains: []const TrainStanding = &.{},
@@ -4582,6 +4584,15 @@ pub const Context = struct {
             return .{ .problem = null, .how = try std.fmt.allocPrint(c.arena, "{s}; a console from the store whose BUILD_INFO tree= is the train's git tree {s}", .{ t.how, train_tree[0..12] }) };
         }
         return .{ .problem = try std.fmt.allocPrint(c.arena, "the store console's tree {s} is not the tree that merges: the tip's git tree is {s}{s} (a store console stands only for exactly the tree it was built from)", .{ want[0..12], tip_tree[0..12], others.items }), .how = "" };
+    }
+
+    /// The tip's lines that declare a test (cached: one search of the tree
+    /// for all the reds' tests, not one for each, GitHub #733).
+    fn tipTests(c: *Context) ![]const u8 {
+        if (c.tip_tests) |t| return t;
+        const out = (try c.git.run(c.arena, &.{ "grep", "-h", "--no-color", "-F", "-e", "test \"", c.tip, "--", "*.zig" })) orelse "";
+        c.tip_tests = out;
+        return out;
     }
 
     fn tipFiles(c: *Context) ![]const []const u8 {
@@ -7733,7 +7744,7 @@ fn findGreen(ctx: *Context, ev: Evidence, f: FailingTest) !union(enum) { green: 
             if (any and all) {
                 if (decl_at_tip == null) {
                     const decl = testDecl(f.name);
-                    decl_at_tip = if (decl) |d| (try ctx.git.run(arena, &.{ "grep", "-l", "--no-color", "-F", "-e", try testDeclSource(arena, d), ctx.tip, "--" })) != null else false;
+                    decl_at_tip = if (decl) |d| mem.indexOf(u8, try ctx.tipTests(), try testDeclSource(arena, d)) != null else false;
                 }
                 if (decl_at_tip.?) {
                     shown = line;
@@ -14248,9 +14259,6 @@ fn redRepo(ar: Allocator, g: *FakeGit) !void {
     try g.put(ar, "diff --name-only --no-renames -z " ++ sha_a ++ " " ++ red_tip, "docs/lessons/l.md\x00");
     try g.put(ar, "diff --name-only --no-renames -z " ++ sha_w ++ " " ++ red_tip, "src/xhr/internal/state_machine.zig\x00");
     // The red tests' declarations are in the tip.
-    for ([_][]const u8{ red_test_1, red_test_2 }) |t| {
-        try g.put(ar, try std.fmt.allocPrint(ar, "grep -l --no-color -F -e {s} {s} --", .{ try testDeclSource(ar, testDecl(t).?), red_tip }), red_tip ++ ":src/xhr/x.zig\n");
-    }
     try g.put(ar, decls_at_red_tip, try std.fmt.allocPrint(ar, "{s} {{\n{s} {{\n", .{ try testDeclSource(ar, testDecl(red_test_1).?), try testDeclSource(ar, testDecl(red_test_2).?) }));
 }
 
@@ -14370,7 +14378,6 @@ test "the red: a test gone from the tip, a green whose tree does not stand, a sk
     var g: FakeGit = .{};
     try redRepo(ar, &g);
     // Renamed at the tip: the declarations are in no file of it.
-    for ([_][]const u8{ red_test_1, red_test_2 }) |t| _ = g.answers.remove(try std.fmt.allocPrint(ar, "grep -l --no-color -F -e {s} {s} --", .{ try testDeclSource(ar, testDecl(t).?), red_tip }));
     _ = g.answers.remove(decls_at_red_tip);
     const gone = try check(ar, g.git(), redOpts(), try redEvidence(ar, &.{ .{ .path = "red-395.log", .text = fixture_red }, .{ .path = "green-395.log", .text = fixture_green } }, ""), held_text, .{ .red = red_policy });
     try testing.expect(reportHas(&gone, "REFUSED red: red-395.log", "is in no file of the tip: the test was renamed or removed"));
