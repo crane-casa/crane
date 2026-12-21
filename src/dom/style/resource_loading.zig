@@ -517,8 +517,17 @@ pub fn canCarryResource(local_name: []const u8) bool {
     return names.has(local_name);
 }
 
+/// `node`'s node document (a Document is its own), read from the node's own
+/// document word - not the ownerDocument getter through the generated
+/// interface, which the children changed step paid on every mutation of a
+/// connected parent, about 150 instructions (lane ins653, [ruling
+/// ins653-10]). A document freed under the node reads as none, as the
+/// getter's InvalidStateError did through `catch null`.
 fn nodeDocument(node: *NodeBase, instance: *runtime.Instance) ?*runtime.Instance {
-    return if (node.node_type == NodeBase.DOCUMENT_NODE) instance else interfaces.Node.get_ownerDocument(instance) catch null;
+    if (node.node_type == NodeBase.DOCUMENT_NODE) return instance;
+    const document = node.documentInstance() orelse return null;
+    if (!node.documentIsLive()) return null;
+    return document;
 }
 
 fn attributeMayIntroduce(local_name: []const u8, value: ?[]const u8) bool {
