@@ -331,6 +331,13 @@ pub const Tokenizer = struct {
 
         self.suspended = false;
 
+        // The data state's common character - a plain one, or a "<" before a tag's first
+        // letter - straight to its step, with none of the main loop's checks around it (lane
+        // parse2): it is what one pass of the loop would consume and process.
+        if (self.fast_paths and self.state == .data and !self.reconsume) {
+            if (try self.dataFast()) |token| return token;
+        }
+
         // Process states until we emit a token
         while (true) {
             // Get next character (or reconsume)
@@ -594,6 +601,25 @@ pub const Tokenizer = struct {
     /// §13.2.5.1 Data state
     /// Optimized for batch text processing: scans ahead to collect runs of
     /// consecutive text characters and emits them as a single text_run token.
+    /// One pass of the main loop in the data state, for an input character no check of the
+    /// loop's would stop at: printable ASCII but "&" (the character reference state's), and
+    /// "<" only before a tag's first letter or "/". Null with the tokenizer where the pass
+    /// left it - the general loop goes on from there - or untouched for any other character.
+    fn dataFast(self: *Tokenizer) !?Token {
+        const data = self.input.data;
+        const at = self.input.position;
+        if (at >= data.len) return null;
+        const c = data[at];
+        if (c < 0x20 or c > 0x7E or c == '&') return null;
+        if (c == '<') {
+            if (at + 1 >= data.len) return null;
+            const next = data[at + 1];
+            if (!std.ascii.isAlphabetic(next) and next != '/') return null;
+        }
+        self.current_char = self.consumeNextChar();
+        return try self.dataState();
+    }
+
     fn dataState(self: *Tokenizer) !?Token {
         const char = self.current_char;
 
@@ -3368,7 +3394,7 @@ pub const Tokenizer = struct {
     fn emitCurrentTag(self: *Tokenizer) !Token {
         if (self.current_token) |token| {
             switch (token) {
-                .start_tag, .end_tag => self.tag.id = tag_name_intern.tagId(self.tag.tag_name.toSlice()),
+                .start_tag, .end_tag => self.tag.id = tokenTagId(self.tag.tag_name.toSlice()),
                 else => {},
             }
             // Finish any pending attribute
@@ -3582,6 +3608,68 @@ fn isPlainNameByte(byte: u8, comptime kind: NameKind) bool {
 }
 
 /// `name` appended to `into`, ASCII upper case lowered (the tag name state).
+/// The element-name id of a tag token's (lower-case) name (lane parse2, B5): a name of at
+/// most eight bytes is one little-endian word, looked up with one multiply in a table of the
+/// short lower-case names - Gecko keys its element names by a hash of the length and a few
+/// bytes (nsHtml5ElementName::bufToHash), Blink by the name's characters
+/// (LookupHtmlTag); a longer name takes the names' perfect hash. In Debug builds every
+/// answer is checked against the perfect hash's.
+fn tokenTagId(name: []const u8) tag_name_intern.TagId {
+    const id = shortTagId(name) orelse tag_name_intern.tagId(name);
+    if (builtin.mode == .debug) invariant.assert(id == tag_name_intern.tagId(name), @src());
+    return id;
+}
+
+const ShortTags = struct {
+    const size = 1024;
+    keys: [size]u64,
+    ids: [size]tag_name_intern.TagId,
+
+    fn slot(key: u64) usize {
+        return @intCast((key *% 0x9E37_79B9_7F4A_7C15) >> (64 - 10));
+    }
+
+    fn pack(name: []const u8) u64 {
+        var buffer: [8]u8 = @splat(0);
+        @memcpy(buffer[0..name.len], name);
+        return std.mem.readInt(u64, &buffer, .little);
+    }
+};
+
+const short_tags: ShortTags = blk: {
+    @setEvalBranchQuota(1_000_000);
+    var table: ShortTags = .{ .keys = @splat(0), .ids = @splat(tag_name_intern.unknown_tag) };
+    for (tag_name_intern.tree_tag_names, 0..) |name, id| {
+        if (name.len == 0 or name.len > 8) continue;
+        // A token's name is lower case: a name with an upper-case letter (an SVG name the
+        // tree builder adjusts to) is never one, exactly.
+        var lower_case = true;
+        for (name) |c| {
+            if (c >= 'A' and c <= 'Z') lower_case = false;
+        }
+        if (!lower_case) continue;
+        const key = ShortTags.pack(name);
+        var at = ShortTags.slot(key);
+        while (table.keys[at] != 0) at = (at + 1) & (ShortTags.size - 1);
+        table.keys[at] = key;
+        table.ids[at] = id;
+    }
+    break :blk table;
+};
+
+/// The id of a name of one to eight bytes (null for any other length): the table's word
+/// for it, or unknown_tag when no short name is that word.
+fn shortTagId(name: []const u8) ?tag_name_intern.TagId {
+    if (name.len == 0 or name.len > 8) return null;
+    const key = ShortTags.pack(name);
+    var at = ShortTags.slot(key);
+    while (true) : (at = (at + 1) & (ShortTags.size - 1)) {
+        const stored = short_tags.keys[at];
+        if (stored == key) return short_tags.ids[at];
+        if (stored == 0) return tag_name_intern.unknown_tag;
+    }
+}
+
 fn appendLowered(into: *tokens.SmallString, name: []const u8) !void {
     for (name) |byte| {
         if (byte >= 'A' and byte <= 'Z') break;
