@@ -9,8 +9,10 @@
 //! dom.node_rare_data), HTMLSlotElement's `SlotState` in
 //! its InternalState. Element and HTMLSlotElement install functions here,
 //! once, at process start, that hand the algorithms a pointer to theirs; a
-//! Text node's is read from its NodeBase, which this module is given. The
-//! algorithms never name an impl.
+//! slottable's is read from its NodeBase, which this module is given - an
+//! element's as a Text node's, one field of the same rare data (lane ins653
+//! D13; the element's went through a hook of Element's). The algorithms never
+//! name an impl.
 //!
 //! Two paths (lane perf3 E1). Readers - an event's path, innerText, the style
 //! engine, "find a slot", assignedSlot - visit every slottable they walk and
@@ -52,6 +54,7 @@ const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const NodeBase = @import("node_base.zig").NodeBase;
 const node_rare_data = @import("node_rare_data.zig");
+const element_data = @import("element_data.zig");
 const Hook = @import("hook.zig").Hook;
 
 pub const ELEMENT_NODE: u16 = NodeBase.ELEMENT_NODE;
@@ -119,7 +122,10 @@ pub const SlotState = struct {
     name: []const u8 = "",
     assigned_nodes: std.ArrayListUnmanaged(NodeRef) = .empty,
     manually_assigned_nodes: std.ArrayListUnmanaged(NodeRef) = .empty,
-    /// Whether `assigned_nodes` is what "find slottables" finds (no writer yet).
+    /// Whether `assigned_nodes` is what "find slottables" finds: false from an
+    /// assignment that ran out of memory to the next one that did not. Only an
+    /// exact list is changed one node at a time (lane ins653 D13,
+    /// shadow_dom_algorithms.assignOne and unassignOne).
     exact: bool = true,
 
     pub fn init(allocator: std.mem.Allocator) SlotState {
@@ -143,13 +149,6 @@ pub const SlotState = struct {
         const copy: []const u8 = if (value.len == 0) "" else try self.allocator.dupe(u8, value);
         if (self.name.len > 0) self.allocator.free(self.name);
         self.name = copy;
-    }
-
-    /// Replace the assigned nodes with `nodes`, reusing the list's memory.
-    pub fn setAssignedNodes(self: *SlotState, nodes: []const NodeRef) !void {
-        try self.assigned_nodes.ensureTotalCapacity(self.satellite, nodes.len);
-        self.assigned_nodes.clearRetainingCapacity();
-        self.assigned_nodes.appendSliceAssumeCapacity(nodes);
     }
 
     /// Whether the assigned nodes are empty, counting only live entries.
@@ -176,6 +175,12 @@ pub const unassigned: SlottableState = .{};
 
 /// What the owners supply. Each reads only the instance it is given.
 pub const Implementation = struct {
+    /// TODO(ins653): both element hooks are read by nothing since D13 - an
+    /// element's state is read from its NodeBase (`stateOf`) and its name from
+    /// its attribute list (`nameOf`) - and go with the line of Element's
+    /// installHooks that sets them, once lane sel667 (which holds that file)
+    /// has merged.
+    ///
     /// Element: its slottable state and its `slot` attribute value, null for
     /// an instance that is not an Element. Never allocates: an element with
     /// no state of its own answers `unassigned`.
@@ -228,52 +233,55 @@ pub fn isSlot(node: *NodeBase) bool {
     return instance.vtable == &interfaces.HTMLSlotElement.vtable;
 }
 
-/// `node`'s slottable state and name, or null when it is not a slottable: the
-/// readers' path, which never allocates.
-pub fn slottable(node: *NodeBase) ?Slottable {
-    const instance = instanceOf(node) orelse return null;
+/// `node`'s own slottable state - a field of its NodeBase's rare data, an
+/// element's as a Text node's - or null when no slot was ever set in it: one
+/// read of the node, no hook. In a block of its own, so its address stays good
+/// whatever the rare data does (dom.node_rare_data).
+pub inline fn stateOf(node: *const NodeBase) ?*SlottableState {
+    return node_rare_data.get(node.rare, .slottable);
+}
+
+/// DOM 4.2.2.2, a slottable's name: an Element's is its `slot` attribute's
+/// value, "initially the empty string", and a Text node's always the empty
+/// string. Null when `node` is not a slottable. Borrowed: good until the
+/// attribute changes.
+pub fn nameOf(node: *NodeBase) ?[]const u8 {
     switch (node.node_type) {
         ELEMENT_NODE => {
-            const impl = implementation.get() orelse return null;
-            const f = impl.element_slottable orelse return null;
-            return f(instance);
+            const instance = instanceOf(node) orelse return null;
+            const view = element_data.of(instance) orelse return null;
+            const index = view.indexOfLocal("slot") orelse return "";
+            return view.valueAt(index) orelse "";
         },
-        // A Text node's state is a field of its NodeBase's rare data (lane
-        // perf3 E1; the same field of the sparse block as an element's, lane nm2).
-        TEXT_NODE => {
-            const state: *const SlottableState = node_rare_data.get(node.rare, .slottable) orelse &unassigned;
-            return .{ .state = state, .name = "" };
-        },
+        TEXT_NODE => return if (instanceOf(node) != null) "" else null,
         else => return null,
     }
 }
 
-/// `node`'s slottable state, writable, made now if it has none (an element's
-/// rare data, which never moves), or null when it is not a slottable: the
-/// writers' path, taken only for a node being assigned a slot (or one whose
-/// state already names one). A Text node's is a field of its NodeBase's rare
-/// data, made the same way.
+/// `node`'s slottable state and name, or null when it is not a slottable: the
+/// readers' path, which never allocates.
+pub fn slottable(node: *NodeBase) ?Slottable {
+    const name = nameOf(node) orelse return null;
+    return .{ .state = stateOf(node) orelse &unassigned, .name = name };
+}
+
+/// `node`'s slottable state, writable, made now if it has none (its rare
+/// data's field, in a block of its own that never moves), or null when it is
+/// not a slottable: the writers' path, taken only for a node being assigned a
+/// slot (or one whose state already names one).
 pub fn ensureSlottable(node: *NodeBase) error{OutOfMemory}!?*SlottableState {
-    const instance = instanceOf(node) orelse return null;
-    switch (node.node_type) {
-        ELEMENT_NODE => {
-            const impl = implementation.get() orelse return null;
-            const f = impl.element_ensure_slottable orelse return null;
-            return f(instance);
-        },
-        // A block of its own that the node's rare block points at: its
-        // address stays good whatever the rare block does.
-        TEXT_NODE => return try node_rare_data.ensureOwn(node.rareContext(), &node.rare, .slottable),
-        else => return null,
-    }
+    if (stateOf(node)) |existing| return existing;
+    if (!isSlottable(node) or instanceOf(node) == null) return null;
+    return try node_rare_data.ensureOwn(node.rareContext(), &node.rare, .slottable);
 }
 
 /// `node`'s slot state, or null when it is not a slot.
 pub fn slotState(node: *NodeBase) ?*SlotState {
-    if (!isSlot(node)) return null;
+    if (node.node_type != ELEMENT_NODE) return null;
+    const instance = instanceOf(node) orelse return null;
+    if (instance.vtable != &interfaces.HTMLSlotElement.vtable) return null;
     const impl = implementation.get() orelse return null;
     const f = impl.slot_state orelse return null;
-    const instance = instanceOf(node) orelse return null;
     return f(instance);
 }
 
