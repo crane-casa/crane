@@ -293,6 +293,17 @@ pub const InputStream = struct {
             return .eof;
         }
 
+        // Printable ASCII - most of any document: one byte, one code point, no newline to
+        // normalize, nothing to report (lane parse2). The steps below, for it, only add one
+        // to the column and forget a CR.
+        const byte = self.data[self.position];
+        if (byte >= 0x20 and byte < 0x7F) {
+            self.position += 1;
+            self.column += 1;
+            self.last_was_cr = false;
+            return .{ .codepoint = byte };
+        }
+
         // Decode UTF-8
         const result = self.decodeUtf8();
         if (result.codepoint) |cp| {

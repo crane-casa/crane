@@ -46,6 +46,7 @@ const custom_elements = @import("custom_elements.zig");
 const tree_ordered_map = @import("tree_ordered_map.zig");
 const heading_offsets = @import("heading_offsets.zig");
 const inspector_probes = @import("inspector_probes.zig");
+const node_steps = @import("node_steps.zig");
 
 // Interface types needed for mutation observer integration
 const interfaces = @import("interfaces");
@@ -76,7 +77,7 @@ pub const DOMException = error{
 /// This is an extension point for specifications to hook into DOM mutations.
 /// `moved`: a child left (for the old parent) or joined (for the new one) by
 /// DOM "move" - `move`'s doc comment says why these steps run for it.
-pub const ChildrenChange = enum { inserted, removed, replaced_data, moved };
+pub const ChildrenChange = node_steps.ChildrenChange;
 pub const ChildrenChangedCallback = *const fn (parent: *NodeBase, change: ChildrenChange) void;
 
 /// Global registry for children changed steps callbacks
@@ -108,13 +109,12 @@ pub fn runChildrenChangedSteps(parent: anytype, change: ChildrenChange) void {
     // Cast to *NodeBase for callbacks (all DOM types have Node fields duplicated)
     const parent_node: *NodeBase = @ptrCast(parent);
 
-    // Call all registered callbacks
+    // The callbacks registered without a kind or a filter (dom.node_steps' header), then the
+    // parent's kind's steps and the generic ones.
     for (children_changed_callbacks.read().slice()) |callback| {
         callback(parent_node, change);
     }
-
-    // Note: If no callbacks are registered, this is a no-op
-    // This is expected until HTML or other specifications register their hooks
+    node_steps.runChildrenChanged(parent_node, change);
 }
 
 /// Insertion Steps Callback
@@ -174,6 +174,8 @@ var moving_steps_callbacks: hook.Hook(hook.List(MovingStepsCallback, max_callbac
 /// callback never stays registered for the process's later tests.
 pub const RegistriesOverride = struct {
     children_changed: @TypeOf(children_changed_callbacks).Override,
+    /// dom.node_steps' generic steps.
+    generic: node_steps.RegistriesOverride,
     insertion: @TypeOf(insertion_steps_callbacks).Override,
     removing: @TypeOf(removing_steps_callbacks).Override,
     post_connection: @TypeOf(post_connection_steps_callbacks).Override,
@@ -184,6 +186,7 @@ pub const RegistriesOverride = struct {
         self.post_connection.restore();
         self.removing.restore();
         self.insertion.restore();
+        self.generic.restore();
         self.children_changed.restore();
     }
 };
@@ -191,6 +194,7 @@ pub const RegistriesOverride = struct {
 pub fn overrideRegistriesForTest() RegistriesOverride {
     return .{
         .children_changed = children_changed_callbacks.overrideForTest(children_changed_callbacks.get()),
+        .generic = node_steps.overrideRegistriesForTest(),
         .insertion = insertion_steps_callbacks.overrideForTest(insertion_steps_callbacks.get()),
         .removing = removing_steps_callbacks.overrideForTest(removing_steps_callbacks.get()),
         .post_connection = post_connection_steps_callbacks.overrideForTest(post_connection_steps_callbacks.get()),
@@ -230,23 +234,22 @@ pub fn registerMovingStepsCallback(callback: MovingStepsCallback) error{OutOfMem
     callbacks.append(callback);
 }
 
-/// Run the insertion steps for a node
-/// Called during the insert algorithm for each shadow-including descendant
+/// Run the insertion steps for a node (insert step 7.7.3): the callbacks registered without a
+/// kind or a filter, then dom.node_steps' - the generic steps its filters accept and the node's
+/// kind's (GitHub #653, #676).
 fn runInsertionSteps(node: anytype) void {
-    // Fast path: if no callbacks are registered, skip entirely
-    const callbacks = insertion_steps_callbacks.read().slice();
-    if (callbacks.len == 0) return;
-
     const node_ptr: *NodeBase = @ptrCast(node);
-    for (callbacks) |callback| {
+    for (insertion_steps_callbacks.read().slice()) |callback| {
         callback(node_ptr);
     }
+    node_steps.runInsertion(node_ptr);
 }
 
-/// Check if there are any insertion steps callbacks registered
-/// Used to skip expensive descendant traversal when no callbacks exist
+/// Whether insert step 7.7 has steps to run: always, now that a node's kind can declare its own
+/// (dom.node_steps), which a registry cannot answer for; the walk's per-node cost for a kind that
+/// declares none is a load and a test.
 pub fn hasInsertionStepsCallbacks() bool {
-    return insertion_steps_callbacks.read().len > 0;
+    return true;
 }
 
 /// Run the removing steps for a node
@@ -264,25 +267,30 @@ fn runRemovingSteps(node: anytype, old_parent: anytype) void {
     for (removing_steps_callbacks.read().slice()) |callback| {
         callback(node_ptr, old_parent_ptr);
     }
+    node_steps.runRemoving(node_ptr, old_parent_ptr);
 }
 
 /// Run the post-connection steps for a node
 /// Called after a batch of insertions complete
 fn runPostConnectionSteps(node: anytype) void {
-    // Fast path: if no callbacks are registered, skip entirely
-    const callbacks = post_connection_steps_callbacks.read().slice();
-    if (callbacks.len == 0) return;
-
     const node_ptr: *NodeBase = @ptrCast(node);
-    for (callbacks) |callback| {
+    for (post_connection_steps_callbacks.read().slice()) |callback| {
         callback(node_ptr);
     }
+    node_steps.runPostConnection(node_ptr);
 }
 
-/// Check if there are any post-connection steps callbacks registered
-/// Used to skip expensive descendant traversal when no callbacks exist
+/// Whether insert steps 10-12 may have steps to run: always (a node's kind can declare its own,
+/// dom.node_steps); runPostConnectionStepsForTrees keeps only the nodes that have some.
 pub fn hasPostConnectionStepsCallbacks() bool {
-    return post_connection_steps_callbacks.read().len > 0;
+    return true;
+}
+
+/// Whether `node` has post-connection steps: a callback registered without a kind or a filter
+/// applies to every node; otherwise its kind's or a generic step's (dom.node_steps).
+fn needsPostConnectionSteps(node: *const NodeBase) bool {
+    if (post_connection_steps_callbacks.read().len > 0) return true;
+    return node_steps.needsPostConnection(node);
 }
 
 /// Run insertion steps for a node and all its light descendants, in tree
@@ -324,12 +332,18 @@ fn runPostConnectionStepsForTrees(allocator: std.mem.Allocator, roots: []const *
         instance: ?*runtime.Instance,
         generation: u64,
     };
+    // Only the nodes that have post-connection steps (their kind's or a generic one's,
+    // dom.node_steps): a connected insertion of a tree of divs collects nothing, where it listed
+    // every node with its Instance and generation (91 instructions a node on the 1,001-node
+    // attach, wpt-results/lanes/ins653/measure/fn-main.log). Blink keeps only the nodes whose
+    // InsertedInto asked for kInsertionShouldCallDidNotifySubtreeInsertions. The walk runs no
+    // step, so it needs no list of its own.
     var entries = infra.List(Entry).init(allocator);
     defer entries.deinit();
     for (roots) |root| {
-        var descendants = try tree_helpers.getShadowIncludingInclusiveDescendants(allocator, root);
-        defer descendants.deinit();
-        for (descendants.toSlice()) |node| {
+        var walk = tree_helpers.ShadowIncludingWalk.init(root);
+        while (walk.next()) |node| {
+            if (!needsPostConnectionSteps(node)) continue;
             const instance: ?*runtime.Instance = if (instance_bridge.getInstance(node)) |object| @ptrCast(@alignCast(object)) else null;
             try entries.append(.{
                 .node = node,
@@ -973,6 +987,11 @@ pub fn appendParserBuilt(node: *NodeBase, parent: *NodeBase) DOMException!void {
 /// object, link, meta, style, script, title, dialog, use, a processing instruction) - and
 /// each children changed step returns for a DocumentFragment parent. A new kind is audited
 /// against both.
+///
+/// The table kinds (lane parse2, [ruling parse2-14]): HTMLTableElement, HTMLTableSectionElement,
+/// HTMLTableRowElement and HTMLTableCellElement register no insertion, removing or
+/// children-changed step; every hook that acts on a disconnected node is keyed on another
+/// kind, and the generic ones test is_connected first.
 pub const fast_parser_audited_kinds = [_][]const u8{
     "address", "article", "aside", "blockquote", "div",     "figcaption", "figure", "footer",
     "header",  "hgroup",  "main",  "nav",        "section", "li",         "dd",     "dt",
@@ -980,7 +999,8 @@ pub const fast_parser_audited_kinds = [_][]const u8{
     "abbr",    "b",       "bdi",   "bdo",        "cite",    "code",       "data",   "dfn",
     "em",      "i",       "kbd",   "mark",       "q",       "s",          "samp",   "small",
     "span",    "strong",  "sub",   "sup",        "time",    "u",          "var",    "ul",
-    "ol",      "dl",      "br",    "wbr",        "hr",
+    "ol",      "dl",      "br",    "wbr",        "hr",      "table",      "tbody",  "thead",
+    "tfoot",   "tr",      "td",    "th",
 };
 
 fn insertWith(
@@ -1008,13 +1028,16 @@ fn insertWithBuffer(
     // children out (it was once a slice into a child list step 4.1 shrank:
     // `el.append("A","B","C","D","E")` read freed memory). The copy goes to
     // `nodes_buf` (insert's) or, past 256, to the heap.
+    // The parent's Browser's allocator, looked up once (each lookup walks owner -> Browser scope ->
+    // heap; this algorithm asked four times; lane ins653).
+    const allocator = parent.allocator();
     var nodes_heap: ?[]*NodeBase = null;
-    defer if (nodes_heap) |heap| parent.allocator().free(heap);
+    defer if (nodes_heap) |heap| allocator.free(heap);
     var nodes: []*NodeBase = undefined;
     var nodes_count: usize = 0;
 
     if (isDocumentFragment(node)) {
-        nodes = copyChildren(parent.allocator(), node, nodes_buf) catch return error.OutOfMemory;
+        nodes = copyChildren(allocator, node, nodes_buf) catch return error.OutOfMemory;
         nodes_count = nodes.len;
         if (nodes_count > nodes_buf.len) nodes_heap = nodes;
     } else {
@@ -1061,7 +1084,7 @@ fn insertWithBuffer(
         // Step 4.2: Queue a tree mutation record for node
         // addedNodes is empty, removedNodes is the children that were removed
         queueTreeMutationRecord(
-            parent.allocator(),
+            allocator,
             node,
             &[_]*NodeBase{},
             nodes[0..nodes_count],
@@ -1141,7 +1164,7 @@ fn insertWithBuffer(
         // signal a slot change for an empty slot parent in a shadow tree,
         // and assign slottables for node's tree when it is a shadow tree
         // that node brings a slot into.
-        insertionSlotSteps(parent.allocator(), n, @ptrCast(parent));
+        insertionSlotSteps(allocator, n, @ptrCast(parent));
 
         // CDP's DOM agents (dom.inspector_probes; one load while none is
         // enabled): Blink's probe::DidInsertDOMNode, after the link and the
@@ -1160,7 +1183,7 @@ fn insertWithBuffer(
         // the fast fragment parser's detached build (appendParserBuilt), whose nodes' steps
         // do nothing until the fragment is inserted in its target.
         if (steps == .all and (hasInsertionStepsCallbacks() or (parent_is_connected and hasCustomElementDefinitions(parent)))) {
-            runInsertionStepsForSubtree(parent.allocator(), n);
+            runInsertionStepsForSubtree(allocator, n);
         }
 
         // TODO: Step 10-12 - Post-connection steps
@@ -1170,7 +1193,7 @@ fn insertWithBuffer(
     // Step 8: If suppress observers flag is unset, queue a tree mutation record
     if (!suppress_observers) {
         queueTreeMutationRecord(
-            parent.allocator(),
+            allocator,
             parent,
             nodes[0..nodes_count],
             &[_]*NodeBase{},
@@ -1193,7 +1216,7 @@ fn insertWithBuffer(
     //
     // OPTIMIZATION: Skip expensive descendant traversal if no callbacks registered.
     if (hasPostConnectionStepsCallbacks()) {
-        try runPostConnectionStepsForTrees(parent.allocator(), nodes);
+        try runPostConnectionStepsForTrees(allocator, nodes);
     }
 
     if (refcount.treeChecksOn()) {
@@ -1849,6 +1872,9 @@ fn removeHeldMoving(
     // the removal and before any frame in it is disconnected).
     if (inspector_probes.active()) inspector_probes.willRemoveDOMNode(node);
 
+    // The parent's Browser's allocator, looked up once (lane ins653).
+    const allocator = parent.allocator();
+
     // Step 3: Run the live range pre-remove steps
     runLiveRangePreRemoveSteps(node);
 
@@ -1896,7 +1922,7 @@ fn removeHeldMoving(
     // Steps 8-10: re-assign node's assigned slot, signal a slot change for
     // an empty slot parent in a shadow tree, and re-assign both trees when
     // node takes a slot out of a shadow tree.
-    removingSlotSteps(parent.allocator(), @ptrCast(node), @ptrCast(parent));
+    removingSlotSteps(allocator, @ptrCast(node), @ptrCast(parent));
 
     // Steps 11-14 enqueue each disconnectedCallback BEFORE the removing
     // steps of the same node, so a reaction its removing steps enqueue
@@ -1921,7 +1947,7 @@ fn removeHeldMoving(
 
     // Step 14: For each shadow-including descendant of node, in
     // shadow-including tree order.
-    runRemovingStepsForSubtree(parent.allocator(), @ptrCast(node), parent, parent_connected, resets_form_controls);
+    runRemovingStepsForSubtree(allocator, @ptrCast(node), parent, parent_connected, resets_form_controls);
 
     // Step 15: transient registered observers on node, for every observer
     // of an inclusive ancestor of parent that observes its subtree.
@@ -1933,7 +1959,7 @@ fn removeHeldMoving(
         removed_nodes_buf[0] = node;
         // TODO: Phase 6 (whatwg-9wkz8) - MutationObserver integration
         queueTreeMutationRecord(
-            parent.allocator(),
+            allocator,
             parent,
             &[_]*NodeBase{},
             removed_nodes_buf[0..1],
@@ -2346,12 +2372,21 @@ fn hostsTemplateContents(node: *const NodeBase) bool {
 /// `node`'s node document, which the live-range and NodeIterator steps key
 /// their lists on, read through the Node interface. A document is its own node
 /// document.
+///
+/// Read from the node's own document word (NodeBase.documentInstance, one load), with its net
+/// (documentIsLive) - what Node.get_ownerDocument answers, without the generated interface's
+/// call and Node's state lookup around it, which every removal paid two or three times for its
+/// live range and NodeIterator pre-remove steps (~690 instructions on dom.insert-remove; lane
+/// ins653).
 fn nodeDocument(node: anytype) ?*runtime.Instance {
     const base: *NodeBase = @ptrCast(@constCast(node));
-    const instance_opaque = instance_bridge.getInstance(base) orelse return null;
-    const instance: *runtime.Instance = @ptrCast(@alignCast(instance_opaque));
+    const instance = base.registeredInstance() orelse return null;
     if (base.node_type == DOCUMENT_NODE) return instance;
-    return interfaces.Node.get_ownerDocument(instance) catch null;
+    const document = base.documentInstance() orelse return null;
+    // A document freed under a node that names it reads as none, as ownerDocument's
+    // InvalidStateError did through `catch null`.
+    if (!base.documentIsLive()) return null;
+    return document;
 }
 
 /// Hold the teardowns of `document`'s agent for a walk of its live ranges
@@ -2936,6 +2971,7 @@ fn runMovingSteps(node: *NodeBase, old_parent: ?*NodeBase) void {
     for (moving_steps_callbacks.read().slice()) |callback| {
         callback(node, old_parent);
     }
+    node_steps.runMoving(node, old_parent);
 }
 
 /// DOM §4.2.5 - Adopt

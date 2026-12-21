@@ -341,6 +341,59 @@ pub fn styleStart(local_name: []const u8, document: *runtime.Instance) ?dom.styl
     return .{ .line = at.line, .column = at.column };
 }
 
+/// What a parser's DOM path asks `createParserElement` for.
+pub const ParserElement = struct {
+    /// The element's tree node: its local name, namespace and its token's attributes.
+    tree_node: *const TreeNode,
+    /// The element's node document: the intended parent's.
+    document: *runtime.Instance,
+    /// The registry the definition is looked up in and the element is created with -
+    /// step 6's, or null where the path's rules say so ("creationRegistry").
+    registry: dom.custom_elements.RegistrySelection,
+    /// Step 17: a parser with a fragment context element never executes script to create
+    /// an element; its custom elements are created undefined and upgraded by reactions.
+    fragment_case: bool,
+    /// The parse's share in its document's attribute-block cache.
+    attribute_run: ?*dom.element_attributes.ParserRun,
+};
+
+/// HTML 13.2.6.1 "create an element for a token", the steps every DOM path of the parser
+/// takes, in one copy (lane parse2, GitHub #651 B3, [ruling parse2-9]): the `is` value
+/// (step 5), the custom element definition and "will execute script" under the given
+/// registry with its reaction scope (steps 7-9 and 12, parser_ce.Scope), the element
+/// (step 10), and the token's attributes appended inside the scope (step 11).
+/// `steps.created(element, will_execute_script)` runs between the element's creation and its
+/// attributes, `steps.attributed(element)` after them, both inside the scope: what each path
+/// does to the new element there (the live adapter's holds, script marking and style
+/// records; the construction site's script marking; both paths' step 15 association). The
+/// caller looks up the intended parent, the node document and the registry.
+pub fn createParserElement(request: ParserElement, steps: anytype) !*runtime.Instance {
+    const tree_node = request.tree_node;
+    const local_name = tree_node.local_name orelse return error.InvalidStateError;
+    const namespace: []const u8 = switch (tree_node.namespace) {
+        .html => "http://www.w3.org/1999/xhtml",
+        .mathml => "http://www.w3.org/1998/Math/MathML",
+        .svg => "http://www.w3.org/2000/svg",
+    };
+    const parser_ce = @import("custom_elements/parser.zig");
+    const is_value = parser_ce.isValue(tree_node);
+    const scope = try parser_ce.Scope.beginWithRegistry(request.document, local_name, namespace, is_value, request.fragment_case, request.registry);
+    defer scope.end();
+    const element = try @import("custom_elements/creation.zig").create(.{
+        .document = request.document,
+        .local_name = local_name,
+        .namespace = namespace,
+        .is_value = is_value,
+        .synchronous = scope.synchronous,
+        .registry = request.registry,
+    });
+    errdefer if (!engine.hasWrapper(element)) dom.node_creation.destroyUninserted(element);
+    try steps.created(element, scope.synchronous);
+    appendParsedAttributes(element, tree_node, request.attribute_run);
+    try steps.attributed(element);
+    return element;
+}
+
 /// HTML 13.2.6.1 "create an element for a token": "Append each attribute in
 /// the given token to element" - at once, the list from the cache of the
 /// parser `run`'s document (dom.element_attributes.setParsed: shared with
@@ -1376,13 +1429,7 @@ pub const DomTreeAdapter = struct {
 
         // Check if this is an HTML element (most common case)
         const is_html = tree_node.namespace == .html;
-        const ns_uri: []const u8 = switch (tree_node.namespace) {
-            .html => "http://www.w3.org/1999/xhtml",
-            .mathml => "http://www.w3.org/1998/Math/MathML",
-            .svg => "http://www.w3.org/2000/svg",
-        };
         const parser_ce = @import("custom_elements/parser.zig");
-        const is_value = parser_ce.isValue(tree_node);
         // Step 6: "Let registry be the result of looking up a custom element
         // registry given intendedParent" - an element's own, so a descendant
         // of a null-registry element is null too (Chrome does so; Safari does
@@ -1401,98 +1448,120 @@ pub const DomTreeAdapter = struct {
         // Keep; otherwise null" - no constructor runs for an element the
         // sanitizer removes or replaces with its children.
         const creation_registry: dom.custom_elements.RegistrySelection = if (sanitizer_action == .keep) registry else .{ .explicit = null };
+        // What the live parser does to the element between its creation and its attributes,
+        // and after them, inside the reaction scope (createParserElement).
+        const Steps = struct {
+            adapter: *DomTreeAdapter,
+            tree_node: *TreeNode,
+            owner: *runtime.Instance,
+            registry: dom.custom_elements.RegistrySelection,
+            sanitizer_action: html_core.parser.SanitizerAction,
+            local_name: []const u8,
+            is_html: bool,
+            intended: ?*runtime.Instance,
+            creation: Creation = .ran_no_script,
+
+            pub fn created(steps: *@This(), element: *runtime.Instance, synchronous: bool) !void {
+                const adapter = steps.adapter;
+                // Scope.begin found a definition exactly when this creation will
+                // execute script.
+                steps.creation = if (synchronous) .may_have_run_script else .ran_no_script;
+                // Step 20: "If sanitizerAction is Replace with children, then set
+                // element's custom element registry to registry" - its children
+                // inherit it.
+                if (steps.sanitizer_action == .replace_with_children) {
+                    const value: ?*runtime.Instance = switch (steps.registry) {
+                        .explicit => |r| r,
+                        .default => interfaces.Document.get_customElementRegistry(steps.owner) catch null,
+                    };
+                    dom.custom_elements.setElementRegistry(element, value) catch {};
+                }
+
+                // Design 5.4: an element its creation wrapped (a synchronously
+                // constructed custom element or customized built-in) is parentless
+                // and collectible until it is inserted. Hold it BEFORE its attributes
+                // are appended and `scope.end()` runs its reactions - which, or the
+                // checkpoint after them, can drop `this` and collect. retainValue
+                // returns the existing wrapper; an unwrapped element needs no hold
+                // (the collector never frees an unwrapped root).
+                if (mustCheckWrapper(steps.creation) and adapter.ctx.hasEngine() and engine.hasWrapper(element)) {
+                    try adapter.pending.ensureUnusedCapacity(adapter.allocator, 1);
+                    const owned = try engine.retainValue(adapter.ctx, .{ .instance = element });
+                    adapter.pending.appendAssumeCapacity(.{ .tree_node = steps.tree_node, .owned = owned });
+                }
+
+                // A script element - HTML's, or an SVG script, whose insertion and
+                // children-changed steps wait for its end tag too - is
+                // parser-inserted.
+                if (std.mem.eql(u8, steps.local_name, "script") and adapter.inert_scripts) {
+                    dom.script_elements.markParserInserted(element, steps.owner);
+                    dom.script_elements.markAlreadyStarted(element);
+                } else if (std.mem.eql(u8, steps.local_name, "script")) {
+                    dom.script_elements.markParserInserted(element, adapter.document);
+                    if (adapter.script_target_document) |target| {
+                        if (runtime.SlabAllocator.generationOf(target) == adapter.script_target_generation) dom.script_elements.setIntendedDocument(element, target);
+                        // Held until this adapter's end (`parser_scripts`).
+                        try adapter.parser_scripts.ensureUnusedCapacity(adapter.allocator, 1);
+                        const held = adapter.parser_scripts.addOneAssumeCapacity();
+                        held.* = .{ .element = element };
+                        held.ref.take(element, dom.instance_bridge.getNodeBase(element));
+                    }
+                    // Where its text starts: the parser's position after its start
+                    // tag, for its errors and a CSP violation to report.
+                    recordStartPosition(element, adapter.document);
+                }
+                // An element type that acts when the parser pops its elements
+                // (dom.finish_parsing_children) hears that this one is on the stack
+                // of open elements - before its attributes are appended, so their
+                // change steps already know.
+                if (steps.is_html and adapter.notifies_children_finished and dom.finish_parsing_children.hasSteps(steps.local_name)) {
+                    dom.finish_parsing_children.createdByParser(element, steps.local_name);
+                }
+            }
+
+            pub fn attributed(steps: *@This(), element: *runtime.Instance) !void {
+                const adapter = steps.adapter;
+                const name = steps.local_name;
+                // HTML 4.2.7 records the token's stylesheet relationship and enabled
+                // state at creation, before its post-connection steps start a fetch.
+                if (steps.is_html and (std.mem.eql(u8, name, "style") or std.mem.eql(u8, name, "link"))) dom.style_sheet_owners.createdByParser(element, styleStart(name, adapter.document));
+                // An SVG style element is processed as HTML's (SVG 2 15.3): its
+                // style block too waits until the parser removes it from the stack
+                // of open elements (domAdapterOnChildrenFinished), which only a
+                // parser that says so will tell it.
+                if (steps.tree_node.namespace == .svg and adapter.notifies_children_finished and std.mem.eql(u8, name, "style")) dom.style_sheet_owners.createdByParser(element, styleStart(name, adapter.document));
+
+                // Step 15: the tree builder found its parser conditions held; the
+                // intended parent must share the form's tree, and a form-associated
+                // custom element is never associated.
+                if (steps.tree_node.parser_form) |form_node| {
+                    if (steps.intended) |parent| if (adapter.getDomNode(form_node)) |form|
+                        try @import("form_associated.zig").parserAssociate(element, form, parent);
+                }
+            }
+        };
+        var steps: Steps = .{
+            .adapter = self,
+            .tree_node = tree_node,
+            .owner = owner,
+            .registry = registry,
+            .sanitizer_action = sanitizer_action,
+            .local_name = local_name,
+            .is_html = is_html,
+            .intended = intended,
+        };
         // Step 17: "willExecuteScript" only when the parser's fragment
         // context element is null - this adapter's document parsers, never a
         // streaming fragment parser (`fragment_case`): its custom elements
         // are created undefined and upgraded by their reactions.
-        const scope = try parser_ce.Scope.beginWithRegistry(owner, local_name, ns_uri, is_value, self.fragment_case, creation_registry);
-        // Scope.begin found a definition exactly when this creation will
-        // execute script.
-        const creation: Creation = if (scope.synchronous) .may_have_run_script else .ran_no_script;
-        defer scope.end();
-        const element = try @import("custom_elements/creation.zig").create(.{
+        const element = try createParserElement(.{
+            .tree_node = tree_node,
             .document = owner,
-            .local_name = local_name,
-            .namespace = ns_uri,
-            .is_value = is_value,
-            .synchronous = scope.synchronous,
             .registry = creation_registry,
-        });
-
-        errdefer if (!engine.hasWrapper(element)) dom.node_creation.destroyUninserted(element);
-
-        // Step 20: "If sanitizerAction is Replace with children, then set
-        // element's custom element registry to registry" - its children
-        // inherit it.
-        if (sanitizer_action == .replace_with_children) {
-            const value: ?*runtime.Instance = switch (registry) {
-                .explicit => |r| r,
-                .default => interfaces.Document.get_customElementRegistry(owner) catch null,
-            };
-            dom.custom_elements.setElementRegistry(element, value) catch {};
-        }
-
-        // Design 5.4: an element its creation wrapped (a synchronously
-        // constructed custom element or customized built-in) is parentless
-        // and collectible until it is inserted. Hold it BEFORE its attributes
-        // are appended and `scope.end()` runs its reactions - which, or the
-        // checkpoint after them, can drop `this` and collect. retainValue
-        // returns the existing wrapper; an unwrapped element needs no hold
-        // (the collector never frees an unwrapped root).
-        if (mustCheckWrapper(creation) and self.ctx.hasEngine() and engine.hasWrapper(element)) {
-            try self.pending.ensureUnusedCapacity(self.allocator, 1);
-            const owned = try engine.retainValue(self.ctx, .{ .instance = element });
-            self.pending.appendAssumeCapacity(.{ .tree_node = tree_node, .owned = owned });
-        }
-
-        // A script element - HTML's, or an SVG script, whose insertion and
-        // children-changed steps wait for its end tag too - is
-        // parser-inserted.
-        if (std.mem.eql(u8, local_name, "script") and self.inert_scripts) {
-            dom.script_elements.markParserInserted(element, owner);
-            dom.script_elements.markAlreadyStarted(element);
-        } else if (std.mem.eql(u8, local_name, "script")) {
-            dom.script_elements.markParserInserted(element, self.document);
-            if (self.script_target_document) |target| {
-                if (runtime.SlabAllocator.generationOf(target) == self.script_target_generation) dom.script_elements.setIntendedDocument(element, target);
-                // Held until this adapter's end (`parser_scripts`).
-                try self.parser_scripts.ensureUnusedCapacity(self.allocator, 1);
-                const held = self.parser_scripts.addOneAssumeCapacity();
-                held.* = .{ .element = element };
-                held.ref.take(element, dom.instance_bridge.getNodeBase(element));
-            }
-            // Where its text starts: the parser's position after its start
-            // tag, for its errors and a CSP violation to report.
-            recordStartPosition(element, self.document);
-        }
-        // An element type that acts when the parser pops its elements
-        // (dom.finish_parsing_children) hears that this one is on the stack
-        // of open elements - before its attributes are appended, so their
-        // change steps already know.
-        if (is_html and self.notifies_children_finished and dom.finish_parsing_children.hasSteps(local_name)) {
-            dom.finish_parsing_children.createdByParser(element, local_name);
-        }
-
-        appendParsedAttributes(element, tree_node, &self.attribute_run);
-
-        // HTML 4.2.7 records the token's stylesheet relationship and enabled
-        // state at creation, before its post-connection steps start a fetch.
-        if (is_html and (std.mem.eql(u8, local_name, "style") or std.mem.eql(u8, local_name, "link"))) dom.style_sheet_owners.createdByParser(element, styleStart(local_name, self.document));
-        // An SVG style element is processed as HTML's (SVG 2 15.3): its
-        // style block too waits until the parser removes it from the stack
-        // of open elements (domAdapterOnChildrenFinished), which only a
-        // parser that says so will tell it.
-        if (tree_node.namespace == .svg and self.notifies_children_finished and std.mem.eql(u8, local_name, "style")) dom.style_sheet_owners.createdByParser(element, styleStart(local_name, self.document));
-
-        // Step 15: the tree builder found its parser conditions held; the
-        // intended parent must share the form's tree, and a form-associated
-        // custom element is never associated.
-        if (tree_node.parser_form) |form_node| {
-            if (intended) |parent| if (self.getDomNode(form_node)) |form|
-                try @import("form_associated.zig").parserAssociate(element, form, parent);
-        }
-
-        self.last_creation = creation;
+            .fragment_case = self.fragment_case,
+            .attribute_run = &self.attribute_run,
+        }, &steps);
+        self.last_creation = steps.creation;
         return element;
     }
 

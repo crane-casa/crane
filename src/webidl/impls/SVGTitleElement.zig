@@ -19,7 +19,15 @@ pub const ImplError = error{
 /// Implementations can replace this with a real struct containing:
 /// - Private data not exposed via WebIDL attributes
 /// - Cached computations, buffers, etc.
-pub const InternalState = struct {};
+pub const InternalState = struct {
+    /// The title element's insertion, removing and children changed steps,
+    /// dispatched by kind (dom.node_steps; GitHub #653/#676).
+    pub const node_steps: dom_module.node_steps.Steps = .{
+        .insertion = &insertionSteps,
+        .removing = &removingSteps,
+        .children_changed = &childrenChangedSteps,
+    };
+};
 
 const dom_module = @import("dom");
 const NodeBase = dom_module.NodeBase;
@@ -33,11 +41,7 @@ const inspector_probes = dom_module.inspector_probes;
 /// (dom.inspector_probes.titleMayHaveChanged; Blink's SVGTitleElement::ChildrenChanged / InsertedInto / RemovedFrom ->
 /// Document::UpdateTitle). Each step costs one gate read while no Browser
 /// is adopted by the remote end.
-pub fn installHooks() void {
-    dom_module.mutation.registerInsertionStepsCallback(&insertionSteps) catch {};
-    dom_module.mutation.registerRemovingStepsCallback(&removingSteps) catch {};
-    dom_module.mutation.registerChildrenChangedCallback(&childrenChangedSteps) catch {};
-}
+pub fn installHooks() void {}
 
 /// `node` as this element, when it is one.
 fn titleOf(node: *NodeBase) ?*runtime.Instance {
@@ -69,29 +73,32 @@ fn probe(title: *runtime.Instance) void {
     inspector_probes.titleMayHaveChanged(document);
 }
 
-fn insertionSteps(node: *NodeBase) void {
-    if (!inspector_probes.titlesObserved()) return;
-    if (!node.is_connected) return;
-    const title = titleOf(node) orelse return;
-    if (!countsForTitle(node)) return;
+fn insertionSteps(node: *NodeBase) bool {
+    if (!inspector_probes.titlesObserved()) return false;
+    if (!node.is_connected) return false;
+    const title = titleOf(node) orelse return false;
+    if (!countsForTitle(node)) return false;
     probe(title);
+    return true;
 }
 
-fn removingSteps(node: *NodeBase, old_parent: ?*NodeBase) void {
-    if (!inspector_probes.titlesObserved()) return;
-    const parent = old_parent orelse return;
-    if (!parent.is_connected) return;
-    const title = titleOf(node) orelse return;
+fn removingSteps(node: *NodeBase, old_parent: ?*NodeBase) bool {
+    if (!inspector_probes.titlesObserved()) return false;
+    const parent = old_parent orelse return false;
+    if (!parent.is_connected) return false;
+    const title = titleOf(node) orelse return false;
     // Removed from the document element (SVG): its old parent's parent was
     // the document.
-    if ((parent.parent_node orelse return).node_type != 9) return;
+    if ((parent.parent_node orelse return false).node_type != 9) return false;
     probe(title);
+    return true;
 }
 
-fn childrenChangedSteps(parent: *NodeBase, _: dom_module.mutation.ChildrenChange) void {
-    if (!inspector_probes.titlesObserved()) return;
-    if (!parent.is_connected) return;
-    const title = titleOf(parent) orelse return;
-    if (!countsForTitle(parent)) return;
+fn childrenChangedSteps(parent: *NodeBase, _: dom_module.mutation.ChildrenChange) bool {
+    if (!inspector_probes.titlesObserved()) return false;
+    if (!parent.is_connected) return false;
+    const title = titleOf(parent) orelse return false;
+    if (!countsForTitle(parent)) return false;
     probe(title);
+    return true;
 }

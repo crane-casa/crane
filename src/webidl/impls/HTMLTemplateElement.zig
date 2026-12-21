@@ -22,6 +22,10 @@ pub const ImplError = error{
 /// - Private data not exposed via WebIDL attributes
 /// - Cached computations, buffers, etc.
 pub const InternalState = struct {
+    /// The template's cloning steps, dispatched by kind (dom.node_steps;
+    /// GitHub #653/#676).
+    pub const node_steps: dom.node_steps.Steps = .{ .cloning = &cloningSteps };
+
     /// Kept by value in this interface's own State (runtime.OwnState, the
     /// State's `_embedded`; lane perf2 batch 5, Z7): a node is one block.
     pub const embedded_in_state = true;
@@ -33,7 +37,6 @@ const Registry = runtime.OwnState(State, InternalState);
 
 pub fn installHooks() void {
     dom.template_contents.install(.{ .establish = &establishContents, .adopted = &adoptingSteps });
-    dom.cloning_steps.install(&cloningSteps);
 }
 
 fn establishContents(instance: *runtime.Instance) !void {
@@ -70,9 +73,9 @@ fn adoptingSteps(instance: *runtime.Instance) !void {
     try engine.traceChildChecked(content, owner, .{ .name = "template owner document" });
 }
 
-fn cloningSteps(node: *runtime.Instance, copy: *runtime.Instance, subtree: bool) !void {
+fn cloningSteps(node: *runtime.Instance, copy: *runtime.Instance, subtree: bool) anyerror!bool {
     // HTML template cloning steps 1–2; ordinary children are cloned by Node.
-    if (!subtree or Registry.get(node) == null) return;
+    if (!subtree or Registry.get(node) == null) return false;
     const source = try get_content(node);
     const target = try get_content(copy);
     const document = (try interfaces.Node.get_ownerDocument(target)) orelse return error.InvalidStateError;
@@ -82,6 +85,7 @@ fn cloningSteps(node: *runtime.Instance, copy: *runtime.Instance, subtree: bool)
         _ = try dom.node_creation.clone(value, document, true, target);
         child = next;
     }
+    return true;
 }
 
 /// Initialize instance (creates the instance)
