@@ -820,6 +820,11 @@ pub fn platformObjectDestroyed(_: *Instance) void {}
 /// while a hold lasts and run at the last resume, as V8's do.
 pub fn deferTeardowns(_: Context) void {}
 pub fn resumeTeardowns(_: Context) void {}
+/// No wrapper a native frame need keep: no frame (engine.enterNativeFrame).
+pub fn beginNativeFrame(_: *Agent) usize {
+    return 0;
+}
+pub fn endNativeFrame(_: *Agent, _: usize) void {}
 /// Nothing is wrapped, so nothing is collected: there is no edge to draw.
 /// With QuickJS linked this is the owner class's `gc_mark` marking the
 /// child's object (JS_MarkValue) - QuickJS traces.

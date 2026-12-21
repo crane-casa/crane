@@ -70,6 +70,7 @@ const instance_bridge = @import("instance_bridge.zig");
 const live_collections = @import("live_collections.zig");
 const query_index = @import("query_index.zig");
 const image_maps = @import("image_maps.zig");
+const document_state = @import("document_state.zig");
 const Hook = @import("hook.zig").Hook;
 const engine = @import("engine");
 
@@ -1129,10 +1130,24 @@ const ListKeyContext = struct {
 /// A document's query caches (`Maps.query_caches`).
 pub const QueryCaches = struct {
     /// The getElementsBy* lists by root and argument, each by link: a WEAK
-    /// cache, as Blink's NodeListsNodeData (WeakMember) and Gecko's
-    /// nsContentList hashtables are. The wrapper cache owns a list; a link
-    /// that no longer reads its list (collected, its slot freed) answers
-    /// nothing and is dropped. Keys own their strings.
+    /// cache, as WebKit's NodeListsNodeData (m_atomNameCaches, raw pointers
+    /// each list's destructor removes: NameNodeList::~NameNodeList ->
+    /// removeCacheWithAtomName, Source/WebCore/dom/NodeRareData.h) and
+    /// Gecko's nsContentList hashtables (raw pointers removed at the list's
+    /// last release: RemoveFromFuncStringHashtable, dom/base/nsContentList.cpp)
+    /// are. The wrapper cache owns a list; a link that no longer reads its
+    /// list answers nothing and is dropped - its slot freed, its teardown
+    /// done, or its wrapper taken by the collector, from that collection's
+    /// pause on (live_collections.Link.get; lane nl687, GitHub #687): the next
+    /// call makes a new list, never the dropped one wrapped again without
+    /// its expandos. Blink's cache is STRONG - NodeListsNodeData's
+    /// HeapHashMap<NamedNodeListKey, Member<LiveNodeListBase>>, traced from
+    /// the root's rare data (core/dom/node_lists_node_data.h), so a list and
+    /// its wrapper live as long as their root - and Oilpan frees root and
+    /// lists together. Here the cache is the document's, keyed by root, and
+    /// a list holds its root by count: a strong keep would hold a detached
+    /// root and its tree for the document's life, a cycle no count sees.
+    /// Keys own their strings.
     // tombstones: written only when script asks for a (root, argument) whose list is gone or was never made, and swept only past twice what stayed (`lists_sweep_at`)
     lists: std.HashMapUnmanaged(ListKey, Link, ListKeyContext, std.hash_map.default_max_load_percentage) = .empty,
     /// The size at which keeping a list first sweeps out the gone ones.
@@ -1149,6 +1164,8 @@ pub const QueryCaches = struct {
     /// has2-2]): made by the first query that keeps :has() results, so a
     /// document that never runs one pays this pointer.
     has_results: ?*HasCache = null,
+    /// Debug builds: what the document's DOM queries did (`queryStats`).
+    stats: if (builtin.mode == .debug) QueryStats else void = if (builtin.mode == .debug) .{} else {},
 
     fn deinit(self: *QueryCaches, allocator: std.mem.Allocator) void {
         var keys = self.lists.keyIterator();
@@ -1275,6 +1292,35 @@ pub fn selectorCache(document: *runtime.Instance) ?*@import("selector").Selector
     return &caches.selectors;
 }
 
+/// What one DOM query call reads of its document, in ONE lookup of the
+/// document's state (lane match1, GitHub #649, [ruling match1-3]): whether
+/// it is an HTML document (HTML 4.16.2), its mode (Selectors 4 6.6/6.7: in
+/// quirks mode IDs and classes match ASCII case-insensitively), and its
+/// query caches - null when its teardown began or there is no memory for
+/// them (the caller parses for the one call). The three were three lookups
+/// of the state in the Browser's side table (document_internals'
+/// getDocumentType and getMode, and the caches through Document's
+/// treeIndexOf hook), 174-243 instructions of every matches() and closest()
+/// call. Blink reads the same as fields of its Document (InQuirksMode,
+/// GetSelectorQueryCache). Null for no live Document.
+pub const QueryContext = struct {
+    html_document: bool,
+    quirks: bool,
+    caches: ?*QueryCaches,
+};
+
+pub fn queryContext(document: *runtime.Instance) ?QueryContext {
+    // document_state is src/dom's: the state Document's own hooks read
+    // (Document.treeIndexOf, document_internals) - no impl is named.
+    const internal = document_state.Registry.get(document) orelse return null;
+    const maps = &internal.tree_index;
+    const caches: ?*QueryCaches = if (maps.ended) null else queryCachesIn(maps);
+    if (builtin.mode == .debug) if (caches) |c| {
+        c.stats.context_reads += 1;
+    };
+    return .{ .html_document = internal.doc_type == .html, .quirks = internal.mode == .quirks, .caches = caches };
+}
+
 /// `document`'s query index at its current tree version (dom.query_index):
 /// the lists queries have asked for at this version - made empty on the
 /// first ask - or null with no live document, no version, or no memory.
@@ -1333,6 +1379,32 @@ pub fn cachedSelectors(document: *runtime.Instance) usize {
     const maps = documentMaps(document) orelse return 0;
     const caches = maps.query_caches orelse return 0;
     return caches.selectors.count();
+}
+
+/// Debug builds: what `document`'s DOM queries did (lane match1, GitHub
+/// #649; tests).
+pub const QueryStats = struct {
+    /// Reads of the document's state for a query (one a call).
+    context_reads: usize = 0,
+    /// Walks from a query's scope to its tree's root to find a shadow root.
+    root_walks: usize = 0,
+    /// matches() and closest() candidates answered by each fast path, and
+    /// by the general matcher.
+    fast_tag: usize = 0,
+    fast_class: usize = 0,
+    fast_id: usize = 0,
+    fast_attribute: usize = 0,
+    fast_all: usize = 0,
+    fast_filtered: usize = 0,
+    general: usize = 0,
+};
+
+/// Debug builds: `document`'s query counts so far (zeros otherwise).
+pub fn queryStats(document: *runtime.Instance) QueryStats {
+    if (builtin.mode != .debug) return .{};
+    const maps = documentMaps(document) orelse return .{};
+    const caches = maps.query_caches orelse return .{};
+    return caches.stats;
 }
 
 // =============================================================================

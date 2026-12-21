@@ -2150,12 +2150,15 @@ pub const WrapperCache = struct {
         // Due to memory reuse (SlabAllocator/ArenaAllocator), the same
         // instance address can be used for different objects over time: take
         // out only this record; one that replaced it stays.
-        if (self.cache.getEntry(entry.instance)) |found| {
-            if (found.value_ptr.* == entry) {
-                self.cache.removeByPtr(found.key_ptr);
-                self.guard.noteRemoval(&self.cache);
-                return;
-            }
+        const found = self.cache.getEntry(entry.instance);
+        const current = if (found) |kv| kv.value_ptr.* == entry else false;
+        // The mark first, while the map still says whether a newer record
+        // replaced this one (`noteWrapperCollected`).
+        if (current or found == null) self.noteWrapperCollected(entry);
+        if (current) {
+            self.cache.removeByPtr(found.?.key_ptr);
+            self.guard.noteRemoval(&self.cache);
+            return;
         }
         entry.bits.stale = true;
     }
@@ -2164,6 +2167,30 @@ pub const WrapperCache = struct {
     /// its agent's finalizer queue (a boxed record's handle queues its own).
     /// With no queue - an isolate with no record - it waits for the cache's
     /// end (`finalizePending`).
+    /// `entry`'s instance lives on past its wrapper - its teardown waits for
+    /// the finalizer - so mark it (instance_lifecycle.markWrapperCollected),
+    /// in every build (lane nl687, GitHub #687): from here a weak holder that
+    /// hands the instance to script reads it as gone - a document's cached
+    /// live collections (dom.live_collections.Link.get) make a new one, as
+    /// Blink's weak processing clears a WeakMember in the pause that found
+    /// its object dead - and a Debug build fails loudly where native code
+    /// still uses it (lane wedge1, GitHub #604, [rulings wedge1-2,
+    /// wedge1-5]): a traced value read through it
+    /// (protocol_tracing.tracedValue), a native free of it
+    /// (runtime.Instance.releaseIfUnwrapped), and a new wrap of it, refused
+    /// (isolate_templates.checkNotWrappedAgain). Only the relevant realm's
+    /// record: an isolated world's wrapper that dies leaves the realm's,
+    /// which keeps the edges. Inside the collector: a write to the
+    /// instance's slot byte, no V8 call, no allocation; a record whose slot
+    /// went to another object, or that a newer record replaced (the caller
+    /// asks the map), marks nothing.
+    fn noteWrapperCollected(self: *Self, entry: *Cell) void {
+        if (self.world or entry.bits.boxed) return;
+        if (slotReissued(entry)) return;
+        if (runtime.instance_lifecycle.isCleanupStarted(entry.instance)) return;
+        runtime.instance_lifecycle.markWrapperCollected(entry.instance);
+    }
+
     fn queueFinalizer(self: *Self, entry: *Cell) void {
         const isolate = self.isolate orelse return;
         _ = v8.v8_Isolate_QueueFinalizer(isolate, &finalizeCollected, entry);

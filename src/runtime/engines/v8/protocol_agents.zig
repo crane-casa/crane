@@ -197,6 +197,14 @@ pub const ReadPathCounts = struct {
     /// GitHub #659: the sets of WebIDL's eight trap functions made for
     /// ObservableArray handlers (observable_array.zig `create`).
     observable_array_trap_sets: u64 = 0,
+    /// The member calls the binding's lean path answered (lane lean1, GitHub
+    /// #621; binding_plumbing.leanNodeReceiver): a simple member of a node
+    /// interface called on a node's own wrapper that implements it.
+    lean_member_calls: u64 = 0,
+    /// The [SameObject] links the binding ran (binding_plumbing.
+    /// linkSameObject): each a full check of both edges, drawing what is
+    /// missing - a read whose child is tied to its owner already runs none.
+    same_object_links: u64 = 0,
 };
 
 /// Count one call on the current agent's `read_path_counts` - in Debug
@@ -1459,6 +1467,13 @@ pub fn collectGarbageOwing(agent: *Agent) void {
 pub fn performMicrotaskCheckpoint(agent: *Agent) void {
     const entered = EnteredIsolate.of(agent);
     defer entered.leave();
+    // The checkpoint is a native frame of its own (engine.enterNativeFrame):
+    // what a host microtask's native steps hand to script keeps its wrapper
+    // until the checkpoint is over, whichever host path performed it (lane
+    // wedge1, GitHub #604). Inside a task's frame it nests there.
+    const dom_algorithm = @import("dom_algorithm.zig");
+    const frame_mark = dom_algorithm.enterNative(entered.isolate);
+    defer dom_algorithm.leaveNative(entered.isolate, frame_mark);
     checkpointEveryQueue(entered.isolate);
     // A safe point after every task (the host's checkpoint after it): V8 is
     // told how the agent's DOM memory moved - not inside a DOM algorithm,

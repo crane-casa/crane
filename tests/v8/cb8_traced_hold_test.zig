@@ -12,6 +12,7 @@
 //! protocol uses on it (retainValue, sameValue).
 
 const std = @import("std");
+const builtin = @import("builtin");
 const test_process = @import("test_process.zig");
 const testing = std.testing;
 const runtime = @import("runtime");
@@ -183,7 +184,11 @@ test "a traced hold nobody traces reads empty after a full collection" {
     for (holds) |held| {
         if (!held.hold.isEmpty()) continue;
         cleared += 1;
-        try testing.expect(held.hold.value().isUndefined());
+        // The collector's, not an ended agent's: the mark a Debug build's
+        // guard reads, where a read of the value fails loudly (GitHub #604,
+        // lane wedge1, [ruling wedge1-2]); other builds read undefined.
+        try testing.expect(ffi.v8_TracedHold_WasCollected(held.hold.handle));
+        if (builtin.mode != .debug) try testing.expect(held.hold.value().isUndefined());
     }
     std.debug.print("untraced holds that read empty after a full collection: {d} of {d}\n", .{ cleared, holds.len });
     try testing.expectEqual(holds.len, cleared);

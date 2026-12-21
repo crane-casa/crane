@@ -1524,16 +1524,22 @@ pub fn get_title(instance: *runtime.Instance) anyerror!runtime.DOMString {
 const svg_namespace = "http://www.w3.org/2000/svg";
 
 /// Whether `node` is an element in `namespace` whose local name is
-/// `local_name`.
+/// `local_name` - its prefix aside, as Blink's Element::HasTagName and
+/// WebKit's hasTagName compare a qualified name.
+///
+/// Read in place from the element's name record (dom.element_data's view,
+/// dom.element_name.ElementName.is: a namespace byte and the local name's
+/// bytes), with nothing copied (lane lean1, GitHub #621, [ruling lean1-6]):
+/// it read localName and namespaceURI through their getters, two DOMStrings
+/// made and freed per child, about 600 of `document.body`'s 1,745
+/// instructions on Linux.
 fn isElementNamed(node: *runtime.Instance, namespace: []const u8, local_name: []const u8) bool {
-    if ((interfaces.Node.get_nodeType(node) catch 0) != interfaces.Node.get_ELEMENT_NODE()) return false;
-    const allocator = node.ctx.allocator;
-    var name = interfaces.Element.get_localName(node) catch return false;
-    defer name.deinit(allocator);
-    if (!std.mem.eql(u8, name.asSlice(), local_name)) return false;
-    var element_namespace = (interfaces.Element.get_namespaceURI(node) catch return false) orelse return false;
-    defer element_namespace.deinit(allocator);
-    return std.mem.eql(u8, element_namespace.asSlice(), namespace);
+    const element = @import("dom").element_data.of(node) orelse return false;
+    const element_name = @import("dom").element_name;
+    const wanted = element_name.namespaceOf(namespace);
+    if (wanted != .other) return element.name.is(wanted, local_name);
+    const uri = element.name.namespace_uri orelse return false;
+    return element.name.namespace == .other and std.mem.eql(u8, uri, namespace) and std.mem.eql(u8, element.name.local_name, local_name);
 }
 
 /// The first child of `parent` that is an element in `namespace` named

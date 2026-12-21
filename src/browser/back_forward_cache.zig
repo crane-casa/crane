@@ -159,10 +159,15 @@ pub const BackForwardCache = struct {
         /// still read as cached, inactive, until then - but cannot be
         /// restored, and does not count toward `size`.
         evicting: bool = false,
-        /// Another context contends for a Web Lock the page holds, and the
-        /// lock was broken (`doomRealms`): it is never restored, and its
-        /// eviction is on its way. Under `mutex`.
+        /// The page can never be restored (`doomRealms`): another context
+        /// contends for a Web Lock it holds and the lock was broken, or a
+        /// worker it keeps suspended passed its hold budget. Its eviction is
+        /// on its way. Under `mutex`.
         doomed: bool = false,
+        /// Why the first doom doomed it: the reason a `take` that finds it
+        /// doomed records, before its eviction's own task can. Under
+        /// `mutex`.
+        doomed_reason: Reason = .masked,
         /// The frame of the page whose realm was doomed first - an index
         /// into `page.frames` - or null for the page's own: where a `take`
         /// that finds it doomed records the reason. Under `mutex`.
@@ -303,20 +308,23 @@ pub const BackForwardCache = struct {
         if (runtime.SlabAllocator.generationOf(entry.page.window) != entry.page.window_generation) return null;
         // Doomed, or taken: decided under the lock `doomRealms` takes.
         var doomed_frame: ?usize = null;
+        var doomed_reason: Reason = .masked;
         const page = blk: {
             self.lockList();
             defer self.unlockList();
             if (entry.doomed) {
                 doomed_frame = entry.doomed_frame;
+                doomed_reason = entry.doomed_reason;
                 break :blk null;
             }
             break :blk self.entries.orderedRemove(index).page;
         } orelse {
-            // Its lock was broken: it leaves, if its eviction is not queued
-            // yet (the doom's own task may not have run), and says why - a
-            // doom is always a Web Lock contention's (`doomRealms`) - in case
-            // that task finds its eviction queued already.
-            self.recordReason(entry, doomed_frame, .weblocks_contention);
+            // Doomed: it leaves, if its eviction is not queued yet (the
+            // doom's own task may not have run), and says why - the first
+            // doom's reason: a Web Lock contention's, or a suspended worker's
+            // hold budget's (GitHub #670; it said a contention's for both) -
+            // in case that task finds its eviction queued already.
+            self.recordReason(entry, doomed_frame, doomed_reason);
             self.queueEviction(entry);
             return null;
         };
@@ -333,11 +341,12 @@ pub const BackForwardCache = struct {
         return null;
     }
 
-    /// Doom the pages holding `realms` (dom.bfcache.Cache.doom_realms): all
-    /// of them, or none when one of `realms` is no page's here. Any thread.
-    /// A page leaving already (`evicting`) is doomed too: it is never
-    /// restored either way.
-    pub fn doomRealms(self: *BackForwardCache, realms: []const *const anyopaque) bool {
+    /// Doom the pages holding `realms` (dom.bfcache.Cache.doom_realms), for
+    /// `reason`: all of them, or none when one of `realms` is no page's
+    /// here. Any thread. A page leaving already (`evicting`) is doomed too:
+    /// it is never restored either way. The first doom's frame and reason
+    /// stay.
+    pub fn doomRealms(self: *BackForwardCache, realms: []const *const anyopaque, reason: Reason) bool {
         self.lockList();
         defer self.unlockList();
         for (realms) |realm| {
@@ -345,7 +354,10 @@ pub const BackForwardCache = struct {
         }
         for (realms) |realm| {
             const entry = &self.entries.items[self.indexOfRealmLocked(realm).?];
-            if (!entry.doomed) entry.doomed_frame = frameOfRealm(&entry.page, realm);
+            if (!entry.doomed) {
+                entry.doomed_frame = frameOfRealm(&entry.page, realm);
+                entry.doomed_reason = reason;
+            }
             entry.doomed = true;
         }
         return true;
@@ -755,9 +767,9 @@ fn hookEvictRealm(scope: *runtime.BrowserScope, realm: *const anyopaque, reason:
     cache.evictRealm(realm, reason);
 }
 
-fn hookDoomRealms(scope: *runtime.BrowserScope, realms: []const *const anyopaque) bool {
+fn hookDoomRealms(scope: *runtime.BrowserScope, realms: []const *const anyopaque, reason: Reason) bool {
     const cache = scope.existing(BackForwardCache) orelse return false;
-    return cache.doomRealms(realms);
+    return cache.doomRealms(realms, reason);
 }
 
 fn hookEvictTraversable(realm: runtime.Context, traversable: *anyopaque) void {

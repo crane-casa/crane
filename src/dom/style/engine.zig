@@ -80,6 +80,7 @@ const animations = struct {
     const effect_stack = @import("../animations/effect_stack.zig");
     const css_transitions = @import("../animations/css_transitions.zig");
     const css_animations = @import("../animations/css_animations.zig");
+    const registry = @import("../animations/registry.zig");
 };
 const environment_variables = @import("environment_variables.zig");
 pub const resource_loading = @import("resource_loading.zig");
@@ -391,6 +392,14 @@ pub const StyleEngine = struct {
         /// (tests/dom/style_engine_size_test.zig).
         tree_reader: ?*TreeStyleReader = null,
         tree_reads: u32 = 0,
+        /// GitHub #669 B1: the last walk's proof that its subtree's cached
+        /// styles hold (`WalkProof`), or none.
+        walk_proof: ?WalkProof = null,
+        /// Debug builds (GitHub #669): the walks that took a proof
+        /// (`TreeStyleReader.beginWalk`) and the proofs walks made
+        /// (`endWalk`). A test reads them.
+        proven_walks: usize = 0,
+        proofs_made: usize = 0,
         /// Debug builds (GitHub #557): the checks of the active sheets
         /// (`ensureActive`) while this Rare exists. A test reads it
         /// (tests/html/mdperf1_dump_style_filter_test.zig): a dump's reader
@@ -2277,6 +2286,117 @@ pub fn computedStyle(element: *runtime.Instance, pseudo: ?[]const u8) Error!?Hel
 /// read) and no drop-down select (whose children inherit from its picker).
 /// Debug builds assert at each read that the tree version, the generation
 /// and the slot version are the prepared ones.
+/// GitHub #669 B1: a walk's proof that its subtree's cached styles still
+/// hold - Crane's form of Blink's "document clean, one test"
+/// (Document::NeedsLayoutTreeUpdate reads the dirty bits every change pushed
+/// up; Element::innerText then reads each style by pointer). Crane resolves
+/// lazily and validates each read against its inputs; a walk whose every
+/// read came from a valid cache (no style resolved: the realm's style serial
+/// never moved across it, so it read no volatile style either) leaves the
+/// stamp of those inputs on the document's style engine. A later walk of the
+/// same root that finds the same stamp reads every style it reads by pointer
+/// from its cache: each per-element check below holds while its proof field
+/// does ([ruling itext669-4]; the counters are the ones dom.layout_source's
+/// input revision reads, GitHub #511):
+///
+///   check (readerCachedRead*, walkChild, directHit)   proof field that moves with it
+///   prepared DOM tree version                         dom_version
+///   prepared style tree version                       key.tree_version
+///   prepared generation and its serial epoch          key.generation
+///   prepared slot version                             key.slot_version
+///   lineage entry reusable (style, serial, select)    style_serial (no re-resolution); dom_version (select's attributes)
+///   parent_volatile, cache_volatile                   style_serial (a volatile style resolves at every read)
+///   has_cache                                         style_serial (a resolution replaces a cache); dom_version (removal)
+///   key_and_focus (validFor: invalidated mark, key,   dom_version (a handled DOM change), state_changes (a handled
+///     was_focused, singleton deps)                      state or slot change), rules_epoch (a sheet change scoped
+///                                                       to its rules' subjects), key, focused + focus_matches
+///   animations (the element's own component)          values_revision, animations
+///   parent_serial (a drop-down select's child but     style_serial
+///     its button: the picker's, and the picker's
+///     own cache checks)
+///
+/// `ReadCheck` names each, and `coveredBy` maps it to its fields: a new
+/// check needs a new tag, which the exhaustive switch makes name its field.
+/// Debug builds validate every proven read in full and fail naming the
+/// check its cache fails (`explainInvalid`). A proof lives in the
+/// document's engine (its Rare state), so it ends with the document; a
+/// navigation makes another document.
+pub const ReadCheck = enum {
+    dom_version,
+    style_tree_version,
+    generation,
+    slot_version,
+    lineage_entry,
+    parent_volatile,
+    has_cache,
+    cache_volatile,
+    key_and_focus,
+    animations,
+    parent_serial,
+};
+
+/// The stamp's fields a change behind `check` moves (the table above).
+pub fn coveredBy(check: ReadCheck) []const []const u8 {
+    return switch (check) {
+        .dom_version => &.{"dom_version"},
+        .style_tree_version => &.{"key.tree_version"},
+        .generation => &.{"key.generation"},
+        .slot_version => &.{"key.slot_version"},
+        .lineage_entry => &.{ "style_serial", "dom_version" },
+        .parent_volatile, .cache_volatile => &.{"style_serial"},
+        .has_cache => &.{ "style_serial", "dom_version" },
+        .key_and_focus => &.{ "dom_version", "state_changes", "rules_epoch", "key", "focused", "focus_matches" },
+        .animations => &.{ "values_revision", "animations" },
+        .parent_serial => &.{"style_serial"},
+    };
+}
+
+test "every check of the per-element read names the proof fields that cover it" {
+    for (std.enums.values(ReadCheck)) |check| try std.testing.expect(coveredBy(check).len > 0);
+}
+
+/// The inputs a proof was made under (`TreeStyleReader.stamp`).
+pub const ProofStamp = struct {
+    dom_version: u64,
+    key: Key,
+    focused: ?*runtime.Instance,
+    focus_matches: bool,
+    state_changes: u64,
+    /// The builds of the active sheets that kept the generation: a change
+    /// scoped to its rules' subjects (adoptedStyleSheets, a scoped
+    /// insertRule) marks their caches invalidated and moves this
+    /// (`StyleEngine.Rare.rules_epoch`).
+    rules_epoch: u64,
+    style_serial: u64,
+    values_revision: u64,
+    animations: usize,
+
+    fn eql(a: ProofStamp, b: ProofStamp) bool {
+        return a.dom_version == b.dom_version and a.key.eql(b.key) and a.focused == b.focused and
+            a.focus_matches == b.focus_matches and a.state_changes == b.state_changes and a.rules_epoch == b.rules_epoch and
+            a.style_serial == b.style_serial and a.values_revision == b.values_revision and a.animations == b.animations;
+    }
+};
+
+/// A proof: the root of the walk that made it, and its stamp. The root is
+/// compared by address only: no node is freed before a removal moves the
+/// DOM tree version.
+pub const WalkProof = struct {
+    root: *NodeBase,
+    stamp: ProofStamp,
+};
+
+/// A walk of a subtree through a reader (`TreeStyleReader.beginWalk`).
+pub const Walk = struct {
+    root: *NodeBase,
+    /// The document's proof for this root holds: reads may take
+    /// `provenStyle`.
+    proven: bool = false,
+    /// The realm's style serial when the walk began; null: no proof can be
+    /// made (no prepared reader, no registry).
+    serial: ?u64 = null,
+};
+
 pub const TreeStyleReader = struct {
     allocator: Allocator,
     filter: ancestor_filter.Walk,
@@ -2394,6 +2514,118 @@ pub const TreeStyleReader = struct {
         return resolvedStyleWith(element, null, &self.filter, self);
     }
 
+    /// GitHub #669: `walkStyle` of `element` - its node `node` - for a walk
+    /// that knows its flat-tree parent: `parent`, the element it read last
+    /// before descending, at lineage entry `k` (`lastEntry` after that
+    /// read). `parent` is the DOM parent of a child of no shadow host, the
+    /// walk's own descent; the read then needs no flat-parent step, no
+    /// lineage search and no node lookup, and the node is a connected one
+    /// of the scope's document (Debug builds check all three). Anything else
+    /// - `k` no longer `parent`'s entry (a read of another lineage in
+    /// between), a miss - is `walkStyle`.
+    pub fn walkChild(self: *TreeStyleReader, element: *runtime.Instance, node: *NodeBase, parent: *NodeBase, k: usize) Error!?*const ComputedStyle {
+        if (self.directChildHit(element, node, parent, k)) |hit| {
+            if (builtin.mode != .debug) {
+                try hit.commit(self);
+                return hit.entry.style;
+            }
+            const style = try resolvedStyleWith(element, null, &self.filter, self);
+            const state = element_style.existingOf(element) orelse invariant.fail(@src(), "a read the reader answered has a style state");
+            checkReaderHit(hit, self, state.cached orelse invariant.fail(@src(), "a read the reader answered has a cached style"));
+            return style;
+        }
+        return self.walkStyle(element);
+    }
+
+    /// GitHub #669 B1: a walk of `root`'s subtree begins, after the walk's
+    /// first read (which prepared the reader). Proven when the document's
+    /// proof names `root` and its stamp is the inputs' stamp now.
+    pub fn beginWalk(self: *TreeStyleReader, root: *NodeBase) Walk {
+        const now = self.stamp() orelse return .{ .root = root };
+        var walk: Walk = .{ .root = root, .serial = now.style_serial };
+        const rare = self.prepared.?.engine.rare orelse return walk;
+        if (rare.walk_proof) |proof| if (proof.root == root and proof.stamp.eql(now)) {
+            walk.proven = true;
+            if (builtin.mode == .debug) rare.proven_walks += 1;
+        };
+        return walk;
+    }
+
+    /// The walk ends: when no style was resolved across it - every read
+    /// came from a cache that held - the document keeps its proof for
+    /// `walk.root` (a proven walk's own included).
+    pub fn endWalk(self: *TreeStyleReader, walk: Walk) void {
+        const started = walk.serial orelse return;
+        const now = self.stamp() orelse return;
+        if (now.style_serial != started) return;
+        const rare = self.prepared.?.engine.rare orelse return;
+        if (builtin.mode == .debug and !walk.proven) rare.proofs_made += 1;
+        rare.walk_proof = .{ .root = walk.root, .stamp = now };
+    }
+
+    /// A proven walk's read of `element` (`node`): its cached style, by
+    /// pointer. Debug builds validate it in full and fail naming the check
+    /// its cache fails, then take the full read and check the two agree.
+    pub inline fn provenStyle(self: *TreeStyleReader, element: *runtime.Instance, node: *NodeBase) Error!?*const ComputedStyle {
+        const state = element_style.existingOf(element) orelse return self.walkStyle(element);
+        const cached = state.cached orelse return self.walkStyle(element);
+        if (builtin.mode == .debug) {
+            if (explainInvalid(&self.prepared.?, element, node)) |check| switch (check) {
+                inline else => |c| invariant.fail(@src(), "a proven read's cache fails its check " ++ @tagName(c) ++ ": the walk proof misses an input (engine.coveredBy)"),
+            };
+            const full = (try self.walkStyle(element)) orelse invariant.fail(@src(), "a proven read has a style the full read does not");
+            if (full != cached.style) invariant.fail(@src(), "a proven read answered another style than the full read");
+        }
+        return cached.style;
+    }
+
+    /// The inputs' stamp now, when the reader is prepared and its prepared
+    /// inputs still hold (`directHit`'s checks); null else.
+    fn stamp(self: *const TreeStyleReader) ?ProofStamp {
+        const p: *const Prepared = if (self.prepared) |*prepared| prepared else return null;
+        const registry = p.registry orelse return null;
+        const counts = p.counts orelse return null;
+        const dom_version = counts.version.tree;
+        if (dom_version != p.dom_version or p.engine.styleTreeVersionFrom(dom_version) != p.key.tree_version or
+            preparedGeneration(p) != p.key.generation or p.engine.slotVersion() != p.key.slot_version) return null;
+        return .{
+            .dom_version = dom_version,
+            .key = p.key,
+            .focused = p.focused_element,
+            .focus_matches = if (p.focused_element) |focused| @import("../focus_matching.zig").matchesFocus(focused) else false,
+            .state_changes = p.engine.dynamicStateChanges(),
+            .rules_epoch = if (p.engine.rare) |rare| rare.rules_epoch else 0,
+            .style_serial = registry.style_serial,
+            .values_revision = registry.values_revision,
+            .animations = registry.animations.items.len,
+        };
+    }
+
+    /// The lineage entry of the element read last (`walkChild`'s `k` for its
+    /// children), or null when nothing was read.
+    pub fn lastEntry(self: *const TreeStyleReader) ?usize {
+        return if (self.lineage.items.len == 0) null else self.lineage.items.len - 1;
+    }
+
+    /// `directHit` for `walkChild`: the same inputs checked, below entry `k`.
+    fn directChildHit(self: *const TreeStyleReader, element: *runtime.Instance, node: *NodeBase, parent: *NodeBase, k: usize) ?ReaderHit {
+        const p: *const Prepared = if (self.prepared) |*prepared| prepared else return null;
+        if (k >= self.lineage.items.len or self.lineage.items[k].node != parent) return null;
+        if (builtin.mode == .debug) {
+            // What the walk vouches for, which directHit asks.
+            invariant.assert(instance_bridge.getNodeBase(element) == node, @src());
+            invariant.assert(node.node_type == NodeBase.ELEMENT_NODE and node.is_connected and node.documentInstance() == p.document and node.documentIsLive(), @src());
+            var slotted = false;
+            const flat = flatParent(node, &slotted);
+            invariant.assert(flat == .element and flat.element == parent, @src());
+        }
+        const counts = p.counts orelse return null;
+        const dom_version = counts.version.tree;
+        if (dom_version != p.dom_version or p.engine.styleTreeVersionFrom(dom_version) != p.key.tree_version or
+            preparedGeneration(p) != p.key.generation or p.engine.slotVersion() != p.key.slot_version) return null;
+        return readerCachedReadAt(self, p, element, node, k);
+    }
+
     /// `walkStyle`'s pointer read, when it applies: a prepared reader whose
     /// inputs still hold - the DOM tree version, the style tree version, the
     /// generation and the slot version `readerInputs` compares, read from
@@ -2406,7 +2638,7 @@ pub const TreeStyleReader = struct {
         const counts = p.counts orelse return null;
         const dom_version = counts.version.tree;
         if (dom_version != p.dom_version or p.engine.styleTreeVersionFrom(dom_version) != p.key.tree_version or
-            readGeneration(p.engine, p.document) != p.key.generation or p.engine.slotVersion() != p.key.slot_version) return null;
+            preparedGeneration(p) != p.key.generation or p.engine.slotVersion() != p.key.slot_version) return null;
         return readerCachedRead(self, p, element, node);
     }
 
@@ -2494,6 +2726,13 @@ const Prepared = struct {
     /// reader serves is open, where the document lives and nothing moves.
     engine: *StyleEngine,
     counts: ?*refcount.DocumentCounts,
+    /// The animation registry of the document's realm (GitHub #669), for a
+    /// walk's direct read: its generation's serial epoch
+    /// (effect_stack.beginStyleReadOn) and its elements' animation
+    /// components (effect_stack.readerOn), read from the live registry at
+    /// every read - only the lookup, through the realm's tab, is done once.
+    /// The registry is the realm's for the document's life.
+    registry: ?*animations.registry.Registry,
 };
 
 /// A lineage entry a reader walked, and the resolution's state after it -
@@ -2576,7 +2815,13 @@ fn prepare(engine: *StyleEngine, document: *runtime.Instance) Error!Prepared {
         }
     }
     const singletons = singletonState(document);
-    const key: Key = .{ .tree_version = engine.styleTreeVersion(document), .generation = readGeneration(engine, document), .slot_version = engine.slotVersion(), .singletons = singletons.key };
+    // The realm's animation registry, found once (GitHub #669): the key's
+    // serial epoch reads it, and so does every direct read the reader makes
+    // (`preparedGeneration`, `preparedComponent`). Every read prepares
+    // again outside a walk; a second lookup here was 3% of a loop of focus().
+    const registry = animations.registry.of(document.ctx);
+    const generation = engine.generation +% animations.effect_stack.beginStyleReadOn(registry);
+    const key: Key = .{ .tree_version = engine.styleTreeVersion(document), .generation = generation, .slot_version = engine.slotVersion(), .singletons = singletons.key };
     // CSS Color Adjustment 1 2.1: "the page color scheme is determined by
     // finding the used color scheme, given the preferred color scheme and
     // the page's supported color schemes". The preference is the host's, as
@@ -2595,6 +2840,7 @@ fn prepare(engine: *StyleEngine, document: *runtime.Instance) Error!Prepared {
         .registered = try engine.registeredSnapshot(active),
         .engine = engine,
         .counts = refcount.documentCounts(document),
+        .registry = registry,
     };
 }
 
@@ -2980,6 +3226,28 @@ const ReaderHit = struct {
     }
 };
 
+/// `readGeneration` on the prepared registry (GitHub #669): the same
+/// epoch, rolled the same way, without finding the registry again. Debug
+/// builds find it again and check the two agree ([ruling itext669-2]).
+fn preparedGeneration(p: *const Prepared) u64 {
+    const generation = p.engine.generation +% animations.effect_stack.beginStyleReadOn(p.registry);
+    if (builtin.mode == .debug) invariant.assert(generation == readGeneration(p.engine, p.document), @src());
+    return generation;
+}
+
+/// `element`'s own animation component (effect_stack.component), read on
+/// the prepared registry when the element is of the document's realm - an
+/// adopted node can be of another, whose registry it finds itself. The
+/// reader is made again for each read: a read that resolves a style can
+/// start or cancel a transition. Debug builds find the registry again and
+/// check the two agree ([ruling itext669-2]).
+fn preparedComponent(p: *const Prepared, element: *runtime.Instance) u64 {
+    if (element.ctx != p.document.ctx) return animations.effect_stack.reader(element).component(element, null);
+    const animated = animations.effect_stack.readerOn(p.registry).component(element, null);
+    if (builtin.mode == .debug) invariant.assert(animated == animations.effect_stack.reader(element).component(element, null), @src());
+    return animated;
+}
+
 /// GitHub #655: the read of `element` through reader `r` when its flat
 /// parent is an entry the reader holds and may start below (in a tree-order
 /// walk, every read but the first), and its own cached style holds under the
@@ -2997,6 +3265,52 @@ const ReaderHit = struct {
 /// lineage list allocated and nothing matched. Null: take the full path.
 /// Debug builds take the full path anyway and check the two agree
 /// (`checkReaderHit`).
+/// Debug builds (GitHub #669 B1): the first check the per-element read
+/// would fail for `element`'s cache under `p`'s inputs, or null - what a
+/// proven read is checked against (`TreeStyleReader.provenStyle`).
+fn explainInvalid(p: *const Prepared, element: *runtime.Instance, node: *NodeBase) ?ReadCheck {
+    const counts = p.counts orelse return .dom_version;
+    if (counts.version.tree != p.dom_version) return .dom_version;
+    if (p.engine.styleTreeVersionFrom(counts.version.tree) != p.key.tree_version) return .style_tree_version;
+    if (readGeneration(p.engine, p.document) != p.key.generation) return .generation;
+    if (p.engine.slotVersion() != p.key.slot_version) return .slot_version;
+    const state = element_style.existingOf(element) orelse return .has_cache;
+    const cached = state.cached orelse return .has_cache;
+    if (cached.@"volatile") return .cache_volatile;
+    const is_focused_now = if (p.focused_element) |focused|
+        (element == focused or node.is_shadow_host) and @import("../focus_matching.zig").matchesFocus(element)
+    else
+        false;
+    if (!cached.validFor(p.key, is_focused_now)) return .key_and_focus;
+    if (cached.animations != animations.effect_stack.reader(element).component(element, null)) return .animations;
+    var slotted = false;
+    switch (flatParent(node, &slotted)) {
+        .element => |parent| {
+            const parent_element = instanceOf(parent) orelse return .lineage_entry;
+            const parent_state = element_style.existingOf(parent_element) orelse return .lineage_entry;
+            const parent_cached = parent_state.cached orelse return .lineage_entry;
+            if (parent_cached.@"volatile") return .parent_volatile;
+            // The loop's picker step (HTML 15.5.16): a drop-down select's
+            // children but its select button inherit from its
+            // ::picker(select), so their caches hold the picker's serial -
+            // and the read takes the picker's cache only while pseudoStyle's
+            // checks of it hold.
+            if (selectKind(parent_element) == .drop_down and !isSelectButton(parent_element, node)) {
+                const picker = parent_state.pseudoCached("picker") orelse return .lineage_entry;
+                if (picker.cached.@"volatile") return .parent_volatile;
+                if (!picker.cached.validFor(p.key, false)) return .key_and_focus;
+                if (picker.cached.animations != animations.effect_stack.reader(parent_element).component(parent_element, "picker")) return .animations;
+                if (picker.cached.parent_serial != parent_cached.serial) return .parent_serial;
+                if (cached.parent_serial != picker.cached.serial) return .parent_serial;
+                return null;
+            }
+            if (cached.parent_serial != parent_cached.serial) return .parent_serial;
+        },
+        .root, .none => {},
+    }
+    return null;
+}
+
 fn readerCachedRead(r: *const TreeStyleReader, prepared: *const Prepared, element: *runtime.Instance, node: *NodeBase) ?ReaderHit {
     var slotted = false;
     const parent = switch (flatParent(node, &slotted)) {
@@ -3004,6 +3318,11 @@ fn readerCachedRead(r: *const TreeStyleReader, prepared: *const Prepared, elemen
         .root, .none => return null,
     };
     const k = r.indexOf(parent) orelse return null;
+    return readerCachedReadAt(r, prepared, element, node, k);
+}
+
+/// `readerCachedRead` below lineage entry `k`, the element's flat parent's.
+fn readerCachedReadAt(r: *const TreeStyleReader, prepared: *const Prepared, element: *runtime.Instance, node: *NodeBase, k: usize) ?ReaderHit {
     if (!r.reusable(k)) return null;
     const above = r.lineage.items[k];
     // The loop's `must_resolve`, for its one entry: a volatile parent, no
@@ -3018,7 +3337,7 @@ fn readerCachedRead(r: *const TreeStyleReader, prepared: *const Prepared, elemen
     else
         false;
     if (!cached.validFor(prepared.key, is_focused_now)) return null;
-    if (cached.animations != animations.effect_stack.reader(element).component(element, null)) return null;
+    if (cached.animations != preparedComponent(prepared, element)) return null;
     if (cached.parent_serial != above.parent_serial) return null;
     // The entry the loop appends after taking the cache: the state below
     // it, for the reads under it.

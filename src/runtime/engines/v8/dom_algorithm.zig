@@ -51,10 +51,17 @@ pub const Frame = struct {
 /// A DOM algorithm begins - a binding call: the agent's queue, its depth
 /// raised, and the call's roots begun (`keepForCall`).
 pub inline fn enter(isolate: *v8.Isolate) Frame {
+    return enterWith(isolate_templates.getTemplateStorage(isolate));
+}
+
+/// `enter` with the isolate's adapter storage already read - the binding's
+/// lean member path reads it in the same adapter call as its receiver (lane
+/// lean1, GitHub #621; binding_plumbing.leanNodeReceiver): the same steps.
+pub inline fn enterWith(found: ?*isolate_templates.IsolateTemplates) Frame {
     // A binding call begins: an exception text an earlier call recorded is
     // not this call's (runtime.exception_text).
     runtime.exception_text.beginBindingCall();
-    const storage = isolate_templates.getTemplateStorage(isolate) orelse return .{ .queue = null, .storage = null, .roots_mark = 0 };
+    const storage = found orelse return .{ .queue = null, .storage = null, .roots_mark = 0 };
     const roots_mark = storage.call_roots.enter();
     const queue = storage.deferred_teardown orelse return .{ .queue = null, .storage = storage, .roots_mark = roots_mark };
     queue.enterAlgorithm();
@@ -68,10 +75,11 @@ pub inline fn enter(isolate: *v8.Isolate) Frame {
 /// the agent's stack returns, so that no later conversion of that call can
 /// leave its wrapper to the collector: a collection could finalize the
 /// instance, or take what it keeps on traced edges from the wrapper, while
-/// the call still holds it. With no binding call on the stack (a conversion
-/// a native algorithm makes outside one), `handle` is released now, as
-/// before. TAKES the handle; out of memory it is released and the caller's
-/// conversion fails.
+/// the call still holds it. A conversion a native algorithm makes outside
+/// any binding call keeps it for the host's native frame it runs in (a
+/// task: `enterNative`, lane wedge1); with no frame on the stack at all,
+/// `handle` is released now, as before. TAKES the handle; out of memory it
+/// is released and the caller's conversion fails.
 pub fn keepForCall(isolate: *v8.Isolate, handle: *v8.Value) error{OutOfMemory}!void {
     const storage = isolate_templates.getTemplateStorage(isolate) orelse {
         v8.v8_Value_Dispose(handle);
@@ -82,6 +90,59 @@ pub fn keepForCall(isolate: *v8.Isolate, handle: *v8.Value) error{OutOfMemory}!v
         return;
     }
     try storage.call_roots.keep(storage.allocator, handle);
+}
+
+/// THE HAND-OFF ROOTS (isolate_templates.CallRoots; lane wedge1, GitHub
+/// #604, [ruling wedge1-2]): `handle`, the Global a native-to-script call
+/// made of `instance`'s wrapper for its `this` or an argument, stays alive
+/// until the frame below the callback returns - the innermost binding call
+/// on the agent's stack, or the host's native frame (`enterNative`) - so
+/// that the native algorithm that handed `instance` out, and goes on holding
+/// it (a dispatch, from one listener to the next), never holds an instance
+/// whose wrapper the collector took with the values it keeps on traced
+/// edges. With no frame on the stack, `handle` is released now, as before.
+/// TAKES the handle; out of memory it is released (CallRoots.keepHandedOff).
+pub fn keepHandedOff(isolate: *v8.Isolate, instance: *const runtime.Instance, handle: *v8.Value) void {
+    const storage = isolate_templates.getTemplateStorage(isolate) orelse {
+        v8.v8_Value_Dispose(handle);
+        return;
+    };
+    if (storage.call_roots.frames == 0) {
+        v8.v8_Value_Dispose(handle);
+        return;
+    }
+    storage.call_roots.keepHandedOff(storage.allocator, instance, handle);
+}
+
+/// The Global the call roots keep of `instance`'s wrapper since a recent
+/// hand-off of it, BORROWED until the frame that kept it returns
+/// (CallRoots.handedOff) - a callback argument or `this` converted in the
+/// main world passes it and makes no Global of its own; null with none.
+pub inline fn handedOffHandle(isolate: *v8.Isolate, instance: *const runtime.Instance) ?*v8.Value {
+    const storage = isolate_templates.getTemplateStorage(isolate) orelse return null;
+    if (storage.call_roots.recent_count == 0) return null;
+    return storage.call_roots.handedOff(instance);
+}
+
+/// engine.enterNativeFrame on V8 ([ruling wedge1-3]): a native algorithm the
+/// host runs with no binding call below it - a task and its microtask
+/// checkpoint - is a frame of the agent's call roots, so what it converts
+/// (`keepForCall`) and what it hands to script (`keepHandedOff`) is kept
+/// until it leaves. It raises no DOM-algorithm depth: the finalizers the
+/// queue owes still run where they ran (dom_algorithm's binding exits, the
+/// loop's safe points). Where the frame begins in the call roots; maxInt for
+/// an isolate with no storage, which keeps nothing.
+pub fn enterNative(isolate: *v8.Isolate) usize {
+    const storage = isolate_templates.getTemplateStorage(isolate) orelse return std.math.maxInt(usize);
+    return storage.call_roots.enter();
+}
+
+/// engine.NativeFrame.leave on V8: what the frame that began at `mark`
+/// kept goes.
+pub fn leaveNative(isolate: *v8.Isolate, mark: usize) void {
+    if (mark == std.math.maxInt(usize)) return;
+    const storage = isolate_templates.getTemplateStorage(isolate) orelse return;
+    storage.call_roots.leave(storage.allocator, mark);
 }
 
 /// A callback invocation on the agent's stack, from `enterCallback` to

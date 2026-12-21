@@ -1502,6 +1502,17 @@ pub fn resumeTeardowns(realm: Context) void {
     @import("wrapper_cache.zig").resumeTeardowns(realm);
 }
 
+/// engine.beginNativeFrame (engine.enterNativeFrame's engine half): a frame of the agent's call roots
+/// (dom_algorithm.enterNative).
+pub fn beginNativeFrame(agent: *Agent) usize {
+    return dom_algorithm.enterNative(@ptrCast(@alignCast(agent)));
+}
+
+/// engine.endNativeFrame (engine.NativeFrame.leave; dom_algorithm.leaveNative).
+pub fn endNativeFrame(agent: *Agent, mark: usize) void {
+    dom_algorithm.leaveNative(@ptrCast(@alignCast(agent)), mark);
+}
+
 const protocol_tracing = @import("protocol_tracing.zig");
 pub const traceChildChecked = protocol_tracing.traceChildChecked;
 pub const traceChildFromWrappers = protocol_tracing.traceChildFromWrappers;
@@ -1630,8 +1641,9 @@ pub fn writeHeapSnapshot(agent: *Agent, path: [:0]const u8) bool {
 ///   freeze when it starts, so a write before the start is the one way to
 ///   change the flags of every later user of the process;
 /// and, where the Phase 5 instrument is compiled in, how many agent-ownership
-/// checks ran and how many failed (isolate_ownership.zig) - hosts read "not
-/// measured" when those are not reported.
+/// checks failed and - where each check is counted, Debug builds - how many
+/// ran (isolate_ownership.zig) - hosts read "not measured" when neither is
+/// reported, and "checks not counted" when only the violations are.
 pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
     var full_gcs: u64 = 0;
     var full_gc_max_us: u64 = 0;
@@ -1669,6 +1681,15 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         .{ .name = "wrapped_instance_bytes_dead", .value = @intCast(ffi.v8_Debug_WrappedInstanceDeadBytes(ffi.v8_Isolate_GetCurrent())) },
         .{ .name = "wrapped_instance_mispredictions", .value = @intCast(@import("wrapper_cache.zig").liveMispredictionCount()) },
         .{ .name = "wrapper_cache_pending", .value = @intCast(@import("wrapper_cache.zig").livePendingCount()) },
+        // The current agent's call roots (isolate_templates.CallRoots): the
+        // Globals its frames keep now and its open frames - both 0 between
+        // tasks (lane wedge1, GitHub #604).
+        .{ .name = "call_roots_kept", .value = @intCast(@import("isolate_templates.zig").callRootsOfCurrent().kept) },
+        .{ .name = "call_roots_frames", .value = @intCast(@import("isolate_templates.zig").callRootsOfCurrent().frames) },
+        // Debug builds: new wraps of a node whose last wrapper was finalized
+        // while its counts kept it (isolate_templates.checkNotWrappedAgain);
+        // 0 in release builds, which do not count.
+        .{ .name = "node_rewraps_after_collection", .value = @intCast(@import("isolate_templates.zig").nodeRewrapsAfterCollectionOfCurrent()) },
         .{ .name = "wrapper_cache_pool_bytes", .value = @intCast(@import("wrapper_cache.zig").livePoolBytes()) },
         .{ .name = "node_anchors_freed", .value = @intCast(anchors.freed) },
         .{ .name = "node_anchor_frees_deferred", .value = @intCast(anchors.frees_deferred) },
@@ -1698,6 +1719,10 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         // the global's and a Document's read paths make into the binding.
         .{ .name = "document_named_interceptor_gets", .value = @intCast(protocol_agents.readPathCountsOfCurrent().document_named_interceptor_gets) },
         .{ .name = "window_cached_getter_calls", .value = @intCast(protocol_agents.readPathCountsOfCurrent().window_cached_getter_calls) },
+        // Lane lean1 (GitHub #621): the member calls the binding's lean path
+        // answered, and the [SameObject] links the binding ran.
+        .{ .name = "lean_member_calls", .value = @intCast(protocol_agents.readPathCountsOfCurrent().lean_member_calls) },
+        .{ .name = "same_object_links", .value = @intCast(protocol_agents.readPathCountsOfCurrent().same_object_links) },
         .{ .name = "cpp_heap_used_bytes", .value = if (ffi.v8_Isolate_GetCurrent()) |isolate| @intCast(ffi.v8_Isolate_CppHeapUsedBytes(isolate)) else 0 },
         .{ .name = "flag_writes", .value = ffi.v8_Platform_FlagWrites() },
         // [memory_limit] The process's cage budget (cage_budget.zig; GH
@@ -1707,14 +1732,19 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         .{ .name = "cage_budget_granted_bytes", .value = @intCast(cage_budget.process().grantedBytes()) },
         .{ .name = "cage_budget_refusals", .value = @intCast(cage_budget.process().refusals.load(.monotonic)) },
     };
+    // The violations wherever the instrument is compiled in; the checks
+    // only where each is counted - Debug builds (isolate_ownership.
+    // counts_checks; lane lean1, GitHub #617): a release build's run has no
+    // denominator, and a host reads "checks not counted" from its absence.
     const ownership = [_]engine.Counter{
-        .{ .name = "ownership_checks", .value = @intCast(isolate_ownership.checks()) },
         .{ .name = "ownership_violations", .value = @intCast(isolate_ownership.violations()) },
+        .{ .name = "ownership_checks", .value = @intCast(isolate_ownership.checks()) },
     };
     const measured = isolate_ownership.mode != .off;
-    const counters = allocator.alloc(engine.Counter, handles.len + if (measured) ownership.len else 0) catch return error.OutOfMemory;
+    const reported: usize = if (!measured) 0 else if (isolate_ownership.counts_checks) 2 else 1;
+    const counters = allocator.alloc(engine.Counter, handles.len + reported) catch return error.OutOfMemory;
     @memcpy(counters[0..handles.len], &handles);
-    if (measured) @memcpy(counters[handles.len..], &ownership);
+    @memcpy(counters[handles.len..], ownership[0..reported]);
     return counters;
 }
 

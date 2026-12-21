@@ -1,0 +1,400 @@
+//! The fast HTML fragment parser (lane parse1, GitHub #651, [rulings parse1-2] R1 and
+//! [parse1-8]): for markup that is simple, a single pass over the input that VALIDATES it
+//! into a flat list of nodes, so that the caller builds DOM nodes straight from the list -
+//! no tokenizer state machine, no tree builder, no intermediate tree. Anything this parser
+//! does not take, it rejects whole, before any node exists, and the caller runs the full
+//! HTML fragment parsing algorithm instead: the tree this builds is always the one the full
+//! parser builds (tests/html/parse1_fast_fragment_test.zig compares them over html5lib's
+//! fragment cases and a seeded fuzzer).
+//!
+//! The engines:
+//! - Blink's html_document_parser_fastpath.cc (and WebKit's port, HTMLDocumentParserFastPath
+//!   .cpp) parse in ONE pass, building nodes as they go, and discard the fragment on a bail;
+//!   they keep to 17 tags so that a discarded node did nothing observable (no img).
+//! - Gecko's nsHtml5FragmentFastPath.cpp (Nightly; read, not copied - MPL) validates the whole
+//!   input into a token array first (Tokenize) and creates nodes only after (Build), so a
+//!   rejected input made nothing; it takes about 85 tags with content models instead of the
+//!   tree builder's fix-ups.
+//! Crane takes Gecko's two passes ([ruling parse1-2] R1): no partial work to undo, and a
+//! rejection costs only the scan.
+//!
+//! What it takes - every rule keeps the tree builder's "in body" insertion mode from doing
+//! anything but insert and pop (HTML 13.2.6.4.7):
+//! - Element names from `supported` only, in the HTML namespace; no custom element (a hyphen
+//!   ends the name and rejects it), no `is` or `customelementregistry` attribute.
+//! - Content models instead of implied end tags: a phrasing element (and p, h1-h6) holds only
+//!   text and phrasing elements, so no start tag ever has to "close a p element" or pop a
+//!   heading; ul and ol hold only li and text, dl only dt, dd and text, so li, dt and dd never
+//!   close an open one; no `a` inside an open `a` (the adoption agency's "a" start tag step).
+//! - Every end tag names the current node (no implied end tags, no adoption agency: a
+//!   formatting element is always on the stack while it is in the list of active formatting
+//!   elements, so nothing is ever reconstructed), and the input ends with nothing open.
+//! - Void elements (br, hr, wbr) take no end tag; "/>" only on a void element.
+//! - Text with no NUL and no CR (newline normalization), character references only
+//!   `&amp; &lt; &gt; &quot; &apos; &nbsp;` and numeric ones whose code point the tokenizer
+//!   keeps as it is, each ending in ";"; an "&" followed by neither an alphanumeric nor "#" is
+//!   itself (13.2.5.72 "anything else").
+//! - Attributes: names of ASCII alphanumerics, "-", "_", ":" and "." (ASCII-lowercased, as the
+//!   tag name state does), no duplicate, at most `max_attributes`; values quoted (no NUL, no
+//!   CR) or unquoted from alphanumerics, "-", "_" and ".", whitespace between attributes.
+//! - No comment, DOCTYPE, CDATA, processing instruction or "</" of anything but an open tag;
+//!   at most `max_depth` open elements (the tree builder's bound is 512).
+//! The caller allows it only for a context element whose insertion mode resets to "in body"
+//! and whose tokenizer state is the data state (`allowedContext`).
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const tag_name_intern = @import("tag_name_intern.zig");
+const TagId = tag_name_intern.TagId;
+
+pub const max_depth = 128;
+
+const a_tag = tag_name_intern.knownTagId("a");
+const li_tag = tag_name_intern.knownTagId("li");
+const dt_tag = tag_name_intern.knownTagId("dt");
+const dd_tag = tag_name_intern.knownTagId("dd");
+const body_tag = tag_name_intern.knownTagId("body");
+pub const max_attributes = 16;
+
+/// A node of the validated fragment, in tree order: its parent is the node at `parent`
+/// (`top_level` for a child of the fragment).
+pub const Node = struct {
+    kind: enum(u8) { element, text },
+    /// An element's local name (lower case) and its id.
+    name: []const u8 = "",
+    tag: TagId = tag_name_intern.unknown_tag,
+    /// An element's attributes: `attributes[first_attribute..][0..attribute_count]`.
+    first_attribute: u32 = 0,
+    attribute_count: u16 = 0,
+    /// A text node's data, its character references decoded.
+    text: []const u8 = "",
+    parent: u32,
+
+    pub const top_level = std.math.maxInt(u32);
+};
+
+pub const Attribute = struct { name: []const u8, value: []const u8 };
+
+const Model = enum { flow, phrasing, list_items, dl_items };
+const Spec = struct { is_void: bool = false, phrasing: bool = false, model: Model = .flow };
+
+/// The element names the fast path takes, with what they hold.
+const supported = blk: {
+    const flow_items = [_][]const u8{ "address", "article", "aside", "blockquote", "div", "figcaption", "figure", "footer", "header", "hgroup", "main", "nav", "section", "li", "dd", "dt" };
+    const phrasing_holding_flow = [_][]const u8{ "p", "h1", "h2", "h3", "h4", "h5", "h6" };
+    const phrasing_items = [_][]const u8{ "a", "abbr", "b", "bdi", "bdo", "cite", "code", "data", "dfn", "em", "i", "kbd", "mark", "q", "s", "samp", "small", "span", "strong", "sub", "sup", "time", "u", "var" };
+    var entries: [64]struct { name: []const u8, spec: Spec } = undefined;
+    var n: usize = 0;
+    for (flow_items) |name| {
+        entries[n] = .{ .name = name, .spec = .{} };
+        n += 1;
+    }
+    for (phrasing_holding_flow) |name| {
+        entries[n] = .{ .name = name, .spec = .{ .model = .phrasing } };
+        n += 1;
+    }
+    for (phrasing_items) |name| {
+        entries[n] = .{ .name = name, .spec = .{ .phrasing = true, .model = .phrasing } };
+        n += 1;
+    }
+    entries[n] = .{ .name = "ul", .spec = .{ .model = .list_items } };
+    entries[n + 1] = .{ .name = "ol", .spec = .{ .model = .list_items } };
+    entries[n + 2] = .{ .name = "dl", .spec = .{ .model = .dl_items } };
+    entries[n + 3] = .{ .name = "br", .spec = .{ .is_void = true, .phrasing = true } };
+    entries[n + 4] = .{ .name = "wbr", .spec = .{ .is_void = true, .phrasing = true } };
+    entries[n + 5] = .{ .name = "hr", .spec = .{ .is_void = true } };
+    n += 6;
+    const final = entries[0..n].*;
+    break :blk final;
+};
+
+/// The names of every element kind the fast path makes (for the audit test: each must be in
+/// dom.mutation.fast_parser_audited_kinds).
+pub const supported_names = blk: {
+    var names: [supported.len][]const u8 = undefined;
+    for (supported, 0..) |entry, i| names[i] = entry.name;
+    const final = names;
+    break :blk final;
+};
+
+fn specOf(tag: TagId) ?Spec {
+    inline for (supported) |entry| {
+        if (tag == comptime tag_name_intern.knownTagId(entry.name)) return entry.spec;
+    }
+    return null;
+}
+
+/// Whether a fragment parse with an HTML context element of this tag may take the fast path:
+/// a supported, non-void element (its insertion mode resets to "in body" and its tokenizer
+/// starts in the data state), or body.
+pub fn allowedContext(tag: TagId) bool {
+    if (tag == body_tag) return true;
+    const spec = specOf(tag) orelse return false;
+    return !spec.is_void;
+}
+
+/// The parser's lists, reused from one parse to the next.
+pub const Parser = struct {
+    allocator: Allocator,
+    nodes: std.ArrayListUnmanaged(Node) = .empty,
+    attributes: std.ArrayListUnmanaged(Attribute) = .empty,
+    /// Decoded text and lower-cased names: never longer than the input, so reserved once and
+    /// never moved while the slices into it are alive.
+    bytes: std.ArrayListUnmanaged(u8) = .empty,
+
+    pub fn init(allocator: Allocator) Parser {
+        return .{ .allocator = allocator };
+    }
+
+    pub fn deinit(self: *Parser) void {
+        self.nodes.deinit(self.allocator);
+        self.attributes.deinit(self.allocator);
+        self.bytes.deinit(self.allocator);
+    }
+
+    /// Validate `input` into `nodes` and `attributes`: true when the fast path takes it,
+    /// false when the full parser must (nothing is to be built then).
+    pub fn parse(self: *Parser, input: []const u8) Allocator.Error!bool {
+        self.nodes.clearRetainingCapacity();
+        self.attributes.clearRetainingCapacity();
+        self.bytes.clearRetainingCapacity();
+        try self.bytes.ensureTotalCapacity(self.allocator, input.len);
+        var stack: [max_depth]struct { node: u32, tag: TagId, spec: Spec } = undefined;
+        var depth: usize = 0;
+        var open_a: usize = 0;
+        var at: usize = 0;
+        var text_start: ?usize = null; // an open text node's start in `bytes`
+        while (at < input.len) {
+            const c = input[at];
+            if (c == '<') {
+                if (text_start) |start| {
+                    try self.endText(start, if (depth == 0) Node.top_level else stack[depth - 1].node);
+                    text_start = null;
+                }
+                if (at + 1 >= input.len) return false;
+                if (input[at + 1] == '/') {
+                    // An end tag: it must name the current node, and hold nothing else.
+                    const name_end = nameEnd(input, at + 2) orelse return false;
+                    var end = name_end;
+                    while (end < input.len and isWhitespace(input[end])) end += 1;
+                    if (end >= input.len or input[end] != '>') return false;
+                    if (depth == 0) return false;
+                    const tag = self.lookup(input[at + 2 .. name_end]) orelse return false;
+                    if (tag != stack[depth - 1].tag) return false;
+                    if (tag == a_tag) open_a -= 1;
+                    depth -= 1;
+                    at = end + 1;
+                    continue;
+                }
+                // A start tag.
+                const name_end = nameEnd(input, at + 1) orelse return false;
+                const tag = self.lookup(input[at + 1 .. name_end]) orelse return false;
+                const spec = specOf(tag) orelse return false;
+                const parent_spec: Spec = if (depth == 0) .{} else stack[depth - 1].spec;
+                switch (parent_spec.model) {
+                    .flow => {},
+                    .phrasing => if (!spec.phrasing) return false,
+                    .list_items => if (tag != li_tag) return false,
+                    .dl_items => if (tag != dt_tag and tag != dd_tag) return false,
+                }
+                // li, dt and dd only directly in their list: never inside an open one.
+                if (parent_spec.model != .list_items and tag == li_tag) return false;
+                if (parent_spec.model != .dl_items and (tag == dt_tag or tag == dd_tag)) return false;
+                const is_a = tag == a_tag;
+                if (is_a and open_a != 0) return false;
+                const index: u32 = @intCast(self.nodes.items.len);
+                const first_attribute: u32 = @intCast(self.attributes.items.len);
+                at = name_end;
+                // Attributes, then ">" or "/>".
+                while (true) {
+                    const before = at;
+                    while (at < input.len and isWhitespace(input[at])) at += 1;
+                    if (at >= input.len) return false;
+                    if (input[at] == '>') {
+                        at += 1;
+                        break;
+                    }
+                    if (input[at] == '/') {
+                        if (!spec.is_void or at + 1 >= input.len or input[at + 1] != '>') return false;
+                        at += 2;
+                        break;
+                    }
+                    // Whitespace before every attribute.
+                    if (at == before) return false;
+                    at = try self.attribute(input, at, first_attribute) orelse return false;
+                }
+                const count = self.attributes.items.len - first_attribute;
+                try self.nodes.append(self.allocator, .{
+                    .kind = .element,
+                    .name = tag_name_intern.tree_tag_names[tag],
+                    .tag = tag,
+                    .first_attribute = first_attribute,
+                    .attribute_count = @intCast(count),
+                    .parent = if (depth == 0) Node.top_level else stack[depth - 1].node,
+                });
+                if (!spec.is_void) {
+                    if (depth == max_depth) return false;
+                    stack[depth] = .{ .node = index, .tag = tag, .spec = spec };
+                    depth += 1;
+                    if (is_a) open_a += 1;
+                }
+                continue;
+            }
+            if (c == 0 or c == '\r') return false;
+            // Text: a phrasing or list model takes it as a flow one does (list items admit
+            // text: "in body" inserts it).
+            if (text_start == null) text_start = self.bytes.items.len;
+            if (c == '&') {
+                at = self.characterReference(input, at) orelse return false;
+                continue;
+            }
+            self.bytes.appendAssumeCapacity(c);
+            at += 1;
+        }
+        if (text_start) |start| try self.endText(start, if (depth == 0) Node.top_level else stack[depth - 1].node);
+        return depth == 0;
+    }
+
+    fn endText(self: *Parser, start: usize, parent: u32) Allocator.Error!void {
+        try self.nodes.append(self.allocator, .{ .kind = .text, .text = self.bytes.items[start..], .parent = parent });
+    }
+
+    /// A tag name's id, ASCII-lowercased first (13.2.5.8).
+    fn lookup(self: *Parser, raw: []const u8) ?TagId {
+        var lower: [16]u8 = undefined;
+        if (raw.len > lower.len) return null;
+        for (raw, 0..) |c, i| lower[i] = std.ascii.toLower(c);
+        _ = self;
+        const tag = tag_name_intern.tagId(lower[0..raw.len]);
+        return if (tag == tag_name_intern.unknown_tag) null else tag;
+    }
+
+    /// One attribute at `at`: its end, or null to reject.
+    fn attribute(self: *Parser, input: []const u8, start: usize, first_attribute: u32) Allocator.Error!?usize {
+        var at = start;
+        while (at < input.len and isNameByte(input[at])) at += 1;
+        if (at == start) return null;
+        const raw = input[start..at];
+        const name = self.lowered(raw);
+        if (std.mem.eql(u8, name, "is") or std.mem.eql(u8, name, "customelementregistry")) return null;
+        for (self.attributes.items[first_attribute..]) |existing| {
+            if (std.mem.eql(u8, existing.name, name)) return null;
+        }
+        if (self.attributes.items.len - first_attribute >= max_attributes) return null;
+        var value: []const u8 = "";
+        if (at < input.len and input[at] == '=') {
+            at += 1;
+            if (at >= input.len) return null;
+            const quote = input[at];
+            if (quote == '"' or quote == '\'') {
+                at += 1;
+                const value_start = self.bytes.items.len;
+                const raw_start = at;
+                var decoded = false;
+                while (true) {
+                    if (at >= input.len) return null;
+                    const c = input[at];
+                    if (c == quote) break;
+                    if (c == 0 or c == '\r') return null;
+                    if (c == '&') {
+                        if (!decoded) {
+                            self.bytes.appendSliceAssumeCapacity(input[raw_start..at]);
+                            decoded = true;
+                        }
+                        at = self.characterReference(input, at) orelse return null;
+                        continue;
+                    }
+                    if (decoded) self.bytes.appendAssumeCapacity(c);
+                    at += 1;
+                }
+                value = if (decoded) self.bytes.items[value_start..] else input[raw_start..at];
+                at += 1;
+                // Whitespace, ">" or "/" after a quoted value (missing-whitespace is rejected).
+                if (at >= input.len or !(isWhitespace(input[at]) or input[at] == '>' or input[at] == '/')) return null;
+            } else {
+                const value_start = at;
+                while (at < input.len and (std.ascii.isAlphanumeric(input[at]) or input[at] == '-' or input[at] == '_' or input[at] == '.')) at += 1;
+                if (at == value_start) return null;
+                if (at >= input.len or !(isWhitespace(input[at]) or input[at] == '>')) return null;
+                value = input[value_start..at];
+            }
+        } else if (at < input.len and !(isWhitespace(input[at]) or input[at] == '>' or input[at] == '/')) {
+            return null;
+        }
+        try self.attributes.append(self.allocator, .{ .name = name, .value = value });
+        return at;
+    }
+
+    /// `raw` ASCII-lowercased: itself when it has no upper-case letter, else a copy in `bytes`.
+    fn lowered(self: *Parser, raw: []const u8) []const u8 {
+        for (raw) |c| {
+            if (c >= 'A' and c <= 'Z') break;
+        } else return raw;
+        const start = self.bytes.items.len;
+        for (raw) |c| self.bytes.appendAssumeCapacity(std.ascii.toLower(c));
+        return self.bytes.items[start..];
+    }
+
+    /// The character reference at `at` ("&"), its code point appended to `bytes`: the index
+    /// after it, or null for one the fast path does not take.
+    fn characterReference(self: *Parser, input: []const u8, at: usize) ?usize {
+        const next = at + 1;
+        // "&" followed by neither an alphanumeric nor "#": itself.
+        if (next >= input.len or !(std.ascii.isAlphanumeric(input[next]) or input[next] == '#')) {
+            self.bytes.appendAssumeCapacity('&');
+            return next;
+        }
+        const semicolon = std.mem.indexOfScalarPos(u8, input, next, ';') orelse return null;
+        const body = input[next..semicolon];
+        if (body.len == 0 or body.len > 10) return null;
+        var code_point: u21 = undefined;
+        if (body[0] == '#') {
+            const hex = body.len > 1 and (body[1] == 'x' or body[1] == 'X');
+            const digits = if (hex) body[2..] else body[1..];
+            if (digits.len == 0 or digits.len > 6) return null;
+            const value = std.fmt.parseInt(u32, digits, if (hex) 16 else 10) catch return null;
+            // Only a code point the numeric character reference end state keeps as it is.
+            const keeps = value == 0x09 or value == 0x0A or (value >= 0x20 and value <= 0x7E) or
+                (value >= 0xA0 and value <= 0xD7FF) or (value >= 0xE000 and value <= 0xFDCF) or
+                (value >= 0xFDF0 and value <= 0x10FFFF and (value & 0xFFFE) != 0xFFFE);
+            if (!keeps) return null;
+            code_point = @intCast(value);
+        } else if (std.mem.eql(u8, body, "amp")) {
+            code_point = '&';
+        } else if (std.mem.eql(u8, body, "lt")) {
+            code_point = '<';
+        } else if (std.mem.eql(u8, body, "gt")) {
+            code_point = '>';
+        } else if (std.mem.eql(u8, body, "quot")) {
+            code_point = '"';
+        } else if (std.mem.eql(u8, body, "apos")) {
+            code_point = '\'';
+        } else if (std.mem.eql(u8, body, "nbsp")) {
+            code_point = 0xA0;
+        } else return null;
+        var buffer: [4]u8 = undefined;
+        const len = std.unicode.utf8Encode(code_point, &buffer) catch return null;
+        self.bytes.appendSliceAssumeCapacity(buffer[0..len]);
+        return semicolon + 1;
+    }
+};
+
+/// The end of a tag name starting at `start`: [A-Za-z][A-Za-z0-9]*, followed by whitespace,
+/// "/" or ">" (anything else - a hyphen, a quote - rejects).
+fn nameEnd(input: []const u8, start: usize) ?usize {
+    if (start >= input.len or !std.ascii.isAlphabetic(input[start])) return null;
+    var at = start + 1;
+    while (at < input.len and std.ascii.isAlphanumeric(input[at])) at += 1;
+    if (at >= input.len) return null;
+    const c = input[at];
+    if (!(isWhitespace(c) or c == '/' or c == '>')) return null;
+    return at;
+}
+
+fn isWhitespace(c: u8) bool {
+    return c == ' ' or c == '\t' or c == '\n' or c == 0x0C;
+}
+
+fn isNameByte(c: u8) bool {
+    return std.ascii.isAlphanumeric(c) or c == '-' or c == '_' or c == ':' or c == '.';
+}

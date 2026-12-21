@@ -135,16 +135,74 @@ pub fn untilWork(allocator: std.mem.Allocator, host: *BrowserHost, tab: Browser.
     }
 }
 
+/// Wait until `expression`, evaluated in tab `tab`, answers with JSON that
+/// contains `want` (a page that has loaded: its path and readyState). Each
+/// read is a host call, and the wait between reads watches the Browser's
+/// thread as `untilWork` does (BrowserHost.TestWorkWatch, GH #682): it goes
+/// on while the thread works or the answer changes - a starved host makes
+/// it longer, never failing - and fails as stopped once, over the last
+/// `watch_give_up.quiet_ms`, the answer stayed the same while the thread
+/// used at most 1% CPU and was runnable in at most 1 look in 10
+/// (error.PageStoppedWorking), or at `watch_give_up.limit_ms` in all
+/// (error.PageTooSlow), naming what it waited for and what it last read.
+pub fn untilShows(allocator: std.mem.Allocator, host: *BrowserHost, tab: Browser.TabId, expression: []const u8, want: []const u8, watch_give_up: BrowserHost.TestGiveUp) !void {
+    var watch: BrowserHost.TestWorkWatch = .start(host, watch_give_up);
+    var last: ?[]u8 = null;
+    defer if (last) |l| allocator.free(l);
+    while (true) {
+        const r = try host.evaluate(allocator, tab, expression, .{}, give_up.hostCall(guard_ms));
+        defer r.deinit(allocator);
+        if (std.mem.indexOf(u8, r.json, want) != null) return;
+        const changed = if (last) |l| !std.mem.eql(u8, l, r.json) else true;
+        if (changed) {
+            if (last) |l| allocator.free(l);
+            last = try allocator.dupe(u8, r.json);
+        }
+        watch.skip();
+        sleepMs(probe_gap_ms);
+        switch (watch.look(changed)) {
+            .working, .quiet => {},
+            .stopped => {
+                var line: [160]u8 = undefined;
+                appendNote(std.fmt.bufPrint(&line, "shows-wait note: outcome=stopped waited_ms={d} window_ms={d}\n", .{ watch.waitedMs(), watch.windowMs() }) catch "");
+                std.debug.print("gave up after {d} ms waiting for the tab to show {s} (it shows {s}): over the last {d} ms the Browser's thread used at most 1% CPU and was runnable in at most 1 look in 10 (it stopped)\n", .{ watch.waitedMs(), want, r.json, watch.windowMs() });
+                return error.PageStoppedWorking;
+            },
+            .limit => {
+                var line: [160]u8 = undefined;
+                appendNote(std.fmt.bufPrint(&line, "shows-wait note: outcome=limit waited_ms={d} longest_quiet_ms={d}\n", .{ watch.waitedMs(), watch.longestQuietMs() }) catch "");
+                std.debug.print("gave up after {d} ms, the whole limit, waiting for the tab to show {s} (it shows {s}): the Browser's thread worked all along\n", .{ watch.waitedMs(), want, r.json });
+                return error.PageTooSlow;
+            },
+        }
+    }
+}
+
 /// The messages of a DevTools client, in the order they came: the order the
 /// Browser's thread sent them in (one link per client).
 pub const Stream = struct {
     client: *cdp.Client,
     allocator: std.mem.Allocator,
-    /// Past it, `next` gives up (tests/support/give_up.zig).
+    /// Past it, `next` gives up (tests/support/give_up.zig) - a stream with
+    /// no `host` to watch.
     deadline: give_up.Deadline,
+    /// The host whose Browser sends what the stream waits for (`watching`):
+    /// each wait then reads the Browser's thread as a host call's give-up
+    /// does (`host_give_up`; GH #616, #645) - it goes on while the thread
+    /// works, and fails once the thread stopped or at the whole limit - in
+    /// place of `deadline`, which a starved host can reach while the Browser
+    /// still works. Null: `deadline`.
+    host: ?*BrowserHost = null,
 
     pub fn init(client: *cdp.Client, allocator: std.mem.Allocator) Stream {
         return .{ .client = client, .allocator = allocator, .deadline = .start(guard_ms) };
+    }
+
+    /// A stream whose waits watch `host`'s Browser's thread.
+    pub fn watching(client: *cdp.Client, allocator: std.mem.Allocator, host: *BrowserHost) Stream {
+        var stream: Stream = .init(client, allocator);
+        stream.host = host;
+        return stream;
     }
 
     /// Give the next wait the whole give-up again.
@@ -152,20 +210,106 @@ pub const Stream = struct {
         self.deadline = .start(guard_ms);
     }
 
+    /// One of the stream's waits, for `what`: its give-up (`host`, else
+    /// `deadline`).
+    const Wait = struct {
+        stream: *Stream,
+        what: []const u8,
+        watch: ?BrowserHost.TestWorkWatch,
+
+        fn begin(stream: *Stream, what: []const u8) Wait {
+            return .{ .stream = stream, .what = what, .watch = if (stream.host) |host| BrowserHost.TestWorkWatch.start(host, host_give_up) else null };
+        }
+
+        /// After a round that brought nothing: error.GaveUp, naming the
+        /// wait, once its give-up has come.
+        fn check(self: *Wait) error{GaveUp}!void {
+            const watch = if (self.watch) |*w| w else return self.stream.deadline.check(self.what);
+            const verdict = watch.look(false);
+            switch (verdict) {
+                .working, .quiet => return,
+                .stopped, .limit => {},
+            }
+            var line: [192]u8 = undefined;
+            appendNote(std.fmt.bufPrint(&line, "stream-wait note: outcome={s} waited_ms={d} longest_quiet_ms={d}\n", .{ @tagName(verdict), watch.waitedMs(), watch.longestQuietMs() }) catch "");
+            if (verdict == .stopped) {
+                std.debug.print("gave up after {d} ms waiting for {s}: over the last {d} ms the Browser's thread used at most 1% CPU and was runnable in at most 1 look in 10 (it stopped)\n", .{ watch.waitedMs(), self.what, watch.windowMs() });
+            } else {
+                std.debug.print("gave up after {d} ms waiting for {s}, the whole limit: the Browser's thread worked all along without sending it\n", .{ watch.waitedMs(), self.what });
+            }
+            return error.GaveUp;
+        }
+    };
+
     /// The next message, OWNED; error.GaveUp once the give-up passed with
     /// none. Each round of the wait is a devtools-thread round trip
     /// (Browser.getVersion): the client keeps whatever came before its
     /// answer, in order.
     pub fn next(self: *Stream) !std.json.Parsed(std.json.Value) {
+        var wait: Wait = .begin(self, "the next message of the DevTools stream");
         while (self.client.queued.items.len == 0) {
-            if (self.deadline.expired()) return error.GaveUp;
+            if (self.host == null) try wait.check();
             const r = try self.client.call("Browser.getVersion", "{}", "");
             r.deinit();
-            if (self.client.queued.items.len == 0) sleepMs(5);
+            if (self.client.queued.items.len != 0) break;
+            sleepMs(5);
+            if (self.host != null) try wait.check();
         }
         const text = self.client.queued.orderedRemove(0);
         defer self.allocator.free(text);
         return std.json.parseFromSlice(std.json.Value, self.allocator, text, .{});
+    }
+
+    /// A command's answer (`call`): OWNED, and how many messages came
+    /// before it - they stay queued, in order, as do any that came after.
+    pub const Answer = struct {
+        value: std.json.Parsed(std.json.Value),
+        before: usize,
+    };
+
+    /// `method` on `session` ("" for the browser session), its answer
+    /// awaited as `next` awaits a message - so a command the Browser's thread
+    /// answers (a page session's) gives up on a Browser that stopped, not on
+    /// one a starved host makes slow, and never blocks on the wire (cdp.
+    /// Client.call reads until its answer, whenever that comes).
+    pub fn call(self: *Stream, method: []const u8, params: []const u8, session: []const u8) !Answer {
+        const client = self.client;
+        const id = client.next_id;
+        client.next_id += 1;
+        var message: std.ArrayList(u8) = .empty;
+        defer message.deinit(self.allocator);
+        try message.print(self.allocator, "{{\"id\":{d},\"method\":\"{s}\",\"params\":{s}", .{ id, method, params });
+        if (session.len > 0) try message.print(self.allocator, ",\"sessionId\":\"{s}\"", .{session});
+        try message.appendSlice(self.allocator, "}");
+        try client.sendText(message.items);
+        // The server writes a response's id first (Fixture.answered reads
+        // it the same way).
+        var prefix_buffer: [32]u8 = undefined;
+        const prefix = try std.fmt.bufPrint(&prefix_buffer, "{{\"id\":{d},", .{id});
+        var what_buffer: [96]u8 = undefined;
+        var wait: Wait = .begin(self, std.fmt.bufPrint(&what_buffer, "the answer to {s}", .{method}) catch method);
+        while (true) {
+            for (client.queued.items, 0..) |text, i| {
+                if (!std.mem.startsWith(u8, text, prefix)) continue;
+                const answer = client.queued.orderedRemove(i);
+                defer self.allocator.free(answer);
+                return .{ .value = try std.json.parseFromSlice(std.json.Value, self.allocator, answer, .{}), .before = i };
+            }
+            try wait.check();
+            const r = try client.call("Browser.getVersion", "{}", "");
+            r.deinit();
+            sleepMs(5);
+        }
+    }
+
+    /// Page, Runtime and Network on `session`, as `observe`, each answer
+    /// awaited as `call` awaits it.
+    pub fn observe(self: *Stream, session: []const u8) !void {
+        for ([_][]const u8{ "Page.enable", "Runtime.enable", "Network.enable" }) |method| {
+            const r = try self.call(method, "{}", session);
+            defer r.value.deinit();
+            if (cdp.at(r.value.value, "result") == null) return error.EnableFailed;
+        }
     }
 
     /// Every message in hand now, dropped: what came before the test acts.
@@ -188,16 +332,6 @@ pub const Stream = struct {
         self.dropInHand();
     }
 };
-
-/// Page, Runtime and Network on `session`: the page's console, the
-/// navigation's events and its document's response, in one stream.
-pub fn observe(client: *cdp.Client, session: []const u8) !void {
-    for ([_][]const u8{ "Page.enable", "Runtime.enable", "Network.enable" }) |method| {
-        const r = try client.call(method, "{}", session);
-        defer r.deinit();
-        if (cdp.at(r.value, "result") == null) return error.EnableFailed;
-    }
-}
 
 /// The chain of a busy page's task that has just started (its console log),
 /// or null for any other message.

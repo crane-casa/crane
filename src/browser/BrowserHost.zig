@@ -96,6 +96,9 @@ pub const BrowserHost = struct {
     test_give_up: if (builtin.is_test) ?TestGiveUp else void = if (builtin.is_test) null else {},
     /// Why the last call that gave up did (test builds only).
     test_gave_up: if (builtin.is_test) std.atomic.Value(TestGaveUp) else void = if (builtin.is_test) .init(.no) else {},
+    /// Which call gave up last (`call`'s and the host API's names:
+    /// "createTab", "navigate", ...), test builds only (GH #683); null, none.
+    test_gave_up_call: if (builtin.is_test) std.atomic.Value(?[*:0]const u8) else void = if (builtin.is_test) .init(null) else {},
 
     /// What the Browser's thread is doing, read from outside it
     /// (`TestGiveUp.read`): its CPU time so far, in nanoseconds, and
@@ -129,6 +132,14 @@ pub const BrowserHost = struct {
     };
 
     pub const TestGaveUp = enum(u8) { no, stopped, limit };
+
+    /// Whether a build's `call` shares its command with its runner (GH
+    /// #683): only a test build's, so a test's give-up may abandon a command
+    /// still queued. A production build's command stays on its caller's
+    /// stack, shared with nothing.
+    pub fn callSharesCommand(comptime is_test_build: bool) bool {
+        return is_test_build;
+    }
 
     /// A test's watch on the Browser's thread over one wait (GH #616,
     /// #631), test builds only: whether the thread has STOPPED - over the
@@ -656,18 +667,25 @@ pub const BrowserHost = struct {
         return pending.snapshot(allocator);
     }
 
+    /// What `call` fails with: error.BrowserGone when the Browser ended
+    /// before the command ran; error.WrongThread on the Browser's own thread
+    /// (it would wait for itself). In a test build whose test set
+    /// `test_give_up`, also error.Timeout - the test's give-up came while
+    /// the command was still queued, and it never runs (GH #683) - and
+    /// error.OutOfMemory for the command shared with its runner.
+    pub const CallError = error{ BrowserGone, WrongThread } || (if (callSharesCommand(builtin.is_test)) error{ Timeout, OutOfMemory } else error{});
+
     /// Run `run(ctx, browser)` on the Browser's thread as a task and wait
     /// until it has returned: what it computed is in `ctx` when this
-    /// returns. error.BrowserGone when the Browser ended before the command
-    /// ran; error.WrongThread on the Browser's own thread (it would wait for
-    /// itself).
-    pub fn call(self: *BrowserHost, ctx: ?*anyopaque, run: *const fn (ctx: ?*anyopaque, b: *Browser) void) error{ BrowserGone, WrongThread }!void {
-        if (self.isBrowserThread()) return error.WrongThread;
-        const sink = self.sink orelse return error.BrowserGone;
-        var command: CalledCommand = .{ .host = self, .ctx = ctx, .run = run };
-        _ = sink.post(.{ .run = CalledCommand.runTask, .drop = CalledCommand.dropTask, .data = &command, .source = .internal });
-        command.done.wait();
-        if (command.gone) return error.BrowserGone;
+    /// returns (`CallError`).
+    pub fn call(self: *BrowserHost, ctx: ?*anyopaque, run: *const fn (ctx: ?*anyopaque, b: *Browser) void) CallError!void {
+        return self.callCommand("call", null, ctx, run);
+    }
+
+    /// `call`, named for a test's give-up (`test_gave_up_call`, the log): the
+    /// host API's own calls.
+    fn callNamed(self: *BrowserHost, name: [:0]const u8, ctx: ?*anyopaque, run: *const fn (ctx: ?*anyopaque, b: *Browser) void) CallError!void {
+        return self.callCommand(name, null, ctx, run);
     }
 
     /// `call` for a navigation the browser starts on tab `tab`: posted
@@ -678,13 +696,64 @@ pub const BrowserHost = struct {
     /// (`abortTabScript`), and asked again while the Browser's thread keeps
     /// the abort undecided, as DevTools' Page.navigate does (Server.
     /// watchNavigate).
-    fn callNavigation(self: *BrowserHost, tab: Browser.TabId, ctx: ?*anyopaque, run: *const fn (ctx: ?*anyopaque, b: *Browser) void) error{ BrowserGone, WrongThread }!void {
+    fn callNavigation(self: *BrowserHost, name: [:0]const u8, tab: Browser.TabId, ctx: ?*anyopaque, run: *const fn (ctx: ?*anyopaque, b: *Browser) void) CallError!void {
+        return self.callCommand(name, tab, ctx, run);
+    }
+
+    /// `call` (`navigation` null) or `callNavigation` (its tab). The command
+    /// lives on this caller's stack, and the caller waits for it with no
+    /// limit - in every build but a test's whose test set `test_give_up`
+    /// (`callShared`).
+    fn callCommand(self: *BrowserHost, name: [:0]const u8, navigation: ?Browser.TabId, ctx: ?*anyopaque, run: *const fn (ctx: ?*anyopaque, b: *Browser) void) CallError!void {
         if (self.isBrowserThread()) return error.WrongThread;
         const sink = self.sink orelse return error.BrowserGone;
+        if (comptime callSharesCommand(builtin.is_test)) if (self.test_give_up) |give_up| return self.callShared(name, give_up, sink, navigation, ctx, run);
         var command: CalledCommand = .{ .host = self, .ctx = ctx, .run = run };
-        _ = sink.postUrgent(.{ .run = CalledCommand.runTask, .drop = CalledCommand.dropTask, .data = &command, .source = .internal });
-        self.watchHang(&command.done, tab);
+        const task: runtime.task_sink.CrossThreadTask = .{ .run = CalledCommand.runTask, .drop = CalledCommand.dropTask, .data = &command, .source = .internal };
+        if (navigation) |tab| {
+            _ = sink.postUrgent(task);
+            self.watchHang(&command.done, tab);
+        } else _ = sink.post(task);
         command.done.wait();
+        if (command.gone) return error.BrowserGone;
+    }
+
+    /// Test builds (GH #683): `callCommand` with the test's give-up. The
+    /// command is shared with its runner, reference-counted as `evaluate`'s
+    /// waiter is (`SharedCommand`), so a give-up while it is still queued -
+    /// behind a page's task that never ends, or on a Browser whose thread
+    /// blocked - abandons it: this returns error.Timeout, naming the call
+    /// (`noteGaveUp`), and the runner skips it when it comes, so `run` never
+    /// writes into a `ctx` its caller has left. A give-up while the command
+    /// RUNS cannot return - `run` is writing into `ctx`, on this caller's
+    /// stack - so it ends the process, naming the call and the Browser
+    /// thread's state: that command itself blocked the Browser's thread, or
+    /// worked the whole limit, which no test can recover from.
+    fn callShared(self: *BrowserHost, name: [:0]const u8, give_up: TestGiveUp, sink: *runtime.TaskSink, navigation: ?Browser.TabId, ctx: ?*anyopaque, run: *const fn (ctx: ?*anyopaque, b: *Browser) void) CallError!void {
+        comptime if (!callSharesCommand(builtin.is_test)) @compileError("BrowserHost.callShared is a test build's (GH #683)");
+        const command = try self.allocator.create(SharedCommand);
+        command.* = .{ .host = self, .ctx = ctx, .run = run };
+        // Two holders: this caller, and the task (released when it ran, was
+        // skipped, or was dropped unrun).
+        command.refs.store(2, .monotonic);
+        defer command.release();
+        const task: runtime.task_sink.CrossThreadTask = .{ .run = SharedCommand.runTask, .drop = SharedCommand.dropTask, .data = command, .source = .internal };
+        if (navigation) |tab| {
+            _ = sink.postUrgent(task);
+            self.watchHang(&command.done, tab);
+        } else _ = sink.post(task);
+        if (self.waitWhileWorking(name, &command.done, give_up)) |gave_up| {
+            if (command.state.cmpxchgStrong(.queued, .abandoned, .acq_rel, .acquire) == null) {
+                self.noteGaveUp(name, give_up, gave_up);
+                return error.Timeout;
+            }
+            // It ran, or runs now. One that has just ended is answered.
+            if (!command.done.isSet()) {
+                const state = gave_up.state;
+                std.debug.panic("BrowserHost.{s} gave up ({s}, after {d} ms) while its command ran on the Browser's thread (its last reading: runnable {?}, CPU time {?d} ns): the command writes into its caller's stack, so the caller cannot return; the command itself blocked the Browser's thread or never ended (GH #683)", .{ name, @tagName(gave_up.why), gave_up.waited_ms, if (state) |s| s.runnable else null, if (state) |s| s.cpu_ns else null });
+            }
+            command.done.wait();
+        }
         if (command.gone) return error.BrowserGone;
     }
 
@@ -717,7 +786,7 @@ pub const BrowserHost = struct {
             }
         };
         var c: Call = .{ .options = options };
-        try self.call(&c, Call.run);
+        try self.callNamed("createTab", &c, Call.run);
         return c.result;
     }
 
@@ -733,7 +802,7 @@ pub const BrowserHost = struct {
             }
         };
         var c: Call = .{ .tab = tab, .options = options };
-        try self.call(&c, Call.run);
+        try self.callNamed("closeTab", &c, Call.run);
         return c.result;
     }
 
@@ -748,7 +817,7 @@ pub const BrowserHost = struct {
             }
         };
         var c: Call = .{ .tab = tab };
-        try self.call(&c, Call.run);
+        try self.callNamed("activateTab", &c, Call.run);
         return c.result;
     }
 
@@ -762,7 +831,7 @@ pub const BrowserHost = struct {
             }
         };
         var c: Call = .{ .tab = tab };
-        try self.call(&c, Call.run);
+        try self.callNamed("releaseTab", &c, Call.run);
     }
 
     /// Browser.listTabs on the Browser's thread, copied into `allocator`
@@ -777,7 +846,7 @@ pub const BrowserHost = struct {
             }
         };
         var c: Call = .{ .allocator = allocator };
-        try self.call(&c, Call.run);
+        try self.callNamed("listTabs", &c, Call.run);
         return c.result;
     }
 
@@ -795,7 +864,7 @@ pub const BrowserHost = struct {
             }
         };
         var c: Call = .{ .allocator = allocator, .root = root, .max_depth = max_depth };
-        try self.call(&c, Call.run);
+        try self.callNamed("navigableTree", &c, Call.run);
         return c.result;
     }
 
@@ -820,42 +889,58 @@ pub const BrowserHost = struct {
     /// UI does (Browser.navigateTraversable: user involvement "browser UI"),
     /// waiting as `options.wait` asks: error.Timeout when that does not come
     /// in time. What it returns: the active document's URL then, OWNED by
-    /// `allocator`.
+    /// `allocator` - read on the Browser's thread in the step that met the
+    /// wait (`NavigationStart`, `waitForReadiness`).
     pub fn navigate(self: *BrowserHost, allocator: std.mem.Allocator, tab: Browser.TabId, url: []const u8, options: NavigateOptions) ![]u8 {
-        const Start = struct {
-            tab: Browser.TabId,
-            url: []const u8,
-            result: anyerror!?Browser.TraversableState = error.BrowserGone,
-            fn run(ctx: ?*anyopaque, b: *Browser) void {
-                const c: *@This() = @ptrCast(@alignCast(ctx.?));
-                const before = b.traversableState(c.tab);
-                c.result = if (b.navigateTraversable(c.tab, c.url)) before else |err| err;
-            }
-        };
-        var start_call: Start = .{ .tab = tab, .url = url };
-        try self.callNavigation(tab, &start_call, Start.run);
-        const before = try start_call.result;
-        try self.waitForReadiness(tab, before, options.wait, options.timeout_ms);
-        return self.tabUrl(allocator, tab);
+        return self.startNavigation(allocator, tab, url, options);
     }
 
     /// HTML "reload" tab `tab` as the browser's reload button does
-    /// (Browser.reloadTraversable), waiting as `options.wait` asks.
+    /// (Browser.reloadTraversable), waiting as `options.wait` asks; its
+    /// answer as `navigate`'s.
     pub fn reload(self: *BrowserHost, allocator: std.mem.Allocator, tab: Browser.TabId, options: NavigateOptions) ![]u8 {
-        const Start = struct {
-            tab: Browser.TabId,
-            result: anyerror!?Browser.TraversableState = error.BrowserGone,
-            fn run(ctx: ?*anyopaque, b: *Browser) void {
-                const c: *@This() = @ptrCast(@alignCast(ctx.?));
-                const before = b.traversableState(c.tab);
-                c.result = if (b.reloadTraversable(c.tab)) before else |err| err;
-            }
-        };
-        var start_call: Start = .{ .tab = tab };
-        try self.callNavigation(tab, &start_call, Start.run);
+        return self.startNavigation(allocator, tab, null, options);
+    }
+
+    /// The start of `navigate` (`url`) or `reload` (null), on the Browser's
+    /// thread (`callNavigation`): the tab's state before it, and - when the
+    /// caller waits for nothing more - the active document's URL, read in
+    /// this same step.
+    const NavigationStart = struct {
+        tab: Browser.TabId,
+        url: ?[]const u8,
+        wait: Readiness,
+        allocator: std.mem.Allocator,
+        result: anyerror!?Browser.TraversableState = error.BrowserGone,
+        /// With `wait` none: the answer, OWNED by `allocator`.
+        landed: anyerror![]u8 = error.BrowserGone,
+
+        fn run(ctx: ?*anyopaque, b: *Browser) void {
+            const c: *NavigationStart = @ptrCast(@alignCast(ctx.?));
+            const before = b.traversableState(c.tab);
+            const started = if (c.url) |url| b.navigateTraversable(c.tab, url) else b.reloadTraversable(c.tab);
+            c.result = if (started) before else |err| err;
+            if (c.wait == .none) if (started) |_| {
+                c.landed = b.traversableUrl(c.allocator, c.tab);
+            } else |_| {};
+        }
+    };
+
+    /// `navigate` or `reload`: start it, then wait as `options.wait` asks.
+    /// The answer is read in the Browser-thread step that met the wait, never
+    /// by a command posted after it: that command would be queued behind the
+    /// page's next task, and a page whose load queues a script that never
+    /// yields would hold the answer for good - past `options.timeout_ms`,
+    /// which bounds the readiness wait only - though the navigation completed
+    /// (GH #645: WebDriver's Navigate To never returned).
+    fn startNavigation(self: *BrowserHost, allocator: std.mem.Allocator, tab: Browser.TabId, url: ?[]const u8, options: NavigateOptions) ![]u8 {
+        const name: [:0]const u8 = if (url == null) "reload" else "navigate";
+        var start_call: NavigationStart = .{ .tab = tab, .url = url, .wait = options.wait, .allocator = allocator };
+        try self.callNavigation(name, tab, &start_call, NavigationStart.run);
         const before = try start_call.result;
-        try self.waitForReadiness(tab, before, options.wait, options.timeout_ms);
-        return self.tabUrl(allocator, tab);
+        if (options.wait == .none) return start_call.landed;
+        const landed = try self.waitForReadiness(name, allocator, tab, before, options.wait, options.timeout_ms);
+        return landed orelse invariant.fail(@src(), "a readiness wait given an allocator answers with the URL");
     }
 
     /// HTML "traverse the history by a delta" for tab `tab`
@@ -872,7 +957,7 @@ pub const BrowserHost = struct {
             }
         };
         var c: Call = .{ .tab = tab, .delta = delta };
-        try self.callNavigation(tab, &c, Call.run);
+        try self.callNavigation("traverseHistory", tab, &c, Call.run);
         return c.result;
     }
 
@@ -893,9 +978,9 @@ pub const BrowserHost = struct {
             }
         };
         var start_call: Start = .{ .tab = tab, .delta = delta };
-        try self.callNavigation(tab, &start_call, Start.run);
+        try self.callNavigation("traverseHistoryAndWait", tab, &start_call, Start.run);
         if (!try start_call.result) return false;
-        try self.waitForReadiness(tab, start_call.before, options.wait, options.timeout_ms);
+        _ = try self.waitForReadiness("traverseHistoryAndWait", null, tab, start_call.before, options.wait, options.timeout_ms);
         return true;
     }
 
@@ -911,7 +996,7 @@ pub const BrowserHost = struct {
             }
         };
         var c: Call = .{ .allocator = allocator, .tab = tab };
-        try self.call(&c, Call.run);
+        try self.callNamed("tabUrl", &c, Call.run);
         return c.result;
     }
 
@@ -946,7 +1031,7 @@ pub const BrowserHost = struct {
         waiter.refs.store(2, .monotonic);
         defer waiter.release();
         if (!self.post(waiter, EvaluationWaiter.start, EvaluationWaiter.dropUnrun)) return error.BrowserGone;
-        if (!self.waitAnswer(&waiter.done, timeout_ms)) {
+        if (!self.waitAnswer("evaluate", &waiter.done, timeout_ms)) {
             waiter.abandoned.store(true, .release);
             return error.Timeout;
         }
@@ -962,20 +1047,25 @@ pub const BrowserHost = struct {
     /// a download; a navigation that failed to an error page made a
     /// document). Checked on the Browser's thread between the loop's turns
     /// (`goalMet`), so no check waits for a poll interval; error.Timeout
-    /// after `timeout_ms`.
-    fn waitForReadiness(self: *BrowserHost, tab: Browser.TabId, before: ?Browser.TraversableState, wait: Readiness, timeout_ms: u64) !void {
-        if (wait == .none) return;
+    /// after `timeout_ms`. With `answer`, the tab's active document's URL
+    /// once it is met, read in that same step (`checkReadinessWaits`) and
+    /// OWNED by `answer`; null without.
+    fn waitForReadiness(self: *BrowserHost, name: [:0]const u8, answer: ?std.mem.Allocator, tab: Browser.TabId, before: ?Browser.TraversableState, wait: Readiness, timeout_ms: u64) !?[]u8 {
+        if (wait == .none) return null;
         const waiter = try self.allocator.create(ReadinessWait);
-        waiter.* = .{ .host = self, .tab = tab, .before = before, .wait = wait };
+        waiter.* = .{ .host = self, .tab = tab, .before = before, .wait = wait, .answer = answer };
         // Two holders: this caller, and the Browser's list once added.
         waiter.refs.store(2, .monotonic);
         defer waiter.release();
         if (!self.post(waiter, ReadinessWait.add, ReadinessWait.dropUnrun)) return error.BrowserGone;
-        if (!self.waitAnswer(&waiter.done, timeout_ms)) {
+        if (!self.waitAnswer(name, &waiter.done, timeout_ms)) {
             waiter.abandoned.store(true, .release);
             return error.Timeout;
         }
-        return waiter.result;
+        try waiter.result;
+        // The caller's now: `release` frees it only for a caller that gave up.
+        defer waiter.landed = null;
+        return waiter.landed;
     }
 
     fn readinessMet(b: *Browser, tab: Browser.TabId, before: ?Browser.TraversableState, wait: Readiness) !bool {
@@ -1066,6 +1156,17 @@ pub const BrowserHost = struct {
                 continue;
             }
             _ = self.readiness_waits.swapRemove(i);
+            // The answer, read in the step that met the wait: a command
+            // posted for it later would wait behind the page's next task
+            // (GH #645).
+            if (waiter.answer) |allocator| answer: {
+                if (waiter.abandoned.load(.acquire)) break :answer;
+                waiter.result catch break :answer;
+                waiter.landed = b.traversableUrl(allocator, waiter.tab) catch |err| {
+                    waiter.result = err;
+                    break :answer;
+                };
+            }
             waiter.done.set();
             waiter.release();
         }
@@ -1083,10 +1184,49 @@ pub const BrowserHost = struct {
 
     /// A caller's wait for a call's answer (`evaluate`, `waitForReadiness`):
     /// `timeout_ms` of real time - or, in a test build whose test set
-    /// `test_give_up`, the test's give-up (`waitWhileWorking`).
-    fn waitAnswer(self: *BrowserHost, signal: *Signal, timeout_ms: u64) bool {
-        if (comptime builtin.is_test) if (self.test_give_up) |give_up| return self.waitWhileWorking(signal, give_up);
+    /// `test_give_up`, the test's give-up (`waitWhileWorking`), recorded
+    /// under `name` (`noteGaveUp`).
+    fn waitAnswer(self: *BrowserHost, name: [:0]const u8, signal: *Signal, timeout_ms: u64) bool {
+        if (comptime builtin.is_test) if (self.test_give_up) |give_up| {
+            const gave_up = self.waitWhileWorking(name, signal, give_up) orelse return true;
+            self.noteGaveUp(name, give_up, gave_up);
+            return false;
+        };
         return waitSignal(signal, timeout_ms);
+    }
+
+    /// Why a test's wait gave up (`waitWhileWorking`), test builds only.
+    const TestGaveUpAt = struct {
+        why: TestGaveUp,
+        waited_ms: u64,
+        /// The longest stretch the thread was neither runnable nor using CPU.
+        longest_quiet_ms: u64,
+        /// The judged window, in ms (the stopped verdict's).
+        window_ms: u64,
+        /// The thread's last reading.
+        state: ?TestThreadState,
+    };
+
+    /// Record that call `name` gave up (`gave_up`), test builds only: the
+    /// test reads which (`test_gave_up_call`) and why (`test_gave_up`), the
+    /// census its note, and the log names the call and the Browser thread's
+    /// state (GH #683).
+    fn noteGaveUp(self: *BrowserHost, name: [:0]const u8, give_up: TestGiveUp, gave_up: TestGaveUpAt) void {
+        comptime if (!builtin.is_test) @compileError("BrowserHost.noteGaveUp is a test build's (GH #616, #683)");
+        self.test_gave_up_call.store(name.ptr, .release);
+        self.test_gave_up.store(gave_up.why, .release);
+        const last = gave_up.state;
+        switch (gave_up.why) {
+            .no => {},
+            .stopped => {
+                if (give_up.note) |note| note(.{ .outcome = .stopped, .waited_ms = gave_up.waited_ms, .longest_quiet_ms = gave_up.longest_quiet_ms, .state = last });
+                log.warn("BrowserHost.{s} gave up after {d} ms: over the last {d} ms the Browser's thread used at most 1% CPU and was runnable in at most 1 look in 10 - it stopped (its last reading: runnable {?}, CPU time {?d} ns)", .{ name, gave_up.waited_ms, gave_up.window_ms, if (last) |l| l.runnable else null, if (last) |l| l.cpu_ns else null });
+            },
+            .limit => {
+                if (give_up.note) |note| note(.{ .outcome = .limit, .waited_ms = gave_up.waited_ms, .longest_quiet_ms = gave_up.longest_quiet_ms, .state = last });
+                log.warn("BrowserHost.{s} gave up after {d} ms, the whole limit: the Browser's thread worked without answering (its last reading: runnable {?}, CPU time {?d} ns)", .{ name, gave_up.waited_ms, if (last) |l| l.runnable else null, if (last) |l| l.cpu_ns else null });
+            },
+        }
     }
 
     /// Test builds (GH #616): wait for `signal` while the Browser's thread
@@ -1095,7 +1235,9 @@ pub const BrowserHost = struct {
     /// shares) - and give up once it has done neither for `give_up.quiet_ms` (it
     /// stopped: blocked, or waiting for what will not come), or once
     /// `give_up.limit_ms` have passed in all (it works and never answers).
-    /// Whether `signal` was set. A starved host makes one unit of the
+    /// Null once `signal` is set; else why it gave up (`TestGaveUpAt`),
+    /// which the caller records (`noteGaveUp`) once it has let the call go.
+    /// A starved host makes one unit of the
     /// Browser's work last most of a minute (lane flk613's census: 'busy
     /// page 2' at background QoS, the loop inside one rendering update for
     /// the whole 30 s of the two calls that gave up), so neither the wall
@@ -1111,31 +1253,19 @@ pub const BrowserHost = struct {
     /// BackgroundHangMonitor.cpp, BackgroundHangThread::Notify). A thread
     /// whose state cannot be read counts as working: the whole limit still
     /// ends the wait.
-    fn waitWhileWorking(self: *BrowserHost, signal: *Signal, give_up: TestGiveUp) bool {
+    fn waitWhileWorking(self: *BrowserHost, name: [:0]const u8, signal: *Signal, give_up: TestGiveUp) ?TestGaveUpAt {
         const slice_ns: u64 = 100 * std.time.ns_per_ms;
         var watch: TestWorkWatch = .start(self, give_up);
         while (true) {
             if (signal.waitTimeout(slice_ns)) break;
             const verdict = watch.look(false);
-            switch (verdict) {
+            const why: TestGaveUp = switch (verdict) {
                 .working, .quiet => continue,
-                .stopped, .limit => if (signal.isSet()) break,
-            }
-            const last = watch.last;
-            switch (verdict) {
-                .working, .quiet => {},
-                .stopped => {
-                    self.test_gave_up.store(.stopped, .release);
-                    if (give_up.note) |note| note(.{ .outcome = .stopped, .waited_ms = watch.waitedMs(), .longest_quiet_ms = watch.longestQuietMs(), .state = last });
-                    log.warn("a host call gave up after {d} ms: over the last {d} ms the Browser's thread used at most 1% CPU and was runnable in at most 1 look in 10 (its CPU time {?d} ns)", .{ watch.waitedMs(), watch.windowMs(), if (last) |l| l.cpu_ns else null });
-                },
-                .limit => {
-                    self.test_gave_up.store(.limit, .release);
-                    if (give_up.note) |note| note(.{ .outcome = .limit, .waited_ms = watch.waitedMs(), .longest_quiet_ms = watch.longestQuietMs(), .state = last });
-                    log.warn("a host call gave up after {d} ms, the whole limit: the Browser's thread worked without answering (runnable {?}, its CPU time {?d} ns)", .{ watch.waitedMs(), if (last) |l| l.runnable else null, if (last) |l| l.cpu_ns else null });
-                },
-            }
-            return false;
+                .stopped => .stopped,
+                .limit => .limit,
+            };
+            if (signal.isSet()) break;
+            return .{ .why = why, .waited_ms = watch.waitedMs(), .longest_quiet_ms = watch.longestQuietMs(), .window_ms = watch.windowMs(), .state = watch.last };
         }
         // An answer that came after more than one quiet limit: what the
         // thread's state kept going (the census that proves the give-up
@@ -1144,9 +1274,9 @@ pub const BrowserHost = struct {
         if (watch.waitedMs() >= give_up.quiet_ms) {
             const last = watch.last;
             if (give_up.note) |note| note(.{ .outcome = .answered_late, .waited_ms = watch.waitedMs(), .longest_quiet_ms = watch.longestQuietMs(), .state = last });
-            log.warn("a host call was answered after {d} ms, past its quiet limit of {d} ms: the Browser's thread kept working (its longest quiet stretch {d} ms, runnable {?}, its CPU time {?d} ns)", .{ watch.waitedMs(), give_up.quiet_ms, watch.longestQuietMs(), if (last) |l| l.runnable else null, if (last) |l| l.cpu_ns else null });
+            log.warn("BrowserHost.{s} was answered after {d} ms, past its quiet limit of {d} ms: the Browser's thread kept working (its longest quiet stretch {d} ms, runnable {?}, its CPU time {?d} ns)", .{ name, watch.waitedMs(), give_up.quiet_ms, watch.longestQuietMs(), if (last) |l| l.runnable else null, if (last) |l| l.cpu_ns else null });
         }
-        return true;
+        return null;
     }
 
     /// Block until `signal` is set, at most `timeout_ms` (real time):
@@ -1339,6 +1469,52 @@ pub const BrowserHost = struct {
         }
     };
 
+    /// A test build's `call`ed command (GH #683; `callShared`): shared by
+    /// its caller, who may abandon it while it is still queued, and its
+    /// task, reference-counted as `EvaluationWaiter` is. The last holder
+    /// frees it. `ctx` is on the caller's stack: the task runs `run` only
+    /// once it has taken the command from `queued` to `running`, which an
+    /// abandoned command never is.
+    const SharedCommand = struct {
+        host: *BrowserHost,
+        ctx: ?*anyopaque,
+        run: *const fn (ctx: ?*anyopaque, b: *Browser) void,
+        done: Signal = .{},
+        gone: bool = false,
+        refs: std.atomic.Value(u32) = .init(0),
+        state: std.atomic.Value(State) = .init(.queued),
+
+        const State = enum(u8) { queued, running, abandoned };
+
+        fn release(self: *SharedCommand) void {
+            comptime if (!callSharesCommand(builtin.is_test)) @compileError("BrowserHost.SharedCommand is a test build's (GH #683)");
+            if (self.refs.fetchSub(1, .acq_rel) != 1) return;
+            self.host.allocator.destroy(self);
+        }
+
+        /// Whether the task may touch the caller's `ctx`: false once the
+        /// caller abandoned the command.
+        fn take(self: *SharedCommand) bool {
+            return self.state.cmpxchgStrong(.queued, .running, .acq_rel, .acquire) == null;
+        }
+
+        fn runTask(data: ?*anyopaque) void {
+            const self: *SharedCommand = @ptrCast(@alignCast(data.?));
+            defer self.release();
+            if (!self.take()) return;
+            if (self.host.browser_ptr) |b| self.run(self.ctx, b) else self.gone = true;
+            self.done.set();
+        }
+
+        fn dropTask(data: ?*anyopaque) void {
+            const self: *SharedCommand = @ptrCast(@alignCast(data.?));
+            defer self.release();
+            if (!self.take()) return;
+            self.gone = true;
+            self.done.set();
+        }
+    };
+
     /// One `evaluate`: shared by its caller, who may stop waiting
     /// (`abandoned`), and the evaluation on the Browser's thread, whose
     /// answer may come from a promise reaction much later.
@@ -1406,9 +1582,16 @@ pub const BrowserHost = struct {
         abandoned: std.atomic.Value(bool) = .init(false),
         done: Signal = .{},
         result: anyerror!void = {},
+        /// Whose the answer is: the caller asked for the URL once the wait
+        /// is met (`navigate`, `reload`); null, none.
+        answer: ?std.mem.Allocator = null,
+        /// The answer, OWNED by `answer`: the caller takes it, and the last
+        /// holder frees one left behind by a caller that gave up.
+        landed: ?[]u8 = null,
 
         fn release(self: *ReadinessWait) void {
             if (self.refs.fetchSub(1, .acq_rel) != 1) return;
+            if (self.landed) |url| if (self.answer) |allocator| allocator.free(url);
             self.host.allocator.destroy(self);
         }
 

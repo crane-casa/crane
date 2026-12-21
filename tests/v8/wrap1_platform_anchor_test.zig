@@ -326,17 +326,20 @@ test "members still reach their receivers' and arguments' instances, a proxy's t
 test "a kept holder of nodes costs one cppgc object, as a plain platform object does" {
     // Per kept wrapper on the agent's C++ heap today: V8's slot wrapper for the field (24 B), and for a holder
     // of nodes wr1's HolderAnchor beside it (32 B): 56 B. With the link the anchor is the one object: 24 B
-    // {vptr, instance}, 32 B for a holder {vptr, instance, generation}.
+    // {vptr, instance}, 32 B for a holder {vptr, instance, generation}. Since lane lean1 (GitHub #621, [ruling
+    // lean1-10]) every platform anchor, a holder's too, is 8 B more - the [SameObject] owner it was last linked
+    // to (v8_wrapper.cpp PlatformAnchor::same_object_owner_) - so 32 B with its cppgc header: the bounds below
+    // moved by those 8 B ([ruling lean1-13]).
     const page = try Page.open();
     defer page.close();
     try page.run(objects);
     const n = 4000;
 
-    const holder_least: f64 = if (non_node_wrappers_use_object_wrap) 16.0 else 50.0;
-    const holder_most: f64 = if (non_node_wrappers_use_object_wrap) 34.0 else 58.0;
+    const holder_least: f64 = if (non_node_wrappers_use_object_wrap) 24.0 else 58.0;
+    const holder_most: f64 = if (non_node_wrappers_use_object_wrap) 42.0 else 66.0;
     const kinds = [_]struct { name: []const u8, make: []const u8, least: f64, most: f64 }{
-        .{ .name = "createEvent's Event (a plain platform object)", .make = "o.keep.push(doc2.createEvent('Event'))", .least = 16.0, .most = 26.0 },
-        .{ .name = "a constructed URLSearchParams (a plain platform object)", .make = "o.keep.push(new URLSearchParams('a=b'))", .least = 16.0, .most = 26.0 },
+        .{ .name = "createEvent's Event (a plain platform object)", .make = "o.keep.push(doc2.createEvent('Event'))", .least = 24.0, .most = 34.0 },
+        .{ .name = "a constructed URLSearchParams (a plain platform object)", .make = "o.keep.push(new URLSearchParams('a=b'))", .least = 24.0, .most = 34.0 },
         .{ .name = "querySelectorAll's NodeList (a holder of nodes)", .make = "o.keep.push(doc2.querySelectorAll('p'))", .least = holder_least, .most = holder_most },
     };
     var wrong: usize = 0;
@@ -460,8 +463,8 @@ test "the snapshot generator refuses an API object that points at a C++-heap obj
 const KeptShape = struct {
     name: []const u8,
     make: []const u8,
-    /// The agent's C++ heap per kept object, bytes: the shape's anchors (24 B a non-node platform object's, 32 B
-    /// a node's when the row makes one too).
+    /// The agent's C++ heap per kept object, bytes: the shape's anchors (32 B a non-node platform object's since
+    /// lane lean1's [SameObject] owner field - 24 B before - and 32 B a node's when the row makes one too).
     cpp_least: f64,
     cpp_most: f64,
     /// V8's handle tables per kept object, bytes: 16 for each traced reference - the cache's record's, and the
@@ -477,21 +480,21 @@ const KeptShape = struct {
 /// object's proxy. The DOMTokenList and the HTMLCollection each come with the div they hang from (its node
 /// anchor: 32 B).
 const kept_shapes = [_]KeptShape{
-    .{ .name = "Event (a constructor's receiver; born with an own property: a weak handle)", .make = "o.keep.push(new Event('x'))", .cpp_least = 16.0, .cpp_most = 26.0, .handles_most = 32.5 },
-    .{ .name = "URLSearchParams (a constructor's receiver)", .make = "o.keep.push(new URLSearchParams('a=b'))", .cpp_least = 16.0, .cpp_most = 26.0, .handles_most = 16.5 },
-    .{ .name = "Headers (a constructor's receiver)", .make = "o.keep.push(new Headers())", .cpp_least = 16.0, .cpp_most = 26.0, .handles_most = 16.5 },
-    .{ .name = "createEvent's Event (wrapped by Crane; a weak handle)", .make = "o.keep.push(doc2.createEvent('Event'))", .cpp_least = 16.0, .cpp_most = 26.0, .handles_most = 32.5 },
-    .{ .name = "a div's DOMTokenList (indexed properties; a [SameObject] edge: a weak handle; with its div)", .make = "o.keep.push(doc2.createElement('div').classList)", .cpp_least = 48.0, .cpp_most = 60.0, .handles_most = 48.5 },
-    .{ .name = "querySelectorAll's NodeList (a holder of nodes)", .make = "o.keep.push(doc2.querySelectorAll('p'))", .cpp_least = 16.0, .cpp_most = 26.0, .handles_most = 16.5 },
-    .{ .name = "a div's HTMLCollection (a holder behind a proxy: a weak handle; with its div)", .make = "o.keep.push(doc2.createElement('div').children)", .cpp_least = 48.0, .cpp_most = 60.0, .handles_most = 48.5 },
+    .{ .name = "Event (a constructor's receiver; born with an own property: a weak handle)", .make = "o.keep.push(new Event('x'))", .cpp_least = 24.0, .cpp_most = 34.0, .handles_most = 32.5 },
+    .{ .name = "URLSearchParams (a constructor's receiver)", .make = "o.keep.push(new URLSearchParams('a=b'))", .cpp_least = 24.0, .cpp_most = 34.0, .handles_most = 16.5 },
+    .{ .name = "Headers (a constructor's receiver)", .make = "o.keep.push(new Headers())", .cpp_least = 24.0, .cpp_most = 34.0, .handles_most = 16.5 },
+    .{ .name = "createEvent's Event (wrapped by Crane; a weak handle)", .make = "o.keep.push(doc2.createEvent('Event'))", .cpp_least = 24.0, .cpp_most = 34.0, .handles_most = 32.5 },
+    .{ .name = "a div's DOMTokenList (indexed properties; a [SameObject] edge: a weak handle; with its div)", .make = "o.keep.push(doc2.createElement('div').classList)", .cpp_least = 56.0, .cpp_most = 68.0, .handles_most = 48.5 },
+    .{ .name = "querySelectorAll's NodeList (a holder of nodes)", .make = "o.keep.push(doc2.querySelectorAll('p'))", .cpp_least = 24.0, .cpp_most = 34.0, .handles_most = 16.5 },
+    .{ .name = "a div's HTMLCollection (a holder behind a proxy: a weak handle; with its div)", .make = "o.keep.push(doc2.createElement('div').children)", .cpp_least = 56.0, .cpp_most = 68.0, .handles_most = 48.5 },
     // The two other holders lane wrap1's brief named (lane wrap2; figures of 2026-11-16, chat2.local: each 16.0 B
     // of V8 handles, 24.0 B of CppHeap, one cache entry - a traced reference and ONE anchor, as a NodeList). A
     // MutationRecord comes from an observer's queue. getComputedStyle answers a CSSStyleProperties (CSSOM 6.6.1;
     // src/webidl/impls/Window.zig), which is a holder through the CSSStyleDeclaration level of its state and -
     // unlike a CSSStyleDeclaration itself - has no proxy (template_registry.zig legacy_platform_objects names
     // interfaces exactly), so its wrapper is an unmodified API object the cache holds by a traced reference.
-    .{ .name = "a MutationRecord (a holder of nodes)", .make = "(doc2.body.firstChild.textContent = 'x' + i, o.keep.push(o.observer.takeRecords()[0]))", .cpp_least = 16.0, .cpp_most = 26.0, .handles_most = 16.5 },
-    .{ .name = "getComputedStyle's CSSStyleProperties (a holder of its element; no proxy)", .make = "o.keep.push(getComputedStyle(doc2.body.firstChild))", .cpp_least = 16.0, .cpp_most = 26.0, .handles_most = 16.5 },
+    .{ .name = "a MutationRecord (a holder of nodes)", .make = "(doc2.body.firstChild.textContent = 'x' + i, o.keep.push(o.observer.takeRecords()[0]))", .cpp_least = 24.0, .cpp_most = 34.0, .handles_most = 16.5 },
+    .{ .name = "getComputedStyle's CSSStyleProperties (a holder of its element; no proxy)", .make = "o.keep.push(getComputedStyle(doc2.body.firstChild))", .cpp_least = 24.0, .cpp_most = 34.0, .handles_most = 16.5 },
 };
 
 test "the four holders the wrapper batches named are holders: each one's type traces the nodes it holds, and its wrapper's record is the cache's" {
