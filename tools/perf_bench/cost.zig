@@ -1502,9 +1502,36 @@ pub const MainThreadPlacement = struct {
 /// figure (an older journal; a Mac record has no page_faults counter, and
 /// its footprint is read the same way).
 pub fn mainThreadPlacement(row: *const Row, l: Joint.Levels) ?MainThreadPlacement {
-    // The red's stub (lane train2): nothing read yet.
-    _ = row;
-    _ = l;
+    if (l.high <= l.low) return null;
+    var n: [2]u32 = .{ 0, 0 };
+    var fell: [2]u32 = .{ 0, 0 };
+    var read_fp: [2]u32 = .{ 0, 0 };
+    var read_pf: [2]u32 = .{ 0, 0 };
+    var pf_min: [2]f64 = .{ std.math.inf(f64), std.math.inf(f64) };
+    var pf_max: [2]f64 = .{ 0, 0 };
+    for ([_][]const LaunchMarks{ row.tip.marks.items, row.base.marks.items }) |side| for (side) |lm| {
+        const x: usize = if (nearerLow(l.low, l.high, @intFromFloat(@round(lm.instructions)))) 0 else 1;
+        n[x] += 1;
+        if (lm.fell) |f| {
+            read_fp[x] += 1;
+            if (f) fell[x] += 1;
+        }
+        if (lm.faults) |v| {
+            read_pf[x] += 1;
+            pf_min[x] = @min(pf_min[x], v);
+            pf_max[x] = @max(pf_max[x], v);
+        }
+    };
+    if (n[0] == 0 or n[1] == 0) return null;
+    if (read_fp[0] == n[0] and read_fp[1] == n[1]) for ([_]usize{ 1, 0 }) |x| {
+        const y = 1 - x;
+        if (fell[x] == n[x] and fell[y] == 0) return .{ .high = x == 1, .footprint_fell = true, .on = n[x], .off = n[y] };
+    };
+    if (read_pf[0] == n[0] and read_pf[1] == n[1]) for ([_]usize{ 1, 0 }) |x| {
+        const y = 1 - x;
+        if (pf_min[x] >= 2 * pf_max[y] and pf_min[x] - pf_max[y] >= fault_jump_min)
+            return .{ .high = x == 1, .footprint_fell = false, .on = n[x], .off = n[y], .faults_on = .{ pf_min[x], pf_max[x] }, .faults_off = .{ pf_min[y], pf_max[y] } };
+    };
     return null;
 }
 
