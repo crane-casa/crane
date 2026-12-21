@@ -163,7 +163,13 @@ pub fn installHooks() void {
     dom_module.teardown_sweeps.install(.nodes, &sweepRemaining);
     // dom.instance_bridge reaches a node's NodeBase through its state here,
     // before any node exists.
-    instance_bridge.install(.{ .node_base_of = &nodeBaseOf });
+    // And where this State keeps the NodeBase: an offset of Node's own State,
+    // for dom.element_data.ofNode (lane sel667, GitHub #672, [ruling
+    // sel667-1] B1a).
+    instance_bridge.install(.{
+        .node_base_of = &nodeBaseOf,
+        .node_base_offset = @offsetOf(State, "_embedded") + @offsetOf(InternalState, "base"),
+    });
     // Every other node creator sets a node document through
     // `dom.node_document`, never through this impl. The hook is installed
     // here, before anything can hold this node to set its document.

@@ -1385,6 +1385,18 @@ pub const Implementation = struct {
     /// holder itself (lane rare1; Blink's RareDataUpdate refreshes
     /// Node::data_).
     rare_holder: *const fn (element: *runtime.Instance) ?node_rare_data.Access,
+    /// Where Element keeps what `ofNode` reads, in its OWN generated State
+    /// (Element.State), as byte offsets its impl computes at comptime from
+    /// its own types (lane sel667, GitHub #672, [ruling sel667-1] B1a): its
+    /// ElementData's, and the nested Node.State's (`base`). Every element's
+    /// one State block nests Element.State - which nests Node.State as
+    /// `base` (runtime.field_merger: only Node omits its base) - so the
+    /// ElementData sits at the same distance from the NodeBase in every
+    /// element type: `ofNode` composes these with Node's own offset of its
+    /// NodeBase (dom.instance_bridge.nodeBaseOffset) and names no type of
+    /// either impl.
+    data_offset: usize = 0,
+    node_state_offset: usize = 0,
 };
 
 // process-wide: an immutable function pointer Element installs once at process start (crane.Process); it reads only the element it is given, so one serves every Browser and thread
@@ -1402,6 +1414,91 @@ pub fn of(element: *runtime.Instance) ?View {
     const impl = implementation.get() orelse return null;
     return viewOfElement(impl.of(element) orelse return null, element);
 }
+
+/// `of`, for a node a reader REACHED THROUGH THE TREE (lane sel667, GitHub
+/// #672, [ruling sel667-1] B1a): the selector matcher's walks, closest()'s
+/// ancestors, the style engine's element under resolution - or a node its
+/// caller just read through the checked `instance_bridge.getNodeBase`. Its
+/// ElementData read by field, at the distance its owners install
+/// (`Implementation.data_offset`, `node_state_offset`; Node's
+/// `instance_bridge.nodeBaseOffset`), its Browser from its instance's address:
+/// no hook call, no slab stamp, no ancestry lookup, no live bit - about 35
+/// instructions of every element a match visited (Element.dataOf through
+/// runtime.OwnState.get, BrowserScope.ofInstance). Those checks are the net
+/// for an Instance pointer held from elsewhere, which may be freed or of
+/// another type; a node linked into a tree is registered and live (a
+/// teardown releases a tree only once nothing holds a node of it:
+/// NodeBase.instance). So: NEVER for a pointer held across script or kept
+/// in a table - read those through `of`. Debug builds check the
+/// precondition and the answer at every read: the node is registered and
+/// the checked hook gives the same data, name record and scope. Blink reads
+/// Element::element_data_, WebKit Element::m_elementData and Gecko
+/// Element::mAttrs - a field of the element; here not even a load.
+/// Null for a node that is no element.
+pub inline fn ofNode(node: *const NodeBase) ?View {
+    if (node.node_type != NodeBase.ELEMENT_NODE) return null;
+    const instance = node.registeredInstance() orelse return null;
+    const layout = implementation.get() orelse return null;
+    const data: *const ElementData = @ptrFromInt(@intFromPtr(node) + layout.data_offset - layout.node_state_offset - instance_bridge.nodeBaseOffset());
+    const view: View = .{ .data = data, .name = data.name, .scope = runtime.BrowserScope.ofInstance(instance) };
+    if (debug_checks) checkOfNode(instance, view);
+    return view;
+}
+
+/// `ofNode` for a reader of many elements of ONE Browser in one step - a
+/// DOM query's walk, a style resolution's candidate rules (lane sel667,
+/// GitHub #672, [ruling sel667-3] B3a): the installed offsets composed and
+/// the Browser scope found once, so an element's view is its node plus a
+/// constant - no instance read, no scope found per element, no hook slot
+/// loaded. Its precondition is `ofNode`'s, and one more: every element it
+/// reads is of `scope`'s Browser (a walk stays in one Browser: an element
+/// adopted into another document of the same Browser still is). Debug
+/// builds check both at every read against the checked hook.
+pub const NodeReader = struct {
+    /// data_offset - node_state_offset - the NodeBase's offset, wrapping.
+    delta: usize,
+    scope: *runtime.BrowserScope,
+
+    /// The reader for elements of `scope`'s Browser; null when Element or
+    /// Node installed nothing.
+    pub fn of(scope: *runtime.BrowserScope) ?NodeReader {
+        const layout = implementation.get() orelse return null;
+        return .{ .delta = layout.data_offset -% layout.node_state_offset -% instance_bridge.nodeBaseOffset(), .scope = scope };
+    }
+
+    /// `node`'s view; null for a node that is no element.
+    pub inline fn view(self: NodeReader, node: *const NodeBase) ?View {
+        if (node.node_type != NodeBase.ELEMENT_NODE) return null;
+        return self.viewOf(node);
+    }
+
+    /// `view` of a node the caller knows is an element: no optional to
+    /// build. An optional View made on two paths (a null and a value) was
+    /// kept in a stack slot by scalar stores and read back with one 16-byte
+    /// load, which no store forwards to: every element visited waited for
+    /// its stores to reach the cache, and a querySelectorAll spent 45% more
+    /// cycles on 6% fewer instructions (lane sel667; the cost pair's
+    /// tripwire caught it).
+    pub inline fn viewOf(self: NodeReader, node: *const NodeBase) View {
+        if (debug_checks) invariant.assert(node.node_type == NodeBase.ELEMENT_NODE, @src());
+        const data: *const ElementData = @ptrFromInt(@intFromPtr(node) +% self.delta);
+        const read: View = .{ .data = data, .name = data.name, .scope = self.scope };
+        if (debug_checks) checkOfNode(node.registeredInstance() orelse invariant.fail(@src(), "a NodeReader read a node that is not registered: only a node reached through the tree"), read);
+        return read;
+    }
+};
+
+/// Debug builds: `ofNode`'s read is the checked hook's.
+fn checkOfNode(instance: *runtime.Instance, view: View) void {
+    const checked = of(instance) orelse invariant.fail(@src(), "ofNode read an element whose checked data is gone: ofNode is only for a node reached through the tree");
+    if (checked.data != view.data or checked.name != view.name)
+        invariant.fail(@src(), "ofNode read other element data than the checked hook: an owner's installed offset is wrong");
+    if (checked.scope != view.scope)
+        invariant.fail(@src(), "a NodeReader read an element of another Browser than its own");
+}
+
+const NodeBase = @import("node_base.zig").NodeBase;
+const instance_bridge = @import("instance_bridge.zig");
 
 /// `element`'s rare data access, or null when it is no element:
 /// dom.node_rare_data.access.

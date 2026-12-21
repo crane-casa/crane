@@ -89,6 +89,12 @@ pub const Implementation = struct {
     /// `instance`'s NodeBase, or null when it is no node or its NodeBase is
     /// gone (torn down). Reads only `instance`; no lock, no allocation.
     node_base_of: *const fn (instance: *runtime.Instance) ?*NodeBase,
+    /// The byte offset of the NodeBase in Node's own generated State
+    /// (Node.State), which Node's impl computes at comptime from its own
+    /// types: what dom.element_data.ofNode composes with Element's offsets
+    /// to read an element's data from its NodeBase (lane sel667, GitHub #672,
+    /// [ruling sel667-1] B1a).
+    node_base_offset: usize = 0,
 };
 
 var implementation: Hook(?Implementation) = .init(null);
@@ -96,6 +102,11 @@ var implementation: Hook(?Implementation) = .init(null);
 /// Called by Node's installHooks, once, at process start.
 pub fn install(impl: Implementation) void {
     implementation.install(impl);
+}
+
+/// `Implementation.node_base_offset`: where a NodeBase sits in Node.State.
+pub inline fn nodeBaseOffset() usize {
+    return (implementation.get() orelse return 0).node_base_offset;
 }
 
 /// The slab generation of `instance`'s slot: `dead_generation` once freed.
@@ -228,14 +239,19 @@ pub fn getNodeBase(instance: *anyopaque) ?*NodeBase {
 /// `getNodeBase` without the zombie audit's report: the reference counting's
 /// own walks (dom.refcount, dom.refcount_audit).
 pub fn getNodeBaseUnaudited(instance: *anyopaque) ?*NodeBase {
+    const impl = implementation.get() orelse return null;
     // A freed slot's first word is the slab's free-list pointer, not a
-    // vtable: answer null without reading it, and count the read.
+    // vtable. Node's hook reads the slot's stamp before anything of the
+    // Instance (runtime.OwnState.get: a freed slot answers null without
+    // its Instance being read), so the stamp is read ONCE on the way to a
+    // live node; only a null answer reads it again, to count a read of a
+    // freed slot. It was read twice on every call - here, then in the hook
+    // (lane sel667, GitHub #672).
+    if (impl.node_base_of(@ptrCast(@alignCast(instance)))) |node_base| return node_base;
     if (generationOf(instance) == runtime.SlabAllocator.dead_generation) {
         if (bridgeOf(instance)) |bridge| _ = bridge.dead_slot_lookups.fetchAdd(1, .monotonic);
-        return null;
     }
-    const impl = implementation.get() orelse return null;
-    return impl.node_base_of(@ptrCast(@alignCast(instance)));
+    return null;
 }
 
 /// Get the runtime.Instance for a NodeBase
