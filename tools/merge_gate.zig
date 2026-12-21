@@ -4037,6 +4037,20 @@ pub const HeldLog = struct {
         const of = h.lines(id);
         return if (of.len > 0) of[of.len - 1] else null;
     }
+
+    /// The numbers of main's lines that DEFINE `id` - `[ruling <id>] main:`
+    /// or `main: [ruling <id>]` - not those that only cite it.
+    pub fn definitions(h: *const HeldLog, arena: Allocator, id: []const u8) ![]const usize {
+        const before = try std.fmt.allocPrint(arena, "[ruling {s}] main:", .{id});
+        const after = try std.fmt.allocPrint(arena, " main: [ruling {s}]", .{id});
+        var out: std.ArrayList(usize) = .empty;
+        for (h.lines(id)) |l| {
+            if (mem.indexOf(u8, l, before) == null and mem.indexOf(u8, l, after) == null) continue;
+            const at = @intFromPtr(l.ptr) - @intFromPtr(h.text.ptr);
+            try out.append(arena, mem.count(u8, h.text[0..at], "\n") + 1);
+        }
+        return out.items;
+    }
 };
 
 /// A held-files line a ruling may come from: main's or the user's.
@@ -6316,6 +6330,18 @@ pub fn check(arena: Allocator, asked: Git, opts: Options, ev: Evidence, held_md:
     try report.note("lane {s} tip {s}, merge base with {s} {s}: {d} paths changed", .{ opts.lane, tip, opts.main_ref, tip_base[0..10], lane_paths.len });
     for (ev.ignored) |x| try report.note("ignored {s}", .{x});
     for (ev.bad_rulings) |x| try report.refused("{s}", .{x});
+    // An id main gave to two rulings (2026-12-21: train2-7 was both a grant
+    // and an acceptance): the newest line decides, which may not be the one
+    // the lane means ([ruling mg733-2]).
+    var warned: std.StringHashMapUnmanaged(void) = .empty;
+    for (ev.rulings) |r| {
+        if ((try warned.getOrPut(arena, r.id)).found_existing) continue;
+        const at = try held.definitions(arena, r.id);
+        if (at.len < 2) continue;
+        var numbers: std.ArrayList(u8) = .empty;
+        for (at, 0..) |n, i| try numbers.print(arena, "{s}{d}", .{ if (i > 0) ", " else "", n });
+        try report.note("WARNING ruling {s}: {d} of main's held-files lines define it (lines {s}), and rulings.txt:{d} cites it: the newest decides; check it is the one this lane means", .{ r.id, at.len, numbers.items, r.line_no });
+    }
     // An `evidence-stands` ruling covers a file of the lane's that main's
     // merge changed, never a test file or a gate data file: those need their
     // own runs whoever changed them ([ruling tools2-1]).
