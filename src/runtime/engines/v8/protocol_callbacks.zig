@@ -264,6 +264,8 @@ fn ArgumentsWith(comptime capacity: usize) type {
         /// The call is over: each platform object's wrapper Global goes to the
         /// call roots (dom_algorithm.keepHandedOff), the rest is released.
         fn release(self: *Self) void {
+            // A call with no argument (queueMicrotask's) keeps nothing.
+            if (comptime capacity == 0) return;
             if (self.isolate) |isolate| for (self.handed[0..self.handed_count]) |handed| {
                 const value = &self.values[handed.index];
                 // The wrapper's Global, or - an instance with no interface to
@@ -1866,6 +1868,14 @@ const DirectRecord = struct {
     }
 };
 
+/// What the caller of "call a user object's operation" found for this call
+/// (engine.CallbackInterface.realm and .timing_recorded): none for "invoke a
+/// callback function".
+const DirectHint = struct {
+    realm: ?Context = null,
+    timing_recorded: bool = false,
+};
+
 /// WebIDL "call a user object's operation" (3.11, `op` its name) or "invoke
 /// a callback function" (3.12, `op` null) with an `undefined` return, by one
 /// call into V8 (v8_Callback_Call): steps 7-12 on locals of one C++ frame,
@@ -1896,14 +1906,6 @@ const DirectRecord = struct {
 /// an agent with a stale cached `document` (realm_entry.enter points it
 /// again before script runs), a callback that is not callable for 3.12
 /// (step 4's undefined is the generic path's).
-/// What the caller of "call a user object's operation" found for this call
-/// (engine.CallbackInterface.realm and .timing_recorded): none for "invoke a
-/// callback function".
-const DirectHint = struct {
-    realm: ?Context = null,
-    timing_recorded: bool = false,
-};
-
 fn invokeDirect(
     comptime R: type,
     comptime identifier: []const u8,
