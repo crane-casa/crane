@@ -148,13 +148,13 @@ pub const Reader = struct {
     kind: ReaderKind,
     stream: ?*runtime.Instance = null,
     closed_promise: ?Deferred = null,
-    read_requests: std.ArrayList(ReadRequest) = .empty,
-    read_into_requests: std.ArrayList(ReadIntoRequest) = .empty,
+    read_requests: streams_queue.Fifo(ReadRequest) = .empty,
+    read_into_requests: streams_queue.Fifo(ReadIntoRequest) = .empty,
 
     pub fn deinit(self: *Reader) void {
-        for (self.read_requests.items) |r| r.vtable.drop(r.ctx);
+        for (self.read_requests.items()) |r| r.vtable.drop(r.ctx);
         self.read_requests.deinit(self.allocator);
-        for (self.read_into_requests.items) |r| r.vtable.drop(r.ctx);
+        for (self.read_into_requests.items()) |r| r.vtable.drop(r.ctx);
         self.read_into_requests.deinit(self.allocator);
         if (self.closed_promise) |d| d.deinit();
         self.allocator.destroy(self);
@@ -169,8 +169,8 @@ pub const Reader = struct {
     pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
         const self = readerOf(instance) orelse return;
         if (self.closed_promise) |*closed| closed.traceCapability(tracer);
-        for (self.read_requests.items) |r| if (r.vtable.promise) |hooks| hooks.trace(r.ctx, tracer);
-        for (self.read_into_requests.items) |r| if (r.vtable.promise) |hooks| hooks.trace(r.ctx, tracer);
+        for (self.read_requests.items()) |r| if (r.vtable.promise) |hooks| hooks.trace(r.ctx, tracer);
+        for (self.read_into_requests.items()) |r| if (r.vtable.promise) |hooks| hooks.trace(r.ctx, tracer);
     }
 };
 
@@ -230,7 +230,7 @@ pub const DefaultController = struct {
     pull_reaction: ?*js.ReactionHold = null,
     /// [[queue]]: each chunk traced from this controller (`traceHeldNodes`),
     /// as Blink's controller traces its QueueWithSizes (lane leak2).
-    queue: std.ArrayList(QueueItem) = .empty,
+    queue: streams_queue.Fifo(QueueItem) = .empty,
     queue_total_size: f64 = 0,
     started: bool = false,
     close_requested: bool = false,
@@ -255,7 +255,7 @@ pub const DefaultController = struct {
     /// third_party/blink/renderer/core/streams/queue_with_sizes.cc).
     pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
         const self = defaultControllerOf(instance) orelse return;
-        for (self.queue.items) |item| item.value.trace(tracer);
+        for (self.queue.items()) |item| item.value.trace(tracer);
         var dequeued = self.dequeued;
         while (dequeued) |d| : (dequeued = d.next) d.value.trace(tracer);
         if (self.source) |source| if (source.vtable.trace) |trace| trace(source.ctx, tracer);
@@ -392,7 +392,7 @@ pub const ByteController = struct {
     strategy_hwm: f64,
     /// As DefaultController's.
     pull_reaction: ?*js.ReactionHold = null,
-    queue: std.ArrayList(ByteEntry) = .empty,
+    queue: streams_queue.Fifo(ByteEntry) = .empty,
     queue_total_size: usize = 0,
     started: bool = false,
     close_requested: bool = false,
@@ -400,13 +400,13 @@ pub const ByteController = struct {
     pulling: bool = false,
     auto_allocate_chunk_size: ?u64 = null,
     byob_request: ?*runtime.Instance = null,
-    pending_pull_intos: std.ArrayList(PullInto) = .empty,
+    pending_pull_intos: streams_queue.Fifo(PullInto) = .empty,
 
     pub fn deinit(self: *ByteController) void {
         byteClearAlgorithms(self);
         byteResetQueue(self);
         self.queue.deinit(self.allocator);
-        for (self.pending_pull_intos.items) |p| p.buffer.release();
+        for (self.pending_pull_intos.items()) |p| p.buffer.release();
         self.pending_pull_intos.deinit(self.allocator);
         self.allocator.destroy(self);
     }
@@ -415,26 +415,26 @@ pub const ByteController = struct {
     /// in the controller's lists, traced from its wrapper's anchor.
     pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
         const self = byteControllerOf(instance) orelse return;
-        for (self.pending_pull_intos.items) |p| p.buffer.trace(tracer);
-        for (self.queue.items) |entry| entry.buffer.trace(tracer);
+        for (self.pending_pull_intos.items()) |p| p.buffer.trace(tracer);
+        for (self.queue.items()) |entry| entry.buffer.trace(tracer);
     }
 
     /// Append `descriptor` to [[pendingPullIntos]]; its buffer is traced
     /// from the controller from then on. On failure it stays the caller's.
     fn appendPullInto(self: *ByteController, descriptor: PullInto) error{OutOfMemory}!void {
         try self.pending_pull_intos.append(self.allocator, descriptor);
-        self.pending_pull_intos.items[self.pending_pull_intos.items.len - 1].buffer.toTraced(self.instance);
+        self.pending_pull_intos.items()[self.pending_pull_intos.len() - 1].buffer.toTraced(self.instance);
     }
 
     /// Append `entry` to [[queue]], as `appendPullInto`.
     fn appendEntry(self: *ByteController, entry: ByteEntry) error{OutOfMemory}!void {
         try self.queue.append(self.allocator, entry);
-        self.queue.items[self.queue.items.len - 1].buffer.toTraced(self.instance);
+        self.queue.items()[self.queue.len() - 1].buffer.toTraced(self.instance);
     }
 
     /// Remove [[queue]]'s first entry, its buffer held strongly by the caller.
     fn shiftEntry(self: *ByteController) ByteEntry {
-        var entry = self.queue.orderedRemove(0);
+        var entry = self.queue.popFront();
         entry.buffer.toStrong();
         return entry;
     }
@@ -707,13 +707,13 @@ pub fn sourceFromUnderlyingSource(dict: *UnderlyingSource) Source {
 // ============================================================================
 
 fn defaultResetQueue(c: *DefaultController) void {
-    for (c.queue.items) |item| item.value.release();
+    for (c.queue.items()) |item| item.value.release();
     c.queue.clearRetainingCapacity();
     c.queue_total_size = 0;
 }
 
 fn byteResetQueue(c: *ByteController) void {
-    for (c.queue.items) |entry| entry.buffer.release();
+    for (c.queue.items()) |entry| entry.buffer.release();
     c.queue.clearRetainingCapacity();
     c.queue_total_size = 0;
 }
@@ -857,8 +857,8 @@ pub fn cancel(realm: Realm, stream_instance: *runtime.Instance, reason: Value) j
             var requests = reader.read_into_requests;
             reader.read_into_requests = .empty;
             defer requests.deinit(reader.allocator);
-            holdRequestsStrongly(ReadIntoRequest, requests.items);
-            for (requests.items) |r| r.vtable.close(r.ctx, realm, null);
+            holdRequestsStrongly(ReadIntoRequest, requests.items());
+            for (requests.items()) |r| r.vtable.close(r.ctx, realm, null);
         }
     }
     // Step 7: Let sourceCancelPromise be ! stream.[[controller]].[[CancelSteps]](reason).
@@ -928,8 +928,8 @@ pub fn close(realm: Realm, stream_instance: *runtime.Instance) void {
         var requests = reader.read_requests;
         reader.read_requests = .empty;
         defer requests.deinit(reader.allocator);
-        holdRequestsStrongly(ReadRequest, requests.items);
-        for (requests.items) |r| r.vtable.close(r.ctx, realm);
+        holdRequestsStrongly(ReadRequest, requests.items());
+        for (requests.items()) |r| r.vtable.close(r.ctx, realm);
     }
 }
 
@@ -981,8 +981,8 @@ fn addReadRequest(stream: *Stream, request: ReadRequest) void {
 fn fulfillReadIntoRequest(realm: Realm, stream: *Stream, chunk: Value, done: bool) void {
     const reader = readerSlots(stream.reader.?);
     // Steps 4-5: take the first request.
-    if (reader.read_into_requests.items.len == 0) return;
-    const request = reader.read_into_requests.orderedRemove(0);
+    if (reader.read_into_requests.len() == 0) return;
+    const request = reader.read_into_requests.popFront();
     request.holdStrongly();
     // Steps 6-7
     if (done) request.vtable.close(request.ctx, realm, chunk) else request.vtable.chunk(request.ctx, realm, chunk);
@@ -991,20 +991,20 @@ fn fulfillReadIntoRequest(realm: Realm, stream: *Stream, chunk: Value, done: boo
 /// ReadableStreamFulfillReadRequest(stream, chunk, done)
 fn fulfillReadRequest(realm: Realm, stream: *Stream, chunk: Value, done: bool) void {
     const reader = readerSlots(stream.reader.?);
-    if (reader.read_requests.items.len == 0) return;
-    const request = reader.read_requests.orderedRemove(0);
+    if (reader.read_requests.len() == 0) return;
+    const request = reader.read_requests.popFront();
     request.holdStrongly();
     if (done) request.vtable.close(request.ctx, realm) else request.vtable.chunk(request.ctx, realm, chunk);
 }
 
 /// ReadableStreamGetNumReadIntoRequests(stream)
 fn getNumReadIntoRequests(stream: *const Stream) usize {
-    return readerSlots(stream.reader.?).read_into_requests.items.len;
+    return readerSlots(stream.reader.?).read_into_requests.len();
 }
 
 /// ReadableStreamGetNumReadRequests(stream)
 fn getNumReadRequests(stream: *const Stream) usize {
-    return readerSlots(stream.reader.?).read_requests.items.len;
+    return readerSlots(stream.reader.?).read_requests.len();
 }
 
 /// ReadableStreamHasBYOBReader(stream)
@@ -1100,8 +1100,8 @@ fn byobReaderErrorReadIntoRequests(realm: Realm, reader: *Reader, e: Value) void
     var requests = reader.read_into_requests;
     reader.read_into_requests = .empty;
     defer requests.deinit(reader.allocator);
-    holdRequestsStrongly(ReadIntoRequest, requests.items);
-    for (requests.items) |r| r.vtable.err(r.ctx, realm, e);
+    holdRequestsStrongly(ReadIntoRequest, requests.items());
+    for (requests.items()) |r| r.vtable.err(r.ctx, realm, e);
 }
 
 /// ReadableStreamBYOBReaderRead(reader, view, min, readIntoRequest).
@@ -1137,8 +1137,8 @@ fn defaultReaderErrorReadRequests(realm: Realm, reader: *Reader, e: Value) void 
     var requests = reader.read_requests;
     reader.read_requests = .empty;
     defer requests.deinit(reader.allocator);
-    holdRequestsStrongly(ReadRequest, requests.items);
-    for (requests.items) |r| r.vtable.err(r.ctx, realm, e);
+    holdRequestsStrongly(ReadRequest, requests.items());
+    for (requests.items()) |r| r.vtable.err(r.ctx, realm, e);
 }
 
 /// ReadableStreamDefaultReaderRead(reader, readRequest)
@@ -1229,9 +1229,9 @@ fn releaseSteps(controller: *runtime.Instance) void {
     const c = byteControllerOf(controller) orelse return;
     // § 4.7.4 [[ReleaseSteps]]: keep only the first pending pull-into, detached
     // from any reader.
-    if (c.pending_pull_intos.items.len == 0) return;
-    c.pending_pull_intos.items[0].reader_type = .none;
-    for (c.pending_pull_intos.items[1..]) |p| p.buffer.release();
+    if (c.pending_pull_intos.len() == 0) return;
+    c.pending_pull_intos.items()[0].reader_type = .none;
+    for (c.pending_pull_intos.items()[1..]) |p| p.buffer.release();
     c.pending_pull_intos.shrinkRetainingCapacity(1);
 }
 
@@ -1239,11 +1239,11 @@ fn releaseSteps(controller: *runtime.Instance) void {
 fn defaultPullSteps(realm: Realm, controller_instance: *runtime.Instance, c: *DefaultController, request: ReadRequest) void {
     const stream_instance = c.stream;
     // Step 2: take a queued chunk if there is one.
-    if (c.queue.items.len > 0) {
+    if (c.queue.len() > 0) {
         // 2.1 Let chunk be ! DequeueValue(this). Out of [[queue]] the chunk
         // stays traced from the controller, on this frame (`Dequeued`),
         // until its chunk steps have it: the pull below runs script.
-        const item = c.queue.orderedRemove(0);
+        const item = c.queue.popFront();
         var dequeued: Dequeued = .{ .value = item.value, .next = c.dequeued };
         c.dequeued = &dequeued;
         defer {
@@ -1253,7 +1253,7 @@ fn defaultPullSteps(realm: Realm, controller_instance: *runtime.Instance, c: *De
         c.queue_total_size -= item.size;
         if (c.queue_total_size < 0) c.queue_total_size = 0;
         // 2.2-2.3: close once drained after a close request, else pull.
-        if (c.close_requested and c.queue.items.len == 0) {
+        if (c.close_requested and c.queue.len() == 0) {
             defaultClearAlgorithms(c);
             close(realm, stream_instance);
         } else {
@@ -1354,7 +1354,7 @@ pub fn defaultControllerClose(realm: Realm, controller_instance: *runtime.Instan
     // Step 3: Set controller.[[closeRequested]] to true.
     c.close_requested = true;
     // Step 4: close now when nothing is queued.
-    if (c.queue.items.len == 0) {
+    if (c.queue.len() == 0) {
         defaultClearAlgorithms(c);
         close(realm, c.stream);
     }
@@ -1649,7 +1649,7 @@ fn byteClearPendingPullIntos(c: *ByteController) void {
     // Step 1
     byteInvalidateByobRequest(c);
     // Step 2
-    for (c.pending_pull_intos.items) |p| p.buffer.release();
+    for (c.pending_pull_intos.items()) |p| p.buffer.release();
     c.pending_pull_intos.clearRetainingCapacity();
 }
 
@@ -1666,8 +1666,8 @@ pub fn byteControllerClose(realm: Realm, controller_instance: *runtime.Instance)
         return;
     }
     // Step 4: a partially filled element cannot be completed.
-    if (c.pending_pull_intos.items.len > 0) {
-        const first = c.pending_pull_intos.items[0];
+    if (c.pending_pull_intos.len() > 0) {
+        const first = c.pending_pull_intos.items()[0];
         if (first.bytes_filled % first.element_size != 0) {
             const e = try realm.typeError("Insufficient bytes to fill elements in the given buffer");
             defer js.dispose(e);
@@ -1725,8 +1725,8 @@ pub fn byteControllerEnqueue(realm: Realm, controller_instance: *runtime.Instanc
     var transferred_owned = true;
     defer if (transferred_owned) js.dispose(transferred);
     // Step 8: the first pending pull-into gives up its buffer.
-    if (c.pending_pull_intos.items.len > 0) {
-        const first = &c.pending_pull_intos.items[0];
+    if (c.pending_pull_intos.len() > 0) {
+        const first = &c.pending_pull_intos.items()[0];
         // 8.2
         if (js.isDetachedBuffer(first.buffer.get())) return throwTypeError(realm, "The BYOB request's buffer has been detached");
         // 8.3
@@ -1746,7 +1746,7 @@ pub fn byteControllerEnqueue(realm: Realm, controller_instance: *runtime.Instanc
             transferred_owned = false;
         } else {
             // 9.3.2: a default-reader pull-into is superseded by this chunk.
-            if (c.pending_pull_intos.items.len > 0) {
+            if (c.pending_pull_intos.len() > 0) {
                 const shifted = byteShiftPendingPullInto(c);
                 shifted.buffer.release();
             }
@@ -1803,7 +1803,7 @@ fn byteEnqueueClonedChunkToQueue(realm: Realm, controller_instance: *runtime.Ins
 
 /// ReadableByteStreamControllerEnqueueDetachedPullIntoToQueue(controller, pullIntoDescriptor)
 fn byteEnqueueDetachedPullIntoToQueue(realm: Realm, controller_instance: *runtime.Instance, c: *ByteController) js.Error!void {
-    const first = c.pending_pull_intos.items[0];
+    const first = c.pending_pull_intos.items()[0];
     // Step 2
     if (first.bytes_filled > 0) try byteEnqueueClonedChunkToQueue(realm, controller_instance, c, first.buffer.get(), first.byte_offset, first.bytes_filled);
     // Step 3
@@ -1845,8 +1845,8 @@ fn byteFillPullIntoDescriptorFromQueue(c: *ByteController, descriptor: *PullInto
     }
     const dest = js.bufferBytes(descriptor.buffer.get()) orelse return ready;
     // Step 11
-    while (total_remaining > 0 and c.queue.items.len > 0) {
-        const head = &c.queue.items[0];
+    while (total_remaining > 0 and c.queue.len() > 0) {
+        const head = &c.queue.items()[0];
         const bytes_to_copy = @min(total_remaining, head.byte_length);
         const dest_start = descriptor.byte_offset + descriptor.bytes_filled;
         // 11.7-11.8: CanCopyDataBlockBytes, then CopyDataBlockBytes.
@@ -1893,8 +1893,8 @@ pub fn byteGetByobRequest(realm: Realm, controller_instance: *runtime.Instance) 
     _ = realm;
     const c = byteControllerOf(controller_instance).?;
     // Step 1
-    if (c.byob_request == null and c.pending_pull_intos.items.len > 0) {
-        const first = c.pending_pull_intos.items[0];
+    if (c.byob_request == null and c.pending_pull_intos.len() > 0) {
+        const first = c.pending_pull_intos.items()[0];
         // 1.2 Construct(%Uint8Array%, « buffer, byteOffset + bytesFilled, byteLength − bytesFilled »)
         const view = js.newView(.uint8, first.buffer.get(), first.byte_offset + first.bytes_filled, first.byte_length - first.bytes_filled) catch return null;
         defer js.dispose(view);
@@ -1969,9 +1969,9 @@ fn byteInvalidateByobRequest(c: *ByteController) void {
 fn byteProcessPullIntoDescriptorsUsingQueue(c: *ByteController) std.ArrayList(PullInto) {
     var filled: std.ArrayList(PullInto) = .empty;
     // Step 3
-    while (c.pending_pull_intos.items.len > 0) {
+    while (c.pending_pull_intos.len() > 0) {
         if (c.queue_total_size == 0) break;
-        const descriptor = &c.pending_pull_intos.items[0];
+        const descriptor = &c.pending_pull_intos.items()[0];
         if (byteFillPullIntoDescriptorFromQueue(c, descriptor)) {
             const shifted = byteShiftPendingPullInto(c);
             filled.append(c.allocator, shifted) catch shifted.buffer.release();
@@ -1985,9 +1985,9 @@ fn byteProcessReadRequestsUsingQueue(realm: Realm, c: *ByteController) void {
     const stream = streamSlots(c.stream);
     const reader = readerSlots(stream.reader.?);
     // Step 3
-    while (reader.read_requests.items.len > 0) {
+    while (reader.read_requests.len() > 0) {
         if (c.queue_total_size == 0) return;
-        const request = reader.read_requests.orderedRemove(0);
+        const request = reader.read_requests.popFront();
         request.holdStrongly();
         byteFillReadRequestFromQueue(realm, c, request);
     }
@@ -2029,7 +2029,7 @@ fn bytePullInto(realm: Realm, controller_instance: *runtime.Instance, view: Valu
         .reader_type = .byob,
     };
     // Step 14: behind other pending reads.
-    if (c.pending_pull_intos.items.len > 0) {
+    if (c.pending_pull_intos.len() > 0) {
         c.appendPullInto(descriptor) catch {
             descriptor.buffer.release();
             return request.vtable.drop(request.ctx);
@@ -2107,8 +2107,8 @@ fn bytePullSteps(realm: Realm, controller_instance: *runtime.Instance, c: *ByteC
 /// (error.ExceptionPending) per steps 4-5.
 pub fn byteRespond(realm: Realm, controller_instance: *runtime.Instance, bytes_written: u64) js.Error!void {
     const c = byteControllerOf(controller_instance).?;
-    if (c.pending_pull_intos.items.len == 0) return throwTypeError(realm, "There is no pending read to respond to");
-    const first = &c.pending_pull_intos.items[0];
+    if (c.pending_pull_intos.len() == 0) return throwTypeError(realm, "There is no pending read to respond to");
+    const first = &c.pending_pull_intos.items()[0];
     const state = streamSlots(c.stream).state;
     if (state == .closed) {
         // Step 4
@@ -2133,7 +2133,7 @@ pub fn byteRespond(realm: Realm, controller_instance: *runtime.Instance, bytes_w
 fn byteRespondInClosedState(realm: Realm, c: *ByteController) void {
     const stream = streamSlots(c.stream);
     // Step 2: a detached pull-into just goes.
-    if (c.pending_pull_intos.items[0].reader_type == .none) {
+    if (c.pending_pull_intos.items()[0].reader_type == .none) {
         const shifted = byteShiftPendingPullInto(c);
         shifted.buffer.release();
     }
@@ -2141,7 +2141,7 @@ fn byteRespondInClosedState(realm: Realm, c: *ByteController) void {
     if (hasByobReader(stream)) {
         var filled: std.ArrayList(PullInto) = .empty;
         defer filled.deinit(c.allocator);
-        while (filled.items.len < getNumReadIntoRequests(stream) and c.pending_pull_intos.items.len > 0) {
+        while (filled.items.len < getNumReadIntoRequests(stream) and c.pending_pull_intos.len() > 0) {
             filled.append(c.allocator, byteShiftPendingPullInto(c)) catch break;
         }
         for (filled.items) |d| byteCommitPullIntoDescriptor(realm, stream, d);
@@ -2151,7 +2151,7 @@ fn byteRespondInClosedState(realm: Realm, c: *ByteController) void {
 /// ReadableByteStreamControllerRespondInReadableState(controller, bytesWritten, pullIntoDescriptor)
 fn byteRespondInReadableState(realm: Realm, controller_instance: *runtime.Instance, c: *ByteController, bytes_written: usize) js.Error!void {
     const stream = streamSlots(c.stream);
-    const descriptor = &c.pending_pull_intos.items[0];
+    const descriptor = &c.pending_pull_intos.items()[0];
     // Step 2
     byteFillHeadPullIntoDescriptor(descriptor, bytes_written);
     // Step 3: a detached pull-into feeds the queue.
@@ -2203,9 +2203,9 @@ fn byteRespondInternal(realm: Realm, controller_instance: *runtime.Instance, byt
 /// is borrowed. Throws (error.ExceptionPending) per steps 5-9.
 pub fn byteRespondWithNewView(realm: Realm, controller_instance: *runtime.Instance, view: Value) js.Error!void {
     const c = byteControllerOf(controller_instance).?;
-    if (c.pending_pull_intos.items.len == 0) return throwTypeError(realm, "There is no pending read to respond to");
+    if (c.pending_pull_intos.len() == 0) return throwTypeError(realm, "There is no pending read to respond to");
     const info = js.describeView(view) orelse return throwTypeError(realm, "view is not an ArrayBufferView");
-    const first = &c.pending_pull_intos.items[0];
+    const first = &c.pending_pull_intos.items()[0];
     // Steps 5-6
     if (streamSlots(c.stream).state == .closed) {
         if (info.byte_length != 0) return throwTypeError(realm, "The view's length must be 0 when the stream is closed");
@@ -2234,7 +2234,7 @@ fn throwRange(realm: Realm, message: []const u8) js.Error {
 /// ReadableByteStreamControllerShiftPendingPullInto(controller)
 fn byteShiftPendingPullInto(c: *ByteController) PullInto {
     // Out of the list: its buffer held strongly by the caller (BufferRef).
-    var descriptor = c.pending_pull_intos.orderedRemove(0);
+    var descriptor = c.pending_pull_intos.popFront();
     descriptor.buffer.toStrong();
     return descriptor;
 }
@@ -3622,8 +3622,8 @@ fn byteTeeDefaultClose(ctx: *anyopaque, realm: Realm) void {
     const c2 = streamSlots(state.branch2.?).controller.?;
     if (!state.canceled1) byteControllerClose(realm, c1) catch {};
     if (!state.canceled2) byteControllerClose(realm, c2) catch {};
-    if (byteControllerOf(c1).?.pending_pull_intos.items.len > 0) byteRespond(realm, c1, 0) catch {};
-    if (byteControllerOf(c2).?.pending_pull_intos.items.len > 0) byteRespond(realm, c2, 0) catch {};
+    if (byteControllerOf(c1).?.pending_pull_intos.len() > 0) byteRespond(realm, c1, 0) catch {};
+    if (byteControllerOf(c2).?.pending_pull_intos.len() > 0) byteRespond(realm, c2, 0) catch {};
     if (!state.canceled1 or !state.canceled2) state.cancel_promise.resolveUndefined(realm);
 }
 
@@ -3749,7 +3749,7 @@ fn byobTeeClose(ctx: *anyopaque, realm: Realm, chunk: ?Value) void {
     if (!other_canceled) byteControllerClose(realm, other_controller) catch {};
     if (chunk) |view| {
         if (!byob_canceled) byteRespondWithNewView(realm, byob_controller, view) catch {};
-        if (!other_canceled and byteControllerOf(other_controller).?.pending_pull_intos.items.len > 0) byteRespond(realm, other_controller, 0) catch {};
+        if (!other_canceled and byteControllerOf(other_controller).?.pending_pull_intos.len() > 0) byteRespond(realm, other_controller, 0) catch {};
     }
     if (!byob_canceled or !other_canceled) state.cancel_promise.resolveUndefined(realm);
 }
