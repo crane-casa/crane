@@ -1,0 +1,245 @@
+//! parse2 round 3 (GitHub #651): the tree builder takes a stretch of simple markup as one
+//! content run - scanned by the fast fragment parser's rules from a token boundary to the
+//! first token they do not take, its DOM nodes made from the scanned list, the elements left
+//! open pushed onto the stack of open elements - wherever tree construction would only insert
+//! and pop for every token of it (HTML 13.2.6.4.7 "in body", 13.2.6.4.9-13.2.6.4.15 for a
+//! table's parts). Held here to the same parse with every token through the tree builder:
+//! the same DOM, and the same state for what comes after the run.
+
+const std = @import("std");
+const testing = std.testing;
+const runtime = @import("runtime");
+const html = @import("html");
+const parser = html.parser;
+
+const dom_dump = @import("parse2_dom_dump.zig");
+const onFreshThread = dom_dump.onFreshThread;
+const Case = dom_dump.Case;
+
+const Allocator = std.mem.Allocator;
+const Counts = parser.ContentRunCounts;
+
+/// `case` with content runs and token by token: the two dumps equal. What the runs took.
+fn hold(document: *runtime.Instance, case: Case) !Counts {
+    var counts: Counts = .{};
+    var counted = case;
+    counted.counts = &counts;
+    const with_runs = try dom_dump.build(testing.allocator, document, counted, .site);
+    defer testing.allocator.free(with_runs);
+    const token_by_token = try dom_dump.build(testing.allocator, document, case, .site_token_by_token);
+    defer testing.allocator.free(token_by_token);
+    if (!std.mem.eql(u8, with_runs, token_by_token)) {
+        std.log.err("input \"{f}\" (context {s}): content runs build another DOM\n--- token by token\n{s}--- content runs\n{s}", .{ std.zig.fmtString(case.data), case.context orelse "(document)", token_by_token, with_runs });
+        return error.DomDiffers;
+    }
+    return counts;
+}
+
+/// The parser rows' post (tests/perf/workloads/parser.html), and what real pages put between
+/// such stretches: an image, a form control, a comment.
+const post = "<div class=\"post\" id=\"p1\"><h3><a href=\"/post/1\">engine cache</a></h3><p>words <em>and more</em> &mdash; rest</p>" ++
+    "<ul><li>one</li><li>two</li></ul><table><tr><td>1</td><td>two</td></tr></table></div>\n";
+
+fn engages() !void {
+    const browser = try dom_dump.openPage();
+    defer dom_dump.closePage(browser);
+    const document = browser.current_context.?.document_instance orelse return error.NoDocument;
+    var posts: std.ArrayList(u8) = .empty;
+    defer posts.deinit(testing.allocator);
+    for (0..10) |_| try posts.appendSlice(testing.allocator, post);
+    const ten = posts.items;
+    {
+        // A document of posts: one post is 22 nodes; every one of them in a run.
+        const input = try std.mem.concat(testing.allocator, u8, &.{ "<!doctype html><html><head><title>Big</title></head><body>", ten, ten, ten, ten, "</body></html>" });
+        defer testing.allocator.free(input);
+        const counts = try hold(document, .{ .data = input });
+        try testing.expect(counts.nodes >= 40 * 22);
+        // The runs are long: bounded by max_run_nodes, not a run a post.
+        try testing.expect(counts.runs <= 12);
+    }
+    {
+        // Markup the fast fragment parser rejects whole for its first element: the rest of it
+        // is still taken in runs, inside the elements the tree builder opened token by token.
+        const input = try std.mem.concat(testing.allocator, u8, &.{ "<main><img src=x.png>", ten, "<input value=1>", ten, "<!-- c -->", ten, "</main>" });
+        defer testing.allocator.free(input);
+        const counts = try hold(document, .{ .data = input, .context = "div" });
+        try testing.expect(counts.nodes >= 30 * 22);
+    }
+}
+
+test "parse2: simple markup goes into the DOM in content runs, in a document and between what a run does not take" {
+    try onFreshThread(engages);
+}
+
+/// Where a run may start, where it must end, and what it leaves for the next token.
+const boundaries = [_]Case{
+    // Elements left open by the token that ends the run: closed, or closed over, later.
+    .{ .data = "<body><div class=a><section><p>x<img>y</p>z</section>w</div>v" },
+    .{ .data = "<body><div><p>one<div>two</div>three" },
+    .{ .data = "<body><ul><li>one<li>two<ul><li>in</ul>x</ul>y" },
+    .{ .data = "<body><dl><dt>a<dd>b<dt>c</dl>" },
+    // Formatting elements left open: in the list of active formatting elements, with their
+    // attributes, reconstructed after, and run through the adoption agency.
+    .{ .data = "<body><p><b class=x><i>one<img></p>two<p>three</b>four</i>five" },
+    .{ .data = "<body><div><a href=1>one<!--c-->two<a href=2>three</a>four</div>five" },
+    .{ .data = "<body><p><b><b><b><b>x<br><img></p>y" },
+    .{ .data = "<body><p><b id=1><img></p><div><b id=1><b id=1><b id=1><img></div>z" },
+    .{ .data = "<body><i><div>a<div>b</i>c</div>d</div>e" },
+    // Inside open formatting elements: `a` in `a`, and a fourth equal one.
+    .{ .data = "<body><a href=1><img><span>x</span><a href=2>y</a>z" },
+    .{ .data = "<body><b><img><b><b><span>1</span><b>2</b></b></b></b><p>x" },
+    .{ .data = "<body><b><i><img></b><span>x</span><div>y</div>" },
+    // Tables: the insertion mode the run leaves, markers, an implied tbody, foster parenting.
+    .{ .data = "<body><table><tr><td>a<img>b</td><td>c</td></tr><tr><td>d</table>e" },
+    .{ .data = "<body><table><tr><td><b>x<img></td><td>y</td></tr></table>z" },
+    .{ .data = "<body><table><thead><tr><th>h</th></tr></thead>x<tr><td>y</td></tr></table>" },
+    .{ .data = "<body><table><tr><td><table><tr><td>in<img></td></tr>f</table>o</td></tr>g</table>" },
+    .{ .data = "<body><table><caption>c<div>x</div></caption><col><tr><td>y</td></tr></table>" },
+    .{ .data = "<body><table> <tr> <td>a</td> </tr> &nbsp;<tr><td>b</td></tr></table>" },
+    .{ .data = "<body><table><tbody><tr><td>a</td></tr><!--c--><tr><td>b</td></tr></tbody><tr><td>c</td></tr></table>" },
+    .{ .data = "<body><b>x<table><tr><td>a<b>c</b></td></tr></table>y</b>z" },
+    // Text on either side of a run's end: one Text node.
+    .{ .data = "<body><p>a</p>b&copy c<p>d&copy e&#0;f</p>g" },
+    .{ .data = "<body><div>one\r\ntwo\x00three</div>\r\n<div>four</div>" },
+    .{ .data = "<body><div>\u{fdd0} \u{7f} x</div><div title=\"a\x01b\">y</div>" },
+    // "Frameset-ok", as the run's text and elements leave it.
+    .{ .data = "<div></div><frameset><frame></frameset>" },
+    .{ .data = "<div> \n </div><frameset><frame></frameset>" },
+    .{ .data = "<div>x</div><frameset><frame></frameset>" },
+    .{ .data = "<ul><li></li></ul><frameset><frame></frameset>" },
+    .{ .data = "<div><br></div><frameset><frame></frameset>" },
+    .{ .data = "<table></table><frameset><frame></frameset>" },
+    .{ .data = "<div>&#32;</div><frameset><frame></frameset>" },
+    // A p in button scope, a select, a button, a heading around where a run would start.
+    .{ .data = "<body><p><object><div>x</div></object><div>y</div>" },
+    .{ .data = "<body><p><svg><foreignObject><div>x</div></foreignObject></svg><div>y</div>" },
+    .{ .data = "<body><select><option>a<div><hr><span>b</span></div></select><hr>" },
+    .{ .data = "<body><button><div>x</div><p>y</button><div>z</div>" },
+    .{ .data = "<body><h1><div><h2>x</h2></div><h3>y</h3></h1>" },
+    // Quirks mode: a table stays inside an open p.
+    .{ .data = "<body><p>x<table><tr><td>y</td></tr></table>z" },
+    .{ .data = "<!doctype html><body><p>x<table><tr><td>y</td></tr></table>z" },
+    // Templates, foreign content, raw text, a pre's first newline, the end of the input.
+    .{ .data = "<body><template><div>x</div><tr><td>y</td></tr></template><div>z</div>" },
+    .{ .data = "<body><svg><div>x</div></svg><math><mi><div>y</div></mi></math>" },
+    .{ .data = "<body><textarea><div>x</div></textarea><title><p></p></title><div>y</div>" },
+    .{ .data = "<body><pre>\n<span>x</span></pre><div>y</div>" },
+    .{ .data = "<body><div><span>unclosed" },
+    .{ .data = "<body><div><span class=\"unclosed" },
+    .{ .data = "<body><div>a</div></body><div>b</div></html><div>c</div>" },
+    .{ .data = "<head><div>x</div></head><div>y</div>" },
+    .{ .data = "<body><DIV CLASS=a><Span>x</sPAN></dIV><div class=a class=b>y</div>" },
+    // The fragment case: the context's rules at the root, a table part's insertion mode.
+    .{ .data = "<img><div>x</div></div><p>y<div>z", .context = "div" },
+    .{ .data = "<img><p>x</p><div>y</div>", .context = "p" },
+    .{ .data = "<img><li>x</li><div>y</div>", .context = "ul" },
+    .{ .data = "<td>a</td><td><div>x</div></td>", .context = "tr" },
+    .{ .data = "<tr><td>a</td></tr><!--c--><tr><td>b</td></tr>", .context = "tbody" },
+    .{ .data = "<tr><td>a</td></tr><!--c--><tr><td>b</td></tr>", .context = "table" },
+    .{ .data = "<div>x</div><!--c--><p>y</p>", .context = "td" },
+    .{ .data = "<div>x</div><!--c--><p>y</p>", .context = "template" },
+    .{ .data = "<div>x</div><!--c--><p>y</p>", .context = "select" },
+    .{ .data = "<div>x</div><!--c--><p>y</p>", .context = "svg desc" },
+    .{ .data = "<div>x</div><!--c--><p>y</p>", .context = "svg g" },
+    .{ .data = "<div>x</div><!--c--><p>y</p>", .context = "textarea" },
+};
+
+fn atBoundaries() !void {
+    const browser = try dom_dump.openPage();
+    defer dom_dump.closePage(browser);
+    const document = browser.current_context.?.document_instance orelse return error.NoDocument;
+    for (boundaries) |case| _ = try hold(document, case);
+}
+
+test "parse2: a content run ends and starts where the tree builder's state allows it" {
+    try onFreshThread(atBoundaries);
+}
+
+/// Mostly well-nested simple markup, broken at random by what a run does not take.
+fn randomMarkup(random: std.Random, allocator: Allocator, out: *std.ArrayList(u8)) !void {
+    const flow = [_][]const u8{ "div", "section", "ul", "ol", "dl", "table", "p", "h2", "blockquote" };
+    const phrasing = [_][]const u8{ "span", "a", "b", "i", "em", "code", "small", "strong", "u" };
+    const texts = [_][]const u8{ "x", "some words", " ", "\n  ", "&amp;", "&mdash; y", "\u{e9}\u{4e2d}", "a &lt; b" };
+    const attributes = [_][]const u8{ "", "", "", " class=\"a b\"", " id=q", " title='t &amp; u'", " data-n=\"1\" hidden", "\n class=\"c\"" };
+    const breaks = [_][]const u8{
+        "<img src=x>", "<!--c-->",  "</p>",       "</div>",                "<input>", "<svg><g/></svg>",        "&copy z",            "\r\n",     "\x00",       "<tr>",     "<td>",      "<li>",
+        "</b>",        "</a>",      "<select>",   "</select>",             "<form>",  "</form>",                "<template>",         "</table>", "<frameset>", "<button>", "</button>", "<nobr>",
+        "<option>",    "<caption>", "</caption>", "<div class=a class=b>", "<br/>",   "<hr>",                   "<script>s</script>", "</br>",    "<h1>",       "</tr>",    "<my-el>",   "<b is=x-y>",
+        "<object>",    "</object>", "<ruby><rt>", "<math><mi>",            "</math>", "<textarea>t</textarea>", "<DIV Title=X>",      "<",        "</",         "&",        "<p",        "<colgroup>",
+    };
+    var open: [24][]const u8 = undefined;
+    var depth: usize = 0;
+    for (0..random.intRangeAtMost(usize, 2, 40)) |_| {
+        switch (random.intRangeLessThan(u8, 0, 20)) {
+            0...7 => if (depth < open.len) {
+                const parent = if (depth > 0) open[depth - 1] else "body";
+                const eql = std.mem.eql;
+                const tag = if (eql(u8, parent, "ul") or eql(u8, parent, "ol"))
+                    "li"
+                else if (eql(u8, parent, "dl"))
+                    (if (random.boolean()) "dt" else "dd")
+                else if (eql(u8, parent, "table"))
+                    (if (random.boolean()) "tr" else "tbody")
+                else if (eql(u8, parent, "tbody"))
+                    "tr"
+                else if (eql(u8, parent, "tr"))
+                    (if (random.boolean()) "td" else "th")
+                else if (random.boolean())
+                    flow[random.intRangeLessThan(usize, 0, flow.len)]
+                else
+                    phrasing[random.intRangeLessThan(usize, 0, phrasing.len)];
+                try out.print(allocator, "<{s}{s}>", .{ tag, attributes[random.intRangeLessThan(usize, 0, attributes.len)] });
+                open[depth] = tag;
+                depth += 1;
+            },
+            8...12 => if (depth > 0) {
+                depth -= 1;
+                try out.print(allocator, "</{s}>", .{open[depth]});
+            },
+            13...17 => try out.appendSlice(allocator, texts[random.intRangeLessThan(usize, 0, texts.len)]),
+            else => try out.appendSlice(allocator, breaks[random.intRangeLessThan(usize, 0, breaks.len)]),
+        }
+    }
+    while (depth > 0 and random.intRangeLessThan(u8, 0, 8) != 0) {
+        depth -= 1;
+        try out.print(allocator, "</{s}>", .{open[depth]});
+    }
+}
+
+const contexts = [_]?[]const u8{ null, null, null, "div", "body", "ul", "table", "tr", "td", "template", "p", "select", "svg desc" };
+
+fn randomInputs() !void {
+    const browser = try dom_dump.openPage();
+    defer dom_dump.closePage(browser);
+    const document = browser.current_context.?.document_instance orelse return error.NoDocument;
+    var prng = std.Random.DefaultPrng.init(0x5eed_c0de);
+    const random = prng.random();
+    var input: std.ArrayList(u8) = .empty;
+    defer input.deinit(testing.allocator);
+    var total: Counts = .{};
+    var differing: usize = 0;
+    const inputs = 4000;
+    for (0..inputs) |_| {
+        input.clearRetainingCapacity();
+        if (random.boolean()) try input.appendSlice(testing.allocator, "<!doctype html>");
+        try randomMarkup(random, testing.allocator, &input);
+        const counts = hold(document, .{ .data = input.items, .context = contexts[random.intRangeLessThan(usize, 0, contexts.len)] }) catch |err| switch (err) {
+            error.DomDiffers => {
+                differing += 1;
+                if (differing == 4) return err;
+                continue;
+            },
+            else => return err,
+        };
+        total.runs += counts.runs;
+        total.nodes += counts.nodes;
+    }
+    try testing.expectEqual(@as(usize, 0), differing);
+    // The fuzzer reaches the runs: a few of them in most inputs, with nodes in them.
+    try testing.expect(total.runs > inputs);
+    try testing.expect(total.nodes > 4 * inputs);
+}
+
+test "parse2: content runs build the token-by-token DOM for 4,000 random inputs and contexts" {
+    try onFreshThread(randomInputs);
+}

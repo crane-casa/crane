@@ -793,6 +793,14 @@ pub const TreeNode = struct {
     }
 };
 
+/// What a parse took in content runs (`TreeBuilder.run_counts`).
+pub const ContentRunCounts = struct {
+    /// Runs that took at least one token.
+    runs: usize = 0,
+    /// Elements and text in them.
+    nodes: usize = 0,
+};
+
 /// HTML Tree Builder.
 ///
 /// Implements the tree construction stage of the HTML parsing algorithm.
@@ -997,6 +1005,13 @@ pub const TreeBuilder = struct {
     /// doctype: what its stack, its pointers, its insertion locations and content patching's
     /// markers read). Null: every node is a tree node.
     dom_adapter_records: ?Records = null,
+
+    /// Content runs (lane parse2 round 3): false sends every token through the tree builder -
+    /// the reference tests/html/parse2_content_runs_test.zig holds the runs to.
+    content_runs: bool = true,
+    /// What this parse took in content runs, under test (lesson testing-a-fast-reject-that-
+    /// only-skips-work-needs-a-test-that-it-engaged.md); not counted outside a test build.
+    run_counts: ContentRunCounts = .{},
 
     /// HTML parser "parser sanitizer configuration" (initially null).
     parser_sanitizer: ?ParserSanitizer = null,
