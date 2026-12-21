@@ -263,7 +263,11 @@ fn Entry(comptime F: type) type {
 }
 
 const max_generic = 16;
-const Mask = std.meta.Int(.unsigned, max_generic);
+/// A bit per step of a phase list.
+const Mask = u16;
+comptime {
+    if (@bitSizeOf(Mask) != max_generic) @compileError("node_steps: a phase list's Mask has a bit per step");
+}
 
 /// One phase's generic steps, in registration order, and its TABLE: for each value of a node's
 /// `Facts`, the steps whose filter those facts pass, as a bit per step. The dispatch reads the

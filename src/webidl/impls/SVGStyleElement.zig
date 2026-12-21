@@ -46,6 +46,10 @@ pub const ImplError = error{
 pub const InternalState = struct {
     block: style_block.StyleBlock = .{},
 
+    /// Kept by value in the element's own State (runtime.OwnState), as the
+    /// style block it holds was.
+    pub const embedded_in_state = true;
+
     /// Its insertion, removing and children changed steps, this kind's own
     /// (dom.node_steps; lane ins653, [ruling ins653-8]): the block is shared
     /// with the HTML style element, so the steps are declared here, on the
