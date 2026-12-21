@@ -823,6 +823,7 @@ pub const protocol = struct {
     pub const rsaEncrypt = crypto.rsaEncrypt;
     pub const rsaDecrypt = crypto.rsaDecrypt;
     pub const layoutBox = layout_ops.layoutBox;
+    pub const boxSize = layout_ops.boxSize;
     pub const clientRects = layout_ops.clientRects;
     pub const scrollPosition = layout_ops.scrollPosition;
     pub const setScrollPosition = layout_ops.setScrollPosition;
@@ -1103,6 +1104,16 @@ pub const protocol = struct {
     /// kept clean must catch (Layout.stale_clean_reads; GitHub #585).
     pub fn setCssEnvironmentVariableUntold(browser: *platform.BrowserPlatform, tab: platform.TabId, variable: platform.CssEnvironmentVariable, x: u32, y: u32, value: ?f64) error{OutOfMemory}!void {
         try State.of(browser).extra.environment.set(browser, tab, variable, x, y, value);
+    }
+
+    /// Test control: the reads that built a box's whole metrics (layoutBox)
+    /// and those that read its sizes alone (boxSize; GitHub #585).
+    pub fn layoutMetricsReads(browser: *platform.BrowserPlatform) u64 {
+        return State.of(browser).extra.layout.metrics_reads;
+    }
+
+    pub fn layoutSizeReads(browser: *platform.BrowserPlatform) u64 {
+        return State.of(browser).extra.layout.size_reads;
     }
 
     /// Test control: the geometry reads this Browser's layout answered from

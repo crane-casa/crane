@@ -1721,6 +1721,15 @@ pub const Rect = extern struct {
     height: f64 = 0,
 };
 
+/// What a size read of a box answers (`boxSize`; GitHub #585): its border
+/// box's size, which offsetWidth and offsetHeight read, and its client box
+/// (`BoxMetrics.client`), which clientTop, clientLeft, clientWidth and
+/// clientHeight read - no position, no offsetParent, no scroll extent.
+pub const BoxSize = extern struct {
+    offset: Size,
+    client: Rect,
+};
+
 /// A box's CSSOM View metrics (offset*, client*, scroll*).
 pub const BoxMetrics = extern struct {
     offset: Rect,
@@ -2192,6 +2201,17 @@ pub const InvalidationReason = enum(u8) {
 pub inline fn layoutBox(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) ?BoxMetrics {
     comptime gate(.layout, "layoutBox");
     return impl.layoutBox(browser, document, node);
+}
+
+/// The node's box's sizes (GitHub #585): `layoutBox`'s offset width and
+/// height and its client rect, the same answer, without what a size read
+/// needs no part of - the box's position, its offsetParent, its scrollable
+/// overflow. Blink's HTMLElement::offsetWidthForBinding reads only
+/// LayoutBoxModelObject::OffsetWidth, WebKit's Element::offsetWidth only
+/// its renderer's offsetWidth(). Null: no layout box.
+pub inline fn boxSize(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) ?BoxSize {
+    comptime gate(.layout, "boxSize");
+    return impl.boxSize(browser, document, node);
 }
 
 /// getClientRects (CSSOM View 6): the border box of each of the node's box

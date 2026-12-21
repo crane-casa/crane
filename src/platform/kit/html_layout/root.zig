@@ -201,6 +201,11 @@ pub const Layout = struct {
     /// (`.assert`, Debug's default) or counts and lays out as the revision
     /// says (`.count`, a test that makes it fire).
     stale_clean_reads: u64 = 0,
+    /// The reads that built a box's whole metrics (`layoutBox`) and those
+    /// that read its sizes alone (`boxSize`; GitHub #585): what a test reads
+    /// to see that a size read builds no metrics.
+    metrics_reads: u64 = 0,
+    size_reads: u64 = 0,
     check_clean: CleanCheck = if (builtin.mode == .debug) .assert else .off,
 
     pub const CleanCheck = enum { off, count, assert };
@@ -505,7 +510,15 @@ pub const Layout = struct {
 
     pub fn layoutBox(self: *Layout, document: LayoutNode, node: LayoutNode) ?platform.BoxMetrics {
         const doc, const index = self.boxOf(document, node) orelse return null;
+        self.metrics_reads += 1;
         return fragments.metrics(&doc.tree, readFrame(doc), index);
+    }
+
+    /// Protocol 6.9 boxSize: the sizes of `layoutBox`'s answer.
+    pub fn boxSize(self: *Layout, document: LayoutNode, node: LayoutNode) ?platform.BoxSize {
+        const full = self.layoutBox(document, node) orelse return null;
+        self.size_reads += 1;
+        return .{ .offset = .{ .width = full.offset.width, .height = full.offset.height }, .client = full.client };
     }
 
     pub fn clientRects(self: *Layout, document: LayoutNode, node: LayoutNode, allocator: Allocator) platform.Error![]platform.Rect {
@@ -616,6 +629,10 @@ pub fn Operations(comptime layoutOf: fn (*BrowserPlatform) *Layout) type {
     return struct {
         pub fn layoutBox(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) ?platform.BoxMetrics {
             return layoutOf(browser).layoutBox(document, node);
+        }
+
+        pub fn boxSize(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) ?platform.BoxSize {
+            return layoutOf(browser).boxSize(document, node);
         }
 
         pub fn clientRects(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, allocator: Allocator) platform.Error![]platform.Rect {
