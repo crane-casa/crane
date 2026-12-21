@@ -2011,11 +2011,12 @@ fn invoke(path: *dom_module.event_dispatch.DispatchPath, item: *const dom_module
     // So the visit ends here, after steps 1-6 and the local step, which the
     // event keeps and runs. The list is read at the visit, as step 8 reads
     // it: a listener an earlier item's callback added here runs. The
-    // browsers return the same way, per node at its visit: Blink's and
-    // WebKit's Node::HandleLocalEvents / handleLocalEvents for a node with no
-    // event target data (core/dom/node.cc, Source/WebCore/dom/Node.cpp),
-    // Gecko's EventTargetChainItem::HandleEvent for a target with no
-    // listener manager (dom/events/EventDispatcher.cpp).
+    // browsers return the same way, per target at its visit: Blink's
+    // Node::HandleLocalEvents (core/dom/node.cc) and WebKit's
+    // EventContext::handleLocalEvents (Source/WebCore/dom/EventContext.cpp)
+    // for a node with no event target data, Gecko's
+    // EventTargetChainItem::HandleEvent for a target with no listener
+    // manager (dom/events/EventDispatcher.cpp).
     const listeners = listenersOf(item.invocation_target) orelse {
         dom_module.event_listener_list.DispatchCounts.count(item.invocation_target, .listless_visits);
         return;
