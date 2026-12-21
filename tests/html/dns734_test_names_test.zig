@@ -63,27 +63,32 @@ test "dns734: a page at a .test address asks the platform for its host, never th
     if (failure) |err| return err;
 }
 
-/// `name` looked up with AI_NUMERICHOST: whoever answers, no server is asked.
-fn numericLookup(name: [*:0]const u8) std.c.EAI {
+/// `name` looked up; `numeric` (AI_NUMERICHOST) asks no server, whoever
+/// answers.
+fn lookUp(name: [*:0]const u8, numeric: bool) std.c.EAI {
     var hints = std.mem.zeroes(std.c.addrinfo);
-    hints.flags.NUMERICHOST = true;
+    hints.flags.NUMERICHOST = numeric;
     var result: ?*std.c.addrinfo = null;
     const answer = std.c.getaddrinfo(name, null, &hints, &result);
     if (result) |list| std.c.freeaddrinfo(list);
     return answer;
 }
 
+const found: std.c.EAI = @fromBackingInt(@intCast(0));
+
 test "dns734: the names answered are test and those under it, in any case, with or without the final dot" {
     if (comptime !is_testing) return error.SkipZigTest;
     const start = platform.adapter.testNameLookups();
     for ([_][*:0]const u8{ "test", "test.", "a.test", "a.b.TEST", "a.Test." }) |name| {
-        try testing.expectEqual(std.c.EAI.NONAME, numericLookup(name));
+        try testing.expectEqual(std.c.EAI.NONAME, lookUp(name, false));
     }
     const named = platform.adapter.testNameLookups();
     try testing.expectEqual(start.asked + 5, named.asked);
     try testing.expectEqual(start.sent_to_system, named.sent_to_system);
     // Every other name is the system's to answer.
-    for ([_][*:0]const u8{ "attest", "test.localhost", "a-test", "." }) |name| _ = numericLookup(name);
-    try testing.expect(numericLookup("127.0.0.1") == @as(std.c.EAI, @fromBackingInt(@intCast(0))));
+    for ([_][*:0]const u8{ "attest", "test.localhost", "a-test", "." }) |name| _ = lookUp(name, true);
+    // It does answer: an address, and the machine's own name for itself.
+    try testing.expectEqual(found, lookUp("127.0.0.1", true));
+    try testing.expectEqual(found, lookUp("localhost", false));
     try testing.expectEqual(named, platform.adapter.testNameLookups());
 }

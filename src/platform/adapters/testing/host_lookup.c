@@ -13,8 +13,11 @@
  * comes before the C library's. Chromium's tests replace theirs the same way
  * for every lookup (net/dns/host_resolver_proc.h, HostResolverProc).
  *
- * Weak: a test executable with a resolver of its own (tests/fetch/
- * dns1_resolver_test.zig) keeps it. */
+ * Weak, so NOT in every test executable: tests/fetch has a resolver of its own
+ * (tests/fetch/dns1_resolver_test.zig exports getaddrinfo), and there this one
+ * is not used - that executable's other names under .test still go to the
+ * machine's resolver, and `testNameLookups` counts nothing. Everywhere else
+ * tests/html/dns734_test_names_test.zig's counts show which one the link took. */
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <netdb.h>
