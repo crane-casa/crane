@@ -438,7 +438,7 @@ test "an inserted element with no content attribute calls no generic insertion s
 
     // With an attribute: autofocus, the style resources and the internal resource links.
     const named = try page.element("div");
-    try interfaces.Element.call_setAttribute(named, str("id"), str("a"));
+    try interfaces.Element.call_setAttribute(named, str("id"), .{ .domstring = str("a") });
     try testing.expectEqual(@as(usize, 3), node_steps.genericSteps(.insertion, base(named).?, true, true));
     // Detached, none of them can act.
     try testing.expectEqual(@as(usize, 0), node_steps.genericSteps(.insertion, base(named).?, false, true));
@@ -446,7 +446,7 @@ test "an inserted element with no content attribute calls no generic insertion s
     // A nonce lives in the element's rare data: hidden at insertion for an SVG or MathML element,
     // whose step waits for that.
     const guarded = try page.element("div");
-    try interfaces.Element.call_setAttribute(guarded, str("nonce"), str("abc"));
+    try interfaces.Element.call_setAttribute(guarded, str("nonce"), .{ .domstring = str("abc") });
     try testing.expect(base(guarded).?.rare.block != null);
     try testing.expectEqual(@as(usize, 4), node_steps.genericSteps(.insertion, base(guarded).?, true, true));
 }
@@ -467,13 +467,13 @@ test "a step for elements with a content attribute runs for no other node" {
     try testing.expectEqual(@as(usize, 0), Count.connected_insertion);
 
     const span = try page.element("span");
-    try interfaces.Element.call_setAttribute(span, str("title"), str("x"));
+    try interfaces.Element.call_setAttribute(span, str("title"), .{ .domstring = str("x") });
     _ = try interfaces.Node.call_appendChild(div, span);
     try testing.expectEqual(@as(usize, 1), Count.connected_insertion);
 
     // Its last attribute gone, an element may still be asked (its list may stay): never missed.
     _ = try interfaces.Node.call_removeChild(div, span);
-    try interfaces.Element.call_setAttribute(span, str("lang"), str("en"));
+    try interfaces.Element.call_setAttribute(span, str("lang"), .{ .domstring = str("en") });
     _ = try interfaces.Node.call_appendChild(div, span);
     try testing.expectEqual(@as(usize, 2), Count.connected_insertion);
 }
