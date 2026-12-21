@@ -455,6 +455,11 @@ pub const StyleEngine = struct {
         /// the read proof answered - void in every other build. A test reads
         /// it (tests/html/sel667_proven_read_test.zig).
         proven_reads: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
+        /// Debug builds (lane sel667, GitHub #667, [ruling sel667-25]): the
+        /// reads that put their lineage's list on the heap, a reader's kept
+        /// list not counted - void in every other build. A test reads it
+        /// (tests/html/sel667_lone_read_lineage_test.zig).
+        heap_lineages: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
         /// Debug builds (GitHub #436): the freshness checks of the active
         /// sheets that compared each sheet's contents version
         /// (`contentsFresh`), while this Rare exists. A test reads it
@@ -3280,6 +3285,9 @@ fn readStyle(element: *runtime.Instance, pseudo: ?[]const u8, given_walk: ?*ance
         };
         var slotted = false;
         const parent = flatParent(current, &slotted);
+        if (builtin.mode == .debug) if (lender == null and lineage.items.len == 0) if (engine.rare) |rare| {
+            rare.heap_lineages += 1;
+        };
         try lineage.append(engine.allocator, .{ .node = current, .slotted = slotted });
         switch (parent) {
             .root => break,
@@ -3966,6 +3974,10 @@ fn appearanceSupport(element: *runtime.Instance, pseudo: ?[]const u8) css.cascad
     const p = pseudo orelse return .select;
     return if (kind == .drop_down and std.mem.eql(u8, p, "picker")) .picker else .none;
 }
+
+/// The entries of a read's lineage kept on the stack (`appendLineage`):
+/// deeper than most pages' elements are.
+pub const inline_lineage = 32;
 
 const LineageEntry = struct {
     node: *NodeBase,
