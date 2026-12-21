@@ -2571,8 +2571,9 @@ pub const TreeBuilder = struct {
         while (current) |node| {
             if (node == markers.end) break;
             current = node.next_sibling;
-            node.remove();
-            self.keepDetached(node);
+            // Removed from the tree and from the DOM a construction site builds from it
+            // (html.parser_construction: lane parse2).
+            self.removeFromTree(node);
         }
         return true;
     }
@@ -2781,15 +2782,9 @@ pub const TreeBuilder = struct {
         if (self.dom_adapter_finish_content_patching) |finish| {
             finish(patch, self.dom_adapter_context);
         } else {
-            // Steps 4.4-4.5.
-            if (patch.start_node) |start| if (start.parent != null) {
-                start.remove();
-                self.keepDetached(start);
-            };
-            if (patch.end_node) |end| if (end.parent != null) {
-                end.remove();
-                self.keepDetached(end);
-            };
+            // Steps 4.4-4.5, in the tree and in the DOM a construction site builds from it.
+            if (patch.start_node) |start| if (start.parent != null) self.removeFromTree(start);
+            if (patch.end_node) |end| if (end.parent != null) self.removeFromTree(end);
         }
         template.content_patch = null;
         template.allocator.destroy(patch);
