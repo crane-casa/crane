@@ -2999,6 +2999,8 @@ pub fn parseUnstable(arena: Allocator, text: []const u8, first_line: usize) !Uns
 /// tools/wpt_progress.py's, a warning there and not a block; not repeated.)
 pub const TimingBound = struct {
     /// Path body (testPathBody) -> the generation of its timing-bound entry.
+    /// An entry, here and in `bugs`, names the worklist's file and a finding
+    /// the page wpt serves it as: look one up by `findingPath` (GitHub #768).
     files: std.StringHashMapUnmanaged(u32) = .empty,
     /// "<path body>\t<subtest>" -> its build-differences line.
     subtests: std.StringHashMapUnmanaged(SubtestFlip) = .empty,
@@ -3018,7 +3020,7 @@ pub const TimingBound = struct {
     /// Why a listed subtest of `path` that failed on one side only is known,
     /// or null. The caller shows it was the file's only finding.
     pub fn explainBug(tb: *const TimingBound, arena: Allocator, path: []const u8, subtest: []const u8) !?[]const u8 {
-        const b = tb.bugs.get(testPathBody(path)) orelse return null;
+        const b = tb.bugs.get(try findingPath(arena, path)) orelse return null;
         for (b.subtests) |name| {
             const cut = subtest.len == 160 and mem.startsWith(u8, name, subtest);
             if (cut or mem.eql(u8, name, subtest)) return try std.fmt.allocPrint(arena, "known test bug (disposition {d}, {s}, {s}; its corrected copy: {s})", .{ b.generation, b.issue, b.upstream, b.control });
@@ -3028,8 +3030,8 @@ pub const TimingBound = struct {
 
     pub const SubtestFlip = struct { line_no: usize, label: []const u8 };
 
-    pub fn fileGeneration(tb: *const TimingBound, path: []const u8) ?u32 {
-        return tb.files.get(testPathBody(path));
+    pub fn fileGeneration(tb: *const TimingBound, arena: Allocator, path: []const u8) !?u32 {
+        return tb.files.get(try findingPath(arena, path));
     }
 
     pub fn subtestLine(tb: *const TimingBound, path: []const u8, name: []const u8) ?SubtestFlip {
@@ -3041,7 +3043,7 @@ pub const TimingBound = struct {
     /// Why a finding of `path` (and `subtest`, null for a file-level one) is
     /// known, or null when it is not.
     pub fn explain(tb: *const TimingBound, arena: Allocator, path: []const u8, subtest: ?[]const u8) !?[]const u8 {
-        if (tb.fileGeneration(path)) |gen| return try std.fmt.allocPrint(arena, "known timing-bound (disposition {d})", .{gen});
+        if (try tb.fileGeneration(arena, path)) |gen| return try std.fmt.allocPrint(arena, "known timing-bound (disposition {d})", .{gen});
         const name = subtest orelse return null;
         const flip = tb.subtestLine(path, name) orelse return null;
         return try std.fmt.allocPrint(arena, "known PASS|FAIL on both builds (tools/wpt_build_differences.txt:{d}, {s})", .{ flip.line_no, flip.label });
@@ -10336,10 +10338,10 @@ test "known timing-bound: a file whose latest disposition is timing-bound, a sub
     const ar = arena.allocator();
     const tb = try parseTimingBound(ar, dispositions_text, differences_text);
     const nav = "/service-workers/service-worker/navigation-timing-extended.https.html";
-    try testing.expectEqual(@as(?u32, 237), tb.fileGeneration("service-workers/service-worker/navigation-timing-extended.https.html"));
-    try testing.expectEqual(@as(?u32, 237), tb.fileGeneration(nav));
+    try testing.expectEqual(@as(?u32, 237), try tb.fileGeneration(ar, "service-workers/service-worker/navigation-timing-extended.https.html"));
+    try testing.expectEqual(@as(?u32, 237), try tb.fileGeneration(ar, nav));
     // A later flake entry ends the file's timing-bound disposition.
-    try testing.expect(tb.fileGeneration("css/flaky.html") == null);
+    try testing.expect((try tb.fileGeneration(ar, "css/flaky.html")) == null);
     try testing.expect(tb.subtestLine(nav, "Service worker controlled navigation timing") != null);
     try testing.expect(tb.subtestLine("/dom/x.html", "sub") == null);
     // PASS|FAIL on one build only is not a known flip on both.
@@ -10374,10 +10376,10 @@ test "known timing-bound: an entry resolved by a fix explains nothing any more (
         \\
     ;
     const tb = try parseTimingBound(ar, text, "");
-    try testing.expect(tb.fileGeneration("navigation-timing/nav2-test-redirect-server.html") == null);
+    try testing.expect((try tb.fileGeneration(ar, "navigation-timing/nav2-test-redirect-server.html")) == null);
     try testing.expect((try tb.explain(ar, "/navigation-timing/nav2-test-redirect-server.html", null)) == null);
     // An unresolved one beside it still is.
-    try testing.expectEqual(@as(?u32, 237), tb.fileGeneration("service-workers/service-worker/navigation-timing-extended.https.html"));
+    try testing.expectEqual(@as(?u32, 237), try tb.fileGeneration(ar, "service-workers/service-worker/navigation-timing-extended.https.html"));
 }
 
 test "the check: a loss and an unstable verify entry of a known timing-bound subtest need no ruling; the policy is read at the merge base" {
