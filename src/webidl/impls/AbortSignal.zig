@@ -73,6 +73,10 @@ pub const InternalState = struct {
     dependent: bool = false,
     source_signals: std.ArrayListUnmanaged(SignalRef) = .empty,
     dependent_signals: std.ArrayListUnmanaged(SignalRef) = .empty,
+    /// A hold of the signal's own wrapper, for its source signals to trace,
+    /// while it is a dependent one that has something to do when it is aborted
+    /// (`keepBySources`).
+    kept: ?engine.TracedValueHold = null,
 
     /// AbortSignal.timeout()'s pending timer, cancelled if the signal goes
     /// first.
@@ -88,7 +92,19 @@ pub const InternalState = struct {
         self.source_signals.deinit(allocator);
         self.dependent_signals.deinit(allocator);
         if (self.timeout) |task| task.cancel();
+        if (self.kept) |hold| hold.release();
         allocator.destroy(self);
+    }
+
+    /// VTable.trace_held_nodes (runtime.lifetime.heldNodesOf): the dependent
+    /// signals that this one, aborted, would run abort steps of
+    /// (`keepBySources`). In the collection's atomic pause: read-only.
+    pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
+        const internal = getInternal(instance) orelse return;
+        for (internal.dependent_signals.items) |ref| {
+            const dependent = getInternal(ref.get() orelse continue) orelse continue;
+            if (dependent.kept) |hold| hold.trace(tracer);
+        }
     }
 };
 
@@ -120,6 +136,8 @@ pub const AbortAlgorithm = abort_algorithms.Algorithm;
 /// The hook other specifications reach these through (no IDL member adds an
 /// abort algorithm, so they cannot go through the interface).
 const abort_algorithms = @import("dom").abort_algorithms;
+const event_listener_changes = @import("dom").event_listener_changes;
+const event_listener_types = @import("dom").event_listener_types;
 const window_documents = @import("dom").window_documents;
 
 fn getInternal(instance: *runtime.Instance) ?*InternalState {
@@ -136,6 +154,7 @@ fn addAlgorithm(instance: *runtime.Instance, algorithm: AbortAlgorithm) anyerror
     if (internal.aborted) return;
     // Step 2: Append algorithm to signal's abort algorithms.
     try internal.abort_algorithms.append(internal.allocator, algorithm);
+    keepBySources(instance, internal);
 }
 
 /// DOM § 3.3 "remove an algorithm from an AbortSignal". While the abort steps
@@ -149,6 +168,7 @@ fn removeAlgorithm(instance: *runtime.Instance, ctx: *anyopaque) void {
             _ = internal.abort_algorithms.orderedRemove(i);
         } else i += 1;
     }
+    keepBySources(instance, internal);
 }
 
 /// DOM § 3.3 "remove an algorithm from an AbortSignal", for an owner that
@@ -165,9 +185,44 @@ fn removeListedAlgorithm(instance: *runtime.Instance, ctx: *anyopaque) bool {
         i -= 1;
         if (internal.abort_algorithms.items[i].ctx != ctx) continue;
         _ = internal.abort_algorithms.orderedRemove(i);
+        keepBySources(instance, internal);
         return true;
     }
     return false;
+}
+
+/// DOM 3.2.1 "Garbage collection": "A non-aborted dependent AbortSignal object
+/// must not be garbage collected while its source signals is non-empty and it
+/// has registered event listeners for its abort event or its abort algorithms
+/// is non-empty." After any of these changed for `signal`.
+///
+/// What would abort it keeps it: each of its source signals traces the hold it
+/// has of its own wrapper meanwhile (`InternalState.traceHeldNodes`). No root:
+/// with sources nobody can reach, which nobody can abort, it goes too. Gecko's
+/// source signals keep their dependent ones, always (dom/abort/AbortSignal.cpp
+/// mDependentSignals); WebKit finds such a signal reachable while it has a
+/// source signal (bindings/js/JSAbortSignalCustom.cpp
+/// isReachableFromOpaqueRoots); Blink lists it with its execution context until
+/// no source of it is left (core/dom/abort_signal_registry.h).
+fn keepBySources(signal: *runtime.Instance, internal: *InternalState) void {
+    if (!internal.dependent) return;
+    const wanted = !internal.aborted and internal.source_signals.items.len > 0 and
+        (internal.abort_algorithms.items.len > 0 or event_listener_types.hasListenersOfType(signal, "abort"));
+    if (wanted == (internal.kept != null)) return;
+    if (internal.kept) |hold| {
+        internal.kept = null;
+        hold.release();
+    } else {
+        // Out of memory, it is as collectable as with nothing to do; the next
+        // change tries again.
+        internal.kept = engine.keepValueTraced(signal.ctx, .{ .instance = signal }) catch null;
+    }
+}
+
+/// dom.event_listener_changes: the event listener list of `target`, a dependent
+/// signal with a source (`createDependentAbortSignal`), changed.
+fn listenersChanged(target: *runtime.Instance) void {
+    keepBySources(target, getInternal(target) orelse return);
 }
 
 /// The hooks this type owns (src/dom), installed once, at process start,
@@ -175,6 +230,7 @@ fn removeListedAlgorithm(instance: *runtime.Instance, ctx: *anyopaque) bool {
 pub fn installHooks() void {
     // Nobody can hold a signal to add an algorithm to before one exists.
     abort_algorithms.install(.{ .add = addAlgorithm, .remove = removeAlgorithm, .remove_listed = removeListedAlgorithm, .create_dependent = createDependentAbortSignal, .signal_abort = signalAbortHook });
+    event_listener_changes.installStep(&listenersChanged);
 }
 
 /// AbortSignal's own construction steps: the generated chain runs
@@ -550,6 +606,7 @@ fn signalAbortWith(signal: *runtime.Instance, reason: runtime.JSValue) void {
 /// reason the engine cannot hold leaves the signal aborted with undefined.
 fn setReason(signal: *runtime.Instance, internal: *InternalState, reason: runtime.JSValue) void {
     internal.aborted = true;
+    keepBySources(signal, internal);
     keepReason(signal, internal, reason);
 }
 
@@ -592,6 +649,7 @@ fn runAbortSteps(signal: *runtime.Instance) void {
 pub fn createDependentAbortSignal(ctx: runtime.Context, signals: []const *runtime.Instance) !*runtime.Instance {
     // Step 1: Let resultSignal be a new object implementing signalInterface.
     const result = try newSignal(ctx);
+    errdefer runtime.gc.releaseOwned(result);
     const result_internal = getInternal(result).?;
     const allocator = result_internal.allocator;
 
@@ -630,6 +688,8 @@ pub fn createDependentAbortSignal(ctx: runtime.Context, signals: []const *runtim
             }
         }
     }
+    // (What keeps it asks what listens to it: `keepBySources`.)
+    if (result_internal.source_signals.items.len > 0) try event_listener_changes.watch(result);
     // Step 5: Return resultSignal.
     return result;
 }
@@ -641,5 +701,24 @@ fn link(allocator: std.mem.Allocator, result_internal: *InternalState, result: *
         if (ref.get() == source) return;
     }
     try result_internal.source_signals.append(allocator, SignalRef.of(source));
-    try source_internal.dependent_signals.append(source_internal.allocator, SignalRef.of(result));
+    try appendDependent(source_internal, SignalRef.of(result));
+}
+
+/// Append `dependent` to a source's dependent signals, a weak set: a controller
+/// the page keeps is followed by a signal for each request of its life. Before
+/// the list grows it lets go of those that have gone, and grows only when more
+/// than half of it stays.
+fn appendDependent(source: *InternalState, dependent: SignalRef) !void {
+    const list = &source.dependent_signals;
+    if (list.items.len == list.capacity) {
+        var live: usize = 0;
+        for (list.items) |ref| {
+            if (ref.get() == null) continue;
+            list.items[live] = ref;
+            live += 1;
+        }
+        list.shrinkRetainingCapacity(live);
+        try list.ensureTotalCapacity(source.allocator, @max(4, live * 2));
+    }
+    list.appendAssumeCapacity(dependent);
 }
