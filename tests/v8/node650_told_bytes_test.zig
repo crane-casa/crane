@@ -109,9 +109,9 @@ test "node650: V8 is told a record's map slot, each traced callback its state ke
     // map slot is at least a key and a value, a pointer each.
     const hold_cell = 16;
     const map_slot_floor = 16;
-    // What V8 keeps for one handle: a node of two words in a block of 256
-    // (4,176 bytes measured), and its address in the list of young handles.
-    const handle_node = 24;
+    // What V8 keeps for one traced reference: a node of two words, in a block
+    // of 256 (4,176 bytes measured).
+    const handle_node = 16;
     // What V8 keeps for one wrapper of a C++ object: its entry in the
     // CppHeapPointerTable (v8-internal.h kCppHeapPointerTableEntrySize).
     const table_entry = 8;

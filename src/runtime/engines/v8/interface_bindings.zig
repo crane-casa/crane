@@ -1525,19 +1525,17 @@ pub const traced_hold_cell_bytes: usize = 16;
 
 /// What V8 itself keeps for one traced reference - a record's to its wrapper,
 /// and each traced hold's to its value - in memory it counts in none of its
-/// own figures: a node of two words in a block of 256 taken from the C
-/// library (TracedHandles::RefillUsableNodeBlocks), and, while its object is
-/// young, the node's address in the list a young collection walks. Measured:
-/// V8 publishes neither size. With 100,000 kept MutationObservers, two
-/// references each, the C library held 781 blocks of 4,176 bytes more - 16.3
-/// bytes a reference - and one of 2^18 addresses for the 200,000 (node650,
-/// GitHub #650, 2026-12-21). NOT counted: the block's header and what a list
-/// that doubles leaves unused. An object that survives to the old generation
-/// leaves the list; the record keeps the 8 bytes, since what it is told is
-/// fixed when its wrapper is made. A record that holds its wrapper by a weak
+/// own figures: a TracedNode of two words (15.7.112.43
+/// src/handles/traced-handles.h:111) in a block of 256 taken from the C
+/// library (TracedNodeBlock::Create). With 100,000 kept MutationObservers,
+/// two references each, the C library held 781 blocks of 4,176 bytes more
+/// (node650, GitHub #650, 2026-12-21). NOT counted: the block's header, 80
+/// bytes for 256 nodes, and its free nodes. A young reference adds nothing:
+/// V8 lists the BLOCKS that hold young ones, through the blocks themselves
+/// (TracedHandles::young_blocks_). A record that holds its wrapper by a weak
 /// Global (an Event's) has a node of V8's global handles in this one's place,
 /// which was not measured: it is told the same.
-pub const traced_reference_bytes: usize = 16 + 8;
+pub const traced_reference_bytes: usize = 16;
 
 /// What V8 keeps for one wrapper of a C++ object: its entry in the isolate's
 /// CppHeapPointerTable (v8-internal.h `kCppHeapPointerTableEntrySize`; V8
@@ -1661,7 +1659,7 @@ pub fn stateBlockBytes(blocks: []const StateBlock, state: *const anyopaque) usiz
 /// What the traced holds of `state`'s internal states keep NOW outside them:
 /// `traced_hold_cell_bytes` and V8's own `traced_reference_bytes` for each
 /// hold that holds a value, in each of `blocks` that is there (node650,
-/// GitHub #650: a MutationObserver's callback was 40 bytes the figure never
+/// GitHub #650: a MutationObserver's callback was 32 bytes the figure never
 /// had).
 pub fn tracedHoldBytes(blocks: []const StateBlock, state: *const anyopaque) usize {
     var holds: usize = 0;
