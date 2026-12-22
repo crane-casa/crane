@@ -120,6 +120,7 @@ pub const InternalState = struct {
         .insertion = &insertionSteps,
         .removing = &removingSteps,
         .post_connection = &postConnectionSteps,
+        .attribute_changed = &optionAttributeChanged,
     };
 
     selectedness: bool = false,
@@ -138,8 +139,11 @@ pub fn installHooks() void {
     controls.install(.{ .is = &isOptionElement, .set_option_selectedness = &setSelectednessAlone });
     @import("dom").teardown_sweeps.install(.element_types, &cleanupAllRemainingInternal);
     dom.attribute_change_steps.install("option", &optionAttributeChanged);
-    dom.attribute_change_steps.install("select", &selectAttributeChanged);
-    dom.attribute_change_steps.install("optgroup", &optgroupAttributeChanged);
+    // A select's and an optgroup's change the selection model too: their
+    // impls declare the two functions that reach these.
+    controls.installSelectionAttributeSteps(.{ .select = &selectAttributeChanged, .optgroup = &optgroupAttributeChanged });
+    dom.attribute_change_steps.install("select", &controls.selectAttributeChanged);
+    dom.attribute_change_steps.install("optgroup", &controls.optgroupAttributeChanged);
     dom.finish_parsing_children.install("option", .{ .finished = &finishedParsingChildren });
     // A moved SUBTREE may hold options, whatever its root is: not the option's own kind's step.
     dom.node_steps.registerMoving(.{ .run = &movingSteps, .filter = .{ .elements = true, .subtree_root = true }, .phase = .before_kind });

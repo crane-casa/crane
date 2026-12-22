@@ -403,6 +403,14 @@ pub const VTable = struct {
     /// re-derived by a lookup table that can fall out of date.
     name: []const u8,
 
+    /// `interfaceKey(name)`, made at compile time by `buildVTable`: what an
+    /// engine's adapter keeps for each interface - the template its objects
+    /// are made from, what its wrapper cache must know - is found by it, with
+    /// no string hashed or compared (lane node650: two look-ups by name for
+    /// every wrapper made). 0 - the default, a hand-written vtable's - has no
+    /// key: its name is looked up.
+    interface_key: u32 = 0,
+
     /// This interface's state ancestry, innermost first. Empty until codegen emits
     /// it, which is why `stateAs` reports "unknown" rather than guessing.
     ancestors: []const Ancestor = &.{},

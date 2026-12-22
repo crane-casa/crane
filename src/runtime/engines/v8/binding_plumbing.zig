@@ -211,18 +211,11 @@ pub fn construct(info: *const v8.FunctionCallbackInfo, self: *const Constructor)
         }
     }
 
-    // ========================================
-    // CROSS-REALM CONSTRUCTOR SUPPORT (WebIDL §3.7.2)
-    // ========================================
-    // When NewTarget.prototype is not an object (e.g., primitive like 7),
-    // we must fall back to the interface prototype object from the
-    // appropriate realm (GetFunctionRealm(NewTarget)).
-    //
-    // V8 already creates 'this' with the correct prototype when NewTarget.prototype
-    // is valid, but falls back to Object.prototype when it's invalid.
-    // We need to detect this and fix it.
-    // Note: Use current_context here since NewTarget comes from the caller's realm
-    interface.handleNewTargetPrototypeFallback(info, this_obj, isolate, current_context, self.interface_name);
+    // WebIDL 3.8 "internally create a new object implementing the interface"
+    // steps 3.2-3.3: the receiver has NewTarget's `prototype`, or - that being
+    // no object - gets the interface prototype object of
+    // GetFunctionRealm(NewTarget).
+    if (!interface.settleReceiverPrototype(info, this_obj, isolate, current_context, self.interface_name)) return;
 
     // Call the interface's constructor with arguments parsed at comptime
     // Note: Arguments are parsed from current_context (caller's values), but
@@ -395,27 +388,9 @@ fn constructHTMLElement(
     // 10-11. Let prototype be ? Get(NewTarget, "prototype"); if it is
     //        not an Object, the interface prototype object of
     //        GetFunctionRealm(NewTarget) whose interface is the active
-    //        function's. V8 made the receiver with NewTarget's
-    //        prototype, or - for a non-object - the active function's
-    //        own realm's. Only then can the realm be wrong, so only then
-    //        is NewTarget read again (its getter runs twice there, as on
-    //        every constructor's path); a prototype of NewTarget's own
-    //        is never re-read, so its getter's script ran once, before
-    //        the host's steps (the hook's single-call contract).
-    //    V8's fallback for a non-object is %Object.prototype% of
-    //    GetFunctionRealm(NewTarget) for an API constructor
-    //    (JSFunction::GetDerivedMap: OBJECT_FUNCTION_INDEX when the
-    //    constructor names no intrinsic), never an interface
-    //    prototype - so a receiver given that object needs the
-    //    fallback too (CE-S1: newtarget.html, newtarget-customized-
-    //    builtins.html). The fallback re-reads NewTarget.prototype
-    //    and changes nothing for a real object, so a NewTarget whose
-    //    prototype IS that %Object.prototype% stays as it is.
-    if (receiverHasActivePrototype(this_obj, active, current_context) or
-        receiverHasRealmObjectPrototype(this_obj, new_target, isolate))
-    {
-        interface.handleNewTargetPrototypeFallback(info, this_obj, isolate, current_context, self.interface_name);
-    }
+    //        function's. V8 read it, once, when it made the receiver -
+    //        before the host's steps (the hook's single-call contract).
+    if (!interface.settleReceiverPrototype(info, this_obj, isolate, current_context, self.interface_name)) return;
 
     // 2-8: the host's `resolve`, then - with NewTarget's prototype read
     // already (steps 10-11 above) and no author script between them - 9,
@@ -481,45 +456,6 @@ fn constructHTMLElement(
 fn activeInterfaceObject(self: *const Constructor, context: *v8.Context) ?*v8.Function {
     const template = template_registry.getTemplate(self.interface_name) orelse return null;
     return v8.v8_FunctionTemplate_GetFunction(template, context);
-}
-
-/// Whether V8 gave `receiver` the active function's own `prototype` -
-/// what it does when NewTarget's is not an object (and when it is that
-/// very object). The active function is an interface object, whose
-/// `prototype` is a non-writable, non-configurable data property: the
-/// read runs no script.
-fn receiverHasActivePrototype(receiver: *v8.Object, active_function: ?*v8.Function, context: *v8.Context) bool {
-    const function = active_function orelse return true;
-    const isolate = v8.v8_Isolate_GetCurrent() orelse return true;
-    const key = v8.v8_String_NewFromUtf8(isolate, "prototype", 9) orelse return true;
-    defer v8.v8_String_Dispose(key);
-    const active_prototype = v8.v8_Object_Get(@ptrCast(function), context, @ptrCast(key)) orelse return true;
-    defer v8.v8_Value_Dispose(active_prototype);
-    const prototype = v8.v8_Object_GetPrototypeV2(receiver) orelse return true;
-    defer v8.v8_Value_Dispose(prototype);
-    return v8.v8_Value_StrictEquals(prototype, active_prototype);
-}
-
-/// Whether V8 gave `receiver` %Object.prototype% of
-/// GetFunctionRealm(`new_target`) - what it does for an API
-/// constructor when NewTarget's `prototype` is not an object. A
-/// prototype whose own [[Prototype]] is not null cannot be it, and is
-/// answered without finding the realm.
-fn receiverHasRealmObjectPrototype(receiver: *v8.Object, new_target: *v8.Value, isolate: *v8.Isolate) bool {
-    const prototype = v8.v8_Object_GetPrototypeV2(receiver) orelse return false;
-    defer v8.v8_Value_Dispose(prototype);
-    if (!v8.v8_Value_IsObject(prototype)) return false;
-    const above = v8.v8_Object_GetPrototypeV2(@ptrCast(prototype)) orelse return false;
-    defer v8.v8_Value_Dispose(above);
-    if (!v8.v8_Value_IsNull(above)) return false;
-    const realm = interface.getFunctionRealm(new_target, isolate) orelse return false;
-    defer v8.v8_Context_Dispose(realm);
-    // An ordinary object made in that realm has its %Object.prototype%.
-    const probe = v8.v8_Object_NewInContext(realm) orelse return false;
-    defer v8.v8_Object_Dispose(probe);
-    const object_prototype = v8.v8_Object_GetPrototypeV2(probe) orelse return false;
-    defer v8.v8_Value_Dispose(object_prototype);
-    return v8.v8_Value_StrictEquals(prototype, object_prototype);
 }
 
 /// The wrapper cache of `element`'s relevant realm.

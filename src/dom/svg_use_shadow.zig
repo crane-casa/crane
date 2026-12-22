@@ -212,14 +212,6 @@ inline fn seen(node: *NodeBase) bool {
     return document.documentBits().use_trees_seen;
 }
 
-/// DOM "adopt" step 3 (dom.mutation): nodes moved from `old` to `new` may
-/// be <use> elements or referenced subtrees; `new` has seen use trees if
-/// `old` had.
-pub fn adopted(old: *NodeBase, new: *NodeBase) void {
-    if (old == new or old.node_type != NodeBase.DOCUMENT_NODE or new.node_type != NodeBase.DOCUMENT_NODE) return;
-    if (old.documentBits().use_trees_seen) new.documentBits().use_trees_seen = true;
-}
-
 /// The use-shadow state of `node`'s document, when it has a use element with
 /// a tree; null - at once, allocating nothing - otherwise.
 fn stateFor(node: *NodeBase) ?*DocumentState {

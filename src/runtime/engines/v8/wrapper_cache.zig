@@ -35,7 +35,7 @@
 //!   queue; the instance's teardown (`finalizeEntry`) runs at the agent's
 //!   safe point, never inside the collector.
 //! - **A wrapper V8 will not drop in a young collection** (an Event, a
-//!   legacy platform object's proxy, one the binding changed) is held by a
+//!   Location's proxy, one the binding changed) is held by a
 //!   weak `v8::Global` made in the record's own word, whose parameter is the
 //!   wrapper's anchor: its first pass hands the record to `dropped` as a
 //!   young collection's drop does (lane wrap2: no callback record, no map
@@ -129,7 +129,11 @@ pub const Cell = extern struct {
     /// one wrapped while it was being constructed, one made outside any
     /// callback. Its finalizer may run at a binding's return into a
     /// callback's script only when this is at or after that callback's
-    /// beginning (`freshStampOf`; finalizer_safe_point.zig).
+    /// beginning (`freshStampOf`; finalizer_safe_point.zig). While a traced
+    /// record's wrapper is held strongly (`WrapperCache.makeStrong`) this is
+    /// the place of its strong handle instead, and the stamp waits there
+    /// (v8_wrapper.cpp StrongWrappers): a wrapper that is held has not died,
+    /// so nothing asks for the stamp.
     fresh: u32 = 0,
 
     bits: Bits = .{},
@@ -399,7 +403,7 @@ fn letGo(entry: *Cell, link: Link) void {
     }
     const box: *v8.Object = @ptrCast(@alignCast(entry.wrapper orelse return));
     entry.wrapper = null;
-    // A legacy platform object's wrapper is a proxy; its target is the bound
+    // A Location's wrapper is a proxy; its target is the bound
     // object, and the sever looks through it as the unwrap does.
     if (link == .sever and !v8.v8_Global_IsEmpty(@ptrCast(box))) platform_anchor.sever(box);
     // Its weak arm ends with it (v8_Object_Dispose releases the arm; a
@@ -446,8 +450,8 @@ fn releaseWorldCount(entry: *Cell) void {
 ///   properties - V8 adds them after it makes the object from the initial map
 ///   (src/api/api-natives.cc:351-356), so `Event`, with its
 ///   [LegacyUnforgeable] isTrusted, and every interface that inherits from
-///   one with such a member - or its wrapper is a Proxy (a legacy platform
-///   object with named properties), which is no API object at all;
+///   one with such a member (Location's, whose wrapper is a Proxy and so no
+///   API object at all, are among them);
 /// - WHEN THE BINDING CHANGES IT: `WrapperCache.changed`, called by the
 ///   adapter's own writes on a wrapper (a traced child's or [SameObject]
 ///   value's private property, a prototype, a captured stack);
@@ -463,9 +467,9 @@ fn heldByWeakHandle(facts: WrapperFacts) bool {
 const WrapperFacts = @import("interface_bindings.zig").WrapperFacts;
 
 /// What the binding's tables say of `instance`'s interface, read ONCE per
-/// wrap (a lookup by name).
+/// wrap.
 fn wrapperFactsOf(instance: *const runtime.Instance) WrapperFacts {
-    return @import("interface_bindings.zig").wrapperFactsOf(instance.vtable.name);
+    return @import("interface_bindings.zig").wrapperFactsFor(instance.vtable);
 }
 
 /// True when the slab slot behind `entry.instance` no longer holds the

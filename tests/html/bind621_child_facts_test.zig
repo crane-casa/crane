@@ -1,9 +1,10 @@
-//! What a node knows of its children for its childNodes list (NodeBase.ChildFacts; lane bind621, GitHub #621).
+//! What a node knows of its children for its childNodes list (dom.child_index) and its `children` (NodeBase.ChildFacts;
+//! lane bind621, GitHub #621).
 //!
-//! `list.length` and `list[i]` remember the count and one child's place. They are good until a child of that node is linked
-//! or unlinked, and only until then: a change anywhere else in the document leaves them. The rule before was the document's
-//! tree version, which every change of the document moves: a loop over a list that set an attribute per item counted the
-//! list again each time. Blink and WebKit forget a childNodes list from ContainerNode::ChildrenChanged, which is this rule.
+//! `list.length` and `list[i]` ask the parent, which keeps its count and one child's place and moves both when a child of
+//! its own is linked or unlinked (lane ins653, GitHub #653): a change anywhere else in the document leaves them. The rule
+//! before was the document's tree version, which every change of the document moves: a loop over a list that set an
+//! attribute per item counted the list again each time.
 //!
 //! - what a list knows outlives an attribute, a text change, another node's children, an adoption of its node;
 //! - it does not outlive one child linked or unlinked, however that came about;
@@ -82,17 +83,20 @@ const check =
 ;
 
 test "a childNodes list's count outlives every change but its own node's children, and is the tree after each" {
-    if (comptime !@hasField(dom.NodeBase, "child_facts")) return error.TheNodeKnowsNothingOfItsChildren;
     var fixture = try Fixture.start();
     defer fixture.stop();
+    // A parent of a few children is walked each time and keeps nothing.
+    comptime std.debug.assert(dom.child_index.keep_above < 12);
+    try fixture.expectOk("el.append(...'123456789012'); 'ok'");
     try fixture.expectOk(check);
     const node = try nodeOf(&fixture);
     inline for (elsewhere) |change| {
         errdefer std.debug.print("change: {s}\n", .{change});
-        try fixture.expectOk("el.childNodes.length > 0 ? 'ok' : 'empty'");
-        try testing.expect(node.child_facts.nodes_known);
+        try fixture.expectOk("el.childNodes.length > 12 ? 'ok' : 'few'");
+        const count: u32 = @intCast(node.childCount());
+        try testing.expectEqual(@as(?u32, count), dom.child_index.keptLength(node));
         try fixture.expectOk("{ " ++ change ++ "; } 'ok'");
-        try testing.expect(node.child_facts.nodes_known);
+        try testing.expectEqual(@as(?u32, count), dom.child_index.keptLength(node));
         try fixture.expectOk("check()");
     }
 }

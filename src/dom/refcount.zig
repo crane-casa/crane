@@ -57,6 +57,7 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
+const invariant = @import("invariant");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const NodeBase = @import("node_base.zig").NodeBase;
@@ -617,10 +618,10 @@ pub fn treeVersion(document: *runtime.Instance) ?u64 {
 }
 
 /// An attribute of `element` was set, changed or removed (DOM "handle
-/// attribute changes"): its node document's tree version moves.
-pub fn attributeChanged(element: *runtime.Instance) void {
-    const accessor = hooks.read().node_document_counts orelse return;
-    if (accessor(element)) |counts| bumpTreeVersion(counts, .{ .instance = element }, .attribute);
+/// attribute changes"): its node document's tree version moves. `document`
+/// is that document's own node, null when it was freed under the element.
+pub fn attributeChanged(element: *runtime.Instance, document: ?*NodeBase) void {
+    if (countsOfDocumentNode(document orelse return)) |counts| bumpTreeVersion(counts, .{ .instance = element }, .attribute);
 }
 
 /// `node`'s data changed (DOM "replace data", steps 5-7): its node
@@ -629,8 +630,7 @@ pub fn attributeChanged(element: *runtime.Instance) void {
 /// CharacterData::notifyParentAfterChange move theirs. A live collection of
 /// elements does not read data, but an XPath iterator's nodes may.
 pub fn characterDataChanged(node: *runtime.Instance) void {
-    const accessor = hooks.read().node_document_counts orelse return;
-    if (accessor(node)) |counts| bumpTreeVersion(counts, .{ .instance = node }, .text);
+    if (countsOfNodeDocument(@import("node_base.zig").ofState(node.state))) |counts| bumpTreeVersion(counts, .{ .instance = node }, .text);
 }
 
 /// Which form owns `element`, or whether it is listed at all, changed without
@@ -643,8 +643,7 @@ pub fn characterDataChanged(node: *runtime.Instance) void {
 /// tree again. Blink's HTMLFormElement::Associate and Disassociate invalidate
 /// the form's listed elements and collections the same way.
 pub fn formAssociationChanged(element: *runtime.Instance) void {
-    const accessor = hooks.read().node_document_counts orelse return;
-    if (accessor(element)) |counts| bumpTreeVersion(counts, .{ .instance = element }, .attribute);
+    if (countsOfNodeDocument(@import("node_base.zig").ofState(element.state))) |counts| bumpTreeVersion(counts, .{ .instance = element }, .attribute);
 }
 
 /// What the owners supply: the Document impl its counts, the Node impl the
@@ -1103,17 +1102,39 @@ pub fn documentCounts(document: *runtime.Instance) ?*DocumentCounts {
     return accessor(document);
 }
 
-/// The counts of the Document whose own node `document` is. The caller knows
-/// it is alive: it is a root it just walked to, or a node in its tree.
-fn countsOfDocumentNode(document: *NodeBase) ?*DocumentCounts {
-    return documentCounts(document.registeredInstance() orelse return null);
+/// Where a Document's counts sit from its own NodeBase: both are in its State
+/// block, which every interface below Document starts with - as Element's
+/// data is found from its node (element_data.zig). One load and one test in
+/// place of two accessor calls (lane ins653 D16, [ruling ins653-28] 4).
+const counts_from_node: usize = @offsetOf(interfaces.Document.State, "_embedded") +
+    @offsetOf(@FieldType(interfaces.Document.State, "_embedded"), "refcounts") -
+    @import("node_base.zig").offset_in_state;
+
+/// Document's bit of `NodeBase.live`: its state is made and not torn down.
+const document_level: u8 = 1 << 1;
+comptime {
+    if (@FieldType(interfaces.Document.State, "base") != interfaces.Node.State) @compileError("Document is no longer one level above Node: its bit of NodeBase.live moved (runtime.OwnState)");
 }
 
-/// The counts of `node`'s node document, through the Node impl's accessor,
-/// which answers none for a document freed under its node (the slab
-/// generation it keeps; lane ownerdoc) rather than read freed memory.
+/// The counts of the Document whose own node `document` is. The caller knows
+/// it is alive: it is a root it just walked to, a node in its tree, or what
+/// `NodeBase.documentBase` answered. Null once its own teardown took them.
+inline fn countsOfDocumentNode(document: *NodeBase) ?*DocumentCounts {
+    const counts: ?*DocumentCounts = if (document.live & document_level == 0) null else @ptrFromInt(@intFromPtr(document) + counts_from_node);
+    if (builtin.mode == .debug) if (document.registeredInstance()) |instance| {
+        if (documentCounts(instance) != counts) invariant.fail(@src(), "a Document's counts read from its node are not the ones its own accessor answers");
+    };
+    return counts;
+}
+
+/// The counts of `node`'s node document: none for a document freed under its
+/// node (the slab generation the node keeps; lane ownerdoc) rather than read
+/// freed memory.
 fn countsOfNodeDocument(node: *NodeBase) ?*DocumentCounts {
-    if (node.node_type == NodeBase.DOCUMENT_NODE) return countsOfDocumentNode(node);
+    if (node.getNodeDocument()) |document| return countsOfDocumentNode(document);
+    // A document that had no node of its own when this one was given it
+    // (NodeBase.document_no_base_tag): through its accessor.
+    if (node.documentInstance() == null) return null;
     const instance = node.registeredInstance() orelse return null;
     const accessor = hooks.read().node_document_counts orelse return null;
     return accessor(instance);

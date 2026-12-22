@@ -23,7 +23,7 @@ pub const ImplError = error{
 pub const InternalState = struct {
     /// The base element's insertion, removing and moving steps, dispatched by
     /// kind (dom.node_steps; GitHub #653/#676).
-    pub const node_steps: dom.node_steps.Steps = .{ .insertion = &inserted, .removing = &removed, .moving = &moved };
+    pub const node_steps: dom.node_steps.Steps = .{ .insertion = &inserted, .removing = &removed, .moving = &moved, .attribute_changed = &attributeChanged };
 };
 
 /// Installed at process start through this type's generated interface.

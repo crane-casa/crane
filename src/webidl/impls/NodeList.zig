@@ -97,12 +97,11 @@ pub const InternalState = struct {
     /// (`live_collections.root_slot`). A RadioNodeList's root is a
     /// collection, kept but not counted.
     root_hold: node_holds.MemberHold = .{},
-    cache: live_collections.IndexCache = .{},
     /// A named list's name (getElementsByName, a form's named controls and
-    /// images) and, for getElementsByName, the items its count walked
-    /// (live_collections.ItemList; GitHub #552), valid with `cache`. Out of
-    /// line: a list with no name - every childNodes list - pays one pointer,
-    /// 8 bytes fewer than the name's slice it replaced.
+    /// images) and, for getElementsByName, its index cache and the items its
+    /// count walked (`Named`). Out of line: a list with no name - every
+    /// childNodes list, whose count and cursor its parent keeps
+    /// (dom.child_index), and every static list - pays one pointer.
     named: ?*Named = null,
 
     /// Type of live collection (determines what nodes match)
@@ -150,6 +149,8 @@ pub const InternalState = struct {
 /// A named list's out-of-line state (`InternalState.named`).
 const Named = struct {
     name: []const u8,
+    cache: live_collections.IndexCache = .{},
+    /// The items the count walked (GitHub #552), valid with `cache`.
     items: live_collections.ItemList = .{},
 
     fn make(allocator: std.mem.Allocator, name: []const u8) !*Named {
@@ -324,7 +325,8 @@ pub fn get_length(instance: *runtime.Instance) anyerror!u32 {
 }
 
 /// The lists the direct members answer (codegen direct_members.zig): a static one, whose nodes it holds, and a node's
-/// childNodes, whose count the tree keeps. The other live lists walk or allocate: the generic callback's.
+/// childNodes, whose parent keeps the count and a place (dom.child_index). The other live lists walk or allocate: the
+/// generic callback's.
 fn directList(state: *const State) error{AskGeneric}!*InternalState {
     const internal = state.own._internal orelse return error.AskGeneric;
     return if (!internal.is_live or internal.live_type == .children) internal else error.AskGeneric;
@@ -333,13 +335,16 @@ fn directList(state: *const State) error{AskGeneric}!*InternalState {
 /// `get_length`, a direct member.
 pub fn direct_length(state: *const State) error{AskGeneric}!u32 {
     const internal = try directList(state);
-    return if (internal.is_live) childrenLength(internal) else @intCast(internal.held.holds.len);
+    if (!internal.is_live) return @intCast(internal.held.holds.len);
+    return dom.child_index.length(internal.root_hold.liveBase() orelse return 0);
 }
 
 /// `call_item`, a direct member.
 pub fn direct_item(state: *const State, index: u32) error{AskGeneric}!?*const runtime.Instance {
     const internal = try directList(state);
-    return if (internal.is_live) childAt(internal, index) else internal.held.get(index);
+    if (!internal.is_live) return internal.held.get(index);
+    const parent = internal.root_hold.liveBase() orelse return null;
+    return (dom.child_index.item(parent, index) orelse return null).registeredInstance();
 }
 
 /// Operation: item(index)
@@ -389,8 +394,6 @@ fn makeChildNodes(instance: *runtime.Instance, root: *runtime.Instance) !void {
     internal.root_generation = runtime.SlabAllocator.generationOf(root);
     internal.root_hold.take(instance, root, live_collections.root_slot);
     internal.live_type = .children;
-    // What an earlier list of this node knew is not this one's.
-    if (internal.root_hold.liveBase()) |node| node.child_facts.nodes_known = false;
 }
 
 /// Get the length of a live collection by querying the root node
@@ -400,10 +403,10 @@ fn getLiveLength(internal: *InternalState) u32 {
 
     switch (internal.live_type) {
         .elements_by_name => {
-            if (!prepareCache(internal)) return 0;
             const named = internal.named orelse return 0;
+            if (!prepareCache(internal, named)) return 0;
             var walk = NameWalk.init(root, named.name);
-            return named.items.count(&internal.cache, internal.allocator, &walk);
+            return named.items.count(&named.cache, internal.allocator, &walk);
         },
         .named_controls => {
             // Form-owner association needs invalidation beyond tree versions.
@@ -423,57 +426,11 @@ fn getLiveLength(internal: *InternalState) u32 {
             defer internal.allocator.free(labels);
             return @intCast(labels.len);
         },
-        .children => {
-            return childrenLength(internal);
-        },
+        // The parent keeps the count and moves it with each change.
+        .children => return dom.child_index.length(internal.root_hold.liveBase() orelse return 0),
         // Other live collection types can be added here
         else => return 0,
     }
-}
-
-/// A childNodes list's node, with `cache` holding nothing that is no longer true of its children; null once the node is
-/// gone.
-///
-/// What the list remembers - its length, and one child's place - is good until a child is linked or unlinked, and the two
-/// functions that do so say it on the node (NodeBase.ChildFacts.nodes_known). It was good until the document's tree
-/// version moved, so a change anywhere - an attribute of another element - had the next read walk from the first child
-/// again, and every read paid for finding the document's version (lane bind621, GitHub #621: 104 instructions of
-/// `list.length`'s 321). Blink and WebKit forget from the same place, ContainerNode::ChildrenChanged.
-///
-/// A node has one childNodes list at a time ([SameObject]; a list freed says so, `deinit`), so the mark is this list's.
-inline fn childrenRoot(internal: *InternalState) ?*dom.NodeBase {
-    const root = internal.root_hold.liveBase() orelse return null;
-    if (!root.child_facts.nodes_known) internal.cache = .{};
-    if (comptime @import("builtin").mode == .debug) checkChildren(internal, root);
-    return root;
-}
-
-/// A childNodes list's length.
-inline fn childrenLength(internal: *InternalState) u32 {
-    const root = childrenRoot(internal) orelse return 0;
-    return internal.cache.length orelse countChildren(internal, root);
-}
-
-noinline fn countChildren(internal: *InternalState, root: *dom.NodeBase) u32 {
-    const length: u32 = @intCast(root.childCount());
-    internal.cache.length = length;
-    root.child_facts.nodes_known = true;
-    return length;
-}
-
-/// Debug: a remembered length and a remembered child are the tree's. A long list's are looked at up to a bound, so that
-/// a test's loop over it stays one walk.
-fn checkChildren(internal: *const InternalState, root: *const dom.NodeBase) void {
-    const bound = 64;
-    var at: u32 = 0;
-    var child = root.firstChild();
-    while (child) |c| : (child = c.next_sibling) {
-        if (at == bound) return;
-        if (internal.cache.last) |last| if (at == internal.cache.last_index) invariant.assert(last.instance == c.registeredInstance(), @src());
-        at += 1;
-    }
-    if (internal.cache.length) |length| invariant.assert(length == at, @src());
-    if (internal.cache.last != null) invariant.assert(internal.cache.last_index < at, @src());
 }
 
 /// Get the nth item from a live collection by querying the root node
@@ -483,10 +440,10 @@ fn getLiveItem(internal: *InternalState, index: u32) ?*runtime.Instance {
 
     switch (internal.live_type) {
         .elements_by_name => {
-            if (!prepareCache(internal)) return null;
             const named = internal.named orelse return null;
+            if (!prepareCache(internal, named)) return null;
             var walk = NameWalk.init(root, named.name);
-            return named.items.item(&internal.cache, &walk, index);
+            return named.items.item(&named.cache, &walk, index);
         },
         .named_controls => {
             // Form-owner association needs invalidation beyond tree versions.
@@ -505,81 +462,33 @@ fn getLiveItem(internal: *InternalState, index: u32) ?*runtime.Instance {
             return if (index < labels.len) labels[index] else null;
         },
         .children => {
-            return childAt(internal, index);
+            const parent = internal.root_hold.liveBase() orelse return null;
+            return (dom.child_index.item(parent, index) orelse return null).registeredInstance();
         },
         // Other live collection types can be added here
         else => return null,
     }
 }
 
-fn prepareCache(internal: *InternalState) bool {
+/// Whether a named list's `cache` may be read: its document still lives.
+/// Begins it again, and drops the items counted under it, when the tree
+/// version moved or the root was adopted.
+fn prepareCache(internal: *InternalState, named: *Named) bool {
     const root = internal.root orelse return false;
     // Nothing changed since the last full check: one registry read.
     const root_base = internal.root_hold.liveBase();
-    if (root_base) |base| if (internal.cache.fresh(base)) return true;
+    if (root_base) |base| if (named.cache.fresh(base)) return true;
     const link = live_collections.Link{ .instance = root, .generation = internal.root_generation };
     if (link.get() == null) {
-        internal.cache = .{};
-        dropItems(internal);
+        named.cache = .{};
+        named.items.drop();
         return false;
     }
     const document = live_collections.nodeDocument(root);
     const version = if (document) |doc| live_collections.treeVersion(doc) else null;
-    // A cache that begins again (a moved version, an adopted root) drops the
-    // items counted under it.
-    if (!internal.cache.begin(link, document, version)) dropItems(internal);
-    if (root_base) |base| internal.cache.keyDocument(base);
+    if (!named.cache.begin(link, document, version)) named.items.drop();
+    if (root_base) |base| named.cache.keyDocument(base);
     return true;
-}
-
-fn dropItems(internal: *InternalState) void {
-    if (internal.named) |named| named.items.drop();
-}
-
-/// `cache.item` (live_collections.IndexCache) for a childNodes list, walked
-/// along the NodeBase sibling links: the cursor and the length it remembers
-/// are the generic walk's, read and written the same way, and only the node
-/// it stops at is made an Instance. The generic walk turned every child into
-/// an Instance and back - about 20 instructions a step, and childNodes[i]
-/// walks from the first child after every change to the node's children (lane
-/// ins653 D3, measure/r2b-split-77e0ec0ae.log).
-inline fn childAt(internal: *InternalState, index: u32) ?*runtime.Instance {
-    const root = childrenRoot(internal) orelse return null;
-    const cache = &internal.cache;
-    // The child the list was last asked for: a loop asks for each twice, `list[i]` and `list.item(i)` alike.
-    if (cache.last) |last| if (cache.last_index == index) if (last.get()) |instance| return instance;
-    return walkToChild(cache, root, index);
-}
-
-noinline fn walkToChild(cache: *live_collections.IndexCache, root: *dom.NodeBase, index: u32) ?*runtime.Instance {
-    if (cache.length) |length| if (index >= length) return null;
-    var offset: u32 = 0;
-    var node: ?*dom.NodeBase = null;
-    if (cache.last) |link| {
-        if (index >= cache.last_index) {
-            // The cursor is a child still (`childrenRoot`); its Link checks
-            // the slot.
-            if (link.get()) |kept| if (dom.node_base.ofLiveNode(kept)) |base| {
-                node = base;
-                offset = cache.last_index;
-            };
-        }
-    }
-    if (node == null) node = root.firstChild();
-    root.child_facts.nodes_known = true;
-    var previous: ?*dom.NodeBase = null;
-    while (node) |current| : (offset += 1) {
-        if (offset == index) {
-            const instance = current.registeredInstance() orelse return null;
-            cache.remember(offset, instance);
-            return instance;
-        }
-        previous = current;
-        node = current.next_sibling;
-    }
-    if (previous) |last| if (last.registeredInstance()) |instance| cache.remember(offset - 1, instance);
-    cache.length = offset;
-    return null;
 }
 
 /// HTML 3.1.3 getElementsByName: "all the HTML elements in that document

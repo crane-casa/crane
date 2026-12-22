@@ -1,6 +1,7 @@
 # Testing: Measure a kept object of every wrapper shape - one representative hides what another carries
 
 **Date**: 2026-11-13
+**Status (2026-12-21, lane bind621, GitHub #741)**: the lesson stands; the shape it found is gone. A legacy platform object is an ordinary object with interceptors, with no Proxy, no handler and no second object to keep. tests/v8/wrap1_legacy_proxy_handler_test.zig is tests/v8/legacy_platform_object_wrappers_test.zig.
 **Lesson**: A per-wrapper memory figure is true of the shape that was measured. The binding makes several shapes of wrapper (a node's, a plain platform object's, a holder's, one behind a legacy platform object's proxy), and each can carry something the others do not.
 
 **Why**: The wrapper redesign and the V8 15.7 port were measured on `div`, `Text` and `Event`. A legacy platform object with named properties (HTMLCollection, NamedNodeMap, HTMLFormControlsCollection, HTMLOptionsCollection, Storage, ...) is wrapped in a Proxy, and `v8_CreateLegacyPlatformObjectProxy` built that proxy's handler afresh for every wrapper: an object and ten FunctionTemplates with their Functions. None of the measured shapes has a proxy, so nothing saw it.

@@ -69,7 +69,6 @@ pub const port_channels = @import("port_channels.zig");
 /// transferable platform object, as the one step every carrier of a
 /// transfer list runs.
 pub const transferables = @import("transferables.zig");
-pub const cloning_steps = @import("cloning_steps.zig");
 pub const selection = @import("selection.zig");
 pub const range_boundaries = @import("range_boundaries.zig");
 /// A list the mutation algorithms walk while its entries may leave it: a
@@ -272,6 +271,7 @@ pub const attribute_block_cache = @import("attribute_block_cache.zig");
 /// word is NodeBase's `rare`), Element's, and HTMLElement's, which are
 /// reached through the hook Element installs.
 pub const node_rare_data = @import("node_rare_data.zig");
+pub const child_index = @import("child_index.zig");
 /// HTML's algorithms for reflecting content attributes in IDL attributes.
 pub const reflection = @import("reflection.zig");
 /// The generated [SameObject] caches' edges: an owner keeps the child it

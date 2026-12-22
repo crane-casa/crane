@@ -24,12 +24,8 @@ fn checkAttributes() !void {
     const global = ffi.v8_Context_Global(context) orelse return error.NoGlobal;
     defer ffi.v8_Object_Dispose(global);
     inline for (.{ .{ "ordinary", @as(c_int, 0) }, .{ "fixed", @as(c_int, 4) } }) |entry| {
-        const name = ffi.v8_String_NewFromUtf8(isolate, entry[0].ptr, entry[0].len) orelse return error.NoString;
-        defer ffi.v8_String_Dispose(name);
-        const ok = if (comptime @typeInfo(@TypeOf(ffi.v8_Object_SetAccessorPropertyChecked)).@"fn".param_types.len == 8)
-            ffi.v8_Object_SetAccessorPropertyChecked(global, context, name, getter, null, true, true, entry[1])
-        else
-            ffi.v8_Object_SetAccessorPropertyChecked(global, context, name, getter, null, true, true);
+        const member = ffi.MemberFunction.of(.{ .kind = .getter, .name = entry[0], .callback = getter });
+        const ok = ffi.v8_Object_DefineAccessor(global, context, member, null, entry[1]);
         try std.testing.expect(ok);
     }
     const source =

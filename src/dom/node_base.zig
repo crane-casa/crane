@@ -23,6 +23,7 @@ const Allocator = std.mem.Allocator;
 const interfaces = @import("interfaces");
 const custom_elements = @import("custom_elements.zig");
 const rare_data = @import("node_rare_data.zig");
+const child_index = @import("child_index.zig");
 const event_listener_list = @import("event_listener_list.zig");
 
 pub const RegisteredObserverType = @import("registered_observer.zig").RegisteredObserver;
@@ -89,10 +90,10 @@ pub const NodeBase = extern struct {
 
     // No child list (lane perf2 batch 5, R6 part 2): the links above ARE the
     // children, as in Blink, WebKit, Gecko and Lightpanda - `children()`,
-    // `childCount()`, `childAt()`, `index()`. Script's indexed reads
-    // (childNodes, children, every collection) go through
-    // live_collections.IndexCache over the links (Blink's
-    // CollectionIndexCache): sequential reads are O(1) each.
+    // `childCount()`, `childAt()`, `index()`. Script's indexed reads go over
+    // the links from a kept cursor: childNodes' through dom.child_index,
+    // which a change to the children moves, every other collection's through
+    // live_collections.IndexCache (Blink's CollectionIndexCache).
 
     /// DOM 4.4 nodeType: 1 to 12 (the constants below), in one byte since
     /// lane nm3 - it was a u16 whose high byte was always 0. WebKit keeps it
@@ -133,10 +134,9 @@ pub const NodeBase = extern struct {
     rc_flags: RcFlags = .{},
 
     /// An element's flags (`ElementBits`): the custom element state, where
-    /// its registry is, click()'s in-progress flag. On a Document, the same
-    /// byte is the Document's own flags (`DocumentBits`, `documentBits`), and
-    /// on a DocumentFragment the fragment's (`FragmentBits`, `fragmentBits`):
-    /// neither is ever an element, and Element's impl reaches this byte only
+    /// its registry is, click()'s in-progress flag. On a DocumentFragment, the
+    /// same byte is the fragment's own flags (`FragmentBits`, `fragmentBits`):
+    /// it is never an element, and Element's impl reaches this byte only
     /// through an element's state. All zero on every other node.
     /// Element's impl reads and writes them (`elementBits`); they are
     /// here, not in Element's own state, because five bytes there cost 8
@@ -251,7 +251,9 @@ pub const NodeBase = extern struct {
     /// (`documentBase`, Node's ownerDocument), never as the freed object or
     /// whatever took its slot. It was Node's own field, beside the Instance
     /// pointer; with the pointer here, src/dom's readers pass the net too.
-    /// 0 while the node names no document.
+    /// 0 while the node names no document. A Document, which never names one,
+    /// keeps its own facts here (`DocumentBits`): nothing reads or writes a
+    /// Document's word but `documentBits`.
     document_generation: u64 = 0,
 
     comptime {
@@ -276,28 +278,24 @@ pub const NodeBase = extern struct {
         /// construction), and never cleared - a node's type is fixed. False
         /// on every node that can have children.
         leaf: bool = false,
-        /// This node's childNodes list remembers how many children it has, or
-        /// where one of them is, and none was linked or unlinked since
-        /// (NodeList's `childrenRoot`). The two writers of the links clear
-        /// it, so a change anywhere else in the document leaves the list what
-        /// it knows. Blink and WebKit invalidate a childNodes list from the
-        /// same place and for the same changes (ContainerNode::
-        /// ChildrenChanged, NodeListsNodeData::GetChildNodeList;
-        /// ContainerNode::childrenChanged); Gecko keeps the count itself
-        /// (nsINode::mChildCount).
-        nodes_known: bool = false,
-        /// The same of this node's `children` collection
-        /// (HTMLCollection's element children).
+        /// This node's `children` collection holds the element children it
+        /// has now (HTMLCollection's `isUnchanged`): none was linked or
+        /// unlinked since it was filled. The two writers of the links clear
+        /// it, so a change anywhere else in the document leaves the
+        /// collection as it is. Blink and WebKit invalidate a `children`
+        /// collection from the same place and for the same changes
+        /// (ContainerNode::ChildrenChanged, ContainerNode::childrenChanged).
+        /// A childNodes list asks the parent's kept count
+        /// (dom.child_index).
         elements_known: bool = false,
         /// On a Document: it is an HTML document (DOM 4.5 "type"), what the
         /// Document's state says (document_state doc_type), kept here for a
         /// read of an element's node document (Element.tagName). False on
         /// every other node.
         html_document: bool = false,
-        _: u4 = 0,
+        _: u5 = 0,
 
         inline fn childrenChanged(self: *ChildFacts) void {
-            self.nodes_known = false;
             self.elements_known = false;
         }
     };
@@ -370,27 +368,66 @@ pub const NodeBase = extern struct {
         }
     };
 
-    /// A Document's flags, in NodeBase's `element` byte (which only an
-    /// element's state uses as ElementBits): read where a pointer load must
-    /// do, with no lookup of the Document's state (Blink keeps such document
-    /// facts as bits too, Document::document_classes_ and the like).
-    pub const DocumentBits = packed struct(u8) {
-        /// Whether the document ever had an element with a headingoffset or
-        /// headingreset attribute (dom.heading_offsets; sticky): until it
-        /// has, :heading skips HTML's computed heading offset walk.
-        heading_offsets_seen: bool = false,
+    /// A Document's own facts, one bit each: read where a pointer load must do, with no lookup of
+    /// the Document's state (Blink keeps such document facts as bits too,
+    /// Document::document_classes_ and the like). Each is STICKY - set at the one place its thing
+    /// is first made, never cleared - and zero says that thing never was: a mutation's step that
+    /// acts on nothing else is skipped with no call.
+    ///
+    /// They are the word a Document leaves unused: its `document_generation`, the net for the node
+    /// document a Document does not have (its `document_word` is 0, and every reader of the
+    /// generation tests that word first; `setDocumentInstance` writes neither on a Document). They
+    /// were the `element` byte, full at eight, until lane ins653's D17 ([ruling ins653-30]).
+    /// Reached only through `documentBits()`.
+    pub const DocumentBits = packed struct(u64) {
+        // The first five are the facts dom.node_steps' generic steps filter on: one shift and one
+        // mask take them together (`StepFacts`).
+
+        /// Whether the document's top-layer state was ever made - what an
+        /// element entering its top layer (a modal dialog, a popover, a
+        /// fullscreen element) makes first (dom.top_layer.ofDocument with
+        /// `create`; carried on adopt). Until it is, the fullscreen
+        /// removing steps look up no top-layer state ([ruling ins653-10]).
+        top_layer_seen: bool = false,
+        /// Whether a pointer state (:hover, :active, the pointed element) or
+        /// the focused area ever named an element of the document
+        /// (dom.pointer_states.set, dom.focused_area.set; carried on
+        /// adopt). Until one has, the pointer-state and focus removing steps
+        /// look up no designation ([ruling ins653-16]).
+        designations_seen: bool = false,
         /// Whether the document ever recorded a <use> element's shadow tree
-        /// (dom.svg_use_shadow; sticky, carried on adopt): until it has, an
+        /// (dom.svg_use_shadow; carried on adopt): until it has, an
         /// attribute or child change skips the use-tree invalidation check.
         use_trees_seen: bool = false,
+        /// Whether the document's style engine ever kept style resources
+        /// (dom.style.engine ensureResourceState; the state is the document's, so
+        /// adoption carries nothing): until it does, a children change has
+        /// no resource selection to make stale ([ruling ins653-30]).
+        style_resources_seen: bool = false,
+        /// Whether an element of the document ever had a style state
+        /// (dom.style.element_style.of, where every one is made; carried on
+        /// adopt): until one has, a removed element has no before-change
+        /// style and no transition or CSS animation to end ([ruling ins653-30]).
+        element_styles_seen: bool = false,
+        /// Whether an expect link ever blocked the document's rendering
+        /// (dom.document_rendering.blockExpectLink, the one place one joins the
+        /// render-blocking set): until one has, no insertion, ID change or name
+        /// change has an internal resource link to process (HTML 4.6.8.6). About the
+        /// document's own set, so not carried on adopt (lane ins653 D19).
+        expect_links_seen: bool = false,
+
+        /// Whether the document ever had an element with a headingoffset or
+        /// headingreset attribute (dom.heading_offsets; carried on adopt): until it
+        /// has, :heading skips HTML's computed heading offset walk.
+        heading_offsets_seen: bool = false,
         /// Whether the document's style engine ever built its active sheets
-        /// (dom.style.engine ensureActive; sticky): until it has, no style of
+        /// (dom.style.engine ensureActive): until it has, no style of
         /// the document is cached, and a mutation's style invalidation hook
         /// returns at this bit with no call (dom/style/invalidation.zig
         /// readEngine; tests/perf's dom.* rows mutate documents never read).
         styles_read: bool = false,
         /// Whether a MutationObserver was ever registered on a node of the
-        /// document, a transient registration included (sticky, carried on
+        /// document, a transient registration included (carried on
         /// adopt): set by `appendRegisteredObserver`, which every
         /// registration passes through. Until it is, a mutation's record
         /// and transient-observer steps ask no observer list (dom.mutation,
@@ -398,50 +435,99 @@ pub const NodeBase = extern struct {
         /// WebKit's Document::hasMutationObserversOfType; lane ins653 D6).
         mutation_observers_seen: bool = false,
         /// Whether a live range was ever registered with the document
-        /// (document_internals.registerRange; sticky, carried on adopt):
+        /// (document_internals.registerRange; carried on adopt):
         /// until it is, insert and remove run no live range steps.
         live_ranges_seen: bool = false,
         /// Whether a NodeIterator was ever registered with the document
-        /// (document_internals.registerNodeIterator; sticky, carried on
+        /// (document_internals.registerNodeIterator; carried on
         /// adopt): until it is, remove runs no NodeIterator pre-removing steps.
         node_iterators_seen: bool = false,
-        /// Whether the document's top-layer state was ever made - what an
-        /// element entering its top layer (a modal dialog, a popover, a
-        /// fullscreen element) makes first (dom.top_layer.ofDocument with
-        /// `create`; sticky, carried on adopt). Until it is, the fullscreen
-        /// removing steps look up no top-layer state ([ruling ins653-10]).
-        top_layer_seen: bool = false,
-        /// Whether a pointer state (:hover, :active, the pointed element) or
-        /// the focused area ever named an element of the document
-        /// (dom.pointer_states.set, dom.focused_area.set; sticky, carried on
-        /// adopt). Until one has, the pointer-state and focus removing steps
-        /// look up no designation ([ruling ins653-16]).
-        designations_seen: bool = false,
+        /// Whether a shadow root was ever attached to an element of the document
+        /// (Element's "attach a shadow root", where the host's `is_shadow_host` is
+        /// set; carried on adopt): until one is, no node is in a shadow tree and
+        /// none is a host's child, so insert's and remove's slot steps have nothing
+        /// to assign or signal ([ruling ins653-30]).
+        shadow_trees_seen: bool = false,
+        /// Whether the document ever had something whose form owner is KEPT, not
+        /// computed on each read: an association the parser made
+        /// (document_internals.addParserFormAssociation), a form with past names
+        /// (dom.form_past_names), or a form-associated custom element (Element's
+        /// custom element definition; carried on adopt, as all three can move).
+        /// Until it has, an insertion, a removal or an attribute change resets no
+        /// form owner ([ruling ins653-30]).
+        form_owners_seen: bool = false,
+
+        _unused: u51 = 0,
+
+        /// The generic steps' six facts, as one number (dom.node_steps' `Facts`).
+        pub const StepFacts = u6;
+
+        pub inline fn stepFacts(self: DocumentBits) StepFacts {
+            return @truncate(@as(u64, @bitCast(self)));
+        }
+
+        /// What adoption carries from the old document to the new one: every fact about the nodes
+        /// themselves, which move. `styles_read` and `style_resources_seen` are about the
+        /// document's own style engine and `expect_links_seen` about its own render-blocking set,
+        /// which do not.
+        pub const carried_by_adoption: DocumentBits = .{
+            .top_layer_seen = true,
+            .designations_seen = true,
+            .use_trees_seen = true,
+            .element_styles_seen = true,
+            .heading_offsets_seen = true,
+            .mutation_observers_seen = true,
+            .live_ranges_seen = true,
+            .node_iterators_seen = true,
+            .shadow_trees_seen = true,
+            .form_owners_seen = true,
+        };
+
+        /// DOM "adopt": what `old` has seen, a document its nodes move into has from now on.
+        pub inline fn adopt(self: *DocumentBits, old: DocumentBits) void {
+            self.* = @bitCast(@as(u64, @bitCast(self.*)) | (@as(u64, @bitCast(old)) & @as(u64, @bitCast(carried_by_adoption))));
+        }
+
+        comptime {
+            const step_facts = [_][]const u8{ "top_layer_seen", "designations_seen", "use_trees_seen", "style_resources_seen", "element_styles_seen", "expect_links_seen" };
+            for (step_facts, 0..) |name, bit| {
+                if (@bitOffsetOf(DocumentBits, name) != bit) @compileError("NodeBase.DocumentBits: " ++ name ++ " is one of the six bits `stepFacts` takes together");
+            }
+        }
     };
 
-    // FULL since [ruling ins653-16]: every bit of the byte is named. A ninth
-    // bit widens the word - ask main. The assert pins the width and the names,
-    // so the next lane that wants a bit meets the limit by name.
+    // The word the bits take, and the struct they are in: neither moved for them.
     comptime {
-        if (@bitSizeOf(DocumentBits) != 8) @compileError("NodeBase.DocumentBits is one byte (it overlays `element`); full since [ruling ins653-16] - a ninth bit widens the word, ask main");
-        const names = [_][]const u8{ "heading_offsets_seen", "use_trees_seen", "styles_read", "mutation_observers_seen", "live_ranges_seen", "node_iterators_seen", "top_layer_seen", "designations_seen" };
-        const fields = @typeInfo(DocumentBits).@"struct".field_names;
-        if (fields.len != names.len) @compileError("NodeBase.DocumentBits: full since [ruling ins653-16] - a ninth bit widens the word, ask main");
-        for (fields, names) |field, name| {
-            if (!std.mem.eql(u8, field, name)) @compileError("NodeBase.DocumentBits: its eight named bits changed - full since [ruling ins653-16], ask main");
-        }
+        if (@bitSizeOf(DocumentBits) != @bitSizeOf(@FieldType(NodeBase, "document_generation"))) @compileError("NodeBase.DocumentBits is a Document's `document_generation` word");
+        if (@alignOf(DocumentBits) != @alignOf(u64)) @compileError("NodeBase.DocumentBits is read through `document_generation`'s address");
+        if (@offsetOf(NodeBase, "document_word") != 40 or @offsetOf(NodeBase, "document_generation") != 80) @compileError("NodeBase: the node document's two words moved (tests/dom/nm1_node_layout_pins_test.zig pins every offset)");
     }
 
-    /// A Document's flags (`DocumentBits`), in this node's `element` byte.
-    /// The check is Debug only, as `leafWord`'s.
+    /// A Document's facts (`DocumentBits`), in the word where every other node keeps its
+    /// document's generation. The check is Debug only, as `leafWord`'s.
     pub inline fn documentBits(self: *NodeBase) *DocumentBits {
         if (builtin.mode == .debug and self.node_type != DOCUMENT_NODE) @panic("NodeBase.documentBits on a node that is not a Document");
-        return @ptrCast(&self.element);
+        return @ptrCast(&self.document_generation);
+    }
+
+    /// Mark `field` of this node's document (a Document's is its own): one of the things the bit
+    /// says "never" about has just been made for this node. Nothing for a node that names no live
+    /// document: the document its nodes come to later takes every fact as seen (dom.mutation's
+    /// carryDocumentBits).
+    pub fn noteInDocument(self: *NodeBase, comptime field: []const u8) void {
+        const document = self.getNodeDocument() orelse return;
+        @field(document.documentBits(), field) = true;
+    }
+
+    /// `documentBits`, read off a const Document.
+    pub inline fn documentBitsConst(self: *const NodeBase) DocumentBits {
+        if (builtin.mode == .debug and self.node_type != DOCUMENT_NODE) @panic("NodeBase.documentBitsConst on a node that is not a Document");
+        return @bitCast(self.document_generation);
     }
 
     /// A DocumentFragment's flags, in NodeBase's `element` byte (which only an element's
-    /// state uses as ElementBits, and a Document's as DocumentBits): zero on every fragment
-    /// as it is made, a shadow root and a template's contents included.
+    /// state uses as ElementBits): zero on every fragment as it is made, a shadow root and a
+    /// template's contents included.
     pub const FragmentBits = packed struct(u8) {
         /// The fragment holds children no script can reach, whose insertion no step has
         /// seen, so DOM insert step 4.1 takes them out with the unlink alone: every other
@@ -616,7 +702,14 @@ pub const NodeBase = extern struct {
     /// Instance, with its generation. `has_base` is whether the document has
     /// a live NodeBase now (its Node state is made and not torn down);
     /// without one `documentBase` answers null.
+    ///
+    /// Never for a Document: it is its own node document, and the word this would write the
+    /// generation in holds its facts (`DocumentBits`).
     pub fn setDocumentInstance(self: *NodeBase, document: ?*runtime.Instance, has_base: bool) void {
+        if (self.node_type == DOCUMENT_NODE) {
+            if (builtin.mode == .debug and document != null) @panic("NodeBase.setDocumentInstance: a Document names no node document");
+            return;
+        }
         const named = document orelse {
             self.document_word = 0;
             self.document_generation = 0;
@@ -965,6 +1058,9 @@ pub const NodeBase = extern struct {
         if (self.child_facts.leaf) @panic("a child linked under a leaf node (a CharacterData node has no children)");
         invariant.assert(child.previous_or_last == null and child.next_sibling == null, @src());
         self.child_facts.childrenChanged();
+        // Last, over the links as they are then: a parent that keeps its child
+        // count and cursor moves them (dom.child_index).
+        defer if (self.rare.block != null) child_index.linked(self, child, before);
         if (before) |next| {
             invariant.assert(next.parent_node == self, @src());
             child.next_sibling = next;
@@ -998,6 +1094,8 @@ pub const NodeBase = extern struct {
         // A leaf has no child to unlink (`linkChildBefore` refuses one).
         const first = self.firstChild().?;
         self.child_facts.childrenChanged();
+        // First, while the links still say where the child is (`linkChildBefore`).
+        if (self.rare.block != null) child_index.unlinking(self, child);
         const next = child.next_sibling;
         if (child == first) {
             self.child_or_leaf.first_child = next;

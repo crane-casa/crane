@@ -2,6 +2,7 @@
 
 const std = @import("std");
 const runtime = @import("runtime");
+const dom = @import("dom");
 const interfaces = @import("interfaces");
 const typedefs = @import("typedefs");
 const enums = @import("enums");
@@ -15,11 +16,12 @@ pub const ImplError = error{
     NotImplemented,
 };
 
-/// Internal state for implementation-specific data
-/// Implementations can replace this with a real struct containing:
-/// - Private data not exposed via WebIDL attributes
-/// - Cached computations, buffers, etc.
-pub const InternalState = struct {};
+/// No state: the group's own steps alone, dispatched by kind
+/// (dom.node_steps). The option's impl holds them, with the selection model
+/// they change.
+pub const InternalState = struct {
+    pub const node_steps: dom.node_steps.Steps = .{ .attribute_changed = &dom.form_controls.optgroupAttributeChanged };
+};
 
 /// Constructor implementation
 /// This is called when the interface is constructed from JavaScript

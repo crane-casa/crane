@@ -30,6 +30,9 @@ pub const Steps = struct {
     /// `node`'s data, borrowed (see above), or null when `node` has no
     /// CharacterData part.
     data_of: *const fn (node: *runtime.Instance) ?[]const u8,
+    /// Make `data` the data of `node`, a CharacterData node, and count what it holds now: no step
+    /// of any algorithm runs. On an error the data is as it was.
+    set_data: *const fn (node: *runtime.Instance, data: []const u8) error{OutOfMemory}!void,
 };
 
 pub const ProcessingInstructionSteps = struct {
@@ -54,6 +57,13 @@ pub fn install(s: Steps) void {
 pub fn dataOf(node: *runtime.Instance) ?[]const u8 {
     const s = steps.read().character_data orelse return null;
     return s.data_of(node);
+}
+
+/// Make `data` the data of `node`, a live CharacterData node, and nothing else: the caller runs
+/// the steps of the algorithm it is part of (dom.mutation.replaceOnlyText).
+pub fn setData(node: *runtime.Instance, data: []const u8) error{OutOfMemory}!void {
+    const s = steps.read().character_data orelse invariant.fail(@src(), "CharacterData installed no hooks");
+    return s.set_data(node, data);
 }
 
 /// Called by ProcessingInstruction's installHooks, once at process start.

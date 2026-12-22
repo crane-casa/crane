@@ -65,6 +65,7 @@ pub const protocol = @import("protocol.zig");
 
 /// Type conversions between Zig and V8
 pub const conversions = @import("conversions.zig");
+pub const call_frame = @import("call_frame.zig");
 
 /// Comptime namespace binding generator
 pub const namespace_mod = @import("namespace.zig");

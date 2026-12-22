@@ -39,7 +39,7 @@ pub const ImplError = error{
 pub const InternalState = struct {
     /// The frame element's post-connection and removing steps, dispatched by
     /// kind (dom.node_steps; GitHub #653/#676).
-    pub const node_steps: dom.node_steps.Steps = .{ .removing = &removingSteps, .post_connection = &postConnectionSteps };
+    pub const node_steps: dom.node_steps.Steps = .{ .removing = &removingSteps, .post_connection = &postConnectionSteps, .attribute_changed = &attributeChangeSteps };
 
     allocator: std.mem.Allocator,
     /// An html_core IFrameIntegration from the runtime arena, as every

@@ -8,11 +8,13 @@
 //! child list), maintained by mutation.zig.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const infra = @import("infra");
 const runtime = @import("runtime");
 const instance_bridge = @import("instance_bridge.zig");
 const shadow_hosts = @import("shadow_hosts.zig");
+const hook = @import("hook.zig");
 
 // Import DOM types
 // NodeBase is the single source of truth for tree structure per unified DOM tree model
@@ -614,21 +616,32 @@ fn collectShadowIncludingDescendants(result: *infra.List(*NodeBase), node: *cons
 pub const ShadowIncludingWalk = struct {
     root: *NodeBase,
     upcoming: ?*NodeBase,
+    /// How many shadow roots of the walk's own `upcoming` is under.
+    shadows: u32 = 0,
+    /// Whether the node `next` last handed out is in a shadow tree the walk entered: its tree
+    /// scope is that shadow root's, whatever tree `root` is in.
+    in_shadow: bool = false,
 
     pub fn init(root: *NodeBase) ShadowIncludingWalk {
         return .{ .root = root, .upcoming = root };
     }
 
-    pub fn next(self: *ShadowIncludingWalk) ?*NodeBase {
+    /// Inline, with `after`: a mutation's walk keeps its state in registers (lane ins653 D23).
+    pub inline fn next(self: *ShadowIncludingWalk) ?*NodeBase {
         const node = self.upcoming orelse return null;
+        if (builtin.is_test) walk_count.handedOut();
+        self.in_shadow = self.shadows != 0;
         self.upcoming = self.after(node);
         return node;
     }
 
-    fn after(self: *const ShadowIncludingWalk, node: *NodeBase) ?*NodeBase {
+    inline fn after(self: *ShadowIncludingWalk, node: *NodeBase) ?*NodeBase {
         // A host's shadow tree comes just after it, before its children.
         if (node.is_shadow_host) {
-            if (shadowRootForHost(node)) |shadow| return shadow;
+            if (shadowRootForHost(node)) |shadow| {
+                self.shadows += 1;
+                return shadow;
+            }
         }
         if (node.firstChild()) |child| return child;
         var at = node;
@@ -641,12 +654,29 @@ pub const ShadowIncludingWalk = struct {
             // `at` is a shadow root the walk entered from its host: the
             // host's light children follow its shadow tree.
             const host = hostOfShadowRoot(at) orelse return null;
+            self.shadows -= 1;
             if (host.firstChild()) |child| return child;
             at = host;
         }
         return null;
     }
 };
+
+/// A test's count of the nodes every ShadowIncludingWalk hands out: how often a mutation walks the
+/// subtree it moves (lane ins653 D18). It exists in test builds only: a build that is not a test has
+/// neither the variable nor the add.
+pub const walk_count = if (builtin.is_test) struct {
+    // process-wide: a test build's pointer to the count its test owns, null but while that test's override lives (hook.zig restores it); no other build has it
+    var counter: hook.Hook(?*u64) = .init(null);
+
+    pub fn overrideForTest(count: *u64) @TypeOf(counter).Override {
+        return counter.overrideForTest(count);
+    }
+
+    inline fn handedOut() void {
+        if (counter.get()) |count| count.* += 1;
+    }
+} else struct {};
 
 /// The host of the shadow root `node`, or null for any other node.
 fn hostOfShadowRoot(node: *const NodeBase) ?*NodeBase {
@@ -673,9 +703,9 @@ pub fn shadowRootForHost(node: *const NodeBase) ?*NodeBase {
 /// leaf, a paragraph, a list item or a table row of a few cells fits (GitHub #674).
 pub const snapshot_inline_capacity = 32;
 
-/// The heap capacity a DescendantSnapshot starts at once its buffer is full: four times
-/// the buffer, so a large subtree's list grows a few times fewer than from eight.
-const snapshot_first_heap_capacity = snapshot_inline_capacity * 4;
+/// How much larger each block of a DescendantSnapshot is than the one it replaces, so a large
+/// subtree's list moves a few times only: 128 nodes, 512, 2,048.
+const growth = 4;
 
 /// `root`'s shadow-including descendants - inclusive or not - in shadow-including tree
 /// order (ShadowIncludingWalk), taken before any step over them runs: what DOM insert step
@@ -683,11 +713,19 @@ const snapshot_first_heap_capacity = snapshot_inline_capacity * 4;
 /// `snapshot_inline_capacity` nodes go to a buffer the caller declares, and past it all of
 /// them to the heap (GitHub #674; the infra.List it replaced allocated from the fifth node).
 pub const DescendantSnapshot = struct {
-    inline_nodes: *[snapshot_inline_capacity]*NodeBase,
-    heap: std.ArrayList(*NodeBase) = .empty,
+    /// Where the nodes are: the caller's buffer, or a block from the heap once they outgrew it.
+    slots: []*NodeBase,
     len: usize = 0,
+    /// Whether `slots` is the heap's.
+    on_heap: bool = false,
 
     pub const Which = enum { inclusive, exclusive };
+
+    /// An empty snapshot a walk of the caller's own fills (`append`): the mutation algorithms
+    /// take the nodes in the walk that connects them (dom.mutation insertedSubtree).
+    pub fn init(inline_nodes: *[snapshot_inline_capacity]*NodeBase) DescendantSnapshot {
+        return .{ .slots = inline_nodes };
+    }
 
     /// The snapshot of `root`'s descendants (`which`: with `root` first, or without it),
     /// in `inline_nodes` while they fit. The caller deinits it.
@@ -697,7 +735,7 @@ pub const DescendantSnapshot = struct {
         root: *NodeBase,
         which: Which,
     ) Allocator.Error!DescendantSnapshot {
-        var snapshot: DescendantSnapshot = .{ .inline_nodes = inline_nodes };
+        var snapshot: DescendantSnapshot = .init(inline_nodes);
         errdefer snapshot.deinit(allocator);
         var walk = ShadowIncludingWalk.init(root);
         if (which == .exclusive) _ = walk.next();
@@ -705,32 +743,43 @@ pub const DescendantSnapshot = struct {
         return snapshot;
     }
 
-    fn append(self: *DescendantSnapshot, allocator: Allocator, node: *NodeBase) Allocator.Error!void {
-        if (self.len < snapshot_inline_capacity) {
-            self.inline_nodes[self.len] = node;
-            self.len += 1;
-            return;
-        }
-        if (self.len == snapshot_inline_capacity and self.heap.items.len == 0) {
-            try self.heap.ensureTotalCapacity(allocator, snapshot_first_heap_capacity);
-            self.heap.appendSliceAssumeCapacity(self.inline_nodes);
-        }
-        try self.heap.append(allocator, node);
+    pub inline fn append(self: *DescendantSnapshot, allocator: Allocator, node: *NodeBase) Allocator.Error!void {
+        if (self.len == self.slots.len) try self.grow(allocator);
+        self.slots[self.len] = node;
         self.len += 1;
+    }
+
+    /// A block `growth` times as large, with the nodes so far.
+    fn grow(self: *DescendantSnapshot, allocator: Allocator) Allocator.Error!void {
+        @branchHint(.unlikely);
+        const larger = try allocator.alloc(*NodeBase, self.slots.len * growth);
+        @memcpy(larger[0..self.len], self.slots[0..self.len]);
+        self.deinit(allocator);
+        self.slots = larger;
+        self.on_heap = true;
+    }
+
+    /// Whether the snapshot is still `root`'s descendants (`which`), in order: what a caller that
+    /// took it before other steps ran asserts in a Debug build.
+    pub fn stands(self: *const DescendantSnapshot, root: *NodeBase, which: Which) bool {
+        var walk = ShadowIncludingWalk.init(root);
+        if (which == .exclusive) _ = walk.next();
+        for (self.nodes()) |node| if (walk.next() != node) return false;
+        return walk.next() == null;
     }
 
     /// The nodes, in shadow-including tree order.
     pub fn nodes(self: *const DescendantSnapshot) []const *NodeBase {
-        return if (self.len <= snapshot_inline_capacity) self.inline_nodes[0..self.len] else self.heap.items;
+        return self.slots[0..self.len];
     }
 
     /// Whether the nodes outgrew the caller's buffer.
     pub fn onHeap(self: *const DescendantSnapshot) bool {
-        return self.len > snapshot_inline_capacity;
+        return self.on_heap;
     }
 
     pub fn deinit(self: *DescendantSnapshot, allocator: Allocator) void {
-        self.heap.deinit(allocator);
+        if (self.on_heap) allocator.free(self.slots);
     }
 };
 
