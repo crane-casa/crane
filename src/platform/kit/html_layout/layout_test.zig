@@ -1129,13 +1129,16 @@ test "position: relative on an inline box moves its fragments and what is in it:
     const absolute = try f.tree.element(nested, "u", out_of_flow);
     const tail = try f.tree.text(p, "X");
     f.start();
-    try expectRect(.{ .x = 27, .y = 4, .width = 40, .height = 10 }, try f.rect(span));
-    try expectRect(.{ .x = 27, .y = 4, .width = 20, .height = 10 }, try f.rect(text));
+    // The inline-block stands on the baseline, 10 below the line's top: the
+    // text beside it, 8 above the baseline, starts at 2.
+    try expectRect(.{ .x = 27, .y = 6, .width = 40, .height = 10 }, try f.rect(span));
+    try expectRect(.{ .x = 27, .y = 6, .width = 20, .height = 10 }, try f.rect(text));
     try expectRect(.{ .x = 47, .y = 4, .width = 10, .height = 10 }, try f.rect(atomic));
-    try expectRect(.{ .x = 59, .y = 5, .width = 10, .height = 10 }, try f.rect(nested));
-    try expectRect(.{ .x = 59, .y = 5, .width = 10, .height = 10 }, try f.rect(deep));
+    try expectRect(.{ .x = 59, .y = 7, .width = 10, .height = 10 }, try f.rect(nested));
+    try expectRect(.{ .x = 59, .y = 7, .width = 10, .height = 10 }, try f.rect(deep));
+    // Its static position is the line's top.
     try expectRect(.{ .x = 69, .y = 5, .width = 5, .height = 5 }, try f.rect(absolute));
-    try expectRect(.{ .x = 60, .y = 0, .width = 10, .height = 10 }, try f.rect(tail));
+    try expectRect(.{ .x = 60, .y = 2, .width = 10, .height = 10 }, try f.rect(tail));
 }
 
 /// A 300px wide block with a 50x80 left float and a 60x110 right one, then
