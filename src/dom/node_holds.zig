@@ -305,6 +305,19 @@ pub const RefHold = struct {
         self.hold.link(member, base orelse return);
     }
 
+    /// Hold the node `base` is the tree node of, from holding nothing. A node
+    /// with no platform object - built below the WebIDL layer - is one script
+    /// cannot see: nothing is held for it.
+    pub fn takeNode(self: *RefHold, base: *NodeBase) void {
+        invariant.assert(self.hold.node == null, @src());
+        self.hold.link(base.registeredInstance() orelse return, base);
+    }
+
+    /// The node, or null when this holds none or it was freed (`Hold.get`).
+    pub fn get(self: *const RefHold) ?*runtime.Instance {
+        return self.hold.get();
+    }
+
     /// Whether this holds `member` now: taken on it, at the slab generation
     /// it was held at.
     pub fn holds(self: *const RefHold, member: *runtime.Instance) bool {
@@ -819,10 +832,10 @@ pub fn ElementTask(comptime Payload: type) type {
     };
 }
 
-/// A holder of many nodes, embedded in its owner's state: a MutationRecord's
-/// target, siblings and added and removed nodes, a static NodeList's nodes,
-/// an XPathResult's snapshot. One counted hold per node, in the holder's own
-/// order; its owner's `traceHeldNodes` calls `trace`.
+/// A holder of many nodes, embedded in its owner's state: a static
+/// NodeList's nodes, an XPathResult's snapshot, the nodes a MutationRecord
+/// adds and removes past the first. One counted hold per node, in the
+/// holder's own order; its owner's `traceHeldNodes` calls `trace`.
 pub const Holder = struct {
     /// What the holds are allocated with.
     allocator: Allocator,
@@ -845,6 +858,22 @@ pub const Holder = struct {
             slot.* = .{};
             const held = resolve(T, item) orelse continue;
             slot.link(held.node, held.base);
+        }
+        self.holds = holds;
+    }
+
+    /// `hold` for the tree nodes of `first` and then of `second`, one list of
+    /// holds: a MutationRecord's added and removed nodes.
+    pub fn holdBoth(self: *Holder, first: []const *NodeBase, second: []const *NodeBase) Allocator.Error!void {
+        invariant.assert(self.holds.len == 0, @src());
+        const count = first.len + second.len;
+        if (count == 0) return;
+        const holds = try self.allocator.alloc(Hold, count);
+        for ([_][]const *NodeBase{ first, second }, [_][]Hold{ holds[0..first.len], holds[first.len..] }) |nodes, slots| {
+            for (nodes, slots) |base, *slot| {
+                slot.* = .{};
+                if (base.registeredInstance()) |node| slot.link(node, base);
+            }
         }
         self.holds = holds;
     }
@@ -881,35 +910,41 @@ pub const Holder = struct {
         self.holds = &.{};
     }
 
-    /// The collector's pause: every held node's wrappers (`Hold.trace`). A
-    /// connected node's tree is its document's, named once per holder; a
-    /// node whose parent is the previous held node's parent, or the previous
-    /// held node itself, is in a tree already named - querySelectorAll's
-    /// tree order makes that the common case - so its trees are not looked
-    /// up again; its own wrapper, if it has one, was named with that tree
-    /// (a wrapped node is held, so the walk enters it).
+    /// The collector's pause: every held node's wrappers (`TreesNamed`).
     pub fn trace(self: *const Holder, tracer: *engine.Tracer) void {
-        var last: ?*NodeBase = null;
-        var last_document: ?*NodeBase = null;
-        for (self.holds) |*held| {
-            _ = held.get() orelse continue;
-            const base = held.base;
-            // Connected: its tree is its document's, named once.
-            if (wrapper_tracing.connectedDocument(base)) |document| {
-                if (document != last_document) wrapper_tracing.traceHeld(document, tracer);
-                last_document = document;
-                continue;
-            }
-            const parent = base.parent_node;
-            if (last) |previous| {
-                if (parent != null and (parent == previous.parent_node or parent == previous)) {
-                    last = base;
-                    continue;
-                }
-            }
-            last = base;
-            wrapper_tracing.traceHeld(base, tracer);
+        var named: TreesNamed = .{};
+        for (self.holds) |*held| named.trace(held, tracer);
+    }
+};
+
+/// The trees one holder has named to the collector so far, over its holds in
+/// its own order, so that the nodes of one tree name it once. A connected
+/// node's tree is its document's, named once per holder; a node whose parent
+/// is the previous held node's parent, or the previous held node itself, is
+/// in a tree already named - querySelectorAll's tree order makes that the
+/// common case - so its trees are not looked up again; its own wrapper, if it
+/// has one, was named with that tree (a wrapped node is held, so the walk
+/// enters it).
+pub const TreesNamed = struct {
+    last: ?*NodeBase = null,
+    last_document: ?*NodeBase = null,
+
+    /// In the collector's pause: the wrappers of `held`'s node and of its
+    /// trees (`Hold.trace`), unless a hold before it named them.
+    pub fn trace(self: *TreesNamed, held: *const Hold, tracer: *engine.Tracer) void {
+        _ = held.get() orelse return;
+        const base = held.base;
+        // Connected: its tree is its document's, named once.
+        if (wrapper_tracing.connectedDocument(base)) |document| {
+            if (document != self.last_document) wrapper_tracing.traceHeld(document, tracer);
+            self.last_document = document;
+            return;
         }
+        const previous = self.last;
+        self.last = base;
+        const parent = base.parent_node orelse return wrapper_tracing.traceHeld(base, tracer);
+        if (previous) |before| if (parent == before.parent_node or parent == before) return;
+        wrapper_tracing.traceHeld(base, tracer);
     }
 };
 

@@ -1,15 +1,15 @@
 //! Lane refcount5 (refcount step 5c): what a MutationObserver holds of the
 //! nodes it reports.
 //!
-//! - Its PENDING TARGETS - WebKit's MutationObserver::m_pendingTargets, a
-//!   HashSet<GCReachableRef<Node>> (Source/WebCore/dom/MutationObserver.cpp):
-//!   "queue a mutation record" step 4.2 adds the record's target, once
-//!   however many records name it, and the observer lets go when the records
-//!   leave its queue - after its callback returns (WebKit's deliver keeps the
-//!   swapped-out set until it returns), after takeRecords() made the
-//!   sequence (TakenRecords), at disconnect() (`m_pendingTargets.clear()`).
-//!   Each is a node_holds.ReachableHold: one counted reference and one keep
-//!   of the target's wrapper.
+//! - Its RECORDS hold them, one counted reference each, while they wait, are
+//!   delivered or are taken; the observer holds none beside them. WebKit's
+//!   does - MutationObserver::m_pendingTargets, a
+//!   HashSet<GCReachableRef<Node>> (Source/WebCore/dom/MutationObserver.cpp) -
+//!   because nothing traces a waiting record there. Here the observer names
+//!   its waiting records' nodes to the collector, as Blink's
+//!   MutationObserver::Trace visits its records, so the set it had beside
+//!   them went (GitHub #662); that the page's properties on a waiting
+//!   record's nodes stay is tests/html/evt657_r8_mutation_records_test.zig's.
 //! - Its NODE LIST and its TRANSIENT NODE SET hold none: DOM gives both as
 //!   lists of weak references (dom.md, "Each MutationObserver object has
 //!   these associated concepts"); a node's teardown takes itself off them.
@@ -41,7 +41,7 @@ const setup =
     \\0;
 ;
 
-fn pendingTargetUntilDelivery() !void {
+fn targetUntilDelivery() !void {
     const page = try h.Page.open();
     defer page.close();
     try page.run(setup);
@@ -49,76 +49,75 @@ fn pendingTargetUntilDelivery() !void {
     const child = try page.node("child");
     try expectCount(1, host, "the target, before any record");
     _ = try interfaces.Node.call_appendChild(instanceOf(host), instanceOf(child));
-    try expectCount(3, host, "the target: its record's reference and the observer's pending target");
+    try expectCount(2, host, "the target: its record's reference");
     _ = try interfaces.Node.call_removeChild(instanceOf(host), instanceOf(child));
-    try expectCount(4, host, "two records, ONE pending target (a set)");
-    // A script's end is a microtask checkpoint: the callback runs, and the
-    // observer lets its pending target go once it has returned.
+    try expectCount(3, host, "two records");
+    // A script's end is a microtask checkpoint: the callback runs.
     try page.run("0;");
     try page.run("if (delivered.length !== 2) throw new Error('delivered ' + delivered.length); 0;");
-    try expectCount(3, host, "delivered and kept by script: the two records' references only");
+    try expectCount(3, host, "delivered and kept by script: the two records' references");
     try page.run("delivered = null; 0;");
     try page.collect();
     try expectCount(1, host, "the target, after its records went");
 }
 
-test "a queued record's target is a pending target: counted once, released after delivery" {
-    try onFreshThread(pendingTargetUntilDelivery);
+test "a queued record holds its target once, and until script lets the delivered record go" {
+    try onFreshThread(targetUntilDelivery);
 }
 
-fn pendingTargetTakenRecords() !void {
+fn targetOfTakenRecords() !void {
     const page = try h.Page.open();
     defer page.close();
     try page.run(setup);
     const host = try page.node("host");
     const child = try page.node("child");
     _ = try interfaces.Node.call_appendChild(instanceOf(host), instanceOf(child));
-    try expectCount(3, host, "queued");
+    try expectCount(2, host, "queued");
     try page.run("globalThis.taken = mo.takeRecords(); 0;");
-    try expectCount(2, host, "taken: the record's reference only");
+    try expectCount(2, host, "taken: the record's reference");
     try page.run("if (taken.length !== 1 || delivered.length !== 0) throw new Error('taken ' + taken.length); taken = null; 0;");
     try page.collect();
     try expectCount(1, host, "after the taken record went");
 }
 
-test "takeRecords() lets the pending targets go" {
-    try onFreshThread(pendingTargetTakenRecords);
+test "a record takeRecords() hands out holds its target until it goes" {
+    try onFreshThread(targetOfTakenRecords);
 }
 
-fn pendingTargetDisconnect() !void {
+fn targetAtDisconnect() !void {
     const page = try h.Page.open();
     defer page.close();
     try page.run(setup);
     const host = try page.node("host");
     const child = try page.node("child");
     _ = try interfaces.Node.call_appendChild(instanceOf(host), instanceOf(child));
-    try expectCount(3, host, "queued");
-    // disconnect() empties the record queue - the record goes unwrapped -
-    // and the pending targets with it, at once.
+    try expectCount(2, host, "queued");
+    // disconnect() empties the record queue: the record goes unwrapped, at
+    // once.
     try page.run("mo.disconnect(); 0;");
     try expectCount(1, host, "disconnected");
     try page.run("if (delivered.length !== 0) throw new Error('delivered ' + delivered.length); 0;");
 }
 
-test "disconnect() lets the pending targets go at once" {
-    try onFreshThread(pendingTargetDisconnect);
+test "disconnect() lets the queued records' targets go at once" {
+    try onFreshThread(targetAtDisconnect);
 }
 
-fn pendingTargetObserverTeardown() !void {
+fn targetAtObserverTeardown() !void {
     const page = try h.Page.open();
     defer page.close();
     try page.run(setup);
     const host = try page.node("host");
     const child = try page.node("child");
     _ = try interfaces.Node.call_appendChild(instanceOf(host), instanceOf(child));
-    try expectCount(3, host, "queued");
+    try expectCount(2, host, "queued");
     // The page's end tears the observer down with a record still queued:
-    // its pending target is released or forgotten, never released twice
+    // its target is released or forgotten, never released twice
     // (an underflow is an error log, which fails the test).
 }
 
-test "an observer torn down with records queued lets its pending targets go once" {
-    try onFreshThread(pendingTargetObserverTeardown);
+test "an observer torn down with records queued lets their targets go once" {
+    try onFreshThread(targetAtObserverTeardown);
 }
 
 fn listsHoldNothing() !void {

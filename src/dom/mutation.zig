@@ -605,29 +605,17 @@ fn isText(node: anytype) bool {
     return kind == TEXT_NODE or kind == CDATA_SECTION_NODE;
 }
 
-/// Queue a tree mutation record for MutationObserver notifications
-///
-/// This function bridges the NodeBase-based mutation algorithms with the
-/// WebIDL MutationObserver system: the target and siblings as platform
-/// objects, and the added and removed nodes as they are - each record holds
-/// them itself and makes its NodeLists only when script reads one
-/// (MutationRecord.create; lane nodeholds). Two NodeLists used to be built
+/// DOM "queue a tree mutation record" for `target`: each record holds the
+/// nodes itself and makes its NodeLists only when script reads one
+/// (impls/MutationRecord.zig; lane nodeholds). Two NodeLists used to be built
 /// here per mutation, shared by every observer's record and never freed
 /// unless script read them.
 ///
 /// Spec: https://dom.spec.whatwg.org/#queue-a-tree-mutation-record
 ///
-/// @param allocator - Allocator for the record's scratch
-/// @param target - The parent node that was mutated (NodeBase)
-/// @param added_nodes - Array of NodeBase pointers that were added
-/// @param removed_nodes - Array of NodeBase pointers that were removed
-/// @param previous_sibling - The sibling before the mutation (or null)
-/// @param next_sibling - The sibling after the mutation (or null)
-///
 /// A target whose document never had an observer registered on one of its nodes makes no call at
 /// all (DocumentBits.mutation_observers_seen).
 inline fn queueTreeMutationRecord(
-    allocator: std.mem.Allocator,
     target: anytype,
     added_nodes: []const *NodeBase,
     removed_nodes: []const *NodeBase,
@@ -635,53 +623,10 @@ inline fn queueTreeMutationRecord(
     next_sibling: ?*NodeBase,
 ) void {
     if (!mutation_observer.observersPossible(@ptrCast(target))) return;
-    queueTreeMutationRecordForObservers(allocator, target, added_nodes, removed_nodes, previous_sibling, next_sibling);
-}
-
-fn queueTreeMutationRecordForObservers(
-    allocator: std.mem.Allocator,
-    target: anytype,
-    added_nodes: []const *NodeBase,
-    removed_nodes: []const *NodeBase,
-    previous_sibling: ?*NodeBase,
-    next_sibling: ?*NodeBase,
-) void {
-    // Early return if both arrays are empty (spec step 1 assertion would fail)
+    // What step 1 asserts, answered instead: a mutation of no node is none.
     if (added_nodes.len == 0 and removed_nodes.len == 0) return;
-
-    // Get the target as a runtime.Instance via the instance bridge
-    const target_nodebase: *NodeBase = @ptrCast(target);
-
-    // Nothing is built unless an observer wants the record.
-    if (!mutation_observer.hasInterestedObservers(target_nodebase, .child_list, null, null)) return;
-    const target_instance_ptr = instance_bridge.getInstance(target_nodebase) orelse {
-        // Target is not a registered runtime.Instance - cannot queue mutation record
-        // This can happen for nodes created purely through NodeBase (e.g., during parsing)
-        return;
-    };
-    const target_instance: *runtime.Instance = @ptrCast(@alignCast(target_instance_ptr));
-
-    // Convert previous_sibling and next_sibling to runtime.Instance
-    const prev_instance: ?*runtime.Instance = if (previous_sibling) |prev| blk: {
-        const prev_inst_ptr = instance_bridge.getInstance(prev) orelse break :blk null;
-        break :blk @ptrCast(@alignCast(prev_inst_ptr));
-    } else null;
-
-    const next_instance: ?*runtime.Instance = if (next_sibling) |next| blk: {
-        const next_inst_ptr = instance_bridge.getInstance(next) orelse break :blk null;
-        break :blk @ptrCast(@alignCast(next_inst_ptr));
-    } else null;
-
-    // Call the mutation observer algorithm. A record that cannot be made is
-    // skipped, as before.
-    mutation_observer.queueTreeMutationRecord(
-        allocator,
-        target_instance,
-        added_nodes,
-        removed_nodes,
-        prev_instance,
-        next_instance,
-    ) catch {};
+    // Out of memory: a record that cannot be made is skipped.
+    mutation_observer.queueTreeMutationRecord(@ptrCast(target), added_nodes, removed_nodes, previous_sibling, next_sibling) catch {};
 }
 
 /// Helper to check if node is a CharacterData node
@@ -1191,7 +1136,6 @@ fn insertWithBuffer(
         // Step 4.2: Queue a tree mutation record for node
         // addedNodes is empty, removedNodes is the children that were removed
         queueTreeMutationRecord(
-            allocator,
             node,
             &[_]*NodeBase{},
             nodes[0..nodes_count],
@@ -1277,7 +1221,6 @@ fn insertWithBuffer(
     // takes for a clone's copy in its parent's copy (appendClonedChild).
     if (!suppress_observers and steps != .cloned_child) {
         queueTreeMutationRecord(
-            allocator,
             parent,
             nodes[0..nodes_count],
             &[_]*NodeBase{},
@@ -1453,9 +1396,7 @@ fn replaceChildWith(
     try insert(node, parent, referenceChild, true);
 
     // Step 14: Queue a tree mutation record
-    // TODO: Phase 6 (whatwg-9wkz8) - MutationObserver integration
     queueTreeMutationRecord(
-        parent.allocator(),
         parent,
         added_nodes[0..added_count],
         removedNodes[0..removed_count],
@@ -1535,7 +1476,7 @@ fn replaceAllWith(
     // a tree mutation record for parent with addedNodes, removedNodes, null,
     // and null."
     if (added_nodes.len > 0 or removed_nodes.len > 0) {
-        queueTreeMutationRecord(allocator, parent, added_nodes, removed_nodes, null, null);
+        queueTreeMutationRecord(parent, added_nodes, removed_nodes, null, null);
     }
 }
 
@@ -1827,9 +1768,7 @@ fn removeHeldMoving(
     if (observed and !suppress_observers) {
         var removed_nodes_buf: [1]*NodeBase = undefined;
         removed_nodes_buf[0] = node;
-        // TODO: Phase 6 (whatwg-9wkz8) - MutationObserver integration
-        queueTreeMutationRecordForObservers(
-            allocator,
+        queueTreeMutationRecord(
             parent,
             &[_]*NodeBase{},
             removed_nodes_buf[0..1],
@@ -2134,10 +2073,10 @@ pub fn move(node: *NodeBase, new_parent: *NodeBase, child: ?*NodeBase) DOMExcept
     // 26. "Queue a tree mutation record for oldParent with « », « node »,
     // oldPreviousSibling, and oldNextSibling."
     const moved_nodes = [_]*NodeBase{node};
-    queueTreeMutationRecord(allocator, old_parent, &[_]*NodeBase{}, &moved_nodes, old_previous_sibling, old_next_sibling);
+    queueTreeMutationRecord(old_parent, &[_]*NodeBase{}, &moved_nodes, old_previous_sibling, old_next_sibling);
     // 27. "Queue a tree mutation record for newParent with « node », « »,
     // newPreviousSibling, and child."
-    queueTreeMutationRecord(allocator, new_parent, &moved_nodes, &[_]*NodeBase{}, new_previous_sibling, child);
+    queueTreeMutationRecord(new_parent, &moved_nodes, &[_]*NodeBase{}, new_previous_sibling, child);
 
     if (refcount.treeChecksOn()) {
         refcount.checkAround(old_parent);
@@ -2251,14 +2190,6 @@ fn hostsTemplateContents(node: *const NodeBase) bool {
     const instance = instanceOfNode(@constCast(node)) orelse return false;
     return @import("template_contents.zig").contentOf(instance) != null;
 }
-
-// Stub: Queue tree mutation record for NodeBase nodes
-//
-// TODO: MutationObserver integration is stubbed out during unified DOM tree refactoring.
-// The mutation_observer_algorithms.queueTreeMutationRecord function expects:
-//   - target: *Node (WebIDL interface)
-//   - added_nodes: *NodeList (WebIDL interface)
-//   - removed_nodes: *NodeList (WebIDL interface)
 
 /// `node`'s node document, which the live-range and NodeIterator steps key
 /// their lists on, read through the Node interface. A document is its own node

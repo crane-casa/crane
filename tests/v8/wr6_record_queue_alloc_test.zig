@@ -18,12 +18,13 @@
 //! docs/lessons/debugging-a-per-call-allocation-in-a-lonely-size-class-maps-
 //! a-page.md: put call-lifetime data on the stack.
 //!
-//! The test counts, through a counting allocator handed to
-//! queueTreeMutationRecord as the call's allocator, the frees each queueing
-//! makes: none - everything the call allocates belongs to the record. Without
-//! a timer: the count is the cost's cause, whatever the allocator. A second
-//! case gives one node more observers than the stack holds (the heap
-//! fallback), and every one still gets its record.
+//! The test counts, through a counting allocator the realm was made with, the
+//! allocations and frees each queueing makes: none. Since GitHub #662 a record
+//! of one node allocates nothing beside its own object, so nothing a call
+//! makes belongs to the record either. Without a timer: the count is the
+//! cost's cause, whatever the allocator. A second case gives one node more
+//! observers than the stack holds (the heap fallback), and every one still
+//! gets its record.
 
 const std = @import("std");
 const test_process = @import("test_process.zig");
@@ -94,7 +95,7 @@ const Page = struct {
     realm: runtime.Context,
     queue: *DeferredTeardown,
 
-    fn open(queue: *DeferredTeardown) !Page {
+    fn open(queue: *DeferredTeardown, allocator: std.mem.Allocator) !Page {
         test_process.start();
         const agent = try engine.createAgent(.{
             .can_block = false,
@@ -108,7 +109,7 @@ const Page = struct {
         const realm = try engine.createWindowRealm(&.{
             .agent_cluster_cross_origin_isolated = true,
             .agent = agent,
-            .allocator = std.heap.c_allocator,
+            .allocator = allocator,
             .from_snapshot = false,
             .timer = null,
             .origin = "https://example.test",
@@ -152,38 +153,40 @@ const Page = struct {
 const html_document = "globalThis.d = new Document().implementation.createHTMLDocument('');\n";
 
 /// `records` childList records for `target` (adding `kid`), each queued by a
-/// call of its own with `counting` as the call's allocator, inside the realm
-/// (DOM "queue a tree mutation record", as the insert steps call it): the
-/// frees each call made, summed.
+/// call of its own inside the realm, whose allocator `counting` is (DOM
+/// "queue a tree mutation record", as the insert steps call it): the
+/// allocations and frees each call made, summed.
 const Queueing = struct {
     counting: *Counting,
-    target: *runtime.Instance,
+    target: *dom.NodeBase,
     kid: *dom.NodeBase,
     records: usize,
+    allocations_in_calls: usize = 0,
     frees_in_calls: usize = 0,
     failed: ?anyerror = null,
 
     fn steps(data: ?*anyopaque) void {
         const self: *Queueing = @ptrCast(@alignCast(data.?));
         for (0..self.records) |_| {
-            const before = self.counting.frees;
-            dom.mutation_observer_algorithms.queueTreeMutationRecord(self.counting.allocator(), self.target, &.{self.kid}, &.{}, null, null) catch |err| {
+            const allocations = self.counting.allocations;
+            const frees = self.counting.frees;
+            dom.mutation_observer_algorithms.queueTreeMutationRecord(self.target, &.{self.kid}, &.{}, null, null) catch |err| {
                 self.failed = err;
                 return;
             };
-            self.frees_in_calls += self.counting.frees - before;
+            self.allocations_in_calls += self.counting.allocations - allocations;
+            self.frees_in_calls += self.counting.frees - frees;
         }
     }
 };
 
-test "wr6: queueing a mutation record frees nothing during the call - interestedObservers lives on the stack, not on the call's allocator" {
+test "wr6: queueing a mutation record allocates and frees nothing in the call - interestedObservers lives on the stack, not on the realm's allocator" {
     test_process.start();
-    // Outlives the page: the queued records' state is the counting
-    // allocator's, freed when the records go.
+    // Outlives the page, whose realm's memory comes through it.
     var counting: Counting = .{};
     var queue = DeferredTeardown.init(testing.allocator);
     defer queue.deinit();
-    const page = try Page.open(&queue);
+    const page = try Page.open(&queue, counting.allocator());
     defer page.close();
     try page.run(html_document ++
         \\globalThis.box = d.createElement('div');
@@ -195,17 +198,18 @@ test "wr6: queueing a mutation record frees nothing during the call - interested
     const kid = try page.instance("kid");
     var queueing: Queueing = .{
         .counting = &counting,
-        .target = box,
+        .target = dom.instance_bridge.getNodeBase(box) orelse return error.NotANode,
         .kid = dom.instance_bridge.getNodeBase(kid) orelse return error.NotANode,
         .records = 100,
     };
     try engine.runInRealm(page.realm, Queueing.steps, &queueing);
     if (queueing.failed) |err| return err;
-    // The records' own state came from the call's allocator...
-    try testing.expect(counting.allocations >= queueing.records);
-    // ...and nothing of it was freed inside a call: a per-record call-lifetime
+    // The realm's memory came through the counting allocator...
+    try testing.expect(counting.allocations != 0);
+    // ...and a call neither took nor gave any: a per-record call-lifetime
     // allocation is what made every record map and unmap a DebugAllocator
     // bucket once its size class had no long-lived neighbour.
+    try testing.expectEqual(@as(usize, 0), queueing.allocations_in_calls);
     try testing.expectEqual(@as(usize, 0), queueing.frees_in_calls);
     // Every record is queued, in order.
     try testing.expect(try page.holds(
@@ -221,7 +225,7 @@ test "wr6: a node with more interested observers than the stack holds gives each
     test_process.start();
     var queue = DeferredTeardown.init(testing.allocator);
     defer queue.deinit();
-    const page = try Page.open(&queue);
+    const page = try Page.open(&queue, std.heap.c_allocator);
     defer page.close();
     // 40 observers, 20 on the target and 20 with subtree on its parent
     // (step 2's inclusive ancestors): interestedObservers grows past its

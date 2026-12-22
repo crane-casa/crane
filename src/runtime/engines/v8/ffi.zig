@@ -4863,6 +4863,14 @@ pub const CallbackCall = extern struct {
     /// `this` is the callback's context's global - a Window's WindowProxy -
     /// and `receiver` is null (v8_Callback_Call only).
     receiver_is_global: i32 = 0,
+    /// The argument that is a sequence of platform objects, or -1: the call
+    /// makes its Array, in the callback's realm, of the `sequence_len`
+    /// wrappers at `sequence` (`argv` names nothing there). OWNED: disposed as
+    /// the Array is made, and `sequence_len` is 0 from then on. Still the
+    /// caller's while it is not 0: the call ended before its arguments.
+    sequence_at: i32 = -1,
+    sequence_len: i32 = 0,
+    sequence: ?[*]const *Value = null,
 };
 /// WebIDL 3.11 / 3.12 steps 7-12 in one call (v8_wrapper.cpp): the callback's
 /// realm entered (unless it is the entered and current one already),

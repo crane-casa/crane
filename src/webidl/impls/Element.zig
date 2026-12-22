@@ -1052,7 +1052,8 @@ fn lookupName(instance: *runtime.Instance, internal: *const InternalState, name:
 }
 
 /// DOM "handle attribute changes" for the attribute whose name is `id` and
-/// whose name record is `name`, with this element, oldValue and newValue.
+/// whose name record is `name`, with this element, oldValue - its id
+/// `old_id` too, null with it - and newValue.
 ///
 /// Every attribute the parser, a clone or script gives an element comes
 /// through here, and most have no step but the first: so what the steps ask
@@ -1066,6 +1067,7 @@ fn handleAttributeChanges(
     internal: *InternalState,
     id: dom.element_data.NameId,
     name: *const dom.attribute_names.QualifiedName,
+    old_id: ?dom.attribute_values.ValueId,
     old_value: ?[]const u8,
     new_value: ?[]const u8,
 ) void {
@@ -1102,12 +1104,12 @@ fn handleAttributeChanges(
 
     // Step 1: "Queue a mutation record of "attributes" for element with
     // attribute's local name, attribute's namespace, oldValue, « », « »,
-    // null, and null." The record copies what it keeps. A failure to queue
+    // null, and null." The record counts what it keeps. A failure to queue
     // one must not skip the change steps below - the attribute has already
     // changed, and its caches must follow. A document none of whose nodes
     // was ever observed queues none (mutation_observer_algorithms.
     // observersPossible).
-    if (if (seen) |bits| bits.mutation_observers_seen else true) dom.mutation_observer_algorithms.queueAttributeMutationRecord(instance, local_name, namespace, old_value) catch |err| {
+    if (if (seen) |bits| bits.mutation_observers_seen else true) dom.mutation_observer_algorithms.queueAttributeMutationRecord(node, id, name, old_id) catch |err| {
         std.log.scoped(.element).warn("attributes mutation record not queued: {}", .{err});
     };
 
@@ -1318,7 +1320,7 @@ fn changeAttribute(instance: *runtime.Instance, internal: *InternalState, index:
 
     // Step 3: "Handle attribute changes for attribute with attribute's
     // element, oldValue, and value."
-    handleAttributeChanges(instance, internal, held.entry.name, name, tables.value(old_value), tables.value(new_value));
+    handleAttributeChanges(instance, internal, held.entry.name, name, old_value, tables.value(old_value), tables.value(new_value));
 }
 
 fn optionalEql(a: ?[]const u8, b: ?[]const u8) bool {
@@ -1368,7 +1370,7 @@ fn appendAttribute(
 
     // Step 4: "Handle attribute changes for attribute with element, null, and
     // attribute's value."
-    handleAttributeChanges(instance, internal, name, record, null, tables.value(id));
+    handleAttributeChanges(instance, internal, name, record, null, null, tables.value(id));
 }
 
 /// DOM "remove an attribute" - the one at `index`.
@@ -1393,7 +1395,7 @@ fn removeAttributeAt(instance: *runtime.Instance, internal: *InternalState, inde
 
     // Step 4: "Handle attribute changes for attribute with element,
     // attribute's value, and null."
-    handleAttributeChanges(instance, internal, entry.name, name, value, null);
+    handleAttributeChanges(instance, internal, entry.name, name, entry.value, value, null);
 }
 
 /// DOM "set an attribute value": the setter steps of every reflected string
@@ -1490,7 +1492,7 @@ fn handleSetAttributes(instance: *runtime.Instance, internal: *InternalState, sc
         // styleAttributeChangeSteps).
         internal.bits().appending_clone = by_cloning and record.namespace_uri == null and std.mem.eql(u8, record.local_name, "style");
         defer internal.bits().appending_clone = false;
-        handleAttributeChanges(instance, internal, entry.name, record, null, tables.value(entry.value));
+        handleAttributeChanges(instance, internal, entry.name, record, null, null, tables.value(entry.value));
     }
 }
 
@@ -2282,7 +2284,7 @@ fn replaceAttributeAt(instance: *runtime.Instance, internal: *InternalState, ind
 
     // Step 6: "Handle attribute changes for oldAttribute with element,
     // oldAttribute's value, and newAttribute's value."
-    handleAttributeChanges(instance, internal, new_name, record, tables.value(old_value), tables.value(new_value));
+    handleAttributeChanges(instance, internal, new_name, record, old_value, tables.value(old_value), tables.value(new_value));
 }
 
 /// Operation: scrollTo(options) - "When the scrollTo() method is invoked,

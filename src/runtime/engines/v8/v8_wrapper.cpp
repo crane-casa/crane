@@ -23112,6 +23112,14 @@ struct CraneCallbackCall {
     /// and `receiver` is null (v8_Callback_Call only; lane evt657 round 5: a
     /// timer's handler).
     int32_t receiver_is_global;
+    /// The argument that is a sequence of platform objects - an observer's
+    /// records - or -1 for none: its Array is made in the call, of the
+    /// `sequence_len` wrappers at `sequence` (`argv` names nothing there).
+    /// OWNED: disposed as the Array is made (sequenceArgument), and
+    /// `sequence_len` is 0 from then on; still the caller's while it is not.
+    int32_t sequence_at;
+    int32_t sequence_len;
+    Global<Value>* const* sequence;
 };
 
 /// Enter `context` unless `skip` - it is the entered and the current context
@@ -23152,6 +23160,42 @@ static void promiseOfCompletion(CraneCallbackCall* call, Local<Context> context,
         return;
     }
     call->value = trackHandle(new Global<Value>(isolate, resolver->GetPromise()));
+}
+
+void v8_Global_Dispose(Global<Value>* global);
+
+/// The call's sequence argument (CraneCallbackCall::sequence_at): WebIDL
+/// 3.2.27, "a new Array object created as if by the expression []" in the
+/// callback's realm, which is entered, with each value an element of its own.
+/// V8 makes an Array of its elements at once: made empty and given each by
+/// CreateDataProperty, as it was before the call, one record's cost 1,900
+/// instructions, two entries into its realm among them (GitHub #662). Its
+/// elements' handles go here: what the callback takes out of the Array and
+/// drops may be collected before it returns.
+static Local<Value> sequenceArgument(CraneCallbackCall* call) {
+    Isolate* isolate = call->isolate;
+    EscapableHandleScope scope(isolate);
+    const int32_t count = call->sequence_len;
+    constexpr int32_t few = 4;
+    Local<Value> in_place[few];
+    std::vector<Local<Value>> many;
+    Local<Value>* elements = in_place;
+    if (count > few) {
+        many.resize(static_cast<size_t>(count));
+        elements = many.data();
+    }
+    for (int32_t i = 0; i < count; i++) {
+        elements[i] = call->sequence[i]->Get(isolate);
+        v8_Global_Dispose(call->sequence[i]);
+    }
+    call->sequence_len = 0;
+    return scope.Escape(Array::New(isolate, elements, static_cast<size_t>(count)).As<Value>());
+}
+
+/// Argument `i` of the call, the callback's realm entered.
+static inline Local<Value> callbackArgument(CraneCallbackCall* call, int32_t i) {
+    if (i == call->sequence_at) return sequenceArgument(call);
+    return call->argv[i] ? call->argv[i]->Get(call->isolate) : Undefined(call->isolate).As<Value>();
 }
 
 /// Steps 9-12 of the one call, in the callback's realm with the backup
@@ -23225,7 +23269,7 @@ static void callbackCallIn(CraneCallbackCall* call, Local<Context> context, Loca
     // every call.
     Local<Value> argv[8];
     for (int32_t i = 0; i < call->argc; i++) {
-        argv[i] = call->argv[i] ? call->argv[i]->Get(isolate) : Undefined(isolate).As<Value>();
+        argv[i] = callbackArgument(call, i);
     }
     // 12. Call(X, thisArg, jsArgs).
     Local<Value> completion;
@@ -23315,7 +23359,7 @@ static void scriptFunctionCallIn(CraneCallbackCall* call, Local<Context> context
     // 11. The arguments the caller converted (eight at most).
     Local<Value> argv[8];
     for (int32_t i = 0; i < call->argc; i++) {
-        argv[i] = call->argv[i] ? call->argv[i]->Get(isolate) : Undefined(isolate).As<Value>();
+        argv[i] = callbackArgument(call, i);
     }
     // 12. Call(X, thisArg, jsArgs), as callbackCallIn makes it.
     Local<Value> completion;
