@@ -14,3 +14,5 @@
 4. Fix holding at the holder: free the storage of what a step empties. Answer pacing with an honest figure; never add garbage to restore the clock, and never over-tell.
 
 **Takeaway**: **Count what the object keeps in each of its states against what the collector is told. A state that keeps more is a holder; the same count with a slower clock is pacing, and only the holder has a fix.**
+
+**Status (2026-12-21, later the same day)**: Superseded in one point. Freeing the emptied list, the honest figure and smaller observers did not bring the mutation row to main's level at the row's own length: a change that makes less garbage delays the collector, so everything that waits for it costs more. What the count of kept objects cannot show, the phase of the collector, is in debugging-a-memory-row-that-stops-at-a-fixed-count-compares-two-phases-of-the-collector.md.
