@@ -425,6 +425,10 @@ pub const StyleEngine = struct {
         /// (`endWalk`). A test reads them.
         proven_walks: usize = 0,
         proofs_made: usize = 0,
+        /// Debug builds (GitHub #598): the walks answered before anything
+        /// was prepared (`provenWalk`) - void in every other build. A test
+        /// reads it (tests/html/bst598_unprepared_walk_test.zig).
+        unprepared_walks: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
         /// Debug builds (GitHub #557): the checks of the active sheets
         /// (`ensureActive`) while this Rare exists. A test reads it
         /// (tests/html/mdperf1_dump_style_filter_test.zig): a dump's reader
