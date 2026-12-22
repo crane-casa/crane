@@ -1493,11 +1493,39 @@ pub fn setUpDefaultController(realm: Realm, stream_instance: *runtime.Instance, 
     // The controller takes the other algorithms over once start has run
     // (start may have cleared them: c.source is null then).
     try takeAlgorithms(c.source, controller_instance);
+    // Steps 10-12 left out where nothing can see them.
+    if (startNeedsNoReaction(s, start_value, stream, c.close_requested)) return;
     // Step 10: Let startPromise be a promise resolved with startResult.
     const start_promise = try realm.promiseResolvedWith(start_value);
     defer js.dispose(start_promise);
     // Steps 11-12, holding the controller until start's promise settles.
     try realm.reactHolding(start_promise, controller_instance, null, onDefaultStartFulfilled, onDefaultStartRejected);
+}
+
+/// Whether a setup may end after start, leaving out SetUpReadableStream-
+/// DefaultController steps 10-12 (SetUpReadableByteStreamController's 15-17):
+/// "Let startPromise be a promise resolved with startResult"; upon its
+/// fulfillment set [[started]] and CallPullIfNeeded, upon its rejection
+/// ControllerError.
+///
+/// They do nothing anyone can see when start already closed or errored the
+/// stream, or asked for its close, and returned no object:
+/// - a primitive resolves a promise with no lookup of `then` and never
+///   rejects it (ECMA-262 27.2.1.3.2 step 8), so no script runs and
+///   ControllerError never comes;
+/// - [[started]] is read by ShouldCallPull alone, after CanCloseOrEnqueue,
+///   which is false from the close or the error on: no pull ever follows;
+/// - the microtask they queue runs nothing, so script's own keep their order.
+/// Taken all the same, they hold the controller, its stream and what reads it
+/// until the task ends, though script may have dropped them all (lane str652:
+/// 200,000 such streams in one task), and cost a promise, a reaction and its
+/// job each.
+///
+/// Script's own underlying source only: a native maker (createReadableStream)
+/// may count on that hold to keep the new stream until it has it.
+fn startNeedsNoReaction(source: Source, start_value: Value, stream: *const Stream, close_requested: bool) bool {
+    if (stream.state == .readable and !close_requested) return false;
+    return source.vtable == &UnderlyingSource.vtable and !js.isObject(start_value);
 }
 
 /// The controller takes `source`'s algorithms over (Source.attach).
@@ -1575,6 +1603,8 @@ pub fn setUpByteController(realm: Realm, stream_instance: *runtime.Instance, con
     defer js.dispose(start_value);
     // The controller takes the other algorithms over once start has run.
     try takeAlgorithms(c.source, controller_instance);
+    // Steps 15-17 left out where nothing can see them.
+    if (startNeedsNoReaction(s, start_value, stream, c.close_requested)) return;
     // Step 15: Let startPromise be a promise resolved with startResult.
     const start_promise = try realm.promiseResolvedWith(start_value);
     defer js.dispose(start_promise);
