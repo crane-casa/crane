@@ -14455,6 +14455,62 @@ test "rerun1: a train A/B's finding that the train's own tree passes in all thre
     try testing.expect(reportHas(&x, "MISSING A/B attribution", "css/q.html"));
 }
 
+test "share2: a subtest the production run has no result for is that run's failure, and a file only the bug-finding run fails is chance when that build passes it three times (GitHub #810)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    var g: FakeGit = .{};
+    try trainRepo(ar, &g);
+    try train2Lane2(ar, &g);
+    var wide = train_policy;
+    wide.ab_dirs = "src/dom/**\t*\twhy\nsrc/css/**\t*\twhy\n";
+    // /html/z.html timed out in the production run, so its subtest q, which fails everywhere, has no result there;
+    // /html/k.html timed out in the bug-finding run alone.
+    const bug = "build compare: production 3 files, bug-finding 3 files\n" ++
+        "bug-finding gate: PASS - crashes 0, ownership violations 0, leaks 0, bad frees 0, panics 0, poison reads 0, refcount 0, heap leaks 0, unexpected rungs 0, handle leaks 0 (and 0 node(s) swept at Browser ends, not counted)\n" ++
+        "  handle gate: checked 3 of the bug-finding run's 3 OK file(s) (1 runner process summaries), 0 handle leak(s) over the baseline (first: -); baseline x\n" ++
+        "differences: 3 (0 known, 3 NEW, 0 STALE)\n" ++
+        "NEW differences\n" ++
+        "/html/z.html\tq\tMISSING\tFAIL\n" ++
+        "html/k.html\t*\tOK\tTIMEOUT\n" ++
+        "/html/k.html\tk\tPASS\tTIMEOUT\n" ++
+        "build compare: FAIL\n";
+    const base_files = try withOwnCost(ar, try trainShared(ar, "train-3333333333", sha_t, train2_tests, train_text, train2_attrib_compare, bug));
+    const good = comptime (rerunRecord("url/a.html", "OK", "5", "0", "production") ++ rerunRecord("css/p.html", "OK", "5", "0", "production") ++ rerunRecord("html/z.html", "OK", "3", "0", "production"));
+    const files = try withReruns(ar, base_files, good, good);
+    const k = comptime rerunRecord("html/k.html", "OK", "1", "0", "bug-finding");
+    const r = try check(ar, g.git(), train_opts, try readEvidence(ar, try withBugReruns(ar, files, k, k)), held_text, wide);
+    try testing.expect(reportHas(&r, "NOTE bug-finding gate: NEW difference /html/z.html\tq: in several members' WPT areas", "passes its file in all 3 re-runs of the A/B"));
+    try testing.expect(reportHas(&r, "NOTE bug-finding gate: NEW difference /html/k.html\tk: in several members' WPT areas", "passes its file in all 3 re-runs of the bug-finding build"));
+    try testing.expect(reportHas(&r, "REFUSED bug-finding gate: NEW difference /html/k.html\tk without a ruling", ""));
+    try testing.expect(!reportHas(&r, "MISSING A/B attribution", ""));
+    try testing.expect(!reportHas(&r, "bug-rerun1-tip/journal.jsonl", "no crane-remote header"));
+
+    const cases = [_]struct { third: []const u8, why: []const u8 }{
+        .{ .third = "", .why = "the third re-run is not there" },
+        .{ .third = comptime rerunRecord("html/z.html", "OK", "3", "0", "bug-finding"), .why = "the third re-run did not run the file" },
+        .{ .third = comptime rerunRecord("html/k.html", "OK", "1", "1", "bug-finding"), .why = "one re-run fails a subtest" },
+        .{ .third = comptime rerunRecord("html/k.html", "TIMEOUT", "1", "0", "bug-finding"), .why = "one re-run timed out" },
+        .{ .third = comptime rerunRecord("html/k.html", "OK", "1", "0", "production"), .why = "a re-run of the other build" },
+    };
+    for (cases) |cs| {
+        const c = try check(ar, g.git(), train_opts, try readEvidence(ar, try withBugReruns(ar, files, k, cs.third)), held_text, wide);
+        if (!reportHas(&c, "MISSING A/B attribution", "--files=<a list holding: html/k.html>")) {
+            reportPrint(&c);
+            std.debug.print("case: {s}\n", .{cs.why});
+            return error.TestUnexpectedResult;
+        }
+    }
+}
+
+/// `files` with the train A/B's re-runs of what only its bug-finding run failed, as `withReruns` has the production build's.
+fn withBugReruns(ar: Allocator, files: []const EvidenceFile, records: []const u8, third: []const u8) ![]const EvidenceFile {
+    var out = try withFile(ar, files, "train-3333333333/ab/bug-rerun1-tip/journal.jsonl", records);
+    out = try withFile(ar, out, "train-3333333333/ab/bug-rerun2-tip/journal.jsonl", records);
+    if (third.len > 0) out = try withFile(ar, out, "train-3333333333/ab/bug-rerun3-tip/journal.jsonl", third);
+    return out;
+}
+
 test "train2: a cost pair is never taken from a train, with a line that says so; the member's own pair still counts beside it" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
