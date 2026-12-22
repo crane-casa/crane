@@ -13966,7 +13966,8 @@ test "mg745: a train whose merge commits bring Crane WPT tests of its members st
     const ar = arena.allocator();
     var g: FakeGit = .{};
     try craneTrainRepo(ar, &g);
-    const files = try withOwnCost(ar, try trainShared(ar, "train-3333333333", sha_t, train2_tests, train_text, abCompareAt(sha_n, sha_t), bug_text));
+    const shared = try withOwnCost(ar, try trainShared(ar, "train-3333333333", sha_t, train2_tests, train_text, abCompareAt(sha_n, sha_t), bug_text));
+    const files = try withFile(ar, shared, "train-3333333333/ab/list.txt", "crane/kept.html\ncrane/new.html\n");
     for ([_]Options{ train_opts, train2_lane2_opts }) |opts| {
         const r = try check(ar, g.git(), opts, try readEvidence(ar, files), held_text, train_policy);
         if (r.problems != 0 or !reportHas(&r, "NOTE train 3333333333", "the merge commits bring 3 file(s) of Crane's own WPT tests: crane/new.html, crane/resources/new.js, crane/kept.html")) {
