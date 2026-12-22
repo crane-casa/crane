@@ -50,6 +50,13 @@ fn safePoint(page: *const Page) void {
     _ = ffi.v8_Isolate_RunQueuedFinalizers(isolateOf(page));
 }
 
+/// The agent's traced holds in use (its hold slab's cells).
+fn liveHolds(page: *const Page) u64 {
+    var live: u64 = 0;
+    ffi.v8_test_TracedHolds_Stats(isolateOf(page), &live, null, null);
+    return live;
+}
+
 /// Makes and drops events of each kind an event can be made.
 const drop_events = "(() => { for (let i = 0; i < 1000; i++) new Event('x'); for (let i = 0; i < 1000; i++) document.createEvent('Event'); for (let i = 0; i < 1000; i++) new Event('y', { bubbles: true }); })(); 'ok'";
 
@@ -92,7 +99,11 @@ test "node650: an event that holds nothing is freed without its destruction chai
         .{ .what = "one dispatched at an object", .make = "(() => { const e = new Event('x'); target.dispatchEvent(e); return e; })()", .plain = false },
         .{ .what = "one dispatched at a node", .make = "(() => { const e = new Event('x'); node.dispatchEvent(e); return e; })()", .plain = false },
         .{ .what = "one with a type of its own block", .make = "new Event('a type that is longer than the event has room for')", .plain = false },
-        .{ .what = "a custom one", .make = "new CustomEvent('x', { detail: 1 })", .plain = false },
+        .{ .what = "a custom one", .make = "new CustomEvent('x')", .plain = true },
+        .{ .what = "a custom one with a number", .make = "new CustomEvent('x', { detail: i })", .plain = true },
+        .{ .what = "a custom one with an object", .make = "new CustomEvent('x', { detail: { n: i } })", .plain = true },
+        .{ .what = "a custom one whose detail closes over it", .make = "(() => { const detail = {}; detail.of = new CustomEvent('x', { detail }); })()", .plain = true },
+        .{ .what = "a custom one dispatched at an object", .make = "target.dispatchEvent(new CustomEvent('x', { detail: { n: i } }))", .plain = false },
         .{ .what = "a mouse's", .make = "new MouseEvent('x', { relatedTarget: node })", .plain = false },
     }) |case| {
         try young(&page);
@@ -100,15 +111,19 @@ test "node650: an event that holds nothing is freed without its destruction chai
         const records = try counter("wrapper_cache_entries");
         const bytes = try counter("wrapped_instance_bytes_live");
         const before = try counter("plain_object_ends");
+        const holds = liveHolds(&page);
         var source: [512]u8 = undefined;
         try ok(page.realm, try std.fmt.bufPrint(&source, "(() => {{ for (let i = 0; i < 300; i++) {s}; }})(); 'ok'", .{case.make}));
-        try young(&page);
+        // A value an object holds for script is a root of a young collection, and one that names its holder keeps it.
+        ffi.v8_Isolate_RequestGarbageCollection(isolateOf(&page));
         safePoint(&page);
         const ended = try counter("plain_object_ends") - before;
         errdefer std.debug.print("{s}: {d} of 300 ended plainly, {d} records left\n", .{ case.what, ended, (counter("wrapper_cache_entries") catch 0) - records });
         if (case.plain) try testing.expect(ended >= 290) else try testing.expectEqual(@as(i64, 0), ended);
         try testing.expect(try counter("wrapper_cache_entries") <= records + 8);
         try testing.expect(try counter("wrapped_instance_bytes_live") <= bytes + 8 * 1024);
+        // What an event held of a value goes with it.
+        try testing.expect(liveHolds(&page) <= holds + 8);
     }
     // The node a dead event was dispatched at is let go of with it.
     const node = dom.instance_bridge.getNodeBase(try page_mod.platformObject(page.realm, "node")).?;

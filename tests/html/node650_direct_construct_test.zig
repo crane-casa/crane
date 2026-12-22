@@ -1,4 +1,5 @@
-//! `new Event(type)` is answered from the call's own words (GitHub #650; engines/v8 direct_members.zig `tryConstruct`).
+//! `new Event(type)` and `new CustomEvent(type)` are answered from the call's own words (GitHub #650; engines/v8
+//! direct_members.zig `tryConstruct`).
 //!
 //! V8 makes the object, whoever is asked. What the binding did with it cost 5,500 of the 6,400 instructions of the call:
 //! the realm and its two contexts, `this` and its prototype, the text, the record, each found again and each through a
@@ -49,6 +50,21 @@ test "from the realm's second on, an event is constructed with no binding entry"
     }
 }
 
+test "a CustomEvent that is given a type alone is constructed so too" {
+    if (!counts) return error.SkipZigTest;
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    try fixture.expectOk("new CustomEvent('first'); 'ok'");
+    inline for (.{ "'x'", "'click'", "'a-type-of-23-bytes-long'", "'type' + (i % 10)" }) |name| {
+        const before = try Calls.read(&fixture);
+        try fixture.expectOk(comptime loopOf("if (new CustomEvent(" ++ name ++ ")) k++;"));
+        const made = (try Calls.read(&fixture)).since(before);
+        errdefer std.debug.print("{s}: {d} direct, {d} binding entries\n", .{ name, made.direct, made.entries });
+        try testing.expect(made.direct >= nearly_all);
+        try testing.expectEqual(@as(u64, @intCast(100 - made.direct)), made.entries);
+    }
+}
+
 test "a hot function with captured locals constructs them so too" {
     if (!counts) return error.SkipZigTest;
     var fixture = try Fixture.start();
@@ -85,6 +101,9 @@ const generic_calls = [_][]const u8{
     "{ const e = new Mine('x'); if (e.mine && e instanceof Mine && Object.getPrototypeOf(e) === Mine.prototype) k++; }",
     "{ const e = Reflect.construct(Event, ['x'], Mine); if (!e.mine && Object.getPrototypeOf(e) === Mine.prototype) k++; }",
     "{ function F() {} F.prototype = null; const e = Reflect.construct(Event, ['x'], F); if (Object.getPrototypeOf(e) === Event.prototype) k++; }",
+    "if (new CustomEvent('x', { detail: i }).detail === i) k++;",
+    "if (new CustomEvent('x', undefined).detail === null) k++;",
+    "{ class Custom extends CustomEvent {} const e = new Custom('x'); if (e.detail === null && Object.getPrototypeOf(e) === Custom.prototype) k++; }",
     // What throws.
     "try { new Event(); } catch (e) { if (e instanceof TypeError) k++; }",
     "try { new Event(Symbol()); } catch (e) { if (e instanceof TypeError) k++; }",
@@ -160,20 +179,20 @@ test "the event is the one the constructor steps make, to every read" {
     defer fixture.stop();
     // The oracle is the same construction with options, which the generic callback answers.
     try fixture.expectOk(
-        \\new Event('first');
+        \\new Event('first'); new CustomEvent('first');
         \\const bad = [];
         \\const facts = {
         \\  prototype: Object.getPrototypeOf, tag: (e) => Object.prototype.toString.call(e), keys: (e) => Reflect.ownKeys(e).join(), extensible: Object.isExtensible,
         \\  type: (e) => e.type, target: (e) => e.target, srcElement: (e) => e.srcElement, currentTarget: (e) => e.currentTarget, path: (e) => e.composedPath().length,
         \\  phase: (e) => e.eventPhase, bubbles: (e) => e.bubbles, cancelable: (e) => e.cancelable, composed: (e) => e.composed, trusted: (e) => e.isTrusted,
-        \\  prevented: (e) => e.defaultPrevented, returnValue: (e) => e.returnValue, cancelBubble: (e) => e.cancelBubble,
+        \\  prevented: (e) => e.defaultPrevented, returnValue: (e) => e.returnValue, cancelBubble: (e) => e.cancelBubble, detail: (e) => e.detail,
         \\  descriptor: (e) => { const d = Object.getOwnPropertyDescriptor(e, 'isTrusted'); return [typeof d.get, d.configurable, d.enumerable].join(); },
         \\};
         \\// wall-clock: lower bound: two readings of the one clock an event's time is read on, before and after it was made: the later is no smaller, however long that took
         \\const now = () => performance.now();
-        \\for (const type of ['x', 'click', '', 'é', '日本', 'a-type-of-23-bytes-long', 'DOMContentLoaded', 'with space']) {
-        \\  const before = now(), got = new Event(type), after = now(), want = new Event(type, {});
-        \\  for (const [what, read] of Object.entries(facts)) if (!Object.is(read(got), read(want))) bad.push(JSON.stringify(type) + ' ' + what + ': ' + String(read(got)) + ' for ' + String(read(want)));
+        \\for (const Type of [Event, CustomEvent]) for (const type of ['x', 'click', '', 'é', '日本', 'a-type-of-23-bytes-long', 'DOMContentLoaded', 'with space']) {
+        \\  const before = now(), got = new Type(type), after = now(), want = new Type(type, {});
+        \\  for (const [what, read] of Object.entries(facts)) if (!Object.is(read(got), read(want))) bad.push(Type.name + ' ' + JSON.stringify(type) + ' ' + what + ': ' + String(read(got)) + ' for ' + String(read(want)));
         \\  if (!(before <= got.timeStamp && got.timeStamp <= after)) bad.push('time ' + got.timeStamp + ' between ' + before + ' and ' + after);
         \\}
         \\bad.length ? bad.slice(0, 12).join('; ') : 'ok'
@@ -202,11 +221,16 @@ test "it is a whole event, whatever is done to it" {
         \\span.addEventListener('pong', (e) => { e.preventDefault(); try { span.dispatchEvent(e); } catch (x) { heard.push(x.name); } }, { once: true });
         \\same('prevented', span.dispatchEvent(event), false);
         \\same('refused', heard.at(-1), 'InvalidStateError');
+        \\// A custom one, given its detail after it was made.
+        \\const custom = new CustomEvent('ping'), detail = { of: custom };
+        \\span.dispatchEvent(custom); same('no detail', heard.at(-1)[0].detail, null);
+        \\custom.initCustomEvent('pung', false, true, detail); same('its detail', custom.detail, detail); same('its type', custom.type, 'pung');
+        \\globalThis.given = new CustomEvent('given'); given.initCustomEvent('given', true, false, { number: 7 });
         \\// An expando, and a hundred kept.
         \\globalThis.kept = Array.from({ length: 200 }, (_, i) => Object.assign(new Event('kept'), { number: i }));
         \\globalThis.dispatched = event;
         \\bad.length ? bad.join('; ') : 'ok'
     );
     try fixture.collect();
-    try fixture.expectOk("kept.every((e, i) => e.number === i && e.type === 'kept') && dispatched.type === 'pong' && dispatched.target === span ? 'ok' : 'lost'");
+    try fixture.expectOk("kept.every((e, i) => e.number === i && e.type === 'kept') && dispatched.type === 'pong' && dispatched.target === span && given.detail.number === 7 && given.bubbles ? 'ok' : 'lost'");
 }
