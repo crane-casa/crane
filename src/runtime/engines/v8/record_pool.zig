@@ -19,10 +19,16 @@
 const std = @import("std");
 const invariant = @import("invariant");
 
-/// Records of type `Record`, `per_block` to a block, each `blank` until it is
-/// first taken. A record comes back out as it was given back: what its next
-/// taker does not set, its last one leaves as `blank` has it.
-pub fn RecordPool(comptime Record: type, comptime per_block: comptime_int, comptime blank: Record) type {
+/// Records of type `Record`, `per_block` to a block, each as its fields'
+/// defaults make it until it is first taken. A record comes back out as it was
+/// given back: what its next taker does not set, its last one leaves as the
+/// defaults have it.
+///
+/// The defaults are read where a block is made and nowhere else: a record's
+/// may point at functions of the engine, and a program that only names the
+/// pool's type - an agent's record has one - need not link them (html_core's
+/// own tests).
+pub fn RecordPool(comptime Record: type, comptime per_block: comptime_int) type {
     return struct {
         const Pool = @This();
 
@@ -32,7 +38,7 @@ pub fn RecordPool(comptime Record: type, comptime per_block: comptime_int, compt
         with_room: std.DoublyLinkedList = .{},
 
         const Slot = struct {
-            record: Record = blank,
+            record: Record,
             block: *Block,
             next_free: ?*Slot = null,
         };
@@ -67,7 +73,7 @@ pub fn RecordPool(comptime Record: type, comptime per_block: comptime_int, compt
             const block = try allocator.create(Block);
             block.* = .{ .pool = self, .allocator = allocator, .slots = undefined };
             for (&block.slots) |*slot| {
-                slot.* = .{ .block = block, .next_free = block.free };
+                slot.* = .{ .record = .{}, .block = block, .next_free = block.free };
                 block.free = slot;
             }
             self.blocks.append(&block.in_blocks);

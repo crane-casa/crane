@@ -6,7 +6,7 @@ const testing = std.testing;
 const RecordPool = @import("v8").record_pool.RecordPool;
 
 const Record = struct { value: u64 = 7, other: u8 = 1 };
-const Pool = RecordPool(Record, 8, .{});
+const Pool = RecordPool(Record, 8);
 
 test "evt657 r6: one record at a time makes one block, for as long as the pool lives" {
     var heap = testing.FailingAllocator.init(testing.allocator, .{});
