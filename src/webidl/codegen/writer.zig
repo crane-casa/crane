@@ -7186,6 +7186,7 @@ test "writeDirectMembers names the impl's function for a member of its own, and 
         .{ .name = "nodeType", .idlType = .{ .type = "unsigned short" }, .readonly = true },
         .{ .name = "childElementCount", .idlType = .{ .type = "unsigned long" }, .readonly = true, .mixin = "ParentNode" },
         .{ .name = "nodeName", .idlType = .{ .type = "DOMString" }, .readonly = true },
+        .{ .name = "detail", .idlType = .{ .type = "any" }, .readonly = true },
     };
     var other = [_]types.Argument{.{ .name = "other", .idlType = .{ .type = "Node", .nullable = true } }};
     const ops = [_]types.Operation{
@@ -7207,12 +7208,15 @@ test "writeDirectMembers names the impl's function for a member of its own, and 
     try testing.expect(std.mem.indexOf(u8, output, "nodeName") == null);
     try testing.expect(std.mem.indexOf(u8, output, "normalize") == null);
 
-    // Nothing listed: nothing written. A string: refused.
+    // Nothing listed: nothing written. A string: answered, as the node's own bytes. A script value: refused.
     var none: std.Io.Writer.Allocating = .init(testing.allocator);
     defer none.deinit();
     try writeDirectMembers(&none.writer, "BoxImpl", "Box", &attributes, &ops, &ops, null, &.{});
     try testing.expectEqualStrings("", none.written());
-    try testing.expectError(error.DirectMember, writeDirectMembers(&none.writer, "BoxImpl", "Box", &attributes, &ops, &ops, null, &.{.{ .definer = "Box", .member = "nodeName" }}));
+    try testing.expectError(error.DirectMember, writeDirectMembers(&none.writer, "BoxImpl", "Box", &attributes, &ops, &ops, null, &.{.{ .definer = "Box", .member = "detail" }}));
+    try testing.expectEqualStrings("", none.written());
+    try writeDirectMembers(&none.writer, "BoxImpl", "Box", &attributes, &ops, &ops, null, &.{.{ .definer = "Box", .member = "nodeName" }});
+    try testing.expect(std.mem.indexOf(u8, none.written(), "pub const direct_nodeName = BoxImpl.direct_nodeName;") != null);
 }
 
 test "a [SameObject] node its object holds is cached nowhere, and the binding ties it to nothing" {
