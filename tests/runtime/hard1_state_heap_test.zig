@@ -229,7 +229,7 @@ test "A7: a freed Instance slot's vtable, state and ctx words read zero, its gen
     }
 }
 
-test "A8: after a churn the emptied spans wait within their budget and are decommitted once idle, back to within a span per class of the start" {
+test "A8: after a churn the emptied spans wait, and are decommitted once idle, back to within a span per class of the start" {
     var scope = BrowserScope.init(testing.allocator);
     defer scope.deinit();
     const engine = try engineOf(&scope);
@@ -244,9 +244,11 @@ test "A8: after a churn the emptied spans wait within their budget and are decom
     try testing.expect(peak.node.committed_span_bytes >= count * 112);
     for (divs) |div| scope.arena.destroy(DivState, div);
 
-    // What waits after the churn is within the node partition's empty-span
-    // budget (lane hardfix3 D1): the oldest went back as the churn freed.
-    try testing.expect(engine.emptySpanDirtyBytes(.node) <= engine.emptySpanBudget(.node));
+    // All of it waits after the churn. Until [ruling parse2-50] (GitHub #774) the
+    // oldest went back inside the frees, and a page that built the next tree took
+    // them again: now what was not needed goes at the ends of tasks (tests/
+    // runtime/parse2_spans_by_need_test.zig).
+    try testing.expect(engine.emptySpanDirtyBytes(.node) >= count * 112);
     // Not yet old enough (decommit_age_ms after the churn): nothing goes.
     engine.setNow(1_000 + heap.decommit_age_ms - 1);
     const early = engine.decommitAged(1_000 + heap.decommit_age_ms - 1, heap.decommit_age_ms, std.math.maxInt(usize));
@@ -291,12 +293,12 @@ test "A9: a task that frees twice the cap still holds a chosen block often (rand
         }
         engine.endTask();
     }
-    // From seven eighths of the cap on, an old block leaves with probability
-    // 1/7 for each eighth of the cap freed (`Engine.pass`): nine times here,
-    // so it is still held with (6/7)^9, 25%: about 50 of 200. A FIFO would
-    // hold it in none. At least half the expectation (4 standard deviations
-    // below it).
-    try testing.expect(held >= 25);
+    // From three quarters of the cap on, a pass comes for each quarter of it
+    // freed (`Engine.pass`): the first lets an old block go with probability
+    // 1/8, each of the four or five after it with 6/16, so the block is still
+    // held in 13% or 8%: about 20 of 200. A FIFO would hold it in none. (Until
+    // [ruling parse2-50] nine passes, an eighth of the cap apart, 1 in 7 each.)
+    try testing.expect(held >= 6);
     try testing.expect(held < trials);
 }
 

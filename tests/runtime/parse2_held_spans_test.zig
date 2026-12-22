@@ -15,6 +15,13 @@
 //! parse2-31]); a double free is caught at the call wherever the first free
 //! left the block; a write after free is caught when the block is issued
 //! again; and what the heap says it holds is what it holds.
+//!
+//! The figures of [ruling parse2-31] and [ruling parse2-32] moved with GitHub
+//! #774's batch ([ruling parse2-50]): a pass comes every quarter of the cap, not
+//! every eighth, down to three quarters of it, not seven eighths. A pass that
+//! let 3 of 16 go left a word of slots four free places, and most allocations
+//! looked for the next word; at 6 of 16 it leaves twelve. The least time a block
+//! is held doubled, and its chance to outlive a cap of later frees stayed.
 
 const std = @import("std");
 const runtime = @import("runtime");
@@ -126,45 +133,46 @@ test "G2: past the cap, a word's 32 neighbours do not leave the quarantine toget
     for (blocks) |block| scope.arena.destroy(ElementState, block);
     const stats = engine.stats();
     try testing.expect(stats.quarantine_bytes <= cap);
-    // A pass takes what is held to seven eighths of the cap or less, by one
-    // draw of 1 in 8 or two.
+    // A pass takes what is held to three quarters of the cap or less, by one
+    // draw of 6 in 16.
     try testing.expect(stats.quarantine_bytes > cap / 2);
-    // The blocks freed in the second third have seen one to two caps of
-    // later frees, 7 to 15 passes past its first interval: each is still held
-    // with probability (6/7)^7 to (6/7)^15, 34% to 10%, on its own. Read in
-    // runs of 32 neighbours, about 18 runs: a run goes, or stays, as one only
-    // if the draw takes neighbours together.
+    // The blocks freed from one and a half to two and a quarter caps in have
+    // seen 1.5 to 0.75 caps of later frees, 5 to 2 passes past their first
+    // interval: each is still held with probability (10/16)^5 to (10/16)^2,
+    // 10% to 39%, on its own. Read in runs of 32 neighbours, 13 runs: a run
+    // goes, or stays, as one only if the draw takes neighbours together.
     var whole: usize = 0;
     var gone: usize = 0;
     var mixed: usize = 0;
     var held: usize = 0;
-    var at: usize = per_cap;
-    while (at + 32 <= 2 * per_cap) : (at += 32) {
+    var at: usize = 3 * per_cap / 2;
+    while (at + 32 <= 9 * per_cap / 4) : (at += 32) {
         var n: usize = 0;
         for (blocks[at..][0..32]) |block| n += @intFromBool(engine.isQuarantined(block));
         held += n;
         if (n == 32) whole += 1 else if (n == 0) gone += 1 else mixed += 1;
     }
-    try testing.expect(mixed >= 15);
+    try testing.expect(mixed >= 12);
     try testing.expectEqual(@as(usize, 0), whole);
     // All 32 gone on their own: 0.9^32, 3% at the oldest run.
     try testing.expect(gone <= 1);
-    // And as many held as single draws leave.
+    // And as many held as single draws leave: 22%.
     const of: usize = (mixed + gone + whole) * 32;
-    try testing.expect(held * 100 > of * 9 and held * 100 < of * 42);
+    try testing.expect(held * 100 > of * 10 and held * 100 < of * 38);
     engine.endTask();
 }
 
-test "G2b: one pass lets one old block in eight go, says nothing about its neighbour, and lets no young one go" {
+test "G2b: the first pass that draws lets one old block in eight go, says nothing about its neighbour, and lets no young one go" {
     var scope = BrowserScope.init(testing.allocator);
     defer scope.deinit();
     const cap = 256 * 1024;
     const engine = try cappedScope(&scope, cap);
     engine.prng = std.Random.DefaultPrng.init(0xd1ce);
-    // The task's first pass comes past three quarters of the cap and lets
-    // nothing go; the next, an eighth of the cap later, is the first to draw.
-    const old = 3 * cap / 4 / 112 + 1;
-    const count = old + cap / 8 / 112 + 1;
+    // The task's first pass comes past half the cap and lets nothing go; the
+    // next, a quarter of the cap later, is the first to draw, for the few bytes
+    // that are too many by then: at the least odds.
+    const old = cap / 2 / 112 + 1;
+    const count = old + cap / 4 / 112 + 1;
     const blocks = try testing.allocator.alloc(*ElementState, count);
     defer testing.allocator.free(blocks);
     for (blocks) |*block| block.* = try scope.arena.create(ElementState);
@@ -173,15 +181,15 @@ test "G2b: one pass lets one old block in eight go, says nothing about its neigh
     try testing.expectEqual(@as(usize, 0), engine.stats().quarantine_total_evicted);
     scope.arena.destroy(ElementState, blocks[count - 1]);
     const gone = engine.stats().quarantine_total_evicted;
-    // 1,756 old blocks at 1/8: 220, standard deviation 14.
-    try testing.expect(gone > 220 - 56 and gone < 220 + 56);
-    // Two neighbours both gone: 1/64 of the pairs, 27; were a block's leaving
-    // to take its neighbour with it, 220.
+    // 1,171 old blocks at 1/8: 146, standard deviation 11.
+    try testing.expect(gone > 146 - 44 and gone < 146 + 44);
+    // Two neighbours both gone: 1/64 of the pairs, 18; were a block's leaving
+    // to take its neighbour with it, 146.
     var both: usize = 0;
     for (blocks[1..old], blocks[0 .. old - 1]) |block, before| {
         both += @intFromBool(!engine.isQuarantined(block) and !engine.isQuarantined(before));
     }
-    try testing.expect(both > 7 and both < 55);
+    try testing.expect(both > 3 and both < 45);
     for (blocks[old..]) |block| try testing.expect(engine.isQuarantined(block));
     // A free of a block the pass let go is a double free as well.
     engine.checks = .report;
@@ -194,7 +202,49 @@ test "G2b: one pass lets one old block in eight go, says nothing about its neigh
     engine.endTask();
 }
 
-test "G11: a block just freed never leaves at a pass, wherever in the interval its free falls, until an eighth of the cap has been freed after it" {
+test "G2c: from then on a pass comes a quarter of the cap after the last, and lets 6 of 16 old blocks go in one round" {
+    var scope = BrowserScope.init(testing.allocator);
+    defer scope.deinit();
+    const cap = 256 * 1024;
+    const engine = try cappedScope(&scope, cap);
+    engine.prng = std.Random.DefaultPrng.init(0xd1ce);
+    const interval = cap / 4 / 112;
+    const count = 12 * cap / 112;
+    const blocks = try testing.allocator.alloc(*ElementState, count);
+    defer testing.allocator.free(blocks);
+    for (blocks) |*block| block.* = try scope.arena.create(ElementState);
+    engine.beginTask();
+    // Two caps in, what is held is what the passes make it.
+    for (blocks[0 .. 2 * cap / 112]) |block| scope.arena.destroy(ElementState, block);
+    const rounds = engine.quarantine.total_rounds;
+    var passes: usize = 0;
+    var gone: usize = 0;
+    var of: usize = 0;
+    var since: usize = 0;
+    for (blocks[2 * cap / 112 ..]) |block| {
+        const held = engine.stats().quarantine_blocks;
+        const before = engine.quarantine.total_evicted;
+        scope.arena.destroy(ElementState, block);
+        since += 1;
+        const left = engine.quarantine.total_evicted - before;
+        if (left == 0) continue;
+        // Everything but the last interval's was old.
+        if (passes != 0) {
+            try testing.expect(since >= interval and since <= interval + 2);
+            gone += left;
+            of += held + 1 - since;
+        }
+        passes += 1;
+        since = 0;
+    }
+    try testing.expect(passes >= 38 and passes <= 41);
+    try testing.expectEqual(rounds + passes, engine.quarantine.total_rounds);
+    // About 60,000 draws at 3/8: within half a point in a hundred.
+    try testing.expect(gone * 1000 > of * 365 and gone * 1000 < of * 385);
+    engine.endTask();
+}
+
+test "G11: a block just freed never leaves at a pass, wherever in the interval its free falls, until a quarter of the cap has been freed after it" {
     var scope = BrowserScope.init(testing.allocator);
     defer scope.deinit();
     const cap = 64 * 1024;
@@ -203,7 +253,7 @@ test "G11: a block just freed never leaves at a pass, wherever in the interval i
     // the ones after it: every place in the interval, over three caps' worth
     // of frees and many seeds. A page that fills the quarantine to just under
     // a pass and lets its own free start it is one of these.
-    const after = cap / 8 / 112;
+    const after = cap / 4 / 112;
     const count = 3 * cap / 112;
     const blocks = try testing.allocator.alloc(*ElementState, count);
     defer testing.allocator.free(blocks);
@@ -224,8 +274,8 @@ test "G11: a block just freed never leaves at a pass, wherever in the interval i
         engine.endTask();
     }
     try testing.expectEqual(@as(usize, 0), early);
-    // Seventeen a seed: one an eighth of the cap, from seven eighths on.
-    try testing.expect(passes > 64 * 14);
+    // Nine or ten a seed: one a quarter of the cap, from three quarters on.
+    try testing.expect(passes > 64 * 8);
 }
 
 test "G12: what is held never passes the cap, with small and large blocks mixed, and each block just freed is held" {
@@ -263,9 +313,9 @@ test "G12: what is held never passes the cap, with small and large blocks mixed,
     // And the cap is used.
     try testing.expect(most > cap - cap / 8);
     engine.endTask();
-    // Larger than seven eighths of it: free at once.
+    // Larger than three quarters of it: free at once.
     engine.beginTask();
-    const Large = Sized.Of(cap - cap / 8 + 16);
+    const Large = Sized.Of(cap - cap / 4 + 16);
     const large = try scope.arena.create(Large);
     scope.arena.destroy(Large, large);
     try testing.expect(!engine.isQuarantined(large));
