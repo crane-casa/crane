@@ -141,6 +141,8 @@ test "evt657 r5: a worker's timers follow the same rule: one that a microtask se
         \\      for (let i = 0; i < (name === 'handler' ? 3 : 50) && seen !== 'not clamped'; i++) seen = await new Promise(run);
         \\      postMessage(name + ': ' + seen);
         \\    }
+        \\    // `open` waits for the page's loop, and an open worker is work.
+        \\    close();
         \\  })();
         \\`;
         \\const worker = new Worker(URL.createObjectURL(new Blob([source])));
@@ -149,13 +151,6 @@ test "evt657 r5: a worker's timers follow the same rule: one that a microtask se
         \\</script>
     );
     defer browser.deinit();
-    for (0..3000) |_| {
-        const page = browser.current_context orelse return error.NoPage;
-        const count = try page.evaluateScriptToString("String(log.length)", testing.allocator);
-        defer testing.allocator.free(count);
-        if (std.mem.eql(u8, count, "5")) break;
-        _ = try browser.runEventLoopBlocking(10);
-    }
     try expectString(browser, "log.join('; ')", "handler: clamped; microtask: not clamped; promise job: not clamped; async rest: not clamped; interval: not clamped");
 }
 
