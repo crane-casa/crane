@@ -107,14 +107,30 @@ pub const InternalPromise = struct {
     /// ECMAScript RejectPromise. `reason` BORROWED.
     pub fn reject(self: *InternalPromise, reason: JSValue) void {
         if (self.state != .pending) return;
+        // With nobody waiting yet the reason stays for who comes later.
+        if (self.first == null) self.result = engine.retainValue(self.owner.ctx, reason) catch null;
+        self.rejectWaiting(reason);
+    }
+
+    /// `reject`, for an owner that keeps the reason itself, traced from it
+    /// where this would root it: a slot that stays rejected as long as its
+    /// object lives. It gives the reason to who comes later
+    /// (`reactRejected`). `reason` BORROWED.
+    pub fn rejectWaiting(self: *InternalPromise, reason: JSValue) void {
+        if (self.state != .pending) return;
         self.state = .rejected;
         var next = self.takeWaiting();
-        // With nobody waiting yet the reason stays for who comes later.
-        if (next == null) self.result = engine.retainValue(self.owner.ctx, reason) catch null;
         while (next) |reaction| {
             next = reaction.next;
             reaction.queue(.{ .reason = reason });
         }
+    }
+
+    /// `react`, to a promise rejected with `reason` (BORROWED), which its
+    /// owner kept (`rejectWaiting`).
+    pub fn reactRejected(self: *InternalPromise, reaction: *Reaction, reason: JSValue) void {
+        invariant.assert(self.state == .rejected, @src());
+        reaction.queue(.{ .reason = reason });
     }
 
     /// Resolved with `promise` (OWNED), an engine promise only its maker has:
@@ -160,6 +176,23 @@ pub const InternalPromise = struct {
         try reaction.queueHolding(self.owner, null);
         reaction.job = self;
         self.jobs += 1;
+    }
+
+    /// `reaction` waits no more: who made it has nothing left for its steps to
+    /// do. None of them runs, and its memory is the caller's again. False when
+    /// it is not waiting here - it is queued, or has run.
+    pub fn stopWaiting(self: *InternalPromise, reaction: *Reaction) bool {
+        var previous: ?*Reaction = null;
+        var next = self.first;
+        while (next) |waiting| : (next = waiting.next) {
+            if (waiting == reaction) {
+                if (previous) |before| before.next = waiting.next else self.first = waiting.next;
+                if (self.last == waiting) self.last = previous;
+                return true;
+            }
+            previous = waiting;
+        }
+        return false;
     }
 
     /// The reactions waiting, taken off: a singly linked list by `next`.
@@ -292,9 +325,10 @@ pub const InternalPromise = struct {
             self.steps.rejected(self, if (reason) |r| r.borrow() else .undefined);
         }
 
-        /// React to an engine promise (`follow`). Script settles it, and until
-        /// it does nothing else may reach the object: held meanwhile.
-        fn followEngine(self: *Reaction, promise: JSValue) void {
+        /// React to an engine promise (`follow`; a slot script has read).
+        /// Script may settle it, and until it does nothing else may reach the
+        /// object: held meanwhile.
+        pub fn followEngine(self: *Reaction, promise: JSValue) void {
             if (SlabAllocator.generationOf(self.object) != self.generation) return self.steps.dropped(self);
             const hold = ObjectHold.take(self.object) catch return self.steps.dropped(self);
             self.next = null;

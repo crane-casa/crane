@@ -414,7 +414,7 @@ pub fn proxyInto(input: Owner, target: Owner) !void {
         // copy carried them), so nothing need flow through a pipe. `input`'s
         // stream is locked and disturbed, as piping it would leave it.
         // The stream keeps its reader (a traced edge), and `input` its stream.
-        _ = try srd.acquireDefaultReader(realm, stream);
+        _ = try srd.acquireDefaultReader(stream);
         if (srd.streamOf(stream)) |slots| slots.disturbed = true;
         return;
     }
@@ -471,7 +471,7 @@ pub const ReadAll = struct {
         done: *const fn (context: *anyopaque, bytes: []const u8) void,
         failed: *const fn (context: *anyopaque, e: ?js.Value) void,
     ) !*ReadAll {
-        const reader = try srd.acquireDefaultReader(realm, stream);
+        const reader = try srd.acquireDefaultReader(stream);
         const reader_hold = try js.Hold.take(reader);
         const self = allocator.create(ReadAll) catch |err| {
             reader_hold.give();
@@ -609,7 +609,7 @@ pub const UploadPump = struct {
     /// Acquire a reader for `stream` and make the pipe its chunks go into;
     /// reading starts at `begin`, once the caller holds both.
     pub fn start(allocator: std.mem.Allocator, realm: js.Realm, stream: *runtime.Instance, owner: Listener) !Started {
-        const reader = try srd.acquireDefaultReader(realm, stream);
+        const reader = try srd.acquireDefaultReader(stream);
         const reader_hold = try js.Hold.take(reader);
         errdefer reader_hold.give();
         const self = try allocator.create(UploadPump);
@@ -820,7 +820,7 @@ pub fn consume(o: Owner, method: Method) anyerror!runtime.JSValue {
     // The read keeps the object (`keep`), the object its body's stream (its
     // traced `pin`), and the stream its reader (a traced edge): the reader
     // lives until the read ends.
-    const reader = try srd.acquireDefaultReader(realm, stream);
+    const reader = try srd.acquireDefaultReader(stream);
 
     const read = try instance.ctx.allocator.create(FullRead);
     deferred_taken = true;

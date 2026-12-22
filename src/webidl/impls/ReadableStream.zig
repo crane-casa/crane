@@ -165,12 +165,11 @@ pub fn call_cancel(instance: *runtime.Instance, reason: webidl.Opt(runtime.JSVal
 /// `getReader(options)` - § 4.2.4.
 pub fn call_getReader(instance: *runtime.Instance, options: webidl.Opt(dictionaries.ReadableStreamGetReaderOptions)) anyerror!typedefs.ReadableStreamReader {
     _ = srd.streamOf(instance) orelse return error.TypeError;
-    const realm = try js.Realm.of(instance);
     const opts = if (options.was_passed) options.value else dictionaries.ReadableStreamGetReaderOptions{};
     // Step 1: no mode: a default reader.
-    if (opts.mode == null) return .{ .readable_stream_default_reader = try srd.acquireDefaultReader(realm, instance) };
+    if (opts.mode == null) return .{ .readable_stream_default_reader = try srd.acquireDefaultReader(instance) };
     // Steps 2-3: mode "byob": a BYOB reader.
-    return .{ .readable_stream_byobreader = try srd.acquireByobReader(realm, instance) };
+    return .{ .readable_stream_byobreader = try srd.acquireByobReader(instance) };
 }
 
 /// `pipeThrough(transform, options)` - § 4.2.4.

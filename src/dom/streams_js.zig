@@ -38,7 +38,7 @@
 //!   it by then.
 //! The JavaScript values a controller runs (an underlying source's
 //! callbacks and `this`, a size function) are traced from it too
-//! (`TracedAlgorithms`): a strong handle on a closure that reaches the
+//! (`AlgorithmValues`): a strong handle on a closure that reaches the
 //! controller would keep the whole stream for its realm's life.
 
 const std = @import("std");
@@ -621,13 +621,6 @@ pub const slot = struct {
     /// life (lane rc10: streams/readable-byte-streams/crashtests/
     /// from-cross-realm-error.html).
     pub const stored_error: engine.TracedSlot = .{ .name = "streams:storedError" };
-    /// A reader's or a writer's [[closedPromise]], and a writer's
-    /// [[readyPromise]] (Blink: ReadableStreamGenericReader::Trace visits
-    /// closed_resolver_, WritableStreamDefaultWriter::Trace closed_resolver_
-    /// and ready_resolver_): the promise a Deferred keeps once its object
-    /// traces it (`Deferred.traceFrom`).
-    pub const closed_promise: engine.TracedSlot = .{ .name = "streams:closedPromise" };
-    pub const ready_promise: engine.TracedSlot = .{ .name = "streams:readyPromise" };
     /// A ReadableStreamBYOBRequest's [[view]] (Blink:
     /// ReadableStreamBYOBRequest::Trace visits view_).
     pub const view: engine.TracedSlot = .{ .name = "streams:view" };
@@ -1121,12 +1114,197 @@ pub const Completion = union(enum) {
     }
 };
 
+/// A promise script reads off an attribute: a reader's or a writer's
+/// [[closedPromise]], a writer's [[readyPromise]].
+///
+/// Most are never read - a pipe's reader and writer are the pipe's own, a loop
+/// of read() asks for no `closed` - and a writer's [[readyPromise]] is replaced
+/// at every change of backpressure. So the engine's promise is made when script
+/// first reads the attribute (`read`), in the state the slot has by then, and
+/// is the same object from there on, until the specification sets the slot to a
+/// new promise (`renew`). Without it the slot is its state, the reason it was
+/// rejected with, and the specification's own steps that wait on it - a pipe's,
+/// a tee's - as any promise script never has is (runtime.InternalPromise).
+/// Blink, Gecko and WebKit make each with its object
+/// (writable_stream_default_writer.cc, WritableStreamDefaultWriter.cpp,
+/// WritableStreamInternals.js).
+///
+/// Script cannot tell. A promise that settled before it was read is one made
+/// settled, reacted to in the same turn; one read before is settled where the
+/// specification settles it. Its [[PromiseIsHandled]] is true wherever the
+/// specification rejects one of these slots, so an unread rejection is no
+/// `unhandledrejection` either way (`reject`).
+///
+/// A field of the object whose slot it is, traced from it (`trace`, in its
+/// `traceHeldNodes`); `deinit` at the object's end.
+pub const LazyPromise = struct {
+    /// The slot's state, and the steps waiting on it.
+    internal: runtime.InternalPromise,
+    /// Why it was rejected: traced, since an error routinely reaches its stream
+    /// (js.slot.stored_error). Null too when it could not be kept (out of
+    /// memory): undefined then.
+    reason: ?TracedValue = null,
+    /// The engine's promise, once script has read it.
+    made: Made = .none,
+
+    const Made = union(enum) {
+        none,
+        /// Traced with its capability (engine.keepPromiseCapabilityTraced).
+        pending: engine.PromiseCapability,
+        settled: TracedValue,
+    };
+
+    /// "A new promise", for `owner`'s slot.
+    pub fn init(owner: *runtime.Instance) LazyPromise {
+        return .{ .internal = .init(owner) };
+    }
+
+    /// The owner's end.
+    pub fn deinit(self: *LazyPromise) void {
+        self.internal.deinit();
+        self.release();
+    }
+
+    /// "Set the slot to a new promise." The one before it stays script's.
+    pub fn renew(self: *LazyPromise) void {
+        self.internal.renew();
+        self.release();
+    }
+
+    fn release(self: *LazyPromise) void {
+        const reason = self.reason;
+        const made = self.made;
+        self.reason = null;
+        self.made = .none;
+        if (reason) |kept| kept.release();
+        switch (made) {
+            .none => {},
+            .pending => |capability| {
+                var ended = capability;
+                engine.releasePromiseCapability(&ended);
+            },
+            .settled => |promise| promise.release(),
+        }
+    }
+
+    pub fn isPending(self: *const LazyPromise) bool {
+        return self.internal.state == .pending;
+    }
+
+    /// "Resolve the slot with undefined". Settled already, it stays as it is.
+    pub fn resolve(self: *LazyPromise) void {
+        if (!self.isPending()) return;
+        self.internal.fulfill();
+        self.settleMade(null);
+    }
+
+    /// "Reject the slot with `reason`" (BORROWED) and "set its
+    /// [[PromiseIsHandled]] to true", which the specification always does
+    /// together. Settled already, it stays as it is.
+    pub fn reject(self: *LazyPromise, reason: Value) void {
+        if (!self.isPending()) return;
+        self.reason = TracedValue.keep(self.internal.owner, reason) catch null;
+        self.internal.rejectWaiting(reason.value);
+        self.settleMade(reason);
+    }
+
+    /// The promise script has, settled: after the slot's own waiting steps,
+    /// which were there first (`react`).
+    fn settleMade(self: *LazyPromise, rejection: ?Value) void {
+        var capability = switch (self.made) {
+            .none, .settled => return,
+            .pending => |capability| capability,
+        };
+        const realm = self.internal.owner.ctx;
+        const settled = if (rejection) |reason| engine.rejectPromise(&capability, reason.value) else engine.resolvePromise(&capability, .undefined);
+        // On an error (a terminating agent) script's promise stays pending: it
+        // runs no more of script's reactions.
+        settled catch {};
+        // The capability keeps the promise, traced, until another hold does:
+        // settling can allocate, and an allocation collect.
+        const kept: ?TracedValue = blk: {
+            const promise = capability.promiseValue() orelse break :blk null;
+            if (rejection != null) engine.markPromiseAsHandled(realm, promise);
+            break :blk TracedValue.keep(self.internal.owner, .{ .value = promise, .realm = realm }) catch null;
+        };
+        self.made = if (kept) |promise| .{ .settled = promise } else .none;
+        engine.releasePromiseCapability(&capability);
+    }
+
+    /// The slot's promise, for script. OWNED.
+    pub fn read(self: *LazyPromise) Error!Value {
+        const owner = self.internal.owner;
+        switch (self.made) {
+            .settled => |promise| return promise.holdStrongly(),
+            .pending => |*capability| {
+                const promise = capability.promiseValue() orelse return error.OutOfMemory;
+                return clone(.{ .value = promise, .realm = owner.ctx });
+            },
+            .none => {},
+        }
+        const realm: Realm = try .of(owner);
+        const promise: Value = switch (self.internal.state) {
+            .pending => {
+                var capability = engine.createPromise(realm.ctx) catch |err| return fromEngineError(err);
+                errdefer engine.releasePromiseCapability(&capability);
+                const promise = engine.retainValue(realm.ctx, capability.promiseValue().?) catch |err| return fromEngineError(err);
+                // Out of memory it stays a root while its realm is attached, as
+                // `Deferred.keepCapabilityTraced`.
+                engine.keepPromiseCapabilityTraced(owner, &capability) catch {};
+                self.made = .{ .pending = capability };
+                return adopt(realm.ctx, promise);
+            },
+            .fulfilled => try realm.promiseResolvedWithUndefined(),
+            .rejected => blk: {
+                const rejected = try realm.promiseRejectedWith(self.reasonValue());
+                engine.markPromiseAsHandled(realm.ctx, rejected.value);
+                break :blk rejected;
+            },
+            .following => unreachable, // only ever resolved with undefined
+        };
+        errdefer dispose(promise);
+        self.made = .{ .settled = try TracedValue.keep(owner, promise) };
+        return promise;
+    }
+
+    /// BORROWED.
+    fn reasonValue(self: *const LazyPromise) Value {
+        return if (self.reason) |reason| reason.get() else .{ .value = .undefined, .realm = self.internal.owner.ctx };
+    }
+
+    /// WebIDL "react to" the slot's promise, for the specification's own steps
+    /// (runtime.InternalPromise.react says what `reaction`'s memory must be).
+    /// In order with script's reactions: those made before script had the
+    /// promise wait in the slot, which settles first; after, on the promise.
+    pub fn react(self: *LazyPromise, reaction: *runtime.InternalPromise.Reaction) void {
+        switch (self.made) {
+            .pending => |*capability| if (capability.promiseValue()) |promise| return reaction.followEngine(promise),
+            .none, .settled => {},
+        }
+        if (self.internal.state == .rejected) return self.internal.reactRejected(reaction, self.reasonValue().value);
+        self.internal.react(reaction);
+    }
+
+    /// From the owner's `traceHeldNodes`, in the collection's atomic pause.
+    pub fn trace(self: *const LazyPromise, tracer: *engine.Tracer) void {
+        if (self.reason) |reason| reason.trace(tracer);
+        switch (self.made) {
+            .none => {},
+            .pending => |*capability| engine.tracePromiseCapability(tracer, capability),
+            .settled => |promise| promise.trace(tracer),
+        }
+    }
+};
+
 /// A promise together with the capability to settle it - the spec's
 /// "a new promise", later "resolve"d or "reject"ed.
 ///
 /// [[PromiseState]] has no engine operation (JavaScriptCore has none): a
 /// Deferred's promise is settled only through the Deferred, so the Deferred
 /// records it, in a cell of its own that its copies share.
+///
+/// (A reader's and a writer's own promises, which script reads off an
+/// attribute, are a `LazyPromise`.)
 ///
 /// Settling also releases the capability: a settled Deferred never settles
 /// again, so its resolver and the capability's promise - two of the three
@@ -1136,11 +1314,9 @@ pub const Completion = union(enum) {
 /// released (resolve, reject and deinit leave it alone). The cell stays one
 /// byte: a capability in it put every Deferred in a larger size class of the
 /// allocator, whose buckets the streams' churn mapped and unmapped (lane
-/// leakcheck1's gc_bench: +17-23% instructions per Response.text()). Streams
-/// objects keep their promises for as long as they live (a reader's
-/// [[closedPromise]], a writer's [[readyPromise]]), so the two counted per
-/// settled promise per live stream
-/// (tests/v8/streams_settled_promise_handles_test.zig).
+/// leakcheck1's gc_bench: +17-23% instructions per Response.text()). A
+/// Deferred lives as long as the object that keeps it, so the two counted per
+/// settled promise per live stream.
 pub const Deferred = struct {
     /// OWNED while the promise is pending; released by the settle that
     /// sets `settled` (or by deinit, if none did).
@@ -1201,13 +1377,6 @@ pub const Deferred = struct {
         return d;
     }
 
-    /// A new promise already rejected with `reason`.
-    pub fn initRejected(realm: Realm, reason: Value) Error!Deferred {
-        var d = try init(realm);
-        d.reject(realm, reason);
-        return d;
-    }
-
     /// Settling an already-settled promise is a no-op, as in the spec.
     pub fn resolve(self: Deferred, realm: Realm, value: Value) void {
         _ = realm;
@@ -1261,11 +1430,10 @@ pub const Deferred = struct {
     }
 
     /// From now on `owner` keeps the promise, and the Deferred lets go of its
-    /// own hold: a streams object's promise slot - a reader's or a writer's
-    /// [[closedPromise]], a writer's [[readyPromise]] - lives as long as its
-    /// object, as the object's algorithms do, and a promise whose result (a
-    /// stored error) or reactions reach back to the object no longer keeps it
-    /// from the collector. While the promise is pending its capability holds
+    /// own hold: a streams object's promise slot - a tee's cancelPromise, a
+    /// transform controller's [[finishPromise]] - lives as long as its
+    /// object, and a promise whose result or reactions reach back to the
+    /// object no longer keeps it from the collector. While the promise is pending its capability holds
     /// it (realm-tagged: protocol_realms weakens it at the realm's detach),
     /// and it is read from there; it goes into `owner`'s slot `at` - traced
     /// (keepTraced) - when it settles (`settle`), or now if it has. `owner`
@@ -1273,12 +1441,7 @@ pub const Deferred = struct {
     /// traceBoth).
     ///
     /// The slot is never emptied: a later promise of the same slot takes it
-    /// over when it settles, and it goes with the object's wrapper. Setting
-    /// and deleting a private property per promise - a writer's
-    /// [[readyPromise]] is replaced at every change of backpressure - cost a
-    /// pipe ~6% more instructions (lane rc10's cost pair, streams.pipe-
-    /// through-decoder and streams.transform-chain); a pending promise read
-    /// from its capability costs nothing extra.
+    /// over when it settles, and it goes with the object's wrapper.
     pub fn traceFrom(self: *Deferred, owner: *runtime.Instance, at: engine.TracedSlot) void {
         if (self.traced != null) return;
         if (self.settled.settled) keepTracedOrForget(owner, at, self.promise);
@@ -1293,8 +1456,8 @@ pub const Deferred = struct {
     /// (realm-tagged: protocol_realms weakens it at the realm's detach), and
     /// once it is settled nothing here does - whoever it was handed to
     /// keeps it. A handed-over Deferred's promise is read only while it is
-    /// pending (`pendingPromise`; `promiseOf` and `markHandled` read it so
-    /// too); `deinit` stays as it was.
+    /// pending (`pendingPromise`; `promiseOf` reads it so too); `deinit` stays
+    /// as it was.
     ///
     /// A Deferred's own hold is a strong engine handle, and a read a
     /// destroyed document never finishes keeps its Deferred: a body read's
@@ -1392,32 +1555,6 @@ pub const Deferred = struct {
         }
         if (self.handedOver()) return self.pendingPromise();
         return clone(self.promise) catch null;
-    }
-
-    /// Set [[PromiseIsHandled]] to true. A handed-over promise that has
-    /// settled is out of reach: whoever it was handed to marks it.
-    pub fn markHandled(self: Deferred) void {
-        if (self.traced != null or self.handedOver()) {
-            if (!self.settled.settled) {
-                const promise = self.capability.promiseValue() orelse return;
-                return engine.markPromiseAsHandled(self.promise.realm, promise);
-            }
-            if (self.traced == null) return;
-            const promise = self.promiseOf() orelse return;
-            defer dispose(promise);
-            engine.markPromiseAsHandled(promise.realm, promise.value);
-            return;
-        }
-        engine.markPromiseAsHandled(self.promise.realm, self.promise.value);
-    }
-
-    /// The promise as the call's result, handed over (`toReturnOwned`): for a
-    /// Deferred made for this call and kept nowhere once it returns. Only the
-    /// promise is handed over: the caller still releases the rest
-    /// (`deinitResolverOnly`).
-    pub fn returnOwned(self: Deferred) runtime.JSValue {
-        invariant.assert(self.traced == null and !self.handedOver(), @src());
-        return toReturnOwned(self.promise);
     }
 
     /// A traced promise's slot is left as it is: the next promise of the

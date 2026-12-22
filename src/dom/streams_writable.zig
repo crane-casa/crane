@@ -135,52 +135,24 @@ pub const Writer = struct {
     /// The writer these are the slots of.
     instance: *runtime.Instance,
     stream: ?*runtime.Instance = null,
-    /// [[closedPromise]] and [[readyPromise]]: each traced from `instance`
-    /// once set (`setClosedPromise`, `setReadyPromise`; js.slot).
-    closed_promise: ?Deferred = null,
-    ready_promise: ?Deferred = null,
+    closed_promise: js.LazyPromise,
+    ready_promise: js.LazyPromise,
 
     pub fn deinit(self: *Writer) void {
-        if (self.closed_promise) |d| d.deinit();
-        if (self.ready_promise) |d| d.deinit();
+        self.closed_promise.deinit();
+        self.ready_promise.deinit();
         self.allocator.destroy(self);
     }
 
-    /// VTable.trace_held_nodes (runtime.lifetime.heldNodesOf): a pending
-    /// [[closedPromise]]'s and [[readyPromise]]'s capabilities, traced from
-    /// the writer (Blink: WritableStreamDefaultWriter::Trace visits
+    /// VTable.trace_held_nodes (runtime.lifetime.heldNodesOf): what
+    /// [[closedPromise]] and [[readyPromise]] keep, traced from the writer (Blink: WritableStreamDefaultWriter::Trace visits
     /// closed_resolver_ and ready_resolver_; lane leak2).
     pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
         const self = writerOf(instance) orelse return;
-        if (self.closed_promise) |*closed| closed.traceCapability(tracer);
-        if (self.ready_promise) |*ready| ready.traceCapability(tracer);
+        self.closed_promise.trace(tracer);
+        self.ready_promise.trace(tracer);
     }
 };
-
-/// writer.[[closedPromise]] becomes `promise`, traced from the writer - its
-/// capability too while it is pending; the promise it replaces, if any,
-/// leaves the slot before it is let go, since the writer's trace reads the
-/// slot and tracing the new one can collect.
-fn setClosedPromise(writer: *Writer, promise: Deferred) void {
-    const old = writer.closed_promise;
-    writer.closed_promise = null;
-    if (old) |o| o.deinit();
-    var traced = promise;
-    traced.traceFrom(writer.instance, js.slot.closed_promise);
-    traced.keepCapabilityTraced(writer.instance);
-    writer.closed_promise = traced;
-}
-
-/// writer.[[readyPromise]] becomes `promise`, as `setClosedPromise`.
-fn setReadyPromise(writer: *Writer, promise: Deferred) void {
-    const old = writer.ready_promise;
-    writer.ready_promise = null;
-    if (old) |o| o.deinit();
-    var traced = promise;
-    traced.traceFrom(writer.instance, js.slot.ready_promise);
-    traced.keepCapabilityTraced(writer.instance);
-    writer.ready_promise = traced;
-}
 
 /// The underlying sink's algorithms (§ 5.4.2 [[writeAlgorithm]] etc.): either
 /// author callbacks (`UnderlyingSink`) or engine-provided ones.
@@ -565,12 +537,12 @@ pub fn isLocked(stream: *Stream) bool {
 }
 
 /// AcquireWritableStreamDefaultWriter(stream)
-pub fn acquireWriter(realm: Realm, stream_instance: *runtime.Instance) !*runtime.Instance {
+pub fn acquireWriter(stream_instance: *runtime.Instance) !*runtime.Instance {
     // Step 1: Let writer be a new WritableStreamDefaultWriter.
     const writer = try newWriter(stream_instance.ctx);
     errdefer runtime.Instance.deinit(writer);
     // Step 2: Perform ? SetUpWritableStreamDefaultWriter(writer, stream).
-    try setUpWriter(realm, writer, stream_instance);
+    try setUpWriter(writer, stream_instance);
     return writer;
 }
 
@@ -578,13 +550,13 @@ pub fn newWriter(ctx: runtime.Context) !*runtime.Instance {
     const instance = try interfaces.WritableStreamDefaultWriter.init(ctx.allocator, ctx);
     errdefer runtime.Instance.deinit(instance);
     const slots = try ctx.allocator.create(Writer);
-    slots.* = .{ .allocator = ctx.allocator, .instance = instance };
+    slots.* = .{ .allocator = ctx.allocator, .instance = instance, .closed_promise = .init(instance), .ready_promise = .init(instance) };
     instance.getState(interfaces.WritableStreamDefaultWriter.State).own._internal = slots;
     return instance;
 }
 
 /// SetUpWritableStreamDefaultWriter(writer, stream)
-pub fn setUpWriter(realm: Realm, writer_instance: *runtime.Instance, stream_instance: *runtime.Instance) !void {
+pub fn setUpWriter(writer_instance: *runtime.Instance, stream_instance: *runtime.Instance) !void {
     const writer = writerOf(writer_instance).?;
     const stream = streamSlots(stream_instance);
     // Step 1: If ! IsWritableStreamLocked(stream) is true, throw a TypeError.
@@ -595,43 +567,36 @@ pub fn setUpWriter(realm: Realm, writer_instance: *runtime.Instance, stream_inst
     writer.stream = stream_instance;
     stream.writer = writer_instance;
     // Step 4: Let state be stream.[[state]].
-    // Each promise is traced from the writer, which its stream's edge
-    // wrapped above.
+    // The writer has both promises, pending ("a new promise").
+    const ready = &writer.ready_promise;
+    const closed = &writer.closed_promise;
     switch (stream.state) {
         // Step 5
         .writable => {
             // 5.1-5.2: a pending ready promise under backpressure, else resolved.
-            setReadyPromise(writer, if (!closeQueuedOrInFlight(stream) and stream.backpressure)
-                try Deferred.init(realm)
-            else
-                try Deferred.initResolved(realm));
-            // 5.3
-            setClosedPromise(writer, try Deferred.init(realm));
+            if (closeQueuedOrInFlight(stream) or !stream.backpressure) ready.resolve();
+            // 5.3: a pending closed promise.
         },
         // Step 6
         .erroring => {
-            // 6.1-6.2
+            // 6.1-6.2, marked handled.
             const stored_error = storedError(stream);
             defer js.dispose(stored_error);
-            setReadyPromise(writer, try Deferred.initRejected(realm, stored_error));
-            writer.ready_promise.?.markHandled();
-            // 6.3
-            setClosedPromise(writer, try Deferred.init(realm));
+            ready.reject(stored_error);
+            // 6.3: a pending closed promise.
         },
         // Step 7
         .closed => {
-            setReadyPromise(writer, try Deferred.initResolved(realm));
-            setClosedPromise(writer, try Deferred.initResolved(realm));
+            ready.resolve();
+            closed.resolve();
         },
         // Step 8
         .errored => {
-            // 8.2-8.6
+            // 8.2-8.6, each marked handled.
             const stored_error = storedError(stream);
             defer js.dispose(stored_error);
-            setReadyPromise(writer, try Deferred.initRejected(realm, stored_error));
-            writer.ready_promise.?.markHandled();
-            setClosedPromise(writer, try Deferred.initRejected(realm, stored_error));
-            writer.closed_promise.?.markHandled();
+            ready.reject(stored_error);
+            closed.reject(stored_error);
         },
     }
 }
@@ -702,7 +667,7 @@ pub fn close(realm: Realm, stream_instance: *runtime.Instance) js.Error!Value {
     // Steps 7-8: a close releases backpressure on the writer.
     if (stream.writer) |writer_instance| {
         if (stream.backpressure and stream.state == .writable) {
-            if (writerOf(writer_instance).?.ready_promise) |ready| ready.resolveUndefined(realm);
+            writerOf(writer_instance).?.ready_promise.resolve();
         }
     }
     // Step 9: Perform ! WritableStreamDefaultControllerClose(stream.[[controller]]).
@@ -895,7 +860,7 @@ fn finishInFlightClose(realm: Realm, stream_instance: *runtime.Instance) void {
     stream.state = .closed;
     // Steps 8-9: resolve the writer's closed promise.
     if (stream.writer) |writer_instance| {
-        if (writerOf(writer_instance).?.closed_promise) |closed| closed.resolveUndefined(realm);
+        writerOf(writer_instance).?.closed_promise.resolve();
     }
 }
 
@@ -973,10 +938,7 @@ fn rejectCloseAndClosedPromiseIfNeeded(realm: Realm, stream: *Stream) void {
     }
     // Steps 3-4: reject the writer's closed promise, marked handled.
     if (stream.writer) |writer_instance| {
-        if (writerOf(writer_instance).?.closed_promise) |closed| {
-            closed.reject(realm, stored_error);
-            closed.markHandled();
-        }
+        writerOf(writer_instance).?.closed_promise.reject(stored_error);
     }
 }
 
@@ -990,14 +952,14 @@ fn startErroring(realm: Realm, stream_instance: *runtime.Instance, reason: Value
     // Step 6: Set stream.[[storedError]] to reason.
     setStoredError(stream, reason);
     // Steps 7-8: reject the writer's ready promise.
-    if (stream.writer) |writer_instance| writerEnsureReadyPromiseRejected(realm, writerOf(writer_instance).?, reason);
+    if (stream.writer) |writer_instance| ensurePromiseRejected(&writerOf(writer_instance).?.ready_promise, reason);
     // Step 9: finish erroring now when nothing is in flight and the sink has
     // started.
     if (!hasOperationMarkedInFlight(stream) and controller.started) finishErroring(realm, stream_instance);
 }
 
 /// WritableStreamUpdateBackpressure(stream, backpressure)
-fn updateBackpressure(realm: Realm, stream: *Stream, backpressure: bool) void {
+fn updateBackpressure(stream: *Stream, backpressure: bool) void {
     // Steps 1-2: Assert: writable, no close queued or in flight.
     // Steps 3-4: a change of backpressure replaces or resolves the ready
     // promise.
@@ -1006,10 +968,10 @@ fn updateBackpressure(realm: Realm, stream: *Stream, backpressure: bool) void {
             const writer = writerOf(writer_instance).?;
             if (backpressure) {
                 // 4.1: Set writer.[[readyPromise]] to a new promise.
-                if (Deferred.init(realm)) |fresh| setReadyPromise(writer, fresh) else |_| {}
+                writer.ready_promise.renew();
             } else {
                 // 4.2: Resolve writer.[[readyPromise]] with undefined.
-                if (writer.ready_promise) |ready| ready.resolveUndefined(realm);
+                writer.ready_promise.resolve();
             }
         }
     }
@@ -1051,28 +1013,15 @@ fn rejectedWithStoredError(realm: Realm, stream: *const Stream) js.Error!Value {
     return realm.promiseRejectedWith(stored_error);
 }
 
-/// WritableStreamDefaultWriterEnsureClosedPromiseRejected(writer, error)
-fn writerEnsureClosedPromiseRejected(realm: Realm, writer: *Writer, err: Value) void {
-    // Steps 1-2: reject a pending promise, else replace it with a rejected one.
-    if (writer.closed_promise != null and writer.closed_promise.?.isPending()) {
-        writer.closed_promise.?.reject(realm, err);
-    } else if (Deferred.initRejected(realm, err)) |fresh| {
-        setClosedPromise(writer, fresh);
-    } else |_| {}
+/// WritableStreamDefaultWriterEnsureClosedPromiseRejected(writer, error) and
+/// WritableStreamDefaultWriterEnsureReadyPromiseRejected(writer, error), on the
+/// writer's slot of that name.
+fn ensurePromiseRejected(promise: *js.LazyPromise, err: Value) void {
+    // Step 1: If the promise is pending, reject it with error.
+    // Step 2: Otherwise, set the slot to a promise rejected with error.
     // Step 3: Set [[PromiseIsHandled]] to true.
-    if (writer.closed_promise) |closed| closed.markHandled();
-}
-
-/// WritableStreamDefaultWriterEnsureReadyPromiseRejected(writer, error)
-fn writerEnsureReadyPromiseRejected(realm: Realm, writer: *Writer, err: Value) void {
-    // Steps 1-2: reject a pending promise, else replace it with a rejected one.
-    if (writer.ready_promise != null and writer.ready_promise.?.isPending()) {
-        writer.ready_promise.?.reject(realm, err);
-    } else if (Deferred.initRejected(realm, err)) |fresh| {
-        setReadyPromise(writer, fresh);
-    } else |_| {}
-    // Step 3: Set [[PromiseIsHandled]] to true.
-    if (writer.ready_promise) |ready| ready.markHandled();
+    if (!promise.isPending()) promise.renew();
+    promise.reject(err);
 }
 
 /// WritableStreamDefaultWriterGetDesiredSize(writer)
@@ -1095,8 +1044,8 @@ pub fn writerRelease(realm: Realm, writer_instance: *runtime.Instance) void {
     const released_error = realm.typeError("Writer was released") catch return;
     defer js.dispose(released_error);
     // Steps 5-6
-    writerEnsureReadyPromiseRejected(realm, writer, released_error);
-    writerEnsureClosedPromiseRejected(realm, writer, released_error);
+    ensurePromiseRejected(&writer.ready_promise, released_error);
+    ensurePromiseRejected(&writer.closed_promise, released_error);
     // Step 7: Set stream.[[writer]] to undefined.
     const stream_instance = writer.stream.?;
     stream.writer = null;
@@ -1199,7 +1148,7 @@ pub fn setUpController(realm: Realm, stream_instance: *runtime.Instance, control
     controller.started = false;
     // Steps 8-12: strategy and algorithms are already in place.
     // Steps 13-14: publish the initial backpressure.
-    updateBackpressure(realm, stream, getBackpressure(controller));
+    updateBackpressure(stream, getBackpressure(controller));
     // Step 15: Let startResult be the result of performing startAlgorithm.
     // (This may throw an exception.)
     const sink = controller.sink.?;
@@ -1436,7 +1385,7 @@ fn onSinkWriteFulfilled(controller_instance: *runtime.Instance, _: Value) void {
     }
     // 4.5 Publish backpressure while still writable and not closing.
     if (!closeQueuedOrInFlight(stream) and state == .writable) {
-        updateBackpressure(realm, stream, getBackpressure(controller));
+        updateBackpressure(stream, getBackpressure(controller));
     }
     // 4.6 Perform ! WritableStreamDefaultControllerAdvanceQueueIfNeeded(controller).
     advanceQueueIfNeeded(realm, controller_instance);
@@ -1475,7 +1424,7 @@ fn controllerWrite(realm: Realm, controller_instance: *runtime.Instance, chunk: 
     // Steps 3-4: publish backpressure while writable and not closing.
     const stream = streamSlots(controller.stream);
     if (!closeQueuedOrInFlight(stream) and stream.state == .writable) {
-        updateBackpressure(realm, stream, getBackpressure(controller));
+        updateBackpressure(stream, getBackpressure(controller));
     }
     // Step 5: Perform ! WritableStreamDefaultControllerAdvanceQueueIfNeeded(controller).
     advanceQueueIfNeeded(realm, controller_instance);
