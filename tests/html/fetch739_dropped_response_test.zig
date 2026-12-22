@@ -94,7 +94,9 @@ const Server = struct {
             return out.flush();
         }
         _ = self.drips.fetchAdd(1, .acq_rel);
-        try out.print("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {d}\r\nCache-Control: max-age=600\r\nConnection: close\r\n\r\n", .{body_len});
+        // text/css: opaque response blocking lets it through on its type
+        // alone; text it must read to the end first, which is held here.
+        try out.print("HTTP/1.1 200 OK\r\nContent-Type: text/css\r\nContent-Length: {d}\r\nCache-Control: max-age=600\r\nConnection: close\r\n\r\n", .{body_len});
         const half = @as([half_len]u8, @splat('a'));
         try out.writeAll(&half);
         try out.flush();
