@@ -1186,12 +1186,24 @@ pub const DictionaryName = extern struct {
 /// index-like name) or the isolate keeps templates for 64 lists already -
 /// the caller's generic path then makes it.
 pub extern fn v8_Object_NewDictionary(context: *Context, names: [*]const DictionaryName, count: usize, values: [*]const DictionaryValue) ?*Value;
-/// `resolver`'s promise resolved with a new dictionary object of `context`,
-/// its realm: `v8_Object_NewDictionary` and `v8_PromiseResolver_Resolve` with
-/// no handle between them. `.not_taken`, with nothing done, where the first
-/// would answer null.
-pub extern fn v8_PromiseResolver_ResolveWithDictionary(resolver: *PromiseResolver, context: *Context, names: [*]const DictionaryName, count: usize, values: [*]const DictionaryValue) ResolvedWithDictionary;
-pub const ResolvedWithDictionary = enum(u8) { resolved = 0, failed = 1, not_taken = 2 };
+/// A dictionary's names, made once from the binding's constant for them
+/// (engine.DictionaryShape; v8_wrapper.cpp CraneDictionaryShape).
+pub const DictionaryShape = @import("engine").DictionaryShape;
+/// A new promise of `context` in a cell of `isolate`'s hold slab
+/// (engine.HeldPromise), which is returned, and in `promise`, a Global the
+/// caller owns. Null when V8 could not make it (it is terminating).
+pub extern fn v8_HeldPromise_New(isolate: *Isolate, context: *Context, promise: *?*Value) ?*anyopaque;
+/// The promise in `hold` resolved with a new object of `context`, its realm:
+/// `shape`'s members with `values`. The hold is over as this begins, whatever
+/// it answers; false when V8 is terminating. A hold the collector emptied has
+/// nothing to resolve.
+pub extern fn v8_HeldPromise_ResolveWithDictionary(isolate: *Isolate, hold: *anyopaque, context: *Context, shape: *const DictionaryShape, values: [*]const DictionaryValue) bool;
+/// `hold`'s promise as a Global the caller owns, and the hold over; null when
+/// the collector had emptied it.
+pub extern fn v8_HeldPromise_Take(isolate: *Isolate, hold: *anyopaque) ?*PromiseResolver;
+/// A new promise of `context` resolved with such an object, a Global the
+/// caller owns; null when V8 is terminating.
+pub extern fn v8_Promise_ResolvedWithDictionary(isolate: *Isolate, context: *Context, shape: *const DictionaryShape, values: [*]const DictionaryValue) ?*Value;
 /// `isolate`'s node anchors and where its full collections' atomic pauses go
 /// (v8_wrapper.cpp GCPhaseStats); mirrors CraneNodeAnchorStats. Each `_max`
 /// is the largest of one full collection so far.

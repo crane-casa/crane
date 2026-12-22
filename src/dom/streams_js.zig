@@ -76,7 +76,7 @@ pub fn fromEngineError(err: engine.Error) Error {
 
 /// An engine result as a Value of `realm`: the Owned's value, now the Value's
 /// holder's to dispose.
-fn adopt(realm: runtime.Context, owned: engine.Owned) Value {
+pub fn adopt(realm: runtime.Context, owned: engine.Owned) Value {
     return .{ .value = owned.take(), .realm = realm };
 }
 
@@ -896,12 +896,37 @@ pub fn AlgorithmValues(comptime Member: type) type {
     };
 }
 
-/// Result objects, arrays and microtasks.
-pub const ResultOrder = enum {
-    /// A ReadableStreamReadResult dictionary: members in lexicographic order.
-    dictionary,
-    /// ECMAScript CreateIterResultObject(value, done).
-    iterator,
+/// What a stream answers a method with, `{ value, done }`: a new ordinary
+/// object of the promise's realm - the reader's, whichever realm the chunk came
+/// from.
+pub const ResultOf = enum {
+    /// read()'s, a ReadableStreamReadResult: its members in lexicographic order
+    /// (WebIDL 3.2.17).
+    read,
+    /// An asynchronous iterator's next()'s: ECMA-262 CreateIterResultObject.
+    next,
+
+    const read_shape: engine.DictionaryShape = .of(&.{ "done", "value" });
+    const next_shape: engine.DictionaryShape = .of(&.{ "value", "done" });
+
+    /// A new promise of `realm`, resolved with it. Owned.
+    pub fn promise(self: ResultOf, realm: Realm, value: runtime.JSValue, done: bool) Error!Value {
+        const made = switch (self) {
+            .read => engine.createPromiseResolvedWithDictionary(realm.ctx, &read_shape, &.{ .{ .boolean = done }, value }),
+            .next => engine.createPromiseResolvedWithDictionary(realm.ctx, &next_shape, &.{ value, .{ .boolean = done } }),
+        } catch |err| return fromEngineError(err);
+        return adopt(realm.ctx, made);
+    }
+
+    /// `held`, a promise of `realm`, resolved with it. An engine failure (a
+    /// terminating agent) leaves the promise pending for good.
+    pub fn resolve(self: ResultOf, realm: Realm, held: engine.HeldPromise, value: runtime.JSValue, done: bool) void {
+        const resolved = switch (self) {
+            .read => engine.resolveHeldPromiseWithDictionary(realm.ctx, held, &read_shape, &.{ .{ .boolean = done }, value }),
+            .next => engine.resolveHeldPromiseWithDictionary(realm.ctx, held, &next_shape, &.{ value, .{ .boolean = done } }),
+        };
+        resolved catch {};
+    }
 };
 
 /// CreateArrayFromList(values). Owned.
@@ -1395,18 +1420,6 @@ pub const Deferred = struct {
         self.settle(.{ .resolve = value });
     }
 
-    /// Resolve with a read's result, `{ value, done }` in `order`: a new
-    /// ordinary object of the promise's realm - the reader's, whichever realm
-    /// the chunk came from.
-    pub fn resolveResult(self: Deferred, value: Value, done: bool, order: ResultOrder) void {
-        const done_member: engine.DictionaryMember = .{ .name = "done", .value = .{ .boolean = done } };
-        const value_member: engine.DictionaryMember = .{ .name = "value", .value = value.value };
-        self.settle(.{ .resolve_dictionary = &switch (order) {
-            .dictionary => [2]engine.DictionaryMember{ done_member, value_member },
-            .iterator => [2]engine.DictionaryMember{ value_member, done_member },
-        } });
-    }
-
     pub fn resolveUndefined(self: Deferred, realm: Realm) void {
         self.resolve(realm, .{ .value = .undefined, .realm = realm.ctx });
     }
@@ -1424,13 +1437,12 @@ pub const Deferred = struct {
     /// no-op - never a second settle of a promise already resolved with a
     /// thenable, nor a second release of the capability. An engine failure
     /// (a terminating agent) leaves the promise pending and settleable.
-    fn settle(self: Deferred, how: union(enum) { resolve: Value, resolve_dictionary: []const engine.DictionaryMember, reject: Value }) void {
+    fn settle(self: Deferred, how: union(enum) { resolve: Value, reject: Value }) void {
         if (self.settled.settled) return;
         self.settled.settled = true;
         var capability = self.capability;
         const done = switch (how) {
             .resolve => |value| engine.resolvePromise(&capability, value.value),
-            .resolve_dictionary => |members| engine.resolvePromiseWithDictionary(self.promise.realm, &capability, members),
             .reject => |reason| engine.rejectPromise(&capability, reason.value),
         };
         done catch {
@@ -1533,11 +1545,10 @@ pub const Deferred = struct {
     /// longer as a root: `owner`'s InternalState traces it in its
     /// `traceHeldNodes` (`traceCapability`) for as long as it keeps this
     /// Deferred, settles it there, or makes it strong
-    /// (`holdCapabilityStrongly`) before it lets it go unsettled - a read
-    /// request taken out of [[readRequests]], an abort request handed to its
-    /// reaction. Blink: ScriptPromiseResolverBase::Trace visits resolver_,
-    /// and the resolver is a Member of the reader, the writer, the stream
-    /// (lane leak2, ruling leak2-2). Out of memory, or an engine without it,
+    /// (`holdCapabilityStrongly`) before it lets it go unsettled - an abort
+    /// request handed to its reaction. Blink: ScriptPromiseResolverBase::Trace
+    /// visits resolver_, and the resolver is a Member of the writer, the
+    /// stream (lane leak2, ruling leak2-2). Out of memory, or an engine without it,
     /// the capability stays strong - a root while its realm is attached, as
     /// before. Every copy of the Deferred shares the capability's state.
     pub fn keepCapabilityTraced(self: *Deferred, owner: *runtime.Instance) void {

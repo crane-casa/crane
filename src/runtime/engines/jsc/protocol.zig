@@ -784,9 +784,6 @@ pub fn createPromise(_: Context) Error!engine.PromiseCapability {
 pub fn resolvePromise(_: *engine.PromiseCapability, _: JSValue) Error!void {
     return error.NotSupported;
 }
-pub fn resolvePromiseWithDictionary(_: Context, _: *engine.PromiseCapability, _: []const engine.DictionaryMember) Error!void {
-    return error.NotSupported;
-}
 pub fn rejectPromise(_: *engine.PromiseCapability, _: JSValue) Error!void {
     return error.NotSupported;
 }
@@ -801,6 +798,21 @@ pub fn keepPromiseCapabilityTraced(_: *Instance, _: *engine.PromiseCapability) E
 }
 pub fn tracePromiseCapability(_: *Tracer, _: *const engine.PromiseCapability) void {}
 pub fn keepPromiseCapabilityStrong(_: *engine.PromiseCapability) Error!void {}
+/// None is ever made, so none is ever traced, settled or dropped.
+pub fn createHeldPromise(_: *Instance) Error!engine.HeldPromise.Made {
+    return error.NotSupported;
+}
+pub fn traceHeldPromise(_: *Tracer, _: engine.HeldPromise) void {}
+pub fn resolveHeldPromiseWithDictionary(_: Context, _: engine.HeldPromise, _: *const engine.DictionaryShape, _: []const JSValue) Error!void {
+    return error.NotSupported;
+}
+pub fn rejectHeldPromise(_: Context, _: engine.HeldPromise, _: JSValue) Error!void {
+    return error.NotSupported;
+}
+pub fn dropHeldPromise(_: engine.HeldPromise) void {}
+pub fn createPromiseResolvedWithDictionary(_: Context, _: *const engine.DictionaryShape, _: []const JSValue) Error!Owned {
+    return error.NotSupported;
+}
 pub fn createResolvedPromise(_: Context, _: JSValue) Error!Owned {
     return error.NotSupported;
 }

@@ -5553,7 +5553,11 @@ struct IsolateData {
     /// per name list, keyed by the names length-prefixed; at most
     /// kDictionaryTemplateCap, released at v8_Isolate_Dispose.
     std::vector<std::pair<std::string, Global<DictionaryTemplate>>> dictionary_templates;
-    /// The objects made from them: the tests' engaged count
+    /// The same for a dictionary whose names are a constant of the host's
+    /// (engine.DictionaryShape), one per constant, found by its address.
+    /// Released with them.
+    AddressTable<Global<DictionaryTemplate>> dictionary_shapes;
+    /// The objects made from either: the tests' engaged count
     /// (v8_Debug_DictionaryTemplateObjects). Isolate's thread only.
     uint64_t dictionary_template_objects = 0;
 
@@ -5998,15 +6002,42 @@ static bool dictionaryTemplateTakes(const CraneDictionaryName* names, size_t cou
     return true;
 }
 
+/// A new object of `ctx` from `templ`, whose names `values` go with, one for
+/// each. Empty for a value that names none.
+static MaybeLocal<Object> objectFromTemplate(Isolate* isolate, IsolateData* record, Local<Context> ctx, Local<DictionaryTemplate> templ, size_t count, const CraneDictionaryValue* values) {
+    MaybeLocal<Value> property_values[kDictionaryTemplateMembers];
+    for (size_t i = 0; i < count; i++) {
+        const CraneDictionaryValue& v = values[i];
+        switch (v.kind) {
+            case 0: property_values[i] = Undefined(isolate); break;
+            case 1: property_values[i] = Null(isolate); break;
+            case 2: property_values[i] = Boolean::New(isolate, v.boolean != 0); break;
+            case 3: property_values[i] = Number::New(isolate, v.number); break;
+            case 4:
+                if (!v.handle || v.handle->IsEmpty()) return {};
+                property_values[i] = v.handle->Get(isolate);
+                break;
+            default: return {};
+        }
+    }
+    Local<Object> object = templ->NewInstance(ctx, std::span<MaybeLocal<Value>>(property_values, count));
+    if (!object.IsEmpty()) record->dictionary_template_objects += 1;
+    return object;
+}
+
+static Local<DictionaryTemplate> newDictionaryTemplate(Isolate* isolate, const CraneDictionaryName* names, size_t count) {
+    std::string_view views[kDictionaryTemplateMembers];
+    for (size_t i = 0; i < count; i++) views[i] = std::string_view(names[i].ptr, names[i].len);
+    return DictionaryTemplate::New(isolate, std::span<const std::string_view>(views, count));
+}
+
 /// WebIDL 3.2.17 for a dictionary whose present members are `names` with
-/// `values`, in `ctx`, which is entered: a new object, or empty when this path
+/// `values`, in `ctx`: a new object, or empty when this path
 /// does not take the list (dictionaryTemplateTakes) or the isolate's cache is
 /// full (kDictionaryTemplateCap shapes) - the caller then takes its generic
 /// path. The template for a name list is the isolate's, made at its first use
 /// and kept until v8_Isolate_Dispose; its key is the names, length-prefixed.
-/// `taken`, when given, is told whether the path took the list: an object that
-/// could not be made then is a failure, not another path's to make.
-static MaybeLocal<Object> newDictionaryObject(Isolate* isolate, Local<Context> ctx, const CraneDictionaryName* names, size_t count, const CraneDictionaryValue* values, bool* taken = nullptr) {
+static MaybeLocal<Object> newDictionaryObject(Isolate* isolate, Local<Context> ctx, const CraneDictionaryName* names, size_t count, const CraneDictionaryValue* values) {
     if (!dictionaryTemplateTakes(names, count)) return {};
     IsolateData* record = isolateData(isolate);
     if (!record) return {};
@@ -6024,30 +6055,33 @@ static MaybeLocal<Object> newDictionaryObject(Isolate* isolate, Local<Context> c
     }
     if (templ.IsEmpty()) {
         if (record->dictionary_templates.size() >= kDictionaryTemplateCap) return {};
-        std::string_view views[kDictionaryTemplateMembers];
-        for (size_t i = 0; i < count; i++) views[i] = std::string_view(names[i].ptr, names[i].len);
-        templ = DictionaryTemplate::New(isolate, std::span<const std::string_view>(views, count));
+        templ = newDictionaryTemplate(isolate, names, count);
         record->dictionary_templates.emplace_back(std::move(key), Global<DictionaryTemplate>(isolate, templ));
     }
-    MaybeLocal<Value> property_values[kDictionaryTemplateMembers];
-    for (size_t i = 0; i < count; i++) {
-        const CraneDictionaryValue& v = values[i];
-        switch (v.kind) {
-            case 0: property_values[i] = Undefined(isolate); break;
-            case 1: property_values[i] = Null(isolate); break;
-            case 2: property_values[i] = Boolean::New(isolate, v.boolean != 0); break;
-            case 3: property_values[i] = Number::New(isolate, v.number); break;
-            case 4:
-                if (!v.handle || v.handle->IsEmpty()) return {};
-                property_values[i] = v.handle->Get(isolate);
-                break;
-            default: return {};
-        }
+    return objectFromTemplate(isolate, record, ctx, templ, count, values);
+}
+
+/// engine.DictionaryShape, field for field: a dictionary's names, a constant
+/// of the host's. What a shape may name is checked where it is made, when the
+/// host is compiled.
+struct CraneDictionaryShape {
+    const CraneDictionaryName* names;
+    size_t count;
+};
+
+/// The same for `shape`'s names, whose template is found by the shape's
+/// address: nothing of the names is read again.
+static MaybeLocal<Object> newShapedObject(Isolate* isolate, Local<Context> ctx, const CraneDictionaryShape* shape, const CraneDictionaryValue* values) {
+    IsolateData* record = isolateData(isolate);
+    if (!record) return {};
+    Local<DictionaryTemplate> templ;
+    if (const auto* kept = record->dictionary_shapes.find(shape)) {
+        templ = kept->Get(isolate);
+    } else {
+        templ = newDictionaryTemplate(isolate, shape->names, shape->count);
+        record->dictionary_shapes.put(shape, Global<DictionaryTemplate>(isolate, templ));
     }
-    if (taken) *taken = true;
-    Local<Object> object = templ->NewInstance(ctx, std::span<MaybeLocal<Value>>(property_values, count));
-    if (!object.IsEmpty()) record->dictionary_template_objects += 1;
-    return object;
+    return objectFromTemplate(isolate, record, ctx, templ, shape->count, values);
 }
 
 /// `newDictionaryObject` in `context`, as a Global the caller owns; null where
@@ -6063,19 +6097,18 @@ extern "C" Global<Value>* v8_Object_NewDictionary(Global<Context>* context, cons
     return trackHandle(new Global<Value>(isolate, object));
 }
 
-/// engine.resolvePromiseWithDictionary: `resolver` resolved with a new
-/// dictionary object of `context`, the promise's. 0 resolved; 1 failed (V8 is
-/// terminating); 2 not taken, and nothing done.
-extern "C" uint8_t v8_PromiseResolver_ResolveWithDictionary(Global<Promise::Resolver>* resolver, Global<Context>* context, const CraneDictionaryName* names, size_t count, const CraneDictionaryValue* values) {
-    Isolate* isolate = Isolate::GetCurrent();
+/// engine.createPromiseResolvedWithDictionary: a new promise of `context`
+/// resolved with such an object of `shape`'s, a Global the caller owns; null
+/// when V8 is terminating.
+extern "C" Global<Value>* v8_Promise_ResolvedWithDictionary(Isolate* isolate, Global<Context>* context, const CraneDictionaryShape* shape, const CraneDictionaryValue* values) {
     NativeStepScope native_step(isolate);  // not a script call: no kAuto checkpoint (NativeStepScope)
     HandleScope handle_scope(isolate);
     Local<Context> ctx = context->Get(isolate);
-    Context::Scope context_scope(ctx);
-    bool taken = false;
+    Local<Promise::Resolver> resolver;
     Local<Object> object;
-    if (!newDictionaryObject(isolate, ctx, names, count, values, &taken).ToLocal(&object)) return taken ? 1 : 2;
-    return resolver->Get(isolate)->Resolve(ctx, object).FromMaybe(false) ? 0 : 1;
+    if (!Promise::Resolver::New(ctx).ToLocal(&resolver) || !newShapedObject(isolate, ctx, shape, values).ToLocal(&object)) return nullptr;
+    if (!resolver->Resolve(ctx, object).FromMaybe(false)) return nullptr;
+    return trackHandle(new Global<Value>(isolate, resolver));
 }
 
 // ============================================================================
@@ -8510,6 +8543,56 @@ extern "C" void v8_TracedHold_Dispose(void* hold) {
     if (last) delete slab;
 }
 
+// ---- a promise that is a hold (engine.HeldPromise; lane str652) ----
+//
+// A v8::Promise::Resolver is its promise, the same JSPromise, so one cell is
+// both. Each of these takes the promise out of its cell into a local before
+// anything is allocated: from there the scope keeps it, whoever has stopped
+// tracing the cell.
+
+/// A new promise of `context` in a cell, and in `*promise`, for the caller to
+/// hand out and to dispose.
+extern "C" void* v8_HeldPromise_New(Isolate* isolate, Global<Context>* context, Global<Value>** promise) {
+    NativeStepScope native_step(isolate);  // not a script call: no kAuto checkpoint (NativeStepScope)
+    // The slab first: making its sweeper can collect.
+    HoldSlab* slab = holdSlabOf(isolate);
+    HandleScope scope(isolate);
+    Local<Promise::Resolver> resolver;
+    if (!Promise::Resolver::New(context->Get(isolate)).ToLocal(&resolver)) return nullptr;
+    HoldCell* cell = slab->make(isolate, resolver);
+    if (cell) *promise = trackHandle(new Global<Value>(isolate, resolver));
+    return cell;
+}
+
+/// `hold`'s promise, in the caller's HandleScope, and the hold over. Empty
+/// when the collector had emptied it.
+static Local<Promise::Resolver> takeHeldPromise(Isolate* isolate, void* hold) {
+    Local<Promise::Resolver> resolver = static_cast<HoldCell*>(hold)->ref.Get(isolate).As<Promise::Resolver>();
+    v8_TracedHold_Dispose(hold);
+    return resolver;
+}
+
+/// The promise resolved with a new object of `shape`'s, `context`'s. False
+/// when V8 is terminating.
+extern "C" bool v8_HeldPromise_ResolveWithDictionary(Isolate* isolate, void* hold, Global<Context>* context, const CraneDictionaryShape* shape, const CraneDictionaryValue* values) {
+    NativeStepScope native_step(isolate);  // not a script call: no kAuto checkpoint (NativeStepScope)
+    HandleScope scope(isolate);
+    Local<Promise::Resolver> resolver = takeHeldPromise(isolate, hold);
+    if (resolver.IsEmpty()) return true;
+    Local<Context> ctx = context->Get(isolate);
+    Local<Object> object;
+    return newShapedObject(isolate, ctx, shape, values).ToLocal(&object) && resolver->Resolve(ctx, object).FromMaybe(false);
+}
+
+/// The promise as a Global the caller owns; null when the collector had taken
+/// it.
+extern "C" Global<Promise::Resolver>* v8_HeldPromise_Take(Isolate* isolate, void* hold) {
+    HandleScope scope(isolate);
+    Local<Promise::Resolver> resolver = takeHeldPromise(isolate, hold);
+    if (resolver.IsEmpty()) return nullptr;
+    return trackHandle(new Global<Promise::Resolver>(isolate, resolver));
+}
+
 /// Whether the collector took the hold's value (no trace reached it in a
 /// full collection), its agent ended - or it never had one.
 extern "C" bool v8_TracedHold_IsEmpty(void* hold) {
@@ -9717,6 +9800,7 @@ void v8_Isolate_Dispose(Isolate* isolate) {
             record->observable_array_handler.last_state = nullptr;
             record->reaction_holder.Reset();
             record->dictionary_templates.clear();
+            record->dictionary_shapes = {};
         }
 
         // Records that a dispose detached from their Global while V8 still had

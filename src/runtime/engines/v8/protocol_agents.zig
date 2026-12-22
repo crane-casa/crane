@@ -956,6 +956,14 @@ pub fn recordTimingInfoForPromiseResolver(isolate: *ffi.Isolate, context: *ffi.C
     hook(record.host, realm, kind);
 }
 
+/// `recordTimingInfoForPromiseResolver` for a promise whose relevant realm the
+/// caller has.
+pub fn recordTimingInfoForPromiseResolverIn(isolate: *ffi.Isolate, realm: Context, kind: engine.PromiseResolverKind) void {
+    const record = callbackRecordOf(isolate) orelse return;
+    const hook = record.hooks.recordTimingInfoForPromiseResolver orelse return;
+    hook(record.host, realm, kind);
+}
+
 /// HTML's cross-origin isolated capability; absent hooks deny shared memory.
 pub fn crossOriginIsolatedCapability(isolate: *ffi.Isolate, realm: Context) bool {
     const record = callbackRecordOf(isolate) orelse return false;

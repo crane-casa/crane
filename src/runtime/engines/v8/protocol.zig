@@ -19,6 +19,7 @@
 const std = @import("std");
 const runtime = @import("runtime");
 const engine = @import("engine");
+const invariant = @import("invariant");
 
 const ffi = @import("ffi.zig");
 const dom_algorithm = @import("dom_algorithm.zig");
@@ -1150,35 +1151,6 @@ fn resolveWithConverted(state: *anyopaque, value: JSValue) EngineError!void {
     if (!ffi.v8_PromiseResolver_Resolve(handle.resolver, handle.context, converted.ptr)) return EngineError.PromiseError;
 }
 
-/// engine.resolvePromiseWithDictionary: the object from the isolate's
-/// template for its names and the resolution with it in one call, with no
-/// realm entered for either and no Global for an object nothing here holds
-/// (lane str652, GitHub #652: a read's result). Members that call does not
-/// take - a string, a platform object, more than eight - make their object
-/// first.
-pub fn resolvePromiseWithDictionary(realm: Context, capability: *engine.PromiseCapability, members: []const engine.DictionaryMember) Error!void {
-    const handle: *v8_engine.V8PromiseHandle = @ptrCast(@alignCast(capability.state));
-    if (v8_engine.promiseCollected(handle)) return;
-    var made: value_construction.TemplateMembers = undefined;
-    if (made.of(members) and ffi.v8_Isolate_GetCurrent() == handle.isolate) {
-        // LoAF 4.1, as resolvePromise.
-        recordPromiseResolver(capability, .resolve);
-        switch (ffi.v8_PromiseResolver_ResolveWithDictionary(handle.resolver, handle.context, &made.names, members.len, &made.values)) {
-            .resolved => return,
-            .failed => return error.OperationFailed,
-            // The isolate's templates are full.
-            .not_taken => {
-                const object = try createDictionaryObject(realm, members);
-                defer object.release();
-                return v8_engine.v8ResolvePromise(capability.state, capability.state, object.value.handle.ptr) catch |err| protocolError(err);
-            },
-        }
-    }
-    const object = try createDictionaryObject(realm, members);
-    defer object.release();
-    return resolvePromise(capability, object.value);
-}
-
 pub fn rejectPromise(capability: *engine.PromiseCapability, reason: JSValue) Error!void {
     const handle: *v8_engine.V8PromiseHandle = @ptrCast(@alignCast(capability.state));
     // A detached realm's promise the collector took: nothing to settle, and
@@ -1280,6 +1252,112 @@ pub fn keepPromiseCapabilityStrong(capability: *engine.PromiseCapability) Error!
     handle.promise = @ptrCast(global);
     handle.traced = false;
     handle.one_global = true;
+}
+
+/// engine.createHeldPromise on V8: the JSPromise - which a
+/// v8::Promise::Resolver is - in a cell of the agent's hold slab, and a Global
+/// of it for the caller to hand out, both from the one local of one call. No
+/// realm tag: neither keeps the realm. The owner first, as for a capability
+/// kept traced: after the promise is made nothing here can collect.
+pub fn createHeldPromise(owner: *Instance) Error!engine.HeldPromise.Made {
+    const realm = owner.ctx;
+    const context = contextOf(realm) orelse return error.OperationFailed;
+    const isolate = realm_entry.agentOf(realm) orelse return error.OperationFailed;
+    const entered = enterIsolate(isolate);
+    defer entered.leave();
+    try @import("wrapper_cache.zig").noteUnwrappedTracedOwner(owner);
+    var promise: ?*ffi.Value = null;
+    const cell = ffi.v8_HeldPromise_New(isolate, context, &promise) orelse return error.OperationFailed;
+    return .{ .held = .{ .state = cell }, .promise = ownedGlobal(promise.?) };
+}
+
+/// engine.traceHeldPromise on V8: the cell traced and stamped, as
+/// engine.traceHeld does.
+pub fn traceHeldPromise(tracer: *Tracer, held: engine.HeldPromise) void {
+    ffi.v8_Tracer_TraceHeld(tracer.visitor, held.state);
+}
+
+/// engine.resolveHeldPromiseWithDictionary on V8: one call, which takes the
+/// promise out of its cell before it makes the object. A value that is no
+/// JavaScript value yet is made one first, by the generic path: the promise
+/// waits in a Global then, because making it can collect.
+pub fn resolveHeldPromiseWithDictionary(realm: Context, held: engine.HeldPromise, shape: *const engine.DictionaryShape, values: []const JSValue) Error!void {
+    invariant.assert(values.len == shape.count, @src());
+    const settling = Settling.of(realm, held) orelse return;
+    const entered = enterIsolate(settling.isolate);
+    defer entered.leave();
+    // LoAF 4.1, prepended to WebIDL "resolve a promise".
+    protocol_agents.recordTimingInfoForPromiseResolverIn(settling.isolate, realm, .resolve);
+    var made: value_construction.ShapeValues = undefined;
+    if (made.of(values)) {
+        if (!ffi.v8_HeldPromise_ResolveWithDictionary(settling.isolate, held.state, settling.context, shape, &made.values)) return error.OperationFailed;
+        return;
+    }
+    const resolver = ffi.v8_HeldPromise_Take(settling.isolate, held.state) orelse return;
+    defer ffi.v8_Global_Dispose(@ptrCast(resolver));
+    const object = owned(value_construction.createShapedObject(realm, shape, values) catch |err| return protocolError(err));
+    defer object.release();
+    if (!ffi.v8_PromiseResolver_Resolve(resolver, settling.context, handleOf(object.value).?)) return error.OperationFailed;
+}
+
+/// engine.rejectHeldPromise on V8. The promise waits in a Global: a reason
+/// that is a platform object is given as its wrapper, which may have to be
+/// made.
+pub fn rejectHeldPromise(realm: Context, held: engine.HeldPromise, reason: JSValue) Error!void {
+    const settling = Settling.of(realm, held) orelse return;
+    const isolate_entered = enterIsolate(settling.isolate);
+    defer isolate_entered.leave();
+    const resolver = ffi.v8_HeldPromise_Take(settling.isolate, held.state) orelse return;
+    defer ffi.v8_Global_Dispose(@ptrCast(resolver));
+    // LoAF 4.1, prepended to WebIDL "reject a promise".
+    protocol_agents.recordTimingInfoForPromiseResolverIn(settling.isolate, realm, .reject);
+    const entered = try enter(realm);
+    defer entered.leave();
+    const value = realm_entry.EngineValue.of(settling.isolate, settling.context, reason) catch |err| return protocolError(err);
+    defer value.release();
+    if (!ffi.v8_PromiseResolver_Reject(resolver, settling.context, value.ptr)) return error.OperationFailed;
+}
+
+pub fn dropHeldPromise(held: engine.HeldPromise) void {
+    ffi.v8_TracedHold_Dispose(held.state);
+}
+
+/// Where a held promise settles. Null, with the hold ended, for one nothing
+/// can settle any more: the collector took it, or its realm has ended.
+const Settling = struct {
+    isolate: *ffi.Isolate,
+    context: *ffi.Context,
+
+    fn of(realm: Context, held: engine.HeldPromise) ?Settling {
+        if (!ffi.v8_TracedHold_IsEmpty(held.state)) {
+            if (contextOf(realm)) |context| {
+                if (realm_entry.agentOf(realm)) |isolate| return .{ .isolate = isolate, .context = context };
+            }
+        }
+        dropHeldPromise(held);
+        return null;
+    }
+};
+
+/// engine.createPromiseResolvedWithDictionary on V8: one call, with no handle
+/// but the promise's.
+pub fn createPromiseResolvedWithDictionary(realm: Context, shape: *const engine.DictionaryShape, values: []const JSValue) Error!Owned {
+    invariant.assert(values.len == shape.count, @src());
+    const context = contextOf(realm) orelse return error.OperationFailed;
+    const isolate = realm_entry.agentOf(realm) orelse return error.OperationFailed;
+    const entered = enterIsolate(isolate);
+    defer entered.leave();
+    var made: value_construction.ShapeValues = undefined;
+    // LoAF 4.1, prepended to WebIDL "resolve a promise".
+    protocol_agents.recordTimingInfoForPromiseResolverIn(isolate, realm, .resolve);
+    if (made.of(values)) return ownedGlobal(ffi.v8_Promise_ResolvedWithDictionary(isolate, context, shape, &made.values) orelse return error.OperationFailed);
+    const object = owned(value_construction.createShapedObject(realm, shape, values) catch |err| return protocolError(err));
+    defer object.release();
+    return createResolvedPromise(realm, object.value);
+}
+
+fn contextOf(realm: Context) ?*ffi.Context {
+    return @ptrCast(@alignCast(realm.engine_ctx orelse return null));
 }
 
 pub fn createResolvedPromise(realm: Context, value: JSValue) Error!Owned {

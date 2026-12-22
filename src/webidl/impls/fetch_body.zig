@@ -567,7 +567,7 @@ pub const ReadAll = struct {
 
     fn readNext(self: *ReadAll) void {
         const reader = srd.readerOf(self.reader) orelse return self.fail2(null);
-        srd.defaultReaderRead(self.realm, reader, .{ .ctx = self, .vtable = &vtable });
+        srd.defaultReaderRead(self.realm, reader, .{ .own = .{ .ctx = self, .vtable = &vtable } });
     }
 
     fn chunk(ctx: *anyopaque, realm: js.Realm, value: js.Value) void {
@@ -722,7 +722,7 @@ pub const UploadPump = struct {
             self.dropSource(.network);
             return self.endRead();
         };
-        srd.defaultReaderRead(self.realm, reader, .{ .ctx = self, .vtable = &vtable });
+        srd.defaultReaderRead(self.realm, reader, .{ .own = .{ .ctx = self, .vtable = &vtable } });
     }
 
     fn chunk(ctx: *anyopaque, realm: js.Realm, value: js.Value) void {
@@ -1224,7 +1224,7 @@ const FullRead = struct {
 
     fn readNext(self: *FullRead) void {
         const reader = srd.readerOf(self.from.reader) orelse return self.failWithTypeError("the body's reader is gone");
-        srd.defaultReaderRead(self.realm, reader, .{ .ctx = self, .vtable = &vtable });
+        srd.defaultReaderRead(self.realm, reader, .{ .own = .{ .ctx = self, .vtable = &vtable } });
     }
 
     fn chunk(ctx: *anyopaque, realm: js.Realm, value: js.Value) void {
