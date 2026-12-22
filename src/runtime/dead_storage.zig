@@ -28,6 +28,14 @@
 //! before it in its place is written (`take`); and objects that died together were mostly made together, side by side, as
 //! the next ones are again.
 //!
+//! SIDE BY SIDE. A collection finds its dead a block of its handles at a time, in the blocks' order: what a page keeps between
+//! its elements moves the cuts at each one, a stretch of neighbours only ever gets shorter, and nothing here made it longer.
+//! After a second of such a page 64 elements made one after another lay on 53 pages, where 2 hold them; each one's memory was a
+//! page the processor had to look up and could not foresee. So when most neighbours are apart, one safe point in eight puts
+//! what may be issued back into the order of its addresses (`putInOrder`), the slots and the States each by themselves: a
+//! block that waits has no partner yet. PartitionAlloc sorts a span's free slots so, by a bit for each (Chromium's
+//! partition_page.cc, SlotSpanMetadata::SortFreelist).
+//!
 //! WHEN IT GOES. What the maker did not take by its next such safe point goes back to the heap there (`open`), and all of
 //! it when the maker lets go (`letGo`).
 //!
@@ -61,6 +69,8 @@ pub const DeadStorage = struct {
     room: u32 = 0,
     /// How many objects the maker made since the last one.
     made: u32 = 0,
+    /// How many safe points since one put the pairs in order.
+    since_ordered: u8 = order_every,
     /// xorshift64's state; never 0.
     draw: u64,
 
@@ -79,6 +89,11 @@ pub const DeadStorage = struct {
     pub const run_pairs = 16;
 
     const nothing: [run_pairs]Pair = undefined;
+
+    /// Putting them in order takes 30 instructions a pair, and lasts for several collections.
+    pub const order_every = 8;
+    /// How many neighbours are looked at to say whether it would help.
+    const looked_at = 64;
 
     pub fn init(allocator: std.mem.Allocator, slab: *SlabAllocator, vtable: *const VTable) DeadStorage {
         // The slab's generations start at the heap's random seed and are never shown to script.
@@ -202,11 +217,70 @@ pub const DeadStorage = struct {
         self.room = 0;
         const runs = (@as(u32, @intCast(self.pairs.items.len)) -| self.leastAge()) / run_pairs;
         self.newest = runs * run_pairs;
+        self.putInOrder(self.pairs.items[0..self.newest]);
         self.among = @min(runs, drawn_among);
         self.undrawn = runs - self.among;
         for (self.window[0..self.among], self.undrawn..) |*place, run| place.* = @intCast(run);
         self.left = 0;
         self.drawNext();
+    }
+
+    /// `pairs`, which may be issued from here, in the order of their addresses, when most of them are not and it is time: the
+    /// slots in theirs and the States' blocks in theirs, for any of the one goes with any of the other.
+    fn putInOrder(self: *DeadStorage, pairs: []Pair) void {
+        self.since_ordered +|= 1;
+        if (self.since_ordered <= order_every or pairs.len < 2 * looked_at or mostlySideBySide(pairs)) return;
+        self.since_ordered = 1;
+        self.orderColumn(pairs, "instance");
+        self.orderColumn(pairs, "block");
+    }
+
+    /// Whether, of `looked_at` neighbours taken evenly, seven in eight are on one page of memory or on two that meet.
+    fn mostlySideBySide(pairs: []const Pair) bool {
+        const page = 4096;
+        const step = pairs.len / looked_at;
+        var beside: usize = 0;
+        for (0..looked_at) |i| {
+            const one = pairs[i * step];
+            const next = pairs[i * step + 1];
+            const slots = @intFromPtr(one.instance) -% @intFromPtr(next.instance) +% page;
+            const blocks = @intFromPtr(one.block) -% @intFromPtr(next.block) +% page;
+            beside += @intFromBool(slots < 2 * page and blocks < 2 * page);
+        }
+        return beside * 8 >= looked_at * 7;
+    }
+
+    /// One column of `pairs` in ascending order: a bit for each place a block can begin at, set, and read off. As it was,
+    /// without memory for the bits, and where the blocks are so far apart that there would be more of those than of pairs.
+    fn orderColumn(self: *DeadStorage, pairs: []Pair, comptime column: []const u8) void {
+        // Every slot and every State's block begins at a multiple of it.
+        const place = 16;
+        var low: usize = std.math.maxInt(usize);
+        var high: usize = 0;
+        for (pairs) |pair| {
+            const at = @intFromPtr(@field(pair, column));
+            low = @min(low, at);
+            high = @max(high, at);
+        }
+        const words = (high - low) / (place * 64) + 1;
+        if (words > pairs.len) return;
+        const found = self.allocator.alloc(u64, words) catch return;
+        defer self.allocator.free(found);
+        @memset(found, 0);
+        for (pairs) |pair| {
+            const at = (@intFromPtr(@field(pair, column)) - low) / place;
+            found[at / 64] |= @as(u64, 1) << @intCast(at % 64);
+        }
+        var to: usize = 0;
+        for (found, 0..) |word, i| {
+            var bits = word;
+            while (bits != 0) : (bits &= bits - 1) {
+                @field(pairs[to], column) = @ptrFromInt(low + (i * 64 + @ctz(bits)) * place);
+                to += 1;
+            }
+        }
+        // Fewer: one block waited twice.
+        invariant.assert(to == pairs.len, @src());
     }
 
     /// Every pair goes back to the heap, and the list with them.
