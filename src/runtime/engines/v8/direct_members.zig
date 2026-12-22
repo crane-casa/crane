@@ -56,6 +56,13 @@
 //! as a writer does (below); one that only gives a node its wrapper leaves both to the bracketed code while anything is owed
 //! (dom_algorithm.owesAtReturn).
 //!
+//! A CONSTRUCTOR with one string argument - `new Event('x')` - is direct when codegen's list names its interface:
+//!
+//!     fn (realm: runtime.Context, text: dom.CallText) AskGeneric!*runtime.Instance
+//!
+//! `direct_constructor`, whose answer is the object it made or `error.AskGeneric` with nothing made. V8 has made the
+//! object script gets, and that object's map says whose realm it is (`tryConstruct`).
+//!
 //! A string argument is what the argument table keeps of it (string_caches.zig), or is read into the table first; a
 //! longer one is the generic callback's. A string result is found among the kept Strings by its text, or made: the one
 //! thing on this path that allocates in V8's heap, and the last thing the call does. The text is the node's own, and
@@ -106,6 +113,8 @@ const node_wrappers = @import("node_wrappers.zig");
 const string_caches = @import("string_caches.zig");
 const binding_plumbing = @import("binding_plumbing.zig");
 const plain_node_wrap = @import("plain_node_wrap.zig");
+const plain_object_wrap = @import("plain_object_wrap.zig");
+const isolate_templates = @import("isolate_templates.zig");
 const dom_algorithm = @import("dom_algorithm.zig");
 const isolate_templates = @import("isolate_templates.zig");
 
@@ -231,6 +240,32 @@ fn auditMaker(comptime Interface: type, isolate: *ffi.Isolate, info: *const ffi.
     const node = nodeReceiver(Interface, isolate, info) catch invariant.fail(@src(), "a maker's receiver is no node any more");
     invariant.assert(node == makerOf(made) and plain_node_wrap.openTable(isolate, node.instance().ctx) == tableOf(made), @src());
     invariant.assert(layout.runsInContext(info, @ptrCast(@alignCast(node.instance().ctx.engine_ctx.?))), @src());
+}
+
+/// Answer the construct call `info` is, of `Interface`'s constructor, with `make`, its impl's `direct_constructor`. False
+/// with nothing done when it cannot.
+pub inline fn construct(comptime Interface: type, comptime make: anytype, info: *const ffi.FunctionCallbackInfo) bool {
+    tryConstruct(Interface, make, info) catch return false;
+    return true;
+}
+
+/// One string argument, a construct call, and an object of the map a realm's prepared object has: then the realm is that
+/// one, the call is the main world's, and NewTarget is the interface object itself - nothing the constructor's steps ask
+/// can be different (plain_object_wrap.zig `Constructor`). What makes nothing different is asked last: with something owed
+/// at a binding's return the generic callback answers, and pays it.
+inline fn tryConstruct(comptime Interface: type, comptime make: anytype, info: *const ffi.FunctionCallbackInfo) AskGeneric!void {
+    const isolate = layout.isolateOf(info);
+    if (layout.argumentCount(info) != 1) return error.AskGeneric;
+    const object = layout.constructed(info) orelse return error.AskGeneric;
+    const storage = isolate_templates.getTemplateStorage(isolate) orelse return error.AskGeneric;
+    const known = storage.constructors.find(&Interface.vtable, object) orelse return error.AskGeneric;
+    if (dom_algorithm.owesAtReturn(isolate)) return error.AskGeneric;
+    const instance = try make(known.realm, string_caches.textArgument(isolate, info, 0) orelse return error.AskGeneric);
+    plain_object_wrap.takeReceiver(isolate, info, known, instance) catch {
+        runtime.gc.releaseFailedConstruction(instance);
+        return error.AskGeneric;
+    };
+    protocol_agents.countReadPath(isolate, "direct_member_calls");
 }
 
 inline fn tryAnswer(comptime Interface: type, comptime read: anytype, info: *const ffi.FunctionCallbackInfo) AskGeneric!void {

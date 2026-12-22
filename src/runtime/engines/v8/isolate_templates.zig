@@ -403,6 +403,9 @@ pub const IsolateTemplates = struct {
     /// The names a collection's enumerator listed behind its indices, while
     /// V8 goes over them (listed_names.zig).
     listed_names: @import("listed_names.zig").ListedNames = .{},
+    /// The constructors the agent's realms answer from the call's own words
+    /// (plain_object_wrap.zig).
+    constructors: @import("plain_object_wrap.zig").Constructors = .{},
 
     /// Initialize isolate-local template storage
     pub fn init(allocator: std.mem.Allocator) IsolateTemplates {

@@ -165,6 +165,26 @@ pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString,
     state.own.timeStamp = performance_timeline.now(instance.ctx) orelse 0;
 }
 
+/// `new Event(type)` with nothing else passed, answered from the call's own words (engines/v8 direct_members.zig
+/// `tryConstruct`): what `call_constructor` makes for it. A type longer than the event has room for is that function's.
+pub fn direct_constructor(realm: runtime.Context, event_type: *const @import("dom").CallText) error{AskGeneric}!*runtime.Instance {
+    if (event_type.len > event_dispatch.inline_type_capacity) return error.AskGeneric;
+    const instance = Event.init(realm.allocator, realm) catch return error.AskGeneric;
+    const internal = createInternal(instance) catch {
+        runtime.gc.releaseFailedConstruction(instance);
+        return error.AskGeneric;
+    };
+    // Step 1, and "inner event creation steps" 2 and 3. Every other attribute is as a new State has it: false, null, 0.
+    internal.initialized_flag = true;
+    const state = instance.getState(State);
+    const kept = internal.type_storage[0..event_type.len];
+    std.mem.copyForwards(u8, kept, event_type.bytes());
+    state.own.type = runtime.DOMString.initInterned(kept);
+    state.own.returnValue = true;
+    state.own.timeStamp = performance_timeline.now(realm) orelse 0;
+    return instance;
+}
+
 /// Getter for type
 /// Spec: https://dom.spec.whatwg.org/#dom-event-type
 pub fn get_type(instance: *runtime.Instance) anyerror!runtime.DOMString {

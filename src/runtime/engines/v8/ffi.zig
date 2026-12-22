@@ -2091,6 +2091,8 @@ pub extern fn v8_WrapperCell_AttachWeak(isolate: *Isolate, box: *Object, cell: *
 /// copy may collect, before the record names anything. It cannot fail: the
 /// isolate wrapped one of the interface before.
 pub extern fn v8_PlatformWrapper_MakePlain(isolate: *Isolate, prepared: *const Object, cell: *WrapperCell, holds_nodes: bool, weak: bool, held: usize) void;
+/// The same for the object V8 made for the construct call `info` is.
+pub extern fn v8_PlatformWrapper_TakeReceiver(info: *const FunctionCallbackInfo, cell: *WrapperCell, holds_nodes: bool, weak: bool, held: usize) void;
 /// `cell`'s traced reference becomes a v8::Global of the same wrapper, in
 /// place: the binding changed the wrapper. Armed weak at once when `arm`,
 /// strong otherwise. False for an empty reference.

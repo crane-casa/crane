@@ -73,6 +73,10 @@ pub const Constructor = struct {
     /// [HTMLConstructor]: with the agent's host hook, the construction is
     /// HTML's (`constructHTMLElement`).
     html_constructor: bool,
+    /// The interface has a direct constructor (direct_members.zig
+    /// `construct`): what this callback made says what the next one needs
+    /// (plain_object_wrap.learnConstructor).
+    direct: bool,
     /// The Worker and MutationObserver constructors log their steps at debug.
     traces_construction: bool,
     /// DOMException: its instance gets a `stack` (`captureDOMExceptionStack`).
@@ -226,6 +230,7 @@ pub fn construct(info: *const v8.FunctionCallbackInfo, self: *const Constructor)
     // The steps may bind the receiver to their instance themselves
     // (`Construction.bindOf`).
     var construction: Construction = .{
+        .info = info,
         .constructor = self,
         .isolate = isolate,
         .receiver = this_obj,
@@ -304,6 +309,7 @@ pub fn construct(info: *const v8.FunctionCallbackInfo, self: *const Constructor)
 /// A construct call whose constructor steps are running: the receiver V8 made
 /// for it (WebIDL 3.7.2 [[Construct]]'s O), and the instance that is to be it.
 pub const Construction = struct {
+    info: *const v8.FunctionCallbackInfo,
     constructor: *const Constructor,
     isolate: *v8.Isolate,
     /// The caller's Global until the wrapper cache takes it
@@ -378,6 +384,7 @@ pub const Construction = struct {
             return err;
         };
         self.receiver_taken.* = true;
+        if (self.constructor.direct and !self.in_world) @import("plain_object_wrap.zig").learnConstructor(cache, instance, self.info, self.isolate);
     }
 };
 

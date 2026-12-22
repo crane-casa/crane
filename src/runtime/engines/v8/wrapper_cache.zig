@@ -2555,7 +2555,7 @@ pub const WrapperCache = struct {
         // From here the collector may take the realm, its prepared objects
         // with it.
         self.plain.close(self.allocator);
-        self.plain_objects.close(self.allocator);
+        @import("plain_object_wrap.zig").close(self);
         const holder = v8.v8_Global_Clone(global) orelse return;
         v8.v8_Global_SetWeak(@ptrCast(holder), null, detachedHolderCollected);
         self.detached_holder = holder;
@@ -2994,7 +2994,7 @@ pub const WrapperCache = struct {
         self.document_cache_stale = null;
         self.unregister();
         self.plain.close(self.allocator);
-        self.plain_objects.close(self.allocator);
+        @import("plain_object_wrap.zig").close(self);
         invariant.assert(self.listed == 0, @src());
         self.world_records.deinit(self.allocator);
         self.pending_before_wrap.deinit(self.allocator);

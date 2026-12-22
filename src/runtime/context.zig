@@ -192,6 +192,13 @@ pub const ActivityMemo = struct {
     }
 };
 
+/// `ContextData.relative_clock`: the time since `origin`, coarsened, in ms.
+pub const RelativeClock = struct {
+    /// The Performance's, which it is `now`'s to read.
+    origin: *const anyopaque,
+    now: *const fn (origin: *const anyopaque) f64,
+};
+
 /// Runtime context data structure
 ///
 /// This struct contains all runtime services: logging, memory management,
@@ -278,6 +285,12 @@ pub const ContextData = struct {
     /// nothing was queued in it (ce_reactions.zig). Null: the stack's owner
     /// finds it.
     reaction_scopes: ?*infra.ReactionScopes = null,
+
+    /// What performance.now() reads in this realm - its global's Performance's
+    /// time origin, on that global's clock (HR-Time) - named by the first
+    /// reading of it, until the Performance ends: every event's timeStamp is
+    /// one (dom.performance_timeline.now).
+    relative_clock: ?RelativeClock = null,
 
     /// The cross-thread inbox of this realm's event loop (runtime.TaskSink):
     /// what another thread posts a task of this realm to - a message for a

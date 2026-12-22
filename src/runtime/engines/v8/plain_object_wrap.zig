@@ -25,6 +25,16 @@
 //! (`WrapperCache.wrapWaits`): a keep or an edge from before script saw it, a value it holds for script, a wrapper it has in
 //! another world - `setConstructed` sees to each.
 //!
+//! ## A constructor's object
+//!
+//! `new Event('x')`: V8 makes the object and calls the binding with it (`HandleApiConstruct`), and what the binding needs
+//! is the same - but the realm is not known from an object native code made. The object V8 made says it: a copy of what
+//! the interface's template gives in one realm, its map is the map of that realm's prepared object, and no other realm's,
+//! no subclass's and no isolated world's object has it. So an agent keeps the constructors its realms were called by
+//! (`Constructors`), and the call finds its own by one compare. The object is then linked and held as a copy is, by
+//! v8_PlatformWrapper_TakeReceiver. Blink's constructor callback finds its realm from the function's context, and links the
+//! same receiver (V8DOMWrapper::AssociateObjectWithWrapper).
+//!
 //! ## The death
 //!
 //! As any other record's: its finalizer, at the agent's next safe point (wrapper_cache.zig `died`).
@@ -34,6 +44,8 @@ const builtin = @import("builtin");
 const invariant = @import("invariant");
 const runtime = @import("runtime");
 const ffi = @import("ffi.zig");
+const layout = @import("v8_layout.zig");
+const dom_algorithm = @import("dom_algorithm.zig");
 const wrapper_cache = @import("wrapper_cache.zig");
 const WrapperCache = wrapper_cache.WrapperCache;
 
@@ -49,6 +61,102 @@ pub const Facts = struct {
 
 /// A realm's interfaces whose objects are no nodes and whose wrapper is a copy: a field of the realm's WrapperCache.
 pub const Table = @import("prepared_table.zig").PreparedTable(Facts);
+
+/// A realm's constructor of an interface, called before with nothing special about the object V8 made: the next object of
+/// that map is that realm's.
+pub const Constructor = struct {
+    vtable: *const runtime.VTable,
+    /// The realm's prepared object of the interface: BORROWED of its `Table`, whose `close` takes this out.
+    prepared: *const ffi.Object,
+    cache: *WrapperCache,
+    realm: runtime.Context,
+    facts: Facts,
+};
+
+/// The constructors an agent's realms answer from the call's own words: a field of the agent's storage
+/// (isolate_templates.IsolateTemplates). A few, looked through in order: a page constructs events in one realm or two.
+pub const Constructors = struct {
+    known: [8]Constructor = undefined,
+    count: u8 = 0,
+    /// Where the next goes once all are taken.
+    next: u8 = 0,
+
+    pub inline fn find(self: *const Constructors, vtable: *const runtime.VTable, object: layout.Tagged) ?*const Constructor {
+        for (self.known[0..self.count]) |*one| if (one.vtable == vtable and layout.sameMap(one.prepared, object)) return one;
+        return null;
+    }
+
+    fn add(self: *Constructors, one: Constructor) void {
+        if (self.count < self.known.len) {
+            self.known[self.count] = one;
+            self.count += 1;
+            return;
+        }
+        self.known[self.next] = one;
+        self.next = (self.next + 1) % @as(u8, self.known.len);
+    }
+
+    fn forget(self: *Constructors, cache: *const WrapperCache) void {
+        var i: u8 = 0;
+        while (i < self.count) {
+            if (self.known[i].cache != cache) {
+                i += 1;
+                continue;
+            }
+            self.count -= 1;
+            self.known[i] = self.known[self.count];
+        }
+        self.next = 0;
+    }
+};
+
+/// The object V8 made for the construct call `info` is the wrapper of `instance` from here, which `known`'s realm just made
+/// for it. On an error nothing was done. On `isolate`'s thread, in the call.
+pub inline fn takeReceiver(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, known: *const Constructor, instance: *runtime.Instance) error{OutOfMemory}!void {
+    const cache = known.cache;
+    const facts = known.facts;
+    if (comptime builtin.mode == .debug) {
+        audit(isolate, cache, instance, facts);
+        // A direct constructor keeps nothing for script before its object has a wrapper.
+        invariant.assert(!cache.wrapWaits(instance), @src());
+    }
+    const held = if (facts.held != 0) facts.held else wrapper_cache.heldNow(instance);
+    // Made by this call, for script: fresh inside a callback (finalizer_safe_point.zig).
+    const record = try cache.allocCell(instance, dom_algorithm.freshStamp(isolate));
+    ffi.v8_PlatformWrapper_TakeReceiver(info, @ptrCast(record), facts.holds_nodes, facts.weak, wrapper_cache.heldOf(held));
+    cache.takePlain(record, facts.weak, held);
+    runtime.instance_lifecycle.markWrapped(instance);
+}
+
+/// The generic callback answered the construct call `info` is with `instance`: when nothing was special about it, the next
+/// one of its interface and realm is answered from the call's own words. Without memory, the one after.
+pub fn learnConstructor(cache: *WrapperCache, instance: *runtime.Instance, info: *const ffi.FunctionCallbackInfo, isolate: *ffi.Isolate) void {
+    const isolate_templates = @import("isolate_templates.zig");
+    const storage = isolate_templates.getTemplateStorage(isolate) orelse return;
+    const object = layout.constructed(info) orelse return;
+    if (storage.constructors.find(instance.vtable, object) != null) return;
+    const table = &cache.plain_objects;
+    if (!table.knows(instance.vtable)) {
+        // The realm's prepared object is made with the first object the binding makes of the interface.
+        const context: *ffi.Context = @ptrCast(@alignCast(instance.ctx.engine_ctx orelse return));
+        const registered = isolate_templates.registeredFor(storage, instance.vtable) orelse return;
+        const made = ffi.v8_FunctionTemplate_NewWrapper(registered.template, context, registered.index) orelse return;
+        ffi.v8_Object_Dispose(made);
+        learn(cache, instance, registered.index, isolate, context);
+        if (!table.knows(instance.vtable)) return;
+    }
+    const known = table.find(instance.vtable).?;
+    // A subclass's object, another NewTarget's, one given another prototype.
+    if (table.isolate != isolate or !layout.sameMap(known.prepared, layout.constructed(info).?)) return;
+    storage.constructors.add(.{ .vtable = instance.vtable, .prepared = known.prepared, .cache = cache, .realm = instance.ctx, .facts = known.facts });
+}
+
+/// The realm leaves its agent's map or is detached, or its cache ends: its table closes and its constructors are the
+/// generic callback's again.
+pub fn close(cache: *WrapperCache) void {
+    if (cache.plain_objects.isolate) |isolate| if (@import("isolate_templates.zig").getTemplateStorage(isolate)) |storage| storage.constructors.forget(cache);
+    cache.plain_objects.close(cache.allocator);
+}
 
 /// The wrapper of `instance`, which is no node, BORROWED (`Cell.handle`): the one it has, or a new one. Null for the long
 /// way. For the main world; `isolate` is current, and `instance` lives.

@@ -248,6 +248,24 @@ pub fn Reads(comptime moved: ?Moved) type {
             return @truncate(context);
         }
 
+        /// The object V8 made for a construct call - `FunctionCallbackInfo::IsConstructCall`, `This` - or null for any other
+        /// call: a tagged address, valid until the next thing that can collect.
+        pub inline fn constructed(info: *const FunctionCallbackInfo) ?Tagged {
+            const construct = frameOf(info)[placed("frame_type_index")] == placed("construct_frame_type") << smi_shift;
+            if (comptime compared) agree(info.isConstructCall() == construct, @src());
+            return if (construct) frameOf(info)[receiver_index] else null;
+        }
+
+        /// Whether the object a handle holds has the map of the heap object `object`: one constructor made both, of one realm,
+        /// and nothing was done to either (`Internals::kHeapObjectMapOffset`). False for an empty handle.
+        pub inline fn sameMap(handle: *const anyopaque, object: Tagged) bool {
+            const location = load(usize, @intFromPtr(handle), 0);
+            if (location == 0) return false;
+            const held = load(Tagged, location, 0);
+            const offset = placed("object_map_offset") -% heap_object_tag;
+            return load(u32, held, offset) == load(u32, object, offset);
+        }
+
         /// The wrapper slot of the node `this` wraps, or null (`nodeSlotOf`). `FunctionCallbackInfo::This` is an object
         /// always: V8 converts an API function's receiver before it calls (v8_wrapper.cpp
         /// v8_FunctionCallbackInfo_LeanNodeReceiver says where).

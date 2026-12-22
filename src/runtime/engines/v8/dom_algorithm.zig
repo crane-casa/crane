@@ -192,6 +192,13 @@ pub inline fn owesAtReturn(isolate: *v8.Isolate) bool {
     return queue.owesHere();
 }
 
+/// When an object the binding call under way constructed was made, on its agent's callback clock
+/// (DeferredTeardown.freshStamp).
+pub inline fn freshStamp(isolate: *v8.Isolate) u32 {
+    const storage = isolate_templates.getTemplateStorage(isolate) orelse return 0;
+    return if (storage.deferred_teardown) |queue| queue.freshStamp() else 0;
+}
+
 /// A callback returns into its native caller: nothing runs, and the
 /// invocation below is the innermost again.
 pub inline fn leaveCallback(callback: Callback) void {

@@ -43,6 +43,14 @@
 //! nothing was done, and the generic callback does all of it. A String is the one value whose conversion to a text runs no
 //! script, so an argument that is any other is the generic callback's (`(TrustedType or DOMString)`'s first half too).
 //!
+//! A CONSTRUCTOR whose one required argument is a string is answered so too when its interface is in `constructors`: its impl
+//! declares
+//!
+//!     fn (realm: runtime.Context, text: *dom.CallText) error{AskGeneric}!*runtime.Instance
+//!
+//! `direct_constructor`, which makes the object the constructor steps make with no other argument passed, or answers
+//! `error.AskGeneric` with nothing made. The binding ties the object V8 made to it as the call's last step.
+//!
 //! T is a boolean, an integer, `?*const NodeBase`, `?*const runtime.Instance`, `[]const u8` (or null for `DOMString?`) or
 //! nothing, or an error union of one with `error.AskGeneric` for a state the generic callback should answer. A text is BORROWED: an argument's for the
 //! call, a result's from the node, whose bytes the binding hands to script before anything else runs. It is given
@@ -162,6 +170,28 @@ pub const entries = [_]Entry{
     .{ .definer = "NodeIterator", .member = "referenceNode" },
     .{ .definer = "NodeIterator", .member = "pointerBeforeReferenceNode" },
 };
+
+/// The interfaces whose constructor the binding answers with their impl's `direct_constructor`.
+pub const constructors = [_][]const u8{"Event"};
+
+pub fn hasConstructor(list: []const []const u8, interface: []const u8) bool {
+    for (list) |name| if (std.mem.eql(u8, name, interface)) return true;
+    return false;
+}
+
+/// Why the interface whose own constructors are `own` cannot have a direct one, or null when it can.
+pub fn constructorRefusal(own: []const types.Constructor) ?[]const u8 {
+    if (own.len != 1) return "it has not one constructor";
+    for (own[0].extAttrs) |ext| if (std.mem.eql(u8, ext.name, "HTMLConstructor")) return "its constructor's steps are HTML's";
+    const arguments = own[0].arguments;
+    if (arguments.len == 0) return "its constructor takes no argument";
+    for (arguments, 0..) |argument, i| {
+        if (i == 0) {
+            if (argument.optional or argument.variadic or argument.idlType.nullable or argument.extAttrs.len != 0 or !std.mem.eql(u8, argument.idlType.type, "DOMString")) return "its first argument is not a required `DOMString`";
+        } else if (!argument.optional) return "it takes more than one required argument";
+    }
+    return null;
+}
 
 pub const CheckError = error{DirectMember};
 
@@ -504,4 +534,20 @@ test "an entry is checked against its definer's own member, and one that names n
     try check("Box", &attributes, &.{}, &.{.{ .definer = "Box", .member = "firstElementChild" }}, Typed{ .answer = "runtime.JSValue" });
     // Another definer's entries are not this one's.
     try check("Box", &attributes, &.{}, &.{.{ .definer = "Other", .member = "missing" }}, Typed{ .answer = "u16" });
+}
+
+test "a constructor is direct when its one required argument is a string" {
+    var name = [_]types.Argument{ .{ .name = "type", .idlType = .{ .type = "DOMString" } }, .{ .name = "init", .idlType = .{ .type = "BoxInit" }, .optional = true } };
+    var maybe = [_]types.Argument{.{ .name = "type", .idlType = .{ .type = "DOMString" }, .optional = true }};
+    var two = [_]types.Argument{ .{ .name = "a", .idlType = .{ .type = "DOMString" } }, .{ .name = "b", .idlType = .{ .type = "DOMString" } } };
+    var html = [_]types.ExtendedAttribute{.{ .name = "HTMLConstructor" }};
+    const good: types.Constructor = .{ .arguments = &name };
+    try testing.expectEqual(@as(?[]const u8, null), constructorRefusal(&.{good}));
+    try testing.expect(constructorRefusal(&.{}) != null);
+    try testing.expect(constructorRefusal(&.{ good, good }) != null);
+    try testing.expect(constructorRefusal(&.{.{}}) != null);
+    try testing.expect(constructorRefusal(&.{.{ .arguments = &maybe }}) != null);
+    try testing.expect(constructorRefusal(&.{.{ .arguments = &two }}) != null);
+    try testing.expect(constructorRefusal(&.{.{ .arguments = &name, .extAttrs = &html }}) != null);
+    try testing.expect(hasConstructor(&constructors, "Event") and !hasConstructor(&constructors, "Node"));
 }

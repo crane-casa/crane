@@ -5363,8 +5363,12 @@ pub fn V8Interface(comptime Interface: type) type {
         /// Uses comptime reflection to parse constructor arguments and call
         /// the appropriate Interface.call_constructor() with converted arguments.
         fn constructorCallback(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
+            if (comptime has_direct_constructor) if (direct_members.construct(Interface, Interface.direct_constructor, info)) return;
             binding_plumbing.construct(info, &constructor_plumbing);
         }
+
+        // hasdecl: codegen writes `direct_constructor` into a generated interface its direct_members.zig lists, and into no other
+        const has_direct_constructor = @hasDecl(Interface, "direct_constructor");
 
         /// What this interface's constructor callback needs that is its own;
         /// the rest of its steps are binding_plumbing.construct's, shared by
@@ -5385,6 +5389,7 @@ pub fn V8Interface(comptime Interface: type) type {
                 break :blk false;
             },
             .html_constructor = is_html_constructor,
+            .direct = has_direct_constructor,
             .traces_construction = std.mem.eql(u8, interface_name, "Worker") or std.mem.eql(u8, interface_name, "MutationObserver"),
             .dom_exception = std.mem.eql(u8, interface_name, "DOMException"),
             .construct = construct,
