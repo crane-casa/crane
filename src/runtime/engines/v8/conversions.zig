@@ -2611,7 +2611,6 @@ fn dictionaryFrom(
     reader: *DictionaryReader,
     first: usize,
 ) ConversionError!T {
-    const isolate = reader.isolate;
     var result: T = undefined;
     const members = comptime dictionaryMemberOrder(T);
     // A member that fails to convert - its Get threw, its value is the
@@ -2634,157 +2633,166 @@ fn dictionaryFrom(
 
         // Step 4.1.4.1: jsMemberValue = ? Get(jsDict, key).
         const read = reader.member(at);
-        switch (read.state) {
-            // The Get threw (or the ToNumber of a numeric member): the
-            // conversion is abrupt and the exception is already pending.
-            .threw => return ConversionError.ExceptionPending,
+        // The Get threw (or the ToNumber of a numeric member): the conversion
+        // is abrupt and the exception is already pending.
+        if (read.state == .threw) return ConversionError.ExceptionPending;
+        if (read.state == .undefined) {
             // Step 4.1.4.4: "Otherwise, if jsMemberValue is undefined and
             // member is required, then throw a TypeError." Codegen emits a
             // required member as the one kind of field with no default; every
             // other member is not present, which its default says (`?T =
             // null`, `webidl.Opt(?T) = .notPassed()`).
-            .undefined => {
-                if (comptime isRequiredMember(field)) return ConversionError.TypeError;
-                if (comptime !isRequiredMember(field)) @field(result, field.name) = comptime memberDefault(field);
-                converted += 1;
-                continue;
-            },
-            else => {},
-        }
-
-        // A boolean or numeric member: the Get and the ECMAScript operation
-        // its type starts with (ToBoolean, ToNumber) were one step of the
-        // adapter's, with no handle; WebIDL's own rules are here.
-        if (comptime scalarMemberRead(T, field) != .none) {
-            @field(result, field.name) = try scalarMemberFrom(T, field, read);
+            if (comptime isRequiredMember(field)) return ConversionError.TypeError;
+            if (comptime !isRequiredMember(field)) @field(result, field.name) = comptime memberDefault(field);
             converted += 1;
-            if (comptime isRestrictedMember(T, field.name)) try requireFinite(field.type, @field(result, field.name));
-            continue;
-        }
-
-        const field_v8 = switch (read.state) {
-            .value, .null => read.value.handle,
-            else => return ConversionError.TypeError,
-        };
-        const context = reader.context() orelse {
-            v8.v8_Value_Dispose(field_v8);
-            return ConversionError.TypeError;
-        };
-        // Get made this handle for the member, and it is released when
-        // the member's conversion copied out of it - the rule the
-        // binding applies to arguments. Kept, an object member (a
-        // Headers, a signal) pinned its page. A sequence member never
-        // refers to it either: its elements are read through handles
-        // of their own (v8_Array_Get) - kept, StructuredSerializeOptions'
-        // `transfer` leaked one per postMessage(message, options).
-        const member_handle_released = comptime interface_mod.argHandleIsCopied(field.type) or isSequenceMember(field.type);
-        // A member that converted to a platform object hands the
-        // handle to the binding call's roots instead
-        // (`releaseOrKeepForCall`): a later member's getter can
-        // delete the member and collect, while the call holds it.
-        var member_handle_kept = false;
-        _ = &member_handle_kept;
-        defer if (member_handle_released and !member_handle_kept) v8.v8_Value_Dispose(field_v8);
-        // WebIDL 3.2.18: a member is present unless it is undefined.
-        // An `any` member present as null is the value null
-        // (`any_members`); converted as an optional, it would read as
-        // not present.
-        const is_any_member = comptime isAnyMember(T, field.name);
-        const null_converts_by_type = comptime presentNullConvertsByType(T, field);
-        if (is_any_member and read.state == .null) {
-            // Nothing keeps the handle Get made (the defer above
-            // releases it only for a copying conversion).
-            if (!member_handle_released) v8.v8_Value_Dispose(field_v8);
-            @field(result, field.name) = runtime.JSValue.jsNull;
-        } else if (null_converts_by_type and read.state == .null) {
-            // A present null of a member whose type is not nullable:
-            // the value null, converted by that type (WebIDL 3.2.18
-            // step 4.1.4.3). Null is a primitive: nothing keeps the
-            // handle. An [EnforceRange] or [Clamp] member's null is
-            // ToNumber's 0 - in range, and clamped to itself.
-            const Payload = @typeInfo(field.type).optional.child;
-            const converted_null = fromV8ValueAs(Payload, comptime structMemberInterface(T, Interface, field.name), allocator, isolate, context, field_v8);
-            if (!member_handle_released) v8.v8_Value_Dispose(field_v8);
-            @field(result, field.name) = try converted_null;
-        } else if (comptime interface_mod.argumentHandleIsKeptInValue(field.type)) {
-            // An `any` member, an `object` arm or a buffer source:
-            // kept only when the value still refers to it (a `.handle`
-            // JSValue, a buffer source's reference); a primitive was
-            // copied out, and its handle goes now - the rule the
-            // binding applies to such an argument. A buffer source's
-            // goes when the dictionary is freed (`freeConvertedArg`).
-            const member = fromV8Value(field.type, allocator, isolate, context, field_v8) catch |err| {
-                v8.v8_Value_Dispose(field_v8);
-                return err;
-            };
-            @field(result, field.name) = member;
-            // A union's platform object arm keeps it for the call.
-            if (interface_mod.keptArgumentHandle(field.type, member) != @as(?*anyopaque, @ptrCast(field_v8))) try releaseOrKeepForCall(field.type, member, isolate, field_v8);
-        } else if (comptime memberIntegerConversion(T, field.name) != .modulo) {
-            // An [EnforceRange] or [Clamp] member: its branch of
-            // ConvertToInt, on the number before it wraps.
-            @field(result, field.name) = try fromV8ValueInteger(
-                field.type,
-                comptime memberIntegerConversion(T, field.name),
-                allocator,
-                isolate,
-                context,
-                field_v8,
-            );
         } else {
-            // Convert field value - an interface-typed member to the
-            // interface `interface_members` names.
-            const member = fromV8ValueAs(
-                field.type,
-                comptime structMemberInterface(T, Interface, field.name),
-                allocator,
-                isolate,
-                context,
-                field_v8,
-            ) catch |err| {
-                // A strict callback conversion adopts its input only
-                // on success. Ordinary copying members already have
-                // the defer above; unknown types keep the safe default.
-                if (comptime callbackConversionAdoptsInput(field.type) and !member_handle_released)
-                    v8.v8_Value_Dispose(field_v8);
-                return err;
-            };
-            @field(result, field.name) = member;
-            if (member_handle_released) {
-                // The copied rule's handle, released at the scope's
-                // end - unless the member is a platform object, whose
-                // wrapper stays alive until the binding call returns
-                // (dom_algorithm.keepForCall, which takes the handle
-                // whether or not it can keep it).
-                if (comptime mayHoldPlatformObject(field.type)) {
-                    if (holdsPlatformObject(field.type, member)) {
-                        member_handle_kept = true;
-                        try dom_algorithm.keepForCall(isolate, field_v8);
-                    }
-                }
-            } else if (interface_mod.conversionLeavesInputHandle(field.type, member, field_v8)) {
-                // A member that converted to nothing - absent or null,
-                // a callback member's included - leaves Get's handle
-                // referred to by nothing (`conversionLeavesHandle`):
-                // QueuingStrategy's absent `size` kept one per
-                // strategy. A union's platform object arm keeps it
-                // for the call.
-                try releaseOrKeepForCall(field.type, member, isolate, field_v8);
+            // A boolean or numeric member: the Get and the ECMAScript
+            // operation its type starts with (ToBoolean, ToNumber) were one
+            // step of the adapter's, with no handle; WebIDL's own rules are
+            // here.
+            if (comptime scalarMemberRead(T, field) != .none) {
+                @field(result, field.name) = try scalarMemberFrom(T, field, read);
+            } else {
+                try memberFrom(T, Interface, field, allocator, reader, read, &@field(result, field.name));
             }
+            converted += 1;
+            // A restricted `double` or `float` member: NaN and the
+            // infinities are a TypeError, as part of this member's
+            // conversion - before the next member is read.
+            if (comptime isRestrictedMember(T, field.name)) try requireFinite(field.type, @field(result, field.name));
+            // A ByteString member (`byte_string_members`, RequestInit's
+            // method): a code unit above 0xFF is a TypeError, likewise.
+            if (comptime isByteStringMember(T, field.name)) try encodeByteStringOwned(field.type, allocator, &@field(result, field.name));
+            // An `object` member (`object_members`, StructuredSerializeOptions'
+            // `transfer`): a value that is not an Object is a TypeError.
+            if (comptime isObjectMember(T, field.name)) try requireObject(field.type, @field(result, field.name));
         }
-        converted += 1;
-        // A restricted `double` or `float` member: NaN and the
-        // infinities are a TypeError, as part of this member's
-        // conversion - before the next member is read.
-        if (comptime isRestrictedMember(T, field.name)) try requireFinite(field.type, @field(result, field.name));
-        // A ByteString member (`byte_string_members`, RequestInit's
-        // method): a code unit above 0xFF is a TypeError, likewise.
-        if (comptime isByteStringMember(T, field.name)) try encodeByteStringOwned(field.type, allocator, &@field(result, field.name));
-        // An `object` member (`object_members`, StructuredSerializeOptions'
-        // `transfer`): a value that is not an Object is a TypeError.
-        if (comptime isObjectMember(T, field.name)) try requireObject(field.type, @field(result, field.name));
     }
     return result;
+}
+
+/// Step 4.1.4.3 for a member that is no boolean or number: `read`, its value,
+/// converted into `out`. The handle the Get made is this function's.
+fn memberFrom(
+    comptime T: type,
+    comptime Interface: ?type,
+    comptime field: Zig017Field,
+    allocator: std.mem.Allocator,
+    reader: *DictionaryReader,
+    read: v8.MemberRead,
+    out: *field.type,
+) ConversionError!void {
+    const isolate = reader.isolate;
+    const field_v8 = switch (read.state) {
+        .value, .null => read.value.handle,
+        else => return ConversionError.TypeError,
+    };
+    const context = reader.context() orelse {
+        v8.v8_Value_Dispose(field_v8);
+        return ConversionError.TypeError;
+    };
+    // Get made this handle for the member, and it is released when
+    // the member's conversion copied out of it - the rule the
+    // binding applies to arguments. Kept, an object member (a
+    // Headers, a signal) pinned its page. A sequence member never
+    // refers to it either: its elements are read through handles
+    // of their own (v8_Array_Get) - kept, StructuredSerializeOptions'
+    // `transfer` leaked one per postMessage(message, options).
+    const member_handle_released = comptime interface_mod.argHandleIsCopied(field.type) or isSequenceMember(field.type);
+    // A member that converted to a platform object hands the
+    // handle to the binding call's roots instead
+    // (`releaseOrKeepForCall`): a later member's getter can
+    // delete the member and collect, while the call holds it.
+    var member_handle_kept = false;
+    _ = &member_handle_kept;
+    defer if (member_handle_released and !member_handle_kept) v8.v8_Value_Dispose(field_v8);
+    // WebIDL 3.2.18: a member is present unless it is undefined.
+    // An `any` member present as null is the value null
+    // (`any_members`); converted as an optional, it would read as
+    // not present.
+    const is_any_member = comptime isAnyMember(T, field.name);
+    const null_converts_by_type = comptime presentNullConvertsByType(T, field);
+    if (is_any_member and read.state == .null) {
+        // Nothing keeps the handle Get made (the defer above
+        // releases it only for a copying conversion).
+        if (!member_handle_released) v8.v8_Value_Dispose(field_v8);
+        out.* = runtime.JSValue.jsNull;
+    } else if (null_converts_by_type and read.state == .null) {
+        // A present null of a member whose type is not nullable:
+        // the value null, converted by that type (WebIDL 3.2.18
+        // step 4.1.4.3). Null is a primitive: nothing keeps the
+        // handle. An [EnforceRange] or [Clamp] member's null is
+        // ToNumber's 0 - in range, and clamped to itself.
+        const Payload = @typeInfo(field.type).optional.child;
+        const converted_null = fromV8ValueAs(Payload, comptime structMemberInterface(T, Interface, field.name), allocator, isolate, context, field_v8);
+        if (!member_handle_released) v8.v8_Value_Dispose(field_v8);
+        out.* = try converted_null;
+    } else if (comptime interface_mod.argumentHandleIsKeptInValue(field.type)) {
+        // An `any` member, an `object` arm or a buffer source:
+        // kept only when the value still refers to it (a `.handle`
+        // JSValue, a buffer source's reference); a primitive was
+        // copied out, and its handle goes now - the rule the
+        // binding applies to such an argument. A buffer source's
+        // goes when the dictionary is freed (`freeConvertedArg`).
+        const member = fromV8Value(field.type, allocator, isolate, context, field_v8) catch |err| {
+            v8.v8_Value_Dispose(field_v8);
+            return err;
+        };
+        out.* = member;
+        // A union's platform object arm keeps it for the call.
+        if (interface_mod.keptArgumentHandle(field.type, member) != @as(?*anyopaque, @ptrCast(field_v8))) try releaseOrKeepForCall(field.type, member, isolate, field_v8);
+    } else if (comptime memberIntegerConversion(T, field.name) != .modulo) {
+        // An [EnforceRange] or [Clamp] member: its branch of
+        // ConvertToInt, on the number before it wraps.
+        out.* = try fromV8ValueInteger(
+            field.type,
+            comptime memberIntegerConversion(T, field.name),
+            allocator,
+            isolate,
+            context,
+            field_v8,
+        );
+    } else {
+        // Convert field value - an interface-typed member to the
+        // interface `interface_members` names.
+        const member = fromV8ValueAs(
+            field.type,
+            comptime structMemberInterface(T, Interface, field.name),
+            allocator,
+            isolate,
+            context,
+            field_v8,
+        ) catch |err| {
+            // A strict callback conversion adopts its input only
+            // on success. Ordinary copying members already have
+            // the defer above; unknown types keep the safe default.
+            if (comptime callbackConversionAdoptsInput(field.type) and !member_handle_released)
+                v8.v8_Value_Dispose(field_v8);
+            return err;
+        };
+        out.* = member;
+        if (member_handle_released) {
+            // The copied rule's handle, released at the scope's
+            // end - unless the member is a platform object, whose
+            // wrapper stays alive until the binding call returns
+            // (dom_algorithm.keepForCall, which takes the handle
+            // whether or not it can keep it).
+            if (comptime mayHoldPlatformObject(field.type)) {
+                if (holdsPlatformObject(field.type, member)) {
+                    member_handle_kept = true;
+                    try dom_algorithm.keepForCall(isolate, field_v8);
+                }
+            }
+        } else if (interface_mod.conversionLeavesInputHandle(field.type, member, field_v8)) {
+            // A member that converted to nothing - absent or null,
+            // a callback member's included - leaves Get's handle
+            // referred to by nothing (`conversionLeavesHandle`):
+            // QueuingStrategy's absent `size` kept one per
+            // strategy. A union's platform object arm keeps it
+            // for the call.
+            try releaseOrKeepForCall(field.type, member, isolate, field_v8);
+        }
+    }
 }
 
 /// Generic V8 Value to Zig type conversion
