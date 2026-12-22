@@ -1794,8 +1794,8 @@ pub fn writeHeapSnapshot(agent: *Agent, path: [:0]const u8) bool {
 ///   0 in every other) - with the two above, where a pause goes (lane wr1
 ///   batch 8); 0 with no isolate current;
 /// - `globals_created`: Globals made through the wrapper's tracked path,
-///   cumulative - 0 unless v8_wrapper.cpp is built with
-///   -DCRANE_TRACK_GLOBALS=1, as gc_bench's is;
+///   cumulative - 0 but in the builds that test Crane (v8_wrapper.cpp
+///   COUNT_FOR_TESTS);
 /// - `object_globals_from.<entry point>`: Global<Object> creations by the FFI
 ///   entry point that made them, cumulative - which of them a per-element
 ///   leak comes from;

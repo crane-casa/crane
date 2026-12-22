@@ -476,9 +476,9 @@ extern "C" int64_t v8_Debug_CreatedGlobals() {
     return g_live_globals.load(std::memory_order_relaxed);
 }
 
-// OFF unless -DCRANE_TRACK_GLOBALS=1. This runs on EVERY handle creation, and an
-// atomic increment on that path is a real cost to pay in a browser for a
-// number only the memory benchmark reads.
+// OFF unless -DCRANE_TRACK_GLOBALS=1 or -DCRANE_FOR_TESTS=1 (below). This runs
+// on EVERY handle creation, and an atomic increment on that path is a real cost
+// to pay in a browser for a number only the memory benchmark and the tests read.
 #ifndef CRANE_TRACK_GLOBALS
 #define CRANE_TRACK_GLOBALS 0
 #endif
@@ -600,8 +600,8 @@ static Global<T>* trackHandle(Global<T>* handle) {
         // (it clears a freed node's class id; this does not rely on that).
         if constexpr (std::is_same_v<T, Object>) rememberObjectHandle(handle);
         else handle->SetWrapperClassId(0);
+        COUNT_FOR_TESTS(g_live_globals, 1);
 #if CRANE_TRACK_GLOBALS
-        g_live_globals.fetch_add(1, std::memory_order_relaxed);
         if constexpr (std::is_same_v<T, String>) rememberStringHandle(handle);
 #endif
     }

@@ -774,8 +774,7 @@ test "protocol: the diagnostics tier reports the agent's heap and the adapter's 
     defer std.testing.allocator.free(counters);
     // Hosts read counters by name (the WPT runner the ownership pair, gc_bench
     // wrapper_cache_entries) and print the rest as they come, so every name
-    // the adapter always reports is pinned here - in this build, which is not
-    // gc_bench's: without -DCRANE_TRACK_GLOBALS=1 globals_created reads 0.
+    // the adapter always reports is pinned here.
     //
     // The live-handle counts are only present: v8_Context_NewWithGlobalConstructor
     // and a few Object Globals are made uncounted and disposed counted, so

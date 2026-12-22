@@ -7,6 +7,8 @@
 //!
 //! What this file pins:
 //! - it engages for every kind: no argument, a dictionary, a callback, a value kept for script;
+//! - the arguments are read from the call: a handle is made for a value that is kept, and for no other;
+//! - a dictionary's members are read and converted in the order WebIDL has, whatever they are;
 //! - the object is a whole one: its prototype, its identity, what it keeps, across collections;
 //! - a subclass, another realm's constructor and a call without `new` are what they were, and so is what throws;
 //! - script that runs in the middle of a construction - a dictionary's getter - may collect, construct, wrap or take the
@@ -49,6 +51,79 @@ test "from a realm's second on, an object of any interface is linked in one entr
         errdefer std.debug.print("{s}: {d} of 100 linked in one entry\n", .{ made, linked });
         try testing.expect(linked >= nearly_all);
     }
+}
+
+const given = [_]struct {
+    make: []const u8,
+    /// The handles one construction makes for what it is given.
+    handles: i64,
+}{
+    .{ .make = "new EventTarget()", .handles = 0 },
+    .{ .make = "new DOMRect(1, 2, 3, i)", .handles = 0 },
+    .{ .make = "new Event('a-type-no-specification-names')", .handles = 0 },
+    .{ .make = "new CustomEvent('x')", .handles = 0 },
+    .{ .make = "new CustomEvent('x', { bubbles: true, cancelable: i > 3 })", .handles = 0 },
+    .{ .make = "new MouseEvent('click', { clientX: i, ctrlKey: true })", .handles = 0 },
+    // An `any` is the value itself. One that is plain data needs no handle, an object needs its own.
+    .{ .make = "new CustomEvent('x', { detail: null })", .handles = 0 },
+    .{ .make = "new CustomEvent('x', { detail: i })", .handles = 0 },
+    .{ .make = "new CustomEvent('x', { detail: true })", .handles = 0 },
+    .{ .make = "new CustomEvent('x', { detail: { n: i } })", .handles = 1 },
+    // The function; nothing for the realm it came from.
+    .{ .make = "new MutationObserver(() => {})", .handles = 1 },
+};
+
+/// The handles a page's script makes of its own accord.
+fn handlesOf(fixture: *Fixture, source: []const u8) !i64 {
+    const before = try fixture.counter("globals_created");
+    try fixture.expectOk(source);
+    return try fixture.counter("globals_created") - before;
+}
+
+test "what a constructor is given is read from the call: a handle is made for a value that is kept, and for no other" {
+    if (!counts) return error.SkipZigTest;
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    const alone = try handlesOf(&fixture, comptime loopOf("k++;"));
+    inline for (given) |case| {
+        try fixture.expectOk("{ const i = 0; " ++ case.make ++ "; " ++ case.make ++ "; } 'ok'");
+        const made = try handlesOf(&fixture, comptime loopOf("if (" ++ case.make ++ ") k++;")) - alone;
+        errdefer std.debug.print("{s}: {d} handles for 100\n", .{ case.make, made });
+        // A collection may come in the middle, and its finalizers make a few.
+        try testing.expect(made <= case.handles * 100 + 30);
+        if (case.handles != 0) try testing.expect(made >= case.handles * 100);
+    }
+}
+
+test "a dictionary's members are read and converted one after another, an any as the value it is" {
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    try fixture.expectOk(
+        \\const bad = [], order = [], kept = {};
+        \\const named = (name, value) => ({ enumerable: true, get() { order.push('get ' + name); return value; } });
+        \\const said = (name, how, value) => ({ [how]() { order.push(name); return value; } });
+        \\const init = Object.defineProperties({}, {
+        \\  bubbles: named('bubbles', 1), cancelable: named('cancelable', ''), composed: named('composed', undefined), colno: named('colno', said('colno', 'valueOf', 3)),
+        \\  error: named('error', kept), filename: named('filename', said('filename', 'toString', 'f')), lineno: named('lineno', '4'), message: named('message', said('message', 'toString', 'm')),
+        \\});
+        \\for (let i = 0; i < 3; i++) {
+        \\  order.length = 0;
+        \\  const e = new ErrorEvent('x', init);
+        \\  if (order.join() !== 'get bubbles,get cancelable,get composed,get colno,colno,get error,get filename,filename,get lineno,get message,message') bad.push(order.join());
+        \\  if (!e.bubbles || e.cancelable || e.composed || e.colno !== 3 || e.error !== kept || e.filename !== 'f' || e.lineno !== 4 || e.message !== 'm') bad.push('values ' + i);
+        \\}
+        \\// A member that throws ends the conversion with those before it converted: a handle of one is let go.
+        \\for (let i = 0; i < 3; i++) {
+        \\  try { new ErrorEvent('x', { error: { i }, get filename() { throw kept; } }); bad.push('no throw'); } catch (e) { if (e !== kept) bad.push('threw ' + e); }
+        \\}
+        \\const symbol = Symbol('s'), fn = () => {}, values = [null, true, false, 0, -0, 1.5, NaN, Infinity, 2 ** 53, 5n, 2n ** 70n, '', 'text', 'x'.repeat(5000), '\u{1F600}\uD800', symbol, fn, kept, [1], new Date(0)];
+        \\for (const value of values) {
+        \\  const e = new CustomEvent('x', { detail: value });
+        \\  if (!Object.is(e.detail, value)) bad.push('detail ' + String(value).slice(0, 20) + ' came back ' + String(e.detail).slice(0, 20));
+        \\}
+        \\if (new CustomEvent('x', { detail: undefined }).detail !== null || new CustomEvent('x', {}).detail !== null || new CustomEvent('x', null).detail !== null || new CustomEvent('x').detail !== null) bad.push('no detail');
+        \\bad.length ? bad.join('; ') : 'ok'
+    );
 }
 
 test "the objects are whole: their prototype, their identity and what they keep, across collections" {
