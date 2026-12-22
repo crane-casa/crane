@@ -1289,7 +1289,9 @@ fn settledPromiseInContext(context: *ffi.Context, value: *ffi.Value, fulfilled: 
         ffi.v8_PromiseResolver_Resolve(resolver, context, value)
     else
         ffi.v8_PromiseResolver_Reject(resolver, context, value);
-    if (!ok) return error.OperationFailed;
+    // V8 settles a new resolver or it is terminating: the host's abort ended
+    // the script that reading `value`'s `then` ran.
+    if (!ok) return terminated();
     return support.owned(@ptrCast(promise));
 }
 
