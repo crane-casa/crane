@@ -5156,6 +5156,21 @@ struct IsolateData {
     /// %Iterator.prototype% (v8_Context_IteratorPrototype). The isolate's
     /// thread only.
     Eternal<ObjectTemplate> iterator_prototype_holder;
+    /// Where a realm of this isolate keeps the prepared object of the
+    /// interface whose registration index is the position here: the context's
+    /// embedder-data slot, 0 for an interface no realm has wrapped an object
+    /// of yet (preparedObject; node650, GitHub #650). Slots are given out in
+    /// the order the interfaces are first wrapped, so a context's array is as
+    /// long as the interfaces this isolate wraps, not as those it registers.
+    /// The isolate's thread only.
+    std::vector<uint16_t> prepared_slots;
+    /// The template of each of those interfaces, by slot from
+    /// kPreparedObjectsIndex: BORROWED from the isolate's template registry,
+    /// which has them for the isolate's life.
+    std::vector<Global<FunctionTemplate>*> prepared_templates;
+    /// The prepared objects made (v8_Debug_PreparedObjects, for tests: one a
+    /// realm for each interface it wraps an object of).
+    uint64_t prepared_objects_made = 0;
     /// The FunctionTemplates the binding asked for: those of memberFunction
     /// and v8_FunctionTemplate_New (v8_Debug_FunctionTemplatesMade, for
     /// tests: a second realm asks for none).
@@ -10225,11 +10240,15 @@ enum CraneContextSlot : int {
     /// The context's realm in Crane's realm registry (v8_Context_SetRealmEntry,
     /// lane bind621), an aligned pointer.
     kRealmEntryIndex,
+    /// The first of the realm's prepared objects, one slot an interface to the
+    /// array's end (v8_FunctionTemplate_NewWrapper): THE LAST USER, whose
+    /// slots grow. Any other goes above it.
+    kPreparedObjectsIndex,
 };
 static_assert(kCrossOriginFunctionsIndex == 2 && kAsyncIteratorPrototypeIndex == 3 &&
                   kLegacyProxyHandlerIndex == 4 && kLegacyProxyNamedSetterHandlerIndex == 5 &&
-                  kRealmEntryIndex == 6,
-              "a context's embedder-data slots are 1..6, one user each");
+                  kRealmEntryIndex == 6 && kPreparedObjectsIndex == 7,
+              "a context's embedder-data slots are 1..6, one user each, and the prepared objects from 7");
 
 // Get the raw internal address of a context (for stable identity)
 // Returns a unique identifier for the context that stays constant across Global/Local conversions
@@ -13952,22 +13971,87 @@ void v8_FunctionTemplate_ReadOnlyPrototype(Global<FunctionTemplate>* tpl) {
 /// (heap.cc Heap::UpdateExternalMemory paces full ones only; young
 /// ArrayBuffer bytes alone count, inside V8, Heap::AllocateExternalBackingStore),
 /// which tmp/plans/v8-feature-request-young-external-bytes.md asks V8 for.
-Global<Object>* v8_FunctionTemplate_NewWrapper(Global<FunctionTemplate>* tpl, Global<Context>* context) {
+///
+/// THE COPY (node650, GitHub #650). The object handed out is a copy of the
+/// realm's PREPARED object of the interface: the first instance made there,
+/// kept in the context and never handed to anyone. V8 copies a cached
+/// instance of its own in NewInstance (InstantiateObject's CopyJSObject), but
+/// behind the API's execution scope, the template's and the cache's look-ups
+/// and a context to enter; Object::Clone is the copy alone, 313 instructions
+/// fewer an object (counted beside our V8, tmp/plans/style-object-design.md
+/// section 1). Blink clones its own (V8PerContextData::
+/// CreateWrapperFromCacheSlowCase and wrapper_boilerplates_).
+///
+/// - What a copy takes over: the map and the object's fields as they are. So
+///   the prepared object must stay as V8 made it: no own property the
+///   template does not give it, no element, no identity hash, no anchor. It
+///   does, because nothing reaches it: script never sees it, the binding
+///   links and changes only the copy, and the inspector leaves it out of a
+///   heap query (CraneInspector::isInspectableHeapObject).
+/// - How long it lives: as long as the context, which alone refers to it (its
+///   embedder data), so it keeps no realm alive and needs no end of its own.
+///   What a page can replace does not reach it: an interface object's
+///   `prototype` is not writable, and the prototype's own prototype and
+///   properties are read through the map's prototype when they are used.
+/// - What it costs a realm that makes one object of an interface: that
+///   object once more (16 bytes for most, plus the slot's 8) and one copy.
+/// - A realm in the snapshot generator keeps none: a snapshot carries no
+///   embedder data of ours.
+///
+/// `interface_index` is the interface's registration index in this isolate
+/// (isolate_templates.Registered).
+static Local<Object> preparedObject(Isolate* isolate, IsolateData* record, Local<Context> ctx, Global<FunctionTemplate>* tpl, uint16_t interface_index) {
+    if (interface_index < record->prepared_slots.size()) {
+        const uint16_t slot = record->prepared_slots[interface_index];
+        if (slot != 0 && ctx->GetNumberOfEmbedderDataFields() > slot) {
+            Local<Value> kept = ctx->GetEmbedderDataV2(slot).As<Value>();
+            if (kept->IsObject()) return kept.As<Object>();
+        }
+    } else {
+        record->prepared_slots.resize(static_cast<size_t>(interface_index) + 1, 0);
+    }
+    Context::Scope entered(ctx);
+    Local<Object> made;
+    if (!tpl->Get(isolate)->InstanceTemplate()->NewInstance(ctx).ToLocal(&made)) return Local<Object>();
+    uint16_t& slot = record->prepared_slots[interface_index];
+    if (slot == 0) {
+        record->prepared_templates.push_back(tpl);
+        slot = static_cast<uint16_t>(kPreparedObjectsIndex - 1 + record->prepared_templates.size());
+    }
+    // V8 grows the array to exactly the slot asked for, a new array each time:
+    // room for eight interfaces at a time.
+    if (ctx->GetNumberOfEmbedderDataFields() <= slot) {
+        ctx->SetEmbedderDataV2(kPreparedObjectsIndex + ((slot - kPreparedObjectsIndex) | 7), Undefined(isolate));
+    }
+    ctx->SetEmbedderDataV2(slot, made);
+    record->prepared_objects_made++;
+    return made;
+}
+
+Global<Object>* v8_FunctionTemplate_NewWrapper(Global<FunctionTemplate>* tpl, Global<Context>* context, uint16_t interface_index) {
     // The wrapper's Global is this entry point's now: gc_bench's "wrappers
     // made per cycle" reads this count.
     g_obj_src[5].fetch_add(1, std::memory_order_relaxed);
     Isolate* isolate = Isolate::GetCurrent();
     HandleScope handle_scope(isolate);
     Local<Context> ctx = context->Get(isolate);
+    IsolateData* record = g_snapshot_mode ? nullptr : isolateData(isolate);
+    if (record) [[likely]] {
+        Local<Object> prepared = preparedObject(isolate, record, ctx, tpl, interface_index);
+        if (prepared.IsEmpty()) return nullptr;
+        return trackHandle(new Global<Object>(isolate, prepared->Clone(isolate)));
+    }
     Context::Scope context_scope(ctx);
     Local<Object> object;
     if (!tpl->Get(isolate)->InstanceTemplate()->NewInstance(ctx).ToLocal(&object)) return nullptr;
     return trackHandle(new Global<Object>(isolate, object));
 }
 
-/// The prepared objects `isolate`'s realms have made: none yet, every wrapper
-/// is an instance of its own.
-uint64_t v8_Debug_PreparedObjects(Isolate*) { return 0; }
+/// The prepared objects `isolate`'s realms have made (preparedObject).
+uint64_t v8_Debug_PreparedObjects(Isolate* isolate) {
+    IsolateData* record = isolateData(isolate);
+    return record ? record->prepared_objects_made : 0;
+}
 
 void v8_FunctionTemplate_RemovePrototype(Global<FunctionTemplate>* tpl) {
     Isolate* isolate = Isolate::GetCurrent();
@@ -26909,6 +26993,28 @@ public:
         const char* subtype = hooks_.value_subtype(hooks_.host, instance);
         if (!subtype) return nullptr;
         return v8_inspector::StringBuffer::create(v8_inspector::StringView(reinterpret_cast<const uint8_t*>(subtype), strlen(subtype)));
+    }
+
+    /// Whether a heap query (Runtime.queryObjects, HeapProfiler's object by
+    /// id) may answer `object`: not an instance of an interface with no
+    /// native half - V8's own cached instance of each template (api-natives.cc
+    /// CacheTemplateInstantiation) and the realm's prepared object
+    /// (preparedObject). Script never had either, and every member of one
+    /// throws. Blink leaves out its boilerplates the same way
+    /// (ThreadDebuggerCommonImpl::isInspectableHeapObject: "Skip wrapper
+    /// boilerplates which are like regular wrappers but don't have populated
+    /// field"). Runs inside V8's heap walk: it allocates nothing on V8's heap.
+    bool isInspectableHeapObject(Local<Object> object) override {
+        if (!object->IsApiWrapper()) return true;
+        if (Object::Unwrap<PlatformAnchor>(isolate_, object, crane_tags::kPlatformObjectAnchorRange)) return true;
+        NODE_ANCHOR_IN_FRAME(isolate_);
+        if (Object::Unwrap<NodeAnchor>(isolate_, object, kNodeAnchorTagRange)) return true;
+        IsolateData* record = isolateData(isolate_);
+        if (!record) return true;
+        for (Global<FunctionTemplate>* tpl : record->prepared_templates) {
+            if (tpl->Get(isolate_)->IsLeafTemplateForApiObject(object)) return false;
+        }
+        return true;
     }
 
     /// The description of a value valueSubtype named (Blink's

@@ -2871,8 +2871,10 @@ pub extern fn v8_FunctionTemplate_PrototypeTemplate(tpl: *FunctionTemplate) *Obj
 /// One call and one Global, the wrapper's, OWNED (v8_Object_Dispose); null
 /// when the instance cannot be made. A realm whose interface objects are
 /// built on first read builds this interface's first
-/// (template_registry.wrapInstanceAsV8Object).
-pub extern fn v8_FunctionTemplate_NewWrapper(template: *FunctionTemplate, context: *Context) ?*Object;
+/// (template_registry.wrapInstanceAsV8Object). A copy of the realm's prepared
+/// object of the interface, which `interface_index` - its registration index
+/// in this isolate (isolate_templates.Registered) - finds in the context.
+pub extern fn v8_FunctionTemplate_NewWrapper(template: *FunctionTemplate, context: *Context, interface_index: u16) ?*Object;
 /// The prepared objects `isolate`'s realms have made: one a realm for each
 /// interface it wraps an object of (tests). 0 for an isolate the adapter did
 /// not make.

@@ -412,7 +412,8 @@ pub fn wrapInstanceAsV8Object(
     const template = registered.template;
 
     // The wrapper: a new instance of the interface's instance template in
-    // this realm's context (InstanceTemplate()->NewInstance(), never
+    // this realm's context - a copy of the first one made there
+    // (InstanceTemplate()->NewInstance(), never
     // Function::NewInstance(), which calls the constructor callback -
     // "Illegal constructor" for an interface with none, HTMLCollection or
     // Navigator). Its [[Prototype]] is the realm's interface prototype object
@@ -427,7 +428,7 @@ pub fn wrapInstanceAsV8Object(
     // builds this one first, so the prototype has everything WebIDL puts on
     // it whether or not script read the global.
     ensureInterfaceObjectBuilt(entry, registered.index, interface_name, isolate, context);
-    const v8_object = v8.v8_FunctionTemplate_NewWrapper(template, context) orelse {
+    const v8_object = v8.v8_FunctionTemplate_NewWrapper(template, context, registered.index) orelse {
         return error.ObjectCreationFailed;
     };
 
