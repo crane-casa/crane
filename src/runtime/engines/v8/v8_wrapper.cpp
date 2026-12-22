@@ -4057,6 +4057,19 @@ bool v8_FunctionCallbackInfo_DebugArgumentInt32(const FunctionCallbackInfo<Value
     return true;
 }
 
+/// Argument `index` as v8_layout.zig's Nullish: 0 missing, 1 undefined,
+/// 2 null, 3 anything else - but a Boolean, 4 false and 5 true. Debug
+/// comparisons only.
+int v8_FunctionCallbackInfo_DebugArgumentKind(const FunctionCallbackInfo<Value>* info, int index) {
+    if (index < 0 || index >= info->Length()) return 0;
+    Local<Value> value = (*info)[index];
+    if (value->IsUndefined()) return 1;
+    if (value->IsNull()) return 2;
+    if (value->IsFalse()) return 4;
+    if (value->IsTrue()) return 5;
+    return 3;
+}
+
 /// Whether the call's return value is what a v8_layout.zig setter just put
 /// there (its ReturnKind). Debug comparisons only.
 bool v8_FunctionCallbackInfo_DebugReturnIs(const FunctionCallbackInfo<Value>* info, int kind, int64_t integer) {
@@ -13674,6 +13687,18 @@ void* v8_FunctionCallbackInfo_ThisNodeSlot(const FunctionCallbackInfo<Value>* in
     if (!receiver->IsObject()) return nullptr;
     NODE_ANCHOR_IN_FRAME(info->GetIsolate());
     NodeAnchor* anchor = nodeAnchorOf(info->GetIsolate(), receiver.As<Object>());
+    return anchor ? anchor->slot_ : nullptr;
+}
+
+/// The wrapper slot of the node whose own wrapper `address` is - an object's
+/// tagged address - as Object::Unwrap reads it; null for any other object, one
+/// of Crane's proxies too. Debug comparisons only (v8_layout.zig wrappedOf).
+void* v8_Debug_NodeSlot(Isolate* isolate, uintptr_t address) {
+    uintptr_t* slot = &address;
+    Local<Object> object = *reinterpret_cast<const Local<Object>*>(&slot);
+    if (!object->IsApiWrapper()) return nullptr;
+    NODE_ANCHOR_IN_FRAME(isolate);
+    NodeAnchor* anchor = Object::Unwrap<NodeAnchor>(isolate, object, kNodeAnchorTagRange);
     return anchor ? anchor->slot_ : nullptr;
 }
 

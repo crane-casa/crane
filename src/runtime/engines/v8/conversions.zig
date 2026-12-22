@@ -1733,6 +1733,61 @@ pub fn fromArgumentRead(
     @compileError("fromArgumentRead: not an argReadConverts type: " ++ @typeName(T));
 }
 
+/// An argument of type `T` (`argReadConverts`) converted from the call's own
+/// words, with no call into V8 (lane bind621, GitHub #621): a wrapper itself
+/// for an interface type, true or false for a boolean, a Smi for a number, null
+/// or undefined for a nullable or an optional type - what
+/// `v8_FunctionCallbackInfo_ReadArgument` and `fromArgumentRead` make of the
+/// same value, 387 instructions of `parent.appendChild(child)` before. Null for
+/// every other value: read it. A missing argument is one of those.
+pub inline fn quickArgument(
+    comptime T: type,
+    comptime Interface: ?type,
+    comptime integer: IntegerConversion,
+    isolate: *v8.Isolate,
+    info: *const v8.FunctionCallbackInfo,
+    index: c_int,
+) ConversionError!?T {
+    const layout = v8.v8_layout;
+    const type_info = @typeInfo(T);
+    if (comptime type_info == .optional) {
+        switch (layout.nullishArgument(isolate, info, index)) {
+            .undefined, .null => return @as(T, null),
+            .missing => return null,
+            .other => {},
+        }
+        const child = (try quickArgument(type_info.optional.child, Interface, integer, isolate, info, index)) orelse return null;
+        return @as(T, child);
+    }
+    if (comptime type_info == .@"struct") {
+        // webidl.Opt (argReadConverts admitted nothing else).
+        if (layout.nullishArgument(isolate, info, index) == .undefined) return T.notPassed();
+        const inner = (try quickArgument(@FieldType(T, "value"), Interface, integer, isolate, info, index)) orelse return null;
+        return T.passed(inner);
+    }
+    if (comptime T == bool) return layout.booleanArgument(isolate, info, index);
+    if (comptime type_info == .int or type_info == .float) {
+        const number = layout.smiArgument(info, index) orelse return null;
+        if (comptime type_info == .float) return @as(T, @floatFromInt(number));
+        if (comptime integer != .modulo) return try convertToIntAs(T, integer, @floatFromInt(number));
+        // WebIDL 3.2.4.9 ConvertToInt steps 10-12, of an integer: its value modulo 2^bits.
+        const Bits = @Int(.unsigned, type_info.int.bits);
+        return @as(T, @bitCast(@as(Bits, @truncate(@as(u64, @bitCast(@as(i64, number)))))));
+    }
+    if (comptime T == *runtime.Instance) {
+        const raw: *anyopaque = switch (layout.wrappedArgument(isolate, info, index)) {
+            .none => return null,
+            .node => |named| @import("node_wrappers.zig").instanceOfSlot(@ptrCast(named orelse return null)) orelse return null,
+            .object => |link| link.instance() orelse return null,
+        };
+        if (isPoisonedInstance(@intFromPtr(raw))) return null;
+        const instance: *runtime.Instance = @ptrCast(@alignCast(raw));
+        return if (implements(instance, Interface.?)) instance else ConversionError.TypeError;
+    }
+    // A string, an enumeration, a union: string_caches.readArgument's.
+    return null;
+}
+
 /// Whether an operation argument of type `T` - a DOMString, a nullable or
 /// optional one, or a union whose String arm is a DOMString - may BORROW its
 /// string from the binding's frame (`borrowedArgument`). The binding frees

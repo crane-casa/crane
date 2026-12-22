@@ -238,7 +238,8 @@ pub const ContextData = struct {
     window_agent_state: ?*anyopaque = null,
 
     /// The open [CEReactions] scopes of that window agent's custom element
-    /// reactions stack, set and cleared with `window_agent_state`: a
+    /// reactions stack - of the engine agent's own, for a Window in no window
+    /// agent of its own (an opaque origin's) - named while the Window lives: a
     /// [CEReactions] member counts its scope here and is done with it, when
     /// nothing was queued in it (ce_reactions.zig). Null: the stack's owner
     /// finds it.

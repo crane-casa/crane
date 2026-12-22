@@ -76,6 +76,58 @@ fn receiverIsObject(info: *const ffi.FunctionCallbackInfo) callconv(.c) void {
     layout.returnBool(isolate, info, instance != null);
 }
 
+/// What `this` is the own wrapper of, compared with the C++ API's instance: 1 a node, 2 another platform object, 0 neither.
+fn whatThis(info: *const ffi.FunctionCallbackInfo) callconv(.c) void {
+    const isolate = layout.isolateOf(info);
+    const wrapped = layout.receiverWrapped(isolate, info);
+    // The C++ read looks through Crane's proxies; the frame's does not, and says neither.
+    if (wrapped != .none) agree(instanceOf(wrapped) == ffi.FunctionCallbackInfo.v8_FunctionCallbackInfo_ThisInstance(info));
+    layout.returnInteger(info, kindOf(wrapped));
+}
+
+/// Argument 1 the way a parameter of each type reads it, compared with what v8_FunctionCallbackInfo_ReadArgument says of it:
+/// `kindOf` it, plus 10 for undefined, 20 for null, 30 for a missing one, 40 for false, 50 for true, 60 for a Smi.
+fn whatArgument(info: *const ffi.FunctionCallbackInfo) callconv(.c) void {
+    const isolate = layout.isolateOf(info);
+    var read: ffi.ArgumentRead = undefined;
+    var buffer: [8]u8 = undefined;
+    ffi.FunctionCallbackInfo.v8_FunctionCallbackInfo_ReadArgument(info, 1, &read, &buffer, buffer.len);
+    const wrapped = layout.wrappedArgument(isolate, info, 1);
+    if (wrapped != .none) agree(read.kind == .object and instanceOf(wrapped) == read.instance);
+    var answer = kindOf(wrapped);
+    switch (layout.nullishArgument(isolate, info, 1)) {
+        .undefined => answer += 10,
+        .null => answer += 20,
+        .missing => answer += 30,
+        .other => {},
+    }
+    if (layout.booleanArgument(isolate, info, 1)) |boolean| {
+        agree(read.kind == .boolean and read.boolean == boolean);
+        answer += if (boolean) 50 else 40;
+    }
+    if (layout.smiArgument(info, 1)) |integer| {
+        agree(read.kind == .number and read.number == @as(f64, @floatFromInt(integer)));
+        answer += 60;
+    }
+    layout.returnInteger(info, answer);
+}
+
+fn kindOf(wrapped: layout.Wrapped) i32 {
+    return switch (wrapped) {
+        .none => 0,
+        .node => 1,
+        .object => 2,
+    };
+}
+
+fn instanceOf(wrapped: layout.Wrapped) ?*const anyopaque {
+    return switch (wrapped) {
+        .none => null,
+        .node => |slot| v8.node_wrappers.instanceOfSlot(@ptrCast(slot orelse return null)),
+        .object => |link| link.instance(),
+    };
+}
+
 /// What each moved constant's comparison said.
 // process-wide: a test's verdicts, set and read by one test at a time
 var noticed: [moved_constants.len]bool = @splat(false);
@@ -101,6 +153,9 @@ fn movedReads(info: *const ffi.FunctionCallbackInfo) callconv(.c) void {
         _ = Moved.receiverNodeSlot(isolate, info);
         _ = Moved.receiverPlatformLink(isolate, info);
         _ = Moved.heapObjectArgument(info, 0);
+        _ = Moved.receiverWrapped(isolate, info);
+        _ = Moved.nullishArgument(isolate, info, 0);
+        _ = Moved.booleanArgument(isolate, info, 0);
         // A result written a word out of place would be somebody else's word: put it back.
         const kept = frame[0..11].*;
         Moved.returnBool(isolate, info, true);
@@ -133,7 +188,7 @@ const Install = struct {
 
     fn run(data: ?*anyopaque) void {
         const self: *Install = @ptrCast(@alignCast(data.?));
-        inline for (.{ .{ "receiverIsNode", receiverIsNode }, .{ "echoNode", echoNode }, .{ "integerAt", integerAt }, .{ "receiverIsObject", receiverIsObject } } ++
+        inline for (.{ .{ "receiverIsNode", receiverIsNode }, .{ "echoNode", echoNode }, .{ "integerAt", integerAt }, .{ "receiverIsObject", receiverIsObject }, .{ "whatThis", whatThis }, .{ "whatArgument", whatArgument } } ++
             if (layout.compared) .{.{ "movedReads", movedReads }} else .{}) |native|
         {
             install(native[0], native[1]) catch |err| {
@@ -238,6 +293,26 @@ test "the receiver of a call is read as the C++ API reads it: any other platform
         \\for (const k of wrappers) if (receiverIsObject.call(others[k]) !== true) wrong.push(k);
         \\for (const k in others) if (!wrappers.includes(k) && k !== "collection" && k !== "style" && receiverIsObject.call(others[k]) !== false) wrong.push(k);
         \\for (const k in nodes) if (receiverIsObject.call(nodes[k]) !== false) wrong.push(k);
+        \\wrong.length === 0 ? "ok" : wrong.join()
+    );
+}
+
+test "a receiver or an argument is a node's wrapper, another platform object's, or neither, from one look" {
+    const page = try Page.open();
+    defer page.close();
+    try page.expectOk(objects ++
+        \\const wrappers = ["url", "event", "target", "tokens"];
+        \\const is = (what, k, got, want) => { if (got !== want) wrong.push(what + " " + k + ": " + got + " not " + want); };
+        \\for (const k in nodes) { is("this", k, whatThis.call(nodes[k]), 1); is("argument", k, whatArgument(0, nodes[k]), 1); }
+        \\for (const k in others) {
+        \\  // A collection and a style are behind proxies of Crane's: neither here, the generic read's to look through.
+        \\  const want = wrappers.includes(k) ? 2 : 0;
+        \\  is("this", k, whatThis.call(others[k]), want); is("argument", k, whatArgument(0, others[k]), want);
+        \\}
+        \\for (const [v, want] of [[undefined, 10], [null, 20], [false, 40], [true, 50], [0, 60], [-1, 60], [1073741823, 60], [-1073741824, 60], [1073741824, 0], [1.5, 0],
+        \\  [NaN, 0], [-0, 0], ["", 0], ["s", 0], [Symbol("y"), 0], [10n, 0]]) is("argument", String(v), whatArgument(0, v), want);
+        \\is("argument", "missing", whatArgument(0), 30);
+        \\is("argument", "none at all", whatArgument(), 30);
         \\wrong.length === 0 ? "ok" : wrong.join()
     );
 }

@@ -77,6 +77,9 @@ pub const NodeArgument = union(enum) {
     other,
 };
 
+/// What an argument is to a nullable or an optional parameter.
+pub const Nullish = enum(c_int) { missing = 0, undefined = 1, null = 2, other = 3 };
+
 /// What `v8_FunctionCallbackInfo_DebugReturnIs` compares the return slot with.
 pub const ReturnKind = enum(c_int) { undefined = 0, null = 1, true = 2, false = 3, integer = 4, empty_string = 5 };
 
@@ -214,12 +217,18 @@ pub fn Reads(comptime moved: ?Moved) type {
             return slot;
         }
 
+        /// `FunctionCallbackInfo::operator[]`: argument `index`, or null when the call passed fewer.
+        inline fn argumentAt(info: *const FunctionCallbackInfo, index: c_int) ?Tagged {
+            if (index < 0 or argumentCount(info) <= index) return null;
+            const value = frameOf(info)[first_argument_index + @as(usize, @intCast(index))];
+            if (comptime compared) agree(ffi.v8_FunctionCallbackInfo_DebugArgument(info, index) == value, @src());
+            return value;
+        }
+
         /// Argument `index` when it is a Smi (`Internals::SmiValue`); null for anything else - a missing argument, any other
         /// number, a value with a conversion to run - which the caller reads as before.
-        pub inline fn smiArgument(info: *const FunctionCallbackInfo, comptime index: c_int) ?i32 {
-            if (argumentCount(info) <= index) return null;
-            const value = frameOf(info)[first_argument_index + index];
-            if (comptime compared) agree(ffi.v8_FunctionCallbackInfo_DebugArgument(info, index) == value, @src());
+        pub inline fn smiArgument(info: *const FunctionCallbackInfo, index: c_int) ?i32 {
+            const value = argumentAt(info, index) orelse return null;
             if (value & ((1 << smi_shift) - 1) != 0) return null;
             const integer = @as(i32, @bitCast(@as(u32, @truncate(value)))) >> smi_shift;
             if (comptime compared) {
@@ -232,10 +241,35 @@ pub fn Reads(comptime moved: ?Moved) type {
         /// Argument `index` when it is a heap object: its tagged address, compared by a caller and never kept past a collection
         /// (string_caches.zig). Null for a Smi and for a missing argument.
         pub inline fn heapObjectArgument(info: *const FunctionCallbackInfo, index: c_int) ?Tagged {
-            if (index < 0 or argumentCount(info) <= index) return null;
-            const value = frameOf(info)[first_argument_index + @as(usize, @intCast(index))];
-            if (comptime compared) agree(ffi.v8_FunctionCallbackInfo_DebugArgument(info, index) == value, @src());
+            const value = argumentAt(info, index) orelse return null;
             return if (isHeapObject(value)) value else null;
+        }
+
+        /// What argument `index` is to a nullable or an optional parameter: undefined and null by their roots
+        /// (`Value::IsUndefined`, `IsNull`: QuickIsUndefined and QuickIsNull ask an oddball its kind; each kind has one root).
+        pub inline fn nullishArgument(isolate: *Isolate, info: *const FunctionCallbackInfo, index: c_int) Nullish {
+            const value = argumentAt(info, index) orelse return .missing;
+            const answer: Nullish = if (value == root(isolate, "undefined")) .undefined else if (value == root(isolate, "null")) .null else .other;
+            if (comptime compared) agree(@min(ffi.v8_FunctionCallbackInfo_DebugArgumentKind(info, index), @backingInt(Nullish.other)) == @backingInt(answer), @src());
+            return answer;
+        }
+
+        /// Argument `index` when it is a Boolean, by its root (`Value::IsTrue`, `IsFalse`).
+        pub inline fn booleanArgument(isolate: *Isolate, info: *const FunctionCallbackInfo, index: c_int) ?bool {
+            const value = argumentAt(info, index) orelse return null;
+            const answer: ?bool = if (value == root(isolate, "true")) true else if (value == root(isolate, "false")) false else null;
+            if (comptime compared) {
+                const kind = ffi.v8_FunctionCallbackInfo_DebugArgumentKind(info, index);
+                agree(kind == @as(c_int, if (answer) |boolean| boolean_kind + @as(c_int, @intFromBool(boolean)) else @backingInt(nullishArgument(isolate, info, index))), @src());
+            }
+            return answer;
+        }
+        /// `v8_FunctionCallbackInfo_DebugArgumentKind`'s false; true is one more, and `Nullish` has the values below it.
+        const boolean_kind: c_int = @backingInt(Nullish.other) + 1;
+
+        /// The platform object argument `index` is the own wrapper of (`wrappedOf`).
+        pub inline fn wrappedArgument(isolate: *Isolate, info: *const FunctionCallbackInfo, index: c_int) Wrapped {
+            return wrappedOf(isolate, heapObjectArgument(info, index) orelse return .none);
         }
 
         /// Argument `index`, for a parameter of type `Node?`.
@@ -268,9 +302,42 @@ pub fn Reads(comptime moved: ?Moved) type {
             return load(?*NodeSlot, anchor, placed("node_anchor_slot_offset"));
         }
 
+        /// What a heap object is the own API wrapper of: a node, by its wrapper slot - null once its teardown severed it -
+        /// another platform object, by what its wrapper names, or neither: an ordinary object, a function, a global, a proxy.
+        pub const Wrapped = union(enum) { none, node: ?*NodeSlot, object: PlatformLink };
+
+        /// Both kinds of anchor from one look at the pointer table: `instanceOfObject` in v8_wrapper.cpp, of an object that is
+        /// no proxy, which unwraps under the one tag range and then the other.
+        inline fn wrappedOf(isolate: *Isolate, object: Tagged) Wrapped {
+            const entry = wrapperEntry(isolate, object);
+            const tag = placed("node_anchor_tag");
+            const wrapped: Wrapped = wrapped: {
+                const node = entryPointer(entry, tag, tag);
+                if (node != 0) break :wrapped .{ .node = load(?*NodeSlot, node, placed("node_anchor_slot_offset")) };
+                const anchor = entryPointer(entry, placed("platform_anchor_first_tag"), placed("platform_anchor_last_tag"));
+                if (anchor != 0) break :wrapped .{ .object = .{ .word = load(usize, anchor, placed("platform_anchor_link_offset")) } };
+                break :wrapped .none;
+            };
+            if (comptime compared) {
+                agree(ffi.v8_Debug_NodeSlot(isolate, object) == @as(?*anyopaque, if (wrapped == .node) wrapped.node else null), @src());
+                agree(ffi.v8_Debug_PlatformLink(isolate, object) == if (wrapped == .object) wrapped.object.word else 0, @src());
+            }
+            return wrapped;
+        }
+
+        /// What `this` is the own wrapper of.
+        pub inline fn receiverWrapped(isolate: *Isolate, info: *const FunctionCallbackInfo) Wrapped {
+            return wrappedOf(isolate, frameOf(info)[receiver_index]);
+        }
+
         /// `Object::Unwrap` of the heap object `object`, an API wrapper under a tag in `[first, last]`; 0 for any other object
         /// (`nodeSlotOf` says which two header functions this is, and why the type is asked first).
         inline fn wrappedPointer(isolate: *Isolate, object: Tagged, comptime first: u16, comptime last: u16) usize {
+            return entryPointer(wrapperEntry(isolate, object), first, last);
+        }
+
+        /// The CppHeap pointer table's entry for the API wrapper `object`; 0, which no tag's range has, for any other object.
+        inline fn wrapperEntry(isolate: *Isolate, object: Tagged) usize {
             const first_type = placed("first_js_api_object_type");
             const object_type = instanceType(object);
             if (object_type -% @as(u16, first_type) > placed("last_js_api_object_type") - first_type) {
@@ -281,7 +348,12 @@ pub fn Reads(comptime moved: ?Moved) type {
             const handle = load(u32, object, placed("object_cpp_heap_pointer_offset") - heap_object_tag);
             const index: usize = handle >> placed("cpp_heap_pointer_index_shift");
             const table = load([*]const usize, @intFromPtr(isolate), placed("isolate_cpp_heap_pointer_table_offset"));
-            const entry = @atomicLoad(usize, &table[index], .monotonic);
+            return @atomicLoad(usize, &table[index], .monotonic);
+        }
+
+        /// The pointer in `entry` when its tag is in `[first, last]`, else 0.
+        inline fn entryPointer(entry: usize, comptime first: u16, comptime last: u16) usize {
+            comptime std.debug.assert(first > 0);
             // The tag is shifted left by one; the low bit is the collector's mark.
             const actual_tag: u32 = @as(u16, @truncate(entry));
             const first_tag: u32 = @as(u32, first) << placed("cpp_heap_pointer_tag_shift");

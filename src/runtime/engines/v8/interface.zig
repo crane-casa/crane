@@ -1173,6 +1173,7 @@ pub fn convertArgAt(
 ) !T {
     var value: T = converted: {
         if (comptime argHandleIsCopied(T) and conv.argReadConverts(T, mode.interface)) {
+            if (try quickArgAt(T, mode, null_to_empty, isolate, info, index)) |quick| break :converted quick;
             var read: ArgumentRead = undefined;
             var buffer: [conv.argument_buffer_len]u8 = undefined;
             string_caches.readArgument(info, index, &read, &buffer);
@@ -1213,9 +1214,10 @@ pub fn convertArgAtBorrowing(
         return convertArgAt(T, mode, null_to_empty, allocator, isolate, frame, info, index);
     }
     invariant.assert(buffer.len == conv.argument_buffer_len, @src());
-    var read: ArgumentRead = undefined;
-    string_caches.readArgument(info, index, &read, buffer);
     var value: T = converted: {
+        if (try quickArgAt(T, mode, null_to_empty, isolate, info, index)) |quick| break :converted quick;
+        var read: ArgumentRead = undefined;
+        string_caches.readArgument(info, index, &read, buffer);
         if (conv.borrowedArgument(T, &read, buffer)) |borrowed| break :converted borrowed;
         if (try conv.fromArgumentRead(T, mode.interface, mode.integer, null_to_empty, allocator, info, index, &read, buffer)) |fast| break :converted fast;
         const raw = info.get(index);
@@ -1228,6 +1230,13 @@ pub fn convertArgAtBorrowing(
     };
     try finishArgChecks(T, mode, allocator, &value);
     return value;
+}
+
+/// `conv.quickArgument` for an argument of `mode`: nothing under
+/// [LegacyNullToEmptyString], whose null is no null.
+inline fn quickArgAt(comptime T: type, comptime mode: ArgMode, comptime null_to_empty: bool, isolate: *v8.Isolate, info: *const v8.FunctionCallbackInfo, index: c_int) conv.ConversionError!?T {
+    if (comptime null_to_empty) return null;
+    return conv.quickArgument(T, mode.interface, mode.integer, isolate, info, index);
 }
 
 /// Whether an operation argument of type `T` converted by `mode` borrows a
@@ -4414,7 +4423,6 @@ pub fn V8Interface(comptime Interface: type) type {
                 /// attribute of every interface.
                 const plumbing: binding_plumbing.Getter = .{
                     .interface_name = interface_name,
-                    .node_receiver = node_interface,
                     .getter_name = getter_name,
                     .kind = kind,
                     .checks_receiver = std.mem.eql(u8, iface_name, "Location") and
@@ -4738,7 +4746,6 @@ pub fn V8Interface(comptime Interface: type) type {
                 /// shared by every operation of every interface.
                 const plumbing: binding_plumbing.Operation = .{
                     .interface_name = interface_name,
-                    .node_receiver = node_interface,
                     .operation_name = if (std.mem.startsWith(u8, zig_name, "call_static_")) zig_name["call_static_".len..] else if (std.mem.startsWith(u8, zig_name, "call_")) zig_name["call_".len..] else zig_name,
                     .returns_promise = returnsPromise(Interface, zig_name),
                     .ce_reactions = dispatchRunsCEReactions(Interface, zig_name),
@@ -9328,7 +9335,6 @@ pub fn V8Interface(comptime Interface: type) type {
         /// binding_plumbing's, every attribute's.
         const css_getter_plumbing: binding_plumbing.Getter = .{
             .interface_name = interface_name,
-            .node_receiver = node_interface,
             .getter_name = "get_cssPropertyAttribute",
             .kind = .instance,
             .checks_receiver = false,
@@ -9344,7 +9350,6 @@ pub fn V8Interface(comptime Interface: type) type {
 
         const css_setter_plumbing: binding_plumbing.Setter = .{
             .interface_name = interface_name,
-            .node_receiver = node_interface,
             .ce_reactions = true,
             .value_retains_context = false,
             .checks_receiver = false,
@@ -9614,7 +9619,6 @@ pub fn V8Interface(comptime Interface: type) type {
                 /// attribute of every interface.
                 const plumbing: binding_plumbing.Setter = .{
                     .interface_name = interface_name,
-                    .node_receiver = node_interface,
                     .ce_reactions = runsCEReactions(Interface, setter_name_param),
                     // Released unless converting the value may keep it - the
                     // allowlist every other binding path consults.
@@ -9707,6 +9711,10 @@ pub fn V8Interface(comptime Interface: type) type {
                         // any other takes its Global (`value.get`) and the
                         // current context, and converts as before.
                         if (comptime reads_in_place) {
+                            if (comptime legacyNullToEmptyMask(Interface, setter_name_param) == 0) {
+                                const quick = conv.quickArgument(ValueType, value_interface, setter_integer, isolate_inner, info, 0) catch |err| break :converted @as(conv.ConversionError!ValueType, err);
+                                if (quick) |done| break :converted @as(conv.ConversionError!ValueType, done);
+                            }
                             var read: ArgumentRead = undefined;
                             string_caches.readArgument(info, 0, &read, &buffer);
                             if (comptime borrows) if (conv.borrowedArgument(ValueType, &read, &buffer)) |lent| break :converted @as(conv.ConversionError!ValueType, lent);

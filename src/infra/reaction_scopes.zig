@@ -10,7 +10,7 @@
 //! (core/html/custom/ce_reactions_scope.h).
 
 /// One custom element reactions stack's scopes. Its owner is the stack; a realm points at it
-/// (runtime.ContextData.reaction_scopes) while its Window holds the window agent it is of.
+/// (runtime.ContextData.reaction_scopes) while its Window lives.
 pub const ReactionScopes = struct {
     /// The scopes open now.
     depth: usize = 0,
