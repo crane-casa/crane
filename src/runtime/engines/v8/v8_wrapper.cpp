@@ -3843,6 +3843,79 @@ static_assert(sizeof(CraneWrapperCell) == 32 && offsetof(CraneWrapperCell, insta
                   offsetof(CraneWrapperCell, generation) == 16 && offsetof(CraneWrapperCell, bits) == 28,
               "CraneWrapperCell mirrors wrapper_cache.zig's Cell");
 
+/// Strong handles for wrapper cache records, one place each in one array: the
+/// place of a held record is written in the record itself (`fresh`, whose own
+/// value - read only for a wrapper that has died, which a held one cannot -
+/// waits in the place), so neither end of a hold looks anything up.
+class StrongWrappers {
+ public:
+    /// Hold `cell`'s wrapper, `object`. Nothing for one that is held already.
+    void hold(Isolate* isolate, CraneWrapperCell* cell, Local<Object> object) {
+        if (placeOf(cell)) return;
+        uint32_t at = free_;
+        if (at == kNone) {
+            at = static_cast<uint32_t>(places_.size());
+            places_.emplace_back();
+        } else {
+            free_ = places_[at].word;
+        }
+        Place& place = places_[at];
+        place.handle.Reset(isolate, object);
+        place.cell = cell;
+        place.word = cell->fresh;
+        cell->fresh = at;
+        held_ += 1;
+    }
+
+    /// End `cell`'s hold, if it has one.
+    void letGo(CraneWrapperCell* cell) {
+        Place* place = placeOf(cell);
+        if (!place) return;
+        const uint32_t at = cell->fresh;
+        cell->fresh = place->word;
+        place->handle.Reset();
+        place->cell = nullptr;
+        place->word = free_;
+        free_ = at;
+        held_ -= 1;
+        // A burst's places go back with its last hold.
+        if (held_ == 0 && places_.size() > kKept) clear();
+    }
+
+    /// Every handle Reset and the memory given back; the records are not
+    /// read. The isolate lives.
+    void clear() {
+        std::vector<Place>().swap(places_);
+        free_ = kNone;
+        held_ = 0;
+    }
+
+    size_t held() const { return held_; }
+    size_t places() const { return places_.size(); }
+
+ private:
+    struct Place {
+        Global<Object> handle;
+        /// The record whose wrapper is held; null in a free place.
+        CraneWrapperCell* cell = nullptr;
+        /// The record's own `fresh`; in a free place, the next free one.
+        uint32_t word = 0;
+    };
+    static constexpr uint32_t kNone = UINT32_MAX;
+    static constexpr size_t kKept = 64;
+
+    /// `cell`'s place, or null: a record that is not held may have any number
+    /// in `fresh`, but no place names it.
+    Place* placeOf(CraneWrapperCell* cell) {
+        const uint32_t at = cell->fresh;
+        return at < places_.size() && places_[at].cell == cell ? &places_[at] : nullptr;
+    }
+
+    std::vector<Place> places_;
+    uint32_t free_ = kNone;
+    size_t held_ = 0;
+};
+
 /// What a non-node platform object's wrapper points at (lane wrap1 b2 and
 /// b3, tmp/plans/object-wrap-design.md 3.4): a cppgc object behind the
 /// wrapper's CppHeap pointer through which the binding reads the Zig instance
@@ -4739,10 +4812,13 @@ struct IsolateData {
     /// instance.
     void* platform_wrappers = nullptr;
     /// The strong handle of each wrapper cache record whose wrapper the cache
-    /// holds strongly now (v8_WrapperCell_SetStrong: pending activity, a
-    /// window's Location or History), beside the record's own traced
-    /// reference, which is no root. Few. Emptied by v8_Isolate_Dispose.
-    std::unordered_map<CraneWrapperCell*, Global<Object>> strong_wrappers;
+    /// holds strongly now (v8_WrapperCell_SetStrong: pending activity - an
+    /// observer from its first observe to its disconnect - a window's Location
+    /// or History), beside the record's own traced reference, which is no
+    /// root. Places are reused, and all given back when no wrapper is held
+    /// (lane node650: a hash map until then, a malloc'd node, two hash
+    /// look-ups and a free for every observe and disconnect).
+    StrongWrappers strong_wrappers;
     /// The private properties v8_Object_LinkSameObject has set: each
     /// [SameObject] edge it drew, either way (GitHub #620's count;
     /// v8_Isolate_GetSameObjectEdgeWrites).
@@ -7588,7 +7664,7 @@ extern "C" void v8_WrapperCell_SetStrong(Isolate* isolate, CraneWrapperCell* cel
     IsolateData* record = isolateData(isolate);
     if (!record) return;
     if (!strong) {
-        record->strong_wrappers.erase(cell);
+        record->strong_wrappers.letGo(cell);
         return;
     }
     if (cell->wrapper.IsEmpty()) return;
@@ -7596,9 +7672,18 @@ extern "C" void v8_WrapperCell_SetStrong(Isolate* isolate, CraneWrapperCell* cel
     if (enter) isolate->Enter();
     {
         HandleScope scope(isolate);
-        record->strong_wrappers[cell].Reset(isolate, cell->wrapper.Get(isolate));
+        record->strong_wrappers.hold(isolate, cell, cell->wrapper.Get(isolate));
     }
     if (enter) isolate->Exit();
+}
+
+/// The wrappers `isolate`'s caches hold strongly by a handle beside their
+/// record's reference, and (`places`, may be null) the places kept for them.
+/// For tests.
+extern "C" uint64_t v8_test_WrapperCells_Strong(Isolate* isolate, uint64_t* places) {
+    IsolateData* record = isolateData(isolate);
+    if (places) *places = record ? record->strong_wrappers.places() : 0;
+    return record ? record->strong_wrappers.held() : 0;
 }
 
 /// The wrapper caches' two steps inside `isolate`'s collections

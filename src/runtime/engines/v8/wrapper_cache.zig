@@ -124,7 +124,11 @@ pub const Cell = extern struct {
     /// one wrapped while it was being constructed, one made outside any
     /// callback. Its finalizer may run at a binding's return into a
     /// callback's script only when this is at or after that callback's
-    /// beginning (`freshStampOf`; finalizer_safe_point.zig).
+    /// beginning (`freshStampOf`; finalizer_safe_point.zig). While a traced
+    /// record's wrapper is held strongly (`WrapperCache.makeStrong`) this is
+    /// the place of its strong handle instead, and the stamp waits there
+    /// (v8_wrapper.cpp StrongWrappers): a wrapper that is held has not died,
+    /// so nothing asks for the stamp.
     fresh: u32 = 0,
 
     bits: Bits = .{},

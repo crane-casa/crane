@@ -1821,6 +1821,9 @@ pub extern fn v8_WrapperCell_Detach(isolate: *Isolate, cell: *WrapperCell, keep_
 /// no more. On `isolate`'s thread; it is entered for the call if it is not
 /// current.
 pub extern fn v8_WrapperCell_SetStrong(isolate: *Isolate, cell: *WrapperCell, strong: bool) void;
+/// The wrappers `isolate`'s caches hold strongly by a handle beside their
+/// record's reference, and the places kept for them. For tests.
+pub extern fn v8_test_WrapperCells_Strong(isolate: *Isolate, places: ?*u64) u64;
 /// The wrapper caches' two steps inside `isolate`'s collections, installed
 /// once per isolate: `weak(data)` in a full collection's atomic pause after
 /// its marking, `dropped(data, cell)` when a young-generation collection
