@@ -680,8 +680,8 @@ pub fn get_className(instance: *runtime.Instance) anyerror!runtime.DOMString {
 // of the element alone and BORROWED from it.
 // ----------------------------------------------------------------------------
 
-fn dataOfNode(element: *const dom.NodeBase) error{AskGeneric}!element_data.View {
-    return element_data.ofNode(element) orelse error.AskGeneric;
+fn dataOfNode(element: *const dom.NodeBase) error{AskGeneric}!dom.element_data.View {
+    return dom.element_data.ofNode(element) orelse error.AskGeneric;
 }
 
 pub fn direct_id(element: *const dom.NodeBase) error{AskGeneric}![]const u8 {

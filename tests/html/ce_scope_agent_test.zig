@@ -74,7 +74,7 @@ fn exercise() !void {
     var scope_ended = false;
     defer if (!scope_ended) runtime.CEReactions.end(scope);
     try testing.expectEqual(@as(?*runtime.Agent, agent), scope.agent);
-    try testing.expectEqual(@as(usize, 1), host.custom_elements.queues.depth);
+    try testing.expectEqual(@as(usize, 1), host.custom_elements.queues.scopes.depth);
     _ = try host.custom_elements.enqueue({}, element, parent, reaction, acquire);
     queued = true;
 
@@ -83,7 +83,7 @@ fn exercise() !void {
     try testing.expect(!retired.hasEngine());
     runtime.CEReactions.end(scope);
     scope_ended = true;
-    try testing.expectEqual(@as(usize, 0), host.custom_elements.queues.depth);
+    try testing.expectEqual(@as(usize, 0), host.custom_elements.queues.scopes.depth);
     const observed = try engine.evaluateClassicScript(parent, .{ .utf8 = "seen === 1" }, "ce-scope-observed.js", null, .{ .report = report });
     defer observed.release();
     try testing.expect(engine.toBoolean(parent, observed.value));
