@@ -46,6 +46,10 @@ const Shape = struct { name: []const u8, stream: []const u8, reactions: u64 };
 /// The reactions each shape's stream makes while it is constructed - read by
 /// script's end, so nothing the stream does later is counted.
 fn expectReactions(shapes: []const Shape) !void {
+    return expectReactionsBy(.script_end, shapes);
+}
+
+fn expectReactionsBy(when: enum { script_end, microtasks_end }, shapes: []const Shape) !void {
     var page: rounds_lib.Page = undefined;
     try page.start("https://str652.test");
     defer page.end();
@@ -55,8 +59,12 @@ fn expectReactions(shapes: []const Shape) !void {
         const text = try std.fmt.bufPrint(&source, "{{ const kept = []; for (let i = 0; i < 100; i++) kept.push({s}); }} 'ok'", .{shape.stream});
         const before = reactions(page.isolate());
         try rounds_lib.expectEval(page.realm, text, "ok");
-        const made = reactions(page.isolate()) - before;
+        const at_script_end = reactions(page.isolate()) - before;
         for (0..4) |_| try protocol.performMicrotaskCheckpoint(page.agent);
+        const made = switch (when) {
+            .script_end => at_script_end,
+            .microtasks_end => reactions(page.isolate()) - before,
+        };
         if (made != shape.reactions * 100) {
             std.debug.print("{s}: {d} reactions for 100 streams, not {d}\n", .{ shape.name, made, shape.reactions * 100 });
             wrong = true;
@@ -104,6 +112,18 @@ test "a stream whose start() returned an object keeps its reaction" {
         .{ .name = "a byte stream, closed, a promise returned", .stream = "new ReadableStream({ type: 'bytes', start(c) { c.close(); return Promise.resolve(); } })", .reactions = 1 },
         .{ .name = "a writable stream, a promise returned", .stream = "new WritableStream({ start: () => Promise.resolve() })", .reactions = 1 },
         .{ .name = "a writable stream, a function returned", .stream = "new WritableStream({ start: () => () => {} })", .reactions = 1 },
+    });
+}
+
+test "an absent or native pull(), write() or close() makes no reaction" {
+    // Each hands back "a promise resolved with undefined", which only the
+    // controller's reaction ever sees: its steps are the microtask alone.
+    try expectReactionsBy(.microtasks_end, &.{
+        .{ .name = "no pull(), room in the queue", .stream = "new ReadableStream()", .reactions = 0 },
+        .{ .name = "a byte stream, no pull(), room in the queue", .stream = "new ReadableStream({ type: 'bytes' }, { highWaterMark: 1 })", .reactions = 0 },
+        .{ .name = "a body read to its end", .stream = "(() => { const r = new Response('abc').body.getReader(); return [r.read(), r.read()]; })()", .reactions = 0 },
+        .{ .name = "a Blob's stream read to its end", .stream = "(() => { const r = new Blob(['abc']).stream().getReader(); return [r.read(), r.read()]; })()", .reactions = 0 },
+        .{ .name = "no write(), no close()", .stream = "(() => { const w = new WritableStream().getWriter(); return [w.write(1), w.write(2), w.close()]; })()", .reactions = 0 },
     });
 }
 
@@ -520,6 +540,42 @@ test "the start step runs where the reaction to a resolved promise would" {
             \\turn('b', 5);
             ,
             .expected = "a5,b5,a4,b4,a3,b3,a2,transform 1,b2,a1,read 1,b1",
+        },
+        .{
+            .name = "a body's chunk and its end, from one native pull",
+            .source =
+            \\const turn = (n, k) => k && Promise.resolve().then(() => { log.push(n + k); turn(n, k - 1); });
+            \\turn('a', 4);
+            \\const r = new Response('x').body.getReader();
+            \\r.read().then(({ value }) => log.push('chunk ' + value.length));
+            \\r.read().then(({ done }) => log.push('done ' + done));
+            \\turn('b', 4);
+            ,
+            .expected = "a4,b4,a3,chunk 1,done true,b3,a2,b2,a1,b1",
+        },
+        .{
+            .name = "a native pull and what follows it, chunk by chunk",
+            .source =
+            \\const turn = (n, k) => k && Promise.resolve().then(() => { log.push(n + k); turn(n, k - 1); });
+            \\const r = new Blob(['x'.repeat(200000)]).stream().getReader();
+            \\turn('a', 6);
+            \\(async () => { for (let k = 0; ; k++) { const { done } = await r.read(); log.push(done ? 'end' : 'chunk'); if (done) break; } })();
+            \\turn('b', 6);
+            ,
+            .expected = "a6,b6,chunk,a5,b5,chunk,a4,b4,chunk,a3,b3,chunk,a2,b2,end,a1,b1",
+        },
+        .{
+            .name = "a writable stream with no write() and no close(): each write takes a turn",
+            .source =
+            \\const turn = (n, k) => k && Promise.resolve().then(() => { log.push(n + k); turn(n, k - 1); });
+            \\turn('a', 4);
+            \\const w = new WritableStream().getWriter();
+            \\w.write(1).then(() => log.push('write 1'));
+            \\w.write(2).then(() => log.push('write 2'));
+            \\w.close().then(() => log.push('close'));
+            \\turn('b', 4);
+            ,
+            .expected = "a4,b4,a3,b3,a2,write 1,b2,a1,write 2,b1,close",
         },
         .{
             .name = "closed in the task that made it: script's own reactions only",
