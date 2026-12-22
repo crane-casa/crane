@@ -982,14 +982,18 @@ test "SelectorQueryCache keeps its own copy of the text it parsed" {
     try testing.expect(cache.contains("#main .item"));
 }
 
-test "SelectorQueryCache keeps at most Blink's 256, one evicted per new text past it" {
+test "SelectorQueryCache keeps at most 512, one evicted per new text past it" {
     var cache = SelectorQueryCache.init(testing.allocator);
     defer cache.deinit();
     var buffer: [32]u8 = undefined;
-    for (0..300) |i| _ = try cache.getOrParse(try std.fmt.bufPrint(&buffer, ".c{d}", .{i}));
-    try testing.expectEqual(SelectorQueryCache.max_entries, cache.count());
+    for (0..512) |i| _ = try cache.getOrParse(try std.fmt.bufPrint(&buffer, ".c{d}", .{i}));
+    try testing.expectEqual(@as(usize, 512), cache.count());
+    try testing.expectEqual(@as(usize, 0), cache.stats().evictions);
+    for (512..600) |i| _ = try cache.getOrParse(try std.fmt.bufPrint(&buffer, ".c{d}", .{i}));
+    try testing.expectEqual(@as(usize, 512), cache.count());
+    try testing.expectEqual(@as(usize, 88), cache.stats().evictions);
     // The newest is always kept.
-    try testing.expect(cache.contains(".c299"));
+    try testing.expect(cache.contains(".c599"));
 }
 
 test "SelectorQueryCache answers a text asked again from the entry it last answered, hashing nothing" {
@@ -1020,7 +1024,7 @@ test "SelectorQueryCache answers a text asked again from the entry it last answe
     try testing.expectEqual(@as(usize, 3), cache.count());
 }
 
-test "SelectorQueryCache keeps 256 texts whose hashes share one home slot, finds each, and never probes past its 512 slots" {
+test "SelectorQueryCache keeps as many texts as its bound whose hashes share one home slot, finds each, and never probes past its slots" {
     // [ruling match1-5]: a crafted set of colliding selectors costs at most
     // one probe sequence over the table.
     var cache = SelectorQueryCache.init(testing.allocator);
@@ -1065,33 +1069,39 @@ test "SelectorQueryCache's evictions never pack the table: past its bound, a loo
     // A page that asks thousands of texts once each (a selector made per
     // call: '[data-testid="card-' + i + '"]') evicts one entry per text.
     // Evicting the lowest full slot each time emptied the table's low end
-    // and packed its 256 entries into one run, which every miss then walked
+    // and packed its entries into one run, which every miss then walked
     // to its end. At most half full and hashed evenly, a probe stays a few
-    // slots long.
+    // slots long: 2.6 in the mean here, 38 the longest. In theory the longest
+    // run of a half-full table of 1,024 slots is about 36 (its slots'
+    // logarithm over a - 1 - ln a, a = 1/2). A packed one is all 512.
     var cache = SelectorQueryCache.init(testing.allocator);
     defer cache.deinit();
     var buffer: [48]u8 = undefined;
     for (0..4000) |i| _ = try cache.getOrParse(try std.fmt.bufPrint(&buffer, "[data-testid=\"card-{d}\"]", .{i}));
     try testing.expectEqual(SelectorQueryCache.max_entries, cache.count());
     try testing.expect(cache.stats().evictions >= 4000 - SelectorQueryCache.max_entries);
-    try testing.expect(cache.stats().max_probe <= 32);
+    try testing.expect(cache.stats().max_probe <= 64);
 }
 
 test "SelectorQueryCache past its bound keeps the texts with the larger hashes: a cycle longer than it still hits" {
     // [ruling match1-16]: the hit counts of the smallest-hash eviction,
     // from lane match1's model of the policy (the kept set alone decides a
     // hit; the table's layout does not), pinned so a policy change shows
-    // here. A cycle of more texts than the cache keeps is the case an
-    // eviction policy decides: least recently used hits none of either
-    // cycle, and evicting from a cursor that walks the slots hit none of
-    // the 1,700 and 69% of the 300.
+    // here (GitHub #689: the same model at 512 kept; at 256 it answers the
+    // counts this test pinned then). A cycle of more texts than the cache
+    // keeps is the case an eviction policy decides: least recently used
+    // hits none of either cycle past the bound.
     const Cycle = struct { distinct: usize, step: usize, hits: usize, misses: usize };
     const cycles = [_]Cycle{
         // A page that makes one selector per item ('[data-testid="card-' +
-        // i + '"]') and visits 1,700 items in a stride: 13.8% hits.
-        .{ .distinct = 1700, .step = 37, .hits = 2760, .misses = 17240 },
-        // 300 selectors asked in turn, over the 256 kept: 83.7% hits.
-        .{ .distinct = 300, .step = 1, .hits = 16746, .misses = 3254 },
+        // i + '"]') and visits 1,700 items in a stride: 27.6% hits.
+        .{ .distinct = 1700, .step = 37, .hits = 5516, .misses = 14484 },
+        // 600 selectors asked in turn, over the 512 kept: 82.6% hits.
+        .{ .distinct = 600, .step = 1, .hits = 16522, .misses = 3478 },
+        // 300 asked in turn, all kept: each parsed once (GitHub #689: at
+        // Blink's 256 kept, a page that cycles through 300 parsed one ask
+        // in six again).
+        .{ .distinct = 300, .step = 1, .hits = 19700, .misses = 300 },
     };
     for (cycles) |cycle| {
         var cache = SelectorQueryCache.init(testing.allocator);
@@ -1109,8 +1119,8 @@ test "SelectorQueryCache past its bound keeps the texts with the larger hashes: 
         try testing.expectEqual(cycle.hits, stats.hits);
         try testing.expectEqual(cycle.misses, stats.misses);
         try testing.expectEqual(@as(usize, 0), stats.recent_hits);
-        try testing.expectEqual(cycle.misses - SelectorQueryCache.max_entries, stats.evictions);
-        try testing.expect(stats.max_probe <= 32);
+        try testing.expectEqual(cycle.misses -| SelectorQueryCache.max_entries, stats.evictions);
+        try testing.expect(stats.max_probe <= 64);
     }
 }
 
