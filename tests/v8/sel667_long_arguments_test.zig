@@ -233,6 +233,29 @@ test "more long selectors than places: each is its own, whichever had the place 
     );
 }
 
+test "the table of long texts is made by the first one a direct member is passed" {
+    var page = try open();
+    defer page.end();
+    try page_mod.ok(page.realm, "el.id = 'x'.repeat(100); el.setAttribute('data-n', 'y'.repeat(200)); el.matches('#' + 'x'.repeat(10)); el.getAttribute('data-n').length === 200 ? 'ok' : 'no'");
+    try testing.expect(!try hasLongTexts(&page));
+    try page_mod.ok(page.realm, "el.matches('#' + 'x'.repeat(100)) ? 'ok' : 'no'");
+    try testing.expect(try hasLongTexts(&page));
+}
+
+fn hasLongTexts(page: *Page) !bool {
+    const Read = struct {
+        value: ?bool = null,
+        fn steps(data: ?*anyopaque) void {
+            const read: *@This() = @ptrCast(@alignCast(data.?));
+            const storage = v8.getTemplateStorage(ffi.v8_Isolate_GetCurrent() orelse return) orelse return;
+            read.value = (storage.strings orelse return).arguments.long != null;
+        }
+    };
+    var read: Read = .{};
+    try engine.runInRealm(page.realm, Read.steps, &read);
+    return read.value orelse error.NoStringCaches;
+}
+
 test "a long text that is no selector throws each time" {
     var page = try open();
     defer page.end();

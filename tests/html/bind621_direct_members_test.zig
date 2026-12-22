@@ -71,6 +71,10 @@ const direct_members = [_][]const u8{
     "if (doc.getElementById('a') === el) k++;",
     "if (doc.getElementById('none') === null) k++;",
     "if (doc.getElementById('') === null) k++;",
+    // Longer ones than the table of short texts holds (lane sel667 round 6).
+    "if (el.getAttribute('a-name-of-more-than-thirty-two-bytes') === null) k++;",
+    "if (doc.getElementById('an-id-of-more-than-thirty-two-bytes-in-all') === null) k++;",
+    "if (el.matches('div.x:not(.a-class-of-many-bytes):not(.another)')) k++;",
     // A new String each time, and its text is found or read each time.
     "if (el.getAttribute('i' + 'd'.slice(0, 1 + i % 1)) === 'a') k++;",
 };
@@ -113,8 +117,8 @@ const generic_calls = [_][]const u8{
     // A name to lowercase, a text the table does not keep, an argument to convert, one that is missing.
     "if (el.getAttribute('ID') === 'a') k++;",
     "if (el.hasAttribute('CLASS')) k++;",
-    "if (el.getAttribute('a-name-of-more-than-thirty-two-bytes') === null) k++;",
-    "if (doc.getElementById('an-id-of-more-than-thirty-two-bytes-in-all') === null) k++;",
+    "if (el.getAttribute('n'.repeat(257)) === null) k++;",
+    "if (doc.getElementById('n'.repeat(257)) === null) k++;",
     "if (el.getAttribute(7) === null) k++;",
     "if (el.getAttribute(null) === null) k++;",
     "if (el.getAttribute({ toString() { return 'id'; } }) === 'a') k++;",

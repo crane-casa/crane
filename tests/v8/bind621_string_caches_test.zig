@@ -119,7 +119,7 @@ test "the same String passed again is not read again, and a text answered twice 
     try expectHits(&page, 0, 0, "for (let i = 0; i < 50; i++) { el.className = 'only-once-' + i; el.className; } 'ok'");
 }
 
-test "what is kept is at most 32 bytes of UTF-8, and every text is itself, kept or not" {
+test "what any member keeps is at most 32 bytes of UTF-8, and every text is itself, kept or not" {
     var page = try open();
     defer page.end();
     try page_mod.ok(page.realm,
@@ -138,10 +138,11 @@ test "what is kept is at most 32 bytes of UTF-8, and every text is itself, kept 
         \\bad.length ? bad.slice(0, 5).join('; ') : 'ok'
     );
     if (!counts) return;
-    // 32 bytes hit; 33 do not, nor 17 characters that are 34 bytes.
-    try expectHits(&page, 2, 0, "{ const s = 'n'.repeat(32); el.hasAttribute(s); el.hasAttribute(s); el.hasAttribute(s); 'ok' }");
-    try expectHits(&page, 0, 0, "{ const s = 'n'.repeat(33); el.hasAttribute(s); el.hasAttribute(s); el.hasAttribute(s); 'ok' }");
-    try expectHits(&page, 0, 0, "{ const s = '\\u00e9'.repeat(17); el.hasAttribute(s); el.hasAttribute(s); 'ok' }");
+    // 32 bytes hit; 33 do not, nor 17 characters that are 34 bytes. (A direct member keeps a longer one:
+    // sel667_long_arguments_test.zig.)
+    try expectHits(&page, 2, 0, "{ const s = 'n'.repeat(32); el.id = s; el.id = s; el.id = s; 'ok' }");
+    try expectHits(&page, 0, 0, "{ const s = 'n'.repeat(33); el.id = s; el.id = s; el.id = s; 'ok' }");
+    try expectHits(&page, 0, 0, "{ const s = '\\u00e9'.repeat(17); el.id = s; el.id = s; 'ok' }");
 }
 
 test "an address that names another String after a young collection is not taken for the first" {

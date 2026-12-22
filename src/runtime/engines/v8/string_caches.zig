@@ -24,6 +24,12 @@
 //!   no identity. It holds `entry_count` short Strings alive, no more, until its agent's end or memory pressure.
 //!
 //! Direct-mapped: a new String takes its slot. `longest` covers names, ids, tokens and enumeration values, not text.
+//!
+//! A selector is longer: `.card:not(.done) > .title, [role="heading"]`. So a direct member's longer String, up to
+//! `longest_long` bytes, has its text in a table of its own, `LongTexts`, which an agent makes at the first such text (lane
+//! sel667 round 6, GitHub #689): `list.matches(selector)` read and hashed the text again for every element, 580 of the 1,900
+//! instructions of a call. The String is found where a short one's is, by the same address in the same slot, so the
+//! collector empties one table; the slot's length says that the text is in the other.
 //! In a build with Debug modules each answer is compared with what the C++ API reads or made.
 
 const std = @import("std");
@@ -42,14 +48,22 @@ pub const entry_count = 256;
 /// The longest text kept, in bytes.
 pub const longest = 32;
 
+/// The longest text a direct member's String is kept with, in bytes, and how many longer than `longest` are kept.
+pub const longest_long = 256;
+pub const long_count = 32;
+
 /// A slot's index.
 const Index = u8;
 
+/// `Arguments.lengths` of a slot whose text is a long one: this and its place in `LongTexts`.
+const long_mark = longest + 1;
+
 comptime {
     if (entry_count != std.math.maxInt(Index) + 1 or @typeInfo(@FieldType(ffi.ArgumentKeys, "keys")).array.len != entry_count) @compileError("the tables have one slot per Index");
+    if (long_mark + long_count - 1 > std.math.maxInt(@typeInfo(@FieldType(Arguments, "lengths")).array.child)) @compileError("a slot's length has no room for every place of a long text");
 }
 
-/// An agent's two tables: about 24 KB, and `entry_count` Strings.
+/// An agent's two tables: about 28 KB, and `entry_count` Strings; 9 KB more once it passed a long text.
 pub const StringCaches = struct {
     arguments: Arguments = .{},
     results: Results,
@@ -71,6 +85,7 @@ pub const StringCaches = struct {
     pub fn destroy(self: *StringCaches, isolate: *Isolate, allocator: std.mem.Allocator) void {
         _ = ffi.v8_Isolate_SetArgumentKeys(isolate, null);
         ffi.v8_ResultStrings_Delete(self.results.strings);
+        if (self.arguments.long) |long| allocator.destroy(long);
         allocator.destroy(self);
     }
 
@@ -108,6 +123,8 @@ pub const Arguments = struct {
     texts: [entry_count][longest]u8 = undefined,
     /// What direct members computed from each slot's text (dom.CallText).
     known: [entry_count]CallText.Known = undefined,
+    /// The texts longer than `longest`: none before the first.
+    long: ?*LongTexts = null,
 
     /// A String's slot: its address without the bits every address shares.
     inline fn slotOf(key: u32) Index {
@@ -131,6 +148,29 @@ pub const Arguments = struct {
     inline fn textAt(self: *Arguments, slot: Index) CallText {
         return .{ .bytes = self.texts[slot][0..self.lengths[slot]], .known = &self.known[slot] };
     }
+
+    /// The text of the String `key`, whose slot's length is `mark`: null when another has had its place since.
+    ///
+    /// `key` is an address since the last collection, as its slot says, and `LongTexts.keys` has it only where the
+    /// read that wrote that slot put it, or an earlier one of this String: no text of before the collection is under it.
+    inline fn longText(self: *Arguments, key: u32, mark: u8) ?CallText {
+        const long = self.long orelse return null;
+        const place = mark - long_mark;
+        if (long.keys[place] != key) return null;
+        return .{ .bytes = long.texts[place][0..long.lengths[place]], .known = &long.known[place] };
+    }
+};
+
+/// Texts of `longest` + 1 to `longest_long` bytes, the oldest replaced first: a page's loops ask a few selectors in
+/// turn, and two of them never fight for one place while others stand unused.
+const LongTexts = struct {
+    /// The String each text is of, 0 for none.
+    keys: [long_count]u32 = @splat(0),
+    lengths: [long_count]u16 = undefined,
+    known: [long_count]CallText.Known = undefined,
+    texts: [long_count][longest_long]u8 = undefined,
+    /// The place the next one takes.
+    next: u8 = 0,
 };
 
 /// Argument `index` of the call into `read` and `buffer`, as v8_FunctionCallbackInfo_ReadArgument reads it.
@@ -145,6 +185,7 @@ pub inline fn readArgument(info: *const FunctionCallbackInfo, index: c_int, read
             const slot = Arguments.slotOf(key);
             if (arguments.keys.keys[slot] == key) {
                 const length = arguments.lengths[slot];
+                if (length > longest) return readLongArgument(isolate, info, index, read, buffer, arguments, key, length);
                 buffer[0..longest].* = arguments.texts[slot];
                 read.* = .{ .kind = .string, .length = length, .number = 0, .boolean = length != 0, .fits = true, .instance = null };
                 if (comptime layout.compared) compareArgument(info, index, buffer[0..length]);
@@ -156,6 +197,20 @@ pub inline fn readArgument(info: *const FunctionCallbackInfo, index: c_int, read
     readAndKeep(isolate, info, index, read, buffer);
 }
 
+/// `readArgument` of a String a direct member passed on, or was passed before: from the table when the buffer has room
+/// for it.
+noinline fn readLongArgument(isolate: *Isolate, info: *const FunctionCallbackInfo, index: c_int, read: *ffi.ArgumentRead, buffer: []u8, arguments: *Arguments, key: u32, mark: u8) void {
+    if (arguments.longText(key, mark)) |text| if (text.bytes.len <= buffer.len) {
+        @memcpy(buffer[0..text.bytes.len], text.bytes);
+        read.* = .{ .kind = .string, .length = @intCast(text.bytes.len), .number = 0, .boolean = true, .fits = true, .instance = null };
+        if (comptime layout.compared) compareArgument(info, index, text.bytes);
+        protocol_agents.countReadPath(isolate, "argument_string_hits");
+        return;
+    };
+    protocol_agents.countReadPath(isolate, "argument_api_reads");
+    FunctionCallbackInfo.v8_FunctionCallbackInfo_ReadArgument(info, index, read, buffer.ptr, @intCast(buffer.len));
+}
+
 noinline fn readAndKeep(isolate: *Isolate, info: *const FunctionCallbackInfo, index: c_int, read: *ffi.ArgumentRead, buffer: []u8) void {
     protocol_agents.countReadPath(isolate, "argument_api_reads");
     FunctionCallbackInfo.v8_FunctionCallbackInfo_ReadArgument(info, index, read, buffer.ptr, @intCast(buffer.len));
@@ -165,8 +220,8 @@ noinline fn readAndKeep(isolate: *Isolate, info: *const FunctionCallbackInfo, in
 }
 
 /// Argument `index` as a direct member takes it (direct_members.zig): its text in the table, read into it first when it
-/// is not there. BORROWED for the call. Null for an argument that is no String of at most `longest` bytes: the generic
-/// callback's.
+/// is not there. BORROWED for the call. Null for an argument that is no String of at most `longest_long` bytes: the
+/// generic callback's.
 pub inline fn textArgument(isolate: *Isolate, info: *const FunctionCallbackInfo, index: c_int) ?CallText {
     const object = layout.heapObjectArgument(info, index) orelse return null;
     if (existing(isolate)) |caches| {
@@ -174,7 +229,8 @@ pub inline fn textArgument(isolate: *Isolate, info: *const FunctionCallbackInfo,
         const key: u32 = @truncate(object);
         const slot = Arguments.slotOf(key);
         if (arguments.keys.keys[slot] == key) {
-            const text = arguments.textAt(slot);
+            const length = arguments.lengths[slot];
+            const text = if (length > longest) arguments.longText(key, length) orelse return readLongText(isolate, info, index) else arguments.textAt(slot);
             if (comptime layout.compared) compareArgument(info, index, text.bytes);
             protocol_agents.countReadPath(isolate, "argument_string_hits");
             return text;
@@ -186,19 +242,58 @@ pub inline fn textArgument(isolate: *Isolate, info: *const FunctionCallbackInfo,
 noinline fn readText(isolate: *Isolate, info: *const FunctionCallbackInfo, index: c_int) ?CallText {
     // Its length first: a long text is read once, by the generic callback.
     const units = FunctionCallbackInfo.v8_FunctionCallbackInfo_ArgumentStringLength(info, index);
-    if (units < 0 or units > longest) return null;
+    if (units < 0) return null;
+    if (units > longest) return readLongText(isolate, info, index);
     var read: ffi.ArgumentRead = undefined;
     var buffer: [longest]u8 = undefined;
     FunctionCallbackInfo.v8_FunctionCallbackInfo_ReadArgument(info, index, &read, &buffer, buffer.len);
-    if (read.kind != .string or !read.fits) return null;
+    if (read.kind != .string) return null;
+    // Few enough characters, but not bytes.
+    if (!read.fits) return readLongText(isolate, info, index);
     const caches = existing(isolate) orelse make(isolate) orelse return null;
     const slot = caches.arguments.keep(info, index, &buffer, @intCast(read.length)) orelse return null;
     return caches.arguments.textAt(slot);
 }
 
+/// `readText` of a String longer than `longest` bytes, into the table of the long ones.
+noinline fn readLongText(isolate: *Isolate, info: *const FunctionCallbackInfo, index: c_int) ?CallText {
+    // A character is a byte or more.
+    if (FunctionCallbackInfo.v8_FunctionCallbackInfo_ArgumentStringLength(info, index) > longest_long) return null;
+    const arguments = &(existing(isolate) orelse make(isolate) orelse return null).arguments;
+    const long = arguments.long orelse makeLong(isolate, arguments) orelse return null;
+    const place = long.next;
+    // No String's while it is written: the read may flatten the String, and so collect.
+    long.keys[place] = 0;
+    var read: ffi.ArgumentRead = undefined;
+    protocol_agents.countReadPath(isolate, "argument_api_reads");
+    FunctionCallbackInfo.v8_FunctionCallbackInfo_ReadArgument(info, index, &read, &long.texts[place], longest_long);
+    if (read.kind != .string or !read.fits) return null;
+    invariant.assert(read.length > longest, @src());
+    // Its address now, as `Arguments.keep` reads it.
+    const key: u32 = @truncate(layout.heapObjectArgument(info, index) orelse return null);
+    long.lengths[place] = @intCast(read.length);
+    long.known[place] = .{};
+    long.keys[place] = key;
+    long.next = (place + 1) % long_count;
+    const slot = Arguments.slotOf(key);
+    const mark = long_mark + place;
+    arguments.lengths[slot] = mark;
+    arguments.keys.keys[slot] = key;
+    arguments.keys.used = 1;
+    return arguments.longText(key, mark);
+}
+
+noinline fn makeLong(isolate: *Isolate, arguments: *Arguments) ?*LongTexts {
+    const storage = isolate_templates.getTemplateStorage(isolate) orelse return null;
+    const long = storage.allocator.create(LongTexts) catch return null;
+    long.* = .{};
+    arguments.long = long;
+    return long;
+}
+
 fn compareArgument(info: *const FunctionCallbackInfo, index: c_int, text: []const u8) void {
     var read: ffi.ArgumentRead = undefined;
-    var buffer: [longest]u8 = undefined;
+    var buffer: [longest_long]u8 = undefined;
     FunctionCallbackInfo.v8_FunctionCallbackInfo_ReadArgument(info, index, &read, &buffer, buffer.len);
     invariant.assert(read.kind == .string and read.fits and std.mem.eql(u8, buffer[0..@intCast(read.length)], text), @src());
 }
