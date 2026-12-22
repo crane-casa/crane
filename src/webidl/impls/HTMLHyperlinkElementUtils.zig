@@ -44,7 +44,7 @@ pub fn installHooks() void {
     // HTML "set the url": "whenever those elements have their href content
     // attribute set, changed, or removed" - and when they are created, whose
     // attributes are appended through the same steps.
-    @import("dom").attribute_change_steps.installForAttribute(html_namespace, "href", .{ .change = &hrefChanged });
+    @import("dom").attribute_change_steps.installForAttribute(html_namespace, "href", .{ .change = &hrefChanged, .acts_on_copy = &@import("dom").hyperlink_url_origin.actsOnCopy });
 }
 
 const html_namespace = "http://www.w3.org/1999/xhtml";

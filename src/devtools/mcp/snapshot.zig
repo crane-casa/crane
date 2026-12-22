@@ -16,6 +16,7 @@
 //! numbers and prints the kept nodes.
 
 const std = @import("std");
+const sorting = @import("sorting");
 const Allocator = std.mem.Allocator;
 const text_util = @import("text.zig");
 const console = @import("console.zig");
@@ -361,7 +362,7 @@ fn attributesOf(arena: Allocator, node: *const Node) ![]const []const u8 {
     if (node.name) |name| if (name.len != 0) try out.append(arena, try std.fmt.allocPrint(arena, "\"{s}\"", .{name}));
     const keys = try arena.dupe([]const u8, node.attrs.keys());
     // Array.prototype.sort: UTF-16 code unit order (the keys are ASCII).
-    std.mem.sort([]const u8, keys, {}, struct {
+    sorting.stable([]const u8, keys, {}, struct {
         fn less(_: void, a: []const u8, b: []const u8) bool {
             return std.mem.lessThan(u8, a, b);
         }
@@ -402,7 +403,7 @@ pub fn toJson(arena: Allocator, node: *const Node) !std.json.Value {
     if (node.role.len != 0) try o.put(arena, "role", .{ .string = node.role });
     if (node.name) |name| if (name.len != 0) try o.put(arena, "name", .{ .string = name });
     const keys = try arena.dupe([]const u8, node.attrs.keys());
-    std.mem.sort([]const u8, keys, {}, struct {
+    sorting.stable([]const u8, keys, {}, struct {
         fn less(_: void, a: []const u8, b: []const u8) bool {
             return std.mem.lessThan(u8, a, b);
         }

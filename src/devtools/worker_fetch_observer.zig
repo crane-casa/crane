@@ -115,6 +115,8 @@ const Info = struct {
     /// - the same at the browser session's response stage.
     browser_job: u64 = 0,
     browser_holder: ?*const anyopaque = null,
+    /// A session's blocked URLs refused it (`refusesRequest`).
+    refused: bool = false,
 
     fn deinit(self: *Info, allocator: Allocator) void {
         if (self.redirect) |*r| r.deinit(allocator);
@@ -158,6 +160,7 @@ pub fn observerFor(relay: *WorkerRelay) observer.Observer {
         .loading_finished = loadingFinished,
         .loading_failed = loadingFailed,
         .bypass_cache = bypassCache,
+        .refuses_request = refusesRequest,
     };
 }
 
@@ -472,6 +475,7 @@ fn loadingFinished(context: *anyopaque, request: *const InternalRequest, encoded
 
 fn loadingFailed(context: *anyopaque, request: *const InternalRequest, error_text: []const u8, canceled: bool) void {
     const relay = relayOf(context);
+    const refused = if (relay.net.requests.getPtr(request.request_id)) |info| info.refused else false;
     endRequest(relay, request.request_id);
     relay.holds.table.forget(request.request_id);
     var buffer: [16]*WorkerSession = undefined;
@@ -481,8 +485,10 @@ fn loadingFailed(context: *anyopaque, request: *const InternalRequest, error_tex
             .requestId = requestIdText(relay, request.request_id, &id_buffer),
             .timestamp = events.monotonicSeconds(),
             .type = networkTypeOf(relay, request),
-            .errorText = if (canceled) "net::ERR_ABORTED" else error_text,
-            .canceled = if (canceled) true else null,
+            // As a page's (fetch_observer.zig loadingFailed).
+            .errorText = if (canceled) "net::ERR_ABORTED" else if (refused) "" else error_text,
+            .canceled = if (canceled) true else if (refused) false else null,
+            .blockedReason = if (refused) .inspector else null,
         });
     }
 }
@@ -494,6 +500,20 @@ fn bypassCache(context: *anyopaque, request: *const InternalRequest) bool {
     const relay = relayOf(context);
     for (relay.sessions.items) |s| {
         if (s.network.enabled and s.network.cache_disabled) return true;
+    }
+    return false;
+}
+
+/// Network.setBlockedURLs on one of the worker's sessions: whether it refuses
+/// the URL. Never the worker's own script, which Chrome's browser process
+/// asks for (probed, GitHub #706).
+fn refusesRequest(context: *anyopaque, request: *const InternalRequest) bool {
+    const relay = relayOf(context);
+    if (isMainScript(relay, request)) return false;
+    for (relay.sessions.items) |s| {
+        if (!s.network.enabled or !s.network.blocked.refuses(relay.allocator, request.currentUrl())) continue;
+        if (relay.net.requests.getPtr(request.request_id)) |info| info.refused = true;
+        return true;
     }
     return false;
 }

@@ -2197,8 +2197,8 @@ counters: the time the threads were on a CPU (the task clock, exact where `/proc
 switches, page faults (minor and major, `/proc/<pid>/stat`), user and system CPU apart. A record carries them as
 named counters: `main_thread_instructions`, `main_thread_cycles`, `branch_misses`, `l1d_misses`, `task_clock_ms`,
 `context_switches` (the kernel's event; `context_switches_proc` where the host refuses it and each live thread's
-`/proc` count stands in - a lower bound across a thread that ends between two marks), `page_faults`, `user_ms`,
-`system_ms`, and `pmu_running_share` - the hardware counters' running time over their enabled time: 1 when none was
+`/proc` count stands in - a lower bound across a thread that ends between two marks, and left out of the record
+when that made the sum fall), `page_faults`, `user_ms`, `system_ms`, and `pmu_running_share` - the hardware counters' running time over their enabled time: 1 when none was
 multiplexed. Instructions and cycles are pinned to the PMU, so the gate's figure and the tripwire's are exact even
 where a host keeps a register for itself; the misses share what is left. The servers run `kernel.nmi_watchdog=0`
 (the AMD watchdog holds one of Zen 5's six registers) and `kernel.perf_event_paranoid=1` (a user may count its own

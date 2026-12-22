@@ -320,6 +320,7 @@ pub fn reportException(host: ?*anyopaque, info: *const engine.ErrorInfo) void {
         .lineno = info.lineno,
         .colno = info.colno,
         .error_value = if (info.error_value == .undefined) null else info.error_value,
+        .muted = info.muted,
     };
     _ = @import("../report_exception.zig").reportErrorInfo(global, &extracted, .{});
 }

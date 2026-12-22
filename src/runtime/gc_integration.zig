@@ -413,6 +413,10 @@ pub const DeferredTeardown = struct {
         /// Trees freed, and their nodes.
         freed_trees: u64 = 0,
         freed_nodes: u64 = 0,
+        /// Of those trees, the ones never queued: a lone node its dead
+        /// wrapper alone held, freed at the safe point that let the wrapper's
+        /// reference go (dom.refcount_teardown.releaseDead).
+        freed_lone: u64 = 0,
         /// Of `freed_nodes`, those freed without their destruction chain
         /// (dom.plain_teardown).
         freed_plain: u64 = 0,
@@ -949,6 +953,13 @@ pub const DeferredTeardown = struct {
     /// Whether a DOM algorithm is on the agent's stack.
     pub fn inAlgorithm(self: *const DeferredTeardown) bool {
         return self.algorithm_depth != 0;
+    }
+
+    /// Whether a dead tree may be freed here and now, by who would queue it:
+    /// where the queue's own slices run (`runOwed`) - no DOM algorithm on the
+    /// agent's stack, no slice under way, and the agent not ending.
+    pub fn freesHere(self: *const DeferredTeardown) bool {
+        return self.algorithm_depth == 0 and !self.slicing and !self.closed;
     }
 
     /// A full collection asked for while a DOM algorithm is on the agent's
@@ -1671,6 +1682,16 @@ pub const ExternalMemory = struct {
         self.dying += moved;
         if (!self.due and self.live < self.low) self.becomeDue();
         return taken + moved;
+    }
+
+    /// Trees that hold `bytes` of what is counted are decided dead and freed at
+    /// once: `decideDead` and the free in one. Of trees a collection predicted
+    /// dead the bytes left the figure there: they come off that pool first.
+    pub fn freeDead(self: *ExternalMemory, bytes: usize) void {
+        const predicted = @min(bytes, self.predicted, self.dying);
+        self.predicted -= predicted;
+        self.dying -= predicted;
+        self.sub(bytes - predicted);
     }
 
     /// A full collection's end of marking found `trees` trees, holding

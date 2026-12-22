@@ -59,3 +59,46 @@ fn firstResourceOfAStyle() !void {
 test "a style element's first url() is no step the audit finds skipped" {
     try helpers.onFreshThread(firstResourceOfAStyle);
 }
+
+/// Steps for the documents that have style resources, one of each phase, and how often each was called.
+const Heard = struct {
+    var before: usize = 0;
+    var after: usize = 0;
+
+    fn beforeKind(_: *dom.NodeBase, _: dom.mutation.ChildrenChange) bool {
+        before += 1;
+        return false;
+    }
+
+    fn afterKind(_: *dom.NodeBase, _: dom.mutation.ChildrenChange) bool {
+        after += 1;
+        return false;
+    }
+};
+
+/// What an element's own step gives the document is there for the steps after it, in the same change.
+fn laterPhaseHearsIt() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    const no_audit = dom.node_steps.overrideAuditForTest(false);
+    defer no_audit.restore();
+    const registries = dom.mutation.overrideRegistriesForTest();
+    defer registries.restore();
+    dom.node_steps.registerChildrenChanged(.{ .run = &Heard.beforeKind, .filter = .{ .style_resources_seen = true }, .phase = .before_kind });
+    dom.node_steps.registerChildrenChanged(.{ .run = &Heard.afterKind, .filter = .{ .style_resources_seen = true }, .phase = .after_kind });
+    Heard.before = 0;
+    Heard.after = 0;
+    try page.run("globalThis.sheet = document.head.appendChild(document.createElement('style')); sheet.textContent = 'b { color: red }'");
+    try std.testing.expectEqual(@as(usize, 0), Heard.before);
+    try std.testing.expectEqual(@as(usize, 0), Heard.after);
+    try page.run("sheet.textContent = 'b { background-image: url(data:,) }'");
+    try std.testing.expectEqual(@as(usize, 0), Heard.before);
+    try std.testing.expectEqual(@as(usize, 1), Heard.after);
+    try page.run("document.body.append('x')");
+    try std.testing.expectEqual(@as(usize, 1), Heard.before);
+    try std.testing.expectEqual(@as(usize, 2), Heard.after);
+}
+
+test "a step after the element's own is chosen by what the document has then" {
+    try helpers.onFreshThread(laterPhaseHearsIt);
+}

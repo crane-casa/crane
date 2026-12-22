@@ -239,3 +239,106 @@ test "evt657 r3: a removed frame's function, a listener on the page's target, is
         \\ran.join(' ')
     , "frame page page");
 }
+
+// ---------------------------------------------------------------------------
+// Round 5: a function queueMicrotask() queued. Its call records timing info
+// for a user callback as every callback's does (WebIDL "invoke a callback
+// function"); inside a script that is still open - a listener's, a timer
+// handler's, whose checkpoint runs the microtask - that records nothing
+// (create script entry point step 7), however the call into the engine is
+// made.
+// ---------------------------------------------------------------------------
+
+/// The one script of the frames completed while `source` ran, of
+/// `invoker_type`, and no script of any other type.
+fn expectOnlyScript(browser: *browser_mod.Browser, document: *runtime.Instance, source: []const u8, invoker_type: dom.frame_timing.InvokerType) !dom.frame_timing.ScriptTimingInfo {
+    _ = try browser.evaluateScript("done = false;");
+    const before = dom.frame_timing.completedFrames(document).len;
+    try run(browser, source);
+    var found: [4]dom.frame_timing.ScriptTimingInfo = undefined;
+    for (std.enums.values(dom.frame_timing.InvokerType)) |kind| {
+        const n = scriptsSince(document, before, kind, &found);
+        if (kind != invoker_type) try testing.expectEqual(@as(usize, 0), n);
+    }
+    try testing.expectEqual(@as(usize, 1), scriptsSince(document, before, invoker_type, &found));
+    return found[0];
+}
+
+/// A quick listener that queues a long function: the listener's one script
+/// spans the checkpoint that ran it.
+const listener_queues =
+    \\const channel = new MessageChannel();
+    \\channel.port2.addEventListener('message', function quick() { queueMicrotask(function queued() { busy(60); done = true; }); });
+    \\channel.port2.start();
+    \\channel.port1.postMessage('go');
+;
+
+/// The same function, queued by a promise job that a timer handler left.
+const promise_job_queues =
+    \\setTimeout(function quick() { Promise.resolve().then(function job() { queueMicrotask(function queued() { busy(60); done = true; }); }); }, 0);
+;
+
+fn expectQueuedInsideOpenScripts(browser: *browser_mod.Browser) !void {
+    const document = try platformObject(browser, "document");
+    const listener = try expectOnlyScript(browser, document, "{" ++ listener_queues ++ "}", .event_listener);
+    try testing.expectEqualStrings("quick", listener.attribution.source_function_name);
+    try testing.expectEqual(@as(i64, 60 * std.time.ns_per_ms), listener.end_ns - listener.start_ns);
+    const timer = try expectOnlyScript(browser, document, promise_job_queues, .user_callback);
+    try testing.expectEqualStrings("TimerHandler:setTimeout", timer.attribution.invoker_name);
+    try testing.expectEqualStrings("quick", timer.attribution.source_function_name);
+    try testing.expectEqual(@as(i64, 60 * std.time.ns_per_ms), timer.end_ns - timer.start_ns);
+}
+
+test "evt657 r5: a long queued function inside an open script is that script's time and no script of its own" {
+    if (comptime !is_testing) return error.SkipZigTest;
+    var advance: runtime.BuiltinFunction = undefined;
+    const browser = try openTimed(&advance, "");
+    defer browser.deinit();
+    try expectQueuedInsideOpenScripts(browser);
+}
+
+test "evt657 r5: a long queued function inside an open script is no script of its own by the generic call either (an isolated world)" {
+    if (comptime !is_testing) return error.SkipZigTest;
+    var advance: runtime.BuiltinFunction = undefined;
+    const browser = try openTimed(&advance, "");
+    defer browser.deinit();
+    const main_realm = (browser.current_context orelse return error.NoPage).realm orelse return error.NoRealm;
+    _ = try isolated_worlds.createIsolatedWorld(main_realm, 1, "__evt657_r5_world__", false);
+    try loop_settle.settle(browser);
+    try expectQueuedInsideOpenScripts(browser);
+}
+
+test "evt657 r5: a frame's function queued by the page's listener, or by the frame's own queueMicrotask, is the listener's time" {
+    if (comptime !is_testing) return error.SkipZigTest;
+    var advance: runtime.BuiltinFunction = undefined;
+    const browser = try openTimed(&advance, "<iframe id=f srcdoc=\"<script>function frame_queued() { parent.busy(60); parent.done = true; }</script>\"></iframe>");
+    defer browser.deinit();
+    try expectString(browser, "globalThis.fw = document.getElementById('f').contentWindow; typeof fw.frame_queued", "function");
+    const document = try platformObject(browser, "document");
+    inline for (.{ "queueMicrotask(fw.frame_queued)", "fw.queueMicrotask(fw.frame_queued)" }) |queue| {
+        const script = try expectOnlyScript(browser, document,
+            \\{ const channel = new MessageChannel();
+            \\  channel.port2.addEventListener('message', function quick() {
+        ++ queue ++
+            \\; });
+            \\  channel.port2.start();
+            \\  channel.port1.postMessage('go'); }
+        , .event_listener);
+        try testing.expectEqualStrings("quick", script.attribution.source_function_name);
+        try testing.expectEqual(@as(i64, 60 * std.time.ns_per_ms), script.end_ns - script.start_ns);
+    }
+}
+
+test "evt657 r5: a long queued function with no script open is a user-callback script of its own" {
+    if (comptime !is_testing) return error.SkipZigTest;
+    var advance: runtime.BuiltinFunction = undefined;
+    const browser = try openTimed(&advance, "");
+    defer browser.deinit();
+    const document = try platformObject(browser, "document");
+    // The host's own evaluation opens no script: nothing is open when its
+    // checkpoint runs the function.
+    const script = try expectOnlyScript(browser, document, "queueMicrotask(function queued() { busy(60); done = true; });", .user_callback);
+    try testing.expectEqualStrings("VoidFunction", script.attribution.invoker_name);
+    try testing.expectEqualStrings("queued", script.attribution.source_function_name);
+    try testing.expectEqual(@as(i64, 60 * std.time.ns_per_ms), script.end_ns - script.start_ns);
+}

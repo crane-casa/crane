@@ -10,7 +10,6 @@
 const std = @import("std");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
-const typedefs = @import("typedefs");
 const enums = @import("enums");
 const dictionaries = @import("dictionaries");
 const callbacks = @import("callbacks");
@@ -65,8 +64,6 @@ pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString,
     // Initialize base Event attributes (Event fields are in state.base.own)
 
     state.base.own.type = try @"type".clone(ctx.allocator);
-    // DOM inner event creation step 3: relative to the relevant global.
-    state.base.own.timeStamp = performance_timeline.now(instance.ctx) orelse 0;
 
     // Get init dict values with defaults per spec
     if (eventInitDict.was_passed) {

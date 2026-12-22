@@ -25,7 +25,6 @@ src/dom/blob_bytes.zig steps 1 G H decl:b2503bead4c9677b
 src/dom/character_data.zig steps 1 G H decl:25197d739fa0326e
 src/dom/child_navigables.zig implementation 1 G H decl:ff436fb405f84ffb
 src/dom/client_message_queues.zig enable_step 1 G H decl:9e18fc4381bb048d
-src/dom/cloning_steps.zig installed 1 G H decl:5d200ae4895b76a7
 src/dom/close_watcher_manager.zig implementation 1 G H decl:ff436fb405f84ffb
 src/dom/content_navigables.zig implementation 1 G H decl:ff436fb405f84ffb
 src/dom/crypto_keys.zig implementation 1 G H decl:ff436fb405f84ffb
@@ -67,6 +66,7 @@ src/dom/fire_event.zig implementation 1 G H decl:ff436fb405f84ffb
 src/dom/focus_matching.zig implementation 1 G H decl:ff436fb405f84ffb
 src/dom/focused_area.zig implementation 1 G H decl:ff436fb405f84ffb
 src/dom/form_controls.zig controls 1 G H decl:c9fa07058c49abd0
+src/dom/form_controls.zig selection_attribute_steps 1 G H decl:aeb919c15089eae1
 src/dom/form_submission.zig implementation 1 G H decl:ff436fb405f84ffb
 src/dom/geometry_storage.zig set_matrix 1 G H decl:ce53b11c5cc4488c
 src/dom/geometry_storage.zig set_point 1 G H decl:4d5411f16cb114d6
@@ -94,7 +94,7 @@ src/dom/live_collections.zig implementation 1 G H decl:ff436fb405f84ffb
 src/dom/local_event_steps.zig steps 1 G H decl:fd0ef800b557e170
 src/dom/media_elements.zig implementation 1 G H decl:ff436fb405f84ffb
 src/dom/message_ports.zig steps 1 G H decl:b2503bead4c9677b
-src/dom/mutation.zig cloned_appends_for_test 1 G H decl:9c51785a8e85168e
+src/dom/mutation.zig cloned_appends.counter 1 G H decl:9c51785a8e85168e
 src/dom/navigable_container.zig implementation 1 G H decl:ff436fb405f84ffb
 src/dom/navigables.zig implementation 1 G H decl:ff436fb405f84ffb
 src/dom/navigation_api.zig implementation 1 G H decl:ff436fb405f84ffb
@@ -159,6 +159,7 @@ src/dom/top_level_traversables.zig implementation 1 G H decl:ff436fb405f84ffb
 src/dom/touch_points.zig implementation 1 G H decl:ff436fb405f84ffb
 src/dom/traversal.zig node_iterator 1 G H decl:47df97f8ace79ab7
 src/dom/traversal.zig tree_walker 1 G H decl:76a8736caafa1390
+src/dom/tree_helpers.zig walk_count.counter 1 G H decl:9c51785a8e85168e
 src/dom/tree_ordered_map.zig implementation 1 G H decl:3ff874087001da34
 src/dom/trusted_types.zig table 1 G H decl:08747621c34834b2
 src/dom/unloading_cleanup.zig steps 1 G H decl:fd0ef800b557e170
@@ -217,10 +218,10 @@ src/runtime/engines/v8/v8_wrapper.cpp g_next_context_id 1 C++G P-const decl:a5eb
 src/runtime/engines/v8/v8_wrapper.cpp g_obj_src 1 C++G D decl:c1b7892f6b94e401
 src/runtime/engines/v8/v8_wrapper.cpp g_platform 1 C++G P-res decl:87e8989b4deeb11f
 src/runtime/engines/v8/v8_wrapper.cpp g_protocol_code_generation 1 C++G P-res decl:3939617ef7b5bc1b
-src/runtime/engines/v8/v8_wrapper.cpp g_protocol_dynamic_import 1 C++G H decl:8cd2af392ef638be
+src/runtime/engines/v8/v8_wrapper.cpp g_protocol_dynamic_import 1 C++G H decl:cdd93c6605fd4e3c
 src/runtime/engines/v8/v8_wrapper.cpp g_protocol_import_meta_resolve 1 C++G H decl:1ba50e2ce37c0b09
 src/runtime/engines/v8/v8_wrapper.cpp g_protocol_import_meta_url 1 C++G H decl:1fd1d543a2bdd7d9
-src/runtime/engines/v8/v8_wrapper.cpp g_protocol_promise_reject 1 C++G H decl:87a68e0d3d3b0334
+src/runtime/engines/v8/v8_wrapper.cpp g_protocol_promise_dispatch 1 C++G P-res decl:dadb42eb7956d7c2
 src/runtime/engines/v8/v8_wrapper.cpp g_protocol_wasm_code_generation 1 C++G P-res decl:ae948b08af6640c5
 src/runtime/engines/v8/v8_wrapper.cpp g_protocol_wasm_streaming 1 C++G P-res decl:59f0e86542d5eab3
 src/runtime/engines/v8/v8_wrapper.cpp g_read_only_heap 1 C++G P-res decl:ef76fa65351a641a

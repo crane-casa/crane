@@ -59,6 +59,7 @@
 //! waits for the sequence.
 
 const std = @import("std");
+const sorting = @import("sorting");
 const platform = @import("platform");
 const storage = @import("storage");
 const Job = storage.sequence.Job;
@@ -196,7 +197,7 @@ pub const CookiePersistence = struct {
         }
         // The jar's order is its insertion order; a restored jar's is its
         // cookies' creation order (a stable sort keeps a tie's record order).
-        std.mem.sort(Cookie, self.jar.cookies.items, {}, struct {
+        sorting.stable(Cookie, self.jar.cookies.items, {}, struct {
             fn lessThan(_: void, a: Cookie, b: Cookie) bool {
                 return a.creation_time < b.creation_time;
             }

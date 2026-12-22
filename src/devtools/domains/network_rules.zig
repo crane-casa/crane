@@ -66,6 +66,97 @@ pub fn freeRules(allocator: Allocator, rules: []NetworkRule) void {
     allocator.free(rules);
 }
 
+/// Network.setBlockedURLs' list, one a session (GitHub #706): which requests
+/// are refused before they go out. As Blink's InspectorNetworkAgent keeps
+/// and reads it (third_party/blink/renderer/core/inspector/
+/// inspector_network_agent.cc setBlockedURLs, ShouldBlockRequest, Matches;
+/// probed in Chrome for Testing 160.0.8195.19): the patterns first, in their
+/// order, and the first that matches decides - refused or let through -, then
+/// the texts, any of which refuses.
+pub const BlockedUrls = struct {
+    /// OWNED, both lists and what they hold, by the allocator that made them.
+    patterns: []Pattern = &.{},
+    texts: [][]const u8 = &.{},
+
+    pub const Pattern = struct { matcher: fetch_request.UrlMatcher, block: bool };
+
+    /// The list a command asks for, or its first pattern that is no
+    /// URLPattern (Chrome's InvalidParams, `badPattern`).
+    pub const Read = union(enum) { list: BlockedUrls, bad_pattern: []const u8 };
+
+    pub fn read(allocator: Allocator, params: N.setBlockedURLs.Params) Allocator.Error!Read {
+        var patterns: std.ArrayList(Pattern) = .empty;
+        defer patterns.deinit(allocator);
+        errdefer for (patterns.items) |p| p.matcher.destroy(allocator);
+        for (params.urlPatterns orelse &.{}) |given| {
+            const matcher = PatternMatcher.create(allocator, given.urlPattern) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.ParseFailed => {
+                    for (patterns.items) |p| p.matcher.destroy(allocator);
+                    patterns.clearRetainingCapacity();
+                    return .{ .bad_pattern = given.urlPattern };
+                },
+            };
+            patterns.append(allocator, .{ .matcher = matcher, .block = given.block }) catch |err| {
+                matcher.destroy(allocator);
+                return err;
+            };
+        }
+        var texts: std.ArrayList([]const u8) = .empty;
+        defer texts.deinit(allocator);
+        errdefer for (texts.items) |t| allocator.free(t);
+        for (params.urls orelse &.{}) |text| {
+            const owned = try allocator.dupe(u8, text);
+            texts.append(allocator, owned) catch |err| {
+                allocator.free(owned);
+                return err;
+            };
+        }
+        const owned_texts = try texts.toOwnedSlice(allocator);
+        errdefer {
+            for (owned_texts) |t| allocator.free(t);
+            allocator.free(owned_texts);
+        }
+        return .{ .list = .{ .patterns = try patterns.toOwnedSlice(allocator), .texts = owned_texts } };
+    }
+
+    /// Whether a request for `url`, serialized with its fragment, is refused.
+    /// A pattern that cannot be asked for lack of memory refuses.
+    pub fn refuses(self: *const BlockedUrls, allocator: Allocator, url: []const u8) bool {
+        for (self.patterns) |p| {
+            if (p.matcher.matches(allocator, url) catch return true) return p.block;
+        }
+        for (self.texts) |text| if (containsInOrder(url, text)) return true;
+        return false;
+    }
+
+    pub fn deinit(self: *BlockedUrls, allocator: Allocator) void {
+        for (self.patterns) |p| p.matcher.destroy(allocator);
+        allocator.free(self.patterns);
+        for (self.texts) |t| allocator.free(t);
+        allocator.free(self.texts);
+        self.* = .{};
+    }
+};
+
+/// Whether `url` contains the parts of `text` between its `*`s, one after the
+/// other; a text with no part is contained in every URL.
+fn containsInOrder(url: []const u8, text: []const u8) bool {
+    var from: usize = 0;
+    var parts = std.mem.tokenizeScalar(u8, text, '*');
+    while (parts.next()) |part| {
+        const at = std.mem.indexOfPos(u8, url, from, part) orelse return false;
+        from = at + part.len;
+    }
+    return true;
+}
+
+/// Chrome's message for a text that is no URLPattern constructor string with
+/// its whole URL and no regexp group.
+pub fn badPattern(arena: Allocator, pattern: []const u8) Allocator.Error![]const u8 {
+    return std.fmt.allocPrint(arena, "Pattern \"{s}\" failed to parse as a URLPattern.", .{pattern});
+}
+
 /// One 32-uppercase-hex rule id per rule, as Chrome returns them.
 pub fn ruleIds(arena: Allocator, count: usize) Allocator.Error![]const []const u8 {
     const ids = try arena.alloc([]const u8, count);

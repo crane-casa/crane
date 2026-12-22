@@ -42,6 +42,9 @@
 //! origin-from-string and origin-from-url 27/27, 27/27, 0/27); Crane's own
 //! crane/og-origin-opaque-blob.html does.
 const std = @import("std");
+const builtin = @import("builtin");
+const attribute_change_steps = @import("attribute_change_steps.zig");
+const hook = @import("hook.zig");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const rare_data = @import("node_rare_data.zig");
@@ -89,6 +92,22 @@ pub fn setTheUrl(element: *runtime.Instance, href: ?[]const u8) void {
     const record = OriginRecord.create(allocator, entry.origin) catch return;
     if (record.isOpaque()) if (entry.origin_nonce) |nonce| record.importOpaqueNonce(nonce);
     rare_data.put(rare_data.contextOf(element), access.holder, .hyperlink_url_origin, record) catch record.release();
+}
+
+/// Whether `setTheUrl` has anything to do for a copy that "clone a node" has just made, given the
+/// href it was copied with (attribute_change_steps.AttributeSteps.acts_on_copy): the copy has no
+/// earlier url to forget, so only for an href that can name a blob URL (`mayNameBlobURL`). A
+/// fragment asks the copies' node document for its base URL, once a clone.
+pub fn actsOnCopy(copies: *attribute_change_steps.Copies, href: []const u8) bool {
+    return switch (blobCandidate(href)) {
+        .no => false,
+        .blob => true,
+        .fragment => copies.base_is_blob orelse asked: {
+            const answer = documentBaseIsBlob(copies.document);
+            copies.base_is_blob = answer;
+            break :asked answer;
+        },
+    };
 }
 
 /// The hyperlink "extract an origin" steps, given the href the element's url
@@ -140,9 +159,29 @@ fn blobCandidate(href: []const u8) Candidate {
 
 fn baseIsBlob(element: *runtime.Instance) bool {
     const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return false;
+    return documentBaseIsBlob(document);
+}
+
+fn documentBaseIsBlob(document: *runtime.Instance) bool {
+    if (builtin.is_test) base_reads.ran();
     const base = document_internals.documentBaseURL(document) orelse return false;
     return std.ascii.startsWithIgnoreCase(base, "blob:");
 }
+
+/// A test's count of the reads of a document's base URL for an href: what the copies of one clone
+/// share ([ruling ins653-39]). In test builds only.
+pub const base_reads = if (builtin.is_test) struct {
+    // process-wide: a test build's pointer to the count its test owns, null but while that test's override lives (hook.zig restores it); no other build has it
+    var counter: hook.Hook(?*u64) = .init(null);
+
+    pub fn overrideForTest(count: *u64) @TypeOf(counter).Override {
+        return counter.overrideForTest(count);
+    }
+
+    inline fn ran() void {
+        if (counter.get()) |count| count.* += 1;
+    }
+} else struct {};
 
 test "blobCandidate strips what the URL parser strips before the scheme" {
     try std.testing.expectEqual(Candidate.blob, blobCandidate("blob:null/1"));

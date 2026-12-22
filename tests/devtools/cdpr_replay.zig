@@ -251,6 +251,8 @@ pub const Site = struct {
     /// by a bet on the host's speed (lane count1).
     hold_streamed: std.atomic.Value(bool) = .init(false),
     streamed_released: std.atomic.Value(bool) = .init(false),
+    /// What `/script.js` answers, set by a test before it asks for it.
+    script: []const u8 = "",
     /// The site is stopping: a held chunk goes.
     stopping: std.atomic.Value(bool) = .init(false),
 
@@ -350,6 +352,8 @@ pub const Site = struct {
                 .{ .body = index_html }
             else if (std.mem.eql(u8, path, "/app.js"))
                 .{ .content_type = "text/javascript", .body = "window.appRan = true;" }
+            else if (std.mem.eql(u8, path, "/script.js"))
+                .{ .content_type = "text/javascript", .body = self.script }
             else if (std.mem.eql(u8, path, "/sw.js"))
                 // A service worker that handles nothing (lane conc1 B6a-2).
                 .{ .content_type = "text/javascript", .body = "self.addEventListener('fetch', () => {});" }

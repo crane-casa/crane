@@ -38,6 +38,7 @@
 //! Spec: https://w3c.github.io/ServiceWorker/#algorithms
 
 const std = @import("std");
+const sorting = @import("sorting");
 const invariant = @import("invariant");
 const Allocator = std.mem.Allocator;
 const runtime = @import("runtime");
@@ -3121,7 +3122,7 @@ pub const Manager = struct {
                 //   the same navigable (`Registry.inheritFocusTime`).
                 // clients-matchall-order.https.html: wpt.fyi 24ddf405a0
                 // Chrome 4/7, Firefox 7/7, Safari 3/7.
-                std.mem.sort(ClientInfo, clients.items, {}, struct {
+                sorting.stable(ClientInfo, clients.items, {}, struct {
                     fn lessThan(_: void, a: ClientInfo, b: ClientInfo) bool {
                         const a_window = a.window != null;
                         const b_window = b.window != null;

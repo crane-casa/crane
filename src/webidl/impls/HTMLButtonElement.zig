@@ -104,17 +104,6 @@ fn attributeChangeSteps(element: *runtime.Instance, local_name: []const u8, _: ?
     if (element.getState(State).own._internal) |internal| internal.command_target = null;
 }
 
-/// Initialize instance (creates the instance)
-/// Chains to parent class: HTMLElement -> Element -> Node -> EventTarget
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    return interfaces.HTMLElement.initWithState(allocator, StateType, vtable, ctx);
-}
-
 /// Deinitialize instance
 pub fn deinit(instance: *runtime.Instance) void {
     const state = instance.getState(State);

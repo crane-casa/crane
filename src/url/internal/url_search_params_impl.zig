@@ -9,6 +9,7 @@
 //! This is the INTERNAL implementation (not the WebIDL-generated WebIDL interface).
 
 const std = @import("std");
+const sorting = @import("sorting");
 const infra = @import("infra");
 const Tuple = @import("form_parser").Tuple;
 const form_parser = @import("form_parser");
@@ -289,7 +290,7 @@ pub const URLSearchParamsImpl = struct {
             }
         };
 
-        std.mem.sort(Tuple, self.list.items(), {}, Context.lessThan);
+        sorting.stable(Tuple, self.list.items(), {}, Context.lessThan);
 
         // Step 2: Update
         try self.update();

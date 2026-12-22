@@ -9,6 +9,7 @@
 //! - Commit or abort the transaction
 
 const std = @import("std");
+const sorting = @import("sorting");
 const invariant = @import("invariant");
 const dom = @import("dom");
 const engine = @import("engine");
@@ -150,7 +151,7 @@ pub fn get_objectStoreNames(instance: *runtime.Instance) anyerror!*runtime.Insta
     }
     const names = try internal.allocator.dupe([]const u8, txn.scope);
     defer internal.allocator.free(names);
-    std.mem.sort([]const u8, names, {}, struct {
+    sorting.stable([]const u8, names, {}, struct {
         fn lessThan(_: void, a: []const u8, b: []const u8) bool {
             return storage.indexeddb.key.compareStrings(a, b) < 0;
         }

@@ -833,21 +833,16 @@ test "the cache's rule for a weak handle is V8's own answer, template by templat
     try testing.expect(!v8.interface_bindings.wrapperIsBornChanged("Headers"));
 }
 
-/// True since lane wrap1's batch 3: the test below holds the fixed value (until then a dead wrapper left its
-/// 24 B cppgc object until the next full collection: 20 to 28 B per dead Event, measured by this test).
-const dead_wrappers_freed_ahead_of_the_collector = true;
-
-test "a dead non-node wrapper's anchor is freed at the agent's safe point after the young collection that took it, whichever handle held it" {
+test "dead non-node wrappers leave no more anchors than there were wrappers at once, whichever handle held them" {
     // The perf suite's dom.event-ctor and dom.event-ctor-dict each make and drop 650,000 Events
     // (tests/perf/workloads/attributes.html). A scavenge takes each dead wrapper and its finalizer frees the
     // Event, but until lane wrap1's batch 3 the wrapper's cppgc object - V8's slot wrapper before the link, the
-    // PlatformAnchor after it, 24 B either way - and its 8 B CppHeapPointerTable entry waited for a FULL
-    // collection, which V8 does not schedule for them: 20.8 MB at the row's mark when none lands in the page
-    // (lane wrap1 b2 step 0, gc_bench: 8.77 MB of C++ heap after 650,000 dropped Events and one full
-    // collection). Now the anchor is freed at the agent's safe point after the scavenge and V8 is told of the
-    // table entry, as wr1 does for a node's - for a wrapper held by a traced reference (a URLSearchParams:
-    // v8_wrapper.cpp resetPlatformRoot) and for one held by a weak handle (an Event: dropDeadWrapperAnchor, from
-    // its Global's first pass) alike (freeDroppedAnchors, reportDroppedTableEntries).
+    // PlatformAnchor after it - and its 8 B CppHeapPointerTable entry waited for a FULL collection, which V8 does
+    // not schedule for them: 20.8 MB at the row's mark when none lands in the page (lane wrap1 b2 step 0,
+    // gc_bench: 8.77 MB of C++ heap after 650,000 dropped Events and one full collection). Since GitHub #650 the
+    // next such wrap takes the anchor (v8_wrapper.cpp SpareAnchors) and V8 is told of the table entry, as for a
+    // node's wrapper - for one held by a traced reference (a URLSearchParams: resetPlatformRoot) and for one held
+    // by a weak handle (an Event: platformAnchorFirstPass) alike.
     const page = try Page.open();
     defer page.close();
     const n = 5000;
@@ -862,9 +857,15 @@ test "a dead non-node wrapper's anchor is freed at the agent's safe point after 
             const live_before = page.cppLiveBytes();
             const full_before = page.fullCollections();
 
-            var source: [120]u8 = undefined;
-            try page.run(try std.fmt.bufPrint(&source, "for (let i = 0; i < {d}; i++) {s}; 0", .{ n, make }));
+            var buffer: [120]u8 = undefined;
+            const source = try std.fmt.bufPrint(&buffer, "for (let i = 0; i < {d}; i++) {s}; 0", .{ n, make });
+            try page.run(source);
             try page.minorGC(4);
+            const live_once = page.cppLiveBytes();
+            for (0..3) |_| {
+                try page.run(source);
+                try page.minorGC(4);
+            }
 
             // A full collection V8 chose to run meanwhile took what this reads: read again.
             if (page.fullCollections() != full_before) continue;
@@ -872,13 +873,9 @@ test "a dead non-node wrapper's anchor is freed at the agent's safe point after 
             // V8 keeps for them.
             try testing.expect(try page.counter("wrapper_cache_entries") <= entries_before + 8);
             const live_after = page.cppLiveBytes();
-            const per = @as(f64, @floatFromInt(live_after -| live_before)) / @as(f64, n);
-            std.debug.print("a dead wrapper ({s}) leaves {d:.1} B of CppHeap until the next full collection ({d} -> {d})\n", .{ make, per, live_before, live_after });
-            if (dead_wrappers_freed_ahead_of_the_collector) {
-                try testing.expect(per < 2.0);
-            } else {
-                try testing.expect(per > 20.0 and per < 28.0);
-            }
+            const per = @as(f64, @floatFromInt(live_after -| live_once)) / @as(f64, 3 * n);
+            std.debug.print("a dead wrapper ({s}) leaves {d:.1} B of CppHeap until the next full collection, {d} of them before it ({d} -> {d} -> {d})\n", .{ make, per, n, live_before, live_once, live_after });
+            try testing.expect(per < 2.0);
 
             // The full collection takes them.
             page.fullGC();
@@ -1017,9 +1014,8 @@ test "an anchor a scan of the stack keeps past its wrapper's death names no reco
         try testing.expect(in_frame != 0);
         if (kind == .weak_handle_young) {
             // The wrapper dies in a YOUNG collection first, which does not collect the C++ heap: its Global's
-            // first pass severs the anchor there and lists it for its free at the agent's drain - which does
-            // not run here (no pump), so the anchor is still an object when the full collection below scans
-            // the stack and traces it.
+            // first pass severs the anchor there and keeps it for the next such wrap - none comes here - so the
+            // anchor is still an object when the full collection below scans the stack and traces it.
             const full_before = page.fullCollections();
             ffi.v8_test_Isolate_MinorGC(page.isolate(), 4);
             if (page.fullCollections() != full_before) {
@@ -1029,8 +1025,7 @@ test "an anchor a scan of the stack keeps past its wrapper's death names no reco
             try testing.expect(cache.get(instance) == null);
             try testing.expectEqual(pending_before + 1, cache.pendingFinalizerCount());
             try testing.expectEqual(@as(c_int, 0), ffi.v8_test_PlatformAnchorWatch_Names(watch));
-            // The record is freed (its finalizer, run by its cache; the agent's drain, which would free the
-            // anchor ahead of the collector, has not run): the anchor outlives it.
+            // The record is freed (its finalizer, run by its cache): the anchor outlives it.
             cache.finalizePendingForTest();
             try testing.expectEqual(pending_before, cache.pendingFinalizerCount());
         }

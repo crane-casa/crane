@@ -55,6 +55,7 @@
 //! serialization's engine-free attachments sidecar when it has one.
 
 const std = @import("std");
+const sorting = @import("sorting");
 const Allocator = std.mem.Allocator;
 
 /// A policy container, as a document state's history policy container keeps
@@ -1874,7 +1875,7 @@ pub const JointHistory = struct {
             const entry = &self.entries.items[index];
             if (!entry.pending) try raw.append(allocator, entry);
         }
-        std.mem.sort(*Entry, raw.items, {}, struct {
+        sorting.stable(*Entry, raw.items, {}, struct {
             fn lessThan(_: void, a: *Entry, b: *Entry) bool {
                 return a.step < b.step;
             }
@@ -2339,7 +2340,7 @@ pub const JointHistory = struct {
         for (self.entries.items) |entry| {
             if (!entry.pending) out.appendAssumeCapacity(entry.step);
         }
-        std.mem.sort(u32, out.items, {}, std.sort.asc(u32));
+        sorting.stable(u32, out.items, {}, std.sort.asc(u32));
         // Unique, in place.
         var kept: usize = 0;
         for (out.items) |step| {
@@ -2598,7 +2599,7 @@ pub const JointHistory = struct {
         }
         // Mostly in order already: each push is listed after the entries
         // before it.
-        if (!std.sort.isSorted(u32, steps.items, {}, std.sort.asc(u32))) std.mem.sort(u32, steps.items, {}, std.sort.asc(u32));
+        if (!std.sort.isSorted(u32, steps.items, {}, std.sort.asc(u32))) sorting.stable(u32, steps.items, {}, std.sort.asc(u32));
         {
             var kept: usize = 0;
             for (steps.items) |s| {
@@ -2634,13 +2635,13 @@ pub const JointHistory = struct {
                     if (projected[i] != null) order_list.appendAssumeCapacity(i);
                 }
                 const group = order_list.items[start..];
-                if (!std.sort.isSorted(u32, group, sort_context, Sort.lessThan)) std.mem.sort(u32, group, sort_context, Sort.lessThan);
+                if (!std.sort.isSorted(u32, group, sort_context, Sort.lessThan)) sorting.stable(u32, group, sort_context, Sort.lessThan);
             }
         } else {
             for (projected, 0..) |at, i| {
                 if (at != null) order_list.appendAssumeCapacity(@intCast(i));
             }
-            std.mem.sort(u32, order_list.items, sort_context, Sort.lessThan);
+            sorting.stable(u32, order_list.items, sort_context, Sort.lessThan);
         }
         const order = order_list.items;
 

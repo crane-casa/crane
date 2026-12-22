@@ -21,6 +21,7 @@
 //! Spec: https://drafts.csswg.org/css-variables-1/#defining-variables
 //! Spec: https://drafts.csswg.org/css-variables-1/#serializing-custom-props
 const std = @import("std");
+const sorting = @import("sorting");
 const builtin = @import("builtin");
 const invariant = @import("invariant");
 const Allocator = std.mem.Allocator;
@@ -347,7 +348,7 @@ pub const CustomProperties = struct {
                 std.mem.swap(u32, &ctx.index[ctx.n + a], &ctx.index[ctx.n + b]);
             }
         };
-        std.sort.pdqContext(0, n, Pairs{ .index = index, .n = n });
+        sorting.unstableContext(0, n, Pairs{ .index = index, .n = n });
         return index;
     }
 

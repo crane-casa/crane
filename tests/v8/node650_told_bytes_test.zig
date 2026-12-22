@@ -135,9 +135,9 @@ test "node650: V8 is told an object's engine word, each traced callback its stat
     try testing.expect(event.told >= event.parts_before + engine_word + table_entry + handle_node);
     try testing.expect(event.told < event.parts_before + engine_word + table_entry + handle_node + 2 * hold_cell);
 
-    // The figure stays within what a record's byte can hold (Cell.Stamp.held:
-    // up to 2,040 bytes) and a multiple of its unit.
-    try testing.expect(observer.told <= 2040);
+    // The figure stays within what a record's byte keeps exactly (Cell.Stamp.
+    // held: up to 1,016 bytes) and a multiple of its unit.
+    try testing.expect(observer.told <= 1016);
     try testing.expectEqual(@as(usize, 0), observer.told % v8_mod.wrapper_cache_mod.held_unit);
 }
 

@@ -331,6 +331,9 @@ pub fn runTaskInRealm(_: Context, _: engine.RealmSteps, _: ?*anyopaque) Error!vo
     return error.NotSupported;
 }
 pub fn performMicrotaskCheckpoint(_: *Agent) Error!void {}
+pub fn performingMicrotaskCheckpoint(_: *Agent) bool {
+    return false;
+}
 pub fn queueMicrotask(_: *Agent, _: engine.RealmSteps, _: ?*anyopaque) Error!void {
     return error.NotSupported;
 }
@@ -700,6 +703,9 @@ pub fn reactToPromise(_: Context, _: JSValue, _: *const engine.PromiseReactionSt
 pub fn queueRealmMicrotask(_: Context, _: *const engine.PromiseReactionSteps, _: ?*anyopaque) Error!void {
     return error.NotSupported;
 }
+pub fn queueFunctionMicrotask(_: Context, comptime _: engine.FunctionMicrotask, _: engine.BorrowedCallbackFunction) Error!bool {
+    return false;
+}
 pub fn markPromiseAsHandled(_: Context, _: JSValue) void {}
 pub fn promiseIsHandled(_: Context, _: JSValue) bool {
     return false;
@@ -777,6 +783,8 @@ pub fn abortWebAssemblyResponse(_: *engine.WebAssemblyResponseCompilation, _: ?J
 pub fn hasWrapper(_: *Instance) bool {
     return false;
 }
+/// No collector to tell (engine.instanceStorageChanged).
+pub fn instanceStorageChanged(_: *Instance) void {}
 /// Nothing to record, so nothing can fail (engine.keepPlatformObjectAliveChecked).
 pub fn keepPlatformObjectAliveChecked(_: *Instance) Error!void {}
 pub fn releasePlatformObject(_: *Instance) void {}

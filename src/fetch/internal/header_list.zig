@@ -7,6 +7,7 @@
 //! Spec: https://fetch.spec.whatwg.org/#concept-header-list
 
 const std = @import("std");
+const sorting = @import("sorting");
 const Allocator = std.mem.Allocator;
 const parsing = @import("parsing.zig");
 
@@ -355,7 +356,7 @@ pub const HeaderList = struct {
         }
 
         // Sort names
-        std.mem.sort([]const u8, lowercase_names.items, {}, struct {
+        sorting.stable([]const u8, lowercase_names.items, {}, struct {
             fn lessThan(_: void, a: []const u8, b: []const u8) bool {
                 return std.mem.order(u8, a, b) == .lt;
             }

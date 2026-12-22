@@ -113,7 +113,7 @@ pub fn initializeEngine(options: engine.EngineOptions) Error!void {
     // data race between Browsers (ThreadSanitizer, lane tsanfix1;
     // docs/testing/test-variant-findings-2026-11-02.tsv F1); AGENTS.md
     // "Global state" rule 2: installed once, at process start.
-    ffi.v8_SetProtocolPromiseRejectDispatcher(onPromiseReject);
+    ffi.v8_SetProtocolPromiseDispatch(&promise_dispatch);
     ffi.v8_SetProtocolModuleDispatchers(protocol_modules.onDynamicImport, protocol_modules.onImportMetaUrl, protocol_modules.onImportMetaResolve);
     // HostCreateShadowRealmContextCallback's, the same way.
     shadow_realm.installDispatcher();
@@ -266,6 +266,12 @@ pub const ReadPathCounts = struct {
     /// wrapper its node has, with no hold of the call's (engine.
     /// CallbackInterface.this_rooted).
     callback_receivers_lent: DebugCount = debug_zero,
+    /// Lane evt657 round 5: the functions queueMicrotask() queued in the
+    /// record of the microtask itself (enqueueFunctionMicrotask).
+    function_microtasks: DebugCount = debug_zero,
+    /// Lane evt657 round 5: the native microtasks queued for a host's steps
+    /// that carry nothing to drop (engine.queueMicrotask, queueAgentMicrotask).
+    native_microtasks: DebugCount = debug_zero,
 
     /// Round 3's and 4's counters are nothing outside Debug ([ruling evt657-11]):
     /// every count of them is under a comptime `builtin.mode == .debug`.
@@ -1248,6 +1254,7 @@ pub fn createAgentWithYoungGeneration(options: engine.AgentOptions, young_genera
         // The dispatcher is the process's (initializeEngine).
         ffi.v8_Isolate_SetProtocolPromiseRejectCallback(isolate);
     }
+    if (options.hooks.reportPromiseJobException != null) ffi.v8_Isolate_AddProtocolPromiseJobExceptionListener(isolate);
     // Every agent's, hook or none: a checkpoint that termination ended
     // marks the host microtasks it discarded (`onMicrotasksCompleted`).
     ffi.v8_Isolate_AddMicrotasksCompletedCallback(isolate, onMicrotasksCompleted, &record.default_queue);
@@ -1527,6 +1534,10 @@ pub fn endAgent(agent: *Agent) void {
         queued.unlink();
         // A realm microtask still armed: its realm ends before its agent,
         // so none should be; one that is ends here, once.
+        if (queued.call != null) {
+            queued.node.unlink();
+            dropFunction(queued);
+        }
         if (queued.realm_steps) |host| {
             queued.node.unlink();
             if (host.dropped) |dropped| dropped(queued.data);
@@ -1709,6 +1720,10 @@ pub inline fn releasePromiseHandle(handle: *@import("engine.zig").V8PromiseHandl
 /// its realm, the host's PromiseReactionSteps and a node on the realm's
 /// finalizer list, whose drain at the realm's end runs `dropped` - exactly
 /// one of `fulfilled` and `dropped` runs (`enqueueRealmMicrotask`).
+///
+/// A FUNCTION microtask (engine.queueFunctionMicrotask; GitHub #657, #665) is
+/// a realm microtask with no host steps: it carries the function, and `call`
+/// calls it (`enqueueFunctionMicrotask`).
 const QueuedMicrotask = struct {
     allocator: std.mem.Allocator,
     steps: engine.RealmSteps,
@@ -1721,6 +1736,12 @@ const QueuedMicrotask = struct {
     realm_steps: ?*const engine.PromiseReactionSteps = null,
     /// The realm a realm microtask runs in.
     realm: ?Context = null,
+    /// A function microtask's function; empty for the other kinds, and once
+    /// it was taken out to be called or let go.
+    function: ffi.GlobalSlot = .{},
+    /// What runs a function microtask (`FunctionRun`), the record in hand;
+    /// null for the other kinds and once it ended.
+    call: ?*const fn (queued: *QueuedMicrotask) void = null,
     /// A realm microtask's place on its realm's finalizer list.
     node: realm_finalizers.Node = .{ .drop = droppedByRealm },
     /// The queue it was queued in, for a realm microtask (whose drop must
@@ -1729,6 +1750,11 @@ const QueuedMicrotask = struct {
     /// A terminated checkpoint deleted V8's job of it (`onMicrotasksCompleted`):
     /// V8 no longer holds the record. Cleared when it is queued again.
     discarded: bool = false,
+
+    /// A realm's - host steps' or a function's - and not the agent's own.
+    fn isRealms(self: *const QueuedMicrotask) bool {
+        return self.realm_steps != null or self.call != null;
+    }
 
     fn unlink(self: *QueuedMicrotask) void {
         const prev = self.prev_link orelse return;
@@ -2000,6 +2026,7 @@ pub fn inMicrotaskCheckpoint(isolate: *ffi.Isolate) bool {
 fn runQueuedMicrotask(raw: ?*anyopaque) callconv(.c) void {
     const queued: *QueuedMicrotask = @ptrCast(@alignCast(raw orelse return));
     queued.unlink();
+    if (queued.call) |call| return call(queued);
     const steps = queued.steps;
     const data = queued.data;
     const realm_steps = queued.realm_steps;
@@ -2016,7 +2043,11 @@ fn runQueuedMicrotask(raw: ?*anyopaque) callconv(.c) void {
 /// The record back to its agent's small freelist, or freed. Nothing of it is
 /// read after.
 fn releaseQueued(queued: *QueuedMicrotask) void {
+    // A function was taken out to be called, or let go (`dropFunction`): a
+    // record that goes with one would keep it for good.
+    invariant.assert(queued.function.isEmpty(), @src());
     queued.data = null;
+    queued.call = null;
     queued.realm_steps = null;
     queued.realm = null;
     queued.queue = null;
@@ -2085,6 +2116,12 @@ const RealmRun = struct {
 /// terminated checkpoint discarded is V8's no more, and goes now.
 fn droppedByRealm(node: *realm_finalizers.Node) void {
     const queued: *QueuedMicrotask = @fieldParentPtr("node", node);
+    if (queued.call != null) {
+        dropFunction(queued);
+        queued.realm = null;
+        if (queued.discarded) forgetDiscarded(queued);
+        return;
+    }
     const host = queued.realm_steps orelse return;
     const data = queued.data;
     queued.realm_steps = null;
@@ -2112,6 +2149,7 @@ fn dropRealmRecord(queued: *QueuedMicrotask) void {
     const host = queued.realm_steps;
     const data = queued.data;
     queued.node.unlink();
+    dropFunction(queued);
     releaseQueued(queued);
     if (host) |h| if (h.dropped) |dropped| dropped(data);
 }
@@ -2152,6 +2190,98 @@ pub fn enqueueRealmMicrotask(realm: Context, steps: *const engine.PromiseReactio
     };
     linkPending(state, queued);
     state.enqueue(entered.isolate, queued);
+}
+
+/// engine.queueFunctionMicrotask: `callback`, a script function of `realm`,
+/// in the record of one V8 CallbackTask - `enqueueRealmMicrotask`'s, in the
+/// same queue and with the same ends - with nothing else made for it: no host
+/// record, no box for its handle, no incumbent. HTML queueMicrotask() keeps
+/// the incumbent settings object (WebIDL 3.2.19 step 2), but a script
+/// function is the topmost script on the stack for as long as it runs, so no
+/// one asks for the one kept beside it (protocol_callbacks.invokeDirectIn).
+///
+/// Not V8's own queue of functions (MicrotaskQueue::EnqueueMicrotask(Function),
+/// a CallableTask, which Blink's EventLoop does not use either): V8 makes the
+/// message of what such a function throws after its frames are gone
+/// (Runtime_ReportMessageFromMicrotask), so a thrown string or number would
+/// be reported with no place, and a muted script's in full ([ruling
+/// evt657-31]).
+///
+/// False - nothing was done - for what it does not cover: a function that is
+/// not a script's or not `realm`'s (V8's to say, in the one call), a realm of
+/// a Browser with isolated worlds (invokeDirect's reason), one with no
+/// finalizer list or whose end began, another thread's agent.
+pub fn enqueueFunctionMicrotask(realm: Context, comptime host: engine.FunctionMicrotask, callback: engine.BorrowedCallbackFunction) Error!bool {
+    const function = support.handleOf(callback.function) orelse return false;
+    const isolate: *ffi.Isolate = @ptrCast(@alignCast(realm.agent orelse return false));
+    const record = fastRecordOf(isolate) orelse return false;
+    const context: *ffi.Context = @ptrCast(@alignCast(realm.engine_ctx orelse return false));
+    const list = realm_finalizers.listOf(realm) orelse return false;
+    if (list.ended or @import("protocol_worlds.zig").realmMayHaveWorlds(realm)) return false;
+    const state = queueOfRealm(record, realm);
+    const queued = try acquireQueued(record, disarmedSteps, null);
+    if (!ffi.v8_MicrotaskQueue_EnqueueFunction(isolate, state.queue, function, context, &queued.function, &runQueuedMicrotask, queued)) {
+        releaseQueued(queued);
+        return false;
+    }
+    queued.call = FunctionRun(host).run;
+    queued.realm = realm;
+    queued.queue = state;
+    // The list has not ended (above), and queueing ran nothing.
+    list.add(&queued.node) catch |err| invariant.unexpected(err, @src());
+    linkPending(state, queued);
+    if (comptime builtin.mode == .debug) record.read_path_counts.function_microtasks += 1;
+    return true;
+}
+
+/// Let go of a function microtask's function: it never runs. The record runs
+/// nothing if V8 still holds it.
+fn dropFunction(queued: *QueuedMicrotask) void {
+    queued.function.reset();
+    queued.call = null;
+}
+
+/// A function microtask's run, for the host's `host`: "invoke callback with «
+/// » and "report"" in the realm it was queued in, which is its own. The
+/// JavaScript execution context stack counts as not empty meanwhile, as for a
+/// realm microtask (`runRealmMicrotask`); the realm is entered by the call,
+/// not here. A realm that can run no script any more refuses the callback, as
+/// everywhere (protocol_callbacks refusalOf): nothing is run or reported.
+fn FunctionRun(comptime host: engine.FunctionMicrotask) type {
+    return struct {
+        fn run(queued: *QueuedMicrotask) void {
+            const realm = queued.realm.?;
+            const owner = queued.owner;
+            // Off its realm's list and back to the agent before the function
+            // runs: it may end the realm, and queue others.
+            queued.node.unlink();
+            // Moved out: a strong Global is the one word.
+            var function = queued.function;
+            defer function.reset();
+            queued.function = .{};
+            releaseQueued(queued);
+            if (owner) |r| r.prepared_scripts += 1;
+            defer if (owner) |r| {
+                r.prepared_scripts -|= 1;
+            };
+            const callback: engine.CallbackInterface = .{
+                .object = .{ .value = .{ .handle = .{ .ptr = function.asValue() } } },
+                .context = null,
+                .realm = realm,
+                .script_function = true,
+            };
+            // An error is a realm that refused it or the host's abort: no
+            // completion, nothing to report.
+            const returned = engine.callUserObjectOperationAs(void, .{ .identifier = host.identifier }, realm, &callback, "", .undefined, .{}, .{
+                .report = .{ .report = host.report, .host = realm },
+            }, realm.allocator) catch return;
+            switch (returned) {
+                .normal => |held| held.release(realm.allocator),
+                // Never: the behaviour is "report".
+                .throw => |thrown| thrown.release(),
+            }
+        }
+    };
 }
 
 /// A record for `steps(data)` from the agent's freelist, or made.
@@ -2219,6 +2349,9 @@ fn queueOfRealm(record: *AgentRecord, realm: Context) *MicrotaskQueueState {
 }
 
 fn enqueueMicrotaskIn(isolate: *ffi.Isolate, record: ?*AgentRecord, state: ?*MicrotaskQueueState, steps: engine.RealmSteps, data: ?*anyopaque) Error!void {
+    if (comptime builtin.mode == .debug) if (record) |r| {
+        r.read_path_counts.native_microtasks += 1;
+    };
     const queued: *QueuedMicrotask = if (record) |r| try acquireQueued(r, steps, data) else blk: {
         const alloc = allocatorOf(isolate);
         const made = alloc.create(QueuedMicrotask) catch return error.OutOfMemory;
@@ -2527,6 +2660,25 @@ fn onPromiseReject(isolate: *ffi.Isolate, event: c_int, promise: *ffi.Value, rea
     tracker(record.host, realm, support.owned(promise), operation, handed_reason);
 }
 
+/// The process's dispatchers for what V8 says of promises, for every agent.
+const promise_dispatch: ffi.ProtocolPromiseDispatch = .{
+    .rejection = onPromiseReject,
+    .job_exception = onPromiseJobException,
+};
+
+/// HTML HostEnqueuePromiseJob step 2.4, for the host of the agent whose
+/// isolate this is: a promise job ended with the exception `info` tells of
+/// (v8_wrapper.cpp ProtocolMessageListener), V8 having made the job's realm
+/// current. An agent that has ended hears nothing.
+fn onPromiseJobException(isolate: *ffi.Isolate, info: *ffi.V8ErrorInfo) callconv(.c) void {
+    defer ffi.v8_FreeErrorInfo(info);
+    const record = callbackRecordOf(isolate) orelse return;
+    const report = record.hooks.reportPromiseJobException orelse return;
+    const realm: Context = current_realm.currentRealm() orelse return;
+    const extracted = @import("protocol_scripts.zig").protocolErrorInfo(info, realm);
+    report(record.host, realm, &extracted);
+}
+
 // ---- lane: cspenforce ----
 
 /// A realm of `isolate`'s agent, just made as `context`: when the agent's
@@ -2648,7 +2800,12 @@ fn onMicrotasksCompleted(isolate: *ffi.Isolate, data: ?*anyopaque) callconv(.c) 
         // V8 holds none of them any more: a realm microtask's end then frees
         // its record (`droppedByRealm`).
         var it = queue.pending_microtasks;
-        while (it) |queued| : (it = queued.next) queued.discarded = true;
+        while (it) |queued| : (it = queued.next) {
+            queued.discarded = true;
+            // A function never runs now: it goes at once, its record with
+            // the realm's others.
+            queued.function.reset();
+        }
     }
     const record = queue.record orelse return;
     // Inside the event loop's checkpoint of every queue: once, after the
@@ -2893,7 +3050,7 @@ fn requeueDiscardedMicrotasks(isolate: *ffi.Isolate, queue: *MicrotaskQueueState
     var it: ?*QueuedMicrotask = first;
     while (it) |queued| {
         it = queued.next;
-        if (queued.realm_steps != null) {
+        if (queued.isRealms()) {
             queued.unlink();
             queued.next = realm_records;
             realm_records = queued;
