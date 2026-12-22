@@ -518,30 +518,30 @@ fn windowReporter(realm: runtime.Context) engine.Reporter {
 
 /// HTML timer initialization steps 8.4: "invoke handler given arguments and
 /// "report", and with callback this value set to thisArg" - the WindowProxy.
-/// The handler is TimerHandler's Function arm; the arguments are its `any...`
-/// and what it returns, an `any`, is not looked at.
+/// The handler is TimerHandler's Function arm, so its generated invoker
+/// converts the arguments as its `any...`; what it returns, an `any`, is not
+/// looked at.
 ///
-/// Called as an operation-less callback interface value is, with the timer's
-/// realm for a hint (engine.CallbackInterface.realm): most handlers are
-/// functions of the window that set them, which the engine then calls in one
-/// call (lane evt657, GitHub #665). WebIDL's two algorithms are the same for
-/// a callable ("invoke a callback function" 3.12, "call a user object's
-/// operation" 3.11: step 10 is for an object that is not). A bound function's,
-/// a proxy's or another realm's function's realm is the engine's to find.
+/// The timer's realm goes with it as a hint: most handlers are functions of
+/// the window that set them, which the engine then calls in one call (GitHub
+/// #665). A bound function's, a proxy's or another window's function's realm
+/// is the engine's to find.
 ///
 /// Long Animation Frames names the script "TimerHandler:setTimeout" (or
 /// ":setInterval") through "record timing info for timer handler", which the
 /// timer's task ran before this (script_timing.
-/// recordTimingInfoForTimerHandler): the invocation's own "record timing info
-/// for user callback" is then a nested entry point that records nothing, and
-/// is left out where the first opened one in this realm (`timing_recorded`).
+/// recordTimingInfoForTimerHandler): the Function invoke's own "record timing
+/// info for user callback" is then a nested entry point that records nothing,
+/// and is left out where the first opened one in this realm
+/// (`timing_recorded`).
 pub fn invokeTimerHandler(realm: runtime.Context, callback: runtime.JSValue, arguments: []const runtime.JSValue, timing_recorded: bool) void {
-    // BORROWED: the timer keeps the function. No callback context was
-    // recorded when it was converted.
-    const handler: engine.CallbackInterface = .{ .object = .{ .value = callback }, .context = null, .realm = realm, .timing_recorded = timing_recorded };
-    // Where an exception is reported: `invokeReportingAs`.
-    var lazy: CallbackRealmReport = .{ .realm = realm, .callback = callback };
-    finishReported(realm, engine.callUserObjectOperationAs(void, .{ .identifier = "Function" }, realm, &handler, "", .global_this, arguments, lazy.behavior(), realm.allocator));
+    invokeReportingAs(callbacks.call.Function, realm, .{
+        .function = .{ .value = callback },
+        .context = null,
+        .realm = realm,
+        .timing_recorded = timing_recorded,
+        .return_unread = true,
+    }, .global_this, .{ .arguments = arguments });
 }
 
 /// HTML "run the animation frame callbacks" step 3.3: "Invoke callback with «
@@ -552,17 +552,16 @@ pub fn invokeTimerHandler(realm: runtime.Context, callback: runtime.JSValue, arg
 /// Gecko's nsRefreshDriver calls mCallback->Call(timeStamp)). This binding
 /// used to pass the WindowProxy, which a strict callback could see.
 pub fn invokeFrameRequestCallback(realm: runtime.Context, callback: runtime.JSValue, now: f64) void {
-    invokeReportingAs(callbacks.call.FrameRequestCallback, realm, callback, .undefined, .{ .time = now });
+    invokeReportingAs(callbacks.call.FrameRequestCallback, realm, .{ .function = .{ .value = callback }, .context = null }, .undefined, .{ .time = now });
 }
 
 /// Invoke a timer or animation frame callback through its generated invoker
 /// (`Callback`, a callbacks.call module), reporting what it throws: an
 /// exception is REPORTED for the global - an ErrorEvent at the Window,
-/// `window.onerror` - not printed and dropped.
-fn invokeReportingAs(comptime Callback: type, realm: runtime.Context, callback: runtime.JSValue, this_arg: engine.CallbackThis, args: Callback.Args) void {
-    // BORROWED: the timer or frame entry keeps the function. No callback
-    // context was recorded when it was converted.
-    const function = engine.CallbackFunction{ .function = .{ .value = callback }, .context = null };
+/// `window.onerror` - not printed and dropped. `function` is BORROWED: the
+/// timer or frame entry keeps it. No callback context was recorded when it
+/// was converted.
+fn invokeReportingAs(comptime Callback: type, realm: runtime.Context, function: engine.CallbackFunction, this_arg: engine.CallbackThis, args: Callback.Args) void {
     // WebIDL "invoke" step 5 and step 14.6.2: the exception is reported "for
     // realm's global object", where realm is F's ASSOCIATED realm - the
     // function's own, not the window whose setTimeout scheduled it
@@ -572,14 +571,8 @@ fn invokeReportingAs(comptime Callback: type, realm: runtime.Context, callback: 
     // up only when there is something to report: the engine calls the
     // reporter synchronously, inside the invocation, so the borrowed callback
     // is still alive then.
-    var lazy: CallbackRealmReport = .{ .realm = realm, .callback = callback };
-    finishReported(realm, Callback.invoke(realm, &function, this_arg, args, lazy.behavior(), realm.allocator));
-}
-
-/// The end of a timer or animation frame callback's invocation, whose
-/// exception is reported already: what it returned goes unread.
-fn finishReported(realm: runtime.Context, invoked: anytype) void {
-    const returned = invoked catch |err| {
+    var lazy: CallbackRealmReport = .{ .realm = realm, .callback = function.function.value };
+    const returned = Callback.invoke(realm, &function, this_arg, args, .{ .report = .{ .report = CallbackRealmReport.report, .host = &lazy } }, realm.allocator) catch |err| {
         log.debug("a timer or animation frame callback was not invoked: {}", .{err});
         return;
     };
@@ -596,10 +589,6 @@ const CallbackRealmReport = struct {
     realm: runtime.Context,
     /// BORROWED for the invocation's duration.
     callback: runtime.JSValue,
-
-    fn behavior(self: *CallbackRealmReport) engine.ExceptionBehavior {
-        return .{ .report = .{ .report = report, .host = self } };
-    }
 
     fn report(host: ?*anyopaque, info: *const engine.ErrorInfo) void {
         const self: *CallbackRealmReport = @ptrCast(@alignCast(host orelse return));

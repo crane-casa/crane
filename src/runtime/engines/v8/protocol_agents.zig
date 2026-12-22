@@ -113,9 +113,7 @@ pub fn initializeEngine(options: engine.EngineOptions) Error!void {
     // data race between Browsers (ThreadSanitizer, lane tsanfix1;
     // docs/testing/test-variant-findings-2026-11-02.tsv F1); AGENTS.md
     // "Global state" rule 2: installed once, at process start.
-    ffi.v8_SetProtocolPromiseRejectDispatcher(onPromiseReject);
-    // HostEnqueuePromiseJob step 2.4's, the same way.
-    ffi.v8_SetProtocolPromiseJobExceptionDispatcher(onPromiseJobException);
+    ffi.v8_SetProtocolPromiseDispatch(&promise_dispatch);
     ffi.v8_SetProtocolModuleDispatchers(protocol_modules.onDynamicImport, protocol_modules.onImportMetaUrl, protocol_modules.onImportMetaResolve);
     // HostCreateShadowRealmContextCallback's, the same way.
     shadow_realm.installDispatcher();
@@ -2648,6 +2646,12 @@ fn onPromiseReject(isolate: *ffi.Isolate, event: c_int, promise: *ffi.Value, rea
     };
     tracker(record.host, realm, support.owned(promise), operation, handed_reason);
 }
+
+/// The process's dispatchers for what V8 says of promises, for every agent.
+const promise_dispatch: ffi.ProtocolPromiseDispatch = .{
+    .rejection = onPromiseReject,
+    .job_exception = onPromiseJobException,
+};
 
 /// HTML HostEnqueuePromiseJob step 2.4, for the host of the agent whose
 /// isolate this is: a promise job ended with the exception `info` tells of

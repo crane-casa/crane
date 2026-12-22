@@ -4621,15 +4621,22 @@ pub extern fn v8_Script_RunRethrowingErrors(context: *Context, source: *String, 
 /// Whether V8's platform is initialized in this process.
 pub extern fn v8_Platform_IsInitialized() bool;
 
-/// The protocol's HostPromiseRejectionTracker dispatcher:
-/// `dispatch(isolate, event, promise, reason)`, `event` a PromiseRejectEvent,
-/// the promise and the reason (null when V8 gives none) Globals the
-/// dispatcher OWNS.
-pub const ProtocolPromiseRejectDispatch = *const fn (isolate: *Isolate, event: c_int, promise: *Value, reason: ?*Value) callconv(.c) void;
+/// The protocol's dispatchers for what V8 says of promises (v8_wrapper.cpp
+/// ProtocolPromiseDispatch).
+pub const ProtocolPromiseDispatch = extern struct {
+    /// HostPromiseRejectionTracker: `event` a PromiseRejectEvent, the promise
+    /// and the reason (null when V8 gives none) Globals the dispatcher OWNS.
+    rejection: *const fn (isolate: *Isolate, event: c_int, promise: *Value, reason: ?*Value) callconv(.c) void,
+    /// An exception a promise job itself ended with
+    /// (engine.HostHooks.reportPromiseJobException): the job's realm is
+    /// current, and `info` is the dispatcher's to free (v8_FreeErrorInfo).
+    job_exception: *const fn (isolate: *Isolate, info: *V8ErrorInfo) callconv(.c) void,
+};
 
-/// The process's HostPromiseRejectionTracker dispatcher: once, while the
-/// process starts (protocol_agents.initializeEngine), never per agent.
-pub extern fn v8_SetProtocolPromiseRejectDispatcher(dispatch: ?ProtocolPromiseRejectDispatch) void;
+/// The process's: once, while the process starts
+/// (protocol_agents.initializeEngine), never per agent. `dispatch` outlives
+/// the process's agents.
+pub extern fn v8_SetProtocolPromiseDispatch(dispatch: *const ProtocolPromiseDispatch) void;
 
 /// Install HostPromiseRejectionTracker on `isolate` alone, dispatched to the
 /// process's dispatcher.
@@ -4640,12 +4647,6 @@ pub extern fn v8_Isolate_SetNativeErrorInstancePredicate(isolate: *Isolate, pred
 
 /// Remove HostPromiseRejectionTracker from `isolate` alone.
 pub extern fn v8_Isolate_ClearProtocolPromiseRejectCallback(isolate: *Isolate) void;
-/// The protocol's dispatcher for an exception a promise job itself ended
-/// with (engine.HostHooks.reportPromiseJobException): the job's realm is
-/// current, and `info` is the dispatcher's to free (v8_FreeErrorInfo).
-pub const ProtocolPromiseJobExceptionDispatch = *const fn (isolate: *Isolate, info: *V8ErrorInfo) callconv(.c) void;
-/// The process's: once, while the process starts (engine.initializeEngine).
-pub extern fn v8_SetProtocolPromiseJobExceptionDispatcher(dispatch: ?ProtocolPromiseJobExceptionDispatch) void;
 /// Hand `isolate`'s promise jobs' own exceptions to the process's dispatcher,
 /// for the isolate's life; the isolate is entered.
 pub extern fn v8_Isolate_AddProtocolPromiseJobExceptionListener(isolate: *Isolate) void;

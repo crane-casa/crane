@@ -463,6 +463,20 @@ fn DirectArguments(comptime Args: type) type {
     return ArgumentsWith(@typeInfo(Args).@"struct".field_types.len);
 }
 
+/// A generated invoker's Args as `invokeDirect` takes them: the slice itself
+/// where a callback's only argument is its `any...` (a timer's handler).
+fn directTuple(args: anytype) DirectTuple(@TypeOf(args)) {
+    if (comptime DirectTuple(@TypeOf(args)) == @TypeOf(args)) return args;
+    return @field(args, @typeInfo(@TypeOf(args)).@"struct".field_names[0]);
+}
+
+fn DirectTuple(comptime Args: type) type {
+    const info = @typeInfo(Args);
+    if (info != .@"struct") return Args;
+    const types = info.@"struct".field_types;
+    return if (types.len == 1 and types[0] == []const JSValue) types[0] else Args;
+}
+
 /// v8_Callback_Call reads the arguments into as many locals.
 const max_direct_arguments = 8;
 
@@ -1324,7 +1338,17 @@ pub fn invokeCallbackFunctionAs(
 ) Error!engine.Returned(R) {
     // The callback by one call into V8, where it covers the call (lane evt657).
     if (support.handleOf(callback.function.value)) |handle| {
-        if (invokeDirect(R, return_options.identifier, realm, handle, callback.context, .{}, null, this_arg, args, behavior, deferred)) |answer| return answer;
+        const hint: DirectHint = .{ .realm = callback.realm, .timing_recorded = callback.timing_recorded };
+        const direct_args = directTuple(args);
+        if (comptime R != JSValue) {
+            if (invokeDirect(R, return_options.identifier, realm, handle, callback.context, hint, null, this_arg, direct_args, behavior, deferred)) |answer| return answer;
+        } else if (callback.return_unread) {
+            // An `any` nobody reads: as a callback that returns nothing.
+            if (invokeDirect(void, return_options.identifier, realm, handle, callback.context, hint, null, this_arg, direct_args, behavior, deferred)) |answer| return switch (try answer) {
+                .normal => .{ .normal = .{ .value = JSValue.jsUndefined, .js = .{ .value = JSValue.jsUndefined } } },
+                .throw => |thrown| .{ .throw = thrown },
+            };
+        }
     }
     const entered = try support.enter(realm);
     defer entered.leave();

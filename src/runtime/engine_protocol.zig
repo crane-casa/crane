@@ -280,6 +280,17 @@ pub const CallbackThis = runtime.CallbackThis;
 pub const CallbackFunction = struct {
     function: Owned,
     context: ?Context,
+    /// For one call (invokeCallbackFunctionAs), optional: the realm the
+    /// caller takes the function to be of - a timer's handler to be of its
+    /// timer's. A hint, as CallbackInterface.realm is: the engine confirms it
+    /// before anything runs, or finds the realm itself.
+    realm: ?Context = null,
+    /// For one call, with `realm`: CallbackInterface.timing_recorded.
+    timing_recorded: bool = false,
+    /// For one call of a callback whose return type is `any`: the caller does
+    /// not look at what the function returns, so the engine may keep nothing
+    /// of it and answer undefined.
+    return_unread: bool = false,
 
     pub fn release(self: CallbackFunction) void {
         self.function.release();

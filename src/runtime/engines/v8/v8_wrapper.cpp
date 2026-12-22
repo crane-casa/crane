@@ -21766,16 +21766,25 @@ bool v8_Platform_IsInitialized() {
     return g_platform.started.load(std::memory_order_acquire);
 }
 
-/// The engine protocol's HostPromiseRejectionTracker dispatcher: one Zig
-/// function for every agent (protocol_agents.onPromiseReject), which finds the
-/// agent's hooks by its isolate.
-typedef void (*ProtocolPromiseRejectDispatch)(Isolate*, int, Global<Value>*, Global<Value>*);
+/// The engine protocol's dispatchers for what V8 says of promises: one Zig
+/// table for every agent (protocol_agents.promise_dispatch), whose functions
+/// find the agent's hooks by its isolate.
+struct ProtocolPromiseDispatch {
+    /// HostPromiseRejectionTracker: `(isolate, event, promise, reason)`,
+    /// `event` a v8::PromiseRejectEvent, `promise` and `reason` (null when V8
+    /// gives none) Globals the dispatcher owns.
+    void (*rejection)(Isolate*, int, Global<Value>*, Global<Value>*);
+    /// HTML HostEnqueuePromiseJob step 2.4: a promise job itself ended with
+    /// the exception `info` tells of - the dispatcher's to free
+    /// (v8_FreeErrorInfo) - the job's realm current.
+    void (*job_exception)(Isolate*, V8ErrorInfo*);
+};
 
-// process-wide: the one Zig dispatcher every agent's isolate calls, finding its agent by isolate; set at process start (protocol_agents.initializeEngine), never per agent - every createAgent used to write it on its own thread, a data race between Browsers (ThreadSanitizer, docs/testing/test-variant-findings-2026-11-02.tsv F1). Atomic: a test may start the engine again on another thread, storing the same function.
-static std::atomic<ProtocolPromiseRejectDispatch> g_protocol_promise_reject{nullptr};
+// process-wide: the one Zig table every agent's isolate calls through, finding its agent by isolate; set at process start (protocol_agents.initializeEngine), never per agent - every createAgent used to write it on its own thread, a data race between Browsers (ThreadSanitizer, docs/testing/test-variant-findings-2026-11-02.tsv F1). Atomic: a test may start the engine again on another thread, storing the same table.
+static std::atomic<const ProtocolPromiseDispatch*> g_protocol_promise_dispatch{nullptr};
 
 static void ProtocolPromiseRejectCallback(PromiseRejectMessage message) {
-    auto dispatch = g_protocol_promise_reject.load(std::memory_order_acquire);
+    const ProtocolPromiseDispatch* dispatch = g_protocol_promise_dispatch.load(std::memory_order_acquire);
     if (!dispatch) return;
     // The callback runs on the isolate's own thread, synchronously.
     Isolate* isolate = Isolate::GetCurrent();
@@ -21783,7 +21792,7 @@ static void ProtocolPromiseRejectCallback(PromiseRejectMessage message) {
     Local<Promise> promise = message.GetPromise();
     // The rejection's value, for a reject; empty for a handler added later.
     Local<Value> reason = message.GetValue();
-    dispatch(
+    dispatch->rejection(
         isolate,
         static_cast<int>(message.GetEvent()),
         trackHandle(new Global<Value>(isolate, promise)),
@@ -21791,13 +21800,10 @@ static void ProtocolPromiseRejectCallback(PromiseRejectMessage message) {
     );
 }
 
-/// The process's HostPromiseRejectionTracker dispatcher: once, while the
-/// process starts (engine.initializeEngine), before any agent's thread runs.
-/// `dispatch(isolate, event, promise, reason)` - `event` a
-/// v8::PromiseRejectEvent, `promise` and `reason` (null when V8 gives none)
-/// Globals the dispatcher owns.
-void v8_SetProtocolPromiseRejectDispatcher(ProtocolPromiseRejectDispatch dispatch) {
-    g_protocol_promise_reject.store(dispatch, std::memory_order_release);
+/// The process's table, which outlives it: once, while the process starts
+/// (engine.initializeEngine), before any agent's thread runs.
+void v8_SetProtocolPromiseDispatch(const ProtocolPromiseDispatch* dispatch) {
+    g_protocol_promise_dispatch.store(dispatch, std::memory_order_release);
 }
 
 /// Install HostPromiseRejectionTracker on `isolate` alone, dispatched to the
@@ -21805,15 +21811,6 @@ void v8_SetProtocolPromiseRejectDispatcher(ProtocolPromiseRejectDispatch dispatc
 void v8_Isolate_SetProtocolPromiseRejectCallback(Isolate* isolate) {
     isolate->SetPromiseRejectCallback(ProtocolPromiseRejectCallback);
 }
-
-/// The engine protocol's dispatcher for an exception a promise job itself
-/// ended with (HostHooks.reportPromiseJobException): one Zig function for
-/// every agent (protocol_agents.onPromiseJobException), called with the job's
-/// realm current. `info` is the dispatcher's to free (v8_FreeErrorInfo).
-typedef void (*ProtocolPromiseJobExceptionDispatch)(Isolate*, V8ErrorInfo*);
-
-// process-wide: the one Zig dispatcher every agent's isolate calls, finding its agent by isolate; set at process start (protocol_agents.initializeEngine), never per agent, as g_protocol_promise_reject.
-static std::atomic<ProtocolPromiseJobExceptionDispatch> g_protocol_promise_job_exception{nullptr};
 
 static V8ErrorInfo* errorInfoOf(Isolate* isolate, Local<Context> ctx, Local<Message> message, Local<Value> exception);
 
@@ -21839,7 +21836,7 @@ static V8ErrorInfo* errorInfoOf(Isolate* isolate, Local<Context> ctx, Local<Mess
 /// The message is made after the job's frames are gone, so it has a place
 /// only where the exception has: an Error's own stack.
 static void ProtocolMessageListener(Local<Message> message, Local<Value> exception) {
-    auto dispatch = g_protocol_promise_job_exception.load(std::memory_order_acquire);
+    const ProtocolPromiseDispatch* dispatch = g_protocol_promise_dispatch.load(std::memory_order_acquire);
     if (!dispatch) return;
     Isolate* isolate = Isolate::GetCurrent();
     if (!v8_Isolate_AnyMicrotaskQueueRunning(isolate)) return;
@@ -21856,16 +21853,10 @@ static void ProtocolMessageListener(Local<Message> message, Local<Value> excepti
         TryCatch try_catch(isolate);
         V8ErrorInfo* info = errorInfoOf(isolate, context, message, exception);
         info->exception = trackHandle(new Global<Value>(isolate, exception));
-        dispatch(isolate, info);
+        dispatch->job_exception(isolate, info);
         terminated = try_catch.HasTerminated() || isolate->IsExecutionTerminating();
     }
     if (terminated) isolate->TerminateExecution();
-}
-
-/// The process's promise job exception dispatcher: once, while the process
-/// starts (engine.initializeEngine), before any agent's thread runs.
-void v8_SetProtocolPromiseJobExceptionDispatcher(ProtocolPromiseJobExceptionDispatch dispatch) {
-    g_protocol_promise_job_exception.store(dispatch, std::memory_order_release);
 }
 
 /// Hand `isolate`'s promise jobs' own exceptions to the process's
@@ -22195,7 +22186,7 @@ typedef const char* (*ProtocolImportMetaUrlDispatch)(Isolate* isolate, Global<Mo
 /// the caller frees it) or null for failure.
 typedef char* (*ProtocolImportMetaResolveDispatch)(Isolate* isolate, Global<Context>* context, const char* base_url, size_t base_url_len, const char* specifier, size_t specifier_len, size_t* len);
 
-// process-wide: the one Zig dispatcher (protocol_modules.onDynamicImport) every agent's isolate calls, finding its agent by isolate; set at process start (protocol_agents.initializeEngine), never per agent (createAgent wrote it on each agent's thread: tsanfix1, F1). Atomic, as g_protocol_promise_reject.
+// process-wide: the one Zig dispatcher (protocol_modules.onDynamicImport) every agent's isolate calls, finding its agent by isolate; set at process start (protocol_agents.initializeEngine), never per agent (createAgent wrote it on each agent's thread: tsanfix1, F1). Atomic, as g_protocol_promise_dispatch.
 static std::atomic<ProtocolDynamicImportDispatch> g_protocol_dynamic_import{nullptr};
 // process-wide: the one Zig dispatcher (protocol_modules.onImportMetaUrl) every agent's isolate calls; set at process start beside g_protocol_dynamic_import, for the same reasons.
 static std::atomic<ProtocolImportMetaUrlDispatch> g_protocol_import_meta_url{nullptr};
