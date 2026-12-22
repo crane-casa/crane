@@ -301,6 +301,11 @@ pub fn forgetAll(scope: *runtime.BrowserScope) void {
     while (bridge.prepared) |elements| elements.destroy();
 }
 
+/// How many dead elements' storage the documents of `scope`'s Browser keep. A stub: none do.
+pub fn resting(_: *runtime.BrowserScope) usize {
+    return 0;
+}
+
 /// Debug builds: `node`, made in `document` from a prepared State, is what "create an element" makes now.
 fn audit(node: *const NodeBase, document: *const NodeBase) void {
     invariant.assert(plain_teardown.isAsMade(node), @src());

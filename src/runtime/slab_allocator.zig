@@ -223,6 +223,11 @@ pub const SlabAllocator = struct {
         for (instances) |inst| frees.free(@ptrCast(inst), @ptrCast(inst.state), inst.vtable.state_size, inst.vtable.state_align);
     }
 
+    /// Whether `inst`'s storage waits for the next object of its type (dead_storage.zig). A stub: none does.
+    pub inline fn isResting(_: *const Instance) bool {
+        return false;
+    }
+
     const torn_down: u8 = @bitCast(@import("instance_lifecycle.zig").LifecycleFlags{ .cleanup_started = true, .cleanup_complete = true });
 
     /// Raise the generation counter to at least `seed` (never back).
