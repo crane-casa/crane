@@ -881,6 +881,32 @@ test "a relatively positioned box's inset changed moves it and its subtree, and 
     try testing.expectEqual(@as(f64, 20), f.layout.layoutBox(TestTree.document, .{ .id = body }).?.scroll_height);
 }
 
+test "a body put before the first one: the other's overflow is its own from then on, and its in-flow children count in its scroll size (CSS Overflow 3 3.1.4 and 3.3; GitHub #647)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    const html, const body = try test_tree.page(&f.tree);
+    var style = sized(test_tree.block(), 200, 100);
+    style.overflow_x = .hidden;
+    style.overflow_y = .hidden;
+    f.tree.at(body).style = style;
+    // No area: it counts in a scroll container's own size alone.
+    var wide = sized(test_tree.block(), 0, 40);
+    wide.margin[3] = LayoutLength.fixed(500);
+    _ = try f.tree.element(body, "div", wide);
+    try f.start();
+    // The viewport's overflow: the body is no scroll container.
+    try testing.expectEqual(@as(f64, 200), f.layout.layoutBox(TestTree.document, .{ .id = body }).?.scroll_width);
+    const first = try f.tree.create(.{ .kind = .element, .name = "body", .style = sized(test_tree.block(), null, 10) });
+    try f.tree.insertBefore(html, first, body);
+    f.inserted(html, first);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 500), f.layout.layoutBox(TestTree.document, .{ .id = body }).?.scroll_width);
+    f.tree.remove(first);
+    f.removed(html, first);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 200), f.layout.layoutBox(TestTree.document, .{ .id = body }).?.scroll_width);
+}
+
 test "a <br>'s clear changed moves the lines after it, and its block's height, in place (GitHub #709)" {
     var f = try Fixture.init();
     defer f.deinit();
