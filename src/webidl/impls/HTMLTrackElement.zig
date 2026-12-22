@@ -50,7 +50,7 @@ pub const InternalState = struct {
     arena: *runtime.ArenaAllocator,
     activity: common.Activity,
     resource: common.Resource,
-    track: ?*runtime.Instance = null,
+    /// The element's text track (`trackOf`).
     kept: same_object.KeptChild = .{},
     parent: ?same_object.Link = null,
     url: ?[]const u8 = null,
@@ -68,8 +68,17 @@ pub const InternalState = struct {
     /// (`activity.allocator`).
     body: std.ArrayListUnmanaged(u8) = .empty,
 
+    /// The text track, while it lives: the end of the realm it was wrapped in
+    /// frees it, and the element can outlive that.
+    fn trackOf(self: *const InternalState) ?*runtime.Instance {
+        return self.kept.get();
+    }
+    fn setReadiness(self: *InternalState, readiness: hooks.Readiness) void {
+        if (self.trackOf()) |track| hooks.setTrackReadiness(track, readiness);
+    }
+
     fn enabled(self: *InternalState) bool {
-        const track = self.track orelse return false;
+        const track = self.trackOf() orelse return false;
         return (interfaces.TextTrack.get_mode(track) catch return false) != ._disabled_;
     }
     fn unregister(self: *InternalState) void {
@@ -169,7 +178,7 @@ pub const InternalState = struct {
         defer result.deinit();
         if (!result.processed) return self.failed(task);
         // "The text track list of cues being used for that parser's output."
-        addParsedCues(self.track.?, &result) catch return self.failed(task);
+        addParsedCues(self.trackOf() orelse return self.failed(task), &result) catch return self.failed(task);
         self.loaded();
     }
     /// "If fetching does not fail, and the file was successfully processed,
@@ -181,7 +190,7 @@ pub const InternalState = struct {
     fn loaded(self: *InternalState) void {
         const instance = self.activity.instance orelse return;
         self.stopFetch();
-        hooks.setTrackReadiness(self.track.?, .loaded);
+        self.setReadiness(.loaded);
         self.waiting = true;
         self.unregister();
         const generation = self.generation;
@@ -195,7 +204,7 @@ pub const InternalState = struct {
     }
     fn failed(self: *InternalState, task: *common.Task) void {
         self.stopFetch();
-        hooks.setTrackReadiness(self.track.?, .failed);
+        self.setReadiness(.failed);
         self.waiting = true;
         self.unregister();
         // Error was fully initialized when the task was queued, before script.
@@ -325,7 +334,7 @@ pub fn deinit(instance: *runtime.Instance) void {
         // reaches.
         Registry.remove(instance);
         self.cancel();
-        if (self.track) |track| self.kept.release(track, hooks.trackElementDestroyed);
+        if (self.trackOf()) |track| self.kept.release(track, hooks.trackElementDestroyed);
         self.activity.detach();
         self.activity.maybeFree();
     }
@@ -375,7 +384,7 @@ pub fn get_track(instance: *runtime.Instance) anyerror!*runtime.Instance {
 }
 fn ensureTrack(instance: *runtime.Instance) !*runtime.Instance {
     const self = data(instance);
-    if (self.track) |track| return track;
+    if (self.trackOf()) |track| return track;
     // HTML: "each track element has a corresponding text track". Lazy
     // allocation is unobservable: mode starts disabled, readiness not loaded,
     // and attributes live on the element. Q22: every made child is handed out
@@ -395,12 +404,11 @@ fn ensureTrack(instance: *runtime.Instance) !*runtime.Instance {
         self.kept.releaseOwned(track);
         return err;
     };
-    self.track = track;
     hooks.linkTrackElement(track, instance);
     return track;
 }
 pub fn get_readyState(instance: *runtime.Instance) anyerror!u16 {
-    const track = data(instance).track orelse return 0;
+    const track = data(instance).trackOf() orelse return 0;
     return @backingInt(hooks.trackReadiness(track));
 }
 pub fn get_kind(instance: *runtime.Instance) anyerror!runtime.DOMString {
@@ -431,7 +439,7 @@ fn modeChanged(instance: *runtime.Instance, _: hooks.Mode, _: hooks.Mode) void {
     data(instance).start() catch data(instance).cancel();
 }
 fn updateAttributes(instance: *runtime.Instance) !void {
-    const track = data(instance).track orelse return;
+    const track = data(instance).trackOf() orelse return;
     var label = (try interfaces.Element.call_getAttribute(instance, .initInterned("label"))) orelse runtime.DOMString.initEmpty();
     defer label.deinit(instance.ctx.allocator);
     var language = (try interfaces.Element.call_getAttribute(instance, .initInterned("srclang"))) orelse runtime.DOMString.initEmpty();
@@ -474,7 +482,7 @@ fn attributeChanged(instance: *runtime.Instance, name: []const u8, _: ?[]const u
         // "cues list is reset immediately", Firefox 161 passes; wpt.fyi
         // 67903cd58b).
         if (!unchanged) {
-            if (self.track) |track| hooks.clearTrackCues(track);
+            if (self.trackOf()) |track| hooks.clearTrackCues(track);
         }
         self.start() catch self.cancel();
     } else if (std.mem.eql(u8, name, "kind") or std.mem.eql(u8, name, "label") or std.mem.eql(u8, name, "srclang") or std.mem.eql(u8, name, "id")) updateAttributes(instance) catch {};
@@ -575,7 +583,7 @@ fn startSteps(self: *InternalState) void {
 fn startFetch(instance: *runtime.Instance) !void {
     const self = data(instance);
     // Synchronous section steps 6–8.
-    hooks.setTrackReadiness(self.track.?, .loading);
+    self.setReadiness(.loading);
     const selected = try self.activity.allocator.dupe(u8, self.url orelse "");
     if (self.selected_url) |old| self.activity.allocator.free(old);
     self.selected_url = selected;

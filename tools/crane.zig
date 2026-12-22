@@ -58,6 +58,7 @@ pub const panic = crash_handler.PanicHandler(build_info);
 
 pub const debug = struct {
     pub const handleSegfault = crash_handler.handleSegfault;
+    pub const SelfInfo = crash_handler.SelfInfo;
 };
 
 // ============================================================================

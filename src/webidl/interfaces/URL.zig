@@ -114,6 +114,7 @@ pub const URL = struct {
         Meta.MixinTypes,
         struct {
             cached_searchParams: ?*runtime.Instance = null,
+            cached_searchParams_generation: u64 = 0,
             _internal: ?*URLImpl.InternalState = null,
         },
     );
@@ -360,11 +361,12 @@ pub const URL = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_searchParams) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_searchParams_generation)) return cached;
         }
         const value = try URLImpl.get_searchParams(instance);
         try @import("dom").same_object_cache.made(instance, value, "searchParams", .impl_keeps);
         state.own.cached_searchParams = value;
+        state.own.cached_searchParams_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

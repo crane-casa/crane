@@ -93,7 +93,9 @@ pub const DataTransfer = struct {
         Meta.MixinTypes,
         struct {
             cached_items: ?*runtime.Instance = null,
+            cached_items_generation: u64 = 0,
             cached_files: ?*runtime.Instance = null,
+            cached_files_generation: u64 = 0,
             _internal: ?*DataTransferImpl.InternalState = null,
         },
     );
@@ -251,11 +253,12 @@ pub const DataTransfer = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_items) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_items_generation)) return cached;
         }
         const value = try DataTransferImpl.get_items(instance);
         try @import("dom").same_object_cache.made(instance, value, "items", .impl_keeps);
         state.own.cached_items = value;
+        state.own.cached_items_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -270,11 +273,12 @@ pub const DataTransfer = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_files) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_files_generation)) return cached;
         }
         const value = try DataTransferImpl.get_files(instance);
         try @import("dom").same_object_cache.made(instance, value, "files", .impl_keeps);
         state.own.cached_files = value;
+        state.own.cached_files_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

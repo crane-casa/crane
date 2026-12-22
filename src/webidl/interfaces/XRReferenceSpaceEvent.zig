@@ -83,7 +83,9 @@ pub const XRReferenceSpaceEvent = struct {
         Meta.MixinTypes,
         struct {
             cached_referenceSpace: ?*runtime.Instance = null,
+            cached_referenceSpace_generation: u64 = 0,
             cached_transform: ?*runtime.Instance = null,
+            cached_transform_generation: u64 = 0,
             _internal: ?*XRReferenceSpaceEventImpl.InternalState = null,
         },
     );
@@ -212,11 +214,12 @@ pub const XRReferenceSpaceEvent = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_referenceSpace) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_referenceSpace_generation)) return cached;
         }
         const value = try XRReferenceSpaceEventImpl.get_referenceSpace(instance);
         try @import("dom").same_object_cache.made(instance, value, "referenceSpace", .impl_keeps);
         state.own.cached_referenceSpace = value;
+        state.own.cached_referenceSpace_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -226,11 +229,12 @@ pub const XRReferenceSpaceEvent = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_transform) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_transform_generation)) return cached;
         }
         const value = try XRReferenceSpaceEventImpl.get_transform(instance);
         if (value) |child| try @import("dom").same_object_cache.made(instance, child, "transform", .impl_keeps);
         state.own.cached_transform = value;
+        state.own.cached_transform_generation = if (value) |child| runtime.SlabAllocator.generationOf(child) else 0;
         return value;
     }
 

@@ -80,6 +80,7 @@ pub const WindowControlsOverlayGeometryChangeEvent = struct {
         Meta.MixinTypes,
         struct {
             cached_titlebarAreaRect: ?*runtime.Instance = null,
+            cached_titlebarAreaRect_generation: u64 = 0,
             _internal: ?*WindowControlsOverlayGeometryChangeEventImpl.InternalState = null,
         },
     );
@@ -208,11 +209,12 @@ pub const WindowControlsOverlayGeometryChangeEvent = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_titlebarAreaRect) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_titlebarAreaRect_generation)) return cached;
         }
         const value = try WindowControlsOverlayGeometryChangeEventImpl.get_titlebarAreaRect(instance);
         try @import("dom").same_object_cache.made(instance, value, "titlebarAreaRect", .impl_keeps);
         state.own.cached_titlebarAreaRect = value;
+        state.own.cached_titlebarAreaRect_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

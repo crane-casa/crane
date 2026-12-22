@@ -170,6 +170,7 @@ pub const debug = struct {
         return std.heap.c_allocator;
     }
     pub const handleSegfault = crash_handler.BoundedStdHandler(fatal_deadline_s).handleSegfault;
+    pub const SelfInfo = crash_handler.SelfInfo;
 };
 
 /// The fatal path, bounded (lane infra1, queue 254, [ruling infra1-4]):

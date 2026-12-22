@@ -84,7 +84,9 @@ pub const BufferedChangeEvent = struct {
         Meta.MixinTypes,
         struct {
             cached_addedRanges: ?*runtime.Instance = null,
+            cached_addedRanges_generation: u64 = 0,
             cached_removedRanges: ?*runtime.Instance = null,
+            cached_removedRanges_generation: u64 = 0,
             _internal: ?*BufferedChangeEventImpl.InternalState = null,
         },
     );
@@ -213,11 +215,12 @@ pub const BufferedChangeEvent = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_addedRanges) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_addedRanges_generation)) return cached;
         }
         const value = try BufferedChangeEventImpl.get_addedRanges(instance);
         try @import("dom").same_object_cache.made(instance, value, "addedRanges", .impl_keeps);
         state.own.cached_addedRanges = value;
+        state.own.cached_addedRanges_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -227,11 +230,12 @@ pub const BufferedChangeEvent = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_removedRanges) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_removedRanges_generation)) return cached;
         }
         const value = try BufferedChangeEventImpl.get_removedRanges(instance);
         try @import("dom").same_object_cache.made(instance, value, "removedRanges", .impl_keeps);
         state.own.cached_removedRanges = value;
+        state.own.cached_removedRanges_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

@@ -230,12 +230,14 @@ pub const KeptChild = struct {
         self.* = .{ .link = Link.to(child) };
     }
 
-    /// The child the owner made, or null before it made one (and after
-    /// `release`). The owner's only pointer to it - a second `?*Instance`
+    /// The child the owner made, or null before it made one, after
+    /// `release`, and once something else freed it: an owner that is a node
+    /// outlives the realm its child was wrapped in, whose end frees the child
+    /// (lane bind621). The owner's only pointer to it - a second `?*Instance`
     /// beside the KeptChild held the same pointer again (lane perf2 batch 8).
     pub fn get(self: *const KeptChild) ?*runtime.Instance {
         const link = self.link orelse return null;
-        return link.instance;
+        return if (link.isLive()) link.instance else null;
     }
 
     /// `child` is going to script: `owner` keeps it, in its member `slot`,
