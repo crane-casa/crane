@@ -19,12 +19,14 @@ pub const Harness = struct {
     next_id: u32 = 1,
     /// The server's flags (chrome-devtools-mcp's command line).
     options: mcp.server.Options = .{},
+    /// The browser the server drives.
+    config: browser_mod.BrowserConfig = .{},
 
     pub fn start(self: *Harness) !void {
         const allocator = self.gpa.allocator();
         self.arena = .init(allocator);
         // The host's first page is the one page there is.
-        self.host = try browser_mod.BrowserHost.start(allocator, .{});
+        self.host = try browser_mod.BrowserHost.start(allocator, self.config);
         self.server = try devtools.Server.start(allocator, .{ .default_host = self.host });
         self.mcp_server = try mcp.server.McpServer.createWith(allocator, self.server, self.options);
         _ = try self.send("initialize", "{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"clientInfo\":{\"name\":\"test\",\"version\":\"1\"}}");

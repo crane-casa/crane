@@ -73,12 +73,13 @@ fn navigate(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Re
             const Loaded = struct {
                 p: *Page,
                 fn done(s: @This()) bool {
-                    return s.p.load_fired or s.p.closed;
+                    return s.p.load_fired or s.p.closed or s.p.crashed;
                 }
             };
             if (!try c.session.waitUntil(slim_navigation_timeout_ms, Loaded{ .p = self.page }, Loaded.done)) {
                 return c.fail("Navigation timeout of {d} ms exceeded", .{slim_navigation_timeout_ms});
             }
+            if (self.page.crashed) return error.PageCrashed;
         }
     };
 

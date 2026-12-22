@@ -436,10 +436,11 @@ fn waitForNavigation(ctx: *Context, page: *Page, deadline: Deadline, timeout: u3
     const Navigated = struct {
         page: *Page,
         fn done(self: @This()) bool {
-            return self.page.same_document_navigated or self.page.new_document == .loaded or self.page.closed;
+            return self.page.same_document_navigated or self.page.new_document == .loaded or self.page.closed or self.page.crashed;
         }
     };
     if (!try ctx.session.waitUntil(deadline.leftMs(), Navigated{ .page = page }, Navigated.done)) return navigationTimeout(ctx, timeout);
+    if (page.crashed) return error.PageCrashed;
 }
 
 /// The load event, by `deadline` (the navigation's: `timeout` names it).
@@ -450,8 +451,9 @@ fn waitForLoad(ctx: *Context, page: *Page, deadline: Deadline, timeout: u32) !vo
             // A dialog that blocks the load is waited out, as Puppeteer's
             // LifecycleWatcher does: the navigation times out and the dialog
             // stays for handle_dialog.
-            return self.page.load_fired or self.page.closed;
+            return self.page.load_fired or self.page.closed or self.page.crashed;
         }
     };
     if (!try ctx.session.waitUntil(deadline.leftMs(), Loaded{ .page = page }, Loaded.done)) return navigationTimeout(ctx, timeout);
+    if (page.crashed) return error.PageCrashed;
 }
