@@ -117,7 +117,6 @@ fn createMockInstance(allocator: std.mem.Allocator) !*runtime.Instance {
     ctx.* = try runtime.ContextData.init(allocator, .{});
     errdefer ctx.deinit();
     const instance = try runtime.BrowserScope.standalone().?.slab.alloc(&mock_vtable);
-    instance.state = undefined;
     instance.ctx = ctx;
     return instance;
 }

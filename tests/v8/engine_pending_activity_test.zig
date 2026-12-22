@@ -52,7 +52,6 @@ const mock_vtable = runtime.VTable{
     .deinit = countingDeinit,
     .methods_ptr = &mock_methods,
 };
-var mock_state: u64 = 0;
 
 /// The test's own agent, ended with the test (test_process.TestAgent);
 /// `reset` clears what the file caches of it.
@@ -106,7 +105,6 @@ fn wrapped() !Made {
 /// A new instance of the realm that script has not seen: no wrapper.
 fn unwrapped() !Made {
     const instance = try runtime.BrowserScope.standalone().?.slab.alloc(&mock_vtable);
-    instance.state = @ptrCast(&mock_state);
     instance.ctx = test_data.?;
     return Made.of(instance);
 }
@@ -292,11 +290,12 @@ const Probe = struct {
     other_empty: ?bool = null,
 };
 var probes: [64]Probe = @as([64]Probe, @splat(.{}));
-var probe_states: [64]u64 = @as([64]u64, @splat(0));
+
+/// A probe's State: its index.
+const ProbeState = extern struct { index: u64 };
 
 fn probingDeinit(instance: *runtime.Instance) void {
-    const index = @as(*u64, @ptrCast(@alignCast(instance.state))).*;
-    const probe = &probes[index];
+    const probe = &probes[instance.getState(ProbeState).index];
     probe.ran = true;
     probe.in_first_pass = ffi.v8_Debug_InFirstPassWeakCallback();
     // An engine call a teardown may make once the collection is over: read
@@ -312,15 +311,16 @@ const probe_vtable = runtime.VTable{
     .name = "MockTeardownProbe",
     .deinit = probingDeinit,
     .methods_ptr = &mock_methods,
+    .state_size = @sizeOf(ProbeState),
+    .state_align = @alignOf(ProbeState),
 };
 
 fn noopCollected(_: ?*anyopaque, _: usize) callconv(.c) void {}
 
 /// A wrapped probe instance whose state is its index.
 fn probeAt(index: usize) !Made {
-    const instance = try runtime.BrowserScope.standalone().?.slab.alloc(&probe_vtable);
-    probe_states[index] = index;
-    instance.state = @ptrCast(&probe_states[index]);
+    const instance = try runtime.BrowserScope.standalone().?.slab.allocWithState(&probe_vtable, ProbeState);
+    instance.getState(ProbeState).index = index;
     instance.ctx = test_data.?;
     const made = Made.of(instance);
     // Made and cached in a scope of its own: no Local of the test's keeps it.

@@ -197,7 +197,6 @@ fn impostorDeinit(_: *runtime.Instance) void {
             slab.free(filler);
             break;
         }
-        filler.state = @ptrCast(&mock_state);
         filler.ctx = page.realm;
         seen.fillers[seen.filler_count] = filler;
         seen.filler_count += 1;
@@ -225,7 +224,6 @@ const mock_vtable = runtime.VTable{
     .deinit = impostorDeinit,
     .methods_ptr = &mock_methods,
 };
-var mock_state: u64 = 0;
 
 /// Move the waiting entries of `first`, `second` and `third` to the end of
 /// the hold's list, so its release - which pops - runs them in that order;
@@ -268,7 +266,6 @@ test "a signal its controller frees whole is left alone by its own pending final
 
     // The mock whose teardown, between the two, allocates the impostors.
     const mock = try runtime.BrowserScope.standalone().?.slab.alloc(&mock_vtable);
-    mock.state = @ptrCast(&mock_state);
     mock.ctx = page.realm;
     try page.wrap(mock);
     const mock_made = Made.of(mock);

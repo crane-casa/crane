@@ -36,6 +36,7 @@ const Instance = @import("instance.zig").Instance;
 const VTable = @import("instance.zig").VTable;
 const heap = @import("heap/root.zig");
 const browser_heap = @import("browser_heap.zig");
+const invariant = @import("invariant");
 
 /// The Browser's Instance slots. Only ever a field of a runtime.BrowserScope.
 pub const SlabAllocator = struct {
@@ -101,9 +102,25 @@ pub const SlabAllocator = struct {
         return &BrowserScope.ofHeap(browser_heap.heapOf(inst)).slab;
     }
 
+    /// The bytes of a State block before the State: an object that is no node
+    /// has the engine's word there (`Instance.engineWord`), at the State's
+    /// alignment; a node, whose wrapper is in its own NodeBase, has none.
+    inline fn headOf(vtable: *const VTable, alignment: usize) usize {
+        return if (vtable.counted != null) 0 else @max(@sizeOf(usize), alignment);
+    }
+
+    /// The bytes of an Instance's State block (`headOf` included), for what
+    /// counts an object's memory; 0 for one with none.
+    pub fn stateBlockBytes(vtable: *const VTable) usize {
+        return headOf(vtable, vtable.state_align) + vtable.state_size;
+    }
+
     /// A slot for an Instance with `vtable`, under a generation no earlier
-    /// occupant of that address ever carried, with no lifecycle flags.
+    /// occupant of that address ever carried, with no lifecycle flags. An
+    /// object that is no node gets a block for the engine's word alone, and
+    /// an empty State after it.
     pub fn alloc(self: *SlabAllocator, vtable: *const VTable) !*Instance {
+        if (vtable.counted == null) return self.allocBlocks(vtable, .objects, 0, vtable.state_align, null, @returnAddress());
         const e = try self.engine();
         const slot: *Slot = @ptrCast(@alignCast(try e.allocInstance()));
         const generation = @atomicRmw(u64, &self.next_generation, .Add, 1, .monotonic);
@@ -122,21 +139,26 @@ pub const SlabAllocator = struct {
     /// (heap.Engine.allocInstanceWith: one lock, not two). What
     /// Instance.init makes.
     pub fn allocWithState(self: *SlabAllocator, vtable: *const VTable, comptime StateType: type) !*Instance {
-        if (@sizeOf(StateType) == 0) {
+        const ArenaAllocator = @import("arena_allocator.zig").ArenaAllocator;
+        if (@sizeOf(StateType) == 0 and vtable.counted != null) {
             const inst = try self.alloc(vtable);
             inst.state = @ptrFromInt(@alignOf(StateType));
             return inst;
         }
+        return self.allocBlocks(vtable, comptime ArenaAllocator.targetOf(StateType), @sizeOf(StateType), @alignOf(StateType), heap.Site.of(StateType), @returnAddress());
+    }
+
+    fn allocBlocks(self: *SlabAllocator, vtable: *const VTable, target: heap.Target, size: usize, alignment: usize, site: ?*const heap.Site, return_address: usize) !*Instance {
         const e = try self.engine();
-        const ArenaAllocator = @import("arena_allocator.zig").ArenaAllocator;
-        const blocks = try e.allocInstanceWith(comptime ArenaAllocator.targetOf(StateType), @sizeOf(StateType), @alignOf(StateType), heap.Site.of(StateType), @returnAddress());
+        const head = headOf(vtable, alignment);
+        const blocks = try e.allocInstanceWith(target, head + size, @max(alignment, 1), site, return_address);
         const slot: *Slot = @ptrCast(@alignCast(blocks.slot));
         const generation = @atomicRmw(u64, &self.next_generation, .Add, 1, .monotonic);
         slot.storeStamp(generation & generation_mask);
         const inst = slot.asInstance();
         inst.* = .{
             .vtable = vtable,
-            .state = @ptrCast(@alignCast(blocks.state)),
+            .state = @ptrCast(@alignCast(blocks.state + head)),
             .ctx = undefined, // Caller will set this
         };
         return inst;
@@ -145,12 +167,17 @@ pub const SlabAllocator = struct {
     /// `free`, and the State block of `size`/`alignment` it points to, in
     /// one heap call (heap.Engine.freeInstanceWith): runtime.gc.releaseStorage.
     pub fn freeWithState(self: *SlabAllocator, inst: *Instance, size: usize, alignment: usize) void {
-        if (size == 0) return self.free(inst);
-        const state: [*]u8 = @ptrCast(inst.state);
+        const head = headOf(inst.vtable, alignment);
+        if (head + size == 0) return self.free(inst);
+        // An engine object that names the instance would name whatever has its
+        // slot next: its wrapper is gone, or let go of, before its storage is
+        // (runtime.gc.releaseStorage's callers).
+        if (head != 0) invariant.assert(inst.engineWord().* == null, @src());
+        const state: [*]u8 = @as([*]u8, @ptrCast(inst.state)) - head;
         const slot: *Slot = @ptrCast(inst);
         slot.storeStamp((slot.loadStamp() & ~generation_mask) | dead_generation);
         const e = self.engine() catch @panic("SlabAllocator.freeWithState: an Instance of a scope that never had a heap");
-        e.freeInstanceWith(@ptrCast(slot), state, size, alignment);
+        e.freeInstanceWith(@ptrCast(slot), state, head + size, @max(alignment, 1));
     }
 
     /// Raise the generation counter to at least `seed` (never back).
@@ -188,10 +215,13 @@ pub const SlabAllocator = struct {
         slot.storeStamp((slot.loadStamp() & generation_mask) | (@as(u64, bits) << generation_bits));
     }
 
-    /// Free an Instance: its stamp reads dead (its lifecycle flags stay
-    /// until the slot is issued again), then the heap takes the slot back -
-    /// validated, its Instance words zeroed, held while its task runs.
+    /// Free an Instance `alloc` made: its stamp reads dead (its lifecycle flags
+    /// stay until the slot is issued again), then the heap takes the slot back
+    /// - validated, its Instance words zeroed, held while its task runs - and
+    /// the block of an object that is no node. (A node's State block is its
+    /// caller's to free: `freeWithState` frees both.)
     pub fn free(self: *SlabAllocator, inst: *Instance) void {
+        if (inst.vtable.counted == null) return self.freeWithState(inst, 0, inst.vtable.state_align);
         const slot: *Slot = @ptrCast(inst);
         slot.storeStamp((slot.loadStamp() & ~generation_mask) | dead_generation);
         const e = self.engine() catch @panic("SlabAllocator.free: an Instance of a scope that never had a heap");

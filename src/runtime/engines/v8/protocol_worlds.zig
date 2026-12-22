@@ -1388,7 +1388,7 @@ fn makeRelevantWrapper(instance: *engine.Instance) void {
 /// and W's elsewhere that name an R of this realm - an object whose own
 /// realm is this world realm - let it go. The wrappers are read into Globals first and the properties deleted
 /// after: a deletion allocates, and the collection that may start must not
-/// run while the cache's map is walked.
+/// run while the cache's records are walked.
 fn cutWorldLinks(w: *WorldRealm) void {
     const cache = cacheOf(w.realm) orelse return;
     const Cut = struct { holder: *ffi.Value, own_realm: bool };
@@ -1412,10 +1412,11 @@ fn cutWorldLinks(w: *WorldRealm) void {
             return true;
         }
     };
-    var iter = cache.cache.iterator();
-    while (iter.next()) |kv| {
-        const instance = kv.key_ptr.*;
-        const entry = kv.value_ptr.*;
+    cache.beginPoolWalk();
+    defer cache.endPoolWalk();
+    var iter = cache.records();
+    while (iter.next()) |entry| {
+        const instance = entry.instance;
         if (instance.vtable.counted != null) continue;
         if (runtime.SlabAllocator.generationOf(instance) != entry.stamp.generation) continue;
         if (entry.bits.instance_already_cleaned) continue;

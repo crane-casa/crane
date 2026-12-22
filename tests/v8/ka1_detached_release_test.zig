@@ -73,7 +73,6 @@ const mock_vtable = runtime.VTable{
     .deinit = countingDeinit,
     .methods_ptr = &mock_methods,
 };
-var mock_state: u64 = 0;
 
 var test_agent: test_process.TestAgent = .{ .reset = reset };
 
@@ -108,7 +107,6 @@ fn endCache(cache: ?*anyopaque) void {
 
 fn wrapped() !Made {
     const instance = try runtime.BrowserScope.standalone().?.slab.alloc(&mock_vtable);
-    instance.state = @ptrCast(&mock_state);
     instance.ctx = test_data.?;
     const made = Made.of(instance);
     const wrapper = ffi.v8_Object_New(test_isolate.?) orelse return error.ObjectFailed;
