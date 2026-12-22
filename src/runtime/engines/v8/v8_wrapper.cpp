@@ -17060,30 +17060,32 @@ void v8_Isolate_RunHostMicrotasks(bool (*run_next)(void*), void* data) {
     }
 }
 
-/// v8_MicrotaskQueue_EnqueueHost for a record whose `slot` takes `function`
-/// over (protocol_agents.enqueueFunctionMicrotask, GitHub #657, #665), when
-/// it is a function whose code is a script's (v8_Value_IsScriptFunction) and
-/// that was made in `realm`. Refused, and nothing done, when it is not. A
-/// Global with a weak arm (v8_Global_TakeOver) is nobody's to move.
+/// v8_MicrotaskQueue_EnqueueHost for a record whose `slot` holds `function`
+/// (protocol_agents.enqueueFunctionMicrotask, GitHub #657, #665), when it is a
+/// function whose code is a script's (v8_Value_IsScriptFunction) and that was
+/// made in `realm`. Refused, and nothing done, when it is not. The hold is the
+/// record's own: `function` is only read, for an argument's is where the
+/// call's frame keeps it, with no Global behind it to move
+/// (interface.zig frameCallback).
 HostMicrotaskQueued v8_MicrotaskQueue_EnqueueFunction(
     Isolate* isolate,
     MicrotaskQueue* queue,
     HostMicrotaskRun* run,
-    Global<Value>* function,
+    const Global<Value>* function,
     Global<Context>* realm,
     Global<Value>* slot,
     void (*callback)(void*),
     void* data
 ) {
     static_assert(sizeof(Global<Value>) == sizeof(void*), "ffi.GlobalSlot is one word");
-    if (function->IsEmpty() || function->IsWeak()) return kHostMicrotaskRefused;
+    if (function->IsEmpty()) return kHostMicrotaskRefused;
     HandleScope handle_scope(isolate);
     Local<Value> held = function->Get(isolate);
     if (!held->IsFunction()) return kHostMicrotaskRefused;
     if (held.As<Function>()->ScriptId() == UnboundScript::kNoScriptId) return kHostMicrotaskRefused;
     Local<Context> context;
     if (!held.As<Function>()->GetCreationContext(isolate).ToLocal(&context) || context != realm->Get(isolate)) return kHostMicrotaskRefused;
-    *slot = std::move(*function);
+    slot->Reset(isolate, held);
     return v8_MicrotaskQueue_EnqueueHost(isolate, queue, run, callback, data);
 }
 

@@ -72,7 +72,8 @@ test "a String passed as an argument and as a property's name has one text" {
     try page_mod.ok(page.realm, objects);
     collect(&page, false);
     const names = try counter(&page, "property_name_reads");
-    try page_mod.ok(page.realm, "globalThis.asked = 'id'; el.hasAttribute(asked) || data[asked] !== '7' ? 'wrong' : 'ok'");
+    // Twice: a String asked for once keeps no place in the table (string_caches.zig `Arguments.once`).
+    try page_mod.ok(page.realm, "globalThis.asked = 'id'; el.hasAttribute(asked) || el.hasAttribute(asked) || data[asked] !== '7' ? 'wrong' : 'ok'");
     try testing.expectEqual(names, try counter(&page, "property_name_reads"));
 }
 

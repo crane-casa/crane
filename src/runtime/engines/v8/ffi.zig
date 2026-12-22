@@ -3463,11 +3463,10 @@ pub const GlobalSlot = extern struct {
     }
 };
 extern fn v8_GlobalSlot_Reset(slot: *GlobalSlot) void;
-/// v8_MicrotaskQueue_EnqueueHost for a record whose `slot` takes `function`
-/// over - the binding's hold MOVED into it, `function` left empty - when it is
-/// a function of a script's code made in `realm`. Refused, and nothing was
-/// done, when it is not.
-pub extern fn v8_MicrotaskQueue_EnqueueFunction(isolate: *Isolate, queue: ?*MicrotaskQueue, run: *HostMicrotaskRun, function: *Value, realm: *Context, slot: *GlobalSlot, callback: *const fn (?*anyopaque) callconv(.c) void, data: ?*anyopaque) HostMicrotaskQueued;
+/// v8_MicrotaskQueue_EnqueueHost for a record whose `slot` gets a hold of its
+/// own of `function` (BORROWED), when it is a function of a script's code made
+/// in `realm`. Refused, and nothing was done, when it is not.
+pub extern fn v8_MicrotaskQueue_EnqueueFunction(isolate: *Isolate, queue: ?*MicrotaskQueue, run: *HostMicrotaskRun, function: *const Value, realm: *Context, slot: *GlobalSlot, callback: *const fn (?*anyopaque) callconv(.c) void, data: ?*anyopaque) HostMicrotaskQueued;
 pub extern fn v8_MicrotaskQueue_AddMicrotasksCompletedCallback(queue: *MicrotaskQueue, callback: *const fn (*Isolate, ?*anyopaque) callconv(.c) void, data: ?*anyopaque) void;
 pub extern fn v8_MicrotaskQueue_RemoveMicrotasksCompletedCallback(queue: *MicrotaskQueue, callback: *const fn (*Isolate, ?*anyopaque) callconv(.c) void, data: ?*anyopaque) void;
 /// The current context's queue; null with no context current, or one whose
