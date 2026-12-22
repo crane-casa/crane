@@ -327,6 +327,15 @@ const TestLaunch = struct {
     /// (tests/test_runner/neighbour.zig), so state two instances share shows
     /// up as a failure, or under -Dsanitize-thread as a race.
     many_browsers: bool,
+    /// -Dstrip-tests: every test executable `addSuiteRun` runs is built
+    /// without debug information, but for the few whose root another program
+    /// imports (stripTests). Two thirds of such an executable are debug
+    /// information (tests/html: 1,770 MB, 702 without), a passing
+    /// test prints no trace, and a whole run writes a hundred of them, so the
+    /// gates' whole runs pass it (GitHub #817). A run of one file does not:
+    /// there the trace is wanted. ThreadSanitizer builds keep theirs, because
+    /// a race report names lines.
+    strip_tests: bool,
     /// -Dtest-log-level: the test executables' log level (`useCraneTestRunner`).
     log_level: ?std.log.Level,
     /// The build's engine: asked whether a test executable links it
@@ -985,6 +994,37 @@ fn checkOneTargetPerCompile(b: *std.Build, check: *std.Build.Step) void {
             }
         };
         for (step.dependencies.items) |dependency| stack.append(b.allocator, dependency) catch @panic("OOM");
+    }
+}
+
+/// -Dstrip-tests: every test executable whose root module is its own is built
+/// without debug information, and its run is told so. A root that is also part
+/// of another program keeps its own: the graph's `interfaces` is
+/// interfaces-check's root and an import of the snapshot generator, its
+/// `platform` is src-platform's root and an import of the crash report's
+/// fixture, whose test reads symbols - and this compiler crashes in its LLVM
+/// backend on a program whose root keeps debug information that one of its
+/// modules lacks (GitHub #817). Called once every program exists.
+fn stripTests(b: *std.Build, launch: *const TestLaunch) void {
+    var imported: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty;
+    var pending: std.ArrayList(*std.Build.Module) = .empty;
+    for (launch.test_exes.items) |test_exe| pending.append(b.allocator, test_exe.root_module) catch @panic("OOM");
+    var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
+    var stack: std.ArrayList(*std.Build.Step) = .empty;
+    for (b.top_level_steps.values()) |top| stack.append(b.allocator, &top.step) catch @panic("OOM");
+    while (stack.pop()) |step| {
+        if ((seen.getOrPut(b.allocator, step) catch @panic("OOM")).found_existing) continue;
+        if (step.cast(std.Build.Step.Compile)) |compile| pending.append(b.allocator, compile.root_module) catch @panic("OOM");
+        stack.appendSlice(b.allocator, step.dependencies.items) catch @panic("OOM");
+    }
+    while (pending.pop()) |module| for (module.import_table.values()) |import| {
+        if ((imported.getOrPut(b.allocator, import) catch @panic("OOM")).found_existing) continue;
+        pending.append(b.allocator, import) catch @panic("OOM");
+    };
+    for (launch.test_exes.items, launch.test_runs.items) |test_exe, run| {
+        if (imported.contains(test_exe.root_module)) continue;
+        test_exe.root_module.strip = true;
+        run.addArg("--stripped");
     }
 }
 
@@ -3259,6 +3299,7 @@ pub fn build(b: *std.Build) void {
     // `test-launch` runs the test executables alone, without the lints and
     // checks `test` adds; -Dspec and -Dtest-file select them for both.
     const launch: *const TestLaunch = launch: {
+        const strip_tests = b.option(bool, "strip-tests", "Build every test executable without debug information: a third of the size and less memory to compile; a failure's trace has no line numbers (whole runs; not with -Dsanitize-thread)") orelse false;
         const many_browsers = b.option(bool, "many-browsers", "The many-Browsers variant: every test runs beside a second, busy Browser on another thread of its process (suites that link the engine)") orelse false;
         const test_log_level = b.option(std.log.Level, "test-log-level", "The test executables' log level: compiled and printed while a test runs (default: compiled at info, printed at warn; debug for a local diagnosis)");
         // The CRANE_POISON_FREES switch the launcher reads for libc's
@@ -3436,6 +3477,7 @@ pub fn build(b: *std.Build) void {
             .shuffle = b.option(bool, "launch-shuffle", "true: shuffle every suite's order and batches from the seed; false: index order everywhere (default: each suite's suite_configs row, mostly shuffled)"),
             .sanitize_thread = sanitize_thread_option,
             .many_browsers = many_browsers,
+            .strip_tests = strip_tests,
             .log_level = test_log_level,
             .engine = &engine,
             .browser_module = testing_graph.browser,
@@ -8348,6 +8390,8 @@ pub fn build(b: *std.Build) void {
     if (system_library_check) |check| for (b.top_level_steps.values()) |top| {
         if (&top.step != configure_environment_step) top.step.dependOn(&check.step);
     };
+
+    if (launch.strip_tests and !launch.sanitize_thread) stripTests(b, launch);
 
     // A cross build's graph, read here, once every step exists, and made
     // after the loop above so that it compiles nothing (checkCrossLinks).

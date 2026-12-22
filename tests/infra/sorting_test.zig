@@ -1,6 +1,7 @@
 //! src/base/sorting.zig, the sorts every module of src/ uses (GitHub #302): the
 //! standard library's answers at every length, with no buffer filled for a short
 //! list.
+const builtin = @import("builtin");
 const std = @import("std");
 const instruction_count = @import("instruction_count");
 const sorting = @import("sorting");
@@ -146,6 +147,9 @@ fn sortUnstable(items: []Large) void {
 }
 
 test "a short list of large items is sorted without filling a buffer" {
+    // Two counts side by side: under ThreadSanitizer each load and store of the
+    // sort counts its check with it, and the C library's fill has none.
+    if (builtin.sanitize_thread) return error.SkipZigTest;
     const buffer = try instruction_count.perCall(50, 3, fillBuffer, .{});
     if (buffer < 3_000) {
         std.debug.print("SKIPPED: this host fills {d} KB in {d} instructions (a string instruction, x86's rep stosb): a count cannot see the fill\n", .{ 512 * @sizeOf(Large) / 1024, buffer });
