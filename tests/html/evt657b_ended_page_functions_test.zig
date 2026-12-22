@@ -163,16 +163,18 @@ test "the domain a page set before it left still counts: its functions work wher
 test "an opaque origin is known again after its page left, and only by the windows that share it" {
     var fixture = try Fixture.start("http://evt657b.test/opener.html");
     defer fixture.stop();
-    // A sandboxed frame that may open popups: the popup's initial document
-    // shares the frame's opaque origin, and its functions outlive the frame.
+    // A data: document's origin is an opaque one, which the initial document
+    // of a popup it opens shares (HTML "determine the origin": about:blank
+    // takes its creator's; a sandboxed creator's popup would have an opaque
+    // one of its own). Its functions outlive the frame in the popup.
     try expectIn(try fixture.realm(),
-        \\globalThis.frame = document.body.appendChild(document.createElement('iframe'));
-        \\frame.sandbox = 'allow-scripts allow-popups';
-        \\frame.srcdoc = `<script>
+        \\const script = `
         \\  const member = (name) => Object.getOwnPropertyDescriptor(window, name) || Object.getOwnPropertyDescriptor(Window.prototype, name);
         \\  const popup = open('about:blank');
         \\  popup.kept = { method: setTimeout, get: member('innerWidth').get, set: member('name').set };
-        \\</script>`;
+        \\`;
+        \\globalThis.frame = document.body.appendChild(document.createElement('iframe'));
+        \\frame.src = 'data:text/html,' + encodeURIComponent('<script>' + script + '<' + '/script>');
         \\'ok'
     , "ok");
     try fixture.turn();
