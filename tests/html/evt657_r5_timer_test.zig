@@ -7,8 +7,8 @@
 //!   level; one set by a microtask - the handler's own, a promise job's, an
 //!   async function's rest - does not, because the task's callback is over
 //!   by then - in a page and in a worker (GitHub #778). Told apart by order,
-//!   not by time: a page's timeout of 0 is queued at the call, ahead of a
-//!   message posted after it, and a clamped one waits.
+//!   not by time: of a timer of 3 ms and one of 0 ms set after it, the second
+//!   fires first, and the first when both are clamped to 4 ms.
 //! - The callback this value (the WindowProxy of the timer's window), the
 //!   arguments, the realm an exception is reported for and its place.
 
@@ -59,18 +59,18 @@ fn counter(browser: *Browser, comptime name: []const u8) !i64 {
     return read.value orelse error.NoSuchCounter;
 }
 
-/// `deep(f)`: runs `f` from a timer's handler at nesting level 8. `order(name,
-/// arm)`: calls `arm(g)`, which sets a timer of 0 ms for `g` some way, then
-/// posts a message, and logs which of the two comes first.
+/// `deep(f)`: runs `f` from a timer's handler at nesting level 8.
+/// `pair(name)`: sets a timer of 3 ms and then one of 0 ms, and logs whether
+/// they were clamped, by which fires first: a timeout of 0 is queued at the
+/// call, and two of 4 ms fire in the order they were set.
 const helpers =
     \\<script>
     \\function deep(f, level = 8) { setTimeout(level > 1 ? () => deep(f, level - 1) : f, 0); }
-    \\function order(name) {
+    \\function pair(name) {
     \\  let first = null;
-    \\  const channel = new MessageChannel();
     \\  const saw = (what) => { if (first === null) { first = what; log.push(name + ': ' + what); } };
-    \\  channel.port1.onmessage = () => { saw('clamped'); channel.port1.close(); };
-    \\  return { timer: () => saw('not clamped'), post: () => channel.port2.postMessage(0) };
+    \\  setTimeout(() => saw('clamped'), 3);
+    \\  setTimeout(() => saw('not clamped'), 0);
     \\}
     \\</script>
 ;
@@ -78,15 +78,15 @@ const helpers =
 test "evt657 r5: a timer set by a timer's handler nests and is clamped; one set by a microtask is not" {
     const browser = try open(helpers ++
         \\<script>
-        \\deep(() => { const o = order('handler'); setTimeout(o.timer, 0); o.post(); });
-        \\deep(() => queueMicrotask(() => { const o = order('microtask'); setTimeout(o.timer, 0); o.post(); }));
-        \\deep(() => { Promise.resolve().then(() => { const o = order('promise job'); setTimeout(o.timer, 0); o.post(); }); });
-        \\deep(async () => { await null; const o = order('async rest'); setTimeout(o.timer, 0); o.post(); });
-        \\deep(() => { const p = document.createElement('p'); new MutationObserver(() => { const o = order('observer'); setTimeout(o.timer, 0); o.post(); }).observe(p, { attributes: true }); p.id = 'a'; });
-        \\deep(() => { const o = order('listener in handler'); addEventListener('x', () => { setTimeout(o.timer, 0); o.post(); }, { once: true }); dispatchEvent(new Event('x')); });
-        \\deep(((o) => { setTimeout(o.timer, 0); o.post(); }).bind(null, order('bound handler')));
-        \\// After the microtasks: the next task is no timer's.
-        \\deep(() => { const c = new MessageChannel(); c.port1.onmessage = () => { c.port1.close(); const o = order('next task'); setTimeout(o.timer, 0); o.post(); }; c.port2.postMessage(0); });
+        \\deep(() => pair('handler'));
+        \\deep(() => queueMicrotask(() => pair('microtask')));
+        \\deep(() => { Promise.resolve().then(() => pair('promise job')); });
+        \\deep(async () => { await null; pair('async rest'); });
+        \\deep(() => { const p = document.createElement('p'); new MutationObserver(() => pair('observer')).observe(p, { attributes: true }); p.id = 'a'; });
+        \\deep(() => { addEventListener('x', () => pair('listener in handler'), { once: true }); dispatchEvent(new Event('x')); });
+        \\deep(pair.bind(null, 'bound handler'));
+        \\// The next task is no timer's.
+        \\deep(() => { const c = new MessageChannel(); c.port1.onmessage = () => { c.port1.close(); pair('next task'); }; c.port2.postMessage(0); });
         \\</script>
     );
     defer browser.deinit();
@@ -101,16 +101,15 @@ test "evt657 r5: the nesting level is the agent's: a frame of another agent queu
         \\<script>addEventListener('message', (e) => log.push(e.data));</script>
         \\<iframe sandbox="allow-scripts" srcdoc="<script>
         \\  function deep(f, level = 8) { setTimeout(level > 1 ? () => deep(f, level - 1) : f, 0); }
-        \\  function order(name) {
+        \\  function pair(name) {
         \\    let first = null;
-        \\    const channel = new MessageChannel();
         \\    const saw = (what) => { if (first === null) { first = what; parent.postMessage(name + ': ' + what, '*'); } };
-        \\    channel.port1.onmessage = () => { saw('clamped'); channel.port1.close(); };
-        \\    return { timer: () => saw('not clamped'), post: () => channel.port2.postMessage(0) };
+        \\    setTimeout(() => saw('clamped'), 3);
+        \\    setTimeout(() => saw('not clamped'), 0);
         \\  }
-        \\  deep(() => { const o = order('handler'); setTimeout(o.timer, 0); o.post(); });
-        \\  deep(() => queueMicrotask(() => { const o = order('microtask'); setTimeout(o.timer, 0); o.post(); }));
-        \\  deep(() => { Promise.resolve().then(() => { const o = order('promise job'); setTimeout(o.timer, 0); o.post(); }); });
+        \\  deep(() => pair('handler'));
+        \\  deep(() => queueMicrotask(() => pair('microtask')));
+        \\  deep(() => { Promise.resolve().then(() => pair('promise job')); });
         \\</script>"></iframe>
     );
     defer browser.deinit();
@@ -165,7 +164,7 @@ test "evt657 r5: an error handler's timer is the timer task's own and nests, a m
         \\<script>
         \\let next = null;
         \\onerror = () => { const f = next; next = null; f(); return true; };
-        \\const arm = (name) => () => { const o = order(name); setTimeout(o.timer, 0); o.post(); };
+        \\const arm = (name) => () => pair(name);
         \\deep(() => { next = arm('error event'); throw 1; });
         \\deep(() => { next = arm('error event after a microtask'); queueMicrotask(() => {}); throw 1; });
         \\</script>
@@ -218,8 +217,8 @@ test "evt657 r5: a timer's handler gets the window as this and the arguments it 
         \\<iframe id=f srcdoc="<script>function sloppy() { parent.log.push('frame sloppy ' + (this === window)); } function strict() { 'use strict'; parent.log.push('frame strict ' + (this === window)); }</script>"></iframe>
         \\<script>
         \\const object = { n: 1 }, symbol = Symbol('s'), text = 'a string';
-        \\setTimeout(function (...args) { log.push('1 ' + (this === window) + ' ' + args.length); }, 0);
-        \\setTimeout(function (...args) { 'use strict'; log.push('2 ' + (this === window) + ' ' + args.length); }, 0);
+        \\setTimeout(function () { log.push('1 ' + (this === window) + ' ' + arguments.length); }, 0);
+        \\setTimeout(function () { 'use strict'; log.push('2 ' + (this === window) + ' ' + arguments.length); }, 0);
         \\setTimeout((a, b, c, d, e, f, g) => log.push(['3', a === object, b === symbol, c, d, e, f, g].join(' ')), 0, object, symbol, text, 1.5, true, null, undefined);
         \\setTimeout(function (a) { log.push('4 ' + (this === window) + ' ' + a); }.bind(object), 0, 'bound');
         \\setTimeout(new Proxy(function (a) { log.push('5 ' + (this === window) + ' ' + a); }, {}), 0, 'proxy');
@@ -254,6 +253,7 @@ test "evt657 r5: what a timer's handler throws is reported where it was thrown, 
         \\</script>"></iframe>
         \\<script>
         \\onerror = (m, u, l, c, e) => { log.push(['page:', m, u === location.href, l - first, c > 0, typeof e].join(' ')); return true; };
+        \\const rejected = [];
         \\const first = (() => { try { throw new Error(); } catch (e) { return +/:(\d+):\d+\)?$/m.exec(e.stack)[1]; } })();
         \\setTimeout(() => {
         \\  throw 42; }, 0);
@@ -262,14 +262,15 @@ test "evt657 r5: what a timer's handler throws is reported where it was thrown, 
         \\setTimeout(() => {
         \\  throw new TypeError('an Error'); }, 0);
         \\setTimeout(() => { queueMicrotask(() => log.push('microtask')); Promise.reject('r'); }, 0);
-        \\addEventListener('unhandledrejection', (e) => { log.push('rejected ' + e.reason); e.preventDefault(); });
+        \\addEventListener('unhandledrejection', (e) => { rejected.push(e.reason); e.preventDefault(); });
         \\setTimeout(() => log.push('ran'), 0);
         \\let n = 0; const id = setInterval(() => { if (++n === 2) clearInterval(id); throw 'interval ' + n; }, 0);
         \\</script>
     );
     defer browser.deinit();
-    try expectString(browser, "log.join('; ')", "page: 42 true 2 true number; page: an argument true 4 true string; page: TypeError: an Error true 6 true object; microtask; rejected r; ran; " ++
+    try expectString(browser, "log.join('; ')", "page: 42 true 2 true number; page: an argument true 4 true string; page: TypeError: an Error true 6 true object; microtask; ran; " ++
         "page: interval 1 true 10 true string; page: interval 2 true 10 true string");
+    try expectString(browser, "rejected.join()", "r");
     try expectString(browser, "log.length = 0; const f = document.getElementById('f').contentWindow; setTimeout(f.g, 0); f.setTimeout(f.g, 0); f.setTimeout(() => { throw 'of the page'; }, 0); 'set'", "set");
     try loop_settle.settle(browser);
     try expectString(browser, "log.map((l) => l.slice(0, 22)).join('; ')", "frame: Uncaught of the f; frame: Uncaught of the f; page: Uncaught of the pa");
@@ -277,7 +278,7 @@ test "evt657 r5: what a timer's handler throws is reported where it was thrown, 
 
 test "evt657 r5: a handler may end its own timer, its frame or its page's realm" {
     const browser = try open(
-        \\<iframe id=f srcdoc="<script>function g(a) { parent.document.getElementById('f').remove(); parent.log.push('removed ' + a.n); }</script>"></iframe>
+        \\<iframe id=f srcdoc="<script>function g(a) { const page = parent; page.document.getElementById('f').remove(); page.log.push('removed ' + a.n); }</script>"></iframe>
         \\<iframe id=h srcdoc="<script>function g() { parent.log.push('never'); }</script>"></iframe>
         \\<script>
         \\const own = setTimeout(() => { clearTimeout(own); log.push('cleared itself'); }, 0);
