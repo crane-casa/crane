@@ -456,6 +456,10 @@ pub const StyleEngine = struct {
         /// the read proof answered - void in every other build. A test reads
         /// it (tests/html/sel667_proven_read_test.zig).
         proven_reads: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
+        /// Debug builds (GitHub #598): the reads answered before anything was
+        /// prepared (`provenRead`) - void in every other build. A test reads
+        /// it (tests/html/bst598_unprepared_read_test.zig).
+        unprepared_reads: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
         /// Debug builds (lane sel667, GitHub #667, [ruling sel667-25]): the
         /// reads that put their lineage's list on the heap, a reader's kept
         /// list not counted - void in every other build. A test reads it
