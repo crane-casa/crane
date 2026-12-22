@@ -855,7 +855,7 @@ pub fn elementById(scope_root: *runtime.Instance, id: []const u8) ById {
     return .{ .found = answer.first };
 }
 
-/// What a selector query's ID path (dom.selector_matching `IdPlan`, lane
+/// What a selector query's ID path (dom.selector_matching `forEachById`, lane
 /// perf2) reads of one ID in a tree scope: how many of its elements have the
 /// ID, the first in tree order, and - asked for, with several - all of them
 /// in tree order (Blink's TreeScope GetAllElementsById), borrowed until the
@@ -1350,10 +1350,10 @@ pub fn queryContext(document: *runtime.Instance) ?QueryContext {
 /// Borrowed until the tree next changes; the caller runs no script while it
 /// reads it.
 pub fn queryIndex(document: *runtime.Instance) ?*query_index.Index {
-    const version = live_collections.treeVersion(document) orelse return null;
+    const counts = @import("refcount.zig").documentCounts(document) orelse return null;
     const caches = queryCaches(document) orelse return null;
     const maps = documentMaps(document) orelse return null;
-    return caches.index.current(maps.allocator, runtime.BrowserScope.ofInstance(document), version);
+    return caches.index.current(maps.allocator, runtime.BrowserScope.ofInstance(document), counts.version.tree, counts.referencing_nodes);
 }
 
 /// `document`'s image maps at its current tree version (dom.image_maps;
