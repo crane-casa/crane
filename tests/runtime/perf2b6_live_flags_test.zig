@@ -80,17 +80,12 @@ const LeafOwn = runtime.OwnState(LeafState, Owning);
 const OtherOwn = runtime.OwnState(OtherState, Owning);
 
 fn make(scope: *BrowserScope, comptime State: type, vtable: *const runtime.VTable) !*runtime.Instance {
-    const instance = try scope.slab.alloc(vtable);
-    const state = try scope.arena.create(State);
-    @memset(std.mem.asBytes(state), 0);
-    instance.state = state;
-    return instance;
+    return scope.slab.allocWithState(vtable, State);
 }
 
-/// What `make` made, given back: the state block, then the slot.
-fn unmake(scope: *BrowserScope, comptime State: type, instance: *runtime.Instance) void {
-    scope.arena.destroy(State, @ptrCast(@alignCast(instance.state)));
-    scope.slab.free(instance);
+/// What `make` made, given back.
+fn unmake(comptime State: type, instance: *runtime.Instance) void {
+    runtime.SlabAllocator.freeWithState(instance, @sizeOf(State), @alignOf(State));
 }
 
 /// The root's live word (red at the base, which keeps a pointer per level:
@@ -130,7 +125,7 @@ test "OwnState: create sets the level's live bit, remove clears it, other levels
     var scope = BrowserScope.init(testing.allocator);
     defer scope.deinit();
     const leaf = try make(&scope, EmptyLeafState, &leaf_vtable);
-    defer unmake(&scope, EmptyLeafState, leaf);
+    defer unmake(EmptyLeafState, leaf);
     const state: *EmptyLeafState = @ptrCast(@alignCast(leaf.state));
 
     try testing.expect(RootOwn.get(leaf) == null and MidOwn.get(leaf) == null and LeafOwn.get(leaf) == null);
@@ -161,9 +156,9 @@ test "OwnState: a foreign instance answers null whatever its live word holds, an
     var scope = BrowserScope.init(testing.allocator);
     defer scope.deinit();
     const other = try make(&scope, OtherState, &other_vtable);
-    defer unmake(&scope, OtherState, other);
+    defer unmake(OtherState, other);
     const mid = try make(&scope, MidState, &mid_vtable);
-    defer unmake(&scope, MidState, mid);
+    defer unmake(MidState, mid);
     // Every bit set where a foreign root keeps its word: the brand check, not
     // the word, answers.
     try setLive(@as(*OtherState, @ptrCast(@alignCast(other.state))), std.math.maxInt(u32));
@@ -181,14 +176,11 @@ test "OwnState: a freed slot answers null before its Instance is read, and its r
     defer scope.deinit();
     const leaf = try make(&scope, EmptyLeafState, &leaf_vtable);
     _ = try MidOwn.create(leaf);
-    // The slot alone first, its state block after (read before the free).
-    const leaf_state: *EmptyLeafState = @ptrCast(@alignCast(leaf.state));
-    scope.slab.free(leaf);
-    defer scope.arena.destroy(EmptyLeafState, leaf_state);
+    unmake(EmptyLeafState, leaf);
     try testing.expect(MidOwn.get(leaf) == null);
     (try scope.heapEngine()).returnClaims();
     const again = try make(&scope, EmptyLeafState, &leaf_vtable);
-    defer unmake(&scope, EmptyLeafState, again);
+    defer unmake(EmptyLeafState, again);
     try testing.expectEqual(leaf, again);
     try testing.expect(MidOwn.get(again) == null and RootOwn.get(again) == null);
 }
@@ -198,7 +190,7 @@ test "OwnState's count and sweep read the live bits" {
     defer scope.deinit();
     var made: [3]*runtime.Instance = undefined;
     var count: usize = 0;
-    defer for (made[0..count]) |instance| unmake(&scope, EmptyLeafState, instance);
+    defer for (made[0..count]) |instance| unmake(EmptyLeafState, instance);
     for (&made, 0..) |*slot, i| {
         slot.* = try make(&scope, EmptyLeafState, &leaf_vtable);
         count += 1;

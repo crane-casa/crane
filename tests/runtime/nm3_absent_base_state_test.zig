@@ -88,17 +88,12 @@ const HostOwn = runtime.OwnState(HostState, HostInternal);
 const LeafOwn = runtime.OwnState(LeafState, Owning);
 
 fn make(scope: *BrowserScope, comptime State: type, vtable: *const runtime.VTable) !*runtime.Instance {
-    const instance = try scope.slab.alloc(vtable);
-    const state = try scope.arena.create(State);
-    @memset(std.mem.asBytes(state), 0);
-    instance.state = state;
-    return instance;
+    return scope.slab.allocWithState(vtable, State);
 }
 
-/// What `make` made, given back: the state block, then the slot.
-fn unmake(scope: *BrowserScope, comptime State: type, instance: *runtime.Instance) void {
-    scope.arena.destroy(State, @ptrCast(@alignCast(instance.state)));
-    scope.slab.free(instance);
+/// What `make` made, given back.
+fn unmake(comptime State: type, instance: *runtime.Instance) void {
+    runtime.SlabAllocator.freeWithState(instance, @sizeOf(State), @alignOf(State));
 }
 
 test "a State whose impl omits its base's State starts at its own level and keeps no live word of its own" {
@@ -132,9 +127,9 @@ test "an instance implements the base interface it keeps no State of, and stateA
     var scope = BrowserScope.init(testing.allocator);
     defer scope.deinit();
     const leaf = try make(&scope, LeafState, &leaf_vtable);
-    defer unmake(&scope, LeafState, leaf);
+    defer unmake(LeafState, leaf);
     const base = try make(&scope, BaseState, &base_vtable);
-    defer unmake(&scope, BaseState, base);
+    defer unmake(BaseState, base);
 
     try testing.expect(leaf.implements(BaseState));
     try testing.expect(leaf.implements(HostState));
@@ -164,7 +159,7 @@ test "the chain's live bits are the root level's own: create sets a level's bit 
     var scope = BrowserScope.init(testing.allocator);
     defer scope.deinit();
     const leaf = try make(&scope, LeafState, &leaf_vtable);
-    defer unmake(&scope, LeafState, leaf);
+    defer unmake(LeafState, leaf);
     const state: *LeafState = @ptrCast(@alignCast(leaf.state));
     const node = &state.base._embedded.base;
 
@@ -197,7 +192,7 @@ test "a sweep finds the states no deinit reached by the root level's bits" {
     defer scope.deinit();
     var made: [3]*runtime.Instance = undefined;
     var count: usize = 0;
-    defer for (made[0..count]) |instance| unmake(&scope, LeafState, instance);
+    defer for (made[0..count]) |instance| unmake(LeafState, instance);
     for (&made, 0..) |*slot, i| {
         slot.* = try make(&scope, LeafState, &leaf_vtable);
         count += 1;
