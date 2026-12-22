@@ -701,6 +701,41 @@ test "rows moved between two lists in one batch: each list's level is generated 
     try testing.expectEqual(@as(f64, many_rows), (try f.rect(other)).height);
 }
 
+test "a list cleared and filled again takes the places its old boxes had: the tree's lists hold one generation of them, not two (GitHub #821)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const list = try f.tree.element(body, "div", test_tree.block());
+    const fill = struct {
+        fn run(fixture: *Fixture, parent: u64) !void {
+            for (0..many_rows) |_| {
+                const row = try fixture.tree.create(.{ .kind = .element, .name = "div", .style = test_tree.block() });
+                _ = try fixture.tree.text(row, "XX XX");
+                try fixture.tree.insertBefore(parent, row, 0);
+                fixture.inserted(parent, row);
+            }
+        }
+    }.run;
+    try fill(&f, list);
+    try f.start();
+    const full = f.layout.full_passes;
+    const tree = &f.doc().tree;
+    // A list this short is worth no compacting; a page's is.
+    tree.compact_at = 1;
+    const boxes = tree.boxes.items.len;
+    const nodes = tree.by_node.count();
+    const fragments = tree.fragments.items.len;
+    for (0..3) |_| {
+        clearRows(&f, list);
+        try fill(&f, list);
+        try f.expectWhole();
+        try testing.expectEqual(boxes, tree.boxes.items.len);
+        try testing.expectEqual(nodes, tree.by_node.count());
+        try testing.expectEqual(fragments, tree.fragments.items.len);
+    }
+    try testing.expectEqual(full, f.layout.full_passes);
+}
+
 /// How a node moved into a level another report generates first makes no
 /// box there (GitHub #671): the cases of box_tree.Builder.childOf.
 const NoBox = enum { contents, none, outside_marker, no_style };
