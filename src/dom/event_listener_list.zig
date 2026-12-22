@@ -767,9 +767,12 @@ pub const DispatchCounts = struct {
         /// Listeners whose owned type was told apart from the event's by its
         /// length and first word, with no byte compare.
         type_word_rejects: std.atomic.Value(u64) = .init(0),
+        /// Reads of a target's list by a dispatch: at the visit, and after a
+        /// callback.
+        list_reads: std.atomic.Value(u64) = .init(0),
     };
 
-    pub const Counter = enum { listless_visits, listener_realm_lookups, type_word_rejects };
+    pub const Counter = enum { listless_visits, listener_realm_lookups, type_word_rejects, list_reads };
 
     pub fn init(_: std.mem.Allocator) DispatchCounts {
         return .{};

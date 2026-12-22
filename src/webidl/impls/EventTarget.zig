@@ -2036,6 +2036,7 @@ fn invoke(path: *dom_module.event_dispatch.DispatchPath, item: *const dom_module
         dom_module.event_listener_list.DispatchCounts.count(item.invocation_target, .listless_visits);
         return;
     };
+    dom_module.event_listener_list.DispatchCounts.count(item.invocation_target, .list_reads);
     const clone = listeners.current().clone() orelse {
         dom_module.event_listener_list.DispatchCounts.count(item.invocation_target, .listless_visits);
         return;
@@ -2097,6 +2098,7 @@ fn innerInvoke(event: *runtime.Instance, state: *EventState, current_target: *ru
     // rare block: `Listeners`). It is read again after every callback - the
     // only step of the walk that runs script - and not between: a listener
     // skipped by type or phase costs no second read.
+    dom_module.event_listener_list.DispatchCounts.count(current_target, .list_reads);
     var list = listeners.current();
     var cursor = clone;
 
@@ -2175,6 +2177,7 @@ fn innerInvoke(event: *runtime.Instance, state: *EventState, current_target: *ru
         if (monitor) |m| reportListenerViolations(m, event, current_target, listener.bits.id, listener.bits.passive, started, blocked_delay);
 
         // The callback ran: the list may have moved, grown or gone.
+        dom_module.event_listener_list.DispatchCounts.count(current_target, .list_reads);
         list = listeners.current();
 
         // Step 2.14
