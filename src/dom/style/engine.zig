@@ -460,6 +460,15 @@ pub const StyleEngine = struct {
         /// list not counted - void in every other build. A test reads it
         /// (tests/html/sel667_lone_read_lineage_test.zig).
         heap_lineages: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
+        /// Debug builds: the elements that took the answers an earlier
+        /// element's match recorded (`replayMatched`) while this Rare
+        /// exists - void in every other build. A test reads it
+        /// (tests/html/sel667_match_sharing_test.zig).
+        shared_matches: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
+        /// Debug builds: the paths the walks made (match_sharing.Memo) while
+        /// this Rare exists - void in every other build. The same test reads
+        /// it.
+        made_paths: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
         /// Debug builds (GitHub #436): the freshness checks of the active
         /// sheets that compared each sheet's contents version
         /// (`contentsFresh`), while this Rare exists. A test reads it
