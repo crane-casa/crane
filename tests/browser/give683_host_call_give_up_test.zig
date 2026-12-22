@@ -239,6 +239,44 @@ test "BrowserHost.createTab behind a Browser thread that works without answering
     try testing.expectEqual(count_before, tabs.len);
 }
 
+test "a released hold's frame may be another call's at once: the Browser's thread goes on (GH #699)" {
+    if (readThread(currentTid()) == null) return error.SkipZigTest;
+    var gpa: LeakChecked = .init;
+    defer testing.expect(gpa.deinit() == .ok) catch @panic("leak");
+    const host = try BrowserHost.start(gpa.allocator(), .{});
+    defer host.stop();
+    host.test_give_up = .{ .read = readThread, .quiet_ms = 100, .limit_ms = give_up.host_call_limit_ms };
+    for (0..20) |_| {
+        var hold: Hold = .{ .spin = false };
+        try hold.hold(host);
+        hold.release();
+        // What a call after `heldCall` does to the frame its hold was in:
+        // the thread, still on its way out of its wait, reads a zero there
+        // and waits again, for good.
+        @memset(std.mem.asBytes(&hold), 0);
+        const answered = fence(host);
+        hold.release();
+        try answered;
+    }
+}
+
+test "a test's stop on a Browser whose thread stopped says so, by name, and waits for one that ends (GH #699)" {
+    if (readThread(currentTid()) == null) return error.SkipZigTest;
+    var gpa: LeakChecked = .init;
+    defer testing.expect(gpa.deinit() == .ok) catch @panic("leak");
+    const host = try BrowserHost.start(gpa.allocator(), .{});
+    defer host.stop();
+    const limits: BrowserHost.TestGiveUp = .{ .read = readThread, .quiet_ms = 100, .limit_ms = give_up.host_call_limit_ms };
+    var hold: Hold = .{ .spin = false };
+    try hold.hold(host);
+    const held = host.testWaitEnded(limits);
+    hold.release();
+    try testing.expectEqual(@as(?BrowserHost.TestGaveUp, .stopped), held);
+    try expectGaveUp(host, .stopped, "stop");
+    host.end();
+    try testing.expectEqual(@as(?BrowserHost.TestGaveUp, null), host.testWaitEnded(limits));
+}
+
 test "a production build's host call shares nothing with its runner: the command stays on the caller's stack (GH #683)" {
     try testing.expect(!BrowserHost.callSharesCommand(false));
     try testing.expect(BrowserHost.callSharesCommand(true));

@@ -366,6 +366,11 @@ pub const BrowserHost = struct {
         self.allocator.destroy(self);
     }
 
+    /// Red (GH #699): it does not wait yet.
+    pub fn testWaitEnded(_: *BrowserHost, _: TestGiveUp) ?TestGaveUp {
+        return null;
+    }
+
     /// End the Browser on its thread - every tab closed, as `stop` ends it -
     /// and wait until it has ended, keeping the host: from then on every
     /// command is dropped (error.BrowserGone), as after a crash, until `stop`
