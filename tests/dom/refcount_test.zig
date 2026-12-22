@@ -347,6 +347,9 @@ test "references outstanding at the end of the agent are leaks" {
 
 test "leaks report their acquisition stack when tracing" {
     if (!refcount.tracking) return error.SkipZigTest;
+    // The standard library captures no stack in an executable built without debug information, as a whole run's are
+    // (-Dstrip-tests, GitHub #817): CI's run and a run of this file have it.
+    if (@import("builtin").strip_debug_info) return error.SkipZigTest;
     var fixture: Fixture = undefined;
     try fixture.init(.log);
     fixture.ledger.options.trace = true;

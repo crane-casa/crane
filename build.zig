@@ -329,7 +329,7 @@ const TestLaunch = struct {
     many_browsers: bool,
     /// -Dstrip-tests: every test executable `addSuiteRun` runs is built
     /// without debug information. Two thirds of such an executable are debug
-    /// information (tests/html on Linux: 1,770 MB, 702 without), a passing
+    /// information (tests/html: 1,770 MB, 702 without), a passing
     /// test prints no trace, and a whole run writes a hundred of them, so the
     /// gates' whole runs pass it (GitHub #817). A run of one file does not:
     /// there the trace is wanted. ThreadSanitizer builds keep theirs, because
