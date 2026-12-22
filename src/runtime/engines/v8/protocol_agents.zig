@@ -2221,7 +2221,7 @@ pub fn enqueueFunctionMicrotask(realm: Context, comptime host: engine.FunctionMi
     queued.realm = realm;
     queued.queue = state;
     // The list has not ended (above), and queueing ran nothing.
-    list.add(&queued.node) catch unreachable;
+    list.add(&queued.node) catch |err| invariant.unexpected(err, @src());
     linkPending(state, queued);
     if (comptime builtin.mode == .debug) record.read_path_counts.function_microtasks += 1;
     return true;
