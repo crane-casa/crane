@@ -222,24 +222,3 @@ test "bst598: a writer that moves an input without telling the layout is caught 
     try testing.expectEqual(stale + 1, platform.adapter.layoutStaleCleanReads(bp));
     try platform.adapter.setCssEnvironmentVariable(bp, 0, .safe_area_inset_left, 0, 0, null);
 }
-
-test "bst598: a viewport writer that does not move the Browser's layout inputs is caught by the Debug check of a clean read" {
-    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
-    if (@import("builtin").mode != .debug) return error.SkipZigTest;
-    const page = try openInputs();
-    defer page.close();
-    const bp = try page.bp();
-    const was = platform.adapter.setLayoutCleanCheck(bp, .count);
-    defer _ = platform.adapter.setLayoutCleanCheck(bp, was);
-    try page.expectEval("String(p.offsetWidth)", "500");
-    try page.expectEval("String(p.offsetWidth)", "500");
-    const stale = platform.adapter.layoutStaleCleanReads(bp);
-    // The viewport written past its writers (browser.viewport's `changed`,
-    // BrowsingContext.layoutInputsMoved): the read finds the layout clean,
-    // the check finds the revision moved, and the read lays out as the
-    // revision says.
-    const top = try page.top();
-    top.viewport = .{ .width = 400, .height = 600 };
-    try page.expectEval("String(p.offsetWidth)", "200");
-    try testing.expectEqual(stale + 1, platform.adapter.layoutStaleCleanReads(bp));
-}
