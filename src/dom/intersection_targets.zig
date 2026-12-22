@@ -42,6 +42,13 @@ pub fn install(impl: Implementation) void {
     list.append(impl);
 }
 
+/// An observer observes `target` from here on: the node says so itself, for a
+/// teardown that would not tell them otherwise (dom.plain_teardown).
+pub fn noteObserved(target: *runtime.Instance) void {
+    const node = @import("node_base.zig").ofLiveNode(target) orelse return;
+    node.traces_held.observed = true;
+}
+
 /// `node` is being torn down. Nothing happens before any observer exists.
 pub fn targetDestroyed(node: *runtime.Instance) void {
     for (implementation.read().slice()) |impl| impl.target_destroyed(node);

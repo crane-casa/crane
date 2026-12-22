@@ -564,7 +564,12 @@ pub const NodeBase = extern struct {
         /// dom.wrapper_tracing.noteWrapWaits, for every source; never
         /// cleared: such a node is wrapped the long way for its life.
         waits: bool = false,
-        _: u5 = 0,
+        /// An IntersectionObserver or a ResizeObserver observes the node, or
+        /// did: they hold it weakly and are told when it goes, so its teardown
+        /// runs whole (dom.plain_teardown). Set by dom.intersection_targets.
+        /// noteObserved; never cleared.
+        observed: bool = false,
+        _: u4 = 0,
 
         /// Whether the walk asks the node for anything.
         pub inline fn any(self: TracesHeld) bool {

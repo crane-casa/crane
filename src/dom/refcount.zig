@@ -718,6 +718,9 @@ pub fn install(owned: Hooks) void {
         // collection found dead, asked at the end of its marking
         // (dom.dying_trees).
         .dying_with = dying_trees.dyingWith,
+        // Lane node650: the references of a collection's dead wrappers go
+        // together, and the lone nodes they alone held with them.
+        .release_dead = refcount_teardown.releaseDead,
     });
 }
 
@@ -1024,10 +1027,13 @@ fn foreignRootJoined(counts: ?*DocumentCounts) void {
 /// freed). The last of them gone, a garbage document waiting for them is
 /// queued again (`documentWaitsForTrees`).
 fn foreignRootLeft(counts: ?*DocumentCounts, document: ?*NodeBase) void {
-    const c = counts orelse return;
-    addTo(&c.foreign_roots, -1, "foreign_roots");
-    if (c.foreign_roots != 0 or !c.awaiting_trees) return;
-    c.awaiting_trees = false;
+    foreignRootsLeft(counts orelse return, document, 1);
+}
+
+fn foreignRootsLeft(counts: *DocumentCounts, document: ?*NodeBase, n: u32) void {
+    addTo(&counts.foreign_roots, -@as(i64, n), "foreign_roots");
+    if (counts.foreign_roots != 0 or !counts.awaiting_trees) return;
+    counts.awaiting_trees = false;
     if (document) |d| refcount_teardown.queueWaitingDocument(d);
 }
 
@@ -1629,6 +1635,16 @@ pub fn nodeFreed(node: *NodeBase, counts: ?*DocumentCounts) void {
 /// so nothing but the reference each had on its node document ends.
 pub fn nodesFreed(counts: *DocumentCounts, n: u32) void {
     addTo(&counts.referencing_nodes, -@as(i64, n), "referencing_nodes");
+}
+
+/// `n` detached trees of the document whose counts these are and whose node is
+/// `document`, each a lone node that something held until now, were freed the
+/// plain way: `nodeFreed`'s part for their roots, beside `nodesFreed`'s. The
+/// document's own tree may have waited for them (decision D6).
+pub fn loneTreesFreed(counts: *DocumentCounts, document: ?*NodeBase, n: u32) void {
+    addTo(&counts.foreign_holds, -@as(i64, n), "foreign_holds");
+    foreignRootsLeft(counts, document, n);
+    if (document) |d| lowered(d);
 }
 
 /// Whether `tree_root` is `node`'s node document (a key compare: no read

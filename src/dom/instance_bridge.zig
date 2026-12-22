@@ -233,6 +233,14 @@ pub fn nodesFreed(scope: *runtime.BrowserScope, n: usize, bytes: usize) void {
     scope.dom_memory.sub(bytes);
 }
 
+/// `nodesFreed` for nodes that were whole trees no queue ever had
+/// (dom.plain_teardown Slice.freeLone): their bytes are decided dead and freed
+/// here at once (ExternalMemory.freeDead).
+pub fn loneNodesFreed(scope: *runtime.BrowserScope, n: usize, bytes: usize) void {
+    if (scope.existingTable(.node_bases, Bridge)) |bridge| _ = bridge.live.fetchSub(n, .monotonic);
+    scope.dom_memory.freeDead(bytes);
+}
+
 /// Get the NodeBase for a runtime.Instance
 ///
 /// Returns null if the instance is no node, its NodeBase is gone, or its

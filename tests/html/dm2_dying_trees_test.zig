@@ -94,6 +94,12 @@ const Phases = struct {
     after: Figures,
 };
 
+/// The trees the counts decided dead between two readings: queued, or freed
+/// where their last reference went.
+fn diedSince(earlier: Figures, later: Figures) u64 {
+    return (later.books.queued - earlier.books.queued) + (later.books.freed_lone - earlier.books.freed_lone);
+}
+
 /// One full collection inside a teardown hold, with the page's realm
 /// entered; `context.whileHeld()` runs while the hold lasts (no script may
 /// run there).
@@ -237,17 +243,18 @@ fn theDeadLeaveTheFigureInsideTheCollection() !void {
     // Still counted: none of them was freed.
     try testing.expect((before.live + before.dying) -| (held.live + held.dying) <= 4096);
 
-    // THE RELEASES: each div is queued and takes its bytes from the pool.
-    // The figure does not move, nothing is put back, and none was alive.
+    // THE RELEASES: each div is freed where its wrapper's reference goes, or
+    // queued, and takes its bytes from the pool. The figure does not move,
+    // nothing is put back, and none was alive.
     const moved = if (after.live > held.live) after.live - held.live else held.live - after.live;
     if (moved > 4096 or after.predicted != 0)
         std.debug.print("the releases moved the figure {d} B ({d} -> {d}); {d} B still predicted; {d} B put back\n", .{ moved, held.live, after.live, after.predicted, after.books.put_back_bytes - held.books.put_back_bytes });
     try testing.expect(moved <= 4096);
     try testing.expectEqual(@as(usize, 0), after.predicted);
-    try testing.expect(after.pending_nodes >= held.pending_nodes + count);
+    try testing.expect(after.pending_nodes + (after.books.freed_lone - held.books.freed_lone) >= held.pending_nodes + count);
     try testing.expectEqual(held.books.put_back_bytes, after.books.put_back_bytes);
     try testing.expectEqual(held.books.mispredicted, after.books.mispredicted);
-    try testing.expect(after.books.queued - held.books.queued >= count);
+    try testing.expect(diedSince(held, after) >= count);
 
     try settle(page);
 }
@@ -365,7 +372,8 @@ fn whichDetachedTreesDie() !void {
     const phases = try collectUnderHold(page, &shapes);
 
     // The collection itself decided the same three trees, where the engine
-    // can be told inside it; and all three were queued at their releases.
+    // can be told inside it; and all three were queued, or freed at once, at
+    // their releases.
     if (engine.capabilities.external_memory_at_collection != .unsupported) {
         try testing.expect(phases.held.predicted >= expected);
         try testing.expect(phases.held.books.predicted - phases.before.books.predicted >= 3);
@@ -373,7 +381,7 @@ fn whichDetachedTreesDie() !void {
         try testing.expectEqual(phases.held.books.mispredicted, phases.after.books.mispredicted);
     }
     try testing.expectEqual(@as(usize, 0), phases.after.predicted);
-    try testing.expect(phases.after.books.queued - phases.held.books.queued >= 3);
+    try testing.expect(diedSince(phases.held, phases.after) >= 3);
     try settle(page);
 }
 
@@ -688,7 +696,7 @@ fn whichDocumentsDie() !void {
         try testing.expectEqual(phases.held.books.mispredicted, phases.after.books.mispredicted);
     }
     try testing.expectEqual(@as(usize, 0), phases.after.predicted);
-    try testing.expect(phases.after.books.queued - phases.held.books.queued >= 5);
+    try testing.expect(diedSince(phases.held, phases.after) >= 5);
     try testing.expect(!shapes.held.rc_flags.garbage);
 
     released = true;

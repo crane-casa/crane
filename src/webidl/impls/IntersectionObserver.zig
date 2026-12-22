@@ -440,6 +440,7 @@ pub fn call_observe(instance: *runtime.Instance, target: *runtime.Instance) anye
         .previous_threshold_index = -1,
         .previous_is_intersecting = false,
     });
+    @import("dom").intersection_targets.noteObserved(target);
     // An observer that could not be kept observes nothing (lane traceerr1):
     // its registrations would outlive its wrapper's collection.
     keepWhileObserving(instance, internal) catch |err| {

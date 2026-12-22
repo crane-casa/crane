@@ -286,9 +286,15 @@ pub const Registry = struct {
     pub fn drain(self: *Registry) void {
         if (self.ended) return;
         if (self.holds) |holds| if (holds.count != 0) return;
-        // One at a time, the next taken afresh: a release can run what wraps
-        // and collects, whose weak processing appends here.
-        while (self.released.pop()) |released| releaseOne(released);
+        const queue = if (@import("isolate_templates.zig").getTemplateStorage(self.isolate)) |storage| storage.deferred_teardown else null;
+        while (self.released.items.len != 0) {
+            // Those that only count, together, by the owner of the counts.
+            const let_go = runtime.lifetime.releaseDead(self.released.items, queue);
+            self.released.shrinkRetainingCapacity(self.released.items.len - let_go);
+            // One by itself, the next taken afresh: its release can run what
+            // wraps and collects, whose weak processing appends here.
+            if (self.released.pop()) |released| releaseOne(released);
+        }
         self.judged_old = 0;
         self.shrinkReleased();
         // Every recorded reference is released: what a collection's end of

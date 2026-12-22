@@ -249,6 +249,7 @@ pub fn call_observe(instance: *runtime.Instance, target: *runtime.Instance, opti
         if (replaced) holdWhileObserving(instance, internal);
         return err;
     };
+    dom.intersection_targets.noteObserved(target);
     // An observer that could not be kept observes nothing (lane traceerr1).
     keepWhileObserving(instance, internal) catch |err| {
         _ = internal.observations.orderedRemove(internal.observations.len - 1);
