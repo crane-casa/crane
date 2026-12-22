@@ -63,7 +63,7 @@ pub const RunnerModes = struct {
     /// performance suite times too - and the production WPT runner. It covers
     /// the engine's header code alone. Crane's own C and C++ keeps every check
     /// in every build, and any other library built without its checks is a new
-    /// decision for the user, as zlib's was (`kit_as_shipped`). In a release
+    /// decision for the user, as the one C library's was (`kit_as_shipped`). In a release
     /// build an empty handle that the engine's header code reads is then a
     /// fault at address 0, not a trap; the bug-finding build still names the
     /// check.
