@@ -12,7 +12,9 @@
 //!   two, and holds nothing twice;
 //! - F5: what is held never passes the cap with nodes freed whole, and the pair
 //!   just freed is held;
-//! - F6: outside a task nothing is held.
+//! - F6: outside a task nothing is held;
+//! - F7: several freed under one lock are held, filled and counted one by one,
+//!   and one that is not valid is named and leaves the rest.
 
 const std = @import("std");
 const runtime = @import("runtime");
@@ -264,4 +266,50 @@ test "F6: outside a task, and in one after its end, the two go back to their spa
     try testing.expectEqual(state, again.state);
     Element.free(again);
     try testing.expectEqual(none, engine.takeViolation());
+}
+
+test "F7: Instances freed together, under one lock, are held, filled and counted as one by one, and one that is not valid leaves the rest" {
+    if (comptime !@hasDecl(heap.Engine, "beginInstanceFrees")) return error.OneLockEach;
+    // Together in the first heap; one by one in the second.
+    var stats: [2]heap.Stats = undefined;
+    for (&stats, 0..) |*after, apart| {
+        var scope = BrowserScope.init(testing.allocator);
+        defer scope.deinit();
+        const engine = try productionScope(&scope);
+        var instances: [40]*runtime.Instance = undefined;
+        var states: [40]*anyopaque = undefined;
+        for (&instances, &states, 0..) |*instance, *state, i| {
+            instance.* = if (i % 3 == 0) try Event.make(&scope) else try Element.make(&scope);
+            state.* = instance.*.state;
+        }
+        engine.beginTask();
+        // Of the twentieth its State is freed already: the rest are still freed.
+        scope.arena.destroy(Element, @ptrCast(@alignCast(states[19])));
+        if (apart == 0) {
+            for (&instances) |instance| SlabAllocator.markTornDown(instance);
+            SlabAllocator.freeTornDown(&instances);
+        } else for (&instances) |instance| SlabAllocator.freeWithState(instance, instance.vtable.state_size, instance.vtable.state_align);
+        try testing.expectEqual(@as(?heap.Violation, .double_free), engine.takeViolation());
+        for (instances, states) |instance, state| {
+            try testing.expect(engine.isQuarantined(state) and engine.isQuarantined(instance));
+            try testing.expect(std.mem.allEqual(u8, @as([*]const u8, @ptrCast(state))[0..@sizeOf(Element)], 0));
+            try testing.expectEqual(SlabAllocator.dead_generation, SlabAllocator.generationOf(instance));
+            // Marked before the heap had it: torn down, as after its chain.
+            try testing.expectEqual(apart == 0, runtime.instance_lifecycle.isCleanedUp(instance));
+        }
+        after.* = engine.stats();
+        try testing.expectEqual(@as(usize, 80), after.quarantine_blocks);
+        // The lock was let go: the objects partition serves the next.
+        const next = try Event.make(&scope);
+        Event.free(next);
+        engine.endTask();
+        SlabAllocator.freeTornDown(&.{});
+        // And outside a task each goes back at once.
+        const last = [2]*runtime.Instance{ try Element.make(&scope), try Event.make(&scope) };
+        SlabAllocator.freeTornDown(&last);
+        for (last) |instance| try testing.expect(!engine.isQuarantined(instance));
+        try testing.expectEqual(@as(usize, 0), scope.slab.stats().currently_allocated);
+        try testing.expectEqual(none, engine.takeViolation());
+    }
+    try testing.expectEqualDeep(stats[1], stats[0]);
 }
