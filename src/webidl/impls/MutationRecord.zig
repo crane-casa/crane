@@ -212,10 +212,25 @@ pub fn get_type(instance: *runtime.Instance) anyerror!runtime.DOMString {
 }
 
 /// DOM §7.2 - MutationRecord.target
-/// Returns the node that was mutated
+/// Returns the node that was mutated: the one the record holds, so the same
+/// object at every read ([SameObject]).
 pub fn get_target(instance: *runtime.Instance) anyerror!*runtime.Instance {
     // Null only once a realm's end freed the node: a teardown net.
     return getInternal(instance).target.get() orelse error.InvalidStateError;
+}
+
+// What a page reads of every record, as direct members (codegen direct_members.zig): of the record's State alone.
+
+fn directState(state: *const State) error{AskGeneric}!*const InternalState {
+    return Own.ofState(state) orelse error.AskGeneric;
+}
+
+pub fn direct_type(state: *const State) error{AskGeneric}![]const u8 {
+    return (try directState(state)).mutation_type.name();
+}
+
+pub fn direct_target(state: *const State) error{AskGeneric}!?*const runtime.Instance {
+    return (try directState(state)).target.get() orelse error.AskGeneric;
 }
 
 /// DOM §7.2 - MutationRecord.addedNodes

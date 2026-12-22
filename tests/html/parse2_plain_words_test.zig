@@ -191,16 +191,15 @@ fn liveRange() !void {
     const instance = engine.convertToPlatformObject(page.browser.getRealm().?, range.borrow()) orelse return error.NotAPlatformObject;
     try interfaces.Range.call_setStart(@ptrCast(instance), below.instance(), 0);
     try interfaces.Range.call_setEnd(@ptrCast(instance), below.instance(), 1);
-    // Script holds the range, so the node its boundary points are in has a wrapper too (the range
-    // keeps it for script); a range nothing wrapped leaves the counts alone
-    // (tests/dom/parse2_plain_teardown_test.zig).
-    try expectWords(.initMany(&.{ .slot, .counts }), below, "a b two boundary points are in");
+    // The range counts the node its boundary points are in, wrapped or not, and makes no wrapper for
+    // it (GitHub #785).
+    try expectWords(only(.counts), below, "a b two boundary points are in");
     try expectWords(only(.counts), first, "the p above it");
     try expectWords(.empty, first.next_sibling.?, "the p beside it");
-    // The range goes on to another node, and the tree goes: the wrapper with it, so the p has
-    // nothing to say any more. The b was wrapped, once.
+    // The range goes on to another node, and the tree goes: nothing in it has anything to say any
+    // more, and nothing ever had a wrapper.
     try page.run("range.selectNodeContents(document.body);");
-    try dropped(page, 6, 1);
+    try dropped(page, 6, 0);
 }
 
 test "a node a live range's boundary point is in is refused by its counts" {

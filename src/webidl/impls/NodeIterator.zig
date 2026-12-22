@@ -274,17 +274,36 @@ fn setUp(
 // ============================================================================
 
 /// DOM §6.2 - NodeIterator.root
-/// Returns the root node
+/// Returns the root node: the one the iterator holds, so the same object at
+/// every read ([SameObject]).
 pub fn get_root(instance: *runtime.Instance) anyerror!*runtime.Instance {
-    const internal = getInternal(instance);
-    return internal.root orelse return error.InvalidStateError;
+    // Null only once a realm's end freed the node: a teardown net.
+    return getInternal(instance).root_hold.get() orelse error.InvalidStateError;
 }
 
 /// DOM §6.2 - NodeIterator.referenceNode
 /// Returns the current reference node
 pub fn get_referenceNode(instance: *runtime.Instance) anyerror!*runtime.Instance {
-    const internal = getInternal(instance);
-    return internal.reference orelse return error.InvalidStateError;
+    // Null only once a realm's end freed the node: a teardown net.
+    return getInternal(instance).reference_hold.get() orelse error.InvalidStateError;
+}
+
+// What a page reads of an iterator, as direct members (codegen direct_members.zig): of the iterator's State alone.
+
+fn directState(state: *const State) error{AskGeneric}!*const InternalState {
+    return state.own._internal orelse error.AskGeneric;
+}
+
+pub fn direct_root(state: *const State) error{AskGeneric}!?*const runtime.Instance {
+    return (try directState(state)).root_hold.get() orelse error.AskGeneric;
+}
+
+pub fn direct_referenceNode(state: *const State) error{AskGeneric}!?*const runtime.Instance {
+    return (try directState(state)).reference_hold.get() orelse error.AskGeneric;
+}
+
+pub fn direct_pointerBeforeReferenceNode(state: *const State) error{AskGeneric}!bool {
+    return (try directState(state)).pointer_before_reference;
 }
 
 /// DOM §6.2 - NodeIterator.pointerBeforeReferenceNode
