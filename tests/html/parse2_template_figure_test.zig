@@ -187,3 +187,66 @@ fn pagesLeaveNothing() !void {
 test "parse2: ended pages leave none of their template contents' bytes in the figure" {
     try h.onFreshThread(pagesLeaveNothing);
 }
+
+fn droppedUntouched() !void {
+    try dropped(false);
+}
+
+test "parse2: templates that no script touched go with the tree they were parsed into, and their contents with them" {
+    try h.onFreshThread(droppedUntouched);
+}
+
+/// The Browser's live objects that some script's wrapper was ever made for.
+fn wrappedObjects(page: h.Page) usize {
+    var wrapped: usize = 0;
+    var it = page.browser.scope.slab.iterateLive();
+    while (it.next()) |instance| wrapped += @intFromBool(runtime.instance_lifecycle.wasWrapped(instance));
+    return wrapped;
+}
+
+fn parsedUnwrapped() !void {
+    const page = try h.Page.open();
+    defer page.close();
+    // The document keeps the owner document of its templates' contents from its own wrapper: made with the first.
+    try page.run("globalThis.host = document.createElement('div'); host.innerHTML = '<template></template>';");
+    const before = wrappedObjects(page);
+    try page.run("host.innerHTML = '<template><p>a</p></template>'.repeat(100);");
+    try testing.expectEqual(before, wrappedObjects(page));
+    const template = (try page.node("host")).firstChild() orelse return error.NoChild;
+    try testing.expect(!runtime.instance_lifecycle.wasWrapped(try instanceOf(try contentsOf(template))));
+    try testing.expectEqual(@as(u32, 0), template.subtree_holds);
+}
+
+test "parse2: parsing templates makes no wrapper" {
+    try h.onFreshThread(parsedUnwrapped);
+}
+
+fn identity() !void {
+    // What script keeps, and what it still reaches from there with the marks it left.
+    const Case = struct { keeps: []const u8, reaches: []const u8 };
+    const cases = [_]Case{
+        // A node of the main tree above the template.
+        .{ .keeps = "host", .reaches = "const t = kept.firstChild; ok(t.content, 1); ok(t.content.ownerDocument, 2); ok(t.content.firstChild, 3); if (weak.get(t.content) !== 'v') throw new Error('the WeakMap lost its key');" },
+        .{ .keeps = "t.content", .reaches = "ok(kept, 1); ok(kept.ownerDocument, 2); ok(kept.firstChild, 3); if (weak.get(kept) !== 'v') throw new Error('the WeakMap lost its key');" },
+        .{ .keeps = "t.content.firstChild", .reaches = "ok(kept.parentNode, 1); ok(kept.getRootNode(), 1); ok(kept.ownerDocument, 2); ok(kept, 3); if (weak.get(kept.parentNode) !== 'v') throw new Error('the WeakMap lost its key');" },
+        .{ .keeps = "t.content.ownerDocument", .reaches = "ok(kept, 2);" },
+    };
+    inline for (.{ "", "globalThis.other = document.implementation.createHTMLDocument(''); other.adoptNode(host); if (host.firstChild.content.ownerDocument.defaultView !== null) throw new Error();" }) |adoption| {
+        inline for (cases) |case| {
+            const page = try h.Page.open();
+            defer page.close();
+            try page.run("globalThis.weak = new WeakMap(); globalThis.host = document.createElement('div'); host.innerHTML = '<template><p>a</p></template>';");
+            try page.run(adoption);
+            try page.run("globalThis.t = host.firstChild; t.content.mark = 1; t.content.ownerDocument.mark = 2; t.content.firstChild.mark = 3; weak.set(t.content, 'v'); globalThis.kept = " ++ case.keeps ++ "; globalThis.host = globalThis.t = null; globalThis.other = null;");
+            for (0..2) |_| {
+                try page.collect();
+                try turnUntilFreed(page);
+            }
+            try page.run("(() => { const ok = (node, mark) => { if (node.mark !== mark) throw new Error('a wrapper was collected: ' + mark); }; " ++ case.reaches ++ " })();");
+        }
+    }
+}
+
+test "parse2: a template's contents and their owner document keep their identity, expandos and WeakMap entries while script holds one node of either tree" {
+    try h.onFreshThread(identity);
+}
