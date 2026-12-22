@@ -343,15 +343,20 @@ test "#652: the list dropped wrappers' anchors wait in gives its buffer back whe
     // own on it, through the weak handle its cache holds it by.
     for ([_][:0]const u8{ "d.createElement('div')", "new Headers()", "new Headers().mine = 1" }) |made| {
         page.fullGC();
+        try page.minorGC(1);
         const kept = try counter(page, "node_anchor_dropped_list_bytes");
-        const script = try std.fmt.allocPrint(testing.allocator, "{{ const make = (n) => {{ for (let i = 0; i < n; i++) {s}; }}; make(20000); }}", .{made});
+        // Few enough for the new space the scavenge emptied, so that none of V8's own comes among them.
+        const script = try std.fmt.allocPrint(testing.allocator, "{{ const make = (n) => {{ for (let i = 0; i < n; i++) {s}; }}; make(3000); }}", .{made});
         defer testing.allocator.free(script);
         try page.run(script);
-        // Scavenges drop them, and no safe point follows: thousands wait for their free.
+        // Scavenges drop them, and no safe point follows: they wait for their free, more than twice what a list keeps room for.
         try page.scavenge(2);
         const waiting = try counter(page, "node_anchors_dropped_waiting");
-        try testing.expect(waiting > 4000);
-        try testing.expect(try counter(page, "node_anchor_dropped_list_bytes") >= kept + waiting * @sizeOf(usize) - 1024 * @sizeOf(usize));
+        const held = try counter(page, "node_anchor_dropped_list_bytes");
+        if (waiting < 2048 or held < kept + (waiting - 1024) * @sizeOf(usize)) {
+            std.debug.print("{s}: {d} anchors of 3000 wait, in lists of {d} bytes (before: {d})\n", .{ made, waiting, held, kept });
+            return error.TooFewWait;
+        }
 
         // A full collection comes first: it takes the anchors, so no free is left to make - and the list that held them goes back to what
         // it is on a page that never dropped so many. (A free that is made gives the buffer back too: the scavenges inside the script above.)
