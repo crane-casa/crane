@@ -697,13 +697,20 @@ class Ring {
         items_[head_] = value;
         size_ += 1;
     }
-    void pop_front() {
-        head_ = (head_ + 1) & mask_;
-        size_ -= 1;
+    void pop_front() { drop_front(1); }
+    /// The first `n` go: there are as many.
+    void drop_front(size_t n) {
+        head_ = (head_ + n) & mask_;
+        size_ -= n;
         if (size_ == 0 && room() * sizeof(T) > 4096) clear();
     }
+    /// The values from the front on that lie one after another in the block, at most `most` of them.
+    const T* front_run(size_t most, size_t* n) const {
+        *n = std::min(most, std::min(size_, room() - head_));
+        return items_.data() + head_;
+    }
     void clear() {
-        items_.reset();
+        std::vector<T>().swap(items_);
         head_ = size_ = mask_ = 0;
     }
     void swap(Ring& other) {
@@ -714,21 +721,27 @@ class Ring {
     }
 
  private:
-    size_t room() const { return items_ ? mask_ + 1 : 0; }
+    size_t room() const { return items_.size(); }
     __attribute__((noinline)) void grow() {
-        const size_t next = items_ ? (mask_ + 1) * 2 : 16;
-        std::unique_ptr<T[]> items(new T[next]);
-        for (size_t i = 0; i < size_; i++) items[i] = (*this)[i];
-        items_ = std::move(items);
+        const size_t next = items_.empty() ? 16 : items_.size() * 2;
+        std::vector<T> items(next);
+        // The two parts of the ring, each at once. A collection queues a hundred thousand words, and all of them move at each
+        // doubling: one by one that was 72 of the 3,580 instructions of an event.
+        const size_t first = std::min(size_, room() - head_);
+        std::copy_n(items_.begin() + head_, first, items.begin());
+        std::copy_n(items_.begin(), size_ - first, items.begin() + first);
+        items_.swap(items);
         head_ = 0;
         mask_ = next - 1;
     }
-    std::unique_ptr<T[]> items_;
+    std::vector<T> items_;
     size_t head_ = 0;
     size_t size_ = 0;
     /// The block's length less one; 0 with no block.
     size_t mask_ = 0;
 };
+
+struct CraneWrapperCell;
 
 /// The queued finalizers, oldest first, each known by which collection queued
 /// it (lane finpace1, "The finalizers' slices"): beside them, the runs of
@@ -738,111 +751,137 @@ class Ring {
 class FinalizerList {
  public:
     /// What waits, and the collection that queued it: a weak arm's record
-    /// (`data`), which has the finalizer and may be cancelled through it; or,
-    /// with no record, the finalizer an owner of its own dead gave with each
-    /// (v8_Isolate_QueueFinalizer) - a wrapper cache record's, nearly all.
+    /// (`data`), which has the finalizer and may be cancelled through it; or a
+    /// wrapper cache's record of a wrapper that died (`cell`), whose finalizer
+    /// is the caches' own (IsolateData::platform_finalize) - nearly all.
     struct Entry {
         WeakCallbackData* data = nullptr;
-        ZigWeakCallbackFn finalize = nullptr;
-        void* user_data = nullptr;
+        CraneWrapperCell* cell = nullptr;
         uint32_t epoch = 0;
-
-        /// Null once its owner cancelled it.
-        ZigWeakCallbackFn finalizer() const { return data ? data->finalize : finalize; }
-        void* argument() const { return data ? data->user_data : user_data; }
     };
+
+    /// One of them in the list: the cache's record by its address, a weak
+    /// arm's with the low bit set.
+    static constexpr uintptr_t kArm = 1;
 
     bool empty() const { return items_.empty(); }
     size_t size() const { return items_.size(); }
 
     void push_back(const Entry& entry) {
-        items_.push_back({entry.data, entry.finalize, entry.user_data});
-        if (!runs_.empty() && runs_.back().epoch == entry.epoch) {
-            runs_.back().count += 1;
-        } else {
-            runs_.push_back({entry.epoch, 1});
+        items_.push_back(wordOf(entry));
+        if (newest_.count != 0 && newest_.epoch == entry.epoch) {
+            newest_.count += 1;
+            return;
         }
+        if (newest_.count != 0) earlier_.push_back(newest_);
+        newest_ = {entry.epoch, 1};
     }
 
     /// Put `entry` back in front: one a look took off and kept.
     void push_front(const Entry& entry) {
-        items_.push_front({entry.data, entry.finalize, entry.user_data});
-        if (!runs_.empty() && runs_.front().epoch == entry.epoch) {
-            runs_.front().count += 1;
+        items_.push_front(wordOf(entry));
+        if (newest_.count == 0) {
+            newest_ = {entry.epoch, 1};
+        } else if (oldest().epoch == entry.epoch) {
+            oldest().count += 1;
         } else {
-            runs_.push_front({entry.epoch, 1});
+            earlier_.push_front({entry.epoch, 1});
         }
     }
 
     /// The collection that queued the oldest. Not empty.
-    uint32_t oldestEpoch() const { return runs_.front().epoch; }
+    uint32_t oldestEpoch() const { return earlier_.empty() ? newest_.epoch : earlier_.front().epoch; }
 
     /// The oldest. Not empty.
     Entry pop_front() {
-        const Item& item = items_.front();
-        const Entry entry{item.data, item.finalize, item.user_data, runs_.front().epoch};
-        items_.pop_front();
-        if (--runs_.front().count == 0) runs_.pop_front();
+        const Entry entry = entryOf(items_.front(), oldestEpoch());
+        drop_front(1);
         return entry;
+    }
+
+    /// The words of the oldest, as many of at most `most` as lie one after
+    /// another; and those `n` go.
+    const uintptr_t* front_run(size_t most, size_t* n) const { return items_.front_run(most, n); }
+    void drop_front(size_t n) {
+        items_.drop_front(n);
+        while (n != 0) {
+            Run& run = oldest();
+            const uint32_t here = static_cast<uint32_t>(std::min<size_t>(n, run.count));
+            run.count -= here;
+            n -= here;
+            if (run.count == 0 && !earlier_.empty()) earlier_.pop_front();
+        }
     }
 
     /// Those a collection before `epoch` queued.
     size_t countBefore(uint32_t epoch) const {
-        size_t n = 0;
-        for (size_t i = 0; i < runs_.size(); i++) {
-            if (runs_[i].epoch < epoch) n += runs_[i].count;
+        size_t n = newest_.epoch < epoch ? newest_.count : 0;
+        for (size_t i = 0; i < earlier_.size(); i++) {
+            if (earlier_[i].epoch < epoch) n += earlier_[i].count;
         }
         return n;
     }
 
     /// Those collection `epoch` queued.
     size_t countOf(uint32_t epoch) const {
-        size_t n = 0;
-        for (size_t i = 0; i < runs_.size(); i++) {
-            if (runs_[i].epoch == epoch) n += runs_[i].count;
+        size_t n = newest_.epoch == epoch ? newest_.count : 0;
+        for (size_t i = 0; i < earlier_.size(); i++) {
+            if (earlier_[i].epoch == epoch) n += earlier_[i].count;
         }
         return n;
     }
 
     /// Whether one of collection `epoch` or an earlier one waits.
     bool anyAtOrBefore(uint32_t epoch) const {
-        for (size_t i = 0; i < runs_.size(); i++) {
-            if (runs_[i].epoch <= epoch) return true;
+        for (size_t i = 0; i < earlier_.size(); i++) {
+            if (earlier_[i].epoch <= epoch) return true;
         }
-        return false;
+        return newest_.count != 0 && newest_.epoch <= epoch;
     }
 
     /// Every entry, oldest first.
     template <typename F>
     void forEach(F f) const {
         size_t i = 0;
-        for (size_t run = 0; run < runs_.size(); run++) {
-            for (uint32_t n = 0; n < runs_[run].count; n++, i++) f(Entry{items_[i].data, items_[i].finalize, items_[i].user_data, runs_[run].epoch});
+        for (size_t run = 0; run <= earlier_.size(); run++) {
+            const Run of = run < earlier_.size() ? earlier_[run] : newest_;
+            for (uint32_t n = 0; n < of.count; n++, i++) f(entryOf(items_[i], of.epoch));
         }
     }
 
     void clear() {
         items_.clear();
-        runs_.clear();
+        earlier_.clear();
+        newest_ = {};
     }
 
     void swap(FinalizerList& other) {
         items_.swap(other.items_);
-        runs_.swap(other.runs_);
+        earlier_.swap(other.earlier_);
+        std::swap(newest_, other.newest_);
     }
 
  private:
-    struct Item {
-        WeakCallbackData* data;
-        ZigWeakCallbackFn finalize;
-        void* user_data;
-    };
     struct Run {
-        uint32_t epoch;
-        uint32_t count;
+        uint32_t epoch = 0;
+        uint32_t count = 0;
     };
-    Ring<Item> items_;
-    Ring<Run> runs_;
+
+    static uintptr_t wordOf(const Entry& entry) {
+        return entry.data ? reinterpret_cast<uintptr_t>(entry.data) | kArm : reinterpret_cast<uintptr_t>(entry.cell);
+    }
+    static Entry entryOf(uintptr_t word, uint32_t epoch) {
+        if (word & kArm) return {reinterpret_cast<WeakCallbackData*>(word & ~kArm), nullptr, epoch};
+        return {nullptr, reinterpret_cast<CraneWrapperCell*>(word), epoch};
+    }
+
+    Run& oldest() { return earlier_.empty() ? newest_ : earlier_.front(); }
+
+    Ring<uintptr_t> items_;
+    /// The runs before the newest, oldest first; the newest, which is empty
+    /// when the list is.
+    Ring<Run> earlier_;
+    Run newest_;
 };
 
 // ---------------------------------------------------------------------------
@@ -5481,6 +5520,9 @@ struct IsolateData {
     /// "the newest batch". Every record of an earlier collection runs at the
     /// first safe point after it (the bound).
     uint32_t latest_queue_epoch = 0;
+    /// Its first record owed the agent's safe point, and nothing has looked at
+    /// the lists since (`queueEntry`).
+    bool queue_noted = false;
     /// CLEARED RECORDS (lane finpile1, GitHub #98, ruling finpile1-1): the
     /// collection serial when the agent last passed a depth-zero safe point
     /// - a binding's return into script with no DOM algorithm on the stack,
@@ -5674,7 +5716,19 @@ struct IsolateData {
     /// tests: a second realm asks for none).
     uint64_t function_templates_made = 0;
     void (*platform_wrappers_weak)(void* data) = nullptr;
-    void (*platform_wrapper_dropped)(void* data, CraneWrapperCell* cell) = nullptr;
+    /// What the record's object held leaves the figure with the answer: that
+    /// many bytes, a multiple of 8, and one more when the record's finalizer
+    /// is to be queued (kQueueIt).
+    size_t (*platform_wrapper_dropped)(void* data, CraneWrapperCell* cell) = nullptr;
+    static constexpr size_t kQueueIt = 1;
+    /// The finalizer of a record whose wrapper died (wrapper_cache.zig
+    /// `finalizeCollected`).
+    ZigWeakCallbackFn platform_finalize = nullptr;
+    /// It for the records at the front of a list whose objects have nothing to
+    /// end, together: `words` are `n` of the list's (FinalizerList), and the
+    /// answer how many of them, from the first on, it ended. It calls nothing
+    /// that could run script, collect or come back to the list.
+    size_t (*platform_wrappers_end)(void* data, const uintptr_t* words, size_t n) = nullptr;
     /// The binding changed a wrapper an anchored record holds by a traced
     /// reference - a private property, its prototype, a captured stack - so
     /// V8 no longer drops it in a young collection: the cache holds it by a
@@ -5702,6 +5756,8 @@ struct IsolateData {
     /// Objects that are no nodes freed without their destruction chain
     /// (`platform_wrappers_drained`): the same.
     uint64_t plain_object_ends = 0;
+    /// The runs they were ended in (`endPlainRun`; COUNT_FOR_TESTS).
+    uint64_t plain_object_runs = 0;
     /// What V8 was told of the pointer-table entries dropped wrappers left
     /// behind (`reportDroppedTableEntries`): the accounter, the bytes it
     /// holds now, and `node_wrappers_dropped` as it stood at the last full
@@ -6465,6 +6521,12 @@ extern "C" Global<Value>* v8_Promise_ResolvedWithDictionary(Isolate* isolate, Gl
 
 static void drainNodeWrappers(IsolateData* record);
 static void noteNodeWrappersCollected(IsolateData* record);
+static inline void platformWrapperDied(IsolateData* record, CraneWrapperCell* cell);
+/// For a wrapper a collection dropped: its prologue has owed the drain already,
+/// but for one V8 ran inside another's callbacks.
+static inline void oweDrain(IsolateData* record) {
+    if (!record->node_wrappers_collected) [[unlikely]] noteNodeWrappersCollected(record);
+}
 static void forgetDeadWrappedInstances(IsolateData* record, Isolate* isolate);
 
 /// The first pass queued a finalizer, or a collection recorded a node
@@ -6486,6 +6548,7 @@ static inline bool finalizersWait(const IsolateData* record) {
 /// point: the queue owes none, so the next binding exit pays nothing for
 /// them, and the next collection's first slice runs at once.
 static inline void settleFinalizersOwed(IsolateData* record) {
+    record->queue_noted = false;
     if (finalizersWait(record)) return;
     record->in_script_paced_since = 0;
     if (!record->finalizers_owed) return;
@@ -6503,9 +6566,12 @@ static inline void noteNewBatch(IsolateData* record) {
 
 /// `entry` waits on `record`'s agent's queue from here, stamped with the
 /// collection that queued it.
-static void queueEntry(IsolateData* record, FinalizerList::Entry entry) {
+static inline void queueEntry(IsolateData* record, FinalizerList::Entry entry) {
     entry.epoch = record->collection_serial;
     record->unjudged_finalizers.push_back(entry);
+    // Owed once a collection, by the first it queues.
+    if (record->queue_noted && record->latest_queue_epoch == entry.epoch) return;
+    record->queue_noted = true;
     record->latest_queue_epoch = entry.epoch;
     noteNewBatch(record);
     oweFinalizers(record, record->finalizers_owed_mask | record->fresh_owed_mask | record->batch_owed_mask);
@@ -6526,11 +6592,37 @@ static void queueFinalizer(Isolate* isolate, WeakCallbackData* data) {
 /// it. Answers whether it ran.
 static bool runFinalizerRecord(WeakCallbackData* data);
 
-/// The same of what a drain took off its list, a record or not.
-static inline bool runQueued(const FinalizerList::Entry& entry) {
+/// The finalizer of `entry`, null once its owner cancelled it, and what it is
+/// called with.
+static inline ZigWeakCallbackFn finalizerOf(const IsolateData* record, const FinalizerList::Entry& entry) {
+    return entry.data ? entry.data->finalize : record->platform_finalize;
+}
+static inline void* argumentOf(const FinalizerList::Entry& entry) { return entry.data ? entry.data->user_data : entry.cell; }
+
+/// The same of what a drain took off its list, a weak arm's or a dead wrapper's.
+static inline bool runQueued(IsolateData* record, const FinalizerList::Entry& entry) {
     if (entry.data) return runFinalizerRecord(entry.data);
-    entry.finalize(entry.user_data, 0);
+    record->platform_finalize(entry.cell, 0);
     return true;
+}
+
+/// How many of the dead objects at the front of `list` are ended at once, and
+/// between two looks at the clock.
+static constexpr size_t kPlainRun = 64;
+
+/// The objects at the front of `list` that have nothing to end, at most `most`
+/// of them, are freed: how many. Nothing runs between them, so the list is what
+/// it was but for them - and one that has something to end is the next record's
+/// own finalizer's.
+static size_t endPlainRun(IsolateData* record, FinalizerList& list, size_t most) {
+    if (!record->platform_wrappers_end || list.empty()) return 0;
+    size_t n = 0;
+    const uintptr_t* words = list.front_run(std::min(most, kPlainRun), &n);
+    const size_t ended = record->platform_wrappers_end(record->platform_wrappers, words, n);
+    if (ended == 0) return 0;
+    list.drop_front(ended);
+    COUNT_FOR_TESTS(record->plain_object_runs, 1);
+    return ended;
 }
 
 static bool runFinalizerRecord(WeakCallbackData* data) {
@@ -6664,8 +6756,11 @@ static void noteForcedFinish(IsolateData* record, uint32_t records) {
 /// Take the next record a drain runs: those a callback's exit set aside for
 /// depth zero first - they are the older ones - then the rest, each list
 /// from its front. False when none waits.
+static FinalizerList& nextFinalizers(IsolateData* record) {
+    return !record->queued_finalizers.empty() ? record->queued_finalizers : record->unjudged_finalizers;
+}
 static bool takeNextFinalizer(IsolateData* record, FinalizerList::Entry* out) {
-    FinalizerList& list = !record->queued_finalizers.empty() ? record->queued_finalizers : record->unjudged_finalizers;
+    FinalizerList& list = nextFinalizers(record);
     if (list.empty()) return false;
     *out = list.pop_front();
     return true;
@@ -6696,6 +6791,7 @@ static SliceResult drainFinalizers(Isolate* isolate, IsolateData* record, SliceB
     HandleScope handle_scope(isolate);
     const bool was_running = record->finalizers_running;
     record->finalizers_running = true;
+    record->queue_noted = false;
     const int64_t started = finalizerClockNs();
     const bool bounded = budget.ns >= 0;
     const int64_t deadline = bounded ? started + budget.ns : 0;
@@ -6713,25 +6809,43 @@ static SliceResult drainFinalizers(Isolate* isolate, IsolateData* record, SliceB
     // cache takes its records off the lists.
     uint32_t forced = 0;
     if (bounded) {
-        while (finalizersBefore(record, newest) != 0 && takeNextFinalizer(record, &entry)) {
+        while (size_t before = finalizersBefore(record, newest)) {
+            if (const size_t ended = endPlainRun(record, nextFinalizers(record), before)) {
+                forced += static_cast<uint32_t>(ended);
+                result.progress = result.ran = true;
+                continue;
+            }
+            if (!takeNextFinalizer(record, &entry)) break;
             forced += 1;
             result.progress = true;
-            if (runQueued(entry)) result.ran = true;
+            if (runQueued(record, entry)) result.ran = true;
         }
         if (forced != 0) noteForcedFinish(record, forced);
     }
     // Then the newest batch, for what is left of the budget: at least one
     // record, unless the bound took the slice's time.
     uint32_t taken = 0;
+    // How many are taken when the clock is read next: at once, when the bound
+    // took of the slice's time.
+    uint32_t look_at = forced != 0 ? 0 : kSliceClockEvery;
     for (;;) {
         if (bounded && (taken != 0 || forced != 0)) {
             if (budget.max_records != 0 && taken >= budget.max_records) break;
-            if (taken % kSliceClockEvery == 0 && finalizerClockNs() >= deadline) break;
+            if (taken >= look_at) {
+                if (finalizerClockNs() >= deadline) break;
+                look_at = taken + kSliceClockEvery;
+            }
+        }
+        const size_t most = budget.max_records != 0 ? budget.max_records - taken : kPlainRun;
+        if (const size_t ended = endPlainRun(record, nextFinalizers(record), most)) {
+            taken += static_cast<uint32_t>(ended);
+            result.progress = result.ran = true;
+            continue;
         }
         if (!takeNextFinalizer(record, &entry)) break;
         taken += 1;
         result.progress = true;
-        if (runQueued(entry)) result.ran = true;
+        if (runQueued(record, entry)) result.ran = true;
     }
     finalizersRan(record);
     result.out_of_time = bounded && (!record->queued_finalizers.empty() || !record->unjudged_finalizers.empty());
@@ -6939,6 +7053,7 @@ extern "C" bool v8_Isolate_RunFreshFinalizers(Isolate* isolate, uint32_t innermo
         return false;
     }
     record->batch_since_slice = false;
+    record->queue_noted = false;
     const FinalizerSlicing& slicing = record->finalizer_slicing;
     HandleScope handle_scope(isolate);
     record->finalizers_running = true;
@@ -6979,7 +7094,7 @@ extern "C" bool v8_Isolate_RunFreshFinalizers(Isolate* isolate, uint32_t innermo
         const FinalizerList::Entry entry = set_aside.pop_front();
         looked += 1;
         ran += 1;
-        if (runQueued(entry)) cleared_ran += 1;
+        if (runQueued(record, entry)) cleared_ran += 1;
     }
     while (to_look != 0 && !unjudged.empty()) {
         if (!out_of_time && looked != 0) {
@@ -7003,14 +7118,14 @@ extern "C" bool v8_Isolate_RunFreshFinalizers(Isolate* isolate, uint32_t innermo
         // goes uncalled).
         if (cleared) {
             ran += 1;
-            if (runQueued(entry)) cleared_ran += 1;
+            if (runQueued(record, entry)) cleared_ran += 1;
             continue;
         }
         // Cancelled while it waited: the record goes, uncalled.
-        const ZigWeakCallbackFn finalize = entry.finalizer();
-        const uint32_t stamp = finalize ? stamp_of(finalize, entry.argument()) : UINT32_MAX;
+        const ZigWeakCallbackFn finalize = finalizerOf(record, entry);
+        const uint32_t stamp = finalize ? stamp_of(finalize, argumentOf(entry)) : UINT32_MAX;
         if (stamp != 0 && stamp >= innermost) {
-            runQueued(entry);
+            runQueued(record, entry);
             ran += 1;
         } else if (stamp != 0 && stamp >= outermost) {
             kept.push_back(entry);
@@ -7139,7 +7254,7 @@ extern "C" size_t v8_Debug_QueuedFinalizers(Isolate* isolate) {
     if (!record) return 0;
     size_t waiting = 0;
     auto count = [&](const FinalizerList::Entry& entry) {
-        if (entry.finalizer()) waiting++;
+        if (finalizerOf(record, entry)) waiting++;
     };
     record->queued_finalizers.forEach(count);
     record->unjudged_finalizers.forEach(count);
@@ -7201,6 +7316,7 @@ struct CraneNodeAnchorStats {
     uint64_t plain_node_wraps;
     uint64_t plain_object_wraps;
     uint64_t plain_object_ends;
+    uint64_t plain_object_runs;
     uint64_t weak_ns_max;
     uint64_t weak_slots_max;
     int64_t atomic_us_max;
@@ -7231,6 +7347,7 @@ extern "C" void v8_Debug_NodeAnchorStats(Isolate* isolate, CraneNodeAnchorStats*
     out->plain_node_wraps = record->plain_node_wraps;
     out->plain_object_wraps = record->plain_object_wraps;
     out->plain_object_ends = record->plain_object_ends;
+    out->plain_object_runs = record->plain_object_runs;
     const GCPhaseStats& phases = record->gc_phases;
     out->weak_ns_max = phases.anchor_weak_ns_max;
     out->weak_slots_max = phases.anchor_weak_slots_max;
@@ -7509,7 +7626,7 @@ void NodeWrapperRegistry::ProcessWeak(const cppgc::LivenessBroker& broker) {
     // attached record left unmarked is a dead wrapper's - its reference is
     // written empty (raw: V8 frees the unmarked TracedNode itself in this
     // pause, TracedHandles::ResetDeadNodes), it leaves its cache's map and
-    // its finalizer joins the agent's queue (v8_Isolate_QueueFinalizer). The
+    // its finalizer joins the agent's queue (v8_Isolate_QueueDeadWrapper). The
     // dead anchors go with the sweep; nothing here reads one. A weak-handle
     // record's wrapper is judged by its Global's first pass, after this
     // pause and before that sweep (`platformAnchorFirstPass`).
@@ -7752,8 +7869,8 @@ class NodeWrapperRootsHandler final : public EmbedderRootsHandler {
         if (!record) return;
         record->node_wrappers_dropped += 1;
         record->spare_anchors.add(anchor);
-        if (record->platform_wrapper_dropped) record->platform_wrapper_dropped(record->platform_wrappers, cell);
-        noteNodeWrappersCollected(record);
+        platformWrapperDied(record, cell);
+        oweDrain(record);
     }
 
     /// Runs on V8's worker threads (15.7: the comment above). It reads
@@ -8061,9 +8178,7 @@ static void forgetDeadWrappedInstances(IsolateData* record, Isolate* isolate) {
 /// compare, no V8 call: it runs in a collection's weak processing, in a
 /// young collection's roots handler and in first-pass weak callbacks, where
 /// no V8 API may be called (v8-weak-callback-info.h).
-extern "C" void v8_Isolate_NoteWrapperDead(Isolate* isolate, size_t bytes) {
-    IsolateData* record = isolateData(isolate);
-    if (!record) return;
+static inline void noteWrapperDead(IsolateData* record, size_t bytes) {
     const size_t taken = bytes < record->instance_bytes_live ? bytes : record->instance_bytes_live;
     record->instance_bytes_live -= taken;
     if (record->gc_pauses.depth == 0) {
@@ -8071,6 +8186,20 @@ extern "C" void v8_Isolate_NoteWrapperDead(Isolate* isolate, size_t bytes) {
     } else if (record->instance_bytes_reported >= wrappedInstancesTold(record) + kWrappedInstanceReportStep) {
         noteNodeWrappersCollected(record);
     }
+}
+extern "C" void v8_Isolate_NoteWrapperDead(Isolate* isolate, size_t bytes) {
+    if (IsolateData* record = isolateData(isolate)) noteWrapperDead(record, bytes);
+}
+
+/// A collection took the wrapper of `cell`, a cache's record, whose handle and
+/// anchor the caller has let go of: the record leaves its object, what the
+/// object held the figure, and the record waits for the agent's safe point.
+/// Bookkeeping: nothing of V8's API, nothing on either collected heap.
+static inline void platformWrapperDied(IsolateData* record, CraneWrapperCell* cell) {
+    if (!record->platform_wrapper_dropped) return;
+    const size_t answer = record->platform_wrapper_dropped(record->platform_wrappers, cell);
+    if (const size_t held = answer & ~IsolateData::kQueueIt) noteWrapperDead(record, held);
+    if (answer & IsolateData::kQueueIt) queueEntry(record, {nullptr, cell});
 }
 
 /// A record that put `bytes` into the figure is freed with its wrapper not
@@ -8362,7 +8491,7 @@ extern "C" void v8_PlatformObject_Sever(Global<Object>* box) {
 // - The finalizer - the instance's teardown - runs at the agent's safe point,
 //   never in the collection: the dead record joins the agent's finalizer
 //   queue where a weak Global's first pass put its callback record
-//   (v8_Isolate_QueueFinalizer).
+//   (v8_Isolate_QueueDeadWrapper).
 
 /// The realm's cache takes the wrapper in `box` - an object
 /// v8_PlatformObject_Bind bound, or the Location proxy around one: `cell`, the cache's record (its instance and generation written, its
@@ -8582,18 +8711,16 @@ static void platformAnchorFirstPass(const WeakCallbackInfo<PlatformAnchor>& info
     if (record->gc_pauses.depth == 0) {
         record->node_wrappers_dropped += 1;
         record->spare_anchors.add(anchor);
-        noteNodeWrappersCollected(record);
+        oweDrain(record);
     }
     // Made strong since V8 queued this pass (v8_WrapperCell_Disarm found the
     // handle dead already): the cache was told its wrapper is held, and its
     // owner ends that hold itself. The record stays the cache's, its handle
     // empty - what a v8_Global_ClearWeak in that window has always left.
     if (cell->bits & kWrapperCellStrong) return;
-    if (record->platform_wrapper_dropped) {
-        ++g_first_pass_depth;
-        record->platform_wrapper_dropped(record->platform_wrappers, cell);
-        --g_first_pass_depth;
-    }
+    ++g_first_pass_depth;
+    platformWrapperDied(record, cell);
+    --g_first_pass_depth;
 }
 
 // The order `platformAnchorFirstPass` rests on - first passes, then the C++
@@ -8782,16 +8909,19 @@ extern "C" uint64_t v8_test_WrapperCells_Strong(Isolate* isolate, uint64_t* plac
 
 /// The wrapper caches' two steps inside `isolate`'s collections
 /// (IsolateData::platform_wrappers_weak, platform_wrapper_dropped), their
-/// step when the binding changes a wrapper (platform_wrapper_changed) and
-/// the one at the end of a run of the queued finalizers
-/// (platform_wrappers_drained),
+/// step when the binding changes a wrapper (platform_wrapper_changed), the
+/// finalizer of a record whose wrapper died, alone and for a run of them
+/// (platform_finalize, platform_wrappers_end), and the step at the end of a
+/// run of the queued finalizers (platform_wrappers_drained),
 /// installed once per isolate by its first cache that takes a wrapper; `data`
 /// is handed back to each. The anchors' registry - whose weak processing calls `weak` -
 /// must exist (v8_Isolate_SetNodeWrappers): false without it, or for an
 /// isolate with no record, and then no record is ever attached there.
 extern "C" bool v8_Isolate_SetPlatformWrapperHooks(Isolate* isolate, void* data, void (*weak)(void*),
-                                                   void (*dropped)(void*, CraneWrapperCell*),
+                                                   size_t (*dropped)(void*, CraneWrapperCell*),
                                                    void (*changed)(void*, CraneWrapperCell*),
+                                                   ZigWeakCallbackFn finalize,
+                                                   size_t (*end_plainly)(void*, const uintptr_t*, size_t),
                                                    uint64_t (*drained)(void*)) {
     IsolateData* record = isolateData(isolate);
     if (!record || !record->node_anchors.Get()) return false;
@@ -8799,6 +8929,8 @@ extern "C" bool v8_Isolate_SetPlatformWrapperHooks(Isolate* isolate, void* data,
     record->platform_wrappers_weak = weak;
     record->platform_wrapper_dropped = dropped;
     record->platform_wrapper_changed = changed;
+    record->platform_finalize = finalize;
+    record->platform_wrappers_end = end_plainly;
     record->platform_wrappers_drained = drained;
     return true;
 }
@@ -8813,22 +8945,18 @@ extern "C" void v8_Isolate_SetUnwrappedTracedHook(Isolate* isolate,
     record->platform_wrappers_trace_unwrapped = trace_unwrapped;
 }
 
-/// A dead wrapper's finalizer joins `isolate`'s queue (IsolateData::
-/// unjudged_finalizers) without a weak Global behind it: `finalize(user_data)`
-/// runs at the agent's next safe point, with every other queued finalizer and
-/// under the same rules (`runQueuedFinalizers`,
+/// `cell`, a cache's record whose wrapper a collection took, joins `isolate`'s
+/// queue (IsolateData::unjudged_finalizers) with no weak Global behind it: the
+/// caches' finalizer runs for it at the agent's next safe point, with every
+/// other queued one and under the same rules (`runQueuedFinalizers`,
 /// `v8_Isolate_RunFreshFinalizers` - `stamp_of` is asked about it as about any
-/// record). Called from inside a collection - the caches' weak processing,
-/// ResetRoot, a weak-handle record's first pass: a place in the list and the
-/// agent's owed byte, nothing of V8's API and no memory of its own (GitHub
-/// #650). Nothing cancels it but v8_Isolate_TakeQueuedFinalizers. False, and
-/// nothing queued, for an isolate with no record: its owner finalizes at its
-/// own end.
-extern "C" bool v8_Isolate_QueueFinalizer(Isolate* isolate, ZigWeakCallbackFn finalize, void* user_data) {
+/// record). Called from inside a full collection's weak processing: a place in
+/// the list and the agent's owed byte, nothing of V8's API and no memory of its
+/// own (GitHub #650). Nothing cancels it but v8_Isolate_TakeQueuedFinalizers.
+/// Nothing for an isolate with no record: its owner finalizes at its own end.
+extern "C" void v8_Isolate_QueueDeadWrapper(Isolate* isolate, CraneWrapperCell* cell) {
     IsolateData* record = isolateData(isolate);
-    if (!record || !finalize) return false;
-    queueEntry(record, {nullptr, finalize, user_data});
-    return true;
+    if (record && record->platform_finalize) queueEntry(record, {nullptr, cell});
 }
 
 /// Every finalizer on `isolate`'s queue that is `finalize` and that `belongs`
@@ -8850,11 +8978,11 @@ extern "C" void v8_Isolate_TakeQueuedFinalizers(Isolate* isolate, ZigWeakCallbac
         // bound reads them).
         FinalizerList rest;
         list->forEach([&](const FinalizerList::Entry& entry) {
-            if (entry.finalizer() != finalize || !belongs(entry.argument(), context)) {
+            if (finalizerOf(record, entry) != finalize || !belongs(argumentOf(entry), context)) {
                 rest.push_back(entry);
                 return;
             }
-            claimed.push_back(entry.argument());
+            claimed.push_back(argumentOf(entry));
             WeakCallbackData* data = entry.data;
             if (!data) return;
             if (data->handle) {
@@ -10293,8 +10421,7 @@ void v8_Isolate_Dispose(Isolate* isolate) {
             // before this (WrapperCache.deinit, the registries). Only the
             // list goes: the records are freed below, the cancelled ones with
             // the detached set and the rest with pendingFinalizers().
-            // One with no record (v8_Isolate_QueueFinalizer: a wrapper cache
-            // record's) goes with the list. Its cache took it off the queue
+            // A dead wrapper's (v8_Isolate_QueueDeadWrapper) goes with the list. Its cache took it off the queue
             // at its own end; one left is a cache's that outlived its agent's
             // realms.
             record->queued_finalizers.clear();

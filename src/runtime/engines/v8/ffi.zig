@@ -1289,6 +1289,7 @@ pub const NodeAnchorStats = extern struct {
     /// Those of them freed without their destruction chain
     /// (wrapper_cache.zig `endsPlainly`).
     plain_object_ends: u64 = 0,
+    plain_object_runs: u64 = 0,
     /// The anchors' weak processing (NodeWrapperRegistry::ProcessWeak): its
     /// walk over the slots, and the slots.
     weak_ns_max: u64 = 0,
@@ -2068,16 +2069,27 @@ pub extern fn v8_test_WrapperCells_Strong(isolate: *Isolate, places: ?*u64) u64;
 /// The wrapper caches' two steps inside `isolate`'s collections, installed
 /// once per isolate: `weak(data)` in a full collection's atomic pause after
 /// its marking, `dropped(data, cell)` when a young-generation collection
-/// dropped `cell`'s wrapper (its reference Reset, its anchor severed). No V8
-/// call from either but v8_Isolate_QueueFinalizer. False for an isolate with
+/// dropped `cell`'s wrapper, or a weak-handle record's first pass ran (its
+/// handle Reset, its anchor severed). No V8 call from either but
+/// v8_Isolate_QueueDeadWrapper. False for an isolate with
 /// no record or no anchors' registry (node_wrappers.prepareHolderTracing
 /// makes it).
 pub extern fn v8_Isolate_SetPlatformWrapperHooks(
     isolate: *Isolate,
     data: ?*anyopaque,
     weak: *const fn (?*anyopaque) callconv(.c) void,
-    dropped: *const fn (?*anyopaque, *WrapperCell) callconv(.c) void,
+    /// Answers the bytes the record's object put into the agent's figure, a
+    /// multiple of 8, which leave it (v8_Isolate_NoteWrapperDead), and one
+    /// more when the record's finalizer is to be queued.
+    dropped: *const fn (?*anyopaque, *WrapperCell) callconv(.c) usize,
     changed: *const fn (?*anyopaque, *WrapperCell) callconv(.c) void,
+    /// The finalizer of a record whose wrapper died, called with the record.
+    finalize: WeakCallbackFn,
+    /// It for the first of `n` waiting records whose objects have nothing to
+    /// end: how many of `words`, from the first on, it ended. A word is a
+    /// record's address, or - its low bit set - what is no record of a
+    /// cache's. It runs no script, no collection and no other finalizer.
+    end_plainly: *const fn (?*anyopaque, words: [*]const usize, n: usize) callconv(.c) usize,
     /// A run of the queued finalizers is over, outside any collection: how
     /// many objects ended plainly in it (`plain_object_ends`).
     drained: *const fn (?*anyopaque) callconv(.c) u64,
@@ -2119,11 +2131,11 @@ pub extern fn v8_WrapperCell_ArmWeak(isolate: *Isolate, cell: *WrapperCell) void
 /// The in-place Global of `cell` stops being weak: the cache holds the
 /// wrapper strongly (the caller sets the record's strong bit).
 pub extern fn v8_WrapperCell_Disarm(cell: *WrapperCell) void;
-/// `finalize(user_data, 0)` joins `isolate`'s finalizer queue: it runs at the
-/// agent's next safe point, as a collected weak Global's finalizer does.
-/// Callable inside a collection. False, with nothing queued, for an isolate
-/// with no record.
-pub extern fn v8_Isolate_QueueFinalizer(isolate: *Isolate, finalize: WeakCallbackFn, user_data: ?*anyopaque) bool;
+/// `cell`, a record whose wrapper a collection took, joins `isolate`'s
+/// finalizer queue: the caches' finalizer (v8_Isolate_SetPlatformWrapperHooks)
+/// runs for it at the agent's next safe point, as a collected weak Global's
+/// does. Callable inside a collection. Nothing for an isolate with no record.
+pub extern fn v8_Isolate_QueueDeadWrapper(isolate: *Isolate, cell: *WrapperCell) void;
 /// Every finalizer on `isolate`'s queue that is `finalize` and that `belongs`
 /// claims leaves the queue uncalled; `taken` is then called with each one's
 /// user data, oldest first (a realm's cache at its end).

@@ -8,6 +8,7 @@
 //! What this file pins:
 //! - a dead object waits in the agent's queue by its cache's record alone;
 //! - one that holds nothing is freed without the chain, and one that holds something runs it, whatever it is that is held;
+//! - those that hold nothing are ended a run at a time, up to one that holds something, whichever slice they fall in;
 //! - the rules of the safe point are what they were: nothing is freed in the collection, and in a callback's script only
 //!   what no algorithm on the stack can hold;
 //! - every object goes, and what the engine is told goes with it.
@@ -112,6 +113,36 @@ test "node650: an event that holds nothing is freed without its destruction chai
     // The node a dead event was dispatched at is let go of with it.
     const node = dom.instance_bridge.getNodeBase(try page_mod.platformObject(page.realm, "node")).?;
     try testing.expectEqual(@as(u32, 1), dom.refcount.count(node));
+}
+
+test "node650: dead objects with nothing to end are ended a run at a time, and one with something to end by itself" {
+    var queue = DeferredTeardown.init(testing.allocator);
+    defer queue.deinit();
+    var page = try Page.makeWithQueue(.{}, &queue);
+    defer page.end();
+    try ok(page.realm, "globalThis.target = new EventTarget(); new Event('x'); 'ok'");
+    const Case = struct { what: []const u8, script: []const u8, plain: i64, most_runs: i64 };
+    for ([_]Case{
+        .{ .what = "alike", .script = "for (let i = 0; i < 2000; i++) new Event('x');", .plain = 1990, .most_runs = 2000 / 64 + 40 },
+        // One in ten was dispatched, and holds its target.
+        .{ .what = "with others between them", .script = "for (let i = 0; i < 2000; i++) { const e = new Event('x'); if (i % 10 === 0) target.dispatchEvent(e); }", .plain = 1790, .most_runs = 2 * 200 + 40 },
+    }) |case| {
+        try young(&page);
+        safePoint(&page);
+        const records = try counter("wrapper_cache_entries");
+        const ends = try counter("plain_object_ends");
+        const runs = try counter("plain_object_runs");
+        var source: [512]u8 = undefined;
+        try ok(page.realm, try std.fmt.bufPrint(&source, "(() => {{ {s} }})(); 'ok'", .{case.script}));
+        try young(&page);
+        safePoint(&page);
+        const ended = try counter("plain_object_ends") - ends;
+        const ran = try counter("plain_object_runs") - runs;
+        errdefer std.debug.print("{s}: {d} ended in {d} runs\n", .{ case.what, ended, ran });
+        try testing.expect(ended >= case.plain);
+        try testing.expect(ran >= 1 and ran <= case.most_runs);
+        try testing.expect(try counter("wrapper_cache_entries") <= records + 8);
+    }
 }
 
 test "node650: an event native code still works on outlives its wrapper, and is its maker's to free" {

@@ -1783,7 +1783,9 @@ pub fn writeHeapSnapshot(agent: *Agent, path: [:0]const u8) bool {
 ///   the builds that test alone, and are 0 in Crane as it ships
 ///   (engine_build_protocol.zig `LinkRequest.for_tests`);
 /// - `plain_object_ends`: the current isolate's objects that are no nodes
-///   freed without their destruction chain so far (wrapper_cache.zig);
+///   freed without their destruction chain so far (wrapper_cache.zig), and
+///   `plain_object_runs`, the runs of them that were ended together, counted
+///   in the builds that test alone;
 /// - `node_anchor_weak_ns_max`, `node_anchor_weak_slots_max`: the anchors'
 ///   weak processing in one full collection at most - its walk over the
 ///   registry's slots, and the slots (v8_wrapper.cpp GCPhaseStats);
@@ -1871,6 +1873,7 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         .{ .name = "plain_node_wraps", .value = @intCast(anchors.plain_node_wraps) },
         .{ .name = "plain_object_wraps", .value = @intCast(anchors.plain_object_wraps) },
         .{ .name = "plain_object_ends", .value = @intCast(anchors.plain_object_ends) },
+        .{ .name = "plain_object_runs", .value = @intCast(anchors.plain_object_runs) },
         .{ .name = "node_anchor_weak_ns_max", .value = @intCast(anchors.weak_ns_max) },
         .{ .name = "node_anchor_weak_slots_max", .value = @intCast(anchors.weak_slots_max) },
         .{ .name = "gc_atomic_us_max", .value = anchors.atomic_us_max },

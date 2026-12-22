@@ -388,6 +388,16 @@ pub const SlabAllocator = struct {
         slot.storeStamp((slot.loadStamp() | @as(u64, set) << generation_bits) & ~(@as(u64, clear) << generation_bits));
     }
 
+    /// `inst` still stands under `generation`: the lifecycle flags `set` are set, unless one of `unless` is. False, with
+    /// nothing of it read but its stamp, when its slot was freed or issued again. One read of the stamp and one write.
+    pub inline fn markIfStands(inst: *const Instance, generation: u64, set: u8, unless: u8) bool {
+        const slot: *Slot = @ptrCast(@constCast(inst));
+        const stamp = slot.loadStamp();
+        if (stamp & generation_mask != generation) return false;
+        if (stamp & @as(u64, unless) << generation_bits == 0) slot.storeStamp(stamp | @as(u64, set) << generation_bits);
+        return true;
+    }
+
     /// Free an Instance `alloc` made: its stamp reads dead (its lifecycle flags
     /// stay until the slot is issued again), then the heap takes it back -
     /// validated, its Instance words zeroed, held while its task runs - with
