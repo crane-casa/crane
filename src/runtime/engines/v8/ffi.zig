@@ -4595,6 +4595,7 @@ pub extern fn v8_Callback_RealmId(isolate: *Isolate, value: *Value, is_function:
 /// functions and proxies), with no handle made; 0 for none, `revoked_proxy`
 /// for a revoked proxy on the way. `isolate` must be current.
 pub extern fn v8_Value_FunctionRealmId(isolate: *Isolate, value: *Value, revoked_proxy: *bool) usize;
+pub extern fn v8_Value_IsScriptFunction(isolate: *Isolate, value: *Value) bool;
 /// v8_wrapper.cpp's CraneCallbackCall: the same fields, in its order.
 pub const CallbackCall = extern struct {
     isolate: *Isolate,
@@ -4629,6 +4630,11 @@ pub const CallbackCall = extern struct {
 /// callable, Call - `clean_up` after the Get and after the call. Status 3:
 /// `expected_context` is not the callback's creation context; nothing ran.
 pub extern fn v8_Callback_Call(call: *CallbackCall) void;
+/// `v8_Callback_Call` for a callback known to be a function whose code is a
+/// script's, made in `expected_context`: neither is asked, there is no
+/// operation to Get, and Long Animation Frames is the caller's. `clean_up`
+/// runs when it is given.
+pub extern fn v8_Callback_CallScriptFunction(call: *CallbackCall) void;
 
 pub extern fn v8_RunCatchingWithSite(
     isolate: *Isolate,
