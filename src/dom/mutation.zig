@@ -202,9 +202,8 @@ fn runRemovingStepsUnlisted(node: *NodeBase, old_parent: *NodeBase, parent_conne
 }
 
 /// Remove step 14 for `node`, whose own removing steps acted and may have changed its subtree: a
-/// list of the descendants it has now, in this function's buffer (removedFrom's, and its approval).
+/// list of the descendants it has now, in this function's buffer, declared as insertedSubtree's is.
 fn runRemovingStepsForDescendants(allocator: std.mem.Allocator, node: *NodeBase, old_parent: *NodeBase, parent_connected: bool) void {
-    if (isShadowIncludingLeaf(node)) return;
     @setRuntimeSafety(false);
     var inline_nodes: [tree_helpers.snapshot_inline_capacity]*NodeBase = undefined;
     runRemovingStepsForSnapshot(allocator, node, old_parent, parent_connected, &inline_nodes);
@@ -261,18 +260,24 @@ fn runRemovingStepsOn(node: *NodeBase, old_parent: *NodeBase, parent_connected: 
 /// maps, before any insertion step, slot step or form owner reset; the flags - is there before the
 /// first step runs, as before.
 ///
-/// The list is taken before any step runs, since a step can change the tree: in this function's
-/// buffer up to tree_helpers.snapshot_inline_capacity nodes, so a leaf, a paragraph or a list item
-/// allocates nothing (GitHub #674). This function declares that buffer, after the leaf's own path,
-/// and nothing else. Runtime safety is off for the declaration only, as for `insert`'s buffer:
-/// ReleaseSafe's 0xAA fill would write 256 bytes for every inserted node (the user's approval,
-/// 2026-11-06 18:04 UTC: "ok to turn off ReleaseSafe's safety around the buffer").
-/// insertedSubtree, which uses it, keeps every check.
+/// The list is taken before any step runs, since a step can change the tree: in a stack buffer
+/// (insertedSubtree) up to tree_helpers.snapshot_inline_capacity nodes, so a paragraph or a list
+/// item allocates nothing (GitHub #674).
 fn insertedInto(allocator: std.mem.Allocator, node: *NodeBase, parent: *NodeBase, connected: bool, comptime steps: InsertSteps) bool {
     if (isShadowIncludingLeaf(node)) return insertedLeaf(allocator, node, parent, connected, steps);
+    return insertedSubtree(allocator, node, parent, connected, steps);
+}
+
+/// `insertedInto` for a node with a subtree. This function declares the list's buffer and nothing
+/// else: runtime safety is off for the declaration only, as for `insert`'s buffer, or ReleaseSafe's
+/// 0xAA fill would write 256 bytes for every inserted subtree (the user's approval, 2026-11-06 18:04
+/// UTC: "ok to turn off ReleaseSafe's safety around the buffer"). insertedSubtreeWith, which uses
+/// it, keeps every check. No byte is read before it is written: DescendantSnapshot reads its first
+/// `len` entries alone, and `append` writes an entry before it counts it.
+fn insertedSubtree(allocator: std.mem.Allocator, node: *NodeBase, parent: *NodeBase, connected: bool, comptime steps: InsertSteps) bool {
     @setRuntimeSafety(false);
     var inline_nodes: [tree_helpers.snapshot_inline_capacity]*NodeBase = undefined;
-    return insertedSubtree(allocator, node, parent, connected, &inline_nodes, steps);
+    return insertedSubtreeWith(allocator, node, parent, connected, &inline_nodes, steps);
 }
 
 /// `insertedInto` for a node with no child and no shadow root - its own only shadow-including
@@ -287,7 +292,7 @@ inline fn insertedLeaf(allocator: std.mem.Allocator, node: *NodeBase, parent: *N
     return node_steps.runInsertion(node);
 }
 
-fn insertedSubtree(
+fn insertedSubtreeWith(
     allocator: std.mem.Allocator,
     node: *NodeBase,
     parent: *NodeBase,
@@ -353,8 +358,8 @@ inline fn stepsBeforeInsertion(allocator: std.mem.Allocator, node: *NodeBase, pa
 /// (12-13) and each shadow-including descendant's (14), in shadow-including tree order.
 /// `parent_connected` is step 11's isParentConnected.
 ///
-/// One walk of the subtree, as an insertion's (insertedInto, whose buffer and approval these are):
-/// it lists the descendants that step 14 runs over. The spec reads them after step 13, `node`'s
+/// One walk of the subtree, as an insertion's (insertedInto): it lists the descendants that step 14
+/// runs over. The spec reads them after step 13, `node`'s
 /// own steps, so when one of those acted - a removing step that changes the tree says it did - the
 /// list is taken again.
 fn removedFrom(allocator: std.mem.Allocator, node: *NodeBase, parent: *NodeBase, parent_connected: bool) void {
@@ -367,12 +372,19 @@ fn removedFrom(allocator: std.mem.Allocator, node: *NodeBase, parent: *NodeBase,
         if (runRemovingStepsOn(node, parent, parent_connected)) runRemovingStepsForDescendants(allocator, node, parent, parent_connected);
         return;
     }
-    @setRuntimeSafety(false);
-    var inline_nodes: [tree_helpers.snapshot_inline_capacity]*NodeBase = undefined;
-    removedSubtree(allocator, node, parent, parent_connected, &inline_nodes);
+    removedSubtree(allocator, node, parent, parent_connected);
 }
 
-fn removedSubtree(
+/// `removedFrom` for a node with a subtree. This function declares the list's buffer and nothing
+/// else, unfilled as insertedSubtree's is, with its approval and for its reason; removedSubtreeWith,
+/// which uses it, keeps every check.
+fn removedSubtree(allocator: std.mem.Allocator, node: *NodeBase, parent: *NodeBase, parent_connected: bool) void {
+    @setRuntimeSafety(false);
+    var inline_nodes: [tree_helpers.snapshot_inline_capacity]*NodeBase = undefined;
+    removedSubtreeWith(allocator, node, parent, parent_connected, &inline_nodes);
+}
+
+fn removedSubtreeWith(
     allocator: std.mem.Allocator,
     node: *NodeBase,
     parent: *NodeBase,
@@ -1263,8 +1275,9 @@ pub fn append(node: anytype, parent: anytype) DOMException!@TypeOf(node) {
 /// Steps are similar to pre-insert but with additional validation
 /// and removal of the old child
 ///
-/// This function declares the added nodes' stack buffer and nothing else, unfilled as "insert"'s is:
-/// replaceChildWith, which runs the algorithm on it, keeps every check.
+/// This function declares the added nodes' stack buffer and nothing else, unfilled as replaceAll's
+/// are, with their approval and for their reason: 512 bytes of 0xAA a call. replaceChildWith, which
+/// runs the algorithm on it, keeps every check.
 pub fn replace(
     child: anytype,
     node: anytype,
@@ -1415,9 +1428,12 @@ fn replaceChildWith(
 ///
 /// This algorithm removes all children and inserts node (if non-null)
 ///
-/// This function declares the two lists' stack buffers and nothing else, unfilled as "insert"'s is
-/// (the user's approval cited there): textContent and innerHTML wrote a kilobyte of 0xAA a call.
-/// replaceAllWith, which runs the algorithm on them, keeps every check.
+/// This function declares the two lists' stack buffers and nothing else. Runtime safety is off for
+/// the declarations only, as for `insert`'s buffer: ReleaseSafe's 0xAA fill wrote 1,024 bytes for
+/// every textContent and innerHTML write (the user's approval, 2026-11-06 18:04 UTC: "ok to turn off
+/// ReleaseSafe's safety around the buffer"). replaceAllWith, which runs the algorithm on them, keeps
+/// every check. No byte is read before it is written: the algorithm reads the slices copyChildren
+/// and copyNodes return, each the part of a buffer they have just written, whole.
 pub fn replaceAll(
     node: anytype,
     parent: anytype,
@@ -1539,6 +1555,8 @@ fn copyChildren(allocator: std.mem.Allocator, parent: anytype, buffer: []*NodeBa
     var children = from.children();
     var i: usize = 0;
     while (children.next()) |child| : (i += 1) copy[i] = child;
+    // Every entry returned is written: `buffer` may be unfilled (replaceAll).
+    invariant.assert(i == copy.len, @src());
     return copy;
 }
 
