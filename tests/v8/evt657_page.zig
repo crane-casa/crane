@@ -93,7 +93,22 @@ pub const Page = struct {
     /// The realm that replaced the page's (`replace`).
     next: ?runtime.Context = null,
 
+    /// What a realm of the page's agent is made with, beside the page's own
+    /// options.
+    pub const RealmOptions = struct {
+        /// The WindowProxy of a realm this one replaces (a navigation), or a
+        /// new one.
+        global_this: engine.GlobalThis = .new_window_proxy,
+        /// The realm of the navigable this one's is a child of.
+        parent: ?runtime.Context = null,
+        secure_context: bool = true,
+    };
+
     pub fn make() !Page {
+        return makeWith(.{});
+    }
+
+    pub fn makeWith(options: RealmOptions) !Page {
         test_process.start();
         const own_runtime = test_process.OwnRuntime.begin(testing.allocator);
         errdefer own_runtime.end();
@@ -106,7 +121,7 @@ pub const Page = struct {
         const hooks: *const engine.HostHooks = &.{};
         const agent = try engine.createAgent(.{ .can_block = false, .from_snapshot = false, .hooks = hooks, .allocator = testing.allocator });
         errdefer engine.destroyAgent(agent);
-        const realm = try windowRealm(agent, browser, .{});
+        const realm = try windowRealm(agent, browser, options);
         errdefer engine.destroyWindowRealm(realm, .global_detached);
         const realm_record = realm.getRealm() orelse return error.NoWindow;
         const window: *runtime.Instance = @ptrCast(@alignCast(realm_record.global_object orelse return error.NoWindow));
@@ -122,12 +137,7 @@ pub const Page = struct {
         return .{ .own_runtime = own_runtime, .browser = browser, .agent = agent, .realm = realm, .context = context };
     }
 
-    const Place = struct {
-        parent: ?runtime.Context = null,
-        global_this: engine.GlobalThis = .new_window_proxy,
-    };
-
-    fn windowRealm(agent: *engine.Agent, browser: *runtime.BrowserScope, place: Place) !runtime.Context {
+    fn windowRealm(agent: *engine.Agent, browser: *runtime.BrowserScope, options: RealmOptions) !runtime.Context {
         return engine.createWindowRealm(&.{
             .agent_cluster_cross_origin_isolated = true,
             .agent = agent,
@@ -136,9 +146,10 @@ pub const Page = struct {
             .timer = null,
             .origin = "https://evt657.test",
             .browser_scope = browser,
-            .parent = place.parent,
-            .global_this = place.global_this,
+            .parent = options.parent,
             .create_global_object = Host.window,
+            .global_this = options.global_this,
+            .secure_context = options.secure_context,
         });
     }
 
@@ -181,6 +192,12 @@ pub const Page = struct {
         const next = try windowRealm(self.agent, self.browser, .{ .global_this = .{ .window_proxy_of = self.realm } });
         self.next = next;
         return next;
+    }
+
+    /// Another Window realm of the page's agent and origin, the caller's to
+    /// end (engine.destroyWindowRealm) before the page.
+    pub fn realmWith(self: *Page, options: RealmOptions) !runtime.Context {
+        return windowRealm(self.agent, self.browser, options);
     }
 
     /// The agent's record (its read-path counts and locked answers).

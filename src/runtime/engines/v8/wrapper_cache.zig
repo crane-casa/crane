@@ -124,7 +124,11 @@ pub const Cell = extern struct {
     /// one wrapped while it was being constructed, one made outside any
     /// callback. Its finalizer may run at a binding's return into a
     /// callback's script only when this is at or after that callback's
-    /// beginning (`freshStampOf`; finalizer_safe_point.zig).
+    /// beginning (`freshStampOf`; finalizer_safe_point.zig). While a traced
+    /// record's wrapper is held strongly (`WrapperCache.makeStrong`) this is
+    /// the place of its strong handle instead, and the stamp waits there
+    /// (v8_wrapper.cpp StrongWrappers): a wrapper that is held has not died,
+    /// so nothing asks for the stamp.
     fresh: u32 = 0,
 
     bits: Bits = .{},
@@ -449,9 +453,9 @@ fn heldByWeakHandle(facts: WrapperFacts) bool {
 const WrapperFacts = @import("interface_bindings.zig").WrapperFacts;
 
 /// What the binding's tables say of `instance`'s interface, read ONCE per
-/// wrap (a lookup by name).
+/// wrap.
 fn wrapperFactsOf(instance: *const runtime.Instance) WrapperFacts {
-    return @import("interface_bindings.zig").wrapperFactsOf(instance.vtable.name);
+    return @import("interface_bindings.zig").wrapperFactsFor(instance.vtable);
 }
 
 /// True when the slab slot behind `entry.instance` no longer holds the
