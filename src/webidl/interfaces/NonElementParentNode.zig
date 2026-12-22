@@ -73,8 +73,8 @@ pub const NonElementParentNode = struct {
         return try NonElementParentNodeImpl.call_getElementById(instance, elementId);
     }
 
-    /// Direct members (codegen direct_members.zig): each reads its object and
-    /// nothing else, a function the binding answers with.
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
     pub const direct_getElementById = NonElementParentNodeImpl.direct_getElementById;
 
     /// GH #216 (src/webidl/AGENTS.md, "Names are the binding map"): whether

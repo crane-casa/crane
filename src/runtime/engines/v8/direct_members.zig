@@ -47,6 +47,21 @@
 //! the node outlives the collection that allocation may start: its wrapper is the call's receiver, on the frame, and no
 //! collection frees a node (the adapter tears nothing down inside one: isolate_templates.CallRoots, gc_integration).
 //!
+//! A direct member may WRITE its node (lane ins653, GitHub #653): `element.id = 'a'`, `el.setAttribute('data-x', 'y')`, the change
+//! of one attribute where nothing is told of it. It is given the node to write and is held to the same promise - no
+//! handle, no script, no collection, nothing freed that script has, nothing thrown - with one rule more: it asks everything
+//! that can say no before its first write, so `error.AskGeneric` still means that nothing was done. An attribute's setter is
+//! `direct_set_<attribute>`; codegen's list says which. And one duty of the bracket stays, that of its exit: what the agent's
+//! teardown queue owes - the finalizers of collected wrappers, the bytes the engine is to be told of - is paid where a binding
+//! returns to script (runtime.gc.DeferredTeardown `returnToScript`), the last thing a write does. A loop of writes is a loop
+//! of such exits, as it is of the generic callback's. Blink answers every reflecting setter with a function of its own that
+//! takes the receiver, the String and the attribute's name (platform/bindings,
+//! PerformAttributeSetCEReactionsReflectTypeString), and its bindings have no bracket to leave out.
+//!
+//! So may one change the TREE: `parent.appendChild(node)`, `node.remove()` of a node with no child, where nothing is told of it
+//! (dom.mutation insertDirectly). Its arguments are nodes to write too, `*NodeBase`, and the `*NodeBase` it answers with is
+//! its first argument: the call's result is the value that was passed, so nothing after the write can say no.
+//!
 //! A [SameObject] attribute whose object is made is one more read of that kind (`answerKept`): codegen writes its
 //! getter's first step - "the owner keeps this child" - as a function of its own, `kept_<attribute>`, and the child's
 //! wrapper is the call's result when it is tied to this owner already.
@@ -75,6 +90,7 @@ const wrapper_cache = @import("wrapper_cache.zig");
 const node_wrappers = @import("node_wrappers.zig");
 const string_caches = @import("string_caches.zig");
 const binding_plumbing = @import("binding_plumbing.zig");
+const isolate_templates = @import("isolate_templates.zig");
 
 const NodeBase = dom.NodeBase;
 const checks = builtin.mode == .debug;
@@ -96,21 +112,49 @@ pub inline fn answer(comptime Interface: type, comptime read: anytype, info: *co
 inline fn tryAnswer(comptime Interface: type, comptime read: anytype, info: *const ffi.FunctionCallbackInfo) AskGeneric!void {
     const isolate = layout.isolateOf(info);
     const function = @typeInfo(@TypeOf(read)).@"fn";
-    const receiver = if (comptime function.param_types[0].? == *const NodeBase)
+    const writes = comptime function.param_types[0].? == *NodeBase;
+    // A test gives every write to the generic callback, to compare with what that does.
+    if (comptime writes) if (!dom.node_steps.directWritesNow()) return error.AskGeneric;
+    const teardown = if (comptime writes) teardownQueue(isolate) orelse return error.AskGeneric else {};
+    const receiver = if (comptime writes)
+        @constCast(try nodeReceiver(Interface, isolate, info))
+    else if (comptime function.param_types[0].? == *const NodeBase)
         try nodeReceiver(Interface, isolate, info)
     else
         try objectReceiver(Interface, isolate, info, returnsWrapper(function.return_type.?));
+    const queued = if (comptime checks and writes) teardown.queued_total else {};
     const result = if (comptime function.param_types.len == 1)
         read(receiver)
-    else if (comptime function.param_types[1].? == *dom.CallText)
+    else if (comptime function.param_types.len == 3 and function.param_types[1].? == *NodeBase)
+        read(receiver, try nodeToWrite(isolate, info), @constCast(try nodeArgument(isolate, info, 1)))
+    else if (comptime function.param_types.len == 3) two: {
+        // Two texts, each where the table has it: when the second took the first one's place (string_caches.zig: a
+        // slot a String, by its address) the first is gone. One String passed twice is in one place too.
+        const first = string_caches.textArgument(isolate, info, 0) orelse return error.AskGeneric;
+        const second = string_caches.textArgument(isolate, info, 1) orelse return error.AskGeneric;
+        if (first == second and layout.heapObjectArgument(info, 0).? != layout.heapObjectArgument(info, 1).?) return error.AskGeneric;
+        break :two read(receiver, first, second);
+    } else if (comptime function.param_types[1].? == *dom.CallText)
         read(receiver, string_caches.textArgument(isolate, info, 0) orelse return error.AskGeneric)
     else if (comptime function.param_types[1].? == u32)
         // WebIDL 3.2.4.6, an `unsigned long`: an integer modulo 2^32.
         read(receiver, @bitCast(layout.smiArgument(info, 0) orelse return error.AskGeneric))
+    else if (comptime function.param_types[1].? == *NodeBase)
+        read(receiver, try nodeToWrite(isolate, info))
     else
-        read(receiver, try nodeArgument(isolate, info));
+        read(receiver, try nodeArgument(isolate, info, 0));
     try setResult(isolate, info, if (comptime @typeInfo(@TypeOf(result)) == .error_union) try result else result);
+    // It queued no tree to tear down: nothing it was given is freed below.
+    if (comptime checks and writes) invariant.assert(teardown.queued_total == queued, @src());
     protocol_agents.countReadPath(isolate, "direct_member_calls");
+    if (comptime writes) protocol_agents.countReadPath(isolate, "direct_writes");
+    // The binding's exit, with the result set and nothing of the call in use (dom_algorithm.leaveToScript).
+    if (comptime writes) teardown.returnToScript();
+}
+
+/// The agent's teardown queue; null for an isolate that is no agent's.
+inline fn teardownQueue(isolate: *ffi.Isolate) ?*runtime.gc.DeferredTeardown {
+    return (isolate_templates.getTemplateStorage(isolate) orelse return null).deferred_teardown;
 }
 
 /// Answer the call `info` is, of addEventListener or removeEventListener, with `change`, the direct member that changes a
@@ -306,11 +350,20 @@ inline fn nodeOfSlot(slot: *layout.NodeSlot) AskGeneric!*const NodeBase {
     return if (node.ownerIsAddress()) node else error.AskGeneric;
 }
 
-inline fn nodeArgument(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo) AskGeneric!?*const NodeBase {
-    return switch (layout.nodeArgument(isolate, info, 0)) {
+/// Argument `index`, of type `Node?`.
+inline fn nodeArgument(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, comptime index: c_int) AskGeneric!?*const NodeBase {
+    return switch (layout.nodeArgument(isolate, info, index)) {
         .none => null,
         .slot => |slot| try nodeOfSlot(slot),
         .other => error.AskGeneric,
+    };
+}
+
+/// The first argument, of type `Node`, for a member that writes it.
+inline fn nodeToWrite(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo) AskGeneric!*NodeBase {
+    return switch (layout.nodeArgument(isolate, info, 0)) {
+        .slot => |slot| @constCast(try nodeOfSlot(slot)),
+        .none, .other => error.AskGeneric,
     };
 }
 
@@ -331,6 +384,8 @@ inline fn setResult(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo
         void => {},
         bool => layout.returnBool(isolate, info, value),
         u8, u16, i16, i32, u32 => layout.returnInteger(info, value),
+        // A writer's: the node its first argument is, by the value that was passed.
+        *NodeBase => layout.returnArgument(info, 0),
         ?*const NodeBase, ?*NodeBase => {
             const node = value orelse return layout.returnNull(isolate, info);
             if (layout.returnNodeWrapper(info, &node.wrapper)) return;

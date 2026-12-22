@@ -62,7 +62,7 @@ pub const InternalState = struct {
         .children_changed_in_clone = .once,
         .removing = &scriptRemovingStepsCallback,
         .cloning = &cloningSteps,
-        .attribute_changed = &attributeChangeSteps,
+        .attribute_changed = .of(Stepped, attributeChangeSteps),
     };
 
     fn init(allocator: std.mem.Allocator) InternalState {
@@ -90,7 +90,7 @@ pub fn installHooks() void {
     script_element_state.install(.{ .state = &getInternal });
     @import("html").script_execution.installFetchHooks();
     // And a connected one whose src is set prepares itself again.
-    dom_module.attribute_change_steps.install("script", &attributeChangeSteps);
+    dom_module.attribute_change_steps.install("script", InternalState.node_steps.attribute_changed.?);
     // The parsers set its parser document, force async and already started.
     dom_module.script_elements.install(.{
         .mark_parser_inserted = &markParserInsertedStep,
@@ -750,6 +750,9 @@ fn markAlreadyStartedStep(element: *runtime.Instance) void {
     internal.already_started = true;
 }
 
+/// The attributes `attributeChangeSteps` is for (dom.attribute_change_steps.TypeSteps).
+const Stepped = enum { blocking, async, src };
+
 /// The attribute change steps HTML defines for script elements, and the
 /// force-async rule that rides on the same event.
 ///
@@ -770,36 +773,29 @@ fn markAlreadyStartedStep(element: *runtime.Instance) void {
 /// A script inserted with an invalid type, or with no src and no text, is
 /// connected and not yet started; setting its src afterwards is what runs it
 /// (change-src-attr-prepare-a-script.html, execution-timing/023.html).
-fn attributeChangeSteps(
-    element: *runtime.Instance,
-    local_name: []const u8,
-    old_value: ?[]const u8,
-    value: ?[]const u8,
-    namespace: ?[]const u8,
-) void {
+fn attributeChangeSteps(element: *runtime.Instance, name: Stepped, old_value: ?[]const u8, value: ?[]const u8) void {
     // Installed for the local name "script", which an SVG script shares; the
     // steps are the HTML script element's.
     if (element.stateAs(State) == null) return;
     const internal = getInternal(element) orelse return;
 
-    // Step 1.
-    if (namespace != null) return;
+    // Step 1, "If namespace is not null, then return": the names of `Stepped` are in none.
 
     // HTML 3.1.6: changing blocking so the element is no longer potentially
     // render-blocking removes it. Adding a token never retroactively blocks.
     // An implicit parser classic blocker keeps blocking after token removal.
-    if (std.mem.eql(u8, local_name, "blocking") and
+    if (name == .blocking and
         !@import("html").script_execution.isPotentiallyRenderBlocking(element))
     {
         dom_module.document_rendering.unblock(element);
     }
 
-    if (std.mem.eql(u8, local_name, "async") and old_value == null and value != null) {
+    if (name == .async and old_value == null and value != null) {
         internal.force_async = false;
     }
 
     // Step 2, for a src that is set.
-    if (!std.mem.eql(u8, local_name, "src") or value == null) return;
+    if (name != .src or value == null) return;
     if (!(interfaces.Node.get_isConnected(element) catch false)) return;
     // The post-connection steps: step 1 returns for a parser-inserted script,
     // and prepare step 1 for one that has started.

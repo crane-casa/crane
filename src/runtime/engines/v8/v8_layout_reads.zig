@@ -579,6 +579,12 @@ pub fn Reads(comptime moved: ?Moved) type {
             if (comptime compared) agree(ffi.v8_FunctionCallbackInfo_DebugReturnIs(info, kind, integer), @src());
         }
 
+        /// `ReturnValue::Set` of argument `index`, which the call has.
+        pub inline fn returnArgument(info: *const FunctionCallbackInfo, comptime index: c_int) void {
+            if (comptime compared) agree(argumentCount(info) > index, @src());
+            setReturn(info, frameOf(info)[first_argument_index + index]);
+        }
+
         /// `ReturnValue::Set(bool)`: the true or false root.
         pub inline fn returnBool(isolate: *Isolate, info: *const FunctionCallbackInfo, value: bool) void {
             setReturn(info, if (value) root(isolate, "true") else root(isolate, "false"));
