@@ -471,6 +471,23 @@ extern "C" int64_t v8_Debug_CreatedGlobals() {
 #define CRANE_TRACK_GLOBALS 0
 #endif
 
+// What only a build that tests Crane keeps: the test executables, gc_bench, the
+// bug-finding runner (-DCRANE_FOR_TESTS=1, engine_build.zig `requestFlags`;
+// GitHub #650). It is the counts of what a path of this file did, each an
+// instruction of every wrapper or realm entry, which the tests and gc_bench
+// read and nothing in Crane as it ships does - an answer that reports one says
+// 0 there - and one print that stops nothing (CHECK_ALIGNMENT_LOG). It is never
+// a check whose failure would mean memory corruption or another realm's data:
+// those stop the process in every build.
+#ifndef CRANE_FOR_TESTS
+#define CRANE_FOR_TESTS 0
+#endif
+#if CRANE_FOR_TESTS
+#define COUNT_FOR_TESTS(count, by) ((void)((count) += (by)))
+#else
+#define COUNT_FOR_TESTS(count, by) ((void)0)
+#endif
+
 // Live Global<String> handles (`live_string_globals`): gc_bench's build only,
 // 0 in every other, as `globals_created` is.
 //
@@ -563,31 +580,20 @@ static Global<T>* trackHandle(Global<T>* handle) {
 }
 
 // ============================================================================
-// Debug Alignment Checks
+// A misaligned handle pointer named, in the builds that test
 // ============================================================================
 //
 // V8 uses pointer tagging on some platforms (arm64). When Zig code receives
 // tagged pointers and casts them with @alignCast, it can trigger alignment
-// errors. These macros help detect misaligned pointers at the FFI boundary.
-//
-// Usage: CHECK_ALIGNMENT(ptr, Type) at the start of functions that receive
-// Global<T>* pointers from Zig.
+// errors. CHECK_ALIGNMENT_LOG names such a Global<T>* at the FFI boundary, and
+// goes on: what stops the process is the C sanitizer's own test of the same
+// pointer, at its first use a few lines on, which Crane as it ships has as well
+// (v8_Object_Get's machine code: one test and branch to the trap for each of
+// its three pointers).
 
-#ifdef NDEBUG
-// Release build: no-op
-#define CHECK_ALIGNMENT(ptr, type) ((void)0)
+#if !CRANE_FOR_TESTS
 #define CHECK_ALIGNMENT_LOG(ptr, type, func_name) ((void)0)
 #else
-// Debug build: check alignment and log errors
-#define CHECK_ALIGNMENT(ptr, type) \
-    do { \
-        if (ptr && (reinterpret_cast<uintptr_t>(ptr) & (alignof(type) - 1)) != 0) { \
-            fprintf(stderr, "V8_WRAPPER: Misaligned pointer %p for type %s (requires %zu-byte alignment, got %zu)\n", \
-                    static_cast<const void*>(ptr), #type, alignof(type), \
-                    reinterpret_cast<uintptr_t>(ptr) & (alignof(type) - 1)); \
-        } \
-    } while (0)
-
 #define CHECK_ALIGNMENT_LOG(ptr, type, func_name) \
     do { \
         if (ptr && (reinterpret_cast<uintptr_t>(ptr) & (alignof(type) - 1)) != 0) { \
@@ -4346,14 +4352,15 @@ struct SpareAnchors {
     NodeAnchor* nodes = nullptr;
     PlatformAnchor* platforms = nullptr;
     PlatformAnchor* holders = nullptr;
-    /// How many wait, of every kind.
+    /// How many wait, of every kind: the builds that test count them
+    /// (COUNT_FOR_TESTS).
     size_t count = 0;
 
     void add(NodeAnchor* anchor) {
         anchor->slot_ = nullptr;
         anchor->next_spare_ = nodes;
         nodes = anchor;
-        count += 1;
+        COUNT_FOR_TESTS(count, 1);
     }
 
     void add(PlatformAnchor* anchor) {
@@ -4361,7 +4368,7 @@ struct SpareAnchors {
         anchor->sever();
         anchor->next_spare_ = head;
         head = anchor;
-        count += 1;
+        COUNT_FOR_TESTS(count, 1);
     }
 
     /// The newest spare node anchor, `slot`'s from here, or null.
@@ -4369,7 +4376,7 @@ struct SpareAnchors {
         NodeAnchor* anchor = nodes;
         if (!anchor) return nullptr;
         nodes = anchor->next_spare_;
-        count -= 1;
+        COUNT_FOR_TESTS(count, -1);
         anchor->slot_ = slot;
         anchor->roots_ = 0;
         return anchor;
@@ -4381,7 +4388,7 @@ struct SpareAnchors {
         PlatformAnchor* anchor = head;
         if (!anchor) return nullptr;
         head = anchor->next_spare_;
-        count -= 1;
+        COUNT_FOR_TESTS(count, -1);
         anchor->link_ = reinterpret_cast<uintptr_t>(instance);
         anchor->same_object_owner_ = nullptr;
         return anchor;
@@ -5032,9 +5039,10 @@ struct IsolateData {
     /// Debug: the scope entered last and not left yet, which must be the next
     /// one left (giveBackRealmScope).
     RealmScope* innermost_realm_scope = nullptr;
-    /// Debug: the contexts realm scopes entered (v8_Debug_RealmContextsEntered).
-    uint64_t realm_contexts_entered = 0;
 #endif
+    /// The contexts realm scopes entered (v8_Debug_RealmContextsEntered,
+    /// COUNT_FOR_TESTS).
+    uint64_t realm_contexts_entered = 0;
     // Installed before Isolate::Initialize: V8 caches runners while setting up
     // its heap. Their shared state receives the host's sink after creation.
     std::shared_ptr<ForegroundTasks> foreground_tasks = std::make_shared<ForegroundTasks>();
@@ -5403,11 +5411,12 @@ struct IsolateData {
     void (*platform_wrappers_trace_unwrapped)(void* data, void* node_wrappers, void* visitor) = nullptr;
     /// Node and platform anchors made on the C++ heap so far, and wraps that
     /// took a spare one instead: diagnostics and tests/v8
-    /// (engine.diagnosticCounters).
+    /// (engine.diagnosticCounters), the second in the builds that test alone
+    /// (COUNT_FOR_TESTS).
     uint64_t node_anchors_made = 0;
     uint64_t node_anchors_reused = 0;
     /// Node wrappers made in one entry (v8_NodeWrapper_MakePlain):
-    /// diagnostics and tests/v8 (engine.diagnosticCounters).
+    /// diagnostics and tests/v8 (engine.diagnosticCounters; COUNT_FOR_TESTS).
     uint64_t plain_node_wraps = 0;
     /// What V8 was told of the pointer-table entries dropped wrappers left
     /// behind (`reportDroppedTableEntries`): the accounter, the bytes it
@@ -7752,7 +7761,7 @@ extern "C" bool v8_PlatformObject_Bind(Isolate* isolate, Global<Object>* box, vo
     IsolateData* record = isolateData(isolate);
     PlatformAnchor* anchor = record ? record->spare_anchors.takePlatform(instance, holds_nodes) : nullptr;
     if (anchor) {
-        record->node_anchors_reused += 1;
+        COUNT_FOR_TESTS(record->node_anchors_reused, 1);
     } else {
         if (holds_nodes) {
             anchor = cppgc::MakeGarbageCollected<HolderAnchor>(heap->GetAllocationHandle(), instance);
@@ -8539,7 +8548,7 @@ V8_INLINE static void linkNodeWrapper(Isolate* isolate, IsolateData* record, Loc
     //    a new one.
     NodeAnchor* anchor = record->spare_anchors.takeNode(slot);
     if (anchor) [[likely]] {
-        record->node_anchors_reused += 1;
+        COUNT_FOR_TESTS(record->node_anchors_reused, 1);
     } else {
         anchor = newNodeAnchor(isolate, record, slot);
     }
@@ -8592,7 +8601,7 @@ V8_INLINE static void makePlainNodeWrapper(Isolate* isolate, const Global<Object
     IsolateData* record = isolateData(isolate);
     const Local<Object>& pattern = *reinterpret_cast<const Local<Object>*>(prepared);
     linkNodeWrapper(isolate, record, pattern->Clone(isolate), slot, true);
-    record->plain_node_wraps += 1;
+    COUNT_FOR_TESTS(record->plain_node_wraps, 1);
 }
 extern "C" void v8_NodeWrapper_MakePlain(Isolate* isolate, const Global<Object>* prepared, void* slot) {
     HandleScope scope(isolate);
@@ -19525,7 +19534,7 @@ RealmScope* v8_RealmScope_Enter(Isolate* isolate, Global<Context>* context) {
     if (current == entering && isolate->GetEnteredOrMicrotaskContext() == entering) return scope;
     scope->context = entering;
     scope->context->Enter();
-#ifndef NDEBUG
+#if CRANE_FOR_TESTS
     if (record) record->realm_contexts_entered += 1;
 #endif
     return scope;
@@ -19552,16 +19561,11 @@ uint64_t v8_Debug_RealmScopesMade(Isolate* isolate) {
     return record ? record->realm_scopes_made : 0;
 }
 
-/// How many contexts `isolate`'s realm scopes entered. For the tests; Debug
-/// builds count, any other answers 0.
+/// How many contexts `isolate`'s realm scopes entered. For the tests; Crane as
+/// it ships does not count them and answers 0 (CRANE_FOR_TESTS).
 uint64_t v8_Debug_RealmContextsEntered(Isolate* isolate) {
-#ifndef NDEBUG
     IsolateData* record = isolateData(isolate);
     return record ? record->realm_contexts_entered : 0;
-#else
-    (void)isolate;
-    return 0;
-#endif
 }
 
 // ============================================================================
