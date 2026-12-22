@@ -402,6 +402,10 @@ pub const Audit = struct {
 
     expected: List = .{},
     did: List = .{},
+    /// Whether the element has a name to search its type's steps by. Every
+    /// element of a page has one; a unit test's own `init` of an element type
+    /// gives none, and its vtable still says its steps.
+    named: if (audits) bool else void = if (audits) true else {},
 
     /// The search: every rule as it was written over strings, in the order
     /// its step runs. `element` is the element's name record.
@@ -410,6 +414,7 @@ pub const Audit = struct {
         if (!audits) return self;
         const eql = std.mem.eql;
         const plain = namespace == null;
+        self.named = element.local_name.len > 0;
         const list = &self.expected;
         if (plain and eql(u8, local_name, "background")) list.add(.{ .kind = .background });
         if (plain and @import("style/resource_loading.zig").canCarryResource(local_name)) list.add(.{ .kind = .resource });
@@ -445,7 +450,9 @@ pub const Audit = struct {
     }
 
     pub inline fn ran(self: *Audit, kind: Kind, run: ?Steps) void {
-        if (audits) self.did.add(.{ .kind = kind, .run = run });
+        if (!audits) return;
+        if (kind == .element_type and !self.named) return;
+        self.did.add(.{ .kind = kind, .run = run });
     }
 
     /// Fail unless what ran is what the search found, in its order.

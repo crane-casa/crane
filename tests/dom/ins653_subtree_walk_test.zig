@@ -148,7 +148,7 @@ const Late = struct {
     }
 
     fn setTitle(node: *NodeBase) void {
-        interfaces.Element.call_setAttribute(node.instance(), str("title"), str("t")) catch unreachable;
+        interfaces.Element.call_setAttribute(node.instance(), str("title"), .{ .domstring = str("t") }) catch unreachable;
     }
 
     fn postConnection(node: *NodeBase) bool {
