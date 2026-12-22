@@ -9,6 +9,7 @@
 //! Agents live on different threads (a worker's is its own), hence the lock.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const invariant = @import("invariant");
 const runtime = @import("runtime");
 const engine = @import("engine");
@@ -223,7 +224,27 @@ pub const ReadPathCounts = struct {
     /// listener's, a microtask's, an observer's - where the generic path
     /// entered three realms and made a Global for each.
     callback_one_call_invokes: u64 = 0,
+    /// Lane evt657 round 3: one-call invokes whose callback realm was the
+    /// caller's hint (engine.CallbackInterface.realm), confirmed in the call's
+    /// own frame - no realm id read and no context lookup of their own.
+    callback_realm_hints: DebugCount = debug_zero,
+    /// Lane evt657 round 3: Long Animation Frames' "record timing info for
+    /// user callback" left out because the caller recorded the event listener
+    /// entry point for the same realm (engine.CallbackInterface.timing_recorded).
+    callback_timing_skips: DebugCount = debug_zero,
+    /// Lane evt657 round 3: one-call invokes made with the callback's context
+    /// already the entered and current one - no Context::Scope of their own.
+    callback_context_reentries_skipped: DebugCount = debug_zero,
+
+    /// Round 3's counters are nothing outside Debug ([ruling evt657-11]):
+    /// every count of them is under a comptime `builtin.mode == .debug`.
+    pub const DebugCount = if (builtin.mode == .debug) u64 else void;
+    const debug_zero: DebugCount = if (builtin.mode == .debug) 0 else {};
 };
+
+comptime {
+    if (builtin.mode != .debug and @sizeOf(ReadPathCounts.DebugCount) != 0) @compileError("round 3's read-path counters must be empty outside Debug");
+}
 
 /// Count one call on the current agent's `read_path_counts` - in Debug
 /// builds; nothing at all in the others.
