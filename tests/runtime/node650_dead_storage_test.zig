@@ -7,7 +7,9 @@
 //! - a free of it is a double free and is named one; a write into it is found when it is issued;
 //! - it is not issued while it is young: the newest are never, however often one is asked for; past that a draw says
 //!   which run of them goes, and its pairs go one after another;
-//! - never more stay than were made, none when all would be too young, and what is not taken goes at the next safe point.
+//! - never more stay than were made, none when all would be too young, and what is not taken goes at the next safe point;
+//! - however their objects died, what waits is issued side by side in memory: put back into the order of its addresses, one
+//!   safe point in eight at most.
 
 const std = @import("std");
 const runtime = @import("runtime");
@@ -195,6 +197,59 @@ test "node650: the newest are never issued, and past their least age a draw says
     try testing.expect(falls > steps / 4 and falls < steps * 3 / 4);
     // Nor do the heap's own fresh blocks come from what waits.
     for (more[again..]) |inst| try testing.expect(!place.contains(@intFromPtr(inst)));
+}
+
+/// Of a thousand neighbours among `made`, how many are side by side in memory: their slots on one page or on two that meet,
+/// and their States.
+fn sideBySide(made: []const *runtime.Instance) usize {
+    const page = 4096;
+    var near: usize = 0;
+    for (made[1..], made[0 .. made.len - 1]) |one, before| {
+        const slots = @max(@intFromPtr(one), @intFromPtr(before)) - @min(@intFromPtr(one), @intFromPtr(before));
+        const states = @max(@intFromPtr(one.state), @intFromPtr(before.state)) - @min(@intFromPtr(one.state), @intFromPtr(before.state));
+        near += @intFromBool(slots < page and states < page);
+    }
+    return near * 1000 / (made.len - 1);
+}
+
+test "node650: objects that died in no order leave storage that is issued side by side" {
+    for ([_]heap.Config{ heap.Config.production, heap.Config.debug_default }) |config| {
+        var case: Case = undefined;
+        try case.start(config);
+        defer case.end();
+        var made: [plenty]*runtime.Instance = undefined;
+        _ = try case.make(&made);
+        // V8 finds a collection's dead a block of handles at a time, and what a page keeps is between them.
+        var prng: std.Random.DefaultPrng = .init(650);
+        prng.random().shuffle(*runtime.Instance, &made);
+        for (0..24) |_| {
+            _ = case.free(&made);
+            const again = try case.make(&made);
+            try testing.expect(again >= plenty - case.dead.leastAge() - DeadStorage.run_pairs);
+            try testing.expect(sideBySide(made[0..again]) >= 800);
+        }
+        _ = case.free(&made);
+        try testing.expectEqual(null, case.engine.takeViolation());
+    }
+}
+
+test "node650: storage is put in order one safe point in eight at most" {
+    var case: Case = undefined;
+    try case.start(heap.Config.production);
+    defer case.end();
+    var made: [plenty]*runtime.Instance = undefined;
+    _ = try case.make(&made);
+    var prng: std.Random.DefaultPrng = .init(650);
+    var in_order: usize = 0;
+    for (0..32) |_| {
+        prng.random().shuffle(*runtime.Instance, &made);
+        _ = case.free(&made);
+        const again = try case.make(&made);
+        in_order += @intFromBool(sideBySide(made[0..again]) >= 800);
+    }
+    try testing.expectEqual(@as(usize, 4), in_order);
+    _ = case.free(&made);
+    try testing.expectEqual(null, case.engine.takeViolation());
 }
 
 test "node650: what is left of each run when the storage goes, the one under way and the one drawn after it among them, goes once" {
