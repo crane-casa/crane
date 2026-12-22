@@ -78,6 +78,7 @@ const runtime = @import("runtime");
 const NodeBase = @import("node_base.zig").NodeBase;
 const element_data = @import("element_data.zig");
 const attribute_values = @import("attribute_values.zig");
+const map_probe = @import("map_probe.zig");
 const ValueId = attribute_values.ValueId;
 const instance_bridge = @import("instance_bridge.zig");
 const live_collections = @import("live_collections.zig");
@@ -299,6 +300,15 @@ const KeyContext = struct {
     }
 };
 
+/// What `Maps.slotOf` asks of a key in its probe (map_probe.zig).
+const IsKey = struct {
+    key: ValueId,
+
+    pub inline fn is(self: IsKey, key: ValueId) bool {
+        return self.key == key;
+    }
+};
+
 /// The HTMLCollections a document's named getters made for one name.
 const Collections = struct {
     document: ?Link = null,
@@ -407,6 +417,12 @@ pub const Maps = struct {
         self.degraded = true;
     }
 
+    /// `key`'s entries, an emptied key's too.
+    inline fn slotOf(self: *const Maps, key: ValueId) ?*Slot {
+        const place = map_probe.placeOf(&self.map, KeyContext.hash(.{}, key), IsKey{ .key = key }) orelse return null;
+        return map_probe.valueAt(&self.map, place);
+    }
+
     /// The kinds `key` is one of `facts`'s keys of, in this scope.
     fn kindsWithKey(self: *const Maps, facts: Facts, key: ValueId) std.EnumSet(Kind) {
         var kinds: std.EnumSet(Kind) = .empty;
@@ -446,7 +462,7 @@ pub const Maps = struct {
     /// no allocation. True when `key` stopped being a document's
     /// named-property name (its `document_named` entry's last element went).
     fn remove(self: *Maps, kinds: std.EnumSet(Kind), key: ValueId, member: Link) bool {
-        const slot = self.map.getPtr(key) orelse {
+        const slot = self.slotOf(key) orelse {
             self.inexact("removed key not kept", key);
             return false;
         };
@@ -575,7 +591,7 @@ pub const Maps = struct {
     /// `key`'s entry, or null for no element of `kind` with it.
     fn entryOf(self: *Maps, kind: Kind, key: ValueId) ?*Entry {
         if (self.totals.get(kind) == 0) return null;
-        const slot = self.map.getPtr(key) orelse return null;
+        const slot = self.slotOf(key) orelse return null;
         const entry = slot.getPtr(kind);
         return if (entry.count == 0) null else entry;
     }
@@ -920,20 +936,29 @@ pub fn elementById(scope_root: *runtime.Instance, id: []const u8) ById {
 /// now, read and nothing written. error.AskGeneric when giving it takes more: no maps for this root, maps to rebuild,
 /// an ID whose first element is not known yet, a kept link that is gone.
 pub fn knownElementById(root: *const NodeBase, id: *CallText) error{AskGeneric}!?*const NodeBase {
-    // Only a tree scope's root has maps: a document, a shadow root.
-    if (root.parent_node != null) return error.AskGeneric;
-    const maps = mapsOfRoot(@constCast(root)) orelse return error.AskGeneric;
-    if (maps.degraded) return error.AskGeneric;
+    const maps = known: {
+        if (root.node_type == NodeBase.DOCUMENT_NODE) {
+            // The document's state as src/dom reads it (`queryContext`).
+            const internal = document_state.Registry.get(root.instance()) orelse return error.AskGeneric;
+            break :known &internal.tree_index;
+        }
+        // Of the rest only a shadow root, a tree scope's root, has maps.
+        if (root.parent_node != null) return error.AskGeneric;
+        break :known mapsOfRoot(@constCast(root)) orelse return error.AskGeneric;
+    };
+    if (maps.degraded or maps.ended) return error.AskGeneric;
     if (maps.totals.get(.id) == 0) return null;
     const values = valuesOf(@constCast(root)) orelse return null;
     const key = values.recall(id.bytes(), &id.value);
     if (key == .empty) return null;
-    const slot = maps.map.getPtr(key) orelse return null;
+    const slot = maps.slotOf(key) orelse return null;
     const entry = slot.getPtr(.id);
     if (entry.count == 0) return null;
     const link = entry.first orelse return error.AskGeneric;
     const element = link.get() orelse return error.AskGeneric;
-    const node = instance_bridge.getNodeBase(element) orelse return error.AskGeneric;
+    // An element's, so a node's (the maps hold no other): where its state has it, with no hook asked.
+    const node = @import("node_base.zig").ofState(element.state);
+    if (builtin.mode == .debug) invariant.assert(node == instance_bridge.getNodeBase(element), @src());
     return node;
 }
 
@@ -1197,7 +1222,10 @@ pub fn cachedCollectionNames(document: *runtime.Instance) usize {
 
 /// Which of DOM's and HTML's lists by argument a kept list is: Blink's
 /// CollectionType / NodeListType in NodeListsNodeData's key.
-pub const ListKind = enum(u8) {
+///
+/// A word of its own: a byte beside `ListKey.has_namespace` was written alone and hashed with it, four bytes at once, which
+/// waits for the store (lane sel667).
+pub const ListKind = enum(u64) {
     /// getElementsByClassName (Blink kClassCollectionType).
     class_names,
     /// getElementsByTagName (kTagCollectionType).
@@ -1250,8 +1278,8 @@ const ListKeyContext = struct {
 
     pub fn eql(_: ListKeyContext, a: ListKey, b: ListKey) bool {
         return a.kind == b.kind and a.root == b.root and a.root_generation == b.root_generation and
-            a.has_namespace == b.has_namespace and std.mem.eql(u8, a.namespace, b.namespace) and
-            std.mem.eql(u8, a.name, b.name);
+            a.has_namespace == b.has_namespace and attribute_values.sameText(a.name, b.name) and
+            attribute_values.sameText(a.namespace, b.namespace);
     }
 };
 

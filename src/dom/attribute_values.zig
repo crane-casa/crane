@@ -69,6 +69,7 @@ const infra = @import("infra");
 const runtime = @import("runtime");
 const attribute_names = @import("attribute_names.zig");
 const element_name = @import("element_name.zig");
+const map_probe = @import("map_probe.zig");
 
 const debug_checks = builtin.mode == .debug;
 
@@ -305,6 +306,25 @@ pub fn hashOf(bytes: []const u8) u64 {
     return @as(u64, @truncate(product)) ^ @as(u64, @truncate(product >> 64));
 }
 
+/// Whether two texts are the same bytes: of 16 or fewer, the word at the start and the one at the end of each, as `hashOf`
+/// reads them. The general function is out of line and takes 45 instructions to compare two ids.
+pub inline fn sameText(a: []const u8, b: []const u8) bool {
+    const length = a.len;
+    if (length != b.len) return false;
+    if (length > 16) return std.mem.eql(u8, a, b);
+    if (length >= 8) return sameEnds(u64, a.ptr, b.ptr, length);
+    if (length >= 4) return sameEnds(u32, a.ptr, b.ptr, length);
+    if (length >= 2) return sameEnds(u16, a.ptr, b.ptr, length);
+    return length == 0 or a[0] == b[0];
+}
+
+inline fn sameEnds(comptime Word: type, a: [*]const u8, b: [*]const u8, length: usize) bool {
+    const size = @sizeOf(Word);
+    const first = @as(Word, @bitCast(a[0..size].*)) ^ @as(Word, @bitCast(b[0..size].*));
+    const last = @as(Word, @bitCast(a[length - size ..][0..size].*)) ^ @as(Word, @bitCast(b[length - size ..][0..size].*));
+    return first | last == 0;
+}
+
 /// The map's keys are slots (u32, 4 bytes a key); a slot's hash is its
 /// record's bytes'.
 const SlotContext = struct {
@@ -339,9 +359,19 @@ const KeyAdapter = struct {
     /// 2026-11-11). Its read of the record is counted (`Table.recordAt`).
     pub inline fn eql(adapter: KeyAdapter, key: BytesKey, slot: u32) bool {
         const value = adapter.table.recordAt(slot);
-        if (value.len() != key.bytes.len or !std.mem.eql(u8, value.bytes(), key.bytes)) return false;
+        if (!sameText(value.bytes(), key.bytes)) return false;
         adapter.found.* = value;
         return true;
+    }
+};
+
+/// What `Table.numberOf` asks of a slot in its probe (map_probe.zig).
+const HasBytes = struct {
+    table: *const Table,
+    bytes: []const u8,
+
+    pub inline fn is(self: HasBytes, slot: u32) bool {
+        return sameText(self.table.recordAt(slot).bytes(), self.bytes);
     }
 };
 
@@ -630,13 +660,19 @@ pub const Table = struct {
 
     /// The id of `bytes`' record, parked or counted, without a reference;
     /// null when there is none (and .empty for "").
-    pub fn find(self: *const Table, bytes: []const u8) ?ValueId {
+    pub inline fn find(self: *const Table, bytes: []const u8) ?ValueId {
+        const id = self.numberOf(bytes);
+        return if (id == ValueId.none) null else id;
+    }
+
+    /// `find`, with `.none` for no record: one word, the answer of a function
+    /// that is not in line.
+    pub noinline fn numberOf(self: *const Table, bytes: []const u8) ValueId {
         if (debug_checks) @constCast(self).finds += 1;
         if (bytes.len == 0) return .empty;
-        const key: BytesKey = .{ .bytes = bytes, .hash = hashOf(bytes) };
-        var found: ?*Value = null;
-        const slot = self.records.getKeyAdapted(key, KeyAdapter{ .table = self, .found = &found }) orelse return null;
-        return ValueId.of(slot, self.ids.generation(slot), found.?.flags());
+        const place = map_probe.placeOf(&self.records, hashOf(bytes), HasBytes{ .table = self, .bytes = bytes }) orelse return .none;
+        const slot = map_probe.keyAt(&self.records, place);
+        return ValueId.of(slot, self.ids.generation(slot), self.ids.get(slot).flags());
     }
 
     /// `find` for a reader that asks for the same `bytes` again and again, and has in `kept` the id it was given last
@@ -648,14 +684,11 @@ pub const Table = struct {
             const slot = kept.slot();
             if (self.ids.isLive(slot)) {
                 const value = self.recordAt(slot);
-                if (std.mem.eql(u8, value.bytes(), bytes)) return ValueId.of(slot, self.ids.generation(slot), value.flags());
+                if (sameText(value.bytes(), bytes)) return ValueId.of(slot, self.ids.generation(slot), value.flags());
             }
         }
-        return self.findAndKeep(bytes, kept);
-    }
-
-    noinline fn findAndKeep(self: *const Table, bytes: []const u8, kept: *ValueId) ValueId {
-        const id = self.find(bytes) orelse return .empty;
+        const id = self.numberOf(bytes);
+        if (id == ValueId.none) return .empty;
         kept.* = id;
         return id;
     }
@@ -1354,6 +1387,21 @@ test "a short value's hash is of every byte and of its length" {
         taken[@intCast(place)] = true;
     }
     try std.testing.expect(places > 2450);
+}
+
+test "two texts are the same when their lengths and every byte of them are" {
+    var a: [20]u8 = undefined;
+    for (&a, 0..) |*byte, i| byte.* = @intCast('a' + i);
+    var b = a;
+    for (0..a.len + 1) |length| {
+        try std.testing.expect(sameText(a[0..length], b[0..length]));
+        for (0..a.len + 1) |other| if (other != length) try std.testing.expect(!sameText(a[0..length], b[0..other]));
+        for (0..b.len) |at| {
+            b[at] ^= 0x20;
+            defer b[at] = a[at];
+            try std.testing.expectEqual(at >= length, sameText(a[0..length], b[0..length]));
+        }
+    }
 }
 
 test "a new value is looked for and placed in one walk of the map" {
