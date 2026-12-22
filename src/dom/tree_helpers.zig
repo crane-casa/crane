@@ -8,11 +8,13 @@
 //! child list), maintained by mutation.zig.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const infra = @import("infra");
 const runtime = @import("runtime");
 const instance_bridge = @import("instance_bridge.zig");
 const shadow_hosts = @import("shadow_hosts.zig");
+const hook = @import("hook.zig");
 
 // Import DOM types
 // NodeBase is the single source of truth for tree structure per unified DOM tree model
@@ -621,6 +623,9 @@ pub const ShadowIncludingWalk = struct {
 
     pub fn next(self: *ShadowIncludingWalk) ?*NodeBase {
         const node = self.upcoming orelse return null;
+        if (builtin.is_test) if (walked_for_test.get()) |count| {
+            count.* += 1;
+        };
         self.upcoming = self.after(node);
         return node;
     }
@@ -647,6 +652,15 @@ pub const ShadowIncludingWalk = struct {
         return null;
     }
 };
+
+/// A test's count of the nodes every ShadowIncludingWalk handed out: how often a mutation walks
+/// the subtree it moves (lane ins653 D18). Null but in the test that counts, and read in test
+/// builds only. Process-wide, written once at start-up (hook.zig).
+var walked_for_test: hook.Hook(?*u64) = .init(null);
+
+pub fn overrideWalkedForTest(count: *u64) @TypeOf(walked_for_test).Override {
+    return walked_for_test.overrideForTest(count);
+}
 
 /// The host of the shadow root `node`, or null for any other node.
 fn hostOfShadowRoot(node: *const NodeBase) ?*NodeBase {
