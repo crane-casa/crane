@@ -44,17 +44,16 @@ fn printLayout(comptime T: type) void {
     }
 }
 
-test "a style declaration's own state is at most 56 bytes: the kinds that need more keep it out of line" {
-    // Kept: the kind, the inline owner and its generation, the rule, the
-    // allocator, and one pointer to what only a computed or a detached
-    // declaration reads.
+test "a style declaration's own state is at most 40 bytes: the kinds that need more keep it out of line" {
+    // Kept: the kind, and what that kind reads - at most a computed one's
+    // held element (24 bytes) and the pointer to its rare part.
     const held = runtime.ArenaAllocator.heldBytes(@sizeOf(DeclarationState), @alignOf(DeclarationState));
-    if (@sizeOf(DeclarationState) > 56) {
+    if (@sizeOf(DeclarationState) > 40) {
         printLayout(DeclarationState);
-        std.debug.print("{d} bytes in a {d}-byte arena block, at most 56 wanted\n", .{ @sizeOf(DeclarationState), held });
+        std.debug.print("{d} bytes in a {d}-byte arena block, at most 40 wanted\n", .{ @sizeOf(DeclarationState), held });
         return error.DeclarationStateTooLarge;
     }
-    try testing.expect(held <= 64);
+    try testing.expect(held <= 48);
 }
 
 // ============================================================================
