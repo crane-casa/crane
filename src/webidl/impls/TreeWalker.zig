@@ -202,10 +202,11 @@ fn setUp(
 // ============================================================================
 
 /// DOM §6.3 - TreeWalker.root
-/// Returns the root node
+/// Returns the root node: the one the walker holds, so the same object at
+/// every read ([SameObject]).
 pub fn get_root(instance: *runtime.Instance) anyerror!*runtime.Instance {
-    const internal = getInternal(instance);
-    return internal.root orelse return error.NotImplemented;
+    // Null only once a realm's end freed the node: a teardown net.
+    return getInternal(instance).root_hold.get() orelse error.InvalidStateError;
 }
 
 /// DOM §6.3 - TreeWalker.whatToShow
@@ -225,8 +226,22 @@ pub fn get_filter(instance: *runtime.Instance) anyerror!?runtime.JSValue {
 /// DOM §6.3 - TreeWalker.currentNode getter
 /// Returns the current node
 pub fn get_currentNode(instance: *runtime.Instance) anyerror!*runtime.Instance {
-    const internal = getInternal(instance);
-    return internal.current orelse return error.NotImplemented;
+    // Null only once a realm's end freed the node: a teardown net.
+    return getInternal(instance).current_hold.get() orelse error.InvalidStateError;
+}
+
+// The two nodes, as direct members (codegen direct_members.zig): of the walker's State alone.
+
+fn directState(state: *const State) error{AskGeneric}!*const InternalState {
+    return state.own._internal orelse error.AskGeneric;
+}
+
+pub fn direct_root(state: *const State) error{AskGeneric}!?*const runtime.Instance {
+    return (try directState(state)).root_hold.get() orelse error.AskGeneric;
+}
+
+pub fn direct_currentNode(state: *const State) error{AskGeneric}!?*const runtime.Instance {
+    return (try directState(state)).current_hold.get() orelse error.AskGeneric;
 }
 
 /// DOM §6.3 - TreeWalker.currentNode setter

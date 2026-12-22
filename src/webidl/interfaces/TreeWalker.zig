@@ -37,12 +37,6 @@ pub const TreeWalker = struct {
             .{ "currentNode", "get_currentNode", "set_currentNode" },
         });
 
-        /// [SameObject] attributes whose child the owner keeps (in its State, its rare
-        /// data or its impl): the binding ties the child's wrapper to the owner's.
-        pub const same_object_attributes = .{
-            "root",
-        };
-
         /// Method binding hints for V8Interface (JS name, Zig function name, arity) - ONLY own instance methods,
         /// and only those implemented (GH #216: webidl.exposure)
         pub const methods = webidl.exposure.operations(implemented, .{
@@ -87,8 +81,6 @@ pub const TreeWalker = struct {
         Meta.BaseType,
         Meta.MixinTypes,
         struct {
-            cached_root: ?*runtime.Instance = null,
-            cached_root_generation: u64 = 0,
             _internal: ?*TreeWalkerImpl.InternalState = null,
         },
     );
@@ -184,7 +176,6 @@ pub const TreeWalker = struct {
     /// defines `deinit` chains by hand.
     pub inline fn deinitChain(instance: *runtime.Instance) void {
         if (comptime @hasDecl(TreeWalkerImpl, "deinit") and @hasDecl(TreeWalkerImpl, "deinitOwn")) @compileError("TreeWalkerImpl defines both deinit and deinitOwn");
-        @import("dom").same_object_cache.end(State, instance);
         if (comptime @hasDecl(TreeWalkerImpl, "deinit")) return TreeWalkerImpl.deinit(instance);
         if (comptime @hasDecl(TreeWalkerImpl, "deinitOwn")) TreeWalkerImpl.deinitOwn(instance);
     }
@@ -199,21 +190,9 @@ pub const TreeWalker = struct {
     }
 
     /// Extended attributes: [SameObject]
-    pub inline fn kept_root(state: *const State) ?*runtime.Instance {
-        const cached = state.own.cached_root orelse return null;
-        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_root_generation)) cached else null;
-    }
-
     pub fn get_root(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_root) @compileError("TreeWalkerImpl declares no get_root: TreeWalker.root is not implemented");
-        const state = instance.getState(State);
-        // [SameObject] - Return cached instance
-        if (kept_root(state)) |cached| return cached;
-        const value = try TreeWalkerImpl.get_root(instance);
-        try @import("dom").same_object_cache.made(instance, value, "root", .impl_keeps);
-        state.own.cached_root = value;
-        state.own.cached_root_generation = runtime.SlabAllocator.generationOf(value);
-        return value;
+        return try TreeWalkerImpl.get_root(instance);
     }
 
     pub fn get_whatToShow(instance: *runtime.Instance) anyerror!u32 {
@@ -270,6 +249,11 @@ pub const TreeWalker = struct {
         if (comptime !implemented.call_parentNode) @compileError("TreeWalkerImpl declares no call_parentNode: TreeWalker.parentNode is not implemented");
         return try TreeWalkerImpl.call_parentNode(instance);
     }
+
+    /// Direct members (codegen direct_members.zig): each reads its object and
+    /// nothing else, a function the binding answers with.
+    pub const direct_root = TreeWalkerImpl.direct_root;
+    pub const direct_currentNode = TreeWalkerImpl.direct_currentNode;
 
     /// WebIDL interface types: the interface each interface-typed argument
     /// and attribute value converts to - a TypeError unless the value implements
