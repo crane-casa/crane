@@ -371,13 +371,16 @@ pub const SVGForeignObjectElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_x(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_x orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_x_generation)) cached else null;
+    }
+
     pub fn get_x(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_x) @compileError("SVGForeignObjectElementImpl declares no get_x: SVGForeignObjectElement.x is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_x) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_x_generation)) return cached;
-        }
+        if (kept_x(state)) |cached| return cached;
         const value = try SVGForeignObjectElementImpl.get_x(instance);
         try @import("dom").same_object_cache.made(instance, value, "x", .per_miss);
         state.own.cached_x = value;
@@ -386,13 +389,16 @@ pub const SVGForeignObjectElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_y(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_y orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_y_generation)) cached else null;
+    }
+
     pub fn get_y(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_y) @compileError("SVGForeignObjectElementImpl declares no get_y: SVGForeignObjectElement.y is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_y) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_y_generation)) return cached;
-        }
+        if (kept_y(state)) |cached| return cached;
         const value = try SVGForeignObjectElementImpl.get_y(instance);
         try @import("dom").same_object_cache.made(instance, value, "y", .per_miss);
         state.own.cached_y = value;
@@ -401,13 +407,16 @@ pub const SVGForeignObjectElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_width(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_width orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_width_generation)) cached else null;
+    }
+
     pub fn get_width(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_width) @compileError("SVGForeignObjectElementImpl declares no get_width: SVGForeignObjectElement.width is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_width) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_width_generation)) return cached;
-        }
+        if (kept_width(state)) |cached| return cached;
         const value = try SVGForeignObjectElementImpl.get_width(instance);
         try @import("dom").same_object_cache.made(instance, value, "width", .per_miss);
         state.own.cached_width = value;
@@ -416,13 +425,16 @@ pub const SVGForeignObjectElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_height(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_height orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_height_generation)) cached else null;
+    }
+
     pub fn get_height(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_height) @compileError("SVGForeignObjectElementImpl declares no get_height: SVGForeignObjectElement.height is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_height) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_height_generation)) return cached;
-        }
+        if (kept_height(state)) |cached| return cached;
         const value = try SVGForeignObjectElementImpl.get_height(instance);
         try @import("dom").same_object_cache.made(instance, value, "height", .per_miss);
         state.own.cached_height = value;

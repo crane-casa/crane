@@ -1,14 +1,22 @@
 //! [CEReactions] reaches the HTML owner without importing its implementation.
+//!
+//! HTML 4.13.6: a [CEReactions] member pushes an element queue, runs its steps, and pops the queue, invoking what was
+//! put in it. The bracket is around every appendChild and every attribute set, and with no custom element concerned the
+//! queue stays empty. So a Window realm's member counts its scope up and down here, in the reactions stack's own count
+//! (infra.ReactionScopes, found from the realm in one load), and the stack's code (html/custom_elements) runs only when
+//! a reaction was queued. Blink, WebKit and Gecko make the queue lazily too: CEReactionsScope::EnqueueToCurrentQueue
+//! pushes it, CustomElementReactionStack::m_queue starts null, AutoCEReaction enters the stack and creates no queue.
+const infra = @import("infra");
 const Instance = @import("instance.zig").Instance;
 const Agent = @import("engine_types.zig").Agent;
 const Hook = @import("process").Hook;
 
 /// Borrowed agent-owned state captured before the member can run script.
-/// A null agent_state needs no pop. An empty definition set still tracks
+/// A null `scopes` needs no pop. An empty definition set still tracks
 /// depth. This never keeps the member's receiver or its realm.
 pub const Scope = struct {
     agent: ?*Agent = null,
-    agent_state: ?*anyopaque = null,
+    scopes: ?*infra.ReactionScopes = null,
 };
 
 pub const Hooks = struct {
@@ -24,34 +32,98 @@ pub fn install(implementation: Hooks) void {
     hooks.install(implementation);
 }
 
-pub fn begin(instance: ?*Instance) Scope {
+/// [CEReactions] step 1: push an element queue on the relevant agent's stack - `instance`'s, or a static member's
+/// current realm's.
+pub inline fn begin(instance: ?*Instance) Scope {
+    if (instance) |object| {
+        if (object.ctx.reaction_scopes) |scopes| {
+            scopes.depth += 1;
+            return .{ .agent = object.ctx.agent, .scopes = scopes };
+        }
+    }
+    return beginInOwner(instance);
+}
+
+/// The realm holds no stack (a worker's, a ShadowRealm's, a static member's): the owner finds it.
+fn beginInOwner(instance: ?*Instance) Scope {
     return (hooks.get() orelse return .{}).begin(instance);
 }
 
-pub fn end(scope: Scope) void {
-    if (scope.agent_state == null) return;
+/// [CEReactions] steps 3 and 4: pop the queue, and invoke what is in it.
+pub inline fn end(scope: Scope) void {
+    const scopes = scope.scopes orelse return;
+    // Looked at after the steps, whatever ran in them: script inside this very member may have defined the first
+    // custom element, and the reaction it caused is in this scope's queue.
+    if (!scopes.has_records) {
+        scopes.depth -= 1;
+        return;
+    }
+    endInOwner(scope);
+}
+
+fn endInOwner(scope: Scope) void {
     (hooks.get() orelse return).end(scope);
 }
 
+/// A stack's owner for these tests: what `instance.state` points at.
+const TestOwner = struct {
+    scopes: infra.ReactionScopes = .{},
+    begins: usize = 0,
+    ends: usize = 0,
+
+    fn enter(instance: ?*Instance) Scope {
+        const object = instance orelse return .{};
+        const self: *TestOwner = @ptrCast(@alignCast(object.state));
+        self.begins += 1;
+        self.scopes.depth += 1;
+        return .{ .scopes = &self.scopes };
+    }
+    fn leave(scope: Scope) void {
+        const self: *TestOwner = @alignCast(@fieldParentPtr("scopes", scope.scopes.?));
+        self.ends += 1;
+        self.scopes.depth -= 1;
+    }
+};
+
 test "a reaction scope survives destruction of the original receiver" {
     const testing = @import("std").testing;
-    const TestHooks = struct {
-        fn enter(instance: ?*Instance) Scope {
-            return .{ .agent_state = if (instance) |object| object.state else null };
-        }
-        fn leave(scope: Scope) void {
-            const calls: *usize = @ptrCast(@alignCast(scope.agent_state.?));
-            calls.* += 1;
-        }
-    };
-    const override = hooks.overrideForTest(.{ .begin = TestHooks.enter, .end = TestHooks.leave });
+    const override = hooks.overrideForTest(.{ .begin = TestOwner.enter, .end = TestOwner.leave });
     defer override.restore();
-    var calls: usize = 0;
+    var owner: TestOwner = .{};
+    var realm = try @import("context.zig").createNullContext(testing.allocator);
+    defer realm.deinit();
     const receiver = try testing.allocator.create(Instance);
-    receiver.* = .{ .vtable = undefined, .ctx = undefined, .state = &calls };
+    receiver.* = .{ .vtable = undefined, .ctx = &realm, .state = &owner };
     const scope = begin(receiver);
+    try testing.expectEqual(@as(usize, 1), owner.scopes.depth);
     testing.allocator.destroy(receiver);
     end(scope);
+    try testing.expectEqual(@as(usize, 0), owner.scopes.depth);
     end(begin(null));
-    try testing.expectEqual(@as(usize, 1), calls);
+    // A realm that names no stack: the owner counts the scope, and one with nothing queued ends here.
+    try testing.expectEqual(@as(usize, 1), owner.begins);
+    try testing.expectEqual(@as(usize, 0), owner.ends);
+}
+
+test "a realm's own stack counts a scope with no call to the owner, which runs only once a reaction was queued" {
+    const testing = @import("std").testing;
+    const override = hooks.overrideForTest(.{ .begin = TestOwner.enter, .end = TestOwner.leave });
+    defer override.restore();
+    var owner: TestOwner = .{};
+    var realm = try @import("context.zig").createNullContext(testing.allocator);
+    defer realm.deinit();
+    realm.reaction_scopes = &owner.scopes;
+    var receiver: Instance = .{ .vtable = undefined, .ctx = &realm, .state = &owner };
+    const outer = begin(&receiver);
+    const inner = begin(&receiver);
+    try testing.expectEqual(@as(usize, 2), owner.scopes.depth);
+    end(inner);
+    try testing.expectEqual(@as(usize, 1), owner.scopes.depth);
+    try testing.expectEqual(@as(usize, 0), owner.begins + owner.ends);
+    // The outer scope's steps queued one: its end is the owner's.
+    owner.scopes.has_records = true;
+    end(outer);
+    try testing.expectEqual(@as(usize, 0), owner.begins);
+    try testing.expectEqual(@as(usize, 1), owner.ends);
+    try testing.expectEqual(@as(usize, 0), owner.scopes.depth);
 }

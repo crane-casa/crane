@@ -461,12 +461,14 @@ pub const EventLoop = struct {
         // idle callbacks went with its document (Window's unloading cleanup
         // step), and a request holds no data of its own.
         self.idle_requests.deinit(self.allocator);
-        // Microtasks the agent has not run: orphaned. Their contexts are the
-        // promise arena's, which goes next, so their steps never run; each
-        // record frees itself when the agent's end runs it.
+        // Microtasks the agent has not run: their steps never run. Each is
+        // told so, and releases its context (Microtask.drop; one of the
+        // promise arena's goes with the arena, next); the record is
+        // orphaned, and frees itself when the agent's end runs it.
         while (self.microtasks) |queued| {
             queued.unlink();
             queued.orphaned = true;
+            if (queued.task.drop) |drop| drop(queued.task.context);
         }
         self.promise_arena.deinit();
     }
@@ -1239,7 +1241,7 @@ pub const EventLoop = struct {
             const not_before = self.memory_gate.hold.not_before_ns.load(.acquire);
             // A release running now (another Browser's): ask again shortly
             // after; its end writes the hold-off, which nothing announces.
-            const gate_open = if (not_before == memory_release.HoldOff.releasing) now + release_running_recheck_ns else not_before;
+            const gate_open = if (memory_release.HoldOff.isRunning(not_before)) now + release_running_recheck_ns else not_before;
             due = @max(stretch_ripe, gate_open);
         }
         if (self.heap != null and !self.heap_decommit_idle_done) {
@@ -2362,6 +2364,7 @@ pub const EventLoop = struct {
         const queued = self.allocator.create(QueuedMicrotask) catch {
             // Dropping is better than crashing: the interface cannot fail.
             std.log.err("event loop: out of memory queueing a microtask; dropped", .{});
+            if (task.drop) |drop| drop(task.context);
             return;
         };
         queued.* = .{ .task = task, .allocator = self.allocator, .list = &self.microtasks };
@@ -2379,6 +2382,7 @@ pub const EventLoop = struct {
             queued.unlink();
             self.allocator.destroy(queued);
             std.log.err("event loop: a microtask was not queued: {}", .{err});
+            if (task.drop) |drop| drop(task.context);
         };
     }
 
@@ -3599,12 +3603,18 @@ test "a loop that owns a running worker is not idle, and its end drops what was 
 /// A host microtask still queued when its loop ends.
 const LateMicrotask = struct {
     ran: bool = false,
+    dropped: u32 = 0,
     failed: bool = false,
     leaked: bool = false,
 
     fn markRan(data: ?*anyopaque) void {
         const self: *LateMicrotask = @ptrCast(@alignCast(data.?));
         self.ran = true;
+    }
+
+    fn markDropped(data: ?*anyopaque) void {
+        const self: *LateMicrotask = @ptrCast(@alignCast(data.?));
+        self.dropped += 1;
     }
 
     /// On a thread of its own: its agent is that thread's host agent, and
@@ -3623,7 +3633,7 @@ const LateMicrotask = struct {
                 self.failed = true;
                 return;
             };
-            loop.eventLoop().queueMicrotask(.{ .callback = markRan, .context = self });
+            loop.eventLoop().queueMicrotask(.{ .callback = markRan, .context = self, .drop = markDropped });
             // The loop ends before its agent (Browser.deinit's order); the
             // agent's end runs its microtask queue.
             loop.deinit();
@@ -3633,13 +3643,14 @@ const LateMicrotask = struct {
     }
 };
 
-test "a microtask still queued at the loop's end runs nothing and is freed when the agent runs it" {
+test "a microtask still queued at the loop's end is told once that it will not run, and is freed when the agent runs it" {
     try @import("process.zig").Process.ensureStarted(.{});
     var probe: LateMicrotask = .{};
     const thread = try std.Thread.spawn(.{}, LateMicrotask.body, .{&probe});
     thread.join();
     try testing.expect(!probe.failed);
     try testing.expect(!probe.ran);
+    try testing.expectEqual(@as(u32, 1), probe.dropped);
     try testing.expect(!probe.leaked);
 }
 

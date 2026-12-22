@@ -329,4 +329,6 @@ test {
     // [ruling oom422-7]): arithmetic only, no engine call.
     _ = @import("cage_budget.zig");
     _ = @import("memory_limit.zig");
+    // The string caches' keys and slots (GitHub #621): arithmetic only.
+    _ = @import("string_caches.zig");
 }

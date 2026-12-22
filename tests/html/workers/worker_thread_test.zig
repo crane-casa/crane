@@ -65,6 +65,7 @@ const TestHost = struct {
     /// the worker's loop, behind whatever the script queued before.
     define_queue_host: bool = false,
     microtask_ran: std.atomic.Value(bool) = .init(false),
+    microtask_drops: std.atomic.Value(u32) = .init(0),
     event_loop: ?runtime.EventLoop = null,
     queue_host: runtime.BuiltinFunction = undefined,
 
@@ -112,13 +113,18 @@ const TestHost = struct {
 
     fn queueHostSteps(data: ?*anyopaque, _: []const runtime.JSValue) runtime.EngineError!runtime.JSValue {
         const self: *TestHost = @ptrCast(@alignCast(data.?));
-        self.event_loop.?.queueMicrotask(.{ .callback = markMicrotaskRan, .context = self });
+        self.event_loop.?.queueMicrotask(.{ .callback = markMicrotaskRan, .context = self, .drop = countMicrotaskDrop });
         return runtime.JSValue.jsUndefined;
     }
 
     fn markMicrotaskRan(data: ?*anyopaque) void {
         const self: *TestHost = @ptrCast(@alignCast(data.?));
         self.microtask_ran.store(true, .release);
+    }
+
+    fn countMicrotaskDrop(data: ?*anyopaque) void {
+        const self: *TestHost = @ptrCast(@alignCast(data.?));
+        _ = self.microtask_drops.fetchAdd(1, .acq_rel);
     }
 
     fn runScript(data: ?*anyopaque) void {
@@ -403,6 +409,8 @@ test "a microtask a terminated worker's agent never ran is freed with the worker
         _ = link.terminate();
         try testing.expect(spinUntil(owner_sink, &owner.ended, 10_000));
         try testing.expect(!host.microtask_ran.load(.acquire));
+        // Told once that it never will (GitHub #702).
+        try testing.expectEqual(@as(u32, 1), host.microtask_drops.load(.acquire));
     }
     try testing.expect(counted.deinit() == .ok);
 }

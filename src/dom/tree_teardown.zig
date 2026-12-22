@@ -15,7 +15,9 @@
 //! Each node goes the way the tree's teardown would free it: unlinked from its
 //! parent (a garbage tree no script can reach - no removing steps, no mutation
 //! records), then through Node's destruction hook (dom.node_creation, the
-//! teardown a tree runs for each child, `Node.deinitNodeByType`). A node freed
+//! teardown a tree runs for each child, `Node.deinitNodeByType`) - or, when
+//! its type and its own words say that hook would find nothing to do, straight
+//! back to the heap (dom.plain_teardown). A node freed
 //! with no children is freed alone, so the slice never recurses. Nodes leave
 //! from the end of each child list - an O(1) pop - post-order: a parent goes
 //! only after its last child. What a node owns outside its child list - a
@@ -39,6 +41,7 @@ const character_data = @import("character_data.zig");
 const instance_bridge = @import("instance_bridge.zig");
 const node_creation = @import("node_creation.zig");
 const refcount = @import("refcount.zig");
+const plain_teardown = @import("plain_teardown.zig");
 
 const SlabAllocator = runtime.SlabAllocator;
 
@@ -51,11 +54,20 @@ pub const DeferredTeardown = runtime.gc.DeferredTeardown;
 /// of everything freed so far, or the root), by slab generation.
 pub const Position = DeferredTeardown.Position;
 
+/// What a walk freed.
+pub const Freed = struct {
+    /// How many nodes left the tree.
+    nodes: usize = 0,
+    /// Of those, how many went without their destruction chain
+    /// (dom.plain_teardown).
+    plain: usize = 0,
+};
+
 /// Free at most `budget` of `root`'s descendants, leaves first, never `root`
 /// itself; `position` carries the place between calls (start it empty).
 /// Returns how many were freed. `root` has no children left when
 /// `root.first_child == null` afterwards.
-pub fn freeDescendants(root: *NodeBase, position: *Position, budget: usize) usize {
+pub fn freeDescendants(root: *NodeBase, position: *Position, budget: usize) Freed {
     // Node's own teardown of a node that has no children now: its type's
     // deinit, its registries, its storage when no wrapper holds it - and the
     // end of its creator's reference, should it still have one (a collected
@@ -91,32 +103,44 @@ pub fn freeDescendants(root: *NodeBase, position: *Position, budget: usize) usiz
 /// 11c11fd3c856). Blink's Oilpan finalizes each node on its own, so no
 /// destructor walks a subtree. Here the tree's links are the queue: the walk
 /// descends to the last leaf, frees it, and climbs - no list, no allocation.
-pub fn freeAllDescendants(root: *NodeBase, free: *const fn (*runtime.Instance) void) usize {
+pub fn freeAllDescendants(root: *NodeBase, free: *const fn (*runtime.Instance) void) Freed {
     return freeLeavesFirst(root, root, std.math.maxInt(usize), free).freed;
 }
 
 const Walk = struct {
-    /// How many nodes left the tree.
-    freed: usize,
+    freed: Freed = .{},
     /// Where the walk stopped: an ancestor of everything freed, or `root`.
     at: *NodeBase,
 };
 
 /// The walk both teardowns share: from `start` (in `root`'s tree), free at
-/// most `budget` of `root`'s descendants, leaves first, never `root`.
+/// most `budget` of `root`'s descendants, leaves first, never `root`. A node
+/// with nothing to end is freed as it stands (dom.plain_teardown), every other
+/// one through `free`, which finds the books the plain ones owe settled.
 fn freeLeavesFirst(root: *NodeBase, start: *NodeBase, budget: usize, free: *const fn (*runtime.Instance) void) Walk {
     var at = start;
+    // Node's own teardown asks of every node, and nearly none has children.
+    if (at == root and root.firstChild() == null) return .{ .at = root };
+    var slice = plain_teardown.Slice.begin(root);
     var freed: usize = 0;
     while (freed < budget) {
         while (at.lastChild()) |child| at = child;
         if (at == root) break;
         const parent = at.parent_node orelse break;
-        unlinkLastChild(parent, at);
-        if (instance_bridge.getInstance(at)) |raw| free(@ptrCast(@alignCast(raw)));
+        const instance = at.registeredInstance();
+        if (instance == null or !slice.free(parent, at, instance.?)) {
+            unlinkLastChild(parent, at);
+            if (instance) |chained| {
+                slice.settle();
+                free(chained);
+                slice.chainRan();
+            }
+        }
         freed += 1;
         at = parent;
     }
-    return .{ .freed = freed, .at = at };
+    slice.settle();
+    return .{ .freed = .{ .nodes = freed, .plain = slice.plain }, .at = at };
 }
 
 /// How many nodes `root`'s tree holds, counting at most `cap` - an estimate
@@ -163,7 +187,8 @@ pub const Measure = struct {
 /// nodes the rest of the tree is neither counted nor summed: its bytes stay
 /// in the figure until its slices free them, as every tree's did before.
 pub fn measureUpTo(root: *NodeBase, cap: usize) Measure {
-    var measure: Measure = .{ .nodes = 1, .bytes = countedBytes(root), .min_generation = generationOf(root) };
+    var measure: Measure = .{ .nodes = 0, .bytes = 0, .min_generation = std.math.maxInt(u64) };
+    add(&measure, root);
     var at: *NodeBase = root;
     while (measure.nodes < cap) {
         if (at.firstChild()) |child| {
@@ -173,20 +198,23 @@ pub fn measureUpTo(root: *NodeBase, cap: usize) Measure {
             if (at == root) return measure;
             at = at.next_sibling.?;
         }
-        measure.nodes += 1;
-        measure.bytes += countedBytes(at);
-        measure.min_generation = @min(measure.min_generation, generationOf(at));
+        add(&measure, at);
     }
     // Stopped at the cap: the rest of the tree is not vouched for.
     if (at.firstChild() != null or at != root and !isLastInTree(at, root)) measure.min_generation = runtime.SlabAllocator.dead_generation;
     return measure;
 }
 
-/// `node`'s slab generation, or `dead_generation` (0, the lowest: OLD) for a
-/// node with no registered Instance.
-fn generationOf(node: *const NodeBase) u64 {
-    const instance: *const runtime.Instance = node.registeredInstance() orelse return runtime.SlabAllocator.dead_generation;
-    return runtime.SlabAllocator.generationOf(instance);
+/// One node of the tree: its bytes, and its slab generation - or
+/// `dead_generation` (0, the lowest: OLD) for one with no registered Instance.
+inline fn add(measure: *Measure, node: *const NodeBase) void {
+    measure.nodes += 1;
+    const instance = node.registeredInstance() orelse {
+        measure.min_generation = SlabAllocator.dead_generation;
+        return;
+    };
+    measure.bytes += countedBytes(node, instance);
+    measure.min_generation = @min(measure.min_generation, SlabAllocator.generationOf(instance));
 }
 
 /// Whether nothing follows `at` in `root`'s tree order: no next sibling on
@@ -214,11 +242,11 @@ fn isLastInTree(at: *NodeBase, root: *NodeBase) bool {
 /// child list (a host's shadow tree, a template's contents). Those stay in
 /// the figure until the node is freed: the sum is a floor, never more than
 /// the tree's frees take out (pinned in tests/html/dm2_dying_figure_test.zig).
-/// 0 for a node already released (its storage left the figure then).
-fn countedBytes(node: *const NodeBase) usize {
-    const instance: *const runtime.Instance = node.registeredInstance() orelse return 0;
-    var bytes = instance_bridge.storageBytes(instance);
-    if (node.leaf) bytes += character_data.Data.ofLeaf(node).countedBytes();
+/// Only for a node not released (its storage left the figure then).
+inline fn countedBytes(node: *const NodeBase, instance: *const runtime.Instance) usize {
+    // A plain type's is a constant of the type.
+    var bytes = if (plain_teardown.Plain.of(instance)) |plain| plain.storage_bytes else instance_bridge.storageBytes(instance);
+    if (node.child_facts.leaf) bytes += character_data.Data.ofLeaf(node).countedBytes();
     if (node.rare.block != null) {
         bytes += node_rare_data.nodeFieldsOwnBytes(node.rare);
         var observers = node.registeredObservers();

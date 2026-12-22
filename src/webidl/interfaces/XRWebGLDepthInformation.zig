@@ -175,13 +175,16 @@ pub const XRWebGLDepthInformation = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_texture(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_texture orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_texture_generation)) cached else null;
+    }
+
     pub fn get_texture(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_texture) @compileError("XRWebGLDepthInformationImpl declares no get_texture: XRWebGLDepthInformation.texture is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_texture) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_texture_generation)) return cached;
-        }
+        if (kept_texture(state)) |cached| return cached;
         const value = try XRWebGLDepthInformationImpl.get_texture(instance);
         try @import("dom").same_object_cache.made(instance, value, "texture", .impl_keeps);
         state.own.cached_texture = value;

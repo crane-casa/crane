@@ -3,8 +3,8 @@
 //! (lane workerteardown1).
 //!
 //! A realm's end frees what its wrapper cache holds (WrapperCache.deinit), in
-//! the cache map's hash order, and a worker realm's global scope was one of
-//! those entries. An object's teardown can read the realm's global: a
+//! the order of the cache's records (its map's hash order until lane bind621),
+//! and a worker realm's global scope was one of those entries. An object's teardown can read the realm's global: a
 //! response body freed there ends its fetch's body, and the fetch's report
 //! timing steps reach the realm's Performance through its global
 //! (Performance.performanceOfRealm -> dom.global_settings.of). Whenever the
@@ -19,20 +19,18 @@
 //!
 //! The readers here are TextEncoders whose vtable is a copy with a hook in
 //! its deinit that reads the realm's global as a timing report does. The
-//! walk's order is the map's, which the test cannot choose; it reads that
-//! order instead, and draws it again until at least two readers come after
-//! the global - so the case is there on every run.
+//! walk's order is the records': the global's is among the realm's first, and
+//! a reader made while its block of records has room comes after it. The test
+//! reads the order and makes readers until at least two do - so the case is
+//! there on every run.
 //!
-//! The test used to make readers until two came after the global and give
-//! up at 256: in about 1 arrangement in 1,000 (3 of 3,000 measured, lane
-//! crashes7) the global sat so near the end of the map that none did. The
-//! give-up returned before the realm's end, the agent's end ended it after
-//! `current` was cleared, and the hook's `current.?` crashed the process -
-//! a crash in wrapper_cache.deinit -> gc.onObjectFreed, 1 run in 8 of a
-//! shuffled tests-v8 process, whose last 40 lines of output had lost the
-//! panic and the hook. Now every way out ends the realm while `current` is
-//! set (`runRealm`), the hook falls through without it, and the order is
-//! drawn again (the map's `rehash`, under a new seed) instead of waited for.
+//! An arrangement that failed used to return before the realm's end: the
+//! agent's end ended it after `current` was cleared, and the hook's
+//! `current.?` crashed the process - a crash in wrapper_cache.deinit ->
+//! gc.onObjectFreed, 1 run in 8 of a shuffled tests-v8 process, whose last 40
+//! lines of output had lost the panic and the hook (lane crashes7). Now every
+//! way out ends the realm while `current` is set (`runRealm`), and the hook
+//! falls through without it.
 
 const std = @import("std");
 const test_process = @import("test_process.zig");
@@ -125,38 +123,32 @@ const Readers = struct {
         return @ptrCast(@alignCast(self.realm.getV8WrapperCacheStorage().?));
     }
 
-    /// Readers until the walk will reach at least two after the global
-    /// scope: the order a freed global was read in. The order is the map's,
-    /// under a seed of its own (infra.address_map); while it puts too few
-    /// readers after the global, the map draws it again (`rehash`: a new
-    /// seed, every entry placed again), as its tombstone guard does. Each
-    /// draw misses with about 2 chances in `readers_per_run` + 1, so
-    /// `max_draws` of them never all miss.
+    /// Readers until the walk will reach at least two after the global scope:
+    /// the order a freed global was read in.
     fn arrange(self: *Readers) !void {
         var name_buf: [16]u8 = undefined;
-        while (self.made < readers_per_run) try self.make(try std.fmt.bufPrint(&name_buf, "r{d}", .{self.made}));
-        var draws: usize = 0;
-        while (self.readersAfterGlobal() < 2) : (draws += 1) {
-            if (draws == max_draws) return error.WalkOrderNeverPutTwoReadersAfterTheGlobal;
-            self.cache().cache.rehash();
+        while (self.readersAfterGlobal() < 2) {
+            if (self.made == max_readers) return error.WalkOrderNeverPutTwoReadersAfterTheGlobal;
+            try self.make(try std.fmt.bufPrint(&name_buf, "r{d}", .{self.made}));
         }
     }
 
-    const readers_per_run = 8;
-    const max_draws = 64;
+    /// More than a block of records holds.
+    const max_readers = 64;
 
     /// How many readers the realm's end will tear down after its global, in
-    /// the order the walk visits the cache's entries (its map's).
+    /// the order the walk visits the cache's records.
     fn readersAfterGlobal(self: *const Readers) usize {
         const wrapper_cache = self.cache();
+        wrapper_cache.beginPoolWalk();
+        defer wrapper_cache.endPoolWalk();
         var seen_global = false;
         var after: usize = 0;
-        var it = wrapper_cache.cache.keyIterator();
-        while (it.next()) |key| {
-            const instance = key.*;
-            if (instance == self.global) {
+        var it = wrapper_cache.records();
+        while (it.next()) |entry| {
+            if (entry.instance == self.global) {
                 seen_global = true;
-            } else if (seen_global and instance.vtable == &self.hooked_vtable) {
+            } else if (seen_global and entry.instance.vtable == &self.hooked_vtable) {
                 after += 1;
             }
         }

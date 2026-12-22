@@ -266,6 +266,7 @@ test "TestEventLoop - microtask scheduling" {
     loop.eventLoop().queueMicrotask(.{
         .callback = callback,
         .context = @ptrCast(&executed),
+        .drop = null,
     });
 
     // Not executed yet
@@ -306,9 +307,9 @@ test "TestEventLoop - multiple microtasks execute in order" {
     var ctx2 = Context{ .order = &order, .index = &index, .value = 2 };
     var ctx3 = Context{ .order = &order, .index = &index, .value = 3 };
 
-    loop.eventLoop().queueMicrotask(.{ .callback = callback, .context = @ptrCast(&ctx1) });
-    loop.eventLoop().queueMicrotask(.{ .callback = callback, .context = @ptrCast(&ctx2) });
-    loop.eventLoop().queueMicrotask(.{ .callback = callback, .context = @ptrCast(&ctx3) });
+    loop.eventLoop().queueMicrotask(.{ .callback = callback, .context = @ptrCast(&ctx1), .drop = null });
+    loop.eventLoop().queueMicrotask(.{ .callback = callback, .context = @ptrCast(&ctx2), .drop = null });
+    loop.eventLoop().queueMicrotask(.{ .callback = callback, .context = @ptrCast(&ctx3), .drop = null });
 
     // Run all
     loop.eventLoop().runMicrotasks();
@@ -412,6 +413,7 @@ test "Promise chain - simulated pull sequence" {
     loop.eventLoop().queueMicrotask(.{
         .callback = callback,
         .context = @ptrCast(&pull_count),
+        .drop = null,
     });
 
     // Fulfill promise

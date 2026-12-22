@@ -830,6 +830,10 @@ pub const SVGElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_className(node: *const @import("dom").NodeBase) ?*runtime.Instance {
+        return @import("dom").same_object_cache.keptByNode(node, .svg_class_name);
+    }
+
     pub fn get_className(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_className) @compileError("SVGElementImpl declares no get_className: SVGElement.className is not implemented");
         // [SameObject] - Return the instance the element's rare data keeps
@@ -1174,6 +1178,10 @@ pub const SVGElement = struct {
     pub const set_onbeforexrselect = mixins.GlobalEventHandlers.set_onbeforexrselect;
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_dataset(node: *const @import("dom").NodeBase) ?*runtime.Instance {
+        return @import("dom").same_object_cache.keptByNode(node, .dataset);
+    }
+
     pub fn get_dataset(instance: *runtime.Instance) anyerror!*runtime.Instance {
         // [SameObject] - Return the instance the element's rare data keeps
         if (@import("dom").same_object_cache.elementGet(instance, .dataset)) |cached| {
@@ -1197,6 +1205,10 @@ pub const SVGElement = struct {
     pub const set_tabIndex = mixins.HTMLOrSVGOrMathMLElement.set_tabIndex;
 
     /// Extended attributes: [SameObject], [PutForwards=cssText]
+    pub inline fn kept_style(node: *const @import("dom").NodeBase) ?*runtime.Instance {
+        return @import("dom").same_object_cache.keptByNode(node, .inline_style);
+    }
+
     pub fn get_style(instance: *runtime.Instance) anyerror!*runtime.Instance {
         // [SameObject] - Return the instance the element's rare data keeps
         if (@import("dom").same_object_cache.elementGet(instance, .inline_style)) |cached| {
@@ -1220,6 +1232,10 @@ pub const SVGElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_attributeStyleMap(node: *const @import("dom").NodeBase) ?*runtime.Instance {
+        return @import("dom").same_object_cache.keptByNode(node, .attribute_style_map);
+    }
+
     pub fn get_attributeStyleMap(instance: *runtime.Instance) anyerror!*runtime.Instance {
         // [SameObject] - Return the instance the element's rare data keeps
         if (@import("dom").same_object_cache.elementGet(instance, .attribute_style_map)) |cached| {

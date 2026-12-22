@@ -177,9 +177,7 @@ fn templateTornDownUnderAWrappedContentNode() !void {
     const realm = try realmOf(page);
     const document = context.document_instance orelse return error.NoDocument;
     // A template a native creator makes and owns - the parser's way - with a
-    // node in its contents, handed to script alone. (The contents' root has
-    // a wrapper all the same: the template's own edge to its contents,
-    // HTMLTemplateElement's establishContents engine.traceChild, makes it.)
+    // node in its contents, handed to script alone.
     const template = try interfaces.Document.call_createElement(document, runtime.DOMString.initInterned("template"), .{ .was_passed = false, .value = undefined });
     const content = try interfaces.HTMLTemplateElement.get_content(template);
     const b = try interfaces.Document.call_createElement(document, runtime.DOMString.initInterned("b"), .{ .was_passed = false, .value = undefined });
@@ -209,31 +207,36 @@ test "wr7: a template torn down while a node of its contents is wrapped leaves t
     try onFreshThread(templateTornDownUnderAWrappedContentNode);
 }
 
-fn contentWrapperIsNotDroppable() !void {
+fn contentWrapperKeepsWhatScriptPutOnIt() !void {
     const page = try Page.open();
     defer page.close();
-    // A template's contents keep their template contents owner document by
-    // an edge from the contents' wrapper (HTMLTemplateElement's
-    // establishContents: engine.traceChild) - a property on the wrapper, so
+    // Script holds a node of a template's contents, not their root. A root it
+    // left something on - a property, a WeakMap entry - is a modified wrapper:
     // V8 never drops it in a scavenge (P8), and the walk keeps it in a full
-    // collection while a node of its tree is wrapped: script cannot see the
-    // contents' root lose its wrapper while it holds a node of them.
+    // collection while a node of its tree is wrapped, so script finds what it
+    // left. One it left nothing on may lose its wrapper like any other node's,
+    // which script cannot see. (An edge from the contents' wrapper to their
+    // owner document made every such wrapper a modified one until GitHub #779.)
     try page.run(
-        \\globalThis.held = (() => { const t = document.createElement('template'); t.innerHTML = '<b></b>'; return t.content.firstChild; })();
-        \\held.wr7 = 'held';
+        \\globalThis.weak = new WeakMap();
+        \\const inside = mark => { const t = document.createElement('template'); t.innerHTML = '<b></b>'; mark(t.content); return t.content.firstChild; };
+        \\globalThis.held = inside(root => { root.wr7 = 'root'; });
+        \\globalThis.keyed = inside(root => { weak.set(root, 'entry'); });
+        \\globalThis.bare = inside(root => {});
     );
-    const b = try nodeOf(page, "held");
-    const content = b.parent_node orelse return error.NoParent;
-    try testing.expect(!content.wrapper.isEmpty());
+    const marked = (try nodeOf(page, "held")).parent_node orelse return error.NoParent;
+    const key = (try nodeOf(page, "keyed")).parent_node orelse return error.NoParent;
+    try testing.expect(!marked.wrapper.isEmpty() and !key.wrapper.isEmpty());
     try page.run(scavenge);
     try page.turn();
-    try testing.expect(!content.wrapper.isEmpty());
+    try testing.expect(!marked.wrapper.isEmpty() and !key.wrapper.isEmpty());
     try collectAndTurn(page);
-    try testing.expect(!content.wrapper.isEmpty());
-    try page.run("globalThis.held = null;");
+    try testing.expect(!marked.wrapper.isEmpty() and !key.wrapper.isEmpty());
+    try expectTrue(page, "String(held.parentNode.wr7 === 'root' && weak.get(keyed.parentNode) === 'entry' && bare.parentNode.firstChild === bare && bare.parentNode === bare.getRootNode())");
+    try page.run("globalThis.held = globalThis.keyed = globalThis.bare = null;");
     try collectAndTurn(page);
 }
 
-test "wr7: a template contents' wrapper is never dropped while a node of them is wrapped - its owner-document edge makes it modified, and the walk keeps it" {
-    try onFreshThread(contentWrapperIsNotDroppable);
+test "wr7: the wrapper of a template's contents is never dropped with what script left on it while a node of them is wrapped" {
+    try onFreshThread(contentWrapperKeepsWhatScriptPutOnIt);
 }

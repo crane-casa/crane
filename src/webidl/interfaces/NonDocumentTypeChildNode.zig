@@ -237,8 +237,8 @@ pub const NonDocumentTypeChildNode = struct {
         return result;
     }
 
-    /// Direct members (codegen direct_members.zig): each reads its node and
-    /// nothing else, as a function of the node, which the binding answers with.
+    /// Direct members (codegen direct_members.zig): each reads its object and
+    /// nothing else, a function the binding answers with.
     pub const direct_previousElementSibling = NonDocumentTypeChildNodeImpl.direct_previousElementSibling;
     pub const direct_nextElementSibling = NonDocumentTypeChildNodeImpl.direct_nextElementSibling;
 

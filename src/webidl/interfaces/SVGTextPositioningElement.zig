@@ -390,13 +390,16 @@ pub const SVGTextPositioningElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_x(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_x orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_x_generation)) cached else null;
+    }
+
     pub fn get_x(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_x) @compileError("SVGTextPositioningElementImpl declares no get_x: SVGTextPositioningElement.x is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_x) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_x_generation)) return cached;
-        }
+        if (kept_x(state)) |cached| return cached;
         const value = try SVGTextPositioningElementImpl.get_x(instance);
         try @import("dom").same_object_cache.made(instance, value, "x", .per_miss);
         state.own.cached_x = value;
@@ -405,13 +408,16 @@ pub const SVGTextPositioningElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_y(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_y orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_y_generation)) cached else null;
+    }
+
     pub fn get_y(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_y) @compileError("SVGTextPositioningElementImpl declares no get_y: SVGTextPositioningElement.y is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_y) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_y_generation)) return cached;
-        }
+        if (kept_y(state)) |cached| return cached;
         const value = try SVGTextPositioningElementImpl.get_y(instance);
         try @import("dom").same_object_cache.made(instance, value, "y", .per_miss);
         state.own.cached_y = value;
@@ -420,13 +426,16 @@ pub const SVGTextPositioningElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_dx(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_dx orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_dx_generation)) cached else null;
+    }
+
     pub fn get_dx(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_dx) @compileError("SVGTextPositioningElementImpl declares no get_dx: SVGTextPositioningElement.dx is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_dx) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_dx_generation)) return cached;
-        }
+        if (kept_dx(state)) |cached| return cached;
         const value = try SVGTextPositioningElementImpl.get_dx(instance);
         try @import("dom").same_object_cache.made(instance, value, "dx", .per_miss);
         state.own.cached_dx = value;
@@ -435,13 +444,16 @@ pub const SVGTextPositioningElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_dy(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_dy orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_dy_generation)) cached else null;
+    }
+
     pub fn get_dy(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_dy) @compileError("SVGTextPositioningElementImpl declares no get_dy: SVGTextPositioningElement.dy is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_dy) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_dy_generation)) return cached;
-        }
+        if (kept_dy(state)) |cached| return cached;
         const value = try SVGTextPositioningElementImpl.get_dy(instance);
         try @import("dom").same_object_cache.made(instance, value, "dy", .per_miss);
         state.own.cached_dy = value;
@@ -450,13 +462,16 @@ pub const SVGTextPositioningElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_rotate(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_rotate orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_rotate_generation)) cached else null;
+    }
+
     pub fn get_rotate(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_rotate) @compileError("SVGTextPositioningElementImpl declares no get_rotate: SVGTextPositioningElement.rotate is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_rotate) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_rotate_generation)) return cached;
-        }
+        if (kept_rotate(state)) |cached| return cached;
         const value = try SVGTextPositioningElementImpl.get_rotate(instance);
         try @import("dom").same_object_cache.made(instance, value, "rotate", .per_miss);
         state.own.cached_rotate = value;

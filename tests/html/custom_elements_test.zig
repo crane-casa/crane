@@ -27,11 +27,6 @@ const CustomElementState = upgrade.CustomElementState;
 // Test Helpers - Mock Instance Creation
 // ============================================================================
 
-/// Mock state type for testing (minimal)
-const MockState = struct {
-    id: u32 = 0,
-};
-
 /// Mock VTable for testing
 const mock_vtable = runtime.VTable{
     .name = "<mock-element>",
@@ -46,17 +41,13 @@ fn createMockInstance(allocator: std.mem.Allocator) !*runtime.Instance {
     // From the standalone scope, with no realm: these tests never reach one.
     const scope = runtime.BrowserScope.standalone() orelse return error.RuntimeNotStarted;
     const instance = try scope.slab.alloc(&mock_vtable);
-    const state = try scope.arena.create(MockState);
-    @memset(std.mem.asBytes(state), 0);
-    instance.state = state;
     instance.ctx = undefined;
     return instance;
 }
 
-/// Give back what `createMockInstance` made: its state block, then its slot.
+/// Give back what `createMockInstance` made: its slot, and its record word (it has no State behind that).
 fn destroyMockInstance(instance: *runtime.Instance) void {
     const scope = runtime.BrowserScope.ofInstance(instance);
-    scope.arena.destroy(MockState, @ptrCast(@alignCast(instance.state)));
     scope.slab.free(instance);
 }
 

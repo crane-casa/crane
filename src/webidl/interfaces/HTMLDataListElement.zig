@@ -379,13 +379,16 @@ pub const HTMLDataListElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_options(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_options orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_options_generation)) cached else null;
+    }
+
     pub fn get_options(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_options) @compileError("HTMLDataListElementImpl declares no get_options: HTMLDataListElement.options is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_options) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_options_generation)) return cached;
-        }
+        if (kept_options(state)) |cached| return cached;
         const value = try HTMLDataListElementImpl.get_options(instance);
         try @import("dom").same_object_cache.madeCollection(instance, value, "options", .per_miss);
         state.own.cached_options = value;

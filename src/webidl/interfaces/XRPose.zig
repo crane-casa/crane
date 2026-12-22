@@ -180,13 +180,16 @@ pub const XRPose = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_transform(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_transform orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_transform_generation)) cached else null;
+    }
+
     pub fn get_transform(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_transform) @compileError("XRPoseImpl declares no get_transform: XRPose.transform is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_transform) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_transform_generation)) return cached;
-        }
+        if (kept_transform(state)) |cached| return cached;
         const value = try XRPoseImpl.get_transform(instance);
         try @import("dom").same_object_cache.made(instance, value, "transform", .impl_keeps);
         state.own.cached_transform = value;

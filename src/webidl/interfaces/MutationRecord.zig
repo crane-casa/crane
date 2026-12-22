@@ -200,13 +200,16 @@ pub const MutationRecord = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_target(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_target orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_target_generation)) cached else null;
+    }
+
     pub fn get_target(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_target) @compileError("MutationRecordImpl declares no get_target: MutationRecord.target is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_target) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_target_generation)) return cached;
-        }
+        if (kept_target(state)) |cached| return cached;
         const value = try MutationRecordImpl.get_target(instance);
         try @import("dom").same_object_cache.made(instance, value, "target", .impl_keeps);
         state.own.cached_target = value;
@@ -215,13 +218,16 @@ pub const MutationRecord = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_addedNodes(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_addedNodes orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_addedNodes_generation)) cached else null;
+    }
+
     pub fn get_addedNodes(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_addedNodes) @compileError("MutationRecordImpl declares no get_addedNodes: MutationRecord.addedNodes is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_addedNodes) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_addedNodes_generation)) return cached;
-        }
+        if (kept_addedNodes(state)) |cached| return cached;
         const value = try MutationRecordImpl.get_addedNodes(instance);
         try @import("dom").same_object_cache.made(instance, value, "addedNodes", .per_miss);
         state.own.cached_addedNodes = value;
@@ -230,13 +236,16 @@ pub const MutationRecord = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_removedNodes(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_removedNodes orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_removedNodes_generation)) cached else null;
+    }
+
     pub fn get_removedNodes(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_removedNodes) @compileError("MutationRecordImpl declares no get_removedNodes: MutationRecord.removedNodes is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_removedNodes) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_removedNodes_generation)) return cached;
-        }
+        if (kept_removedNodes(state)) |cached| return cached;
         const value = try MutationRecordImpl.get_removedNodes(instance);
         try @import("dom").same_object_cache.made(instance, value, "removedNodes", .per_miss);
         state.own.cached_removedNodes = value;

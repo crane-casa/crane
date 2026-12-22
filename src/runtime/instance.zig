@@ -27,6 +27,20 @@ pub const Instance = struct {
     state: *anyopaque, // KEEP: Polymorphic state - use getState(T) for type safety
     ctx: Context,
 
+    /// The engine adapter's one word of an object that is no node: what finds
+    /// its wrapper with a load where a table keyed by the object's address was
+    /// probed (lane bind621, GitHub #663). It is the word before the State, in
+    /// the State's block (`SlabAllocator.headOf`), null when the object is made
+    /// and when its storage goes back. Blink keeps the main world's wrapper in
+    /// the object (ScriptWrappable::wrapper_), WebKit too
+    /// (JSC::Weak ScriptWrappable::m_wrapper), Gecko in its nsWrapperCache. A
+    /// node's is in its NodeBase (dom node_base.zig). Only the adapter reads
+    /// or writes it, on the object's own thread.
+    pub inline fn engineWord(self: *const Instance) *?*anyopaque {
+        invariant.assert(self.vtable.counted == null, @src());
+        return @ptrFromInt(@intFromPtr(self.state) - @sizeOf(usize));
+    }
+
     /// Get the state as a typed pointer (unsafe - caller must ensure correct type)
     /// Access this instance's state as `T`.
     ///
@@ -450,6 +464,13 @@ pub const VTable = struct {
     /// #676; lane ins653). Opaque here: runtime names no DOM type, and
     /// dom.node_steps casts it.
     node_steps: ?*const anyopaque = null,
+
+    /// How a node of this type is freed without its destruction chain, when
+    /// the node's own words allow it (dom.plain_teardown.Plain): composed at
+    /// comptime from what every level of its State chain declares, and null -
+    /// the default - when one level declares nothing (`plainTeardownOf`: an
+    /// allowlist; GitHub #680, lane parse2). Opaque here, as `node_steps` is.
+    plain_teardown: ?*const anyopaque = null,
 
     /// Cleanup function (called by GC finalizer)
     /// Points directly to the interface's deinit function

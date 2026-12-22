@@ -46,6 +46,7 @@ const conv = @import("conversions.zig");
 const protocol_worlds = @import("protocol_worlds.zig");
 const runtime = @import("runtime");
 const webidl = @import("webidl");
+const CatchScope = @import("catch_scope.zig").CatchScope;
 const dom_algorithm = @import("dom_algorithm.zig");
 const interface = @import("interface.zig");
 const realm_global = @import("realm_global.zig");
@@ -557,10 +558,6 @@ fn unbindReceiver(receiver: *v8.Object) void {
 /// What an operation's callback needs that is its own.
 pub const Operation = struct {
     interface_name: []const u8,
-    /// Every instance of the interface is a node (interface.zig
-    /// `node_interface`): `this` is unwrapped as a node wrapper only
-    /// (`thisNodeInstance`; the wrapper redesign's P4).
-    node_receiver: bool = false,
     /// The operation's name as WebIDL spells it (the Zig name without its
     /// `call_` prefix), for the argument-count TypeError.
     operation_name: []const u8,
@@ -569,7 +566,7 @@ pub const Operation = struct {
     returns_promise: bool,
     /// [CEReactions] on any function its dispatch can run
     /// (`interface.dispatchRunsCEReactions`): dispatched in a binding catch
-    /// scope (`inBindingCatchScope`).
+    /// scope (catch_scope.zig).
     ce_reactions: bool,
     /// The binding runs WebIDL's security check on `this` (Location's
     /// members, and the promise-returning members whose SecurityError
@@ -631,11 +628,10 @@ const OperationCall = struct {
     /// A [CEReactions] operation is dispatched in a binding catch
     /// scope (engine.withPendingExceptionSetAside).
     fn scoped(call: *OperationCall) void {
-        if (call.operation.ce_reactions) return inBindingCatchScope(call.info, call, OperationCall.body);
-        call.body();
-    }
-
-    fn body(call: *OperationCall) void {
+        if (!call.operation.ce_reactions) return operationBody(call.info, call.operation, call.isolate);
+        var scope: CatchScope = undefined;
+        scope.begin(call.isolate);
+        defer scope.end();
         operationBody(call.info, call.operation, call.isolate);
     }
 };
@@ -663,18 +659,6 @@ fn rejectOnThrow(info: *const v8.FunctionCallbackInfo, data: anytype, comptime s
     const promise = v8.v8_PromiseResolver_GetPromise(resolver) orelse return;
     defer v8.v8_Promise_Dispose(promise);
     info.setReturnValue(@ptrCast(promise));
-}
-
-/// Run `steps(data)` in a binding catch scope (v8_wrapper.cpp, "Binding
-/// catch scopes"; interface.zig's `inBindingCatchScope`, for a call whose
-/// steps take data).
-fn inBindingCatchScope(info: *const v8.FunctionCallbackInfo, data: anytype, comptime steps: fn (@TypeOf(data)) void) void {
-    const Thunk = struct {
-        fn run(raw: ?*anyopaque) callconv(.c) void {
-            steps(@ptrCast(@alignCast(raw.?)));
-        }
-    };
-    v8.v8_RunInBindingCatchScope(info.getIsolate(), Thunk.run, @ptrCast(data));
 }
 
 fn operationBody(info: *const v8.FunctionCallbackInfo, self: *const Operation, isolate: *v8.Isolate) void {
@@ -812,7 +796,7 @@ fn operationSteps(
 /// caller throws "Illegal invocation".
 fn operationReceiver(self: *const Operation, info: *const v8.FunctionCallbackInfo, isolate: *v8.Isolate) ?*runtime.Instance {
     // A non-[Global] interface's receiver, read from `info` with no handle
-    // (`thisInstance`, as the attribute getter reads it): a Global<Object>
+    // (`receiverOf`, as the attribute getter reads it): a Global<Object>
     // per call before (perf3 phase 1b). A freed instance's poisoned pointer
     // is none, as `interface.getInstance` answered. Whether it implements
     // this interface is the caller's check (operationBody step 2.4).
@@ -822,20 +806,13 @@ fn operationReceiver(self: *const Operation, info: *const v8.FunctionCallbackInf
     // EventTarget member used contextually in a realm whose WindowProxy went
     // on acts on that realm's own Window (design 2.3, the ruling).
     if (!self.global_interface) {
-        // A node interface's receiver is unwrapped as a node wrapper
-        // (`thisNodeInstance`: Object::Unwrap, comptime per interface). A
-        // node is never a Window: no name compare for it (lane qperf1,
-        // GitHub #551: 2% of a node method's call).
-        if (self.node_receiver) {
-            if (thisNodeInstance(info)) |found| {
-                if (!isPoisoned(@intFromPtr(found))) return @ptrCast(@alignCast(found));
-            }
-        }
-        const found_instance = thisInstance(info);
-        if (found_instance) |found| {
+        const receiver = receiverOf(info, isolate);
+        if (receiver.instance) |found| {
             if (!isPoisoned(@intFromPtr(found))) {
                 const instance: *runtime.Instance = @ptrCast(@alignCast(found));
-                if (!isWindowInstance(instance)) return instance;
+                // A node is never a Window: no name compare for it (lane
+                // qperf1, GitHub #551: 2% of a node method's call).
+                if (receiver.is_node or !isWindowInstance(instance)) return instance;
             }
         }
     }
@@ -941,8 +918,6 @@ pub const ErrorRealm = struct {
 /// What an attribute's getter callback needs that is its own.
 pub const Getter = struct {
     interface_name: []const u8,
-    /// `Operation.node_receiver`.
-    node_receiver: bool = false,
     /// The impl function's name (`get_<attribute>`), for the debug trace.
     getter_name: []const u8,
     kind: Kind,
@@ -1059,7 +1034,7 @@ pub fn attributeGetter(info: *const v8.FunctionCallbackInfo, self: *const Getter
     // interface compares it with globals and asks its
     // creation context, and a [SameObject] attribute draws an
     // edge from it. Every other getter reads the receiver's
-    // instance from `info` (thisInstance), which
+    // instance from `info` (receiverOf), which
     // makes no handle: the Global, made and disposed per read,
     // was most of `list.length` in NodeList-static-length-
     // getter-tampered-[123].html (~6e7 reads each).
@@ -1109,12 +1084,9 @@ pub fn attributeGetter(info: *const v8.FunctionCallbackInfo, self: *const Getter
             // has its own prototype objects, and whatever an object's prototype
             // says. Per WebIDL 3.7.6: "If O is not a platform object that
             // implements the interface, throw a TypeError". `this`'s instance is
-            // read from `info` with no handle (`thisInstance`); a wrapper keeps
+            // read from `info` with no handle (`receiverOf`); a wrapper keeps
             // no WrapperTypeInfo beside it (lane v8up A0).
-            // A node interface's receiver: a node wrapper's instance, through
-            // its anchor - or an isolated world's wrapper of the node
-            // (`nodeReceiverInstance`).
-            if (if (self.node_receiver) nodeReceiverInstance(info) else thisInstance(info)) |instance_ptr| break :blk instance_ptr;
+            if (receiverOf(info, isolate_inner).instance) |instance_ptr| break :blk instance_ptr;
             // [LegacyLenientThis] - return undefined instead of throwing
             if (is_lenient_this) {
                 conv.setReturnUndefined(info);
@@ -1754,10 +1726,24 @@ pub fn setDirectResult(info: *const v8.FunctionCallbackInfo, comptime T: type, v
 /// path and its Global, the one the result had before (rare: a lone
 /// surrogate in a DOM string).
 pub fn setReturnWtf8(info: *const v8.FunctionCallbackInfo, bytes: []const u8) void {
-    if (bytes.len > std.math.maxInt(c_int)) {
-        conv.setReturnUndefined(info);
-        return;
-    }
+    returnText(info.getIsolate(), info, bytes);
+}
+
+/// `setReturnWtf8`, in the caller's own code as far as a text the agent keeps a String of (string_caches.zig).
+pub inline fn returnText(isolate: *v8.Isolate, info: *const v8.FunctionCallbackInfo, bytes: []const u8) void {
+    if (!string_caches.returnKept(isolate, info, bytes)) returnOtherText(info, bytes);
+}
+
+/// The empty text, or one the agent keeps no String of: a String is made, and kept for the next call that answers with
+/// the text when it is short.
+noinline fn returnOtherText(info: *const v8.FunctionCallbackInfo, bytes: []const u8) void {
+    if (bytes.len == 0) return v8.v8_layout.returnEmptyString(info.getIsolate(), info);
+    if (bytes.len > std.math.maxInt(c_int)) return conv.setReturnUndefined(info);
+    makeReturnString(info, bytes);
+    string_caches.keepResult(info, bytes);
+}
+
+fn makeReturnString(info: *const v8.FunctionCallbackInfo, bytes: []const u8) void {
     if (allAscii(bytes)) {
         v8.FunctionCallbackInfo.v8_FunctionCallbackInfo_SetReturnString(info, bytes.ptr, @intCast(bytes.len), true);
         return;
@@ -1917,8 +1903,6 @@ pub fn isOptionalCallbackType(comptime T: type) bool {
 /// What an attribute's setter callback needs that is its own.
 pub const Setter = struct {
     interface_name: []const u8,
-    /// `Operation.node_receiver`.
-    node_receiver: bool = false,
     /// [CEReactions]: dispatched in a binding catch scope.
     ce_reactions: bool,
     /// Whether converting the value may make the engine keep the current
@@ -2001,45 +1985,43 @@ pub fn throwInFunctionRealm(frame: *CallFrame, kind: ThrownError, message: []con
     }
 }
 
-/// `this`'s instance - its wrapper's anchor's, through a legacy platform
-/// object's proxy; a node's; a realm's global's field (platform_anchor.zig
-/// `instanceOf`'s rule) - read from `info` with no handle
-/// (v8_FunctionCallbackInfo_ThisInstance; perf3 phase 1b), or null when
-/// `this` reaches none. Whether it implements the member's interface is the
-/// caller's brand check, the instance's state ancestry (`conv.implements`):
-/// per WebIDL a `this` that is not a platform object implementing the
-/// interface is a TypeError, and an ancestry check per instance holds across
-/// realms. A wrapper's tag says only what kind of wrapper it is (design 3.3).
-pub fn thisInstance(info: *const v8.FunctionCallbackInfo) ?*anyopaque {
+/// A receiver's instance, and whether it is a node's.
+const Receiver = struct { instance: ?*anyopaque, is_node: bool = false };
+
+/// `this`'s instance, for a member of any interface but a [Global] one: what
+/// the call's own words say (v8_layout.receiverWrapped) - a node's, by its
+/// anchor's slot, or another platform object's, by its anchor's link - for
+/// `this` a wrapper itself, which nearly every receiver is; else the C++ API's
+/// read (`thisInstance`), which looks through a legacy platform object's proxy
+/// and knows a realm's global. Null when `this` reaches none: a plain object, a
+/// prototype, a wrapper whose object is gone. An isolated world's wrapper of a
+/// node is bound as a platform object (platform_anchor.bindInWorld), so it is
+/// one of the second kind and `is_node` is false of it.
+///
+/// Whether the instance implements the member's interface is the caller's
+/// brand check, the instance's state ancestry (`conv.implements`): per WebIDL a
+/// `this` that is not a platform object implementing the interface is a
+/// TypeError, and an ancestry check per instance holds across realms. A
+/// wrapper's tag says only what kind of wrapper it is (design 3.3).
+///
+/// It was one of two calls into v8_wrapper.cpp, 153 instructions of a node
+/// member's own (lane bind621, GitHub #621).
+inline fn receiverOf(info: *const v8.FunctionCallbackInfo, isolate: *v8.Isolate) Receiver {
+    switch (v8.v8_layout.receiverWrapped(isolate, info)) {
+        .node => |named| if (named) |slot| {
+            if (node_wrappers.instanceOfSlot(@ptrCast(slot))) |instance| return .{ .instance = instance, .is_node = true };
+        },
+        .object => |link| if (link.instance()) |instance| return .{ .instance = instance },
+        .none => {},
+    }
+    return .{ .instance = thisInstance(info, isolate) };
+}
+
+/// `this`'s instance as v8_wrapper.cpp reads it (platform_anchor.zig
+/// `instanceOf`'s rule), with no handle (perf3 phase 1b).
+noinline fn thisInstance(info: *const v8.FunctionCallbackInfo, isolate: *v8.Isolate) ?*anyopaque {
+    protocol_agents.countReadPath(isolate, "receiver_api_reads");
     return v8.FunctionCallbackInfo.v8_FunctionCallbackInfo_ThisInstance(info);
-}
-
-/// `this`'s instance for a member of a node interface (`node_receiver`,
-/// chosen at comptime per interface): the wrapper redesign's P4 unwrap -
-/// Object::Unwrap under the node anchors' tag, the anchor's slot, its node's
-/// instance (design 4.3) - with no handle. Null for a `this` that is no node
-/// wrapper (a plain object, a prototype, another interface's wrapper), or one
-/// whose node's teardown severed it; the caller's brand check
-/// (`implements`, the state ancestry) decides the interface, as for every
-/// receiver.
-pub fn thisNodeInstance(info: *const v8.FunctionCallbackInfo) ?*anyopaque {
-    const slot = v8.FunctionCallbackInfo.v8_FunctionCallbackInfo_ThisNodeSlot(info) orelse return null;
-    return @ptrCast(@import("node_wrappers.zig").instanceOfSlot(@alignCast(slot)) orelse return null);
-}
-
-/// `this`'s instance for a member of a node interface: the main world's node
-/// wrapper through its anchor (`thisNodeInstance`, the hit path), else any
-/// other wrapper of the node - an isolated world's, which is bound as a
-/// platform object (platform_anchor.bindInWorld) and so carries no node
-/// anchor - through the general read (`thisInstance`: instanceOfObject reads
-/// every kind of wrapper). Before the fallback, every attribute of a node
-/// read in a world threw "Illegal invocation" (Puppeteer's and Playwright's
-/// utility worlds: `script.type = ...`, `el.textContent`, `document.head`),
-/// while operations reached the node through `interface.getInstance`
-/// (lane tpf, Vue's Puppeteer e2e suite). Null for a `this` that is no
-/// platform object; the caller's brand check decides the interface.
-pub fn nodeReceiverInstance(info: *const v8.FunctionCallbackInfo) ?*anyopaque {
-    return thisNodeInstance(info) orelse thisInstance(info);
 }
 
 /// An attribute setter function's steps (the generic makeSetterCallback's
@@ -2047,22 +2029,16 @@ pub fn nodeReceiverInstance(info: *const v8.FunctionCallbackInfo) ?*anyopaque {
 pub fn attributeSetter(info: *const v8.FunctionCallbackInfo, self: *const Setter) void {
     // A DOM algorithm on the agent's stack until it returns
     // into script (dom_algorithm.zig; refcount design 9, risk 4).
-    const algorithm = dom_algorithm.enter(info.getIsolate());
+    const isolate = info.getIsolate();
+    const algorithm = dom_algorithm.enter(isolate);
     defer dom_algorithm.leaveToScript(algorithm);
-    var call: SetterCall = .{ .info = info, .setter = self };
-    if (self.ce_reactions) return inBindingCatchScope(info, &call, SetterCall.body);
-    call.body();
+    if (!self.ce_reactions) return setterBody(info, self);
+    // A [CEReactions] setter is dispatched in a binding catch scope.
+    var scope: CatchScope = undefined;
+    scope.begin(isolate);
+    defer scope.end();
+    setterBody(info, self);
 }
-
-/// One call of a setter, as the data a catching run hands back to it.
-const SetterCall = struct {
-    info: *const v8.FunctionCallbackInfo,
-    setter: *const Setter,
-
-    fn body(call: *SetterCall) void {
-        setterBody(call.info, call.setter);
-    }
-};
 
 fn setterBody(info: *const v8.FunctionCallbackInfo, self: *const Setter) void {
     const isolate_inner = info.getIsolate();
@@ -2128,7 +2104,7 @@ fn setterBody(info: *const v8.FunctionCallbackInfo, self: *const Setter) void {
             // The current realm's own global, from its context, as in the
             // getter; else a handle for `this`, for THE Window-receiver rule
             // (windowOf): the only setters that still make one;
-            // `thisInstance` serves every other.
+            // `receiverOf` serves every other.
             if (@import("context_manager.zig").currentGlobalObject(info)) |global| break :blk global;
             const this_obj = info.getThis();
             defer v8.v8_Object_Dispose(this_obj);
@@ -2150,10 +2126,9 @@ fn setterBody(info: *const v8.FunctionCallbackInfo, self: *const Setter) void {
 
             // The brand check is the instance's state ancestry (`self.implements`
             // below), per instance, so it holds across realms. `this`'s instance
-            // is read from `info` with no handle (`thisInstance`): a
-            // Global<Object> per assignment before (perf3 phase 1b). A node
-            // interface's: `nodeReceiverInstance`.
-            if (if (self.node_receiver) nodeReceiverInstance(info) else thisInstance(info)) |instance_ptr| break :blk instance_ptr;
+            // is read from `info` with no handle (`receiverOf`): a
+            // Global<Object> per assignment before (perf3 phase 1b).
+            if (receiverOf(info, isolate_inner).instance) |instance_ptr| break :blk instance_ptr;
             // [LegacyLenientThis] - silently return instead of throwing
             if (is_lenient_this) {
                 conv.setReturnUndefined(info);
@@ -2757,6 +2732,7 @@ pub fn registerMethod(
 
 const isolate_templates = @import("isolate_templates.zig");
 const node_wrappers = @import("node_wrappers.zig");
+const string_caches = @import("string_caches.zig");
 
 /// The lean path's receiver: `this`'s instance when it is a node's own
 /// wrapper and the node implements the interface (`implements`, the state
@@ -2794,6 +2770,23 @@ pub inline fn leanNodeReceiver(
 inline fn existingNodeWrapper(instance: *runtime.Instance) ?*v8.Value {
     if (protocol_worlds.mayConvertInWorld(instance)) return null;
     return @ptrCast(node_wrappers.wrapperOfInstance(instance) orelse return null);
+}
+
+/// The call's return value is `instance`, a node a direct member answered with that has no wrapper yet
+/// (direct_members.zig): the last step of the generic callback, in its bracket and by its conversion - the wrapper made
+/// in the node's relevant realm, whoever's function was called. The member's own reads are over, and nothing after this
+/// reads a node: a finalizer the bracket's end runs meets no pointer of the call. No collection frees the node before its
+/// wrapper names it (dom_algorithm.zig). False, with nothing done, when there is no memory for the wrapper: the generic
+/// callback, run then from its first step, throws what it throws.
+pub noinline fn returnNewWrapper(info: *const v8.FunctionCallbackInfo, instance: *runtime.Instance) bool {
+    const isolate = info.getIsolate();
+    const algorithm = dom_algorithm.enter(isolate);
+    defer dom_algorithm.leaveToScript(algorithm);
+    const wrapper = conv.instanceToV8Checked(isolate, instance) catch return false;
+    info.setReturnValue(wrapper);
+    // The cache's, but the undefined of an object that cannot be wrapped (`convertReturnValue`).
+    if (v8.v8_Value_IsUndefined(wrapper)) v8.v8_Global_Dispose(wrapper);
+    return true;
 }
 
 /// What a lean attribute getter needs that is its own: the generic callback's

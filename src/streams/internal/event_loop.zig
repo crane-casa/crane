@@ -26,6 +26,7 @@
 //! loop.queueMicrotask(.{
 //!     .callback = myCallback,
 //!     .context = &my_data,
+//!     .drop = null,
 //! });
 //!
 //! // User drives the event loop
@@ -64,6 +65,14 @@ pub const Microtask = struct {
 
     /// KEEP: anyopaque required - Type-erased context for callback
     context: ?*anyopaque,
+
+    /// Told that the microtask will never run - its loop ended with it still
+    /// queued, or could not queue it - so that it releases its context and
+    /// what that keeps; exactly one of `callback` and `drop` is called. The realm
+    /// may have ended by then, in a worker the agent too, and no script may
+    /// run. No default: null says that the context needs no release (GitHub
+    /// #702).
+    drop: ?*const fn (context: ?*anyopaque) void,
 
     /// The realm (a runtime.Context, type-erased: this module is below the
     /// runtime) whose window agent's microtask queue the microtask joins -
@@ -374,6 +383,7 @@ pub const EventLoop = struct {
     /// loop.queueMicrotask(.{
     ///     .callback = myCallback,
     ///     .context = ctx,
+    ///     .drop = MyContext.dropped,
     /// });
     /// ```
     pub fn queueMicrotask(self: EventLoop, task: Microtask) void {

@@ -114,7 +114,6 @@ const mock_vtable = runtime.VTable{
     .deinit = countingDeinit,
     .methods_ptr = &mock_methods,
 };
-var mock_state: u64 = 0;
 
 /// An agent, a Window realm of it entered, and its wrapper cache.
 const Page = struct {
@@ -156,7 +155,6 @@ const Page = struct {
     /// collector takes its wrapper at the next full collection.
     fn wrapped(self: *Page) !Made {
         const instance = try runtime.BrowserScope.standalone().?.slab.alloc(&mock_vtable);
-        instance.state = @ptrCast(&mock_state);
         instance.ctx = self.realm;
         const wrapper = ffi.v8_Object_New(self.isolate) orelse return error.ObjectFailed;
         _ = try self.cache.set(instance, @ptrCast(wrapper), self.isolate);

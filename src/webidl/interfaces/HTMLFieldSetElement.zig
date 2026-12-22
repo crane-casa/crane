@@ -473,13 +473,16 @@ pub const HTMLFieldSetElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_validity(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_validity orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_validity_generation)) cached else null;
+    }
+
     pub fn get_validity(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_validity) @compileError("HTMLFieldSetElementImpl declares no get_validity: HTMLFieldSetElement.validity is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_validity) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_validity_generation)) return cached;
-        }
+        if (kept_validity(state)) |cached| return cached;
         const value = try HTMLFieldSetElementImpl.get_validity(instance);
         try @import("dom").same_object_cache.made(instance, value, "validity", .impl_keeps);
         state.own.cached_validity = value;
