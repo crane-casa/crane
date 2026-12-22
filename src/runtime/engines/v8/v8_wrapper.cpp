@@ -11232,6 +11232,24 @@ int32_t v8_Value_TypeOf(Global<Value>* value) {
     return v->IsSymbol() ? 4 : 6;
 }
 
+/// What an `any` is to the rest of Crane (ffi.AnyKind), in one call where six
+/// questions were asked, each through a scope of its own: 1 undefined, 2 null,
+/// 3 false, 4 true, 5 a number (`*number` is it), 6 a string, 0 what is kept by
+/// its handle - an object, a function, a symbol, a BigInt.
+int v8_Value_AnyKind(Isolate* isolate, Global<Value>* value, double* number) {
+    HandleScope handle_scope(isolate);
+    Local<Value> v = value->Get(isolate);
+    if (v->IsNumber()) {
+        *number = v.As<Number>()->Value();
+        return 5;
+    }
+    if (v->IsString()) return 6;
+    if (v->IsUndefined()) return 1;
+    if (v->IsNull()) return 2;
+    if (v->IsBoolean()) return v.As<Boolean>()->Value() ? 4 : 3;
+    return 0;
+}
+
 bool v8_Value_IsUndefined(Global<Value>* value) {
     Isolate* isolate = Isolate::GetCurrent();
     HandleScope handle_scope(isolate);

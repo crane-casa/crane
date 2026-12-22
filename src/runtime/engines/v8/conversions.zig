@@ -3146,49 +3146,38 @@ fn convertValueAs(
     // runtime.JSValue is a special type that wraps JS values for use in impl files
     // We must convert V8 values to the appropriate runtime.JSValue variant
     if (T == runtime.JSValue) {
-        // Check for undefined
-        if (v8.v8_Value_IsUndefined(value)) {
-            return runtime.JSValue{ .undefined = {} };
+        // What it is, and a number itself, asked in one call: an `any` is
+        // the argument of a chunk, a message, a promise's value.
+        var number: f64 = undefined;
+        switch (v8.v8_Value_AnyKind(isolate, value, &number)) {
+            .undefined => return .undefined,
+            .null => return .null,
+            .false => return .{ .boolean = false },
+            .true => return .{ .boolean = true },
+            .number => return .{ .number = number },
+            // A string's text is extracted into a copy.
+            .string => {
+                const string = v8.v8_Value_ToString(value, context) orelse return ConversionError.TypeError;
+                defer v8.v8_String_Dispose(string);
+                const length = v8.v8_String_Utf8Length(string);
+                if (length < 0) return ConversionError.StringError;
+                if (length == 0) {
+                    return runtime.JSValue{ .string = .{ .data = "", .owned = false } };
+                }
+
+                const buffer = try allocator.alloc(u8, @intCast(length));
+                const written = v8.v8_String_WriteUtf8(string, buffer.ptr, @intCast(length));
+                if (written != length) {
+                    allocator.free(buffer);
+                    return ConversionError.StringError;
+                }
+                return runtime.JSValue{ .string = .{ .data = buffer, .owned = true } };
+            },
+            // An object, a function, a symbol or a BigInt: the argument's own
+            // handle - a Global<Value>* (v8_FunctionCallbackInfo_GetArgument
+            // makes one), which the impl borrows for the call.
+            .by_handle => return .{ .handle = .{ .ptr = @ptrCast(value) } },
         }
-
-        // Check for null
-        if (v8.v8_Value_IsNull(value)) {
-            return runtime.JSValue{ .null = {} };
-        }
-
-        // Check for boolean
-        if (v8.v8_Value_IsBoolean(value)) {
-            return runtime.JSValue{ .boolean = v8.v8_Value_BooleanValue(value, isolate) };
-        }
-
-        // Check for number
-        if (v8.v8_Value_IsNumber(value)) {
-            return runtime.JSValue{ .number = v8.v8_Value_NumberValue(value, context) };
-        }
-
-        // Check for string - extract and allocate copy
-        if (v8.v8_Value_IsString(value)) {
-            const string = v8.v8_Value_ToString(value, context) orelse return ConversionError.TypeError;
-            defer v8.v8_String_Dispose(string);
-            const length = v8.v8_String_Utf8Length(string);
-            if (length < 0) return ConversionError.StringError;
-            if (length == 0) {
-                return runtime.JSValue{ .string = .{ .data = "", .owned = false } };
-            }
-
-            const buffer = try allocator.alloc(u8, @intCast(length));
-            const written = v8.v8_String_WriteUtf8(string, buffer.ptr, @intCast(length));
-            if (written != length) {
-                allocator.free(buffer);
-                return ConversionError.StringError;
-            }
-            return runtime.JSValue{ .string = .{ .data = buffer, .owned = true } };
-        }
-
-        // An object, function or symbol: the argument's own handle - a
-        // Global<Value>* (v8_FunctionCallbackInfo_GetArgument makes one), which
-        // the impl borrows for the call.
-        return runtime.JSValue{ .handle = .{ .ptr = @ptrCast(value) } };
     }
 
     // WebIDL 3.2.19, converting V to a callback function type:

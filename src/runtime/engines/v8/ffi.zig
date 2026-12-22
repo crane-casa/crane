@@ -1443,6 +1443,11 @@ pub extern fn v8_String_Empty(isolate: *Isolate) ?*String;
 
 // Value operations
 pub extern fn v8_Value_IsUndefined(value: *Value) bool;
+/// What an `any` is to the rest of Crane (runtime.JSValue's kinds); v8_wrapper.cpp
+/// answers with these numbers.
+pub const AnyKind = enum(c_int) { by_handle = 0, undefined = 1, null = 2, false = 3, true = 4, number = 5, string = 6 };
+/// `value`'s kind, asked in one call; `number` is it, for a number.
+pub extern fn v8_Value_AnyKind(isolate: *Isolate, value: *Value, number: *f64) AnyKind;
 pub extern fn v8_Value_IsNull(value: *Value) bool;
 pub extern fn v8_Value_IsNullOrUndefined(value: *Value) bool;
 pub extern fn v8_Value_IsBoolean(value: *Value) bool;
