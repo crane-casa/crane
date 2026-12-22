@@ -76,9 +76,12 @@ const Host = struct {
         number: u8,
         dropped: u32 = 0,
 
+        /// Notes the step, or 100 more than its number where the microtask
+        /// before it left it an exception.
         fn run(data: ?*anyopaque) void {
             const self: *Step = @ptrCast(@alignCast(data.?));
-            self.host.note(self.number);
+            const isolate: *ffi.Isolate = @ptrCast(@alignCast(self.host.page.agent));
+            self.host.note(self.number + @as(u8, if (ffi.v8_Debug_HasPendingException(isolate)) 100 else 0));
         }
 
         fn fulfilled(data: ?*anyopaque, _: runtime.JSValue) void {
@@ -245,7 +248,7 @@ test "evt657 r6: a microtask's exception is its own: reported before the next of
         \\queueMicrotask(() => { throw 1; });
         \\queueMicrotask(() => note(2));
         \\queueMicrotask((() => { throw 3; }).bind(null));
-        \\// Native steps that leave an exception to nobody.
+        \\// Native steps that leave an exception to nobody; a native one after them would find it.
         \\throwingStep(4);
         \\queueMicrotask(() => { try { note(5); } catch { note(50); } });
         \\throwingStep(6);
