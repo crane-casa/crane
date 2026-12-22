@@ -1041,7 +1041,25 @@ pub const StateReads = struct {
     /// complex selectors whose combinators the match walked in the easy loop
     /// (`Matcher.matchCombinatorsEasy`); void in every other build.
     easy_chains: if (debug_checks) usize else void = if (debug_checks) 0 else {},
+    /// Lane sel667 (GitHub #667, [ruling sel667-23]): the match read more
+    /// than the names, classes, IDs, attributes and link states of the
+    /// element and its ancestors - its path (style/match_sharing.zig). An
+    /// allowlist: every pseudo-class sets it but the few
+    /// `recordPseudoClassRead` names, and every sibling combinator does.
+    beyond_path: bool = false,
+    /// Debug builds: the structure and :has() marks the match set that were
+    /// not set before (`recordStructure`, `recordHas`, `recordHostHas`).
+    new_marks: if (debug_checks) usize else void = if (debug_checks) 0 else {},
 };
+
+/// Set a mark a style match leaves for the invalidation, counting a new one
+/// in Debug builds.
+inline fn mark(reads: *StateReads, flag: anytype) void {
+    if (debug_checks) if (!flag.*) {
+        reads.new_marks += 1;
+    };
+    flag.* = true;
+}
 
 /// The :has() results of one extent in which no element's tree, attributes
 /// or states can change (GitHub #622): a document's style update and every
@@ -1438,6 +1456,20 @@ pub const HasCache = struct {
 /// matching loop keeps the code it had (tests/perf's dom.query-selector-all).
 noinline fn recordPseudoClassRead(reads: *StateReads, node: *NodeBase, kind: PseudoClassKind) void {
     switch (kind) {
+        // Decided by the path alone (match_sharing.zig): the document
+        // element is the one whose parent is the document; a link is an
+        // element whose name and attributes make it one; the logical
+        // combinations record what their arguments read. Nothing here
+        // leaves a mark.
+        .Root, .Is, .Where, .Not, .Link, .AnyLink => return,
+        // Matches nothing, but where DevTools forces it on an element.
+        .Visited => {
+            reads.beyond_path = reads.beyond_path or inspector_probes.active();
+            return;
+        },
+        else => reads.beyond_path = true,
+    }
+    switch (kind) {
         .Focus, .FocusWithin, .FocusVisible => reads.any_focus = true,
         .Hover => reads.any_hover = true,
         .Active => reads.any_active = true,
@@ -1445,20 +1477,20 @@ noinline fn recordPseudoClassRead(reads: *StateReads, node: *NodeBase, kind: Pse
         // The tree reads (Blink's SelectorChecker::CheckPseudoClass:
         // SetChildrenAffectedByFirstChildRules and the rest on the parent,
         // SetStyleAffectedByEmpty on the element).
-        .FirstChild => recordStructure(node, .first_child),
-        .LastChild => recordStructure(node, .last_child),
+        .FirstChild => recordStructure(reads, node, .first_child),
+        .LastChild => recordStructure(reads, node, .last_child),
         .OnlyChild => {
-            recordStructure(node, .first_child);
-            recordStructure(node, .last_child);
+            recordStructure(reads, node, .first_child);
+            recordStructure(reads, node, .last_child);
         },
-        .FirstOfType, .NthChild, .NthOfType => recordStructure(node, .forward),
-        .LastOfType, .NthLastChild, .NthLastOfType => recordStructure(node, .backward),
+        .FirstOfType, .NthChild, .NthOfType => recordStructure(reads, node, .forward),
+        .LastOfType, .NthLastChild, .NthLastOfType => recordStructure(reads, node, .backward),
         .OnlyOfType => {
-            recordStructure(node, .forward);
-            recordStructure(node, .backward);
+            recordStructure(reads, node, .forward);
+            recordStructure(reads, node, .backward);
         },
-        .Empty => recordStructure(node, .empty),
-        .Has => |list| recordHas(node, list, reads.non_subject != 0),
+        .Empty => recordStructure(reads, node, .empty),
+        .Has => |list| recordHas(reads, node, list, reads.non_subject != 0),
         else => {},
     }
 }
@@ -1474,18 +1506,18 @@ noinline fn recordPseudoClassRead(reads: *StateReads, node: *NodeBase, kind: Pse
 /// (invalidation.walkHasAnchors) passes over it - one whose state could not
 /// be made here caches no style either, and its parent, styled before it,
 /// has a state to take the sibling flag.
-noinline fn recordHas(node: *NodeBase, list: *const SelectorList, non_subject: bool) void {
+noinline fn recordHas(reads: *StateReads, node: *NodeBase, list: *const SelectorList, non_subject: bool) void {
     if (node.node_type != ELEMENT_NODE) return;
     const element = instanceOf(node) orelse return;
     const state = element_style.of(element) orelse return;
-    if (non_subject) state.structure.has_non_subject_anchor = true else state.structure.has_anchor = true;
+    if (non_subject) mark(reads, &state.structure.has_non_subject_anchor) else mark(reads, &state.structure.has_anchor);
     for (list.selectors) |*relative| switch (relative.initial_combinator orelse .Descendant) {
         .NextSibling, .SubsequentSibling => {
             const parent = node.parent_node orelse return;
             const holder = if (parent.node_type == ELEMENT_NODE) parent else if (isShadowRoot(parent)) hostOf(parent) orelse return else return;
             const holder_element = instanceOf(holder) orelse return;
             const holder_state = element_style.of(holder_element) orelse return;
-            holder_state.structure.sibling_has_anchors = true;
+            mark(reads, &holder_state.structure.sibling_has_anchors);
             return;
         },
         .Descendant, .Child => {},
@@ -1494,21 +1526,27 @@ noinline fn recordHas(node: *NodeBase, list: *const SelectorList, non_subject: b
 
 /// A featureless shadow host's :host:has() (matchesHostHas), whose
 /// arguments read the host's shadow tree: the host is its anchor - taken as
-/// both kinds, as the compound's position is not followed here.
-noinline fn recordHostHas(host: *NodeBase) void {
+/// both kinds, as the compound's position is not followed here. No read
+/// beyond the path to note: a host, and an element of a shadow tree, takes
+/// no recorded match (style/match_sharing.zig).
+noinline fn recordHostHas(reads: *StateReads, host: *NodeBase) void {
     if (host.node_type != ELEMENT_NODE) return;
     const element = instanceOf(host) orelse return;
     const state = element_style.of(element) orelse return;
-    state.structure.has_anchor = true;
-    state.structure.has_non_subject_anchor = true;
+    mark(reads, &state.structure.has_anchor);
+    mark(reads, &state.structure.has_non_subject_anchor);
 }
 
 /// A style match's sibling combinator from `subject` (`matchCombinators`).
-noinline fn recordAdjacent(subject: Subject, combinator: Combinator) void {
+noinline fn recordAdjacent(reads: *StateReads, subject: Subject, combinator: Combinator) void {
+    switch (combinator) {
+        .NextSibling, .SubsequentSibling => reads.beyond_path = true,
+        .Child, .Descendant => {},
+    }
     if (subject.featureless) return;
     switch (combinator) {
-        .NextSibling => recordStructure(subject.node, .direct_adjacent),
-        .SubsequentSibling => recordStructure(subject.node, .indirect_adjacent),
+        .NextSibling => recordStructure(reads, subject.node, .direct_adjacent),
+        .SubsequentSibling => recordStructure(reads, subject.node, .indirect_adjacent),
         .Child, .Descendant => {},
     }
 }
@@ -1524,7 +1562,7 @@ const StructureRead = enum { first_child, last_child, forward, backward, direct_
 /// when none can be made the flag is lost, and the child-list invalidation
 /// leaves every change under an element with no style state to the whole
 /// document (invalidation.childListChanged).
-noinline fn recordStructure(node: *NodeBase, read: StructureRead) void {
+noinline fn recordStructure(reads: *StateReads, node: *NodeBase, read: StructureRead) void {
     const target = if (read == .empty) node else node.parent_node orelse return;
     // A Document's or a shadow root's children: the invalidation never
     // handles changes there.
@@ -1532,13 +1570,13 @@ noinline fn recordStructure(node: *NodeBase, read: StructureRead) void {
     const element = instanceOf(target) orelse return;
     const state = element_style.of(element) orelse return;
     switch (read) {
-        .first_child => state.structure.first_child = true,
-        .last_child => state.structure.last_child = true,
-        .forward => state.structure.forward = true,
-        .backward => state.structure.backward = true,
-        .direct_adjacent => state.structure.direct_adjacent = true,
-        .indirect_adjacent => state.structure.indirect_adjacent = true,
-        .empty => state.structure.empty = true,
+        .first_child => mark(reads, &state.structure.first_child),
+        .last_child => mark(reads, &state.structure.last_child),
+        .forward => mark(reads, &state.structure.forward),
+        .backward => mark(reads, &state.structure.backward),
+        .direct_adjacent => mark(reads, &state.structure.direct_adjacent),
+        .indirect_adjacent => mark(reads, &state.structure.indirect_adjacent),
+        .empty => mark(reads, &state.structure.empty),
     }
 }
 
@@ -2615,7 +2653,7 @@ const Matcher = struct {
         // IndirectAdjacentRules). Here, once per subject, and out of line:
         // a query's loop keeps the code it had (tests/perf's
         // dom.query-selector-all).
-        if (self.state_reads != null) recordAdjacent(subject, combinator);
+        if (self.state_reads) |reads| recordAdjacent(reads, subject, combinator);
         var candidate = self.relatedElement(combinator, subject) orelse return candidateNotFound(combinator);
         while (true) {
             const result = self.matchChain(complex, index + 1, candidate);
@@ -2788,7 +2826,7 @@ const Matcher = struct {
                 // (css/selectors/featureless-006.html: Chrome and Firefox).
                 .Not => |list| !self.matchesList(subject, list),
                 .Has => |list| blk: {
-                    if (self.state_reads != null) recordHostHas(subject.node);
+                    if (self.state_reads) |reads| recordHostHas(reads, subject.node);
                     // Through the open HasCache, as matchesSimple's :has().
                     if (self.has_cache) |cache| {
                         const shadow = self.treeShadow() orelse break :blk false;

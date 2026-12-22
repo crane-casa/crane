@@ -38,7 +38,7 @@ pub const Attributes = struct {
         }
     }
 
-    fn any(self: Attributes) bool {
+    pub fn any(self: Attributes) bool {
         return self.color != null or self.face != null or self.size != null;
     }
 };

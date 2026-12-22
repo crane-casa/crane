@@ -90,6 +90,7 @@ const svg_hints = @import("svg_hints.zig");
 const smil_animations = @import("../smil/document_animations.zig");
 pub const available_images = @import("available_images.zig");
 const matched_properties_cache = @import("matched_properties_cache.zig");
+const match_sharing = @import("match_sharing.zig");
 const invalidation = @import("invalidation.zig");
 const ancestor_filter = @import("ancestor_filter.zig");
 /// Why each full-document style update ran (GitHub #427).
@@ -460,6 +461,11 @@ pub const StyleEngine = struct {
         /// list not counted - void in every other build. A test reads it
         /// (tests/html/sel667_lone_read_lineage_test.zig).
         heap_lineages: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
+        /// What the active sheets' selectors name (match_sharing.Mentions;
+        /// lane sel667, GitHub #667, [ruling sel667-27]): made by the first
+        /// tree walk long enough to use it after the sheets were built
+        /// (`sharingOf`).
+        mentions: ?match_sharing.Mentions = null,
         /// Debug builds: the elements that took the answers an earlier
         /// element's match recorded (`replayMatched`) while this Rare
         /// exists - void in every other build. A test reads it
@@ -497,6 +503,7 @@ pub const StyleEngine = struct {
 
         fn deinit(self: *Rare, allocator: Allocator) void {
             self.has_cache.deinit();
+            if (self.mentions) |*mentions| mentions.deinit();
             self.invalidation.dropFeatures(allocator);
             // Hints its elements still hold live on, uncached.
             if (self.svg_hints) |cache| cache.destroy();
@@ -2118,6 +2125,15 @@ const ResolutionLists = struct {
     }
 };
 
+/// An element's place in its reader's memo (match_sharing.Memo).
+const Sharing = struct {
+    memo: *match_sharing.Memo,
+    /// Allocates the memo's lists: the reader's.
+    allocator: Allocator,
+    path: match_sharing.Path,
+    mode: match_sharing.Mode,
+};
+
 const Resolution = struct {
     /// The update walk's ancestor filter (ancestor_filter.Walk) for
     /// `ancestor_node`, the element being resolved: a candidate it rules out
@@ -2206,6 +2222,13 @@ const Resolution = struct {
     /// a TreeStyleReader scope is open on it (Rare.has_cache), for every
     /// StyleMatcher this read makes; null otherwise.
     has_cache: ?*selector_matching.HasCache = null,
+    /// What the element's own match does with its reader's memo of the
+    /// walk's matches (match_sharing; readStyle sets it for each element):
+    /// null for every other resolution.
+    sharing: ?Sharing = null,
+    /// An @container condition was evaluated since this was last cleared
+    /// (`containerHolds`): what the rule's match read is its element's own.
+    container_read: bool = false,
 
     /// Whether `element` currently matches `:focus` (including a shadow host
     /// containing the focused element). O(1) when the document has no focused
@@ -2246,7 +2269,8 @@ const Resolution = struct {
     }
 };
 
-const ComplexRef = @FieldType(sheet_mod.RuleData, "complex");
+const RuleData = sheet_mod.RuleData;
+const ComplexRef = @FieldType(RuleData, "complex");
 const Activation = selector_matching.StyleMatcher.Activation;
 const ScopeRoot = selector_matching.StyleMatcher.ScopeRoot;
 const ScopeSpan = struct { start: u32, len: u32 };
@@ -2630,6 +2654,9 @@ pub const TreeStyleReader = struct {
     /// The last read's flat-tree lineage below the reuse point, root first,
     /// each entry with the resolution's state after it.
     lineage: std.ArrayList(LineageState) = .empty,
+    /// The matches of the elements this walk resolved, for the ones of the
+    /// same path (match_sharing), under the prepared inputs.
+    memo: match_sharing.Memo = .{},
     /// The document element's metrics (Values 4 6.1.1), from the read that
     /// walked the root.
     root: RootMetrics = .{},
@@ -2652,6 +2679,7 @@ pub const TreeStyleReader = struct {
     pub fn deinit(self: *TreeStyleReader) void {
         self.filter.deinit();
         self.lineage.deinit(self.allocator);
+        self.memo.deinit(self.allocator);
         invariant.assert(!self.lists_out, @src());
         self.lists.deinit();
     }
@@ -2697,6 +2725,7 @@ pub const TreeStyleReader = struct {
     pub fn reset(self: *TreeStyleReader) void {
         self.prepared = null;
         self.lineage.clearRetainingCapacity();
+        self.memo.clear(self.allocator);
         self.filter.deinit();
         self.filter = .{ .allocator = self.allocator };
         self.root = .{};
@@ -3049,6 +3078,9 @@ const LineageState = struct {
     parent_base_serial: u32,
     parent_rendered: bool,
     parent_state: ?*ElementStyle,
+    /// The entry's path in the reader's memo, once an element below it asked
+    /// (`memoPath`).
+    path: match_sharing.Path = match_sharing.unknown,
 };
 
 /// The root element's metrics root-relative lengths read (Values 4 6.1.1).
@@ -3219,6 +3251,7 @@ fn readStyle(element: *runtime.Instance, pseudo: ?[]const u8, given_walk: ?*ance
             }
             r.prepared = p;
             r.lineage.clearRetainingCapacity();
+            r.memo.clear(r.allocator);
         }
         break :fresh p;
     };
@@ -3375,6 +3408,7 @@ fn readStyle(element: *runtime.Instance, pseudo: ?[]const u8, given_walk: ?*ance
         // parent's style serial (an animated parent resolves alone).
         const animated = animation_reader.component(e, null);
         const is_focused_now = res.isFocused(e, entry.node);
+        var path: match_sharing.Path = match_sharing.unknown;
         const must_resolve = parent_volatile or blk: {
             const cached = state.cached orelse break :blk true;
             break :blk cached.@"volatile" or !cached.validFor(res.key, is_focused_now) or cached.animations != animated or cached.parent_serial != parent_serial;
@@ -3403,6 +3437,13 @@ fn readStyle(element: *runtime.Instance, pseudo: ?[]const u8, given_walk: ?*ance
             const subtree_marked = state.walk.subtree;
             if (forced == null) forced = script_timing.beginForcedStyleRecalculation(document);
             var reads: selector_matching.StateReads = .{};
+            // The walk's repeated elements take an earlier one's match
+            // (match_sharing): not an element whose own state a rule bucket
+            // reads: the focused one, a shadow host.
+            if (reader) |r| {
+                const looks = r.memo.looks() and !is_focused_now and !entry.node.is_shadow_host;
+                res.sharing = if (looks) try sharingOf(r, &res, entry.node, &path) else null;
+            }
             const event = styleChangeEvent(state.cached, res.key, is_focused_now, parent_base_serial, parent_volatile);
             const resolved = try resolveOne(&res, e, entry.node, state, null, parent_style, has_root and i == lineage.items.len - 1, &reads, .{
                 .event = event,
@@ -3410,6 +3451,7 @@ fn readStyle(element: *runtime.Instance, pseudo: ?[]const u8, given_walk: ?*ance
                 .parent_after_change = parent_after_change,
                 .generation = &generation,
             });
+            res.sharing = null;
             // It took a non-inherited value from its parent: the parent's
             // non-inherited changes reach it from now on.
             if (res.parent_non_inherited) if (parent_state) |ps| if (ps.cached) |*pc| {
@@ -3549,6 +3591,7 @@ fn readStyle(element: *runtime.Instance, pseudo: ?[]const u8, given_walk: ?*ance
                 .parent_base_serial = parent_base_serial,
                 .parent_rendered = parent_rendered,
                 .parent_state = parent_state,
+                .path = path,
             });
         }
     }
@@ -3565,6 +3608,108 @@ fn readStyle(element: *runtime.Instance, pseudo: ?[]const u8, given_walk: ?*ance
     const p = pseudo orelse return own.style;
     if (!hasPseudoElement(element, p)) return null;
     return (try pseudoStyle(&res, element, node, state, p, &animation_reader, &generation)).style;
+}
+
+fn hasInlineDeclarations(state: *const ElementStyle) bool {
+    const block = if (state.inline_block) |*b| b else return false;
+    return block.entries.items.len != 0;
+}
+
+/// The memo's part in the match of `node`, the element below the reader's
+/// last lineage entry; its path to `path_out`, for the entry it becomes.
+/// Null while the walk is too short for what the sheets name (`Rare.mentions`)
+/// to be worth making: an element for eight of the rules it reads.
+fn sharingOf(reader: *TreeStyleReader, res: *const Resolution, node: *NodeBase, path_out: *match_sharing.Path) Error!?Sharing {
+    const rare = res.engine.rare orelse return null;
+    if (rare.mentions == null or rare.mentions.?.epoch != res.engine.rulesEpoch()) {
+        const least = match_sharing.start_after + namingRules(res) / 8;
+        if (reader.memo.resolved < least) {
+            reader.memo.lookAfter(least);
+            return null;
+        }
+        try buildMentions(res, rare);
+    }
+    const above: ?usize = if (reader.lineage.items.len == 0) null else reader.lineage.items.len - 1;
+    const known = reader.memo.entries.items.len;
+    const path = try memoPath(reader, res, &rare.mentions.?, above, node);
+    if (builtin.mode == .debug) rare.made_paths += reader.memo.entries.items.len - known;
+    path_out.* = path;
+    const mode = reader.memo.modeOf(path) orelse return null;
+    return .{ .memo = &reader.memo, .allocator = reader.allocator, .path = path, .mode = mode };
+}
+
+/// `node`'s path below the reader's lineage entry `above` (null: `node` is
+/// the root element's), its ancestors' paths made on the way. An element
+/// whose flat parent is not its parent - in or under a shadow tree - has
+/// none, and nothing below it does.
+fn memoPath(reader: *TreeStyleReader, res: *const Resolution, mentions: *match_sharing.Mentions, above: ?usize, node: *NodeBase) Error!match_sharing.Path {
+    // The nearest ancestor whose path is known, and down from it.
+    var parent_path = match_sharing.document_path;
+    var from: usize = 0;
+    if (above) |last| {
+        var k = last + 1;
+        while (k > 0) {
+            k -= 1;
+            const known = reader.lineage.items[k].path;
+            if (known == match_sharing.unknown) continue;
+            parent_path = known;
+            from = k + 1;
+            break;
+        }
+        for (from..last + 1) |i| {
+            const entry = &reader.lineage.items[i];
+            parent_path = try pathBelow(reader, res, mentions, parent_path, if (i == 0) null else reader.lineage.items[i - 1].node, entry.node);
+            entry.path = parent_path;
+        }
+    }
+    return pathBelow(reader, res, mentions, parent_path, if (above) |last| reader.lineage.items[last].node else null, node);
+}
+
+/// The path of `node` below `flat_parent` (null: the document), whose path is
+/// `parent_path`.
+fn pathBelow(reader: *TreeStyleReader, res: *const Resolution, mentions: *match_sharing.Mentions, parent_path: match_sharing.Path, flat_parent: ?*NodeBase, node: *NodeBase) Error!match_sharing.Path {
+    if (parent_path == match_sharing.untracked) return match_sharing.untracked;
+    const parent = node.parent_node orelse return match_sharing.untracked;
+    if (if (flat_parent) |expected| parent != expected else parent.node_type != NodeBase.DOCUMENT_NODE) return match_sharing.untracked;
+    const data = element_data.ofNode(node) orelse return match_sharing.untracked;
+    return reader.memo.pathOf(reader.allocator, parent_path, data, mentions, res.active.quirks);
+}
+
+/// The sheets an element of the document's own tree can be matched against:
+/// the user agent's, then the active ones.
+const ElementSheets = struct {
+    res: *const Resolution,
+    next_index: usize = 0,
+
+    fn next(self: *ElementSheets) ?*const Contents {
+        defer self.next_index += 1;
+        const agent: usize = if (ua_sheet.get()) |ua| own: {
+            const lists = [_]*const Contents{ ua.rules, ua.hints, ua.quirks, ua.fullscreen };
+            if (self.next_index < lists.len) return lists[self.next_index];
+            break :own lists.len;
+        } else 0;
+        const active = self.res.active.sheets.items;
+        const index = self.next_index - agent;
+        return if (index < active.len) active[index].contents else null;
+    }
+};
+
+/// How many of their rules name an attribute or an ID.
+fn namingRules(res: *const Resolution) usize {
+    var sheets: ElementSheets = .{ .res = res };
+    var count: usize = 0;
+    while (sheets.next()) |contents| count += contents.naming.items.len;
+    return count;
+}
+
+/// What their selectors name.
+noinline fn buildMentions(res: *const Resolution, rare: *StyleEngine.Rare) Error!void {
+    if (rare.mentions == null) rare.mentions = .{ .allocator = res.engine.allocator };
+    const mentions = &rare.mentions.?;
+    mentions.begin();
+    var sheets: ElementSheets = .{ .res = res };
+    while (sheets.next()) |contents| try mentions.addContents(contents);
+    mentions.epoch = res.engine.rulesEpoch();
 }
 
 /// A read a TreeStyleReader answers by pointer (`readerCachedRead`): the
@@ -4805,6 +4950,7 @@ const QueryContainer = struct {
 /// container. Out of memory, a condition is not true.
 fn containerHolds(context: *anyopaque, compiled: *const css.container_queries.Compiled) bool {
     const res: *Resolution = @ptrCast(@alignCast(context));
+    res.container_read = true;
     const subject = res.query_subject orelse return false;
     for (compiled.conditions) |condition| {
         if (containerConditionHolds(res, subject, condition) catch false) return true;
@@ -5585,8 +5731,115 @@ fn collectMatched(res: *Resolution, element: *runtime.Instance, node: *NodeBase,
     // which uses the buffers, keeps every check (@setRuntimeSafety is
     // lexically scoped, so a callee keeps its own, inlined or not).
     @setRuntimeSafety(false);
+    // The answers an earlier element of the same path recorded
+    // (match_sharing): the element's own match only, never a
+    // pseudo-element's or a starting style's.
+    const sharing: ?Sharing = if (pseudo == null and !res.starting) res.sharing else null;
+    if (sharing) |s| if (s.mode == .replay) return replayMatched(res, s, element, node, state, reads);
     var scratch: KeyScratch = undefined;
-    return collectMatchedWith(&scratch, res, element, node, state, pseudo, reads);
+    if (sharing) |s| return recordMatched(&scratch, s, res, element, node, state, reads);
+    return collectMatchedWith(false, &scratch, res, element, node, state, pseudo, reads);
+}
+
+/// collectMatched of an element whose answers its path keeps
+/// (match_sharing.Memo).
+noinline fn recordMatched(scratch: *KeyScratch, sharing: Sharing, res: *Resolution, element: *runtime.Instance, node: *NodeBase, state: *ElementStyle, reads: *selector_matching.StateReads) Error!void {
+    sharing.memo.beginRecording(sharing.path);
+    var whole = false;
+    defer sharing.memo.endRecording(sharing.path, whole);
+    try collectMatchedWith(true, scratch, res, element, node, state, null, reads);
+    // Nothing but rules declares for an element of a path kept: what else
+    // could is an attribute the path has, refused where one is read, whether
+    // or not this element's value gives a declaration.
+    if (builtin.mode == .debug) invariant.assert(!res.own_blocks or sharing.memo.refuse, @src());
+    whole = true;
+}
+
+/// collectMatched of an element whose path's answers are recorded: the
+/// declarations of the rules that matched on the path alone, and the others
+/// matched again, in the order a full match finds them.
+noinline fn replayMatched(res: *Resolution, sharing: Sharing, element: *runtime.Instance, node: *NodeBase, state: *ElementStyle, reads: *selector_matching.StateReads) Error!void {
+    const answers = sharing.memo.recorded(sharing.path);
+    res.query_subject = .{ .node = node, .pseudo = false };
+    res.smil_entry = null;
+    res.smil_computed = false;
+    var generated: element_style.Generated = .{};
+    var made: ?selector_matching.StyleMatcher = null;
+    var from: usize = 0;
+    for (answers.retests) |again| {
+        try res.matched.appendSlice(res.allocator, answers.matched[from..again.at]);
+        from = again.at + 1;
+        const rule = again.rule;
+        if (rule.condition != null and !again.contents.conditionHoldsFor(rule.condition, &res.active.media, res.containerQueries())) continue;
+        if (made == null) made = selector_matching.StyleMatcher.init(element, reads, res.has_cache) orelse return;
+        if (matchesUnscoped(&made.?, node, rule, again.covered)) try res.matched.append(res.allocator, answers.matched[again.at]);
+    }
+    try res.matched.appendSlice(res.allocator, answers.matched[from..]);
+    for (answers.generated) |step| {
+        const name = step.rule.pseudo.?;
+        if (generated.has(name)) continue;
+        if (step.retest) {
+            if (made == null) made = selector_matching.StyleMatcher.init(element, reads, res.has_cache) orelse return;
+            if (!made.?.matchesCandidate(node, step.rule.complex, name)) continue;
+        }
+        noteGenerated(&generated, name);
+    }
+    res.generated = generated;
+    if (builtin.mode == .debug) {
+        if (res.engine.rare) |rare| rare.shared_matches += 1;
+        try checkReplayed(res, element, node, state, reads);
+    }
+}
+
+/// Debug builds: what the element took and what its full match found, on
+/// stderr before checkReplayed's panic.
+fn describeReplayed(res: *const Resolution, node: *NodeBase, taken: []const Matched) void {
+    var at: ?*NodeBase = node;
+    while (at) |n| : (at = n.parent_node) if (element_data.ofNode(n)) |data| {
+        std.debug.print("  {s}", .{data.localName()});
+        var it = data.attributeIterator();
+        while (it.next()) |entry| std.debug.print(" {s}=\"{s}\"", .{ entry.local_name, entry.value });
+        std.debug.print("\n", .{});
+    };
+    for ([_][]const Matched{ taken, res.matched.items }, [_][]const u8{ "taken", "full" }) |list, name| for (list) |m| {
+        std.debug.print("  {s}: {t} order {d} specificity {d},{d},{d} proximity {d}:", .{ name, m.source.origin, m.source.order, m.source.specificity.a, m.source.specificity.b, m.source.specificity.c, m.source.scope_proximity });
+        for (m.block.entries.items) |*entry| std.debug.print(" {s}", .{entry.name()});
+        std.debug.print("\n", .{});
+    };
+}
+
+/// Debug builds: the full match of an element that took recorded answers
+/// finds the same declarations in the same order, the same generated
+/// pseudo-elements and the same state reads - and leaves no structure or
+/// :has() mark the taken answers did not.
+fn checkReplayed(res: *Resolution, element: *runtime.Instance, node: *NodeBase, state: *ElementStyle, reads: *const selector_matching.StateReads) Error!void {
+    const taken = res.matched;
+    const generated = res.generated;
+    res.matched = .empty;
+    defer {
+        res.matched.deinit(res.allocator);
+        res.matched = taken;
+    }
+    // The page's :has() cache keeps the counts and answers the taken ones
+    // left (tests/html/has2_query_cache_test.zig).
+    const has_cache = res.has_cache;
+    res.has_cache = null;
+    defer res.has_cache = has_cache;
+    var full: selector_matching.StateReads = .{};
+    var scratch: KeyScratch = undefined;
+    try collectMatchedWith(false, &scratch, res, element, node, state, null, &full);
+    const same = res.matched.items.len == taken.items.len and for (res.matched.items, taken.items) |a, b| {
+        if (!std.meta.eql(a, b)) break false;
+    } else true;
+    if (!same) {
+        describeReplayed(res, node, taken.items);
+        @panic("a shared match took other declarations than the full match");
+    }
+    if (res.generated != generated) @panic("a shared match found other generated pseudo-elements than the full match");
+    if (res.own_blocks or res.smil_entry != null or res.smil_computed) @panic("a shared match left out the element's own declarations");
+    if (full.any_focus != reads.any_focus or full.any_hover != reads.any_hover or full.any_active != reads.any_active or
+        full.any_target != reads.any_target or full.@"volatile" != reads.@"volatile") @panic("a shared match read other states than the full match");
+    if (full.new_marks != 0) @panic("a shared match left out an invalidation mark the full match leaves");
 }
 
 /// collectMatched's key buffers: the local name and the attribute names
@@ -5605,7 +5858,7 @@ const KeyScratch = struct {
     candidate_lists: sheet_mod.CandidateLists,
 };
 
-fn collectMatchedWith(scratch: *KeyScratch, res: *Resolution, element: *runtime.Instance, node: *NodeBase, state: *ElementStyle, pseudo: ?[]const u8, reads: *selector_matching.StateReads) Error!void {
+fn collectMatchedWith(comptime recording: bool, scratch: *KeyScratch, res: *Resolution, element: *runtime.Instance, node: *NodeBase, state: *ElementStyle, pseudo: ?[]const u8, reads: *selector_matching.StateReads) Error!void {
     // CSS Conditional 5 5.4: an @container rule's style rules match this
     // element where its query is true for this element's query container.
     res.query_subject = .{ .node = node, .pseudo = pseudo != null };
@@ -5716,6 +5969,9 @@ fn collectMatchedWith(scratch: *KeyScratch, res: *Resolution, element: *runtime.
         // matches HTML elements only.
         // HTML 4.16.3: :autofill matches input elements, so no other
         // element asks the predicate (a hook call each; lane sel667).
+        // Nothing fills a form today: once something does, an input's path
+        // must say so (match_sharing) - Debug's full match of an element
+        // that took recorded answers panics on the first that differs.
         .is_autofilled = pseudo == null and is_html and std.mem.eql(u8, local, "input") and html_pseudo_classes.matches(element, .autofill),
         // Debug builds count the candidate collection's passes over the
         // class value with the values table's own (sheet.ElementKeys).
@@ -5729,23 +5985,23 @@ fn collectMatchedWith(scratch: *KeyScratch, res: *Resolution, element: *runtime.
 
     // The UA origin, and HTML's presentational hints.
     if (ua_sheet.get()) |ua| {
-        try matchContents(res, &matcher, element, node, &keys, ua.rules, pseudo, is_html, quirks, .{ .origin = .user_agent, .tree_scope = .{ .serial = own_scope } }, null, null, &scratch.candidate_lists);
+        try matchContents(recording, res, &matcher, element, node, &keys, ua.rules, pseudo, is_html, quirks, .{ .origin = .user_agent, .tree_scope = .{ .serial = own_scope } }, null, null, &scratch.candidate_lists);
         // Fullscreen 5.2's rules, only while the document has a fullscreen
         // element (StyleEngine.observeFullscreen). Their order is between
         // html.css's last rule and html-quirks.css's first (1 << 20), where
         // html.css's last block had them: every tie resolves as before.
         if (res.engine.rare) |rare| if (rare.fullscreen_rules) {
-            try matchContents(res, &matcher, element, node, &keys, ua.fullscreen, pseudo, is_html, quirks, .{ .origin = .user_agent, .order = 1 << 19, .tree_scope = .{ .serial = own_scope } }, null, null, &scratch.candidate_lists);
+            try matchContents(recording, res, &matcher, element, node, &keys, ua.fullscreen, pseudo, is_html, quirks, .{ .origin = .user_agent, .order = 1 << 19, .tree_scope = .{ .serial = own_scope } }, null, null, &scratch.candidate_lists);
         };
         // View Transitions 1 §7.1.1: the dynamic view transition style sheet,
         // "in the user-agent origin, ordered after the global view
         // transition user agent style sheet" (html.css): its rules style the
         // ::view-transition-* pseudo-elements only.
         if (pseudo != null) if (res.engine.rare) |rare| if (rare.view_transition_sheet) |dynamic| {
-            try matchContents(res, &matcher, element, node, &keys, dynamic, pseudo, is_html, quirks, .{ .origin = .user_agent, .order = (1 << 19) + (1 << 18), .tree_scope = .{ .serial = own_scope } }, null, null, &scratch.candidate_lists);
+            try matchContents(recording, res, &matcher, element, node, &keys, dynamic, pseudo, is_html, quirks, .{ .origin = .user_agent, .order = (1 << 19) + (1 << 18), .tree_scope = .{ .serial = own_scope } }, null, null, &scratch.candidate_lists);
         };
-        if (quirks) try matchContents(res, &matcher, element, node, &keys, ua.quirks, pseudo, is_html, quirks, .{ .origin = .user_agent, .order = 1 << 20, .tree_scope = .{ .serial = own_scope } }, null, null, &scratch.candidate_lists);
-        try matchContents(res, &matcher, element, node, &keys, ua.hints, pseudo, is_html, quirks, .{ .origin = .presentational_hint, .tree_scope = .{ .serial = own_scope } }, null, .zero, &scratch.candidate_lists);
+        if (quirks) try matchContents(recording, res, &matcher, element, node, &keys, ua.quirks, pseudo, is_html, quirks, .{ .origin = .user_agent, .order = 1 << 20, .tree_scope = .{ .serial = own_scope } }, null, null, &scratch.candidate_lists);
+        try matchContents(recording, res, &matcher, element, node, &keys, ua.hints, pseudo, is_html, quirks, .{ .origin = .presentational_hint, .tree_scope = .{ .serial = own_scope } }, null, .zero, &scratch.candidate_lists);
     }
     if (background_eligible) if (try resource_loading.backgroundHint(element, state, background)) |hint| {
         try res.matched.append(res.allocator, .{ .block = hint, .source = .{ .origin = .presentational_hint, .per_element = true, .tree_scope = .{ .serial = own_scope } } });
@@ -5775,17 +6031,23 @@ fn collectMatchedWith(scratch: *KeyScratch, res: *Resolution, element: *runtime.
         if (res.inspect_collector) |ic| try ic.recordHint(hint);
     };
 
+    // What can declare for the element besides the rules: another element of
+    // its path has the attribute, or its table has, with another value
+    // (match_sharing), so none of them takes this one's answers.
+    if (recording and (!is_html or background != null or font_attributes.any() or dimension_attributes.any() or
+        data.findAttribute(null, "style") != null)) res.sharing.?.memo.refuse = true;
+
     // The author origin (CSS Scoping 3): the sheets of the element's own
     // tree - the document's, or its shadow tree's - in that tree's context.
     var own_depth: u16 = 0;
     if (root.node_type == NodeBase.DOCUMENT_NODE) {
         for (res.active.sheets.items) |*s| {
-            try matchContents(res, &matcher, element, node, &keys, s.contents, pseudo, is_html, quirks, .{ .origin = .author, .order = s.order_base }, s, null, &scratch.candidate_lists);
+            try matchContents(recording, res, &matcher, element, node, &keys, s.contents, pseudo, is_html, quirks, .{ .origin = .author, .order = s.order_base }, s, null, &scratch.candidate_lists);
         }
     } else if (res.active.scopeOf(root)) |scope| {
         own_depth = scope.depth;
         for (scope.sheets.items) |*s| {
-            try matchContents(res, &matcher, element, node, &keys, s.contents, pseudo, is_html, quirks, .{ .origin = .author, .order = s.order_base, .tree_depth = scope.depth, .tree_scope = .{ .serial = scopeSerial(scope.root) } }, s, null, &scratch.candidate_lists);
+            try matchContents(recording, res, &matcher, element, node, &keys, s.contents, pseudo, is_html, quirks, .{ .origin = .author, .order = s.order_base, .tree_depth = scope.depth, .tree_scope = .{ .serial = scopeSerial(scope.root) } }, s, null, &scratch.candidate_lists);
         }
     } else if (isShadowRoot(root)) {
         own_depth = shadowDepth(root);
@@ -5809,15 +6071,15 @@ fn collectMatchedWith(scratch: *KeyScratch, res: *Resolution, element: *runtime.
         if (svg_use_shadow.ruleSourceOf(root)) |source| switch (source) {
             .tree => |tree| if (tree.node_type == NodeBase.DOCUMENT_NODE) {
                 for (res.active.sheets.items) |*s| {
-                    try matchContents(res, &matcher, element, node, &keys, s.contents, pseudo, is_html, quirks, .{ .origin = .author, .order = s.order_base, .tree_depth = own_depth }, s, null, &scratch.candidate_lists);
+                    try matchContents(recording, res, &matcher, element, node, &keys, s.contents, pseudo, is_html, quirks, .{ .origin = .author, .order = s.order_base, .tree_depth = own_depth }, s, null, &scratch.candidate_lists);
                 }
             } else if (res.active.scopeOf(tree)) |scope| {
                 for (scope.sheets.items) |*s| {
-                    try matchContents(res, &matcher, element, node, &keys, s.contents, pseudo, is_html, quirks, .{ .origin = .author, .order = s.order_base, .tree_depth = own_depth, .tree_scope = .{ .serial = scopeSerial(scope.root) } }, s, null, &scratch.candidate_lists);
+                    try matchContents(recording, res, &matcher, element, node, &keys, s.contents, pseudo, is_html, quirks, .{ .origin = .author, .order = s.order_base, .tree_depth = own_depth, .tree_scope = .{ .serial = scopeSerial(scope.root) } }, s, null, &scratch.candidate_lists);
                 }
             },
             .document => |other| for (try otherDocumentSheets(res, other)) |*s| {
-                try matchContents(res, &matcher, element, node, &keys, s.contents, pseudo, is_html, quirks, .{ .origin = .author, .order = s.order_base, .tree_depth = own_depth, .tree_scope = .{ .serial = own_scope } }, s, null, &scratch.candidate_lists);
+                try matchContents(recording, res, &matcher, element, node, &keys, s.contents, pseudo, is_html, quirks, .{ .origin = .author, .order = s.order_base, .tree_depth = own_depth, .tree_scope = .{ .serial = own_scope } }, s, null, &scratch.candidate_lists);
             },
             .none => {},
         };
@@ -5927,7 +6189,7 @@ fn collectMatchedWith(scratch: *KeyScratch, res: *Resolution, element: *runtime.
     };
     // The pseudo-elements with a box of their own a rule can match: the
     // ones the step-16 update resolves without a read (Cached.generated).
-    if (pseudo == null) res.generated = try pseudoRulesFor(res, &matcher, element, node, root, &keys, quirks);
+    if (pseudo == null) res.generated = try pseudoRulesFor(recording, res, &matcher, element, node, root, &keys, quirks);
 }
 
 /// ::before, ::after and ::marker of `element` that a rule of its sheets -
@@ -5941,7 +6203,7 @@ fn collectMatchedWith(scratch: *KeyScratch, res: *Resolution, element: *runtime.
 /// element's instance's are reached by other trees' rules (:host::before,
 /// ::slotted(x)::before, ::part(x)::before, another document's sheets): all
 /// three taken as possible.
-fn pseudoRulesFor(res: *Resolution, matcher: *selector_matching.StyleMatcher, element: *runtime.Instance, node: *NodeBase, root: *NodeBase, keys: *const sheet_mod.ElementKeys, quirks: bool) Error!element_style.Generated {
+fn pseudoRulesFor(comptime recording: bool, res: *Resolution, matcher: *selector_matching.StyleMatcher, element: *runtime.Instance, node: *NodeBase, root: *NodeBase, keys: *const sheet_mod.ElementKeys, quirks: bool) Error!element_style.Generated {
     if (node.is_shadow_host) return .all;
     if (slot_helpers.slottable(node)) |slottable| if (slottable.state.assignedSlot() != null) return .all;
     if (isShadowRoot(root)) {
@@ -5950,19 +6212,19 @@ fn pseudoRulesFor(res: *Resolution, matcher: *selector_matching.StyleMatcher, el
     }
     var found: element_style.Generated = .{};
     if (ua_sheet.get()) |ua| {
-        try generatedIn(res, matcher, node, keys, ua.rules, quirks, &found);
-        if (res.engine.rare) |rare| if (rare.fullscreen_rules) try generatedIn(res, matcher, node, keys, ua.fullscreen, quirks, &found);
-        if (quirks) try generatedIn(res, matcher, node, keys, ua.quirks, quirks, &found);
+        try generatedIn(recording, res, matcher, node, keys, ua.rules, quirks, &found);
+        if (res.engine.rare) |rare| if (rare.fullscreen_rules) try generatedIn(recording, res, matcher, node, keys, ua.fullscreen, quirks, &found);
+        if (quirks) try generatedIn(recording, res, matcher, node, keys, ua.quirks, quirks, &found);
     }
     if (root.node_type == NodeBase.DOCUMENT_NODE) {
-        for (res.active.sheets.items) |*s| try generatedIn(res, matcher, node, keys, s.contents, quirks, &found);
+        for (res.active.sheets.items) |*s| try generatedIn(recording, res, matcher, node, keys, s.contents, quirks, &found);
     } else if (res.active.scopeOf(root)) |scope| {
-        for (scope.sheets.items) |*s| try generatedIn(res, matcher, node, keys, s.contents, quirks, &found);
+        for (scope.sheets.items) |*s| try generatedIn(recording, res, matcher, node, keys, s.contents, quirks, &found);
     }
     return found;
 }
 
-fn generatedIn(res: *Resolution, matcher: *selector_matching.StyleMatcher, node: *NodeBase, keys: *const sheet_mod.ElementKeys, contents: *const Contents, quirks: bool, found: *element_style.Generated) Error!void {
+fn generatedIn(comptime recording: bool, res: *Resolution, matcher: *selector_matching.StyleMatcher, node: *NodeBase, keys: *const sheet_mod.ElementKeys, contents: *const Contents, quirks: bool, found: *element_style.Generated) Error!void {
     if (found.before and found.after and found.marker) return;
     // A sheet with no ::before, ::after or ::marker rule (most author
     // sheets): nothing to collect (lane sel667, GitHub #667).
@@ -5972,7 +6234,12 @@ fn generatedIn(res: *Resolution, matcher: *selector_matching.StyleMatcher, node:
     for (res.candidates.items) |index| {
         const rule = &contents.rules.items[index];
         const name = rule.pseudo orelse continue;
-        if (found.has(name) or rule.starting) continue;
+        if (rule.starting) continue;
+        if (found.has(name)) {
+            // Not matched here: another element of the path may need it.
+            if (recording and (std.mem.eql(u8, name, "marker") or declaresContent(rule.block))) try noteGeneratedStep(res, rule, rule.scope == null);
+            continue;
+        }
         // ::before and ::after only from a rule that declares `content`:
         // without one the pseudo-element makes no box (CSS Pseudo 4 3.1,
         // content: normal computes to none on them), and Blink's
@@ -5980,9 +6247,23 @@ fn generatedIn(res: *Resolution, matcher: *selector_matching.StyleMatcher, node:
         // bit for such a rule (`*::before { box-sizing: border-box }` would
         // otherwise give every element both).
         if (!std.mem.eql(u8, name, "marker") and !declaresContent(rule.block)) continue;
-        if (rule.scope == null and !matcher.matchesCandidate(node, rule.complex, name)) continue;
-        if (std.mem.eql(u8, name, "before")) found.before = true else if (std.mem.eql(u8, name, "after")) found.after = true else if (std.mem.eql(u8, name, "marker")) found.marker = true;
+        if (recording) matcher.matcher.state_reads.?.beyond_path = false;
+        const holds = rule.scope != null or matcher.matchesCandidate(node, rule.complex, name);
+        if (recording) {
+            const retest = matcher.matcher.state_reads.?.beyond_path;
+            if (holds or retest) try noteGeneratedStep(res, rule, retest);
+        }
+        if (holds) noteGenerated(found, name);
     }
+}
+
+fn noteGenerated(found: *element_style.Generated, name: []const u8) void {
+    if (std.mem.eql(u8, name, "before")) found.before = true else if (std.mem.eql(u8, name, "after")) found.after = true else if (std.mem.eql(u8, name, "marker")) found.marker = true;
+}
+
+fn noteGeneratedStep(res: *Resolution, rule: *const RuleData, retest: bool) Error!void {
+    const sharing = res.sharing.?;
+    try sharing.memo.generated.append(sharing.allocator, .{ .rule = rule, .retest = retest });
 }
 
 /// Whether `block` declares `content` - itself, or through `all` or a var()
@@ -6135,7 +6416,7 @@ fn checkArgumentKeyed(matcher: *selector_matching.StyleMatcher, element: *runtim
     }
 }
 
-fn matchContents(res: *Resolution, matcher: *selector_matching.StyleMatcher, element: *runtime.Instance, node: *NodeBase, keys: *const sheet_mod.ElementKeys, contents: *const Contents, pseudo: ?[]const u8, is_html: bool, quirks: bool, base: css.cascade.Source, active_sheet: ?*const ActiveSheet, specificity: ?SpecificityOverride, in_place: *sheet_mod.CandidateLists) Error!void {
+fn matchContents(comptime recording: bool, res: *Resolution, matcher: *selector_matching.StyleMatcher, element: *runtime.Instance, node: *NodeBase, keys: *const sheet_mod.ElementKeys, contents: *const Contents, pseudo: ?[]const u8, is_html: bool, quirks: bool, base: css.cascade.Source, active_sheet: ?*const ActiveSheet, specificity: ?SpecificityOverride, in_place: *sheet_mod.CandidateLists) Error!void {
     if (contents.html_only and !is_html) return;
     // The candidates: an element's (no pseudo-element, no quirks mode) read
     // in place from the bucket lists (lane sel667, GitHub #667, [ruling
@@ -6190,6 +6471,14 @@ fn matchContents(res: *Resolution, matcher: *selector_matching.StyleMatcher, ele
         // CSS Transitions 2 3.3: "Style rules in @starting-style do not
         // apply to after-change style."
         if (rule.starting and !res.starting) continue;
+        if (recording) {
+            if (rule.scope == null) {
+                try recordRule(res, matcher, node, keys, contents, rule, base, active_sheet, specificity);
+                continue;
+            }
+            // A scoped rule's answer is its scoping roots'.
+            res.sharing.?.memo.refuse = true;
+        }
         if (res.container_probe) |probe| probe.pending = false;
         // A rule with no @media or @container around it - most - holds with
         // no call (lane sel667, GitHub #667, [ruling sel667-1] B1b).
@@ -6212,13 +6501,7 @@ fn matchContents(res: *Resolution, matcher: *selector_matching.StyleMatcher, ele
             }
             if (!covered) continue;
         } else if (!matcher.matchesCandidate(node, rule.complex, pseudo)) continue;
-        var source = base;
-        source.order = base.order + rule.position;
-        source.specificity = if (specificity != null) .{} else rule.specificity;
-        source.scope_proximity = proximity;
-        if (active_sheet) |s| {
-            if (rule.layer) |l| source.layer = s.layer_order[l] else if (s.import_layer) |l| source.layer = l;
-        }
+        const source = ruleSource(rule, base, active_sheet, specificity, proximity);
         if (rule.starting) res.starting_matched = true;
         try res.matched.append(res.allocator, .{ .block = rule.block, .source = source });
         if (res.inspect_collector) |ic| try ic.recordRule(contents, rule, source, if (active_sheet) |s| s.record else null);
@@ -6228,22 +6511,60 @@ fn matchContents(res: *Resolution, matcher: *selector_matching.StyleMatcher, ele
     };
 }
 
-/// The element's style attribute's declarations (parsed on first use
-/// after a change), or null when it has none or CSP blocked it.
-fn inlineBlock(element: *runtime.Instance, state: *ElementStyle, quirks: bool) Error!?*const css.declarations.DeclarationBlock {
-    switch (state.inline_state) {
-        .blocked => return null,
-        .parsed => return if (state.inline_block) |*b| b else null,
-        .unparsed => {},
+/// Where a rule's declarations enter the cascade.
+inline fn ruleSource(rule: *const RuleData, base: css.cascade.Source, active_sheet: ?*const ActiveSheet, specificity: ?SpecificityOverride, proximity: u16) css.cascade.Source {
+    var source = base;
+    source.order = base.order + rule.position;
+    source.specificity = if (specificity != null) .{} else rule.specificity;
+    source.scope_proximity = proximity;
+    if (active_sheet) |s| {
+        if (rule.layer) |l| source.layer = s.layer_order[l] else if (s.import_layer) |l| source.layer = l;
     }
-    const data = element_data.of(element) orelse return null;
-    const value = if (data.findAttribute(null, "style")) |entry| entry.value else {
-        state.inline_state = .parsed;
-        if (state.inline_block) |*b| b.clear();
-        return null;
-    };
-    try reparseInline(element, state, value, quirks);
-    return if (state.inline_block) |*b| b else null;
+    return source;
+}
+
+/// Whether a candidate rule in no @scope matches the element `node`: in full,
+/// or its combinators alone when bucket coverage proved its subject compound.
+fn matchesUnscoped(matcher: *selector_matching.StyleMatcher, node: *NodeBase, rule: *const RuleData, covered: bool) bool {
+    if (covered) return rule.complex.combinators.len == 0 or matcher.matchesAfterSubject(node, rule.complex);
+    return matcher.matchesCandidate(node, rule.complex, null);
+}
+
+/// matchContents' work for one candidate of an element whose answers its
+/// path keeps (match_sharing): matched as any element's, then noted with
+/// whether the match read more than the path.
+fn recordRule(res: *Resolution, matcher: *selector_matching.StyleMatcher, node: *NodeBase, keys: *const sheet_mod.ElementKeys, contents: *const Contents, rule: *const RuleData, base: css.cascade.Source, active_sheet: ?*const ActiveSheet, specificity: ?SpecificityOverride) Error!void {
+    const sharing = res.sharing.?;
+    const reads = matcher.matcher.state_reads.?;
+    reads.beyond_path = false;
+    res.container_read = false;
+    const covered = sheet_mod.Cover.covers(rule.cover, keys.cover_allows);
+    const holds = (rule.condition == null or contents.conditionHoldsFor(rule.condition, &res.active.media, res.containerQueries())) and
+        matchesUnscoped(matcher, node, rule, covered);
+    const retest = reads.beyond_path or res.container_read;
+    if (!holds and !retest) return;
+    const declared: Matched = .{ .block = rule.block, .source = ruleSource(rule, base, active_sheet, specificity, css.cascade.no_scope) };
+    try sharing.memo.note(sharing.allocator, sharing.path, declared, if (retest) .{ .at = 0, .covered = covered, .contents = contents, .rule = rule } else null);
+    if (holds) try res.matched.append(res.allocator, declared);
+}
+
+/// The element's style attribute's declarations (parsed on first use
+/// after a change), or null when it declares nothing: it has no style
+/// attribute, or an empty one, or CSP blocked it.
+fn inlineBlock(element: *runtime.Instance, state: *ElementStyle, quirks: bool) Error!?*const css.declarations.DeclarationBlock {
+    if (state.inline_state == .blocked) return null;
+    if (state.inline_state == .unparsed) {
+        const data = element_data.of(element) orelse return null;
+        if (data.findAttribute(null, "style")) |entry| {
+            try reparseInline(element, state, entry.value, quirks);
+        } else {
+            state.inline_state = .parsed;
+            if (state.inline_block) |*b| b.clear();
+        }
+    }
+    // The block of an attribute that went keeps its memory with no
+    // declaration in it.
+    return if (hasInlineDeclarations(state)) &state.inline_block.? else null;
 }
 
 /// Parse `value` into the element's inline declaration block.
