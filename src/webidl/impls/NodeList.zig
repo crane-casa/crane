@@ -324,27 +324,38 @@ pub fn get_length(instance: *runtime.Instance) anyerror!u32 {
     return @intCast(internal.held.holds.len);
 }
 
-/// The lists the direct members answer (codegen direct_members.zig): a static one, whose nodes it holds, and a node's
-/// childNodes, whose parent keeps the count and a place (dom.child_index). The other live lists walk or allocate: the
-/// generic callback's.
-fn directList(state: *const State) error{AskGeneric}!*InternalState {
-    const internal = state.own._internal orelse return error.AskGeneric;
-    return if (!internal.is_live or internal.live_type == .children) internal else error.AskGeneric;
-}
+// The lists the direct members answer (codegen direct_members.zig): a static one, whose nodes it holds; a node's
+// childNodes, whose parent keeps the count and a place (dom.child_index); and getElementsByName's, while nothing has
+// changed since its items were counted. The other live lists walk or allocate: the generic callback's.
 
 /// `get_length`, a direct member.
 pub fn direct_length(state: *const State) error{AskGeneric}!u32 {
-    const internal = try directList(state);
+    const internal = state.own._internal orelse return error.AskGeneric;
     if (!internal.is_live) return @intCast(internal.held.holds.len);
-    return dom.child_index.length(internal.root_hold.liveBase() orelse return 0);
+    if (internal.live_type == .children) return dom.child_index.length(internal.root_hold.liveBase() orelse return 0);
+    return @intCast((try countedItems(internal)).len);
 }
 
 /// `call_item`, a direct member.
 pub fn direct_item(state: *const State, index: u32) error{AskGeneric}!?*const runtime.Instance {
-    const internal = try directList(state);
+    const internal = state.own._internal orelse return error.AskGeneric;
     if (!internal.is_live) return internal.held.get(index);
-    const parent = internal.root_hold.liveBase() orelse return null;
-    return (dom.child_index.item(parent, index) orelse return null).registeredInstance();
+    if (internal.live_type == .children) {
+        const parent = internal.root_hold.liveBase() orelse return null;
+        return (dom.child_index.item(parent, index) orelse return null).registeredInstance();
+    }
+    const items = try countedItems(internal);
+    return if (index < items.len) items[index].get() orelse error.AskGeneric else null;
+}
+
+/// The items of a getElementsByName list as its count walked them, when they are the tree's still: `prepareCache`'s first
+/// test, `getLiveItem`'s kept list.
+fn countedItems(internal: *const InternalState) error{AskGeneric}![]const live_collections.Link {
+    if (internal.live_type != .elements_by_name) return error.AskGeneric;
+    const named = internal.named orelse return error.AskGeneric;
+    const root = internal.root_hold.liveBase() orelse return error.AskGeneric;
+    if (!named.items.complete or !named.cache.fresh(root)) return error.AskGeneric;
+    return named.items.items.items;
 }
 
 /// Operation: item(index)

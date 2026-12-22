@@ -2748,6 +2748,7 @@ pub const Document = struct {
     pub const direct_firstElementChild = mixins.ParentNode.direct_firstElementChild;
     pub const direct_lastElementChild = mixins.ParentNode.direct_lastElementChild;
     pub const direct_childElementCount = mixins.ParentNode.direct_childElementCount;
+    pub const direct_getElementsByName = DocumentImpl.direct_getElementsByName;
     pub const direct_getElementById = mixins.NonElementParentNode.direct_getElementById;
     pub const direct_querySelector = mixins.ParentNode.direct_querySelector;
 

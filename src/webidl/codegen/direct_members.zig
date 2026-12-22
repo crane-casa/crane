@@ -67,6 +67,7 @@ pub const entries = [_]Entry{
     .{ .definer = "Document", .member = "documentElement" },
     .{ .definer = "Document", .member = "head" },
     .{ .definer = "Document", .member = "body" },
+    .{ .definer = "Document", .member = "getElementsByName" },
     .{ .definer = "NodeList", .member = "length" },
     .{ .definer = "NodeList", .member = "item" },
     .{ .definer = "DOMTokenList", .member = "length" },
@@ -97,8 +98,9 @@ pub fn has(list: []const Entry, definer: []const u8, member: []const u8) bool {
 /// The result types the direct path sets: a boolean, an integer a Smi or a heap number holds, a node, a string.
 const result_types = [_][]const u8{ "bool", "u8", "u16", "i16", "i32", "u32", "*runtime.Instance", "runtime.DOMString" };
 
-/// An operation's.
-const operation_result_types = [_][]const u8{ "boolean", "DOMString", "Node", "Element", "undefined" };
+/// An operation's. A list or a collection is one its object made before, for the same argument, and whose wrapper lives:
+/// one there is none of yet is the generic callback's to make.
+const operation_result_types = [_][]const u8{ "boolean", "DOMString", "Node", "Element", "NodeList", "undefined" };
 
 /// The extended attributes whose steps the direct path does not run. [CEReactions] is none of them: its steps (HTML
 /// 4.13.6) run the reactions the member enqueued, a direct member changes nothing that enqueues one, and a state in
@@ -138,7 +140,7 @@ pub fn operationRefusal(op: types.Operation, overloads: usize) ?[]const u8 {
         if (argument.optional or argument.variadic or !(node or string or index)) return "its argument is not a required `Node?`, `DOMString` or `unsigned long`";
     }
     for (operation_result_types) |name| if (std.mem.eql(u8, name, op.idlType.type)) return null;
-    return "its result is not a boolean, a string, a node or nothing";
+    return "its result is not a boolean, a string, a node, a list of nodes or nothing";
 }
 
 /// Every entry of `definer`, checked against its own members: each that names one names one `refusal` or
@@ -231,7 +233,8 @@ test "an operation can be a direct member with no argument or one required `Node
     var new_object = [_]types.ExtendedAttribute{.{ .name = "NewObject" }};
     try testing.expect(operationRefusal(.{ .name = "o", .idlType = .{ .type = "Element" }, .extAttrs = &new_object }, 1) != null);
     try testing.expectEqual(@as(?[]const u8, null), operationRefusal(.{ .name = "o", .idlType = .{ .type = "Element", .nullable = true } }, 1));
-    try testing.expect(operationRefusal(.{ .name = "o", .idlType = .{ .type = "NodeList" } }, 1) != null);
+    try testing.expectEqual(@as(?[]const u8, null), operationRefusal(.{ .name = "o", .idlType = .{ .type = "NodeList" } }, 1));
+    try testing.expect(operationRefusal(.{ .name = "o", .idlType = .{ .type = "TreeWalker" } }, 1) != null);
 }
 
 test "an entry is checked against its definer's own member, and one that names none is no error" {

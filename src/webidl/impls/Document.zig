@@ -4082,6 +4082,12 @@ pub fn call_getElementsByName(instance: *runtime.Instance, elementName: runtime.
     return @import("dom").node_lists.elementsByNameFor(instance, elementName.asSlice());
 }
 
+/// `getElementsByName` as a direct member (codegen/direct_members.zig): the list the same argument gave before, while it
+/// lives. A new one is call_getElementsByName's to make.
+pub fn direct_getElementsByName(document: *const NodeBase, elementName: @import("dom").CallText) error{AskGeneric}!?*const runtime.Instance {
+    return @import("dom").node_lists.knownByName(document.instance(), elementName.bytes) orelse error.AskGeneric;
+}
+
 /// Operation: writeln
 /// Spec: https://html.spec.whatwg.org/multipage/dynamic-markup-insertion.html#dom-document-writeln
 /// "The document.writeln(...text) method steps are to run the document write

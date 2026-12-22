@@ -1222,19 +1222,26 @@ pub const ListKey = struct {
 };
 
 const ListKeyContext = struct {
-    /// The fixed-size fields folded into the seed, then one pass of Wyhash
-    /// over the name (and one over the namespace, when there is one). Every
-    /// getElementsBy* call hashes its key (`cachedList`): the streaming
-    /// hasher this replaced fed each field through its 48-byte buffer, a
-    /// copy and an update per field and a final, about 450 of the 6,200
-    /// instructions of a getElementsByName iteration (Linux, main e23fab0d3;
-    /// lane gebn1, GitHub #595). Each string's one-shot hash takes its
-    /// length, so ("ab", "c") and ("a", "bc") stay apart; `eql` decides.
+    /// The name's hash as a value's is worked out - a multiplication, for a
+    /// short one - with the fixed-size fields folded in, and the namespace's
+    /// the same way when there is one. Every getElementsBy* call hashes its
+    /// key (`cachedList`, `knownList`): the streaming hasher first used here
+    /// was about 450 of the 6,200 instructions of a getElementsByName
+    /// iteration (Linux, main e23fab0d3; lane gebn1, GitHub #595). Each
+    /// string's hash takes its length and each fold multiplies, so ("ab",
+    /// "c") and ("a", "bc") stay apart; `eql` decides.
     pub fn hash(_: ListKeyContext, key: ListKey) u64 {
         const fixed: u64 = @intFromPtr(key.root) ^ (key.root_generation *% 0x9E3779B97F4A7C15) ^
             (@as(u64, @backingInt(key.kind)) << 56) ^ (@as(u64, @intFromBool(key.has_namespace)) << 48);
-        const of_name = std.hash.Wyhash.hash(fixed, key.name);
-        return if (key.namespace.len == 0) of_name else std.hash.Wyhash.hash(of_name, key.namespace);
+        const of_name = fold(fixed, attribute_values.hashOf(key.name));
+        return if (key.namespace.len == 0) of_name else fold(of_name, attribute_values.hashOf(key.namespace));
+    }
+
+    /// `a` and `b` in one word, every bit of both in its high and its low
+    /// bits: the map reads both ends.
+    inline fn fold(a: u64, b: u64) u64 {
+        const mixed = (a ^ std.math.rotl(u64, b, 32)) *% 0x9E3779B97F4A7C15;
+        return mixed ^ (mixed >> 32);
     }
 
     pub fn eql(_: ListKeyContext, a: ListKey, b: ListKey) bool {
@@ -1358,6 +1365,12 @@ pub fn cachedList(document: *runtime.Instance, key: ListKey) ?*runtime.Instance 
     caches.lists.removeByPtr(entry.key_ptr);
     freeKeyStrings(maps.allocator, owned);
     return null;
+}
+
+/// `cachedList` for a direct member: a gone list's entry stays for the generic call to drop.
+pub fn knownList(document: *runtime.Instance, key: ListKey) ?*runtime.Instance {
+    const caches = (documentMaps(document) orelse return null).query_caches orelse return null;
+    return (caches.lists.getPtr(key) orelse return null).get();
 }
 
 /// Keep `list` as `document`'s list for `key`. When the cache has grown to
