@@ -473,21 +473,22 @@ test "a script that drops 400,000 divs in one task: the figure never holds a que
     }.run);
 }
 
-/// Trees that wait: a list of 4,200 nodes, larger than a safe point frees (`small_tree`), replaced again and again in one
-/// task. A slice of 512 nodes runs at each return once 2 MiB are dying, so the queue grows to its bound of 100,000 nodes:
-/// 20 MB of dead lists beside the one that is alive, and the figure is that one.
+/// Trees that wait: a list of 4,200 nodes in an element of its own, so that it goes as one tree, larger than a safe point
+/// frees (`small_tree`), replaced again and again in one task. (Its paragraphs right under the host would go one by one,
+/// each a small tree.) A slice of 512 nodes runs at each return once 2 MiB are dying, so the queue grows to its bound of
+/// 100,000 nodes: 14 MB of dead lists beside the one that is alive, and the figure is that one.
 fn theFigureHoldsNoQueuedListInOneTask(page: h.Page) !void {
     const memory = memoryOf(page);
     const queue = queueOf(page);
 
-    try page.run("globalThis.host = document.createElement('div'); globalThis.list = '<p><b>x</b></p>'.repeat(1400); host.innerHTML = list;");
+    try page.run("globalThis.host = document.createElement('div'); globalThis.list = '<section>' + '<p><b>x</b></p>'.repeat(1400) + '</section>'; host.innerHTML = list;");
     try page.collect();
     try turnUntilFreed(page);
-    const one = dom.tree_teardown.measureUpTo(try page.node("host"), DeferredTeardown.high_water);
+    const one = dom.tree_teardown.measureUpTo((try page.node("host")).firstChild() orelse return error.NoList, DeferredTeardown.high_water);
     try testing.expect(one.bytes > DeferredTeardown.small_tree);
     try testing.expectEqual(@as(usize, 0), memory.dying);
     const figure_of_one = memory.live;
-    // No node of the list is larger than the div beside it.
+    // What every node holds at the least.
     const least_node = @sizeOf(dom.NodeBase);
 
     var most_queued: usize = 0;
