@@ -164,10 +164,10 @@ Before 2026-12-21, each member's Linux gates, TSan verify, check-cross-links and
 - Their WPT areas may overlap, and WIDE members may train together ([ruling train2-5]). The train's A/B runs at the combined tree, so it measures how the members interact in a shared area. The areas only decide how its findings are attributed (above). Until 2026-12-21, disjoint areas were a qualification. On that day every in-flight lane that needed an A/B was WIDE, so under that rule no two of them could have shared one.
 - Main has changed none of a member's files since that member last merged main. If it has, that member merges main first.
 - A member that brings Crane's own WPT tests moves the `tests/wpt` gitlink in its merge commit and adds the tests to the worklist. The gate accepts that when the move only adds or changes files under `crane/`, the worklist and the crashtest list only gain those files' lines, and the train's A/B ran every one of them.
-- At most three members (`train_max_members`). Pairs came first, from 2026-12-14 to 2026-12-21. Every check is pairwise, so the bound is the only place the number appears. Raising it is main's ruling.
+- At most five members (`train_max_members`): pairs from 2026-12-14 to 2026-12-21, three until 2026-12-22, five since ([ruling train-14], GitHub #755). Every check is pairwise, so the bound is the only place the number appears. Raising it is main's ruling. A bigger train saves one train's jobs (about 70 minutes of macOS tests, 35 of Linux and an A/B), and one member's fault then costs every member a run: so a member has run ready-lints and the whole test directories that reach its files at its own tip first.
 
 **The integrator's procedure:**
-1. Pick two or three lanes that qualify, and note each tip.
+1. Pick two to five lanes that qualify, and note each tip.
 2. Build the train tree in the integrate worktree. Each member keeps its own merge commit and message, `Fixes #N` included, and its lessons index line goes into its merge commit as usual, BEFORE the train's jobs run. The jobs must run on the tree that merges, and merge_gate lets docs differ from main only in the train tree itself. The merges are clean because the code files are disjoint; a conflict outside docs means the train does not qualify.
    ```
    cd /Users/bcardarella/projects/crane/.claude/worktrees/integrate
