@@ -24,6 +24,10 @@ pub const Hooks = struct {
     /// Document: the media environment its elements are styled in (the
     /// viewport its window reports, the platform's preferences, scripting).
     media_values: ?*const fn (document: *runtime.Instance) css.media_queries.MediaValues = null,
+    /// Document: where a style read finds what it reads outside its engine
+    /// and its document, and those values now - for the active document of
+    /// a navigable; null for every other.
+    read_environment: ?*const fn (document: *runtime.Instance) ?@import("read_environment.zig").ReadEnvironment = null,
     /// CSS Environment Variables 1: the revision of the document's
     /// environment variables, which moves whenever one changes (Codex row
     /// 121's environment_variables.revision). Unset: 0, which never
@@ -125,6 +129,11 @@ pub fn engineOf(document: *runtime.Instance) ?*engine_mod.StyleEngine {
 
 pub fn mediaValues(document: *runtime.Instance) css.media_queries.MediaValues {
     const f = hooks.read().media_values orelse return .{};
+    return f(document);
+}
+
+pub fn readEnvironment(document: *runtime.Instance) ?@import("read_environment.zig").ReadEnvironment {
+    const f = hooks.read().read_environment orelse return null;
     return f(document);
 }
 

@@ -1316,6 +1316,10 @@ pub const BrowsingContext = struct {
         // one's documents build theirs. Dropped every time: a new Window can
         // be made at the address the old one was freed from.
         self.kept_media = null;
+        // The document of the Window that was active reads its media values
+        // another way from now on (Document.styleMediaValues), and a style
+        // read compares this counter alone (dom.style.read_environment).
+        self.layoutInputsMoved();
         self.active_window = window;
         self.activityChanged();
     }

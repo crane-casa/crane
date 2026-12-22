@@ -874,8 +874,7 @@ pub const PropertyMap = struct {
     pub fn heldStyle(self: *const PropertyMap) !?style_engine.HeldStyle {
         if (self.kind != .computed) return null;
         const owner = self.owner.get() orelse return null;
-        if (!try style_engine.hasComputedStyle(owner)) return null;
-        return style_engine.computedStyle(owner, null);
+        return style_engine.scriptStyle(owner, null);
     }
 
     pub fn parseContext(self: *const PropertyMap, instance: *runtime.Instance, text: []const u8) !style_engine.resource_loading.ParseContext {

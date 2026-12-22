@@ -14,6 +14,7 @@ pub const cssom = @import("cssom.zig");
 pub const adopted = @import("adopted.zig");
 pub const element_style = @import("element_style.zig");
 pub const environment_variables = @import("environment_variables.zig");
+pub const read_environment = @import("read_environment.zig");
 pub const ua_sheet = @import("ua_sheet.zig");
 pub const engine = @import("engine.zig");
 pub const ancestor_filter = @import("ancestor_filter.zig");
@@ -34,6 +35,7 @@ pub const MediaOf = sheet.MediaOf;
 pub const RulesOf = sheet.RulesOf;
 pub const ElementStyle = element_style.ElementStyle;
 pub const computedStyle = engine.computedStyle;
+pub const scriptStyle = engine.scriptStyle;
 /// What computedStyle answers: a computed style held until released.
 pub const HeldStyle = engine.HeldStyle;
 pub const hasComputedStyle = engine.hasComputedStyle;
