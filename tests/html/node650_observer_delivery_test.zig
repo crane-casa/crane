@@ -19,6 +19,7 @@ const std = @import("std");
 const testing = std.testing;
 const runtime = @import("runtime");
 const engine = @import("engine");
+const browser_mod = @import("browser");
 const helpers = @import("edges_node_holders_helpers.zig");
 
 /// Script's completion as a string, compared with `expected`.
@@ -141,4 +142,57 @@ fn intersectionEntriesLetGo() !void {
 
 test "node650: an IntersectionObserver's callback lets its entries go and collects while they are delivered" {
     try helpers.onFreshThread(intersectionEntriesLetGo);
+}
+
+/// Script's completion as a string in `realm`, compared with `expected`; a
+/// reported error fails the test.
+fn expectIn(realm: runtime.Context, expected: []const u8, source: []const u8) !void {
+    const Reports = struct {
+        fn report(_: ?*anyopaque, info: *const engine.ErrorInfo) void {
+            std.debug.print("reported: {s}\n", .{info.message});
+        }
+    };
+    const got = try engine.evaluateClassicScriptToString(realm, .{ .utf8 = source }, "", null, testing.allocator, .{ .report = Reports.report });
+    defer testing.allocator.free(got);
+    try testing.expectEqualStrings(expected, got);
+}
+
+/// The observer and its callback are an isolated world's, so the only wrapper
+/// a record ever has is that world's: no record of the page's realm marks its
+/// instance as collected (wrapper_cache noteWrapperCollected), and the end of
+/// the delivery frees it, with a finalizer still queued for the world's
+/// wrapper. That finalizer must find the slot's generation gone.
+fn worldRecordsLetGo() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    const realm = page.browser.getRealm() orelse return error.NoRealm;
+    const world = try browser_mod.isolated_worlds.createIsolatedWorld(realm, 1, "__node650_delivery__", false);
+    var figure: runtime.BuiltinFunction = .{ .steps = wrappedBytes, .data = null };
+    try engine.defineBuiltinFunction(world, "wrappedBytes", 0, &figure);
+    try expectIn(world, "ok",
+        \\globalThis.log = [];
+        \\globalThis.o = new MutationObserver((records) => {
+        \\  const n = records.length;
+        \\  const before = wrappedBytes();
+        \\  records.length = 0;
+        \\  TestUtils.gc();
+        \\  const gone = before - wrappedBytes() >= n * 200;
+        \\  const others = [];
+        \\  for (let i = 0; i < 2 * n; i++) others.push(new Event('x'));
+        \\  TestUtils.gc();
+        \\  log.push(n + ' ' + gone + ' ' + others.length);
+        \\});
+        \\o.observe(document.body, { attributes: true });
+        \\'ok'
+    );
+    try page.run("for (let i = 0; i < 200; i++) document.body.setAttribute('data-a', i);");
+    try page.settle();
+    try page.run("collectNow();");
+    try page.settle();
+    try expectIn(world, "200 true 400", "log.join('; ')");
+    try expectIn(world, "ok", "o.disconnect(); 'ok'");
+}
+
+test "node650: an isolated world's callback lets its records go and collects while they are delivered" {
+    try helpers.onFreshThread(worldRecordsLetGo);
 }
