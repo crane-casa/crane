@@ -515,18 +515,40 @@ test "a name record never takes a freed node block" {
     try page.open();
     defer page.close();
 
-    // Two divs' blocks go back to the state arena, and the next two divs take
-    // them (the premise: the arena reuses them) once the blocks its bucket
-    // had claimed are given back.
+    // Two divs' blocks go back to the state arena, and the divs made next take
+    // them (the premise: the arena reuses them) - once the blocks its bucket
+    // had claimed are given back, and the free ones before them taken: divs
+    // are made until both blocks have come, at most as many as the bucket has
+    // blocks. The others stay for the rest of the test, so that the two are
+    // the next blocks again.
     const heap = try page.scope.heapEngine();
     const first = try page.element("div");
     const second = try page.element("div");
     const blocks = [2]usize{ @intFromPtr(first.state), @intFromPtr(second.state) };
+    const block_bytes = first.vtable.state_size;
+    const kind = heap.nodeKindOf(first.state).?;
     dom.node_creation.destroyUninserted(first);
     dom.node_creation.destroyUninserted(second);
     heap.returnClaims();
-    const again = [2]*runtime.Instance{ try page.element("div"), try page.element("div") };
-    for (again) |div| try testing.expect(@intFromPtr(div.state) == blocks[0] or @intFromPtr(div.state) == blocks[1]);
+    var again: [2]*runtime.Instance = undefined;
+    var found: usize = 0;
+    var others: std.ArrayList(*runtime.Instance) = .empty;
+    defer {
+        for (others.items) |div| dom.node_creation.destroyUninserted(div);
+        others.deinit(testing.allocator);
+    }
+    for (0..heap.bucketSpans(.{ .node = kind }, block_bytes, 16) * (runtime.heap.span_bytes / block_bytes)) |_| {
+        const div = try page.element("div");
+        if (std.mem.indexOfScalar(usize, &blocks, @intFromPtr(div.state)) != null) {
+            again[found] = div;
+            found += 1;
+            if (found == again.len) break;
+        } else others.append(testing.allocator, div) catch |err| {
+            dom.node_creation.destroyUninserted(div);
+            return err;
+        };
+    }
+    try testing.expectEqual(again.len, found);
     for (again) |div| dom.node_creation.destroyUninserted(div);
     heap.returnClaims();
     // An element whose record is the size of a div's block (the record, its
