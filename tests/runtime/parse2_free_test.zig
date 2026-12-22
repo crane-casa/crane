@@ -31,13 +31,14 @@ fn freeWithState(instance: *runtime.Instance, size: usize, alignment: usize) voi
     } else SlabAllocator.ownerOf(instance).freeWithState(instance, size, alignment);
 }
 
-/// A State of `words` words, a node's or not.
+/// A State whose block is of `words` words, a node's or not: an object that is no node has the engine's word there, before its
+/// State.
 fn StateOf(comptime words: usize, comptime node: bool) type {
     const Internal = if (node) struct {
         pub const counted_node = true;
         pub const heap_kind: heap.NodeKind = .element;
         words: [words]u64 = @splat(0),
-    } else struct { words: [words]u64 = @splat(0) };
+    } else struct { words: [words - 1]u64 = @splat(0) };
     return struct {
         _embedded: Internal,
 
@@ -175,16 +176,21 @@ test "F4: a free of the two that is not valid is named as before, and frees what
 
     engine.beginTask();
     defer engine.endTask();
-    // Twice.
+    // Twice: whole, and through the call that is given the Instance alone.
     const twice = try Element.make(&scope);
-    const twice_state = twice.state;
-    Element.free(twice);
-    try testing.expectEqual(none, engine.takeViolation());
-    const held = engine.stats().quarantine_blocks;
-    twice.state = twice_state;
-    Element.free(twice);
-    try testing.expectEqual(@as(?heap.Violation, .double_free), engine.takeViolation());
-    try testing.expectEqual(held, engine.stats().quarantine_blocks);
+    inline for (.{ Element, Event }, 0..) |State, i| {
+        const instance = if (i == 0) twice else try State.make(&scope);
+        const state = instance.state;
+        State.free(instance);
+        try testing.expectEqual(none, engine.takeViolation());
+        const held = engine.stats().quarantine_blocks;
+        instance.state = state;
+        State.free(instance);
+        try testing.expectEqual(@as(?heap.Violation, .double_free), engine.takeViolation());
+        scope.slab.free(instance);
+        try testing.expectEqual(@as(?heap.Violation, .double_free), engine.takeViolation());
+        try testing.expectEqual(held, engine.stats().quarantine_blocks);
+    }
 
     const Case = struct { state: ?*anyopaque, size: usize, violation: heap.Violation };
     const wrong = try Large.make(&scope);

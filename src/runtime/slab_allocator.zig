@@ -192,8 +192,9 @@ pub const SlabAllocator = struct {
     /// one heap call (heap.Engine.freeInstanceWith): runtime.gc.releaseStorage.
     /// Of whichever Browser's slab issued it (`ownerOf`).
     pub fn freeWithState(inst: *Instance, size: usize, alignment: usize) void {
+        if (isDead(inst)) return ownerOf(inst).freeSlot(inst);
         const head = headOf(inst.vtable, alignment);
-        if (head + size == 0) return ownerOf(inst).free(inst);
+        if (head + size == 0) return ownerOf(inst).freeSlot(inst);
         // An engine object that names the instance would name whatever has its
         // slot next: its wrapper is gone, or let go of, before its storage is
         // (runtime.gc.releaseStorage's callers).
@@ -245,7 +246,19 @@ pub const SlabAllocator = struct {
     /// the block of an object that is no node. (A node's State block is its
     /// caller's to free: `freeWithState` frees both.)
     pub fn free(self: *SlabAllocator, inst: *Instance) void {
-        if (inst.vtable.counted == null) return freeWithState(inst, 0, inst.vtable.state_align);
+        if (!isDead(inst) and inst.vtable.counted == null) return freeWithState(inst, 0, inst.vtable.state_align);
+        self.freeSlot(inst);
+    }
+
+    /// Whether the slot holding `inst` is free already. A free asks before it
+    /// reads the Instance: its words are zeroed with the slot, its vtable is
+    /// null, and the heap is who names a double free (`freeSlot`).
+    inline fn isDead(inst: *const Instance) bool {
+        return generationOf(inst) == dead_generation;
+    }
+
+    /// `free` of the slot alone.
+    fn freeSlot(self: *SlabAllocator, inst: *Instance) void {
         const slot: *Slot = @ptrCast(inst);
         slot.storeStamp((slot.loadStamp() & ~generation_mask) | dead_generation);
         const e = self.engine() catch @panic("SlabAllocator.free: an Instance of a scope that never had a heap");

@@ -34,7 +34,9 @@ const ElementState = struct { _embedded: ElementInternal };
 const EventState = struct { words: [14]u64 = @splat(0) };
 
 const no_methods = .{};
-const slot_vtable: runtime.VTable = .{ .name = "Parse2Claim", .deinit = null, .methods_ptr = &no_methods };
+/// A slot and nothing else, as a node's is: an object that is no node has a block of its own beside it
+/// (runtime.Instance.engineWord).
+const slot_vtable: runtime.VTable = .{ .name = "Parse2Claim", .deinit = null, .methods_ptr = &no_methods, .counted = &runtime.lifetime.node };
 
 /// The slots of one word of a slot map: two bits a slot.
 const word_slots = 32;
