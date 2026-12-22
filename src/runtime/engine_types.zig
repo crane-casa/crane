@@ -116,6 +116,15 @@ pub const ErrorInfo = struct {
     colno: u32,
     /// The thrown value itself, BORROWED: the engine keeps it.
     error_value: ?JSValue,
+    /// The script that threw is a classic script whose muted errors flag is
+    /// set (HTML "report an exception", steps 3-4): one of another origin,
+    /// loaded without CORS. The fields above are the exception's own even
+    /// then, for a developer console, the inspector and the host's own
+    /// evaluations; what a page is shown goes through step 4
+    /// (html/report_exception.zig `shownToScript`). No default: a reporter
+    /// that forgot it would hand a page what the other origin's script kept
+    /// from it.
+    muted: bool,
     /// The realm whose script threw, when the reporter knows it - an
     /// isolated world's realm for a world's script (engine section 4.2a):
     /// its error event is that world's only (Blink's ErrorEvent keeps the

@@ -73,8 +73,9 @@ pub const AgentHost = struct {
     /// the agent's event loop is running, when it is a timer's (its "timer
     /// nesting level"; steps 8.3-8.5 run the timer's task at it), and 0
     /// otherwise. The window's timers (browser Context.zig) and a worker's
-    /// (html.worker_host) set it around a timer's callback. It was one per
-    /// thread. Read and written on the agent's thread only.
+    /// (html.worker_host) set it around a timer's callback; a timer being set
+    /// reads it through `currentTimerNestingLevel`. It was one per thread.
+    /// Read and written on the agent's thread only.
     timer_nesting_level: u32 = 0,
     /// HTML: the agent's event loop's "termination nesting level", raised
     /// while beforeunload, pagehide, visibilitychange or unload handlers run
@@ -135,6 +136,34 @@ pub const AgentHost = struct {
     /// killed (`memory_limit_exceeded`).
     pub fn memoryLimitExceeded(self: *const AgentHost) bool {
         return self.memory_limit_exceeded.load(.acquire);
+    }
+
+    /// HTML timer initialization steps, step 3: "If the surrounding agent's
+    /// event loop's currently running task is a task that was created by this
+    /// algorithm, then let nesting level be the task's timer nesting level.
+    /// Otherwise, let nesting level be 0." A page's timers and a worker's
+    /// both read it here; `agent` is this host's, and `engine` the engine
+    /// protocol, which this module is built without (html_core's tests).
+    ///
+    /// While the agent performs a microtask checkpoint its currently running
+    /// task is the microtask ("perform a microtask checkpoint" step 3.2), so
+    /// a timer that a microtask sets does not nest, whatever task the
+    /// checkpoint follows - a handler's `queueMicrotask`, a promise job, the
+    /// rest of an async function. Kept against all three browsers, which nest
+    /// it (AGENTS.md golden rule 2; queue 135): WebKit landed the spec's rule
+    /// and took it back with bug 301008 still open - "not yet", not
+    /// rejection. WPT: html/webappapis/timers/timer-nesting-not-inherited-in-
+    /// microtask.html.
+    ///
+    /// One step apart from the spec, as the browsers: what is left of the
+    /// timer's task once a microtask ran - the "error" event for what the
+    /// handler threw, reported after its clean up - is still that task's, and
+    /// a timer it sets nests (the spec's currently running task is null
+    /// there, step 3.4). A handler that throws, and an error handler that
+    /// arms the next one, are the runaway chain the clamp is for.
+    pub fn currentTimerNestingLevel(self: *const AgentHost, comptime engine: type, agent: *engine.Agent) u32 {
+        if (self.timer_nesting_level == 0) return 0;
+        return if (engine.performingMicrotaskCheckpoint(agent)) 0 else self.timer_nesting_level;
     }
 
     pub fn init(allocator: std.mem.Allocator) AgentHost {

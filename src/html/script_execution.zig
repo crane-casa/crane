@@ -1544,7 +1544,7 @@ fn runClassicScriptSource(element: *runtime.Instance, document: *runtime.Instanc
     // https://github.com/whatwg/html/pull/5753
     const import_base_url = if (muted) "about:blank" else base_url;
     const host_defined: ?*anyopaque = if (classicScriptRecord(document, import_base_url, element, credentials_mode)) |record| &record.script else null;
-    var host = ClassicScriptReport{ .realm = realm, .muted = muted };
+    var host = ClassicScriptReport{ .realm = realm };
     // "Create a classic script" step 9: Long Animation Frames "record classic
     // script creation time" given the script and its original source URL -
     // its exposed source URL is that, or its base URL for an inline script.
@@ -1578,16 +1578,16 @@ const ClassicExecutionStart = struct {
 };
 
 /// Who "run a classic script" step 8.3 reports to, and how: the global of the
-/// realm the script ran in - its settings object's - with the script's muted
-/// errors flag.
+/// realm the script ran in - its settings object's.
 const ClassicScriptReport = struct {
     realm: runtime.Context,
-    muted: bool,
 };
 
 /// `engine.Reporter.report` for classic scripts: "report an exception" for the
-/// script's global, with its muted errors flag. Step 2's error information is
-/// the engine's, extracted where the script threw.
+/// script's global. Step 2's error information is the engine's, extracted
+/// where the script threw, with the muted errors flag of the script that did:
+/// a page's function a no-CORS script calls as it runs - a JSONP callback -
+/// is reported in full (report_exception.shownToScript).
 fn reportClassicScriptError(host: ?*anyopaque, info: *const engine.ErrorInfo) void {
     const report: *const ClassicScriptReport = @ptrCast(@alignCast(host orelse return));
     const window = windowOfRealm(report.realm) orelse return;
@@ -1597,8 +1597,9 @@ fn reportClassicScriptError(host: ?*anyopaque, info: *const engine.ErrorInfo) vo
         .lineno = info.lineno,
         .colno = info.colno,
         .error_value = if (info.error_value == .undefined) null else info.error_value,
+        .muted = info.muted,
     };
-    _ = report_exception.reportErrorInfo(window, &extracted, .{ .muted = report.muted });
+    _ = report_exception.reportErrorInfo(window, &extracted, .{});
 }
 
 // =============================================================================
@@ -2279,6 +2280,7 @@ fn reportModuleException(realm: runtime.Context, value: runtime.JSValue) void {
         .lineno = info.lineno,
         .colno = info.colno,
         .error_value = info.error_value,
+        .muted = info.muted,
     };
     _ = report_exception.reportErrorInfo(window, &extracted, .{});
 }

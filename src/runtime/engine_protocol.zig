@@ -223,6 +223,13 @@ pub const ErrorInfo = struct {
     /// cannot tell leaves it false (docs/engine-protocol.md: JavaScriptCore
     /// and QuickJS, for now).
     parse_error: bool = false,
+    /// The script that threw is a classic script whose muted errors flag is
+    /// set: "report an exception" steps 3-4 (runtime.ErrorInfo.muted). The
+    /// fields above stay the exception's own; the host's "report an
+    /// exception" keeps them from the page. An engine that cannot tell which
+    /// script threw sets it for all that a muted script's own run throws
+    /// (ClassicScriptOptions.muted_errors): the safe answer.
+    muted: bool = false,
 };
 
 /// A script's position: where `runningScriptLocation` finds the running
@@ -273,6 +280,17 @@ pub const CallbackThis = runtime.CallbackThis;
 pub const CallbackFunction = struct {
     function: Owned,
     context: ?Context,
+    /// For one call (invokeCallbackFunctionAs), optional: the realm the
+    /// caller takes the function to be of - a timer's handler to be of its
+    /// timer's. A hint, as CallbackInterface.realm is: the engine confirms it
+    /// before anything runs, or finds the realm itself.
+    realm: ?Context = null,
+    /// For one call, with `realm`: CallbackInterface.timing_recorded.
+    timing_recorded: bool = false,
+    /// For one call of a callback whose return type is `any`: the caller does
+    /// not look at what the function returns, so the engine may keep nothing
+    /// of it and answer undefined.
+    return_unread: bool = false,
 
     pub fn release(self: CallbackFunction) void {
         self.function.release();
@@ -760,6 +778,18 @@ pub const HostHooks = struct {
     /// because no operation reads [[PromiseResult]] (JavaScriptCore has none);
     /// null on "handle".
     promiseRejectionTracker: ?*const fn (host: ?*anyopaque, realm: Context, promise: Owned, operation: RejectionOperation, reason: ?Owned) void = null,
+    /// HTML HostEnqueuePromiseJob step 2.4: a
+    /// promise job itself ended with an exception - a capability's reject
+    /// function threw, which only a species constructor's own can - and the
+    /// host reports it for `realm`'s global object. (What a job's HANDLER
+    /// throws never comes here: it rejects the derived promise.) `realm` is
+    /// the job's; a job with no realm of its own (whatwg/html #10526) runs
+    /// in the engine's choice of one, and is reported for that. `info` is
+    /// BORROWED for the call, inside the checkpoint that ran the job: a job
+    /// queued after it runs after the host returns. An engine that cannot
+    /// tell the place of a thrown value that is no Error gives none ("" and
+    /// 0). Not installed: such an exception is dropped.
+    reportPromiseJobException: ?*const fn (host: ?*anyopaque, realm: Context, info: *const ErrorInfo) void = null,
     /// HTML "perform a microtask checkpoint" step 5: notify about rejected
     /// promises. After each checkpoint of each of the agent's queues - its
     /// own and, [window_agent_microtask_queues], each window agent's.
@@ -2616,6 +2646,18 @@ pub inline fn performMicrotaskCheckpoint(agent: *Agent) Error!void {
     return impl.performMicrotaskCheckpoint(agent);
 }
 
+/// HTML: `agent`'s event loop's "performing a microtask checkpoint" - true
+/// while a microtask of any of the agent's queues runs, from the first of a
+/// checkpoint to its last, so that the event loop's currently running task is
+/// that microtask and not the task the checkpoint follows ("perform a
+/// microtask checkpoint" steps 2 and 3.2). On the agent's thread, at any
+/// time. An engine that drains its queue itself and does not say when -
+/// JavaScriptCore, QuickJS - answers false, as does the test adapter.
+/// tests/v8/evt657_r5_performing_checkpoint_test.zig pins the contract.
+pub inline fn performingMicrotaskCheckpoint(agent: *Agent) bool {
+    return impl.performingMicrotaskCheckpoint(agent);
+}
+
 /// HTML "queue a microtask": `steps(data)` at `agent`'s next checkpoint -
 /// the surrounding agent's event loop's microtask queue: with
 /// [window_agent_microtask_queues], the window agent's of the realm current
@@ -4145,6 +4187,35 @@ pub inline fn reactToPromise(realm: Context, promise: JSValue, steps: *const Pro
 /// tests/v8/realm_microtask_test.zig pins the contract.
 pub inline fn queueRealmMicrotask(realm: Context, steps: *const PromiseReactionSteps, data: ?*anyopaque) Error!void {
     return impl.queueRealmMicrotask(realm, steps, data);
+}
+
+/// What the host knows of a function microtask when it is compiled
+/// (`queueFunctionMicrotask`).
+pub const FunctionMicrotask = struct {
+    /// The callback function type's identifier (ReturnOptions.identifier).
+    identifier: []const u8,
+    /// "Report an exception" for what the function throws: called with the
+    /// realm it was queued in, as `Reporter.report` with its `host`.
+    report: *const fn (host: ?*anyopaque, info: *const ErrorInfo) void,
+};
+
+/// HTML queueMicrotask(callback), whole: "queue a microtask to invoke
+/// callback with « » and "report"", where the engine can queue the function
+/// itself - no host record, no incumbent kept: `callback` is a script function
+/// of `realm`, which is its own incumbent settings object while it runs. True:
+/// queued, and the engine has taken what it needs of `callback` (BORROWED,
+/// as for `keep`). False: nothing was done - a bound function, a built-in's, a
+/// proxy, another realm's function, or a realm the engine has no lean path for
+/// - and the host queues it through `queueRealmMicrotask`. The two are one
+/// queue, and a function microtask ends as that operation's do: run, or
+/// dropped at the realm's end, at the end of the abort that discarded its
+/// queue, or at the agent's; nothing of the host's is dropped with it.
+/// WebKit's queueMicrotask() likewise hands its engine the function itself
+/// (JSDOMWindow::queueMicrotask: a JSC::QueuedTask InvokeFunctionJob). JSC,
+/// QuickJS and the test adapter answer false.
+/// tests/v8/evt657_r5_function_microtask_test.zig pins the contract.
+pub inline fn queueFunctionMicrotask(realm: Context, comptime host: FunctionMicrotask, callback: BorrowedCallbackFunction) Error!bool {
+    return impl.queueFunctionMicrotask(realm, host, callback);
 }
 
 /// WebIDL "mark as handled". A value that is not a promise is left alone.
