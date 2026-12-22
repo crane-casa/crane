@@ -277,11 +277,13 @@ pub fn assignSlottables(allocator: Allocator, slot: *NodeBase) Error!void {
     // longer be the one "find slottables" finds.
     errdefer state.exact = false;
     // Step 1: "Let slottables be the result of finding slottables for slot."
-    // A scratch list: most slots hold a handful of nodes.
-    var scratch_buffer: [16 * @sizeOf(NodeRef)]u8 = undefined;
+    // A scratch list: most slots hold a handful of nodes, and the list takes
+    // the whole buffer at once instead of growing in it.
+    const held_inline = 16;
+    var scratch_buffer: [held_inline * @sizeOf(NodeRef)]u8 align(@alignOf(NodeRef)) = undefined;
     var scratch: std.heap.BufferFirstAllocator = .init(&scratch_buffer, allocator);
     const scratch_allocator = scratch.allocator();
-    var slottables: std.ArrayListUnmanaged(NodeRef) = .empty;
+    var slottables: std.ArrayListUnmanaged(NodeRef) = try .initCapacity(scratch_allocator, held_inline);
     defer slottables.deinit(scratch_allocator);
     try findSlottables(scratch_allocator, slot, &slottables);
 

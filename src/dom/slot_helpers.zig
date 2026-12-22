@@ -231,6 +231,8 @@ pub fn nameOf(node: *NodeBase) ?[]const u8 {
     switch (node.node_type) {
         ELEMENT_NODE => {
             const instance = instanceOf(node) orelse return null;
+            // Most have no attribute: the node alone says so (lane ins653 D21).
+            if (!element_data.mayHaveAttributes(node)) return "";
             const view = element_data.of(instance) orelse return null;
             const index = view.indexOfLocal("slot") orelse return "";
             return view.valueAt(index) orelse "";
