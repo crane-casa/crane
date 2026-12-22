@@ -19,6 +19,13 @@
 //! v1.13.0: Policy.loadScriptSource); the result written as .json with
 //! "Script ran on page. Output saved to <file>." (performEvaluation).
 //!
+//! `timeout` is Crane's own (GitHub #708; tools.zig adjustDefinition lists
+//! it): how long the whole evaluation may take (`Limit`). With one, a command
+//! is answered once its script has run and the promise it gave is waited for
+//! by a command of its own, so that past the limit it is known which of the
+//! two was still going on. With none, the commands are Puppeteer's, each with
+//! the server's own limit.
+//!
 //! Not yet: the service worker target (extensions are a Chrome product).
 
 const std = @import("std");
@@ -33,6 +40,7 @@ const wait = @import("../wait.zig");
 const console = @import("../console.zig");
 const elements = @import("../elements.zig");
 const url_policy = @import("../url_policy.zig");
+const client_mod = @import("../client.zig");
 
 pub const list = [_]Tool{
     // evaluate_script resolves its page itself (defineTool with
@@ -80,6 +88,7 @@ fn evaluateScript(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, respons
     const source = try resolveScriptSource(ctx, registry.stringArg(args, "function"), registry.stringArg(args, "sourcePath"));
     const file_path = registry.stringArg(args, "filePath");
     const format = registry.stringArg(args, "format") orelse "function";
+    const limit = Limit.of(args);
     const uids: []const std.json.Value = if (args.get("args")) |a| (if (a == .array) a.array.items else &.{}) else &.{};
     if (std.mem.eql(u8, format, "script") and uids.len > 0) return ctx.fail("args cannot be used when format is \"script\".", .{});
     // throwIfDialogOpen: evaluate_script is not page-scoped in ToolHandler.
@@ -105,8 +114,7 @@ fn evaluateScript(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, respons
 
     const dialog_action = registry.stringArg(args, "dialogAction") orelse "accept";
     const Evaluate = struct {
-        page: *Page,
-        context_id: ?i64,
+        where: Where,
         source: []const u8,
         script: bool,
         arguments: []const u8,
@@ -114,8 +122,7 @@ fn evaluateScript(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, respons
         response: *Response,
 
         pub fn run(self: @This(), c: *Context) !void {
-            const where: Where = .{ .page = self.page, .context_id = self.context_id };
-            const result = if (self.script) try evaluateAsScript(c, where, self.source) else try evaluateAsFunction(c, where, self.source, self.arguments);
+            const result = if (self.script) try evaluateAsScript(c, self.where, self.source) else try evaluateAsFunction(c, self.where, self.source, self.arguments);
             if (self.file_path) |path| {
                 // `result ?? 'undefined'`: callWith already says "undefined".
                 const saved = c.session.paths.saveFile(c.arena, result, path, ".json") catch |err| switch (err) {
@@ -134,7 +141,7 @@ fn evaluateScript(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, respons
     const result = try wait.afterAction(ctx, target, .{
         .dialog_action = .{ .all = dialog_action },
         .wait_for_stable_dom = registry.boolArg(args, "waitForStableDom") orelse true,
-    }, Evaluate{ .page = target, .context_id = context_id, .source = source, .script = std.mem.eql(u8, format, "script"), .arguments = arguments.written(), .file_path = file_path, .response = response });
+    }, Evaluate{ .where = .{ .page = target, .context_id = context_id, .limit = limit }, .source = source, .script = std.mem.eql(u8, format, "script"), .arguments = arguments.written(), .file_path = file_path, .response = response });
     response.wait_result = result.forResponse();
 }
 
@@ -165,11 +172,65 @@ fn resolveScriptSource(ctx: *Context, function: ?[]const u8, source_path: ?[]con
 }
 
 /// Where an evaluation runs: the page's session, in a context (null: the
-/// main frame's main world is not known yet).
+/// main frame's main world is not known yet), and how long it may.
 const Where = struct {
     page: *Page,
     context_id: ?i64,
+    limit: Limit,
 };
+
+/// How long an evaluation may take: the tool's `timeout`, one deadline for
+/// all its commands - or none given, and each command has the server's limit.
+const Limit = struct {
+    ms: u32 = session_mod.command_timeout_ms,
+    deadline: ?client_mod.Deadline = null,
+
+    fn of(args: std.json.ObjectMap) Limit {
+        const ms = registry.timeoutArg(args) orelse return .{};
+        return .{ .ms = ms, .deadline = .after(ms) };
+    }
+
+    fn left(self: Limit) u32 {
+        return if (self.deadline) |d| d.leftMs() else self.ms;
+    }
+};
+
+/// A command that runs script, on the page's session, within the limit. Past
+/// it the tool fails; with a `timeout` given the script is what still runs -
+/// its promise is `settled`'s to wait for - and it is stopped:
+/// Runtime.terminateExecution ends the script the tab runs now and nothing
+/// after it (domains/runtime.zig), so that the page answers the next call.
+fn runs(ctx: *Context, where: Where, method: []const u8, params: []const u8) !client_mod.Response {
+    const client = &ctx.session.client;
+    return client.call(method, params, where.page.session_id, where.limit.left()) catch |err| switch (err) {
+        error.Timeout => {
+            if (where.limit.deadline == null) return ctx.fail("Evaluation timed out: no answer within {d} ms.", .{where.limit.ms});
+            client.post("Runtime.terminateExecution", "{}", where.page.session_id) catch {};
+            return ctx.fail("Evaluation timed out: the script was still running after {d} ms and was stopped.", .{where.limit.ms});
+        },
+        else => err,
+    };
+}
+
+/// The remote object `method` gave, `r` its answer - or, for a promise that
+/// an evaluation with a `timeout` gave, what the promise settled with, waited
+/// for within the limit (Runtime.awaitPromise; `by_value` as its
+/// returnByValue). The answer the object is read from is kept in `kept`.
+fn settled(ctx: *Context, where: Where, method: []const u8, r: *const client_mod.Response, by_value: bool, kept: *?client_mod.Response) !?std.json.ObjectMap {
+    const result = try answer(ctx, r, method);
+    const remote = (result.object.get("result") orelse return null).object;
+    if (where.limit.deadline == null or !std.mem.eql(u8, session_mod.str(remote.get("subtype")), "promise")) return remote;
+    const promise = try ctx.arena.dupe(u8, session_mod.str(remote.get("objectId")));
+    defer elements.release(ctx, where.page, promise);
+    const client = &ctx.session.client;
+    const params = try std.fmt.allocPrint(ctx.arena, "{{\"promiseObjectId\":{f},\"returnByValue\":{}}}", .{ std.json.fmt(promise, .{}), by_value });
+    kept.* = client.call("Runtime.awaitPromise", params, where.page.session_id, where.limit.left()) catch |err| switch (err) {
+        error.Timeout => return ctx.fail("Evaluation timed out: the promise the script returned did not settle within {d} ms.", .{where.limit.ms}),
+        else => return err,
+    };
+    const outcome = try answer(ctx, &kept.*.?, "Runtime.awaitPromise");
+    return (outcome.object.get("result") orelse return null).object;
+}
 
 /// format "function": the result's text (`${result}`), the function
 /// called with the element handles after it (`arguments`: each
@@ -198,18 +259,20 @@ const Handle = struct {
 };
 
 /// ExecutionContext.evaluateHandle(string): Runtime.evaluate in the
-/// context, by reference.
+/// context, by reference, its promise awaited (by the command itself, or by
+/// `settled` for an evaluation with a `timeout`).
 fn evaluateHandle(ctx: *Context, where: Where, expression: []const u8) !Handle {
     const arena = ctx.arena;
     const with_url = if (hasSourceUrl(expression)) expression else try std.fmt.allocPrint(arena, "{s}\n{s}\n", .{ expression, source_url_comment });
     var params: std.Io.Writer.Allocating = .init(arena);
     try params.writer.print("{{\"expression\":{f}", .{std.json.fmt(with_url, .{})});
     if (where.context_id) |id| try params.writer.print(",\"contextId\":{d}", .{id});
-    try params.writer.writeAll(",\"returnByValue\":false,\"awaitPromise\":true,\"userGesture\":true}");
-    var r = try ctx.session.client.call("Runtime.evaluate", params.written(), where.page.session_id, session_mod.command_timeout_ms);
+    try params.writer.print(",\"returnByValue\":false,\"awaitPromise\":{},\"userGesture\":true}}", .{where.limit.deadline == null});
+    var r = try runs(ctx, where, "Runtime.evaluate", params.written());
     defer r.deinit();
-    const result = try answer(ctx, &r, "Runtime.evaluate");
-    const remote = (result.object.get("result") orelse return ctx.fail("Protocol error (Runtime.evaluate): no result", .{})).object;
+    var waited: ?client_mod.Response = null;
+    defer if (waited) |*w| w.deinit();
+    const remote = try settled(ctx, where, "Runtime.evaluate", &r, false, &waited) orelse return ctx.fail("Protocol error (Runtime.evaluate): no result", .{});
     var argument: std.Io.Writer.Allocating = .init(arena);
     var object_id: ?[]const u8 = null;
     if (remote.get("objectId")) |id| {
@@ -224,7 +287,8 @@ fn evaluateHandle(ctx: *Context, where: Where, expression: []const u8) !Handle {
 }
 
 /// ExecutionContext.evaluate(fn, ...handles): Runtime.callFunctionOn by
-/// value; the string it returns, or "undefined". `first_object` is the
+/// value, its promise awaited as `evaluateHandle`'s; the string it returns, or
+/// "undefined". `first_object` is the
 /// first argument's remote object, which names the context when none is
 /// known.
 fn callWith(ctx: *Context, where: Where, declaration: []const u8, arguments: []const u8, first_object: ?[]const u8) ![]const u8 {
@@ -238,11 +302,14 @@ fn callWith(ctx: *Context, where: Where, declaration: []const u8, arguments: []c
         // No context known yet: the argument's own.
         try params.writer.print(",\"objectId\":{f}", .{std.json.fmt(id, .{})});
     } else return ctx.fail("Execution context was destroyed, most likely because of a navigation.", .{});
-    try params.writer.print(",\"arguments\":[{s}],\"returnByValue\":true,\"awaitPromise\":true,\"userGesture\":true}}", .{arguments});
-    var r = try ctx.session.client.call("Runtime.callFunctionOn", params.written(), where.page.session_id, session_mod.command_timeout_ms);
+    // By value only what is awaited in the call: a promise by value is {}.
+    const awaited = where.limit.deadline == null;
+    try params.writer.print(",\"arguments\":[{s}],\"returnByValue\":{},\"awaitPromise\":{},\"userGesture\":true}}", .{ arguments, awaited, awaited });
+    var r = try runs(ctx, where, "Runtime.callFunctionOn", params.written());
     defer r.deinit();
-    const result = try answer(ctx, &r, "Runtime.callFunctionOn");
-    const remote = (result.object.get("result") orelse return "undefined").object;
+    var waited: ?client_mod.Response = null;
+    defer if (waited) |*w| w.deinit();
+    const remote = try settled(ctx, where, "Runtime.callFunctionOn", &r, true, &waited) orelse return "undefined";
     const value = remote.get("value") orelse return "undefined";
     var out: std.Io.Writer.Allocating = .init(arena);
     try console.jsString(&out.writer, value);
@@ -261,7 +328,7 @@ fn hasSourceUrl(expression: []const u8) bool {
 
 /// The command's result, or the error Puppeteer throws: rewriteError for a
 /// lost context, createEvaluationError for an exception.
-fn answer(ctx: *Context, r: *const @import("../client.zig").Response, method: []const u8) !std.json.Value {
+fn answer(ctx: *Context, r: *const client_mod.Response, method: []const u8) !std.json.Value {
     if (r.errorMessage()) |message| {
         if (std.mem.endsWith(u8, message, "Cannot find context with specified id") or std.mem.endsWith(u8, message, "Inspected target navigated or closed")) {
             return ctx.fail("Execution context was destroyed, most likely because of a navigation.", .{});
