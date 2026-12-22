@@ -325,22 +325,14 @@ pub const Realm = struct {
         };
     }
 
-    /// "Let promise be a promise resolved with `result`" - what an algorithm
-    /// of script's returned - and "upon fulfillment of promise", "upon
-    /// rejection of promise": `reactHolding`'s steps on `object`.
+    /// "Let startPromise be a promise resolved with startResult", and "upon
+    /// fulfillment of", "upon rejection of" it: `reactHolding`'s steps on
+    /// `object`.
     ///
-    /// A `result` that is no object resolves that promise at once: no `then`
+    /// An object is adopted by that new promise: two turns more than its own
+    /// settling. A `result` that is no object resolves it at once: no `then`
     /// is looked up on it, and it never rejects (ECMA-262 27.2.1.3.2 "Promise
-    /// Resolve Functions" step 8). All that anyone can tell of the promise is
-    /// the microtask its reaction takes, so the steps are that microtask - a
-    /// realm microtask (engine.queueRealmMicrotask), queued now, first in,
-    /// first out with script's own promise jobs, where the reaction's job
-    /// would be - with no promise, no function and no derived promise made
-    /// (lane str652: they were about a third of what a stream costs).
-    ///
-    /// `object` is held until the microtask has run, as a reaction holds it:
-    /// a stream script dropped at once must still get its pull(), whenever the
-    /// collector runs. `keeper` gives the hold back early.
+    /// Resolve Functions" step 8) - what is left is `Promised.resolved`.
     pub fn reactToResult(
         self: Realm,
         result: Value,
@@ -349,10 +341,36 @@ pub const Realm = struct {
         comptime on_fulfilled: fn (*runtime.Instance, Value) void,
         comptime on_rejected: fn (*runtime.Instance, Value) void,
     ) Error!void {
-        if (isObject(result)) {
-            const promise = try self.promiseResolvedWith(result);
-            defer dispose(promise);
-            return self.reactHolding(promise, object, keeper, on_fulfilled, on_rejected);
+        const promised: Promised = if (isObject(result)) .{ .promise = try self.promiseResolvedWith(result) } else .resolved;
+        defer promised.deinit();
+        return self.reactToPromised(promised, object, keeper, on_fulfilled, on_rejected);
+    }
+
+    /// "Upon fulfillment of", "upon rejection of" the promise an algorithm
+    /// returned (BORROWED): `reactHolding`'s steps on `object`, one turn after
+    /// it settles.
+    ///
+    /// Of a promise resolved with undefined all that anyone can tell is the
+    /// microtask its reaction takes, so the steps are that microtask - a realm
+    /// microtask (engine.queueRealmMicrotask), queued now, first in, first out
+    /// with script's own promise jobs, where the reaction's job would be -
+    /// with no promise, no function and no derived promise made (lane str652:
+    /// they were about a third of what a stream costs).
+    ///
+    /// `object` is held until the microtask has run, as a reaction holds it:
+    /// a stream script dropped at once must still get its pull(), whenever the
+    /// collector runs. `keeper` gives the hold back early.
+    pub fn reactToPromised(
+        self: Realm,
+        promised: Promised,
+        object: *runtime.Instance,
+        keeper: ?*?*ReactionHold,
+        comptime on_fulfilled: fn (*runtime.Instance, Value) void,
+        comptime on_rejected: fn (*runtime.Instance, Value) void,
+    ) Error!void {
+        switch (promised) {
+            .promise => |promise| return self.reactHolding(promise, object, keeper, on_fulfilled, on_rejected),
+            .resolved => {},
         }
         const Steps = struct {
             fn run(data: ?*anyopaque, value: runtime.JSValue) void {
@@ -377,8 +395,29 @@ pub const Realm = struct {
     }
 };
 
+/// The promise a pull, write or close algorithm returns, as the steps that
+/// called it react to it (`Realm.reactToPromised`). Which promise it is decides
+/// how many turns those steps take, so it is said, never told from a value: an
+/// algorithm's own promise is reacted to, where start()'s RESULT - any value -
+/// resolves a new one (`Realm.reactToResult`).
+pub const Promised = union(enum) {
+    /// "A promise resolved with undefined" that nothing but that reaction would
+    /// ever see: none is made.
+    resolved,
+    /// A promise of the engine's: script's own, or one that settles later.
+    /// OWNED.
+    promise: Value,
+
+    pub fn deinit(self: Promised) void {
+        switch (self) {
+            .resolved => {},
+            .promise => |promise| dispose(promise),
+        }
+    }
+};
+
 /// The data of steps queued on an object they hold (`Realm.reactHolding`,
-/// `Realm.reactToResult`): freed by `finish`, at their one end.
+/// `Realm.reactToPromised`): freed by `finish`, at their one end.
 const HeldSteps = struct {
     reaction_hold: ReactionHold,
     allocator: std.mem.Allocator,

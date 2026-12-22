@@ -183,10 +183,8 @@ pub const Source = struct {
     pub const VTable = struct {
         /// startAlgorithm; a throw is the setup's abrupt completion. Both arms owned.
         start: *const fn (ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance) js.Error!js.Completion,
-        /// pullAlgorithm: its owned result (`Realm.reactToResult`) - a
-        /// promise, or undefined for "a promise resolved with undefined",
-        /// which nothing but the controller's reaction would ever see.
-        pull: *const fn (ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance) js.Error!Value,
+        /// pullAlgorithm: the promise it returns (`Realm.reactToPromised`).
+        pull: *const fn (ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance) js.Error!js.Promised,
         /// cancelAlgorithm: an owned promise.
         cancel: *const fn (ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance, reason: Value) js.Error!Value,
         deinit: *const fn (ctx: ?*anyopaque, allocator: std.mem.Allocator) void,
@@ -617,9 +615,9 @@ pub const UnderlyingSource = struct {
         return realm.invokeAny(callbacks.call.UnderlyingSourceStartCallback, start_fn, self.this, .{ .controller = controller_arg });
     }
 
-    fn pullErased(ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance) js.Error!Value {
+    fn pullErased(ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance) js.Error!js.Promised {
         const self: *UnderlyingSource = @ptrCast(@alignCast(ctx.?));
-        const pull_fn = self.get(realm, .pull) orelse return realm.undefinedValue();
+        const pull_fn = self.get(realm, .pull) orelse return .resolved;
         defer js.dispose(pull_fn);
         const this = self.get(realm, .this);
         defer if (this) |t| js.dispose(t);
@@ -630,7 +628,7 @@ pub const UnderlyingSource = struct {
             .{ .readable_stream_default_controller = controller };
         const promise = callbacks.call.UnderlyingSourcePullCallback.invoke(realm.ctx, &cb, Realm.thisOf(this), .{ .controller = controller_arg }) catch |err|
             return js.fromEngineError(err);
-        return realm.adoptOwned(promise);
+        return .{ .promise = realm.adoptOwned(promise) };
     }
 
     fn cancelErased(ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance, reason: Value) js.Error!Value {
@@ -1297,15 +1295,15 @@ fn defaultCallPullIfNeeded(realm: Realm, controller_instance: *runtime.Instance)
     // Step 5: Set controller.[[pulling]] to true.
     c.pulling = true;
     // Step 6: Let pullPromise be the result of performing the pull algorithm.
-    const pull_result = blk: {
-        const s = c.source orelse break :blk realm.undefinedValue();
+    const pull_promise = blk: {
+        const s = c.source orelse break :blk js.Promised.resolved;
         break :blk s.vtable.pull(s.ctx, realm, controller_instance);
     } catch return;
-    defer js.dispose(pull_result);
-    if (pullNeedsNoReaction(c.source, pull_result)) return;
+    defer pull_promise.deinit();
+    if (pullNeedsNoReaction(c.source, pull_promise)) return;
     // Steps 7-8, holding the controller until the pull's promise settles:
     // script's pull() may hand back a promise only a timer reaches.
-    realm.reactToResult(pull_result, controller_instance, &c.pull_reaction, onDefaultPullFulfilled, onDefaultPullRejected) catch {};
+    realm.reactToPromised(pull_promise, controller_instance, &c.pull_reaction, onDefaultPullFulfilled, onDefaultPullRejected) catch {};
 }
 
 /// Whether CallPullIfNeeded may end after its pull, leaving out the reaction
@@ -1313,8 +1311,8 @@ fn defaultCallPullIfNeeded(realm: Realm, controller_instance: *runtime.Instance)
 /// `source` is gone) and its promise is resolved with undefined, so the steps
 /// would set [[pulling]] and [[pullAgain]], which nothing reads any more -
 /// ShouldCallPull is false for good - and show nothing.
-fn pullNeedsNoReaction(source: ?Source, pull_result: Value) bool {
-    return source == null and !js.isObject(pull_result);
+fn pullNeedsNoReaction(source: ?Source, pull_promise: js.Promised) bool {
+    return source == null and pull_promise == .resolved;
 }
 
 fn onDefaultPullFulfilled(controller_instance: *runtime.Instance, _: Value) void {
@@ -1657,14 +1655,14 @@ fn byteCallPullIfNeeded(realm: Realm, controller_instance: *runtime.Instance) vo
     // Step 5
     c.pulling = true;
     // Step 6
-    const pull_result = blk: {
-        const s = c.source orelse break :blk realm.undefinedValue();
+    const pull_promise = blk: {
+        const s = c.source orelse break :blk js.Promised.resolved;
         break :blk s.vtable.pull(s.ctx, realm, controller_instance);
     } catch return;
-    defer js.dispose(pull_result);
-    if (pullNeedsNoReaction(c.source, pull_result)) return;
+    defer pull_promise.deinit();
+    if (pullNeedsNoReaction(c.source, pull_promise)) return;
     // Steps 7-8, holding the controller until the pull's promise settles.
-    realm.reactToResult(pull_result, controller_instance, &c.pull_reaction, onBytePullFulfilled, onBytePullRejected) catch {};
+    realm.reactToPromised(pull_promise, controller_instance, &c.pull_reaction, onBytePullFulfilled, onBytePullRejected) catch {};
 }
 
 fn onBytePullFulfilled(controller_instance: *runtime.Instance, _: Value) void {
@@ -3099,14 +3097,14 @@ const TeeBranch = struct {
         return .{ .normal = try realm.undefinedValue() };
     }
 
-    fn pull(ctx: ?*anyopaque, realm: Realm, _: *runtime.Instance) js.Error!Value {
+    fn pull(ctx: ?*anyopaque, realm: Realm, _: *runtime.Instance) js.Error!js.Promised {
         const self: *TeeBranch = @ptrCast(@alignCast(ctx.?));
         if (self.byte) {
             byteTeePull(realm, @ptrCast(@alignCast(self.tee)), self.second);
         } else {
             defaultTeePull(realm, @ptrCast(@alignCast(self.tee)));
         }
-        return realm.undefinedValue();
+        return .resolved;
     }
 
     fn cancelBranch(ctx: ?*anyopaque, realm: Realm, _: *runtime.Instance, reason: Value) js.Error!Value {
@@ -4027,8 +4025,8 @@ const noop_source_vtable = Source.VTable{
         }
     }.f,
     .pull = struct {
-        fn f(_: ?*anyopaque, realm: Realm, _: *runtime.Instance) js.Error!Value {
-            return realm.undefinedValue();
+        fn f(_: ?*anyopaque, _: Realm, _: *runtime.Instance) js.Error!js.Promised {
+            return .resolved;
         }
     }.f,
     .cancel = struct {

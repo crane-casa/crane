@@ -620,7 +620,7 @@ fn startAlgorithm(ctx: ?*anyopaque, _: Realm, _: *runtime.Instance) js.Error!js.
 
 /// TransformStreamDefaultSinkWriteAlgorithm(stream, chunk). `writable_controller`
 /// is the writable side's controller, whose write in flight this is.
-fn sinkWrite(ctx: ?*anyopaque, realm: Realm, writable_controller: *runtime.Instance, chunk: Value) js.Error!Value {
+fn sinkWrite(ctx: ?*anyopaque, realm: Realm, writable_controller: *runtime.Instance, chunk: Value) js.Error!js.Promised {
     const stream_instance: *runtime.Instance = @ptrCast(@alignCast(ctx.?));
     const stream = streamSlots(stream_instance);
     // Step 2
@@ -649,10 +649,10 @@ fn sinkWrite(ctx: ?*anyopaque, realm: Realm, writable_controller: *runtime.Insta
         realm.react(change, BackpressureWait, wait, BackpressureWait.fulfilled, BackpressureWait.rejected, BackpressureWait.finish) catch {
             wait.finish();
         };
-        return result;
+        return .{ .promise = result };
     }
     // Step 4
-    return performTransform(realm, controller, chunk);
+    return .{ .promise = try performTransform(realm, controller, chunk) };
 }
 
 /// Step 3.3's reaction. It keeps no chunk: the chunk it transforms is the
@@ -721,9 +721,9 @@ fn sinkAbort(ctx: ?*anyopaque, realm: Realm, _: *runtime.Instance, reason: Value
 }
 
 /// TransformStreamDefaultSinkCloseAlgorithm(stream)
-fn sinkClose(ctx: ?*anyopaque, realm: Realm, _: *runtime.Instance) js.Error!Value {
+fn sinkClose(ctx: ?*anyopaque, realm: Realm, _: *runtime.Instance) js.Error!js.Promised {
     const stream_instance: *runtime.Instance = @ptrCast(@alignCast(ctx.?));
-    return finishWith(realm, stream_instance, .close, null);
+    return .{ .promise = try finishWith(realm, stream_instance, .close, null) };
 }
 
 /// TransformStreamDefaultSourceCancelAlgorithm(stream, reason)
@@ -733,14 +733,14 @@ fn sourceCancel(ctx: ?*anyopaque, realm: Realm, _: *runtime.Instance, reason: Va
 }
 
 /// TransformStreamDefaultSourcePullAlgorithm(stream)
-fn sourcePull(ctx: ?*anyopaque, realm: Realm, _: *runtime.Instance) js.Error!Value {
+fn sourcePull(ctx: ?*anyopaque, realm: Realm, _: *runtime.Instance) js.Error!js.Promised {
     const stream_instance: *runtime.Instance = @ptrCast(@alignCast(ctx.?));
     const stream = streamSlots(stream_instance);
     // Step 3: Perform ! TransformStreamSetBackpressure(stream, false).
     setBackpressure(realm, stream, false);
     // Step 4: Return stream.[[backpressureChangePromise]] - pending: step 3
     // just made it.
-    return stream.backpressure_change_promise.?.pendingPromise() orelse error.OutOfMemory;
+    return .{ .promise = stream.backpressure_change_promise.?.pendingPromise() orelse return error.OutOfMemory };
 }
 
 const FinishKind = enum { abort, close, cancel };

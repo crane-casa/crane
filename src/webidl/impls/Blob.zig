@@ -778,19 +778,19 @@ const BlobStream = struct {
 
     /// Enqueue the next chunk, and close the stream after the last (or error
     /// the stream with a DOMException if reading a file-backed source fails).
-    fn pull(ctx: ?*anyopaque, realm: js.Realm, controller: *runtime.Instance) js.Error!js.Value {
+    fn pull(ctx: ?*anyopaque, realm: js.Realm, controller: *runtime.Instance) js.Error!js.Promised {
         const self: *BlobStream = @ptrCast(@alignCast(ctx.?));
         self.busy += 1;
         defer {
             self.busy -= 1;
             self.freeIfDone();
         }
-        if (self.done) return realm.undefinedValue();
+        if (self.done) return .resolved;
         const blob_data = if (getInternal(self.blob)) |internal| internal.blob_data else {
             self.done = true;
             engine.forgetTracedChild(controller, js.slot.source);
             try srd.byteControllerClose(realm, controller);
-            return realm.undefinedValue();
+            return .resolved;
         };
         if (blob_data.memoryBytes()) |bytes| {
             if (self.position < bytes.len) {
@@ -808,7 +808,7 @@ const BlobStream = struct {
                 engine.forgetTracedChild(controller, js.slot.source);
                 try srd.byteControllerClose(realm, controller);
             }
-            return realm.undefinedValue();
+            return .resolved;
         }
 
         // File-backed Blob: read one chunk lazily (and probe 0-byte files).
@@ -827,7 +827,7 @@ const BlobStream = struct {
             const reason = realm.typeError(readErrorMessage(err)) catch return error.V8Failure;
             defer js.dispose(reason);
             srd.byteControllerError(realm, controller, reason);
-            return realm.undefinedValue();
+            return .resolved;
         };
         defer self.allocator.free(chunk);
 
@@ -845,7 +845,7 @@ const BlobStream = struct {
             engine.forgetTracedChild(controller, js.slot.source);
             try srd.byteControllerClose(realm, controller);
         }
-        return realm.undefinedValue();
+        return .resolved;
     }
 
     fn cancel(ctx: ?*anyopaque, realm: js.Realm, controller: *runtime.Instance, _: js.Value) js.Error!js.Value {

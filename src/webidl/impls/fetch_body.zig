@@ -344,8 +344,8 @@ pub fn textStream(o: Owner) !*runtime.Instance {
             fn start(_: ?*anyopaque, realm: js.Realm, _: *runtime.Instance) js.Error!js.Completion {
                 return .{ .normal = try realm.undefinedValue() };
             }
-            fn pull(_: ?*anyopaque, realm: js.Realm, _: *runtime.Instance) js.Error!js.Value {
-                return realm.undefinedValue();
+            fn pull(_: ?*anyopaque, _: js.Realm, _: *runtime.Instance) js.Error!js.Promised {
+                return .resolved;
             }
             fn cancel(_: ?*anyopaque, realm: js.Realm, _: *runtime.Instance, _: js.Value) js.Error!js.Value {
                 return realm.promiseResolvedWithUndefined();
@@ -1156,7 +1156,7 @@ const LazyStream = struct {
         return .{ .normal = try realm.undefinedValue() };
     }
 
-    fn pull(ctx: ?*anyopaque, realm: js.Realm, controller: *runtime.Instance) js.Error!js.Value {
+    fn pull(ctx: ?*anyopaque, realm: js.Realm, controller: *runtime.Instance) js.Error!js.Promised {
         const self: *LazyStream = @ptrCast(@alignCast(ctx.?));
         self.controller = controller;
         self.busy += 1;
@@ -1164,12 +1164,12 @@ const LazyStream = struct {
             self.busy -= 1;
             self.freeIfDone();
         }
-        if (self.done) return realm.undefinedValue();
+        if (self.done) return .resolved;
         if (self.bytes == null and self.chunked == null) {
             const lazy = self.lazy orelse {
                 self.done = true;
                 try srd.byteControllerClose(realm, controller);
-                return realm.undefinedValue();
+                return .resolved;
             };
             // Every lazy body source is a BlobData (blob_lazy_ops): read it
             // a chunk per task.
@@ -1184,7 +1184,7 @@ const LazyStream = struct {
                     self.done = true;
                     if (err == error.OutOfMemory) return error.OutOfMemory;
                     self.errorWith(realm, controller, err);
-                    return realm.undefinedValue();
+                    return .resolved;
                 };
             }
         }
@@ -1200,7 +1200,7 @@ const LazyStream = struct {
             d.handOver();
             self.pending_pull = d;
             read.next();
-            return promise;
+            return .{ .promise = promise };
         }
 
         const bytes = self.bytes.?;
@@ -1213,7 +1213,7 @@ const LazyStream = struct {
             self.done = true;
             try srd.byteControllerClose(realm, controller);
         }
-        return realm.undefinedValue();
+        return .resolved;
     }
 
     fn enqueueBytes(realm: js.Realm, controller: *runtime.Instance, chunk: []const u8) js.Error!void {
@@ -1453,7 +1453,7 @@ const PipeStream = struct {
         return .{ .normal = try realm.undefinedValue() };
     }
 
-    fn pull(ctx: ?*anyopaque, realm: js.Realm, controller: *runtime.Instance) js.Error!js.Value {
+    fn pull(ctx: ?*anyopaque, realm: js.Realm, controller: *runtime.Instance) js.Error!js.Promised {
         const self: *PipeStream = @ptrCast(@alignCast(ctx.?));
         self.controller = controller;
         self.busy += 1;
@@ -1461,7 +1461,7 @@ const PipeStream = struct {
         self.busy -= 1;
         if (acted or self.detached) {
             self.freeIfDone();
-            return realm.undefinedValue();
+            return .resolved;
         }
         // Nothing yet: the pull waits for the network.
         var d = try js.Deferred.init(realm);
@@ -1475,7 +1475,7 @@ const PipeStream = struct {
         // (Deferred.handOver).
         d.handOver();
         self.pending_pull = d;
-        return promise;
+        return .{ .promise = promise };
     }
 
     /// Act on what the pipe has: enqueue its bytes, close at its end, error

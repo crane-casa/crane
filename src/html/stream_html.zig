@@ -540,7 +540,7 @@ const StreamParser = struct {
     }
 
     /// Step 12, writeAlgorithm given `chunk`.
-    fn write(self: *StreamParser, realm: js.Realm, chunk: js.Value) js.Error!js.Value {
+    fn write(self: *StreamParser, realm: js.Realm, chunk: js.Value) js.Error!js.Promised {
         // 1. "Let chunkString be the result of converting chunk to a
         // DOMString. If this throws an exception e, catch it, abort parser,
         // and return a promise rejected with e in realm."
@@ -554,15 +554,15 @@ const StreamParser = struct {
             defer exception.release();
             if (converted.string) |s| self.allocator.free(s);
             self.abortFragmentParser();
-            return realm.promiseRejectedWith(.{ .value = exception.borrow(), .realm = self.realm });
+            return .{ .promise = try realm.promiseRejectedWith(.{ .value = exception.borrow(), .realm = self.realm }) };
         }
-        const chunk_string = converted.string orelse return realm.undefinedValue();
+        const chunk_string = converted.string orelse return .resolved;
         defer self.allocator.free(chunk_string);
         // 2. A reference child moved or removed before the parser runs.
         if (self.invalid_reference_steps and self.referenceChildMoved()) self.invalidReferenceChildSteps();
         // 3. "If writeError is non-null, then return a promise rejected
         // with writeError in realm."
-        if (self.write_error) |err| return realm.promiseRejectedWith(err);
+        if (self.write_error) |err| return .{ .promise = try realm.promiseRejectedWith(err) };
         // 4. "Append chunkString to the end of parser's input stream, and
         // run a fragment parser given parser."
         if (!self.aborted) if (self.parser) |parser| {
@@ -570,14 +570,13 @@ const StreamParser = struct {
             self.run();
         };
         // 5. writeError again: the run may have set it.
-        if (self.write_error) |err| return realm.promiseRejectedWith(err);
-        // 6. "Return a promise resolved with undefined in realm": what
-        // undefined stands for (Sink.VTable.write).
-        return realm.undefinedValue();
+        if (self.write_error) |err| return .{ .promise = try realm.promiseRejectedWith(err) };
+        // 6. "Return a promise resolved with undefined in realm."
+        return .resolved;
     }
 
     /// Step 13, closeAlgorithm.
-    fn close(self: *StreamParser, realm: js.Realm) js.Error!js.Value {
+    fn close(self: *StreamParser, realm: js.Realm) js.Error!js.Promised {
         self.retain();
         defer self.release();
         // 1-2. "Let closePromise be a new promise created in realm. Set
@@ -602,7 +601,7 @@ const StreamParser = struct {
             self.run();
         }
         // 4. "Return closePromise."
-        return promise;
+        return .{ .promise = promise };
     }
 
     /// The parser stopped parsing ("the end", fragment case step 6.1):
@@ -720,13 +719,13 @@ const sink_vtable = sw.Sink.VTable{
         }
     }.f,
     .write = struct {
-        fn f(ctx: ?*anyopaque, realm: js.Realm, _: *runtime.Instance, chunk: js.Value) js.Error!js.Value {
+        fn f(ctx: ?*anyopaque, realm: js.Realm, _: *runtime.Instance, chunk: js.Value) js.Error!js.Promised {
             const self: *StreamParser = @ptrCast(@alignCast(ctx.?));
             return self.write(realm, chunk);
         }
     }.f,
     .close = struct {
-        fn f(ctx: ?*anyopaque, realm: js.Realm, _: *runtime.Instance) js.Error!js.Value {
+        fn f(ctx: ?*anyopaque, realm: js.Realm, _: *runtime.Instance) js.Error!js.Promised {
             const self: *StreamParser = @ptrCast(@alignCast(ctx.?));
             return self.close(realm);
         }

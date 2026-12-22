@@ -271,14 +271,14 @@ const ZigSource = struct {
         return .{ .normal = try realm.undefinedValue() };
     }
 
-    fn pull(ctx: ?*anyopaque, realm: js.Realm, controller: *runtime.Instance) js.Error!js.Value {
+    fn pull(ctx: ?*anyopaque, realm: js.Realm, controller: *runtime.Instance) js.Error!js.Promised {
         const self: *ZigSource = @ptrCast(@alignCast(ctx.?));
         if (self.source.pull) |f| f(controller, self.source.context) catch |err| {
             const e = try realm.typeError(@errorName(err));
             defer js.dispose(e);
-            return realm.promiseRejectedWith(e);
+            return .{ .promise = try realm.promiseRejectedWith(e) };
         };
-        return realm.undefinedValue();
+        return .resolved;
     }
 
     fn cancel(ctx: ?*anyopaque, realm: js.Realm, _: *runtime.Instance, reason: js.Value) js.Error!js.Value {

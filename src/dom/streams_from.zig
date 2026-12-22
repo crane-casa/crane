@@ -110,7 +110,7 @@ const FromSource = struct {
     };
 
     /// Step 4: pullAlgorithm.
-    fn pull(ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance) js.Error!Value {
+    fn pull(ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance) js.Error!js.Promised {
         // The pull's own reference: next() can clear the controller's.
         const self = @as(*FromSource, @ptrCast(@alignCast(ctx.?))).retain();
         defer self.release();
@@ -122,7 +122,7 @@ const FromSource = struct {
         const abrupt = engine.completionOf(self.ctx, NextStep.steps, &next) catch |err| return streamsError(err);
         // 2. If nextResult is an abrupt completion, return a promise rejected
         //    with nextResult.[[Value]].
-        if (abrupt) |thrown| return rejectedWith(realm, thrown);
+        if (abrupt) |thrown| return .{ .promise = try rejectedWith(realm, thrown) };
         // 3. Let nextPromise be a promise resolved with nextResult.[[Value]].
         const next_promise = try resolvedWith(realm, next.result.?);
         defer js.dispose(next_promise);
@@ -142,7 +142,7 @@ const FromSource = struct {
             step.deferred.resolveUndefined(realm);
             step.finish();
         };
-        return result;
+        return .{ .promise = result };
     }
 
     /// The iterator's `return` called with `reason`, as steps for

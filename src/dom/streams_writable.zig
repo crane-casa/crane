@@ -192,12 +192,10 @@ pub const Sink = struct {
         /// startAlgorithm. Its completion is returned as-is: a throw is the
         /// setup's abrupt completion. Both arms owned.
         start: *const fn (ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance) js.Error!js.Completion,
-        /// writeAlgorithm and closeAlgorithm: their owned result (`Realm.
-        /// reactToResult`) - a promise, or undefined for "a promise resolved
-        /// with undefined", which nothing but the controller's reaction would
-        /// ever see.
-        write: *const fn (ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance, chunk: Value) js.Error!Value,
-        close: *const fn (ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance) js.Error!Value,
+        /// writeAlgorithm and closeAlgorithm: the promise each returns
+        /// (`Realm.reactToPromised`).
+        write: *const fn (ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance, chunk: Value) js.Error!js.Promised,
+        close: *const fn (ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance) js.Error!js.Promised,
         /// abortAlgorithm: an owned promise.
         abort: *const fn (ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance, reason: Value) js.Error!Value,
         /// Release what `ctx` owns. Runs once, at ClearAlgorithms or teardown.
@@ -452,10 +450,10 @@ pub const UnderlyingSink = struct {
         return realm.invokeAny(callbacks.call.UnderlyingSinkStartCallback, start_fn, self.this, .{ .controller = controller });
     }
 
-    fn writeErased(ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance, chunk: Value) js.Error!Value {
+    fn writeErased(ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance, chunk: Value) js.Error!js.Promised {
         const self: *UnderlyingSink = @ptrCast(@alignCast(ctx.?));
         // Step 3: an algorithm that returns a promise resolved with undefined.
-        const write_fn = self.get(realm, .write) orelse return realm.undefinedValue();
+        const write_fn = self.get(realm, .write) orelse return .resolved;
         defer js.dispose(write_fn);
         const this = self.get(realm, .this);
         defer if (this) |t| js.dispose(t);
@@ -463,21 +461,21 @@ pub const UnderlyingSink = struct {
         const cb = realm.callbackOf(write_fn);
         const promise = callbacks.call.UnderlyingSinkWriteCallback.invoke(realm.ctx, &cb, Realm.thisOf(this), .{ .chunk = chunk.value, .controller = controller }) catch |err|
             return js.fromEngineError(err);
-        return realm.adoptOwned(promise);
+        return .{ .promise = realm.adoptOwned(promise) };
     }
 
-    fn closeErased(ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance) js.Error!Value {
+    fn closeErased(ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance) js.Error!js.Promised {
         _ = controller;
         const self: *UnderlyingSink = @ptrCast(@alignCast(ctx.?));
         // Steps 4 and 8: invoke close with « ».
-        const close_fn = self.get(realm, .close) orelse return realm.undefinedValue();
+        const close_fn = self.get(realm, .close) orelse return .resolved;
         defer js.dispose(close_fn);
         const this = self.get(realm, .this);
         defer if (this) |t| js.dispose(t);
         const cb = realm.callbackOf(close_fn);
         const promise = callbacks.call.UnderlyingSinkCloseCallback.invoke(realm.ctx, &cb, Realm.thisOf(this), .{}) catch |err|
             return js.fromEngineError(err);
-        return realm.adoptOwned(promise);
+        return .{ .promise = realm.adoptOwned(promise) };
     }
 
     fn abortErased(ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance, reason: Value) js.Error!Value {
@@ -1430,15 +1428,15 @@ fn processClose(realm: Realm, controller_instance: *runtime.Instance) void {
     _ = dequeueValue(controller);
     // Step 4: Assert: controller.[[queue]] is empty.
     // Step 5: Let sinkClosePromise be the result of performing the close algorithm.
-    const sink_close_result = blk: {
-        const sink = controller.sink orelse break :blk realm.undefinedValue();
+    const sink_close_promise = blk: {
+        const sink = controller.sink orelse break :blk js.Promised.resolved;
         break :blk sink.vtable.close(sink.ctx, realm, controller_instance);
     } catch return;
-    defer js.dispose(sink_close_result);
+    defer sink_close_promise.deinit();
     // Step 6: Perform ! WritableStreamDefaultControllerClearAlgorithms(controller).
     clearAlgorithms(controller);
     // Steps 7-8, holding the stream until the sink's close settles.
-    realm.reactToResult(sink_close_result, stream_instance, null, onSinkCloseFulfilled, onSinkCloseRejected) catch {};
+    realm.reactToPromised(sink_close_promise, stream_instance, null, onSinkCloseFulfilled, onSinkCloseRejected) catch {};
 }
 
 fn onSinkCloseFulfilled(stream_instance: *runtime.Instance, _: Value) void {
@@ -1461,13 +1459,13 @@ fn processWrite(realm: Realm, controller_instance: *runtime.Instance, chunk: Val
     markFirstWriteRequestInFlight(stream);
     // Step 3: Let sinkWritePromise be the result of performing the write
     // algorithm, passing in chunk.
-    const sink_write_result = blk: {
-        const sink = controller.sink orelse break :blk realm.undefinedValue();
+    const sink_write_promise = blk: {
+        const sink = controller.sink orelse break :blk js.Promised.resolved;
         break :blk sink.vtable.write(sink.ctx, realm, controller_instance, chunk);
     } catch return;
-    defer js.dispose(sink_write_result);
+    defer sink_write_promise.deinit();
     // Steps 4-5, holding the controller until the sink's write settles.
-    realm.reactToResult(sink_write_result, controller_instance, null, onSinkWriteFulfilled, onSinkWriteRejected) catch {};
+    realm.reactToPromised(sink_write_promise, controller_instance, null, onSinkWriteFulfilled, onSinkWriteRejected) catch {};
 }
 
 fn onSinkWriteFulfilled(controller_instance: *runtime.Instance, _: Value) void {
@@ -1617,13 +1615,13 @@ const noop_vtable = Sink.VTable{
         }
     }.f,
     .write = struct {
-        fn f(_: ?*anyopaque, realm: Realm, _: *runtime.Instance, _: Value) js.Error!Value {
-            return realm.undefinedValue();
+        fn f(_: ?*anyopaque, _: Realm, _: *runtime.Instance, _: Value) js.Error!js.Promised {
+            return .resolved;
         }
     }.f,
     .close = struct {
-        fn f(_: ?*anyopaque, realm: Realm, _: *runtime.Instance) js.Error!Value {
-            return realm.undefinedValue();
+        fn f(_: ?*anyopaque, _: Realm, _: *runtime.Instance) js.Error!js.Promised {
+            return .resolved;
         }
     }.f,
     .abort = struct {
