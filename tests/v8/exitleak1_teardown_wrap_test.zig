@@ -27,6 +27,7 @@ const protocol = @import("engine");
 const v8 = @import("v8");
 const interfaces = @import("interfaces");
 const inline_task_loop = @import("inline_task_loop.zig");
+const freed_slot = @import("freed_slot.zig");
 
 const WindowHost = struct {
     fn createGlobalObject(r: runtime.Context, global_this: runtime.JSValue, host: ?*anyopaque) ?*runtime.Instance {
@@ -171,17 +172,21 @@ const Spawner = struct {
         // entry the sweep has already handled (a hooked object freed before
         // this teardown); for `trace`, one at an address the cache never
         // held, whose wrap would be a new entry in the map being iterated.
-        // The slab hands freed slots out again; objects made on the way to
-        // the one wanted are let go after.
-        var fillers: [32]*runtime.Instance = undefined;
-        var filled: usize = 0;
-        defer for (fillers[0..filled]) |f| runtime.Instance.deinit(f);
+        // The slab hands freed slots out again: for `ask` the first one's is
+        // made the next it issues, whatever is free before it; for `trace`
+        // the objects at freed addresses are let go after, and there are no
+        // more of them than addresses.
+        var next: ?freed_slot.Next = null;
+        defer if (next) |*taken| taken.release();
+        if (self.how == .ask) next = freed_slot.next(runtime.BrowserScope.ofInstance(owner), @ptrFromInt(self.freed[0])) catch return;
+        var passed: [@typeInfo(@FieldType(Spawner, "freed")).array.len]*runtime.Instance = undefined;
+        var passed_count: usize = 0;
+        defer for (passed[0..passed_count]) |f| runtime.Instance.deinit(f);
         const made = while (true) {
             const candidate = interfaces.TextEncoder.init(std.heap.c_allocator, self.realm) catch return;
-            const reused = self.wasFreed(candidate);
-            if (reused == (self.how == .ask) or filled == fillers.len) break candidate;
-            fillers[filled] = candidate;
-            filled += 1;
+            if (self.how == .ask or passed_count == passed.len or !self.wasFreed(candidate)) break candidate;
+            passed[passed_count] = candidate;
+            passed_count += 1;
         };
         made.vtable = &self.counting_vtable;
         self.made = made;
@@ -282,18 +287,17 @@ test "a worker global scope's wrapped Performance freed before the scope's own t
     try testing.expect(protocol.hasWrapper(performance));
     const cache: *v8.wrapper_cache_mod.WrapperCache = @ptrCast(@alignCast(page.realm.getV8WrapperCacheStorage().?));
     try testing.expect(cache.remove(performance));
-    const scope_heap = try runtime.BrowserScope.ofInstance(performance).heapEngine();
+    const browser_scope = runtime.BrowserScope.ofInstance(performance);
     runtime.Instance.deinit(performance);
-    // The slots the bucket had claimed go back: the next it issues is its
-    // lowest free one, the Performance's.
-    scope_heap.returnClaims();
+    // The case: the slab hands the freed slot out again.
+    var next = try freed_slot.next(browser_scope, performance);
+    defer next.release();
 
     Reissued.freed = 0;
     Reissued.vtable = interfaces.TextEncoder.vtable;
     Reissued.vtable.deinit = &Reissued.countingDeinit;
     const reissued = try interfaces.TextEncoder.init(std.heap.c_allocator, page.realm);
     reissued.vtable = &Reissued.vtable;
-    // The case: the slab hands the freed slot out again.
     try testing.expectEqual(@intFromPtr(performance), @intFromPtr(reissued));
 
     runtime.Instance.deinit(scope);

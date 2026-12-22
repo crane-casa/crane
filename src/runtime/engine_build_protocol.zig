@@ -25,6 +25,7 @@
 //!   pub fn link(b: *std.Build, module: *std.Build.Module, resolved: *const Resolved, request: LinkRequest) void
 //!   pub fn cxxLibrary(b: *std.Build, resolved: *const Resolved) ?CxxLibrary
 //!   pub fn addStartupData(b: *std.Build, options: Options, request: StartupRequest) ?*std.Build.Step
+//!   pub fn addSanitizerTestPrograms(b: *std.Build, resolved: *const Resolved, builds: []const SanitizedBuild, programs: *std.Build.Step.Options) void
 //!   pub const facts: Facts = .{ ... };
 //!
 //! An adapter that is not the build's engine is never asked to declare its
@@ -91,6 +92,31 @@ pub const LinkRequest = struct {
     /// artifact's root module apart for that artifact, and a cold `zig build
     /// test` compiled V8's wrapper 26 times from byte-identical command lines).
     one_of_many: bool = false,
+    /// Whether the engine's OWN header code - what its public headers define
+    /// inline and the adapter's C++ compiles - carries the C sanitizer's
+    /// checks, as the rest of that C++ does. True, every check everywhere,
+    /// unless a build says otherwise. False in the builds of Crane as it ships,
+    /// the embeddable library's among them, and in no other: the user's rulings
+    /// of 2026-12-21 and 2026-12-22 (GitHub #748), which
+    /// the build's mode table states (tests/wpt_runner/build_mode.zig
+    /// `RunnerModes.engine_headers_checked`). It is never about the adapter's
+    /// own C++, which keeps its checks in every build: leaving those out, or
+    /// any other library's, is another decision for the user.
+    engine_headers_checked: bool = true,
+};
+
+/// A build whose C sanitizer the adapter's own tests check
+/// (`Engine.addSanitizerTestPrograms`), in the build's own words.
+pub const SanitizedBuild = struct {
+    /// The name the tests know its program by.
+    name: []const u8,
+    target: std.Build.ResolvedTarget,
+    /// Its root's mode and C sanitizer, which the adapter's C++ is compiled
+    /// with.
+    optimize: std.builtin.OptimizeMode,
+    sanitize_c: ?std.zig.SanitizeC,
+    /// What it asks of the engine when it links it.
+    request: LinkRequest,
 };
 
 /// The C++ standard library a product that links the engine holds: the
@@ -181,6 +207,11 @@ pub const Facts = struct {
     /// (tools/configure_absence_check.zig, GitHub #79); null when it reads
     /// nothing there.
     configure_reads: ?ConfigureReads = null,
+    /// The import name under which the adapter's own tests (`Tests.imports`)
+    /// reach the programs that show what the C sanitizer checks in each build
+    /// (`addSanitizerTestPrograms`): an options module with one path per
+    /// build. Null when the adapter compiles no C++ of the engine's.
+    sanitizer_test_import: ?[]const u8 = null,
 };
 
 /// The files an adapter's `resolve` reads at configure time (a prebuilt
@@ -414,6 +445,7 @@ fn checkAdapter(comptime name: []const u8, comptime A: type) void {
     conforms(who, A, "link", fn (*std.Build, *std.Build.Module, *const A.Resolved, LinkRequest) void);
     conforms(who, A, "cxxLibrary", fn (*std.Build, *const A.Resolved) ?CxxLibrary);
     conforms(who, A, "addStartupData", fn (*std.Build, A.Options, StartupRequest) ?*std.Build.Step);
+    conforms(who, A, "addSanitizerTestPrograms", fn (*std.Build, *const A.Resolved, []const SanitizedBuild, *std.Build.Step.Options) void);
     if (!@hasDecl(A, "facts") or @TypeOf(A.facts) != Facts) @compileError(who ++ " lacks `pub const facts: engine_build.Facts`");
 }
 
@@ -493,14 +525,16 @@ pub const Engine = struct {
     state: *const anyopaque,
     vtable: *const VTable,
     /// The modules this build linked the engine into (`link`, with a request
-    /// that links): what `isLinkedInto` answers from.
-    linked: *std.AutoHashMapUnmanaged(*std.Build.Module, void),
+    /// that links), each with its request: what `isLinkedInto` and
+    /// `linkRequest` answer from.
+    linked: *std.AutoHashMapUnmanaged(*std.Build.Module, LinkRequest),
 
     const VTable = struct {
         apply: *const fn (state: *const anyopaque, adapter_options: *std.Build.Step.Options) void,
         link: *const fn (state: *const anyopaque, b: *std.Build, module: *std.Build.Module, request: LinkRequest) void,
         cxxLibrary: *const fn (state: *const anyopaque, b: *std.Build) ?CxxLibrary,
         addStartupData: *const fn (state: *const anyopaque, b: *std.Build, request: StartupRequest) ?*std.Build.Step,
+        addSanitizerTestPrograms: *const fn (state: *const anyopaque, b: *std.Build, builds: []const SanitizedBuild, programs: *std.Build.Step.Options) void,
     };
 
     /// The adapter's own options module: its compile-time values, which only
@@ -529,7 +563,7 @@ pub const Engine = struct {
     pub fn link(engine: *const Engine, b: *std.Build, module: *std.Build.Module, request: LinkRequest) void {
         if (engine.unavailable != null) return engine.failModule(b, module);
         engine.vtable.link(engine.state, b, module, request);
-        if (request.link) engine.linked.put(b.allocator, module, {}) catch @panic("OOM");
+        if (request.link) engine.linked.put(b.allocator, module, request) catch @panic("OOM");
     }
 
     /// The C++ standard library the product holds (`CxxLibrary`): what any
@@ -584,6 +618,31 @@ pub const Engine = struct {
     /// The root build's `check-suite-facts` holds the result.
     pub fn isLinkedInto(engine: *const Engine, module: *std.Build.Module) bool {
         return engine.linked.contains(module);
+    }
+
+    /// What `module` asked when this build linked the engine into it, from
+    /// the same record; null when it did not. The configure-time check of the
+    /// products reads it (the root build.zig's checkLinkedC).
+    pub fn linkRequest(engine: *const Engine, module: *std.Build.Module) ?LinkRequest {
+        return engine.linked.get(module);
+    }
+
+    /// The module through which the adapter's own tests reach one small
+    /// program for each of `builds` (`Facts.sanitizer_test_import`), its path
+    /// under the build's name: compiled as that build compiles the adapter's
+    /// own C++ - the same function writes both command lines - with one
+    /// deliberate undefined behaviour in the adapter's code and one in the
+    /// engine's header code, so a test sees which of them each build stops at.
+    /// Null when the adapter has none.
+    pub fn addSanitizerTestPrograms(engine: *const Engine, b: *std.Build, builds: []const SanitizedBuild) ?*std.Build.Module {
+        if (engine.facts.sanitizer_test_import == null) return null;
+        const programs = b.addOptions();
+        // With no engine to build, whatever imports the module fails with the
+        // adapter's reason (`link`) before it runs a program.
+        if (engine.unavailable == null) {
+            engine.vtable.addSanitizerTestPrograms(engine.state, b, builds, programs);
+        } else for (builds) |sanitized| programs.addOption([]const u8, sanitized.name, "");
+        return programs.createModule();
     }
 
     /// Make every compile that takes `module` fail with the reason this
@@ -654,7 +713,16 @@ fn vtableOf(comptime A: type) *const Engine.VTable {
             const typed: *const State = @ptrCast(@alignCast(state));
             return A.addStartupData(b, typed.options, request);
         }
-        const table: Engine.VTable = .{ .apply = apply, .link = link, .cxxLibrary = cxxLibrary, .addStartupData = addStartupData };
+        fn addSanitizerTestPrograms(state: *const anyopaque, b: *std.Build, builds: []const SanitizedBuild, programs: *std.Build.Step.Options) void {
+            const typed: *const State = @ptrCast(@alignCast(state));
+            switch (typed.resolution) {
+                .ready => |*resolved| A.addSanitizerTestPrograms(b, resolved, builds, programs),
+                // `Engine.addSanitizerTestPrograms` asks only an engine that
+                // can be built.
+                .unavailable => unreachable,
+            }
+        }
+        const table: Engine.VTable = .{ .apply = apply, .link = link, .cxxLibrary = cxxLibrary, .addStartupData = addStartupData, .addSanitizerTestPrograms = addSanitizerTestPrograms };
     };
     return &functions.table;
 }
@@ -721,7 +789,7 @@ pub fn choose(b: *std.Build, target: std.Build.ResolvedTarget) Engine {
                 .ready => null,
                 .unavailable => |reason| reason,
             };
-            const linked = b.allocator.create(std.AutoHashMapUnmanaged(*std.Build.Module, void)) catch @panic("OOM");
+            const linked = b.allocator.create(std.AutoHashMapUnmanaged(*std.Build.Module, LinkRequest)) catch @panic("OOM");
             linked.* = .empty;
             return .{
                 .name = tag,

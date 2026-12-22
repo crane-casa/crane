@@ -217,18 +217,25 @@ test "a document query whose subject the index cannot key reads the list of an a
     // The first ask of `a` at this version walks and makes no list.
     try firstAsk(&f, ".a span");
     try testing.expectEqual(@as(usize, 0), stats(&f).lists);
-    // The second makes the list of the six elements with class `a`.
+    // The second makes the list of the six elements with class `a`, and of
+    // the nine spans the first walked the document for (round 5).
     try expectAgree(f.document, ".a span");
-    try testing.expectEqual(dom.query_index.Stats{ .lists = 1, .nodes = 6 }, stats(&f));
-    // An attribute name keys an ancestor compound the same way.
+    try testing.expectEqual(2, stats(&f).lists);
+    try testing.expectEqual(6 + 9, stats(&f).nodes);
+    // With the nine spans to read, a query pays for no other list.
     try firstAsk(&f, "[data-k] span");
     try expectAgree(f.document, "[data-k] span");
-    try testing.expectEqual(dom.query_index.Stats{ .lists = 2, .nodes = 6 + 2 }, stats(&f));
+    try testing.expectEqual(2, stats(&f).lists);
+    // An attribute name keys an ancestor compound as a class does.
+    try firstAsk(&f, "[data-k] *");
+    try expectAgree(f.document, "[data-k] *");
+    try testing.expectEqual(3, stats(&f).lists);
+    try testing.expectEqual(6 + 9 + 2, stats(&f).nodes);
     // A sibling combinator between the class and the subject asks for no
     // list: the matches are not in its elements' subtrees.
     try firstAsk(&f, ".b + p span");
     try expectAgree(f.document, ".b + p span");
-    try testing.expectEqual(@as(usize, 2), stats(&f).lists);
+    try testing.expectEqual(@as(usize, 3), stats(&f).lists);
 }
 
 test "an ancestor compound's roots answer as the general walk in every scope, nested roots walked once" {
