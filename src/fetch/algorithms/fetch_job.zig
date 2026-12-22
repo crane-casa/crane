@@ -1091,9 +1091,14 @@ pub const FetchJob = struct {
         if (next.location) |location| self.allocator.free(location);
     }
 
-    /// Main fetch, at the current depth, as far as it can go.
+    /// Main fetch, at the current depth, as far as it can go - unless the
+    /// host refuses the URL it has come to (Observer.refuses_request).
     fn mainFetch(self: *FetchJob) FetchError!Step {
         const allocator = self.allocator;
+        if (self.observer()) |o| if (o.refuses_request) |refuses| if (refuses(o.context, self.request)) {
+            const refused = internal_response.networkErrorWith(allocator, .blocked_by_client) catch return FetchError.OutOfMemory;
+            return self.mainFetchFetched(refused);
+        };
         const begun = main_fetch.mainFetchStart(allocator, self.params, self.depth > 0) catch {
             return FetchError.OutOfMemory;
         };

@@ -4,6 +4,7 @@
 //! Design reference: Blink CSSMathExpressionNode's typed comparison and
 //! arithmetic simplification (independent implementation, not copied).
 const std = @import("std");
+const sorting = @import("sorting");
 const invariant = @import("invariant");
 const tokens = @import("tokenizer.zig");
 const Allocator = std.mem.Allocator;
@@ -1837,7 +1838,7 @@ fn serializeTree(root: *const Node, parentheses: bool, out: *std.ArrayList(u8), 
         // §10.13: stable sort, without mutating a shared expression.
         const sorted = try allocator.dupe(*Node, root.children);
         defer allocator.free(sorted);
-        std.mem.sort(*Node, sorted, {}, order);
+        sorting.stable(*Node, sorted, {}, order);
         for (sorted, 0..) |child, i| {
             if (i > 0) {
                 if (root.tag == .sum and child.tag == .negate) {

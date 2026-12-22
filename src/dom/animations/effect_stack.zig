@@ -25,6 +25,7 @@
 //!
 //! Spec: https://drafts.csswg.org/web-animations-1/#combining-effects
 const std = @import("std");
+const sorting = @import("sorting");
 const invariant = @import("invariant");
 const runtime = @import("runtime");
 const css = @import("css");
@@ -117,7 +118,7 @@ pub const TargetIndex = struct {
         var it = self.map.iterator();
         while (it.next()) |entry| {
             if (entry.value_ptr.items.len != 0) {
-                std.mem.sort(model.Link, entry.value_ptr.items, context, lessThan);
+                sorting.stable(model.Link, entry.value_ptr.items, context, lessThan);
                 try self.addresses.append(allocator, entry.key_ptr.address);
                 continue;
             }

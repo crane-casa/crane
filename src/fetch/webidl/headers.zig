@@ -11,6 +11,7 @@
 //! - Provides iteration over headers
 
 const std = @import("std");
+const sorting = @import("sorting");
 const Allocator = std.mem.Allocator;
 const header_list = @import("../internal/header_list.zig");
 const HeaderList = header_list.HeaderList;
@@ -311,7 +312,7 @@ pub const Headers = struct {
             const entries = try self.allocator.alloc(Header, self.headers.header_list.entries.items.len);
             @memcpy(entries, self.headers.header_list.entries.items);
 
-            std.mem.sort(Header, entries, {}, struct {
+            sorting.stable(Header, entries, {}, struct {
                 fn lessThan(_: void, a: Header, b: Header) bool {
                     return std.mem.lessThan(u8, std.ascii.lowerString(
                         @constCast(a.name[0..@min(a.name.len, 256)]),

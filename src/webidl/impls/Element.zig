@@ -315,7 +315,7 @@ pub fn installHooks() void {
     // The element's style state, which the style engine keeps in it.
     dom.style.hooks.install(.{ .element_style_slot = &styleSlotOf });
     // The parsers' "create an element" sets names through `dom.node_creation`.
-    dom.node_creation.installElement(.{ .set_names = &setNamesHook, .is_value = &isValueHook, .names = &namesHook });
+    dom.node_creation.installElement(.{ .set_names = &setNamesHook, .is_value = &isValueHook, .names = &namesHook, .run_copied_attribute_steps = &runCopiedAttributeSteps });
     dom.shadow_hosts.install(.{ .root_for_host = &shadowRootOf });
     // An event handler content attribute's raw uncompiled handler, compiled
     // when its value is first needed (HTML 8.1.8.1).
@@ -499,8 +499,7 @@ fn setCustomElementDefinition(instance: *runtime.Instance, definition: ?*dom.cus
 /// Its internal state is a block of its Browser's arena, kept in this level's
 /// own State field (`own._internal`, runtime.OwnState).
 pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, comptime StateType: type, args: anytype) !void {
-    _ = StateType;
-    _ = args;
+    if (comptime @hasField(@TypeOf(args), "copied")) return initCopied(StateType, instance, args.copied);
 
     // Everything the element allocates later, and every free, goes through
     // its Browser's allocator, runtime.allocatorOf, found from its address -
@@ -519,8 +518,49 @@ pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, compti
     // The block is the arena's, and `Registry.remove` returns it to the
     // arena. With `set` it was dropped from the map and held to process
     // exit - 904 bytes per discarded element, measured.
-    const internal = try Registry.create(instance);
+    const internal = Registry.createFor(StateType, instance);
     internal.* = InternalState.init();
+}
+
+/// Element's own construction steps for a copy made from its source (dom.node_copy; DOM "clone a
+/// single node" steps 2-3): the source's name record - what "create an element" given its three
+/// names finds - and its attribute list, shared (ElementData.shareFrom). The change steps of the
+/// copied attributes are the clone's to run once the element is whole (runCopiedAttributeSteps).
+fn initCopied(comptime StateType: type, instance: *runtime.Instance, birth: dom.node_copy.Birth) !void {
+    const source = birth.sourceData();
+    const scope = birth.destination.scope;
+    const internal = Registry.createFor(StateType, instance);
+    errdefer Registry.remove(instance);
+    internal.* = .{ .data = .{} };
+    errdefer internal.data.deinit(scope);
+    const name = source.name;
+    // A static record counts nothing; the Browser's own counts its elements.
+    internal.data.name = if (name.is_static) name else try dom.element_name.intern(scope, name.namespace_uri, name.prefix, name.local_name);
+    try internal.data.shareFrom(scope, source);
+}
+
+/// `dom.node_creation.runCopiedAttributeSteps`: DOM "clone a single node" step 3's "append", for an
+/// element born with its source's list: "handle attribute changes" for each attribute whose name
+/// has a step that can act on such an element, in order, as a copied one's (cloneAttributesHook).
+/// For any other name each of its steps does nothing: no node is observed or connected or in a
+/// tree scope, no document holds a form owner of it, and no other element's style reads it. The
+/// document's tree version does not move for it either: it is in no tree a cache has walked.
+fn runCopiedAttributeSteps(element: *runtime.Instance, copies: *dom.attribute_change_steps.Copies) void {
+    const internal = getInternal(element) orelse return;
+    const scope = runtime.BrowserScope.ofInstance(element);
+    const type_steps = if (dom.node_steps.ofInstance(element)) |steps| steps.attribute_changed != null else false;
+    const tables = AttributeTables.of(scope);
+    var index: usize = 0;
+    while (internal.data.storedAt(index)) |entry| : (index += 1) {
+        if (!type_steps and !dom.attribute_change_steps.actsOnCopy(copies, internal.data.name, tables, entry)) continue;
+        const record = tables.name(entry.name);
+        // Held: a step can change the list (handleSetAttributes).
+        ElementData.retainEntry(scope, entry);
+        defer ElementData.releaseEntry(scope, entry);
+        internal.bits().appending_clone = record.namespace_uri == null and std.mem.eql(u8, record.local_name, "style");
+        defer internal.bits().appending_clone = false;
+        handleAttributeChanges(element, internal, entry.name, record, null, tables.value(entry.value));
+    }
 }
 
 /// Get Element's internal state

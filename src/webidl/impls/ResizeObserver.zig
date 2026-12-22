@@ -123,7 +123,7 @@ pub fn installHooks() void {
     dom.unloading_cleanup.installDocumentOnly(&endObservationsIn);
     // A node torn down stops being observed (dom.intersection_targets: the
     // observers' one list of target-destroyed steps; GitHub #174).
-    dom.intersection_targets.install(.{ .target_destroyed = &targetDestroyed });
+    dom.intersection_targets.install(.{ .target_destroyed = &targetDestroyed, .observes = &observesTarget });
 }
 
 /// dom.intersection_targets: `node` is being torn down - from Node.deinit,
@@ -166,6 +166,15 @@ fn targetDestroyed(node: *runtime.Instance) void {
         if (forgot) holdWhileObserving(observer, internal);
         if (observing.slice().len == before) i += 1;
     }
+}
+
+/// dom.intersection_targets: whether some observer observes `node`.
+fn observesTarget(node: *runtime.Instance) bool {
+    const observing = browser_object_lists.existing(node, .resize_observers) orelse return false;
+    for (observing.slice()) |observer| for (getInternal(observer).observations.items()) |observation| {
+        if (observation.target.instance == node) return true;
+    };
+    return false;
 }
 
 /// An unloading document cleanup step: `realm`'s document is destroyed, and
@@ -249,6 +258,7 @@ pub fn call_observe(instance: *runtime.Instance, target: *runtime.Instance, opti
         if (replaced) holdWhileObserving(instance, internal);
         return err;
     };
+    dom.intersection_targets.noteObserved(target);
     // An observer that could not be kept observes nothing (lane traceerr1).
     keepWhileObserving(instance, internal) catch |err| {
         _ = internal.observations.orderedRemove(internal.observations.len - 1);

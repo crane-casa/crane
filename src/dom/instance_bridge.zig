@@ -52,17 +52,22 @@ pub const BridgeContext = struct {
 /// `.node_bases`, instances B1). The Instance -> NodeBase answer is the node's
 /// own (`getNodeBase`); what is left here is counted.
 ///
-/// The counts are atomic. They were made so when the V8 wrapper cache asked
-/// `getNodeBase` about every platform object, a worker's included (lane
-/// tsanfix1, `dead_slot_lookups` below). Since the wrapper redesign that is
-/// no longer so: every adapter call is gated on `vtable.counted` first
-/// (node_wrappers.zig `targetOf`, wrapper_cache.zig), and a worker reaches
-/// no node through the adapter (the deep review's appendix-wr1 F10). A
-/// caller on another thread that holds a stale instance still lands in
-/// `dead_slot_lookups`, so the atomics stay.
+/// `dead_slot_lookups` is written by any thread. It was made atomic when the V8
+/// wrapper cache asked `getNodeBase` about every platform object, a worker's
+/// included (lane tsanfix1). Since the wrapper redesign that is no longer so:
+/// every adapter call is gated on `vtable.counted` first (node_wrappers.zig
+/// `targetOf`, wrapper_cache.zig), and a worker reaches no node through the
+/// adapter (the deep review's appendix-wr1 F10). A caller on another thread
+/// that holds a stale instance still lands there, so it stays atomic. `live`
+/// has one writer (`nodesMade`).
 pub const Bridge = struct {
     /// How many nodes are registered: made and not yet torn down
-    /// (`entryCount`).
+    /// (`entryCount`). One thread writes it, its Browser's window agent's,
+    /// which makes and tears down every node: a load and a store, and no
+    /// locked read-modify-write. A Debug build checks the thread at every
+    /// write: `nodesMade`, `nodesGone` and `treesGone`, the only writers,
+    /// count the nodes' bytes in the same call, and ExternalMemory
+    /// (`checkThread`) panics on any other thread than its agent's.
     live: std.atomic.Value(usize) = .init(0),
     /// How many `getNodeBase` calls asked about a slot that was freed: a
     /// caller that still holds a pointer to an instance gone from the slab.
@@ -81,6 +86,26 @@ pub const Bridge = struct {
 
     pub fn deinit(self: *Bridge) void {
         self.* = undefined;
+    }
+
+    /// `n` nodes that hold `bytes` were registered (`storageBytes`). A locked add for each node
+    /// made and each torn down was 10% of the cycles of cloning a tree and dropping the copy
+    /// (GitHub #775). Another thread may read the count (`entryCount`).
+    inline fn nodesMade(self: *Bridge, scope: *runtime.BrowserScope, n: usize, bytes: usize) void {
+        scope.dom_memory.add(bytes);
+        self.live.store(self.live.load(.monotonic) + n, .monotonic);
+    }
+
+    /// `n` registered nodes that hold `bytes` were torn down.
+    inline fn nodesGone(self: *Bridge, scope: *runtime.BrowserScope, n: usize, bytes: usize) void {
+        scope.dom_memory.sub(bytes);
+        self.live.store(self.live.load(.monotonic) - n, .monotonic);
+    }
+
+    /// `nodesGone` for nodes that were whole trees, decided dead and freed at once.
+    inline fn treesGone(self: *Bridge, scope: *runtime.BrowserScope, n: usize, bytes: usize) void {
+        scope.dom_memory.freeDead(bytes);
+        self.live.store(self.live.load(.monotonic) - n, .monotonic);
     }
 };
 
@@ -179,15 +204,35 @@ pub fn register(instance: *anyopaque, node_base: *NodeBase) !void {
     // A node holder's walk asks it for what it holds (dom.wrapper_tracing).
     node_base.traces_held.by_type = node.vtable.trace_held_nodes != null;
     if (!fresh) return;
-    _ = bridge.live.fetchAdd(1, .monotonic);
+    // The Browser's DOM grew by the node's storage, once per node: its window
+    // agent's engine is told (runtime.gc.ExternalMemory).
+    bridge.nodesMade(scope, 1, storageBytes(node));
     // CDP's DOM agents (dom.inspector_probes; one load while none is
     // enabled): Blink's Node constructor calls probe::NodeCreated, which an
     // agent capturing node stack traces answers with the running script's
     // stack (DOM.setNodeStackTracesEnabled).
     if (inspector_probes.active()) inspector_probes.nodeCreated(node);
-    // The Browser's DOM grew by the node's storage, once per node: its window
-    // agent's engine is told (runtime.gc.ExternalMemory).
-    scope.dom_memory.add(storageBytes(@ptrCast(@alignCast(instance))));
+}
+
+/// `register` for the copy a clone makes from its source (dom.node_copy), but for its counts,
+/// which its clone gives for several copies at once (`registerCopies`): `bytes` is what
+/// `storageBytes` answers for the copy's type. No DOM agent is told: a clone makes no copy so
+/// while one listens.
+pub inline fn registerCopy(bridge: *Bridge, scope: *runtime.BrowserScope, instance: *runtime.Instance, node_base: *NodeBase, comptime bytes: usize) void {
+    if (@import("builtin").mode == .debug) {
+        const invariant = @import("invariant");
+        invariant.assert(scopeOf(instance) == scope and bridgeOf(instance) == bridge, @src());
+        invariant.assert(storageBytes(instance) == bytes and !inspector_probes.active(), @src());
+    }
+    node_base.setOwnerInstance(instance);
+    node_base.traces_held.by_type = instance.vtable.trace_held_nodes != null;
+}
+
+/// The counts of `registerCopy`: `copies` nodes that hold `bytes`. A clone gives them before it
+/// returns, whole or failed (dom.node_copy Destination.settle), so `entryCount` is exact wherever
+/// one is not running - at the agent's end too.
+pub fn registerCopies(bridge: *Bridge, scope: *runtime.BrowserScope, copies: usize, bytes: usize) void {
+    bridge.nodesMade(scope, copies, bytes);
 }
 
 /// The native storage a registered node holds for as long as it lives, as
@@ -204,8 +249,12 @@ pub fn register(instance: *anyopaque, node_base: *NodeBase) !void {
 /// What hangs off them (attribute values, text data, lists) is not counted.
 /// Exact sizes, read from the allocators and the node's type.
 pub fn storageBytes(instance: *const runtime.Instance) usize {
-    return runtime.SlabAllocator.slot_bytes +
-        runtime.ArenaAllocator.heldBytes(instance.vtable.state_size, instance.vtable.state_align);
+    return bytesOfState(instance.vtable.state_size, instance.vtable.state_align);
+}
+
+/// `storageBytes` of a node whose State has this size and alignment.
+pub fn bytesOfState(state_size: usize, state_align: usize) usize {
+    return runtime.SlabAllocator.slot_bytes + runtime.ArenaAllocator.heldBytes(state_size, state_align);
 }
 
 /// Unregister a node being torn down: what `register` counted goes back, and
@@ -221,16 +270,22 @@ pub fn unregister(instance: *anyopaque) void {
     // Not strictly required - the field dies with the node - but clearing it
     // keeps a freed instance from being observable through a resurrected node.
     node_base.setOwnerInstance(null);
-    _ = bridge.live.fetchSub(1, .monotonic);
-    scope.dom_memory.sub(storageBytes(@ptrCast(@alignCast(instance))));
+    bridge.nodesGone(scope, 1, storageBytes(@ptrCast(@alignCast(instance))));
 }
 
 /// `n` nodes of `scope`'s Browser, `bytes` of storage among them
 /// (`storageBytes`), were freed the plain way (dom.plain_teardown):
 /// `unregister`'s counts for all of them at once.
 pub fn nodesFreed(scope: *runtime.BrowserScope, n: usize, bytes: usize) void {
-    if (scope.existingTable(.node_bases, Bridge)) |bridge| _ = bridge.live.fetchSub(n, .monotonic);
-    scope.dom_memory.sub(bytes);
+    // Every node's registration made the bridge.
+    scope.existingTable(.node_bases, Bridge).?.nodesGone(scope, n, bytes);
+}
+
+/// `nodesFreed` for nodes that were whole trees no queue ever had
+/// (dom.plain_teardown Slice.freeLone): their bytes are decided dead and freed
+/// here at once (ExternalMemory.freeDead).
+pub fn loneNodesFreed(scope: *runtime.BrowserScope, n: usize, bytes: usize) void {
+    scope.existingTable(.node_bases, Bridge).?.treesGone(scope, n, bytes);
 }
 
 /// Get the NodeBase for a runtime.Instance

@@ -29,6 +29,7 @@
 //! Spec: https://github.com/whatwg/html/pull/10613
 
 const std = @import("std");
+const sorting = @import("sorting");
 const Allocator = std.mem.Allocator;
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
@@ -152,7 +153,7 @@ fn siblingReadingFlow(allocator: Allocator, container: *Instance, out: *std.Arra
     // §3.1: a flex or grid container lays its items out in order-modified
     // document order; source-order follows the document.
     if (reading_flow != .source_order) {
-        std.mem.sort(Item, out.items, {}, struct {
+        sorting.stable(Item, out.items, {}, struct {
             fn lessThan(_: void, a: Item, b: Item) bool {
                 if (a.order != b.order) return a.order < b.order;
                 return a.index < b.index;
@@ -167,7 +168,7 @@ fn siblingReadingFlow(allocator: Allocator, container: *Instance, out: *std.Arra
     // §4.1: "Sibling elements are ordered starting from the lowest numbered
     // ordinal group and going up. If the reading order of two items is
     // equivalent, the reading-flow property breaks the tie."
-    std.mem.sort(Item, out.items, {}, struct {
+    sorting.stable(Item, out.items, {}, struct {
         fn lessThan(_: void, a: Item, b: Item) bool {
             if (a.reading_order != b.reading_order) return a.reading_order < b.reading_order;
             return a.index < b.index;

@@ -1500,6 +1500,13 @@ fn hasOwnRealmWrapper(instance: *Instance) bool {
     return v8_engine.v8GetWrapperForInstance(cache, cache, instance) != null;
 }
 
+/// engine.instanceStorageChanged: the share the instance's record has of the
+/// agent's figure of what live wrappers keep, worked out again. A node's
+/// memory is its Browser's to tell (runtime.BrowserScope.dom_memory): nothing.
+pub fn instanceStorageChanged(instance: *Instance) void {
+    @import("wrapper_cache.zig").storageChanged(instance);
+}
+
 /// engine.keepPlatformObjectAliveChecked: a node's keep in its agent's keep
 /// table (node_wrappers.keepChecked); any other instance's on its realm's
 /// wrapper cache record, or in the table its wrapper takes it from
@@ -1617,6 +1624,8 @@ pub fn writeHeapSnapshot(agent: *Agent, path: [:0]const u8) bool {
 ///   asked the host about (the wrapper redesign's P5, node_wrappers.zig "The
 ///   walk") - and the walk oracle's findings (-Dv8-wrapper-trace-check; 0 in
 ///   every other build), cumulative; 0 with no isolate current;
+/// - `node_wrapper_walk_lookups`: the current isolate's look-ups so far in
+///   the set of trees a collection has walked (engine.traceVisitOnce);
 /// - `node_wrapper_table_bytes`: what the current isolate's V8 is told, as
 ///   external memory, of the pointer-table entries left by node wrappers
 ///   dropped since its last full collection began (v8_wrapper.cpp
@@ -1628,13 +1637,16 @@ pub fn writeHeapSnapshot(agent: *Agent, path: [:0]const u8) bool {
 ///   now as external memory, and how many times a full collection took a
 ///   record's share out while its wrapper lived (wrapper_cache.zig
 ///   `heldAgain`; expected 0); 0 with no isolate current;
-/// - `node_anchors_registered`: the current isolate's node anchors in its
-///   registry - those whose wrapper may still live - now;
-/// - `node_anchors_dropped_waiting`, `node_anchors_freed`,
-///   `node_anchor_frees_deferred`: anchors whose wrapper a scavenge dropped
-///   and that wait for their free now, those freed so far, and the frees
-///   cppgc refused because its heap was collecting (v8_wrapper.cpp
-///   freeDroppedAnchors);
+/// - `node_anchors_registered`: the current isolate's node anchors that name
+///   a node - those whose wrapper may still live - now;
+/// - `node_anchors_dropped_waiting`: anchors whose wrapper a scavenge
+///   dropped, a node's or any other platform object's, and that wait for
+///   the next wrap of their kind now (v8_wrapper.cpp SpareAnchors);
+/// - `node_anchors_made`, `node_anchors_reused`: the current isolate's
+///   anchors made on the C++ heap so far, of nodes and of other platform
+///   objects, and the wraps that took a dropped wrapper's instead;
+/// - `plain_node_wraps`: the current isolate's node wrappers made in one
+///   entry so far (plain_node_wrap.zig), of the ones made;
 /// - `node_anchor_weak_ns_max`, `node_anchor_weak_slots_max`: the anchors'
 ///   weak processing in one full collection at most - its walk over the
 ///   registry's slots, and the slots (v8_wrapper.cpp GCPhaseStats);
@@ -1696,6 +1708,7 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         .{ .name = "full_gc_pause_p95_us", .value = @intCast(full_gc_p95_us) },
         .{ .name = "minor_gc_count", .value = @intCast(ffi.v8_Debug_MinorGCCount(ffi.v8_Isolate_GetCurrent())) },
         .{ .name = "node_wrapper_walks", .value = @intCast(walk_counts.walks) },
+        .{ .name = "node_wrapper_walk_lookups", .value = @intCast(walk_counts.visit_lookups) },
         .{ .name = "node_wrapper_holder_traces", .value = @intCast(walk_counts.holder_traces) },
         .{ .name = "wrapper_trace_check_failures", .value = @intCast(walk_counts.check_failures) },
         .{ .name = "node_anchors_registered", .value = @intCast(anchors.registered) },
@@ -1716,8 +1729,9 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         // 0 in release builds, which do not count.
         .{ .name = "node_rewraps_after_collection", .value = @intCast(@import("isolate_templates.zig").nodeRewrapsAfterCollectionOfCurrent()) },
         .{ .name = "wrapper_cache_pool_bytes", .value = @intCast(@import("wrapper_cache.zig").livePoolBytes()) },
-        .{ .name = "node_anchors_freed", .value = @intCast(anchors.freed) },
-        .{ .name = "node_anchor_frees_deferred", .value = @intCast(anchors.frees_deferred) },
+        .{ .name = "node_anchors_made", .value = @intCast(anchors.made) },
+        .{ .name = "node_anchors_reused", .value = @intCast(anchors.reused) },
+        .{ .name = "plain_node_wraps", .value = @intCast(anchors.plain_node_wraps) },
         .{ .name = "node_anchor_weak_ns_max", .value = @intCast(anchors.weak_ns_max) },
         .{ .name = "node_anchor_weak_slots_max", .value = @intCast(anchors.weak_slots_max) },
         .{ .name = "gc_atomic_us_max", .value = anchors.atomic_us_max },

@@ -69,7 +69,7 @@ pub const Time = struct {
         return a.us < b.us;
     }
 
-    /// `lessThan` in std.mem.sort's shape.
+    /// `lessThan` in a sort's shape (src/base/sorting.zig).
     pub fn sortLessThan(_: void, a: Time, b: Time) bool {
         return a.us < b.us;
     }

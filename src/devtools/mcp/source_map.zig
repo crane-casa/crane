@@ -15,6 +15,7 @@
 //!     `ParsedURL.isRelativeURL`, `normalizePath`
 
 const std = @import("std");
+const sorting = @import("sorting");
 const Allocator = std.mem.Allocator;
 
 pub const Error = error{
@@ -346,8 +347,8 @@ pub fn parse(
         };
     }
 
-    // Stable sort by (line, column) - std.sort.block is stable.
-    std.sort.block(Entry, mappings_list.items, {}, struct {
+    // Stable sort by (line, column).
+    sorting.stable(Entry, mappings_list.items, {}, struct {
         fn lessThan(_: void, x: Entry, y: Entry) bool {
             if (x.line != y.line) return x.line < y.line;
             return x.column < y.column;
@@ -586,7 +587,7 @@ fn computeReverseMappings(arena: Allocator, tmp: Allocator, sm: *SourceMap) Allo
     };
     for (buckets, 0..) |*bucket, idx| {
         if (bucket.items.len == 0) continue;
-        std.sort.block(usize, bucket.items, Ctx{ .mappings = sm.mappings }, Ctx.lessThan);
+        sorting.stable(usize, bucket.items, Ctx{ .mappings = sm.mappings }, Ctx.lessThan);
         sm.source_infos[idx].reverse_mappings = try arena.dupe(usize, bucket.items);
     }
 }

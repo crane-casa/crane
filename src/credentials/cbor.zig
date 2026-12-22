@@ -15,6 +15,7 @@
 //! definite length only, as CTAP2 sends nothing else, and bounds nesting.
 
 const std = @import("std");
+const sorting = @import("sorting");
 const Allocator = std.mem.Allocator;
 
 pub const MajorType = enum(u3) {
@@ -153,7 +154,7 @@ pub const MapBuilder = struct {
 
     /// Writes the map, keys in canonical order.
     pub fn finish(self: *MapBuilder, writer: Writer) Allocator.Error!void {
-        std.mem.sort(Entry, self.entries.items, {}, struct {
+        sorting.stable(Entry, self.entries.items, {}, struct {
             fn lessThan(_: void, a: Entry, b: Entry) bool {
                 return compareKeys(a.key, b.key) == .lt;
             }

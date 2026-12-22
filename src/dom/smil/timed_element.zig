@@ -26,6 +26,7 @@
 //! pointing at nothing. `deinit` frees only what the element owns, for the
 //! orphan sweep at a Browser's end, which detaches nothing.
 const std = @import("std");
+const sorting = @import("sorting");
 const time_mod = @import("time.zig");
 const parse = @import("parse.zig");
 const TimeContainer = @import("time_container.zig").TimeContainer;
@@ -92,7 +93,7 @@ pub const InstanceTimeList = struct {
     }
 
     pub fn sort(self: *InstanceTimeList) void {
-        std.mem.sort(InstanceTime, self.items.items, {}, struct {
+        sorting.stable(InstanceTime, self.items.items, {}, struct {
             fn lessThan(_: void, a: InstanceTime, b: InstanceTime) bool {
                 return a.time.lessThan(b.time);
             }

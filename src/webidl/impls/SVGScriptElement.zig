@@ -45,6 +45,7 @@ pub const InternalState = struct {
     pub const node_steps: dom_module.node_steps.Steps = .{
         .insertion = &insertionSteps,
         .children_changed = &childrenChangedSteps,
+        .children_changed_in_clone = .once,
         .cloning = &cloningSteps,
     };
 

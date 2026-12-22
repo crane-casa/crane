@@ -49,6 +49,14 @@ pub const Observer = struct {
     /// .setCacheDisabled, Chrome's LOAD_BYPASS_CACHE). Asked as fetch begins.
     bypass_cache: ?*const fn (context: *anyopaque, request: *const InternalRequest) bool = null,
 
+    /// Whether the host refuses the request, before anything of it goes out
+    /// (DevTools' Network.setBlockedURLs). Asked as main fetch begins, for
+    /// each URL the fetch comes to, and before main fetch's own checks -
+    /// where Blink asks its agents (third_party/blink/renderer/core/loader/
+    /// base_fetch_context.cc CanRequestInternal: ShouldBlockRequestByInspector
+    /// first). A refused request is a network error, NetError.blocked_by_client.
+    refuses_request: ?*const fn (context: *anyopaque, request: *const InternalRequest) bool = null,
+
     /// HTTP-network-or-cache fetch answered from the Browser's HTTP cache.
     served_from_cache: ?*const fn (context: *anyopaque, request: *const InternalRequest) void = null,
 

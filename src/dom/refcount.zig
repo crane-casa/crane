@@ -4,7 +4,7 @@
 //! The counts - the tree links (step 3), the wrapper's reference (step 4),
 //! the holders' references (step 5) - DECIDE every free of a node since step
 //! 7 (lane refcount9's 7a, docs/refcount9-design.md B1-B2;
-//! dom.refcount_teardown): a tree is freed only once its total is zero, in
+//! dom.refcount_teardown): a tree is freed only once nothing holds it, in
 //! every agent made with a deferred teardown queue - every production agent
 //! (Browser.zig, html/worker_host.zig), and since the wrapper redesign's P2 in
 //! every agent: the V8 adapter frees no node, and gives an agent made without
@@ -28,11 +28,24 @@
 //! What differs from WebKit is decision D1: the TREE is the unit. A node in a
 //! tree has no count of its own to keep itself alive; a tree is alive while any
 //! node in it is held, and a held node is one whose count is not zero.
-//! `NodeBase.subtree_holds` counts the held nodes of a node's host-including
-//! subtree, itself included, so the root's total says whether any node holds the
-//! tree. When it reaches zero the whole tree is garbage and the root goes to the
-//! agent's deferred teardown queue (`Ledger.on_garbage`), never freed inline
-//! (D8).
+//! `NodeBase.subtree_holds` says whether a node's host-including subtree holds
+//! anything: one for the node itself when it is held, and one for each child,
+//! shadow root and template contents whose own word is not zero. So the root's
+//! says whether any node holds the tree. When it reaches zero the whole tree is
+//! garbage and the root goes to the agent's deferred teardown queue
+//! (`Ledger.on_garbage`), never freed inline (D8).
+//!
+//! It is an indicator, not a total (lane node650, GitHub #650). Until then the
+//! word was the number of held nodes below, so every hold and every end of one -
+//! each wrapper made, each wrapper that died, each insertion of a held subtree -
+//! wrote every ancestor's word up to the root, and the document's. An
+//! indicator's change goes up only while it takes a word from zero or back to
+//! it: under an ancestor something else keeps, it stops there. The scheme is
+//! the Scalable NonZero Indicator's (F. Ellen, Y. Lev, V. Luchangco, M. Moir,
+//! PODC 2007), on the tree the nodes already are and with no atomics, because
+//! an agent's nodes have one thread. No browser has a counterpart, because in
+//! none do counts keep a whole tree: Blink traces a tree from any node of it,
+//! and Gecko and WebKit count each node by itself.
 //!
 //! Four types carry ownership (as `engine.Owned` does at the engine seam,
 //! docs/engine-protocol.md section 2):
@@ -89,7 +102,7 @@ pub const Mode = enum {
 
 pub const Kind = enum { ref, gc_reachable_ref };
 
-/// A trees whose total reached zero: the root, flagged `garbage`. The sink
+/// A tree nothing holds any more: the root, flagged `garbage`. The sink
 /// queues it for teardown between tasks (defertd's `DeferredTeardown`); it
 /// must not free anything, and must not run script.
 pub const GarbageSink = struct {
@@ -322,26 +335,45 @@ pub fn root(ledger: ?*const Ledger, node: *NodeBase) *NodeBase {
     return current;
 }
 
-/// Adds `delta` to `subtree_holds` of `start` and of each of its host-including
-/// ancestors, and returns the root reached. The walk is O(depth). A total that
-/// would leave 0..u32 max is a violation (and the walk stops: the counts are
-/// already wrong).
-fn walkAdd(ledger: ?*Ledger, start: *NodeBase, delta: i64) *NodeBase {
+/// Something at `start` holds its tree that did not before - the node itself,
+/// or one of its children or hosted roots - and `start`'s word says so. Where
+/// the word was zero the node above hears of it too, and so on up. The answer
+/// is the tree's root when its word was zero as well: nothing held the tree,
+/// and something does now. Null when an ancestor was kept already, which is
+/// where the climb stopped: nothing above it changes.
+fn raise(ledger: ?*Ledger, start: *NodeBase) ?*NodeBase {
     var current = start;
     while (true) {
-        const next_total = @as(i64, current.subtree_holds) + delta;
-        if (next_total < 0 or next_total > std.math.maxInt(u32)) {
-            violate(ledger, "subtree_holds of node {*} would become {d}", .{ current, next_total });
-            return current;
-        }
-        current.subtree_holds = @intCast(next_total);
+        const before = current.subtree_holds;
+        // One for the node and one a child or hosted root: far from the end
+        // of the word.
+        current.subtree_holds = before + 1;
+        if (before != 0) return null;
         current = up(ledger, current) orelse {
             // A tree the counts called garbage, held again before its
             // teardown slice, is a resurrection (step 7: the flag goes, and
-            // the slice keeps the tree).
-            if (delta > 0 and current.rc_flags.garbage) refcount_teardown.resurrect(current);
+            // the slice keeps the tree). Its words were all zero, so the
+            // climb reaches the flagged root.
+            if (current.rc_flags.garbage) refcount_teardown.resurrect(current);
             return current;
         };
+    }
+}
+
+/// `raise` undone: what held `start`'s tree at `start` holds it no more. The
+/// answer is the tree's root when its word reached zero: nothing holds the
+/// tree. Null when an ancestor is kept by something else. A word that is zero
+/// already is a violation, and the climb stops: the counts are wrong.
+fn lower(ledger: ?*Ledger, start: *NodeBase) ?*NodeBase {
+    var current = start;
+    while (true) {
+        if (current.subtree_holds == 0) {
+            violate(ledger, "subtree_holds of node {*} would become -1", .{current});
+            return null;
+        }
+        current.subtree_holds -= 1;
+        if (current.subtree_holds != 0) return null;
+        current = up(ledger, current) orelse return current;
     }
 }
 
@@ -353,7 +385,7 @@ fn violate(ledger: ?*Ledger, comptime fmt: []const u8, args: anytype) void {
     log.err("refcount: " ++ fmt, args);
 }
 
-/// A tree whose root's total is zero is garbage: flag the root and hand it to
+/// A tree whose root's word is zero is garbage: flag the root and hand it to
 /// the sink, once (a flagged root is queued already).
 fn settleRoot(ledger: *Ledger, tree_root: *NodeBase) void {
     if (tree_root.subtree_holds != 0) return;
@@ -381,8 +413,8 @@ fn refusedOn(ledger: *Ledger, node: *NodeBase, what: []const u8) bool {
 }
 
 /// Takes one reference on `node` (WebKit `Node::ref`). A count going from zero
-/// to one makes the node a hold: `subtree_holds` rises along its
-/// host-including ancestors. The caller wraps the result in a `Ref`.
+/// to one makes the node a hold, and its ancestors hear of it (`raise`). The
+/// caller wraps the result in a `Ref`.
 pub fn ref(ledger: *Ledger, node: *NodeBase) void {
     ledger.checkThread();
     if (refusedOn(ledger, node, "ref")) return;
@@ -392,13 +424,12 @@ pub fn ref(ledger: *Ledger, node: *NodeBase) void {
     }
     const was_held = isHeld(node);
     node.rc += NodeBase.rc_one;
-    if (!was_held) adjustForeign(walkAdd(ledger, node, 1), 1);
+    if (!was_held) if (raise(ledger, node)) |tree_root| treeHeld(tree_root);
 }
 
 /// Drops one reference (WebKit `Node::deref`). Underflow is a violation. The
-/// count reaching zero ends a hold: `subtree_holds` falls along the
-/// host-including ancestors, and a root whose total reaches zero is garbage and
-/// goes to the sink. Nothing is freed here.
+/// count reaching zero ends a hold (`lower`), and a root whose word reaches zero
+/// is garbage and goes to the sink. Nothing is freed here.
 pub fn deref(ledger: *Ledger, node: *NodeBase) void {
     ledger.checkThread();
     if (!isHeld(node)) {
@@ -407,33 +438,31 @@ pub fn deref(ledger: *Ledger, node: *NodeBase) void {
     }
     node.rc -= NodeBase.rc_one;
     if (isHeld(node)) return;
-    const tree_root = walkAdd(ledger, node, -1);
-    adjustForeign(tree_root, -1);
+    const tree_root = lower(ledger, node) orelse return;
+    treeLetGo(tree_root);
     settleRoot(ledger, tree_root);
 }
 
-/// A subtree moved: its `subtree_holds` leaves `from`'s chain and joins `to`'s
+/// A subtree moved: what `from`'s word said of it, `to`'s says now
 /// (insertion: `from` null; removal: `to` null; a move: both). The caller has
 /// already linked or unlinked the subtree's root (and set the parent bit).
 ///
 /// A subtree that holds nothing - the parse and innerHTML case - changes no
-/// chain's total, and costs nothing; removed (`to` null) it is a tree nothing
-/// holds, so it is garbage at once (design 5.2, "Remove a subtree": this frees
-/// innerHTML garbage). A chain whose root's total falls to zero is garbage.
+/// word, and costs nothing; removed (`to` null) it is a tree nothing holds, so
+/// it is garbage at once (design 5.2, "Remove a subtree": this frees innerHTML
+/// garbage). A tree whose root's word falls to zero is garbage.
 pub fn moveHolds(ledger: *Ledger, subtree_root: *NodeBase, from: ?*NodeBase, to: ?*NodeBase) void {
     ledger.checkThread();
-    const holds = subtree_root.subtree_holds;
-    if (holds == 0) {
+    if (subtree_root.subtree_holds == 0) {
         if (to == null) settleRoot(ledger, subtree_root);
         return;
     }
-    const delta: i64 = holds;
-    if (from) |old| settleRoot(ledger, walkAdd(ledger, old, -delta));
-    if (to) |new| _ = walkAdd(ledger, new, delta);
+    if (from) |old| if (lower(ledger, old)) |old_root| settleRoot(ledger, old_root);
+    if (to) |new| _ = raise(ledger, new);
 }
 
 /// A garbage root's re-check at slice time (design 1.4 step 2): whether it is
-/// still garbage. A root that is no longer parentless or whose total is not zero
+/// still garbage. A root that is no longer parentless or whose word is not zero
 /// is a resurrection: the flag is cleared and the root dropped from the queue; a
 /// bug in Debug unless `allowed` (a caller on the allowlist).
 pub fn recheck(ledger: *Ledger, garbage_root: *NodeBase, allowed: bool) bool {
@@ -464,11 +493,11 @@ pub const DocumentCounts = struct {
     /// The document's storage may go only at zero; step 7 makes its free wait
     /// for it (this step keeps it, and frees nothing differently).
     referencing_nodes: u32 = 0,
-    /// The holds in this document's detached trees: the sum of the totals of
-    /// every parentless, unhosted node of it other than itself (a node
-    /// flagged `foreign`). A document's tree is garbage only when its own
-    /// total and this are both zero: a held detached node keeps its
-    /// document's tree (Blink; decision D6).
+    /// The detached trees of this document that something holds, each once:
+    /// its parentless, unhosted nodes other than itself (the nodes flagged
+    /// `foreign`) whose `subtree_holds` is not zero. A document's tree is
+    /// garbage only when its own word and this are both zero: a held detached
+    /// node keeps its document's tree (Blink; decision D6).
     foreign_holds: u32 = 0,
     /// The detached trees of this document not freed yet, held or not: its
     /// parentless, unhosted nodes other than itself (the nodes flagged
@@ -689,6 +718,9 @@ pub fn install(owned: Hooks) void {
         // collection found dead, asked at the end of its marking
         // (dom.dying_trees).
         .dying_with = dying_trees.dyingWith,
+        // Lane node650: the references of a collection's dead wrappers go
+        // together, and the lone nodes they alone held with them.
+        .release_dead = refcount_teardown.releaseDead,
     });
 }
 
@@ -748,6 +780,61 @@ pub fn wrapperAcquire(instance: *runtime.Instance) ?*anyopaque {
     return node;
 }
 
+/// `wrapperAcquire` for a node an adapter has in hand, whose own words it has
+/// read (`NodeBase.wrapsPlainly`: it stands, its teardown has not begun, it has
+/// no wrapper): the new wrapper's reference, in place. The V8 adapter's one
+/// entry calls it (plain_node_wrap.zig; GitHub #650).
+pub inline fn wrapperTakes(node: *NodeBase) void {
+    refcount_audit.checkRead(node, .reference, @returnAddress());
+    if (builtin.mode == .debug) invariant.assert(!node.rc_flags.destroying and node.wrapper.isEmpty(), @src());
+    if (node.rc_flags.creator) {
+        // Adopted: the count already holds it.
+        node.rc_flags.creator = false;
+        return;
+    }
+    takeReference(node, null);
+}
+
+/// The engine dropped `node`'s wrapper in a collection that may free nothing
+/// and run nothing (V8's young ones): the wrapper's reference goes here and
+/// now when that is all there is to it. True when it went. False, with
+/// nothing changed, when it may be the last hold of the node's tree - which is
+/// then queued for its teardown - or the node is a Document, whose reference
+/// let go has work to do (`refcount_teardown.documentDereffed`): the caller
+/// keeps it for its agent's safe point (`wrapperRelease`).
+///
+/// On the agent's thread, wherever the engine may collect. What it writes is
+/// the node's count, and the words up to the first ancestor something else
+/// keeps: never a root's to zero, so no document's count. The code a
+/// collection interrupts stands between two of its own changes to the counts,
+/// or has made its change to these words already: a link writes them with no
+/// allocation between (`linkChild`, `unlink`, `moveChild`, `hostAttached`), and
+/// what it writes after the platform's layout or a rendering request was told -
+/// a document's foreign holds - is about a root whose word this leaves as it
+/// was.
+pub fn wrapperLeaves(node: *NodeBase) bool {
+    const count_before = node.rc;
+    if (node.node_type == NodeBase.DOCUMENT_NODE) return false;
+    if (count_before >= 2 * NodeBase.rc_one) {
+        node.rc = count_before - NodeBase.rc_one;
+        return true;
+    }
+    // Its only reference, which should be there.
+    if (count_before < NodeBase.rc_one) return false;
+    // Up to the first of the node and its ancestors that something else keeps.
+    var keeper: *NodeBase = node;
+    while (keeper.subtree_holds == 1) keeper = up(null, keeper) orelse return false;
+    if (keeper.subtree_holds == 0) return false;
+    node.rc = count_before - NodeBase.rc_one;
+    keeper.subtree_holds -= 1;
+    var kept_by_it: *NodeBase = node;
+    while (kept_by_it != keeper) {
+        kept_by_it.subtree_holds = 0;
+        kept_by_it = up(null, kept_by_it) orelse invariant.fail(@src(), "a node's keeper is above it");
+    }
+    return true;
+}
+
 /// runtime.lifetime's release hook: the wrapper that took a reference on
 /// `target` (what `wrapperAcquire` answered) lets it go.
 pub fn wrapperRelease(target: *anyopaque) void {
@@ -793,7 +880,7 @@ pub fn wrapperRef(node: *NodeBase) void {
 
 /// A wrapper's reference on `node` ends (`deref` without a ledger): the count
 /// reaching zero ends the hold along the host-including chain, and a root
-/// whose total reaches zero is flagged and queued on its agent's deferred
+/// whose word reaches zero is flagged and queued on its agent's deferred
 /// teardown queue (refcount step 7) - never freed here.
 pub fn wrapperDeref(node: *NodeBase) void {
     unledgeredDeref(node, "a wrapper");
@@ -844,6 +931,11 @@ pub fn countsFreeDocument(document: *NodeBase) bool {
 /// `ref` without a ledger, for the references production takes before step 7
 /// wires one to the agent: a violation is an error log naming `who`.
 fn unledgeredRef(node: *NodeBase, comptime who: []const u8) void {
+    unledgeredRefIn(node, who, null);
+}
+
+/// `unledgeredRef` where the caller has read `node`'s node document (`document`).
+inline fn unledgeredRefIn(node: *NodeBase, comptime who: []const u8, document: ?SharedDocument) void {
     refcount_audit.checkRead(node, .reference, @returnAddress());
     // A reference on a garbage tree's root is a resurrection (the walk below
     // reaches the flagged root and clears it): counted, never refused - a
@@ -856,13 +948,23 @@ fn unledgeredRef(node: *NodeBase, comptime who: []const u8) void {
         violate(null, "the reference count of node {*} overflowed", .{node});
         return;
     }
+    takeReference(node, document);
+}
+
+/// One reference more on `node`, whatever took it; `document` as `unledgeredRefIn` has it.
+inline fn takeReference(node: *NodeBase, document: ?SharedDocument) void {
     const was_held = isHeld(node);
     node.rc += NodeBase.rc_one;
-    if (!was_held) adjustForeign(walkAdd(null, node, 1), 1);
+    if (!was_held) if (raise(null, node)) |tree_root| treeHeldIn(tree_root, document);
 }
 
 /// `deref` without a ledger (see `unledgeredRef`).
 fn unledgeredDeref(node: *NodeBase, comptime who: []const u8) void {
+    unledgeredDerefIn(node, who, null);
+}
+
+/// `unledgeredDeref` where the caller has read `node`'s node document (`document`).
+inline fn unledgeredDerefIn(node: *NodeBase, comptime who: []const u8, document: ?SharedDocument) void {
     if (!isHeld(node)) {
         violate(null, who ++ " released node {*}, whose count is zero", .{node});
         return;
@@ -874,15 +976,16 @@ fn unledgeredDeref(node: *NodeBase, comptime who: []const u8) void {
     // (refcount_teardown.documentDereffed, WebKit's removedLastRef).
     if (node.node_type == NodeBase.DOCUMENT_NODE) refcount_teardown.documentDereffed(node);
     if (isHeld(node)) return;
-    const tree_root = walkAdd(null, node, -1);
-    adjustForeign(tree_root, -1);
+    const tree_root = lower(null, node) orelse return;
+    treeLetGoIn(tree_root, document);
     lowered(tree_root);
 }
 
 // ---- The garbage moments (step 7: counts decide, dom.refcount_teardown) -----
 
-/// `tree_root`'s total was lowered: when that left it garbage, it is flagged
-/// and queued for teardown (never freed here: decision D8).
+/// `tree_root`'s word was lowered, or it is a root since just now: when that
+/// left it garbage, it is flagged and queued for teardown (never freed here:
+/// decision D8).
 fn lowered(tree_root: *NodeBase) void {
     // Still held, linked or hosted, or queued already: field tests only (the
     // common case - a removal of a held subtree, a deref that is not the last).
@@ -934,10 +1037,13 @@ fn foreignRootJoined(counts: ?*DocumentCounts) void {
 /// freed). The last of them gone, a garbage document waiting for them is
 /// queued again (`documentWaitsForTrees`).
 fn foreignRootLeft(counts: ?*DocumentCounts, document: ?*NodeBase) void {
-    const c = counts orelse return;
-    addTo(&c.foreign_roots, -1, "foreign_roots");
-    if (c.foreign_roots != 0 or !c.awaiting_trees) return;
-    c.awaiting_trees = false;
+    foreignRootsLeft(counts orelse return, document, 1);
+}
+
+fn foreignRootsLeft(counts: *DocumentCounts, document: ?*NodeBase, n: u32) void {
+    addTo(&counts.foreign_roots, -@as(i64, n), "foreign_roots");
+    if (counts.foreign_roots != 0 or !counts.awaiting_trees) return;
+    counts.awaiting_trees = false;
     if (document) |d| refcount_teardown.queueWaitingDocument(d);
 }
 
@@ -1017,21 +1123,21 @@ pub fn releaseCreatorReference(node: *NodeBase) void {
 /// `node`, a root about to be linked under a parent or a host, has its
 /// creator's reference still: the tree takes it over, so it ends now (the
 /// parent bit, or the hosted link, keeps the node). O(1): only the node's
-/// own total moves (and, a detached root of its document, its document's
+/// own word moves (and, a detached root of its document, its document's
 /// foreign holds) - the link then carries what is left. Never garbage: the
 /// node is being linked.
-fn endCreatorReferenceForLink(node: *NodeBase) void {
+inline fn endCreatorReferenceForLink(node: *NodeBase, document: ?SharedDocument) void {
     if (!node.rc_flags.creator) return;
     node.rc_flags.creator = false;
-    dropRootReferenceForLink(node, "a creator's reference");
+    dropRootReferenceForLink(node, "a creator's reference", document);
 }
 
 /// `node`, a root about to be linked, lets go of one reference the link
-/// takes over (the creator's, a remover's): O(1), only the node's own total
+/// takes over (the creator's, a remover's): O(1), only the node's own word
 /// and - a detached root of its document - its document's foreign holds
 /// move; the link then carries what is left. Never garbage: the node is
-/// being linked.
-fn dropRootReferenceForLink(node: *NodeBase, comptime what: []const u8) void {
+/// being linked. `document`: the node's, where the caller has read it.
+fn dropRootReferenceForLink(node: *NodeBase, comptime what: []const u8, document: ?SharedDocument) void {
     if (node.rc < NodeBase.rc_one) {
         violate(null, "node {*} gave up " ++ what ++ " it does not hold", .{node});
         return;
@@ -1043,7 +1149,7 @@ fn dropRootReferenceForLink(node: *NodeBase, comptime what: []const u8) void {
         return;
     }
     node.subtree_holds -= 1;
-    adjustForeign(node, -1);
+    if (node.subtree_holds == 0) treeLetGoIn(node, document);
 }
 
 /// The nodes of `tree_root`'s host-including tree whose born reference is
@@ -1119,7 +1225,7 @@ comptime {
 /// The counts of the Document whose own node `document` is. The caller knows
 /// it is alive: it is a root it just walked to, a node in its tree, or what
 /// `NodeBase.documentBase` answered. Null once its own teardown took them.
-inline fn countsOfDocumentNode(document: *NodeBase) ?*DocumentCounts {
+pub inline fn countsOfDocumentNode(document: *NodeBase) ?*DocumentCounts {
     const counts: ?*DocumentCounts = if (document.live & document_level == 0) null else @ptrFromInt(@intFromPtr(document) + counts_from_node);
     if (builtin.mode == .debug) if (document.registeredInstance()) |instance| {
         if (documentCounts(instance) != counts) invariant.fail(@src(), "a Document's counts read from its node are not the ones its own accessor answers");
@@ -1149,13 +1255,43 @@ fn addTo(field: *u32, delta: i64, what: []const u8) void {
     field.* = @intCast(next);
 }
 
-/// `tree_root`'s total changed by `delta`: when it is a detached root, its
-/// document's foreign holds change with it.
-fn adjustForeign(tree_root: *NodeBase, delta: i64) void {
-    if (delta == 0 or !tree_root.rc_flags.foreign) return;
+/// `tree_root`'s word left zero: something holds the tree. A detached one is
+/// one more its document waits for (`foreign_holds`).
+fn treeHeld(tree_root: *NodeBase) void {
+    if (!tree_root.rc_flags.foreign) return;
     const document = countsOfNodeDocument(tree_root) orelse return;
-    addTo(&document.foreign_holds, delta, "foreign_holds");
-    if (delta < 0) documentLowered(tree_root);
+    addTo(&document.foreign_holds, 1, "foreign_holds");
+}
+
+/// `tree_root`'s word reached zero: nothing holds the tree. A detached one is
+/// one less its document waits for, and the document may be garbage with it.
+fn treeLetGo(tree_root: *NodeBase) void {
+    if (!tree_root.rc_flags.foreign) return;
+    const document = countsOfNodeDocument(tree_root) orelse return;
+    addTo(&document.foreign_holds, -1, "foreign_holds");
+    documentLowered(tree_root);
+}
+
+/// `treeHeld` where the caller has read a node document (`known`): asked of it when it is the one
+/// `tree_root` names.
+inline fn treeHeldIn(tree_root: *NodeBase, known: ?SharedDocument) void {
+    if (!tree_root.rc_flags.foreign) return;
+    const document = namedBy(tree_root, known) orelse return treeHeld(tree_root);
+    addTo(&document.counts.foreign_holds, 1, "foreign_holds");
+}
+
+/// `treeLetGo` where the caller has read a node document, as `treeHeldIn`.
+inline fn treeLetGoIn(tree_root: *NodeBase, known: ?SharedDocument) void {
+    if (!tree_root.rc_flags.foreign) return;
+    const document = namedBy(tree_root, known) orelse return treeLetGo(tree_root);
+    addTo(&document.counts.foreign_holds, -1, "foreign_holds");
+    lowered(document.node);
+}
+
+/// `known` when it is `node`'s node document.
+inline fn namedBy(node: *const NodeBase, known: ?SharedDocument) ?SharedDocument {
+    const document = known orelse return null;
+    return if (node.documentKey() == document.node.keyAsDocument()) document else null;
 }
 
 /// Whether `node` may be a detached root that counts in its document: not a
@@ -1170,50 +1306,124 @@ fn countsAsForeign(node: *const NodeBase) bool {
 // kept and checked, and decide nothing until step 7.
 // ============================================================================
 
+/// The node document that a node and its parent both name, read once for everything a link or an
+/// unlink asks of it: its own node, and its counts (dom.mutation Around has read it already).
+pub const SharedDocument = struct {
+    node: *NodeBase,
+    counts: *DocumentCounts,
+
+    /// The one `node` and `parent` both name; null when they name two, or one that is gone or has no
+    /// counts: then each is asked for on its own.
+    inline fn of(node: *NodeBase, parent: *NodeBase) ?SharedDocument {
+        if (!sameNodeDocument(node, parent)) return null;
+        const document = parent.getNodeDocument() orelse return null;
+        return .{ .node = document, .counts = countsOfDocumentNode(document) orelse return null };
+    }
+
+    /// Debug: it is what the two name.
+    fn check(self: SharedDocument, node: *NodeBase, parent: *NodeBase) void {
+        if (builtin.mode != .debug) return;
+        invariant.assert(node.documentKey() == self.node.keyAsDocument() and sameNodeDocument(node, parent), @src());
+        invariant.assert(countsOfDocumentNode(self.node) == self.counts, @src());
+    }
+};
+
 /// Insertion (DOM insert 7, append, the batch inserts): `node`, a root, is
-/// linked under `parent`. Its holds leave its document's foreign holds and
-/// join `parent`'s chain (and that chain's document's foreign holds, when it
-/// ends at a detached root). The caller has linked the sibling and child
-/// lists; this is the parent write.
+/// linked under `parent`. A tree something holds is no longer one of its
+/// document's foreign holds; it is one thing below `parent`, which its
+/// ancestors hear of (`raise`) - and the document of the detached root they
+/// end at, when nothing held that tree. The caller has linked the sibling and
+/// child lists; this is the parent write.
 pub fn linkChild(node: *NodeBase, parent: *NodeBase) void {
+    if (SharedDocument.of(node, parent)) |document| return link(node, parent, document, @returnAddress());
+    link(node, parent, null, @returnAddress());
+}
+
+/// `linkChild` for a node and a parent of one node document, `document`, which the caller has read.
+pub fn linkChildIn(node: *NodeBase, parent: *NodeBase, document: SharedDocument) void {
+    document.check(node, parent);
+    link(node, parent, document, @returnAddress());
+}
+
+/// `linkChild`; `shared` is the node document `node` and `parent` both name, where there is one.
+inline fn link(node: *NodeBase, parent: *NodeBase, shared: ?SharedDocument, address: usize) void {
     if (node.parent_node != null) violate(null, "linkChild: node {*} already has a parent", .{node});
     if (node.rc_flags.hosted) violate(null, "linkChild: node {*} is a shadow root or template contents", .{node});
     // The tree takes the node over: its creator's reference ends (refcount7),
     // and so does the hold its remover kept it by across a move (refcount8).
-    endCreatorReferenceForLink(node);
-    endRemovalHoldForLink(node);
-    refcount_audit.checkRead(node, .reinsertion, @returnAddress());
-    refcount_audit.checkRead(parent, .reinsertion, @returnAddress());
+    endCreatorReferenceForLink(node, shared);
+    endRemovalHoldForLink(node, shared);
+    refcount_audit.checkRead(node, .reinsertion, address);
+    refcount_audit.checkRead(parent, .reinsertion, address);
     if (node.rc_flags.garbage) refcount_teardown.resurrect(node);
-    const holds = node.subtree_holds;
+    const subtree_held = node.subtree_holds != 0;
     const was_foreign = node.rc_flags.foreign;
     node.rc_flags.foreign = false;
     node.setParent(parent);
-    const delta: i64 = holds;
-    // Nothing held in the subtree: no walk to the root (refcount step 7's
-    // prerequisite (e)) - the tree version's counts are the parent's node
-    // document's either way.
-    const reached: ?*NodeBase = if (holds != 0) walkAdd(null, parent, delta) else null;
-    const document = if (reached) |r| countsAt(parent, r) else countsOfParent(parent);
-    if (document) |counts| bumpTreeVersionChild(counts, parent, node, .inserted);
+    // Nothing held in the subtree changes no word above it. The tree
+    // version's counts are the parent's node document's either way.
+    const now_held: ?*NodeBase = if (subtree_held) raise(null, parent) else null;
+    const parents = if (shared) |document| document.counts else if (now_held) |r| countsAt(parent, r) else countsOfParent(parent);
+    if (parents) |counts| bumpTreeVersionChild(counts, parent, node, .inserted);
     // No longer a detached root of its document.
-    const own_counts = if (!was_foreign) null else if (sameNodeDocument(node, parent)) document else countsOfNodeDocument(node);
-    if (was_foreign) foreignRootLeft(own_counts, node.documentBase());
-    const tree_root = reached orelse return;
-    // Within one document's detached trees, a move changes nothing there.
-    if (was_foreign and tree_root.rc_flags.foreign and node.documentKey() == tree_root.documentKey()) return;
-    if (was_foreign) {
-        if (own_counts) |counts| addTo(&counts.foreign_holds, -delta, "foreign_holds");
-        documentLowered(node);
-    }
-    adjustForeign(tree_root, delta);
+    const own_counts = if (!was_foreign) null else if (shared != null or sameNodeDocument(node, parent)) parents else countsOfNodeDocument(node);
+    if (was_foreign) foreignRootLeft(own_counts, if (shared) |document| document.node else node.documentBase());
+    if (!subtree_held) return;
+    // The tree it joined before the one it was: in one document the count
+    // does not pass through zero.
+    if (now_held) |tree_root| treeHeldIn(tree_root, shared);
+    if (!was_foreign) return;
+    if (own_counts) |counts| addTo(&counts.foreign_holds, -1, "foreign_holds");
+    if (shared) |document| lowered(document.node) else documentLowered(node);
+}
+
+/// `copies` copies that a clone made from their sources (dom.node_copy) name their node document,
+/// whose counts are `counts`: `nodeDocumentChanged` for a node's first document, without its place
+/// among the document's detached trees - which a copy's link takes at once (`linkCopy`), or
+/// `copyStandsAlone` gives it.
+pub fn copiesMade(counts: *DocumentCounts, copies: usize) void {
+    addTo(&counts.referencing_nodes, @intCast(copies), "referencing_nodes");
+}
+
+/// The copy `node`, just made, is not linked at once: the root of a detached tree of its document.
+pub fn copyStandsAlone(node: *NodeBase, counts: *DocumentCounts) void {
+    node.rc_flags.foreign = true;
+    // Its creator's reference, and nothing else yet.
+    addTo(&counts.foreign_holds, @intFromBool(node.subtree_holds != 0), "foreign_holds");
+    foreignRootJoined(counts);
+}
+
+/// `linkChild` for a copy and its parent's copy, in one document whose counts are `counts`, but for
+/// the tree version, which moves once for all a clone's links (`copiesLinked`). A copy as it was
+/// made - one reference, its creator's, and no hold but that - is taken over with one write:
+/// nothing of it is counted in its document's detached trees, and what its creator's reference held
+/// never reaches the parent's chain. Any other takes the full link.
+pub inline fn linkCopy(node: *NodeBase, parent: *NodeBase, counts: *DocumentCounts) void {
+    const made: NodeBase.RcFlags = .{ .creator = true };
+    if (@as(u8, @bitCast(node.rc_flags)) != @as(u8, @bitCast(made)) or node.rc != NodeBase.rc_one or node.subtree_holds != 1) return linkChild(node, parent);
+    if (builtin.mode == .debug) invariant.assert(node.parent_node == null and countsOfParent(parent) == counts, @src());
+    node.rc_flags = .{ .creator = false };
+    node.rc = 0;
+    node.subtree_holds = 0;
+    node.setParent(parent);
+}
+
+/// The tree version's move for every link `linkCopy` made in `copy`, a clone's copy, whose
+/// document's counts are `counts`: at the clone's end, once. Until then only the clone has seen
+/// the copies, so an answer kept against the version about one of them is a step's of the clone,
+/// and this move ends it; about any other node of the document a detached copy changes nothing.
+/// Blink and WebKit move theirs at each append (ContainerNode::AppendChildCommon's
+/// IncDOMTreeVersion).
+pub fn copiesLinked(copy: *NodeBase, counts: *DocumentCounts) void {
+    bumpTreeVersionChild(counts, copy, copy.lastChild() orelse return, .inserted);
 }
 
 /// Removal (DOM remove 7): `node` leaves its parent and is the root of a
-/// detached tree of its document from here on. Its holds leave the old
-/// parent's chain and count in its document's foreign holds.
+/// detached tree of its document from here on: when something holds it, one
+/// thing less below the old parent and one more of its document's foreign
+/// holds.
 pub fn unlinkChild(node: *NodeBase) void {
-    unlink(node, false);
+    unlink(node, SharedDocument.of(node, parentToLeave(node) orelse return), .none);
 }
 
 /// `unlinkChild` by a remover that keeps `node` across the steps that follow
@@ -1223,12 +1433,34 @@ pub fn unlinkChild(node: *NodeBase) void {
 /// insertBefore the NodeVector of Ref<Node> collectChildrenAndRemoveFromOldParent
 /// returns (refcount step 7's prerequisites (b) and (b2), lane refcount8).
 /// One counted reference, taken AT the unlink - O(1): the node is a root by
-/// then, so only its own total and its document's foreign holds move - so
-/// the removed tree's total never passes through zero while the remover
+/// then, so only its own word and its document's foreign holds move - so
+/// the removed tree's word never passes through zero while the remover
 /// still works on it. Ended by the node's next link (`linkChild`, O(1)
-/// before its walk) or by the remover (`endRemovalHold`).
+/// before its climb) or by the remover (`endRemovalHold`).
 pub fn unlinkChildHeld(node: *NodeBase) void {
-    unlink(node, true);
+    if (SharedDocument.of(node, parentToLeave(node) orelse return)) |document| return unlinkChildHeldIn(node, document);
+    unlink(node, null, .remover);
+}
+
+/// `unlinkChildHeld` for a node and a parent of one node document, `document`, which the caller has
+/// read.
+pub fn unlinkChildHeldIn(node: *NodeBase, document: SharedDocument) void {
+    document.check(node, parentToLeave(node) orelse return);
+    unlink(node, document, .remover);
+}
+
+fn parentToLeave(node: *NodeBase) ?*NodeBase {
+    return node.parent_node orelse {
+        violate(null, "unlinkChild: node {*} has no parent", .{node});
+        return null;
+    };
+}
+
+/// `endRemovalHold` where the caller has read `node`'s node document, `document`.
+pub fn endRemovalHoldIn(node: *NodeBase, document: SharedDocument) void {
+    if (!node.rc_flags.removal_held) return;
+    node.rc_flags.removal_held = false;
+    unledgeredDerefIn(node, "a holder", document);
 }
 
 /// A remover's hold on `node` (`unlinkChildHeld`) ends, if its next link did
@@ -1241,59 +1473,57 @@ pub fn endRemovalHold(node: *NodeBase) void {
 }
 
 /// `linkChild`'s end of a remover's hold: the link takes the node over.
-fn endRemovalHoldForLink(node: *NodeBase) void {
+inline fn endRemovalHoldForLink(node: *NodeBase, document: ?SharedDocument) void {
     if (!node.rc_flags.removal_held) return;
     node.rc_flags.removal_held = false;
-    dropRootReferenceForLink(node, "a remover's hold");
+    dropRootReferenceForLink(node, "a remover's hold", document);
 }
 
-/// The remover's hold on `node`, a root just unlinked (`unlinkChildHeld`).
-fn holdRemovedRoot(node: *NodeBase) void {
+/// The remover's hold on `node`, a root just unlinked (`unlinkChildHeld`), whose node document is
+/// `document` where the caller has read it.
+inline fn holdRemovedRoot(node: *NodeBase, document: ?SharedDocument) void {
     if (node.rc_flags.removal_held) {
         violate(null, "node {*} already carries a remover's hold", .{node});
         return;
     }
     node.rc_flags.removal_held = true;
-    holderRef(node);
+    unledgeredRefIn(node, "a holder", document);
 }
 
-fn unlink(node: *NodeBase, held: bool) void {
-    const parent = node.parent_node orelse {
-        violate(null, "unlinkChild: node {*} has no parent", .{node});
-        return;
-    };
-    const holds = node.subtree_holds;
+/// `unlinkChild` of `node`, which has a parent; `shared` is the node document the two both name,
+/// where there is one, and `hold` whether a remover holds `node` from here on.
+inline fn unlink(node: *NodeBase, shared: ?SharedDocument, comptime hold: enum { none, remover }) void {
+    const parent = node.parent_node.?;
+    const subtree_held = node.subtree_holds != 0;
     node.setParent(null);
-    const foreign = countsAsForeign(node);
+    const foreign = shared != null or countsAsForeign(node);
     node.rc_flags.foreign = foreign;
-    const delta: i64 = holds;
-    // Nothing held in the subtree: no walk (as linkChild).
-    const reached: ?*NodeBase = if (holds != 0) walkAdd(null, parent, -delta) else null;
-    const document = if (reached) |r| countsAt(parent, r) else countsOfParent(parent);
+    // Nothing held in the subtree changes no word above it (as linkChild).
+    // The answer is the root of the tree it left, when that has no hold now.
+    const let_go: ?*NodeBase = if (subtree_held) lower(null, parent) else null;
+    const parents = if (shared) |document| document.counts else if (let_go) |r| countsAt(parent, r) else countsOfParent(parent);
     // A detached tree of its document from here on: the document waits for
     // it (`foreign_roots`), held or not.
-    const own_counts: ?*DocumentCounts = if (!foreign) null else if (sameNodeDocument(node, parent)) document else countsOfNodeDocument(node);
+    const own_counts: ?*DocumentCounts = if (!foreign) null else if (shared != null or sameNodeDocument(node, parent)) parents else countsOfNodeDocument(node);
     if (foreign) foreignRootJoined(own_counts);
-    // The removed subtree, and the tree it left, may be garbage (step 7).
-    defer {
-        lowered(node);
-        if (reached) |r| lowered(r);
+    if (parents) |counts| bumpTreeVersionChild(counts, parent, node, .removed);
+    if (subtree_held) {
+        // The tree it is now before the one it left: in one document the count
+        // does not pass through zero.
+        if (own_counts) |counts| addTo(&counts.foreign_holds, 1, "foreign_holds");
+        if (let_go) |tree_root| treeLetGoIn(tree_root, shared);
     }
     // A remover's hold goes on once the node's own holds are counted where
-    // they now belong, and before the audit looks at it (defers run last
-    // first).
-    defer if (held) holdRemovedRoot(node);
-    if (document) |counts| bumpTreeVersionChild(counts, parent, node, .removed);
-    const tree_root = reached orelse return;
-    if (foreign and tree_root.rc_flags.foreign and node.documentKey() == tree_root.documentKey()) return;
-    adjustForeign(tree_root, -delta);
-    if (!foreign) return;
-    if (own_counts) |counts| addTo(&counts.foreign_holds, delta, "foreign_holds");
+    // they now belong, and before the audit looks at it.
+    if (hold == .remover) holdRemovedRoot(node, shared);
+    // The removed subtree, and the tree it left, may be garbage (step 7).
+    lowered(node);
+    if (let_go) |tree_root| lowered(tree_root);
 }
 
 /// Move (DOM move 19-20): `node`, still linked to its old parent, goes under
 /// `new_parent` in the same tree (move requires one shadow-including root).
-/// The new chain gains first, so no total passes through zero on the way.
+/// The new chain gains first, so the root's word does not pass through zero.
 pub fn moveChild(node: *NodeBase, new_parent: *NodeBase) void {
     const old_parent = node.parent_node orelse {
         violate(null, "moveChild: node {*} has no parent", .{node});
@@ -1302,22 +1532,17 @@ pub fn moveChild(node: *NodeBase, new_parent: *NodeBase) void {
     refcount_audit.checkRead(node, .reinsertion, @returnAddress());
     refcount_audit.checkRead(new_parent, .reinsertion, @returnAddress());
     node.setParent(new_parent);
-    const holds = node.subtree_holds;
-    const delta: i64 = holds;
-    const moves = holds != 0 and old_parent != new_parent;
-    const reached: ?*NodeBase = if (moves) walkAdd(null, new_parent, delta) else null;
-    const counts_at = if (reached) |r| countsAt(new_parent, r) else countsOfParent(new_parent);
-    if (counts_at) |counts| {
+    const moves = node.subtree_holds != 0 and old_parent != new_parent;
+    const now_held: ?*NodeBase = if (moves) raise(null, new_parent) else null;
+    if (countsOfParent(new_parent)) |counts| {
         bumpTreeVersion(counts, .{ .node = new_parent }, .tree);
         // The old parent's children changed too (a move is one version move).
         if (counts.version.layout_watch and old_parent != new_parent) layoutChanged(.{ .node = old_parent }, .tree);
     }
-    const new_root = reached orelse return;
-    const old_root = walkAdd(null, old_parent, -delta);
-    if (new_root != old_root) {
-        adjustForeign(new_root, delta);
-        adjustForeign(old_root, -delta);
-    }
+    if (!moves) return;
+    // Within one tree its root was held and is: neither.
+    if (now_held) |new_root| treeHeld(new_root);
+    if (lower(null, old_parent)) |old_root| treeLetGo(old_root);
 }
 
 /// The counts of `parent`'s node document - a Document's own - with no walk
@@ -1348,44 +1573,47 @@ fn sameNodeDocument(node: *const NodeBase, parent: *const NodeBase) bool {
 }
 
 /// A dying tree's teardown unlinks a child (dom.tree_teardown): the pointer
-/// and the bit only. The tree's holds stay on its root, which takes them out
-/// of its document's foreign holds when it is freed itself (`nodeFreed`).
+/// and the bit only. The words above it stay as they are; a held root leaves
+/// its document's foreign holds when it is freed itself (`nodeFreed`).
 pub fn unlinkForTeardown(node: *NodeBase) void {
     node.setParent(null);
 }
 
 /// A shadow root is attached to `host`, or a template's contents get their
-/// template (`root` is parentless): its holds join the host's chain.
+/// template (`root` is parentless): held, it is one thing below its host.
 pub fn hostAttached(hosted_root: *NodeBase, host: *NodeBase) void {
     if (hosted_root.parent_node != null) violate(null, "hostAttached: node {*} has a parent", .{hosted_root});
     // The host takes it over: its creator's reference ends (refcount7).
-    endCreatorReferenceForLink(hosted_root);
+    endCreatorReferenceForLink(hosted_root, null);
     refcount_audit.checkRead(hosted_root, .reinsertion, @returnAddress());
     refcount_audit.checkRead(host, .reinsertion, @returnAddress());
     if (hosted_root.rc_flags.garbage) refcount_teardown.resurrect(hosted_root);
-    const holds = hosted_root.subtree_holds;
     const was_foreign = hosted_root.rc_flags.foreign;
     hosted_root.rc_flags.foreign = false;
     hosted_root.rc_flags.hosted = true;
+    // The host's word first: from the flag on, the hosted tree's holds climb
+    // through the host, and a collection may let one go (`wrapperLeaves`).
+    const held = hosted_root.subtree_holds != 0;
+    const now_held: ?*NodeBase = if (held) raise(null, host) else null;
     // A shadow root attached: the host's flat-tree children are its own now
     // (no tree version moves; a laid-out document's layout is told).
     if (host.registeredInstance()) |host_instance| @import("layout_source.zig").changed(host_instance, .tree);
     const own_counts = if (was_foreign) countsOfNodeDocument(hosted_root) else null;
     // No longer a detached root of its document.
     if (was_foreign) foreignRootLeft(own_counts, hosted_root.documentBase());
-    if (holds == 0) return;
-    const delta: i64 = holds;
+    if (!held) return;
+    // The host's tree before the tree it was, as linkChild.
+    if (now_held) |tree_root| treeHeld(tree_root);
     if (own_counts) |counts| {
-        addTo(&counts.foreign_holds, -delta, "foreign_holds");
+        addTo(&counts.foreign_holds, -1, "foreign_holds");
         documentLowered(hosted_root);
     }
-    adjustForeign(walkAdd(null, host, delta), delta);
 }
 
 /// The host of `hosted_root` - a shadow root - is being torn down. In the
 /// counts' own teardown of a garbage tree (a deferred teardown slice, not a
 /// realm's coordinated teardown), when nothing holds the hosted tree (its
-/// total is zero: no wrapper, holder or other reference on any node of it,
+/// word is zero: no wrapper, holder or other reference on any node of it,
 /// so nothing can reach it) it is garbage with its host and goes with it:
 /// the answer is true, and the caller frees it now, in the host's teardown.
 /// WebKit's Element::~Element drops the host's reference to its shadow root
@@ -1417,10 +1645,10 @@ pub fn hostedGoes(hosted_root: *NodeBase) void {
 }
 
 /// The host of a shadow root or of a template's contents is torn down, and
-/// `hosted_root` lives on as a detached root of its document. The host's
-/// dying tree keeps its total until its root is freed (`nodeFreed` takes it
-/// out there, this root's holds included), so nothing walks the host's
-/// chain; this root's holds count in its document from now on.
+/// `hosted_root` lives on as a detached root of its document. The words of
+/// the host's dying tree stay as they are until its root is freed
+/// (`nodeFreed`), so nothing climbs the host's chain; held, this root is one
+/// of its document's foreign holds from now on.
 pub fn hostGone(hosted_root: *NodeBase) void {
     if (!hosted_root.rc_flags.hosted) return;
     hosted_root.rc_flags.hosted = false;
@@ -1434,13 +1662,13 @@ pub fn hostGone(hosted_root: *NodeBase) void {
     // A detached tree of its document: the document waits for it.
     foreignRootJoined(own_counts);
     if (hosted_root.subtree_holds == 0) return;
-    if (own_counts) |counts| addTo(&counts.foreign_holds, hosted_root.subtree_holds, "foreign_holds");
+    if (own_counts) |counts| addTo(&counts.foreign_holds, 1, "foreign_holds");
 }
 
 /// `node`'s node document changes from the one counted by `old` to the one
 /// counted by `new` (a node's first document, and adopt): it moves its
-/// reference, and - a detached root - its holds. Null counts are a document
-/// already freed, or none.
+/// reference, and - a detached root, held - its tree's place in the foreign
+/// holds. Null counts are a document already freed, or none.
 ///
 /// Adoption moves both documents' tree versions. A node's first node
 /// document - its creation, `old` null - moves none: making a node mutates
@@ -1464,22 +1692,22 @@ pub fn nodeDocumentChanged(node: *NodeBase, old: ?*DocumentCounts, new: ?*Docume
         if (old != null) bumpTreeVersion(counts, .{ .node = node }, .tree);
     }
     if (node.parent_node != null or node.rc_flags.hosted) return;
-    const holds: i64 = node.subtree_holds;
+    const held: i64 = @intFromBool(node.subtree_holds != 0);
     const was_foreign = node.rc_flags.foreign;
     if (was_foreign) if (old) |counts| {
-        addTo(&counts.foreign_holds, -holds, "foreign_holds");
+        addTo(&counts.foreign_holds, -held, "foreign_holds");
         foreignRootLeft(counts, old_document);
     };
     node.rc_flags.foreign = new != null;
     if (new) |counts| {
-        addTo(&counts.foreign_holds, holds, "foreign_holds");
+        addTo(&counts.foreign_holds, held, "foreign_holds");
         foreignRootJoined(counts);
     }
 }
 
 /// `node` is freed, and `counts` are its node document's (null when that
-/// document is gone): its reference ends, and a detached root's holds - its
-/// whole tree's, which goes with it - leave the foreign holds. The tree
+/// document is gone): its reference ends, and a held detached root - its
+/// whole tree goes with it - leaves the foreign holds. The tree
 /// version stays: freeing a node no tree holds is not a mutation of the
 /// document (neither Blink nor WebKit moves theirs when a node dies), and an
 /// XPath iterator over the document must survive a collection of unrelated
@@ -1490,14 +1718,13 @@ pub fn nodeFreed(node: *NodeBase, counts: ?*DocumentCounts) void {
     if (refcount_audit.on() and runtime.cleanup_coordinator.isContextTearingDown()) refcount_audit.realmTearingDown(node);
     // A hosted root - a template's contents, a shadow root - freed while its
     // host lives (a realm's coordinated teardown frees what its wrapper cache
-    // names, in the cache's order): its holds leave the host's chain with it,
-    // or the host's tree would count them for good and never be garbage
+    // names, in the cache's order): held, it is no longer one thing below its
+    // host, or the host's tree would say so for good and never be garbage
     // (refcount step 7a; tests/html/template_content_lifetime_test.zig).
     if (node.rc_flags.hosted and node.parent_node == null) {
         node.rc_flags.hosted = false;
-        if (node.subtree_holds != 0) if (hostOf(node)) |host| {
-            const tree_root = walkAdd(null, host, -@as(i64, node.subtree_holds));
-            adjustForeign(tree_root, -@as(i64, node.subtree_holds));
+        if (node.subtree_holds != 0) if (hostOf(node)) |host| if (lower(null, host)) |tree_root| {
+            treeLetGo(tree_root);
             lowered(tree_root);
         };
     }
@@ -1518,14 +1745,14 @@ pub fn nodeFreed(node: *NodeBase, counts: ?*DocumentCounts) void {
     addTo(&document.referencing_nodes, -1, "referencing_nodes");
     const lowers = node.rc_flags.foreign and node.subtree_holds != 0;
     if (node.rc_flags.foreign) {
-        addTo(&document.foreign_holds, -@as(i64, node.subtree_holds), "foreign_holds");
+        if (lowers) addTo(&document.foreign_holds, -1, "foreign_holds");
         // The document goes after the last tree that names it.
         foreignRootLeft(document, node.documentBase());
     }
     node.rc_flags.foreign = false;
     // The document's last foreign hold may have gone with this tree: its own
     // tree may be garbage now (decision D6), as a release of the hold would
-    // have told it (adjustForeign).
+    // have told it (treeLetGo).
     if (lowers) documentLowered(node);
 }
 
@@ -1535,6 +1762,16 @@ pub fn nodeFreed(node: *NodeBase, counts: ?*DocumentCounts) void {
 /// so nothing but the reference each had on its node document ends.
 pub fn nodesFreed(counts: *DocumentCounts, n: u32) void {
     addTo(&counts.referencing_nodes, -@as(i64, n), "referencing_nodes");
+}
+
+/// `n` detached trees of the document whose counts these are and whose node is
+/// `document`, each a lone node that something held until now, were freed the
+/// plain way: `nodeFreed`'s part for their roots, beside `nodesFreed`'s. The
+/// document's own tree may have waited for them (decision D6).
+pub fn loneTreesFreed(counts: *DocumentCounts, document: ?*NodeBase, n: u32) void {
+    addTo(&counts.foreign_holds, -@as(i64, n), "foreign_holds");
+    foreignRootsLeft(counts, document, n);
+    if (document) |d| lowered(d);
 }
 
 /// Whether `tree_root` is `node`'s node document (a key compare: no read
@@ -1573,12 +1810,12 @@ pub inline fn treeChecksOn() bool {
 
 pub const CheckError = error{ ParentBitMismatch, SubtreeHoldsMismatch, FlagMismatch };
 
-/// A node's children are summed only up to this many: the after-mutation
+/// A node's children are looked at only up to this many: the after-mutation
 /// check stays O(depth x fan-out) on a wide tree (verifyTree has no limit).
 const check_fanout = 256;
 
 /// After a mutation at `node`: check `node` and every host-including
-/// ancestor (each against its children's totals). A violation is logged as
+/// ancestor (each against its children's words). A violation is logged as
 /// an error, which fails a unit test and is counted in a WPT run.
 pub fn checkAround(node: *NodeBase) void {
     var current: ?*NodeBase = node;
@@ -1632,15 +1869,17 @@ fn checkNode(node: *NodeBase, fanout: usize) CheckError!void {
             if (children_seen > fanout) return;
         }
     }
-    var total: u64 = @intFromBool(isHeld(node));
+    // The definition (NodeBase.subtree_holds): the node, and each child and
+    // hosted root that says something is held in it.
+    var says: u64 = @intFromBool(isHeld(node));
     var child = node.firstChild();
-    while (child) |at| : (child = at.next_sibling) total += at.subtree_holds;
+    while (child) |at| : (child = at.next_sibling) says += @intFromBool(at.subtree_holds != 0);
     var hosted: [2]?*NodeBase = undefined;
     for (hostedRootsOf(node, &hosted)) |maybe| if (maybe) |hosted_root| {
         if (!hosted_root.rc_flags.hosted) return error.FlagMismatch;
-        total += hosted_root.subtree_holds;
+        says += @intFromBool(hosted_root.subtree_holds != 0);
     };
-    if (total != node.subtree_holds) return error.SubtreeHoldsMismatch;
+    if (says != node.subtree_holds) return error.SubtreeHoldsMismatch;
 }
 
 // ============================================================================
@@ -1764,8 +2003,8 @@ pub fn GCReachableRef(comptime T: type) type {
 
 /// Whether a weak reference reads a node of a GARBAGE tree as gone (design
 /// 1.4, "weak references see garbage at once": WebKit's WeakPtr is null from
-/// the deletion on). True since step 7 (lane refcount9): a tree whose total
-/// reaches zero is flagged and queued for teardown, and nothing may hand its
+/// the deletion on). True since step 7 (lane refcount9): a tree nothing
+/// holds is flagged and queued for teardown, and nothing may hand its
 /// nodes out again before its slice frees them.
 pub const weak_refs_see_garbage = true;
 

@@ -14,6 +14,7 @@
 const std = @import("std");
 const invariant = @import("invariant");
 const infra = @import("infra");
+const sorting = @import("sorting");
 const Allocator = std.mem.Allocator;
 
 // Import DOM types from interfaces (via root.zig re-exports)
@@ -848,7 +849,7 @@ pub fn notifyMutationObservers(agent: *MutationObserverAgent) !void {
     defer if (made) |list| allocator.free(list);
     const notify_list = made orelse few[0..pending.len];
     for (pending, notify_list) |observer, *entry| entry.* = .of(observer);
-    if (notify_list.len > 1) std.mem.sort(Notified, notify_list, {}, Notified.createdBefore);
+    sorting.stable(Notified, notify_list, {}, Notified.createdBefore);
 
     // Step 3: Empty the surrounding agent's pending mutation observers
     agent.pending_observers.clear();

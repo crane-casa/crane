@@ -35,13 +35,14 @@
 //! chain ends in the system resolver as "the final fallback"
 //! (mock_host_resolver.h RuleBasedHostResolverProc,
 //! ScopedDefaultHostResolverProc; chromium 441df8442626). Every
-//! name but two reserved .test names (RFC 6761: they never resolve in DNS) is
+//! name but three reserved .test names (RFC 6761: they never resolve in DNS) is
 //! handed unchanged to the system's getaddrinfo, found with dlsym(RTLD_NEXT):
 //! the next definition after this executable's, libc's - or, under
 //! -Dsanitize-thread, the one TSan's runtime puts in front of it, never this
 //! one again. `quick.dns1.test` answers at once; `held.dns1.test` waits until
 //! the test lets it go (or a cap passes), then answers. Both answer with the
 //! system's own answer for 127.0.0.1, so curl frees them with freeaddrinfo.
+//! `absent.dns1.test` is held the same way and is then no host's name.
 //!
 //! The stub's state is the test's: each test begins with `Stub.begin` and
 //! ends with `Stub.end`, which lets every held lookup go and waits until no
@@ -70,13 +71,14 @@ const log = std.log.scoped(.dns1_resolver_test);
 
 const quick_name = "quick.dns1.test";
 const held_name = "held.dns1.test";
+const absent_name = "absent.dns1.test";
 
 /// The resolver stub's record. One per process, because getaddrinfo is; a
 /// test resets it at its start (`begin`) and leaves it open (`end`).
 const Stub = struct {
-    /// Whether a lookup of `held_name` may answer.
+    /// Whether a lookup of `held_name` or `absent_name` may answer.
     open: std.atomic.Value(bool) = .init(true),
-    /// Lookups of `held_name` that came into the stub, and those still in it.
+    /// Lookups of those two that came into the stub, and those still in it.
     began: std.atomic.Value(u32) = .init(0),
     inside: std.atomic.Value(u32) = .init(0),
     /// Held lookups the cap let go - the test never did.
@@ -252,6 +254,11 @@ fn stubGetaddrinfo(
         stub.hold();
         return next("127.0.0.1", service, hints, res);
     }
+    if (std.ascii.eqlIgnoreCase(host, absent_name)) {
+        stub.noteLookupThread();
+        stub.hold();
+        return .NONAME;
+    }
     if (std.ascii.eqlIgnoreCase(host, quick_name)) {
         stub.noteLookupThread();
         return next("127.0.0.1", service, hints, res);
@@ -363,8 +370,13 @@ fn waitForEnd(scheduler: *NetworkScheduler, outcome: *const Outcome, guard_ms: i
 
 /// Wait until `held_name`'s lookup has come into the stub (10 s guard).
 fn waitForHeldLookup() !void {
+    return waitForHeldLookups(1);
+}
+
+/// Wait until `count` lookups have been held by the stub (10 s guard).
+fn waitForHeldLookups(count: u32) !void {
     const deadline = clock.monotonicMillis() + 10_000;
-    while (stub.began.load(.acquire) == 0) {
+    while (stub.began.load(.acquire) < count) {
         if (clock.monotonicMillis() >= deadline) return error.HeldLookupNeverStarted;
         clock.sleep(std.time.ns_per_ms / 2);
     }
@@ -453,6 +465,45 @@ test "while one host's lookup is held, a transfer to another host completes on t
     if (!waitForEnd(&scheduler, &held_outcome, 10_000)) return error.HeldTransferNeverEnded;
     try testing.expectEqual(@as(?NetworkError, null), held_outcome.err);
     try testing.expect(held_outcome.body_ok);
+}
+
+test "#479: transfers that look up one name at the same time all end as a name that does not resolve, when it does not" {
+    // The first of them to hear leaves the failed lookup in the share's DNS
+    // cache (curl keeps it as an entry with no address), and the others look
+    // there before they hear of their own. Chrome fails every one of them with
+    // ERR_NAME_NOT_RESOLVED; one that took the entry for an answer had no
+    // address to connect to and was refused a connection it never tried.
+    try network.globalInit();
+    defer network.globalCleanup();
+    var server: Server = undefined;
+    try server.start();
+    defer server.stop();
+    var context = network.NetworkContext.init(testing.allocator);
+    defer context.deinit();
+    var scheduler = NetworkScheduler.init(testing.allocator);
+    defer scheduler.deinit();
+    try stub.begin(Stub.default_cap_ms);
+    defer stub.end();
+
+    var buf: [96]u8 = undefined;
+    const request = get(try server.url(&buf, absent_name), &context);
+    var outcomes: [3]Outcome = @splat(.{});
+    for (&outcomes) |*outcome| _ = try scheduler.start(testing.allocator, &request, Outcome.record, outcome);
+    // Each is waiting for a lookup of its own before the first one hears.
+    try waitForHeldLookups(outcomes.len);
+    stub.release();
+    for (&outcomes, 0..) |*outcome, i| {
+        if (!waitForEnd(&scheduler, outcome, 10_000)) return error.TransferNeverEnded;
+        testing.expectEqual(@as(?NetworkError, NetworkError.DnsResolutionFailed), outcome.err) catch |err| {
+            std.debug.print("transfer {d} of {d} ended in {?t}\n", .{ i, outcomes.len, outcome.err });
+            return err;
+        };
+    }
+    // One that comes after them finds the failed lookup where it starts.
+    var later: Outcome = .{};
+    _ = try scheduler.start(testing.allocator, &request, Outcome.record, &later);
+    if (!waitForEnd(&scheduler, &later, 10_000)) return error.TransferNeverEnded;
+    try testing.expectEqual(@as(?NetworkError, NetworkError.DnsResolutionFailed), later.err);
 }
 
 test "a lookup that does not answer fails its transfer at the request's connect timeout, and the network thread goes on" {

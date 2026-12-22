@@ -4522,6 +4522,32 @@ pub inline fn hasWrapper(instance: *Instance) bool {
     return impl.hasWrapper(instance);
 }
 
+/// What `instance` keeps in storage of its own is not what it was when its
+/// wrapper was made, or when this was last called: the engine counts it again.
+///
+/// A wrapper is a few words of the engine's heap and keeps alive an object
+/// whose memory only the host sees, so an adapter tells its engine what that
+/// is, for the collector's schedule, when it makes the wrapper. Storage an
+/// object makes LATER is told here, by the code that has just made it: a live
+/// collection's array of the elements it found, filled when script reads the
+/// list of a page that grew (GitHub #321). Untold, a page that asks for lists
+/// and drops them keeps every array until something else makes the engine
+/// collect. WebKit tells its collector the same difference at the same place
+/// (reportExtraMemoryAllocatedForCollectionIndexCache, called by
+/// CollectionIndexCache::computeNodeCountUpdatingListCache,
+/// Source/WebCore/dom/CollectionIndexCacheInlines.h); in Blink the array is on
+/// the heap V8 counts.
+///
+/// Call it where the storage changed, not where it is read. An instance with
+/// no wrapper costs one read and nothing else: its wrap counts what it holds
+/// then. What the engine is told is the difference, so telling it the same
+/// storage twice adds nothing. It runs no script and collects nothing inside
+/// the call: the engine hears of it at the agent's next safe point. On the
+/// agent's thread, outside the collector.
+pub inline fn instanceStorageChanged(instance: *Instance) void {
+    impl.instanceStorageChanged(instance);
+}
+
 /// `instance` has pending activity: its wrapper is kept alive whatever script
 /// holds, until its realm ends or every keep is released. COUNTED: each call
 /// is one keep, ended by exactly one `releasePlatformObject` - so independent

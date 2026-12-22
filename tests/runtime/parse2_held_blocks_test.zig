@@ -18,7 +18,10 @@
 //! - B5b: and blocks come back in no order of their frees ([ruling parse2-38]);
 //! - B6: the spans with held blocks are a list of their own, which may spill
 //!   while the general blocks' does too, and both are empty after the task;
-//! - B7: an agent that ends in the middle of its task leaves both held.
+//! - B7: an agent that ends in the middle of its task leaves both held;
+//! - B8, B9: a block of most of the cap that leaves as its turn comes takes its
+//!   room with it: the nodes' blocks freed after it make the next pass no later,
+//!   and a pass always finds enough that is old.
 
 const std = @import("std");
 const runtime = @import("runtime");
@@ -383,4 +386,73 @@ fn stacked(cache: *heap.AgentCache) usize {
     var n: usize = 0;
     for (cache.counts[0]) |count| n += count;
     return n;
+}
+
+/// Nodes' blocks alone, `bytes` of them, each freed as soon as it is made.
+fn freeNodes(h: Heap, bytes: usize) !void {
+    for (0..bytes / state_bytes) |_| {
+        const block = try h.scope.arena.create(ElementState);
+        h.scope.arena.destroy(ElementState, block);
+        try testing.expect(h.engine.quarantine.held_bytes <= cap);
+        try testing.expect(h.engine.isQuarantined(block));
+    }
+}
+
+/// A general block of `bytes`, freed as soon as it is made. Its address.
+fn freeBlock(h: Heap, bytes: usize) !*const anyopaque {
+    const block = try h.memory.alloc(u64, bytes / 8);
+    h.memory.free(block);
+    try testing.expect(h.engine.quarantine.held_bytes <= cap);
+    return block.ptr;
+}
+
+test "B8: a block of most of the cap leaves in its turn, and the nodes' blocks freed after it make the next pass in time" {
+    // Eighths of the cap the block takes, and sixty-fourths of nodes' blocks
+    // freed before a small general block makes it leave.
+    for (4..8) |eighths| for ([_]usize{ 0, 3, 7 }) |nodes| {
+        errdefer std.log.err("a block of {d}/8 of the cap, {d}/64 of nodes' blocks", .{ eighths, nodes });
+        var scope = BrowserScope.init(testing.allocator);
+        defer scope.deinit();
+        const h = try Heap.start(&scope, cap);
+        defer h.engine.detachAgent(h.cache);
+        h.engine.beginTask();
+        try freeNodes(h, 2 * cap);
+        const large = try freeBlock(h, eighths * cap / 8);
+        try freeNodes(h, nodes * cap / 64);
+        for (0..cap / 64) |_| {
+            if (!h.engine.isQuarantined(large)) break;
+            _ = try freeBlock(h, 64);
+        }
+        try testing.expect(!h.engine.isQuarantined(large));
+        // The room it left is no room for blocks that are not old.
+        try freeNodes(h, 4 * cap);
+        h.engine.endTask();
+        try testing.expectEqual(@as(usize, 0), h.engine.stats().quarantine_blocks);
+    };
+}
+
+test "B9: large blocks, small ones and nodes' blocks alone or by turns, for any while: a pass always finds enough that is old" {
+    for (0..4) |seed| {
+        errdefer std.log.err("seed {d}", .{seed});
+        var scope = BrowserScope.init(testing.allocator);
+        defer scope.deinit();
+        const h = try Heap.start(&scope, cap);
+        defer h.engine.detachAgent(h.cache);
+        var prng = std.Random.DefaultPrng.init(0xb9 + seed);
+        const random = prng.random();
+        h.engine.beginTask();
+        for (0..20) |_| {
+            if (random.boolean()) _ = try freeBlock(h, heap.span_bytes * (4 + random.uintLessThan(usize, 29)));
+            try freeNodes(h, random.uintLessThan(usize, cap / 8));
+            const size = @as(usize, 8) << random.uintLessThan(u6, 9);
+            for (0..random.uintLessThan(usize, @min(1500, cap / 6 / size))) |_| _ = try freeBlock(h, size);
+            try freeNodes(h, random.uintLessThan(usize, 3 * cap / 2));
+            const states = random.uintLessThan(usize, 257);
+            for (0..random.uintLessThan(usize, 1000)) |_| {
+                if (random.uintLessThan(usize, 256) < states) try freeNodes(h, state_bytes) else _ = try freeBlock(h, 8 * (1 + random.uintLessThan(usize, 64)));
+            }
+        }
+        h.engine.endTask();
+        try testing.expectEqual(@as(usize, 0), h.engine.stats().quarantine_blocks);
+    }
 }

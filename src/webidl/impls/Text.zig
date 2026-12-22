@@ -76,10 +76,9 @@ pub fn getInternal(instance: *runtime.Instance) ?*InternalState {
 /// (`_embedded`, runtime.OwnState).
 pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, comptime StateType: type, args: anytype) !void {
     _ = allocator;
-    _ = StateType;
     _ = args;
     // Text's internal state, by value in its own State (runtime.OwnState).
-    const internal = try Registry.create(instance);
+    const internal = Registry.createFor(StateType, instance);
     internal.* = .{};
 }
 

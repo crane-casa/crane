@@ -22,6 +22,7 @@
 //! one Browser run on threads of their own.
 
 const std = @import("std");
+const sorting = @import("sorting");
 const platform = @import("platform");
 const host = @import("host");
 
@@ -111,7 +112,7 @@ pub const Table = struct {
                 .modified_ns = @intCast(stat.mtime.nanoseconds),
             });
         }
-        std.mem.sort(Found, found.items, {}, struct {
+        sorting.stable(Found, found.items, {}, struct {
             fn less(_: void, a: Found, b: Found) bool {
                 return std.mem.lessThan(u8, a.relative, b.relative);
             }

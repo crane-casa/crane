@@ -63,19 +63,6 @@ fn hrefChanged(instance: *runtime.Instance, _: []const u8, _: ?[]const u8, _: ?[
     @import("dom").hyperlink_url_origin.setTheUrl(instance, href);
 }
 
-/// Initialize instance (creates the instance)
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    // Through its ancestors: SVGElement's init chains to Element, Node and
-    // EventTarget, whose state an a element in a tree needs. (SVGGraphicsElement,
-    // between them, keeps no state.)
-    return interfaces.SVGElement.initWithState(allocator, StateType, vtable, ctx);
-}
-
 /// dom.activation: every SVG a element has activation behaviour.
 fn hasActivationBehavior(target: *runtime.Instance) bool {
     return target.stateAs(State) != null;

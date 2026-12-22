@@ -20,6 +20,7 @@
 //! Reference counts are not atomic: a snapshot lives on its Browser's thread
 //! (docs/instances.md), as custom_properties.Text does.
 const std = @import("std");
+const sorting = @import("sorting");
 const syntax = @import("syntax_definitions.zig");
 const syntax_values = @import("syntax_values.zig");
 const custom = @import("custom_properties.zig");
@@ -80,7 +81,7 @@ pub const Snapshot = struct {
             storage[made] = try makeEntry(allocator, environment, source) orelse continue;
             made += 1;
         }
-        std.mem.sort(Entry, storage[0..made], {}, struct {
+        sorting.stable(Entry, storage[0..made], {}, struct {
             fn lessThan(_: void, a: Entry, b: Entry) bool {
                 return std.mem.order(u8, a.name, b.name) == .lt;
             }

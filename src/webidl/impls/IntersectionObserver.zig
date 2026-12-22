@@ -7,6 +7,7 @@
 //! document's viewport.
 
 const std = @import("std");
+const sorting = @import("sorting");
 const log = std.log.scoped(.intersection_observer);
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
@@ -219,7 +220,7 @@ fn getInternal(instance: *runtime.Instance) *InternalState {
 /// by crane.Process through the generated interface (docs/instances.md).
 pub fn installHooks() void {
     // A node torn down stops being observed (dom.intersection_targets).
-    @import("dom").intersection_targets.install(.{ .target_destroyed = &targetDestroyed });
+    @import("dom").intersection_targets.install(.{ .target_destroyed = &targetDestroyed, .observes = &observesTarget });
     // HTML "update the rendering" step 19: "For each doc of docs, run the
     // update intersection observations steps for doc, passing in the
     // relative high resolution time given now and doc's relevant global
@@ -305,13 +306,9 @@ pub fn call_constructor(instance: *runtime.Instance, callback: callbacks.Interse
     internal.callback = callback.keepTraced();
 
     // 7. "Sort thresholds in ascending order." Equal doubles are the same
-    //    value, so an unstable sort gives the same list; and one or none is
-    //    sorted already. std.mem.sort (a block sort) took about a quarter
-    //    of every construction's time for the default single [0] - a
-    //    sampled profile of perf_bench observers.intersection-construct
-    //    (lane bind1 B5 3a, 2026-11-25).
+    //    value, so an unstable sort gives the same list.
     try internal.thresholds.appendSlice(allocator, given);
-    if (internal.thresholds.len > 1) std.mem.sortUnstable(f64, internal.thresholds.items(), {}, std.sort.asc(f64));
+    sorting.unstable(f64, internal.thresholds.items(), {}, std.sort.asc(f64));
     // 8. "If thresholds is empty, append 0 to thresholds."
     if (internal.thresholds.len == 0) try internal.thresholds.append(allocator, 0.0);
     // 9. "The thresholds attribute getter will return this sorted
@@ -440,6 +437,7 @@ pub fn call_observe(instance: *runtime.Instance, target: *runtime.Instance) anye
         .previous_threshold_index = -1,
         .previous_is_intersecting = false,
     });
+    @import("dom").intersection_targets.noteObserved(target);
     // An observer that could not be kept observes nothing (lane traceerr1):
     // its registrations would outlive its wrapper's collection.
     keepWhileObserving(instance, internal) catch |err| {
@@ -618,6 +616,15 @@ fn targetDestroyed(node: *runtime.Instance) void {
         if (forgot) holdWhileObserving(observer, internal);
         if (observing.slice().len == before) i += 1;
     }
+}
+
+/// dom.intersection_targets: whether some observer observes `node`.
+fn observesTarget(node: *runtime.Instance) bool {
+    const observing = browser_object_lists.existing(node, .intersection_observers) orelse return false;
+    for (observing.slice()) |observer| for (getInternal(observer).observations.items()) |observation| {
+        if (observation.target.instance == node) return true;
+    };
+    return false;
 }
 
 /// Drop the observations of targets that have been collected: a collected

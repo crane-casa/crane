@@ -1,5 +1,6 @@
 //! CSS Typed OM numeric graphs through generated interfaces and existing CSS trees.
 const std = @import("std");
+const sorting = @import("sorting");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const css = @import("css");
@@ -326,7 +327,7 @@ pub fn numericToSum(instance: *runtime.Instance, names: []const runtime.USVStrin
                 return std.mem.order(u8, @tagName(a.unit), @tagName(b.unit)) == .lt;
             }
         };
-        std.mem.sort(math.Numeric, values.items, {}, Order.less);
+        sorting.stable(math.Numeric, values.items, {}, Order.less);
         for (values.items) |value| try appendProduced(&result, try unitObject(ctx, value));
     } else {
         for (units) |unit| {
@@ -1433,7 +1434,7 @@ pub fn mapEntries(instance: *runtime.Instance) !IterableSnapshot {
         }
     };
     // §3.1: standardized, vendor-prefixed, custom; then code-point order.
-    std.mem.sort([]const u8, names.items, {}, Order.less);
+    sorting.stable([]const u8, names.items, {}, Order.less);
     for (names.items) |name| try result.append(instance, name);
     return result;
 }

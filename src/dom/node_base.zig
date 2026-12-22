@@ -237,10 +237,14 @@ pub const NodeBase = extern struct {
     /// Non-atomic: nodes belong to one agent's thread.
     rc: u32 = rc_one,
 
-    /// The number of held nodes - nodes whose count is not zero - in this
-    /// node's host-including subtree, itself included: decision D1 (a held node
-    /// keeps its whole tree) as arithmetic. A tree is garbage when its root's
-    /// total is 0. A node is born held (`rc_one`), so it starts at 1.
+    /// Whether this node's host-including subtree holds anything, as a number
+    /// that is zero when it does not: one for the node itself when it is held -
+    /// its count is not zero - and one for each child, shadow root and template
+    /// contents whose own word is not zero. Decision D1 (a held node keeps its
+    /// whole tree) as arithmetic: a tree is garbage when its root's word is 0.
+    /// It is NOT how many nodes below are held: a change below goes up only as
+    /// far as it takes a word from zero or back to it (dom.refcount). A node is
+    /// born held (`rc_one`), so it starts at 1.
     subtree_holds: u32 = 1,
 
     /// The slab generation of the node document's Instance when
@@ -581,7 +585,19 @@ pub const NodeBase = extern struct {
         /// wrapper, now or whenever it gets one, stays through
         /// young-generation collections (runtime.lifetime's `keeps_values`).
         values: bool = false,
-        _: u6 = 0,
+        /// Something waits for this node's wrapper: a pending-activity keep
+        /// (engine.keepPlatformObjectAlive), an edge or a value traced from
+        /// the node before script saw it. The engine's wrap has it to find
+        /// then, and does not take its short way (`wrapsPlainly`). Set by
+        /// dom.wrapper_tracing.noteWrapWaits, for every source; never
+        /// cleared: such a node is wrapped the long way for its life.
+        waits: bool = false,
+        /// An IntersectionObserver or a ResizeObserver observes the node, or
+        /// did: they hold it weakly and are told when it goes, so its teardown
+        /// runs whole (dom.plain_teardown). Set by dom.intersection_targets.
+        /// noteObserved; never cleared.
+        observed: bool = false,
+        _: u4 = 0,
 
         /// Whether the walk asks the node for anything.
         pub inline fn any(self: TracesHeld) bool {
@@ -590,21 +606,21 @@ pub const NodeBase = extern struct {
     };
 
     pub const RcFlags = packed struct(u8) {
-        /// The node is the root of a tree whose total reached zero and which
-        /// is queued for teardown: a `Ref` taken on it is a bug, and a
-        /// `WeakRef` reads it as gone.
+        /// The node is the root of a tree nothing holds any more, which is
+        /// queued for teardown: a `Ref` taken on it is a bug, and a `WeakRef`
+        /// reads it as gone.
         garbage: bool = false,
         /// The node is being torn down (WebKit
         /// `applyRefDuringDestructionCheck`): a `Ref` taken on it is a bug.
         destroying: bool = false,
         /// A parentless shadow root or template contents whose host is
-        /// alive: its holds count in its host's chain (design 1.4, the
-        /// host-including chain). Set and cleared only by refcount.zig.
+        /// alive: its host's word counts it as a child's does (design 1.4,
+        /// the host-including chain). Set and cleared only by refcount.zig.
         hosted: bool = false,
         /// A parentless, unhosted node that is not a Document and has a
-        /// node document: the root of a detached tree, whose
-        /// `subtree_holds` count in its document's `foreign_holds`
-        /// (decision D6). Set and cleared only by refcount.zig.
+        /// node document: the root of a detached tree, one of its document's
+        /// `foreign_holds` while its `subtree_holds` is not zero (decision
+        /// D6). Set and cleared only by refcount.zig.
         foreign: bool = false,
         /// The reference the node was born with (`rc_one`) is still its
         /// creator's, offered to whoever takes the node on first
@@ -669,11 +685,17 @@ pub const NodeBase = extern struct {
     /// then). A Document's own answer is null: `getNodeDocument` is DOM's
     /// "node document", which for a document is itself.
     pub inline fn documentBase(self: *const NodeBase) ?*NodeBase {
+        if (builtin.is_test) document_reads.ran();
         const word = self.document_word;
         if (word == 0 or word & document_no_base_tag != 0) return null;
         const document: *const runtime.Instance = @ptrFromInt(word);
         if (runtime.SlabAllocator.generationOf(document) != self.document_generation) return null;
         return ofState(document.state);
+    }
+
+    /// Whether `other` names the node document this node names (neither is a Document).
+    pub inline fn documentWordEquals(self: *const NodeBase, other: *const NodeBase) bool {
+        return self.document_word == other.document_word and self.document_generation == other.document_generation;
     }
 
     /// The node document's identity, for `==`, `!= 0` and cache keys: equal
@@ -939,6 +961,16 @@ pub const NodeBase = extern struct {
     pub inline fn stands(self: *const NodeBase) bool {
         self.checkBlockNotFreed();
         return self.live & node_level_live_bit != 0;
+    }
+
+    /// Whether an engine's wrap of this node is nothing but the object and
+    /// its link (the V8 adapter's plain_node_wrap.zig): it stands, its
+    /// teardown has not begun, it has no wrapper, no value it keeps asks for
+    /// one young collections leave alone, and nothing waits for one. False is
+    /// the safe answer: the long way finds out what there is to do.
+    pub inline fn wrapsPlainly(self: *const NodeBase) bool {
+        return self.stands() and !self.traces_held.values and !self.traces_held.waits and
+            !self.rc_flags.destroying and self.wrapper.isEmpty();
     }
 
     /// DOM 2.7: the node's event listener list, BY VALUE - the list is the
@@ -1323,6 +1355,23 @@ pub const NodeBase = extern struct {
         return self.documentBase();
     }
 };
+
+/// A test's count of the times a node document was read from a node that names it
+/// (`NodeBase.documentBase`): how often one change of the tree asks for what it was told already
+/// (tests/dom/ins653_one_read_test.zig). It exists in test builds only: a build that is not a test
+/// has neither the variable nor the add.
+pub const document_reads = if (builtin.is_test) struct {
+    // process-wide: a test build's pointer to the count its test owns, null but while that test's override lives (hook.zig restores it); no other build has it
+    var counter: @import("hook.zig").Hook(?*u64) = .init(null);
+
+    pub fn overrideForTest(count: *u64) @TypeOf(counter).Override {
+        return counter.overrideForTest(count);
+    }
+
+    inline fn ran() void {
+        if (counter.get()) |count| count.* += 1;
+    }
+} else struct {};
 
 /// Where a node's NodeBase sits in its State block: in Node's embedded state,
 /// which every node interface's State nests at offset 0. One number for all

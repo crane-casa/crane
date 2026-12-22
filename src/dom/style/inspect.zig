@@ -7,6 +7,7 @@
 //! runtime overhead on normal style resolution.
 
 const std = @import("std");
+const sorting = @import("sorting");
 const Allocator = std.mem.Allocator;
 const css = @import("css");
 const sheet_mod = @import("sheet.zig");
@@ -186,7 +187,7 @@ pub const Collector = struct {
             }
         }
 
-        std.mem.sort(Group, groups.items, {}, struct {
+        sorting.stable(Group, groups.items, {}, struct {
             fn lessThan(_: void, a: Group, b: Group) bool {
                 return sourceLessThan(a.source, b.source);
             }
@@ -199,7 +200,7 @@ pub const Collector = struct {
             allocator.free(out);
         }
         for (groups.items) |*g| {
-            std.mem.sort(u32, g.selectors.items, {}, std.sort.asc(u32));
+            sorting.stable(u32, g.selectors.items, {}, std.sort.asc(u32));
             const sels = try allocator.dupe(u32, g.selectors.items);
             out[built] = .{
                 .rule = g.rule,

@@ -133,6 +133,13 @@ pub const Page = struct {
     }
 
     pub fn makeWith(options: RealmOptions) !Page {
+        return makeWithQueue(options, null);
+    }
+
+    /// With `queue` as the agent's deferred teardown queue, BORROWED until
+    /// `end`: a tree nothing holds any more goes there and is freed, as in a
+    /// Browser. Without one it waits for its realm's end.
+    pub fn makeWithQueue(options: RealmOptions, queue: ?*runtime.gc.DeferredTeardown) !Page {
         test_process.start();
         const own_runtime = test_process.OwnRuntime.begin(testing.allocator);
         errdefer own_runtime.end();
@@ -142,7 +149,7 @@ pub const Page = struct {
         errdefer browser.deinit();
         // TestUtils.gc(): a test collects mid-call (crane's --enable-test-utils).
         browser.test_utils = true;
-        const agent = try engine.createAgent(.{ .can_block = false, .from_snapshot = false, .hooks = options.hooks, .host = options.host, .allocator = testing.allocator });
+        const agent = try engine.createAgent(.{ .can_block = false, .from_snapshot = false, .hooks = options.hooks, .host = options.host, .deferred_teardown = queue, .allocator = testing.allocator });
         errdefer engine.destroyAgent(agent);
         const realm = try windowRealm(agent, browser, options);
         errdefer engine.destroyWindowRealm(realm, .global_detached);

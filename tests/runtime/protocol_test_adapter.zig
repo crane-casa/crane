@@ -783,6 +783,8 @@ pub fn abortWebAssemblyResponse(_: *engine.WebAssemblyResponseCompilation, _: ?J
 pub fn hasWrapper(_: *Instance) bool {
     return false;
 }
+/// No collector to tell (engine.instanceStorageChanged).
+pub fn instanceStorageChanged(_: *Instance) void {}
 /// Nothing to record, so nothing can fail (engine.keepPlatformObjectAliveChecked).
 pub fn keepPlatformObjectAliveChecked(_: *Instance) Error!void {}
 pub fn releasePlatformObject(_: *Instance) void {}
