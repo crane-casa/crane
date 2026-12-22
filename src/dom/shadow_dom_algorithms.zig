@@ -317,14 +317,18 @@ pub fn assignSlottables(allocator: Allocator, slot: *NodeBase) Error!void {
     // run signal a slot change for slot." The slottables are compared as they
     // are found, and counted: identical lists leave steps 3 and 4 nothing to
     // change - each of those slottables already names slot - so most slots of
-    // a tree need no list of them (lane ins653 D26).
+    // a tree need no list of them (lane ins653 D26). They are kept in the free
+    // room of the slot's own list, as far as it goes: the one that is written
+    // when they differ.
     var found: Slottables = .of(slot, state);
     var again = found;
     const held = state.assigned_nodes.items.len;
+    const room = state.assigned_nodes.unusedCapacitySlice();
     var count: usize = 0;
     var same = true;
     while (found.next()) |ref| : (count += 1) {
         same = same and count < held and state.assigned_nodes.items[count].eql(ref);
+        if (count < room.len) room[count] = ref;
     }
     if (same and count == held) {
         state.exact = true;
@@ -334,24 +338,22 @@ pub fn assignSlottables(allocator: Allocator, slot: *NodeBase) Error!void {
     // Step 4 writes each slottable's state, which a node keeps in its rare
     // data (dom.slot_helpers' writers' path, lane perf3 E1), and step 3 the
     // slot's list: both made here, before anything changes, so that running
-    // out of memory changes nothing. The slottables are written after the
-    // nodes the slot has now where its list has the room - always where it had
-    // none, which its list is made for, or gets none - and in a list of their
-    // own otherwise: until step 3 both are read.
-    try state.assigned_nodes.ensureTotalCapacity(state.satellite, count);
+    // out of memory changes nothing. Slottables the room did not hold are
+    // found again: in the room of the grown list where the slot had none, and
+    // in a list of their own otherwise - until step 3 both are read.
     var own_list: []NodeRef = &.{};
     defer allocator.free(own_list);
-    const slottables: []NodeRef = if (state.assigned_nodes.capacity - held >= count)
-        state.assigned_nodes.unusedCapacitySlice()[0..count]
-    else own: {
-        own_list = try allocator.alloc(NodeRef, count);
-        break :own own_list;
-    };
-    for (slottables) |*to| {
+    const slottables: []NodeRef = if (count <= room.len) room[0..count] else grown: {
+        try state.assigned_nodes.ensureTotalCapacity(state.satellite, count);
+        if (state.assigned_nodes.capacity - held < count) own_list = try allocator.alloc(NodeRef, count);
+        const all = if (own_list.len != 0) own_list else state.assigned_nodes.unusedCapacitySlice()[0..count];
         // Nothing between the two passes changed a tree or a name.
-        to.* = again.next().?;
-        if (to.get()) |node| _ = try slot_helpers.ensureSlottable(node);
-    }
+        for (all) |*to| to.* = again.next().?;
+        break :grown all;
+    };
+    for (slottables) |ref| if (ref.get()) |node| {
+        _ = try slot_helpers.ensureSlottable(node);
+    };
     signalSlotChange(slot);
     // The styles the change reaches: the nodes whose slot changes, from the
     // assigned nodes to the slottables (style.slotAssignmentChanged).
