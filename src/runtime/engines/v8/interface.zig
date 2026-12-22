@@ -5833,8 +5833,8 @@ pub fn V8Interface(comptime Interface: type) type {
         const direct_item_name: ?[]const u8 = direct: {
             const getter = indexed_getter_name orelse break :direct null;
             if (!std.mem.startsWith(u8, getter, "call_")) break :direct null;
-            const name = direct_members.declarationName(getter["call_".len..]);
-            break :direct if (@hasDecl(Interface, name)) name else null;
+            const declared = direct_members.declarationName(getter["call_".len..]);
+            break :direct if (@hasDecl(Interface, declared)) declared else null;
         };
 
         /// Indexed property getter for array-like access (obj[0], obj[1], etc.)
@@ -5852,7 +5852,7 @@ pub fn V8Interface(comptime Interface: type) type {
             const indexed_getter = @field(Interface, indexed_getter_name.?);
             // The getter's own direct member answers for a list and an item
             // whose main-world wrappers stand (direct_members.answerIndexed).
-            if (comptime direct_item_name) |name| switch (direct_members.answerIndexed(Interface, @field(Interface, name), index, info)) {
+            if (comptime direct_item_name) |declared| switch (direct_members.answerIndexed(Interface, @field(Interface, declared), index, info)) {
                 .answered => return .kYes,
                 .no_such_index => return .kNo,
                 .ask_generic => {},

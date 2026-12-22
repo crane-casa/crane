@@ -21,9 +21,9 @@ CRANE_V8_FRAME(receiver_index, 9, kReceiverIndex)
 CRANE_V8_FRAME(first_argument_index, 10, kFirstJSArgumentIndex)
 
 // v8-function-callback.h, PropertyCallbackInfo<T>: indexes into args_, eight bytes each.
-CRANE_V8_PROPERTY(property_holder_index, 2, kHolderIndex)
-CRANE_V8_PROPERTY(property_isolate_index, 3, kIsolateIndex)
-CRANE_V8_PROPERTY(property_return_value_index, 5, kReturnValueIndex)
+CRANE_V8_PROPERTY(property_holder_index, 8, kHolderIndex)
+CRANE_V8_PROPERTY(property_isolate_index, 5, kIsolateIndex)
+CRANE_V8_PROPERTY(property_return_value_index, 6, kReturnValueIndex)
 
 // v8-internal.h, Internals: "IsolateData layout guarantees", byte offsets from the Isolate.
 CRANE_V8_LAYOUT(isolate_embedder_data_offset, 0x2b0, internal::Internals::kIsolateEmbedderDataOffset)
