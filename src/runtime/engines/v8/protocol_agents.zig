@@ -312,6 +312,10 @@ pub const ReadPathCounts = struct {
     /// GitHub #650: how often V8 was asked for the incumbent realm
     /// (context_manager.incumbentRealm), a walk of the stack each time.
     incumbent_realm_asks: DebugCount = debug_zero,
+    /// GitHub #650: the dead wrappers of objects that are no nodes a
+    /// collection told their caches of one at a time (wrapper_cache.zig
+    /// `dropped`).
+    lone_wrapper_deaths: DebugCount = debug_zero,
 
     /// Round 3's and 4's counters are nothing outside Debug ([ruling evt657-11]):
     /// every count of them is under a comptime `builtin.mode == .debug`.

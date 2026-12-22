@@ -167,6 +167,33 @@ test "node650: dead objects with nothing to end are ended a run at a time, and o
     }
 }
 
+test "node650: the caches are told of a young collection's dead objects together, at its end" {
+    if (@import("builtin").mode != .debug) return error.SkipZigTest;
+    var queue = DeferredTeardown.init(testing.allocator);
+    defer queue.deinit();
+    var page = try Page.makeWithQueue(.{}, &queue);
+    defer page.end();
+    try ok(page.realm, "globalThis.target = new EventTarget(); new Event('x'); 'ok'");
+    // More than the queue has room for at first, twice: it grows while they are put there, and its places go round.
+    for (0..3) |_| {
+        try young(&page);
+        safePoint(&page);
+        const records = try counter("wrapper_cache_entries");
+        const alone = try counter("lone_wrapper_deaths");
+        const live = try counter("wrapped_instance_bytes_live");
+        try ok(page.realm, "(() => { for (let i = 0; i < 1500; i++) { new Event('x'); if (i % 3 === 0) new URLSearchParams('a=b'); if (i % 7 === 0) target.dispatchEvent(new Event('y')); } })(); 'ok'");
+        try testing.expect(try counter("wrapped_instance_bytes_live") > live);
+        try young(&page);
+        // Each has left its object, and what it held the figure.
+        try testing.expect(ffi.v8_Debug_QueuedFinalizers(isolateOf(&page)) >= 2150);
+        try testing.expect(try counter("wrapped_instance_bytes_live") <= live + 8 * 1024);
+        try testing.expect(try counter("lone_wrapper_deaths") - alone <= 8);
+        safePoint(&page);
+        try testing.expectEqual(@as(usize, 0), ffi.v8_Debug_QueuedFinalizers(isolateOf(&page)));
+        try testing.expect(try counter("wrapper_cache_entries") <= records + 8);
+    }
+}
+
 test "node650: an event native code still works on outlives its wrapper, and is its maker's to free" {
     var queue = DeferredTeardown.init(testing.allocator);
     defer queue.deinit();

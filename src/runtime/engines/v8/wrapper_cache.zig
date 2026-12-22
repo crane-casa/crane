@@ -1321,8 +1321,12 @@ pub fn forgetUnwrappedTracedOwner(owner: *runtime.Instance) void {
 /// which is the adapter's own: the bytes of the record's share leave the
 /// figure, and its finalizer joins the agent's queue - one more, for a cache
 /// that is some agent's.
-fn dropped(_: ?*anyopaque, raw: *v8.WrapperCell) callconv(.c) usize {
+fn dropped(data: ?*anyopaque, raw: *v8.WrapperCell) callconv(.c) usize {
     comptime std.debug.assert(held_unit % 2 == 0);
+    if (comptime builtin.mode == std.builtin.OptimizeMode.Debug) if (data) |caches| {
+        const record: *@import("protocol_agents.zig").AgentRecord = @alignCast(@fieldParentPtr("caches", @as(*Caches, @ptrCast(@alignCast(caches)))));
+        record.read_path_counts.lone_wrapper_deaths += 1;
+    };
     const entry: *Cell = @ptrCast(@alignCast(raw));
     const cache = entry.cache();
     const share = takeShare(entry);
