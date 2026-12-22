@@ -70,6 +70,9 @@ fn told(also: []const []const u8, out: *Told) !void {
         defer counting.restore();
         try h.run(build);
     }
+    // The page's next rendering update tells of the quotes' ::before and ::after (DOM.pseudoElementAdded). It comes when
+    // the page's clock says: before the client asks for the tree, always.
+    try h.settle();
     // Every node the page has now, as the client asks for it; ids are the Browser's own.
     const tree = try h.call("DOM.getDocument", "{\"depth\":-1}");
     h.drain();
@@ -93,7 +96,7 @@ test "a list stays one with DOM.enable and CSS.enable on, and the client is sent
     try told(&.{"DOM.setNodeStackTracesEnabled"}, &each);
     try testing.expectEqual(@as(u64, 0), each.links);
     try testing.expect(list.links >= 12);
-    for ([_][]const u8{ "childNodeInserted", "childNodeCountUpdated", "childNodeRemoved", "attributeModified", "characterDataModified" }) |event| {
+    for ([_][]const u8{ "childNodeInserted", "childNodeCountUpdated", "childNodeRemoved", "attributeModified", "characterDataModified", "pseudoElementAdded" }) |event| {
         errdefer std.log.err("no {s}:\n{s}", .{ event, list.messages.items });
         try testing.expect(std.mem.find(u8, list.messages.items, event) != null);
     }
