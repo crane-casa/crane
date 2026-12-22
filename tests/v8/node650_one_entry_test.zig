@@ -17,11 +17,13 @@
 //!   kind, made the long way, from the others;
 //! - every case that must keep the long way, or its realm's own objects: an
 //!   isolated world's wrapper and DevTools' world's, a frame's node, a node
-//!   of a template's inert document, an adopted one, custom elements in each
-//!   of their states, documents, constructors' receivers, a node something
-//!   waits for (a pending-activity keep, an edge drawn before the wrap,
-//!   values kept for script), an agent that runs no more script, a realm that
-//!   ended.
+//!   of a template's inert document, an adopted one, documents, constructors'
+//!   receivers, a node something waits for (a pending-activity keep, an edge
+//!   drawn before the wrap, values kept for script), an agent that runs no
+//!   more script, a realm that ended.
+//!
+//! Custom elements, in each of their states, are tests/html/
+//! node650_upgraded_wrapper_test.zig's: these pages have no definitions.
 
 const std = @import("std");
 const testing = std.testing;
@@ -31,6 +33,7 @@ const interfaces = @import("interfaces");
 const dom = @import("dom");
 const v8 = @import("v8");
 const ffi = v8.ffi;
+const test_process = @import("test_process.zig");
 const page_mod = @import("evt657_page.zig");
 const Page = page_mod.Page;
 const ok = page_mod.ok;
@@ -75,16 +78,16 @@ fn entriesOf(realm: runtime.Context, script: []const u8) !i64 {
 }
 
 /// Script's helpers in a realm: `same(list, proto)` says whether every object
-/// of `list` is another one of the same kind as the first, to script.
+/// of `list` is another one of the same kind as the first, to script. It puts
+/// none of them in a Set: an object with an identity hash is one script
+/// changed, and V8 keeps it through a young collection.
 const helpers =
     \\globalThis.same = (list, proto) => {
     \\  const facts = (o) => [Object.getPrototypeOf(o) === proto, Object.isExtensible(o), Reflect.ownKeys(o).length, Object.prototype.toString.call(o), typeof o, o.nodeType, o.nodeName, o.localName, o.isConnected].join();
-    \\  const seen = new Set();
-    \\  for (const o of list) {
+    \\  for (const [i, o] of list.entries()) {
     \\    if (Object.getPrototypeOf(o) !== proto) return 'another prototype: ' + Object.prototype.toString.call(o);
     \\    if (facts(o) !== facts(list[0])) return 'differs: ' + facts(o) + ' from ' + facts(list[0]);
-    \\    if (seen.has(o)) return 'one object twice';
-    \\    seen.add(o);
+    \\    if (list.indexOf(o) !== i) return 'one object twice';
     \\  }
     \\  return 'ok';
     \\};
@@ -121,6 +124,8 @@ const kinds = [_]Kind{
     .{ .make = "document.createElement('form')", .interface = "HTMLFormElement" },
     .{ .make = "document.createElement('select')", .interface = "HTMLSelectElement" },
     .{ .make = "document.createElement('dialog')", .interface = "HTMLDialogElement" },
+    // Before the template: a template's contents are one, and get their wrapper with it.
+    .{ .make = "document.createDocumentFragment()", .interface = "DocumentFragment" },
     .{ .make = "document.createElement('template')", .interface = "HTMLTemplateElement" },
     .{ .make = "document.createElement('blorp')", .interface = "HTMLUnknownElement" },
     .{ .make = "document.createElementNS('http://www.w3.org/2000/svg', 'circle')", .interface = "SVGCircleElement" },
@@ -128,7 +133,6 @@ const kinds = [_]Kind{
     .{ .make = "document.createElementNS('urn:x', 'any')", .interface = "Element" },
     .{ .make = "document.createTextNode('t')", .interface = "Text" },
     .{ .make = "document.createComment('c')", .interface = "Comment" },
-    .{ .make = "document.createDocumentFragment()", .interface = "DocumentFragment" },
     .{ .make = "document.createAttribute('a')", .interface = "Attr" },
     .{ .make = "document.createProcessingInstruction('p', 'd')", .interface = "ProcessingInstruction" },
     .{ .make = "document.implementation.createDocumentType('n', '', '')", .interface = "DocumentType" },
@@ -271,27 +275,6 @@ test "node650: the nodes of a subtree adopted from a frame are all objects of on
     try testing.expectEqual(@as(i64, 9), taken);
 }
 
-test "node650: a custom element is wrapped in one entry before its definition, upgraded in place, and made by its constructor after" {
-    var page = try Page.make();
-    defer page.end();
-    try ok(page.realm, helpers);
-    // Valid custom element names, not defined yet: HTMLElement, as unknown to
-    // script as any.
-    try testing.expectEqual(@as(i64, 9), try entriesOf(page.realm, "globalThis.late = Array.from({ length: 10 }, () => document.createElement('x-late')); same(late, HTMLElement.prototype)"));
-    try ok(page.realm, "late.forEach((e) => document.body.appendChild(e)); late[3].mark = 3;" ++
-        "customElements.define('x-late', class XLate extends HTMLElement { constructor() { super(); this.made = true; } hi() { return this.localName; } });" ++
-        "globalThis.XLate = customElements.get('x-late');" ++
-        "late.every((e) => e instanceof XLate && e.made && e.hi() === 'x-late') && late[3].mark === 3 && late[4] === document.body.childNodes[document.body.childNodes.length - 6] ? 'ok' : 'not upgraded in place'");
-    // Upgraded objects are script's own: they stay, whatever collection runs.
-    try dropWrappers(&page);
-    try ok(page.realm, "late = null; 'ok'");
-    fullGC(&page);
-    try ok(page.realm, "{ const all = [...document.body.querySelectorAll('x-late')]; globalThis.verdict = all.length === 10 && all.every((e) => e instanceof XLate && e.made) ? 'ok' : 'an upgraded element lost its class'; } verdict");
-    // Made by the constructor: V8 made the object, for its new target.
-    try testing.expectEqual(@as(i64, 0), try entriesOf(page.realm, "globalThis.made = [...Array.from({ length: 10 }, () => new XLate()), ...Array.from({ length: 10 }, () => document.createElement('x-late'))];" ++
-        "made.every((e) => e instanceof XLate && e.made && Object.getPrototypeOf(e) === XLate.prototype) ? 'ok' : 'not constructed'"));
-}
-
 test "node650: a document's wrapper keeps the long way: it has members of its own" {
     var page = try Page.make();
     defer page.end();
@@ -386,18 +369,53 @@ test "node650: a node that keeps values for script before it has a wrapper gets 
     try testing.expect(engine.hasWrapper(node));
 }
 
+const BareWindow = struct {
+    fn create(r: runtime.Context, _: runtime.JSValue, _: ?*anyopaque) ?*runtime.Instance {
+        return interfaces.Window.init(testing.allocator, r) catch null;
+    }
+};
+
 test "node650: no node is wrapped once its agent runs no more script, whatever its realm knows" {
-    var page = try Page.make();
-    defer page.end();
-    try ok(page.realm, "for (let i = 0; i < 3; i++) document.createElement('div'); 'ok'");
-    const div = try nativeDiv(&page);
+    test_process.start();
+    const own_runtime = test_process.OwnRuntime.begin(testing.allocator);
+    defer own_runtime.end();
+    // An agent of the test's own, whose window shows no document: the end of
+    // its wrappers comes before its realm's here, and ends every keep.
+    const agent = try engine.createAgent(.{ .can_block = false, .from_snapshot = false, .hooks = &test_process.no_hooks, .allocator = testing.allocator });
+    defer engine.destroyAgent(agent);
+    const realm = try engine.createWindowRealm(&.{
+        .agent_cluster_cross_origin_isolated = true,
+        .agent = agent,
+        .allocator = testing.allocator,
+        .from_snapshot = false,
+        .timer = null,
+        .origin = "https://node650.test",
+        .create_global_object = BareWindow.create,
+    });
+    defer engine.destroyWindowRealm(realm, .global_detached);
+    const xhtml = "http://www.w3.org/1999/xhtml";
+    try ok(realm, "globalThis.d = new Document(); for (let i = 0; i < 3; i++) d.createElementNS('" ++ xhtml ++ "', 'div'); 'ok'");
+    const document = try page_mod.platformObject(realm, "d");
+    const div = try interfaces.Document.call_createElementNS(document, runtime.DOMString.initInterned(xhtml), runtime.DOMString.initInterned("div"), .{ .was_passed = false, .value = undefined });
+    _ = dom.refcount.claimCreatorReference(baseOf(div));
     defer letGo(div);
-    engine.releaseNodeWrappers(page.agent);
+    const isolate: *ffi.Isolate = @ptrCast(@alignCast(agent));
+    const entered = ffi.v8_Isolate_GetCurrent() != isolate;
+    if (entered) ffi.v8_Isolate_Enter(isolate);
+    defer if (entered) ffi.v8_Isolate_Exit(isolate);
+    // The kind is known: only the agent's end stands in the way.
     const before = try entries();
-    const answer = try v8.conversions.instanceToV8Checked(isolateOf(&page), div);
+    {
+        const held = try engine.retainValue(realm, .{ .instance = div });
+        held.release();
+    }
+    try testing.expectEqual(@as(i64, 1), try entries() - before);
+    engine.releaseNodeWrappers(agent);
+    try testing.expect(!engine.hasWrapper(div));
+    const answer = try v8.conversions.instanceToV8Checked(isolate, div);
     try testing.expect(ffi.v8_Value_IsUndefined(answer));
     ffi.v8_Value_Dispose(answer);
-    try testing.expectEqual(@as(i64, 0), try entries() - before);
+    try testing.expectEqual(@as(i64, 1), try entries() - before);
     try testing.expect(!engine.hasWrapper(div));
 }
 
