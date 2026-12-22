@@ -140,7 +140,8 @@ test "evt657 r5: what a no-CORS script's callbacks throw is muted" {
         \\await run('timer', () => lib.timer());
         \\await run('microtask', () => lib.microtask());
         \\await run('observer', () => lib.observer());
-        \\await run('animation frame', () => lib.frame());
+        \\// Not a number of turns: a page's frames are paced while it loads.
+        \\await run('animation frame', () => { lib.frame(); return new Promise(requestAnimationFrame); });
         \\await run('custom element reaction', () => lib.reaction());
         \\await run('promise job', () => lib.job());
         \\await run('a string', () => lib.microtask(secretValue));
