@@ -127,10 +127,9 @@ fn isListish(node: *Instance, name: []const u8) !bool {
 
 /// Whether `node` is an ancestor of an HTML element named `name`.
 fn isAncestorOfNamed(node: *Instance, name: []const u8) !bool {
-    var child = try common.firstChild(node);
-    while (child) |c| : (child = try common.nextSibling(c)) {
+    var at = try common.nextWithin(node, node, .into);
+    while (at) |c| : (at = try common.nextWithin(node, c, .into)) {
         if (try common.isHtmlElementNamed(c, name)) return true;
-        if (try isAncestorOfNamed(c, name)) return true;
     }
     return false;
 }
