@@ -543,7 +543,7 @@ pub fn queueAttributeMutationRecord(
     name: *const attribute_names.QualifiedName,
     old_value: ?attribute_values.ValueId,
 ) !void {
-    try queueMutationRecord(element, &.{
+    try queueRecord(element, &.{
         .type = .attributes,
         .name = id,
         .old_value = if (old_value) |value| .{ .value = value } else .none,
@@ -556,7 +556,7 @@ pub fn queueAttributeMutationRecord(
 /// `old_data` is copied into each record that keeps it; it may change once
 /// this returns.
 pub fn queueCharacterDataMutationRecord(node: *NodeBase, old_data: []const u8) !void {
-    try queueMutationRecord(node, &.{ .type = .character_data, .old_value = .{ .data = old_data } }, null);
+    try queueRecord(node, &.{ .type = .character_data, .old_value = .{ .data = old_data } }, null);
 }
 
 /// DOM "queue a tree mutation record" for `target`: "Queue a mutation record
@@ -573,7 +573,7 @@ pub fn queueTreeMutationRecord(
 ) !void {
     // Step 1: Assert: either addedNodes or removedNodes is not empty
     invariant.assert(added_nodes.len > 0 or removed_nodes.len > 0, @src());
-    try queueMutationRecord(target, &.{
+    try queueRecord(target, &.{
         .type = .child_list,
         .added_nodes = added_nodes,
         .removed_nodes = removed_nodes,
@@ -669,7 +669,7 @@ const InterestedObservers = struct {
 /// of whose nodes was ever observed is not even walked.
 ///
 /// Spec: https://dom.spec.whatwg.org/#queueing-a-mutation-record
-fn queueMutationRecord(target: *NodeBase, mutation: *const Mutation, name: ?*const attribute_names.QualifiedName) !void {
+fn queueRecord(target: *NodeBase, mutation: *const Mutation, name: ?*const attribute_names.QualifiedName) !void {
     if (!observersPossible(target)) return;
     // A node with no platform object (built below the WebIDL layer) has no
     // observer: script cannot have reached it.

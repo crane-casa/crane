@@ -559,7 +559,7 @@ fn runCopiedAttributeSteps(element: *runtime.Instance, copies: *dom.attribute_ch
         defer ElementData.releaseEntry(scope, entry);
         internal.bits().appending_clone = record.namespace_uri == null and std.mem.eql(u8, record.local_name, "style");
         defer internal.bits().appending_clone = false;
-        handleAttributeChanges(element, internal, entry.name, record, null, tables.value(entry.value));
+        handleAttributeChanges(element, internal, entry.name, record, null, null, tables.value(entry.value));
     }
 }
 

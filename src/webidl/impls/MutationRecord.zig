@@ -78,8 +78,9 @@ pub const InternalState = struct {
     old_value: OldValue = .none,
 
     target: node_holds.RefHold = .{},
-    previous_sibling: node_holds.RefHold = .{},
-    next_sibling: node_holds.RefHold = .{},
+    /// previousSibling and nextSibling: holds of their own, and no link of the tree.
+    sibling_before: node_holds.RefHold = .{},
+    sibling_after: node_holds.RefHold = .{},
 
     /// The added nodes, then the removed ones. The first is in place: most
     /// "childList" records name one node, and an "attributes" or
@@ -106,7 +107,7 @@ pub const InternalState = struct {
     pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
         const self = Own.get(instance) orelse return;
         var named: node_holds.TreesNamed = .{};
-        for ([_]*const node_holds.RefHold{ &self.target, &self.previous_sibling, &self.next_sibling, &self.first_node }) |held| named.trace(&held.hold, tracer);
+        for ([_]*const node_holds.RefHold{ &self.target, &self.sibling_before, &self.sibling_after, &self.first_node }) |held| named.trace(&held.hold, tracer);
         for (self.more_nodes.holds) |*held| named.trace(held, tracer);
     }
 
@@ -120,8 +121,8 @@ pub const InternalState = struct {
     /// wrapper's.
     fn release(self: *InternalState, scope: *runtime.BrowserScope) void {
         self.target.release();
-        self.previous_sibling.release();
-        self.next_sibling.release();
+        self.sibling_before.release();
+        self.sibling_after.release();
         self.first_node.release();
         self.more_nodes.release();
         if (self.name) |id| attribute_names.release(scope, id);
@@ -180,8 +181,8 @@ fn setFields(instance: *runtime.Instance, internal: *InternalState, allocator: s
 
     internal.mutation_type = mutation.type;
     internal.target.takeNode(record.target);
-    if (mutation.previous_sibling) |node| internal.previous_sibling.takeNode(node);
-    if (mutation.next_sibling) |node| internal.next_sibling.takeNode(node);
+    if (mutation.previous_sibling) |node| internal.sibling_before.takeNode(node);
+    if (mutation.next_sibling) |node| internal.sibling_after.takeNode(node);
     if (first) |node| internal.first_node.takeNode(node);
     const scope = runtime.BrowserScope.ofInstance(instance);
     if (mutation.name) |id| {
@@ -273,13 +274,13 @@ fn makeList(record: *runtime.Instance, from: usize, to: usize) !*runtime.Instanc
 /// DOM §7.2 - MutationRecord.previousSibling
 /// Returns the previous sibling of added/removed nodes
 pub fn get_previousSibling(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-    return getInternal(instance).previous_sibling.get();
+    return getInternal(instance).sibling_before.get();
 }
 
 /// DOM §7.2 - MutationRecord.nextSibling
 /// Returns the next sibling of added/removed nodes
 pub fn get_nextSibling(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-    return getInternal(instance).next_sibling.get();
+    return getInternal(instance).sibling_after.get();
 }
 
 /// The name of an "attributes" record's attribute; null for the other types.
