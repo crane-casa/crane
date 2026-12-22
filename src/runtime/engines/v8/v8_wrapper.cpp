@@ -4541,6 +4541,11 @@ struct IsolateData {
     RealmScope* spare_realm_scopes = nullptr;
     /// The realm scopes made for this isolate (v8_Debug_RealmScopesMade).
     uint64_t realm_scopes_made = 0;
+#ifndef NDEBUG
+    /// Debug: the scope entered last and not left yet, which must be the next
+    /// one left (giveBackRealmScope).
+    RealmScope* innermost_realm_scope = nullptr;
+#endif
     // Installed before Isolate::Initialize: V8 caches runners while setting up
     // its heap. Their shared state receives the host's sink after creation.
     std::shared_ptr<ForegroundTasks> foreground_tasks = std::make_shared<ForegroundTasks>();
@@ -18675,9 +18680,15 @@ void v8_HandleScope_Dispose(void* scope_ptr) {
 /// is a value the Zig side returns through several functions
 /// (realm_entry.Entered, engine.EnteredRealm, protocol_scripts.ScriptScope,
 /// each inside the next), and a value that is returned has no address yet.
-/// Entries end in the reverse of their order, as handle scopes must, so the
-/// list of records nobody uses is as long as the deepest nesting was, and
-/// the next entry takes the one last left - still in the processor's cache.
+/// Entries end in the reverse of their order, as handle scopes and entered
+/// contexts must (a Debug build checks it), so the next entry takes the record
+/// last left, still in the processor's cache.
+///
+/// WHAT IT KEEPS: a record is 56 bytes, and an isolate keeps as many as its
+/// realms were ever entered inside one another, until it ends. Each entry
+/// inside another has native frames between them, and script's too when script
+/// recurses through the host, so V8's stack limit bounds the count: on a
+/// 1 MB stack a few thousand records, a few hundred kilobytes at the very most.
 struct RealmScope {
     std::optional<HeapHandleScope> handles;
     /// The context entered, held by a handle of `handles`: the steps inside
@@ -18688,8 +18699,11 @@ struct RealmScope {
     /// Null for an isolate this file did not make (a snapshot creator's):
     /// the scope goes back to the C++ heap.
     IsolateData* record = nullptr;
+    /// The next record nobody uses; in a Debug build, while this one is in
+    /// use, the scope it was entered inside.
     RealmScope* next = nullptr;
 };
+static_assert(sizeof(RealmScope) == 56, "what an isolate keeps for each nested entry (the comment above says it)");
 
 static void giveBackRealmScope(RealmScope* scope) {
     scope->handles.reset();
@@ -18698,15 +18712,35 @@ static void giveBackRealmScope(RealmScope* scope) {
         delete scope;
         return;
     }
+#ifndef NDEBUG
+    if (record->innermost_realm_scope != scope) {
+        fprintf(stderr, "v8_wrapper: a realm was left before one entered inside it\n");
+        abort();
+    }
+    record->innermost_realm_scope = scope->next;
+#endif
     scope->next = record->spare_realm_scopes;
     record->spare_realm_scopes = scope;
 }
 
+/// The isolate has ended: every record goes, and in a Debug build every one is
+/// there - no entry is open.
 static void freeRealmScopes(IsolateData* record) {
+    uint64_t freed = 0;
     while (RealmScope* scope = record->spare_realm_scopes) {
         record->spare_realm_scopes = scope->next;
         delete scope;
+        freed += 1;
     }
+#ifndef NDEBUG
+    if (freed != record->realm_scopes_made) {
+        fprintf(stderr, "v8_wrapper: an isolate ended inside %llu of the realms it entered\n",
+                static_cast<unsigned long long>(record->realm_scopes_made - freed));
+        abort();
+    }
+#else
+    (void)freed;
+#endif
 }
 
 /// Enter `context` - null: the current context - of `isolate`, the current
@@ -18722,6 +18756,12 @@ RealmScope* v8_RealmScope_Enter(Isolate* isolate, Global<Context>* context) {
         scope->record = record;
         if (record) record->realm_scopes_made += 1;
     }
+#ifndef NDEBUG
+    if (record) {
+        scope->next = record->innermost_realm_scope;
+        record->innermost_realm_scope = scope;
+    }
+#endif
     scope->handles.emplace(isolate);
     scope->context = context ? context->Get(isolate) : isolate->GetCurrentContext();
     if (scope->context.IsEmpty()) {

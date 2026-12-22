@@ -37,6 +37,8 @@ fn enterNested(realm: runtime.Context, depth: usize) !void {
     try testing.expect(!nested.failed and nested.left == 0);
 }
 
+// The isolate's end checks the rest in a Debug build: every scope made is in
+// its list again, and each was the innermost when it was left.
 test "a realm entered again makes no scope: as many exist as entries were ever nested" {
     var page = try Page.make();
     defer page.end();
