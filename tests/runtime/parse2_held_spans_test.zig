@@ -1,20 +1,19 @@
-//! The quarantine's groups (lane parse2 round 4, GitHub #679): freed State
-//! blocks and Instance slots are held a slot-map word at a time, not a block
-//! at a time.
+//! Freed State blocks and Instance slots held a span at a time (lane parse2
+//! round 4, GitHub #679), not a block at a time.
 //!
 //! Blocks freed one after another inside a task usually lie side by side - a
 //! dropped tree's nodes were made together - so the quarantine keeps ONE entry
-//! for the blocks of one word of a span's slot map (32 slots): the span, the
-//! word, and which of its slots are held. What a block costs then is its
-//! checks, its zeroing and its slot's state; the entry, and its release when
-//! the task ends, are paid once for the word.
+//! for a span with held blocks, and which they are is in the span's slot map
+//! alone. What a block costs then is its checks, its zeroing, its slot's state
+//! and its counts; the release when the task ends is paid once for a word of
+//! 32 slots.
 //!
 //! What must not change, and is pinned here: a freed block is held for the
-//! rest of its task, up to the cap; past the cap a random BLOCK leaves, never
-//! a whole word of neighbours ([ruling parse2-28]); a double free is caught
-//! at the call wherever the first free left the block; a write after free is
-//! caught when the block is issued again; and what the heap says it holds is
-//! what it holds.
+//! rest of its task, up to the cap; past the cap blocks leave at random, each
+//! on its own draw and never a word of neighbours together ([ruling
+//! parse2-28]); a double free is caught at the call wherever the first free
+//! left the block; a write after free is caught when the block is issued
+//! again; and what the heap says it holds is what it holds.
 
 const std = @import("std");
 const runtime = @import("runtime");
@@ -62,7 +61,7 @@ fn addressOf(block: anytype) usize {
     return @intFromPtr(block);
 }
 
-test "G1: a tree's blocks freed last to first are held in one entry per slot-map word, and commit no quarantine page" {
+test "G1: a tree's blocks freed last to first are held in one entry per span, and commit no quarantine page" {
     var scope = BrowserScope.init(testing.allocator);
     defer scope.deinit();
     const engine = try productionScope(&scope);
@@ -95,9 +94,9 @@ test "G1: a tree's blocks freed last to first are held in one entry per slot-map
     try testing.expectEqual(@as(usize, 2 * count), held.node.quarantined_blocks);
     try testing.expectEqual(@as(usize, 2 * count), held.objects.quarantined_blocks);
     try testing.expectEqual(@as(usize, count * (112 + 96 + 2 * 32)), held.quarantine_bytes);
-    // 4,800 blocks in 150 full words; each span's first and last word may be
-    // partly another's, and each element interface draws one of two buckets.
-    try testing.expect(engine.quarantine.count <= 4 * count / 32 + 60);
+    // 4,800 blocks: 9 spans of elements, 8 of texts, 5 of slots, and one more
+    // at each kind's end.
+    try testing.expect(engine.quarantine.count <= 25);
     try testing.expectEqual(@as(usize, 0), held.quarantine_external_bytes);
     engine.endTask();
     const after = engine.stats();
@@ -124,11 +123,14 @@ test "G2: past the cap, a word's 32 neighbours do not leave the quarantine toget
     for (blocks) |block| scope.arena.destroy(ElementState, block);
     const stats = engine.stats();
     try testing.expect(stats.quarantine_bytes <= cap);
-    try testing.expect(stats.quarantine_bytes > cap - 2 * 112);
+    // A pass over the cap lets one block in eight go: 73 of 585, and 97 is
+    // three standard deviations more.
+    try testing.expect(stats.quarantine_bytes > cap - 98 * 112);
     // The blocks freed in the second third have seen one to two caps of
-    // later frees: each is still held with probability e^-1 to e^-2, on its
-    // own. Read in runs of 32 neighbours, about 18 runs: a run goes, or
-    // stays, as one only if the draw takes neighbours together.
+    // later frees, 8 to 16 passes: each is still held with probability
+    // (7/8)^8 to (7/8)^16, 34% to 12%, on its own. Read in runs of 32
+    // neighbours, about 18 runs: a run goes, or stays, as one only if the
+    // draw takes neighbours together.
     var whole: usize = 0;
     var gone: usize = 0;
     var mixed: usize = 0;
@@ -142,15 +144,43 @@ test "G2: past the cap, a word's 32 neighbours do not leave the quarantine toget
     }
     try testing.expect(mixed >= 15);
     try testing.expectEqual(@as(usize, 0), whole);
-    // All 32 gone on their own: (1 - e^-2)^32, 1% at the oldest run.
+    // All 32 gone on their own: 0.88^32, 2% at the oldest run.
     try testing.expect(gone <= 1);
-    // And as many held as single draws leave: between e^-2 and e^-1 of them.
+    // And as many held as single draws leave.
     const of: usize = (mixed + gone + whole) * 32;
     try testing.expect(held * 100 > of * 9 and held * 100 < of * 42);
     engine.endTask();
 }
 
-test "G3: a double free is caught at the call while the block's word is still filling, after it is full, and after the task ended" {
+test "G2b: one pass over the cap lets one held block in eight go, and says nothing about its neighbour" {
+    var scope = BrowserScope.init(testing.allocator);
+    defer scope.deinit();
+    const cap = 256 * 1024;
+    const engine = try cappedScope(&scope, cap);
+    engine.prng = std.Random.DefaultPrng.init(0xd1ce);
+    const count = cap / 112 + 1;
+    const blocks = try testing.allocator.alloc(*ElementState, count);
+    defer testing.allocator.free(blocks);
+    for (blocks) |*block| block.* = try scope.arena.create(ElementState);
+    engine.beginTask();
+    for (blocks[0 .. count - 1]) |block| scope.arena.destroy(ElementState, block);
+    try testing.expectEqual(@as(usize, 0), engine.stats().quarantine_total_evicted);
+    // The free that is over the cap: one pass.
+    scope.arena.destroy(ElementState, blocks[count - 1]);
+    const gone = engine.stats().quarantine_total_evicted;
+    // 2,341 blocks at 1/8: 293, standard deviation 16.
+    try testing.expect(gone > 293 - 64 and gone < 293 + 64);
+    // Two neighbours both gone: 1/64 of the pairs, 37; were a block's leaving
+    // to take its neighbour with it, 293.
+    var both: usize = 0;
+    for (blocks[1..], blocks[0 .. count - 1]) |block, before| {
+        both += @intFromBool(!engine.isQuarantined(block) and !engine.isQuarantined(before));
+    }
+    try testing.expect(both > 12 and both < 65);
+    engine.endTask();
+}
+
+test "G3: a double free is caught at the call, soon after the block's free, with other spans freed into since, and after the task ended" {
     var scope = BrowserScope.init(testing.allocator);
     defer scope.deinit();
     const engine = try productionScope(&scope);
@@ -160,7 +190,7 @@ test "G3: a double free is caught at the call while the block's word is still fi
     var texts: [40]*TextState = undefined;
     for (&texts) |*block| block.* = try scope.arena.create(TextState);
     engine.beginTask();
-    // The word is still filling.
+    // The free just before.
     scope.arena.destroy(ElementState, blocks[5]);
     try testing.expectEqual(@as(?heap.Violation, null), engine.takeViolation());
     scope.arena.destroy(ElementState, blocks[5]);
@@ -185,7 +215,7 @@ test "G3: a double free is caught at the call while the block's word is still fi
     try testing.expectEqual(@as(?heap.Violation, null), engine.takeViolation());
 }
 
-test "G4: an interior pointer, a wrong size and a wrong kind are caught while the block's word is filling" {
+test "G4: an interior pointer, a wrong size and a wrong kind are caught in a span freed into already" {
     var scope = BrowserScope.init(testing.allocator);
     defer scope.deinit();
     const engine = try productionScope(&scope);
@@ -213,7 +243,7 @@ test "G4: an interior pointer, a wrong size and a wrong kind are caught while th
     engine.endTask();
 }
 
-test "G5: a write after free into a block held in a word is caught when the block is issued again" {
+test "G5: a write after free into a held block is caught when the block is issued again" {
     var scope = BrowserScope.init(testing.allocator);
     defer scope.deinit();
     const engine = try productionScope(&scope);
@@ -351,7 +381,7 @@ test "G8: with blocks of many sizes and kinds freed in a shuffled order, what is
     try testing.expectEqual(@as(usize, 0), after.node.live_blocks + after.objects.live_blocks);
 }
 
-test "G9: a purge in the middle of a word - a teardown slice's end - lets the word go, and the rest of it is held after" {
+test "G9: a purge inside a task - a teardown slice's end - lets a span's held blocks go, and the ones freed after it are held" {
     var scope = BrowserScope.init(testing.allocator);
     defer scope.deinit();
     const engine = try productionScope(&scope);
