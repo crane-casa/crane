@@ -460,7 +460,12 @@ entered per call.
   another realm to its WindowProxy or a Location asks
   `WindowRealmOptions.is_platform_object_same_origin` (HTML
   IsPlatformObjectSameOrigin), never a cached answer
-  [cross_origin_objects]. `WindowRealmOptions.report_window_access` (HTML
+  [cross_origin_objects]. A function script holds of a realm that has ended
+  is asked for by the origin the realm had:
+  `WindowRealmOptions.ended_origin` gives it as bytes when the realm ends,
+  the engine keeps them with what script can hold (V8: in the context's
+  embedder data), and hands them back to the host to compare; null refuses
+  the function. `WindowRealmOptions.report_window_access` (HTML
   "check if an access between two browsing contexts should be reported", as
   Chromium's DOMWindow::ReportCoopAccess runs it) is told each use of a
   CrossOriginProperties(Window) member, the indexed or named getter or the

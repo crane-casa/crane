@@ -10329,10 +10329,14 @@ enum CraneContextSlot : int {
     /// The context's realm in Crane's realm registry (v8_Context_SetRealmEntry,
     /// lane bind621), an aligned pointer.
     kRealmEntryIndex,
+    /// The origin of the context's realm once that ended, for a function
+    /// script still holds (v8_Context_KeepEndedOrigin): a String whose
+    /// characters are the host's bytes, or true for every origin.
+    kEndedOriginIndex,
 };
 static_assert(kCrossOriginFunctionsIndex == 2 && kAsyncIteratorPrototypeIndex == 3 &&
-                  kRealmEntryIndex == 4,
-              "a context's embedder-data slots are 1..4, one user each");
+                  kRealmEntryIndex == 4 && kEndedOriginIndex == 5,
+              "a context's embedder-data slots are 1..5, one user each");
 
 // Get the raw internal address of a context (for stable identity)
 // Returns a unique identifier for the context that stays constant across Global/Local conversions
@@ -10381,6 +10385,23 @@ void v8_Context_SetRealmEntry(Global<Context>* context_handle, void* entry) {
     Isolate* isolate = Isolate::GetCurrent();
     HandleScope handle_scope(isolate);
     context_handle->Get(isolate)->SetAlignedPointerInEmbedderData(kRealmEntryIndex, entry, kCraneEmbedderDataTag);
+}
+
+/// The context's realm ends: `origin`, `len` bytes of the host's, stays with
+/// the context for the access checks of its functions
+/// (CrossOriginAccessCheck); null for one every object is same origin with.
+/// Without the memory for it the context keeps none, and is refused.
+void v8_Context_KeepEndedOrigin(Global<Context>* context_handle, const uint8_t* origin, size_t len) {
+    if (g_snapshot_mode) return;
+    Isolate* isolate = Isolate::GetCurrent();
+    HandleScope handle_scope(isolate);
+    Local<Value> kept = True(isolate);
+    if (origin) {
+        Local<String> bytes;
+        if (!String::NewFromOneByte(isolate, origin, NewStringType::kNormal, static_cast<int>(len)).ToLocal(&bytes)) return;
+        kept = bytes;
+    }
+    context_handle->Get(isolate)->SetEmbedderDataV2(kEndedOriginIndex, kept);
 }
 
 void v8_Isolate_ThrowException(Isolate* isolate, Global<Value>* exception) {
@@ -25381,8 +25402,11 @@ struct CrossOriginMember {
 struct CrossOriginDispatch {
     /// IsPlatformObjectSameOrigin(O) for a current realm that is not O's:
     /// the current realm's Crane id (v8_Context_GetRawAddress) and the
-    /// platform object (a Window or a Location).
-    bool (*same_origin)(Isolate* isolate, void* current_realm, void* object);
+    /// platform object (a Window or a Location). A kCrossOriginAnswer*.
+    int32_t (*same_origin)(Isolate* isolate, void* current_realm, void* object);
+    /// The same for a current realm that has ended, which kept `origin`
+    /// (v8_Context_KeepEndedOrigin).
+    bool (*ended_same_origin)(const uint8_t* origin, size_t origin_len, void* object);
     /// Throw a SecurityError DOMException in the current realm, for the
     /// access `access` (kCrossOriginAccess*) of the property `name` (UTF-8;
     /// an index in decimal; empty when there is none) of a `kind` object
@@ -25469,6 +25493,27 @@ void* CrossOriginPlatformObject(Isolate* isolate, Local<Object> object) {
     return instanceOfObject(isolate, object);
 }
 
+/// CrossOriginDispatch.same_origin's answers (ffi.CrossOriginAnswer): not
+/// same origin-domain, same, or - the current realm has ended - not known
+/// without its origin.
+constexpr int32_t kCrossOriginAnswerSame = 1;
+constexpr int32_t kCrossOriginAnswerEnded = 2;
+
+/// Whether `accessing_context`, whose realm has ended, is same origin-domain
+/// with the platform object `object` of another realm, by the origin it kept
+/// (v8_Context_KeepEndedOrigin). False when it kept none.
+bool EndedRealmIsSameOrigin(Isolate* isolate, const CrossOriginDispatch* dispatch, Local<Context> accessing_context, void* object) {
+    if (accessing_context->GetNumberOfEmbedderDataFields() <= static_cast<uint32_t>(kEndedOriginIndex)) return false;
+    Local<Value> kept = accessing_context->GetEmbedderDataV2(kEndedOriginIndex).As<Value>();
+    if (kept.IsEmpty()) return false;
+    if (kept->IsTrue()) return true;
+    if (!kept->IsString() || !dispatch->ended_same_origin) return false;
+    Local<String> text = kept.As<String>();
+    std::string origin(static_cast<size_t>(text->Length()), '\0');
+    text->WriteOneByte(isolate, 0, static_cast<uint32_t>(origin.size()), reinterpret_cast<uint8_t*>(origin.data()));
+    return dispatch->ended_same_origin(reinterpret_cast<const uint8_t*>(origin.data()), origin.size(), object);
+}
+
 /// IsPlatformObjectSameOrigin (7.2.1.3.3) as V8's access check: whether the
 /// current realm, `accessing_context`, may use `accessed_object` as an
 /// ordinary object.
@@ -25488,7 +25533,11 @@ bool CrossOriginAccessCheck(Local<Context> accessing_context, Local<Object> acce
     // Nothing behind it to compare - its Window went with its page: the
     // ordinary methods, which find no Window, as before.
     if (!object) return true;
-    return dispatch->same_origin(isolate, CraneContextIdOf(accessing_context), object);
+    const int32_t answer = dispatch->same_origin(isolate, CraneContextIdOf(accessing_context), object);
+    // Script holds a function of a page that was navigated away: its origin
+    // is that page's still (GitHub #749).
+    if (answer == kCrossOriginAnswerEnded) return EndedRealmIsSameOrigin(isolate, dispatch, accessing_context, object);
+    return answer == kCrossOriginAnswerSame;
 }
 
 /// The isolate's failed-access-check callback: what V8 does not hand to an

@@ -163,6 +163,9 @@ pub extern fn v8_FunctionCallbackInfo_DebugReturnIsText(info: *const FunctionCal
 /// v8_FunctionCallbackInfo_CurrentGlobalEntry. The registry keeps it alive for
 /// as long as the context can run script.
 pub extern fn v8_Context_SetRealmEntry(context: *Context, entry: *anyopaque) void;
+/// Keep `origin`, any bytes, in a context whose realm ends
+/// (protocol_realms.keepOrigin); null: an origin every object's is the same as.
+pub extern fn v8_Context_KeepEndedOrigin(context: *Context, origin: ?[*]const u8, len: usize) void;
 
 // ---- end of lane bind621's block ----
 
@@ -5087,10 +5090,15 @@ pub const CrossOriginMember = extern struct {
     length: c_int = 0,
 };
 
+/// What CrossOriginDispatch.same_origin says of the current realm and an
+/// object of another (v8_wrapper.cpp's kCrossOriginAnswer*).
+pub const CrossOriginAnswer = enum(i32) { other = 0, same = 1, ended = 2 };
+
 /// The adapter's Zig half of the cross-origin checks (cross_origin.zig), as
 /// v8_wrapper.cpp's CrossOriginDispatch declares it.
 pub const CrossOriginDispatch = extern struct {
-    same_origin: *const fn (isolate: *Isolate, current_realm: ?*anyopaque, object: ?*anyopaque) callconv(.c) bool,
+    same_origin: *const fn (isolate: *Isolate, current_realm: ?*anyopaque, object: ?*anyopaque) callconv(.c) CrossOriginAnswer,
+    ended_same_origin: *const fn (origin: [*]const u8, origin_len: usize, object: ?*anyopaque) callconv(.c) bool,
     throw_security_error: *const fn (isolate: *Isolate, kind: i32, access: i32, name: [*]const u8, name_len: usize) callconv(.c) void,
     child_at: *const fn (index: u32, info: *const PropertyCallbackInfo) callconv(.c) Intercepted,
     child_count: *const fn (window: ?*anyopaque) callconv(.c) u32,
