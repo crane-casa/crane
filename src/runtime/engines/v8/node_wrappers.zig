@@ -135,8 +135,13 @@ fn instanceOfTarget(target: *anyopaque) ?*runtime.Instance {
 /// The instance of the node whose wrapper slot `slot` is - a node wrapper's
 /// unwrap after its anchor (design 4.3; the binding's node receivers,
 /// v8_FunctionCallbackInfo_ThisNodeSlot).
-pub fn instanceOfSlot(slot: *anyopaque) ?*runtime.Instance {
-    return instanceOfTarget(runtime.lifetime.targetOfSlot(@ptrCast(@alignCast(slot))));
+///
+/// Asked of the node itself and not through runtime.lifetime's hook (lane
+/// bind621): a slot is a field of a node, and this is the unwrap every call on
+/// a node makes.
+pub inline fn instanceOfSlot(slot: *anyopaque) ?*runtime.Instance {
+    const node: *@import("dom").NodeBase = @ptrCast(@alignCast(@import("dom").refcount.wrapperTargetOfSlot(@ptrCast(@alignCast(slot)))));
+    return node.registeredInstance();
 }
 
 /// `instanceOfSlot` for v8_wrapper.cpp's generic unwraps (IsolateData::

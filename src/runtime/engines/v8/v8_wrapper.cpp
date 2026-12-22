@@ -3778,6 +3778,82 @@ class NodeAnchor final : public CraneWrappable {
 static_assert(sizeof(NodeAnchor) == 3 * sizeof(void*), "a node anchor is the vptr, its slot, its registry index and its roots: 24 bytes");
 static_assert(sizeof(TracedReference<Object>) == sizeof(void*), "a node's wrapper slot holds exactly one TracedReference<Object>");
 
+// ----------------------------------------------------------------------------
+// v8_layout.h: what v8_layout.zig reads and writes of a binding call without
+// calling here (lane bind621, GitHub #621). This block is that file's C++
+// half: every constant it uses checked against V8's headers, the build
+// configuration its reads assume, and - for builds whose Zig is Debug - the
+// API's own answers, which each read is compared with.
+// ----------------------------------------------------------------------------
+
+#if !defined(V8_COMPRESS_POINTERS) || !defined(V8_COMPRESS_POINTERS_IN_SHARED_CAGE)
+#error "v8_layout.zig reads compressed tagged fields in one shared cage"
+#endif
+#if !defined(V8_ENABLE_SANDBOX)
+#error "v8_layout.zig reads an API object's CppHeap pointer through the sandbox's pointer table"
+#endif
+#if V8_STATIC_ROOTS_BOOL
+#error "v8_layout.zig reads undefined, null, true and false from the isolate's roots, and a return slot whole"
+#endif
+#if defined(V8_MAP_PACKING)
+#error "v8_layout.zig reads a map word as the map's address"
+#endif
+#if defined(V8_ENABLE_DIRECT_HANDLE)
+#error "v8_layout.zig reads a TracedReference as the address of its handle"
+#endif
+
+/// Where a NodeAnchor keeps its node's slot. The class is not standard-layout
+/// (it has a vptr), so the language only conditionally supports offsetof on
+/// it; clang does, for a class with no virtual base.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Winvalid-offsetof"
+static constexpr size_t kNodeAnchorSlotOffset = offsetof(NodeAnchor, slot_);
+#pragma clang diagnostic pop
+
+/// FunctionCallbackInfo's frame indexes are a private enum. The names in an
+/// explicit instantiation's arguments are not access-checked ([temp.spec.general]),
+/// so each is checked by one: `Name` only keeps the instantiations apart.
+extern "C++" {
+template <typename Name, int kActual, int kExpected>
+struct V8FrameConstant {
+    static_assert(kActual == kExpected, "v8_layout.h: a FunctionCallbackInfo frame index moved; v8_layout.zig reads the call's frame with it");
+};
+#define CRANE_V8_FRAME(name, value, constant) \
+    template struct V8FrameConstant<struct v8_layout_##name, static_cast<int>(FunctionCallbackInfo<Value>::constant), value>;
+#define CRANE_V8_LAYOUT(name, value, expression) \
+    static_assert(static_cast<uint64_t>(expression) == static_cast<uint64_t>(value), \
+                  "v8_layout.h: " #name " is not what V8's headers say; v8_layout.zig reads with it");
+#include "v8_layout.h"
+#undef CRANE_V8_FRAME
+#undef CRANE_V8_LAYOUT
+}  // extern "C++"
+
+/// The tagged value of argument `index`, as `(*info)[index]` reads it. Debug
+/// comparisons only.
+uintptr_t v8_FunctionCallbackInfo_DebugArgument(const FunctionCallbackInfo<Value>* info, int index) {
+    return *reinterpret_cast<const uintptr_t*>(*(*info)[index]);
+}
+
+/// The tagged value in the call's return slot, as GetReturnValue reads it.
+/// Debug comparisons only.
+uintptr_t v8_FunctionCallbackInfo_DebugReturnValue(const FunctionCallbackInfo<Value>* info) {
+    return *reinterpret_cast<const uintptr_t*>(*info->GetReturnValue().Get());
+}
+
+/// Whether the call's return value is what a v8_layout.zig setter just put
+/// there (its ReturnKind). Debug comparisons only.
+bool v8_FunctionCallbackInfo_DebugReturnIs(const FunctionCallbackInfo<Value>* info, int kind, int64_t integer) {
+    Local<Value> value = info->GetReturnValue().Get();
+    switch (kind) {
+        case 0: return value->IsUndefined();
+        case 1: return value->IsNull();
+        case 2: return value->IsTrue();
+        case 3: return value->IsFalse();
+        case 4: return value->IsNumber() && value.As<Number>()->Value() == static_cast<double>(integer);
+        default: return false;
+    }
+}
+
 /// The CppHeapPointerTags a non-node platform object's wrapper is Wrapped
 /// with: a holder of nodes' (crane_tags::kHolderAnchor) and every other's
 /// (crane_tags::kPlatformAnchor); the binding unwraps under both
