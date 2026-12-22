@@ -1618,6 +1618,9 @@ pub fn writeHeapSnapshot(agent: *Agent, path: [:0]const u8) bool {
 ///   and that wait for their free now, those freed so far, and the frees
 ///   cppgc refused because its heap was collecting (v8_wrapper.cpp
 ///   freeDroppedAnchors);
+/// - `node_anchors_made`, `node_anchors_reused`: the current isolate's
+///   anchors made on the C++ heap so far, and the wraps that took a dropped
+///   wrapper's instead;
 /// - `node_anchor_weak_ns_max`, `node_anchor_weak_slots_max`: the anchors'
 ///   weak processing in one full collection at most - its walk over the
 ///   registry's slots, and the slots (v8_wrapper.cpp GCPhaseStats);
@@ -1701,6 +1704,8 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         .{ .name = "wrapper_cache_pool_bytes", .value = @intCast(@import("wrapper_cache.zig").livePoolBytes()) },
         .{ .name = "node_anchors_freed", .value = @intCast(anchors.freed) },
         .{ .name = "node_anchor_frees_deferred", .value = @intCast(anchors.frees_deferred) },
+        .{ .name = "node_anchors_made", .value = @intCast(anchors.made) },
+        .{ .name = "node_anchors_reused", .value = @intCast(anchors.reused) },
         .{ .name = "node_anchor_weak_ns_max", .value = @intCast(anchors.weak_ns_max) },
         .{ .name = "node_anchor_weak_slots_max", .value = @intCast(anchors.weak_slots_max) },
         .{ .name = "gc_atomic_us_max", .value = anchors.atomic_us_max },

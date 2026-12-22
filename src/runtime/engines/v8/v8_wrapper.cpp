@@ -5191,6 +5191,10 @@ struct IsolateData {
     /// tests/v8 (engine.diagnosticCounters).
     uint64_t node_anchors_freed = 0;
     uint64_t node_anchor_frees_deferred = 0;
+    /// Node and platform anchors made on the C++ heap so far, and wraps that
+    /// took a dropped one instead: diagnostics and tests/v8.
+    uint64_t node_anchors_made = 0;
+    uint64_t node_anchors_reused = 0;
     /// What V8 was told of the pointer-table entries dropped wrappers left
     /// behind (`reportDroppedTableEntries`): the accounter, the bytes it
     /// holds now, and `node_wrappers_dropped` as it stood at the last full
@@ -6515,6 +6519,8 @@ struct CraneNodeAnchorStats {
     uint64_t dropped_waiting;
     uint64_t freed;
     uint64_t frees_deferred;
+    uint64_t made;
+    uint64_t reused;
     uint64_t weak_ns_max;
     uint64_t weak_slots_max;
     int64_t atomic_us_max;
@@ -6540,6 +6546,8 @@ extern "C" void v8_Debug_NodeAnchorStats(Isolate* isolate, CraneNodeAnchorStats*
     out->dropped_waiting = record->dropped_anchors.size() + record->dropped_platform_anchors.size();
     out->freed = record->node_anchors_freed;
     out->frees_deferred = record->node_anchor_frees_deferred;
+    out->made = record->node_anchors_made;
+    out->reused = record->node_anchors_reused;
     const GCPhaseStats& phases = record->gc_phases;
     out->weak_ns_max = phases.anchor_weak_ns_max;
     out->weak_slots_max = phases.anchor_weak_slots_max;
@@ -7651,9 +7659,11 @@ extern "C" bool v8_PlatformObject_Bind(Isolate* isolate, Global<Object>* box, vo
     if (!heap || !wrappable->IsApiWrapper()) return false;
     if (holds_nodes) {
         HolderAnchor* anchor = cppgc::MakeGarbageCollected<HolderAnchor>(heap->GetAllocationHandle(), instance);
+        if (IsolateData* record = isolateData(isolate)) record->node_anchors_made += 1;
         Object::Wrap<kHolderAnchorTag>(isolate, wrappable, anchor);
     } else {
         PlatformAnchor* anchor = cppgc::MakeGarbageCollected<PlatformAnchor>(heap->GetAllocationHandle(), instance);
+        if (IsolateData* record = isolateData(isolate)) record->node_anchors_made += 1;
         Object::Wrap<kPlatformAnchorTag>(isolate, wrappable, anchor);
     }
     return true;
@@ -8444,6 +8454,7 @@ extern "C" void v8_NodeWrapper_Attach(Isolate* isolate, Global<Object>* box, voi
     // 3. The anchor. A collection this allocation starts runs before it
     //    exists.
     NodeAnchor* anchor = cppgc::MakeGarbageCollected<NodeAnchor>(heap->GetAllocationHandle(), slot);
+    record->node_anchors_made += 1;
     NODE_ANCHOR_IN_FRAME(isolate);
     // 4. The wrapper points at it (WriteBarrier::ForCppHeapPointer marks it
     //    if the wrapper is already marked).
