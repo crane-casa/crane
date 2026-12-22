@@ -330,7 +330,8 @@ pub const Release = enum { safe, fast };
 ///
 /// Both are optimized at link time (`RunnerModes.linkTimeOptimization`), and
 /// both leave the C sanitizer's checks out of the engine's own header code,
-/// and of nothing else (`RunnerModes.engine_headers_checked`).
+/// and of nothing else (`RunnerModes.engine_headers_checked`), and keep no
+/// count that only a test reads (`RunnerModes.engine_for_tests`).
 pub fn releaseRunner(release: Release) RunnerModes {
     const mode: Mode = switch (release) {
         .safe => .ReleaseSafe,
@@ -350,6 +351,7 @@ pub fn releaseRunner(release: Release) RunnerModes {
         // The user's decision of 2026-12-21; no wider without a new one
         // (`RunnerModes.engine_headers_checked`).
         .engine_headers_checked = false,
+        .engine_for_tests = false,
     };
 }
 
