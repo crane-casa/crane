@@ -192,9 +192,13 @@ pub const Sink = struct {
         /// startAlgorithm. Its completion is returned as-is: a throw is the
         /// setup's abrupt completion. Both arms owned.
         start: *const fn (ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance) js.Error!js.Completion,
-        /// writeAlgorithm, closeAlgorithm, abortAlgorithm: owned promises.
+        /// writeAlgorithm and closeAlgorithm: their owned result (`Realm.
+        /// reactToResult`) - a promise, or undefined for "a promise resolved
+        /// with undefined", which nothing but the controller's reaction would
+        /// ever see.
         write: *const fn (ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance, chunk: Value) js.Error!Value,
         close: *const fn (ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance) js.Error!Value,
+        /// abortAlgorithm: an owned promise.
         abort: *const fn (ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance, reason: Value) js.Error!Value,
         /// Release what `ctx` owns. Runs once, at ClearAlgorithms or teardown.
         deinit: *const fn (ctx: ?*anyopaque, allocator: std.mem.Allocator) void,
@@ -451,7 +455,7 @@ pub const UnderlyingSink = struct {
     fn writeErased(ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance, chunk: Value) js.Error!Value {
         const self: *UnderlyingSink = @ptrCast(@alignCast(ctx.?));
         // Step 3: an algorithm that returns a promise resolved with undefined.
-        const write_fn = self.get(realm, .write) orelse return realm.promiseResolvedWithUndefined();
+        const write_fn = self.get(realm, .write) orelse return realm.undefinedValue();
         defer js.dispose(write_fn);
         const this = self.get(realm, .this);
         defer if (this) |t| js.dispose(t);
@@ -466,7 +470,7 @@ pub const UnderlyingSink = struct {
         _ = controller;
         const self: *UnderlyingSink = @ptrCast(@alignCast(ctx.?));
         // Steps 4 and 8: invoke close with « ».
-        const close_fn = self.get(realm, .close) orelse return realm.promiseResolvedWithUndefined();
+        const close_fn = self.get(realm, .close) orelse return realm.undefinedValue();
         defer js.dispose(close_fn);
         const this = self.get(realm, .this);
         defer if (this) |t| js.dispose(t);
@@ -1426,15 +1430,15 @@ fn processClose(realm: Realm, controller_instance: *runtime.Instance) void {
     _ = dequeueValue(controller);
     // Step 4: Assert: controller.[[queue]] is empty.
     // Step 5: Let sinkClosePromise be the result of performing the close algorithm.
-    const sink_close_promise = blk: {
-        const sink = controller.sink orelse break :blk realm.promiseResolvedWithUndefined();
+    const sink_close_result = blk: {
+        const sink = controller.sink orelse break :blk realm.undefinedValue();
         break :blk sink.vtable.close(sink.ctx, realm, controller_instance);
     } catch return;
-    defer js.dispose(sink_close_promise);
+    defer js.dispose(sink_close_result);
     // Step 6: Perform ! WritableStreamDefaultControllerClearAlgorithms(controller).
     clearAlgorithms(controller);
     // Steps 7-8, holding the stream until the sink's close settles.
-    realm.reactHolding(sink_close_promise, stream_instance, null, onSinkCloseFulfilled, onSinkCloseRejected) catch {};
+    realm.reactToResult(sink_close_result, stream_instance, null, onSinkCloseFulfilled, onSinkCloseRejected) catch {};
 }
 
 fn onSinkCloseFulfilled(stream_instance: *runtime.Instance, _: Value) void {
@@ -1457,13 +1461,13 @@ fn processWrite(realm: Realm, controller_instance: *runtime.Instance, chunk: Val
     markFirstWriteRequestInFlight(stream);
     // Step 3: Let sinkWritePromise be the result of performing the write
     // algorithm, passing in chunk.
-    const sink_write_promise = blk: {
-        const sink = controller.sink orelse break :blk realm.promiseResolvedWithUndefined();
+    const sink_write_result = blk: {
+        const sink = controller.sink orelse break :blk realm.undefinedValue();
         break :blk sink.vtable.write(sink.ctx, realm, controller_instance, chunk);
     } catch return;
-    defer js.dispose(sink_write_promise);
+    defer js.dispose(sink_write_result);
     // Steps 4-5, holding the controller until the sink's write settles.
-    realm.reactHolding(sink_write_promise, controller_instance, null, onSinkWriteFulfilled, onSinkWriteRejected) catch {};
+    realm.reactToResult(sink_write_result, controller_instance, null, onSinkWriteFulfilled, onSinkWriteRejected) catch {};
 }
 
 fn onSinkWriteFulfilled(controller_instance: *runtime.Instance, _: Value) void {
@@ -1602,8 +1606,8 @@ pub fn createWritableStream(realm: Realm, ctx: runtime.Context, sink: Sink, hwm:
 }
 
 /// Algorithms for a sink that accepts everything and does nothing: start
-/// returns undefined and every other algorithm a promise resolved with
-/// undefined. Used where the engine has no sink yet.
+/// returns undefined and every other algorithm what stands for a promise
+/// resolved with undefined. Used where the engine has no sink yet.
 pub const noop_sink = Sink{ .ctx = null, .vtable = &noop_vtable };
 
 const noop_vtable = Sink.VTable{
@@ -1614,12 +1618,12 @@ const noop_vtable = Sink.VTable{
     }.f,
     .write = struct {
         fn f(_: ?*anyopaque, realm: Realm, _: *runtime.Instance, _: Value) js.Error!Value {
-            return realm.promiseResolvedWithUndefined();
+            return realm.undefinedValue();
         }
     }.f,
     .close = struct {
         fn f(_: ?*anyopaque, realm: Realm, _: *runtime.Instance) js.Error!Value {
-            return realm.promiseResolvedWithUndefined();
+            return realm.undefinedValue();
         }
     }.f,
     .abort = struct {

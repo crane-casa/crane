@@ -345,7 +345,7 @@ pub fn textStream(o: Owner) !*runtime.Instance {
                 return .{ .normal = try realm.undefinedValue() };
             }
             fn pull(_: ?*anyopaque, realm: js.Realm, _: *runtime.Instance) js.Error!js.Value {
-                return realm.promiseResolvedWithUndefined();
+                return realm.undefinedValue();
             }
             fn cancel(_: ?*anyopaque, realm: js.Realm, _: *runtime.Instance, _: js.Value) js.Error!js.Value {
                 return realm.promiseResolvedWithUndefined();
@@ -1164,12 +1164,12 @@ const LazyStream = struct {
             self.busy -= 1;
             self.freeIfDone();
         }
-        if (self.done) return realm.promiseResolvedWithUndefined();
+        if (self.done) return realm.undefinedValue();
         if (self.bytes == null and self.chunked == null) {
             const lazy = self.lazy orelse {
                 self.done = true;
                 try srd.byteControllerClose(realm, controller);
-                return realm.promiseResolvedWithUndefined();
+                return realm.undefinedValue();
             };
             // Every lazy body source is a BlobData (blob_lazy_ops): read it
             // a chunk per task.
@@ -1184,7 +1184,7 @@ const LazyStream = struct {
                     self.done = true;
                     if (err == error.OutOfMemory) return error.OutOfMemory;
                     self.errorWith(realm, controller, err);
-                    return realm.promiseResolvedWithUndefined();
+                    return realm.undefinedValue();
                 };
             }
         }
@@ -1213,7 +1213,7 @@ const LazyStream = struct {
             self.done = true;
             try srd.byteControllerClose(realm, controller);
         }
-        return realm.promiseResolvedWithUndefined();
+        return realm.undefinedValue();
     }
 
     fn enqueueBytes(realm: js.Realm, controller: *runtime.Instance, chunk: []const u8) js.Error!void {
@@ -1461,7 +1461,7 @@ const PipeStream = struct {
         self.busy -= 1;
         if (acted or self.detached) {
             self.freeIfDone();
-            return realm.promiseResolvedWithUndefined();
+            return realm.undefinedValue();
         }
         // Nothing yet: the pull waits for the network.
         var d = try js.Deferred.init(realm);

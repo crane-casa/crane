@@ -785,12 +785,12 @@ const BlobStream = struct {
             self.busy -= 1;
             self.freeIfDone();
         }
-        if (self.done) return realm.promiseResolvedWithUndefined();
+        if (self.done) return realm.undefinedValue();
         const blob_data = if (getInternal(self.blob)) |internal| internal.blob_data else {
             self.done = true;
             engine.forgetTracedChild(controller, js.slot.source);
             try srd.byteControllerClose(realm, controller);
-            return realm.promiseResolvedWithUndefined();
+            return realm.undefinedValue();
         };
         if (blob_data.memoryBytes()) |bytes| {
             if (self.position < bytes.len) {
@@ -808,7 +808,7 @@ const BlobStream = struct {
                 engine.forgetTracedChild(controller, js.slot.source);
                 try srd.byteControllerClose(realm, controller);
             }
-            return realm.promiseResolvedWithUndefined();
+            return realm.undefinedValue();
         }
 
         // File-backed Blob: read one chunk lazily (and probe 0-byte files).
@@ -827,7 +827,7 @@ const BlobStream = struct {
             const reason = realm.typeError(readErrorMessage(err)) catch return error.V8Failure;
             defer js.dispose(reason);
             srd.byteControllerError(realm, controller, reason);
-            return realm.promiseResolvedWithUndefined();
+            return realm.undefinedValue();
         };
         defer self.allocator.free(chunk);
 
@@ -845,7 +845,7 @@ const BlobStream = struct {
             engine.forgetTracedChild(controller, js.slot.source);
             try srd.byteControllerClose(realm, controller);
         }
-        return realm.promiseResolvedWithUndefined();
+        return realm.undefinedValue();
     }
 
     fn cancel(ctx: ?*anyopaque, realm: js.Realm, controller: *runtime.Instance, _: js.Value) js.Error!js.Value {

@@ -556,7 +556,7 @@ const StreamParser = struct {
             self.abortFragmentParser();
             return realm.promiseRejectedWith(.{ .value = exception.borrow(), .realm = self.realm });
         }
-        const chunk_string = converted.string orelse return realm.promiseResolvedWithUndefined();
+        const chunk_string = converted.string orelse return realm.undefinedValue();
         defer self.allocator.free(chunk_string);
         // 2. A reference child moved or removed before the parser runs.
         if (self.invalid_reference_steps and self.referenceChildMoved()) self.invalidReferenceChildSteps();
@@ -571,8 +571,9 @@ const StreamParser = struct {
         };
         // 5. writeError again: the run may have set it.
         if (self.write_error) |err| return realm.promiseRejectedWith(err);
-        // 6. "Return a promise resolved with undefined in realm."
-        return realm.promiseResolvedWithUndefined();
+        // 6. "Return a promise resolved with undefined in realm": what
+        // undefined stands for (Sink.VTable.write).
+        return realm.undefinedValue();
     }
 
     /// Step 13, closeAlgorithm.

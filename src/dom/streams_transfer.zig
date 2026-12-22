@@ -545,7 +545,7 @@ fn sourcePull(ctx: ?*anyopaque, realm: Realm, _: *runtime.Instance) js.Error!Val
     // 7.1 Perform ! PackAndPostMessage(port, "pull", undefined).
     if (try self.packAndPostMessage(realm, "pull", .undefined)) |e| js.dispose(e);
     // 7.2 Return a promise resolved with undefined.
-    return realm.promiseResolvedWithUndefined();
+    return realm.undefinedValue();
 }
 
 /// 8. cancelAlgorithm, given reason.
@@ -687,7 +687,7 @@ fn sinkClose(ctx: ?*anyopaque, realm: Realm, _: *runtime.Instance) js.Error!Valu
     // 9.2 Disentangle port.
     self.disentangle();
     // 9.3 Return a promise resolved with undefined.
-    return realm.promiseResolvedWithUndefined();
+    return realm.undefinedValue();
 }
 
 /// 10. abortAlgorithm, given reason.

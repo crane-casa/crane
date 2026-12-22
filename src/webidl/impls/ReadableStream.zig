@@ -278,7 +278,7 @@ const ZigSource = struct {
             defer js.dispose(e);
             return realm.promiseRejectedWith(e);
         };
-        return realm.promiseResolvedWithUndefined();
+        return realm.undefinedValue();
     }
 
     fn cancel(ctx: ?*anyopaque, realm: js.Realm, _: *runtime.Instance, reason: js.Value) js.Error!js.Value {
