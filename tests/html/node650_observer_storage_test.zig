@@ -362,6 +362,28 @@ test "node650: the first element an observer observes, and the default threshold
     try helpers.onFreshThread(firstObservationIsInPlace);
 }
 
+fn firstRegistrationIsInTheObserversBlock() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(setup_script);
+    try page.run(siblings_script);
+    try page.run(
+        \\globalThis.registered = (...nodes) => { const o = mo(); for (const node of nodes) o.observe(node, { attributes: true }); return o; };
+    );
+    // The first registration makes what an observer keeps while it observes, one block; a node's list keeps a block for
+    // each registration beside that one, and an observer of more than one node a list of them.
+    const idle = try blocksPerObserver(page, "registered()");
+    const one = try blocksPerObserver(page, "registered(el)");
+    const three = try blocksPerObserver(page, "registered(el, parent, child)");
+    std.debug.print("node650: heap blocks per MutationObserver, idle / registered on one node / on three: {d:.2} / {d:.2} / {d:.2}\n", .{ idle, one, three });
+    try testing.expect(one <= idle + 1.05);
+    try testing.expect(three <= idle + 4.05);
+}
+
+test "node650: the first node a MutationObserver is registered on costs no block beside the one it observes with" {
+    try helpers.onFreshThread(firstRegistrationIsInTheObserversBlock);
+}
+
 fn manyObservationsKeepTheirOrder() !void {
     const page = try helpers.Page.open();
     defer page.close();
