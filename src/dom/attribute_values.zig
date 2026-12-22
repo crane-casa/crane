@@ -378,6 +378,10 @@ pub const Table = struct {
     /// Debug: the look-ups of a value by its bytes (`find`), for the tests
     /// that bound how many a style update makes (GitHub #315).
     finds: if (debug_checks) usize else void = if (debug_checks) 0 else {},
+    /// Debug: the walks of the map an attribute's write makes - to find a
+    /// value, to place a new one, to take one out - for the test that a new
+    /// value takes one.
+    map_walks: if (debug_checks) usize else void = if (debug_checks) 0 else {},
     /// The records made and freed since the table began: a cached look-up's
     /// miss holds while none is made, its hit while none is freed
     /// (`findForStyle`). 64 bits, never reset and never narrowed.
@@ -461,6 +465,9 @@ pub const Table = struct {
         len: usize = 0,
         /// The parked records' bytes, headers included.
         bytes: usize = 0,
+        /// Debug: the records a `removeAt` moved, for the test that the
+        /// oldest one's leaving moves none.
+        moves: if (debug_checks) usize else void = if (debug_checks) 0 else {},
 
         pub const max_records = 256;
         pub const max_bytes = 16 * 1024;
@@ -487,6 +494,7 @@ pub const Table = struct {
             const slot = self.slots[index];
             var at = index + 1;
             while (at < len) : (at += 1) self.slots[at - 1] = self.slots[at];
+            if (debug_checks) self.moves += len - 1 - index;
             self.len = len - 1;
             return slot;
         }
@@ -631,6 +639,7 @@ pub const Table = struct {
         if (bytes.len == 0) return .empty;
         const key: BytesKey = .{ .bytes = bytes, .hash = hashOf(bytes) };
         var found: ?*Value = null;
+        if (debug_checks) self.map_walks += 1;
         if (self.records.getKeyAdapted(key, KeyAdapter{ .table = self, .found = &found })) |slot| {
             // One read of the record - the compare's: its count and its id's
             // flags.
@@ -646,6 +655,7 @@ pub const Table = struct {
         const value = try create(self.allocator, bytes);
         errdefer destroy(self.allocator, value);
         const slot = try self.ids.take(self.allocator, value, ValueId.limit);
+        if (debug_checks) self.map_walks += 1;
         // Placed by the hash already computed: one pass over the bytes.
         const placed = self.records.getOrPutAssumeCapacityAdapted(key, KeyAdapter{ .table = self, .found = &found });
         if (debug_checks and placed.found_existing) @panic("an attribute value record interned twice");
@@ -725,6 +735,7 @@ pub const Table = struct {
             self.operand_slots.unset(slot);
             self.operand_frees +%= 1;
         }
+        if (debug_checks) self.map_walks += 1;
         const removed = self.records.removeContext(slot, self.context());
         if (debug_checks and !removed) @panic("a released attribute value record was not in its Browser's table");
         self.ids.give(slot);
@@ -1224,6 +1235,57 @@ test "the ring takes a record out at its front, middle or end and keeps the rest
     _ = ring.removeAt(0);
     _ = ring.removeAt(0);
     try std.testing.expectEqual(@as(usize, 0), ring.len);
+}
+
+test "a new value is looked for and placed in one walk of the map" {
+    // The look-up that misses ends at the slot the value then takes: a
+    // second walk to it cost as much again, 160 of the 640 instructions of
+    // `el.id = 'row-' + i` that made its value's record (lane sel667 round 7).
+    if (!debug_checks) return error.SkipZigTest;
+    var scope = runtime.BrowserScope.init(std.testing.allocator);
+    defer scope.deinit();
+    const kept = try intern(&scope, "kept");
+    defer release(&scope, kept);
+    const table = classTable(&scope).?;
+    var buffer: [24]u8 = undefined;
+    // Past the map's growths, and past the ring: each made, parked and, in
+    // the end, freed by one walk each.
+    for (0..2 * Table.Parking.max_records) |i| {
+        const walks = table.map_walks;
+        const id = try intern(&scope, try std.fmt.bufPrint(&buffer, "row-{d}", .{i}));
+        try std.testing.expectEqual(walks + 1, table.map_walks);
+        release(&scope, id);
+        try std.testing.expectEqual(walks + 1 + @intFromBool(i >= Table.Parking.max_records), table.map_walks);
+    }
+    try expectParkingSound(table);
+}
+
+test "the oldest parked record leaves a full ring and no other moves" {
+    if (!debug_checks) return error.SkipZigTest;
+    var scope = runtime.BrowserScope.init(std.testing.allocator);
+    defer scope.deinit();
+    const kept = try intern(&scope, "kept");
+    defer release(&scope, kept);
+    const table = classTable(&scope).?;
+    var buffer: [24]u8 = undefined;
+    // Three times round, so the ring's start is everywhere it can be.
+    for (0..4 * Table.Parking.max_records) |i| release(&scope, try intern(&scope, try std.fmt.bufPrint(&buffer, "row-{d}", .{i})));
+    try std.testing.expectEqual(Table.Parking.max_records, table.parkedRecords());
+    try std.testing.expectEqual(@as(usize, 0), table.parked.moves);
+    // The newest of them are there, the ones before them gone.
+    for (0..4 * Table.Parking.max_records) |i| {
+        const there = table.find(try std.fmt.bufPrint(&buffer, "row-{d}", .{i})) != null;
+        try std.testing.expectEqual(i >= 3 * Table.Parking.max_records, there);
+    }
+    // One from the middle comes back, and the rest still leave oldest first.
+    const back = try intern(&scope, try std.fmt.bufPrint(&buffer, "row-{d}", .{3 * Table.Parking.max_records + 100}));
+    defer release(&scope, back);
+    try expectParkingSound(table);
+    try std.testing.expectEqual(Table.Parking.max_records - 1, table.parkedRecords());
+    for (0..2) |i| release(&scope, try intern(&scope, try std.fmt.bufPrint(&buffer, "new-{d}", .{i})));
+    try std.testing.expect(table.find(try std.fmt.bufPrint(&buffer, "row-{d}", .{3 * Table.Parking.max_records})) == null);
+    try std.testing.expect(table.find(try std.fmt.bufPrint(&buffer, "row-{d}", .{3 * Table.Parking.max_records + 1})) != null);
+    try expectParkingSound(table);
 }
 
 test "a value id's slot ignores its flags and generation" {
