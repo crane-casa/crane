@@ -453,9 +453,9 @@ fn heldByWeakHandle(facts: WrapperFacts) bool {
 const WrapperFacts = @import("interface_bindings.zig").WrapperFacts;
 
 /// What the binding's tables say of `instance`'s interface, read ONCE per
-/// wrap (a lookup by name).
+/// wrap.
 fn wrapperFactsOf(instance: *const runtime.Instance) WrapperFacts {
-    return @import("interface_bindings.zig").wrapperFactsOf(instance.vtable.name);
+    return @import("interface_bindings.zig").wrapperFactsFor(instance.vtable);
 }
 
 /// True when the slab slot behind `entry.instance` no longer holds the
