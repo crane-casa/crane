@@ -1312,15 +1312,17 @@ pub fn setQueryHasEpoch(document: *runtime.Instance, epoch: u32) void {
 /// Run `take(context, node)` on each match the ID path finds, in tree
 /// order, until it returns false; true when the ID path applied (the caller
 /// is done), false when the caller must walk.
-inline fn forEachById(matcher: *const Matcher, scope_node: *NodeBase, list: *const SelectorList, fast: FastPath, narrowing: *const Narrowing, context: anytype, comptime take: anytype) error{OutOfMemory}!bool {
+inline fn forEachById(matcher: *const Matcher, scope_node: *NodeBase, list: *const SelectorList, fast: FastPath, narrowing: *Narrowing, context: anytype, comptime take: anytype) error{OutOfMemory}!bool {
     const id = narrowing.id orelse return false;
     return forEachWithId(matcher, scope_node, list, fast, id, narrowing, context, take);
 }
 
 /// `forEachById` of the elements with `id`.
-noinline fn forEachWithId(matcher: *const Matcher, scope_node: *NodeBase, list: *const SelectorList, fast: FastPath, id: []const u8, narrowing: *const Narrowing, context: anytype, comptime take: anytype) error{OutOfMemory}!bool {
+noinline fn forEachWithId(matcher: *const Matcher, scope_node: *NodeBase, list: *const SelectorList, fast: FastPath, id: []const u8, narrowing: *Narrowing, context: anytype, comptime take: anytype) error{OutOfMemory}!bool {
     const root = rootOf(scope_node);
-    const elements = tree_ordered_map.idElements(root, id, narrowing.id_hash, narrowing.id_subject) orelse return false;
+    var kept: attribute_values.ValueId = @fromBackingInt(narrowing.id_value);
+    const elements = tree_ordered_map.idElements(root, id, &kept, narrowing.id_subject) orelse return false;
+    narrowing.id_value = @backingInt(kept);
     if (elements.count == 0) return true;
     if (narrowing.id_subject) {
         if (elements.count == 1) {

@@ -1079,6 +1079,13 @@ pub const View = struct {
         return list.valueAt(self, values orelse self.valuesTable(), list.class_index, class_name);
     }
 
+    /// `idValue` as its record's id, or .empty: the tree scope's key of the
+    /// element (dom.tree_ordered_map). No table load.
+    pub inline fn idValueId(self: View) ValueId {
+        const list = self.data.attrs orelse return .empty;
+        return list.valueIdAt(self, list.id_index, id_name);
+    }
+
     /// The class attribute's value in no namespace as its record's id, or
     /// .empty: what a class read takes the value's token list from
     /// (attribute_values.Table.hasToken / classNames; lane nd2 batch 3). No

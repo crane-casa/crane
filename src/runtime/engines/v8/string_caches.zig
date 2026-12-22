@@ -13,9 +13,8 @@
 //! would tie a V8 finalizer to every DOM string. Two small tables of short strings do instead, one each way, each its
 //! agent's, made when the agent first passes or is given a short string:
 //!
-//! - `Arguments`: the address of a String argument, and its text, with what members computed from the text alone (its
-//!   hash: dom.CallText). While no collection has begun, an address names one
-//!   String and a String's text never changes. So the table is emptied at the START of every collection, a young one's
+//! - `Arguments`: the address of a String argument, and its text, with what members found out of the text (dom.CallText).
+//!   While no collection has begun, an address names one String and a String's text never changes. So the table is emptied at the START of every collection, a young one's
 //!   too - v8_wrapper.cpp noteCollectionBegins, the collector's own prologue - before anything can move or be freed and
 //!   long before script runs again. Nothing here is a handle and nothing is kept alive. A hit copies the text to the
 //!   caller's buffer: no caller holds this table's bytes.
@@ -125,7 +124,7 @@ pub const Arguments = struct {
     keys: ffi.ArgumentKeys = .{},
     lengths: [entry_count]u8 = undefined,
     texts: [entry_count][longest]u8 = undefined,
-    /// What direct members computed from each slot's text (dom.CallText).
+    /// What direct members found out of each slot's text (dom.CallText).
     known: [entry_count]CallText.Known = undefined,
     /// The texts longer than `longest`: none before the first.
     long: ?*LongTexts = null,

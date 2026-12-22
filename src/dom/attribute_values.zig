@@ -636,6 +636,26 @@ pub const Table = struct {
         return ValueId.of(slot, self.ids.generation(slot), found.?.flags());
     }
 
+    /// `find` for a reader that asks for the same `bytes` again and again, and has in `kept` the id it was given last
+    /// (.empty at first; never one of other bytes). The id counts nothing, so its record may be gone, and its slot another
+    /// value's: the bytes in the slot decide, one compare, which no lapse of time or of a generation can make wrong.
+    pub inline fn recall(self: *const Table, bytes: []const u8, kept: *ValueId) ?ValueId {
+        if (kept.* != .empty) {
+            const slot = kept.slot();
+            if (self.ids.isLive(slot)) {
+                const value = self.recordAt(slot);
+                if (std.mem.eql(u8, value.bytes(), bytes)) return ValueId.of(slot, self.ids.generation(slot), value.flags());
+            }
+        }
+        return self.findAndKeep(bytes, kept);
+    }
+
+    noinline fn findAndKeep(self: *const Table, bytes: []const u8, kept: *ValueId) ?ValueId {
+        const id = self.find(bytes) orelse return null;
+        kept.* = id;
+        return id;
+    }
+
     /// The style engine's matching enters an update: its class-name
     /// look-ups are kept until the matching `endStyleLookups`
     /// (`findForStyle`). Updates nest by a count; the outermost begin

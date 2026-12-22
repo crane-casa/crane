@@ -1113,6 +1113,7 @@ fn lookupName(instance: *runtime.Instance, internal: *const InternalState, name:
 
 /// DOM "handle attribute changes" for the attribute whose name is `id` and
 /// whose name record is `name`, with this element, oldValue and newValue.
+/// `old_id` is oldValue's number, `.empty` for null as for "".
 ///
 /// Every attribute the parser, a clone or script gives an element comes
 /// through here, and most have no step but the first: so what the steps ask
@@ -1126,6 +1127,7 @@ fn handleAttributeChanges(
     internal: *InternalState,
     id: dom.element_data.NameId,
     name: *const dom.attribute_names.QualifiedName,
+    old_id: dom.attribute_values.ValueId,
     old_value: ?[]const u8,
     new_value: ?[]const u8,
 ) void {
@@ -1183,7 +1185,7 @@ fn handleAttributeChanges(
     // type's own come last of these and can run script (an image fires load
     // or error at once), so nothing read above is used below: the element
     // may be in another document, or in none.
-    attributeChangeSteps(instance, internal, node, key, own, local_name, old_value, new_value, namespace, &audit);
+    attributeChangeSteps(instance, internal, node, key, own, local_name, old_id, old_value, new_value, namespace, &audit);
     // SVG 2 5.5.1: "all mutations to the referenced document subtree are
     // reflected in the shadow tree" (Blink SVGElement::InvalidateInstances);
     // one bit of the document when it never had a use tree.
@@ -1243,12 +1245,13 @@ inline fn attributeChangeSteps(
     key: dom.attribute_change_steps.Key,
     own: dom.attribute_change_steps.OwnSteps,
     local_name: []const u8,
+    old_id: dom.attribute_values.ValueId,
     old_value: ?[]const u8,
     value: ?[]const u8,
     namespace: ?[]const u8,
     audit: *dom.attribute_change_steps.Audit,
 ) void {
-    if (own.any()) ownAttributeChangeSteps(instance, internal, node, own, local_name, old_value, value, audit);
+    if (own.any()) ownAttributeChangeSteps(instance, internal, node, own, local_name, old_id, old_value, value, audit);
 
     // The steps installed for the attribute, for every element of a
     // namespace: nonce, popover, an SVG href. One that takes the attribute
@@ -1280,6 +1283,7 @@ noinline fn ownAttributeChangeSteps(
     node: *dom.NodeBase,
     own: dom.attribute_change_steps.OwnSteps,
     local_name: []const u8,
+    old_id: dom.attribute_values.ValueId,
     old_value: ?[]const u8,
     value: ?[]const u8,
     audit: *dom.attribute_change_steps.Audit,
@@ -1304,7 +1308,7 @@ noinline fn ownAttributeChangeSteps(
         // under the old one, in under the new one (Blink Element::UpdateId,
         // WebKit Element::updateId). The old ID is the attribute's old value
         // (the list already reads the new one). An unchanged value changes
-        // nothing (and keeps a known order).
+        // nothing: `nameChanged` sees one number twice.
         //
         // From the list write to here - the refcount, resource-loading and
         // style steps, the mutation record, the custom element reaction and
@@ -1314,14 +1318,14 @@ noinline fn ownAttributeChangeSteps(
         // a step added there that asks getElementById must be given the old
         // ID, or it finds nothing where the maps expect the element and
         // degrades them.
-        if (!sameAttributeValue(old_value, value)) dom.tree_ordered_map.nameChanged(node, attrsOf(instance, internal), .{ .id_was = old_value orelse "" });
+        dom.tree_ordered_map.nameChanged(node, attrsOf(instance, internal), .{ .id_was = old_id });
     } else if (own.name) {
         audit.ran(.name, null);
         // domindex1: and its name attribute, which names embed, form,
         // iframe, img and object elements (Blink Element::UpdateName, WebKit
         // Element::updateName) - an img's ID too, while the name is
         // non-empty.
-        if (!sameAttributeValue(old_value, value)) dom.tree_ordered_map.nameChanged(node, attrsOf(instance, internal), .{ .was = old_value orelse "" });
+        dom.tree_ordered_map.nameChanged(node, attrsOf(instance, internal), .{ .was = old_id });
     } else if (own.slot) {
         audit.ran(.slot, null);
         // DOM 4.2.2.2: the slottable's name follows its slot attribute - it
@@ -1340,14 +1344,6 @@ noinline fn ownAttributeChangeSteps(
         audit.ran(.style, null);
         styleAttributeChangeSteps(instance, internal, value);
     }
-}
-
-/// Whether an attribute change left its value as it was (both absent, or
-/// equal strings).
-fn sameAttributeValue(old_value: ?[]const u8, value: ?[]const u8) bool {
-    const old = old_value orelse return value == null;
-    const new = value orelse return false;
-    return std.mem.eql(u8, old, new);
 }
 
 /// DOM "change an attribute" - the one at `index` - to `value`.
@@ -1378,7 +1374,7 @@ fn changeAttribute(instance: *runtime.Instance, internal: *InternalState, index:
 
     // Step 3: "Handle attribute changes for attribute with attribute's
     // element, oldValue, and value."
-    handleAttributeChanges(instance, internal, held.entry.name, name, tables.value(old_value), tables.value(new_value));
+    handleAttributeChanges(instance, internal, held.entry.name, name, old_value, tables.value(old_value), tables.value(new_value));
 }
 
 fn optionalEql(a: ?[]const u8, b: ?[]const u8) bool {
@@ -1428,7 +1424,7 @@ fn appendAttribute(
 
     // Step 4: "Handle attribute changes for attribute with element, null, and
     // attribute's value."
-    handleAttributeChanges(instance, internal, name, record, null, tables.value(id));
+    handleAttributeChanges(instance, internal, name, record, .empty, null, tables.value(id));
 }
 
 /// DOM "remove an attribute" - the one at `index`.
@@ -1453,7 +1449,7 @@ fn removeAttributeAt(instance: *runtime.Instance, internal: *InternalState, inde
 
     // Step 4: "Handle attribute changes for attribute with element,
     // attribute's value, and null."
-    handleAttributeChanges(instance, internal, entry.name, name, value, null);
+    handleAttributeChanges(instance, internal, entry.name, name, entry.value, value, null);
 }
 
 /// DOM "set an attribute value": the setter steps of every reflected string
@@ -1550,7 +1546,7 @@ fn handleSetAttributes(instance: *runtime.Instance, internal: *InternalState, sc
         // styleAttributeChangeSteps).
         internal.bits().appending_clone = by_cloning and record.namespace_uri == null and std.mem.eql(u8, record.local_name, "style");
         defer internal.bits().appending_clone = false;
-        handleAttributeChanges(instance, internal, entry.name, record, null, tables.value(entry.value));
+        handleAttributeChanges(instance, internal, entry.name, record, .empty, null, tables.value(entry.value));
     }
 }
 
@@ -2342,7 +2338,7 @@ fn replaceAttributeAt(instance: *runtime.Instance, internal: *InternalState, ind
 
     // Step 6: "Handle attribute changes for oldAttribute with element,
     // oldAttribute's value, and newAttribute's value."
-    handleAttributeChanges(instance, internal, new_name, record, tables.value(old_value), tables.value(new_value));
+    handleAttributeChanges(instance, internal, new_name, record, old_value, tables.value(old_value), tables.value(new_value));
 }
 
 /// Operation: scrollTo(options) - "When the scrollTo() method is invoked,

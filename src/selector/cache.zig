@@ -534,7 +534,7 @@ pub const QueryPlan = struct {
 
     /// What narrows a query of `list`, this plan's: kept, or worked out into
     /// `in_quirks` for a quirks mode document.
-    pub inline fn narrowingIn(self: *const QueryPlan, quirks: bool, list: *const SelectorList, in_quirks: *Narrowing) *const Narrowing {
+    pub inline fn narrowingIn(self: *QueryPlan, quirks: bool, list: *const SelectorList, in_quirks: *Narrowing) *Narrowing {
         if (!quirks) return &self.narrowing;
         in_quirks.* = .of(list, self.fast, true);
         return in_quirks;
@@ -588,8 +588,10 @@ pub const Narrowing = struct {
     /// The ID of the compound nearest the subject that has one, null in
     /// quirks mode (IDs match ASCII case-insensitively there).
     id: ?[]const u8 = null,
-    /// `id`'s hash, as a std.StringHashMap keys it.
-    id_hash: u64 = 0,
+    /// The number of the attribute value `id` is (dom.attribute_values), as it was found last: a guess its reader checks
+    /// (Table.recall). Written by dom.selector_matching alone, on the thread of the document that keeps the list; 0 for
+    /// none yet.
+    id_value: u32 = 0,
     /// `id` is the subject compound's own.
     id_subject: bool = false,
     /// The combinator right of `id`'s compound is a sibling combinator.
@@ -667,7 +669,6 @@ pub const Narrowing = struct {
             if (out.id_above) out.below_id = .ofCompound(&complex.compound);
             break;
         };
-        if (out.id) |id| out.id_hash = std.hash_map.hashString(id);
         return out;
     }
 
