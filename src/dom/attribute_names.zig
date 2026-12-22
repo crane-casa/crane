@@ -442,8 +442,13 @@ pub const names = [_][]const u8{
     "onunhandledrejection",        "onunload",                        "onvolumechange",           "onwaiting",            "onwebkitanimationend",
     "onwebkitanimationiteration",  "onwebkitanimationstart",          "onwebkittransitionend",    "onwheel",
 
+    // GlobalEventHandlers' others (its generated mixin): every handler's name is static, which
+    // Element's change steps rely on and check (`requireStatic`).
+                 "onbeforexrselect",
+    "onfencedtreeclick",           "oninstallresult",                 "onsnapchanged",            "onsnapchanging",
+
     // Obsolete and presentational attributes HTML 15 and 16 still read.
-                 "align",
+          "align",
     "alink",                       "archive",                         "axis",                     "background",           "bgcolor",
     "border",                      "bordercolor",                     "bottommargin",             "cellpadding",          "cellspacing",
     "char",                        "charoff",                         "classid",                  "clear",                "code",
