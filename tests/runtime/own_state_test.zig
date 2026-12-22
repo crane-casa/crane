@@ -177,9 +177,9 @@ test "OwnState.createFor: each level of the type being made, where create finds 
     var scope = BrowserScope.init(testing.allocator);
     defer scope.deinit();
     const leaf = try make(&scope, LeafState, &leaf_vtable);
-    defer unmake(&scope, LeafState, leaf);
+    defer unmake(LeafState, leaf);
     const mid = try make(&scope, MidState, &mid_vtable);
-    defer unmake(&scope, MidState, mid);
+    defer unmake(MidState, mid);
 
     // As a chain's construction steps run: the root's first, each given the type being made.
     const leaf_root = RootOwn.createFor(LeafState, leaf);
