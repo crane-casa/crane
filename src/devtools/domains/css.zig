@@ -1579,6 +1579,9 @@ pub fn getAnimatedStylesForNode(session: *PageSession, params: C.getAnimatedStyl
     return .{ .animationStyles = &.{}, .transitionsStyle = .{ .cssProperties = &.{}, .shorthandEntries = &.{} }, .inherited = inherited.items };
 }
 
+/// forceStartingStyle: the node's @starting-style rules join its cascade
+/// (`forcesStartingStyle`, which the style engine asks) until it is sent
+/// again with `forced: false`.
 pub fn forceStartingStyle(session: *PageSession, params: C.forceStartingStyle.Params) !C.forceStartingStyle.Result {
     try assertEnabled(session);
     const element = try dom_domain.elementNamed(session, params.nodeId);
@@ -2134,6 +2137,16 @@ pub fn forcesPseudoState(session: *PageSession, element: *runtime.Instance, whic
     if (which == .focus_within and focusedDescendant(session, map, element)) return true;
     const mask = st.forced.get(id) orelse return false;
     return mask & bit(which) != 0;
+}
+
+/// InspectorCSSAgent::ForceStartingStyle: whether this session keeps
+/// `element` in its starting style.
+pub fn forcesStartingStyle(session: *PageSession, element: *runtime.Instance) bool {
+    const st = &session.states.CSS;
+    if (st.forced_starting.count() == 0) return false;
+    const map = session.states.DOM.map orelse return false;
+    const id = map.boundId(element);
+    return id != 0 and st.forced_starting.contains(id);
 }
 
 /// Whether a descendant of `element` has :focus or :focus-within forced

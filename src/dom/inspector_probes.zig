@@ -147,6 +147,9 @@ pub const VTable = struct {
     /// Whether a CSS agent forces pseudo-class `which` on `element`
     /// (CSS.forcePseudoState; lane cdp2a).
     force_pseudo_state: *const fn (context: *anyopaque, element: *runtime.Instance, which: ForcedPseudo) bool,
+    /// Whether a CSS agent keeps `element` in its starting style
+    /// (CSS.forceStartingStyle; GitHub #769).
+    force_starting_style: *const fn (context: *anyopaque, element: *runtime.Instance) bool,
 };
 
 /// The pseudo-classes CSS.forcePseudoState can force (Blink's
@@ -375,6 +378,15 @@ pub noinline fn controlValueChanged(element: *runtime.Instance) void {
 pub noinline fn forcePseudoState(element: *runtime.Instance, which: ForcedPseudo) bool {
     const sink = sinkOf(element) orelse return false;
     return sink.vtable.force_pseudo_state(sink.context, element, which);
+}
+
+/// The style engine asks whether DevTools keeps `element` in its starting
+/// style (Blink's probe::ForceStartingStyle in ElementRuleCollector): its
+/// @starting-style rules then match as any other. Behind `active()`: a CSS
+/// agent needs a DOM agent.
+pub noinline fn forceStartingStyle(element: *runtime.Instance) bool {
+    const sink = sinkOf(element) orelse return false;
+    return sink.vtable.force_starting_style(sink.context, element);
 }
 
 /// A parser-created `<style>` element's 0-based start line and column in the
