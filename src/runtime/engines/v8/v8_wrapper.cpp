@@ -3840,6 +3840,14 @@ uintptr_t v8_FunctionCallbackInfo_DebugReturnValue(const FunctionCallbackInfo<Va
     return *reinterpret_cast<const uintptr_t*>(*info->GetReturnValue().Get());
 }
 
+/// Argument `index` when V8 calls it an Int32. Debug comparisons only.
+bool v8_FunctionCallbackInfo_DebugArgumentInt32(const FunctionCallbackInfo<Value>* info, int index, int32_t* out) {
+    Local<Value> value = (*info)[index];
+    if (!value->IsInt32()) return false;
+    *out = value.As<Int32>()->Value();
+    return true;
+}
+
 /// Whether the call's return value is what a v8_layout.zig setter just put
 /// there (its ReturnKind). Debug comparisons only.
 bool v8_FunctionCallbackInfo_DebugReturnIs(const FunctionCallbackInfo<Value>* info, int kind, int64_t integer) {
@@ -9811,10 +9819,14 @@ enum CraneContextSlot : int {
     /// and the one for those with one.
     kLegacyProxyHandlerIndex,
     kLegacyProxyNamedSetterHandlerIndex,
+    /// The context's realm in Crane's realm registry (v8_Context_SetRealmEntry,
+    /// lane bind621), an aligned pointer.
+    kRealmEntryIndex,
 };
 static_assert(kCrossOriginFunctionsIndex == 2 && kAsyncIteratorPrototypeIndex == 3 &&
-                  kLegacyProxyHandlerIndex == 4 && kLegacyProxyNamedSetterHandlerIndex == 5,
-              "a context's embedder-data slots are 1..5, one user each");
+                  kLegacyProxyHandlerIndex == 4 && kLegacyProxyNamedSetterHandlerIndex == 5 &&
+                  kRealmEntryIndex == 6,
+              "a context's embedder-data slots are 1..6, one user each");
 
 // Get the raw internal address of a context (for stable identity)
 // Returns a unique identifier for the context that stays constant across Global/Local conversions
@@ -9850,6 +9862,19 @@ void* v8_Context_GetRawAddress(Global<Context>* context_handle) {
     Isolate* isolate = Isolate::GetCurrent();
     HandleScope handle_scope(isolate);
     return CraneContextIdOf(context_handle->Get(isolate));
+}
+
+/// Record `entry` as `context_handle`'s realm in Crane's registry
+/// (context_manager.ContextEntry), for v8_FunctionCallbackInfo_CurrentGlobalEntry
+/// to read with no lookup. BORROWED: the registry owns it, keeps it until its
+/// agent's end - after the last script of the context - and marks it when the
+/// realm ends. Nothing while a snapshot is being built: a snapshot must not
+/// carry pointer embedder data.
+void v8_Context_SetRealmEntry(Global<Context>* context_handle, void* entry) {
+    if (g_snapshot_mode) return;
+    Isolate* isolate = Isolate::GetCurrent();
+    HandleScope handle_scope(isolate);
+    context_handle->Get(isolate)->SetAlignedPointerInEmbedderData(kRealmEntryIndex, entry, kCraneEmbedderDataTag);
 }
 
 void v8_Isolate_ThrowException(Isolate* isolate, Global<Value>* exception) {
@@ -13503,19 +13528,22 @@ uintptr_t v8_FunctionCallbackInfo_ReturnThisIfCurrentGlobal(const FunctionCallba
     return reinterpret_cast<uintptr_t>(CraneContextIdOf(context));
 }
 
-// FunctionCallbackInfo - when This() is the current context's global, the
-// context's Crane id (CraneContextIdOf: the key of Crane's realm registry,
-// context_manager.getByKey); 0 for any other receiver. A natively bound Window
-// operation's commonest receiver (page_realm's timers, called contextually or
-// as `frame.setTimeout`: V8 enters the function's creation context, whose
-// global that frame's WindowProxy is). An ID, NOT AN ALLOCATION, as the getter
-// fast path above: Locals only, in the callback's own HandleScope.
-uintptr_t v8_FunctionCallbackInfo_ContextIdIfThisIsCurrentGlobal(const FunctionCallbackInfo<Value>* info) {
+// FunctionCallbackInfo - when This() is the current context's global, that
+// context's realm (v8_Context_SetRealmEntry's `entry`); null for any other
+// receiver, and in a context no realm was registered for. A Window member's
+// commonest receiver: V8 enters the function's creation context, whose global
+// a contextual call's and `frame.setTimeout`'s WindowProxy is (lane bind621,
+// GitHub #621; context_manager.currentGlobal, step 1 of realm_global.
+// receiverRealm's rule). Blink reads its realm the same way, ScriptState from
+// the context's embedder data. Not an allocation: the registry's own pointer.
+// Locals only, in the callback's own HandleScope. `==` of two Locals is
+// identity: the same object.
+void* v8_FunctionCallbackInfo_CurrentGlobalEntry(const FunctionCallbackInfo<Value>* info) {
     Isolate* isolate = info->GetIsolate();
     Local<Context> context = isolate->GetCurrentContext();
-    if (context.IsEmpty()) return 0;
-    if (!info->This()->StrictEquals(context->Global())) return 0;
-    return reinterpret_cast<uintptr_t>(CraneContextIdOf(context));
+    if (context.IsEmpty() || info->This() != context->Global()) return nullptr;
+    if (context->GetNumberOfEmbedderDataFields() <= static_cast<uint32_t>(kRealmEntryIndex)) return nullptr;
+    return context->GetAlignedPointerFromEmbedderData(isolate, kRealmEntryIndex, kCraneEmbedderDataTag);
 }
 
 // FunctionCallbackInfo - set a primitive return value straight into the

@@ -848,6 +848,9 @@ fn operationReceiver(self: *const Operation, info: *const v8.FunctionCallbackInf
             }
         }
     }
+    // The current realm's own global, from its context (step 1 of the rule
+    // below, with no handle: context_manager.currentGlobalObject, lane bind621).
+    if (@import("context_manager.zig").currentGlobalObject(info)) |global| return global;
     const this_obj = info.getThis();
     defer v8.v8_Object_Dispose(this_obj);
     if (!self.global_interface) {
@@ -1069,7 +1072,12 @@ pub fn attributeGetter(info: *const v8.FunctionCallbackInfo, self: *const Getter
     // makes no handle: the Global, made and disposed per read,
     // was most of `list.length` in NodeList-static-length-
     // getter-tampered-[123].html (~6e7 reads each).
-    const this_handle: ?*v8.Object = if (self.needs_this_handle) info.getThis() else null;
+    //
+    // Nor does a [Global] interface's where `this` is the current realm's own
+    // global, read from its context (context_manager.currentGlobalObject, step 1
+    // of the Window-receiver rule; lane bind621): nearly every read.
+    const own_global: ?*runtime.Instance = if (self.global_interface) @import("context_manager.zig").currentGlobalObject(info) else null;
+    const this_handle: ?*v8.Object = if (self.needs_this_handle and own_global == null) info.getThis() else null;
     defer if (this_handle) |held| v8.v8_Object_Dispose(held);
 
     // Check if this is a [LegacyLenientThis] attribute
@@ -1088,6 +1096,7 @@ pub fn attributeGetter(info: *const v8.FunctionCallbackInfo, self: *const Getter
             // (a missing receiver V8 made it), a realm's WindowProxy, or V8's
             // detached copy of one; anything else - Object.create(Window.
             // prototype), a plain object - is no Window, and throws below.
+            if (own_global) |global| break :blk global;
             if (windowOf(isolate_inner, this_handle.?)) |window| break :blk window;
             // Fall through to throw TypeError
         } else {
@@ -2125,9 +2134,11 @@ fn setterBody(info: *const v8.FunctionCallbackInfo, self: *const Setter) void {
     // See PropertyGetterCallback for detailed explanation.
     const resolved_instance: ?*anyopaque = blk: {
         if (self.global_interface) {
-            // A handle for `this`, for THE Window-receiver rule (windowOf):
-            // the only setters that still make one; `thisInstance` serves
-            // every other.
+            // The current realm's own global, from its context, as in the
+            // getter; else a handle for `this`, for THE Window-receiver rule
+            // (windowOf): the only setters that still make one;
+            // `thisInstance` serves every other.
+            if (@import("context_manager.zig").currentGlobalObject(info)) |global| break :blk global;
             const this_obj = info.getThis();
             defer v8.v8_Object_Dispose(this_obj);
             if (windowOf(isolate_inner, this_obj)) |window| break :blk window;

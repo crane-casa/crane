@@ -148,6 +148,21 @@ pub inline fn receiverNodeSlot(isolate: *Isolate, info: *const FunctionCallbackI
     return slot;
 }
 
+/// Argument `index` when it is a Smi (`Internals::SmiValue`); null for anything else - a missing argument, any other
+/// number, a value with a conversion to run - which the caller reads as before.
+pub inline fn smiArgument(info: *const FunctionCallbackInfo, comptime index: c_int) ?i32 {
+    if (argumentCount(info) <= index) return null;
+    const value = frameOf(info)[first_argument_index + index];
+    if (comptime compared) invariant.assert(ffi.v8_FunctionCallbackInfo_DebugArgument(info, index) == value, @src());
+    if (value & ((1 << smi_shift) - 1) != 0) return null;
+    const integer = @as(i32, @bitCast(@as(u32, @truncate(value)))) >> smi_shift;
+    if (comptime compared) {
+        var answer: i32 = undefined;
+        invariant.assert(ffi.v8_FunctionCallbackInfo_DebugArgumentInt32(info, index, &answer) and answer == integer, @src());
+    }
+    return integer;
+}
+
 /// What an argument of type `Node?` is, as far as this file can tell.
 pub const NodeArgument = union(enum) {
     /// null or undefined (WebIDL 3.2.19, a nullable type's conversion).

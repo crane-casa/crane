@@ -226,6 +226,9 @@ pub const ReadPathCounts = struct {
     /// GitHub #621: the members answered from the node alone, with no
     /// DOM-algorithm bracket (direct_members.zig).
     direct_member_calls: u64 = 0,
+    /// GitHub #621: the Window members' receivers found in their own context
+    /// (context_manager.currentGlobal), with no handle and no lookup.
+    current_global_calls: u64 = 0,
 };
 
 /// Count one call on the current agent's `read_path_counts` - in Debug
@@ -837,12 +840,11 @@ pub fn cachesOf(isolate: *ffi.Isolate) ?*@import("wrapper_cache.zig").Caches {
 /// until the agent's record goes - through the agent's end, while its realms
 /// end; null for an isolate createAgent did not make. They allocate with the
 /// agent's allocator unless a test chose another (context_manager.
-/// useAllocator). Called on the agent's own thread only.
+/// useAllocator). Called on the agent's own thread only - with no lock where
+/// that thread has the isolate entered, which every lookup by context has
+/// (`ownRecordOf`; lane bind621).
 pub fn realmsOf(isolate: *ffi.Isolate) ?*context_manager.Realms {
-    std.Io.Threaded.mutexLockUncancelable(&agents_lock);
-    defer std.Io.Threaded.mutexUnlock(&agents_lock);
-    const record = agents.get(isolate) orelse return null;
-    if (comptime @import("builtin").mode == .debug) _ = record.locked_record_answers.fetchAdd(1, .monotonic);
+    const record = ownRecordOf(isolate) orelse return null;
     return &record.realms;
 }
 
