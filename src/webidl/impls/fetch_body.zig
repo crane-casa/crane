@@ -258,7 +258,9 @@ pub const Method = enum { array_buffer, blob, bytes, form_data, json, text };
 /// or a ReadableStream script gave it; its stream - Fetch's "body's
 /// stream" - is made when script first asks (`bodyStream`), from the pipe
 /// or the bytes, since nothing can read or disturb it before. From then on
-/// everything goes through the stream.
+/// everything goes through the stream. A method that reads the whole body
+/// before script asked for its stream makes none (`consume`): the stream
+/// `body` answers afterwards is made as that read left it.
 pub const Owner = struct {
     instance: *runtime.Instance,
     /// This object's body's stream, once made: the [SameObject] `body`
@@ -318,7 +320,8 @@ fn bodyStreamReading(o: Owner, mode: blob_bytes.ReadMode) !?*runtime.Instance {
                 source.finish();
                 return err;
             };
-            source.push(body.data.items);
+            // A body a method read whole has nothing left for a stream.
+            if (!body.isUsed()) source.push(body.data.items);
             source.finish();
             break :pipe_blk p;
         };
@@ -329,6 +332,15 @@ fn bodyStreamReading(o: Owner, mode: blob_bytes.ReadMode) !?*runtime.Instance {
     // The edge first (lane traceerr1): a body that named a stream it does
     // not keep would read it after a collection freed it.
     try o.pin.hold(o.instance, stream);
+    errdefer o.pin.release(o.instance);
+    if (body.isUsed()) {
+        // As "fully read a body" left the stream it reads: closed, disturbed,
+        // and locked for good to the reader it got (steps 4-5), which nothing
+        // hands out. The same from the call on: a locked stream shows script
+        // nothing of its state.
+        _ = try srd.acquireDefaultReader(stream);
+        if (srd.streamOf(stream)) |slots| slots.disturbed = true;
+    }
     o.stream.* = stream;
     body.stream_made = true;
     if (o.kind.made) |made| made(o.instance, stream);
@@ -414,17 +426,24 @@ pub fn textStream(o: Owner) !*runtime.Instance {
 }
 
 /// The `bodyUsed` getter: this's body is non-null and its stream is
-/// disturbed. A body whose stream was never made cannot have been.
+/// disturbed. A body whose stream was never made cannot have been - unless a
+/// method read it whole without one (`consume`).
 pub fn bodyUsed(o: Owner) bool {
-    const stream = o.stream.* orelse return false;
+    const stream = o.stream.* orelse return readWhole(o);
     const slots = srd.streamOf(stream) orelse return false;
     return slots.disturbed;
+}
+
+/// Whether a method read this's body, or is reading it, with no stream made.
+fn readWhole(o: Owner) bool {
+    const body = o.body orelse return false;
+    return body.isUsed();
 }
 
 /// "Unusable": this's body is non-null and its stream is disturbed or
 /// locked.
 pub fn isUnusable(o: Owner) bool {
-    const stream = o.stream.* orelse return false;
+    const stream = o.stream.* orelse return readWhole(o);
     const slots = srd.streamOf(stream) orelse return false;
     return slots.disturbed or srd.isLocked(slots);
 }
@@ -831,8 +850,19 @@ pub fn cancelStream(realm: js.Realm, stream: *runtime.Instance, reason: js.Value
 }
 
 /// Fetch "consume body": step 1's unusable check, then "fully read a body" -
-/// a reader takes every chunk, and a fetch task runs the method's own steps on
-/// the bytes (`FullRead`, `settleWithBytes`).
+/// every byte is read, and a fetch task runs the method's own steps on them
+/// (`FullRead`, `settleWithBytes`).
+///
+/// A body whose stream script never asked for is read where it is - its
+/// bytes, or its pipe - and no stream, controller, reader or chunk is made.
+/// Script cannot tell: the read locks the stream in this very call and never
+/// lets it go, so `bodyUsed` and a stream made later (`bodyStream`) answer as
+/// if it had been there. Blink reads below the stream too (core/fetch/
+/// body_stream_buffer.cc BodyStreamBuffer::StartLoading: ReleaseHandle takes
+/// the BytesConsumer and closes, locks and disturbs the stream, which exists
+/// there), and so does WebKit (Modules/fetch/FetchBody.cpp, consume: the data
+/// itself, where no m_readableStream was made). A file-backed body
+/// (`body.lazy`) keeps the stream: its chunked read is the stream's source.
 pub fn consume(o: Owner, method: Method) anyerror!runtime.JSValue {
     const instance = o.instance;
     const realm = try js.Realm.of(instance);
@@ -859,16 +889,19 @@ pub fn consume(o: Owner, method: Method) anyerror!runtime.JSValue {
         return finishReturn(deferred);
     }
 
-    const stream = (try bodyStream(o)) orelse {
-        // Step 5: a null body reads as no bytes - at once, in no task.
-        try settleWithBytes(instance, o.kind, method, &.{}, realm, deferred);
-        deferred_taken = true;
-        return finishReturn(deferred);
+    const from: FullRead.From = from: {
+        if (o.stream.* == null) if (o.body) |body| if (body.lazy == null) break :from .{ .body = .{ .body = body } };
+        const stream = (try bodyStream(o)) orelse {
+            // Step 5: a null body reads as no bytes - at once, in no task.
+            try settleWithBytes(instance, o.kind, method, &.{}, realm, deferred);
+            deferred_taken = true;
+            return finishReturn(deferred);
+        };
+        // The read keeps the object (`keep`), the object its body's stream (its
+        // traced `pin`), and the stream its reader (a traced edge): the reader
+        // lives until the read ends.
+        break :from .{ .reader = try srd.acquireDefaultReader(stream) };
     };
-    // The read keeps the object (`keep`), the object its body's stream (its
-    // traced `pin`), and the stream its reader (a traced edge): the reader
-    // lives until the read ends.
-    const reader = try srd.acquireDefaultReader(stream);
 
     const read = try instance.ctx.allocator.create(FullRead);
     deferred_taken = true;
@@ -878,8 +911,9 @@ pub fn consume(o: Owner, method: Method) anyerror!runtime.JSValue {
         .method = method,
         .kind = o.kind,
         .realm = realm,
+        .ctx = instance.ctx,
         .deferred = deferred,
-        .reader = reader,
+        .from = from,
     };
     // The object is what the method's own steps read - its headers, for a
     // blob's type - so it lives until they have run.
@@ -887,19 +921,26 @@ pub fn consume(o: Owner, method: Method) anyerror!runtime.JSValue {
         read.destroy();
         return err;
     };
-    // Taken first: the read may be over, and freed, before readNext returns
-    // (a realm with no event loop has no task to wait for).
-    const promise = js.clone(deferred.promise) catch |err| {
-        read.destroy();
-        return err;
-    };
+    // Taken first: the read may be over, and freed, before `begin` returns (a
+    // realm with no event loop has no task to wait for).
+    //
     // The method's result is script's to keep; the read only settles it. Its
     // own hold on the promise was a root a read that never finishes - its
     // document destroyed mid-body - kept for the Browser's life, and its
     // realm with it (Deferred.handOver).
-    read.deferred.handOver();
-    read.readNext();
+    const promise = read.deferred.takePromise();
+    read.begin();
     return js.toReturnOwned(promise);
+}
+
+/// The signal the object of `body` follows is aborted with `reason`
+/// (BORROWED): a method that reads the body with no stream made (`consume`)
+/// fails with it, as it would when the stream it read was errored. A read
+/// whose bytes had all arrived ends as it would have.
+pub fn abortRead(body: *fetch.internal.Body, reason: js.Value) void {
+    const reading = body.reading orelse return;
+    const read: *FullRead = @ptrCast(@alignCast(reading.context));
+    if (!read.settling) read.fail(reason);
 }
 
 /// The promise of a Deferred settled already, as the method's return value:
@@ -1077,26 +1118,99 @@ fn utf8Decode(allocator: std.mem.Allocator, bytes: []const u8) error{OutOfMemory
     };
 }
 
-/// Fetch "fully read a body" through the body's stream: read every chunk,
-/// then queue a fetch task for the method's steps (`queueSettling`). Streams "read-loop": each chunk step reads
-/// again - from a microtask, so a queue of many chunks is not a deep stack.
+/// Fetch "fully read a body": read every byte, then queue a fetch task for
+/// the method's steps (`queueSettling`).
+///
+/// A body whose stream was made is read through it - Streams' "read loop",
+/// each chunk step reading again from a microtask, so a queue of many chunks
+/// is not a deep stack. Any other is read where it is (`From.body`).
 const FullRead = struct {
     allocator: std.mem.Allocator,
+    /// The object, kept (`keep`) - but for one whose realm has ended.
     instance: *runtime.Instance,
     method: Method,
     kind: *const Owner.Kind,
     realm: js.Realm,
+    /// The object's relevant realm: read when the object may be gone.
+    ctx: runtime.Context,
     deferred: js.Deferred,
-    reader: *runtime.Instance,
+    from: From,
+    /// Bytes taken from the reader's chunks, or from a pipe holding too many.
     bytes: std.ArrayListUnmanaged(u8) = .empty,
     /// What the read failed with, OWNED, from its error steps to their task.
     failure: ?js.Value = null,
     keep: same_object.Pin = .{},
+    /// The read is over, and its task queued: the task owns this.
+    settling: bool = false,
 
-    const vtable = srd.ReadRequest.VTable{ .chunk = chunk, .close = close, .err = fail, .drop = drop };
+    const From = union(enum) {
+        /// The body's stream's reader, kept by the stream.
+        reader: *runtime.Instance,
+        body: InPlace,
+    };
+
+    /// A body read with no stream: its bytes are its own, or its pipe's.
+    const InPlace = struct {
+        /// Null once the body is gone, its object with it (`bodyGone`).
+        body: ?*fetch.internal.Body,
+        /// The body's pipe, this read's from `begin` until its end.
+        pipe: ?*BodyPipe = null,
+    };
+
+    const vtable = srd.ReadRequest.VTable{ .chunk = chunk, .close = close, .err = readFailed, .drop = drop };
+
+    /// Start reading. A realm with no event loop may end the read, and free
+    /// this, before this returns.
+    fn begin(self: *FullRead) void {
+        const in_place = switch (self.from) {
+            .reader => return self.readNext(),
+            .body => |*in_place| in_place,
+        };
+        const body = in_place.body.?;
+        // The stream this read would have locked and disturbed (`bodyUsed`).
+        body.markUsed();
+        body.reading = .{ .context = self, .gone = bodyGone };
+        if (body.pipe) |pipe| {
+            body.pipe = null;
+            in_place.pipe = pipe;
+            if (pipe.state == .open) {
+                pipe.consumer = .{ .context = self, .notify = pipeNews };
+                return;
+            }
+        }
+        self.queueSettling();
+    }
+
+    /// The pipe has news: the end of the body, or more of it - left where it
+    /// is, unless the pipe would soon hold its producer back. Called from the
+    /// event loop's network step, outside the realm.
+    fn pipeNews(context: *anyopaque) void {
+        const self: *FullRead = @ptrCast(@alignCast(context));
+        const pipe = self.from.body.pipe orelse return;
+        if (self.settling) return;
+        if (pipe.state != .open) return self.queueSettling();
+        // Out of memory, the bytes stay in the pipe.
+        if (pipe.buffered.items.len >= fetch.internal.body_pipe.low_water_mark) self.takeFromPipe(pipe) catch {};
+    }
+
+    fn takeFromPipe(self: *FullRead, pipe: *BodyPipe) error{OutOfMemory}!void {
+        try self.bytes.ensureUnusedCapacity(self.allocator, pipe.buffered.items.len);
+        const taken = try pipe.take();
+        defer self.allocator.free(taken);
+        self.bytes.appendSliceAssumeCapacity(taken);
+    }
+
+    /// body.reading's `gone`: the body is freed, with the object that owned
+    /// it - its realm has ended. A read waiting for the network ends; one
+    /// whose task is queued is its task's.
+    fn bodyGone(context: *anyopaque) void {
+        const self: *FullRead = @ptrCast(@alignCast(context));
+        self.from.body.body = null;
+        if (!self.settling) self.destroy();
+    }
 
     fn readNext(self: *FullRead) void {
-        const reader = srd.readerOf(self.reader) orelse return self.finishWithTypeError("the body's reader is gone");
+        const reader = srd.readerOf(self.from.reader) orelse return self.failWithTypeError("the body's reader is gone");
         srd.defaultReaderRead(self.realm, reader, .{ .ctx = self, .vtable = &vtable });
     }
 
@@ -1104,12 +1218,12 @@ const FullRead = struct {
         const self: *FullRead = @ptrCast(@alignCast(ctx));
         _ = realm;
         // "If chunk is not a Uint8Array object, reject with a TypeError."
-        const info = js.describeView(value) orelse return self.finishWithTypeError("a body chunk is not a Uint8Array");
-        if (info.kind != .uint8) return self.finishWithTypeError("a body chunk is not a Uint8Array");
-        const buffer = js.viewBuffer(value) catch return self.finishWithTypeError("a body chunk has no buffer");
+        const info = js.describeView(value) orelse return self.failWithTypeError("a body chunk is not a Uint8Array");
+        if (info.kind != .uint8) return self.failWithTypeError("a body chunk is not a Uint8Array");
+        const buffer = js.viewBuffer(value) catch return self.failWithTypeError("a body chunk has no buffer");
         defer js.dispose(buffer);
-        const all = js.bufferBytes(buffer) orelse return self.finishWithTypeError("a body chunk's buffer is detached");
-        self.bytes.appendSlice(self.allocator, all[info.byte_offset..][0..info.byte_length]) catch return self.finishWithTypeError("out of memory");
+        const all = js.bufferBytes(buffer) orelse return self.failWithTypeError("a body chunk's buffer is detached");
+        self.bytes.appendSlice(self.allocator, all[info.byte_offset..][0..info.byte_length]) catch return self.failWithTypeError("out of memory");
         // The next read, from a microtask - one whose dropped end frees the
         // read when it never runs (js.queueMicrotask): the agent's queue
         // discarded by a terminated checkpoint, or the realm's end. Without
@@ -1123,8 +1237,18 @@ const FullRead = struct {
         self.queueSettling();
     }
 
-    fn fail(ctx: *anyopaque, _: js.Realm, e: js.Value) void {
+    fn readFailed(ctx: *anyopaque, _: js.Realm, e: js.Value) void {
         const self: *FullRead = @ptrCast(@alignCast(ctx));
+        self.fail(e);
+    }
+
+    fn drop(ctx: *anyopaque) void {
+        const self: *FullRead = @ptrCast(@alignCast(ctx));
+        self.destroy();
+    }
+
+    /// The read failed with `e`, BORROWED.
+    fn fail(self: *FullRead, e: js.Value) void {
         self.failure = js.clone(e) catch {
             // Out of memory, and nothing to keep it by: rejected now.
             self.deferred.reject(self.realm, e);
@@ -1133,12 +1257,7 @@ const FullRead = struct {
         self.queueSettling();
     }
 
-    fn drop(ctx: *anyopaque) void {
-        const self: *FullRead = @ptrCast(@alignCast(ctx));
-        self.destroy();
-    }
-
-    fn finishWithTypeError(self: *FullRead, message: []const u8) void {
+    fn failWithTypeError(self: *FullRead, message: []const u8) void {
         self.failure = self.realm.typeError(message) catch return self.destroy();
         self.queueSettling();
     }
@@ -1152,8 +1271,10 @@ const FullRead = struct {
     /// specification says; WebKit settles a body in memory inside the call
     /// (FetchBody::consumeText).
     fn queueSettling(self: *FullRead) void {
+        self.settling = true;
         // A bare realm with no event loop (a unit test's) has no task.
-        runtime.global_tasks.queueRealmGlobalTask(self.instance.ctx, .networking, runSettling, self, dropSettling) catch self.settle();
+        runtime.global_tasks.queueRealmGlobalTask(self.ctx, .networking, runSettling, self, dropSettling) catch
+            engine.runInRealm(self.ctx, settlingSteps, self) catch self.destroy();
     }
 
     fn runSettling(context: ?*anyopaque) void {
@@ -1161,7 +1282,7 @@ const FullRead = struct {
         // In the realm, which ends the task (its microtask checkpoint, a
         // worker's end of task). An error means the steps never ran: the
         // realm is gone, and nobody is left to be told.
-        engine.runTaskInRealm(self.instance.ctx, settlingSteps, self) catch self.destroy();
+        engine.runTaskInRealm(self.ctx, settlingSteps, self) catch self.destroy();
     }
 
     fn dropSettling(context: ?*anyopaque) void {
@@ -1177,14 +1298,44 @@ const FullRead = struct {
     /// "Consume body" steps 3-4: resolve the promise with the method's value
     /// of the bytes, or reject it with what the read failed with.
     fn settle(self: *FullRead) void {
-        if (self.failure) |failure|
-            self.deferred.reject(self.realm, failure)
-        else
-            settleWithBytes(self.instance, self.kind, self.method, self.bytes.items, self.realm, self.deferred) catch {};
-        self.destroy();
+        defer self.destroy();
+        if (self.failure) |failure| return self.deferred.reject(self.realm, failure);
+        const bytes: []const u8 = switch (self.from) {
+            .reader => self.bytes.items,
+            .body => |in_place| bytes: {
+                // The object went with its realm: nobody is left to be told.
+                const body = in_place.body orelse return;
+                const pipe = in_place.pipe orelse break :bytes body.data.items;
+                if (pipe.state == .errored) {
+                    const e = pipeFailure(self.ctx, self.realm, pipe) orelse return;
+                    defer js.dispose(e);
+                    return self.deferred.reject(self.realm, e);
+                }
+                if (self.bytes.items.len == 0) break :bytes pipe.buffered.items;
+                self.bytes.appendSlice(self.allocator, pipe.buffered.items) catch {
+                    const e = self.realm.typeError("out of memory") catch return;
+                    defer js.dispose(e);
+                    return self.deferred.reject(self.realm, e);
+                };
+                break :bytes self.bytes.items;
+            },
+        };
+        settleWithBytes(self.instance, self.kind, self.method, bytes, self.realm, self.deferred) catch {};
     }
 
     fn destroy(self: *FullRead) void {
+        switch (self.from) {
+            .reader => {},
+            .body => |in_place| {
+                // `begin` ran: read for good, and nothing reads a used
+                // body's bytes.
+                if (in_place.body) |body| if (body.reading != null) {
+                    body.reading = null;
+                    body.data.clearAndFree(body.allocator);
+                };
+                if (in_place.pipe) |pipe| pipe.release();
+            },
+        }
         self.keep.release();
         if (self.failure) |failure| js.dispose(failure);
         self.deferred.deinit();
@@ -1192,6 +1343,21 @@ const FullRead = struct {
         self.allocator.destroy(self);
     }
 };
+
+/// What `pipe`'s body failed with, OWNED: an abort's reason, or a TypeError
+/// for a network error. Null when it could not be made.
+fn pipeFailure(ctx: runtime.Context, realm: js.Realm, pipe: *const BodyPipe) ?js.Value {
+    const failure = pipe.failure();
+    if (failure.kind != .aborted) return realm.typeError("network error") catch null;
+    if (failure.reason) |reason| {
+        const held: *const AbortReason = @ptrCast(@alignCast(reason));
+        return js.clone(held.value) catch null;
+    }
+    // No reason given: an "AbortError" DOMException.
+    const exception = engine.createDOMException(ctx, "AbortError", "The operation was aborted.") catch return null;
+    defer exception.release();
+    return realm.fromRuntime(exception.value) catch null;
+}
 
 /// Underlying byte source for a body made from a file-backed Blob or a
 /// FormData with file-backed Files (its lazy source is a file.BlobData,
@@ -1605,31 +1771,13 @@ const PipeStream = struct {
         srd.byteControllerEnqueue(realm, controller, view) catch {};
     }
 
-    /// Error the stream with the pipe's failure: an abort's reason, or a
-    /// TypeError for a network error.
+    /// Error the stream with the pipe's failure.
     fn errorStream(self: *PipeStream, realm: js.Realm, controller: *runtime.Instance, pipe: *BodyPipe) void {
-        const failure = pipe.failure();
-        if (failure.kind == .aborted) {
-            if (failure.reason) |reason| {
-                // Our own handle to it: erroring the controller clears the
-                // stream's algorithms, which lets this source's pipe go -
-                // and with the last reader, the source and the reason it
-                // holds - before the error reaches the stream.
-                const held: *const AbortReason = @ptrCast(@alignCast(reason));
-                const e = js.clone(held.value) catch return;
-                defer js.dispose(e);
-                srd.byteControllerError(realm, controller, e);
-                return;
-            }
-            // No reason given: an "AbortError" DOMException.
-            const exception = engine.createDOMException(self.ctx, "AbortError", "The operation was aborted.") catch return;
-            defer exception.release();
-            const e = realm.fromRuntime(exception.value) catch return;
-            defer js.dispose(e);
-            srd.byteControllerError(realm, controller, e);
-            return;
-        }
-        const e = realm.typeError("network error") catch return;
+        // Our own handle to it: erroring the controller clears the stream's
+        // algorithms, which lets this source's pipe go - and with the last
+        // reader, the source and the reason it holds - before the error
+        // reaches the stream.
+        const e = pipeFailure(self.ctx, realm, pipe) orelse return;
         defer js.dispose(e);
         srd.byteControllerError(realm, controller, e);
     }

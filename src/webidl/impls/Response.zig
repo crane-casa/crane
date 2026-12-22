@@ -246,13 +246,20 @@ fn followSignal(response_object: *runtime.Instance, signal: *runtime.Instance) v
 }
 
 /// The followed signal is aborted: error the body's stream, if it is
-/// readable, with the abort reason. A stream made later is errored as it is
+/// readable, with the abort reason - or the read of the body a method has
+/// under way with no stream made. A stream made later is errored as it is
 /// made (`get_body`).
 fn signalAborted(context: *anyopaque) void {
     const instance: *runtime.Instance = @ptrCast(@alignCast(context));
     const state = instance.stateAs(State) orelse return;
-    const stream = state.own.body orelse return;
-    errorWithAbortReason(instance, stream);
+    if (state.own.body) |stream| errorWithAbortReason(instance, stream);
+    const internal = state.own._internal orelse return;
+    const body = internal.response.body orelse return;
+    if (body.reading == null) return;
+    const realm = js.Realm.of(instance) catch return;
+    const reason = abortReason(instance, realm) orelse return;
+    defer js.dispose(reason);
+    fetch_body.abortRead(body, reason);
 }
 
 /// The followed signal's abort reason, owned, once it is aborted.
