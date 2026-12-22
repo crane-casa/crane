@@ -40,7 +40,9 @@
 //! - THE EMPTY-SPAN CACHE AND DECOMMIT: an emptied span stays committed, and
 //!   is reused first; one empty for `decommit_age_ms` is decommitted when the
 //!   loop is idle (libpas holds small pages 1.5 s on Mac, ad3ad2c6ea70;
-//!   PartitionAlloc's empty slot span ring, partition_page.cc:85-130 @ CR145).
+//!   PartitionAlloc's empty slot span ring, partition_page.cc:85-130 @ CR145),
+//!   and what a loop at work had no need of for half a second goes back at a
+//!   task's end (`empty_ring_len` says how; GitHub #774).
 //!
 //! The bug-finding run (`Config.bug_finding`) adds detection only: 0xdd, an
 //! 8 MiB quarantine, inaccessible (PROT_NONE) fully freed State spans, and
@@ -850,16 +852,23 @@ const Partition = struct {
     empty_dirty: usize = 0,
     empty_ring: u32 = no_chunk,
     empty_ring_next: u16 = 0,
+    /// How many places of the ring behind `empty_ring_next` may name a span:
+    /// the first of them that does is the span that has waited longest.
+    empty_ring_held: u16 = 0,
+    /// What waits by need (`waitsByNeed`): the least of `empty_dirty` since the
+    /// partition last looked, which nothing needed in that time, and what of the
+    /// last look's still has to go back.
+    empty_low: usize = 0,
+    empty_unneeded: usize = 0,
     /// Bytes of freed huge regions made inaccessible at their free and
     /// discarded at idle or past the budget (lane hardfix3 D2).
     huge_pending_bytes: usize = 0,
-    /// Bytes added to the empty-span budget while the partition thrashes:
-    /// the bytes of each span the budget shed and a block wanted again
-    /// before an idle turn could age it out, up to `empty_boost_max`; 0 again
-    /// when an idle turn decommits an aged span (D1b, [ruling hardfix3-2],
-    /// `Engine.reuseReleased`). Read and written under the partition's
-    /// lock (objects, bytes) or on its owner thread (node, satellite), as
-    /// the budget is.
+    /// The bytes partition's alone: bytes added to its empty-span budget while
+    /// it thrashes, the bytes of each span the budget shed and a block wanted
+    /// again before an idle turn could age it out, up to `empty_boost_max`; 0
+    /// again when an idle turn decommits an aged span (D1b, [ruling
+    /// hardfix3-2], `Engine.reuseReleased`). Read and written under the
+    /// partition's lock, as the budget is.
     empty_boost: usize = 0,
     /// `bytes` coalescing large-run pool (M8-3): sorted by `first`, stored
     /// lazily in `Engine`'s shared metadata pool.
@@ -946,7 +955,33 @@ comptime {
 /// is a guess at how many kinds one operation empties (lesson architecture-
 /// a-cache-of-emptied-spans-bounded-by-count-thrashes-when-one-operation-
 /// empties-more-kinds-than-it-holds.md): the bound is bytes.
+///
+/// WHEN a waiting span goes back differs by partition (lane parse2, GitHub
+/// #774). The bytes partition keeps the cap above. A page that drops a tree
+/// and builds the next one passes any cap that is a share of a small heap,
+/// each time: DOMParser gave 1.7 MiB back inside its frees and took it again
+/// inside its allocations, 5% of its cycles. So a span of a node, a State or a
+/// general object waits by NEED (`waitsByNeed`):
+/// - Twice a second, at a task's end (`endTask`), the partition looks at the
+///   least that waited since it last looked: that much was not needed in all
+///   that time, and goes back, the oldest spans first, 64 a turn
+///   (`giveBackUnneeded`). Firefox's allocator purges so, what stayed dirty
+///   since its last purge (mozjemalloc.cpp arena_t::PurgeToTarget and
+///   mMinimumNumDirty); WebKit's gives back what was unused for 300 ms
+///   (libpas's scavenger).
+/// - An idle loop's turn gives back what waited `decommit_age_ms`, as before.
+/// - While more than the budget waits, a span that is committed is paid for with
+///   the oldest that waits (`payForCommit`): so what a partition has committed
+///   never grows past what the cap would have allowed, in a task that never
+///   ends too.
+/// - Never more than 16 MiB waits, the ring's length in spans: past that the
+///   oldest go back in the free (`empty_waiting_max`).
 pub const empty_ring_len: usize = 1 << 10;
+pub const empty_waiting_max: usize = empty_ring_len * span_bytes;
+/// How often a loop at work looks at what was not needed, in ms, and the most
+/// spans of a partition one of its turns gives back: 1 MiB.
+pub const need_look_ms: u32 = 500;
+pub const need_turn_spans: usize = 64;
 /// The budget's share of the partition's committed span bytes: >> 3, 1/8
 /// (PartitionAlloc's max_empty_slot_spans_dirty_bytes_shift = 3; 2 in the
 /// foreground). >> 2 measured no better where it mattered (lane hardfix3:
@@ -959,8 +994,9 @@ pub const empty_budget_shift: u6 = 3;
 /// 4 MiB its coalescing run pool was measured to need (M8-3: a streamed
 /// body's ArrayList growth reuses its freed runs with no recommit).
 pub const empty_budget_floor = [4]usize{ 1 * MiB, 1 * MiB, 1 * MiB, 4 * MiB };
-/// The most a thrashing partition's budget grows by (`Partition.empty_boost`,
-/// D1b): main a42968317's thrash cap, 512 spans (8 MiB) a partition, in bytes.
+/// The most the bytes partition's budget grows by while it thrashes
+/// (`Partition.empty_boost`, D1b): main a42968317's thrash cap, 512 spans
+/// (8 MiB) a partition, in bytes.
 /// Static floors of 8 MiB measured the same instructions but held 4 MB more
 /// at the peak of rows that never reuse it (dom.build-tree 1.148): the boost
 /// grows only where a shed span is wanted again ([ruling hardfix3-2]).
@@ -1403,6 +1439,9 @@ pub const Engine = struct {
     /// The engine's clock, ms: what the window agent's loop last read
     /// (`setNow`), so a free never reads a clock.
     now_ms: std.atomic.Value(u32) = .init(0),
+    /// The clock when the partitions that keep spans by need last looked
+    /// (`giveBackUnneeded`).
+    need_looked_ms: u32 = 0,
     /// The bug-finding run's retired spans now.
     retired: std.atomic.Value(usize) = .init(0),
     /// Called once a partition passes 90% of its address space, after the
@@ -1585,6 +1624,7 @@ pub const Engine = struct {
         engine.prng = .init(seed);
         engine.halves = .{};
         engine.now_ms = .init(0);
+        engine.need_looked_ms = 0;
         engine.retired = .init(0);
         engine.pressure_hook = null;
         engine.grow_hook = null;
@@ -2065,6 +2105,7 @@ pub const Engine = struct {
         self.setTier(p, b, self.entry(first), .room, true);
         self.setTier(p, b, self.entry(first), .empty, true);
         if (!p.stats.pressure_raised and (p.frontier - p.lo) * 10 >= (p.limit - p.lo) * 9) self.raisePressure(p);
+        self.payForCommit(p, run * span_bytes);
         return @intCast(first);
     }
 
@@ -2156,6 +2197,7 @@ pub const Engine = struct {
         self.setTier(p, b, e, .released, false);
         self.setTier(p, b, e, .room, true);
         self.setTier(p, b, e, .empty, true);
+        self.payForCommit(p, bytes);
     }
 
     // ------------------------------------------------------------------
@@ -4280,10 +4322,18 @@ pub const Engine = struct {
     // The empty-span cache (lane hardfix3 D1)
     // ------------------------------------------------------------------
 
+    /// Whether `p`'s emptied spans wait by need, and not under a cap alone
+    /// (`empty_ring_len` says how): every partition's but the bytes one's.
+    inline fn waitsByNeed(p: *const Partition) bool {
+        return p.id != .bytes;
+    }
+
     /// The dirty bytes `p`'s emptied spans and freed runs may hold while
     /// they wait for an idle turn: the committed span bytes >> shift, never
     /// under the partition's floor (`empty_budget_shift`, `empty_budget_floor`),
-    /// and its boost while it thrashes (`Partition.empty_boost`, D1b).
+    /// and the bytes partition's boost while it thrashes (`Partition.
+    /// empty_boost`, D1b). For spans that wait by need, what may wait when a
+    /// span is committed (`payForCommit`).
     fn emptyBudget(self: *const Engine, p: *const Partition) usize {
         _ = self;
         return @max(empty_budget_floor[@backingInt(p.id)], p.stats.committed_span_bytes >> empty_budget_shift) + p.empty_boost;
@@ -4311,11 +4361,12 @@ pub const Engine = struct {
     /// Span `index` of `p` has emptied (its last block went back): it waits,
     /// committed, counted in the partition's empty dirty bytes and named in
     /// its ring as the newest. The ring's oldest entry, overwritten, goes
-    /// back to the OS; and past the budget the oldest go back until what
-    /// waits is half the budget (PartitionAlloc's RegisterEmpty and
-    /// ShrinkEmptySlotSpansRing, partition_page.cc / partition_root.cc @
-    /// Chromium 461c62b66d7c, reproduced). Never this span first: a free
-    /// followed by an allocation of its class finds it committed.
+    /// back to the OS. In the bytes partition, past the budget the oldest go
+    /// back until what waits is half the budget (PartitionAlloc's RegisterEmpty
+    /// and ShrinkEmptySlotSpansRing, partition_page.cc / partition_root.cc @
+    /// Chromium 461c62b66d7c, reproduced); in the others past
+    /// `empty_waiting_max` alone. Never this span first: a free followed by an
+    /// allocation of its class finds it committed.
     fn emptied(self: *Engine, p: *Partition, index: u32) void {
         const e = self.entry(index);
         invariant.assert(e.used == 0 and e.state == .active and e.flags & (SpanEntry.flag_empty_dirty | SpanEntry.flag_in_ring) == 0, @src());
@@ -4332,6 +4383,12 @@ pub const Engine = struct {
         e.flags |= SpanEntry.flag_in_ring;
         e.hint = at;
         p.empty_ring_next = @intCast((@as(usize, at) + 1) % empty_ring_len);
+        p.empty_ring_held = @min(p.empty_ring_held + 1, empty_ring_len);
+        if (waitsByNeed(p)) {
+            // Runs of several spans: the ring's places are not what bounds them.
+            if (p.empty_dirty > empty_waiting_max) _ = self.giveBackOldest(p, p.empty_dirty - empty_waiting_max, empty_ring_len);
+            return;
+        }
         const budget = self.emptyBudget(p);
         if (emptyWaiting(p) > budget) self.shrinkEmpty(p, @min(emptyWaiting(p) / 2, budget));
     }
@@ -4342,6 +4399,7 @@ pub const Engine = struct {
     fn leftEmpty(self: *Engine, p: *Partition, e: *SpanEntry) void {
         if (e.flags & SpanEntry.flag_empty_dirty != 0) {
             p.empty_dirty -= @as(usize, e.run) * span_bytes;
+            p.empty_low = @min(p.empty_low, p.empty_dirty);
             e.flags &= ~SpanEntry.flag_empty_dirty;
         }
         if (e.flags & SpanEntry.flag_in_ring != 0) {
@@ -4353,15 +4411,78 @@ pub const Engine = struct {
         }
     }
 
-    /// Decommit span `index` if it still waits empty - the budget sheds it:
-    /// marked, with the time, so a block that wants it again before an idle
-    /// turn could have aged it out shows the partition thrashes (D1b,
-    /// `reuseReleased`).
+    /// The span that has waited longest in `p`'s ring, or null when none waits
+    /// there. The places passed on the way are of spans that left it.
+    fn oldestWaiting(self: *Engine, p: *Partition) ?u32 {
+        if (p.empty_ring_held == 0) return null;
+        const ring = self.emptyRing(p).?;
+        while (p.empty_ring_held != 0) : (p.empty_ring_held -= 1) {
+            const at = (@as(usize, p.empty_ring_next) + empty_ring_len - p.empty_ring_held) % empty_ring_len;
+            if (ring[at] != no_span) return ring[at];
+        }
+        return null;
+    }
+
+    /// Give back the spans that waited longest in `p`, until `bytes` went or
+    /// `spans` of them did. What of `bytes` is left: 0 when no span waits.
+    fn giveBackOldest(self: *Engine, p: *Partition, bytes: usize, spans: usize) usize {
+        var left = bytes;
+        for (0..spans) |_| {
+            if (left == 0) return 0;
+            const index = self.oldestWaiting(p) orelse return 0;
+            const e = self.entry(index);
+            self.releaseSpan(p, &self.buckets(p.id)[e.bucket], index, false);
+            // The OS kept it: it waits on, and is not asked for again now.
+            if (e.state == .active) return 0;
+            left -|= @as(usize, e.run) * span_bytes;
+        }
+        return left;
+    }
+
+    /// `bytes` of spans of `p` were committed, for a block that no span that
+    /// waits can serve: while more than the budget waits, as many bytes that
+    /// waited longest go back for them.
+    fn payForCommit(self: *Engine, p: *Partition, bytes: usize) void {
+        if (!waitsByNeed(p)) return;
+        const waiting = p.empty_dirty;
+        const budget = self.emptyBudget(p);
+        if (waiting > budget) _ = self.giveBackOldest(p, @min(bytes, waiting - budget), empty_ring_len);
+    }
+
+    /// A task ended while the loop has more to do: what the partitions had no
+    /// need of goes back (`empty_ring_len`). The window agent's turns ask, and
+    /// its thread owns the node and satellite partitions; the objects one is
+    /// every agent's, under its lock.
+    fn giveBackUnneeded(self: *Engine) void {
+        const now = self.now_ms.load(.monotonic);
+        const look = now -% self.need_looked_ms >= need_look_ms;
+        if (look) self.need_looked_ms = now;
+        self.giveBackUnneededOf(&self.node, look);
+        self.giveBackUnneededOf(&self.satellite, look);
+        // Written here alone, so read without the lock.
+        if (!look and self.objects.empty_unneeded == 0) return;
+        std.Io.Threaded.mutexLockUncancelable(&self.objects.mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.objects.mutex);
+        self.giveBackUnneededOf(&self.objects, look);
+    }
+
+    fn giveBackUnneededOf(self: *Engine, p: *Partition, look: bool) void {
+        if (look) {
+            p.empty_unneeded = p.empty_low;
+            p.empty_low = p.empty_dirty;
+        }
+        if (p.empty_unneeded != 0) p.empty_unneeded = self.giveBackOldest(p, p.empty_unneeded, need_turn_spans);
+    }
+
+    /// Decommit span `index` if it still waits empty: its ring's place is
+    /// needed, or the bytes partition's budget sheds it - then marked, with
+    /// the time, so a block that wants it again before an idle turn could have
+    /// aged it out shows the partition thrashes (D1b, `reuseReleased`).
     fn decommitEmpty(self: *Engine, p: *Partition, index: u32) void {
         const e = self.entry(index);
         if (e.state != .active or e.used != 0) return;
         self.releaseSpan(p, &self.buckets(p.id)[e.bucket], index, false);
-        if (e.state == .decommitted) {
+        if (e.state == .decommitted and !waitsByNeed(p)) {
             e.flags |= SpanEntry.flag_shed;
             e.empty_since = self.now_ms.load(.monotonic);
         }
@@ -4464,10 +4585,12 @@ pub const Engine = struct {
         q.empty(self.config.quarantine_cap);
     }
 
-    /// The turn ended: purge, and hold nothing until the next.
+    /// The turn ended: purge, hold nothing until the next, and give back the
+    /// emptied spans nothing needed for a while.
     pub fn endTask(self: *Engine) void {
         self.purge();
         self.quarantine.holder.store(0, .monotonic);
+        self.giveBackUnneeded();
     }
 
     /// The state of the span `ptr` is in (a test's question).
