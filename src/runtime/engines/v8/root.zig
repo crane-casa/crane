@@ -164,6 +164,9 @@ pub const young_generation = @import("young_generation.zig");
 /// The collection after a main frame's navigation, a build option of this
 /// adapter (-Dv8-navigation-collection-mb).
 pub const navigation_collection = @import("navigation_collection.zig");
+
+// What V8's inspector says, as JSON text (GitHub #845).
+pub const inspector_json = @import("inspector_json.zig");
 /// V8's page pool, a build option of this adapter (-Dv8-memory-pool-timeout-s).
 pub const memory_pool = @import("memory_pool.zig");
 

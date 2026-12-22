@@ -13,6 +13,7 @@
 const std = @import("std");
 const testing = std.testing;
 const engine = @import("engine");
+const inspector_json = @import("v8").inspector_json;
 const rounds_lib = @import("handle_rounds.zig");
 
 const supported = engine.capabilities.inspector_protocol != .unsupported;
@@ -130,8 +131,7 @@ test "bytes are base64, and an event is written like an answer" {
     try session.start();
     defer session.end();
     _ = try session.ask("Debugger.enable", "{}");
-    // The smallest module there is: eight bytes, and one that is not a multiple
-    // of three long pads its base64.
+    // The smallest module there is, whose eight bytes take a pad.
     _ = try session.read("new WebAssembly.Module(new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0])); 1");
     const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, try session.having("\"scriptLanguage\":\"WebAssembly\""), .{});
     defer parsed.deinit();
@@ -140,4 +140,118 @@ test "bytes are base64, and an event is written like an answer" {
     const params = try std.fmt.allocPrint(testing.allocator, "{{\"scriptId\":\"{s}\"}}", .{script});
     defer testing.allocator.free(params);
     try testing.expectEqualStrings("{\"id\":7,\"result\":{\"scriptSource\":\"\",\"bytecode\":\"AGFzbQEAAAA=\"}}", try session.ask("Debugger.getScriptSource", params));
+}
+
+/// The text of a message made by hand. OWNED.
+fn textOf(message: []const u8) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(testing.allocator);
+    try inspector_json.write(testing.allocator, &out, message);
+    return out.toOwnedSlice(testing.allocator);
+}
+
+test "each kind of value in the binary form, and its text" {
+    const cases = [_]struct { []const u8, []const u8 }{
+        .{ "\x00", "0" },
+        .{ "\x17", "23" },
+        .{ "\x18\x18", "24" },
+        .{ "\x19\x01\x00", "256" },
+        .{ "\x1a\x7f\xff\xff\xff", "2147483647" },
+        .{ "\x1b\x00\x00\x00\x00\x00\x00\x00\x05", "5" },
+        .{ "\x20", "-1" },
+        .{ "\x3a\x7f\xff\xff\xff", "-2147483648" },
+        .{ "\xfb\x3f\xf8\x00\x00\x00\x00\x00\x00", "1.5" },
+        .{ "\xf5", "true" },
+        .{ "\xf4", "false" },
+        .{ "\xf6", "null" },
+        .{ "\x60", "\"\"" },
+        .{ "\x64a\"\\\n", "\"a\\\"\\\\\\n\"" },
+        .{ "\x40", "\"\"" },
+        .{ "\x44B\x00\xe9\x00", "\"B\\u00e9\"" },
+        // Text in UTF-8, as an error's message may be: a character is an escape,
+        // and what is no character is nothing.
+        .{ "\x62\xc3\xa9", "\"\\u00e9\"" },
+        .{ "\x64\xf0\x9f\x98\x80", "\"\\ud83d\\ude00\"" },
+        .{ "\x63a\xffb", "\"ab\"" },
+        .{ "\x62a\xc3", "\"a\"" },
+        .{ "\x64\xe2\x28\xa1b", "\"b\"" },
+        .{ "\x62\xc1\x81", "\"\"" },
+        .{ "\xd6\x40", "\"\"" },
+        .{ "\xd6\x41\x01", "\"AQ==\"" },
+        .{ "\xd6\x43\x01\x02\x03", "\"AQID\"" },
+        // Objects and arrays: in the byte string that says their size, tagged as
+        // V8 tags it now and as it did, and bare.
+        .{ "\xd8\x18\x5a\x00\x00\x00\x0a\xbf\x62id\x07\x61a\x9f\xff\xff", "{\"id\":7,\"a\":[]}" },
+        .{ "\xd8\x5a\x00\x00\x00\x04\x9f\x01\x02\xff", "[1,2]" },
+        .{ "\xbf\x60\xbf\xff\x61b\x9f\x9f\xff\xf6\xff\xff", "{\"\":{},\"b\":[[],null]}" },
+    };
+    for (cases) |case| {
+        const text = try textOf(case[0]);
+        defer testing.allocator.free(text);
+        try testing.expectEqualStrings(case[1], text);
+    }
+}
+
+test "a text is escaped the same wherever in it a character stands" {
+    // Each character that is written its own way, at each place of a text longer
+    // than two of the writer's steps, in both forms that a text has.
+    const written = [_]struct { u8, []const u8 }{
+        .{ '"', "\\\"" }, .{ '\\', "\\\\" }, .{ '\n', "\\n" }, .{ 0, "\\u0000" }, .{ 0x1f, "\\u001f" }, .{ ' ', " " }, .{ 0x7f, "\x7f" },
+    };
+    const length = 41;
+    for (written) |case| for (0..length) |at| {
+        var plain: [length]u8 = @splat('a');
+        plain[at] = case[0];
+        const expected = try std.fmt.allocPrint(testing.allocator, "\"{s}{s}{s}\"", .{ plain[0..at], case[1], plain[at + 1 ..] });
+        defer testing.allocator.free(expected);
+        const narrow = [_]u8{ 0x78, length } ++ plain;
+        var units: [2 * length]u8 = @splat(0);
+        for (plain, 0..) |unit, i| units[2 * i] = unit;
+        const wide = [_]u8{ 0x58, 2 * length } ++ units;
+        for ([_][]const u8{ &narrow, &wide }) |message| {
+            const text = try textOf(message);
+            defer testing.allocator.free(text);
+            try testing.expectEqualStrings(expected, text);
+        }
+    };
+}
+
+test "a message of any depth is written" {
+    const depth = 200_000;
+    const message = try testing.allocator.alloc(u8, 2 * depth);
+    defer testing.allocator.free(message);
+    @memset(message[0..depth], 0x9f);
+    @memset(message[depth..], 0xff);
+    const text = try textOf(message);
+    defer testing.allocator.free(text);
+    try testing.expectEqual(2 * depth, text.len);
+    try testing.expect(std.mem.allEqual(u8, text[0..depth], '['));
+    try testing.expect(std.mem.allEqual(u8, text[depth..], ']'));
+}
+
+test "what is no message is refused, wherever it ends" {
+    const content = "\xbf\x62id\x19\x01\x00\x61a\x9f\xd8\x18\x5a\x00\x00\x00\x02\x9f\xff\xfb\x3f\xf8\x00\x00\x00\x00\x00\x00\xd6\x42\x01\x02\xff" ++
+        "\x61b\x44B\x00\xe9\x00\x61c\xf5\x61d\x21\xff";
+    const message = "\xd8\x18\x5a\x00\x00\x00" ++ [_]u8{content.len} ++ content;
+    for ([_][]const u8{ message, content }) |whole| {
+        const text = try textOf(whole);
+        defer testing.allocator.free(text);
+        try testing.expectEqualStrings("{\"id\":256,\"a\":[[],1.5,\"AQI=\"],\"b\":\"B\\u00e9\",\"c\":true,\"d\":-2}", text);
+        for (0..whole.len) |len| try testing.expectError(error.Malformed, textOf(whole[0..len]));
+    }
+    const others = [_][]const u8{
+        message ++ "\x00", // Something after it.
+        "\xff", // An end, of nothing.
+        "\xbf\x61a\xff", // A name with no value.
+        "\xbf\x01\x01\xff", // A name that is a number.
+        "\x43abc", // UTF-16 of half a unit.
+        "\x1a\x80\x00\x00\x00", // No int32.
+        "\xd6\x61a", // Bytes that are a text.
+        "\xd8\x18\x41\x00", // A byte string with no object and no array in it.
+        "\xc0\x00", // Another tag.
+        "\x7f\x61a\xff", // A text of no given length.
+        "\x81\x00", // An array of a given length.
+        "\xf7", // Undefined, which JSON has not.
+    };
+    for (others) |other| try testing.expectError(error.Malformed, textOf(other));
 }
