@@ -588,8 +588,9 @@ pub fn call_setProperty(instance: *runtime.Instance, property: typedefs.CSSOMStr
         return;
     };
     if (internal.kind == .computed) return error.NoModificationAllowedError;
-    const block = (try writableBlock(internal)) orelse return;
     const prio: []const u8 = if (priority.wasPassed()) priority.getValue().asSlice() else "";
+    if (internal.inlineOwner()) |owner| return dom.style.inline_style.setProperty(owner, property.asSlice(), value.asSlice(), prio);
+    const block = (try writableBlock(internal)) orelse return;
     var context = try parseOptions(instance, internal, value.asSlice());
     defer context.deinit();
     if (try block.setProperty(context.options(), property.asSlice(), value.asSlice(), prio)) try changed(internal);
@@ -613,6 +614,10 @@ pub fn call_removeProperty(instance: *runtime.Instance, property: typedefs.CSSOM
         return ownedString(instance.ctx.allocator, old.items);
     };
     if (internal.kind == .computed) return error.NoModificationAllowedError;
+    if (internal.inlineOwner()) |owner| {
+        const previous = try dom.style.inline_style.removeProperty(owner, property.asSlice(), instance.ctx.allocator);
+        return if (previous.len == 0) runtime.DOMString.initEmpty() else runtime.DOMString.initOwned(previous);
+    }
     const block = (try writableBlock(internal)) orelse return runtime.DOMString.initEmpty();
     var old: std.ArrayList(u8) = .empty;
     defer old.deinit(block.allocator);
