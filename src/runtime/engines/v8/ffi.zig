@@ -4996,13 +4996,21 @@ pub const KnownCall = extern struct {
     receiver: *Value,
     /// Null for a call with none.
     argument: ?*Value,
+    /// A sequence argument, before `argument`; below 0 for none. `wrap(data,
+    /// i)` answers the wrapper of its value at `i`, BORROWED until the next
+    /// thing that allocates on V8's heap, and null ends the call with -1; then
+    /// `record(data)` runs, if given. Both with `context` entered.
+    sequence_len: i32 = -1,
+    wrap: ?*const fn (data: ?*anyopaque, index: i32) callconv(.c) ?*Value = null,
+    record: ?*const fn (data: ?*anyopaque) callconv(.c) void = null,
+    data: ?*anyopaque = null,
     /// Written for status 1 alone: OWNED, and where it was thrown.
     thrown: ?*Value = null,
     site: ?*V8ErrorInfo = null,
     context_was_entered: i32 = 0,
 };
-/// `v8_Callback_CallScriptFunction` below other script, with one argument or
-/// none and a callback that returns nothing: 0 a normal return, 1 thrown, 2 ended by
+/// `v8_Callback_CallScriptFunction` below other script or in a microtask
+/// checkpoint, with these arguments and a callback that returns nothing: 0 a normal return, 1 thrown, 2 ended by
 /// the host's abort, -1 nothing ran.
 pub extern fn v8_Callback_CallKnownFunction(call: *KnownCall) i32;
 

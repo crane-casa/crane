@@ -296,7 +296,8 @@ pub const CallbackFunction = struct {
     /// makes nothing of it calls the function as it calls any.
     script_function: bool = false,
     /// For one call: CallbackInterface.this_rooted - the caller keeps the
-    /// wrapper of a platform object `this`. An engine that makes nothing of it
+    /// wrapper of a platform object `this`, which an observer's callback is
+    /// handed as its last argument too. An engine that makes nothing of it
     /// keeps the wrapper itself, as for any.
     this_rooted: bool = false,
 

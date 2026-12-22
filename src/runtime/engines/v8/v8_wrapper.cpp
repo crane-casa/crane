@@ -23972,6 +23972,11 @@ struct CraneKnownCall {
     Global<Context>* context;
     Global<Value>* receiver;
     Global<Value>* argument;
+    /// A sequence argument, before `argument`: below 0 for none.
+    int32_t sequence_len;
+    Global<Value>* (*wrap)(void* data, int32_t index);
+    void (*record)(void* data);
+    void* data;
     /// Out, written for status 1 alone: the exception, a new Global of the
     /// caller's, and where it was thrown (v8_FreeErrorInfo; may be null).
     Global<Value>* thrown;
@@ -23979,6 +23984,31 @@ struct CraneKnownCall {
     /// Out: 1 when `context` was the entered and the current one already.
     int32_t context_was_entered;
 };
+
+/// The known call's sequence argument, its function's realm entered: WebIDL
+/// 3.2.27, "a new Array object created as if by the expression []" with each
+/// value an element of its own, made of them at once (sequenceArgument). Each
+/// wrapper is this scope's local before the next one is made, which may
+/// collect. Empty when one could not be made.
+static MaybeLocal<Value> knownSequence(CraneKnownCall* call) {
+    Isolate* isolate = call->isolate;
+    EscapableHandleScope scope(isolate);
+    const int32_t count = call->sequence_len;
+    constexpr int32_t few = 4;
+    Local<Value> in_place[few];
+    std::vector<Local<Value>> many;
+    Local<Value>* elements = in_place;
+    if (count > few) {
+        many.resize(static_cast<size_t>(count));
+        elements = many.data();
+    }
+    for (int32_t i = 0; i < count; i++) {
+        Global<Value>* wrapper = call->wrap(call->data, i);
+        if (!wrapper || wrapper->IsEmpty()) return MaybeLocal<Value>();
+        elements[i] = wrapper->Get(isolate);
+    }
+    return scope.Escape(Array::New(isolate, elements, static_cast<size_t>(count)).As<Value>());
+}
 
 /// v8_Callback_CallScriptFunction for the call most listeners get: made below
 /// other script, so with no clean up after it and no backup incumbent anyone
@@ -23993,22 +24023,26 @@ int32_t v8_Callback_CallKnownFunction(CraneKnownCall* call) {
     // Every handle read before anything runs.
     Local<Function> function = call->function->Get(isolate).As<Function>();
     Local<Value> receiver = call->receiver->Get(isolate);
-    const int argc = call->argument ? 1 : 0;
-    Local<Value> argument;
-    if (argc) argument = call->argument->Get(isolate);
+    Local<Value> argv[2];
+    int argc = call->sequence_len >= 0 ? 1 : 0;
+    if (call->argument) argv[argc++] = call->argument->Get(isolate);
     Local<Context> context = call->context->Get(isolate);
     const bool already = isolate->GetEnteredOrMicrotaskContext() == context && isolate->GetCurrentContext() == context;
     call->context_was_entered = already ? 1 : 0;
     MaybeContextScope context_scope(context, already);
+    if (call->sequence_len >= 0) {
+        if (!knownSequence(call).ToLocal(&argv[0])) return -1;
+        if (call->record) call->record(call->data);
+    }
     TryCatch try_catch(isolate);
     MaybeLocal<Value> result;
     const IsolateData* record = isolateData(isolate);
     if (V8_LIKELY(record && record->host_microtask_suppressions != 0)) {
         // As scriptFunctionCallIn: a scope is open further out on this stack.
-        result = function->Call(isolate, context, receiver, argc, &argument);
+        result = function->Call(isolate, context, receiver, argc, argv);
     } else {
         SuppressHostMicrotasks hold_call_depth(isolate);
-        result = function->Call(isolate, context, receiver, argc, &argument);
+        result = function->Call(isolate, context, receiver, argc, argv);
     }
     if (V8_LIKELY(!try_catch.HasCaught() && !result.IsEmpty())) return 0;
     if (!try_catch.HasCaught() || !try_catch.CanContinue()) return 2;

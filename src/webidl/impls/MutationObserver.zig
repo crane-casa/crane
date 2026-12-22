@@ -227,6 +227,11 @@ const Observing = struct {
     /// Member of the node, whatever the wrapper does.
     wrapper_kept_in_young_collections: bool = false,
 
+    /// Whether the callback is a function whose code is a script's, made in
+    /// the observer's realm: asked at the first delivery
+    /// (`isOwnScriptFunction`).
+    own_script_function: enum(u8) { unasked, no, yes } = .unasked,
+
     /// What V8 is told of the block (`Observing`'s comment).
     const told_bytes = runtime.ArenaAllocator.heldBytes(@sizeOf(Observing), @alignOf(Observing));
 
@@ -818,9 +823,15 @@ fn invokeCallback(instance: *runtime.Instance, records: []const *runtime.Instanc
     // BORROWED from the hold, which outlives the call (the observer is
     // pending, and the call retains what it invokes).
     var callback = traced.asFunction();
-    // Most often a function of the observer's own realm: a hint, which the
-    // engine confirms (engine.CallbackFunction.realm).
+    // Most often a script's function of the observer's own realm: neither can
+    // change for a function (engine.CallbackFunction.script_function). For any
+    // other the realm is a hint, which the engine confirms.
     callback.realm = realm;
+    callback.script_function = isOwnScriptFunction(internal, realm, callback.function.value);
+    // "Notify mutation observers" keeps each observer until its callback has
+    // returned (dom.mutation_observer_algorithms), and uses nothing of it
+    // after that but what this call does.
+    callback.this_rooted = true;
 
     // The records are handed to the generated invoker, which makes them a
     // sequence<MutationRecord> in the callback's realm and world (WebIDL
@@ -852,6 +863,18 @@ fn invokeCallback(instance: *runtime.Instance, records: []const *runtime.Instanc
         .normal => |held| held.release(allocator),
         .throw => |thrown| thrown.release(),
     }
+}
+
+/// Whether the observer's callback is a function whose code is a script's,
+/// made in the observer's realm: asked of the engine once while it observes.
+fn isOwnScriptFunction(internal: *InternalState, realm: runtime.Context, callback: runtime.JSValue) bool {
+    const observing = internal.observing orelse return askOwnScriptFunction(realm, callback);
+    if (observing.own_script_function == .unasked) observing.own_script_function = if (askOwnScriptFunction(realm, callback)) .yes else .no;
+    return observing.own_script_function == .yes;
+}
+
+fn askOwnScriptFunction(realm: runtime.Context, callback: runtime.JSValue) bool {
+    return engine.isScriptFunction(callback) and engine.functionRealm(callback) == realm;
 }
 
 /// After a sequence of `records` could not be made: free the records it did
