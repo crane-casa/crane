@@ -303,7 +303,9 @@ test "a realm that ended: its functions are callable, throw nothing, and find no
         \\clearTimeout(id);
         \\threw || 'ok'
     );
-    // Not one of them was answered from the ended realm's record; the popup's own two calls were, from its own.
+    // Not one of them was answered from the ended realm's record; the popup's own two calls were, from its own. They are
+    // its own functions': goneSet.call(window) is stopped before the binding, by the engine's access check, with a
+    // SecurityError no browser throws (GitHub #749).
     if (counts) try testing.expectEqual(before + 2, try Fixture.counterIn(popup_realm, "current_global_calls"));
 }
 
