@@ -9757,6 +9757,34 @@ test "the newest tree decides among cost windows that stand for the tip, not fol
     try testing.expect(reportHas(&r, "REFUSED cost row over the bar without a ruling", "load.news instructions"));
 }
 
+test "when no memory window stands, the refusal names the one at the newest tree, not the first folder (GitHub #760)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    var g: FakeGit = .{};
+    try fakeRepo(ar, &g);
+    try g.put(ar, "merge-base --is-ancestor " ++ sha_n ++ " main", "");
+    try g.put(ar, "log -1 --format=%ct " ++ sha_a, "100\n");
+    try g.put(ar, "log -1 --format=%ct " ++ sha_b, "200\n");
+    // The lane changed src/dom/a.zig after the old window, and main moved between the new window's base and the tip's
+    // merge base (node650: an attribution window of the morning, and the tip's own pair on the cost base of the day).
+    try g.put(ar, "diff --name-only --no-renames -z " ++ sha_a ++ " " ++ sha_b, "src/dom/a.zig\x00src/css/m.zig\x00docs/lessons/l.md\x00");
+    try g.put(ar, "diff --name-only --no-renames -z " ++ sha_m ++ " " ++ sha_n, "src/css/m.zig\x00");
+    const opts: Options = .{ .lane = "lane1", .tip = sha_b, .evidence = ".", .held = "", .linux_verdicts = .accepted };
+    const by_path: CostPolicy = .{ .rows = costfast_rows, .memory = "src/dom/**\tnodes\n", .suite = costfast_suite };
+    const instr = comptime linuxPart("cost-l", sha_b, "2222222222", need6, instr_within);
+    const old = comptime macMemoryPart("attr-old", sha_a, "1111111111", need6);
+    const new = comptime macMemoryPart("mcost-new", sha_b, "1111111111", need6);
+    // Both orders of the folders: the newest tree's window is the one named, with its own problem.
+    for ([_][]const EvidenceFile{ &comptime (instr ++ old ++ new), &comptime (instr ++ new ++ old) }) |windows| {
+        const ev = try evidenceWithCostRulings(ar, sha_a, windows, rulings_text);
+        const r = try check(ar, g.git(), opts, ev, held_text, by_path);
+        try testing.expect(reportHas(&r, "OK cost pair", "cost-l, tip"));
+        try testing.expect(reportHas(&r, "REFUSED cost: the memory pass is required", "mcost-new: base 1111111111 is not the merge base of its tip"));
+        try testing.expect(!reportHas(&r, "REFUSED cost: the memory pass is required", "attr-old"));
+    }
+}
+
 test "a memory window at an earlier tip pairs with a later instruction window when every lane file changed since stands by main's evidence-stands ruling for it (GitHub #582)" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
