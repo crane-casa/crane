@@ -639,6 +639,49 @@ test "leakReason: only leak-shape, and only with a why" {
     try testing.expectEqual(@as(?[]const u8, null), leakReason("why"));
 }
 
+test "a slot that says its edge keeps a node is counted, under the declaration or the function that makes it" {
+    try expectFindings(
+        \\const element_slot: engine.TracedSlot = .{ .name = "ownerElement", .to_node = .kept_by_the_node };
+        \\const Effect = struct {
+        \\    pub const target_slot: engine.TracedSlot = .{ .to_node = .kept_by_the_node, .name = "target" };
+        \\};
+        \\fn newSlot(id: u64) engine.TracedSlot {
+        \\    return .{ .name = nameOf(id), .to_node = .written_once };
+        \\}
+    , &.{ "element_slot to_node", "Effect.target_slot to_node", "newSlot to_node" });
+}
+
+test "a slot whose edge keeps no node is not counted, whether it says so or not" {
+    try expectFindings(
+        \\const plain: engine.TracedSlot = .{ .name = "selection" };
+        \\const said: engine.TracedSlot = .{ .name = "selection", .to_node = .no };
+        \\const Slot = struct { name: []const u8, to_node: ToNode = .no };
+        \\fn f(slot: Slot) bool {
+        \\    return slot.to_node == .no;
+        \\}
+    , &.{});
+}
+
+test "an edge to a node takes a to-node reason, and a void call a leak-shape one: neither stands for the other" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const Expected = struct { key: []const u8, class: ?[]const u8, passes: bool };
+    for ([_]Expected{
+        .{ .key = "src/a.zig slot to_node", .class = "to-node: the node keeps the holder", .passes = true },
+        .{ .key = "src/a.zig slot to_node", .class = "to-node:", .passes = false },
+        .{ .key = "src/a.zig slot to_node", .class = "leak-shape: a generation link", .passes = false },
+        .{ .key = "src/a.zig slot to_node", .class = null, .passes = false },
+        .{ .key = "src/a.zig f traceChild", .class = "to-node: the node keeps the holder", .passes = false },
+    }) |case| {
+        var counts: Counts = .empty;
+        try counts.put(arena, case.key, .{ .count = 1, .reasons = "r" });
+        const decision = try decide(arena, &.{testSite(case.key, case.class)}, &counts, &counts, false);
+        errdefer std.debug.print("{s} | {?s}\n", .{ case.key, case.class });
+        try testing.expectEqual(case.passes, !decision.fails());
+    }
+}
+
 test "a file that does not parse is an error, not a pass" {
     try testing.expectError(error.ParseError, findings(testing.allocator, "fn ("));
 }
