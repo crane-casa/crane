@@ -18799,8 +18799,9 @@ struct RealmScope {
     std::optional<HeapHandleScope> handles;
     /// The context entered, held by a handle of `handles`: the steps inside
     /// may end their realm and dispose its Global, and the leave still exits
-    /// the context the entry entered. Empty: exited already
-    /// (v8_RealmScope_ExitContext).
+    /// the context the entry entered. Empty: nothing to exit - exited already
+    /// (v8_RealmScope_ExitContext), or never entered, being the current and
+    /// the entered context before (v8_RealmScope_Enter).
     Local<Context> context;
     /// Null for an isolate this file did not make (a snapshot creator's):
     /// the scope goes back to the C++ heap.
@@ -18869,11 +18870,21 @@ RealmScope* v8_RealmScope_Enter(Isolate* isolate, Global<Context>* context) {
     }
 #endif
     scope->handles.emplace(isolate);
-    scope->context = context ? context->Get(isolate) : isolate->GetCurrentContext();
-    if (scope->context.IsEmpty()) {
+    const Local<Context> current = isolate->GetCurrentContext();
+    const Local<Context> entering = context ? context->Get(isolate) : current;
+    if (entering.IsEmpty()) {
         giveBackRealmScope(scope);
         return nullptr;
     }
+    // Already both the current context and the entered one (HTML's entry
+    // realm): entering it again changes neither, so the scope enters nothing
+    // and has nothing to exit - most operations a binding's steps start are in
+    // the realm script called from. Only one of the two is not enough: a
+    // function of this realm that another realm's script called runs in it,
+    // and script this scope prepares makes it the entry realm. The one-call
+    // path's rule (v8_Callback_Call, [ruling evt657-12]).
+    if (current == entering && isolate->GetEnteredOrMicrotaskContext() == entering) return scope;
+    scope->context = entering;
     scope->context->Enter();
 #ifndef NDEBUG
     if (record) record->realm_contexts_entered += 1;
@@ -18881,16 +18892,17 @@ RealmScope* v8_RealmScope_Enter(Isolate* isolate, Global<Context>* context) {
     return scope;
 }
 
-/// Exit the scope's context, its handle scope still open: HTML "clean up
+/// Exit the scope's context, if it entered one, its handle scope still open: HTML "clean up
 /// after running script" performs its microtask checkpoint there.
 void v8_RealmScope_ExitContext(RealmScope* scope) {
+    if (scope->context.IsEmpty()) return;
     scope->context->Exit();
     scope->context.Clear();
 }
 
 /// End the scope: its context exited, if it is not yet, and its handles gone.
 void v8_RealmScope_Leave(RealmScope* scope) {
-    if (!scope->context.IsEmpty()) v8_RealmScope_ExitContext(scope);
+    v8_RealmScope_ExitContext(scope);
     giveBackRealmScope(scope);
 }
 
