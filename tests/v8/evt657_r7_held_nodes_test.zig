@@ -1,12 +1,12 @@
 //! An object that keeps a node for script holds it by a counted hold and
-//! names it to the collector; it writes nothing on its wrapper (GitHub #785,
-//! the first types: TreeWalker, NodeIterator, Event).
+//! names it to the collector; it writes nothing on its wrapper (GitHub #785:
+//! TreeWalker, NodeIterator, Event, Range, StaticRange).
 //!
 //! They kept each node by an edge between two wrappers, a private property:
-//! made again at every step of a traversal, and at the end of every dispatch
-//! of an event script holds, at 4,500 instructions each, and it wrapped a
-//! node script had never asked for. What the edge gave script stays, a test
-//! for each type:
+//! made again at every step of a traversal, at every move of a range's end and
+//! at the end of every dispatch of an event script holds, at 4,500
+//! instructions each, and it wrapped a node script had never asked for. What
+//! the edge gave script stays, a test for each type:
 //! - the node comes back with the same wrapper, the page's own property on
 //!   it, through young and full collections with nothing else holding it;
 //! - it goes once the object goes, or keeps another node;
@@ -153,6 +153,66 @@ test "evt657 r7: an event keeps its target and its related target, their wrapper
     try fixture.ok(page.realm, "globalThis.kept = null; 'ok'");
     try collect(&page);
     try fixture.expect(page.realm, "[weak.second, weak.related].map((ref) => String(ref.deref())).join(' ')", "undefined undefined");
+}
+
+test "evt657 r7: a Range keeps the nodes of its two ends, wherever they move, and draws no edge" {
+    var page = try fixture.Page.make();
+    defer page.end();
+    try fixture.ok(page.realm, trees);
+    try fixture.ok(page.realm,
+        \\globalThis.range = new Range();
+        \\{
+        \\  const root = tree('root');
+        \\  root.firstChild.page = 'i'; root.lastChild.page = 'u';
+        \\  range.setStart(root.firstChild, 0); range.setEnd(root.lastChild, 0);
+        \\  weak.start = new WeakRef(range.startContainer); weak.end = new WeakRef(range.endContainer);
+        \\}
+        \\'ok'
+    );
+    try expectNoEdges(&page, "range", &.{ "startContainer", "endContainer" });
+    try collect(&page);
+    try fixture.expect(page.realm,
+        \\[range.startContainer.page, range.endContainer.page, range.startContainer === weak.start.deref(), range.endContainer === weak.end.deref(), range.commonAncestorContainer.page].join(' ')
+    , "i u true true root");
+    // The tree moves an end: its node is taken out, and its parent is the end.
+    try fixture.ok(page.realm, "range.startContainer.remove(); 'ok'");
+    try collect(&page);
+    try fixture.expect(page.realm, "[range.startContainer.page, range.startOffset, range.endContainer.page, String(weak.start.deref())].join(' ')", "root 0 u undefined");
+    // Script moves both, to a tree of their own: the first one goes.
+    try fixture.ok(page.realm, "range.selectNodeContents(tree('second')); weak.second = new WeakRef(range.endContainer); 'ok'");
+    try expectNoEdges(&page, "range", &.{ "startContainer", "endContainer" });
+    try collect(&page);
+    try fixture.expect(page.realm, "[range.startContainer.page, range.startContainer === weak.second.deref(), range.endOffset, String(weak.end.deref())].join(' ')", "second true 3 undefined");
+    // A range made of it, and the first one gone.
+    try fixture.ok(page.realm, "globalThis.copy = range.cloneRange(); globalThis.range = null; 'ok'");
+    try collect(&page);
+    try fixture.expect(page.realm, "[copy.startContainer.page, copy.endContainer === weak.second.deref()].join(' ')", "second true");
+    try fixture.ok(page.realm, "globalThis.copy = null; 'ok'");
+    try collect(&page);
+    try fixture.expect(page.realm, "String(weak.second.deref())", "undefined");
+}
+
+test "evt657 r7: a StaticRange keeps the nodes of its two ends, and draws no edge" {
+    var page = try fixture.Page.make();
+    defer page.end();
+    try fixture.ok(page.realm, trees);
+    try fixture.ok(page.realm,
+        \\{
+        \\  const root = tree('root');
+        \\  root.lastChild.page = 'u';
+        \\  globalThis.fixed = new StaticRange({ startContainer: root, startOffset: 0, endContainer: root.lastChild, endOffset: 0 });
+        \\  weak.start = new WeakRef(root); weak.end = new WeakRef(root.lastChild);
+        \\}
+        \\'ok'
+    );
+    try expectNoEdges(&page, "fixed", &.{ "startContainer", "endContainer" });
+    try collect(&page);
+    try fixture.expect(page.realm,
+        \\[fixed.startContainer.page, fixed.endContainer.page, fixed.startContainer === weak.start.deref(), fixed.endContainer === weak.end.deref(), fixed.collapsed].join(' ')
+    , "root u true true false");
+    try fixture.ok(page.realm, "globalThis.fixed = null; 'ok'");
+    try collect(&page);
+    try fixture.expect(page.realm, "[weak.start, weak.end].map((ref) => String(ref.deref())).join(' ')", "undefined undefined");
 }
 
 test "evt657 r7: an event keeps a target that is no node: a window, an EventTarget of the page's" {
