@@ -646,6 +646,10 @@ pub fn performMicrotaskCheckpoint(agent: *Agent) Error!void {
     protocol_agents.performMicrotaskCheckpoint(agent);
 }
 
+pub fn performingMicrotaskCheckpoint(agent: *Agent) bool {
+    return protocol_agents.inMicrotaskCheckpoint(@ptrCast(@alignCast(agent)));
+}
+
 pub fn queueMicrotask(agent: *Agent, steps: engine.RealmSteps, data: ?*anyopaque) Error!void {
     return protocol_agents.queueMicrotask(agent, steps, data);
 }
@@ -1293,6 +1297,12 @@ pub fn queueRealmMicrotask(realm: Context, steps: *const engine.PromiseReactionS
     };
 }
 
+/// engine.queueFunctionMicrotask: the function in the record of V8's native
+/// microtask (GitHub #657, #665).
+pub fn queueFunctionMicrotask(realm: Context, comptime host: engine.FunctionMicrotask, callback: engine.BorrowedCallbackFunction) Error!bool {
+    return protocol_agents.enqueueFunctionMicrotask(realm, host, callback);
+}
+
 fn queueRealmMicrotaskAsReaction(realm: Context, steps: *const engine.PromiseReactionSteps, data: ?*anyopaque) Error!void {
     const isolate = realm_entry.agentOf(realm) orelse return error.OperationFailed;
     var pending: struct {
@@ -1767,6 +1777,10 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         .{ .name = "receiver_api_reads", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().receiver_api_reads) },
         .{ .name = "argument_api_reads", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().argument_api_reads) },
         .{ .name = "same_object_links", .value = @intCast(protocol_agents.readPathCountsOfCurrent().same_object_links) },
+        // Lane evt657 round 5: the callbacks called by one call into V8
+        // (protocol_callbacks.invokeDirect) and the native microtasks queued.
+        .{ .name = "callback_one_call_invokes", .value = @intCast(protocol_agents.readPathCountsOfCurrent().callback_one_call_invokes) },
+        .{ .name = "native_microtasks", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().native_microtasks) },
         .{ .name = "cpp_heap_used_bytes", .value = if (ffi.v8_Isolate_GetCurrent()) |isolate| @intCast(ffi.v8_Isolate_CppHeapUsedBytes(isolate)) else 0 },
         .{ .name = "flag_writes", .value = ffi.v8_Platform_FlagWrites() },
         // [memory_limit] The process's cage budget (cage_budget.zig; GH

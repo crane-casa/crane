@@ -3884,6 +3884,7 @@ fn reportIdleCallbackException(host: ?*anyopaque, info: *const engine.ErrorInfo)
         .lineno = info.lineno,
         .colno = info.colno,
         .error_value = if (info.error_value == .undefined) null else info.error_value,
+        .muted = info.muted,
     };
     _ = @import("html").report_exception.reportErrorInfo(global, &extracted, .{});
 }

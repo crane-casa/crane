@@ -1184,7 +1184,21 @@ struct V8ErrorInfo {
     // module script keeps its parse error to rethrow - must copy it into a
     // Global of its own first.
     Global<Value>* exception;
+    // The script `message` names - the one that threw - was compiled with
+    // muted errors (namesMutedScript): HTML "report an exception" steps 3-4.
+    // False when it names none.
+    bool muted;
 };
+
+/// Whether the script `message` names was compiled with muted errors - by the
+/// adapter, which marks such a script opaque and not shared cross-origin, and
+/// no other so. Opaque alone does not say it: V8's debugger marks what it
+/// evaluates, a DevTools client's script, both (15.7.112.43 src/debug/
+/// debug-evaluate.cc GetFunctionInfo, ScriptOriginOptions(true, true)), and
+/// what that throws the page is told in full, as in Chrome.
+static bool namesMutedScript(Local<Message> message) {
+    return message->IsOpaque() && !message->IsSharedCrossOrigin();
+}
 
 /// Extract exception information from a TryCatch
 ///
@@ -1224,6 +1238,7 @@ static V8ErrorInfo* extractException(Isolate* isolate, TryCatch* try_catch) {
         
         // Line and column numbers
         info->line_number = message->GetLineNumber(ctx).FromMaybe(-1);
+        info->muted = namesMutedScript(message);
         info->column_number = message->GetStartColumn();
         
         // Source line
@@ -1314,6 +1329,7 @@ V8ErrorInfo* v8_Exception_GetErrorInfo(Global<Context>* context, Global<Value>* 
 
     Local<Message> message = Exception::CreateMessage(isolate, value);
     if (!message.IsEmpty()) {
+        info->muted = namesMutedScript(message);
         info->line_number = message->GetLineNumber(ctx).FromMaybe(-1);
         info->column_number = message->GetStartColumn();
         // A value made with no script on the stack has no script resource
@@ -16645,6 +16661,40 @@ void v8_MicrotaskQueue_EnqueueMicrotask(Isolate* isolate, MicrotaskQueue* queue,
     queue->EnqueueMicrotask(isolate, callback, data);
 }
 
+/// v8_MicrotaskQueue_EnqueueMicrotask (`queue` null: the isolate's own) for a
+/// record whose `slot` takes `function` over (protocol_agents.
+/// enqueueFunctionMicrotask, GitHub #657, #665), when it is a function whose
+/// code is a script's (v8_Value_IsScriptFunction) and that was made in
+/// `realm`. False, and nothing done, when it is not. A Global with a weak arm
+/// (v8_Global_TakeOver) is nobody's to move.
+bool v8_MicrotaskQueue_EnqueueFunction(
+    Isolate* isolate,
+    MicrotaskQueue* queue,
+    Global<Value>* function,
+    Global<Context>* realm,
+    Global<Value>* slot,
+    void (*callback)(void*),
+    void* data
+) {
+    static_assert(sizeof(Global<Value>) == sizeof(void*), "ffi.GlobalSlot is one word");
+    if (function->IsEmpty() || function->IsWeak()) return false;
+    HandleScope handle_scope(isolate);
+    Local<Value> held = function->Get(isolate);
+    if (!held->IsFunction()) return false;
+    if (held.As<Function>()->ScriptId() == UnboundScript::kNoScriptId) return false;
+    Local<Context> context;
+    if (!held.As<Function>()->GetCreationContext(isolate).ToLocal(&context) || context != realm->Get(isolate)) return false;
+    *slot = std::move(*function);
+    if (queue) queue->EnqueueMicrotask(isolate, callback, data);
+    else isolate->EnqueueMicrotask(callback, data);
+    return true;
+}
+
+/// Let go of what a record's own Global holds.
+void v8_GlobalSlot_Reset(Global<Value>* slot) {
+    slot->Reset();
+}
+
 /// v8_Isolate_AddMicrotasksCompletedCallback for `queue`.
 void v8_MicrotaskQueue_AddMicrotasksCompletedCallback(MicrotaskQueue* queue, void (*callback)(Isolate*, void*), void* data) {
     if (queue) queue->AddMicrotasksCompletedCallback(callback, data);
@@ -22234,16 +22284,25 @@ bool v8_Platform_IsInitialized() {
     return g_platform.started.load(std::memory_order_acquire);
 }
 
-/// The engine protocol's HostPromiseRejectionTracker dispatcher: one Zig
-/// function for every agent (protocol_agents.onPromiseReject), which finds the
-/// agent's hooks by its isolate.
-typedef void (*ProtocolPromiseRejectDispatch)(Isolate*, int, Global<Value>*, Global<Value>*);
+/// The engine protocol's dispatchers for what V8 says of promises: one Zig
+/// table for every agent (protocol_agents.promise_dispatch), whose functions
+/// find the agent's hooks by its isolate.
+struct ProtocolPromiseDispatch {
+    /// HostPromiseRejectionTracker: `(isolate, event, promise, reason)`,
+    /// `event` a v8::PromiseRejectEvent, `promise` and `reason` (null when V8
+    /// gives none) Globals the dispatcher owns.
+    void (*rejection)(Isolate*, int, Global<Value>*, Global<Value>*);
+    /// HTML HostEnqueuePromiseJob step 2.4: a promise job itself ended with
+    /// the exception `info` tells of - the dispatcher's to free
+    /// (v8_FreeErrorInfo) - the job's realm current.
+    void (*job_exception)(Isolate*, V8ErrorInfo*);
+};
 
-// process-wide: the one Zig dispatcher every agent's isolate calls, finding its agent by isolate; set at process start (protocol_agents.initializeEngine), never per agent - every createAgent used to write it on its own thread, a data race between Browsers (ThreadSanitizer, docs/testing/test-variant-findings-2026-11-02.tsv F1). Atomic: a test may start the engine again on another thread, storing the same function.
-static std::atomic<ProtocolPromiseRejectDispatch> g_protocol_promise_reject{nullptr};
+// process-wide: the one Zig table every agent's isolate calls through, finding its agent by isolate; set at process start (protocol_agents.initializeEngine), never per agent - every createAgent used to write it on its own thread, a data race between Browsers (ThreadSanitizer, docs/testing/test-variant-findings-2026-11-02.tsv F1). Atomic: a test may start the engine again on another thread, storing the same table.
+static std::atomic<const ProtocolPromiseDispatch*> g_protocol_promise_dispatch{nullptr};
 
 static void ProtocolPromiseRejectCallback(PromiseRejectMessage message) {
-    auto dispatch = g_protocol_promise_reject.load(std::memory_order_acquire);
+    const ProtocolPromiseDispatch* dispatch = g_protocol_promise_dispatch.load(std::memory_order_acquire);
     if (!dispatch) return;
     // The callback runs on the isolate's own thread, synchronously.
     Isolate* isolate = Isolate::GetCurrent();
@@ -22251,7 +22310,7 @@ static void ProtocolPromiseRejectCallback(PromiseRejectMessage message) {
     Local<Promise> promise = message.GetPromise();
     // The rejection's value, for a reject; empty for a handler added later.
     Local<Value> reason = message.GetValue();
-    dispatch(
+    dispatch->rejection(
         isolate,
         static_cast<int>(message.GetEvent()),
         trackHandle(new Global<Value>(isolate, promise)),
@@ -22259,19 +22318,76 @@ static void ProtocolPromiseRejectCallback(PromiseRejectMessage message) {
     );
 }
 
-/// The process's HostPromiseRejectionTracker dispatcher: once, while the
-/// process starts (engine.initializeEngine), before any agent's thread runs.
-/// `dispatch(isolate, event, promise, reason)` - `event` a
-/// v8::PromiseRejectEvent, `promise` and `reason` (null when V8 gives none)
-/// Globals the dispatcher owns.
-void v8_SetProtocolPromiseRejectDispatcher(ProtocolPromiseRejectDispatch dispatch) {
-    g_protocol_promise_reject.store(dispatch, std::memory_order_release);
+/// The process's table, which outlives it: once, while the process starts
+/// (engine.initializeEngine), before any agent's thread runs.
+void v8_SetProtocolPromiseDispatch(const ProtocolPromiseDispatch* dispatch) {
+    g_protocol_promise_dispatch.store(dispatch, std::memory_order_release);
 }
 
 /// Install HostPromiseRejectionTracker on `isolate` alone, dispatched to the
 /// process's dispatcher.
 void v8_Isolate_SetProtocolPromiseRejectCallback(Isolate* isolate) {
     isolate->SetPromiseRejectCallback(ProtocolPromiseRejectCallback);
+}
+
+static V8ErrorInfo* errorInfoOf(Isolate* isolate, Local<Context> ctx, Local<Message> message, Local<Value> exception);
+
+/// V8's message listener, which hears every exception nobody caught:
+///
+/// - a promise job's own, ended abruptly by a capability function that threw
+///   (15.7.112.43 src/builtins/builtins-microtask-queue-gen.cc
+///   RunSingleMicrotask, whose handler around each kind of JavaScript job
+///   calls Runtime_ReportMessageFromMicrotask, src/runtime/
+///   runtime-internal.cc) - with the job's native context current. The one
+///   the host wants. A native microtask has no such handler;
+/// - one that left an API call the adapter made with no TryCatch around it,
+///   at the bottom of the stack (src/execution/isolate.cc
+///   ReportPendingMessages): its caller has the empty result, and deals with
+///   it. Never inside a checkpoint: there, the frame RunMicrotasks entered
+///   JavaScript with is the topmost handler, and V8 waits to see whether the
+///   exception is caught.
+///
+/// So a checkpoint running is the difference. (A verbose TryCatch would
+/// report from inside one: the adapter makes none.) With no listener V8
+/// prints both to stdout (src/execution/messages.cc DefaultMessageReport).
+///
+/// The message is made after the job's frames are gone, so it has a place
+/// only where the exception has: an Error's own stack.
+static void ProtocolMessageListener(Local<Message> message, Local<Value> exception) {
+    const ProtocolPromiseDispatch* dispatch = g_protocol_promise_dispatch.load(std::memory_order_acquire);
+    if (!dispatch) return;
+    Isolate* isolate = Isolate::GetCurrent();
+    if (!v8_Isolate_AnyMicrotaskQueueRunning(isolate)) return;
+    HandleScope handle_scope(isolate);
+    Local<Context> context = isolate->GetCurrentContext();
+    if (context.IsEmpty()) return;
+    // V8 runs a listener under a TryCatch of its own, which would end a
+    // termination here - the host's error handler ran script, and the agent
+    // was asked to stop - with the listener: asked for again, it ends the
+    // checkpoint at the next job's first interrupt check, as one asked for
+    // in a job does.
+    bool terminated = false;
+    {
+        TryCatch try_catch(isolate);
+        V8ErrorInfo* info = errorInfoOf(isolate, context, message, exception);
+        info->exception = trackHandle(new Global<Value>(isolate, exception));
+        dispatch->job_exception(isolate, info);
+        terminated = try_catch.HasTerminated() || isolate->IsExecutionTerminating();
+    }
+    if (terminated) isolate->TerminateExecution();
+}
+
+/// Hand `isolate`'s promise jobs' own exceptions to the process's
+/// dispatcher, for the isolate's life: once its agent has ended the
+/// dispatcher finds none, and V8, with a listener, prints nothing.
+///
+/// With the isolate entered: V8 keeps the listeners in an array on its heap,
+/// and writes to a heap only on the thread's current isolate (Check failed:
+/// isolate_ == isolate) - which is another agent's when a second Browser
+/// starts on a thread that has one.
+void v8_Isolate_AddProtocolPromiseJobExceptionListener(Isolate* isolate) {
+    Isolate::Scope isolate_scope(isolate);
+    isolate->AddMessageListener(ProtocolMessageListener);
 }
 
 /// V8's IsJSApiWrapperNativeErrorCallback, asked by Error.isError for an API
@@ -22594,7 +22710,7 @@ typedef const char* (*ProtocolImportMetaUrlDispatch)(Isolate* isolate, Global<Mo
 /// the caller frees it) or null for failure.
 typedef char* (*ProtocolImportMetaResolveDispatch)(Isolate* isolate, Global<Context>* context, const char* base_url, size_t base_url_len, const char* specifier, size_t specifier_len, size_t* len);
 
-// process-wide: the one Zig dispatcher (protocol_modules.onDynamicImport) every agent's isolate calls, finding its agent by isolate; set at process start (protocol_agents.initializeEngine), never per agent (createAgent wrote it on each agent's thread: tsanfix1, F1). Atomic, as g_protocol_promise_reject.
+// process-wide: the one Zig dispatcher (protocol_modules.onDynamicImport) every agent's isolate calls, finding its agent by isolate; set at process start (protocol_agents.initializeEngine), never per agent (createAgent wrote it on each agent's thread: tsanfix1, F1). Atomic, as g_protocol_promise_dispatch.
 static std::atomic<ProtocolDynamicImportDispatch> g_protocol_dynamic_import{nullptr};
 // process-wide: the one Zig dispatcher (protocol_modules.onImportMetaUrl) every agent's isolate calls; set at process start beside g_protocol_dynamic_import, for the same reasons.
 static std::atomic<ProtocolImportMetaUrlDispatch> g_protocol_import_meta_url{nullptr};
@@ -22914,20 +23030,12 @@ Global<Value>* v8_Value_ToObject(Global<Context>* context, Global<Value>* value)
     return trackHandle(new Global<Value>(isolate, object));
 }
 
-/// HTML "extract error information" at the throw site: what the TryCatch
-/// that caught an exception knows of where it was thrown - its Message's
-/// script, line and column - taken while the TryCatch still holds it.
-/// v8::Exception::CreateMessage, asked after the call has returned, can only
-/// read a stack an Error object captured when it was made: a thrown string or
-/// number has none, and no frame is left to capture. The message is the
-/// value's ToString, as v8_Exception_GetErrorInfo makes it, under a TryCatch
-/// of its own so that a throwing toString neither replaces the exception nor
-/// stays pending. `exception` is null. Null when the TryCatch has no message.
-static V8ErrorInfo* errorInfoAtThrowSite(Isolate* isolate, Local<Context> ctx, TryCatch& try_catch) {
-    Local<Message> message = try_catch.Message();
-    if (message.IsEmpty()) return nullptr;
-    Local<Value> exception = try_catch.Exception();
-
+/// HTML "extract error information" from what V8 says of an exception: the
+/// place its `message` names (none, for a value thrown with no script known:
+/// "" and -1), and the value's ToString, as v8_Exception_GetErrorInfo makes
+/// it, under a TryCatch of its own so that a throwing toString neither
+/// replaces the exception nor stays pending. `exception` is left null.
+static V8ErrorInfo* errorInfoOf(Isolate* isolate, Local<Context> ctx, Local<Message> message, Local<Value> exception) {
     V8ErrorInfo* info = new V8ErrorInfo();
     info->has_error = true;
     info->message = nullptr;
@@ -22935,16 +23043,37 @@ static V8ErrorInfo* errorInfoAtThrowSite(Isolate* isolate, Local<Context> ctx, T
     info->source_line = nullptr;
     info->resource_name = nullptr;
     info->exception = nullptr;
+    info->muted = namesMutedScript(message);
     info->line_number = message->GetLineNumber(ctx).FromMaybe(-1);
-    info->column_number = message->GetStartColumn();
-    String::Utf8Value resource(isolate, message->GetScriptResourceName());
-    info->resource_name = strdup(*resource ? *resource : "");
+    // V8 answers 0 for both when it has no place: no line is line 0, and
+    // column 0 is a line's first.
+    info->column_number = info->line_number > 0 ? message->GetStartColumn() : -1;
+    Local<Value> name = message->GetScriptResourceName();
+    if (name->IsString()) {
+        String::Utf8Value resource(isolate, name);
+        info->resource_name = strdup(*resource ? *resource : "");
+    } else {
+        info->resource_name = strdup("");
+    }
     {
         TryCatch to_string(isolate);
         String::Utf8Value text(isolate, exception);
         info->message = strdup(*text ? *text : "Uncaught exception");
     }
     return info;
+}
+
+/// HTML "extract error information" at the throw site: what the TryCatch
+/// that caught an exception knows of where it was thrown - its Message's
+/// script, line and column - taken while the TryCatch still holds it.
+/// v8::Exception::CreateMessage, asked after the call has returned, can only
+/// read a stack an Error object captured when it was made: a thrown string or
+/// number has none, and no frame is left to capture. `exception` is null.
+/// Null when the TryCatch has no message.
+static V8ErrorInfo* errorInfoAtThrowSite(Isolate* isolate, Local<Context> ctx, TryCatch& try_catch) {
+    Local<Message> message = try_catch.Message();
+    if (message.IsEmpty()) return nullptr;
+    return errorInfoOf(isolate, ctx, message, try_catch.Exception());
 }
 
 /// v8_Function_CallCatching, and on a throw `*site` is where it was thrown
@@ -23138,6 +23267,10 @@ struct CraneCallbackCall {
     /// Out: 1 when the callback's context was already the entered and the
     /// current context, and was not entered again.
     int32_t context_was_entered;
+    /// `this` is the callback's context's global - a Window's WindowProxy -
+    /// and `receiver` is null (v8_Callback_Call only; lane evt657 round 5: a
+    /// timer's handler).
+    int32_t receiver_is_global;
 };
 
 /// Enter `context` unless `skip` - it is the entered and the current context
@@ -23188,6 +23321,7 @@ static void callbackCallIn(CraneCallbackCall* call, Local<Context> context, Loca
     // call, when the caller left it here (it had only a realm hint).
     if (call->record_callable && call->record_function && object->IsFunction()) call->record_function(call->data, call->callable);
     Local<Value> this_value = call->receiver ? call->receiver->Get(isolate) : Undefined(isolate).As<Value>();
+    if (call->receiver_is_global) this_value = context->Global();
     // 9. X is O.
     Local<Value> function = object;
     // 10. A callback interface value that is not callable: X is O[opName],
