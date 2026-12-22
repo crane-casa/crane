@@ -133,6 +133,18 @@
 //! native gates (test-browser, the wpt-runner build) take DOCS, MAIN-ONLY and
 //! GATE DATA. A changed test needs its own run.
 //!
+//! A TRAIN'S EARLIER TREE (GitHub #825): when a member corrects one test the
+//! train is another tree, and what ran at the earlier one read the same
+//! product. A run at a tree that differs from a standing train's only in DOCS,
+//! TESTFILE and GATE DATA (`Context.trainNear`) stands as follows. The smoke,
+//! the cross links, the runners' build and the A/B stand as they are, but that
+//! a changed gate list voids what reads it. A verify stands for the files it
+//! names that did not change since. A whole test run and test-browser stand
+//! when each changed test file has its own run at the train's tree on that OS,
+//! a plain test-verify that passes. A FLAKY there of a test whose file was
+//! corrected since is answered by that same run. A test file the train no
+//! longer holds has no run of its own, so everything runs again.
+//!
 //! A file the lane changes that differs between E and T (a later lane
 //! commit, or main's hunk in it brought by a merge of main) voids every kind
 //! of evidence, unless main rules that the evidence stands: an
@@ -2193,7 +2205,15 @@ pub fn nativeItems(arena: Allocator, file: []const u8, log: RemoteLog) ![]const 
             if (problem == null) problem = exit_problem;
             if (problem == null and inv.piped) problem = "its output goes through a pipe, so the job's exit status is the pipe's last command's";
             if (problem == null and !reconciled) problem = try std.fmt.allocPrint(arena, "NOT RECONCILED: {d} `zig build` invocations but {d} Build Summary lines (give each `--summary line`)", .{ invs.items.len, cut.parts.len });
+            // Whatever the run says: one that failed decides for the files it
+            // names as one that passed does (GitHub #825).
             var verify_files: []const []const u8 = &.{};
+            if (kind == .verify_plain or kind == .verify_tsan) {
+                var files: std.ArrayList([]const u8) = .empty;
+                var it = mem.tokenizeAny(u8, inv.argPrefixed("-Dverify-files=") orelse "", ",");
+                while (it.next()) |p| try files.append(arena, p);
+                verify_files = files.items;
+            }
             var flaky: []const Flaky = &.{};
             if (problem == null) {
                 const sec = cut.parts[part_index];
@@ -2232,10 +2252,6 @@ pub fn nativeItems(arena: Allocator, file: []const u8, log: RemoteLog) ![]const 
                     },
                     .verify_plain, .verify_tsan => {
                         const list = inv.argPrefixed("-Dverify-files=") orelse "";
-                        var files: std.ArrayList([]const u8) = .empty;
-                        var it = mem.tokenizeAny(u8, list, ",");
-                        while (it.next()) |p| try files.append(arena, p);
-                        verify_files = files.items;
                         const t = verifyTally(sec.text, sec.first_line);
                         if (findLine(sec.text, sec.first_line, isVerifyFail)) |f| {
                             problem = try std.fmt.allocPrint(arena, "a VERIFY FAIL line: {s}", .{try shownLine(arena, file, f)});
@@ -2243,7 +2259,7 @@ pub fn nativeItems(arena: Allocator, file: []const u8, log: RemoteLog) ![]const 
                             problem = "no `test_launcher: <suite>: verify: N of M tests PASS` line: nothing was verified";
                         } else if (t.fail > 0 or t.pass != t.total or t.total == 0) {
                             problem = try std.fmt.allocPrint(arena, "verify: {d} of {d} tests PASS, {d} FAIL over {d} suite(s)", .{ t.pass, t.total, t.fail, t.lines });
-                        } else if (files.items.len == 0) {
+                        } else if (verify_files.len == 0) {
                             problem = "test-verify without -Dverify-files=: the files it verified are not named";
                         } else if (mem.indexOfScalar(u8, list, '$') != null) {
                             problem = try std.fmt.allocPrint(arena, "-Dverify-files={s} names a variable no assignment of the command sets: the files it verified are not known", .{list});
@@ -4601,6 +4617,25 @@ pub fn readEvidence(arena: Allocator, files: []const EvidenceFile) !Evidence {
 pub const Standing = struct {
     problem: ?[]const u8,
     how: []const u8,
+    /// The run is at an earlier tree of a train (`Context.trainNear`): what
+    /// changed since, which a verify does not cover and a flake may be of.
+    near: ?*const Near = null,
+};
+
+/// An earlier tree of a merge train (GitHub #825): the train a run there may
+/// stand from, and what differs between the two but documents.
+pub const Near = struct {
+    train: *const TrainStanding,
+    /// Test files the train holds otherwise, or that the tree lacks.
+    tests: []const []const u8,
+    /// The gate's lists (`gate_data_files`).
+    data: []const []const u8,
+
+    /// Whether the test file `path` is another one in the train's tree.
+    fn changed(n: *const Near, path: []const u8) bool {
+        for (n.tests) |t| if (mem.eql(u8, t, path)) return true;
+        return false;
+    }
 };
 
 pub const Context = struct {
@@ -4617,8 +4652,6 @@ pub const Context = struct {
     held: *const HeldLog = &.{ .text = "" },
     /// Where a `flaky` ruling's issue state is read (GitHub #210).
     issues: ?Issues = null,
-    /// The tip's files (cached): where a FLAKY test's file is found.
-    tip_files: ?[]const []const u8 = null,
     /// The tip's test declarations (cached; `tipTests`).
     tip_tests: ?[]const u8 = null,
     /// The merge trains in the evidence, as each stands for this lane
@@ -4631,6 +4664,13 @@ pub const Context = struct {
     md_reads: std.StringHashMapUnmanaged(MdReads) = .empty,
     /// commit -> its git tree (cached; `gitTree`).
     git_trees: std.StringHashMapUnmanaged(?[]const u8) = .empty,
+    /// The evidence's native runs: where a test file a train changed has its
+    /// own run (`verifiedAt`).
+    items: []const Item = &.{},
+    /// tree -> the train it is an earlier tree of (cached; `trainNear`).
+    nears: std.StringHashMapUnmanaged(?*const Near) = .empty,
+    /// tree -> its files (cached; `filesAt`).
+    files_at: std.StringHashMapUnmanaged([]const []const u8) = .empty,
 
     /// The train whose tree is `tree` - one that stands, if any does - or
     /// null: the train's own commit, or one whose git tree is exactly the
@@ -4673,8 +4713,98 @@ pub const Context = struct {
         return std.fmt.allocPrint(c.arena, "{s}; run at {s}, whose git tree is exactly the train's", .{ t.how, tree[0..@min(10, tree.len)] });
     }
 
+    /// The train that `tree` is an earlier tree of: one that stands for the
+    /// lane, and from whose tree `tree` differs in nothing but documents,
+    /// test files and the gate's lists (GitHub #825). When a member corrects
+    /// one test the train is another tree, and what ran at the earlier one
+    /// read the same product; `nearStanding` says which runs count. A test
+    /// file the train no longer holds is no such difference: nothing can run
+    /// in its place, so everything runs again.
+    fn trainNear(c: *Context, tree: []const u8) !?*const Near {
+        if (c.trains.len == 0) return null;
+        if (c.nears.get(tree)) |n| return n;
+        const n = try c.trainNearNow(tree);
+        try c.nears.put(c.arena, tree, n);
+        return n;
+    }
+
+    fn trainNearNow(c: *Context, tree_text: []const u8) !?*const Near {
+        const tree = (try c.git.resolve(c.arena, tree_text)) orelse return null;
+        if (mem.eql(u8, tree, c.tip) or try c.trainAt(tree) != null) return null;
+        next: for (c.trains) |*t| {
+            if (t.problem != null) continue;
+            const diff = c.git.names(c.arena, tree, t.tree, null) catch |err| if (err == error.GitDiffFailed) continue else return err;
+            var tests: std.ArrayList([]const u8) = .empty;
+            var data: std.ArrayList([]const u8) = .empty;
+            for (diff) |p| {
+                if (isDocsPath(p)) continue;
+                if (isTestFilePath(p)) try tests.append(c.arena, p) else if (gateData(p) != null) try data.append(c.arena, p) else continue :next;
+            }
+            if (tests.items.len > 0) {
+                const gone = c.git.names(c.arena, tree, t.tree, "D") catch |err| if (err == error.GitDiffFailed) continue else return err;
+                for (gone) |p| if (isTestFilePath(p)) continue :next;
+            }
+            const n = try c.arena.create(Near);
+            n.* = .{ .train = t, .tests = tests.items, .data = data.items };
+            return n;
+        }
+        return null;
+    }
+
+    /// Whether run `it`, at an earlier tree of the train `n` names, stands
+    /// for the tip. No test file is in what the smoke, the cross links and
+    /// the runners build (`Reach.build`). A verify stands for the files it
+    /// names that are the same in the train (its caller asks `Near.changed`
+    /// of each). A whole test run ran every other test as it is now; each
+    /// changed file needs its own run at the train's tree on the same OS, a
+    /// plain test-verify, which runs it more often than a whole run does.
+    fn nearStanding(c: *Context, n: *const Near, it: Item) !Standing {
+        const from = it.tree[0..@min(10, it.tree.len)];
+        const to = n.train.tree[0..@min(10, n.train.tree.len)];
+        if (!inTrainScope(it.kind, it.os)) return .{ .problem = try std.fmt.allocPrint(c.arena, "at {s}, an earlier tree of the train {s}: {s} on an OS its log does not name stands for no OS", .{ from, to, kindName(it.kind) }), .how = "" };
+        const reach: Reach = if (it.kind == .wpt_runner) .build else reachOf(it.kind);
+        for (n.data) |p| if (!classAllowed(.gate_data, p, reach))
+            return .{ .problem = try std.fmt.allocPrint(c.arena, "at {s}, an earlier tree of the train {s}, which differs from it in {s}, a gate data file a test suite opens at run time (build.zig addSuiteRuntimeInputs): it needs its own run", .{ from, to, p }), .how = "" };
+        var own: std.ArrayList(u8) = .empty;
+        switch (it.kind) {
+            .smoke, .cross_links, .wpt_runner => {},
+            .verify_plain, .verify_tsan => if (n.tests.len > 0) try own.print(c.arena, " (which this run does not cover: {s})", .{try mem.join(c.arena, ", ", n.tests)}),
+            .test_all, .test_browser => for (n.tests) |t| switch (try c.verifiedAt(n.train, t, it.os.?)) {
+                .file => |f| try own.print(c.arena, "{s} {s}, verified at the train's tree on {t} ({s})", .{ if (own.items.len > 0) "," else ":", t, it.os.?, f }),
+                .none => |why| return .{ .problem = try std.fmt.allocPrint(c.arena, "at {s}, an earlier tree of the train {s}, and {s} changed since: {s}", .{ from, to, t, why }), .how = "" },
+            },
+        }
+        return .{
+            .problem = null,
+            .how = try std.fmt.allocPrint(c.arena, "{s}; run at {s}, an earlier tree of the train, which differs from it only in {d} test file(s), {d} gate data file(s) and docs{s}", .{ n.train.how, from, n.tests.len, n.data.len, own.items }),
+            .near = n,
+        };
+    }
+
+    /// The plain test-verify that ran the test file `path` at the train
+    /// `t`'s own tree on `os` and passed - the newest that names it decides -
+    /// or why there is none.
+    fn verifiedAt(c: *Context, t: *const TrainStanding, path: []const u8, os: Os) !union(enum) { file: []const u8, none: []const u8 } {
+        var newest: ?Item = null;
+        for (c.items) |it| {
+            if (it.kind != .verify_plain or it.shape != null or it.os != os) continue;
+            const at = (try c.trainAt(it.tree)) orelse continue;
+            if (at != t) continue;
+            const names_it = for (it.verify_files) |v| {
+                if (mem.eql(u8, v, path)) break true;
+            } else false;
+            if (!names_it) continue;
+            if (newest) |x| if (it.stamp < x.stamp or (it.stamp == x.stamp and it.order <= x.order)) continue;
+            newest = it;
+        }
+        const it = newest orelse return .{ .none = try std.fmt.allocPrint(c.arena, "a changed test file needs its own run, and no plain test-verify at the train's tree names it on {t}", .{os}) };
+        if (it.problem) |p| return .{ .none = try std.fmt.allocPrint(c.arena, "its test-verify at the train's tree does not pass, {s}: {s}", .{ it.file, p }) };
+        return .{ .file = it.file };
+    }
+
     /// Whether run `it` stands for the tip: from a train when it ran at a
-    /// train's tree (lane gate2), else by `standing`.
+    /// train's tree (lane gate2) or at an earlier one (`nearStanding`), else
+    /// by `standing`.
     fn standingOf(c: *Context, it: Item) !Standing {
         if (it.store) return c.storeStanding(it);
         if (try c.trainAt(it.tree)) |t| {
@@ -4683,16 +4813,36 @@ pub const Context = struct {
             if (t.problem) |p| return .{ .problem = try std.fmt.allocPrint(c.arena, "at the train tree {s} ({s}): {s}", .{ short, t.file, p }), .how = "" };
             return .{ .problem = null, .how = try c.trainHow(t, it.tree) };
         }
+        if (try c.trainNear(it.tree)) |n| return c.nearStanding(n, it);
         return c.standing(it.tree, reachOf(it.kind), nativeEvidenceKinds(it.kind, it.os));
     }
 
-    /// Whether a test suite's run at `tree` stands for the tip: from a train
-    /// that stands when it ran at that train's tree, which is the tree that
-    /// merges (GitHub #750), else by `standing`.
-    fn suiteStanding(c: *Context, tree: []const u8, os: ?Os) !Standing {
-        const t = (try c.trainAt(tree)) orelse return c.standing(tree, .suites, .native(os));
+    /// Whether a test suite's run at `tree` stands for the tip, to show the
+    /// test `name` passing: from a train that stands when it ran at that
+    /// train's tree, which is the tree that merges (GitHub #750), or at an
+    /// earlier one that holds the test's file as it is now (GitHub #825),
+    /// else by `standing`.
+    fn suiteStanding(c: *Context, tree: []const u8, os: ?Os, name: []const u8) !Standing {
+        const t = (try c.trainAt(tree)) orelse {
+            const n = (try c.trainNear(tree)) orelse return c.standing(tree, .suites, .native(os));
+            const from = tree[0..@min(10, tree.len)];
+            const to = n.train.tree[0..@min(10, n.train.tree.len)];
+            for (n.data) |p| if (!classAllowed(.gate_data, p, .suites))
+                return .{ .problem = try std.fmt.allocPrint(c.arena, "at {s}, an earlier tree of the train {s}, which differs from it in {s} (a gate data file a test suite opens)", .{ from, to, p }), .how = "" };
+            for (try testFiles(c.arena, name, n.tests)) |p|
+                return .{ .problem = try std.fmt.allocPrint(c.arena, "at {s}, an earlier tree of the train {s}, and {s}, the test's file, changed since", .{ from, to, p }), .how = "" };
+            return .{ .problem = null, .how = try std.fmt.allocPrint(c.arena, "{s}; run at {s}, an earlier tree of the train that holds the test's file as it is now", .{ n.train.how, from }), .near = n };
+        };
         if (t.problem) |p| return .{ .problem = try std.fmt.allocPrint(c.arena, "at the train tree {s} ({s}): {s}", .{ t.tree[0..@min(10, t.tree.len)], t.file, p }), .how = "" };
         return .{ .problem = null, .how = try c.trainHow(t, tree) };
+    }
+
+    /// Whether `tip_text` is the tree of a train that stands for the lane, or
+    /// an earlier one of it.
+    fn atTrain(c: *Context, tip_text: []const u8) !bool {
+        const tree = (try c.git.resolve(c.arena, tip_text)) orelse return false;
+        if (try c.trainAt(tree)) |t| return t.problem == null;
+        return try c.trainNear(tree) != null;
     }
 
     /// Whether an A/B (with its bug-finding run, timers and WPT verify)
@@ -4706,6 +4856,10 @@ pub const Context = struct {
             const short = t.tree[0..@min(10, t.tree.len)];
             if (t.problem) |p| return .{ .st = .{ .problem = try std.fmt.allocPrint(c.arena, "at the train tree {s} ({s}): {s}", .{ short, t.file, p }), .how = "" } };
             return .{ .st = .{ .problem = null, .how = try c.trainHow(t, tree) }, .train = t };
+        } else if (try c.trainNear(tree)) |n| {
+            // The runners hold no test file; they read the gate's lists.
+            for (n.data) |p| return .{ .st = .{ .problem = try std.fmt.allocPrint(c.arena, "at {s}, an earlier tree of the train {s}, which differs from it in {s} (a gate data file the WPT runners read: it needs a new run)", .{ tree[0..10], n.train.tree[0..@min(10, n.train.tree.len)], p }), .how = "" } };
+            return .{ .st = .{ .problem = null, .how = try std.fmt.allocPrint(c.arena, "{s}; run at {s}, an earlier tree of the train, which differs from it only in {d} test file(s) and docs, which no runner holds", .{ n.train.how, tree[0..10], n.tests.len }), .near = n }, .train = n.train };
         };
         return .{ .st = try c.standing(tip_text, .runner, .initOne(.ab)) };
     }
@@ -4744,16 +4898,18 @@ pub const Context = struct {
         return out;
     }
 
-    fn tipFiles(c: *Context) ![]const []const u8 {
-        if (c.tip_files) |f| return f;
-        const out = (try c.git.run(c.arena, &.{ "ls-tree", "-r", "--name-only", "-z", c.tip })) orelse "";
+    /// The files of the commit `rev` (cached): where a FLAKY test's file is
+    /// found.
+    fn filesAt(c: *Context, rev: []const u8) ![]const []const u8 {
+        if (c.files_at.get(rev)) |f| return f;
+        const out = (try c.git.run(c.arena, &.{ "ls-tree", "-r", "--name-only", "-z", rev })) orelse "";
         var list: std.ArrayList([]const u8) = .empty;
         var it = mem.tokenizeScalar(u8, out, 0);
         while (it.next()) |p| {
             const t = mem.trim(u8, p, "\n");
             if (t.len > 0) try list.append(c.arena, t);
         }
-        c.tip_files = list.items;
+        try c.files_at.put(c.arena, rev, list.items);
         return list.items;
     }
 
@@ -4763,10 +4919,23 @@ pub const Context = struct {
     /// only where main showed it); its issue open (the flake still has an
     /// owner); and no file of the test changed by the branch (else the flake
     /// may be the branch's). `lines` says, per test, what cleared it.
-    fn flakyRuled(c: *Context, it: Item) !struct { problem: ?[]const u8 = null, lines: []const []const u8 = &.{} } {
+    /// A flake at an earlier tree of a train (`near`) whose test's file was
+    /// corrected since is answered by the file's own run at the train's tree,
+    /// which `nearStanding` has asked for (GitHub #825).
+    fn flakyRuled(c: *Context, it: Item, near: ?*const Near) !struct { problem: ?[]const u8 = null, lines: []const []const u8 = &.{} } {
         var lines: std.ArrayList([]const u8) = .empty;
         for (it.flaky) |f| {
             const what = try std.fmt.allocPrint(c.arena, "{s} {s} in {s} ({s})", .{ f.kind.word(), f.name, f.suite, f.shown });
+            if (near) |n| {
+                const now = try testFiles(c.arena, f.name, try c.filesAt(n.train.tree));
+                const corrected = for (now) |p| {
+                    if (!n.changed(p)) break false;
+                } else now.len > 0;
+                if (corrected) {
+                    try lines.append(c.arena, try std.fmt.allocPrint(c.arena, "{s} {s} {s}: {s} changed since, and passes test-verify at the train's tree; {s}", .{ f.kind.word(), f.suite, f.name, try mem.join(c.arena, ", ", now), f.shown }));
+                    continue;
+                }
+            }
             const r = for (c.rulings) |*r| {
                 if (r.kind != .flaky) continue;
                 const k = FlakyKey.parse(r.key) orelse continue;
@@ -4785,7 +4954,7 @@ pub const Context = struct {
                 .open => {},
                 .closed => return .{ .problem = try std.fmt.allocPrint(c.arena, "{s}: [ruling {s}]: issue #{d} is closed: the flake has no owner, so it is no known flake", .{ what, r.id, k.issue }) },
             }
-            const files = try testFiles(c.arena, f.name, try c.tipFiles());
+            const files = try testFiles(c.arena, f.name, try c.filesAt(c.tip));
             if (files.len == 0) return .{ .problem = try std.fmt.allocPrint(c.arena, "{s}: [ruling {s}]: no file of the tip is the test's, so whether the branch changes it cannot be told", .{ what, r.id }) };
             for (files) |p| if (c.lane_at_tip.contains(p))
                 return .{ .problem = try std.fmt.allocPrint(c.arena, "{s}: [ruling {s}]: the branch changes {s}, the test's file: the flake may be the branch's", .{ what, r.id, p }) };
@@ -5226,6 +5395,12 @@ fn osMatches(want: ?Os, got: ?Os) bool {
     const w = want orelse return true;
     const g = got orelse return false;
     return w == g;
+}
+
+/// Whether run `a` is newer than run `b`, for the newest that decides: by the
+/// job's own stamp, then its place in the same job.
+fn runNewer(a: Item, b: Item) bool {
+    return a.stamp > b.stamp or (a.stamp == b.stamp and mem.eql(u8, a.file, b.file) and a.order > b.order);
 }
 
 fn reachOf(kind: NativeKind) Reach {
@@ -5995,8 +6170,9 @@ pub fn writeVerifyPlan(arena: Allocator, w: *Io.Writer, git: Git, tip_rev: []con
 // (`isDocsPath`) are no gate's, and no part of those file checks: the merge
 // commits add the members' lessons index lines, and two members may each
 // change a section of one AGENTS.md. A run
-// stands from a train only at exactly its tree, and only for the kinds
-// `inTrainScope` names.
+// stands from a train only at exactly its tree, or at an earlier one that
+// differs in no file the run reads (`Context.nearStanding`, GitHub #825),
+// and only for the kinds `inTrainScope` names.
 
 /// "Start with pairs" (the user, 2026-12-14); three since the A/B is shared
 /// (the user's ruling of 2026-12-21, "share the comparisons"; lane train2,
@@ -6923,6 +7099,7 @@ pub fn check(arena: Allocator, asked: Git, opts: Options, ev: Evidence, held_md:
         },
     };
     ctx.trains = train_list.items;
+    ctx.items = ev.items;
 
     // 1. Native gates and the smoke, per OS.
     const Need = struct { kind: NativeKind, os: ?Os };
@@ -6966,32 +7143,51 @@ pub fn check(arena: Allocator, asked: Git, opts: Options, ev: Evidence, held_md:
     // run, the newest other run says why none counts. sweep414 (2026-12-12):
     // the first refused log in the folder's order was quoted, a red, and it
     // hid the real gate log's refusal.
+    //
+    // A verify that no single run answers is answered file by file (GitHub
+    // #825): a train's tree that changed by one test has that file's own run
+    // and the earlier tree's for the others. Of the runs that cover a file
+    // the newest decides for it, however it ended.
+    const Gate = struct { it: Item, how: []const u8, for_files: []const u8 = "" };
     for (needs.items) |need| {
         const kind_text = kindName(need.kind);
         const os_text = if (need.os) |o| @tagName(o) else "any";
-        var gate: ?Item = null;
-        var gate_how: []const u8 = "";
+        const verifies = need.kind == .verify_plain or need.kind == .verify_tsan;
+        var gate: ?Gate = null;
         var runs: u32 = 0;
         var nearest: ?[]const u8 = null;
         var nearest_stamp: u64 = 0;
+        // Per changed test file, the newest standing run that covers it.
+        const by_file = try arena.alloc(?Gate, if (verifies) changed_tests.len else 0);
+        @memset(by_file, null);
         for (ev.items) |cand| {
             if (cand.kind != need.kind or !osMatches(need.os, cand.os)) continue;
             const not_gate: ?[]const u8 = blk: {
                 if (cand.shape) |sh| break :blk sh;
-                if (need.kind == .verify_plain or need.kind == .verify_tsan) for (changed_tests) |t| {
-                    const covered = for (cand.verify_files) |v| {
+                // The first changed test this verify says nothing of.
+                var lacks: ?[]const u8 = null;
+                const near = if (verifies) (try ctx.standingOf(cand)).near else null;
+                const covers = try arena.alloc(bool, by_file.len);
+                for (covers, 0..) |*c, i| {
+                    const t = changed_tests[i];
+                    const named = for (cand.verify_files) |v| {
                         if (mem.eql(u8, v, t)) break true;
                     } else false;
-                    if (!covered) break :blk try std.fmt.allocPrint(arena, "its -Dverify-files does not name {s}", .{t});
-                };
-                const st = try ctx.standingOf(cand);
-                if (st.problem) |p| break :blk p;
-                runs += 1;
-                const newer = if (gate) |g| cand.stamp > g.stamp or (cand.stamp == g.stamp and mem.eql(u8, cand.file, g.file) and cand.order > g.order) else true;
-                if (newer) {
-                    gate = cand;
-                    gate_how = st.how;
+                    c.* = named and !(if (near) |n| n.changed(t) else false);
+                    if (!c.* and lacks == null) lacks = if (named)
+                        try std.fmt.allocPrint(arena, "at {s}, an earlier tree of the train {s}, and {s} changed since", .{ cand.tree[0..@min(10, cand.tree.len)], near.?.train.tree[0..@min(10, near.?.train.tree.len)], t })
+                    else
+                        try std.fmt.allocPrint(arena, "its -Dverify-files does not name {s}", .{t});
                 }
+                const st = try ctx.standingOf(cand);
+                if (st.problem) |p| break :blk lacks orelse p;
+                const this: Gate = .{ .it = cand, .how = st.how };
+                for (covers, by_file) |c, *slot| {
+                    if (c and (slot.* == null or runNewer(cand, slot.*.?.it))) slot.* = this;
+                }
+                if (lacks) |w| break :blk w;
+                runs += 1;
+                if (gate == null or runNewer(cand, gate.?.it)) gate = this;
                 break :blk null;
             };
             if (not_gate) |w| if (nearest == null or cand.stamp > nearest_stamp) {
@@ -6999,60 +7195,89 @@ pub fn check(arena: Allocator, asked: Git, opts: Options, ev: Evidence, held_md:
                 nearest_stamp = cand.stamp;
             };
         }
-        const it = gate orelse {
+        // One run that answers for all of it, else each file's own.
+        var gates: std.ArrayList(Gate) = .empty;
+        if (gate) |g| try gates.append(arena, g) else if (by_file.len > 0) {
+            var parts: std.ArrayList(std.ArrayList([]const u8)) = .empty;
+            const every = for (by_file, changed_tests) |slot, t| {
+                const g = slot orelse break false;
+                const at = for (gates.items, 0..) |x, i| {
+                    if (mem.eql(u8, x.it.file, g.it.file) and x.it.order == g.it.order) break i;
+                } else null;
+                if (at == null) {
+                    try gates.append(arena, g);
+                    try parts.append(arena, .empty);
+                }
+                try parts.items[at orelse gates.items.len - 1].append(arena, t);
+            } else true;
+            // A file that no run covers: the need is not met by the others'.
+            if (!every) gates.clearRetainingCapacity();
+            for (gates.items, 0..) |*g, i| {
+                const files = parts.items[i].items;
+                g.for_files = if (files.len <= 3)
+                    try std.fmt.allocPrint(arena, " for {s}", .{try mem.join(arena, ", ", files)})
+                else
+                    try std.fmt.allocPrint(arena, " for {d} of the {d} files", .{ files.len, changed_tests.len });
+            }
+        }
+        if (gates.items.len == 0) {
             try report.missing("{s} on {s}: {s}", .{ kind_text, os_text, nearest orelse "no log of it in the evidence directory" });
             continue;
-        };
-        const decides: []const u8 = if (runs > 1) try std.fmt.allocPrint(arena, " (the newest of {d} runs whose tree stands: the newest decides)", .{runs}) else "";
-        if (it.problem) |p| {
-            try report.missing("{s} on {s}: {s}: {s}{s}", .{ kind_text, os_text, it.file, p, decides });
-            continue;
         }
-        // A run whose only failures are FLAKY verdicts: each needs a
-        // `flaky` ruling that holds (GitHub #210).
-        var flaky_lines: []const []const u8 = &.{};
-        if (it.flaky.len > 0) {
-            const fr = try ctx.flakyRuled(it);
-            if (fr.problem) |p| {
+        for (gates.items) |one| {
+            const it = one.it;
+            const gate_how = try std.fmt.allocPrint(arena, "{s}{s}", .{ one.how, one.for_files });
+            const decides: []const u8 = if (runs > 1) try std.fmt.allocPrint(arena, " (the newest of {d} runs whose tree stands: the newest decides)", .{runs}) else "";
+            if (it.problem) |p| {
                 try report.missing("{s} on {s}: {s}: {s}{s}", .{ kind_text, os_text, it.file, p, decides });
                 continue;
             }
-            flaky_lines = fr.lines;
-        }
-        var floor_line: ?[]const u8 = null;
-        if (need.kind == .test_all) if (need.os) |os| {
-            // Queue 284's per-suite floor, against what main's tree had run
-            // at this run's own merge base (queue 336). Where that base has
-            // no reference, or the run has no base, the tip's base decides
-            // as it always did ([ruling infra2-18]): the fallback refuses
-            // what it refused, and never passes a run unchecked.
-            const run_base = try floorBase(arena, git, it.tree, opts.main_ref, tip_base);
-            const run_ref = try floorReference(arena, git, run_base, ev.floor, os);
-            const reference = run_ref orelse if (!mem.eql(u8, run_base, tip_base)) try floorReference(arena, git, tip_base, ev.floor, os) else null;
-            if (reference) |ref| {
-                const fc = try floorProblem(&ctx, it, ref, run_base);
-                if (fc.problem) |p| {
+            // A run whose only failures are FLAKY verdicts: each needs a
+            // `flaky` ruling that holds (GitHub #210).
+            var flaky_lines: []const []const u8 = &.{};
+            if (it.flaky.len > 0) {
+                const fr = try ctx.flakyRuled(it, (try ctx.standingOf(it)).near);
+                if (fr.problem) |p| {
                     try report.missing("{s} on {s}: {s}: {s}{s}", .{ kind_text, os_text, it.file, p, decides });
                     continue;
                 }
-                floor_line = if (fc.moved.len == 0)
-                    try std.fmt.allocPrint(arena, "per-suite floor: {d} suites of {s} (tree {s}) all ran here, each within max(3, 5%) of its count", .{ ref.suites.len, ref.file, ref.tree[0..@min(10, ref.tree.len)] })
-                else
-                    try std.fmt.allocPrint(arena, "per-suite floor: {d} suites of {s} (tree {s}): each ran here within max(3, 5%) of its count, or moved, left the build or retired tests{s}", .{ ref.suites.len, ref.file, ref.tree[0..@min(10, ref.tree.len)], fc.moved });
-            } else try report.note("per-suite floor on {s}: no reference run (another lane's passing random-seed test run at an ancestor of {s}'s merge base {s}): not checked", .{ @tagName(os), it.file, run_base[0..@min(10, run_base.len)] });
-        };
-        try report.ok("{s} on {s}: {s}, {s}{s}", .{ kind_text, os_text, it.file, gate_how, decides });
-        for (it.shown) |sl| {
-            try report.ok("  {s}", .{sl});
-            try report.quote(try std.fmt.allocPrint(arena, "{s} ({s}): {s}", .{ kind_text, os_text, sl }));
-        }
-        if (floor_line) |sl| {
-            try report.ok("  {s}", .{sl});
-            try report.quote(try std.fmt.allocPrint(arena, "{s} ({s}): {s}", .{ kind_text, os_text, sl }));
-        }
-        for (flaky_lines) |sl| {
-            try report.ok("  {s}", .{sl});
-            try report.quote(try std.fmt.allocPrint(arena, "{s} ({s}): {s}", .{ kind_text, os_text, sl }));
+                flaky_lines = fr.lines;
+            }
+            var floor_line: ?[]const u8 = null;
+            if (need.kind == .test_all) if (need.os) |os| {
+                // Queue 284's per-suite floor, against what main's tree had run
+                // at this run's own merge base (queue 336). Where that base has
+                // no reference, or the run has no base, the tip's base decides
+                // as it always did ([ruling infra2-18]): the fallback refuses
+                // what it refused, and never passes a run unchecked.
+                const run_base = try floorBase(arena, git, it.tree, opts.main_ref, tip_base);
+                const run_ref = try floorReference(arena, git, run_base, ev.floor, os);
+                const reference = run_ref orelse if (!mem.eql(u8, run_base, tip_base)) try floorReference(arena, git, tip_base, ev.floor, os) else null;
+                if (reference) |ref| {
+                    const fc = try floorProblem(&ctx, it, ref, run_base);
+                    if (fc.problem) |p| {
+                        try report.missing("{s} on {s}: {s}: {s}{s}", .{ kind_text, os_text, it.file, p, decides });
+                        continue;
+                    }
+                    floor_line = if (fc.moved.len == 0)
+                        try std.fmt.allocPrint(arena, "per-suite floor: {d} suites of {s} (tree {s}) all ran here, each within max(3, 5%) of its count", .{ ref.suites.len, ref.file, ref.tree[0..@min(10, ref.tree.len)] })
+                    else
+                        try std.fmt.allocPrint(arena, "per-suite floor: {d} suites of {s} (tree {s}): each ran here within max(3, 5%) of its count, or moved, left the build or retired tests{s}", .{ ref.suites.len, ref.file, ref.tree[0..@min(10, ref.tree.len)], fc.moved });
+                } else try report.note("per-suite floor on {s}: no reference run (another lane's passing random-seed test run at an ancestor of {s}'s merge base {s}): not checked", .{ @tagName(os), it.file, run_base[0..@min(10, run_base.len)] });
+            };
+            try report.ok("{s} on {s}: {s}, {s}{s}", .{ kind_text, os_text, it.file, gate_how, decides });
+            for (it.shown) |sl| {
+                try report.ok("  {s}", .{sl});
+                try report.quote(try std.fmt.allocPrint(arena, "{s} ({s}): {s}", .{ kind_text, os_text, sl }));
+            }
+            if (floor_line) |sl| {
+                try report.ok("  {s}", .{sl});
+                try report.quote(try std.fmt.allocPrint(arena, "{s} ({s}): {s}", .{ kind_text, os_text, sl }));
+            }
+            for (flaky_lines) |sl| {
+                try report.ok("  {s}", .{sl});
+                try report.quote(try std.fmt.allocPrint(arena, "{s} ({s}): {s}", .{ kind_text, os_text, sl }));
+            }
         }
     }
 
@@ -7157,7 +7382,7 @@ pub fn check(arena: Allocator, asked: Git, opts: Options, ev: Evidence, held_md:
     // train2); then the lane's own.
     var ab_order: std.ArrayList(AbRun) = .empty;
     for ([_]bool{ true, false }) |want_train| for (ev.abs) |run| {
-        const at_train = if (try git.resolve(arena, run.compare.tip)) |t| if (try ctx.trainAt(t)) |tr| tr.problem == null else false else false;
+        const at_train = try ctx.atTrain(run.compare.tip);
         if (at_train == want_train) try ab_order.append(arena, run);
     };
     for (ab_order.items) |run| {
@@ -8137,7 +8362,7 @@ fn findGreen(ctx: *Context, ev: Evidence, f: FailingTest) !union(enum) { green: 
             }
         }
         const line = shown orelse continue;
-        const st = try ctx.suiteStanding(g.tree, g.os);
+        const st = try ctx.suiteStanding(g.tree, g.os, f.name);
         if (st.problem) |p| {
             if (nearest == null) nearest = try std.fmt.allocPrint(arena, "{s} shows it passing, {s}", .{ g.file, p });
             continue;
@@ -16217,4 +16442,19 @@ test "mg825: a flake at the earlier tree is answered by its test's corrected fil
     try earlierRepo(ar, &g2, mg825_tests ++ "\x00", "");
     const r2 = try check(ar, g2.git(), train_opts, try readEvidence(ar, lone), held_text, train_policy);
     try testing.expect(reportHas(&r2, "MISSING zig build test on linux", "no `flaky` ruling names it"));
+}
+
+test "mg825: a red's test passes at an earlier tree only when its file is the one the train has" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    var g: FakeGit = .{};
+    try earlierRepo(ar, &g, mg825_tests ++ "\x00", "");
+    const t: TrainStanding = .{ .file = "train.txt", .tree = sha_t, .problem = null, .how = train2_how };
+    var ctx: Context = .{ .arena = ar, .git = g.git(), .tip = sha_b, .main_ref = "main", .tip_base = sha_n, .lane_at_tip = .empty, .trains = &.{t} };
+    const same = try ctx.suiteStanding(sha_e, .linux, "dom.a_test.test.x");
+    try testing.expectEqual(@as(?[]const u8, null), same.problem);
+    try testing.expect(mem.indexOf(u8, same.how, "an earlier tree of the train") != null);
+    const other = try ctx.suiteStanding(sha_e, .linux, "css.c_test.test.y");
+    try testing.expect(mem.indexOf(u8, other.problem.?, "tests/css/c_test.zig, the test's file, changed since") != null);
 }
