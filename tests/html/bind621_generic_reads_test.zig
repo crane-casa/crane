@@ -93,7 +93,7 @@ test "what is no platform object of the interface is refused as it was, and what
     defer fixture.stop();
     try fixture.expectOk(objects);
     try fixture.expectOk(
-        \\const wrong = [];
+        \\{ const wrong = [];
         \\const refused = (name, f) => { const said = throwsIn(TypeError, f); if (said) wrong.push(name + ': ' + said); };
         \\// An argument that is no node: an ordinary object whose first property is a number, a function, a proxy of a node, a
         \\// prototype, an heir of a node, another interface's object, a primitive, null where null is no node, a missing one.
@@ -109,10 +109,10 @@ test "what is no platform object of the interface is refused as it was, and what
         \\refused('receiver of an operation', () => Element.prototype.toggleAttribute.call(words, 'x'));
         \\refused('a range as a node', () => el.appendChild(range));
         \\refused('a node as a range', () => range.compareBoundaryPoints(0, el));
-        \\wrong.length === 0 ? 'ok' : wrong.join('; ')
+        \\wrong.length === 0 ? 'ok' : wrong.join('; '); }
     );
     try fixture.expectOk(
-        \\const wrong = [];
+        \\{ const wrong = [];
         \\const same = (name, got, want) => { if (!Object.is(got, want)) wrong.push(name + ': ' + String(got) + ' not ' + String(want)); };
         \\// ToBoolean of any value (WebIDL 3.2.3).
         \\for (const [value, want] of [[true, true], [false, false], [1, true], [0, false], [-0, false], [NaN, false], ['', false], ['0', true], [null, false],
@@ -133,7 +133,7 @@ test "what is no platform object of the interface is refused as it was, and what
         \\same('toggle null', el.toggleAttribute('data-o', null), false);
         \\same('toggle true', el.toggleAttribute('data-o', true), true);
         \\same('toggle 0', el.toggleAttribute('data-o', 0), false);
-        \\wrong.length === 0 ? 'ok' : wrong.join('; ')
+        \\wrong.length === 0 ? 'ok' : wrong.join('; '); }
     );
 }
 

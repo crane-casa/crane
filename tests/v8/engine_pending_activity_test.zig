@@ -332,7 +332,7 @@ test "a collected wrapper's instance is torn down after the collection, not insi
     defer test_agent.close();
     try setup();
     probes[0] = .{};
-    const made = try probeAt(0);
+    _ = try probeAt(0);
     collect();
     try std.testing.expect(probes[0].ran);
     // The deinit ran outside V8's first pass, where engine calls are allowed.
