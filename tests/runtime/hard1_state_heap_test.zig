@@ -79,7 +79,9 @@ test "A1: a node block freed inside a task is not reissued in that task" {
         try testing.expect(@intFromPtr(div) != address);
     }
     engine.endTask();
-    // After the task, the block is free again: the lowest slot first.
+    // After the task, the block is free again, for the next claim: the lowest
+    // slot first.
+    engine.returnClaims();
     const again = try scope.arena.create(DivState);
     try testing.expectEqual(address, @intFromPtr(again));
     scope.arena.destroy(DivState, again);
@@ -113,6 +115,7 @@ test "A2: a freed node block is never reissued as a non-node State, nor as anoth
     try testing.expectEqual(heap.PartitionId.node, engine.partitionOf(texts.items[0]).?);
     try testing.expectEqual(heap.NodeKind.character_data, engine.nodeKindOf(texts.items[0]).?);
     // The div's own kind takes it back.
+    engine.returnClaims();
     const again = try scope.arena.create(DivState);
     try testing.expectEqual(address, @intFromPtr(again));
     try testing.expectEqual(heap.NodeKind.element, engine.nodeKindOf(again).?);
@@ -148,7 +151,8 @@ test "A4: a write after free is caught when the block is issued again" {
     try testing.expectEqual(@as(?heap.Violation, null), engine.takeViolation());
     // A pointer kept past the free writes through it.
     event.words[3] = 0xdead_beef;
-    // Lowest slot first: the next Event is that block.
+    // Lowest slot first: the next claim's first Event is that block.
+    engine.returnClaims();
     const again = try scope.arena.create(EventState);
     try testing.expectEqual(@intFromPtr(event), @intFromPtr(again));
     try testing.expectEqual(@as(?heap.Violation, .write_after_free), engine.takeViolation());
@@ -287,11 +291,12 @@ test "A9: a task that frees twice the cap still holds a chosen block often (rand
         }
         engine.endTask();
     }
-    // A block survives each later eviction with probability 1 - 1/n for a
-    // quarantine of n blocks: after n more frees, e^-1, 37% ([B1] F1's
-    // arithmetic): about 74 of 200. A FIFO would hold it in none. At least
-    // half the expectation (5 standard deviations below it).
-    try testing.expect(held >= 37);
+    // From seven eighths of the cap on, an old block leaves with probability
+    // 1/7 for each eighth of the cap freed (`Engine.pass`): nine times here,
+    // so it is still held with (6/7)^9, 25%: about 50 of 200. A FIFO would
+    // hold it in none. At least half the expectation (4 standard deviations
+    // below it).
+    try testing.expect(held >= 25);
     try testing.expect(held < trials);
 }
 
@@ -414,14 +419,14 @@ test "a test build's heap with no seeded Browser draws from the test's seed, so 
     // place them differently, the count of allocations moves, and the sweep
     // fails as nondeterministic (xm1_svg_interfaces_test, server1 gate
     // 2026-11-24 on 790b9113b: FLAKY, alone pass pass). Two heaps from the
-    // OS's entropy share a bucket seed once in 2^64.
+    // OS's entropy make the same draw once in 2^128.
     var a = BrowserScope.init(testing.allocator);
     defer a.deinit();
     var b = BrowserScope.init(testing.allocator);
     defer b.deinit();
     const engine_a = try engineOf(&a);
     const engine_b = try engineOf(&b);
-    try testing.expectEqual(engine_a.bucket_seed, engine_b.bucket_seed);
+    try testing.expectEqual(engine_a.halves, engine_b.halves);
 }
 
 test "the configuration is a function of the build and the Browser's request: production zeroes, Debug and bug-finding poison" {
@@ -493,81 +498,44 @@ test "the final sweep's nodes are released by the scope's end: State block and s
     scope.slab.free(other);
 }
 
-// The magazine (heap.magazine_depth; lane hard1's P1, the integrator's
-// 9:24 AM ET call): a bucket's blocks released last are reissued first, with
-// no span search, past the quarantine as before.
+// What a freed block's next owner finds (the claims a bucket issues from, and
+// what they replaced: tests/runtime/parse2_claim_test.zig).
 
-test "M1: a block released outside a task is the next one issued, from its bucket's magazine, ahead of a lower free slot" {
-    var scope = BrowserScope.init(testing.allocator);
-    defer scope.deinit();
-    const engine = try productionScope(&scope);
-    const low = try scope.arena.create(EventState);
-    const mid = try scope.arena.create(EventState);
-    const high = try scope.arena.create(EventState);
-    try testing.expect(@intFromPtr(low) < @intFromPtr(high));
-    scope.arena.destroy(EventState, low);
-    scope.arena.destroy(EventState, high);
-    try testing.expect(engine.inMagazine(high));
-    // Last released, first reissued: the lower free slot waits.
-    const again = try scope.arena.create(EventState);
-    try testing.expectEqual(@intFromPtr(high), @intFromPtr(again));
-    try testing.expect(!engine.inMagazine(again));
-    scope.arena.destroy(EventState, again);
-    scope.arena.destroy(EventState, mid);
-}
-
-test "M2: a free of a block in the magazine is a double free, and the block never gets two owners" {
+test "M2: a second free of a block freed outside a task is a double free, and the block never gets two owners" {
     var scope = BrowserScope.init(testing.allocator);
     defer scope.deinit();
     const engine = try productionScope(&scope);
     engine.checks = .report;
     const event = try scope.arena.create(EventState);
     scope.arena.destroy(EventState, event);
-    try testing.expect(engine.inMagazine(event));
     scope.arena.destroy(EventState, event);
     try testing.expectEqual(@as(?heap.Violation, .double_free), engine.takeViolation());
+    engine.returnClaims();
     const one = try scope.arena.create(EventState);
     const two = try scope.arena.create(EventState);
+    try testing.expectEqual(@intFromPtr(event), @intFromPtr(one));
     try testing.expect(one != two);
-    try testing.expect(!engine.inMagazine(one) and !engine.inMagazine(two));
     scope.arena.destroy(EventState, one);
     scope.arena.destroy(EventState, two);
 }
 
-test "M3: a block reissued from the magazine is verified: a write after its free is caught, and it is issued zeroed" {
-    var scope = BrowserScope.init(testing.allocator);
-    defer scope.deinit();
-    const engine = try productionScope(&scope);
-    engine.checks = .report;
-    const event = try scope.arena.create(EventState);
-    scope.arena.destroy(EventState, event);
-    try testing.expect(engine.inMagazine(event));
-    // A pointer kept past the free writes through it while the magazine holds it.
-    event.words[5] = 0xdead_beef;
-    const again = try scope.arena.create(EventState);
-    try testing.expectEqual(@intFromPtr(event), @intFromPtr(again));
-    try testing.expectEqual(@as(?heap.Violation, .write_after_free), engine.takeViolation());
-    try testing.expectEqual(@as(u64, 0), again.words[5]);
-    scope.arena.destroy(EventState, again);
-}
-
-test "M4: idle decommit drains the magazine first, so a span its blocks kept open goes back with the rest" {
+test "M4: idle decommit takes the claimed slots back first, so a span they kept open goes back with the rest" {
     var scope = BrowserScope.init(testing.allocator);
     defer scope.deinit();
     const engine = try productionScope(&scope);
     engine.setNow(1_000);
     const start = engine.stats();
-    // One block of the largest class has a span of its own.
-    const big = try scope.arena.create(BigState);
-    scope.arena.destroy(BigState, big);
-    try testing.expect(engine.inMagazine(big));
-    // The magazine keeps the span in use: nothing to age yet.
+    const event = try scope.arena.create(EventState);
+    scope.arena.destroy(EventState, event);
+    // The slots claimed with it keep the span in use: nothing to age yet.
+    const next: *EventState = @ptrFromInt(@intFromPtr(event) + @sizeOf(EventState));
+    try testing.expect(engine.isClaimed(next));
     try testing.expect(engine.stats().objects.spans_empty == start.objects.spans_empty);
-    // Idle, past the age: drained, then decommitted in the same pass - aged
-    // from the release, not from the drain.
+    // Idle, past the age: taken back, then decommitted in the same pass -
+    // aged from the release, not from now.
     const r = engine.decommitAged(2_500, heap.decommit_age_ms, std.math.maxInt(usize));
     try testing.expect(r.decommitted >= 1);
-    try testing.expect(!engine.inMagazine(big));
+    try testing.expect(!engine.isClaimed(next));
     const after = engine.stats();
     try testing.expect(after.objects.committed_span_bytes <= start.objects.committed_span_bytes);
     try testing.expect(after.objects.spans_decommitted >= 1);
@@ -596,7 +564,7 @@ test "S1: the slab's peak is the most Instances live at once, not the slots the 
     try testing.expectEqual(@as(usize, count), scope.slab.stats().peak_allocated);
 }
 
-test "M5: a span only the magazine keeps is aged from its own last release, not its bucket's latest" {
+test "M5: a span is aged from its own last release, not its bucket's latest" {
     var scope = BrowserScope.init(testing.allocator);
     defer scope.deinit();
     const engine = try productionScope(&scope);
@@ -609,17 +577,15 @@ test "M5: a span only the magazine keeps is aged from its own last release, not 
     // The bucket releases again 950 ms later.
     engine.setNow(1_950);
     scope.arena.destroy(BigState, late);
-    try testing.expect(engine.inMagazine(early) and engine.inMagazine(late));
     // At 2.1 s the span released at 1 s is past the age (200 ms: lane
-    // hardfix3 D1), the other is not: the first goes back now, as it would
-    // with no magazine.
+    // hardfix3 D1), the other is not.
     const r = engine.decommitAged(2_100, heap.decommit_age_ms, std.math.maxInt(usize));
     try testing.expectEqual(@as(usize, 1), r.decommitted);
     try testing.expectEqual(start + 1, engine.stats().objects.spans_decommitted);
     try testing.expect(r.next_due_ms != null);
 }
 
-test "M6: a block from a span above the bucket's lowest span with room goes back to its span, not the magazine" {
+test "M6: a block freed in a higher span waits while a lower span has room" {
     var scope = BrowserScope.init(testing.allocator);
     defer scope.deinit();
     const engine = try productionScope(&scope);
@@ -630,19 +596,10 @@ test "M6: a block from a span above the bucket's lowest span with room goes back
     for (low) |*block| block.* = try scope.arena.create(EventState);
     const high = try scope.arena.create(EventState);
     try testing.expect(@intFromPtr(high) > @intFromPtr(low[per_span - 1]));
-    // A's blocks freed: the magazine takes its depth of them, the rest go
-    // back to A, which then has room below B.
+    // A's blocks freed, then B's: the next claim is A's, lowest first.
     for (low) |block| scope.arena.destroy(EventState, block);
-    // The magazine's are taken again, leaving room in A only.
-    const again = try testing.allocator.alloc(*EventState, heap.magazine_depth);
-    defer testing.allocator.free(again);
-    for (again) |*block| block.* = try scope.arena.create(EventState);
-    // B's block is freed while A has room: it goes back to B, and the next
-    // block comes from A, lowest first.
     scope.arena.destroy(EventState, high);
-    try testing.expect(!engine.inMagazine(high));
-    const next = try scope.arena.create(EventState);
-    try testing.expect(@intFromPtr(next) < @intFromPtr(high));
-    scope.arena.destroy(EventState, next);
-    for (again) |block| scope.arena.destroy(EventState, block);
+    engine.returnClaims();
+    for (low) |block| try testing.expectEqual(@intFromPtr(block), @intFromPtr(try scope.arena.create(EventState)));
+    for (low) |block| scope.arena.destroy(EventState, block);
 }

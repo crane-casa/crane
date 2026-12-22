@@ -174,8 +174,11 @@ const Teardown = struct {
     }
 };
 
-/// Allocate a span impostor in `realm`: it must not take `slot`'s place.
+/// Allocate a span impostor in `realm`: it must not take `slot`'s place. The
+/// slots its bucket had claimed go back first, so that a slot returned too
+/// early would be found.
 fn expectImpostorElsewhere(realm: runtime.Context, slot: Made) !void {
+    (try runtime.BrowserScope.ofInstance(slot.instance).heapEngine()).returnClaims();
     const impostor = try interfaces.HTMLSpanElement.init(testing.allocator, realm);
     defer dom.node_creation.destroyUninserted(impostor);
     try testing.expect(impostor != slot.instance);

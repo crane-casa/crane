@@ -80,7 +80,7 @@ pub fn initIsolateAllocator(
     use_arena: bool,
 ) !void {
     // Check if already initialized
-    const existing = v8.v8_Isolate_GetData(isolate, ALLOCATOR_SLOT);
+    const existing = v8.v8_layout.isolateData(isolate, ALLOCATOR_SLOT);
     if (existing != null) {
         return error.AllocatorAlreadyInitialized;
     }
@@ -123,7 +123,7 @@ pub fn initIsolateAllocator(
 /// Returns null if no allocator has been initialized for this isolate.
 /// Call initIsolateAllocator() first.
 pub fn getIsolateAllocator(isolate: *v8.Isolate) ?std.mem.Allocator {
-    const data_ptr = v8.v8_Isolate_GetData(isolate, ALLOCATOR_SLOT) orelse return null;
+    const data_ptr = v8.v8_layout.isolateData(isolate, ALLOCATOR_SLOT) orelse return null;
     const data: *AllocatorData = @ptrCast(@alignCast(data_ptr));
     return data.allocator;
 }
@@ -133,7 +133,7 @@ pub fn getIsolateAllocator(isolate: *v8.Isolate) ?std.mem.Allocator {
 /// Call this after each callback to free temporary allocations.
 /// Only works if the isolate was initialized with use_arena=true.
 pub fn resetArena(isolate: *v8.Isolate) void {
-    const data_ptr = v8.v8_Isolate_GetData(isolate, ALLOCATOR_SLOT) orelse return;
+    const data_ptr = v8.v8_layout.isolateData(isolate, ALLOCATOR_SLOT) orelse return;
     const data: *AllocatorData = @ptrCast(@alignCast(data_ptr));
 
     if (data.use_arena) {
@@ -146,7 +146,7 @@ pub fn resetArena(isolate: *v8.Isolate) void {
 /// This should be called when the isolate is being disposed.
 /// Frees all memory associated with the isolate allocator.
 pub fn deinitIsolateAllocator(isolate: *v8.Isolate) void {
-    const data_ptr = v8.v8_Isolate_GetData(isolate, ALLOCATOR_SLOT) orelse return;
+    const data_ptr = v8.v8_layout.isolateData(isolate, ALLOCATOR_SLOT) orelse return;
     const data: *AllocatorData = @ptrCast(@alignCast(data_ptr));
 
     // Only the arena is ours to tear down. In passthrough mode `allocator` IS

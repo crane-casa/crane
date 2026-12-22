@@ -9,8 +9,9 @@
 //! for the main world at all (the wrapper is a field of the ScriptWrappable), and WTF::HashTable and
 //! V8's ObjectHashTable shrink down to 8 and 16 slots. A floor of 256 slots cost 2.1% instructions on
 //! dom.event-ctor: a make-and-drop loop's map emptied at each young collection and was rebuilt, then
-//! regrown. So the map comes down once a whole collection epoch held no burst, and a loop - every
-//! epoch of which holds one - never rebuilds it.
+//! regrown. So the map comes down once two whole collection epochs held no burst, and a loop never
+//! rebuilds it; a page that goes quiet makes no second epoch, and its map comes down at the host's
+//! critical memory-pressure notice (node650, GitHub #650).
 
 const std = @import("std");
 const test_process = @import("test_process.zig");
@@ -51,6 +52,11 @@ const Page = struct {
         test_process.start();
         const agent = try protocol.createAgent(.{ .can_block = false, .from_snapshot = false, .hooks = &test_process.no_hooks, .host = null, .allocator = std.heap.c_allocator });
         errdefer protocol.destroyAgent(agent);
+        return openIn(agent);
+    }
+
+    /// Another window's realm of `agent`, which has its own cache.
+    fn openIn(agent: *protocol.Agent) !Page {
         const realm = try protocol.createWindowRealm(&.{
             .agent_cluster_cross_origin_isolated = true,
             .agent = agent,
@@ -89,6 +95,13 @@ const Page = struct {
         const got = try protocol.evaluateClassicScript(self.realm, .{ .utf8 = source }, "", null, reports.reporter());
         got.release();
         try testing.expectEqual(@as(usize, 0), reports.count);
+    }
+
+    /// One requested full collection, and the finalizers it queued.
+    fn oneFullGC(self: Page) void {
+        const entered = self.enter();
+        defer self.leave(entered);
+        ffi.v8_Isolate_RequestGarbageCollection(self.isolate());
     }
 
     /// Two requested full collections; a forced collection's return runs the finalizers it queued.
@@ -187,4 +200,82 @@ test "one quiet collection epoch after a burst does not rebuild the map: a full 
         try testing.expectEqual(shrinks_before, cache.map_shrinks);
         try testing.expectEqual(slots, cache.cache.capacity());
     }
+}
+
+test "a critical memory-pressure notice brings the map down at once: a page that goes quiet after a burst never makes the second quiet epoch" {
+    const page = try Page.open();
+    defer page.close();
+    const cache = try page.cache();
+    try page.run("globalThis.keep = []; for (let i = 0; i < 30000; i++) keep.push(new Event('x')); 0");
+    const peak = cache.cache.capacity();
+    try testing.expect(cache.cache.count() >= 30000 and peak >= 65536);
+    try page.run("globalThis.keep = null; 0");
+    page.oneFullGC();
+    // Nothing of the page runs from here: no wrapper is made or dropped, so no epoch can end quiet.
+    protocol.notifyMemoryPressure(page.agent, .critical);
+    const after = cache.cache.capacity();
+    std.debug.print("the notice: {d} slots with the burst alive, {d} after it ({d} entries)\n", .{ peak, after, cache.cache.count() });
+    try testing.expect(cache.cache.count() < 64);
+    try testing.expect(after <= 1024);
+    // The wrappers the realm still has are found by their records.
+    try page.run("if (!(new Event('z') instanceof Event)) throw new Error('no Event'); 0");
+}
+
+test "a critical memory-pressure notice brings down the map of every realm of its agent, one grown past map_shrink_floor in the same call" {
+    const page = try Page.open();
+    defer page.close();
+    const other = try Page.openIn(page.agent);
+    defer protocol.destroyWindowRealm(other.realm, .global_detached);
+    const cache = try other.cache();
+    try testing.expect(cache != try page.cache());
+    // 60,000 at once: past 65,536 slots' load.
+    try other.run("globalThis.keep = []; for (let i = 0; i < 60000; i++) keep.push(new Event('x')); 0");
+    try testing.expect(cache.cache.capacity() > WrapperCache.map_shrink_floor);
+    try other.run("globalThis.keep = null; 0");
+    page.oneFullGC();
+    protocol.notifyMemoryPressure(page.agent, .critical);
+    std.debug.print("the notice, another realm: {d} slots ({d} entries)\n", .{ cache.cache.capacity(), cache.cache.count() });
+    try testing.expect(cache.cache.count() < 64);
+    try testing.expect(cache.cache.capacity() <= 1024);
+}
+
+/// A quiet realm's map: 60 Events alive at once have made it 128 slots, and once they are dropped it holds few enough
+/// wrappers to be sparse - at the smallest size a rebuild can give it.
+fn smallMap(page: Page) !*WrapperCache {
+    const cache = try page.cache();
+    try page.run("globalThis.keep = []; for (let i = 0; i < 60; i++) keep.push(new Event('x')); 0");
+    try page.run("globalThis.keep = null; 0");
+    // Three epochs: the burst's, and two quiet ones.
+    for (0..3) |_| {
+        page.fullGC();
+        try page.run("for (let i = 0; i < 4; i++) void new Event('y'); 0");
+    }
+    page.fullGC();
+    std.debug.print("a small realm: {d} slots, {d} entries, {d} rebuilds\n", .{ cache.cache.capacity(), cache.cache.count(), cache.map_shrinks });
+    try testing.expectEqual(@as(u32, 128), cache.cache.capacity());
+    try testing.expect(cache.cache.count() <= cache.cache.capacity() / 8);
+    return cache;
+}
+
+test "a realm with a handful of wrappers does not rebuild its map at each record freed: a rebuild that would not make it smaller is none" {
+    const page = try Page.open();
+    defer page.close();
+    const cache = try smallMap(page);
+    const shrinks = cache.map_shrinks;
+    for (0..20) |_| {
+        try page.run("for (let i = 0; i < 4; i++) void new Event('y'); 0");
+        page.fullGC();
+    }
+    try testing.expectEqual(shrinks, cache.map_shrinks);
+}
+
+test "a critical memory-pressure notice returns in a realm with a handful of wrappers, and a second one rebuilds nothing" {
+    const page = try Page.open();
+    defer page.close();
+    const cache = try smallMap(page);
+    protocol.notifyMemoryPressure(page.agent, .critical);
+    const shrinks = cache.map_shrinks;
+    protocol.notifyMemoryPressure(page.agent, .critical);
+    try testing.expectEqual(shrinks, cache.map_shrinks);
+    try testing.expectEqual(@as(u32, 128), cache.cache.capacity());
 }

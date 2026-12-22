@@ -365,6 +365,11 @@ pub const CharacterData = struct {
 
     pub const call_streamReplaceWithHTMLUnsafe = mixins.NonDocumentTypeChildNode.call_streamReplaceWithHTMLUnsafe;
 
+    /// Direct members (codegen direct_members.zig): each reads its node and
+    /// nothing else, as a function of the node, which the binding answers with.
+    pub const direct_previousElementSibling = mixins.NonDocumentTypeChildNode.direct_previousElementSibling;
+    pub const direct_nextElementSibling = mixins.NonDocumentTypeChildNode.direct_nextElementSibling;
+
     /// WebIDL [LegacyNullToEmptyString]: the values null converts to "" for
     /// (bit i = argument i; an attribute setter's value is bit 0).
     pub const legacy_null_to_empty = .{

@@ -83,9 +83,11 @@ const Page = struct {
     }
 
     /// A script that calls a binding (a Document constructed once, then its
-    /// nodeType attribute) and returns into script: the outermost binding exit.
+    /// isEqualNode) and returns into script: the outermost binding exit. A
+    /// member with a DOM algorithm: nodeType and the other direct members
+    /// (engines/v8 direct_members.zig) end none, and are no safe point.
     fn callBinding(self: Page) !void {
-        try self.run("void (globalThis.doc ??= new Document()).nodeType;");
+        try self.run("void (globalThis.doc ??= new Document()).isEqualNode(null);");
     }
 
     fn run(self: Page, source: []const u8) !void {

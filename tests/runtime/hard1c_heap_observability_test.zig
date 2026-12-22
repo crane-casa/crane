@@ -81,7 +81,7 @@ test "item 5: AllocObserver receives balanced alloc/free callouts across all 4 p
     const node_ptr = try eng.alloc(.{ .node = .element }, 96, 8, heap.Site.of(u64), @returnAddress());
     const node_addr = @intFromPtr(node_ptr);
     eng.free(node_ptr, 96, 8);
-    // Re-issue through magazine to verify popMagazine also logs.
+    // The next slot of the same claim logs as the first did.
     const node_ptr2 = try eng.alloc(.{ .node = .element }, 96, 8, heap.Site.of(u64), @returnAddress());
     const node_addr2 = @intFromPtr(node_ptr2);
     eng.free(node_ptr2, 96, 8);

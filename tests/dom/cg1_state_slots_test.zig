@@ -82,9 +82,14 @@ test "CSSStyleDeclaration's and CSSStyleProperties' States hold no attribute slo
     // the impl computes each (CSSOM 6.6.1).
     try testing.expectEqual(@as(usize, 0), slotsOf(interfaces.CSSStyleDeclaration.State).slots);
     try testing.expectEqual(@as(usize, 0), slotsOf(interfaces.CSSStyleProperties.State).slots);
+    // The declaration's own state is kept by value in its State since GitHub
+    // #598 round 2 (runtime.OwnState), where a side table's block held it
+    // before: rare1_style_declaration_state_test pins its size, and the bound
+    // here is on everything else.
     const S = interfaces.CSSStyleProperties.State;
-    if (@sizeOf(S) > 16) {
-        std.debug.print("CSSStyleProperties.State: {d} bytes (72 at 01edfb83b0a)\n", .{@sizeOf(S)});
+    const declaration = @sizeOf(@FieldType(interfaces.CSSStyleDeclaration.State, "_embedded"));
+    if (@sizeOf(S) - declaration > 16) {
+        std.debug.print("CSSStyleProperties.State: {d} bytes, {d} of them the declaration's own state (72 at 01edfb83b0a, with no state in it)\n", .{ @sizeOf(S), declaration });
         return error.SlotsKept;
     }
 }
