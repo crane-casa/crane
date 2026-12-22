@@ -409,12 +409,12 @@ pub const DefaultController = struct {
     script: UnderlyingSource = .{},
     size_algorithm: sw.SizeAlgorithm = .one,
     strategy_hwm: f64,
-    /// The hold of the pending pull reaction (js.ReactionHold): given back
-    /// by ClearAlgorithms if still pending - its steps do nothing a closed,
-    /// errored or canceled stream shows, and a pull may wait on a promise
-    /// that never settles (a TransformStream's readable side pulls on its
-    /// backpressure promise). Before the first pull it is the start step's
-    /// (`startKeeper`): no pull is made until that has run.
+    /// The hold of a pull's queued steps, whose promise was resolved with
+    /// undefined (js.ReactionHold): given back by ClearAlgorithms if they have
+    /// not run yet - they do nothing a closed, errored or canceled stream
+    /// shows. (A promise script returned keeps the controller itself.) Before
+    /// the first pull it is the start step's (`startKeeper`): no pull is made
+    /// until that has run.
     pull_reaction: ?*js.ReactionHold = null,
     /// [[queue]]: each chunk traced from this controller (`traceHeldNodes`),
     /// as Blink's controller traces its QueueWithSizes (lane leak2).
@@ -997,53 +997,11 @@ pub fn cancel(realm: Realm, stream_instance: *runtime.Instance, reason: Value) j
     // Step 7: Let sourceCancelPromise be ! stream.[[controller]].[[CancelSteps]](reason).
     const source_cancel_promise = try cancelSteps(realm, stream.controller.?, reason);
     defer js.dispose(source_cancel_promise);
-    // Step 8: react with a fulfillment step that returns undefined.
-    return transformToUndefined(realm, stream.allocator, source_cancel_promise);
+    // Step 8: "Return the result of reacting to sourceCancelPromise with a
+    // fulfillment step that returns undefined."
+    const result = engine.createPromiseOfUndefined(realm.ctx, source_cancel_promise.value) catch |err| return js.fromEngineError(err);
+    return realm.adoptOwned(result);
 }
-
-/// "Reacting to" `promise` with a fulfillment step that returns undefined:
-/// a new promise that fulfills with undefined or rejects with the reason.
-/// The reaction only settles it: it is handed out (Deferred.takePromise), and
-/// while it waits only its capability keeps it - one a destroyed document's
-/// never-settling cancel kept, with its realm, by a hold of its own (lane
-/// leak2).
-fn transformToUndefined(realm: Realm, allocator: std.mem.Allocator, promise: Value) js.Error!Value {
-    var deferred = try Deferred.init(realm);
-    const result = deferred.takePromise();
-    const ctx = allocator.create(DeferredHolder) catch |err| {
-        deferred.deinit();
-        js.dispose(result);
-        return err;
-    };
-    ctx.* = .{ .deferred = deferred, .allocator = allocator, .realm = realm };
-    realm.react(promise, DeferredHolder, ctx, DeferredHolder.fulfillUndefined, DeferredHolder.rejectWith, DeferredHolder.finish) catch {
-        deferred.resolveUndefined(realm);
-        ctx.finish();
-    };
-    return result;
-}
-
-/// A heap Deferred settled by one reaction.
-const DeferredHolder = struct {
-    deferred: Deferred,
-    allocator: std.mem.Allocator,
-    realm: Realm,
-
-    fn finish(self: *DeferredHolder) void {
-        self.deferred.deinit();
-        self.allocator.destroy(self);
-    }
-
-    fn fulfillUndefined(self: *DeferredHolder, _: Value) void {
-        self.deferred.resolveUndefined(self.realm);
-        self.finish();
-    }
-
-    fn rejectWith(self: *DeferredHolder, reason: Value) void {
-        self.deferred.reject(self.realm, reason);
-        self.finish();
-    }
-};
 
 /// ReadableStreamClose(stream)
 pub fn close(realm: Realm, stream_instance: *runtime.Instance) void {

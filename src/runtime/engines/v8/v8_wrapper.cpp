@@ -2286,7 +2286,10 @@ static constexpr int kReactionPromiseField = 2;
 /// The reaction's function itself, so that a realm's pool can re-arm it from
 /// its holder (v8_Promise_ReactAgain, batch B1b).
 static constexpr int kReactionFunctionField = 3;
-static constexpr int kReactionFieldCount = 4;
+/// The object the steps run on, when the host names one (`kept`): the promise
+/// keeps it, through the reaction, and nothing roots it.
+static constexpr int kReactionKeptField = 4;
+static constexpr int kReactionFieldCount = 5;
 
 extern "C++" {
 static Local<ObjectTemplate> reactionHolderTemplate(Isolate* isolate);
@@ -2308,6 +2311,10 @@ static void zigReactionTrampoline(const FunctionCallbackInfo<Value>& info) {
     auto callback = reinterpret_cast<ZigReactionCallback>(holder->GetAlignedPointerFromInternalField(isolate, kReactionCallbackField, kCraneEmbedderDataTag));
     Local<Value> promise = holder->GetInternalField(kReactionPromiseField).As<Value>();
     const bool rejected = promise->IsPromise() && promise.As<Promise>()->State() == Promise::kRejected;
+    // Alive until the steps are over: the holder lets go of it when it goes to
+    // its realm's pool, before they run (v8_Reaction_Pool).
+    Local<Value> kept = holder->GetInternalField(kReactionKeptField).As<Value>();
+    (void)kept;
     // Disarmed before calling out, so nothing can reach the record the
     // callback frees. A plain field write: no API call that could checkpoint.
     holder->SetAlignedPointerInInternalField(kReactionRecordField, nullptr, kCraneEmbedderDataTag);
@@ -2326,6 +2333,10 @@ static void zigReactionTrampoline(const FunctionCallbackInfo<Value>& info) {
 /// the caller owns - the handle to disarm it by. Strong as made: the caller
 /// weakens it (a strong one would keep the realm alive) or disposes it.
 ///
+/// `kept` (BORROWED), when given, is the object the steps run on: the holder
+/// keeps it, so it lives while the promise can settle and until the steps are
+/// over, and no longer.
+///
 /// The promise `then` derives is marked handled: nothing observes it, and a
 /// throw escaping `callback` must not surface as an unhandled rejection.
 /// v8::Promise::Then always makes it (it calls NewJSPromise; the
@@ -2334,6 +2345,7 @@ static void zigReactionTrampoline(const FunctionCallbackInfo<Value>& info) {
 bool v8_Promise_React(
     Global<Context>* context,
     Global<Value>* promise,
+    Global<Value>* kept,
     ZigReactionCallback callback,
     void* data,
     Global<Value>** holder_out
@@ -2347,9 +2359,14 @@ bool v8_Promise_React(
 
     Local<Value> value = promise->Get(isolate);
     if (!value->IsPromise()) return false;
+    // Read before anything is made: a borrowed wrapper may be held weakly.
+    Local<Value> object;
+    if (kept) object = kept->Get(isolate);
+    if (kept && object.IsEmpty()) return false;
 
     Local<Object> holder;
     if (!reactionHolderTemplate(isolate)->NewInstance(ctx).ToLocal(&holder)) return false;
+    if (kept) holder->SetInternalField(kReactionKeptField, object);
     holder->SetAlignedPointerInInternalField(kReactionRecordField, data, kCraneEmbedderDataTag);
     holder->SetAlignedPointerInInternalField(kReactionCallbackField, reinterpret_cast<void*>(callback), kCraneEmbedderDataTag);
     holder->SetInternalField(kReactionPromiseField, value);
@@ -2364,6 +2381,26 @@ bool v8_Promise_React(
     countReaction(isolate);
     *holder_out = trackHandle(new Global<Value>(isolate, holder));
     return true;
+}
+
+static void returnUndefined(const FunctionCallbackInfo<Value>&) {}
+
+/// PerformPromiseThen(promise, F, undefined, a new capability), F a native
+/// function that returns undefined: the capability's promise, a new Global the
+/// caller owns. Null when `promise` is no promise.
+Global<Value>* v8_Promise_ThenUndefined(Global<Context>* context, Global<Value>* promise) {
+    if (!context || !promise || promise->IsEmpty()) return nullptr;
+    Isolate* isolate = Isolate::GetCurrent();
+    HandleScope handle_scope(isolate);
+    Local<Context> ctx = context->Get(isolate);
+    Context::Scope context_scope(ctx);
+    Local<Value> value = promise->Get(isolate);
+    if (!value->IsPromise()) return nullptr;
+    Local<Function> step;
+    if (!Function::New(ctx, returnUndefined, Local<Value>(), 1, ConstructorBehavior::kThrow).ToLocal(&step)) return nullptr;
+    Local<Promise> derived;
+    if (!value.As<Promise>()->Then(ctx, step).ToLocal(&derived)) return nullptr;
+    return trackHandle(new Global<Value>(isolate, derived));
 }
 
 /// v8_Promise_React with a function a realm's pool kept (batch B1b, lane
@@ -2381,6 +2418,7 @@ bool v8_Promise_React(
 bool v8_Promise_ReactAgain(
     Global<Context>* context,
     Global<Value>* promise,
+    Global<Value>* kept,
     Global<Value>* holder,
     ZigReactionCallback callback,
     void* data
@@ -2392,6 +2430,9 @@ bool v8_Promise_ReactAgain(
     Context::Scope context_scope(ctx);
     Local<Value> value = promise->Get(isolate);
     if (!value->IsPromise()) return false;
+    Local<Value> object;
+    if (kept) object = kept->Get(isolate);
+    if (kept && object.IsEmpty()) return false;
     Local<Value> holder_value = holder->Get(isolate);
     if (!holder_value->IsObject()) return false;
     Local<Object> h = holder_value.As<Object>();
@@ -2403,6 +2444,7 @@ bool v8_Promise_ReactAgain(
     h->SetAlignedPointerInInternalField(kReactionRecordField, data, kCraneEmbedderDataTag);
     h->SetAlignedPointerInInternalField(kReactionCallbackField, reinterpret_cast<void*>(callback), kCraneEmbedderDataTag);
     h->SetInternalField(kReactionPromiseField, value);
+    if (kept) h->SetInternalField(kReactionKeptField, object);
     Local<Promise> derived;
     if (!value.As<Promise>()->Then(ctx, handler, handler).ToLocal(&derived)) {
         h->SetAlignedPointerInInternalField(kReactionRecordField, nullptr, kCraneEmbedderDataTag);
@@ -2452,6 +2494,8 @@ void v8_Reaction_Disarm(Global<Value>* holder) {
     Local<Object> holder_object = value.As<Object>();
     if (holder_object->InternalFieldCount() != kReactionFieldCount) return;
     holder_object->SetAlignedPointerInInternalField(kReactionRecordField, nullptr, kCraneEmbedderDataTag);
+    // Another realm's promise may keep the function, and this holder with it.
+    holder_object->SetInternalField(kReactionKeptField, Undefined(isolate));
 }
 
 /// A settled reaction's holder goes to its realm's pool (batch B1b): its
@@ -2475,6 +2519,7 @@ void v8_Reaction_Pool(Global<Value>* holder) {
         Local<Value> value = holder->Get(isolate);
         if (value->IsObject() && value.As<Object>()->InternalFieldCount() == kReactionFieldCount) {
             value.As<Object>()->SetInternalField(kReactionPromiseField, Undefined(isolate));
+            value.As<Object>()->SetInternalField(kReactionKeptField, Undefined(isolate));
         }
     }
     holder->SetWeak();
@@ -5642,7 +5687,7 @@ static void countHandlesApart(Isolate* isolate) {
 
 extern "C++" {
 /// `isolate`'s reaction holder template (IsolateData::reaction_holder):
-/// instances with three internal fields (kReactionFieldCount). An isolate
+/// instances with the holder's internal fields (kReactionFieldCount). An isolate
 /// this file did not make (a snapshot creator's) gets a template per call,
 /// which it keeps nowhere.
 static Local<ObjectTemplate> reactionHolderTemplate(Isolate* isolate) {

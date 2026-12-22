@@ -1390,6 +1390,17 @@ pub fn promiseResolve(realm: Context, value: JSValue) Error!engine.Completion {
 }
 
 pub const reactToPromise = @import("protocol_promises.zig").reactToPromise;
+pub const reactToPromiseFor = @import("protocol_promises.zig").reactToPromiseFor;
+
+/// engine.createPromiseOfUndefined: PerformPromiseThen(promise, F, undefined, a
+/// new capability), F a native function that returns undefined.
+pub fn createPromiseOfUndefined(realm: Context, promise: JSValue) Error!Owned {
+    const entered = try enter(realm);
+    defer entered.leave();
+    const target = handleOf(promise) orelse return error.TypeError;
+    const derived = ffi.v8_Promise_ThenUndefined(entered.context(), target) orelse return error.OperationFailed;
+    return support.owned(derived);
+}
 
 /// engine.queueRealmMicrotask: one native microtask of V8's on the realm's
 /// queue (protocol_agents.enqueueRealmMicrotask, GitHub #658). A realm with

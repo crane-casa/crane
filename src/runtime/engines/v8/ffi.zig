@@ -2602,14 +2602,21 @@ pub const ZigReactionCallback = *const fn (data: ?*anyopaque, value: ?*Value, re
 /// receives the reaction's holder - the [[data]] of its one function, both
 /// onFulfilled and onRejected (v8_wrapper.cpp, lane str652) - as a new
 /// STRONG Global the caller owns (weaken or dispose it: strong, it keeps the
-/// realm alive). The steps run in `context`'s realm.
+/// realm alive). The steps run in `context`'s realm. `kept` (BORROWED), an
+/// object the steps run on: the holder keeps it until the steps have run.
 pub extern fn v8_Promise_React(
     context: *Context,
     promise: *Value,
+    kept: ?*Value,
     callback: ZigReactionCallback,
     data: ?*anyopaque,
     holder_out: *?*Value,
 ) bool;
+
+/// PerformPromiseThen(`promise`, F, undefined, a new capability), F a native
+/// function that returns undefined: the capability's promise, a new Global the
+/// caller owns. Null when `promise` is no promise.
+pub extern fn v8_Promise_ThenUndefined(context: *Context, promise: *Value) ?*Value;
 
 /// Disarm a reaction (`v8_Promise_React`'s holder): a job that still runs its
 /// function - another realm's promise settling after the reaction's realm
@@ -2626,6 +2633,7 @@ pub extern fn v8_Reaction_Disarm(holder: *Value) void;
 pub extern fn v8_Promise_ReactAgain(
     context: *Context,
     promise: *Value,
+    kept: ?*Value,
     holder: *Value,
     callback: ZigReactionCallback,
     data: ?*anyopaque,

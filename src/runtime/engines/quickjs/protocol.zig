@@ -755,6 +755,16 @@ pub fn reactToPromise(_: Context, _: JSValue, _: *const engine.PromiseReactionSt
     return error.NotSupported;
 }
 
+/// As `reactToPromise`: no step ever runs.
+pub fn reactToPromiseFor(_: Context, _: JSValue, _: *const engine.PromiseReactionSteps, _: ?*anyopaque, _: *engine.Instance) Error!void {
+    return error.NotSupported;
+}
+
+/// Fails, as every operation that makes a promise here.
+pub fn createPromiseOfUndefined(_: Context, _: JSValue) Error!Owned {
+    return error.NotSupported;
+}
+
 pub fn queueRealmMicrotask(_: Context, _: *const engine.PromiseReactionSteps, _: ?*anyopaque) Error!void {
     return error.NotSupported;
 }

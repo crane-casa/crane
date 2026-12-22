@@ -4295,6 +4295,31 @@ pub inline fn reactToPromise(realm: Context, promise: JSValue, steps: *const Pro
     return impl.reactToPromise(realm, promise, steps, data);
 }
 
+/// WebIDL "react to" `promise` with one step, upon fulfillment, that returns
+/// undefined: the promise that gives - fulfilled with undefined once `promise`
+/// is, rejected with its reason once it rejects. OWNED. Nothing but `promise`
+/// keeps what settles it.
+pub inline fn createPromiseOfUndefined(realm: Context, promise: JSValue) Error!Owned {
+    return impl.createPromiseOfUndefined(realm, promise);
+}
+
+/// `reactToPromise` with steps that run on `object`. The reaction keeps it, by
+/// a link the collector follows from the promise, and is no root: `object`
+/// lives for as long as the promise can still settle and until the step is
+/// over, and a promise nobody can reach takes it along - one that only `object`
+/// itself leads to among them, as the promise a source's pull() returned from
+/// its own members. Once `object`'s own realm has ended, which frees it whoever
+/// keeps it, `steps.dropped` runs in the place of a step. `data` may be
+/// `object` itself; then there is nothing for `dropped` to free, and none need
+/// be given.
+///
+/// Blink's reactions trace what they run on the same way (a ThenCallable's
+/// Trace, core/streams/readable_stream_default_controller.cc); Gecko's hold it
+/// for the cycle collector (NS_IMPL_CYCLE_COLLECTION of a native handler).
+pub inline fn reactToPromiseFor(realm: Context, promise: JSValue, steps: *const PromiseReactionSteps, data: ?*anyopaque, object: *Instance) Error!void {
+    return impl.reactToPromiseFor(realm, promise, steps, data, object);
+}
+
 /// HTML "queue a microtask" (8.1.7.2) whose steps belong to `realm`: on
 /// success, exactly ONE of `steps.fulfilled` and `steps.dropped` runs, once,
 /// and owns `data` (`steps.rejected` is never called; the value given to

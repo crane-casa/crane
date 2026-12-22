@@ -257,8 +257,8 @@ pub const Realm = struct {
     /// promise unsettled. Whatever `ctx` owns or holds - its memory, a `Hold`
     /// on the streams object it points at - is let go at the end of each
     /// handler and by `on_dropped`. On an error none of them runs: `ctx`
-    /// stays the caller's. A `ctx` that is a streams object itself goes
-    /// through `reactHolding`, which holds it.
+    /// stays the caller's. Steps on a streams object itself go through
+    /// `reactKeeping`, which keeps it.
     pub fn react(
         self: Realm,
         promise: Value,
@@ -299,48 +299,36 @@ pub const Realm = struct {
     }
 
     /// `react` with steps on `object` - a controller, a stream - that the
-    /// reaction HOLDS until it ends: the steps run with it alive however
-    /// little else reaches it, and a reaction that never runs (its promise
-    /// collected unsettled, its realm ended) gives it back. A step is skipped
+    /// reaction keeps until it ends: the steps run with it alive however little
+    /// else reaches it. The promise is usually script's (a source's start() or
+    /// pull(), a sink's write()): until script settles it nothing else may
+    /// reach the stream, and the step must still find it. The promise keeps it,
+    /// and nothing roots it (engine.reactToPromiseFor): a stream script dropped
+    /// goes with a promise that nobody can settle any more. A step is skipped
     /// for an object its own realm's end freed meanwhile.
-    ///
-    /// The promise is usually script's (a source's start() or pull(), a
-    /// sink's write()): until script settles it nothing else may reach the
-    /// stream, and the step must still find it.
-    ///
-    /// `keeper`, when given, is where `object` keeps the hold while it lasts,
-    /// so that it can give it back early (`ReactionHold.giveEarly`) once the
-    /// steps can do nothing observable - a readable controller's pull and
-    /// start once its algorithms are cleared: a TransformStream's readable
-    /// side pulls on a promise that stays pending after the stream closes.
-    pub fn reactHolding(
+    pub fn reactKeeping(
         self: Realm,
         promise: Value,
         object: *runtime.Instance,
-        keeper: ?*?*ReactionHold,
         comptime on_fulfilled: fn (*runtime.Instance, Value) void,
         comptime on_rejected: fn (*runtime.Instance, Value) void,
     ) Error!void {
         const Steps = struct {
-            fn fulfilled(held: *HeldSteps, value: Value) void {
-                defer held.finish();
-                if (held.reaction_hold.begin()) |instance| on_fulfilled(instance, value);
+            fn fulfilled(data: ?*anyopaque, value: runtime.JSValue) void {
+                on_fulfilled(@ptrCast(@alignCast(data.?)), .{ .value = value, .realm = engine.currentRealm() orelse return });
             }
 
-            fn rejected(held: *HeldSteps, reason: Value) void {
-                defer held.finish();
-                if (held.reaction_hold.begin()) |instance| on_rejected(instance, reason);
+            fn rejected(data: ?*anyopaque, reason: runtime.JSValue) void {
+                on_rejected(@ptrCast(@alignCast(data.?)), .{ .value = reason, .realm = engine.currentRealm() orelse return });
             }
+
+            const steps: engine.PromiseReactionSteps = .{ .fulfilled = fulfilled, .rejected = rejected };
         };
-        const held = try HeldSteps.take(self.ctx.allocator, object, keeper);
-        self.react(promise, HeldSteps, held, Steps.fulfilled, Steps.rejected, HeldSteps.finish) catch |err| {
-            held.finish();
-            return err;
-        };
+        engine.reactToPromiseFor(self.ctx, promise.value, &Steps.steps, object, object) catch |err| return fromEngineError(err);
     }
 
     /// "Let startPromise be a promise resolved with startResult", and "upon
-    /// fulfillment of", "upon rejection of" it: `reactHolding`'s steps on
+    /// fulfillment of", "upon rejection of" it: `reactToPromised`'s steps on
     /// `object`.
     ///
     /// An object is adopted by that new promise: two turns more than its own
@@ -381,7 +369,7 @@ pub const Realm = struct {
     }
 
     /// "Upon fulfillment of", "upon rejection of" the promise an algorithm
-    /// returned (BORROWED): `reactHolding`'s steps on `object`, one turn after
+    /// returned (BORROWED): `reactKeeping`'s steps on `object`, one turn after
     /// it settles.
     ///
     /// Of a promise resolved with undefined all that anyone can tell is the
@@ -391,11 +379,13 @@ pub const Realm = struct {
     /// with no promise, no function and no derived promise made (lane str652:
     /// they were about a third of what a stream costs).
     ///
-    /// `object` is held until the microtask has run, as a reaction holds it:
-    /// a stream script dropped at once must still get its pull(), whenever the
-    /// collector runs. `keeper` gives the hold back early. While steps wait on
-    /// an internal promise nothing holds it (runtime.InternalPromise): there is
-    /// no hold to give back.
+    /// `object` is held until the microtask has run: a stream script dropped at
+    /// once must still get its pull(), whenever the collector runs. `keeper`,
+    /// when given, is where `object` keeps the hold meanwhile, so that it can
+    /// give it back early (`ReactionHold.giveEarly`) once the steps can do
+    /// nothing observable: a readable controller's pull and start once its
+    /// algorithms are cleared. While steps wait on an internal promise nothing
+    /// holds it (runtime.InternalPromise).
     pub fn reactToPromised(
         self: Realm,
         promised: Promised,
@@ -405,7 +395,7 @@ pub const Realm = struct {
         comptime on_rejected: fn (*runtime.Instance, Value) void,
     ) Error!void {
         switch (promised) {
-            .promise => |promise| return self.reactHolding(promise, object, keeper, on_fulfilled, on_rejected),
+            .promise => |promise| return self.reactKeeping(promise, object, on_fulfilled, on_rejected),
             .internal => |promise| return promise.react(&(try WaitingSteps(on_fulfilled, on_rejected).make(self, object)).reaction),
             .resolved => {},
         }
@@ -517,8 +507,8 @@ fn WaitingSteps(comptime on_fulfilled: fn (*runtime.Instance, Value) void, compt
     };
 }
 
-/// The data of steps queued on an object they hold (`Realm.reactHolding`,
-/// `Realm.reactToPromised`): freed by `finish`, at their one end.
+/// The data of a microtask's steps on an object they hold
+/// (`Realm.reactToPromised`): freed by `finish`, at their one end.
 const HeldSteps = struct {
     reaction_hold: ReactionHold,
     allocator: std.mem.Allocator,
@@ -542,10 +532,11 @@ const HeldSteps = struct {
     }
 };
 
-/// A reaction's hold (`Realm.reactHolding`) that its object may give back
-/// before the reaction ends. Given exactly once: by the reaction's end, or
-/// earlier by its object - after which the object may be collected, and the
-/// reaction's steps, which check the hold's liveness, skip it.
+/// A queued microtask's hold on the object of its steps
+/// (`Realm.reactToPromised`), which the object may give back before they run.
+/// Given exactly once: by the steps' end, or earlier by the object - after
+/// which it may be collected, and the steps, which check the hold's liveness,
+/// skip it.
 pub const ReactionHold = struct {
     hold: Hold,
     given: bool = false,
@@ -1608,9 +1599,7 @@ pub const Deferred = struct {
     /// member, traced from it (engine.keepPromiseCapabilityTraced), and no
     /// longer as a root: `owner`'s InternalState traces it in its
     /// `traceHeldNodes` (`traceCapability`) for as long as it keeps this
-    /// Deferred, settles it there, or makes it strong
-    /// (`holdCapabilityStrongly`) before it lets it go unsettled - an abort
-    /// request handed to its reaction. Blink: ScriptPromiseResolverBase::Trace
+    /// Deferred, and settles it there. Blink: ScriptPromiseResolverBase::Trace
     /// visits resolver_, and the resolver is a Member of the writer, the
     /// stream (lane leak2, ruling leak2-2). Out of memory, or an engine without it,
     /// the capability stays strong - a root while its realm is attached, as
@@ -1627,19 +1616,6 @@ pub const Deferred = struct {
     pub fn traceCapability(self: *const Deferred, tracer: *engine.Tracer) void {
         if (self.settled.released) return;
         engine.tracePromiseCapability(tracer, &self.capability);
-    }
-
-    /// The Deferred leaves its owner's traced set before it settles: its
-    /// capability holds its promise strongly again
-    /// (engine.keepPromiseCapabilityStrong), before anything that could
-    /// collect runs - a traced hold no trace reached is emptied by the next
-    /// full collection, even while script holds the promise, and its settle
-    /// would then do nothing. Out of memory, it stays traced: if a
-    /// collection then comes before its settle, the promise never settles -
-    /// an OUT-OF-MEMORY-ONLY outcome (ruling traceerr1-2's policy).
-    pub fn holdCapabilityStrongly(self: *Deferred) void {
-        if (self.settled.settled) return;
-        engine.keepPromiseCapabilityStrong(&self.capability) catch {};
     }
 
     /// The promise, OWNED (dispose it): a second hold for an untraced

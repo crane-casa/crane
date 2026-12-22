@@ -33,6 +33,9 @@ test "a stream that waits for a promise nobody can settle goes with it" {
         .{ "a sink's close()", "const own = {}; own.stream = new WritableStream({ close() { return never(own); } }); own.stream.getWriter().close();", 3 },
         .{ "a TransformStream's start()", "const own = {}; own.stream = new TransformStream({ start() { return never(own); } });", 6 },
         .{ "transform()", "const own = {}; own.stream = new TransformStream({ transform() { return never(own); } }); own.stream.writable.getWriter().write(1); own.stream.readable.getReader().read();", 8 },
+        .{ "cancel()", "const own = {}; own.stream = new ReadableStream({ cancel() { return never(own); } }); own.stream.cancel().then(() => own);", 2 },
+        .{ "abort()", "const own = {}; own.stream = new WritableStream({ abort() { return never(own); } }); own.stream.abort().then(() => own);", 2 },
+        .{ "abort() behind a write", "const own = {}; own.stream = new WritableStream({ write() { return never(own); } }); const w = own.stream.getWriter(); w.write(1); w.abort().then(() => own);", 3 },
         .{ "flush()", "const own = {}; own.stream = new TransformStream({ flush() { return never(own); } }); own.stream.writable.getWriter().close(); own.stream.readable.getReader().read();", 8 },
     }) |case| {
         const source = try std.fmt.allocPrint(testing.allocator, "for (let i = 0; i < 500; i++) {{ {s} }} 'ok'", .{case[1]});
@@ -57,6 +60,9 @@ test "a promise a stream waits for keeps the stream, and its settling takes the 
         \\{ const w = new WritableStream({ write(x) { log.push('write ' + x); return x === 1 ? later('write') : undefined; } }).getWriter(); w.write(1); w.write(2); }
         \\{ const t = new TransformStream({ transform(x) { log.push('transform ' + x); return x === 1 ? later('transform') : undefined; } }, { highWaterMark: 3 }, { highWaterMark: 3 }); const w = t.writable.getWriter(); w.write(1); w.write(2); }
         \\new WritableStream({ start() { return later('failed'); }, abort() { log.push('aborted'); } });
+        \\new ReadableStream({ cancel() { return later('cancel'); } }).cancel().then((v) => log.push('cancelled ' + v));
+        \\new ReadableStream({ cancel() { return later('uncancel'); } }).cancel().catch((e) => log.push('not cancelled ' + e));
+        \\{ const w = new WritableStream({ abort() { return later('abort'); } }).getWriter(); w.closed.catch((e) => log.push('closed ' + e)); w.abort('reason').then((v) => log.push('aborted ' + v)); }
         \\'ok'
     , "ok");
     for (0..6) |_| try protocol.performMicrotaskCheckpoint(page.agent);
@@ -68,6 +74,9 @@ test "a promise a stream waits for keeps the stream, and its settling takes the 
         .{ "settle.failed.reject(new Error('no'))", "" },
         // Pulled again only if asked to meanwhile: the read still waits, but nothing asked.
         .{ "settle.pull.resolve()", "" },
+        .{ "settle.cancel.resolve(1)", "cancelled undefined" },
+        .{ "settle.uncancel.reject('no')", "not cancelled no" },
+        .{ "settle.abort.resolve(1)", "aborted undefined,closed reason" },
     }) |step| {
         const source = try std.fmt.allocPrint(testing.allocator, "collectNow(); {s}; collectNow(); 'ok'", .{step[0]});
         defer testing.allocator.free(source);

@@ -39,6 +39,10 @@ pub const StreamState = enum { writable, closed, erroring, errored };
 /// (writable_stream.cc). Each was a strong hold: an abort waiting for a
 /// write that never settles kept a reason that reaches its stream, and the
 /// stream - its document destroyed - kept its realm (lane leak2).
+///
+/// Once the stream is errored nothing asks for the pending request any more
+/// (WritableStreamFinishErroring step 10 sets it to undefined); its promise
+/// stays in the slot, traced, until the abort algorithm's promise settles it.
 pub const PendingAbortRequest = struct {
     promise: Deferred,
     /// [[reason]] is not undefined: kept in the stream's slot.
@@ -94,9 +98,7 @@ pub const Stream = struct {
     /// [[pendingAbortRequest]]'s - traced from the stream, never roots
     /// (Blink: WritableStream::Trace visits each, PendingAbortRequest::Trace
     /// its resolver_; lane leak2). A request settles in its slot and leaves
-    /// it after, so no settle finds its promise collected; one that leaves
-    /// unsettled (an abort request handed to its reaction) is made strong
-    /// first.
+    /// it after, so no settle finds its promise collected.
     pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
         const self = streamOf(instance) orelse return;
         for (self.write_requests.items()) |*request| request.traceCapability(tracer);
@@ -743,84 +745,52 @@ fn finishErroring(realm: Realm, stream_instance: *runtime.Instance) void {
         rejectCloseAndClosedPromiseIfNeeded(realm, stream);
         return;
     };
-    // Steps 9-10: take the abort request - its promise held strongly first:
-    // out of the stream nothing traces it, and it waits for the abort
-    // algorithm's promise (lane leak2).
-    var abort_promise = abort_request.promise;
-    abort_promise.holdCapabilityStrongly();
-    stream.pending_abort_request = null;
+    // Steps 9-10: take the abort request (`PendingAbortRequest`: its promise
+    // stays where the stream's trace reads it).
     // Step 11: an abort of a stream that was already erroring rejects with
     // the stored error.
-    if (abort_request.was_already_erroring) {
-        abort_request.promise.reject(realm, stored_error);
-        abort_request.promise.deinit();
-        forgetPendingAbortReason(stream, abort_request);
-        rejectCloseAndClosedPromiseIfNeeded(realm, stream);
-        return;
-    }
+    if (abort_request.was_already_erroring) return finishAbort(realm, stream, stored_error);
     // Step 12: Let promise be ! stream.[[controller]].[[AbortSteps]](reason).
     const reason = pendingAbortReason(stream, abort_request);
     defer js.dispose(reason);
     forgetPendingAbortReason(stream, abort_request);
-    const promise = abortSteps(realm, stream.controller.?, reason) catch {
-        abort_request.promise.deinit();
-        return;
-    };
+    stream.pending_abort_request.?.has_reason = false;
+    const promise = abortSteps(realm, stream.controller.?, reason) catch return dropAbortRequest(stream);
     defer js.dispose(promise);
     // Steps 13-14: settle the abort request's promise with the abort
     // algorithm's outcome, then reject the close and closed promises.
-    const reaction = stream.allocator.create(AbortReaction) catch {
-        abort_request.promise.deinit();
-        return;
-    };
-    // A stream that could not be held is not reacted for (lane traceerr1),
-    // as with no memory for the reaction.
-    const hold = js.Hold.take(stream_instance) catch {
-        stream.allocator.destroy(reaction);
-        abort_request.promise.deinit();
-        return;
-    };
-    reaction.* = .{ .hold = hold, .request = abort_request.promise, .allocator = stream.allocator };
-    realm.react(promise, AbortReaction, reaction, AbortReaction.onFulfilled, AbortReaction.onRejected, AbortReaction.dropped) catch reaction.dropped();
+    realm.reactKeeping(promise, stream_instance, onAbortFulfilled, onAbortRejected) catch dropAbortRequest(stream);
 }
 
-const AbortReaction = struct {
-    /// The stream, until the abort algorithm's promise settles.
-    hold: js.Hold,
-    request: Deferred,
-    /// The stream's: a dropped end must not read the stream for it.
-    allocator: std.mem.Allocator,
+fn onAbortFulfilled(stream_instance: *runtime.Instance, _: Value) void {
+    const stream = streamOf(stream_instance) orelse return;
+    finishAbort(Realm.of(stream_instance) catch return, stream, null);
+}
 
-    fn finish(self: *AbortReaction, outcome: ?Value) void {
-        if (!self.hold.alive()) return self.dropped();
-        const stream_instance = self.hold.instance;
-        const realm = Realm.of(stream_instance) catch return self.dropped();
-        // 13.1 resolve / 14.1 reject the abort request's promise.
-        if (outcome) |reason| self.request.reject(realm, reason) else self.request.resolveUndefined(realm);
-        // 13.2 / 14.2
-        rejectCloseAndClosedPromiseIfNeeded(realm, streamSlots(stream_instance));
-        self.dropped();
-    }
+fn onAbortRejected(stream_instance: *runtime.Instance, reason: Value) void {
+    const stream = streamOf(stream_instance) orelse return;
+    finishAbort(Realm.of(stream_instance) catch return, stream, reason);
+}
 
-    fn onFulfilled(self: *AbortReaction, _: Value) void {
-        self.finish(null);
-    }
+/// WritableStreamFinishErroring steps 11, 13 and 14: settle the abort
+/// request's promise, rejected with `reason` or resolved with undefined, and
+/// then reject the close and closed promises if needed.
+fn finishAbort(realm: Realm, stream: *Stream, reason: ?Value) void {
+    // Settled in its slot, which the stream's trace reads, then cleared.
+    const request = stream.pending_abort_request orelse return;
+    if (reason) |r| request.promise.reject(realm, r) else request.promise.resolveUndefined(realm);
+    dropAbortRequest(stream);
+    rejectCloseAndClosedPromiseIfNeeded(realm, stream);
+}
 
-    fn onRejected(self: *AbortReaction, reason: Value) void {
-        self.finish(reason);
-    }
-
-    /// Ended without a step (its realm ended first, or the promise was
-    /// collected unsettled), or after one: what it holds goes. It may run
-    /// in the same collection's second pass as the stream's teardown, so it
-    /// reads nothing of the stream.
-    fn dropped(self: *AbortReaction) void {
-        const hold = self.hold;
-        self.request.deinit();
-        self.allocator.destroy(self);
-        hold.give();
-    }
-};
+/// The abort request leaves the stream, with its promise settled or never to
+/// be (out of memory).
+fn dropAbortRequest(stream: *Stream) void {
+    const request = stream.pending_abort_request orelse return;
+    stream.pending_abort_request = null;
+    request.promise.deinit();
+    forgetPendingAbortReason(stream, request);
+}
 
 /// WritableStreamFinishInFlightClose(stream)
 fn finishInFlightClose(realm: Realm, stream_instance: *runtime.Instance) void {
@@ -838,9 +808,7 @@ fn finishInFlightClose(realm: Realm, stream_instance: *runtime.Instance) void {
         clearStoredError(stream);
         if (stream.pending_abort_request) |abort_request| {
             abort_request.promise.resolveUndefined(realm);
-            stream.pending_abort_request = null;
-            abort_request.promise.deinit();
-            forgetPendingAbortReason(stream, abort_request);
+            dropAbortRequest(stream);
         }
     }
     // Step 7: Set stream.[[state]] to "closed".
@@ -864,9 +832,7 @@ fn finishInFlightCloseWithError(realm: Realm, stream_instance: *runtime.Instance
     // Step 5: reject a pending abort with the same error.
     if (stream.pending_abort_request) |abort_request| {
         abort_request.promise.reject(realm, err);
-        stream.pending_abort_request = null;
-        abort_request.promise.deinit();
-        forgetPendingAbortReason(stream, abort_request);
+        dropAbortRequest(stream);
     }
     // Step 6: Perform ! WritableStreamDealWithRejection(stream, error).
     dealWithRejection(realm, stream_instance, err);

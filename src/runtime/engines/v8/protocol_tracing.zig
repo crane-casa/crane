@@ -92,6 +92,28 @@ fn drawInField(owner: *Instance, field: u8, child: *Instance) engine.Error!bool 
     return ffi.v8_Object_SetTracedField(isolate, wrapper, field, @ptrCast(made));
 }
 
+/// `instance`'s wrapper, for a link the caller draws at once: BORROWED from its
+/// realm's cache as `makeWrapper`'s, or a handle of the caller's own (`owned`)
+/// where only the way that asks more finds it.
+pub const LinkedWrapper = struct {
+    wrapper: *ffi.Value,
+    owned: bool,
+
+    pub fn deinit(self: LinkedWrapper) void {
+        if (self.owned) ffi.v8_Global_Dispose(self.wrapper);
+    }
+};
+
+pub fn wrapperForLink(isolate: *ffi.Isolate, instance: *Instance) engine.Error!LinkedWrapper {
+    if (soleCacheOf(isolate, instance)) |cache| {
+        if (cache.get(instance) orelse try makeWrapper(isolate, instance, null)) |wrapper| return .{ .wrapper = @ptrCast(wrapper), .owned = false };
+    }
+    const wrapper: LinkedWrapper = .{ .wrapper = try support.relevantWrapper(isolate, instance), .owned = true };
+    if (ffi.v8_Value_IsObject(wrapper.wrapper)) return wrapper;
+    wrapper.deinit();
+    return error.OperationFailed;
+}
+
 /// `instance`'s wrapper, in its own realm, for one that has none there
 /// (`soleCacheOf`): BORROWED from the realm's cache, which holds it weakly, so
 /// good until the engine next allocates. Making it may collect `other`, a
