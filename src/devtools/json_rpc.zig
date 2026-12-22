@@ -103,7 +103,8 @@ fn writeSessionTail(w: *std.Io.Writer, session_id: []const u8) std.Io.Writer.Err
 /// `Compiled.number`). Debug builds also write the answer with
 /// std.json.Stringify and check the two are the same bytes, each
 /// non-finite number's Stringify spelling read as that null
-/// (`Compiled.crossCheck`), so every command a test sends checks it.
+/// (`Compiled.crossCheck`), so every command a test sends checks it, but for
+/// an answer Stringify cannot write (`Compiled.stringifies`).
 pub fn encodeResult(allocator: Allocator, id: i64, result: anytype, session_id: []const u8) Allocator.Error![]u8 {
     var c: Compiled = .{ .allocator = allocator };
     defer c.deinit();
@@ -112,7 +113,7 @@ pub fn encodeResult(allocator: Allocator, id: i64, result: anytype, session_id: 
     try c.bytes(",\"result\":");
     try c.write(result);
     try c.sessionTail(session_id);
-    if (builtin.mode == .debug) try c.crossCheck(try encodeResultStringify(allocator, id, result, session_id));
+    if (builtin.mode == .debug) if (c.stringifies()) try c.crossCheck(try encodeResultStringify(allocator, id, result, session_id));
     return c.out.toOwnedSlice(allocator);
 }
 
@@ -178,6 +179,34 @@ pub const Compiled = struct {
             try self.escaped(session_id);
         }
         try self.byte('}');
+    }
+
+    /// Debug: whether std.json.Stringify can write what this wrote. In a
+    /// build with safety checks it keeps a bit for each value it is in, for
+    /// 256 of them, and traps at the next one: the description of a page of
+    /// 130 elements in one another has more (GitHub #796).
+    fn stringifies(self: *const Compiled) bool {
+        var open: usize = 0;
+        var in_string = false;
+        var escape = false;
+        for (self.out.items) |c| {
+            if (in_string) {
+                if (escape) escape = false else switch (c) {
+                    '\\' => escape = true,
+                    '"' => in_string = false,
+                    else => {},
+                }
+            } else switch (c) {
+                '"' => in_string = true,
+                '{', '[' => {
+                    open += 1;
+                    if (open > 256) return false;
+                },
+                '}', ']' => open -= 1,
+                else => {},
+            }
+        }
+        return true;
     }
 
     /// Debug: what this wrote must be `reference` (OWNED: freed here), the
@@ -490,7 +519,7 @@ pub fn encodeEvent(allocator: Allocator, comptime E: type, params: E.Params, ses
     try c.bytes("{\"method\":\"" ++ E.method ++ "\",\"params\":");
     try c.write(params);
     try c.sessionTail(session_id);
-    if (builtin.mode == .debug) try c.crossCheck(try encodeEventStringify(allocator, E, params, session_id));
+    if (builtin.mode == .debug) if (c.stringifies()) try c.crossCheck(try encodeEventStringify(allocator, E, params, session_id));
     return c.out.toOwnedSlice(allocator);
 }
 
@@ -513,7 +542,7 @@ pub fn encodeParams(allocator: Allocator, comptime E: type, params: E.Params) Al
     var c: Compiled = .{ .allocator = allocator };
     defer c.deinit();
     try c.write(params);
-    if (builtin.mode == .debug) try c.crossCheck(json.Stringify.valueAlloc(allocator, params, stringify_options) catch return error.OutOfMemory);
+    if (builtin.mode == .debug) if (c.stringifies()) try c.crossCheck(json.Stringify.valueAlloc(allocator, params, stringify_options) catch return error.OutOfMemory);
     return c.out.toOwnedSlice(allocator);
 }
 
@@ -830,4 +859,22 @@ test "encodeResult, encodeEvent and encodeParams write a non-finite number as nu
     const params = try encodeParams(allocator, Ev, .{ .currentTime = std.math.inf(f64), .name = "x" });
     defer allocator.free(params);
     try std.testing.expectEqualStrings("{\"currentTime\":null,\"name\":\"x\"}", params);
+}
+
+test "an answer nested deeper than std.json.Stringify keeps count of is written" {
+    const allocator = std.testing.allocator;
+    const Node = struct { name: []const u8, children: ?[]const @This() = null };
+    // Brackets in a string nest nothing.
+    var nodes: [400]Node = @splat(.{ .name = "[{\"[" });
+    for (nodes[0 .. nodes.len - 1], nodes[1..]) |*node, *child| node.children = child[0..1];
+    const answer = try encodeResult(allocator, 1, .{ .root = nodes[0] }, "");
+    defer allocator.free(answer);
+    try std.testing.expect(std.mem.startsWith(u8, answer, "{\"id\":1,\"result\":{\"root\":{\"name\":\"[{\\\"[\",\"children\":[{\"name\""));
+    try std.testing.expectEqual(nodes.len, std.mem.count(u8, answer, "\"name\":"));
+    const read = try std.json.parseFromSlice(std.json.Value, allocator, answer, .{});
+    defer read.deinit();
+    var at = read.value.object.get("result").?.object.get("root").?.object;
+    var levels: usize = 1;
+    while (at.get("children")) |children| : (levels += 1) at = children.array.items[0].object;
+    try std.testing.expectEqual(nodes.len, levels);
 }
