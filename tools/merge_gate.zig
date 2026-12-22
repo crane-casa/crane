@@ -4005,6 +4005,12 @@ pub fn countTestBlocks(text: []const u8) u64 {
     return n;
 }
 
+/// Whether two versions of a Zig source are the same but for their top-level `test` blocks (GitHub #846).
+pub fn sameButTests(arena: Allocator, a: []const u8, b: []const u8) !bool {
+    _ = arena;
+    return mem.eql(u8, a, b);
+}
+
 /// Main's `floor-retired` ruling for `suite`, with its held-files line, or null.
 fn floorRetiredRuling(arena: Allocator, rulings: []Ruling, held: *const HeldLog, suite: []const u8) !?struct { ruling: *Ruling, key: FloorRetired } {
     for (rulings) |*r| {
@@ -16411,6 +16417,76 @@ test "mg825: a tree that differs from the train in product code, in the comparis
         try testing.expect(reportHas(&r, "OK release smoke on macos", "1 gate data file(s)"));
         try testing.expect(reportHas(&r, "MISSING A/B", "tests/wpt_0_1_worklist.txt (a gate data file the WPT runners read"));
         try testing.expect(reportHas(&r, "MISSING zig build test on linux", "tests/wpt_0_1_worklist.txt, a gate data file a test suite opens"));
+    }
+}
+
+test "mg846: two versions of a source are the same but for their tests when every token outside its top-level test blocks is" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    const code = "const std = @import(\"std\");\n\n/// Twice `x`.\npub fn twice(x: u32) u32 {\n    return x + x;\n}\n\nconst helper: u32 = 3;\n\n";
+    const old = code ++ "test \"twice\" {\n    try std.testing.expect(twice(helper) == 5);\n}\n";
+    const same = [_][]const u8{
+        old,
+        // Its lines, a name, a test more, a test less; and a comment, which is no token.
+        code ++ "test \"twice\" {\n    // it was wrong\n    try std.testing.expect(twice(helper) == 6);\n    try std.testing.expect(twice(0) == 0);\n}\n",
+        code ++ "test \"twice of three\" {\n    try std.testing.expect(twice(helper) == 6);\n}\n\ntest twice {}\n",
+        code,
+        "test {\n    _ = twice;\n}\n// what the tests share\n" ++ code,
+    };
+    for (same) |text| try testing.expect(try sameButTests(ar, old, text) and try sameButTests(ar, text, old));
+    const other = [_][]const u8{
+        // The function, a helper that only a test reads, a documentation comment, a test inside a type.
+        "const std = @import(\"std\");\n\n/// Twice `x`.\npub fn twice(x: u32) u32 {\n    return x * 2;\n}\n\nconst helper: u32 = 3;\n",
+        "const std = @import(\"std\");\n\n/// Twice `x`.\npub fn twice(x: u32) u32 {\n    return x + x;\n}\n\nconst helper: u32 = 4;\n",
+        "const std = @import(\"std\");\n\n/// Two of `x`.\npub fn twice(x: u32) u32 {\n    return x + x;\n}\n\nconst helper: u32 = 3;\n",
+        code ++ "const T = struct {\n    test \"in a type\" {}\n};\n",
+        // No Zig, and nothing.
+        code ++ "test \"twice\" {\n",
+        "",
+    };
+    for (other) |text| try testing.expect(!try sameButTests(ar, old, text) and !try sameButTests(ar, text, old));
+}
+
+test "mg846: a train rebuilt over a correction inside a source file's test block keeps every run it had, and the file has its own at the new tree" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    const file = "src/css/c.zig";
+    const code = "pub fn answer() u32 {\n    return 42;\n}\n\n";
+    const own = [_]EvidenceFile{
+        .{ .path = "train-earlier/verify-mac.log", .text = verifyOnly(sha_t, "macos", file) },
+        .{ .path = "train-earlier/verify-linux.log", .text = verifyOnly(sha_t, "linux", file) },
+    };
+    const wrong = code ++ "test \"answer\" {\n    try @import(\"std\").testing.expect(answer() == 41);\n}\n";
+    const right = code ++ "test \"answer\" {\n    try @import(\"std\").testing.expect(answer() == 42);\n}\n";
+    {
+        var g: FakeGit = .{};
+        try earlierRepo(ar, &g, "docs/lessons/l.md\x00" ++ file ++ "\x00", "");
+        try g.put(ar, "show " ++ sha_e ++ ":" ++ file, wrong);
+        try g.put(ar, "show " ++ sha_t ++ ":" ++ file, right);
+        for ([_]Options{ train_opts, train2_lane2_opts }) |opts| {
+            const r = try check(ar, g.git(), opts, try readEvidence(ar, try earlierEvidence(ar, &own)), held_text, train_policy);
+            if (r.problems != 0) {
+                reportPrint(&r);
+                return error.TestUnexpectedResult;
+            }
+            try testing.expect(reportHas(&r, "OK A/B: train-earlier/ab/ab.log, tip the train 3333333333", "run at 7e7e7e7e7e, an earlier tree of the train"));
+            try testing.expect(reportHas(&r, "OK zig build test on linux: train-earlier/gate-linux.log", "src/css/c.zig, verified at the train's tree on linux (train-earlier/verify-linux.log)"));
+        }
+        // With no run of its own, no whole test run stands; what holds no test does.
+        const without = try check(ar, g.git(), train2_lane2_opts, try readEvidence(ar, try earlierEvidence(ar, &.{})), held_text, train_policy);
+        try testing.expect(reportHas(&without, "MISSING zig build test on linux", "src/css/c.zig changed since: a changed test file needs its own run"));
+        try testing.expect(reportHas(&without, "OK release smoke on macos", "an earlier tree of the train"));
+    }
+    // A token of the code: the runs read another product. So does a file that one of the trees does not have.
+    for ([_]?[]const u8{ "pub fn answer() u32 {\n    return 43;\n}\n", null }) |before| {
+        var g: FakeGit = .{};
+        try earlierRepo(ar, &g, file ++ "\x00", "");
+        if (before) |text| try g.put(ar, "show " ++ sha_e ++ ":" ++ file, text);
+        try g.put(ar, "show " ++ sha_t ++ ":" ++ file, right);
+        const r = try check(ar, g.git(), train_opts, try readEvidence(ar, try earlierEvidence(ar, &own)), held_text, train_policy);
+        for ([_][]const u8{ "MISSING zig build test on linux", "MISSING release smoke on macos", "MISSING A/B" }) |l| try testing.expect(reportHas(&r, l, ""));
     }
 }
 
