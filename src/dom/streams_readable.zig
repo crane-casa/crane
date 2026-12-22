@@ -763,7 +763,7 @@ pub fn acquireByobReader(realm: Realm, stream_instance: *runtime.Instance) !*run
 /// else reaches, so it stays locked.
 pub fn retireByteStream(realm: Realm, stream_instance: *runtime.Instance, context: anytype, comptime taking: fn (@TypeOf(context), ?Source) void) !?void {
     const c = byteControllerOf(streamSlots(stream_instance).controller orelse return null) orelse return null;
-    if (c.queue.items.len > 0) return null;
+    if (c.queue.len() > 0) return null;
     _ = try acquireDefaultReader(realm, stream_instance);
     taking(context, c.source);
     byteClearAlgorithms(c);
