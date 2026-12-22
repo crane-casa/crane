@@ -197,6 +197,16 @@ fn isolateOfInstance(instance: *runtime.Instance) ?*ffi.Isolate {
 /// handed at the end of a full collection's marking, `markedCallback`.)
 const Released = runtime.lifetime.DeadWrapper;
 
+/// The slots of the node wrappers a young collection drops, in the order it
+/// finds them: v8_wrapper.cpp puts each there (CraneDroppedSlots;
+/// NodeWrapperRootsHandler::ResetRoot), and their nodes are asked together
+/// at its end (`judgeDropped`). Empty, and without a block, outside one.
+pub const DroppedSlots = extern struct {
+    slots: ?[*]*NodeWrapperSlot = null,
+    len: usize = 0,
+    room: usize = 0,
+};
+
 /// The capacity `Registry.released` keeps after a drain empties it: P2 kept
 /// its high-water mark (24 B times the most wrappers one collection found)
 /// for the agent's life (design 7 P4, "From P2's measurements").
@@ -233,6 +243,11 @@ pub const Registry = struct {
     /// builds alone).
     left_in_place: u64 = 0,
     released: std.ArrayListUnmanaged(Released) = .empty,
+    /// The young collection's under way (v8_Isolate_SetDroppedSlots).
+    dropped_slots: DroppedSlots = .{},
+    /// How many the last young collection dropped: what the next one's block
+    /// is made for.
+    last_dropped: usize = 0,
     /// Inside a full collection's atomic pause, from its marking (the
     /// anchors' registry's Trace, `traceKeeps`) to the end of its weak
     /// processing (`markedCallback`): how long `released` was when marking
@@ -311,6 +326,38 @@ pub const Registry = struct {
         }) catch {
             self.lost_releases += 1;
         };
+    }
+
+    /// Room in `released` for `more`. A list that grows by itself copies itself at each step, and Zig fills each block it
+    /// gets and each it gives back: 200 bytes of memory were written for each of these 24, for a hundred thousand of them a
+    /// collection. Their number is known here, and the block is written once, by who has something to write.
+    fn reserveReleased(self: *Registry, more: usize) void {
+        const len = self.released.items.len;
+        if (self.released.capacity - len >= more) return;
+        const block = rawSlice(Released, self.allocator, len + more) orelse return;
+        @memcpy(block[0..len], self.released.items);
+        freeRaw(Released, self.allocator, self.released.allocatedSlice());
+        self.released = .fromOwnedSlice(block);
+        self.released.items.len = len;
+    }
+
+    /// The young collection under way has found what is dead (`dropped_slots`): each one's reference goes in place, or waits
+    /// in `released` for the agent's safe point. No V8 call: the collection's callback is on the stack.
+    fn judgeDropped(self: *Registry) void {
+        const dropped = self.dropped_slots;
+        self.dropped_slots = .{};
+        const block = (dropped.slots orelse return)[0..dropped.room];
+        const slots = block[0..dropped.len];
+        self.last_dropped = slots.len;
+        self.reserveReleased(slots.len);
+        for (slots, 0..) |slot, i| {
+            // The nodes, and then their Instances, whose addresses the nodes say: each was last touched when it was made, tens
+            // of thousands of nodes ago.
+            if (slots.len - i > 16) plain_node_wrap.expectNode(slots[i + 16]);
+            if (slots.len - i > 8) plain_node_wrap.expectInstance(slots[i + 8]);
+            plain_node_wrap.judge(self, slot);
+        }
+        freeRaw(*NodeWrapperSlot, self.allocator, block);
     }
 
     /// `record`, when the list has room for one more; false, and nothing done, when it has none.
@@ -421,7 +468,8 @@ pub const Registry = struct {
     /// The list a drain emptied keeps a small capacity, not its high water.
     fn shrinkReleased(self: *Registry) void {
         if (self.released.items.len != 0 or self.released.capacity <= released_floor) return;
-        self.released.clearAndFree(self.allocator);
+        freeRaw(Released, self.allocator, self.released.allocatedSlice());
+        self.released = .empty;
         self.released.ensureTotalCapacityPrecise(self.allocator, released_floor) catch {};
     }
 
@@ -458,6 +506,37 @@ pub const Registry = struct {
         return entry;
     }
 };
+
+/// `n` of `T`, unwritten and unfilled (std.mem.Allocator.alloc fills what it answers, and `free` what it takes, in a build with
+/// safety on). Null without memory. For `freeRaw`.
+fn rawSlice(comptime T: type, allocator: std.mem.Allocator, n: usize) ?[]T {
+    const bytes = std.math.mul(usize, n, @sizeOf(T)) catch return null;
+    const block = allocator.rawAlloc(bytes, .of(T), @returnAddress()) orelse return null;
+    return @as([*]T, @ptrCast(@alignCast(block)))[0..n];
+}
+
+fn freeRaw(comptime T: type, allocator: std.mem.Allocator, block: []T) void {
+    if (block.len != 0) allocator.rawFree(std.mem.sliceAsBytes(block), .of(T), @returnAddress());
+}
+
+/// v8_wrapper.cpp: the young collection under way drops its first node wrapper, or more than there is room for. Without memory
+/// each is asked where V8 finds it (`plain_node_wrap.dropped`).
+fn makeRoomForDropped(raw_registry: ?*anyopaque) callconv(.c) void {
+    const registry: *Registry = @ptrCast(@alignCast(raw_registry orelse return));
+    const dropped = &registry.dropped_slots;
+    const room = @max(released_floor, registry.last_dropped + registry.last_dropped / 8, dropped.room * 2);
+    const block = rawSlice(*NodeWrapperSlot, registry.allocator, room) orelse return;
+    if (dropped.slots) |slots| {
+        @memcpy(block[0..dropped.len], slots[0..dropped.len]);
+        freeRaw(*NodeWrapperSlot, registry.allocator, slots[0..dropped.room]);
+    }
+    dropped.* = .{ .slots = block.ptr, .len = dropped.len, .room = block.len };
+}
+
+fn judgeCallback(raw_registry: ?*anyopaque) callconv(.c) void {
+    const registry: *Registry = @ptrCast(@alignCast(raw_registry orelse return));
+    registry.judgeDropped();
+}
 
 /// A collected or ended wrapper's reference goes - only while its node is
 /// still the one it was taken on (`released.generation`) and its teardown
@@ -502,6 +581,7 @@ fn ensureRegistry(isolate: *ffi.Isolate) error{ OutOfMemory, NoIsolateRecord }!*
     errdefer alloc.destroy(registry);
     registry.* = .{ .isolate = isolate, .allocator = alloc, .holds = protocol_agents.teardownHoldsOf(isolate) };
     if (!ffi.v8_Isolate_SetNodeWrappers(isolate, registry, &collected, &plain_node_wrap.dropped, &drainCallback, &endCallback, &instanceOfSlotC)) return error.NoIsolateRecord;
+    ffi.v8_Isolate_SetDroppedSlots(isolate, &registry.dropped_slots, &makeRoomForDropped, &judgeCallback);
     _ = ffi.v8_Isolate_SetNodeWrapperTracing(isolate, &traceAnchor, &traceKeeps, &markedCallback, if (wrapper_trace_check) &checkWalk else null, &traceHolder);
     return registry;
 }

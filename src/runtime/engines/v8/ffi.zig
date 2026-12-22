@@ -3892,6 +3892,19 @@ pub extern fn v8_Isolate_SetNodeWrappers(
     end: *const fn (registry: ?*anyopaque) callconv(.c) void,
     instance_of: *const fn (slot: ?*anyopaque) callconv(.c) ?*anyopaque,
 ) bool;
+/// After `v8_Isolate_SetNodeWrappers` took the isolate's registry: where a
+/// young collection leaves the slots of the node wrappers it drops (`dropped`,
+/// the registry's: node_wrappers.DroppedSlots), who makes room there for one
+/// more - inside the collection - and who asks their nodes at its end (V8's
+/// epilogue callback). Neither calls V8. A slot there is no room for, and one
+/// of a collection with no callbacks (V8 runs it inside another's), goes to
+/// `v8_Isolate_SetNodeWrappers`'s `dropped` by itself.
+pub extern fn v8_Isolate_SetDroppedSlots(
+    isolate: *Isolate,
+    dropped: *anyopaque,
+    make_room: *const fn (registry: ?*anyopaque) callconv(.c) void,
+    judge: *const fn (registry: ?*anyopaque) callconv(.c) void,
+) void;
 
 /// Whether `box`'s object is an API object a node's anchor can be Wrapped
 /// onto (the binding's wrappers always are).

@@ -234,15 +234,29 @@ inline fn wrapWith(table: *Table, isolate: *ffi.Isolate, prepared: *ffi.Object, 
     return @ptrCast(slot);
 }
 
-/// A young collection dropped the wrapper of the node whose slot `raw_slot` is,
-/// and the caller has emptied it. The wrapper's reference goes with it, in place,
-/// unless it is the agent's safe point's to let go: then it is recorded. Inside
-/// the collection, on the agent's thread (v8_wrapper.cpp
-/// NodeWrapperRootsHandler::ResetRoot): counts and one byte, or the record; no V8
-/// call, no free.
+/// `judge` for a wrapper by itself, where V8 finds it (v8_wrapper.cpp
+/// NodeWrapperRootsHandler::ResetRoot): in a collection nobody hears the end of,
+/// or without memory for the list of them.
 pub fn dropped(raw_registry: ?*anyopaque, raw_slot: ?*anyopaque) callconv(.c) void {
-    const registry: *node_wrappers.Registry = @ptrCast(@alignCast(raw_registry.?));
-    const slot: *node_wrappers.NodeWrapperSlot = @ptrCast(@alignCast(raw_slot.?));
+    judge(@ptrCast(@alignCast(raw_registry.?)), @ptrCast(@alignCast(raw_slot.?)));
+}
+
+/// `judge` of `slot`'s node comes soon: its counts, and the word that says where its Instance is.
+pub inline fn expectNode(slot: *node_wrappers.NodeWrapperSlot) void {
+    @prefetch(&dom.refcount.nodeOfWrapperSlot(slot).rc, .{ .rw = .write });
+}
+
+/// And of a node that was expected: its Instance, for the byte of its life and its generation.
+pub inline fn expectInstance(slot: *node_wrappers.NodeWrapperSlot) void {
+    if (dom.refcount.nodeOfWrapperSlot(slot).registeredInstance()) |instance| @prefetch(instance, .{ .rw = .write });
+}
+
+/// A young collection dropped the wrapper of the node whose slot `slot` is,
+/// and has emptied it. The wrapper's reference goes with it, in place,
+/// unless it is the agent's safe point's to let go: then it is recorded. Inside
+/// the collection, on the agent's thread (node_wrappers.Registry.judgeDropped,
+/// for all it dropped): counts and one byte, or the record; no V8 call, no free.
+pub inline fn judge(registry: *node_wrappers.Registry, slot: *node_wrappers.NodeWrapperSlot) void {
     const node = dom.refcount.nodeOfWrapperSlot(slot);
     if (comptime node_wrappers.counts_live) registry.live -= 1;
     // The node stands: its wrapper's reference held it until now.
@@ -260,7 +274,7 @@ pub fn dropped(raw_registry: ?*anyopaque, raw_slot: ?*anyopaque) callconv(.c) vo
     return droppedAny(registry, node, instance);
 }
 
-/// `dropped` for a node its own two counts do not decide.
+/// `judge` for a node its own two counts do not decide.
 noinline fn droppedAny(registry: *node_wrappers.Registry, node: *dom.NodeBase, instance: *runtime.Instance) callconv(.c) void {
     if (!dom.refcount.wrapperLeavesAny(node)) return recorded(registry, node, instance);
     if (comptime builtin.mode == .debug) registry.left_in_place += 1;

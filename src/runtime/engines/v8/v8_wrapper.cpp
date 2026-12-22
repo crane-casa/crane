@@ -4688,6 +4688,13 @@ struct CraneArgumentKeys {
     uint32_t keys[256];
 };
 
+/// node_wrappers.zig DroppedSlots: a list of nodes' wrapper slots.
+struct CraneDroppedSlots {
+    void** slots;
+    size_t len;
+    size_t room;
+};
+
 size_t v8_ArgumentKeys_Size() {
     return sizeof(CraneArgumentKeys);
 }
@@ -5322,6 +5329,16 @@ struct IsolateData {
     /// hold of the node's tree or is a document's. On the agent's thread: no
     /// V8 call, no free, nothing allocated on V8's heaps.
     void (*node_wrapper_dropped)(void* registry, void* slot) = nullptr;
+    /// Where a young collection leaves the slots of the node wrappers it drops
+    /// (v8_Isolate_SetDroppedSlots), who makes room there, and who asks their
+    /// nodes at its end. `open_slots` is that list from the collection's
+    /// prologue callback to its epilogue callback and null otherwise: a
+    /// collection V8 runs inside another's callbacks has neither
+    /// (GCCallbacksScope::CheckReenter), and nobody would ask for what it left.
+    CraneDroppedSlots* open_slots = nullptr;
+    CraneDroppedSlots* dropped_slots = nullptr;
+    void (*dropped_slots_full)(void* registry) = nullptr;
+    void (*dropped_slots_judge)(void* registry) = nullptr;
     /// The agent's safe point (`runQueuedFinalizers`), once
     /// `node_wrappers_collected` is set: the agent's released references go
     /// (its drain).
@@ -5374,9 +5391,6 @@ struct IsolateData {
         uint32_t global_context = 0;
     } last_call;
     uint32_t last_full_epoch = 0;
-    /// The last collection that dropped a wrapper and owed the agent's safe
-    /// point for it (`oweForDropped`).
-    uint32_t dropped_owed_in = 0;
     /// The collection that queued the newest record: what a slice calls
     /// "the newest batch". Every record of an earlier collection runs at the
     /// first safe point after it (the bound).
@@ -6055,6 +6069,20 @@ static void gcMinorPrologue(Isolate* isolate, GCType, GCCallbackFlags, void* dat
     pauses->minor_count += 1;
     forgetCancelledWeakCells(isolate);
     noteCollectionBegins(isolate, false);
+    if (IsolateData* record = isolateData(isolate)) record->open_slots = record->dropped_slots;
+}
+
+/// The young-generation collection is over, and no script has run since its
+/// prologue: the nodes whose wrappers it dropped are asked together
+/// (node_wrappers.zig `judgeDropped`). Zig bookkeeping only: no V8 call.
+static void gcMinorEpilogue(Isolate* isolate, GCType, GCCallbackFlags, void*) {
+    IsolateData* record = isolateData(isolate);
+    if (!record || !record->open_slots) return;
+    const CraneDroppedSlots* open = record->open_slots;
+    record->open_slots = nullptr;
+    if (open->len == 0) return;
+    record->node_wrappers_dropped += open->len;
+    record->dropped_slots_judge(record->node_wrappers);
 }
 
 static void gcPauseEpilogue(Isolate*, GCType, GCCallbackFlags, void* data) {
@@ -6079,6 +6107,8 @@ static void installGCPauseRecorder(Isolate* isolate) {
     isolate->AddGCPrologueCallback(gcPausePrologue, &record->gc_pauses, kGCTypeMarkSweepCompact);
     isolate->AddGCEpilogueCallback(gcPauseEpilogue, &record->gc_pauses, kGCTypeMarkSweepCompact);
     isolate->AddGCPrologueCallback(gcMinorPrologue, &record->gc_pauses,
+                                   static_cast<GCType>(kGCTypeScavenge | kGCTypeMinorMarkSweep));
+    isolate->AddGCEpilogueCallback(gcMinorEpilogue, nullptr,
                                    static_cast<GCType>(kGCTypeScavenge | kGCTypeMinorMarkSweep));
 #if CRANE_GC_PHASE_METRICS
     isolate->SetMetricsRecorder(std::make_shared<GCPhaseRecorder>(&record->gc_phases));
@@ -6340,7 +6370,6 @@ extern "C" Global<Value>* v8_Promise_ResolvedWithDictionary(Isolate* isolate, Gl
 
 static void drainNodeWrappers(IsolateData* record);
 static void noteNodeWrappersCollected(IsolateData* record);
-static inline void oweForDropped(IsolateData* record);
 static void forgetDeadWrappedInstances(IsolateData* record, Isolate* isolate);
 
 /// The first pass queued a finalizer, or a collection recorded a node
@@ -7533,14 +7562,35 @@ class NodeWrapperRootsHandler final : public EmbedderRootsHandler {
         // forbids here).
         record->spare_anchors.add(anchor);
         reference->Reset();
+        // The wrapper's reference goes in place or waits for the agent's next
+        // safe point, and its node says which. It is asked with all the
+        // others' at the collection's end (gcMinorEpilogue): for a hundred
+        // thousand of them, one by one, the node's lines came from memory here
+        // while V8 waited for each.
+        CraneDroppedSlots* open = record->open_slots;
+        if (open && open->len < open->room) [[likely]] {
+            open->slots[open->len] = slot;
+            open->len += 1;
+            return;
+        }
+        droppedOutOfRoom(record, slot);
+    }
+
+    /// The first one of a collection, one more than there is room for, and
+    /// each one of a collection nobody hears the end of (`open_slots`).
+    V8_NOINLINE static void droppedOutOfRoom(IsolateData* record, void* slot) {
+        if (CraneDroppedSlots* open = record->open_slots) {
+            record->dropped_slots_full(record->node_wrappers);
+            if (open->len < open->room) {
+                open->slots[open->len] = slot;
+                open->len += 1;
+                return;
+            }
+        }
         record->node_wrappers_dropped += 1;
         if (!record->node_wrappers) return;
-        // The wrapper's reference: in place, or recorded for the agent's next
-        // safe point (no V8 call, no allocation). That safe point has V8 told
-        // of what the dropped wrappers left (reportDroppedTableEntries) too, so
-        // a collection that dropped any owes it: one flag and one byte, once.
+        noteNodeWrappersCollected(record);
         record->node_wrapper_dropped(record->node_wrappers, slot);
-        oweForDropped(record);
     }
 
     /// Which kind of anchor a droppable reference's wrapper points at, by its
@@ -7974,12 +8024,12 @@ static void drainNodeWrappers(IsolateData* record) {
 /// depth zero, the pump, a requested collection's return) - lane v8up's
 /// finalizer queue, which the node wrappers' releases join where every other
 /// finalizer does: in the collection that found the wrapper dead ("Why the
-/// first pass queues", above). Called by that collection itself - the
-/// anchors' weak processing in a full collection's atomic pause
-/// (NodeWrapperRegistry::ProcessWeak) and the roots handler in a young one
-/// (NodeWrapperRootsHandler::ResetRoot), both on the agent's thread - and it
-/// only stores a flag and the agent's owed byte: no V8 call, no allocation,
-/// nothing of Zig's.
+/// first pass queues", above). Every collection owes it from its prologue
+/// callback (noteCollectionBegins), and the anchors' weak processing in a
+/// full collection's atomic pause once more (NodeWrapperRegistry::
+/// ProcessWeak: a collection inside another's callbacks has no prologue),
+/// both on the agent's thread - and it only stores a flag and the agent's
+/// owed byte: no V8 call, no allocation, nothing of Zig's.
 ///
 /// Until lane wr1 b11 the releases were owed later, at the three points
 /// where V8 runs a SECOND pass (the next collection's start, a forced
@@ -7998,14 +8048,6 @@ static void drainNodeWrappers(IsolateData* record) {
 /// chat.local, 2026-11-13, x7). Nothing here depends on V8's second pass -
 /// not on its being a task either (Isolate::SetMemorySaverMode makes it
 /// synchronous, global-handles.cc:881-889).
-/// `noteNodeWrappersCollected` for a wrapper a young collection dropped: once a
-/// collection, however many it drops.
-static inline void oweForDropped(IsolateData* record) {
-    if (record->dropped_owed_in == record->collection_serial) return;
-    record->dropped_owed_in = record->collection_serial;
-    noteNodeWrappersCollected(record);
-}
-
 static void noteNodeWrappersCollected(IsolateData* record) {
     record->node_wrappers_collected = true;
     // A new batch: the next binding exit asks whatever the slices' pacing
@@ -8047,6 +8089,18 @@ extern "C" bool v8_Isolate_SetNodeWrappers(Isolate* isolate, void* registry, voi
     record->node_wrappers_end = end;
     record->node_wrapper_instance = instance_of;
     return true;
+}
+
+/// Where a young collection leaves the slots of the node wrappers it drops,
+/// after v8_Isolate_SetNodeWrappers (IsolateData::dropped_slots). BORROWED:
+/// the registry's, which goes with the record's hold of it.
+extern "C" void v8_Isolate_SetDroppedSlots(Isolate* isolate, CraneDroppedSlots* dropped, void (*make_room)(void*),
+                                           void (*judge)(void*)) {
+    IsolateData* record = isolateData(isolate);
+    if (!record || !record->node_wrappers) return;
+    record->dropped_slots_full = make_room;
+    record->dropped_slots_judge = judge;
+    record->dropped_slots = dropped;
 }
 
 /// The walk's four callbacks (node_wrappers.zig "The walk") into the
@@ -10018,6 +10072,7 @@ void v8_Isolate_Dispose(Isolate* isolate) {
             // may not have), so no weak callback can find the record gone.
             if (record->node_wrappers && record->node_wrappers_end) record->node_wrappers_end(record->node_wrappers);
             record->node_wrappers = nullptr;
+            record->dropped_slots = nullptr;
             // What V8 was told of dropped wrappers' table entries is taken
             // back: the accounter ends holding nothing.
             takeBackTableEntries(record, isolate);
