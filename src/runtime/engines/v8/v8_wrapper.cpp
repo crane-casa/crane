@@ -22730,8 +22730,14 @@ struct CraneCallbackCall {
     void (*record_function)(void* data, Global<Value>* function);
     /// HTML "clean up after running script", step 3's checkpoint.
     void (*clean_up)(void* data);
+    /// What a normal return leaves in `value`: 0 nothing, 1 the result's
+    /// Global. 2, for a callback whose return type is a promise (a function,
+    /// never an operation): `value` is a promise of the callback's realm,
+    /// resolved with an object the call returned or rejected with what it
+    /// threw, and null for a result that is no object (promiseOfCompletion);
+    /// status 0 for all three.
     int32_t want_result;
-    /// 0 a normal return (`value` its Global when want_result), 1 thrown
+    /// 0 a normal return (`value` as want_result says), 1 thrown
     /// (`value` and `site`, which may be null), 2 ended by the host's abort,
     /// 3 `expected_context` is not the callback's creation context (nothing
     /// ran: the caller finds the realm itself), -1 nothing ran.
@@ -22767,6 +22773,28 @@ private:
     Local<Context> context_;
     bool entered_;
 };
+
+/// WebIDL 3.12 step 13 and steps 14.7-14.9 for a callback whose return type
+/// is a promise (`want_result` 2), after its call has been cleaned up:
+/// `completion` is what the call returned, or threw, converted to a promise of
+/// `context`, the callback's realm, still entered and with its backup incumbent
+/// still pushed, since resolving with an object reads its `then`. No promise is
+/// made for a result that is no object: a promise resolved with one is
+/// fulfilled there and then, and the caller, who alone would have it, is told
+/// so by a null `value` (engine.invokeCallbackFunctionToResult).
+static void promiseOfCompletion(CraneCallbackCall* call, Local<Context> context, Local<Value> completion, bool threw) {
+    if (!threw && !completion->IsObject()) return;
+    Isolate* isolate = call->isolate;
+    NativeStepScope native_step(isolate);  // not a script call: no kAuto checkpoint
+    Local<Promise::Resolver> resolver;
+    if (!Promise::Resolver::New(context).ToLocal(&resolver) ||
+        (threw ? resolver->Reject(context, completion) : resolver->Resolve(context, completion)).IsNothing()) {
+        // V8 settles or it is terminating: the host's abort ended the `then`.
+        call->status = 2;
+        return;
+    }
+    call->value = trackHandle(new Global<Value>(isolate, resolver->GetPromise()));
+}
 
 /// Steps 9-12 of the one call, in the callback's realm with the backup
 /// incumbent pushed (v8_Callback_Call).
@@ -22841,9 +22869,11 @@ static void callbackCallIn(CraneCallbackCall* call, Local<Context> context, Loca
         argv[i] = call->argv[i] ? call->argv[i]->Get(isolate) : Undefined(isolate).As<Value>();
     }
     // 12. Call(X, thisArg, jsArgs).
+    Local<Value> completion;
+    bool threw = false;
     {
         TryCatch try_catch(isolate);
-        try_catch.SetCaptureMessage(true);
+        try_catch.SetCaptureMessage(call->want_result != 2);
         MaybeLocal<Value> result;
         {
             // The call depth held above zero, as v8_Function_CallCatchingWithSite.
@@ -22853,6 +22883,10 @@ static void callbackCallIn(CraneCallbackCall* call, Local<Context> context, Loca
         if (try_catch.HasCaught()) {
             if (!try_catch.CanContinue()) {
                 call->status = 2;
+            } else if (call->want_result == 2) {
+                call->status = 0;
+                completion = try_catch.Exception();
+                threw = true;
             } else {
                 call->status = 1;
                 call->value = trackHandle(new Global<Value>(isolate, try_catch.Exception()));
@@ -22862,12 +22896,14 @@ static void callbackCallIn(CraneCallbackCall* call, Local<Context> context, Loca
             call->status = 2;
         } else {
             call->status = 0;
-            if (call->want_result) call->value = trackHandle(new Global<Value>(isolate, result.ToLocalChecked()));
+            completion = result.ToLocalChecked();
+            if (call->want_result == 1) call->value = trackHandle(new Global<Value>(isolate, completion));
         }
     }
     // HTML "clean up after running script", in the callback's realm with the
     // backup incumbent still pushed, where the generic path runs it.
     if (call->clean_up) call->clean_up(call->data);
+    if (call->want_result == 2 && call->status == 0) promiseOfCompletion(call, context, completion, threw);
 }
 
 void v8_Callback_Call(CraneCallbackCall* call) {
@@ -22923,6 +22959,8 @@ static void scriptFunctionCallIn(CraneCallbackCall* call, Local<Context> context
         argv[i] = call->argv[i] ? call->argv[i]->Get(isolate) : Undefined(isolate).As<Value>();
     }
     // 12. Call(X, thisArg, jsArgs), as callbackCallIn makes it.
+    Local<Value> completion;
+    bool threw = false;
     {
         TryCatch try_catch(isolate);
         MaybeLocal<Value> result;
@@ -22939,7 +22977,12 @@ static void scriptFunctionCallIn(CraneCallbackCall* call, Local<Context> context
         }
         if (V8_LIKELY(!try_catch.HasCaught() && !result.IsEmpty())) {
             call->status = 0;
-            if (call->want_result) call->value = trackHandle(new Global<Value>(isolate, result.ToLocalChecked()));
+            completion = result.ToLocalChecked();
+            if (call->want_result == 1) call->value = trackHandle(new Global<Value>(isolate, completion));
+        } else if (try_catch.HasCaught() && try_catch.CanContinue() && call->want_result == 2) {
+            call->status = 0;
+            completion = try_catch.Exception();
+            threw = true;
         } else if (try_catch.HasCaught() && try_catch.CanContinue()) {
             call->status = 1;
             call->value = trackHandle(new Global<Value>(isolate, try_catch.Exception()));
@@ -22949,6 +22992,7 @@ static void scriptFunctionCallIn(CraneCallbackCall* call, Local<Context> context
         }
     }
     if (call->clean_up) call->clean_up(call->data);
+    if (call->want_result == 2 && call->status == 0) promiseOfCompletion(call, context, completion, threw);
 }
 
 /// v8_Callback_Call for a callback the caller knows to be a function whose

@@ -185,6 +185,20 @@ pub const Realm = struct {
         };
     }
 
+    /// Invoke an algorithm that is script's own function - a pull, write,
+    /// close, transform, flush or cancel, whose callback type `Callback`
+    /// returns a promise - for steps that react to what it returns and show it
+    /// to nobody (`reactToPromised`). A promise is made only for an object, or
+    /// for what the function threw: one resolved with anything else is
+    /// fulfilled at once and has no other reader (`Promised.resolved`).
+    /// `function` and `this` are the algorithm's holder's: the call reads them
+    /// before it runs script, which may end that holder.
+    pub fn invokeAlgorithm(self: Realm, comptime Callback: type, function: Value, this: ?Value, args: Callback.Args) Error!Promised {
+        const callback = self.callbackOf(function);
+        const made = Callback.invokeResult(self.ctx, &callback, thisOf(this), args) catch |err| return fromEngineError(err);
+        return if (made) |promise| .{ .promise = self.adoptOwned(promise) } else .resolved;
+    }
+
     /// Adopt an `engine.Owned` value (e.g. a Promise from a generated callback
     /// invoker) as a streams `Value` of this realm.
     pub fn adoptOwned(self: Realm, owned: engine.Owned) Value {

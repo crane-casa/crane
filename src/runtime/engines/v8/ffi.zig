@@ -4642,6 +4642,10 @@ pub const CallbackCall = extern struct {
     data: ?*anyopaque = null,
     record_function: ?*const fn (?*anyopaque, *Value) callconv(.c) void = null,
     clean_up: ?*const fn (?*anyopaque) callconv(.c) void = null,
+    /// 0: a normal return leaves nothing in `value`; 1: its Global; 2: a
+    /// promise of the callback's realm, resolved with an object result or
+    /// rejected with what was thrown, and null for a result that is no object
+    /// (status 0 for each).
     want_result: i32 = 0,
     status: i32 = -1,
     value: ?*Value = null,

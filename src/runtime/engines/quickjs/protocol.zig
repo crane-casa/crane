@@ -423,6 +423,9 @@ pub fn invokeCallbackFunctionAs(comptime R: type, comptime _: engine.ReturnOptio
 pub fn invokeCallbackFunctionToPromise(comptime _: engine.PromiseResolution, comptime _: []const u8, _: Context, _: *const engine.CallbackFunction, _: engine.CallbackThis, _: anytype) Error!Owned {
     return error.NotSupported;
 }
+pub fn invokeCallbackFunctionToResult(comptime _: []const u8, _: Context, _: *const engine.CallbackFunction, _: engine.CallbackThis, _: anytype) Error!?Owned {
+    return error.NotSupported;
+}
 pub fn constructCallbackFunctionAs(comptime R: type, comptime _: engine.ReturnOptions, _: Context, _: *const engine.CallbackFunction, _: anytype, _: std.mem.Allocator) Error!engine.Returned(R) {
     return error.NotSupported;
 }

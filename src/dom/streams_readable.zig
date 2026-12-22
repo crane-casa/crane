@@ -569,10 +569,7 @@ pub const UnderlyingSource = struct {
     fn pullErased(ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance) js.Error!js.Promised {
         const self: *UnderlyingSource = @ptrCast(@alignCast(ctx.?));
         const pull_fn = self.values.get(.pull) orelse return .resolved;
-        const cb = realm.callbackOf(pull_fn);
-        const promise = callbacks.call.UnderlyingSourcePullCallback.invoke(realm.ctx, &cb, Realm.thisOf(self.values.get(.this)), .{ .controller = controllerArgument(controller) }) catch |err|
-            return js.fromEngineError(err);
-        return .{ .promise = realm.adoptOwned(promise) };
+        return realm.invokeAlgorithm(callbacks.call.UnderlyingSourcePullCallback, pull_fn, self.values.get(.this), .{ .controller = controllerArgument(controller) });
     }
 
     fn cancelErased(ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance, reason: Value) js.Error!Value {

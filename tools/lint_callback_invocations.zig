@@ -20,8 +20,9 @@
 //! callback invocation operations - the untyped `invokeCallbackFunction`,
 //! `constructCallbackFunction` and `callUserObjectOperation`, and the typed
 //! `invokeCallbackFunctionAs`, `constructCallbackFunctionAs`,
-//! `callUserObjectOperationAs` and `invokeCallbackFunctionToPromise`, whose
-//! only callers are the generated invokers.
+//! `callUserObjectOperationAs`, `invokeCallbackFunctionToPromise` and
+//! `invokeCallbackFunctionToResult`, whose only callers are the generated
+//! invokers.
 //!
 //! Not scanned: the protocol that declares the operations
 //! (src/runtime/engine_protocol.zig), the engine adapters that implement them
@@ -65,6 +66,7 @@ pub const operations = [_][]const u8{
     "constructCallbackFunctionAs",
     "callUserObjectOperationAs",
     "invokeCallbackFunctionToPromise",
+    "invokeCallbackFunctionToResult",
 };
 
 /// A site allowed by name: its file, the operation, how many uses, and why.

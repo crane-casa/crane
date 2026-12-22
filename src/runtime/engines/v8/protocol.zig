@@ -748,6 +748,13 @@ pub fn invokeCallbackFunctionToPromise(comptime resolution: engine.PromiseResolu
     return protocol_callbacks.invokeCallbackFunctionToPromise(resolution, identifier, realm, callback, this_arg, args);
 }
 
+pub fn invokeCallbackFunctionToResult(comptime identifier: []const u8, realm: Context, callback: *const engine.CallbackFunction, this_arg: engine.CallbackThis, args: anytype) Error!?Owned {
+    forbidScriptInHold(realm);
+    const algorithm = dom_algorithm.enterCallback(realm);
+    defer dom_algorithm.leaveCallback(algorithm);
+    return protocol_callbacks.invokeCallbackFunctionToResult(identifier, realm, callback, this_arg, args);
+}
+
 pub fn constructCallbackFunctionAs(comptime R: type, comptime return_options: engine.ReturnOptions, realm: Context, callback: *const engine.CallbackFunction, args: anytype, allocator: std.mem.Allocator) Error!engine.Returned(R) {
     forbidScriptInHold(realm);
     const algorithm = dom_algorithm.enterCallback(realm);

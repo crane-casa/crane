@@ -384,10 +384,7 @@ pub const UnderlyingSink = struct {
         // Step 3: an algorithm that returns a promise resolved with undefined.
         const write_fn = self.values.get(.write) orelse return .resolved;
         // Step 7: invoke write with « chunk, controller ».
-        const cb = realm.callbackOf(write_fn);
-        const promise = callbacks.call.UnderlyingSinkWriteCallback.invoke(realm.ctx, &cb, Realm.thisOf(self.values.get(.this)), .{ .chunk = chunk.value, .controller = controller }) catch |err|
-            return js.fromEngineError(err);
-        return .{ .promise = realm.adoptOwned(promise) };
+        return realm.invokeAlgorithm(callbacks.call.UnderlyingSinkWriteCallback, write_fn, self.values.get(.this), .{ .chunk = chunk.value, .controller = controller });
     }
 
     fn closeErased(ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance) js.Error!js.Promised {
@@ -395,10 +392,7 @@ pub const UnderlyingSink = struct {
         const self: *UnderlyingSink = @ptrCast(@alignCast(ctx.?));
         // Steps 4 and 8: invoke close with « ».
         const close_fn = self.values.get(.close) orelse return .resolved;
-        const cb = realm.callbackOf(close_fn);
-        const promise = callbacks.call.UnderlyingSinkCloseCallback.invoke(realm.ctx, &cb, Realm.thisOf(self.values.get(.this)), .{}) catch |err|
-            return js.fromEngineError(err);
-        return .{ .promise = realm.adoptOwned(promise) };
+        return realm.invokeAlgorithm(callbacks.call.UnderlyingSinkCloseCallback, close_fn, self.values.get(.this), .{});
     }
 
     fn abortErased(ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance, reason: Value) js.Error!Value {

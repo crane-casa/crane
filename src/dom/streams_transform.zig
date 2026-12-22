@@ -212,30 +212,21 @@ pub const JsTransformer = struct {
         const self: *JsTransformer = @ptrCast(@alignCast(ctx.?));
         // Step 5: invoke transform with « chunk, controller ».
         const f = self.values.get(.transform) orelse return defaultTransform(realm, controller, chunk);
-        const cb = realm.callbackOf(f);
-        const promise = callbacks.call.TransformerTransformCallback.invoke(realm.ctx, &cb, Realm.thisOf(self.values.get(.this)), .{ .chunk = chunk.value, .controller = controller }) catch |err|
-            return js.fromEngineError(err);
-        return .{ .promise = realm.adoptOwned(promise) };
+        return realm.invokeAlgorithm(callbacks.call.TransformerTransformCallback, f, self.values.get(.this), .{ .chunk = chunk.value, .controller = controller });
     }
 
     fn flushErased(ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance) js.Error!js.Promised {
         const self: *JsTransformer = @ptrCast(@alignCast(ctx.?));
         // Steps 3 and 6: invoke flush with « controller ».
         const f = self.values.get(.flush) orelse return .resolved;
-        const cb = realm.callbackOf(f);
-        const promise = callbacks.call.TransformerFlushCallback.invoke(realm.ctx, &cb, Realm.thisOf(self.values.get(.this)), .{ .controller = controller }) catch |err|
-            return js.fromEngineError(err);
-        return .{ .promise = realm.adoptOwned(promise) };
+        return realm.invokeAlgorithm(callbacks.call.TransformerFlushCallback, f, self.values.get(.this), .{ .controller = controller });
     }
 
     fn cancelErased(ctx: ?*anyopaque, realm: Realm, _: *runtime.Instance, reason: Value) js.Error!js.Promised {
         const self: *JsTransformer = @ptrCast(@alignCast(ctx.?));
         // Steps 4 and 7: invoke cancel with « reason ».
         const f = self.values.get(.cancel) orelse return .resolved;
-        const cb = realm.callbackOf(f);
-        const promise = callbacks.call.TransformerCancelCallback.invoke(realm.ctx, &cb, Realm.thisOf(self.values.get(.this)), .{ .reason = reason.value }) catch |err|
-            return js.fromEngineError(err);
-        return .{ .promise = realm.adoptOwned(promise) };
+        return realm.invokeAlgorithm(callbacks.call.TransformerCancelCallback, f, self.values.get(.this), .{ .reason = reason.value });
     }
 
     pub const vtable = Transformer.VTable{

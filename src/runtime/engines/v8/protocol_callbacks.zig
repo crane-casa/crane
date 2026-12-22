@@ -394,6 +394,11 @@ fn ArgumentsWith(comptime capacity: usize) type {
                 self.count += 1;
                 return;
             }
+            // A union of interface types is the platform object it holds
+            // (WebIDL 3.2.25): converted as one.
+            if (comptime isPlatformObjectUnion(T)) switch (val) {
+                inline else => |instance| return self.appendTyped(isolate, context, instance),
+            };
             if (comptime T == []const *runtime.Instance) {
                 const array = try sequenceOfPlatformObjects(isolate, context, val);
                 self.values[self.count] = .{ .ptr = array, .made = true };
@@ -470,6 +475,15 @@ fn sequenceOfPlatformObjects(isolate: *ffi.Isolate, context: *ffi.Context, insta
 
 fn isWebIdlOpt(comptime T: type) bool {
     return @typeInfo(T) == .@"struct" and @hasField(T, "was_passed") and @hasField(T, "value");
+}
+
+/// Whether `T` is a generated union whose members are interface types only
+/// (`(ReadableStreamDefaultController or ReadableByteStreamController)`).
+fn isPlatformObjectUnion(comptime T: type) bool {
+    const info = @typeInfo(T);
+    if (info != .@"union" or T == JSValue) return false;
+    inline for (info.@"union".field_types) |Field| if (Field != *runtime.Instance) return false;
+    return info.@"union".field_types.len > 0;
 }
 
 fn normalizedArgType(comptime T: type) type {
@@ -1391,15 +1405,55 @@ pub fn invokeCallbackFunctionToPromise(
     this_arg: engine.CallbackThis,
     args: anytype,
 ) Error!engine.Owned {
+    const promise = try invokeToPromise(switch (resolution) {
+        .webidl => .webidl,
+        .promise_resolve => .promise_resolve,
+    }, identifier, realm, callback, this_arg, args);
+    return promise orelse error.OperationFailed;
+}
+
+/// `invokeCallbackFunctionToPromise(.webidl, ...)`, or null where the promise
+/// would be one resolved with a value that is no object, never made (the
+/// contract: engine_protocol.zig): by the one call where it covers the
+/// callback, else as that one is run.
+pub fn invokeCallbackFunctionToResult(
+    comptime identifier: []const u8,
+    realm: Context,
+    callback: *const engine.CallbackFunction,
+    this_arg: engine.CallbackThis,
+    args: anytype,
+) Error!?engine.Owned {
+    if (support.handleOf(callback.function.value)) |handle| {
+        // Never used: what the callback throws rejects the promise.
+        var deferred: DeferredReport = .{};
+        if (invokeDirect(PromiseResult, identifier, realm, handle, callback.context, .{}, null, this_arg, args, .rethrow, &deferred)) |answer| return answer;
+    }
+    return invokeToPromise(.webidl_or_null, identifier, realm, callback, this_arg, args);
+}
+
+/// What `invokeToPromise` makes of a normal result: `engine.PromiseResolution`,
+/// or `.webidl` with null for a result that is no object
+/// (`invokeCallbackFunctionToResult`).
+const ToPromise = enum { webidl, promise_resolve, webidl_or_null };
+
+fn invokeToPromise(
+    comptime resolution: ToPromise,
+    comptime identifier: []const u8,
+    realm: Context,
+    callback: *const engine.CallbackFunction,
+    this_arg: engine.CallbackThis,
+    args: anytype,
+) Error!?engine.Owned {
     const entered = try support.enter(realm);
     defer entered.leave();
 
     // 3-4. If IsCallable(F) is false, return a promise resolved with undefined.
     const function = support.handleOf(callback.function.value);
     if (function == null or ffi.v8_Global_IsEmpty(function.?) or !ffi.v8_Value_IsFunction(function.?)) {
+        if (resolution == .webidl_or_null) return null;
         const undef = ffi.v8_Undefined(entered.isolate) orelse return error.OperationFailed;
         defer ffi.v8_Global_Dispose(undef);
-        return settledPromiseInContext(entered.context(), undef, true);
+        return try settledPromiseInContext(entered.context(), undef, true);
     }
 
     // 5-8. Prepare to run script with F's associated realm's settings object.
@@ -1419,7 +1473,7 @@ pub fn invokeCallbackFunctionToPromise(
     defer js_args.release();
 
     const PromiseOutcome = union(enum) {
-        resolved: engine.Owned,
+        resolved: ?engine.Owned,
         thrown: Thrown,
     };
 
@@ -1458,7 +1512,11 @@ pub fn invokeCallbackFunctionToPromise(
                 .normal => |v| {
                     defer ffi.v8_Global_Dispose(v);
                     switch (resolution) {
-                        .webidl => {
+                        .webidl, .webidl_or_null => {
+                            if (resolution == .webidl_or_null and !ffi.v8_Value_IsObject(v)) {
+                                self.result = .{ .resolved = null };
+                                return;
+                            }
                             const promise = settledPromiseInContext(self.context, v, true) catch |err| {
                                 self.result = err;
                                 return;
@@ -1514,7 +1572,7 @@ pub fn invokeCallbackFunctionToPromise(
             // in F's associated realm.
             ffi.v8_Context_Enter(callback_realm.context);
             defer ffi.v8_Context_Exit(callback_realm.context);
-            break :blk settledPromiseInContext(callback_realm.context, thrown.value, false);
+            break :blk try settledPromiseInContext(callback_realm.context, thrown.value, false);
         },
     };
 }
@@ -1847,30 +1905,68 @@ fn tagWithCurrentRealm(isolate: *ffi.Isolate, value: JSValue) void {
 // Lane evt657 (GitHub #665, #657): a callback invoked by one call into V8
 // ============================================================================
 
+/// `invokeDirect`'s `R` for a callback whose return type is a promise
+/// (`invokeCallbackFunctionToResult`).
+const PromiseResult = struct {};
+
+/// What an invocation with result type `R` answers.
+fn DirectOutcome(comptime R: type) type {
+    return if (R == PromiseResult) ?engine.Owned else engine.Returned(R);
+}
+
 /// `invokeDirect`'s answer: the invocation's, or null - the generic path
 /// runs it, nothing of it done yet.
+///
+/// NULL IS FOR A CALL THAT RAN NOTHING, always: once v8_Callback_Call or
+/// v8_Callback_CallScriptFunction has run anything, the generic path would
+/// call the callback a second time. So whether a result TYPE is covered is
+/// decided before the call (`directResult`), and a result that cannot be
+/// converted after it is an error.
 fn DirectAnswer(comptime R: type) type {
-    return ?(Error!engine.Returned(R));
+    return ?(Error!DirectOutcome(R));
+}
+
+/// Whether `invokeDirectIn` has the return type `R`: nothing to convert, or a
+/// promise the call itself makes in the callback's realm.
+fn directResult(comptime R: type) bool {
+    return R == void or R == PromiseResult;
 }
 
 /// Whether a typed argument tuple converts with no realm entered: platform
-/// objects only (each its wrapper in its own relevant realm,
-/// `support.relevantWrapper`, which enters that realm itself), and sequences
+/// objects (each its wrapper in its own relevant realm,
+/// `support.relevantWrapper`, which enters that realm itself), sequences
 /// of them (a new Array of the callback's realm, made in it:
-/// `sequenceOfPlatformObjects`) - an event, an observer's records and the
-/// observer, nothing at all. Anything else (a string, a number, `any`) the
-/// generic path converts in the entered callback realm.
+/// `sequenceOfPlatformObjects`), and `any`: a value of the engine's, lent as
+/// the handle it is, or a primitive, which has no realm - an event, an
+/// observer's records and the observer, a stream's chunk and controller,
+/// nothing at all. Anything else (a string type, a dictionary, a number type)
+/// the generic path converts in the entered callback realm.
 fn directArgs(comptime Args: type) bool {
     if (Args == []const JSValue) return false;
     const info = @typeInfo(Args);
     if (info != .@"struct") return false;
     // At most eight: v8_Callback_Call reads them into eight locals.
     if (info.@"struct".field_types.len > 8) return false;
-    inline for (info.@"struct".field_types) |T| {
-        if (T != *runtime.Instance and T != ?*runtime.Instance and T != []const *runtime.Instance) return false;
-    }
+    inline for (info.@"struct".field_types) |T| if (!directArg(T)) return false;
     return true;
 }
+
+fn directArg(comptime T: type) bool {
+    if (T == *runtime.Instance or T == ?*runtime.Instance or T == []const *runtime.Instance or T == JSValue) return true;
+    if (isWebIdlOpt(T)) return @FieldType(T, "value") == JSValue;
+    return isPlatformObjectUnion(T);
+}
+
+/// The `this` of a direct call: undefined when both are null.
+const DirectThis = struct {
+    /// A platform object: its wrapper, found or made (`directReceiver`).
+    instance: ?*runtime.Instance = null,
+    /// Any other object, by the caller's handle: BORROWED. It goes into
+    /// `Receiver.value` only - never `.made`, which `Receiver.release`
+    /// disposes, nor `.handed`, which gives it to the call roots - as a lent
+    /// argument goes into `ArgumentsWith.pointers` with a value not `made`.
+    lent: ?*ffi.Value = null,
+};
 
 /// The clean up `v8_Callback_Call` runs after the Get of the operation and
 /// after the call: `cleanUpAfterCallbackCall` in the callback's realm, as the
@@ -1936,8 +2032,9 @@ const DirectHint = struct {
 /// the invocation (`deferred`).
 ///
 /// Null - the generic path runs everything - for what it does not cover: a
-/// return to convert, an argument that is no platform object, a `this` that
-/// is neither undefined nor a platform object, another thread, a realm the
+/// return to convert (`directResult`), an argument that needs the callback's
+/// realm entered (`directArgs`), a `this` that is a primitive or the realm's
+/// global, another thread, a realm the
 /// context manager does not host, a Browser that made an isolated world
 /// (whose conversions read the converting world from the entered context),
 /// an agent with a stale cached `document` (realm_entry.enter points it
@@ -1956,11 +2053,12 @@ fn invokeDirect(
     behavior: engine.ExceptionBehavior,
     deferred: *DeferredReport,
 ) DirectAnswer(R) {
-    if (comptime R != void or !directArgs(@TypeOf(args))) return null;
-    const this_instance: ?*runtime.Instance = switch (this_arg) {
-        .undefined => null,
+    if (comptime !directResult(R) or !directArgs(@TypeOf(args))) return null;
+    const this: DirectThis = switch (this_arg) {
+        .undefined => .{},
         .value => |v| switch (v) {
-            .instance => |instance| instance,
+            .instance => |instance| .{ .instance = instance },
+            .handle => .{ .lent = support.handleOf(v) },
             else => return null,
         },
         .global_this => return null,
@@ -1969,7 +2067,7 @@ fn invokeDirect(
     const record = protocol_agents.fastRecordOf(isolate) orelse return null;
     if (record.stale_document_caches != 0) return null;
     const caller_context: *ffi.Context = @ptrCast(@alignCast(realm.engine_ctx orelse return null));
-    if (this_instance) |instance| if (protocol_worlds.realmMayHaveWorlds(instance.ctx)) return null;
+    if (this.instance) |instance| if (protocol_worlds.realmMayHaveWorlds(instance.ctx)) return null;
     if (protocol_worlds.realmMayHaveWorlds(realm)) return null;
     // 3-5 by the caller's hint (lane evt657 round 3, [ruling evt657-10]):
     // the realm DOM inner invoke found for the listener, with no realm id
@@ -1982,11 +2080,12 @@ fn invokeDirect(
         const hinted_context: *ffi.Context = @ptrCast(@alignCast(hinted.engine_ctx orelse break :hinted));
         if (protocol_worlds.realmMayHaveWorlds(hinted)) break :hinted;
         if (refusalOf(record, hinted) != null) break :hinted;
-        if (comptime R == void and directArgs(@TypeOf(args))) {
+        if (comptime directResult(R) and directArgs(@TypeOf(args))) {
             const recorded = hint.timing_recorded;
             const how: DirectRealm = if (hint.script_function) .{ .script_function = .{ .timing_recorded = recorded, .this_rooted = hint.this_rooted } } else .{ .confirm = .{ .timing_recorded = recorded } };
-            const confirmed = invokeDirectIn(R, identifier, isolate, record, caller_context, callable, how, hinted, hinted_context, callback_context, op, this_instance, args, behavior, deferred) catch |err| return err;
-            if (confirmed) |answer| return answer;
+            const confirmed = invokeDirectIn(R, identifier, isolate, record, caller_context, callable, how, hinted, hinted_context, callback_context, op, this, args, behavior, deferred) catch |err| return err;
+            // An outcome that is itself null (`PromiseResult`) is an answer.
+            if (confirmed) |answer| return @as(Error!DirectOutcome(R), answer);
         }
     }
     // 3-5. The callback's object, and its associated realm.
@@ -2004,10 +2103,10 @@ fn invokeDirect(
     if (refusalOf(record, callback_realm)) |refused| return refused;
     // Instantiated for what the one call covers only (checked above, at
     // comptime): the generic path's types never reach invokeDirectIn.
-    if (comptime R == void and directArgs(@TypeOf(args))) {
+    if (comptime directResult(R) and directArgs(@TypeOf(args))) {
         // With no hint to confirm, v8_Callback_Call never answers status 3.
-        const found = invokeDirectIn(R, identifier, isolate, record, caller_context, callable, .{ .is_function = is_function }, callback_realm, context, callback_context, op, this_instance, args, behavior, deferred) catch |err| return err;
-        if (found) |answer| return answer;
+        const found = invokeDirectIn(R, identifier, isolate, record, caller_context, callable, .{ .is_function = is_function }, callback_realm, context, callback_context, op, this, args, behavior, deferred) catch |err| return err;
+        if (found) |answer| return @as(Error!DirectOutcome(R), answer);
         return error.OperationFailed;
     }
     return null;
@@ -2038,7 +2137,8 @@ fn directReceiver(isolate: *ffi.Isolate, instance: *runtime.Instance) Error!Rece
 }
 
 /// The one call in `callback_realm` (its context `context`), known as `how`
-/// says. Null - nothing ran - when `how` is a hint the call did not confirm.
+/// says. Null - nothing ran - when `how` is a hint the call did not confirm,
+/// and for nothing else (`DirectAnswer`).
 fn invokeDirectIn(
     comptime R: type,
     comptime identifier: []const u8,
@@ -2051,11 +2151,11 @@ fn invokeDirectIn(
     context: *ffi.Context,
     callback_context: ?Context,
     op: ?[]const u8,
-    this_instance: ?*runtime.Instance,
+    this: DirectThis,
     args: anytype,
     behavior: engine.ExceptionBehavior,
     deferred: *DeferredReport,
-) Error!?engine.Returned(R) {
+) Error!?DirectOutcome(R) {
     const records = record.hooks.recordTimingInfoForUserCallback != null;
     const timing_recorded = switch (how) {
         .is_function => false,
@@ -2070,16 +2170,16 @@ fn invokeDirectIn(
         .script_function => |s| s.this_rooted and (timing_recorded or !records),
         else => false,
     };
-    var receiver: Receiver = .{};
+    var receiver: Receiver = .{ .value = this.lent };
     defer receiver.release();
-    if (!lend_this) if (this_instance) |instance| {
+    if (!lend_this) if (this.instance) |instance| {
         receiver = try directReceiver(isolate, instance);
     };
-    // 11 (3.11) / 10 (3.12). The arguments: platform objects.
+    // 11 (3.11) / 10 (3.12). The arguments (`directArgs`).
     var js_args: DirectArguments(@TypeOf(args)) = .{};
     defer js_args.release();
     try js_args.convertTuple(isolate, context, args);
-    if (lend_this) if (this_instance) |instance| {
+    if (lend_this) if (this.instance) |instance| {
         receiver = if (support.lentWrapper(instance)) |wrapper| .{ .value = wrapper } else try directReceiver(isolate, instance);
     };
     var recording: DirectRecord = .{
@@ -2120,6 +2220,7 @@ fn invokeDirectIn(
         .data = &recording.clean_up,
         .record_function = if (records and !timing_recorded) &DirectRecord.record else null,
         .clean_up = if (nested) null else &DirectCleanUp.run,
+        .want_result = if (R == PromiseResult) 2 else 0,
         .expected_context = if (how == .is_function) null else context,
         .record_callable = @intFromBool(how == .confirm and records and !timing_recorded),
     };
@@ -2147,10 +2248,13 @@ fn invokeDirectIn(
     }
     switch (call.status) {
         0 => {
+            // The promise, made in the callback's realm by the call, or none.
+            if (R == PromiseResult) return @as(DirectOutcome(R), if (call.value) |promise| support.owned(promise) else null);
             if (call.value) |value| ffi.v8_Global_Dispose(value);
             return .{ .normal = .{ .value = {}, .js = .{ .value = JSValue.jsUndefined } } };
         },
-        1 => return try finishTyped(R, .{ .thrown = .{ .value = call.value.?, .site = call.site } }, caller_context, callback_realm, behavior, deferred),
+        // Never a promise's: what is thrown rejects it, with status 0.
+        1 => return if (R == PromiseResult) error.OperationFailed else try finishTyped(R, .{ .thrown = .{ .value = call.value.?, .site = call.site } }, caller_context, callback_realm, behavior, deferred),
         2 => return terminated(),
         else => return error.OperationFailed,
     }
