@@ -30,6 +30,8 @@
 //! into it as they are parsed.
 
 const std = @import("std");
+const builtin = @import("builtin");
+const invariant = @import("invariant");
 const Allocator = std.mem.Allocator;
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
@@ -38,10 +40,13 @@ const html_core = @import("html_core");
 const TreeBuilder = html_core.parser.TreeBuilder;
 const TreeNode = html_core.parser.TreeNode;
 const fast_fragment = html_core.parser.fast_fragment;
+const copying = @import("custom_elements/copying.zig");
 const parser_script_execution = @import("parser_script_execution.zig");
 const parser_mutation = @import("parser_dom_mutation.zig");
 const node_document = dom.node_document;
 const document_internals = dom.document_internals;
+
+const log = std.log.scoped(.parser_construction);
 
 pub const Site = struct {
     ctx: runtime.Context,
@@ -624,14 +629,24 @@ pub const RunPlace = struct {
 /// (dom.mutation.appendParserBuilt: no step of "insert" it skips does anything then). One
 /// whose parent is the connected target waits for the rest of its subtree and is inserted with
 /// it: its insertion steps run once, over the subtree, as for a fragment's child - unless
-/// something hears each insertion: a MutationObserver, whose records are one an insertion, or
-/// CDP's DOM agents. Then each node is inserted in its connected parent in turn.
+/// something hears each insertion: a MutationObserver on the target or above it, whose records
+/// are one an insertion, or CDP's DOM agents. Then each node is inserted in its connected parent
+/// in turn.
+///
+/// Where nothing hears them the nodes are made and linked as a list (`Births`); otherwise one by
+/// one.
 pub fn insertContentRun(allocator: Allocator, ctx: runtime.Context, place: RunPlace, run: *const fast_fragment.Parser, attribute_run: ?*dom.element_attributes.ParserRun, made: *std.ArrayListUnmanaged(*dom.NodeBase)) !void {
     const target = dom.instance_bridge.getNodeBase(place.target) orelse return error.InvalidStateError;
     const connected = target.is_connected or target.node_type == dom.NodeBase.DOCUMENT_NODE;
-    const heard = connected and (dom.inspector_probes.active() or dom.mutation_observer_algorithms.anyObserverMade(target));
+    // An observer of an insertion below a new child of the target is above that child and wants a
+    // subtree's records, so it is one of the target's own: the target answers for all of the run.
+    const heard = dom.inspector_probes.active() or dom.mutation_observer_algorithms.hasInterestedObservers(target, .child_list, null, null);
     made.clearRetainingCapacity();
     try made.ensureTotalCapacity(allocator, run.nodes.items.len);
+    if (!heard) {
+        var births: Births = undefined;
+        if (births.begin(place.document, place.registry)) return births.insertRun(target, connected, run, attribute_run, made);
+    }
     var waiting: ?*dom.NodeBase = null;
     errdefer if (waiting) |root| destroyBuilt(root);
     for (run.nodes.items) |*node| {
@@ -641,7 +656,7 @@ pub fn insertContentRun(allocator: Allocator, ctx: runtime.Context, place: RunPl
         };
         const base = dom.instance_bridge.getNodeBase(instance) orelse return error.InvalidStateError;
         const parent = if (node.parent == fast_fragment.Node.top_level) target else made.items[node.parent];
-        if (heard) {
+        if (connected and heard) {
             try insertBuilt(base, parent);
         } else if (connected and parent == target) {
             const complete = waiting;
@@ -658,6 +673,161 @@ pub fn insertContentRun(allocator: Allocator, ctx: runtime.Context, place: RunPl
         try insertBuilt(root, target);
     }
 }
+
+/// The nodes of a list the fast fragment parser's scan made (html_core.parser.fast_fragment), made
+/// and linked with what is the same for all of them read once (GitHub #651): the node document and
+/// its figures, the registry, the table of attribute names. Each is what "create an element for the
+/// token" and "create a text node" make of its token (tests/html/parse2_births_test.zig compares
+/// every kind's new node with createElement's, field for field), and its link is what "append" does
+/// for it: a node of a tree no document holds, that no script has seen, takes a clone's own append
+/// (dom.mutation.DetachedCopies, which says why the steps it skips do nothing there).
+pub const Births = struct {
+    destination: dom.node_copy.Destination,
+    registry_place: dom.custom_elements.RegistryPlace,
+    ids: dom.element_attributes.ScannedIds,
+
+    /// For a list made in `document` whose elements take `registry` (create-an-element-for-the-token
+    /// step 6). False where each node is created by itself: a DOM agent records something of each
+    /// new one (dom.inspector_probes.recordsNewNodes), or the registry is a scoped one, which an
+    /// element keeps beside itself. In place: it is half a kilobyte, which a copy of it cost a small
+    /// list more than its links.
+    pub fn begin(self: *Births, document: *runtime.Instance, registry: dom.custom_elements.RegistrySelection) bool {
+        const own = interfaces.Document.get_customElementRegistry(document) catch return false;
+        return self.beginAt(document, .of(switch (registry) {
+            .default => own,
+            .explicit => |value| value,
+        }, own));
+    }
+
+    /// `begin` for the children of a fragment parsed for `context`, an element of `document`: they
+    /// take the registry it has (create-an-element-for-the-token step 6, their intended parent the
+    /// fragment), so theirs is where its own is.
+    pub fn beginFor(self: *Births, context: *const dom.NodeBase, document: *runtime.Instance) bool {
+        return self.beginAt(document, context.element.registry_place);
+    }
+
+    fn beginAt(self: *Births, document: *runtime.Instance, place: dom.custom_elements.RegistryPlace) bool {
+        if (place == .rare) return false;
+        self.destination = dom.node_copy.Destination.of(document) orelse return false;
+        // A document's registry that is a scoped one is no element's of its document.
+        self.registry_place = if (place == .node_document and self.destination.has_registry) .node_document else .none;
+        self.ids = .{};
+        return true;
+    }
+
+    /// The figures the nodes made so far owe their document and Browser: before one of them could
+    /// be freed, and at the list's end.
+    pub fn settle(self: *Births) void {
+        self.destination.settle();
+    }
+
+    /// `node`'s node with its attributes, linked nowhere and in no figure but `destination`'s:
+    /// an append or `standsAlone` comes next.
+    pub inline fn make(self: *Births, node: *const fast_fragment.Node, attributes: []const fast_fragment.Attribute, attribute_run: ?*dom.element_attributes.ParserRun) !*dom.NodeBase {
+        switch (node.kind) {
+            .text => return copying.makeText(&self.destination, node.text) orelse self.destination.failure,
+            .element => {
+                // A tag the scan takes is one of dom.mutation.fast_parser_audited_kinds
+                // (tests/html/parse1_fast_fragment_test.zig), and each of those has its maker.
+                const tag = &copying.scanned_tags[node.tag].?;
+                const birth: dom.node_copy.ScannedBirth = .{ .destination = &self.destination, .name = tag.name, .registry_place = self.registry_place };
+                const base = tag.make(&birth) orelse return self.destination.failure;
+                // An element whose attributes cannot be kept stands without them, as any the parser makes.
+                if (node.attribute_count != 0) dom.element_attributes.setScanned(base.instance(), attributes[node.first_attribute..][0..node.attribute_count], if (attribute_run) |attributes_of| attributes_of.blocks() else null, &self.destination.copies, &self.ids) catch |err|
+                    log.debug("parser attributes not appended: {}", .{err});
+                return base;
+            },
+        }
+    }
+
+    /// `base`, just made, is the root of a detached tree of the document from here on.
+    pub fn standsAlone(self: *Births, base: *dom.NodeBase) void {
+        dom.refcount.copyStandsAlone(base, self.destination.counts);
+    }
+
+    /// What appends nodes under `root` and below it, in a tree no document holds; null where some
+    /// step of "append" may be for them: an insertion or a children changed step for any detached
+    /// parent, or one of `root`'s own - a shadow host assigns its children their slots, and `root`
+    /// may be a node script has. The kinds a scan lists have none (dom.mutation
+    /// .fast_parser_audited_kinds).
+    pub fn linksUnder(self: *const Births, root: *dom.NodeBase) ?dom.mutation.DetachedCopies {
+        const DetachedCopies = dom.mutation.DetachedCopies;
+        const traits = DetachedCopies.traitsOf(root);
+        if (traits.child_insertion or traits.children_changed) return null;
+        const links = DetachedCopies.of(root, self.destination.copies.document) orelse return null;
+        return if (links.generic_children_changed) null else links;
+    }
+
+    /// `linksUnder` a node made for the list, one of its own or its new fragment: no document and no
+    /// tree scope holds it, its kind has no step for a child, and no DOM agent has given it to a
+    /// client. What is left of the questions is whether a step for any node at all may be for a
+    /// detached one.
+    pub fn linksUnderNew(self: *const Births, root: *dom.NodeBase) ?dom.mutation.DetachedCopies {
+        const due: dom.node_steps.Due(.insertion) = .init(root, false, false, null, null);
+        if (due.generic or dom.node_steps.childrenChangedMayActDetached(root)) return null;
+        const document = root.documentBase() orelse return null;
+        if (builtin.mode == .debug) {
+            const traits = dom.mutation.DetachedCopies.traitsOf(root);
+            invariant.assert(!root.is_connected and !traits.child_insertion and !traits.children_changed and document.registeredInstance() == self.destination.copies.document, @src());
+        }
+        return .{ .counts = self.destination.counts, .form_owners_seen = document.documentBits().form_owners_seen, .generic_children_changed = false };
+    }
+
+    /// The nodes of `list` from its `first` on, made and linked under `root` with `links`
+    /// (`linksUnder` it): one with no parent in the list under `root`, any other under its parent.
+    /// A failure leaves the nodes made linked under `root`.
+    pub fn makeUnder(self: *Births, links: *const dom.mutation.DetachedCopies, root: *dom.NodeBase, list: *fast_fragment.Parser, first: usize, attribute_run: ?*dom.element_attributes.ParserRun) !void {
+        const nodes = list.nodes.items;
+        for (nodes[first..]) |*node| {
+            const base = try self.make(node, list.attributes.items, attribute_run);
+            links.append(base, if (node.parent == fast_fragment.Node.top_level) root else nodes[node.parent].base);
+            node.base = base;
+        }
+        links.end(root);
+    }
+
+    /// `insertContentRun` where nothing hears an insertion under `target`.
+    fn insertRun(self: *Births, target: *dom.NodeBase, connected: bool, run: *const fast_fragment.Parser, attribute_run: ?*dom.element_attributes.ParserRun, made: *std.ArrayListUnmanaged(*dom.NodeBase)) !void {
+        // The connected target's child whose subtree is being made.
+        var waiting: ?*dom.NodeBase = null;
+        errdefer if (waiting) |root| destroyBuilt(root);
+        defer self.settle();
+        // Under the target while no document holds it, else under the first child the run gives it:
+        // every other child's tree is one like that.
+        var links: ?dom.mutation.DetachedCopies = if (connected) null else self.linksUnder(target);
+        for (run.nodes.items) |*node| {
+            const base = try self.make(node, run.attributes.items, attribute_run);
+            const top = node.parent == fast_fragment.Node.top_level;
+            if (connected and top) {
+                self.standsAlone(base);
+                const complete = waiting;
+                waiting = base;
+                if (complete) |root| {
+                    self.settle();
+                    try insertBuilt(root, target);
+                }
+                if (links == null) links = self.linksUnderNew(base);
+            } else {
+                const parent = if (top) target else made.items[node.parent];
+                if (links) |*list| {
+                    list.append(base, parent);
+                } else {
+                    self.standsAlone(base);
+                    self.settle();
+                    errdefer destroyBuilt(base);
+                    try dom.mutation.appendParserBuilt(base, parent);
+                }
+            }
+            made.appendAssumeCapacity(base);
+        }
+        self.settle();
+        if (!connected) if (links) |*list| list.end(target);
+        if (waiting) |root| {
+            waiting = null;
+            try insertBuilt(root, target);
+        }
+    }
+};
 
 /// `root`, a node just made, with the subtree built under it, at the end of `target`.
 fn insertBuilt(root: *dom.NodeBase, target: *dom.NodeBase) !void {

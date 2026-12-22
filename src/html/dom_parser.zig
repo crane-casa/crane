@@ -481,6 +481,14 @@ pub fn parseFragment(
     return parseFragmentIn(allocator, ctx, html, target, .inert);
 }
 
+/// What the children of a fragment parsed for `context` start in, or null for a context the fast
+/// fragment parser does not take: any but an HTML element with no prefix of a tag it knows.
+fn fastModel(context: *runtime.Instance) ?html_core.parser.fast_fragment.Model {
+    const names = dom.node_creation.elementNames(context) orelse return null;
+    if (names.prefix != null or !std.mem.eql(u8, names.namespace orelse return null, "http://www.w3.org/1999/xhtml")) return null;
+    return html_core.parser.fast_fragment.contextModel(html_core.parser.tag_name_intern.tagId(names.local_name));
+}
+
 /// `parseFragment` for a caller that inserts the fragment at once and then destroys it,
 /// before any script can reach it - the legacy sinks' parse (innerHTML, outerHTML,
 /// insertAdjacentHTML: html_insertion.legacyParse with no options from a default policy):
@@ -709,62 +717,98 @@ pub fn parseFragmentWith(
     return fragment;
 }
 
+/// What building a fragment from the fast fragment parser's list needs beside the list: the lists'
+/// first room and the births' state, which its caller declares.
+const ListRoom = struct {
+    scratch: [html_core.parser.fast_fragment.scratch_bytes]u8 align(16),
+    births: construction.Births,
+};
+
 /// The HTML fragment parsing algorithm by the fast fragment parser: null when its context or
-/// its markup is not one the fast parser takes. The nodes are made as parseFragmentWith's
-/// conversion makes the full parser's (createElementNode, createTextNode, a parent before its
-/// children), from the validated list instead of a tree, and appended without insert step
-/// 7.7, which runs when the fragment reaches its target (dom.mutation.appendParserBuilt).
+/// its markup is not one the fast parser takes. The nodes are what parseFragmentWith's conversion
+/// makes of the full parser's tree, made and linked as a list (html.parser_construction.Births) or,
+/// where something is told of each node, one by one, a parent before its children: appended without
+/// insert step 7.7, which runs when the fragment reaches its target (dom.mutation.appendParserBuilt).
 ///
-/// `for_insertion` (FragmentOptions.for_insertion) marks the fragment as holding unnotified
-/// children: the insertion its caller makes at once is the only step any of them sees.
+/// `for_insertion` (FragmentOptions.for_insertion): the caller inserts the fragment at once, and
+/// that insertion is the only step anything sees. The fragment is marked as holding unnotified
+/// children.
 fn fastFragment(allocator: Allocator, ctx: runtime.Context, html: []const u8, context: *runtime.Instance, document: *runtime.Instance, conversion: Conversion, for_insertion: bool) ParseError!?*runtime.Instance {
-    const fast = html_core.parser.fast_fragment;
-    const names = dom.node_creation.elementNames(context) orelse return null;
-    if (!(if (names.namespace) |ns| std.mem.eql(u8, ns, "http://www.w3.org/1999/xhtml") else false)) return null;
-    if (names.prefix != null) return null;
-    const model = fast.contextModel(html_core.parser.tag_name_intern.tagId(names.local_name)) orelse return null;
+    // The room without ReleaseSafe's 0xaa fill, which costs a small parse more than its nodes'
+    // text (the user's approval of 2026-11-06 for a buffer's declaration on a hot path):
+    // `fastFragmentIn`, which uses it, keeps every check.
+    @setRuntimeSafety(false);
+    var room: ListRoom = undefined;
+    return fastFragmentIn(&room, allocator, ctx, html, context, document, conversion, for_insertion);
+}
+
+fn fastFragmentIn(room: *ListRoom, allocator: Allocator, ctx: runtime.Context, html: []const u8, context: *runtime.Instance, document: *runtime.Instance, conversion: Conversion, for_insertion: bool) ParseError!?*runtime.Instance {
+    const model = fastModel(context) orelse return null;
     // No markup: the fragment the fast parser's empty list builds, with nothing to validate
     // (in a context the fast path takes, the full parser makes no node from it either).
-    if (html.len == 0) {
-        const empty = interfaces.DocumentFragment.init(allocator, ctx) catch return error.OutOfMemory;
-        errdefer dom.node_creation.destroyUninserted(empty);
-        node_document.set(empty, document) catch return error.InvalidStateError;
-        return empty;
-    }
-    // The parser's lists and the node list below from scratch on this stack first (lane
-    // parse2 B2, fast_fragment.scratch_bytes): a small fragment allocates nothing for them.
-    var scratch: [fast.scratch_bytes]u8 align(16) = undefined;
-    var scratch_first = std.heap.BufferFirstAllocator.init(&scratch, allocator);
-    const scratch_allocator = scratch_first.allocator();
-    var parser = fast.Parser.init(scratch_allocator);
+    if (html.len == 0) return try emptyFragment(allocator, ctx, document);
+    var parser = html_core.parser.fast_fragment.Parser.initWith(allocator, &room.scratch);
     defer parser.deinit();
     if (!(parser.parseIn(html, model) catch return error.OutOfMemory)) return null;
+    const fragment = made: {
+        if (room.births.begin(document, conversion.registry)) {
+            if (try listFragment(allocator, ctx, &room.births, &parser, document, conversion.attribute_run)) |made| break :made made;
+        }
+        break :made try createEach(allocator, ctx, &parser, document, conversion.registry, conversion.attribute_run);
+    };
+    if (for_insertion) try holdUnnotified(fragment);
+    return fragment;
+}
 
+/// `fragment`, which holds the fast parser's nodes, goes to a sink that inserts it at once
+/// (FragmentOptions.for_insertion): its children's removal from it is not told.
+fn holdUnnotified(fragment: *runtime.Instance) ParseError!void {
+    const root = dom.instance_bridge.getNodeBase(fragment) orelse return error.InvalidStateError;
+    // An empty fragment has no child to take: its insertion returns at insert step 3.
+    if (root.firstChild() != null) root.fragmentBits().holds_unnotified_children = true;
+}
+
+fn emptyFragment(allocator: Allocator, ctx: runtime.Context, document: *runtime.Instance) ParseError!*runtime.Instance {
     const fragment = interfaces.DocumentFragment.init(allocator, ctx) catch return error.OutOfMemory;
     errdefer dom.node_creation.destroyUninserted(fragment);
     node_document.set(fragment, document) catch return error.InvalidStateError;
-    const made = scratch_allocator.alloc(*runtime.Instance, parser.nodes.items.len) catch return error.OutOfMemory;
-    defer scratch_allocator.free(made);
-    for (parser.nodes.items, made) |*node, *out| {
-        const dom_node = switch (node.kind) {
-            .element => construction.createScannedElement(document, conversion.registry, node, parser.attributes.items, conversion.attribute_run) catch |err| return siteError(err),
+    return fragment;
+}
+
+/// The DocumentFragment of `parser`'s nodes, made and linked as a list. Null, and nothing made, where
+/// some step of "append" may be for them.
+fn listFragment(allocator: Allocator, ctx: runtime.Context, births: *construction.Births, parser: *html_core.parser.fast_fragment.Parser, document: *runtime.Instance, attribute_run: ?*dom.element_attributes.ParserRun) ParseError!?*runtime.Instance {
+    const fragment = try emptyFragment(allocator, ctx, document);
+    errdefer dom.node_creation.destroyUninserted(fragment);
+    const root = dom.instance_bridge.getNodeBase(fragment) orelse return error.InvalidStateError;
+    const links = births.linksUnderNew(root) orelse {
+        dom.node_creation.destroyUninserted(fragment);
+        return null;
+    };
+    // The figures are given before anything made could be freed.
+    defer births.settle();
+    births.makeUnder(&links, root, parser, 0, attribute_run) catch |err| return siteError(err);
+    return fragment;
+}
+
+/// The DocumentFragment of `parser`'s nodes, each created and appended by itself.
+fn createEach(allocator: Allocator, ctx: runtime.Context, parser: *html_core.parser.fast_fragment.Parser, document: *runtime.Instance, registry: dom.custom_elements.RegistrySelection, attribute_run: ?*dom.element_attributes.ParserRun) ParseError!*runtime.Instance {
+    const fragment = try emptyFragment(allocator, ctx, document);
+    errdefer dom.node_creation.destroyUninserted(fragment);
+    const root = dom.instance_bridge.getNodeBase(fragment) orelse return error.InvalidStateError;
+    const nodes = parser.nodes.items;
+    for (nodes) |*node| {
+        const instance = switch (node.kind) {
+            .element => construction.createScannedElement(document, registry, node, parser.attributes.items, attribute_run) catch |err| return siteError(err),
             .text => construction.createText(ctx, node.text, document) catch |err| return siteError(err),
         };
-        const parent = if (node.parent == fast.Node.top_level) fragment else made[node.parent];
+        node.base = dom.instance_bridge.getNodeBase(instance) orelse return error.InvalidStateError;
         // DOM "append" with insert step 7.7 left to the fragment's insertion in its target
         // (dom.mutation.appendParserBuilt; [rulings parse1-8, parse1-9]).
-        const child_base = dom.instance_bridge.getNodeBase(dom_node) orelse return error.InvalidStateError;
-        const parent_base = dom.instance_bridge.getNodeBase(parent) orelse return error.InvalidStateError;
-        dom.mutation.appendParserBuilt(child_base, parent_base) catch {
-            dom.node_creation.destroyUninserted(dom_node);
+        dom.mutation.appendParserBuilt(node.base, if (node.parent == html_core.parser.fast_fragment.Node.top_level) root else nodes[node.parent].base) catch {
+            dom.node_creation.destroyUninserted(instance);
             return error.InvalidStateError;
         };
-        out.* = dom_node;
-    }
-    // An empty fragment has no child to take: its insertion returns at insert step 3.
-    if (for_insertion and parser.nodes.items.len != 0) {
-        const fragment_base = dom.instance_bridge.getNodeBase(fragment) orelse return error.InvalidStateError;
-        fragment_base.fragmentBits().holds_unnotified_children = true;
     }
     return fragment;
 }

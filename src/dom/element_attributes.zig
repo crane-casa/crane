@@ -27,7 +27,11 @@
 const process_start = @import("process_start.zig");
 const Hook = @import("hook.zig").Hook;
 
+const std = @import("std");
 const runtime = @import("runtime");
+const attribute_names = @import("attribute_names.zig");
+const attribute_values = @import("attribute_values.zig");
+const Copies = @import("attribute_change_steps.zig").Copies;
 
 /// The shared attribute blocks a parser's elements take theirs from
 /// (dom.element_data.SharingCache): its document's cache, which the parser
@@ -63,6 +67,57 @@ pub const ScannedAttribute = struct { name: []const u8, value: []const u8 };
 /// tokenizer.
 pub const max_scanned = 16;
 
+/// The ids in its Browser's tables of the attribute names and values that one parser's list met last:
+/// a list's rows repeat both, and the table is asked once for a run of them. No id is counted here,
+/// and an element of the list may have let go of its own since (an allocation failed half way
+/// through its attributes; the parser inserted it and its nonce was hidden): the table says whether
+/// the id is still good (`retainIf`).
+pub const ScannedIds = struct {
+    names: [slots]Name = @splat(.{}),
+    values: [slots]Value = @splat(.{}),
+
+    const slots = 8;
+    const Name = struct { word: u64 = 0, id: attribute_names.NameId = @fromBackingInt(0) };
+    const Value = struct { word: u64 = 0, id: attribute_values.ValueId = .empty };
+
+    /// The id of `bytes` as an attribute's name in no namespace, a counted reference.
+    pub inline fn name(self: *ScannedIds, scope: *runtime.BrowserScope, bytes: []const u8) error{OutOfMemory}!attribute_names.NameId {
+        if (bytes.len > 8) return attribute_names.intern(scope, null, null, bytes);
+        const word = wordOf(bytes);
+        const kept = &self.names[slotOf(word)];
+        if (kept.word == word and attribute_names.retainIf(scope, kept.id, bytes)) return kept.id;
+        const id = try attribute_names.intern(scope, null, null, bytes);
+        kept.* = .{ .word = word, .id = id };
+        return id;
+    }
+
+    /// The id of `bytes` as an attribute's value, a counted reference.
+    pub inline fn value(self: *ScannedIds, scope: *runtime.BrowserScope, bytes: []const u8) error{OutOfMemory}!attribute_values.ValueId {
+        if (bytes.len == 0) return .empty;
+        const first = wordOf(bytes[0..@min(bytes.len, 8)]);
+        const word = if (bytes.len <= 8) first else first ^ std.math.rotl(u64, wordOf(bytes[bytes.len - 8 ..]), 21);
+        const kept = &self.values[slotOf(word)];
+        if (kept.word == word and attribute_values.retainIf(scope, kept.id, bytes)) return kept.id;
+        const id = try attribute_values.intern(scope, bytes);
+        kept.* = .{ .word = word, .id = id };
+        return id;
+    }
+
+    inline fn slotOf(word: u64) usize {
+        // The high bits of a product by the golden ratio: Fibonacci hashing.
+        const bits = comptime @as(usize, std.math.log2_int(usize, slots));
+        return @intCast((word *% 0x9E37_79B9_7F4A_7C15) >> (64 - bits));
+    }
+
+    /// One to eight bytes as one word. Two names give one word only when they are one name: neither
+    /// has a zero byte (the scan takes no NUL).
+    inline fn wordOf(bytes: []const u8) u64 {
+        const n = bytes.len;
+        if (n >= 4) return @as(u64, std.mem.readInt(u32, bytes[0..4], .little)) | @as(u64, std.mem.readInt(u32, bytes[n - 4 ..][0..4], .little)) << @intCast(8 * (n - 4));
+        return @as(u64, bytes[0]) | @as(u64, bytes[n / 2]) << @intCast(8 * (n / 2)) | @as(u64, bytes[n - 1]) << @intCast(8 * (n - 1));
+    }
+};
+
 /// What the Element impl supplies.
 pub const Implementation = struct {
     at: *const fn (element: *runtime.Instance, index: usize) ?Attribute,
@@ -74,6 +129,7 @@ pub const Implementation = struct {
     node_at: *const fn (element: *runtime.Instance, index: usize) Error!?*runtime.Instance,
     existing_node_at: *const fn (element: *runtime.Instance, index: usize) ?*runtime.Instance,
     set_parsed: *const fn (element: *runtime.Instance, attributes: []const Attribute, cache: ?*SharingCache) Error!void,
+    set_scanned: *const fn (element: *runtime.Instance, attributes: []const ScannedAttribute, cache: ?*SharingCache, copies: *Copies, ids: *ScannedIds) Error!void,
     clone_from: *const fn (copy: *runtime.Instance, node: *runtime.Instance) Error!void,
 };
 
@@ -116,6 +172,15 @@ pub fn append(element: *runtime.Instance, attribute: Attribute) Error!void {
 pub fn setParsed(element: *runtime.Instance, attributes: []const Attribute, cache: ?*SharingCache) Error!void {
     const impl = implementation.get() orelse return error.InvalidStateError;
     return impl.set_parsed(element, attributes, cache);
+}
+
+/// `setParsed` for an element of a parser's list that was just made (dom.node_copy.ScannedBirth): it
+/// has no parent and no rare data, and nothing observes it. "Handle attribute changes" runs for each
+/// attribute whose name has a step that can act on such an element, as for a clone's copy
+/// (attribute_change_steps.actsOnCopy); for any other name each of its steps does nothing.
+pub fn setScanned(element: *runtime.Instance, attributes: []const ScannedAttribute, cache: ?*SharingCache, copies: *Copies, ids: *ScannedIds) Error!void {
+    const impl = implementation.get() orelse return error.InvalidStateError;
+    return impl.set_scanned(element, attributes, cache, copies, ids);
 }
 
 /// DOM "clone a single node" step 3 for element `copy`, which has no
@@ -183,7 +248,6 @@ pub fn existingNodeAt(element: *runtime.Instance, index: usize) ?*runtime.Instan
 }
 
 test "without an installed implementation there is nothing to read or append to" {
-    const std = @import("std");
     const override = implementation.overrideForTest(null);
     defer override.restore();
     // Never dereferenced: with no implementation the calls do not reach it.

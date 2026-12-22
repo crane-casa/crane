@@ -620,9 +620,9 @@ inline fn listenersChanged(listeners: Listeners, target: *runtime.Instance) void
 /// chain: the generated root makes the instance, then this registers
 /// EventTarget's internal state.
 pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, comptime StateType: type, args: anytype) !void {
-    // A copy made from its source (dom.node_copy) is a node of a Browser that has one already: its
-    // node document, whose own construction made the table known.
-    if (comptime @hasField(@TypeOf(args), "copied")) {
+    // A copy made from its source, or a node of a parser's list (dom.node_copy), is a node of a
+    // Browser that has one already: its node document, whose own construction made the table known.
+    if (comptime @hasField(@TypeOf(args), "copied") or @hasField(@TypeOf(args), "scanned")) {
         if (comptime !leavesOutOwnState(StateType)) @compileError("only a node is made from its source");
         return;
     }
