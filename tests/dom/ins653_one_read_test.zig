@@ -144,6 +144,9 @@ test "a fact a step gave the document is there for the steps after it" {
     defer page.close();
     const registries = dom.mutation.overrideRegistriesForTest();
     defer registries.restore();
+    // The Debug audit runs every step, the ones a filter leaves out too.
+    const no_audit = dom.node_steps.overrideAuditForTest(false);
+    defer no_audit.restore();
     dom.node_steps.registerInsertion(.{ .run = &Late.act });
     dom.node_steps.registerRemoving(.{ .run = &Late.actOnRemoval });
     dom.node_steps.registerChildrenChanged(.{ .run = &Late.hear, .filter = .{ .top_layer_seen = true } });
