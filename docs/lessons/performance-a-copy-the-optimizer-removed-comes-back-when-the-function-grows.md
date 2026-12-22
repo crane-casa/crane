@@ -8,6 +8,7 @@
 **What Happened**: Lane bst598 (GitHub #598) added a question at the top of `dom.style.engine.readStyle`, asked only by script's own reads. The style walks, which never ask it, paid 1 to 2 percent more: `style.geometry-read-ancestor-toggle-3000` 1.022, with ranges that did not overlap. Two guesses were wrong: the question itself (it is one test of a flag), and one large optional copied in the new code (moving it out of line took off a part, not the rest).
 - An exact trace settled it: one operation of each build stepped instruction by instruction, the instructions counted by function. Of 5,752 more an operation, 5,559 were in `memcpy`, called 184 times instead of 83.
 - The caller of each call, from the same trace, was two lines of `readStyle`: the 200-byte `Prepared` record, out of the reader and into a local, at every element. It had been written that way for weeks and had cost nothing.
+- The same trace showed two costs that no change had made: `memset` at every element, for a buffer its read never used, and a timing probe started and ended at every element. With the copies and both of those gone, the row went from 1.022 to 0.901 of its base.
 
 **Fix**:
 1. Count calls, not only instructions: compare the two builds function by function, and look at `memcpy` and `memset` first. A sampled profile hides them, because their time is spread over every caller.
