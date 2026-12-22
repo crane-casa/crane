@@ -113,8 +113,10 @@ test "bst598: a debugger's query for the objects of an interface with an indexed
 }
 
 /// Objects a page only ever constructed: the realm prepared none of them, and
-/// V8 keeps one all the same. And a realm's global inherits EventTarget, so it
-/// is an instance of that template: what leaves V8's own out must not leave out
+/// V8 keeps one all the same. So it does of the template a window's named
+/// properties object is made from, whose instances inherit
+/// EventTarget.prototype. And a realm's global inherits EventTarget, so it is
+/// an instance of that template: what leaves V8's own out must not leave out
 /// the page's window (Chrome 159 answers it).
 fn queryAnswersTheWindow() !void {
     var channel: Channel = .{};

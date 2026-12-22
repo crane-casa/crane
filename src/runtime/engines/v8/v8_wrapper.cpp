@@ -28332,9 +28332,11 @@ public:
     /// is asked, for V8 caches an instance of one whose objects a page only
     /// ever constructed too, and the realm has no prepared object of that; and
     /// by HasInstance, since IsLeafTemplateForApiObject is false for every
-    /// object whose template has an interceptor (GitHub #822). Few objects get
+    /// object whose template has an interceptor (GitHub #822). With them the
+    /// template of a window's named properties object (window_properties.zig),
+    /// whose cached instance inherits EventTarget.prototype. Few objects get
     /// here: two an interface that the page uses, and what V8 or Crane made of
-    /// a template that is no interface's.
+    /// a template that is neither.
     bool isInspectableHeapObject(Local<Object> object) override {
         if (!object->IsApiWrapper()) return true;
         // Any anchor: a node's, another platform object's, a realm's global's -
