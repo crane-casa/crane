@@ -50,13 +50,14 @@
 //! dom.node_rare_data, lane rare1): `elementGet` / `elementReserve` /
 //! `elementMade`, and `endElement` in the destruction chain. A div paid 56
 //! bytes for 7 pointers that are null on nearly every element; the block
-//! costs nothing until one is read, and 16 bytes for the first. classList is
+//! costs nothing until one is read, and 32 bytes for the first (the child and
+//! its generation; 16 for a live collection, which has none). classList is
 //! bit 0, read with no popcount. Blink keeps the same objects in its
 //! ElementRareDataVector (Element::classList() -> EnsureElementRareData()
 //! .GetClassList / SetClassList; kDataset, kPart, kCssomMapWrapper) and the
 //! children collection in NodeListsNodeData. The codegen decides which
 //! caches go where (writer.zig `sameObjectPlace`). Identity is unchanged: a
-//! field, once set, is never cleared while its element lives.
+//! field, once set, names its child for as long as that child lives.
 //!
 //! A NODE's childNodes list is in the same block, for any node (lane nm2:
 //! the block's word is the node's NodeBase's, and Node's State carried 8
