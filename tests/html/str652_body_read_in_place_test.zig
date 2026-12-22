@@ -119,7 +119,7 @@ const Server = struct {
 const library = std.fmt.comptimePrint(
     \\const half = {d}, whole = {d};
     \\const settled = (p) => p.then((v) => 'resolved ' + (v.length ?? v), (e) => 'rejected ' + (e?.name ?? e));
-    \\/** The Response of `url`, once half of its body is in. */
+    \\/** The Response from the URL, once half of its body is in. */
     \\async function halfIn(url, init, read) {{
     \\  const response = await fetch(url, init), copy = response.clone().body.getReader();
     \\  const reading = read(response);
