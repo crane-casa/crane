@@ -2016,6 +2016,7 @@ pub fn throwInFunctionRealm(frame: *CallFrame, kind: ThrownError, message: []con
 /// interface is a TypeError, and an ancestry check per instance holds across
 /// realms. A wrapper's tag says only what kind of wrapper it is (design 3.3).
 pub fn thisInstance(info: *const v8.FunctionCallbackInfo) ?*anyopaque {
+    protocol_agents.countReadPath(info.getIsolate(), "receiver_api_reads");
     return v8.FunctionCallbackInfo.v8_FunctionCallbackInfo_ThisInstance(info);
 }
 
@@ -2028,6 +2029,7 @@ pub fn thisInstance(info: *const v8.FunctionCallbackInfo) ?*anyopaque {
 /// (`implements`, the state ancestry) decides the interface, as for every
 /// receiver.
 pub fn thisNodeInstance(info: *const v8.FunctionCallbackInfo) ?*anyopaque {
+    protocol_agents.countReadPath(info.getIsolate(), "receiver_api_reads");
     const slot = v8.FunctionCallbackInfo.v8_FunctionCallbackInfo_ThisNodeSlot(info) orelse return null;
     return @ptrCast(@import("node_wrappers.zig").instanceOfSlot(@alignCast(slot)) orelse return null);
 }

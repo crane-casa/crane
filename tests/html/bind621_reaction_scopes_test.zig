@@ -18,11 +18,15 @@ const page = "<!doctype html><html><head><title>reactions</title></head><body><d
 fn ignoreReport(_: ?*anyopaque, _: *const engine.ErrorInfo) void {}
 
 fn openPage() !*Browser {
+    return openPageAt(page_url);
+}
+
+fn openPageAt(url: []const u8) !*Browser {
     const browser = try Browser.init(testing.allocator, .{ .snapshot_path = "" });
     errdefer browser.deinit();
-    try browser.navigateWithOptions(page_url, .window, .{ .skip_load = true });
+    try browser.navigateWithOptions(url, .window, .{ .skip_load = true });
     const context = browser.current_context orelse return error.NoPage;
-    try context.loadHTML(page, .{ .base_url = page_url });
+    try context.loadHTML(page, .{ .base_url = url });
     return browser;
 }
 
@@ -61,6 +65,33 @@ test "a Window realm counts its scopes in its own window agent's stack" {
         \\tries(() => host.appendChild(null));
         \\host.id = 'host';
         \\threw.join()
+    );
+    try expectQuiet(realm);
+}
+
+test "a realm in no window agent of its own, an opaque origin's, counts its scopes in the engine agent's stack" {
+    // html.agent_clusters.windowAgentKey: such a realm's key is 0 - it may share its origin with its creator - and its
+    // custom element state is the engine agent's own (html AgentHost.custom_elements), which outlives it.
+    const browser = try openPageAt("file:///bind621/reactions.html");
+    defer browser.deinit();
+    const realm = browser.getRealm() orelse return error.NoRealm;
+    try testing.expectEqual(@as(u64, 0), realm.agent_cluster);
+    const state = html.custom_elements.stateForRealm(realm) orelse return error.NoState;
+    try testing.expectEqual(&state.queues.scopes, realm.reaction_scopes orelse return error.NoScopes);
+    try expectQuiet(realm);
+    // The first definition is made inside the member: its reaction runs before the member returns, here as in a Window
+    // of a window agent.
+    try expectAnswer(realm, "connected,after",
+        \\const said = [];
+        \\const host = document.getElementById('host');
+        \\const late = document.createElement('x-opaque');
+        \\const script = document.createElement('script');
+        \\script.textContent = "customElements.define('x-opaque', class extends HTMLElement { connectedCallback() { said.push('connected'); } });";
+        \\globalThis.said = said;
+        \\host.appendChild(late);
+        \\host.appendChild(script);
+        \\said.push('after');
+        \\said.join()
     );
     try expectQuiet(realm);
 }

@@ -234,6 +234,11 @@ pub const ReadPathCounts = struct {
     /// what an earlier call kept (string_caches.zig).
     argument_string_hits: DebugCount = debug_zero,
     result_string_hits: DebugCount = debug_zero,
+    /// GitHub #621: a generic callback's receivers, and arguments, asked of
+    /// the C++ API because the call's own words did not answer
+    /// (binding_plumbing.receiverOf, conversions.quickArgument).
+    receiver_api_reads: DebugCount = debug_zero,
+    argument_api_reads: DebugCount = debug_zero,
     /// Lane evt657 round 3: one-call invokes whose callback realm was the
     /// caller's hint (engine.CallbackInterface.realm), confirmed in the call's
     /// own frame - no realm id read and no context lookup of their own.

@@ -157,6 +157,7 @@ pub inline fn readArgument(info: *const FunctionCallbackInfo, index: c_int, read
 }
 
 noinline fn readAndKeep(isolate: *Isolate, info: *const FunctionCallbackInfo, index: c_int, read: *ffi.ArgumentRead, buffer: []u8) void {
+    protocol_agents.countReadPath(isolate, "argument_api_reads");
     FunctionCallbackInfo.v8_FunctionCallbackInfo_ReadArgument(info, index, read, buffer.ptr, @intCast(buffer.len));
     if (read.kind != .string or !read.fits or read.length > longest) return;
     const caches = existing(isolate) orelse make(isolate) orelse return;
