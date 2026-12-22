@@ -27,6 +27,8 @@
 //! Spec: https://drafts.csswg.org/cssom-1/#the-cssstyledeclaration-interface
 
 const std = @import("std");
+const builtin = @import("builtin");
+const invariant = @import("invariant");
 const log = std.log.scoped(.css);
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
@@ -65,40 +67,73 @@ const Own = runtime.OwnState(State, InternalState);
 const element_slot: @import("engine").TracedSlot = .{ .name = "CSSStyleDeclaration:element" };
 
 pub const InternalState = struct {
-    allocator: std.mem.Allocator,
-    kind: Kind = .detached,
-    /// `inline_style`: the owner element, a raw back link - the element
-    /// keeps this object ([SameObject]), not the other way.
-    inline_owner: ?*runtime.Instance = null,
-    inline_owner_generation: u64 = 0,
-    /// `rule`: the rule whose block this is, held.
-    rule: ?*dom.style.Rule = null,
-    /// `computed` and `detached`: what only they read, made for them alone.
-    /// Every object carried it inline - every element.style object too,
-    /// which reads nothing but its owner: ~130 bytes on each first
-    /// `element.style` read (lane rare1; framework-pages.md table J). Blink
-    /// keeps the kinds apart the same way: InlineCSSStyleDeclaration holds
-    /// its parent element only, CSSComputedStyleDeclaration its element and
-    /// pseudo id, MutableCSSPropertyValueSet its properties.
-    extra: ?*Extra = null,
+    /// What stands behind the object, one payload per kind: an object pays
+    /// for its own kind only (lane rare1). Blink keeps the kinds apart the
+    /// same way: InlineCSSStyleDeclaration holds its parent element only,
+    /// CSSComputedStyleDeclaration its element and pseudo id,
+    /// MutableCSSPropertyValueSet its properties.
+    kind: Kind,
 
-    pub const Kind = enum { inline_style, computed, rule, detached };
+    pub const Kind = union(enum) {
+        inline_style: InlineOwner,
+        /// By value: every getComputedStyle makes one, and what it reads was
+        /// a block of its own, 160 bytes made and freed with each - about
+        /// 1,400 instructions of the 13,500 a call costs (GitHub #598).
+        computed: Computed,
+        /// The rule whose block this is, held.
+        rule: *dom.style.Rule,
+        /// A block of the object's own, made for it. It carries the
+        /// allocator it was made with.
+        detached: *DeclarationBlock,
+    };
 
     /// Kept in the instance's own State (runtime.OwnState).
     pub const embedded_in_state = true;
 
-    /// A computed declaration's element, pseudo-element and no-object flag;
-    /// a detached one's own block.
-    const Extra = struct {
-        /// `computed`: the element, held.
-        computed_element: dom.node_holds.MemberHold = .{},
+    /// The owner element, a raw back link - the element keeps this object
+    /// ([SameObject]), not the other way.
+    const InlineOwner = struct {
+        element: *runtime.Instance,
+        generation: u64,
+    };
+
+    const Computed = struct {
+        /// The element, held.
+        element: dom.node_holds.NodeMemberHold = .{},
+        /// Null for nearly every one: no pseudo-element, and nobody has
+        /// listed its custom properties.
+        rare: ?*Rare = null,
+
+        fn pseudo(self: *const Computed) ?[]const u8 {
+            return if (self.rare) |rare| rare.pseudo else null;
+        }
+
+        /// The rare part, made now when there is none.
+        fn ensureRare(self: *Computed, allocator: std.mem.Allocator) !*Rare {
+            if (self.rare) |rare| return rare;
+            const rare = try allocator.create(Rare);
+            rare.* = .{ .allocator = allocator };
+            self.rare = rare;
+            return rare;
+        }
+    };
+
+    /// What few computed declarations have.
+    const Rare = struct {
+        /// The allocator this block, `pseudo` and `custom_names` were made
+        /// with.
+        allocator: std.mem.Allocator,
         pseudo: ?[]u8 = null,
         no_object: bool = false,
-        /// `computed`: the custom-property names its style listed at the
-        /// last read that needed them (CustomNames).
+        /// The custom-property names its style listed at the last read that
+        /// needed them (CustomNames).
         custom_names: CustomNames = .{},
-        /// `detached`: the block.
-        own: DeclarationBlock,
+
+        fn destroy(self: *Rare) void {
+            self.custom_names.clear(self.allocator);
+            if (self.pseudo) |p| self.allocator.free(p);
+            self.allocator.destroy(self);
+        }
     };
 
     /// A computed declaration's list of its style's custom-property names
@@ -158,32 +193,28 @@ pub const InternalState = struct {
         }
     };
 
-    /// Give the state its out-of-line part.
-    fn makeExtra(self: *InternalState) !*Extra {
-        const extra = try self.allocator.create(Extra);
-        extra.* = .{ .own = DeclarationBlock.init(self.allocator) };
-        self.extra = extra;
-        return extra;
-    }
-
     /// What the state holds, let go - from deinitOwn (the instance's own
-    /// teardown) and a failed make, never from a sweep at its Browser's end:
-    /// it needs its instance, which the sweep does not give. Not named
-    /// `deinit` - that name is the registry's optional no-argument hook
-    /// (`@hasDecl(T, "deinit")`), which a private declaration never answered
-    /// (Zig 0.17's @hasDecl sees only `pub` ones; tools/lint_hasdecl.zig).
+    /// teardown), never from a sweep at its Browser's end: it needs its
+    /// instance, which the sweep does not give. Not named `deinit` - that
+    /// name is the registry's optional no-argument hook (`@hasDecl(T,
+    /// "deinit")`), which a private declaration never answered (Zig 0.17's
+    /// @hasDecl sees only `pub` ones; tools/lint_hasdecl.zig).
     fn release(self: *InternalState, instance: *runtime.Instance) void {
-        // The kept names' records first, while the element they came from
-        // is still held.
-        if (self.extra) |extra| extra.custom_names.clear(self.allocator);
-        if (self.kind == .computed) if (self.extra) |extra| extra.computed_element.release(instance, element_slot);
-        if (self.rule) |r| r.unref();
-        self.rule = null;
-        if (self.extra) |extra| {
-            if (extra.pseudo) |p| self.allocator.free(p);
-            extra.own.deinit();
-            self.allocator.destroy(extra);
-            self.extra = null;
+        switch (self.kind) {
+            .inline_style => {},
+            .computed => |*computed| {
+                // The kept names' records first, while the element they came
+                // from is still held.
+                if (computed.rare) |rare| rare.destroy();
+                computed.rare = null;
+                computed.element.release(instance, element_slot);
+            },
+            .rule => |held| held.unref(),
+            .detached => |block| {
+                const allocator = block.allocator;
+                block.deinit();
+                allocator.destroy(block);
+            },
         }
     }
 
@@ -193,13 +224,20 @@ pub const InternalState = struct {
     /// element_). Makes no wrapper.
     pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *@import("engine").Tracer) void {
         const self = Own.get(instance) orelse return;
-        if (self.kind == .computed) if (self.extra) |extra| extra.computed_element.trace(tracer);
+        if (self.kind == .computed) self.kind.computed.element.trace(tracer);
     }
 
+    /// An inline declaration's element, while it lives.
     fn inlineOwner(self: *const InternalState) ?*runtime.Instance {
-        const owner = self.inline_owner orelse return null;
-        if (runtime.SlabAllocator.generationOf(owner) != self.inline_owner_generation) return null;
-        return owner;
+        if (self.kind != .inline_style) return null;
+        const owner = self.kind.inline_style;
+        if (runtime.SlabAllocator.generationOf(owner.element) != owner.generation) return null;
+        return owner.element;
+    }
+
+    /// The rule of a rule's declaration block.
+    fn ruleOf(self: *const InternalState) ?*dom.style.Rule {
+        return if (self.kind == .rule) self.kind.rule else null;
     }
 };
 
@@ -210,41 +248,43 @@ pub fn getInternal(instance: *runtime.Instance) ?*InternalState {
 /// The construction chain's own step: the state, and the facts given.
 pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, comptime StateType: type, args: anytype) !void {
     _ = StateType;
+    // A declaration is made with its realm's allocator, which outlives it:
+    // reads take their temporaries from the realm's, and the state keeps no
+    // allocator of its own. What it does keep is freed by the allocator kept
+    // with it (`Rare.allocator`, the block's), so no block is made by one and
+    // freed by another.
+    if (builtin.mode == .debug) invariant.assert(allocator.ptr == instance.ctx.allocator.ptr and allocator.vtable == instance.ctx.allocator.vtable, @src());
     // In the instance's own State block, which goes with it (`Own.remove`
     // clears its live bit).
     const internal = try Own.create(instance);
-    internal.* = .{ .allocator = allocator };
-    // A failure below (the out-of-line part, the pseudo-element's copy)
-    // frees the instance without its deinit (the construction chain's
-    // errdefer): what the state holds goes now (tests/dom/
-    // bx1_transform_alias_test.zig's allocation-failure reads, once `extra`
-    // became an allocation of its own).
-    errdefer {
-        internal.release(instance);
-        Own.remove(instance);
-    }
+    // A failure below frees the instance without its deinit (the
+    // construction chain's errdefer): what was made goes there
+    // (tests/dom/bx1_transform_alias_test.zig's allocation-failure reads).
+    errdefer Own.remove(instance);
     if (@hasField(@TypeOf(args), "inline_owner")) {
         const owner: *runtime.Instance = args.inline_owner;
-        internal.kind = .inline_style;
-        internal.inline_owner = owner;
-        internal.inline_owner_generation = runtime.SlabAllocator.generationOf(owner);
-    }
-    if (@hasField(@TypeOf(args), "computed_for")) {
+        internal.* = .{ .kind = .{ .inline_style = .{ .element = owner, .generation = runtime.SlabAllocator.generationOf(owner) } } };
+    } else if (@hasField(@TypeOf(args), "computed_for")) {
         const target: ComputedFor = args.computed_for;
-        internal.kind = .computed;
-        const extra = try internal.makeExtra();
-        extra.no_object = target.no_object;
-        if (target.pseudo) |p| extra.pseudo = try allocator.dupe(u8, p);
-        extra.computed_element.take(instance, target.element, element_slot);
-    }
-    if (@hasField(@TypeOf(args), "rule_block_of")) {
+        var computed: InternalState.Computed = .{};
+        if (target.no_object or target.pseudo != null) {
+            const rare = try computed.ensureRare(allocator);
+            errdefer rare.destroy();
+            rare.no_object = target.no_object;
+            if (target.pseudo) |p| rare.pseudo = try allocator.dupe(u8, p);
+        }
+        internal.* = .{ .kind = .{ .computed = computed } };
+        internal.kind.computed.element.take(instance, target.element, element_slot);
+    } else if (@hasField(@TypeOf(args), "rule_block_of")) {
         const rule: *dom.style.Rule = args.rule_block_of;
-        internal.kind = .rule;
-        internal.rule = rule;
         rule.ref();
+        internal.* = .{ .kind = .{ .rule = rule } };
+    } else {
+        // `detached`: a block of its own.
+        const block = try allocator.create(DeclarationBlock);
+        block.* = DeclarationBlock.init(allocator);
+        internal.* = .{ .kind = .{ .detached = block } };
     }
-    // `detached`: a block of its own.
-    if (internal.kind == .detached) _ = try internal.makeExtra();
 }
 
 pub fn deinitOwn(instance: *runtime.Instance) void {
@@ -260,33 +300,33 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
 /// the object's own.
 fn writableBlock(internal: *InternalState) !?*DeclarationBlock {
     return switch (internal.kind) {
-        .detached => if (internal.extra) |extra| &extra.own else null,
+        .detached => |block| block,
         .inline_style => blk: {
             const owner = internal.inlineOwner() orelse break :blk null;
             break :blk try dom.style.inline_style.blockOf(owner);
         },
-        .rule => if (internal.rule) |r| r.block() else null,
+        .rule => |rule| rule.block(),
         .computed => null,
     };
 }
 
 fn parseOptions(instance: *runtime.Instance, internal: *InternalState, text: []const u8) std.mem.Allocator.Error!dom.style.engine.resource_loading.ParseContext {
-    if (internal.kind == .inline_style) if (internal.inlineOwner()) |owner| return dom.style.inline_style.parseOptions(owner, text);
-    if (internal.kind == .rule) if (internal.rule) |r| {
+    if (internal.inlineOwner()) |owner| return dom.style.inline_style.parseOptions(owner, text);
+    if (internal.ruleOf()) |r| {
         if (r.sheet()) |sheet| return dom.style.engine.resource_loading.ParseContext.forSheet(sheet, instance, text);
         return .{ .parse = .{ .allocator = r.allocator } };
-    };
-    return .{ .parse = .{ .allocator = internal.allocator } };
+    }
+    // A detached block takes what is parsed as its own: its allocator.
+    return .{ .parse = .{ .allocator = if (internal.kind == .detached) internal.kind.detached.allocator else instance.ctx.allocator } };
 }
 
 /// After a change: a rule's sheet is compiled again; an inline block runs
 /// CSSOM "update style attribute for".
 fn changed(internal: *InternalState) !void {
-    if (internal.kind == .rule) {
-        if (internal.rule) |r| if (r.sheet()) |s| s.changed();
+    if (internal.ruleOf()) |r| {
+        if (r.sheet()) |s| s.changed();
         return;
     }
-    if (internal.kind != .inline_style) return;
     const owner = internal.inlineOwner() orelse return;
     try dom.style.inline_style.updateStyleAttribute(owner);
 }
@@ -295,21 +335,22 @@ fn changed(internal: *InternalState) !void {
 /// (dom.style.HeldStyle); null when its declarations are empty (CSSOM 7.2
 /// step 5's conditions fail).
 fn heldStyleOf(internal: *InternalState) !?dom.style.HeldStyle {
-    const extra = internal.extra orelse return null;
-    const element = (try styledElementOf(extra)) orelse {
+    if (internal.kind != .computed) return null;
+    const computed = &internal.kind.computed;
+    const element = (try styledElementOf(computed)) orelse {
         // No style (the element left the document, or never had one): the
         // kept custom names go, with the references on a style it no
         // longer has.
-        extra.custom_names.clear(internal.allocator);
+        if (computed.rare) |rare| rare.custom_names.clear(rare.allocator);
         return null;
     };
-    return dom.style.computedStyle(element, extra.pseudo);
+    return dom.style.computedStyle(element, computed.pseudo());
 }
 
 /// A computed declaration's element, when it has a computed style.
-fn styledElementOf(extra: *const InternalState.Extra) !?*runtime.Instance {
-    if (extra.no_object) return null;
-    const element = extra.computed_element.get() orelse return null;
+fn styledElementOf(computed: *const InternalState.Computed) !?*runtime.Instance {
+    if (computed.rare) |rare| if (rare.no_object) return null;
+    const element = computed.element.get() orelse return null;
     if (!try dom.style.hasComputedStyle(element)) return null;
     return element;
 }
@@ -318,10 +359,10 @@ fn styledElementOf(extra: *const InternalState.Extra) !?*runtime.Instance {
 /// its read holds: the kept list when `style` is made of the objects it was
 /// built from, else a new one, kept (InternalState.CustomNames). Valid
 /// until the next read of this declaration.
-fn customNamesOf(internal: *InternalState, style: *const ComputedStyle) ![]const []const u8 {
-    const extra = internal.extra.?;
-    if (extra.custom_names.of(style)) |names| return names;
-    return extra.custom_names.rebuild(internal.allocator, style);
+fn customNamesOf(instance: *runtime.Instance, internal: *InternalState, style: *const ComputedStyle) ![]const []const u8 {
+    const rare = try internal.kind.computed.ensureRare(instance.ctx.allocator);
+    if (rare.custom_names.of(style)) |names| return names;
+    return rare.custom_names.rebuild(rare.allocator, style);
 }
 
 fn ownedString(allocator: std.mem.Allocator, bytes: []const u8) !runtime.DOMString {
@@ -339,7 +380,7 @@ pub fn get_cssText(instance: *runtime.Instance) anyerror!typedefs.CSSOMString {
     const internal = getInternal(instance) orelse return runtime.DOMString.initEmpty();
     const block = (try writableBlock(internal)) orelse return runtime.DOMString.initEmpty();
     var out: std.ArrayList(u8) = .empty;
-    defer out.deinit(internal.allocator);
+    defer out.deinit(block.allocator);
     try block.serialize(&out);
     return ownedString(instance.ctx.allocator, out.items);
 }
@@ -349,14 +390,14 @@ pub fn get_cssText(instance: *runtime.Instance) anyerror!typedefs.CSSOMString {
 /// replaced by the parse of the value, and the style attribute updated.
 pub fn set_cssText(instance: *runtime.Instance, value: typedefs.CSSOMString) anyerror!void {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
-    if (internal.kind == .rule) if (internal.rule) |rule| if (rule.kind() == .font_face) {
+    if (internal.ruleOf()) |rule| if (rule.kind() == .font_face) {
         var context = try parseOptions(instance, internal, value.asSlice());
         defer context.deinit();
         try rule.data.font_face.setCssText(context.options(), value.asSlice());
         try changed(internal);
         return;
     };
-    if (internal.kind == .rule) if (internal.rule) |rule| if (rule.kind() == .page) {
+    if (internal.ruleOf()) |rule| if (rule.kind() == .page) {
         var context = try parseOptions(instance, internal, value.asSlice());
         defer context.deinit();
         try rule.data.page.descriptors.setCssText(context.options(), value.asSlice());
@@ -380,7 +421,7 @@ pub fn get_length(instance: *runtime.Instance) anyerror!u32 {
     if (internal.kind == .computed) {
         const style_hold = (try heldStyleOf(internal)) orelse return 0;
         defer style_hold.release();
-        const names = try customNamesOf(internal, style_hold.style);
+        const names = try customNamesOf(instance, internal, style_hold.style);
         return @intCast(properties.Longhand.count + names.len);
     }
     const block = (try writableBlock(internal)) orelse return 0;
@@ -391,7 +432,7 @@ pub fn get_length(instance: *runtime.Instance) anyerror!u32 {
 /// with" - a rule's block's rule; null for an inline or computed block.
 pub fn get_parentRule(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     const internal = getInternal(instance) orelse return null;
-    const rule = internal.rule orelse return null;
+    const rule = internal.ruleOf() orelse return null;
     return try dom.style.objects.ruleObject(rule, instance.ctx);
 }
 
@@ -409,7 +450,7 @@ pub fn call_item(instance: *runtime.Instance, index: u32) anyerror!typedefs.CSSO
         defer style_hold.release();
         if (index < properties.Longhand.count) return runtime.DOMString.initInterned(properties.lexicographic[index].name());
         // The custom properties follow, in code-point order.
-        const names = try customNamesOf(internal, style_hold.style);
+        const names = try customNamesOf(instance, internal, style_hold.style);
         const at = index - properties.Longhand.count;
         if (at >= names.len) return runtime.DOMString.initEmpty();
         return ownedString(instance.ctx.allocator, names[at]);
@@ -422,28 +463,31 @@ pub fn call_item(instance: *runtime.Instance, index: u32) anyerror!typedefs.CSSO
 /// getPropertyValue(property).
 pub fn call_getPropertyValue(instance: *runtime.Instance, property: typedefs.CSSOMString) anyerror!typedefs.CSSOMString {
     const internal = getInternal(instance) orelse return runtime.DOMString.initEmpty();
-    if (internal.kind == .rule) if (internal.rule) |rule| if (rule.kind() == .font_face)
+    if (internal.ruleOf()) |rule| if (rule.kind() == .font_face)
         return ownedString(instance.ctx.allocator, dom.style.engine.resource_loading.font_loading.descriptorValue(rule.block().?, property.asSlice()));
     if (internal.kind == .computed) {
         // The resolved value is written into a buffer on the stack (a longer
         // one moves to the heap): a list grown on the heap was an allocation
         // and a free, or two, on every getComputedStyle read (GitHub #598).
         var stack: [computed_value_stack_bytes]u8 = undefined;
-        var first: std.heap.BufferFirstAllocator = .init(&stack, internal.allocator);
+        var first: std.heap.BufferFirstAllocator = .init(&stack, instance.ctx.allocator);
         const value_allocator = first.allocator();
         var value: std.ArrayList(u8) = .empty;
         defer value.deinit(value_allocator);
-        try computedValue(internal, value_allocator, property.asSlice(), &value);
+        try computedValue(instance, internal, value_allocator, property.asSlice(), &value);
         return ownedString(instance.ctx.allocator, value.items);
     }
+    // The block writes `out` with its own allocator.
     var out: std.ArrayList(u8) = .empty;
-    defer out.deinit(internal.allocator);
-    if (internal.kind == .rule and internal.rule != null and internal.rule.?.kind() == .page) {
-        try internal.rule.?.data.page.descriptors.getPropertyValue(property.asSlice(), &out);
-    } else {
-        const block = (try writableBlock(internal)) orelse return runtime.DOMString.initEmpty();
-        try block.getPropertyValue(property.asSlice(), &out);
-    }
+    if (internal.ruleOf()) |rule| if (rule.kind() == .page) {
+        const descriptors = &rule.data.page.descriptors;
+        defer out.deinit(descriptors.block.allocator);
+        try descriptors.getPropertyValue(property.asSlice(), &out);
+        return ownedString(instance.ctx.allocator, out.items);
+    };
+    const block = (try writableBlock(internal)) orelse return runtime.DOMString.initEmpty();
+    defer out.deinit(block.allocator);
+    try block.getPropertyValue(property.asSlice(), &out);
     return ownedString(instance.ctx.allocator, out.items);
 }
 
@@ -458,8 +502,8 @@ const computed_value_stack_bytes = 256;
 /// unless the shorthand cannot represent them). `out` grows through
 /// `out_allocator`, which the serializers' temporaries also take (each freed
 /// before they return); the resolved values a shorthand keeps until it is
-/// serialized are the declaration's allocator's.
-fn computedValue(internal: *InternalState, out_allocator: std.mem.Allocator, name: []const u8, out: *std.ArrayList(u8)) !void {
+/// serialized are its realm's allocator's.
+fn computedValue(instance: *runtime.Instance, internal: *InternalState, out_allocator: std.mem.Allocator, name: []const u8, out: *std.ArrayList(u8)) !void {
     const style_hold = (try heldStyleOf(internal)) orelse return;
     defer style_hold.release();
     const style = style_hold.style;
@@ -486,13 +530,13 @@ fn computedValue(internal: *InternalState, out_allocator: std.mem.Allocator, nam
                 // (shorthands_custom.cc, IsCurrentColor) omits symbolic
                 // currentcolor from this shorthand, unlike an explicit color.
                 if (value == .color and !(s == .text_decoration and l == .text_decoration_color and value.color == .current)) {
-                    resolved[i] = .{ .color = try style.resolvedColor(l, internal.allocator) };
+                    resolved[i] = .{ .color = try style.resolvedColor(l, instance.ctx.allocator) };
                 } else if (value == .gap_list) {
                     // Gaps 1 §4: a gap decoration list's colors, as the
                     // single-value arm above resolves one.
-                    resolved[i] = try style.resolvedGapList(l, internal.allocator);
+                    resolved[i] = try style.resolvedGapList(l, instance.ctx.allocator);
                 } else if (value == .image or value == .layers or value == .content) {
-                    resolved[i] = try style.resolvedImageValue(l, internal.allocator);
+                    resolved[i] = try style.resolvedImageValue(l, instance.ctx.allocator);
                 } else if (style.undrawnBorderWidth(l)) {
                     // Backgrounds 3 §3.3: an undrawn side's resolved width.
                     resolved[i] = css.style_values.Value.px(0);
@@ -515,8 +559,8 @@ fn computedValue(internal: *InternalState, out_allocator: std.mem.Allocator, nam
 /// getPropertyPriority(property): "important" or "".
 pub fn call_getPropertyPriority(instance: *runtime.Instance, property: typedefs.CSSOMString) anyerror!typedefs.CSSOMString {
     const internal = getInternal(instance) orelse return runtime.DOMString.initEmpty();
-    if (internal.kind == .rule) if (internal.rule) |rule| if (rule.kind() == .font_face) return runtime.DOMString.initEmpty();
-    if (internal.kind == .rule) if (internal.rule) |rule| if (rule.kind() == .page)
+    if (internal.ruleOf()) |rule| if (rule.kind() == .font_face) return runtime.DOMString.initEmpty();
+    if (internal.ruleOf()) |rule| if (rule.kind() == .page)
         return if (rule.data.page.descriptors.getPropertyPriority(property.asSlice())) runtime.DOMString.initInterned("important") else runtime.DOMString.initEmpty();
     if (internal.kind == .computed) return runtime.DOMString.initEmpty();
     const block = (try writableBlock(internal)) orelse return runtime.DOMString.initEmpty();
@@ -529,14 +573,14 @@ pub fn call_getPropertyPriority(instance: *runtime.Instance, property: typedefs.
 /// block."
 pub fn call_setProperty(instance: *runtime.Instance, property: typedefs.CSSOMString, value: typedefs.CSSOMString, priority: webidl.Opt(typedefs.CSSOMString)) anyerror!void {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
-    if (internal.kind == .rule) if (internal.rule) |rule| if (rule.kind() == .font_face) {
+    if (internal.ruleOf()) |rule| if (rule.kind() == .font_face) {
         const priority_text = if (priority.wasPassed()) priority.getValue().asSlice() else "";
         var context = try parseOptions(instance, internal, value.asSlice());
         defer context.deinit();
         if (try rule.data.font_face.setProperty(context.options(), property.asSlice(), value.asSlice(), priority_text)) try changed(internal);
         return;
     };
-    if (internal.kind == .rule) if (internal.rule) |rule| if (rule.kind() == .page) {
+    if (internal.ruleOf()) |rule| if (rule.kind() == .page) {
         var context = try parseOptions(instance, internal, value.asSlice());
         defer context.deinit();
         const prio: []const u8 = if (priority.wasPassed()) priority.getValue().asSlice() else "";
@@ -555,22 +599,23 @@ pub fn call_setProperty(instance: *runtime.Instance, property: typedefs.CSSOMStr
 /// old value returned.
 pub fn call_removeProperty(instance: *runtime.Instance, property: typedefs.CSSOMString) anyerror!typedefs.CSSOMString {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
-    if (internal.kind == .rule) if (internal.rule) |rule| if (rule.kind() == .font_face) {
-        const previous = try internal.allocator.dupe(u8, dom.style.engine.resource_loading.font_loading.descriptorValue(rule.block().?, property.asSlice()));
-        defer internal.allocator.free(previous);
-        if (try rule.data.font_face.setProperty(.{ .allocator = internal.allocator }, property.asSlice(), "", "")) try changed(internal);
+    if (internal.ruleOf()) |rule| if (rule.kind() == .font_face) {
+        const previous = try instance.ctx.allocator.dupe(u8, dom.style.engine.resource_loading.font_loading.descriptorValue(rule.block().?, property.asSlice()));
+        defer instance.ctx.allocator.free(previous);
+        if (try rule.data.font_face.setProperty(.{ .allocator = instance.ctx.allocator }, property.asSlice(), "", "")) try changed(internal);
         return ownedString(instance.ctx.allocator, previous);
     };
-    if (internal.kind == .rule) if (internal.rule) |rule| if (rule.kind() == .page) {
+    if (internal.ruleOf()) |rule| if (rule.kind() == .page) {
+        const descriptors = &rule.data.page.descriptors;
         var old: std.ArrayList(u8) = .empty;
-        defer old.deinit(internal.allocator);
-        if (try rule.data.page.descriptors.removeProperty(property.asSlice(), &old)) try changed(internal);
+        defer old.deinit(descriptors.block.allocator);
+        if (try descriptors.removeProperty(property.asSlice(), &old)) try changed(internal);
         return ownedString(instance.ctx.allocator, old.items);
     };
     if (internal.kind == .computed) return error.NoModificationAllowedError;
     const block = (try writableBlock(internal)) orelse return runtime.DOMString.initEmpty();
     var old: std.ArrayList(u8) = .empty;
-    defer old.deinit(internal.allocator);
+    defer old.deinit(block.allocator);
     if (try block.removeProperty(property.asSlice(), &old)) try changed(internal);
     return ownedString(instance.ctx.allocator, old.items);
 }
@@ -627,7 +672,7 @@ pub fn call_namedItem(instance: *runtime.Instance, name: runtime.DOMString) anye
         if (internal.kind == .computed) return null;
         const block = (try writableBlock(internal)) orelse return null;
         var out: std.ArrayList(u8) = .empty;
-        defer out.deinit(internal.allocator);
+        defer out.deinit(block.allocator);
         try block.getPropertyValue(property, &out);
         if (out.items.len == 0) return null;
         return try ownedString(instance.ctx.allocator, out.items);
