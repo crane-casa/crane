@@ -5,7 +5,7 @@
 //! walk would add 0, so it is skipped (src/html/pseudo_classes.zig).
 //!
 //! A sticky bit of the Document's own (NodeBase.DocumentBits, in its
-//! NodeBase's `element` byte: read with a pointer load, no lookup of the
+//! NodeBase: read with a pointer load, no lookup of the
 //! Document's state): set by every path that gives an element one of the two
 //! attributes - append (setAttribute and its kin), the parser's token
 //! attributes, a clone's copied list (src/webidl/impls/Element.zig) - and
@@ -48,13 +48,6 @@ pub inline fn seen(document: *NodeBase) bool {
     return document.documentBits().heading_offsets_seen;
 }
 
-/// DOM "adopt" step 3: nodes moved from `old` to `new` may have the
-/// attributes; `new` has seen them if `old` had.
-pub fn adopted(old: *NodeBase, new: *NodeBase) void {
-    if (old == new) return;
-    if (seen(old)) note(new);
-}
-
 test "headingoffset and headingreset are found by one compare, no other name" {
     try std.testing.expect(names(offset_id));
     try std.testing.expect(names(reset_id));
@@ -64,20 +57,20 @@ test "headingoffset and headingreset are found by one compare, no other name" {
     try std.testing.expect(adjacent);
 }
 
-test "a Document's bit lives in its NodeBase's element byte, sticky, carried by adoption" {
+test "a Document's bit is sticky, and a document that adopts from it takes it" {
     var a: NodeBase = undefined;
     a.node_type = NodeBase.DOCUMENT_NODE;
-    a.element = .{};
+    a.documentBits().* = .{};
     var b: NodeBase = undefined;
     b.node_type = NodeBase.DOCUMENT_NODE;
-    b.element = .{};
+    b.documentBits().* = .{};
     try std.testing.expect(!seen(&a) and !seen(&b));
-    adopted(&a, &b);
+    b.documentBits().adopt(a.documentBits().*);
     try std.testing.expect(!seen(&b));
     note(&a);
     try std.testing.expect(seen(&a));
-    adopted(&a, &b);
+    b.documentBits().adopt(a.documentBits().*);
     try std.testing.expect(seen(&b));
-    // The byte is the Document's own: no element flag reads as set.
-    try std.testing.expectEqual(@as(u8, 1), @as(u8, @bitCast(a.element)));
+    // No other fact reads as set.
+    try std.testing.expectEqual(NodeBase.DocumentBits{ .heading_offsets_seen = true }, a.documentBits().*);
 }

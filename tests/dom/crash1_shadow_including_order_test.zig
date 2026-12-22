@@ -2,7 +2,7 @@
 //! order, now over a loop instead of a recursion (lane crash1 batch 3).
 //!
 //! tree_helpers.collectShadowIncludingDescendants and mutation's
-//! setConnectedRecursive recursed once per level, so moving a deep enough
+//! connected-flag walk (now insertedInto and removedFrom) recursed once per level, so moving a deep enough
 //! tree into or out of a document overflowed the native stack. Both now run
 //! tree_helpers.ShadowIncludingWalk. The order is observable - insert step
 //! 7.7 runs the insertion steps (a script element's preparation among them)

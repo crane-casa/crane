@@ -42,6 +42,14 @@ pub fn enter(realm: engine.Context) Error!Entered {
     return realm_entry.enter(realm) catch |err| protocolError(err);
 }
 
+/// Whether `realm` has an engine context and its agent is the one the thread
+/// is in: a handle of that agent's is then copied with no realm entered (a
+/// handle scope of the copy's own is all it needs).
+pub fn inItsAgent(realm: engine.Context) bool {
+    if (realm.engine_ctx == null) return false;
+    return realm_entry.agentOf(realm) == ffi.v8_Isolate_GetCurrent();
+}
+
 /// The Global a `.handle` value holds, BORROWED (a `.handle` is a Global
 /// whichever way it is tagged); null for any other kind.
 pub fn handleOf(value: engine.JSValue) ?*ffi.Value {

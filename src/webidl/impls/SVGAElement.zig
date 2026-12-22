@@ -28,7 +28,7 @@ pub fn installHooks() void {
     @import("dom").extract_origin.install(.svg_anchor, .{ .owns = &ownsOriginExtraction, .extract = &extractOrigin });
     // HTML "set the url" for the url the extraction steps read: href, or
     // xlink:href in its absence - a change of either changes it.
-    @import("dom").attribute_change_steps.installForAttribute(svg_namespace, "href", .{ .change = &hrefChanged });
+    @import("dom").attribute_change_steps.installForAttribute(svg_namespace, "href", .{ .change = &hrefChanged, .namespaced = true });
     // Its activation behaviour: following its hyperlink (dom.activation).
     @import("dom").activation.install(.{ .has = &hasActivationBehavior, .run = &runActivationBehavior });
 }
