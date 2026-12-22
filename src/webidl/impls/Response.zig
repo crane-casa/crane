@@ -204,6 +204,15 @@ pub fn deinit(instance: *runtime.Instance) void {
         internal.signal = null;
         internal.signal_pin.release(instance);
 
+        // A body still arriving that script never asked for: its transfer
+        // goes on without the Response (GitHub #739). A stream made for it
+        // took the pipe, and keeps itself while the network can deliver
+        // (fetch_body.PipeStream `network_hold`). An opaque response's body
+        // is its internal response's. The end of the realm comes here too:
+        // its fetches are terminated by their agent (AgentFetches.
+        // terminateGroup, sweep), whatever became of their readers.
+        if (internal.response.body) |body| body.ownerCollected();
+        if (internal.response.internal) |inner| if (inner.body) |body| body.ownerCollected();
         internal.response.deinit();
         allocator.destroy(internal);
     }
@@ -591,6 +600,7 @@ pub fn call_clone(instance: *runtime.Instance) anyerror!*runtime.Instance {
     // Step 2: Clone the internal response. A body still arriving is teed at
     // its pipe - "clone a body" tees its stream - so the clone reads its own
     // copy of what arrives.
+    try fetch_body.takeBackStream(bodyOwner(instance).?);
     const cloned_response = try internal.response.clone();
     errdefer cloned_response.deinit();
 
@@ -606,7 +616,7 @@ pub fn call_clone(instance: *runtime.Instance) anyerror!*runtime.Instance {
     cloned_internal.response = cloned_response;
     cloned_internal.headers_guard = internal.headers_guard;
 
-    // A body already in its stream: "clone a body" steps 1-3 - tee the
+    // A body that is script's own stream: "clone a body" steps 1-3 - tee the
     // stream; this body reads the first branch, the clone the second.
     try fetch_body.cloneStream(bodyOwner(instance).?, bodyOwner(cloned_instance).?);
 

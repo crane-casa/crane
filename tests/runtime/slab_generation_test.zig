@@ -44,7 +44,9 @@ test "a reissued slot carries a generation no earlier occupant saw" {
     const g1 = SlabAllocator.generationOf(first);
     slab.free(first);
 
-    // Same address - the lowest free slot is issued first.
+    // Same address - the lowest free slot is issued first, once the slots
+    // claimed with it are given back.
+    (try slab_scope.heapEngine()).returnClaims();
     const second = try slab.alloc(&vtable);
     try testing.expectEqual(first, second);
     const g2 = SlabAllocator.generationOf(second);

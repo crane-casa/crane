@@ -224,6 +224,12 @@ pub const ReadPathCounts = struct {
     /// listener's, a microtask's, an observer's - where the generic path
     /// entered three realms and made a Global for each.
     callback_one_call_invokes: u64 = 0,
+    /// GitHub #621: the members answered from the node alone, with no
+    /// DOM-algorithm bracket (direct_members.zig).
+    direct_member_calls: DebugCount = debug_zero,
+    /// GitHub #621: the Window members' receivers found in their own context
+    /// (context_manager.currentGlobal), with no handle and no lookup.
+    current_global_calls: DebugCount = debug_zero,
     /// Lane evt657 round 3: one-call invokes whose callback realm was the
     /// caller's hint (engine.CallbackInterface.realm), confirmed in the call's
     /// own frame - no realm id read and no context lookup of their own.
@@ -240,6 +246,11 @@ pub const ReadPathCounts = struct {
     /// every count of them is under a comptime `builtin.mode == .debug`.
     pub const DebugCount = if (builtin.mode == .debug) u64 else void;
     const debug_zero: DebugCount = if (builtin.mode == .debug) 0 else {};
+
+    /// A Debug count as a diagnostics counter's value: 0 outside Debug.
+    pub fn valueOf(count: DebugCount) i64 {
+        return if (builtin.mode == .debug) @intCast(count) else 0;
+    }
 };
 
 comptime {
@@ -855,12 +866,11 @@ pub fn cachesOf(isolate: *ffi.Isolate) ?*@import("wrapper_cache.zig").Caches {
 /// until the agent's record goes - through the agent's end, while its realms
 /// end; null for an isolate createAgent did not make. They allocate with the
 /// agent's allocator unless a test chose another (context_manager.
-/// useAllocator). Called on the agent's own thread only.
+/// useAllocator). Called on the agent's own thread only - with no lock where
+/// that thread has the isolate entered, which every lookup by context has
+/// (`ownRecordOf`; lane bind621).
 pub fn realmsOf(isolate: *ffi.Isolate) ?*context_manager.Realms {
-    std.Io.Threaded.mutexLockUncancelable(&agents_lock);
-    defer std.Io.Threaded.mutexUnlock(&agents_lock);
-    const record = agents.get(isolate) orelse return null;
-    if (comptime @import("builtin").mode == .debug) _ = record.locked_record_answers.fetchAdd(1, .monotonic);
+    const record = ownRecordOf(isolate) orelse return null;
     return &record.realms;
 }
 

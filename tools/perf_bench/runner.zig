@@ -14,6 +14,11 @@
 //! A STOP file (`--stop-file`), checked before every launch, ends the run
 //! between launches; the window watcher creates it on a CLOSING NOTICE.
 //!
+//! A pass that reads memory alone may take several pages at a time
+//! (`--at-once`, GitHub #752): a memory verdict reads what a process holds,
+//! which is its own however many run beside it, and its launches are mostly
+//! idle settle times. Time and instructions are read one page at a time.
+//!
 //! A collected pass (`--collected`, the memory pass of a lane's cost pair)
 //! is what it always was: the consoles as published, and after each timed
 //! workload's settled mark a forced collection and its `collected` mark.
@@ -115,6 +120,113 @@ pub const Config = struct {
     max_failed_in_a_row: u32 = 3,
     /// `--order`: how each run orders the engines (`launchOrder`).
     order: Order = .rotate,
+    /// `--at-once`: how many pages run side by side in a pass that reads
+    /// memory alone (GitHub #752; `atOnceProblem` says what it needs). A
+    /// unit - one page of one run, every console in its order - stays on
+    /// one worker, so the consoles a row compares still follow one another
+    /// under the same load; each worker has its own server, profile root and
+    /// live launch. The journal is the one a single worker writes, record
+    /// for record in the same order (`mergeJournals`).
+    at_once: u32 = 1,
+    /// `--instructions`: a default pass whose instruction counts alone are
+    /// read (an instruction verdict's window), so its pages may run side by
+    /// side as well (GitHub #756).
+    instructions_only: bool = false,
+};
+
+/// The most pages a run takes at once.
+pub const max_at_once = 16;
+
+/// Why `config` cannot take its pages several at a time, or null.
+pub fn atOnceProblem(config: Config) ?[]const u8 {
+    if (config.at_once == 1) return null;
+    if (config.at_once == 0 or config.at_once > max_at_once) return std.fmt.comptimePrint("--at-once: 1 to {d} pages", .{max_at_once});
+    // Consoles side by side share the CPU: the time and the cycles a page
+    // takes of it are not its own then. What a process holds is its own, and
+    // so are the instructions it retires.
+    if (!config.collected and !config.instructions_only) return "--at-once needs --collected, --pressure or --instructions: a pass whose time or cycles are read runs one page at a time";
+    // Safari's and Firefox's helper processes are found by name (`Live.reading`).
+    for (config.pins) |pin| if (!pin.name.isCrane()) return "--at-once takes Crane builds only: a browser's helper processes are found by name, and two launches would count each other's";
+    return null;
+}
+
+/// The workers' journals as one, in the order a single worker writes: run by
+/// run, page by page in the suite's order, and within a page of a run as its
+/// one worker wrote them. Every line is kept byte for byte.
+pub fn mergeJournals(arena: Allocator, parts: []const []const u8, pages: []const suite_mod.Page) ![]const u8 {
+    const Line = struct {
+        unit: u64,
+        text: []const u8,
+
+        fn before(_: void, a: @This(), b: @This()) bool {
+            return a.unit < b.unit;
+        }
+    };
+    var lines: std.ArrayList(Line) = .empty;
+    var size: usize = 0;
+    for (parts) |part| {
+        var it = std.mem.splitScalar(u8, part, '\n');
+        while (it.next()) |text| {
+            if (text.len == 0) continue;
+            // Only what orders it: a record that fails validation is in the
+            // journal too (`writeRecord`), and stays in it.
+            const r = try std.json.parseFromSliceLeaky(struct { run: u32, page: []const u8 }, arena, text, .{ .ignore_unknown_fields = true });
+            const page = for (pages, 0..) |p, i| {
+                if (std.mem.eql(u8, p.page, r.page)) break i;
+            } else return error.PageNotInSuite;
+            try lines.append(arena, .{ .unit = @as(u64, r.run) * pages.len + page, .text = text });
+            size += text.len + 1;
+        }
+    }
+    // Stable: one unit's lines are one worker's, and keep its order.
+    std.mem.sort(Line, lines.items, {}, Line.before);
+    var out: std.ArrayList(u8) = try .initCapacity(arena, size);
+    for (lines.items) |l| {
+        out.appendSliceAssumeCapacity(l.text);
+        out.appendAssumeCapacity('\n');
+    }
+    return out.items;
+}
+
+/// What the workers of one run share (`Config.at_once`).
+const Shared = struct {
+    mutex: Io.Mutex = .init,
+    /// How many units have been taken (`take`).
+    taken: usize = 0,
+    /// A worker's run ended early (a STOP file, its guard, an error): no
+    /// worker starts another launch, and one under way ends.
+    ended: std.atomic.Value(bool) = .init(false),
+    /// Held while a port is picked and while a console is started: a
+    /// console never inherits the socket another worker is asking for a
+    /// free port with.
+    starting: Io.Mutex = .init,
+    /// The ports given last, so that no two launches alive at once get one:
+    /// a console binds its port some time after it was found free.
+    ports: [64]u16 = @splat(0),
+    next_port: usize = 0,
+
+    /// The next unit no worker has taken: they are handed out in the order
+    /// one worker takes them.
+    fn take(self: *Shared, io: Io, units: usize) ?usize {
+        self.mutex.lockUncancelable(io);
+        defer self.mutex.unlock(io);
+        if (self.taken == units) return null;
+        defer self.taken += 1;
+        return self.taken;
+    }
+
+    /// A port nothing listens on, and that none of the last launches got.
+    fn port(self: *Shared, io: Io) !u16 {
+        self.starting.lockUncancelable(io);
+        defer self.starting.unlock(io);
+        while (true) {
+            const found = try freePort(io);
+            if (std.mem.indexOfScalar(u16, &self.ports, found) != null) continue;
+            self.ports[self.next_port] = found;
+            self.next_port = (self.next_port + 1) % self.ports.len;
+            return found;
+        }
+    }
 };
 
 /// The order of a run's launches on a page (`launchOrder`).
@@ -727,6 +839,8 @@ pub const Runner = struct {
     label_bufs: [max_pins][32]u8 = undefined,
     /// The profile root, absolute: what `launchNames` builds on.
     profile_abs: []const u8 = "",
+    /// What this run's workers share; a run of one worker has its own.
+    shared: *Shared = undefined,
 
     pub fn init(gpa: Allocator, io: Io, config: Config) Runner {
         return .{ .gpa = gpa, .io = io, .config = config, .live = .{ .io = io } };
@@ -736,6 +850,11 @@ pub const Runner = struct {
     /// (`max_failed_in_a_row`) ends it; how it ended. The Outcome's text
     /// lives as long as the Runner.
     pub fn run(self: *Runner) !Outcome {
+        if (self.config.pins.len > max_pins) return error.TooManyPins;
+        if (atOnceProblem(self.config)) |why| {
+            std.debug.print("perf_bench: {s}\n", .{why});
+            return error.NotAtOnce;
+        }
         const cwd = Io.Dir.cwd();
         try cwd.createDirPath(self.io, self.config.out_dir);
         self.out = try cwd.openDir(self.io, self.config.out_dir, .{});
@@ -750,6 +869,97 @@ pub const Runner = struct {
         };
         defer self.journal_file.close(self.io);
         self.journal_writer = self.journal_file.writer(self.io, &self.journal_buf);
+        var shared: Shared = .{};
+        self.shared = &shared;
+        const outcome = if (self.config.at_once == 1) try self.work() else try self.workers();
+        try self.journal_writer.interface.flush();
+        std.debug.print("perf_bench: {d} launches, {d} records -> {s}/journal.jsonl\n", .{ self.launches, self.records, self.config.out_dir });
+        return outcome;
+    }
+
+    /// `Config.at_once` workers over the run's units, each a Runner of its
+    /// own - a server, a profile root (`<profile root>/w<NN>`, one length
+    /// for all), a live launch, a journal (`journal.w<NN>.jsonl`, there
+    /// while the run lasts) - and then the one journal (`mergeJournals`). A
+    /// run that ends early keeps the launches it made, as one worker's does.
+    fn workers(self: *Runner) !Outcome {
+        var arena_state: std.heap.ArenaAllocator = .init(self.gpa);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+        const Worker = struct {
+            runner: Runner,
+            journal_name: []const u8,
+            thread: std.Thread,
+            end: anyerror!Outcome,
+
+            fn body(w: *@This()) void {
+                w.end = w.runner.work();
+                w.runner.journal_file.close(w.runner.io);
+                Io.Dir.cwd().deleteTree(w.runner.io, w.runner.config.profile_root) catch {};
+            }
+        };
+        const all = try arena.alloc(Worker, self.config.at_once);
+        var started: usize = 0;
+        var failure: ?anyerror = null;
+        for (all, 0..) |*w, i| {
+            var config = self.config;
+            config.profile_root = try std.fmt.allocPrint(arena, "{s}/w{d:0>2}", .{ self.config.profile_root, i });
+            w.* = .{ .runner = .init(self.gpa, self.io, config), .journal_name = try std.fmt.allocPrint(arena, "journal.w{d:0>2}.jsonl", .{i}), .thread = undefined, .end = .complete };
+            w.runner.shared = self.shared;
+            w.runner.out = self.out;
+            w.runner.journal_file = self.out.createFile(self.io, w.journal_name, .{ .exclusive = true }) catch |err| {
+                failure = err;
+                break;
+            };
+            w.runner.journal_writer = w.runner.journal_file.writer(self.io, &w.runner.journal_buf);
+            w.thread = std.Thread.spawn(.{}, Worker.body, .{w}) catch |err| {
+                w.runner.journal_file.close(self.io);
+                failure = err;
+                break;
+            };
+            started += 1;
+        }
+        if (failure != null) self.shared.ended.store(true, .release);
+        for (all[0..started]) |*w| w.thread.join();
+        // How the run ended: a worker's guard says why the others stopped.
+        var outcome: Outcome = .complete;
+        for (all[0..started]) |*w| {
+            self.launches += w.runner.launches;
+            self.records += w.runner.records;
+            const end = w.end catch |err| {
+                failure = failure orelse err;
+                continue;
+            };
+            switch (end) {
+                .complete => {},
+                .stopped => if (outcome == .complete) {
+                    outcome = .stopped;
+                },
+                .failing => |f| if (outcome != .failing) {
+                    // The texts, for as long as this Runner lives.
+                    const label = self.label_bufs[0][0..f.label.len];
+                    @memcpy(label, f.label);
+                    @memcpy(self.last_end_buf[0..f.last.len], f.last);
+                    self.last_end_len = f.last.len;
+                    outcome = .{ .failing = .{ .engine = f.engine, .label = label, .streak = f.streak, .last = self.last_end_buf[0..self.last_end_len] } };
+                },
+            }
+        }
+        const parts = try arena.alloc([]const u8, started);
+        for (parts, all[0..started]) |*part, *w| part.* = try self.out.readFileAlloc(self.io, w.journal_name, arena, .limited(1 << 30));
+        try self.journal_writer.interface.writeAll(try mergeJournals(arena, parts, self.config.suite.pages));
+        try self.journal_writer.interface.flush();
+        for (all[0..started]) |*w| try self.out.deleteFile(self.io, w.journal_name);
+        if (failure) |err| return err;
+        return outcome;
+    }
+
+    /// One worker's launches: unit after unit - a page of a run, every
+    /// console in its order - until none is left, or the run ends early for
+    /// it or for another worker.
+    fn work(self: *Runner) !Outcome {
+        errdefer self.shared.ended.store(true, .release);
+        const cwd = Io.Dir.cwd();
         try cwd.createDirPath(self.io, self.config.profile_root);
         // What a launch shows its engine is one length for every pin (`launchNames`).
         var names_arena: std.heap.ArenaAllocator = .init(self.gpa);
@@ -767,7 +977,6 @@ pub const Runner = struct {
         std.debug.print("perf_bench: serving {s} on http://127.0.0.1:{d}/\n", .{ self.config.root, self.server.port() });
 
         const pins = self.config.pins;
-        if (pins.len > max_pins) return error.TooManyPins;
         var labels: [max_pins][]const u8 = undefined;
         for (pins, 0..) |_, i| {
             var w: Io.Writer = .fixed(&self.label_bufs[i]);
@@ -778,35 +987,37 @@ pub const Runner = struct {
         var outcome: Outcome = .complete;
         var order_buf: [max_pins]usize = undefined;
         const order = order_buf[0..pins.len];
-        var r: u32 = self.config.first_run;
-        outer: while (r < self.config.runs) : (r += 1) {
-            for (self.config.suite.pages, 0..) |page, pi| {
-                if (!self.selected(page)) continue;
-                launchOrder(self.config.order, r, @intCast(pi), order);
-                for (order) |k| {
-                    const pin = pins[k];
-                    if (self.stopped()) {
-                        outcome = .stopped;
-                        break :outer;
-                    }
-                    if (isSkipped(self.config.skips, pin.name, page.page)) {
-                        try self.writeSkipped(pin, page, r);
-                        continue;
-                    }
-                    const end = try self.launchOne(pin, labels[k], k, page, @intCast(pi), r);
-                    if (end == .stopped) {
-                        outcome = .stopped;
-                        break :outer;
-                    }
-                    if (guard.note(k, end)) |streak| {
-                        outcome = .{ .failing = .{ .engine = pin.name, .label = labels[k], .streak = streak, .last = self.last_end_buf[0..self.last_end_len] } };
-                        break :outer;
-                    }
+        const pages = self.config.suite.pages;
+        const units = pages.len * (self.config.runs - self.config.first_run);
+        outer: while (self.shared.take(self.io, units)) |unit| {
+            const r: u32 = self.config.first_run + @as(u32, @intCast(unit / pages.len));
+            const pi = unit % pages.len;
+            const page = pages[pi];
+            if (!self.selected(page)) continue;
+            launchOrder(self.config.order, r, @intCast(pi), order);
+            for (order) |k| {
+                const pin = pins[k];
+                if (self.stopped()) {
+                    outcome = .stopped;
+                    break :outer;
+                }
+                if (isSkipped(self.config.skips, pin.name, page.page)) {
+                    try self.writeSkipped(pin, page, r);
+                    continue;
+                }
+                const end = try self.launchOne(pin, labels[k], k, page, @intCast(pi), r);
+                if (end == .stopped) {
+                    outcome = .stopped;
+                    break :outer;
+                }
+                if (guard.note(k, end)) |streak| {
+                    outcome = .{ .failing = .{ .engine = pin.name, .label = labels[k], .streak = streak, .last = self.last_end_buf[0..self.last_end_len] } };
+                    break :outer;
                 }
             }
         }
+        if (outcome != .complete) self.shared.ended.store(true, .release);
         try self.journal_writer.interface.flush();
-        std.debug.print("perf_bench: {d} launches, {d} records -> {s}/journal.jsonl\n", .{ self.launches, self.records, self.config.out_dir });
         return outcome;
     }
 
@@ -828,6 +1039,8 @@ pub const Runner = struct {
     }
 
     fn stopped(self: *const Runner) bool {
+        // Another worker's run ended early (`Shared.ended`).
+        if (self.shared.ended.load(.acquire)) return true;
         for (self.config.stop_files) |f| {
             Io.Dir.cwd().access(self.io, f, .{}) catch continue;
             std.debug.print("perf_bench: STOP file {s} present: stopping before the next launch\n", .{f});
@@ -935,7 +1148,7 @@ pub const Runner = struct {
         // crane in its environment, a new one per launch.
         var mcp_link: McpLink = .{ .io = self.io, .gpa = self.gpa, .port = 0, .token = undefined };
         if (page.mcp) {
-            mcp_link.port = try freePort(self.io);
+            mcp_link.port = try self.shared.port(self.io);
             mcp_link.token = try mcp.newToken(self.io);
         }
         defer std.crypto.secureZero(u8, &mcp_link.token);
@@ -1030,8 +1243,8 @@ pub const Runner = struct {
             }
             const url = try self.pageUrl(arena, page, inst_token);
             const protocol_port: u16 = switch (engines.driveOf(pin.name)) {
-                .argv => if (remote_debugging) try freePort(self.io) else 0,
-                else => try freePort(self.io),
+                .argv => if (remote_debugging) try self.shared.port(self.io) else 0,
+                else => try self.shared.port(self.io),
             };
             var launched = pin;
             launched.binary = names.binary;
@@ -1069,10 +1282,12 @@ pub const Runner = struct {
             };
             // Linux: through a launcher thread whose counters every process
             // and thread of the engine inherits (lane icount1).
+            self.shared.starting.lockUncancelable(self.io);
             const spawned = if (comptime counting.supported)
                 counting.spawn(&p.counted, self.io, spawn_options)
             else
                 std.process.spawn(self.io, spawn_options);
+            self.shared.starting.unlock(self.io);
             p.child = spawned catch |err| {
                 ending = .{ .driver = try std.fmt.allocPrint(arena, "spawn {s}: {t}", .{ l.argv[0], err }) };
                 break;
@@ -2228,4 +2443,173 @@ test "an mcp link whose listener went away fails at once once it was reached; th
     defer testing.allocator.free(why);
     try testing.expectEqualStrings("get_page_markdown: ConnectionRefused", why);
     try testing.expect(std.mem.indexOf(u8, why, &link.token) == null);
+}
+
+test "at once: only a pass that reads memory alone, of Crane consoles, takes several pages at a time (GitHub #752)" {
+    const tip: engines.Pin = .{ .name = .crane, .version = "v", .build = "b", .binary = "/b/crane", .sha256 = "" };
+    const base: engines.Pin = .{ .name = .crane_base, .version = "v", .build = "b", .binary = "/m/crane", .sha256 = "" };
+    const chrome: engines.Pin = .{ .name = .chrome, .version = "157", .build = "b", .binary = "/c/chrome", .sha256 = "" };
+    var c: Config = .{ .suite = .{ .format = "crane-perf-suite/1", .pages = &.{} }, .root = "", .out_dir = "", .profile_root = "", .round = 0, .runs = 1, .pins = &.{ tip, base }, .host = undefined, .environ = undefined };
+    // One at a time: every pass, as before.
+    try testing.expectEqual(@as(?[]const u8, null), atOnceProblem(c));
+    c.at_once = 8;
+    // Time and instructions are read one page at a time.
+    try testing.expect(std.mem.indexOf(u8, atOnceProblem(c) orelse "", "--collected") != null);
+    // Instruction counts alone are a process's own, as its memory is (GitHub #756).
+    c.instructions_only = true;
+    try testing.expectEqual(@as(?[]const u8, null), atOnceProblem(c));
+    c.instructions_only = false;
+    c.collected = true;
+    try testing.expectEqual(@as(?[]const u8, null), atOnceProblem(c));
+    c.pressure = true;
+    try testing.expectEqual(@as(?[]const u8, null), atOnceProblem(c));
+    // A browser's helpers are found by name: two launches would count each other's.
+    c.pins = &.{ tip, chrome };
+    try testing.expect(std.mem.indexOf(u8, atOnceProblem(c) orelse "", "Crane") != null);
+    c.pins = &.{ tip, base };
+    c.at_once = max_at_once + 1;
+    try testing.expect(atOnceProblem(c) != null);
+    c.at_once = 0;
+    try testing.expect(atOnceProblem(c) != null);
+}
+
+/// A journal line of `page`'s workload in run `run` for `name`.
+fn testLine(arena: Allocator, name: engines.Name, page: suite_mod.Page, run: u32) ![]const u8 {
+    const base: collector_mod.Base = .{
+        .round = 10,
+        .time = "2026-12-22T05:00:00Z",
+        .host = .{ .name = "h", .os = "macOS", .arch = "arm64", .cpu = "c", .cores = 18, .memory_bytes = 1 },
+        .engine = .{ .name = name, .version = "v", .build = "b", .binary = "/b/crane", .binary_sha256 = "abababababababababababababababababababababababababababababababab", .flags = &.{} },
+        .page = page.page,
+        .run = run,
+    };
+    var out: Io.Writer.Allocating = .init(arena);
+    for (try skippedRecords(arena, base, page)) |r| try journal.writeLine(&out.writer, r);
+    return out.written();
+}
+
+test "at once: the workers' journals merge into the one a single worker writes, line for line (GitHub #752)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const pages = [_]suite_mod.Page{
+        .{ .page = "workloads/dom.html", .kind = .timed, .workloads = &.{ "dom.create-element", "dom.append-remove" } },
+        .{ .page = "workloads/blob.html", .kind = .timed, .workloads = &.{"blob.slice"} },
+        .{ .page = "load/news.html", .kind = .chain, .steps = 10, .workloads = &.{"load.news"} },
+    };
+    // What one worker writes: the consoles turn by turn, rotated by the run.
+    var single: std.ArrayList(u8) = .empty;
+    for (0..2) |run| for (pages) |page| for (0..2) |k| {
+        const name: engines.Name = if ((k + run) % 2 == 0) .crane else .crane_base;
+        try single.appendSlice(a, try testLine(a, name, page, @intCast(run)));
+    };
+    // The same launches over two workers, each unit whole, the second run's
+    // first page begun before the first run's last.
+    var parts: [2]std.ArrayList(u8) = .{ .empty, .empty };
+    const units = [_][3]usize{ .{ 0, 0, 0 }, .{ 1, 0, 1 }, .{ 1, 1, 0 }, .{ 0, 0, 2 }, .{ 1, 1, 1 }, .{ 0, 1, 2 } };
+    for (units) |u| for (0..2) |k| {
+        const name: engines.Name = if ((k + u[1]) % 2 == 0) .crane else .crane_base;
+        try parts[u[0]].appendSlice(a, try testLine(a, name, pages[u[2]], @intCast(u[1])));
+    };
+    try testing.expectEqualStrings(single.items, try mergeJournals(a, &.{ parts[0].items, parts[1].items }, &pages));
+}
+
+test "at once: two pages' consoles are alive together, never more than asked for, and every launch is in the one journal, in a single worker's order (GitHub #752)" {
+    if (!proc.supported) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    // A console that notes its start and its end, and ends without a mark. The
+    // first one stays until a second has started, or gives up after 20 s.
+    const script = try std.fmt.allocPrint(a,
+        \\#!/bin/sh
+        \\log="{s}/launches"
+        \\echo "start $$" >> "$log"
+        \\if [ "$(head -n 1 "$log")" = "start $$" ]; then
+        \\  i=0
+        \\  while [ "$(grep -c start "$log")" -lt 2 ] && [ $i -lt 200 ]; do sleep 0.1; i=$((i+1)); done
+        \\fi
+        \\echo "end $$" >> "$log"
+        \\
+    , .{root});
+    for ([_][]const u8{ "bins/tip", "bins/base" }) |dir| {
+        try tmp.dir.createDirPath(io, dir);
+        try tmp.dir.writeFile(io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}/crane", .{dir}), .data = script, .flags = .{ .permissions = .executable_file } });
+    }
+    try tmp.dir.createDirPath(io, "pages");
+    const pages = [_]suite_mod.Page{
+        .{ .page = "one.html", .kind = .timed, .workloads = &.{ "t.a", "t.b" } },
+        .{ .page = "two.html", .kind = .timed, .workloads = &.{"t.c"} },
+        .{ .page = "three.html", .kind = .timed, .workloads = &.{"t.d"} },
+    };
+    var environ: std.process.Environ.Map = .init(a);
+    try environ.put("PATH", "/usr/bin:/bin");
+    const out_dir = try std.fmt.allocPrint(a, "{s}/out", .{root});
+    var runner: Runner = .init(testing.allocator, io, .{
+        .suite = .{ .format = suite_mod.format_name, .pages = &pages },
+        .root = try std.fmt.allocPrint(a, "{s}/pages", .{root}),
+        .out_dir = out_dir,
+        .profile_root = try std.fmt.allocPrint(a, "{s}/profiles", .{out_dir}),
+        .round = 10,
+        .runs = 2,
+        .pins = &.{
+            .{ .name = .crane, .version = "t", .build = "b", .binary = try std.fmt.allocPrint(a, "{s}/bins/tip/crane", .{root}), .sha256 = "abababababababababababababababababababababababababababababababab", .commit = "t", .optimize = "o", .v8 = "v8" },
+            .{ .name = .crane_base, .version = "b", .build = "b", .binary = try std.fmt.allocPrint(a, "{s}/bins/base/crane", .{root}), .sha256 = "abababababababababababababababababababababababababababababababab", .commit = "b", .optimize = "o", .v8 = "v8" },
+        },
+        .host = .{ .name = "h", .os = "macOS", .arch = "arm64", .cpu = "c", .cores = 18, .memory_bytes = 1 },
+        .environ = &environ,
+        .collected = true,
+        .max_failed_in_a_row = 0,
+        .at_once = 2,
+    });
+    try testing.expectEqual(Outcome.complete, try runner.run());
+
+    // Twelve launches, two alive at once at some time, never three.
+    const launches = try tmp.dir.readFileAlloc(io, "launches", a, .limited(1 << 20));
+    var alive: i32 = 0;
+    var most: i32 = 0;
+    var started: usize = 0;
+    var lines = std.mem.tokenizeScalar(u8, launches, '\n');
+    while (lines.next()) |line| {
+        if (std.mem.startsWith(u8, line, "start")) {
+            started += 1;
+            alive += 1;
+        } else alive -= 1;
+        most = @max(most, alive);
+    }
+    try testing.expectEqual(@as(usize, 12), started);
+    try testing.expectEqual(@as(i32, 2), most);
+
+    // The journal: each launch's records, in the order one worker writes.
+    var failure: journal.Failure = .{};
+    const records = try journal.parseJournal(a, try tmp.dir.readFileAlloc(io, "out/journal.jsonl", a, .limited(1 << 20)), &failure);
+    var at: usize = 0;
+    for (0..2) |run| for (pages) |page| for (0..2) |k| for (page.workloads) |w| {
+        const name: engines.Name = if ((k + run) % 2 == 0) .crane else .crane_base;
+        try testing.expectEqual(name, records[at].engine.name);
+        try testing.expectEqual(@as(u32, @intCast(run)), records[at].run);
+        try testing.expectEqualStrings(page.page, records[at].page);
+        try testing.expectEqualStrings(w, records[at].workload);
+        at += 1;
+    };
+    try testing.expectEqual(records.len, at);
+
+    // Nothing of the workers is left beside it but the logs.
+    var out = try tmp.dir.openDir(io, "out", .{ .iterate = true });
+    defer out.close(io);
+    var it = out.iterate();
+    while (try it.next(io)) |e| {
+        const known = for ([_][]const u8{ "journal.jsonl", "logs", "profiles" }) |n| {
+            if (std.mem.eql(u8, e.name, n)) break true;
+        } else false;
+        try testing.expect(known);
+    }
+    var profiles = try tmp.dir.openDir(io, "out/profiles", .{ .iterate = true });
+    defer profiles.close(io);
+    var left = profiles.iterate();
+    try testing.expectEqual(@as(?Io.Dir.Entry, null), try left.next(io));
 }

@@ -653,6 +653,21 @@ pub const Node = struct {
         return try NodeImpl.call_contains(instance, other);
     }
 
+    /// Direct members (codegen direct_members.zig): each reads its node and
+    /// nothing else, as a function of the node, which the binding answers with.
+    pub const direct_nodeType = NodeImpl.direct_nodeType;
+    pub const direct_isConnected = NodeImpl.direct_isConnected;
+    pub const direct_ownerDocument = NodeImpl.direct_ownerDocument;
+    pub const direct_parentNode = NodeImpl.direct_parentNode;
+    pub const direct_parentElement = NodeImpl.direct_parentElement;
+    pub const direct_firstChild = NodeImpl.direct_firstChild;
+    pub const direct_lastChild = NodeImpl.direct_lastChild;
+    pub const direct_previousSibling = NodeImpl.direct_previousSibling;
+    pub const direct_nextSibling = NodeImpl.direct_nextSibling;
+    pub const direct_hasChildNodes = NodeImpl.direct_hasChildNodes;
+    pub const direct_isSameNode = NodeImpl.direct_isSameNode;
+    pub const direct_contains = NodeImpl.direct_contains;
+
     /// WebIDL interface types: the interface each interface-typed argument
     /// and attribute value converts to - a TypeError unless the value implements
     /// it (function, argument index - an attribute setter's value is 0 -,

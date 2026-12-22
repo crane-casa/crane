@@ -22,6 +22,7 @@ pub const typed_om = @import("typed_om.zig");
 pub const content_visibility = @import("content_visibility.zig");
 pub const font_hints = @import("font_hints.zig");
 pub const matched_properties_cache = @import("matched_properties_cache.zig");
+pub const match_sharing = @import("match_sharing.zig");
 pub const highlights = @import("highlights.zig");
 pub const css_attributes = @import("css_attributes.zig");
 pub const inspect = @import("inspect.zig");

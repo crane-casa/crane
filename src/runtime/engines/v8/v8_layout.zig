@@ -1,0 +1,32 @@
+//! A binding call's own words, read where V8 put them: what the adapter calls (lane bind621, GitHub #621).
+//!
+//! v8_layout_reads.zig has each read and says which function of V8's headers it repeats; v8_layout.h has the constants.
+
+const reads_mod = @import("v8_layout_reads.zig");
+
+pub const Tagged = reads_mod.Tagged;
+pub const compared = reads_mod.compared;
+pub const NodeSlot = reads_mod.NodeSlot;
+pub const NodeArgument = reads_mod.NodeArgument;
+pub const ReturnKind = reads_mod.ReturnKind;
+pub const Moved = reads_mod.Moved;
+
+/// The reads with one constant out of place, for bind621_layout_test.zig. Only a build that compares has any use for them.
+pub fn MovedReads(comptime moved: Moved) type {
+    if (!compared) @compileError("only a build with Debug modules compares the reads");
+    return reads_mod.Reads(moved);
+}
+
+const reads = reads_mod.Reads(null);
+pub const isolateOf = reads.isolateOf;
+pub const argumentCount = reads.argumentCount;
+pub const isolateData = reads.isolateData;
+pub const receiverNodeSlot = reads.receiverNodeSlot;
+pub const smiArgument = reads.smiArgument;
+pub const nodeArgument = reads.nodeArgument;
+pub const returnBool = reads.returnBool;
+pub const returnNull = reads.returnNull;
+pub const returnUndefined = reads.returnUndefined;
+pub const returnInteger = reads.returnInteger;
+pub const returnHandle = reads.returnHandle;
+pub const returnNodeWrapper = reads.returnNodeWrapper;

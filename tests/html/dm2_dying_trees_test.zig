@@ -25,6 +25,11 @@ const dom = h.dom;
 const runtime = h.runtime;
 const engine = h.engine;
 
+/// A binding call and its return to script, the safe point that tells the engine the figure - of a member with a DOM
+/// algorithm: `document.body` and the other direct members (engines/v8 direct_members.zig) read the node alone, end no
+/// algorithm and tell nothing.
+const a_binding_exit = "void document.hasFocus();";
+
 const DeferredTeardown = runtime.gc.DeferredTeardown;
 const ExternalMemory = runtime.gc.ExternalMemory;
 const DeadWrapper = runtime.lifetime.DeadWrapper;
@@ -206,7 +211,7 @@ fn theDeadLeaveTheFigureInsideTheCollection() !void {
     const all = count * per_div;
     try testing.expect(all > 16 * ExternalMemory.report_step);
     // A safe point: the engine is told the figure with all of them alive.
-    try page.run("void document.body;");
+    try page.run(a_binding_exit);
     try page.run("globalThis.keep = null;");
 
     var nothing: Nothing = .{};
@@ -445,7 +450,7 @@ fn aTreePredictedDeadThatLivesIsPutBack() !void {
     errdefer if (!released) dom.refcount.holderDeref(below);
     const bytes = bytesOf(root);
     try testing.expect(bytes > 2 * ExternalMemory.report_step);
-    try page.run("void document.body;");
+    try page.run(a_binding_exit);
     try page.run("root = null;");
 
     var nothing: Nothing = .{};
@@ -466,7 +471,7 @@ fn aTreePredictedDeadThatLivesIsPutBack() !void {
     if (DeferredTeardown.prediction_checks)
         try testing.expectEqual(held.books.mispredicted + 1, after.books.mispredicted);
     // The engine hears of the growth at the next safe point.
-    try page.run("void document.body;");
+    try page.run(a_binding_exit);
     const agent = page.browser.getAgent() orelse return error.NoAgent;
     const told_again = engine.heapStatistics(agent).external;
     try testing.expect(told_again + 2 * ExternalMemory.report_step >= held.told + bytes);

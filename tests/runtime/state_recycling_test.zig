@@ -48,6 +48,9 @@ test "PHASE 6 EXIT: freed state is handed back out instead of growing the arena"
     const first_addr = @intFromPtr(first);
     arena.destroy(SmallState, first);
 
+    // The bucket had claimed the free slots after it, and issues those first
+    // (runtime.heap `Claim`); with them given back it is the lowest free one.
+    (try arena_scope.heapEngine()).returnClaims();
     const second = try arena.create(SmallState);
     defer arena.destroy(SmallState, second);
 
@@ -90,7 +93,8 @@ test "free lists do not mix sizes" {
 
     try std.testing.expect(@intFromPtr(large) != @intFromPtr(small));
 
-    // ...and the small block is still on its own list, unclaimed by the large one.
+    // ...and the small block is still its own class's, not taken by the large one.
+    (try arena_scope.heapEngine()).returnClaims();
     const small_again = try arena.create(SmallState);
     defer arena.destroy(SmallState, small_again);
     try std.testing.expectEqual(@intFromPtr(small), @intFromPtr(small_again));
@@ -109,9 +113,11 @@ test "recycled state is zeroed, as a fresh allocation would be" {
     first.* = .{ .a = 0xDEAD_BEEF, .b = 0xFEED_FACE };
     arena.destroy(SmallState, first);
 
+    (try arena_scope.heapEngine()).returnClaims();
     const second = try arena.create(SmallState);
     defer arena.destroy(SmallState, second);
 
+    try std.testing.expectEqual(@intFromPtr(first), @intFromPtr(second));
     try std.testing.expectEqual(@as(u64, 0), second.a);
     try std.testing.expectEqual(@as(u64, 0), second.b);
 }

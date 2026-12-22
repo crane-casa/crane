@@ -287,13 +287,9 @@ pub fn frameWindowDestroyed(realm: runtime.Context) void {
     operations.windowDestroyed(realm);
 }
 
-/// `v8_Integer_New` allocates a Global and SetReturnValue only reads it, so
-/// the caller still owns it - an undisposed one per return is how 14,774
-/// `v8_Number_New` handles leaked in a single timers file.
-fn setIntegerReturn(info: *const ffi.FunctionCallbackInfo, isolate: *ffi.Isolate, value: i32) void {
-    const boxed = ffi.v8_Integer_New(isolate, value);
-    defer ffi.v8_Global_Dispose(@ptrCast(boxed));
-    info.setReturnValue(@ptrCast(boxed));
+/// `value` as the call's result: a Smi or a heap number, no handle.
+fn setIntegerReturn(info: *const ffi.FunctionCallbackInfo, value: i32) void {
+    ffi.v8_layout.returnInteger(info, value);
 }
 
 fn throwTypeError(isolate: *ffi.Isolate, message: []const u8) void {
@@ -337,8 +333,6 @@ fn setIntervalCallback(info: *const ffi.FunctionCallbackInfo) callconv(.c) void 
 /// on the function's realm. Null, with the TypeError thrown, when the
 /// receiver is no Window.
 fn receiverWindowRealm(info: *const ffi.FunctionCallbackInfo) ?runtime.Context {
-    const isolate = info.getIsolate();
-    const own_id = ffi.FunctionCallbackInfo.v8_FunctionCallbackInfo_ContextIdIfThisIsCurrentGlobal(info);
     // An isolated world's global (protocol_worlds.zig) answers its world
     // realm: the host keeps the Window's state on the Window's main realm
     // (engine.mainRealmOf) - one map of active timers whatever world calls,
@@ -346,7 +340,12 @@ fn receiverWindowRealm(info: *const ffi.FunctionCallbackInfo) ?runtime.Context {
     // it IN the world: a string handler is compiled there, a callback's this
     // is the world's WindowProxy (Blink's ScheduledAction keeps the caller's
     // ScriptState).
-    if (own_id != 0) return context_manager.getByKey(own_id);
+    switch (context_manager.currentGlobal(info)) {
+        .realm => |entry| return &entry.runtime_ctx,
+        .ended => return null,
+        .not_current => {},
+    }
+    const isolate = info.getIsolate();
     const this_obj = info.getThis();
     defer ffi.v8_Object_Dispose(this_obj);
     if (@import("binding_plumbing.zig").windowOf(isolate, this_obj)) |found| {
@@ -372,13 +371,10 @@ fn timerInitializationFromCall(info: *const ffi.FunctionCallbackInfo, realm: run
             "Failed to execute 'setTimeout' on 'Window': 1 argument required, but only 0 present.");
     }
 
-    const context = ffi.v8_Isolate_GetCurrentContext(isolate) orelse return;
-    defer ffi.v8_Context_Dispose(context);
-
     // The receiver's realm (receiverWindowRealm) and its own window
     // operations. Found before any argument is converted: the handler's
     // conversion asks the host about a platform object.
-    const operations = realm.window_operations orelse return setIntegerReturn(info, isolate, 0);
+    const operations = realm.window_operations orelse return setIntegerReturn(info, 0);
 
     // TimerHandler is (TrustedScript or DOMString or Function), converted as
     // the union algorithm does (WebIDL 3.2.24): a platform object the host
@@ -398,6 +394,8 @@ fn timerInitializationFromCall(info: *const ffi.FunctionCallbackInfo, realm: run
         .{ .trusted_script = ownedHandle(handler_value) }
     else blk: {
         defer ffi.v8_Global_Dispose(handler_value);
+        const context = ffi.v8_Isolate_GetCurrentContext(isolate) orelse return;
+        defer ffi.v8_Context_Dispose(context);
         const source = ffi.v8_Value_ToString(handler_value, context) orelse return;
         // A Global<Value> of the string for the host, which releases it with
         // releaseValue; the Global<String> goes back through its own dispose,
@@ -413,17 +411,11 @@ fn timerInitializationFromCall(info: *const ffi.FunctionCallbackInfo, realm: run
 
     // `optional long timeout = 0` is ToInt32: ToNumber - script again, and it
     // can throw - then modulo 2^32, so 2**32 is 0 rather than 49 days.
-    var timeout: i32 = 0;
-    if (argc >= 2) {
-        const timeout_value = info.get(1);
-        defer ffi.v8_Global_Dispose(timeout_value);
-        if (!ffi.v8_Value_IsUndefined(timeout_value) and
-            !ffi.v8_Value_ToInt32(timeout_value, context, &timeout)) return;
-    }
+    const timeout: i32 = if (argc >= 2) int32Argument(info, 1) orelse return else 0;
 
     // `any... arguments`, for every run of a Function handler. Each is an
     // owned Global handed to the host; the slice is only lent for the call.
-    const arguments = realm.allocator.alloc(JSValue, argc -| 2) catch return setIntegerReturn(info, isolate, 0);
+    const arguments = realm.allocator.alloc(JSValue, argc -| 2) catch return setIntegerReturn(info, 0);
     defer realm.allocator.free(arguments);
     for (arguments, 2..) |*argument, i| argument.* = ownedHandle(info.get(@intCast(i)));
 
@@ -432,32 +424,43 @@ fn timerInitializationFromCall(info: *const ffi.FunctionCallbackInfo, realm: run
         // The host's steps ran script that threw (a Trusted Types default
         // policy): leave it in flight.
         error.ExceptionPending => return,
-        else => return @import("conversions.zig").throwWebIDLErrorFromContext(isolate, context, @errorName(err)),
+        else => {
+            const context = ffi.v8_Isolate_GetCurrentContext(isolate) orelse return;
+            defer ffi.v8_Context_Dispose(context);
+            return @import("conversions.zig").throwWebIDLErrorFromContext(isolate, context, @errorName(err));
+        },
     };
-    setIntegerReturn(info, isolate, id);
+    setIntegerReturn(info, id);
 }
 
 /// clearTimeout(id) and clearInterval(id): one algorithm, "clear the timer
 /// with id from the map of setTimeout and setInterval IDs", so either clears
 /// either kind.
 fn clearTimeoutCallback(info: *const ffi.FunctionCallbackInfo) callconv(.c) void {
-    const isolate = info.getIsolate();
     const realm = receiverWindowRealm(info) orelse return;
     if (info.length() < 1) return;
 
-    const id_value = info.get(0);
-    defer ffi.v8_Global_Dispose(id_value);
-    const context = ffi.v8_Isolate_GetCurrentContext(isolate) orelse return;
-    defer ffi.v8_Context_Dispose(context);
-
     // `optional long id = 0`: ToInt32, like the timeout - so "5" is 5, and a
     // throwing valueOf propagates.
-    var id: i32 = 0;
-    if (!ffi.v8_Value_ToInt32(id_value, context, &id)) return;
+    const id = int32Argument(info, 0) orelse return;
 
     // The receiver's realm: an id names a timer in ITS window's map only.
     const operations = realm.window_operations orelse return;
     operations.clearTimer(realm, id);
+}
+
+/// Argument `index`, which the call has, as a WebIDL `long` (3.2.4.5, ToInt32):
+/// a Smi - what every id and nearly every timeout is - as it is, anything else
+/// by its conversion, which can run script. Null when that threw.
+fn int32Argument(info: *const ffi.FunctionCallbackInfo, comptime index: c_int) ?i32 {
+    if (ffi.v8_layout.smiArgument(info, index)) |integer| return integer;
+    const value = info.get(index);
+    defer ffi.v8_Global_Dispose(value);
+    if (ffi.v8_Value_IsUndefined(value)) return 0;
+    const context = ffi.v8_Isolate_GetCurrentContext(info.getIsolate()) orelse return null;
+    defer ffi.v8_Context_Dispose(context);
+    var integer: i32 = 0;
+    return if (ffi.v8_Value_ToInt32(value, context, &integer)) integer else null;
 }
 
 /// requestAnimationFrame(callback).
@@ -482,11 +485,11 @@ fn requestAnimationFrameCallback(info: *const ffi.FunctionCallbackInfo) callconv
     // The receiver's realm: its window's map of animation frame callbacks.
     const operations = realm.window_operations orelse {
         ffi.v8_Global_Dispose(callback_value);
-        return setIntegerReturn(info, isolate, 0);
+        return setIntegerReturn(info, 0);
     };
 
     const handle = operations.requestAnimationFrame(realm, ownedHandle(callback_value));
-    setIntegerReturn(info, isolate, @intCast(handle));
+    setIntegerReturn(info, @intCast(handle));
 }
 
 /// cancelAnimationFrame(handle). An unknown handle must do nothing.

@@ -55,7 +55,11 @@ pub const construction_args = .{ "inline_owner", "computed_for", "rule_block_of"
 /// getComputedStyle's object: its element and pseudo-element.
 pub const ComputedFor = dom.style.ComputedFor;
 
-const Registry = runtime.InstanceRegistry(.css_style_declaration, InternalState);
+/// Its state, kept by value in its own generated State (runtime.OwnState;
+/// GitHub #598 round 2): every getComputedStyle makes one, and the address-
+/// keyed side table it was kept in cost each a table insert, a removal at its
+/// collection, and a lookup on every read - about 700 instructions a call.
+const Own = runtime.OwnState(State, InternalState);
 
 /// The edge from a computed declaration to its element (dom.node_holds).
 const element_slot: @import("engine").TracedSlot = .{ .name = "CSSStyleDeclaration:element" };
@@ -79,6 +83,9 @@ pub const InternalState = struct {
     extra: ?*Extra = null,
 
     pub const Kind = enum { inline_style, computed, rule, detached };
+
+    /// Kept in the instance's own State (runtime.OwnState).
+    pub const embedded_in_state = true;
 
     /// A computed declaration's element, pseudo-element and no-object flag;
     /// a detached one's own block.
@@ -160,8 +167,8 @@ pub const InternalState = struct {
     }
 
     /// What the state holds, let go - from deinitOwn (the instance's own
-    /// teardown) and a failed make, never from InstanceRegistry's sweeps: it
-    /// needs its instance, which a stale entry's slot no longer is. Not named
+    /// teardown) and a failed make, never from a sweep at its Browser's end:
+    /// it needs its instance, which the sweep does not give. Not named
     /// `deinit` - that name is the registry's optional no-argument hook
     /// (`@hasDecl(T, "deinit")`), which a private declaration never answered
     /// (Zig 0.17's @hasDecl sees only `pub` ones; tools/lint_hasdecl.zig).
@@ -185,7 +192,7 @@ pub const InternalState = struct {
     /// atomic pause (Blink's CSSComputedStyleDeclaration::Trace visits its
     /// element_). Makes no wrapper.
     pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *@import("engine").Tracer) void {
-        const self = Registry.get(instance) orelse return;
+        const self = Own.get(instance) orelse return;
         if (self.kind == .computed) if (self.extra) |extra| extra.computed_element.trace(tracer);
     }
 
@@ -197,25 +204,24 @@ pub const InternalState = struct {
 };
 
 pub fn getInternal(instance: *runtime.Instance) ?*InternalState {
-    return Registry.get(instance);
+    return Own.get(instance);
 }
 
 /// The construction chain's own step: the state, and the facts given.
 pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, comptime StateType: type, args: anytype) !void {
     _ = StateType;
-    // The registry owns this block, so `Registry.remove` returns it to the
-    // arena.
-    const internal = try Registry.createIn(instance, runtime.arenaOf(instance));
+    // In the instance's own State block, which goes with it (`Own.remove`
+    // clears its live bit).
+    const internal = try Own.create(instance);
     internal.* = .{ .allocator = allocator };
     // A failure below (the out-of-line part, the pseudo-element's copy)
     // frees the instance without its deinit (the construction chain's
-    // errdefer): the state goes now, or the registry keeps an entry its
-    // address's next object would inherit ("stale ... a teardown missed
-    // it": tests/dom/bx1_transform_alias_test.zig's allocation-failure
-    // reads, once `extra` became an allocation of its own).
+    // errdefer): what the state holds goes now (tests/dom/
+    // bx1_transform_alias_test.zig's allocation-failure reads, once `extra`
+    // became an allocation of its own).
     errdefer {
         internal.release(instance);
-        Registry.remove(instance);
+        Own.remove(instance);
     }
     if (@hasField(@TypeOf(args), "inline_owner")) {
         const owner: *runtime.Instance = args.inline_owner;
@@ -242,8 +248,8 @@ pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, compti
 }
 
 pub fn deinitOwn(instance: *runtime.Instance) void {
-    if (Registry.get(instance)) |internal| internal.release(instance);
-    Registry.remove(instance);
+    if (Own.get(instance)) |internal| internal.release(instance);
+    Own.remove(instance);
 }
 
 // ============================================================================
@@ -418,11 +424,21 @@ pub fn call_getPropertyValue(instance: *runtime.Instance, property: typedefs.CSS
     const internal = getInternal(instance) orelse return runtime.DOMString.initEmpty();
     if (internal.kind == .rule) if (internal.rule) |rule| if (rule.kind() == .font_face)
         return ownedString(instance.ctx.allocator, dom.style.engine.resource_loading.font_loading.descriptorValue(rule.block().?, property.asSlice()));
+    if (internal.kind == .computed) {
+        // The resolved value is written into a buffer on the stack (a longer
+        // one moves to the heap): a list grown on the heap was an allocation
+        // and a free, or two, on every getComputedStyle read (GitHub #598).
+        var stack: [computed_value_stack_bytes]u8 = undefined;
+        var first: std.heap.BufferFirstAllocator = .init(&stack, internal.allocator);
+        const value_allocator = first.allocator();
+        var value: std.ArrayList(u8) = .empty;
+        defer value.deinit(value_allocator);
+        try computedValue(internal, value_allocator, property.asSlice(), &value);
+        return ownedString(instance.ctx.allocator, value.items);
+    }
     var out: std.ArrayList(u8) = .empty;
     defer out.deinit(internal.allocator);
-    if (internal.kind == .computed) {
-        try computedValue(internal, property.asSlice(), &out);
-    } else if (internal.kind == .rule and internal.rule != null and internal.rule.?.kind() == .page) {
+    if (internal.kind == .rule and internal.rule != null and internal.rule.?.kind() == .page) {
         try internal.rule.?.data.page.descriptors.getPropertyValue(property.asSlice(), &out);
     } else {
         const block = (try writableBlock(internal)) orelse return runtime.DOMString.initEmpty();
@@ -431,11 +447,19 @@ pub fn call_getPropertyValue(instance: *runtime.Instance, property: typedefs.CSS
     return ownedString(instance.ctx.allocator, out.items);
 }
 
+/// The stack a computed declaration's getPropertyValue writes a resolved
+/// value into before it needs the heap: every longhand's value but a long
+/// list (a grid template, a transform list, a font family list) fits.
+const computed_value_stack_bytes = 256;
+
 /// A computed declaration's getPropertyValue: a longhand's resolved value;
 /// a shorthand's serialization from its longhands' (6.6.1 step 2; every
 /// longhand of a supported shorthand is supported, so it always serializes
-/// unless the shorthand cannot represent them).
-fn computedValue(internal: *InternalState, name: []const u8, out: *std.ArrayList(u8)) !void {
+/// unless the shorthand cannot represent them). `out` grows through
+/// `out_allocator`, which the serializers' temporaries also take (each freed
+/// before they return); the resolved values a shorthand keeps until it is
+/// serialized are the declaration's allocator's.
+fn computedValue(internal: *InternalState, out_allocator: std.mem.Allocator, name: []const u8, out: *std.ArrayList(u8)) !void {
     const style_hold = (try heldStyleOf(internal)) orelse return;
     defer style_hold.release();
     const style = style_hold.style;
@@ -443,15 +467,15 @@ fn computedValue(internal: *InternalState, name: []const u8, out: *std.ArrayList
     // sensitively; "" for the guaranteed-invalid value; §4.1 writes an empty
     // value as one space.
     if (std.mem.startsWith(u8, name, "--")) {
-        if (style.customValue(name)) |value| try css.custom_properties.appendValue(value.bytes, out, internal.allocator);
+        if (style.customValue(name)) |value| try css.custom_properties.appendValue(value.bytes, out, out_allocator);
         return;
     }
     const property = properties.lookup(name) orelse return;
     switch (property) {
-        .longhand => |l| try style.serializeResolved(l, out, internal.allocator),
+        .longhand => |l| try style.serializeResolved(l, out, out_allocator),
         .shorthand => |s| {
             if (s == .all) return;
-            if (try style.serializeResolvedShorthand(s, out, internal.allocator)) return;
+            if (try style.serializeResolvedShorthand(s, out, out_allocator)) return;
             var resolved: [properties.max_non_all_assignments]css.style_values.Value = undefined;
             var assigned: [properties.max_non_all_assignments]properties.Assigned = undefined;
             var initialized: usize = 0;
@@ -483,7 +507,7 @@ fn computedValue(internal: *InternalState, name: []const u8, out: *std.ArrayList
                 assigned[i] = .{ .value = resolved[i] };
             }
             const start = out.items.len;
-            if (!try properties.serializeShorthand(s, assigned[0..s.longhands().len], .computed, out, internal.allocator)) out.shrinkRetainingCapacity(start);
+            if (!try properties.serializeShorthand(s, assigned[0..s.longhands().len], .computed, out, out_allocator)) out.shrinkRetainingCapacity(start);
         },
     }
 }

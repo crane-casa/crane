@@ -283,6 +283,9 @@ pub const protocol_script_stream = @import("protocol_script_stream.zig");
 /// The agent's node wrappers (the wrapper redesign); tests/v8 runs a realm's
 /// end's first step through it (`releaseRealm`).
 pub const node_wrappers = @import("node_wrappers.zig");
+/// A binding call's words read in place (lane bind621); tests/v8 compares
+/// each reader with the C++ API.
+pub const v8_layout = @import("v8_layout.zig");
 
 // Re-export commonly used types for convenience
 pub const Isolate = ffi.Isolate;

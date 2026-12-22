@@ -1710,6 +1710,15 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         .{ .name = "cpp_atomic_compact_us_max", .value = anchors.cpp_compact_us_max },
         .{ .name = "cpp_atomic_sweep_us_max", .value = anchors.cpp_sweep_us_max },
         .{ .name = "globals_created", .value = ffi.v8_Debug_CreatedGlobals() },
+        // Lane str652 (GitHub #652, batch B1b): the current isolate's pooled
+        // reaction functions now - at most realm_finalizers.ReactionPool.cap a
+        // live realm, none of an ended realm's - and, cumulative, the reaction
+        // functions made, the reactions that re-armed a pooled one and the
+        // pooled holders let go.
+        .{ .name = "reaction_pool_live", .value = @intCast(ffi.v8_Debug_ReactionPoolLive(ffi.v8_Isolate_GetCurrent())) },
+        .{ .name = "reaction_functions_made", .value = @intCast(ffi.v8_Debug_ReactionFunctionsMade(ffi.v8_Isolate_GetCurrent())) },
+        .{ .name = "reactions_rearmed", .value = @intCast(ffi.v8_Debug_ReactionsRearmed(ffi.v8_Isolate_GetCurrent())) },
+        .{ .name = "reaction_pool_released", .value = @intCast(ffi.v8_Debug_ReactionPoolReleased(ffi.v8_Isolate_GetCurrent())) },
         // v8_wrapper.cpp's g_obj_src slots, in its order. Nothing counts 3 and 4
         // since their functions went (lane gcp1: a wrap looks no prototype up).
         .{ .name = "object_globals_from.FunctionCallbackInfo_This", .value = ffi.v8_Debug_ObjSrc(0) },
@@ -1726,6 +1735,8 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         // Lane lean1 (GitHub #621): the member calls the binding's lean path
         // answered, and the [SameObject] links the binding ran.
         .{ .name = "lean_member_calls", .value = @intCast(protocol_agents.readPathCountsOfCurrent().lean_member_calls) },
+        .{ .name = "direct_member_calls", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().direct_member_calls) },
+        .{ .name = "current_global_calls", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().current_global_calls) },
         .{ .name = "same_object_links", .value = @intCast(protocol_agents.readPathCountsOfCurrent().same_object_links) },
         .{ .name = "cpp_heap_used_bytes", .value = if (ffi.v8_Isolate_GetCurrent()) |isolate| @intCast(ffi.v8_Isolate_CppHeapUsedBytes(isolate)) else 0 },
         .{ .name = "flag_writes", .value = ffi.v8_Platform_FlagWrites() },
