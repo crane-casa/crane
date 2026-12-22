@@ -119,6 +119,8 @@ pub const RequestInfo = struct {
     /// 23's whole body) are announced with it.
     response_seen: bool = false,
     pending_data: u64 = 0,
+    /// A session's blocked URLs refused it (`refusesRequest`).
+    refused: bool = false,
     /// Whom the request is for, as `willSendRequest` attributed it while
     /// its client stood (`attributed`).
     who: KeptAttribution = .{},
@@ -198,6 +200,7 @@ pub fn observerFor(side: *BrowserSide) observer.Observer {
         .intercept_auth = fetch_interception.interceptAuth,
         .interception_dropped = fetch_interception.interceptionDropped,
         .bypass_cache = bypassCache,
+        .refuses_request = refusesRequest,
     };
 }
 
@@ -643,6 +646,7 @@ fn loadingFailed(context: *anyopaque, request: *const InternalRequest, error_tex
         endRequest(side, request.request_id);
         return;
     };
+    const refused = if (requestInfo(side, request.request_id)) |info| info.refused else false;
     endRequest(side, request.request_id);
     var buffer: [16]*PageSession = undefined;
     var id_buffer: [48]u8 = undefined;
@@ -651,14 +655,18 @@ fn loadingFailed(context: *anyopaque, request: *const InternalRequest, error_tex
             .requestId = requestIdText(s, request.request_id, &id_buffer),
             .timestamp = monotonicSeconds(),
             .type = resourceTypeOf(request),
-            .errorText = if (canceled) "net::ERR_ABORTED" else error_text,
-            .canceled = if (canceled) true else null,
+            // A request refused by a list says why and names no error, as in
+            // Chrome (Blink's InspectorNetworkAgent::DidBlockRequest).
+            .errorText = if (canceled) "net::ERR_ABORTED" else if (refused) "" else error_text,
+            .canceled = if (canceled) true else if (refused) false else null,
+            .blockedReason = if (refused) .inspector else null,
         });
     }
     // Log.entryAdded "Failed to load resource: ..." for the tab's Log
-    // sessions - not for a cancellation (lane cdph's domains/log.zig;
-    // Blink's FrameConsole::DidFailLoading).
-    if (!canceled) @import("domains/log.zig").loadingFailed(side, who.tab, request.getUrl(), requestIdTextFor(side.token, request.request_id, &id_buffer), error_text);
+    // sessions - not for a cancellation, nor for a request refused before it
+    // went (lane cdph's domains/log.zig; Blink's
+    // FrameConsole::DidFailLoading, which hears of neither).
+    if (!canceled and !refused) @import("domains/log.zig").loadingFailed(side, who.tab, request.getUrl(), requestIdTextFor(side.token, request.request_id, &id_buffer), error_text);
 }
 
 /// Network.setCacheDisabled: a tab whose session disabled the cache sends
@@ -668,6 +676,25 @@ fn bypassCache(context: *anyopaque, request: *const InternalRequest) bool {
     const who = attribute(side, request) orelse return false;
     for (side.sessions.items) |s| {
         if (s.tab == who.tab and s.states.Network.enabled and s.states.Network.cache_disabled) return true;
+    }
+    return false;
+}
+
+/// Network.setBlockedURLs: whether a session of the request's tab with
+/// Network enabled refuses its URL. Never a navigation's, a frame's neither:
+/// Chrome's browser process makes those, and asks no page session's list
+/// (probed, GitHub #706). A worker's requests are its own sessions' to
+/// refuse (worker_fetch_observer.zig).
+fn refusesRequest(context: *anyopaque, request: *const InternalRequest) bool {
+    const side = sideOf(context) orelse return false;
+    if (request.navigation_id != 0 or request.mode == .navigate) return false;
+    const who = attributed(side, request) orelse return false;
+    for (side.sessions.items) |s| {
+        const state = &s.states.Network;
+        if (s.tab != who.tab or !state.enabled) continue;
+        if (!state.blocked.refuses(side.allocator, request.currentUrl())) continue;
+        if (requestInfo(side, request.request_id)) |info| info.refused = true;
+        return true;
     }
     return false;
 }

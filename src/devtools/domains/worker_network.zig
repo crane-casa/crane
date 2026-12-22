@@ -40,6 +40,10 @@ pub const State = struct {
     /// Network.setCacheDisabled (the worker's requests read it with F3c's
     /// observer).
     cache_disabled: bool = false,
+    /// Network.setBlockedURLs: the worker's requests that are refused while
+    /// Network is enabled (worker_fetch_observer.zig refusesRequest). OWNED
+    /// (session.allocator).
+    blocked: rules_mod.BlockedUrls = .{},
     /// setExtraHTTPHeaders' set, kept while Network is disabled too. OWNED
     /// (session.allocator).
     extra_headers: []host_overrides.ExtraHeader = &.{},
@@ -85,6 +89,7 @@ fn clear(session: *WorkerSession) void {
     rules_mod.freeHeaders(session.allocator, state.extra_headers);
     state.extra_headers = &.{};
     state.rules.freeNetworkConditions(session.allocator);
+    state.blocked.deinit(session.allocator);
     state.enabled = false;
     state.cache_disabled = false;
 }
@@ -157,6 +162,19 @@ pub fn setCacheDisabled(session: *WorkerSession, params: N.setCacheDisabled.Para
     return .{};
 }
 
+/// As on a page session (network.zig): the list of the worker's own requests
+/// - a page's session's list reaches none of them, as in Chrome 160.
+pub fn setBlockedURLs(session: *WorkerSession, params: N.setBlockedURLs.Params) !N.setBlockedURLs.Result {
+    switch (try rules_mod.BlockedUrls.read(session.allocator, params)) {
+        .bad_pattern => |p| return session.failWithCode(.invalid_params, try rules_mod.badPattern(session.arena.?, p)),
+        .list => |list| {
+            session.network.blocked.deinit(session.allocator);
+            session.network.blocked = list;
+        },
+    }
+    return .{};
+}
+
 pub fn canEmulateNetworkConditions(_: *WorkerSession, _: N.canEmulateNetworkConditions.Params) !N.canEmulateNetworkConditions.Result {
     return .{ .result = true };
 }
@@ -191,7 +209,7 @@ pub fn emulateNetworkConditionsByRule(session: *WorkerSession, params: N.emulate
     const compiled = try rules_mod.compileRules(session.allocator, params);
     const rules = switch (compiled) {
         .rules => |r| r,
-        .bad_pattern => |p| return session.failWithCode(.invalid_params, try std.fmt.allocPrint(arena, "Pattern \"{s}\" failed to parse as a URLPattern.", .{p})),
+        .bad_pattern => |p| return session.failWithCode(.invalid_params, try rules_mod.badPattern(arena, p)),
     };
     // The kept record copies them.
     defer rules_mod.freeRules(session.allocator, rules);

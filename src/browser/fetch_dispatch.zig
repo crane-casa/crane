@@ -42,6 +42,7 @@ pub const FetchDispatch = struct {
         const l = self.listener orelse return o;
         if (l.redirect_received != null) o.redirect_received = redirectReceived;
         if (l.bypass_cache != null) o.bypass_cache = bypassCache;
+        if (l.refuses_request != null) o.refuses_request = refusesRequest;
         if (l.served_from_cache != null) o.served_from_cache = servedFromCache;
         if (l.request_sent != null) o.request_sent = requestSent;
         if (l.response_head_received != null) o.response_head_received = responseHeadReceived;
@@ -102,6 +103,12 @@ pub const FetchDispatch = struct {
     fn bypassCache(context: *anyopaque, request: *const InternalRequest) bool {
         const l = of(context).listener orelse return false;
         const call = l.bypass_cache orelse return false;
+        return call(l.context, request);
+    }
+
+    fn refusesRequest(context: *anyopaque, request: *const InternalRequest) bool {
+        const l = of(context).listener orelse return false;
+        const call = l.refuses_request orelse return false;
         return call(l.context, request);
     }
 

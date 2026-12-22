@@ -171,7 +171,9 @@ pub fn offered(tool: Tool, flags: ListOptions) bool {
 /// initScript (src/tools/pages.ts); --no-page-id-routing drops a page tool's
 /// pageId (src/tools/ToolDefinition.ts definePageTool, script.ts); the
 /// includePreserved* descriptions name --maxNavigationSaved
-/// (src/tools/console.ts, network.ts). Mutates `definition` in place.
+/// (src/tools/console.ts, network.ts). evaluate_script gets the one parameter
+/// Crane adds to a copied tool, its `timeout` (GitHub #708). Mutates
+/// `definition` in place.
 fn adjustDefinition(arena: Allocator, definition: *std.json.Value, tool: Tool, flags: ListOptions) !void {
     const schema = definition.object.getPtr("inputSchema") orelse return;
     if (schema.* != .object) return;
@@ -179,6 +181,19 @@ fn adjustDefinition(arena: Allocator, definition: *std.json.Value, tool: Tool, f
     if (properties.* != .object) return;
     if (!flags.javascript_evaluation and std.mem.eql(u8, tool.name, "navigate_page")) {
         _ = properties.object.orderedRemove("initScript");
+    }
+    if (std.mem.eql(u8, tool.name, "evaluate_script")) {
+        // The other tools' timeoutSchema, with what it bounds here.
+        var timeout: std.json.ObjectMap = .empty;
+        try timeout.put(arena, "description", .{ .string = "Maximum time in milliseconds for the whole evaluation, including the wait for a promise it returns. A script still running then is stopped. If set to 0, the default timeout will be used." });
+        try timeout.put(arena, "type", .{ .string = "integer" });
+        try timeout.put(arena, "minimum", .{ .integer = -9007199254740991 });
+        try timeout.put(arena, "maximum", .{ .integer = 9007199254740991 });
+        // The copied map belongs to the parse's arena: a grown copy of it
+        // takes its place.
+        var grown = try properties.object.clone(arena);
+        try grown.put(arena, "timeout", .{ .object = timeout });
+        properties.* = .{ .object = grown };
     }
     if (!flags.page_id_routing and tool.page_tool) {
         _ = properties.object.orderedRemove("pageId");
@@ -626,6 +641,14 @@ pub fn stringArg(args: std.json.ObjectMap, key: []const u8) ?[]const u8 {
 pub fn boolArg(args: std.json.ObjectMap, key: []const u8) ?bool {
     const v = args.get(key) orelse return null;
     return if (v == .bool) v.bool else null;
+}
+
+/// The `timeout` argument in milliseconds (chrome-devtools-mcp's
+/// timeoutSchema): 0 or less means the default (null).
+pub fn timeoutArg(args: std.json.ObjectMap) ?u32 {
+    const t = numberArg(args, "timeout") orelse return null;
+    if (t <= 0) return null;
+    return @intFromFloat(@min(t, 3_600_000));
 }
 
 pub fn numberArg(args: std.json.ObjectMap, key: []const u8) ?f64 {
