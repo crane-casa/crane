@@ -6,18 +6,12 @@
 //! indices and names and its own properties - and leaves the rest ordinary. None of them reads a property of the
 //! realm's global object or of %Object.prototype%: `"x" in collection` calls no script in any browser.
 //!
-//! Crane wraps the legacy platform objects with named properties in a Proxy (for [[OwnPropertyKeys]]'s order),
-//! and every trap of that proxy called the page's own `Reflect`: looked up on the current realm's global when the
-//! trap ran, and cast unchecked (v8_wrapper.cpp ForwardToReflect, LegacyPlatformObjectOwnKeys,
-//! LegacyPlatformObjectGetOwnPropertyDescriptor, TrapSet). So:
-//! - a page that deleted `Reflect`, or set it to a non-object, ABORTED the process at its next `in`, `delete`,
-//!   Object.keys or Object.getOwnPropertyDescriptor on an HTMLCollection, a NamedNodeMap or a Storage (an empty
-//!   MaybeLocal into ToLocalChecked);
-//! - a page that replaced Reflect.has / ownKeys / getOwnPropertyDescriptor / ... was CALLED for those operations,
-//!   with the proxy's target - the object behind it, which no script may hold - as its argument.
-//! And the property descriptors the interceptors answer with (of every legacy platform object, proxied or not)
-//! were ordinary objects filled by [[Set]]: with `Object.prototype.get` defined V8's ToPropertyDescriptor read it
-//! and threw "Invalid property descriptor", and a setter on Object.prototype named "value" was called.
+//! The objects with named properties were Proxies until lane bind621 (GitHub #741), and every trap of that proxy
+//! once called the page's own `Reflect`: a page that deleted it aborted the process at its next `in`, and one that
+//! replaced Reflect.has was called with the object behind the proxy. V8's interceptors answer now, and these are the
+//! same questions. The property descriptors the interceptors answer with were ordinary objects filled by [[Set]]
+//! once: with `Object.prototype.get` defined V8's ToPropertyDescriptor read it and threw "Invalid property
+//! descriptor", and a setter on Object.prototype named "value" was called.
 //!
 //! Each test tampers with a realm of its own, then asks the same questions of fresh objects as before the
 //! tampering: the answers are equal and nothing of the page's was called.
@@ -82,7 +76,7 @@ fn expectOk(realm: runtime.Context, source: []const u8) !void {
 }
 
 /// What every realm of these tests defines before anything is tampered with: the intrinsics the questions use,
-/// saved; the objects' makers; and `ask(o)`, the answers of one object to every internal method the traps serve,
+/// saved; the objects' makers; and `ask(o)`, the answers of one object to every internal method,
 /// as one string.
 const setup =
     \\globalThis.doc = new Document().implementation.createHTMLDocument("");
@@ -215,7 +209,7 @@ fn expectUnchangedBy(tamper: []const u8) !void {
 }
 
 test "the internal methods' answers are WebIDL's: indices, names, own properties, and no prevented extensions" {
-    // The steps the proxy's traps and the target's interceptors implement together (WebIDL 3.9.1-3.9.6), on an
+    // The steps V8 and the interceptors implement together (WebIDL 3.9.1-3.9.6), on an
     // HTMLCollection of two elements (one with an id) and a NamedNodeMap of two attributes.
     const page = try Realm.open();
     defer page.close();
@@ -296,8 +290,8 @@ test "a page that replaces Reflect's functions with non-functions changes no ans
 test "accessors a page puts on Object.prototype are not called for a legacy platform object's property descriptors" {
     // A descriptor the binding hands V8 for an indexed or a named property (WebIDL 3.9.7
     // LegacyPlatformObjectGetOwnProperty's Property Descriptor) is a record, not an object of the page's:
-    // nothing of %Object.prototype% is in it. Asked of the proxied collections and of a NodeList and a
-    // DOMTokenList, whose interceptors answer V8 directly.
+    // nothing of %Object.prototype% is in it. Asked of the collections with names and of a NodeList and a
+    // DOMTokenList, which have none.
     const page = try Realm.open();
     defer page.close();
     (try evalOwned(page.realm,
@@ -354,7 +348,7 @@ test "another realm's Reflect is not asked either: a collection answers the same
     defer testing.allocator.free(before);
     try testing.expect(std.mem.indexOf(u8, before, "has first: true") != null);
 
-    // This realm's Reflect replaced: the traps are their realm's functions.
+    // This realm's Reflect replaced.
     (try evalOwned(here, replace_reflect)).release();
     const with_ours_replaced = try answersOf(here, question);
     defer testing.allocator.free(with_ours_replaced);
@@ -373,55 +367,17 @@ test "another realm's Reflect is not asked either: a collection answers the same
     try testing.expectEqualStrings(before, with_theirs_deleted);
 }
 
-test "the proxy of an interface with a named property setter asks no Reflect either" {
-    // Storage is the one proxied interface with a named property setter, and needs a page; the adapter's
-    // function makes the same proxy around any target (wrap1_legacy_proxy_handler_test.zig does the same).
-    const page = try Realm.open();
-    defer page.close();
-    const context: *ffi.Context = @ptrCast(@alignCast(page.realm.engine_ctx orelse return error.NoContext));
-    const global = try evalOwned(page.realm, "globalThis");
-    defer global.release();
-    for ([_][]const u8{ "plain", "tampered" }) |name| {
-        const target = try evalOwned(page.realm, "({ own: 1 })");
-        defer target.release();
-        const proxy = ffi.v8_CreateLegacyPlatformObjectProxy(context, @ptrCast(@alignCast(target.value.handle.ptr)), true) orelse return error.NoProxy;
-        defer ffi.v8_Object_Dispose(proxy);
-        try protocol.setProperty(page.realm, global.value, name, runtime.JSValue.fromHandle(proxy));
-    }
-    const question =
-        \\((o) => [
-        \\  attempt(() => "own" in o), attempt(() => "nope" in o), attempt(() => saved.keys(o).join()),
-        \\  attempt(() => describe(o, "own")), attempt(() => (o.named = 3, o.named)), attempt(() => saved.ownKeys(o).join()),
-        \\  attempt(() => delete o.named), attempt(() => (saved.defineProperty(o, "defined", descriptor({ value: 7, configurable: true })), o.defined)),
-        \\  attempt(() => { const heir = saved.create(o); heir.fresh = 1; return saved.hasOwn.call(heir, "fresh") + " " + ("fresh" in o); }),
-        \\  attempt(() => saved.getPrototypeOf(o) === Object.prototype), attempt(() => saved.isExtensible(o)),
-        \\  attempt(() => saved.preventExtensions(o) === o),
-        \\].join(" | "))
-    ;
-    var source: [1400]u8 = undefined;
-    const before = try answersOf(page.realm, try std.fmt.bufPrint(&source, "{s}(plain)", .{question}));
-    defer testing.allocator.free(before);
-    try testing.expect(std.mem.startsWith(u8, before, "true | false | own | value:number w e c | 3 | own,named | true | 7 | true false | true | true | "));
-
-    (try evalOwned(page.realm, replace_reflect)).release();
-    const after = try answersOf(page.realm, try std.fmt.bufPrint(&source, "{s}(tampered)", .{question}));
-    defer testing.allocator.free(after);
-    if (!std.mem.eql(u8, before, after)) std.debug.print("before: {s}\nafter:  {s}\n", .{ before, after });
-    try testing.expectEqualStrings(before, after);
-    try expectOk(page.realm, "calls.length === 0 ? 'ok' : 'the page was called: ' + calls.join()");
-}
-
 test "[[Set]] on a legacy platform object reaches a Proxy on its prototype chain through that Proxy's own [[Set]], once" {
     // WebIDL 3.9.2 [[Set]] step 3 is OrdinarySetWithOwnDescriptor(O, P, V, Receiver, ownDesc), and with no
     // ownDesc that is ES 10.1.9.2 step 1: "Let parent be ? O.[[GetPrototypeOf]](). If parent is not null,
     // return ? parent.[[Set]](P, V, Receiver)" - the PARENT's internal method, whatever the parent is. The
-    // trap used to walk the chain itself, reading each object's own property descriptor and prototype through
-    // V8's API: an ordinary parent cannot tell, but a Proxy a page put on the chain was asked for
-    // getOwnPropertyDescriptor and getPrototypeOf, and its `set` trap - the one a browser calls - never ran.
+    // adapter once walked the chain itself, reading each object's own property descriptor and prototype: an
+    // ordinary parent cannot tell, but a Proxy a page put on the chain was asked for getOwnPropertyDescriptor and
+    // getPrototypeOf, and its `set` trap - the one a browser calls - never ran.
     // The Proxy is made the collection's own prototype (Object.setPrototypeOf on the collection, which WebIDL
     // allows: only a [Global] interface's objects have an immutable prototype).
-    // (Lane wrap1 b3. In a browser a legacy platform object is no Proxy: its [[Set]] is the engine's own
-    // ordinary set with the interceptors, which reaches a Proxy on the chain through JSProxy's [[Set]].)
+    // (Lane wrap1 b3. The set is V8's own with the interceptors, which reaches a Proxy on the chain through
+    // JSProxy's [[Set]].)
     const page = try Realm.open();
     defer page.close();
     try expectOk(page.realm,
@@ -492,8 +448,7 @@ test "a Proxy on a legacy platform object's prototype chain has its [[Set]] perf
     // goes to the Proxy's TARGET's [[Set]] with the same Receiver (step 6), which asks none of the handler's
     // other traps; a trap's false is the store's false, a TypeError in strict code (step 8); and a trap that
     // answers true for a property its target holds as non-configurable and read-only with another value, or as
-    // a non-configurable accessor with no setter, throws (step 10). V8's API has no [[Set]] that takes a
-    // Receiver and answers, so the adapter performs these steps itself (v8_wrapper.cpp TrapSet).
+    // a non-configurable accessor with no setter, throws (step 10).
     const page = try Realm.open();
     defer page.close();
     try expectOk(page.realm,
@@ -553,8 +508,7 @@ test "a Proxy on a legacy platform object's prototype chain has its [[Set]] perf
 test "[[Set]] over a legacy platform object's own property keeps the property's attributes, and refuses a read-only one" {
     // OrdinarySetWithOwnDescriptor with an ownDesc (ES 10.1.9.2 step 2): a data property that is not writable
     // returns false (2.a), and a writable one is updated with the descriptor { [[Value]]: V } alone (2.d.iii-iv)
-    // - its other attributes stay. The trap used to redefine the property whole: writable, enumerable and
-    // configurable, whatever it had been.
+    // - its other attributes stay.
     const page = try Realm.open();
     defer page.close();
     try expectOk(page.realm,

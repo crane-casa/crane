@@ -3154,31 +3154,53 @@ pub inline fn keepCallbackFunctionTraced(callback: BorrowedCallbackFunction) Tra
 }
 
 /// An owner's traced hold of an arbitrary JavaScript value (lane rc9):
-/// inline primitives (.undefined, .null, .boolean, .number) carry no engine
-/// handle and need no tracing; heap values (objects, strings, symbols,
-/// bigints, platform wrappers) are kept as a `TracedHold` traced from the
-/// owner's `VTable.trace_held_nodes` hook via `trace`. OWNED: `release`
+/// a primitive with no engine resource (undefined, null, a boolean, a number)
+/// is kept by value and needs no tracing; heap values (objects, strings,
+/// symbols, bigints, platform wrappers) are kept as a `TracedHold` traced from
+/// the owner's `VTable.trace_held_nodes` hook via `trace`. OWNED: `release`
 /// exactly once.
+///
+/// Two words: the four kinds kept by value are this type's own, not a JSValue,
+/// whose largest form is a string's (lane node650: it was 40 bytes, in every
+/// event's state that keeps a value).
 pub const TracedValueHold = union(enum) {
-    inline_value: JSValue,
+    undefined,
+    null,
+    boolean: bool,
+    number: f64,
     traced: TracedHold,
 
-    pub const empty: TracedValueHold = .{ .inline_value = JSValue.jsUndefined };
+    pub const empty: TracedValueHold = .undefined;
+
+    /// `kept` by value, or null when only an engine handle can keep it. For
+    /// the adapters' `keepValueTraced`.
+    pub fn byValue(kept: JSValue) ?TracedValueHold {
+        return switch (kept) {
+            .undefined => .undefined,
+            .null => .null,
+            .boolean => |b| .{ .boolean = b },
+            .number => |n| .{ .number = n },
+            .string, .handle, .instance => null,
+        };
+    }
 
     /// The held value, or undefined once the collector took an untraced hold.
     /// BORROWED.
     pub fn value(self: TracedValueHold) JSValue {
         return switch (self) {
-            .inline_value => |v| v,
+            .undefined => JSValue.jsUndefined,
+            .null => JSValue.jsNull,
+            .boolean => |b| JSValue.fromBoolean(b),
+            .number => |n| JSValue.fromNumber(n),
             .traced => |h| h.value(),
         };
     }
 
-    /// Whether the hold carries no live value (an inline primitive is never
+    /// Whether the hold carries no live value (a value kept by value is never
     /// cleared by the collector).
     pub fn isEmpty(self: TracedValueHold) bool {
         return switch (self) {
-            .inline_value => false,
+            .undefined, .null, .boolean, .number => false,
             .traced => |h| h.isEmpty(),
         };
     }
@@ -3186,7 +3208,7 @@ pub const TracedValueHold = union(enum) {
     /// End the hold.
     pub fn release(self: TracedValueHold) void {
         switch (self) {
-            .inline_value => {},
+            .undefined, .null, .boolean, .number => {},
             .traced => |h| h.release(),
         }
     }
@@ -3194,7 +3216,7 @@ pub const TracedValueHold = union(enum) {
     /// Trace the held value from its owner's `VTable.trace_held_nodes` hook.
     pub fn trace(self: TracedValueHold, tracer: *Tracer) void {
         switch (self) {
-            .inline_value => {},
+            .undefined, .null, .boolean, .number => {},
             .traced => |h| traceHeld(tracer, h),
         }
     }

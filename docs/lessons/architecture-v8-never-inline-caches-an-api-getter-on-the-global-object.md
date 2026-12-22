@@ -8,7 +8,7 @@
 **What Happened**: GitHub #556 measured `document` alone at about 0.14 us on macOS; lane docfast1's Linux row read 2,993 instructions and 192 ns per `document` read, nearly half of a `document.getElementById(...)` call (6,453 instructions), because each read took the slow stub and then resolved its realm through three or four Global handles (realm_global.receiverRealm). With the four attributes as cached accessors - the privates set by bindWindowToGlobal before the accessors are installed, and `document`'s re-pointed by engine.windowDocumentChanged when Window.setDocument replaces the initial about:blank - the counter test read 0 getter calls for 400 reads, where it read 700 before (tests/html/docfast1_read_paths_test.zig).
 
 **Fix**:
-1. Make the getter's FunctionTemplate with NewWithCache and a Private::ForApi key (v8_wrapper.cpp v8_Object_SetCachedAccessorPropertyChecked).
+1. Make the getter's FunctionTemplate with NewWithCache and a Private::ForApi key (ffi.zig MemberFunction.cache_key; v8_wrapper.cpp memberTemplate).
 2. Set the private on the global (through its proxy: V8 stores it on the JSGlobalObject) BEFORE the accessor exists, and never delete it: a missing private is a V8 CHECK failure, not undefined. Set it to undefined where there is no value yet, and when the value's owner is freed (realm_global.clearInstance).
 3. Find every point the value changes (for `document`, Window.setDocument) and update every realm that reads it - an isolated world's global holds its own world's wrapper.
 4. The getter still runs for a call of it (`Object.getOwnPropertyDescriptor(window, "document").get.call(w)`) and for a read whose receiver is not the global: keep it exact.

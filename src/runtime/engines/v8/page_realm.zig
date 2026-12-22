@@ -193,34 +193,32 @@ fn reportThrown(context: *ffi.Context, exception: *ffi.Value, report: runtime.Re
 // realm installed them last: one Browser's page end took them from every other
 // Browser's windows on the thread (tests/html/gs3_agent_state_one_thread_test.zig).
 
-const NativeOperation = struct {
-    name: []const u8,
-    callback: ffi.FunctionCallback,
-    length: i32,
-    /// Whether the function skips WebIDL's "perform a security check" for a
-    /// cross-origin `this` (cross_origin.acceptsAnyReceiver, as the generated
-    /// binding's Window operations do) [cross_origin_objects].
-    accepts_any_receiver: bool,
-
-    fn window(comptime name: []const u8, callback: ffi.FunctionCallback, length: i32) NativeOperation {
-        return .{
-            .name = name,
-            .callback = callback,
-            .length = length,
-            .accepts_any_receiver = comptime cross_origin.acceptsAnyReceiver("Window", name, .operation),
-        };
-    }
-};
+/// Window's native operation `name`. Whether its function skips WebIDL's
+/// "perform a security check" for a cross-origin `this` is
+/// cross_origin.acceptsAnyReceiver's, as the generated binding's Window
+/// operations' is [cross_origin_objects]: none of these is in
+/// CrossOriginProperties, so a cross-origin WindowProxy `this` throws
+/// SecurityError before the arguments are looked at (WebIDL 3.7.6 step 2.3;
+/// HTML 7.2.1.1) - V8's access check on the receiver.
+fn windowOperation(comptime name: []const u8, comptime callback: ffi.FunctionCallback, comptime length: i32) *const ffi.MemberFunction {
+    return ffi.MemberFunction.of(.{
+        .kind = .operation,
+        .name = name,
+        .callback = callback,
+        .length = length,
+        .accepts_any_receiver = cross_origin.acceptsAnyReceiver("Window", name, .operation),
+    });
+}
 
 /// The Window members bound natively (see installWindowOperations'
 /// declaration for why these are not the generated binding).
-const window_operation_natives = [_]NativeOperation{
-    .window("setTimeout", setTimeoutCallback, 1),
-    .window("clearTimeout", clearTimeoutCallback, 0),
-    .window("setInterval", setIntervalCallback, 1),
-    .window("clearInterval", clearTimeoutCallback, 0),
-    .window("requestAnimationFrame", requestAnimationFrameCallback, 1),
-    .window("cancelAnimationFrame", cancelAnimationFrameCallback, 1),
+const window_operation_natives = [_]*const ffi.MemberFunction{
+    windowOperation("setTimeout", setTimeoutCallback, 1),
+    windowOperation("clearTimeout", clearTimeoutCallback, 0),
+    windowOperation("setInterval", setIntervalCallback, 1),
+    windowOperation("clearInterval", clearTimeoutCallback, 0),
+    windowOperation("requestAnimationFrame", requestAnimationFrameCallback, 1),
+    windowOperation("cancelAnimationFrame", cancelAnimationFrameCallback, 1),
 };
 
 pub fn installWindowOperations(realm: runtime.Context, operations: *const runtime.WindowOperations) EngineError!void {
@@ -239,7 +237,7 @@ pub fn installWindowOperations(realm: runtime.Context, operations: *const runtim
     // - takes them from it (defineOnFrame), and gives up its timers when its
     // realm ends (`windowDestroyed`).
     realm.window_operations = operations;
-    try defineNatives(entered.isolate, context, global, &window_operation_natives);
+    try defineNatives(context, global, &window_operation_natives);
 }
 
 /// The end of `realm`'s window operations (destroyWindowRealm): a frame
@@ -257,26 +255,10 @@ pub fn endWindowOperations(realm: runtime.Context) void {
 /// constructor and so no `prototype`) - and its property defined
 /// { [[Writable]]: true, [[Enumerable]]: true, [[Configurable]]: true }.
 /// Defined, never assigned: a [[Set]] would run whatever the prototype chain
-/// has under the name. They read `name` "" and had a `prototype` before.
-fn defineNatives(isolate: *ffi.Isolate, context: *ffi.Context, global: *ffi.Object, natives: []const NativeOperation) EngineError!void {
+/// has under the name.
+fn defineNatives(context: *ffi.Context, global: *ffi.Object, natives: []const *const ffi.MemberFunction) EngineError!void {
     for (natives) |native| {
-        // Every one of these returns a Global the caller owns; the function
-        // keeps its template, and the property keeps the function.
-        const template = ffi.v8_FunctionTemplate_New(isolate, native.callback, null) orelse return EngineError.OperationFailed;
-        defer ffi.v8_FunctionTemplate_Dispose(template);
-        ffi.v8_FunctionTemplate_SetLength(template, native.length);
-        ffi.v8_FunctionTemplate_RemovePrototype(template);
-        // WebIDL 3.7.6 step 2.3, "perform a security check" (HTML 7.2.1.1):
-        // none of these is in CrossOriginProperties, so a cross-origin
-        // WindowProxy `this` throws SecurityError before the arguments are
-        // looked at - V8's access check on the receiver.
-        if (!native.accepts_any_receiver) ffi.v8_FunctionTemplate_SetAcceptAnyReceiver(template, false);
-        const function = ffi.v8_FunctionTemplate_GetFunction(template, context) orelse return EngineError.OperationFailed;
-        defer ffi.v8_Function_Dispose(function);
-        const key = ffi.v8_String_NewFromUtf8(isolate, native.name.ptr, @intCast(native.name.len)) orelse return EngineError.OperationFailed;
-        defer ffi.v8_String_Dispose(key);
-        ffi.v8_Function_SetName(function, key);
-        _ = ffi.v8_Object_DefineProperty(global, context, @ptrCast(key), @ptrCast(function), true, true, true);
+        if (!ffi.v8_Object_DefineOperation(global, context, native, ffi.PropertyAttribute.None)) return EngineError.OperationFailed;
     }
 }
 
@@ -285,13 +267,13 @@ fn defineNatives(isolate: *ffi.Isolate, context: *ffi.Context, global: *ffi.Obje
 /// the page's, through every level of frames - and defines them on its
 /// global. Without them every frame ran the WebIDL stubs - setTimeout threw
 /// NotSupportedError in every iframe. `context` is `realm`'s, entered.
-pub fn defineOnFrame(isolate: *ffi.Isolate, context: *ffi.Context, realm: runtime.Context, parent: runtime.Context) void {
+pub fn defineOnFrame(context: *ffi.Context, realm: runtime.Context, parent: runtime.Context) void {
     const operations = parent.window_operations orelse return;
     realm.window_operations = operations;
     const global = ffi.v8_Context_Global(context) orelse return;
     // Owned, and a handle to the global keeps the frame alive.
     defer ffi.v8_Object_Dispose(global);
-    defineNatives(isolate, context, global, &window_operation_natives) catch |err| {
+    defineNatives(context, global, &window_operation_natives) catch |err| {
         log.warn("a frame's window operations were not defined: {}", .{err});
     };
 }

@@ -495,46 +495,6 @@ test "an attribute of a CSSStyleDeclaration is set through its setter, not its n
     , "2px");
 }
 
-/// Whether `Interface`'s binding installs a named property handler: the
-/// table interface.zig's createTemplate installs it from
-/// (Meta.special_operations, through specialBinding).
-fn hasNamedGetter(comptime Interface: type) bool {
-    return @import("v8").interface_mod.specialBinding(Interface).named_getter != null;
-}
-
-test "a legacy platform object is a proxy exactly when its binding has named properties" {
-    // template_registry wraps a legacy platform object in a proxy only when
-    // its binding has named properties (V8 lists a named interceptor's names
-    // after own keys; WebIDL 3.9.6 wants them before). An indexed-only one is
-    // plain: V8's own [[OwnPropertyKeys]], [[Set]] and [[DefineOwnProperty]]
-    // are WebIDL's for it. A named getter added to one of these - from the
-    // IDL or Crane's own supplementary definitions, as CSSStyleDeclaration's
-    // camelCase properties are - must move it to the proxied list.
-    const template_registry = @import("v8").template_registry;
-    const indexed_only = .{ "NodeList", "RadioNodeList", "DOMTokenList", "DOMStringList", "DOMRectList", "StyleSheetList", "CSSRuleList", "MediaList", "FileList", "TouchList", "DataTransferItemList" };
-    inline for (indexed_only) |name| {
-        if (comptime hasNamedGetter(@field(interfaces, name))) {
-            std.debug.print("{s} has a named getter: it must be wrapped in the proxy\n", .{name});
-            return error.NamedGetterUnproxied;
-        }
-        try std.testing.expect(!template_registry.isLegacyPlatformObject(name));
-    }
-    const named = .{ "HTMLCollection", "HTMLFormControlsCollection", "HTMLOptionsCollection", "NamedNodeMap", "Storage", "Plugin", "PluginArray", "MimeTypeArray", "CSSStyleDeclaration" };
-    inline for (named) |name| {
-        try std.testing.expect(template_registry.isLegacyPlatformObject(name));
-        // Each proxied one has named properties by its table.
-        try std.testing.expect(comptime hasNamedGetter(@field(interfaces, name)));
-    }
-    // The proxy's set trap sends every string to a named setter: Storage's
-    // setItem, and only Storage's of these (WebIDL 3.9.2 step 1.2).
-    try std.testing.expect(template_registry.hasNamedPropertySetter("Storage"));
-    try std.testing.expect(!template_registry.hasNamedPropertySetter("NamedNodeMap"));
-    try std.testing.expect(!template_registry.hasNamedPropertySetter("HTMLCollection"));
-    // CSSStyleDeclaration's named setter stands in for attributes: the set
-    // trap reaches `cssText`'s accessor first.
-    try std.testing.expect(!template_registry.hasNamedPropertySetter("CSSStyleDeclaration"));
-}
-
 test "primitiveGetterResult: numbers and booleans only, and its default is the conversion path" {
     // The allowlist that sends an attribute getter's result straight into
     // the return slot. Its default - every type not named - is the old

@@ -436,24 +436,25 @@ fn checkOwnerWrapperLive(owner: *Instance, slot: TracedSlot) void {
 /// engine.keepValueTraced on V8 (lane rc9): inline primitives take no handle;
 /// heap values (.handle, .instance, .string) are kept in a HoldCell of the
 /// agent's hold slab (no root in a full collection, a root in a young one).
+/// A value that is a handle already is copied with no realm entered: a cell
+/// belongs to the agent, which is the thread's (lane node650).
 pub fn keepValueTraced(realm: Context, value: engine.JSValue) engine.Error!engine.TracedValueHold {
-    switch (value) {
-        .undefined, .null, .boolean, .number => return .{ .inline_value = value },
-        else => {},
-    }
+    if (engine.TracedValueHold.byValue(value)) |kept| return kept;
+    if (support.handleOf(value)) |handle| if (support.inItsAgent(realm)) return holdOf(handle);
     const entered = try support.enter(realm);
     defer entered.leave();
-    // Fast path for an existing V8 handle: copy directly into a HoldCell
-    // without allocating an intermediate v8::Global.
-    if (support.handleOf(value)) |handle| {
-        const cell = ffi.v8_TracedHold_New(handle) orelse return error.OperationFailed;
-        return .{ .traced = .{ .handle = cell } };
-    }
+    // A handle of an agent that is not entered yet, copied as above.
+    if (support.handleOf(value)) |handle| return holdOf(handle);
     // A .string or .instance: materialize as a temporary Global in its
     // relevant realm, copy into a HoldCell, then dispose the temporary Global.
     const global = try support.ownGlobal(entered, value);
     defer ffi.v8_Global_Dispose(global);
-    const cell = ffi.v8_TracedHold_New(global) orelse return error.OperationFailed;
+    return holdOf(global);
+}
+
+/// A traced hold of `handle`'s value (BORROWED), in the current agent's slab.
+fn holdOf(handle: *ffi.Value) engine.Error!engine.TracedValueHold {
+    const cell = ffi.v8_TracedHold_New(handle) orelse return error.OperationFailed;
     return .{ .traced = .{ .handle = cell } };
 }
 

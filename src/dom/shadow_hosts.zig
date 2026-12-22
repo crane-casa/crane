@@ -85,7 +85,7 @@ pub fn hostDestroyed(shadow: *runtime.Instance) void {
 /// The flag on the new root is the one fact the insert, remove and move
 /// steps' copy of it lacked: everything inserted into a connected shadow
 /// root, and every shadow tree of a host inserted into a document or
-/// removed from one, already took its host's (setConnectedRecursive). So
+/// removed from one, already took its host's (dom.mutation's insertedSubtree, removedSubtree). So
 /// `is_connected` is exact for every node, and those steps read it instead
 /// of walking to the root at each insert, as Blink and WebKit read their
 /// isConnected flag (Node::kIsConnectedFlag, which ShadowRoot::InsertedInto

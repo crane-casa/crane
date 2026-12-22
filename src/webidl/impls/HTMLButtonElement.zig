@@ -44,6 +44,9 @@ pub const ImplError = error{
 /// nothing deinits, and a block of its own had no exit then (lane
 /// orphanleak).
 pub const InternalState = struct {
+    /// The button's own steps, dispatched by kind (dom.node_steps).
+    pub const node_steps: dom.node_steps.Steps = .{ .attribute_changed = &attributeChangeSteps };
+
     /// The allocator the custom validity message came from: the context's.
     allocator: std.mem.Allocator,
     validation: forms.Validation = .{},
