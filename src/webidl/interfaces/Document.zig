@@ -2749,6 +2749,7 @@ pub const Document = struct {
     pub const direct_lastElementChild = mixins.ParentNode.direct_lastElementChild;
     pub const direct_childElementCount = mixins.ParentNode.direct_childElementCount;
     pub const direct_getElementById = mixins.NonElementParentNode.direct_getElementById;
+    pub const direct_querySelector = mixins.ParentNode.direct_querySelector;
 
     /// WebIDL [LegacyNullToEmptyString]: the values null converts to "" for
     /// (bit i = argument i; an attribute setter's value is bit 0).

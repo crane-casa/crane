@@ -2717,6 +2717,23 @@ inline fn existingNodeWrapper(instance: *runtime.Instance) ?*v8.Value {
     return @ptrCast(node_wrappers.wrapperOfInstance(instance) orelse return null);
 }
 
+/// The call's return value is `instance`, a node a direct member answered with that has no wrapper yet
+/// (direct_members.zig): the last step of the generic callback, in its bracket and by its conversion - the wrapper made
+/// in the node's relevant realm, whoever's function was called. The member's own reads are over, and nothing after this
+/// reads a node: a finalizer the bracket's end runs meets no pointer of the call. No collection frees the node before its
+/// wrapper names it (dom_algorithm.zig). False, with nothing done, when there is no memory for the wrapper: the generic
+/// callback, run then from its first step, throws what it throws.
+pub noinline fn returnNewWrapper(info: *const v8.FunctionCallbackInfo, instance: *runtime.Instance) bool {
+    const isolate = info.getIsolate();
+    const algorithm = dom_algorithm.enter(isolate);
+    defer dom_algorithm.leaveToScript(algorithm);
+    const wrapper = conv.instanceToV8Checked(isolate, instance) catch return false;
+    info.setReturnValue(wrapper);
+    // The cache's, but the undefined of an object that cannot be wrapped (`convertReturnValue`).
+    if (v8.v8_Value_IsUndefined(wrapper)) v8.v8_Global_Dispose(wrapper);
+    return true;
+}
+
 /// What a lean attribute getter needs that is its own: the generic callback's
 /// descriptor (its fallback and its brand check) and its impl's getter.
 pub fn LeanGetter(comptime PayloadType: type) type {

@@ -1971,6 +1971,7 @@ pub const Element = struct {
     pub const direct_hasAttribute = ElementImpl.direct_hasAttribute;
     pub const direct_closest = ElementImpl.direct_closest;
     pub const direct_matches = ElementImpl.direct_matches;
+    pub const direct_querySelector = mixins.ParentNode.direct_querySelector;
 
     /// WebIDL [LegacyNullToEmptyString]: the values null converts to "" for
     /// (bit i = argument i; an attribute setter's value is bit 0).
