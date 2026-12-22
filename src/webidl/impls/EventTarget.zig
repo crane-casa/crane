@@ -1229,7 +1229,7 @@ fn addAnEventListener(listeners: Listeners, instance: *runtime.Instance, @"type"
     }
 
     const allocator = runtime.allocatorOf(instance);
-    const kept_type = listener_list.EventType.init(allocator, @"type") catch {
+    const kept_type = listener_list.EventType.initKeyed(allocator, key) catch {
         callback_value.release();
         return error.OutOfMemory;
     };
@@ -1396,7 +1396,8 @@ fn storeEventHandler(target: *runtime.Instance, listeners: Listeners, event_type
     // which is how a handler set again keeps its place among the listeners
     // (Gecko's SetEventHandlerInternal, WebKit's setAttributeEventListener
     // and Servo's set_inline_event_listener replace it in place).
-    if (listeners.indexOfHandlerIn(EventTypeKey.of(event_type), world)) |index| {
+    const key = EventTypeKey.of(event_type);
+    if (listeners.indexOfHandlerIn(key, world)) |index| {
         var updated = listeners.at(index);
         value.keepIn(&updated, tracesValues(listeners, target));
         const old = listeners.replaceAt(index, updated);
@@ -1413,7 +1414,7 @@ fn storeEventHandler(target: *runtime.Instance, listeners: Listeners, event_type
     // the order "the event listeners registered with addEventListener()
     // before the first time the event handler's value was set to non-null,
     // then the callback, then the ones registered after" depends on.
-    const kept_type = try listener_list.EventType.init(allocator, event_type);
+    const kept_type = try listener_list.EventType.initKeyed(allocator, key);
     errdefer kept_type.deinit(allocator);
     try listeners.ensureUnusedCapacity(allocator, 1);
     var listener: Listener = .{

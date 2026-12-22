@@ -129,20 +129,82 @@ const static_types = [_][]const u8{
     "dispose",
 };
 
-const static_ids = std.StaticStringMap(u16).initComptime(kvs: {
-    @setEvalBranchQuota(100_000);
-    var list: [static_types.len]struct { []const u8, u16 } = undefined;
-    for (static_types, 0..) |name, i| list[i] = .{ name, i };
-    break :kvs list;
-});
+/// `static_types` by what tells most of them apart - the length, the first
+/// word and the last - in an open-addressed table made at compile time: a
+/// look-up reads one slot, one entry and compares two words. It is made by
+/// every addEventListener, removeEventListener and dispatch, twice for an
+/// added listener; std.StaticStringMap, which walks the strings of the
+/// asked length and compares each byte by byte, took about 230 instructions
+/// (lane evt657 round 4, GitHub #657). (Blink and Gecko compare atoms, made
+/// once from the script's string.)
+///
+/// The hash only says where to start: a look-up answers an entry when it is
+/// the whole string - its length and both words, and past 16 bytes the bytes
+/// between - and goes on to the next slot when it is not, until a free one.
+/// So two types of one hash cost a look-up another slot and are never taken
+/// for each other. A page can make any number of strings that share a slot
+/// with a listed type: each reads that slot's short run and is a type of its
+/// own (`EventType.Custom`), and no page's string is ever put in the table,
+/// so none can make the run longer.
+const static_ids = struct {
+    const slot_bits = 10;
+    const slot_count = 1 << slot_bits;
 
-comptime {
-    // An id is the name's index: a name listed twice would have two.
-    @setEvalBranchQuota(1_000_000);
-    for (static_types, 0..) |name, i| {
-        if (static_ids.get(name).? != i) @compileError("event type listed twice: " ++ name);
+    const Entry = struct { first: u64, last: u64, name: []const u8 };
+
+    const entries: [static_types.len]Entry = made: {
+        @setEvalBranchQuota(100_000);
+        var list: [static_types.len]Entry = undefined;
+        for (static_types, 0..) |name, i| list[i] = .{ .first = firstWord(name), .last = lastWord(name), .name = name };
+        break :made list;
+    };
+
+    const Table = struct {
+        /// An entry's index plus one, at its hash or the first free slot
+        /// after it; 0 for a free slot.
+        slots: [slot_count]u8,
+        /// The most slots any listed type's look-up reads.
+        longest: usize,
+    };
+
+    const table: Table = made: {
+        @setEvalBranchQuota(1_000_000);
+        var slots: [slot_count]u8 = @splat(0);
+        var longest: usize = 0;
+        for (entries, 0..) |entry, i| {
+            var at = slotOf(entry.name.len, entry.first, entry.last);
+            var read: usize = 1;
+            while (slots[at] != 0) : (read += 1) {
+                // An id is the name's index: a name listed twice has two.
+                if (std.mem.eql(u8, entries[slots[at] - 1].name, entry.name)) @compileError("event type listed twice: " ++ entry.name);
+                at = (at + 1) % slot_count;
+            }
+            slots[at] = @intCast(i + 1);
+            longest = @max(longest, read);
+        }
+        break :made .{ .slots = slots, .longest = longest };
+    };
+
+    inline fn slotOf(len: usize, first: u64, last: u64) usize {
+        const mixed = (first ^ std.math.rotl(u64, last, 23) ^ len) *% 0x9E37_79B9_7F4A_7C15;
+        return @intCast(mixed >> (64 - slot_bits));
     }
-}
+
+    /// The listed type `bytes` is, whose first word is `first`; null for any
+    /// other string.
+    inline fn get(bytes: []const u8, first: u64) ?u16 {
+        const last = lastWord(bytes);
+        var at = slotOf(bytes.len, first, last);
+        while (true) : (at = (at + 1) % slot_count) {
+            const slot = table.slots[at];
+            if (slot == 0) return null;
+            const entry = &entries[slot - 1];
+            if (entry.first != first or entry.last != last or entry.name.len != bytes.len) continue;
+            // The two words are the whole string up to 16 bytes.
+            if (bytes.len <= 2 * @sizeOf(u64) or std.mem.eql(u8, entry.name[@sizeOf(u64)..], bytes[@sizeOf(u64)..])) return slot - 1;
+        }
+    }
+};
 
 /// A listener's type (DOM 2.7 "type (a string)"), 8 bytes: an id for a
 /// type in `static_types` (the low bit set), else the address of an owned
@@ -172,11 +234,17 @@ pub const EventType = struct {
     /// `bytes` as a listener keeps it: a listed type costs nothing, any
     /// other is copied (`deinit` frees the copy).
     pub fn init(allocator: std.mem.Allocator, bytes: []const u8) error{OutOfMemory}!EventType {
-        if (static_ids.get(bytes)) |id| return .{ .bits = (@as(usize, id) << 1) | 1 };
+        return initKeyed(allocator, .of(bytes));
+    }
+
+    /// `init` for a type looked up already.
+    pub fn initKeyed(allocator: std.mem.Allocator, key: Key) error{OutOfMemory}!EventType {
+        if (key.static_bits != 0) return .{ .bits = key.static_bits };
+        const bytes = key.bytes;
         const len = std.math.cast(u32, bytes.len) orelse return error.OutOfMemory;
         const block = try allocator.alignedAlloc(u8, .of(Custom), @sizeOf(Custom) + bytes.len);
         const copy: *Custom = @ptrCast(block.ptr);
-        copy.* = .{ .len = len, .word = firstWord(bytes) };
+        copy.* = .{ .len = len, .word = key.word };
         @memcpy(block[@sizeOf(Custom)..], bytes);
         return .{ .bits = @intFromPtr(copy) };
     }
@@ -240,7 +308,8 @@ pub const Key = struct {
     word: u64 = 0,
 
     pub fn of(bytes: []const u8) Key {
-        const id = static_ids.get(bytes) orelse return .{ .static_bits = 0, .bytes = bytes, .word = firstWord(bytes) };
+        const first = firstWord(bytes);
+        const id = static_ids.get(bytes, first) orelse return .{ .static_bits = 0, .bytes = bytes, .word = first };
         return .{ .static_bits = (@as(usize, id) << 1) | 1, .bytes = bytes };
     }
 };
@@ -249,10 +318,24 @@ pub const Key = struct {
 /// strings of one length up to 8 bytes are equal exactly when their words
 /// are.
 fn firstWord(bytes: []const u8) u64 {
-    var word: [@sizeOf(u64)]u8 = @splat(0);
-    const n = @min(bytes.len, word.len);
-    @memcpy(word[0..n], bytes[0..n]);
-    return std.mem.readInt(u64, &word, .little);
+    const len = bytes.len;
+    if (len >= 8) return std.mem.readInt(u64, bytes[0..8], .little);
+    // Two loads that overlap where the length is between: a byte in both is
+    // the same byte at the same place.
+    if (len >= 4) {
+        const low: u64 = std.mem.readInt(u32, bytes[0..4], .little);
+        const high: u64 = std.mem.readInt(u32, bytes[len - 4 ..][0..4], .little);
+        return low | high << @intCast((len - 4) * 8);
+    }
+    if (len == 0) return 0;
+    return @as(u64, bytes[0]) | @as(u64, bytes[len >> 1]) << @intCast((len >> 1) * 8) | @as(u64, bytes[len - 1]) << @intCast((len - 1) * 8);
+}
+
+/// A type's last 8 bytes as one little-endian word, 0 for one of fewer than
+/// 8, whose first word is all of it.
+inline fn lastWord(bytes: []const u8) u64 {
+    if (bytes.len < 8) return 0;
+    return std.mem.readInt(u64, bytes[bytes.len - 8 ..][0..8], .little);
 }
 
 // ============================================================================
@@ -785,6 +868,90 @@ test "a listed type is an id and costs nothing; any other is an owned copy" {
 test "the legacy mixed-case types are listed as they are spelled" {
     try testing.expect(Key.of("webkitAnimationEnd").static_bits != 0);
     try testing.expect(Key.of("webkitanimationend").static_bits == 0);
+}
+
+test "the type table answers every listed type by its index, and nothing one byte away from one" {
+    // A look-up reads a slot or two; a table grown crowded is made larger.
+    try testing.expect(static_ids.table.longest <= 4);
+    var buffer: [64]u8 = undefined;
+    for (static_types, 0..) |name, i| {
+        const key = Key.of(name);
+        try testing.expectEqual((i << 1) | 1, key.static_bits);
+        try testing.expectEqualStrings(name, (EventType{ .bits = key.static_bits }).slice());
+        @memcpy(buffer[0..name.len], name);
+        // Each byte changed, one more, one fewer.
+        for (0..name.len) |at| {
+            buffer[at] ^= 0x80;
+            defer buffer[at] ^= 0x80;
+            try testing.expectEqual(@as(usize, 0), Key.of(buffer[0..name.len]).static_bits);
+        }
+        buffer[name.len] = 0;
+        try testing.expectEqual(@as(usize, 0), Key.of(buffer[0 .. name.len + 1]).static_bits);
+        const shorter = Key.of(name[0 .. name.len - 1]);
+        if (shorter.static_bits != 0) try testing.expectEqualStrings(name[0 .. name.len - 1], (EventType{ .bits = shorter.static_bits }).slice());
+    }
+    try testing.expectEqual(@as(usize, 0), Key.of("").static_bits);
+}
+
+test "two types of one hash are two types: the whole string is compared, not its hash" {
+    const allocator = testing.allocator;
+    const slotFor = struct {
+        fn of(name: []const u8) usize {
+            return static_ids.slotOf(name.len, firstWord(name), lastWord(name));
+        }
+    }.of;
+    // One length, one first word and one last word - so one hash - and only
+    // the bytes between them differ: 9 to 15 of 23.
+    const listed = "securitypolicyviolation";
+    const other = "securityPOLICYviolation";
+    try testing.expectEqual(listed.len, other.len);
+    try testing.expectEqual(firstWord(listed), firstWord(other));
+    try testing.expectEqual(lastWord(listed), lastWord(other));
+    try testing.expectEqual(slotFor(listed), slotFor(other));
+    const listed_key = Key.of(listed);
+    const other_key = Key.of(other);
+    try testing.expect(listed_key.static_bits != 0);
+    try testing.expectEqual(@as(usize, 0), other_key.static_bits);
+
+    // Listeners of the two, one more of the second's hash that is neither,
+    // and an event of each: a listener hears its own type alone.
+    const third = "securityPolicYviolation";
+    try testing.expectEqual(slotFor(listed), slotFor(third));
+    const names = [_][]const u8{ listed, other, third };
+    for (names, 0..) |kept, i| {
+        const kept_type = try EventType.init(allocator, kept);
+        defer kept_type.deinit(allocator);
+        try testing.expectEqualStrings(kept, kept_type.slice());
+        for (names, 0..) |fired, j| {
+            try testing.expectEqual(i == j, kept_type.matches(.of(fired)));
+            const fired_type = try EventType.init(allocator, fired);
+            defer fired_type.deinit(allocator);
+            try testing.expectEqual(i == j, kept_type.eql(fired_type));
+        }
+    }
+
+    // Listed types that start at one slot with different words: each is
+    // found, past the other.
+    var shared: usize = 0;
+    for (static_types, 0..) |name, i| {
+        for (static_types[0..i], 0..) |earlier, j| {
+            if (slotFor(earlier) != slotFor(name)) continue;
+            shared += 1;
+            try testing.expectEqual((i << 1) | 1, Key.of(name).static_bits);
+            try testing.expectEqual((j << 1) | 1, Key.of(earlier).static_bits);
+        }
+    }
+    try testing.expect(shared > 0);
+}
+
+test "a type's first word is its first 8 bytes, zero past its end, at every length" {
+    const text = "abcdefghij";
+    for (0..text.len + 1) |len| {
+        var word: [8]u8 = @splat(0);
+        const n = @min(len, 8);
+        @memcpy(word[0..n], text[0..n]);
+        try testing.expectEqual(std.mem.readInt(u64, &word, .little), firstWord(text[0..len]));
+    }
 }
 
 test "a list is one pointer; an empty list has no block; the first listener's block holds exactly one" {
