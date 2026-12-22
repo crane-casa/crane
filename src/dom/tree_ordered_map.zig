@@ -1479,6 +1479,10 @@ pub const QueryStats = struct {
     fast_all: usize = 0,
     fast_filtered: usize = 0,
     general: usize = 0,
+    /// The matchers made for matches() and closest() (selector_matching.DomCall), and the reads of an attribute selector's
+    /// name as an id for them (selector.AttributeName).
+    matchers: usize = 0,
+    name_reads: usize = 0,
     /// querySelector and querySelectorAll candidates whose combinators the
     /// query's chain walked (selector_matching.QueryChain), and those an
     /// ancestor's remembered answer decided.

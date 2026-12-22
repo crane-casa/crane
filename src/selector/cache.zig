@@ -520,6 +520,8 @@ pub const QueryPlan = struct {
     /// attribute selector is written with a `[` (Selectors 4 6.1), so a text
     /// without one has none, and a query skips them.
     attribute_operands: bool,
+    /// The attribute selector matches() and closest() test by its name's id.
+    attribute: AttributeName = .{},
     /// What narrows its candidates outside quirks mode (a query of a quirks
     /// mode document asks `Narrowing.of` itself).
     narrowing: Narrowing,
@@ -544,8 +546,35 @@ pub const QueryPlan = struct {
             .fast = fast,
             .keeps_has = list.keepsHasResults(),
             .attribute_operands = std.mem.indexOfScalar(u8, source, '[') != null,
+            .attribute = .of(list),
             .narrowing = .of(list, fast, false),
         };
+    }
+};
+
+/// The first attribute selector of a lone selector's subject compound, in no namespace, with its name as the ids elements'
+/// attributes have (dom.attribute_names; lane sel667 round 6, GitHub #689): matches() asks one element, and looked the name
+/// up by comparing its bytes with each of the element's attributes'. Blink's selector holds the name as a QualifiedName,
+/// whose record it keeps alive (core/css/css_selector.h, Attribute()); here, as for a class (parser.ClassOperand), the id is
+/// a weak one, right while no name's record was made or freed since it was read (`changes`).
+/// Written by dom.selector_matching alone, on the thread of the document that keeps the list.
+pub const AttributeName = struct {
+    selector: ?*const parser.AttributeSelector = null,
+    /// dom.attribute_names' `changesOf` when `ids` were read; no count is `unread`.
+    changes: u64 = unread,
+    /// The name as written, and in ASCII lowercase; `none` where no attribute has it.
+    ids: [2]u32 = .{ none, none },
+
+    pub const unread = std.math.maxInt(u64);
+    pub const none = std.math.maxInt(u32);
+
+    fn of(list: *const SelectorList) AttributeName {
+        if (list.selectors.len != 1) return .{};
+        for (list.selectors[0].compound.simple_selectors) |*simple| switch (simple.*) {
+            .Attribute => |*attribute| if (attribute.namespace == .none) return .{ .selector = attribute },
+            else => {},
+        };
+        return .{};
     }
 };
 

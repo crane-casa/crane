@@ -1507,9 +1507,10 @@ pub const NodeReader = struct {
         const data: *const ElementData = @ptrFromInt(@intFromPtr(node) +% self.delta);
         const list = data.attrs orelse return .empty;
         const index = list.class_index;
-        if (index == AttributeList.no_index) return .empty;
-        if (index == AttributeList.saturated_index) return self.viewOf(node).classId();
-        const id = list.items()[index].value;
+        comptime std.debug.assert(AttributeList.saturated_index < AttributeList.no_index);
+        if (index >= AttributeList.saturated_index) return if (index == AttributeList.no_index) .empty else self.viewOf(node).classId();
+        // In the list's range: the index is one of its positions (below).
+        const id = list.items().ptr[index].value;
         if (debug_checks) invariant.assert(id == self.viewOf(node).classId(), @src());
         return id;
     }

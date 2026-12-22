@@ -58,6 +58,7 @@ pub const AncestorBloomFilter = infra.AncestorBloomFilter;
 
 pub const cache = @import("cache.zig");
 pub const SelectorQueryCache = cache.SelectorQueryCache;
+pub const AttributeName = cache.AttributeName;
 pub const NthIndexCache = cache.NthIndexCache;
 pub const HasSelectorCache = cache.HasSelectorCache;
 
