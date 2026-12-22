@@ -186,6 +186,7 @@ test "OwnState: a freed slot answers null before its Instance is read, and its r
     scope.slab.free(leaf);
     defer scope.arena.destroy(EmptyLeafState, leaf_state);
     try testing.expect(MidOwn.get(leaf) == null);
+    (try scope.heapEngine()).returnClaims();
     const again = try make(&scope, EmptyLeafState, &leaf_vtable);
     defer unmake(&scope, EmptyLeafState, again);
     try testing.expectEqual(leaf, again);

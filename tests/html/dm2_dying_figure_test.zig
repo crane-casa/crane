@@ -29,6 +29,11 @@ const engine = h.engine;
 const interfaces = @import("interfaces");
 const give_up = @import("give_up");
 
+/// A binding call and its return to script, the safe point that tells the engine the figure - of a member with a DOM
+/// algorithm: `document.body` and the other direct members (engines/v8 direct_members.zig) read the node alone, end no
+/// algorithm and tell nothing.
+const a_binding_exit = "void document.hasFocus();";
+
 const DeferredTeardown = runtime.gc.DeferredTeardown;
 const ExternalMemory = runtime.gc.ExternalMemory;
 
@@ -341,14 +346,14 @@ fn theEngineIsToldAtTheNextSafePoint() !void {
     try testing.expect(measure.bytes > 2 * ExternalMemory.report_step);
 
     // A binding exit: the engine is told the figure as it is now.
-    try page.run("void document.body;");
+    try page.run(a_binding_exit);
     const told_alive = engine.heapStatistics(agent).external;
 
     dom.refcount.holderDeref(tree.held);
     try testing.expect(memory.due);
     // The next safe point - a binding's return to script - tells the
     // engine, while the tree still waits for its slices.
-    try page.run("void document.body;");
+    try page.run(a_binding_exit);
     try testing.expect(!tree.freed());
     try testing.expectEqual(HeldTree.nodes, queue.pendingNodes());
     const told_queued = engine.heapStatistics(agent).external;
@@ -360,7 +365,7 @@ fn theEngineIsToldAtTheNextSafePoint() !void {
     // Its slices free it: the engine is told nothing more.
     try turnUntilFreed(page);
     try testing.expect(tree.freed());
-    try page.run("void document.body;");
+    try page.run(a_binding_exit);
     const told_freed = engine.heapStatistics(agent).external;
     const moved = if (told_freed > told_queued) told_freed - told_queued else told_queued - told_freed;
     try testing.expect(moved <= 2 * ExternalMemory.report_step);

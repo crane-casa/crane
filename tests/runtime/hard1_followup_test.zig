@@ -187,7 +187,7 @@ test "item 6: free_bytes_in_active_spans and classStats track exact active-span 
     const eng = try scope.heapEngine();
 
     // Use a 4096 B general objects block (> cache_max_bytes = 2048, so no AgentCache
-    // or magazine pinning): exact slot count per span is `heap.span_bytes / 4096`.
+    // or claim pinning): exact slot count per span is `heap.span_bytes / 4096`.
     const block_size: usize = 4096;
     const slots_per_span: usize = heap.span_bytes / block_size;
     try testing.expect(slots_per_span >= 4);
@@ -312,7 +312,7 @@ test "item 7: nodeSpans and forEachLiveNode walk all live node blocks and skip f
     const oth1 = try eng.alloc(.{ .node = .other }, 256, 8, heap.Site.of(u8), @returnAddress());
     const large1 = try eng.alloc(.{ .node = .other }, heap.span_bytes + 4096, 8, heap.Site.of(usize), @returnAddress());
 
-    // Free el2 outside a task (magazine/cached) and quarantine oth1 during a task.
+    // Free el2 outside a task and quarantine oth1 during a task.
     eng.free(el2, 112, 8);
     eng.beginTask();
     eng.free(oth1, 256, 8);

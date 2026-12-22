@@ -441,7 +441,7 @@ pub fn storageFor(isolate: *v8.Isolate) ?*IsolateTemplates {
 
 /// Get template storage for an isolate (returns null if not initialized)
 pub fn getTemplateStorage(isolate: *v8.Isolate) ?*IsolateTemplates {
-    const data_ptr = v8.v8_Isolate_GetData(isolate, TEMPLATE_SLOT) orelse return null;
+    const data_ptr = v8.v8_layout.isolateData(isolate, TEMPLATE_SLOT) orelse return null;
     return @ptrCast(@alignCast(data_ptr));
 }
 

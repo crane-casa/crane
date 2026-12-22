@@ -4591,6 +4591,15 @@ pub const Context = struct {
         return c.standing(it.tree, reachOf(it.kind), nativeEvidenceKinds(it.kind, it.os));
     }
 
+    /// Whether a test suite's run at `tree` stands for the tip: from a train
+    /// that stands when it ran at that train's tree, which is the tree that
+    /// merges (GitHub #750), else by `standing`.
+    fn suiteStanding(c: *Context, tree: []const u8, os: ?Os) !Standing {
+        const t = (try c.trainAt(tree)) orelse return c.standing(tree, .suites, .native(os));
+        if (t.problem) |p| return .{ .problem = try std.fmt.allocPrint(c.arena, "at the train tree {s} ({s}): {s}", .{ t.tree[0..@min(10, t.tree.len)], t.file, p }), .how = "" };
+        return .{ .problem = null, .how = try c.trainHow(t, tree) };
+    }
+
     /// Whether an A/B (with its bug-finding run, timers and WPT verify)
     /// whose tip is `tip_text` stands for the tip: from a train that stands
     /// when it ran at that train's tree (the user's ruling of 2026-12-21,
@@ -5863,7 +5872,7 @@ pub fn writeVerifyPlan(arena: Allocator, w: *Io.Writer, git: Git, tip_rev: []con
 // train's tree). Until
 // 2026-12-21 the Linux gates, TSan verify, check-cross-links and the A/B
 // stayed each member's own too: the two Linux hosts ran one 80-150-minute
-// A/B per lane per round. Up to three members (`train_max_members`); a red
+// A/B per lane per round. Up to five members (`train_max_members`); a red
 // train is split and re-run (docs/agents/working-on-crane.md, "The merge
 // train").
 //
@@ -5882,7 +5891,7 @@ pub fn writeVerifyPlan(arena: Allocator, w: *Io.Writer, git: Git, tip_rev: []con
 // and none of a member's paths differs between its tip and the train); the
 // members' files are disjoint (their WPT areas, each one's A/B plan from the
 // A/B map at the merge base, are read only to attribute the train A/B's
-// findings: [ruling train2-5]); three members at most. Docs
+// findings: [ruling train2-5]); five members at most. Docs
 // (`isDocsPath`) are no gate's, and no part of those file checks: the merge
 // commits add the members' lessons index lines, and two members may each
 // change a section of one AGENTS.md. A run
@@ -5895,7 +5904,7 @@ pub fn writeVerifyPlan(arena: Allocator, w: *Io.Writer, git: Git, tip_rev: []con
 /// file owners, `attributeTrainFinding`), so nothing reads the number but
 /// this bound - the tests pin a train of three standing and one of four
 /// refused. Raising it is main's ruling.
-pub const train_max_members = 3;
+pub const train_max_members = 5;
 
 pub const TrainMember = struct { lane: []const u8, tip: []const u8 };
 
@@ -6068,7 +6077,7 @@ pub fn checkTrain(c: *Context, t: Train, file: []const u8, lane: []const u8, pol
     };
     out.tree = tree;
     if (t.members.len > train_max_members) {
-        out.problem = try std.fmt.allocPrint(a, "{d} members: a train holds at most {d} (pairs from the user's decision of 2026-12-14, [ruling gate2-1]; three since the user's ruling of 2026-12-21, \"share the comparisons\", [ruling train2-1])", .{ t.members.len, train_max_members });
+        out.problem = try std.fmt.allocPrint(a, "{d} members: a train holds at most {d} (pairs from the user's decision of 2026-12-14, [ruling gate2-1]; three since the user's ruling of 2026-12-21, \"share the comparisons\", [ruling train2-1]; five since [ruling train-14], GitHub #755)", .{ t.members.len, train_max_members });
         return out;
     }
     const me = for (t.members) |m| {
@@ -7182,8 +7191,9 @@ const FoundGroup = struct {
 /// another group's tree as its ancestor, else the later commit time, else
 /// the first in the evidence's order (lesson workflow-evidence-is-chosen-
 /// by-its-tree-and-the-run-that-decides-is-the-one-quoted). A window with no
-/// VERDICT line (a diagnostic run) joins no group. `nearest`: why the first
-/// window that does not stand does not, when no group is found.
+/// VERDICT line (a diagnostic run) joins no group. `nearest`: why the window
+/// at the newest tree does not stand, when no group is found - the one main
+/// is about to rule on, not the first folder's (GitHub #760).
 ///
 /// A group at a later tip whose windows measure only rows the suite at an
 /// older group's tip did not have - rows main added after that pair - joins
@@ -7193,12 +7203,18 @@ const FoundGroup = struct {
 /// window that measures a row the older tip already had joins nothing.
 fn findCostGroup(arena: Allocator, ctx: *Context, git: Git, opts: Options, ev: Evidence, want: CostWant) !FoundGroup {
     var nearest: ?[]const u8 = null;
+    var nearest_time: i64 = std.math.minInt(i64);
     const Building = struct { tip: []const u8, base: []const u8, runs: std.ArrayList(CostRun), joined: bool = false };
     var groups: std.ArrayList(Building) = .empty;
     for (ev.costs) |run| {
         if (!want.takes(run)) continue;
         if (try costRunProblem(arena, ctx, git, opts, run, want.evidenceKinds(run))) |w| {
-            if (nearest == null) nearest = try std.fmt.allocPrint(arena, "{s}: {s}", .{ run.dir, w });
+            const tree = try git.resolve(arena, run.tip);
+            const time = (if (tree) |t| try git.commitTime(arena, t) else null) orelse std.math.minInt(i64);
+            if (nearest == null or time > nearest_time) {
+                nearest = try std.fmt.allocPrint(arena, "{s}: {s}", .{ run.dir, w });
+                nearest_time = time;
+            }
             continue;
         }
         // costRunProblem resolved both.
@@ -7854,7 +7870,8 @@ const Green = struct { shown: []const u8, how: []const u8, by: []const u8 };
 
 /// Where test `f` passes at the tip (`checkRed`), or why nowhere: a clean
 /// log, at a tree that stands for the tip as a test suite's run would
-/// (`Reach.suites`), that does not show it failing and shows it passing BY
+/// (`Reach.suites`; a merge train's tree too, for each of its members:
+/// `suiteStanding`), that does not show it failing and shows it passing BY
 /// NAME - its `VERIFY PASS` line, or a launcher batch line of its suite that
 /// selected it (no filter, or a pattern matching its whole name) with every
 /// selected test passing and none skipped, while its `test "<decl>"` is
@@ -7894,7 +7911,7 @@ fn findGreen(ctx: *Context, ev: Evidence, f: FailingTest) !union(enum) { green: 
             }
         }
         const line = shown orelse continue;
-        const st = try ctx.standing(g.tree, .suites, .native(g.os));
+        const st = try ctx.suiteStanding(g.tree, g.os);
         if (st.problem) |p| {
             if (nearest == null) nearest = try std.fmt.allocPrint(arena, "{s} shows it passing, {s}", .{ g.file, p });
             continue;
@@ -8161,7 +8178,7 @@ const usage =
     \\       cost window must run, from the row map and the memory list at its merge base; --verify-plan
     \\       the files test-verify names and whether macOS runs it under ThreadSanitizer, from the
     \\       macOS list at its merge base)
-    \\       A train.txt in the evidence (train <tree>, member <lane> <tip>; up to 3 members) lets
+    \\       A train.txt in the evidence (train <tree>, member <lane> <tip>; up to 5 members) lets
     \\       every native gate and verify on both OSes, the release smoke and the A/B (its bug-finding
     \\       run, timers and WPT verify) run once at that tree count for each member; a finding goes to
     \\       the one member whose WPT area reaches it, else to the members whose own trees reproduce it
@@ -9745,6 +9762,34 @@ test "the newest tree decides among cost windows that stand for the tip, not fol
     try testing.expect(reportHas(&r, "OK cost pair", "b-new, tip"));
     try testing.expect(!reportHas(&r, "OK cost pair", "a-old, tip"));
     try testing.expect(reportHas(&r, "REFUSED cost row over the bar without a ruling", "load.news instructions"));
+}
+
+test "when no memory window stands, the refusal names the one at the newest tree, not the first folder (GitHub #760)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    var g: FakeGit = .{};
+    try fakeRepo(ar, &g);
+    try g.put(ar, "merge-base --is-ancestor " ++ sha_n ++ " main", "");
+    try g.put(ar, "log -1 --format=%ct " ++ sha_a, "100\n");
+    try g.put(ar, "log -1 --format=%ct " ++ sha_b, "200\n");
+    // The lane changed src/dom/a.zig after the old window, and main moved between the new window's base and the tip's
+    // merge base (node650: an attribution window of the morning, and the tip's own pair on the cost base of the day).
+    try g.put(ar, "diff --name-only --no-renames -z " ++ sha_a ++ " " ++ sha_b, "src/dom/a.zig\x00src/css/m.zig\x00docs/lessons/l.md\x00");
+    try g.put(ar, "diff --name-only --no-renames -z " ++ sha_m ++ " " ++ sha_n, "src/css/m.zig\x00");
+    const opts: Options = .{ .lane = "lane1", .tip = sha_b, .evidence = ".", .held = "", .linux_verdicts = .accepted };
+    const by_path: CostPolicy = .{ .rows = costfast_rows, .memory = "src/dom/**\tnodes\n", .suite = costfast_suite };
+    const instr = comptime linuxPart("cost-l", sha_b, "2222222222", need6, instr_within);
+    const old = comptime macMemoryPart("attr-old", sha_a, "1111111111", need6);
+    const new = comptime macMemoryPart("mcost-new", sha_b, "1111111111", need6);
+    // Both orders of the folders: the newest tree's window is the one named, with its own problem.
+    for ([_][]const EvidenceFile{ &comptime (instr ++ old ++ new), &comptime (instr ++ new ++ old) }) |windows| {
+        const ev = try evidenceWithCostRulings(ar, sha_a, windows, rulings_text);
+        const r = try check(ar, g.git(), opts, ev, held_text, by_path);
+        try testing.expect(reportHas(&r, "OK cost pair", "cost-l, tip"));
+        try testing.expect(reportHas(&r, "REFUSED cost: the memory pass is required", "mcost-new: base 1111111111 is not the merge base of its tip"));
+        try testing.expect(!reportHas(&r, "REFUSED cost: the memory pass is required", "attr-old"));
+    }
 }
 
 test "a memory window at an earlier tip pairs with a later instruction window when every lane file changed since stands by main's evidence-stands ruling for it (GitHub #582)" {
@@ -13478,7 +13523,7 @@ test "the check: a member's macOS native gate, its macOS plain verify and the sm
     try testing.expect(reportHas(&r5, "MISSING release smoke on macos", "train-3333333333/smoke.log: the job exited 1"));
 }
 
-test "the check: a train counts for a member only when git shows it is main plus exactly its members, disjoint, a pair at most, holding this tip (lane gate2)" {
+test "the check: a train counts for a member only when git shows it is main plus exactly its members, disjoint, five at most, holding this tip (lane gate2)" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const ar = arena.allocator();
@@ -13486,7 +13531,7 @@ test "the check: a train counts for a member only when git shows it is main plus
     const cases = [_]Case{
         .{ .train = "train " ++ sha_t ++ "\nmember lane2 " ++ sha_c ++ "\n", .needle = "lane1 is not a member" },
         .{ .train = "train " ++ sha_t ++ "\nmember lane1 " ++ sha_a ++ "\nmember lane2 " ++ sha_c ++ "\n", .needle = "names aaaaaaaaaa for lane1, not the tip bbbbbbbbbb" },
-        .{ .train = train_text ++ "member lane3 " ++ sha_m ++ "\nmember lane4 " ++ sha_a ++ "\n", .needle = "4 members: a train holds at most 3" },
+        .{ .train = train_text ++ "member lane3 " ++ sha_m ++ "\nmember lane4 " ++ sha_a ++ "\nmember lane5 " ++ sha_t ++ "\nmember lane6 " ++ sha_n ++ "\n", .needle = "6 members: a train holds at most 5" },
         .{ .drop = "merge-base --is-ancestor main " ++ sha_t, .needle = "main is not an ancestor of the train tree" },
         .{ .drop = "merge-base --is-ancestor " ++ sha_c ++ " " ++ sha_t, .needle = "lane2's tip cccccccccc is not in the train tree" },
         .{ .put = &.{.{ "diff --name-only --no-renames -z main " ++ sha_t, train_paths ++ "src/x/evil.zig\x00" }}, .needle = "src/x/evil.zig differs between main and the train tree, and no member changes it" },
@@ -13819,14 +13864,90 @@ test "train2: a train of three whose tree is main plus exactly its members: its 
     }
 }
 
-test "train2: a train A/B refuses exactly as a train does - a member is not a member, files overlap, the tree is not main plus its members, main moved past it, four members" {
+const sha_l4 = "8888888888888888888888888888888888888888";
+const sha_l5 = "9999999999999999999999999999999999999999";
+const sha_t5 = "7777777777777777777777777777777777777777";
+const lane4_paths = "src/html/i.zig\x00tests/html/i_test.zig\x00";
+const lane5_paths = "src/html/j.zig\x00tests/html/j_test.zig\x00";
+const train5_text = "train " ++ sha_t5 ++ "\nmember lane1 " ++ sha_b ++ "\nmember lane2 " ++ sha_c ++ "\nmember lane3 " ++ sha_d ++ "\nmember lane4 " ++ sha_l4 ++ "\nmember lane5 " ++ sha_l5 ++ "\n";
+
+/// train3Repo with two lanes more and a train of five (GitHub #755): sha_l4
+/// and sha_l5 (merge base sha_n) each change one file of src/html/ and its
+/// test; the train tree sha_t5 is main (sha_n) with all five tips merged.
+fn train5Repo(ar: Allocator, g: *FakeGit) !void {
+    try train3Repo(ar, g);
+    for ([_][]const u8{ sha_l4, sha_l5, sha_t5 }) |s| {
+        try g.put(ar, try std.fmt.allocPrint(ar, "rev-parse --verify --quiet {s}^{{commit}}", .{s}), s);
+        try g.put(ar, try std.fmt.allocPrint(ar, "rev-parse --verify --quiet {s}^{{commit}}", .{s[0..10]}), s);
+        try g.put(ar, try std.fmt.allocPrint(ar, "merge-base {s} main", .{s}), sha_n);
+        try g.put(ar, try std.fmt.allocPrint(ar, "show {s}:tests/wpt_0_1_worklist.txt", .{s}), "");
+    }
+    for ([_][2][]const u8{ .{ sha_l4, lane4_paths }, .{ sha_l5, lane5_paths } }) |m| {
+        try g.put(ar, try std.fmt.allocPrint(ar, "diff --name-only --no-renames -z " ++ sha_n ++ " {s}", .{m[0]}), m[1]);
+        try g.put(ar, try std.fmt.allocPrint(ar, "diff --name-only --no-renames -z --diff-filter=AMR " ++ sha_n ++ " {s}", .{m[0]}), m[1]);
+        try g.put(ar, try std.fmt.allocPrint(ar, "diff -U0 --no-color --no-ext-diff --no-renames --src-prefix=a/ --dst-prefix=b/ " ++ sha_n ++ " {s}", .{m[0]}), gate2_neutral_diff);
+    }
+    const all = train_paths ++ lane3_paths ++ lane4_paths ++ lane5_paths;
+    try g.put(ar, "diff --name-only --no-renames -z " ++ sha_n ++ " " ++ sha_t5, all);
+    try g.put(ar, "diff --name-only --no-renames -z main " ++ sha_t5, all);
+    try g.put(ar, "merge-base --is-ancestor main " ++ sha_t5, "");
+    try g.put(ar, "show " ++ sha_t5 ++ ":tools/merge_gate_ab_dirs.txt", "");
+    // What the others brought: what differs between a member's tip and the train.
+    for ([_][2][]const u8{
+        .{ sha_b, "src/css/c.zig\x00tests/css/c_test.zig\x00" ++ lane3_paths ++ lane4_paths ++ lane5_paths },
+        .{ sha_c, "docs/lessons/l.md\x00src/dom/a.zig\x00tests/dom/a_test.zig\x00" ++ lane3_paths ++ lane4_paths ++ lane5_paths },
+        .{ sha_d, train_paths ++ lane4_paths ++ lane5_paths },
+        .{ sha_l4, train_paths ++ lane3_paths ++ lane5_paths },
+        .{ sha_l5, train_paths ++ lane3_paths ++ lane4_paths },
+    }) |m| {
+        try g.put(ar, try std.fmt.allocPrint(ar, "merge-base --is-ancestor {s} " ++ sha_t5, .{m[0]}), "");
+        try g.put(ar, try std.fmt.allocPrint(ar, "diff --name-only --no-renames -z {s} " ++ sha_t5, .{m[0]}), m[1]);
+    }
+}
+
+test "train5: a train of five stands for each of its members, as a train of three does (GitHub #755)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    var g: FakeGit = .{};
+    try train5Repo(ar, &g);
+    var policy = train_policy;
+    policy.ab_dirs = train2_map;
+    const files = try withOwnCost(ar, try trainShared(ar, "train-7777777777", sha_t5, "tests/dom/a_test.zig,tests/css/c_test.zig,tests/html/h_test.zig,tests/html/i_test.zig,tests/html/j_test.zig", train5_text, abCompareAt(sha_n, sha_t5), bug_text));
+    const how = "the train 7777777777 (members lane1 bbbbbbbbbb, lane2 cccccccccc, lane3 dddddddddd, lane4 8888888888, lane5 9999999999): the tree that merges";
+    for ([_]Options{
+        train_opts,
+        train2_lane2_opts,
+        .{ .lane = "lane3", .tip = sha_d, .evidence = ".", .held = "" },
+        .{ .lane = "lane4", .tip = sha_l4, .evidence = ".", .held = "" },
+        .{ .lane = "lane5", .tip = sha_l5, .evidence = ".", .held = "" },
+    }) |opts| {
+        const r = try check(ar, g.git(), opts, try readEvidence(ar, files), held_text, policy);
+        if (r.problems != 0) {
+            reportPrint(&r);
+            std.debug.print("lane {s}\n", .{opts.lane});
+            return error.TestUnexpectedResult;
+        }
+        for ([_][]const u8{
+            "OK zig build test on linux: train-7777777777/gate-linux.log",
+            "OK release smoke on macos: train-7777777777/smoke.log",
+            "OK A/B: train-7777777777/ab/ab.log, tip the train 7777777777",
+        }) |line| if (!reportHas(&r, line, how)) {
+            reportPrint(&r);
+            std.debug.print("{s}: no line {s}\n", .{ opts.lane, line });
+            return error.TestUnexpectedResult;
+        };
+    }
+}
+
+test "train2: a train A/B refuses exactly as a train does - a member is not a member, files overlap, the tree is not main plus its members, main moved past it, six members" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const ar = arena.allocator();
     const Case = struct { train: []const u8 = train_text, put: []const [2][]const u8 = &.{}, drop: ?[]const u8 = null, map: ?[]const u8 = null, needle: []const u8 };
     const cases = [_]Case{
         .{ .train = "train " ++ sha_t ++ "\nmember lane2 " ++ sha_c ++ "\n", .needle = "lane1 is not a member" },
-        .{ .train = train_text ++ "member lane3 " ++ sha_m ++ "\nmember lane4 " ++ sha_a ++ "\n", .needle = "4 members: a train holds at most 3" },
+        .{ .train = train_text ++ "member lane3 " ++ sha_m ++ "\nmember lane4 " ++ sha_a ++ "\nmember lane5 " ++ sha_t ++ "\nmember lane6 " ++ sha_n ++ "\n", .needle = "6 members: a train holds at most 5" },
         .{ .drop = "merge-base --is-ancestor main " ++ sha_t, .needle = "main is not an ancestor of the train tree" },
         .{ .put = &.{.{ "diff --name-only --no-renames -z main " ++ sha_t, train_paths ++ "src/x/evil.zig\x00" }}, .needle = "src/x/evil.zig differs between main and the train tree, and no member changes it" },
         .{ .put = &.{.{ "diff --name-only --no-renames -z " ++ sha_n ++ " " ++ sha_c, "src/css/c.zig\x00src/dom/a.zig\x00tests/css/c_test.zig\x00" }}, .needle = "src/dom/a.zig is changed by both lane1 and lane2" },
@@ -14760,6 +14881,51 @@ test "the red: a flake's red is verify mode's repeat count, passed at the tip by
     try testing.expect(reportHas(&r, "OK   " ++ red_verify_test, "fails 15 of 15 repeat runs (verify mode)"));
     try testing.expect(reportHas(&r, "OK   passes at the tip, verify mode passed it by name", "verify.log:"));
     try testing.expect(reportQuoted(&r, "red at 25cb6b1fd5 (fails 15 of 15 repeat runs (verify mode))"));
+}
+
+/// lane1's red: a commit of its branch with the new test and without the fix.
+const sha_red = "5555555555555555555555555555555555555555";
+
+test "train750: a red's test that passes by name in a run at its train's tree passes at the tip, for every member (GitHub #750)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    const name = "a_test.test.dom: a box keeps its lid";
+    const red = remoteLog("tree " ++ sha_red ++ " clean", "linux", "zig build test -Dspec=dom --summary line", "test_launcher: tests-dom: seed 0x1, batch 10: PASS 3 SKIP 0 FAIL 1 ORDER-DEPENDENT 0 FLAKY 0 NOT-RUN 0 LAUNCHER-ERROR 0; wall 1 s\n" ++
+        "error: '" ++ name ++ "' failed:\n       FAIL " ++ name ++ " (first run: fail, batch 1 position 1, seed 0x1; alone: fail fail)\n" ++
+        "Build Summary: 2/3 steps succeeded (1 failed); 3/4 tests passed (1 failed)\n", "1");
+    const verified = remoteLog("tree " ++ sha_t ++ " clean", "linux", "zig build test-verify -Dverify-files=tests/dom/a_test.zig,tests/css/c_test.zig --summary line", "VERIFY PASS " ++ name ++ ": batched 10/10 in one process, alone 5/5\n" ++
+        "test_launcher: tests-dom: verify: 4 of 4 tests PASS, 0 FAIL; 21 processes\nBuild Summary: 60/60 steps succeeded\n", "0");
+    var policy = train_policy;
+    policy.red = red_policy;
+    var g: FakeGit = .{};
+    try trainRepo(ar, &g);
+    for ([_][]const u8{ sha_red, sha_red[0..10] }) |s| try g.put(ar, try std.fmt.allocPrint(ar, "rev-parse --verify --quiet {s}^{{commit}}", .{s}), sha_red);
+    try g.put(ar, "merge-base --is-ancestor " ++ sha_red ++ " " ++ sha_b, "");
+    try g.put(ar, "diff --name-only --no-renames -z " ++ sha_red ++ " " ++ sha_b, "src/dom/a.zig\x00");
+    const how = "the train 3333333333 (members lane1 bbbbbbbbbb, lane2 cccccccccc): the tree that merges";
+
+    const by_name = [_]EvidenceFile{ .{ .path = "red-dom.log", .text = red }, .{ .path = "train-3333333333/verify-linux.log", .text = verified } };
+    const r = try check(ar, g.git(), train_opts, try trainEvidence(ar, train_text, &by_name), held_text, policy);
+    reportPrint(&r);
+    try testing.expect(reportHas(&r, "OK red: red-dom.log", "at 5555555555 (clean), before the fix"));
+    try testing.expect(reportHas(&r, "OK   passes at the tip, verify mode passed it by name", how));
+    try testing.expect(!reportHas(&r, "REFUSED red", ""));
+
+    // The whole suite's line at the train's tree, the declaration still in
+    // the tip, shows the pass as it does at the tip's own tree (the lane's
+    // own suite run is taken out: it would be read first).
+    try g.put(ar, "grep -h --no-color -F -e test \" " ++ sha_b ++ " -- *.zig", "test \"dom: a box keeps its lid\" {\n");
+    const by_suite = [_]EvidenceFile{ .{ .path = "red-dom.log", .text = red }, .{ .path = "gate-linux.log", .text = "" } };
+    const r2 = try check(ar, g.git(), train_opts, try trainEvidence(ar, train_text, &by_suite), held_text, policy);
+    try testing.expect(reportHas(&r2, "OK   passes at the tip, its suite tests-dom ran it whole", how));
+
+    // A train that does not stand for the lane shows nothing for it.
+    const others = "train " ++ sha_t ++ "\nmember lane2 " ++ sha_c ++ "\nmember lane3 " ++ sha_m ++ "\n";
+    _ = g.answers.remove("grep -h --no-color -F -e test \" " ++ sha_b ++ " -- *.zig");
+    const by_name_alone = by_name ++ [_]EvidenceFile{ .{ .path = "gate-linux.log", .text = "" }, .{ .path = "train-3333333333/gate-mac.log", .text = "" } };
+    const r3 = try check(ar, g.git(), train_opts, try trainEvidence(ar, others, &by_name_alone), held_text, policy);
+    try testing.expect(reportHas(&r3, "REFUSED red: red-dom.log", "lane1 is not a member"));
 }
 
 test "the red: test-only and docs-only branches need none; a merge base without the policy reads no rule" {

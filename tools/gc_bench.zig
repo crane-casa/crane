@@ -264,6 +264,10 @@ const Sample = struct {
     /// collection found dead and no loop turn has freed yet (0 under
     /// `--settle`, which turns the loop after it).
     queued_at_reading: usize = 0,
+    /// The finished items the queue keeps for the next dead trees, 96 bytes
+    /// each (`DeferredTeardown.keptItems`): no tree waits in one, and none is
+    /// a leak. At most a slice's worth.
+    kept_items: usize = 0,
     /// The engine's heap accounting (used, total, external), where the engine
     /// reports one. Distinguishes objects genuinely retained (`used` climbs) from
     /// the engine simply not handing pages back (`used` flat while RSS climbs).
@@ -604,6 +608,7 @@ pub fn main(init: std.process.Init) !void {
             var sample = takeSample(done);
             sample.queued_after_script = queued_after_script;
             sample.queued_at_reading = teardown_queue.pendingNodes();
+            sample.kept_items = teardown_queue.keptItems();
             queued_after_script = 0;
             try samples.append(allocator, sample);
             while (next_sample <= done) next_sample += every;
@@ -657,17 +662,18 @@ fn report(samples: []const Sample, gc_was_forced: bool, was_control: bool, body:
     // "zig peak MB" and "queued at end" are the batches' highest since the
     // reading before: the Zig-side peak (garbage a task piled up included)
     // and the dead nodes the teardown queue held when a batch's script
-    // ended. "queued now" is the queue at the reading, "live objects" the
+    // ended. "queued now" is the queue at the reading, "kept items" what it
+    // keeps for the next dead trees (`Sample.kept_items`), "live objects" the
     // Browser's platform objects (its slab's slots in use) at the reading,
     // "arena MB" what the Browser's heap keeps committed for its State
     // blocks and Instance slots (`Sample.arena_reserved`).
-    std.debug.print("{s:>8}  {s:>11}  {s:>13}  {s:>12}  {s:>11}  {s:>10}  {s:>12}  {s:>13}  {s:>10}  {s:>12}  {s:>8}  {s:>7}  {s:>6}  {s:>6}  {s:>8}  {s:>7}\n", .{
-        "cycle",        "resident MB",   "since start",
-        "B/cycle",      "malloc MB",     "zig-side MB",
-        "zig peak MB",  "queued at end", "queued now",
-        "live objects", "arena MB",      "node MB",
-        "sat MB",       "obj MB",        "bytes MB",
-        "quar KB",
+    std.debug.print("{s:>8}  {s:>11}  {s:>13}  {s:>12}  {s:>11}  {s:>10}  {s:>12}  {s:>13}  {s:>10}  {s:>10}  {s:>12}  {s:>8}  {s:>7}  {s:>6}  {s:>6}  {s:>8}  {s:>7}\n", .{
+        "cycle",       "resident MB",   "since start",
+        "B/cycle",     "malloc MB",     "zig-side MB",
+        "zig peak MB", "queued at end", "queued now",
+        "kept items",  "live objects",  "arena MB",
+        "node MB",     "sat MB",        "obj MB",
+        "bytes MB",    "quar KB",
     });
 
     const first = samples[0].resident;
@@ -702,7 +708,7 @@ fn report(samples: []const Sample, gc_was_forced: bool, was_control: bool, body:
             const hs_obj: f64 = if (s.heap_stats) |hs| @as(f64, @floatFromInt(hs.objects.committed_span_bytes)) / (1024.0 * 1024.0) else 0.0;
             const hs_bytes: f64 = if (s.heap_stats) |hs| @as(f64, @floatFromInt(hs.bytes.committed_span_bytes)) / (1024.0 * 1024.0) else 0.0;
             const hs_quar: f64 = if (s.heap_stats) |hs| @as(f64, @floatFromInt(hs.quarantine_bytes)) / 1024.0 else 0.0;
-            std.debug.print("{d:>8}  {d:>11.1}  {d:>13.1}  {d:>12.1}  {d:>11.1}  {d:>10.1}  {d:>12.1}  {d:>13}  {d:>10}  {d:>12}  {d:>8.1}  {d:>7.2}  {d:>6.2}  {d:>6.2}  {d:>8.2}  {d:>7.1}\n", .{
+            std.debug.print("{d:>8}  {d:>11.1}  {d:>13.1}  {d:>12.1}  {d:>11.1}  {d:>10.1}  {d:>12.1}  {d:>13}  {d:>10}  {d:>10}  {d:>12}  {d:>8.1}  {d:>7.2}  {d:>6.2}  {d:>6.2}  {d:>8.2}  {d:>7.1}\n", .{
                 s.cycle,
                 mb,
                 growth,
@@ -719,6 +725,7 @@ fn report(samples: []const Sample, gc_was_forced: bool, was_control: bool, body:
                 @as(f64, @floatFromInt(s.gpa_peak)) / (1024.0 * 1024.0),
                 s.queued_after_script,
                 s.queued_at_reading,
+                s.kept_items,
                 s.live_instances,
                 @as(f64, @floatFromInt(s.arena_reserved)) / (1024.0 * 1024.0),
                 hs_node,
