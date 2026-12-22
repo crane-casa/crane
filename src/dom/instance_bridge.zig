@@ -237,9 +237,9 @@ pub fn registerCopies(bridge: *Bridge, scope: *runtime.BrowserScope, copies: usi
 
 /// The native storage a registered node holds for as long as it lives, as
 /// its Browser's DOM memory counts it (runtime.BrowserScope.dom_memory),
-/// added here at its registration and subtracted at its teardown: its slab
-/// slot and its State block as the arena holds it (the block of its type's
-/// state size) - which since lane perf2 batch 5 (Z7) IS the node: every
+/// added here at its registration and subtracted at its teardown: its one
+/// block (heap.node_head_bytes), as the heap holds it for its Instance and a
+/// State of its type's size - which since lane perf2 batch 5 (Z7) IS the node: every
 /// level's InternalState kept by value (runtime.OwnState) and the NodeBase in
 /// Node's, counted once, here. The rest is counted where it is made and
 /// freed (lane perf2 batch 4): an InternalState block an InstanceRegistry
@@ -254,7 +254,7 @@ pub fn storageBytes(instance: *const runtime.Instance) usize {
 
 /// `storageBytes` of a node whose State has this size and alignment.
 pub fn bytesOfState(state_size: usize, state_align: usize) usize {
-    return runtime.SlabAllocator.slot_bytes + runtime.ArenaAllocator.heldBytes(state_size, state_align);
+    return runtime.SlabAllocator.nodeBytes(state_size, state_align);
 }
 
 /// Unregister a node being torn down: what `register` counted goes back, and

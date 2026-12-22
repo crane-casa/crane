@@ -128,7 +128,7 @@ pub const Level = union(enum) {
             if (shape.size > max_state_bytes) @compileError(std.fmt.comptimePrint("a plain node type's State is {d} bytes: raise dom.plain_teardown.max_state_bytes", .{shape.size}));
             return .{
                 .content = what,
-                .storage_bytes = SlabAllocator.slot_bytes + runtime.ArenaAllocator.heldBytes(shape.size, shape.alignment),
+                .storage_bytes = SlabAllocator.nodeBytes(shape.size, shape.alignment),
                 .object = if (shape.objects.len == 0) 0 else shape.objects[0] - node_base.offset_in_state,
                 .flags = @bitCast(Flags{ .live = live, .child_facts = if (what == .text) a_leaf else 0, .element = if (what == .text) 0 else uncustomized }),
             };
