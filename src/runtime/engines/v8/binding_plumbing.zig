@@ -82,15 +82,10 @@ pub const Constructor = struct {
     traces_construction: bool,
     /// DOMException: its instance gets a `stack` (`captureDOMExceptionStack`).
     dom_exception: bool,
-    /// The interface's own steps: convert the arguments and call its
-    /// constructor (`V8Interface.callConstructorWithArgs`).
-    construct: *const fn (
-        info: *const v8.FunctionCallbackInfo,
-        allocator: std.mem.Allocator,
-        ctx: runtime.Context,
-        current_context: *v8.Context,
-        isolate: *v8.Isolate,
-    ) anyerror!*runtime.Instance,
+    /// The interface's own steps: convert the arguments in the call's
+    /// `frame` and call its constructor in `ctx`, the realm the object is
+    /// made in (`V8Interface.callConstructorWithArgs`).
+    construct: *const fn (info: *const v8.FunctionCallbackInfo, allocator: std.mem.Allocator, ctx: runtime.Context, frame: *CallFrame) anyerror!*runtime.Instance,
     /// Its conditional [LegacyUnforgeable] members, installed on a new
     /// instance (`V8Interface.installConditionalUnforgeables`), or null.
     install_conditional_unforgeables: ?*const fn (isolate: *v8.Isolate, context: *v8.Context, object: *v8.Object) void,
@@ -230,6 +225,7 @@ pub fn construct(info: *const v8.FunctionCallbackInfo, self: *const Constructor)
     if (self.traces_construction) {
         log.debug("[CTOR_CALLBACK] {s} calling callConstructorWithArgs\n", .{self.interface_name});
     }
+    var frame: CallFrame = .borrowing(info, current_context, constructor_context);
     // The steps may bind the receiver to their instance themselves
     // (`Construction.bindOf`).
     var construction: Construction = .{
@@ -247,7 +243,7 @@ pub fn construct(info: *const v8.FunctionCallbackInfo, self: *const Constructor)
     };
     const outer = if (algorithm.storage) |storage| storage.construction else null;
     if (algorithm.storage) |storage| storage.construction = &construction;
-    const made = self.construct(info, allocator, instance_realm, current_context, isolate);
+    const made = self.construct(info, allocator, instance_realm, &frame);
     if (algorithm.storage) |storage| storage.construction = outer;
     const instance = made catch |err| {
         // ExceptionPending means an exception was already rethrown during conversion
@@ -288,9 +284,15 @@ fn constructPlainly(info: *const v8.FunctionCallbackInfo, self: *const Construct
     const realm = found.realm;
     const allocator = @import("isolate_allocator.zig").getOrInitAgentAllocator(isolate) catch return false;
     // V8 calls in the constructor's own context. The realm's handle of it, BORROWED, unless converting an argument may keep
-    // the one it is given (`params_retain_context`).
+    // the one it is given (`params_retain_context`): that conversion gets one of its own.
     const own: *v8.Context = @ptrCast(@alignCast(realm.engine_ctx orelse return false));
-    const context = if (self.params_retain_context) v8.v8_Isolate_GetCurrentContext(isolate) orelse return false else own;
+    var frame: CallFrame = .borrowing(info, own, own);
+    if (self.params_retain_context) {
+        frame.current = null;
+        frame.owns_current = true;
+        frame.retain_current = true;
+    }
+    defer frame.release();
     var receiver_taken = false;
     var construction: Construction = .{
         .info = info,
@@ -310,7 +312,7 @@ fn constructPlainly(info: *const v8.FunctionCallbackInfo, self: *const Construct
     defer if (construction.receiver) |receiver| if (!receiver_taken) v8.v8_Object_Dispose(receiver);
     const outer = storage.construction;
     storage.construction = &construction;
-    const made = self.construct(info, allocator, realm, context, isolate);
+    const made = self.construct(info, allocator, realm, &frame);
     storage.construction = outer;
     const instance = made catch |err| {
         // ExceptionPending: the conversion rethrew one (a toString() that threw).
