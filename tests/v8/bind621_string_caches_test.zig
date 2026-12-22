@@ -233,29 +233,3 @@ test "memory pressure lets the kept results go, and they are kept again" {
     try expectHits(&page, 0, 0, "el.id === 'kept-id' ? 'ok' : 'no'");
     try expectHits(&page, 0, 1, "el.id; el.id === 'kept-id' ? 'ok' : 'no'");
 }
-
-test "a call whose steps make other calls keeps its own argument" {
-    var page = try open();
-    defer page.end();
-    // attributeChangedCallback runs inside setAttribute and passes Strings of its own, enough to take every slot; the
-    // attribute's name and value are still what the outer call was given.
-    try page_mod.ok(page.realm,
-        \\try {
-        \\  const seen = [];
-        \\  class X extends HTMLElement {
-        \\    static observedAttributes = ['data-watched'];
-        \\    attributeChangedCallback(name, before, after) {
-        \\      for (let i = 0; i < 600; i++) this.hasAttribute('other-' + i);
-        \\      collectYoung();
-        \\      seen.push(name + '=' + after);
-        \\      if (seen.length < 3) this.setAttribute(name, after + '+');
-        \\    }
-        \\  }
-        \\  customElements.define('x-watched', X);
-        \\  const x = document.createElement('x-watched');
-        \\  x.setAttribute('data-watched', 'first');
-        \\  const got = seen.join() + ' ' + x.getAttribute('data-watched');
-        \\  got === 'data-watched=first,data-watched=first+,data-watched=first++ first++' ? 'ok' : got
-        \\} catch (error) { String(error) }
-    );
-}

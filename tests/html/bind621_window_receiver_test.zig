@@ -81,6 +81,11 @@ const Fixture = struct {
 
     /// The adapter's diagnostics counter `name`, read in the page's realm.
     fn counter(self: *Fixture, comptime name: []const u8) !i64 {
+        return counterIn(try self.realm(), name);
+    }
+
+    /// The same, read in `target`: the count is the agent's.
+    fn counterIn(target: runtime.Context, comptime name: []const u8) !i64 {
         const Read = struct {
             value: i64 = -1,
             fn steps(data: ?*anyopaque) void {
@@ -93,7 +98,7 @@ const Fixture = struct {
             }
         };
         var read: Read = .{};
-        try engine.runInRealm(try self.realm(), Read.steps, &read);
+        try engine.runInRealm(target, Read.steps, &read);
         if (read.value < 0) return error.NoSuchCounter;
         return read.value;
     }
@@ -280,8 +285,10 @@ test "a realm that ended: its functions are callable, throw nothing, and find no
     const next = fixture.browser.current_context orelse return error.NoPage;
     try next.loadHTML(page, .{ .base_url = next_url });
     for (0..5) |_| try fixture.browser.runEventLoop(20);
-    const before = if (counts) try fixture.counter("current_global_calls") else 0;
-    try Fixture.expectOkIn(fixture.browser.traversableRealm(popup) orelse return error.NoRealm,
+    // The host's navigation gave the browser another page id: the popup is the page of the two that has a realm still.
+    const popup_realm = fixture.browser.traversableRealm(popup) orelse return error.NoRealm;
+    const before = if (counts) try Fixture.counterIn(popup_realm, "current_global_calls") else 0;
+    try Fixture.expectOkIn(popup_realm,
         \\let threw = '';
         \\for (const [what, call] of [
         \\  ['set', () => goneCall(goneSet, goneNop, 0)],
@@ -294,7 +301,7 @@ test "a realm that ended: its functions are callable, throw nothing, and find no
         \\threw || 'ok'
     );
     // Not one of them was answered from the ended realm's record; `clearTimeout(id)` was, from the popup's.
-    if (counts) try testing.expectEqual(before + 1, try fixture.counter("current_global_calls"));
+    if (counts) try testing.expectEqual(before + 1, try Fixture.counterIn(popup_realm, "current_global_calls"));
 }
 
 test "a realm a navigation left: its contextual calls are its own, its WindowProxy the new window's" {

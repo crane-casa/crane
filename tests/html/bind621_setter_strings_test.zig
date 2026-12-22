@@ -112,3 +112,36 @@ test "a value that does not fit, or is no String, still reaches the setter whole
     defer testing.allocator.free(got);
     try testing.expectEqualStrings("ok", got);
 }
+
+test "a call whose steps make other calls keeps its own argument" {
+    // attributeChangedCallback runs inside setAttribute, and inside the setter of `id`, and passes Strings of its own:
+    // enough to take every slot of the argument table (string_caches.zig), and enough garbage for young collections. The
+    // attribute's name and value are still what the outer call was given.
+    const browser = try browser_mod.Browser.init(testing.allocator, .{ .snapshot_path = "" });
+    defer browser.deinit();
+    try browser.navigate("about:blank", .window);
+    const context = browser.current_context orelse return error.NoPage;
+    try context.loadHTML(page_html, .{ .base_url = "about:blank" });
+    const got = try answer(browser,
+        \\(() => {
+        \\const seen = [];
+        \\class X extends HTMLElement {
+        \\  static observedAttributes = ['data-watched', 'id'];
+        \\  attributeChangedCallback(name, before, after) {
+        \\    for (let i = 0; i < 600; i++) this.hasAttribute('other-' + i);
+        \\    let junk; for (let i = 0; i < 40000; i++) junk = [i, i + 1, i + 2, i + 3, i + 4, i + 5, i + 6, i + 7];
+        \\    seen.push(name + '=' + after);
+        \\    if (seen.length % 3) this.setAttribute(name, after + '+');
+        \\  }
+        \\}
+        \\customElements.define('x-watched', X);
+        \\const x = document.createElement('x-watched');
+        \\x.setAttribute('data-watched', 'first');
+        \\x.id = 'second';
+        \\const got = seen.join() + ' ' + x.getAttribute('data-watched') + ' ' + x.id;
+        \\return got === 'data-watched=first,data-watched=first+,data-watched=first++,id=second,id=second+,id=second++ first++ second++' ? 'ok' : got;
+        \\})()
+    );
+    defer testing.allocator.free(got);
+    try testing.expectEqualStrings("ok", got);
+}
