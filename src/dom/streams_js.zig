@@ -655,18 +655,6 @@ pub const slot = struct {
     /// reader the pipe acquired for itself (Blink: PipeToEngine::Trace
     /// visits shutdown_error_, pipe_to_engine.h).
     pub const pipe_error: engine.TracedSlot = .{ .name = "streams:pipe:error" };
-    /// The algorithms' JavaScript values: the underlying source's, sink's or
-    /// transformer's `this` and callbacks, and the strategy's size function.
-    pub const this: engine.TracedSlot = .{ .name = "streams:algorithms:this" };
-    pub const start: engine.TracedSlot = .{ .name = "streams:algorithms:start" };
-    pub const pull: engine.TracedSlot = .{ .name = "streams:algorithms:pull" };
-    pub const cancel: engine.TracedSlot = .{ .name = "streams:algorithms:cancel" };
-    pub const write: engine.TracedSlot = .{ .name = "streams:algorithms:write" };
-    pub const close: engine.TracedSlot = .{ .name = "streams:algorithms:close" };
-    pub const abort: engine.TracedSlot = .{ .name = "streams:algorithms:abort" };
-    pub const transform: engine.TracedSlot = .{ .name = "streams:algorithms:transform" };
-    pub const flush: engine.TracedSlot = .{ .name = "streams:algorithms:flush" };
-    pub const size: engine.TracedSlot = .{ .name = "streams:algorithms:size" };
 };
 
 /// `owner` and `member` keep each other: two traced edges, `member` in
@@ -736,8 +724,9 @@ pub fn forgetTraced(owner: *runtime.Instance, at: engine.TracedSlot) void {
     engine.forgetTracedChild(owner, at);
 }
 
-/// A value a streams object keeps in one of its lists - a chunk in a
-/// controller's [[queue]] - traced from that object, never held strongly:
+/// A value a streams object keeps in its own memory - a chunk in a
+/// controller's [[queue]], a function its algorithms call
+/// (`AlgorithmValues`) - traced from that object, never held strongly:
 /// the object's InternalState declares `traceHeldNodes`
 /// (runtime.lifetime.heldNodesOf), which calls `trace` for each, from its
 /// wrapper's anchor. Blink: QueueWithSizes::ValueSizePair holds a
@@ -753,47 +742,142 @@ pub fn forgetTraced(owner: *runtime.Instance, at: engine.TracedSlot) void {
 /// chunk still queued - any queued chunk kept the realm, because a handle to
 /// any object of a realm reaches its native context (lane leak2, queue 34).
 ///
-/// OWNED: `release` or `take` exactly once. A value out of its list is no
-/// longer traced: the steps that go on using it after they dequeue it
-/// (`take`) hold it strongly until they are done, or a collection on the way
-/// could empty the hold.
-pub const ListValue = struct {
+/// OWNED: `release` exactly once. A value out of its list is no longer
+/// traced: the steps that go on using it after they dequeue it hold it
+/// strongly until they are done, or a collection on the way could empty the
+/// hold.
+pub const TracedValue = struct {
     hold: engine.TracedValueHold,
     realm: runtime.Context,
 
-    /// `value` (BORROWED) kept for `owner`'s list (engine.keepValueTraced).
+    /// `value` (BORROWED) kept for `owner` (engine.keepValueTraced).
     /// `owner` - a controller - has its wrapper already: its setup's edges
     /// (traceBoth with its stream) make it before any chunk can be enqueued,
     /// so no unwrapped-owner registration is asked for - keepValueTracedFor's
     /// wrapper cache lookup per chunk was a cost of its own (lane leak2's cost
     /// pair, streams.enqueue-read). Out of memory, nothing is kept.
-    pub fn keep(owner: *runtime.Instance, value: Value) Error!ListValue {
+    pub fn keep(owner: *runtime.Instance, value: Value) Error!TracedValue {
         _ = owner;
         const hold = engine.keepValueTraced(value.realm, value.value) catch |err| return fromEngineError(err);
         return .{ .hold = hold, .realm = value.realm };
     }
 
-    /// The value, BORROWED while this is in its owner's list.
-    pub fn get(self: ListValue) Value {
+    /// The value, BORROWED while its owner has this.
+    pub fn get(self: TracedValue) Value {
         return .{ .value = self.hold.value(), .realm = self.realm };
     }
 
     /// A strong hold of the value, OWNED, for steps that use it once it is
     /// out of the list; this hold is left as it is (the caller ends it once
     /// the value is out of the list).
-    pub fn holdStrongly(self: ListValue) Error!Value {
+    pub fn holdStrongly(self: TracedValue) Error!Value {
         return clone(self.get());
     }
 
-    pub fn release(self: ListValue) void {
+    pub fn release(self: TracedValue) void {
         self.hold.release();
     }
 
     /// From the owner's `traceHeldNodes`, in the collection's atomic pause.
-    pub fn trace(self: ListValue, tracer: *engine.Tracer) void {
+    pub fn trace(self: TracedValue, tracer: *engine.Tracer) void {
         self.hold.trace(tracer);
     }
 };
+
+/// The JavaScript values an underlying source's, an underlying sink's or a
+/// transformer's algorithms run with: the functions script gave (`Member`'s
+/// names) and the object they came from, their callback this value.
+///
+/// OWNED until a controller takes the algorithms over (`keepTraced`, in its
+/// setup), and then traced from it, by its `traceHeldNodes`: a function whose
+/// closure keeps the controller - `start(c) { this.c = c }` is the usual shape
+/// - goes with it, where a strong handle kept the closure, and through it the
+/// stream, for the realm's life. Blink's controllers trace the same members
+/// (core/streams: a StreamAlgorithm's Trace; the V8 callback function objects
+/// of underlying_source_wrapper.cc are Members).
+///
+/// They were private properties of the controller's wrapper. Each call read
+/// two of them back - a property lookup, a handle made and ended - and a pull
+/// or a write is a call a chunk (lane str652, GitHub #652); a hold is read
+/// where it is.
+pub fn AlgorithmValues(comptime Member: type) type {
+    return struct {
+        const Self = @This();
+
+        values: std.EnumArray(Member, Kept) = .initFill(.absent),
+
+        const Kept = union(enum) { absent, owned: Value, traced: TracedValue };
+
+        /// `value` (OWNED) as `member`; null for a member script did not give.
+        pub fn set(self: *Self, member: Member, value: ?Value) void {
+            self.drop(member);
+            self.values.set(member, if (value) |v| .{ .owned = v } else .absent);
+        }
+
+        pub fn has(self: *const Self, member: Member) bool {
+            return self.values.get(member) != .absent;
+        }
+
+        /// `member`, BORROWED; null when absent. Enough for a call: the engine
+        /// reads the function and its this before any script runs, so the
+        /// function may end its own algorithms.
+        pub fn get(self: *const Self, member: Member) ?Value {
+            return switch (self.values.get(member)) {
+                .absent => null,
+                .owned => |value| value,
+                .traced => |value| value.get(),
+            };
+        }
+
+        /// `member` still OWNED, the caller's from here; null when absent.
+        pub fn take(self: *Self, member: Member) ?Value {
+            const value = switch (self.values.get(member)) {
+                .absent => return null,
+                .owned => |value| value,
+                .traced => unreachable,
+            };
+            self.values.set(member, .absent);
+            return value;
+        }
+
+        pub fn drop(self: *Self, member: Member) void {
+            switch (self.values.get(member)) {
+                .absent => return,
+                .owned => |value| dispose(value),
+                .traced => |value| value.release(),
+            }
+            self.values.set(member, .absent);
+        }
+
+        /// Every value traced from `controller`, which has the algorithms from
+        /// here. One that could not be kept stays owned: the setup fails, and
+        /// `release` ends it.
+        pub fn keepTraced(self: *Self, controller: *runtime.Instance) error{OutOfMemory}!void {
+            for (std.enums.values(Member)) |member| switch (self.values.get(member)) {
+                .absent, .traced => {},
+                .owned => |value| {
+                    const kept = TracedValue.keep(controller, value) catch return error.OutOfMemory;
+                    dispose(value);
+                    self.values.set(member, .{ .traced = kept });
+                },
+            };
+        }
+
+        /// From the controller's `traceHeldNodes`, in the collection's atomic
+        /// pause.
+        pub fn trace(self: *const Self, tracer: *engine.Tracer) void {
+            for (self.values.values) |kept| switch (kept) {
+                .absent, .owned => {},
+                .traced => |value| value.trace(tracer),
+            };
+        }
+
+        /// ClearAlgorithms.
+        pub fn release(self: *Self) void {
+            for (std.enums.values(Member)) |member| self.drop(member);
+        }
+    };
+}
 
 /// Result objects, arrays and microtasks.
 pub const ResultOrder = enum {

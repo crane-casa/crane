@@ -97,6 +97,10 @@ pub const Transformer = struct {
         /// Fails when the controller could not keep what the transformer's
         /// algorithms run on (lane traceerr1): the setup fails.
         attach: ?*const fn (ctx: ?*anyopaque, controller: *runtime.Instance) error{OutOfMemory}!void = null,
+        /// The controller's traceHeldNodes, while it has the algorithms: what
+        /// they run with (js.AlgorithmValues). In the collection's atomic
+        /// pause. Null for native algorithms.
+        trace: ?*const fn (ctx: ?*anyopaque, tracer: *engine.Tracer) void = null,
     };
 };
 
@@ -122,11 +126,12 @@ pub const Controller = struct {
     }
 
     /// VTable.trace_held_nodes (runtime.lifetime.heldNodesOf): a pending
-    /// [[finishPromise]]'s capability, traced from the controller (lane
-    /// leak2).
+    /// [[finishPromise]]'s capability (lane leak2), and what the algorithms
+    /// run with, traced from the controller.
     pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
         const self = controllerOf(instance) orelse return;
         if (self.finish_promise) |*finish| finish.traceCapability(tracer);
+        if (self.transformer) |transformer| if (transformer.vtable.trace) |trace| trace(transformer.ctx, tracer);
     }
 };
 
@@ -153,11 +158,8 @@ fn streamSlots(instance: *runtime.Instance) *Stream {
 /// callbacks' "callback this value".
 ///
 /// Owned values until the controller takes the algorithms over (`attach`,
-/// setUpController); then transform, flush and cancel - and `this`, when one
-/// of them is present - are values traced from it (js.slot), read for each
-/// call and let go by ClearAlgorithms, as an UnderlyingSource's: a
-/// transformer whose closure keeps its controller kept the whole transform
-/// stream for the realm's life through a strong handle.
+/// setUpController), then traced from it (js.AlgorithmValues) until
+/// ClearAlgorithms.
 ///
 /// `start` is not one of the controller's algorithms: the constructor takes
 /// it out (`takeStart`) before the controller takes the rest over, and
@@ -167,91 +169,27 @@ fn streamSlots(instance: *runtime.Instance) *Stream {
 /// constructor's call may live here (lane crashes9: the constructor read
 /// this dictionary after start() had freed it).
 pub const JsTransformer = struct {
-    this: ?Value = null,
-    start: ?Value = null,
-    transform: ?Value = null,
-    flush: ?Value = null,
-    cancel: ?Value = null,
-    /// The controller that traces the values, once attached.
-    controller: ?*runtime.Instance = null,
-    /// Which members are traced from `controller` (bit per Member).
-    traced: u8 = 0,
+    values: js.AlgorithmValues(Member) = .{},
 
-    const members = [_]Member{ .this, .start, .transform, .flush, .cancel };
-
-    const Member = enum(u3) { this, start, transform, flush, cancel };
-
-    fn bit(member: Member) u8 {
-        return @as(u8, 1) << @backingInt(member);
-    }
-
-    fn slotOf(member: Member) engine.TracedSlot {
-        return switch (member) {
-            .this => js.slot.this,
-            .start => js.slot.start,
-            .transform => js.slot.transform,
-            .flush => js.slot.flush,
-            .cancel => js.slot.cancel,
-        };
-    }
-
-    fn field(self: *JsTransformer, member: Member) *?Value {
-        return switch (member) {
-            .this => &self.this,
-            .start => &self.start,
-            .transform => &self.transform,
-            .flush => &self.flush,
-            .cancel => &self.cancel,
-        };
-    }
-
-    /// `member`, owned for one call (dispose it); null when absent.
-    fn get(self: *JsTransformer, realm: Realm, member: Member) ?Value {
-        if (self.traced & bit(member) != 0) return js.readTraced(realm, self.controller.?, slotOf(member));
-        const value = self.field(member).* orelse return null;
-        return js.clone(value) catch null;
-    }
-
-    fn release(self: *JsTransformer) void {
-        for (members) |member| {
-            if (self.traced & bit(member) != 0) js.forgetTraced(self.controller.?, slotOf(member)) else js.disposeOptional(self.field(member));
-        }
-        self.traced = 0;
-        self.controller = null;
-    }
-
-    fn usesThis(self: *const JsTransformer) bool {
-        return self.transform != null or self.flush != null or self.cancel != null or self.traced & (bit(.transform) | bit(.flush) | bit(.cancel)) != 0;
-    }
+    pub const Member = enum { this, start, transform, flush, cancel };
 
     fn attachErased(ctx: ?*anyopaque, controller: *runtime.Instance) error{OutOfMemory}!void {
         const self: *JsTransformer = @ptrCast(@alignCast(ctx.?));
-        self.controller = controller;
         // start is the constructor's (`takeStart`), never the controller's.
-        js.disposeOptional(&self.start);
-        for ([_]Member{ .transform, .flush, .cancel }) |member| try self.traceMember(member);
+        self.values.drop(.start);
         // `this` for the calls that use it.
-        try self.settleThis();
+        if (!self.values.has(.transform) and !self.values.has(.flush) and !self.values.has(.cancel)) self.values.drop(.this);
+        try self.values.keepTraced(controller);
     }
 
-    /// A member that could not be kept stays the dictionary's (the setup
-    /// fails, and `release` disposes it).
-    fn traceMember(self: *JsTransformer, member: Member) error{OutOfMemory}!void {
-        const value = self.field(member).* orelse return;
-        try js.keepTracedChecked(self.controller.?, slotOf(member), value);
-        js.dispose(value);
-        self.field(member).* = null;
-        self.traced |= bit(member);
-    }
-
-    /// `this` traced if a traced algorithm calls with it, else let go.
-    fn settleThis(self: *JsTransformer) error{OutOfMemory}!void {
-        if (self.usesThis()) try self.traceMember(.this) else js.disposeOptional(&self.this);
+    fn traceErased(ctx: ?*anyopaque, tracer: *engine.Tracer) void {
+        const self: *JsTransformer = @ptrCast(@alignCast(ctx.?));
+        self.values.trace(tracer);
     }
 
     fn deinitErased(ctx: ?*anyopaque, allocator: std.mem.Allocator) void {
         const self: *JsTransformer = @ptrCast(@alignCast(ctx.?));
-        self.release();
+        self.values.release();
         allocator.destroy(self);
     }
 
@@ -267,20 +205,15 @@ pub const JsTransformer = struct {
     /// TransformStream::InitInternal) - neither through the controller's
     /// algorithms.
     pub fn takeStart(self: *JsTransformer) ?Value {
-        const start_fn = self.start;
-        self.start = null;
-        return start_fn;
+        return self.values.take(.start);
     }
 
     fn transformErased(ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance, chunk: Value) js.Error!js.Promised {
         const self: *JsTransformer = @ptrCast(@alignCast(ctx.?));
         // Step 5: invoke transform with « chunk, controller ».
-        const f = self.get(realm, .transform) orelse return defaultTransform(realm, controller, chunk);
-        defer js.dispose(f);
-        const this = self.get(realm, .this);
-        defer if (this) |t| js.dispose(t);
+        const f = self.values.get(.transform) orelse return defaultTransform(realm, controller, chunk);
         const cb = realm.callbackOf(f);
-        const promise = callbacks.call.TransformerTransformCallback.invoke(realm.ctx, &cb, Realm.thisOf(this), .{ .chunk = chunk.value, .controller = controller }) catch |err|
+        const promise = callbacks.call.TransformerTransformCallback.invoke(realm.ctx, &cb, Realm.thisOf(self.values.get(.this)), .{ .chunk = chunk.value, .controller = controller }) catch |err|
             return js.fromEngineError(err);
         return .{ .promise = realm.adoptOwned(promise) };
     }
@@ -288,12 +221,9 @@ pub const JsTransformer = struct {
     fn flushErased(ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance) js.Error!js.Promised {
         const self: *JsTransformer = @ptrCast(@alignCast(ctx.?));
         // Steps 3 and 6: invoke flush with « controller ».
-        const f = self.get(realm, .flush) orelse return .resolved;
-        defer js.dispose(f);
-        const this = self.get(realm, .this);
-        defer if (this) |t| js.dispose(t);
+        const f = self.values.get(.flush) orelse return .resolved;
         const cb = realm.callbackOf(f);
-        const promise = callbacks.call.TransformerFlushCallback.invoke(realm.ctx, &cb, Realm.thisOf(this), .{ .controller = controller }) catch |err|
+        const promise = callbacks.call.TransformerFlushCallback.invoke(realm.ctx, &cb, Realm.thisOf(self.values.get(.this)), .{ .controller = controller }) catch |err|
             return js.fromEngineError(err);
         return .{ .promise = realm.adoptOwned(promise) };
     }
@@ -301,12 +231,9 @@ pub const JsTransformer = struct {
     fn cancelErased(ctx: ?*anyopaque, realm: Realm, _: *runtime.Instance, reason: Value) js.Error!js.Promised {
         const self: *JsTransformer = @ptrCast(@alignCast(ctx.?));
         // Steps 4 and 7: invoke cancel with « reason ».
-        const f = self.get(realm, .cancel) orelse return .resolved;
-        defer js.dispose(f);
-        const this = self.get(realm, .this);
-        defer if (this) |t| js.dispose(t);
+        const f = self.values.get(.cancel) orelse return .resolved;
         const cb = realm.callbackOf(f);
-        const promise = callbacks.call.TransformerCancelCallback.invoke(realm.ctx, &cb, Realm.thisOf(this), .{ .reason = reason.value }) catch |err|
+        const promise = callbacks.call.TransformerCancelCallback.invoke(realm.ctx, &cb, Realm.thisOf(self.values.get(.this)), .{ .reason = reason.value }) catch |err|
             return js.fromEngineError(err);
         return .{ .promise = realm.adoptOwned(promise) };
     }
@@ -317,6 +244,7 @@ pub const JsTransformer = struct {
         .cancel = cancelErased,
         .deinit = deinitErased,
         .attach = attachErased,
+        .trace = traceErased,
     };
 };
 
@@ -340,22 +268,22 @@ pub fn convertTransformer(realm: Realm, allocator: std.mem.Allocator, object: ?V
     const dict = try allocator.create(JsTransformer);
     dict.* = .{};
     errdefer {
-        dict.release();
+        dict.values.release();
         allocator.destroy(dict);
     }
     const obj = object orelse return dict;
-    dict.this = try js.clone(obj);
+    dict.values.set(.this, try js.clone(obj));
     if (!js.isObject(obj)) return dict;
-    dict.cancel = try js.getCallbackMember(realm, obj, "cancel");
-    dict.flush = try js.getCallbackMember(realm, obj, "flush");
+    dict.values.set(.cancel, try js.getCallbackMember(realm, obj, "cancel"));
+    dict.values.set(.flush, try js.getCallbackMember(realm, obj, "flush"));
     if (try js.getMember(realm, obj, "readableType")) |v| {
         js.dispose(v);
         const e = try realm.rangeError("Invalid readableType specified");
         defer js.dispose(e);
         return realm.throwValue(e);
     }
-    dict.start = try js.getCallbackMember(realm, obj, "start");
-    dict.transform = try js.getCallbackMember(realm, obj, "transform");
+    dict.values.set(.start, try js.getCallbackMember(realm, obj, "start"));
+    dict.values.set(.transform, try js.getCallbackMember(realm, obj, "transform"));
     if (try js.getMember(realm, obj, "writableType")) |v| {
         js.dispose(v);
         const e = try realm.rangeError("Invalid writableType specified");
@@ -601,7 +529,11 @@ fn sinkWrite(ctx: ?*anyopaque, realm: Realm, _: *runtime.Instance, chunk: Value)
     // Step 3: wait out backpressure first.
     if (stream.backpressure == true) {
         // 3.1 Let backpressureChangePromise be stream.[[backpressureChangePromise]].
-        // 3.3 Return the result of reacting to it with the steps below.
+        // 3.3 Return the result of reacting to it with the steps below. They
+        // return a promise (step 3.3.5), so the specification resolves this
+        // result with it, and a page's own Promise.prototype.then is read and
+        // called for it (ECMA-262 27.2.1.3.2 step 9, 27.2.2.2); not here
+        // (runtime.InternalPromise, docs/deviations.md).
         stream.write_promise.renew();
         stream.write_wait = .init(realm.ctx, stream_instance, &backpressure_wait);
         stream.backpressure_change_promise.react(&stream.write_wait);

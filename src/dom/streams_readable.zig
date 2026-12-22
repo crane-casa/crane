@@ -188,17 +188,17 @@ pub const Source = struct {
         /// cancelAlgorithm: an owned promise.
         cancel: *const fn (ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance, reason: Value) js.Error!Value,
         deinit: *const fn (ctx: ?*anyopaque, allocator: std.mem.Allocator) void,
-        /// The controller takes the algorithms over, before start runs: it
-        /// traces what they close over (js.slot.source; the dictionary's
-        /// values, `UnderlyingSource`), so they live as long as it does and
-        /// no longer than that. Null for algorithms that close over nothing
+        /// The controller takes the algorithms over: it traces what they close
+        /// over (js.slot.source; the dictionary's values, `UnderlyingSource`),
+        /// so they live as long as it does and no longer than that. Null for algorithms that close over nothing
         /// script can reach.
         /// Fails when the controller could not keep what the source's
         /// algorithms run on (lane traceerr1): the setup fails.
         attach: ?*const fn (ctx: ?*anyopaque, controller: *runtime.Instance) error{OutOfMemory}!void = null,
         /// The controller's traceHeldNodes, while it has the algorithms:
         /// what they close over that the engine keeps traced from the
-        /// controller (ReadableStream.from's iterator record,
+        /// controller (the dictionary's values, js.AlgorithmValues;
+        /// ReadableStream.from's iterator record,
         /// engine.keepIteratorRecordTraced). In the collection's atomic
         /// pause. Null for algorithms that keep nothing so.
         trace: ?*const fn (ctx: ?*anyopaque, tracer: *engine.Tracer) void = null,
@@ -206,9 +206,9 @@ pub const Source = struct {
 };
 
 /// § 8.1 value-with-size: a chunk in a default controller's [[queue]],
-/// traced from the controller (js.ListValue; `DefaultController.
+/// traced from the controller (js.TracedValue; `DefaultController.
 /// traceHeldNodes`) - never held strongly.
-pub const QueueItem = struct { value: js.ListValue, size: f64 };
+pub const QueueItem = struct { value: js.TracedValue, size: f64 };
 
 /// § 4.6.2 ReadableStreamDefaultController internal slots.
 pub const DefaultController = struct {
@@ -260,6 +260,7 @@ pub const DefaultController = struct {
         var dequeued = self.dequeued;
         while (dequeued) |d| : (dequeued = d.next) d.value.trace(tracer);
         if (self.source) |source| if (source.vtable.trace) |trace| trace(source.ctx, tracer);
+        self.size_algorithm.trace(tracer);
     }
 };
 
@@ -274,7 +275,7 @@ pub const DefaultController = struct {
 /// streams.enqueue-read +5.4% instructions). Nested steps (a pull that
 /// reads) push and pop in turn.
 pub const Dequeued = struct {
-    value: js.ListValue,
+    value: js.TracedValue,
     next: ?*Dequeued,
 };
 
@@ -413,11 +414,13 @@ pub const ByteController = struct {
     }
 
     /// VTable.trace_held_nodes (runtime.lifetime.heldNodesOf): the buffers
-    /// in the controller's lists, traced from its wrapper's anchor.
+    /// in the controller's lists, and what its algorithms run with, traced
+    /// from its wrapper's anchor.
     pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
         const self = byteControllerOf(instance) orelse return;
         for (self.pending_pull_intos.items()) |p| p.buffer.trace(tracer);
         for (self.queue.items()) |entry| entry.buffer.trace(tracer);
+        if (self.source) |source| if (source.vtable.trace) |trace| trace(source.ctx, tracer);
     }
 
     /// Append `descriptor` to [[pendingPullIntos]]; its buffer is traced
@@ -515,91 +518,43 @@ fn readerSlots(instance: *runtime.Instance) *Reader {
 /// itself as the callbacks' "callback this value".
 ///
 /// Owned values until a controller takes the algorithms over (`attach`, in
-/// SetUp*Controller once start has run); from then on pull and cancel - and
-/// `this`, when either is present - are values traced from that controller
-/// (js.slot), read for each call and let go by ClearAlgorithms. A source
-/// whose closure keeps its controller is the usual shape
-/// (`start(c) { this.c = c }`), and a strong handle on it kept the closure -
-/// and through it the stream - for the realm's life. `start` runs once,
-/// before the controller takes the rest, with the values as they are: it is
-/// never traced.
+/// SetUp*Controller once start has run); from then on traced from it
+/// (js.AlgorithmValues) until ClearAlgorithms. `start` runs once, before the
+/// controller takes the rest, with the values as they are: it is never traced.
 pub const UnderlyingSource = struct {
-    this: ?Value = null,
-    start: ?Value = null,
-    pull: ?Value = null,
-    cancel: ?Value = null,
+    values: js.AlgorithmValues(Member) = .{},
     /// type is "bytes".
     bytes: bool = false,
     auto_allocate_chunk_size: ?u64 = null,
-    /// The controller that traces the values, once attached.
-    controller: ?*runtime.Instance = null,
-    /// Which members are traced from `controller` (bit per Member).
-    traced: u8 = 0,
 
-    const members = [_]Member{ .this, .start, .pull, .cancel };
-
-    const Member = enum(u3) { this, start, pull, cancel };
-
-    fn bit(member: Member) u8 {
-        return @as(u8, 1) << @backingInt(member);
-    }
-
-    fn slotOf(member: Member) engine.TracedSlot {
-        return switch (member) {
-            .this => js.slot.this,
-            .start => js.slot.start,
-            .pull => js.slot.pull,
-            .cancel => js.slot.cancel,
-        };
-    }
-
-    fn field(self: *UnderlyingSource, member: Member) *?Value {
-        return switch (member) {
-            .this => &self.this,
-            .start => &self.start,
-            .pull => &self.pull,
-            .cancel => &self.cancel,
-        };
-    }
-
-    /// `member`, owned for one call (dispose it); null when absent.
-    fn get(self: *UnderlyingSource, realm: Realm, member: Member) ?Value {
-        if (self.traced & bit(member) != 0) return js.readTraced(realm, self.controller.?, slotOf(member));
-        const value = self.field(member).* orelse return null;
-        return js.clone(value) catch null;
-    }
-
-    fn release(self: *UnderlyingSource) void {
-        for (members) |member| {
-            if (self.traced & bit(member) != 0) js.forgetTraced(self.controller.?, slotOf(member)) else js.disposeOptional(self.field(member));
-        }
-        self.traced = 0;
-        self.controller = null;
-    }
+    pub const Member = enum { this, start, pull, cancel };
 
     fn attachErased(ctx: ?*anyopaque, controller: *runtime.Instance) error{OutOfMemory}!void {
         const self: *UnderlyingSource = @ptrCast(@alignCast(ctx.?));
-        self.controller = controller;
         // start has run: nothing keeps it.
-        js.disposeOptional(&self.start);
+        self.values.drop(.start);
         // `this` only for the calls that use it.
-        if (self.pull == null and self.cancel == null) js.disposeOptional(&self.this);
-        for (members) |member| {
-            if (self.field(member).*) |value| {
-                // One that could not be kept stays the dictionary's (the
-                // setup fails, and `release` disposes it).
-                try js.keepTracedChecked(controller, slotOf(member), value);
-                js.dispose(value);
-                self.field(member).* = null;
-                self.traced |= bit(member);
-            }
-        }
+        if (!self.values.has(.pull) and !self.values.has(.cancel)) self.values.drop(.this);
+        try self.values.keepTraced(controller);
+    }
+
+    fn traceErased(ctx: ?*anyopaque, tracer: *engine.Tracer) void {
+        const self: *UnderlyingSource = @ptrCast(@alignCast(ctx.?));
+        self.values.trace(tracer);
     }
 
     fn deinitErased(ctx: ?*anyopaque, allocator: std.mem.Allocator) void {
         const self: *UnderlyingSource = @ptrCast(@alignCast(ctx.?));
-        self.release();
+        self.values.release();
         allocator.destroy(self);
+    }
+
+    /// The controller as the callbacks' argument.
+    fn controllerArgument(controller: *runtime.Instance) typedefs.ReadableStreamController {
+        return if (controller.stateAs(interfaces.ReadableByteStreamController.State) != null)
+            .{ .readable_byte_stream_controller = controller }
+        else
+            .{ .readable_stream_default_controller = controller };
     }
 
     /// Runs before `attach`: the dictionary's own values, borrowed.
@@ -607,26 +562,15 @@ pub const UnderlyingSource = struct {
         const self: *UnderlyingSource = @ptrCast(@alignCast(ctx.?));
         // An algorithm that returns undefined, unless start exists: invoke it
         // with « controller » and callback this value underlyingSource.
-        const start_fn = self.start orelse return .{ .normal = try realm.undefinedValue() };
-        const controller_arg: typedefs.ReadableStreamController = if (controller.stateAs(interfaces.ReadableByteStreamController.State) != null)
-            .{ .readable_byte_stream_controller = controller }
-        else
-            .{ .readable_stream_default_controller = controller };
-        return .of(try realm.invokeAny(callbacks.call.UnderlyingSourceStartCallback, start_fn, self.this, .{ .controller = controller_arg }));
+        const start_fn = self.values.get(.start) orelse return .{ .normal = try realm.undefinedValue() };
+        return .of(try realm.invokeAny(callbacks.call.UnderlyingSourceStartCallback, start_fn, self.values.get(.this), .{ .controller = controllerArgument(controller) }));
     }
 
     fn pullErased(ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance) js.Error!js.Promised {
         const self: *UnderlyingSource = @ptrCast(@alignCast(ctx.?));
-        const pull_fn = self.get(realm, .pull) orelse return .resolved;
-        defer js.dispose(pull_fn);
-        const this = self.get(realm, .this);
-        defer if (this) |t| js.dispose(t);
+        const pull_fn = self.values.get(.pull) orelse return .resolved;
         const cb = realm.callbackOf(pull_fn);
-        const controller_arg: typedefs.ReadableStreamController = if (controller.stateAs(interfaces.ReadableByteStreamController.State) != null)
-            .{ .readable_byte_stream_controller = controller }
-        else
-            .{ .readable_stream_default_controller = controller };
-        const promise = callbacks.call.UnderlyingSourcePullCallback.invoke(realm.ctx, &cb, Realm.thisOf(this), .{ .controller = controller_arg }) catch |err|
+        const promise = callbacks.call.UnderlyingSourcePullCallback.invoke(realm.ctx, &cb, Realm.thisOf(self.values.get(.this)), .{ .controller = controllerArgument(controller) }) catch |err|
             return js.fromEngineError(err);
         return .{ .promise = realm.adoptOwned(promise) };
     }
@@ -634,12 +578,9 @@ pub const UnderlyingSource = struct {
     fn cancelErased(ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance, reason: Value) js.Error!Value {
         _ = controller;
         const self: *UnderlyingSource = @ptrCast(@alignCast(ctx.?));
-        const cancel_fn = self.get(realm, .cancel) orelse return realm.promiseResolvedWithUndefined();
-        defer js.dispose(cancel_fn);
-        const this = self.get(realm, .this);
-        defer if (this) |t| js.dispose(t);
+        const cancel_fn = self.values.get(.cancel) orelse return realm.promiseResolvedWithUndefined();
         const cb = realm.callbackOf(cancel_fn);
-        const promise = callbacks.call.UnderlyingSourceCancelCallback.invoke(realm.ctx, &cb, Realm.thisOf(this), .{ .reason = .passed(reason.value) }) catch |err|
+        const promise = callbacks.call.UnderlyingSourceCancelCallback.invoke(realm.ctx, &cb, Realm.thisOf(self.values.get(.this)), .{ .reason = .passed(reason.value) }) catch |err|
             return js.fromEngineError(err);
         return realm.adoptOwned(promise);
     }
@@ -650,6 +591,7 @@ pub const UnderlyingSource = struct {
         .cancel = cancelErased,
         .deinit = deinitErased,
         .attach = attachErased,
+        .trace = traceErased,
     };
 };
 
@@ -660,11 +602,11 @@ pub fn convertUnderlyingSource(realm: Realm, allocator: std.mem.Allocator, objec
     const dict = try allocator.create(UnderlyingSource);
     dict.* = .{};
     errdefer {
-        dict.release();
+        dict.values.release();
         allocator.destroy(dict);
     }
     const obj = object orelse return dict;
-    dict.this = try js.clone(obj);
+    dict.values.set(.this, try js.clone(obj));
     if (!js.isObject(obj)) return dict;
 
     // [EnforceRange] unsigned long long autoAllocateChunkSize
@@ -679,9 +621,9 @@ pub fn convertUnderlyingSource(realm: Realm, allocator: std.mem.Allocator, objec
         if (t < 0 or t > 9007199254740991) return throwTypeError(realm, "autoAllocateChunkSize is out of range");
         dict.auto_allocate_chunk_size = @intFromFloat(t);
     }
-    dict.cancel = try js.getCallbackMember(realm, obj, "cancel");
-    dict.pull = try js.getCallbackMember(realm, obj, "pull");
-    dict.start = try js.getCallbackMember(realm, obj, "start");
+    dict.values.set(.cancel, try js.getCallbackMember(realm, obj, "cancel"));
+    dict.values.set(.pull, try js.getCallbackMember(realm, obj, "pull"));
+    dict.values.set(.start, try js.getCallbackMember(realm, obj, "start"));
     // ReadableStreamType type: an enum value, so ToString then match.
     if (try js.getMember(realm, obj, "type")) |v| {
         defer js.dispose(v);
@@ -1354,7 +1296,7 @@ fn defaultClearAlgorithms(c: *DefaultController) void {
     if (c.source) |s| s.vtable.deinit(s.ctx, c.allocator);
     c.source = null;
     // Step 3: drop the size algorithm.
-    c.size_algorithm.clear(c.instance);
+    c.size_algorithm.clear();
 }
 
 /// ReadableStreamDefaultControllerClose(controller)
@@ -1393,9 +1335,7 @@ pub fn defaultControllerEnqueueCompletion(realm: Realm, controller_instance: *ru
         fulfillReadRequest(realm, stream, chunk, false);
     } else {
         // 4.1 Let result be the size algorithm's completion for chunk.
-        const size_fn = c.size_algorithm.function(realm, controller_instance);
-        defer if (size_fn) |f| js.dispose(f);
-        const chunk_size: f64 = if (size_fn) |f| blk: {
+        const chunk_size: f64 = if (c.size_algorithm.function()) |f| blk: {
             const cb = realm.callbackOf(f);
             const returned = callbacks.call.QueuingStrategySize.invoke(realm.ctx, &cb, .undefined, .{ .chunk = chunk.value }, .rethrow, realm.ctx.allocator) catch |err|
                 return js.fromEngineError(err);
@@ -1423,8 +1363,8 @@ pub fn defaultControllerEnqueueCompletion(realm: Realm, controller_instance: *ru
             return e;
         }
         // EnqueueValueWithSize step 4: the chunk, traced from the
-        // controller from here on (js.ListValue).
-        const value = try js.ListValue.keep(controller_instance, chunk);
+        // controller from here on (js.TracedValue).
+        const value = try js.TracedValue.keep(controller_instance, chunk);
         c.queue.append(c.allocator, .{ .value = value, .size = chunk_size }) catch {
             value.release();
             return error.OutOfMemory;
@@ -1489,7 +1429,7 @@ pub fn setUpDefaultController(realm: Realm, stream_instance: *runtime.Instance, 
     // existed would need an insert, which can fail.
     const setup_hold = try js.Hold.take(controller_instance);
     defer setup_hold.give();
-    try c.size_algorithm.trace(controller_instance);
+    try c.size_algorithm.keepTraced(controller_instance);
     // Step 9: Let startResult be the result of performing startAlgorithm.
     const s = c.source.?;
     const start_value = switch (try s.vtable.start(s.ctx, realm, controller_instance)) {

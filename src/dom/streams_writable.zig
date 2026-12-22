@@ -200,13 +200,16 @@ pub const Sink = struct {
         abort: *const fn (ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance, reason: Value) js.Error!Value,
         /// Release what `ctx` owns. Runs once, at ClearAlgorithms or teardown.
         deinit: *const fn (ctx: ?*anyopaque, allocator: std.mem.Allocator) void,
-        /// The controller takes the algorithms over, before start runs: it
-        /// traces what they close over (the dictionary's values; a
-        /// TransformStream). Null for algorithms that close over nothing
-        /// script can reach.
+        /// The controller takes the algorithms over: it traces what they close
+        /// over (the dictionary's values; a TransformStream). Null for
+        /// algorithms that close over nothing script can reach.
         /// Fails when the controller could not keep what the sink's
         /// algorithms run on (lane traceerr1): the setup fails.
         attach: ?*const fn (ctx: ?*anyopaque, controller: *runtime.Instance) error{OutOfMemory}!void = null,
+        /// The controller's traceHeldNodes, while it has the algorithms: what
+        /// they run with (js.AlgorithmValues). In the collection's atomic
+        /// pause. Null for algorithms that keep nothing so.
+        trace: ?*const fn (ctx: ?*anyopaque, tracer: *engine.Tracer) void = null,
     };
 };
 
@@ -215,12 +218,12 @@ pub const SizeAlgorithm = union(enum) {
     /// ExtractSizeAlgorithm without strategy["size"]: returns 1.
     one,
     /// strategy["size"], owned - until its controller takes it over
-    /// (`traceSizeAlgorithm`).
+    /// (`keepTraced`).
     callback: Value,
-    /// strategy["size"], a value traced from its controller (js.slot.size):
-    /// a size function whose closure reaches the stream goes with it, where
-    /// a strong handle kept both for the realm's life.
-    traced,
+    /// strategy["size"], traced from its controller, whose traceHeldNodes
+    /// calls `trace`: a size function whose closure reaches the stream goes
+    /// with it, where a strong handle kept both for the realm's life.
+    traced: js.TracedValue,
     /// Set to undefined by ClearAlgorithms.
     cleared,
 
@@ -228,32 +231,38 @@ pub const SizeAlgorithm = union(enum) {
     /// becomes a value traced from `controller`. One that could not be kept
     /// stays a callback, owned (the setup fails; ClearAlgorithms or the
     /// controller's teardown releases it).
-    pub fn trace(self: *SizeAlgorithm, controller: *runtime.Instance) error{OutOfMemory}!void {
+    pub fn keepTraced(self: *SizeAlgorithm, controller: *runtime.Instance) error{OutOfMemory}!void {
         switch (self.*) {
             .callback => |f| {
-                try js.keepTracedChecked(controller, js.slot.size, f);
+                const kept = js.TracedValue.keep(controller, f) catch return error.OutOfMemory;
                 js.dispose(f);
-                self.* = .traced;
+                self.* = .{ .traced = kept };
             },
             else => {},
         }
     }
 
-    /// The function to call for a chunk, owned (dispose it); null for an
+    /// From the controller's traceHeldNodes, in the collection's atomic pause.
+    pub fn trace(self: SizeAlgorithm, tracer: *engine.Tracer) void {
+        if (self == .traced) self.traced.trace(tracer);
+    }
+
+    /// The function to call for a chunk, BORROWED (the engine reads it before
+    /// any script runs: the function may end its own algorithms); null for an
     /// algorithm that returns 1 - none given, or cleared.
-    pub fn function(self: SizeAlgorithm, realm: Realm, controller: *runtime.Instance) ?Value {
+    pub fn function(self: SizeAlgorithm) ?Value {
         return switch (self) {
             .one, .cleared => null,
-            .callback => |f| js.clone(f) catch null,
-            .traced => js.readTraced(realm, controller, js.slot.size),
+            .callback => |f| f,
+            .traced => |f| f.get(),
         };
     }
 
     /// ClearAlgorithms' "set [[strategySizeAlgorithm]] to undefined".
-    pub fn clear(self: *SizeAlgorithm, controller: *runtime.Instance) void {
+    pub fn clear(self: *SizeAlgorithm) void {
         switch (self.*) {
             .callback => |f| js.dispose(f),
-            .traced => js.forgetTraced(controller, js.slot.size),
+            .traced => |f| f.release(),
             else => {},
         }
         self.* = .cleared;
@@ -261,10 +270,10 @@ pub const SizeAlgorithm = union(enum) {
 };
 
 /// § 8.1 value-with-size of a writable controller's [[queue]]: a chunk,
-/// traced from the controller (js.ListValue; `Controller.traceHeldNodes`) -
+/// traced from the controller (js.TracedValue; `Controller.traceHeldNodes`) -
 /// never held strongly - or the close sentinel.
 pub const QueueEntry = union(enum) {
-    chunk: struct { value: js.ListValue, size: f64 },
+    chunk: struct { value: js.TracedValue, size: f64 },
     close_sentinel,
 };
 
@@ -310,6 +319,8 @@ pub const Controller = struct {
             .chunk => |c| c.value.trace(tracer),
             .close_sentinel => {},
         };
+        if (self.sink) |sink| if (sink.vtable.trace) |trace| trace(sink.ctx, tracer);
+        self.size_algorithm.trace(tracer);
     }
 };
 
@@ -362,81 +373,27 @@ pub fn give(value: Value) runtime.JSValue {
 /// controller kept the whole stream for the realm's life through a strong
 /// handle. `start` runs once, before, with the values as they are.
 pub const UnderlyingSink = struct {
-    this: ?Value = null,
-    start: ?Value = null,
-    write: ?Value = null,
-    close: ?Value = null,
-    abort: ?Value = null,
-    /// The controller that traces the values, once attached.
-    controller: ?*runtime.Instance = null,
-    /// Which members are traced from `controller` (bit per Member).
-    traced: u8 = 0,
+    values: js.AlgorithmValues(Member) = .{},
 
-    const members = [_]Member{ .this, .start, .write, .close, .abort };
-
-    const Member = enum(u3) { this, start, write, close, abort };
-
-    fn bit(member: Member) u8 {
-        return @as(u8, 1) << @backingInt(member);
-    }
-
-    fn slotOf(member: Member) engine.TracedSlot {
-        return switch (member) {
-            .this => js.slot.this,
-            .start => js.slot.start,
-            .write => js.slot.write,
-            .close => js.slot.close,
-            .abort => js.slot.abort,
-        };
-    }
-
-    fn field(self: *UnderlyingSink, member: Member) *?Value {
-        return switch (member) {
-            .this => &self.this,
-            .start => &self.start,
-            .write => &self.write,
-            .close => &self.close,
-            .abort => &self.abort,
-        };
-    }
-
-    /// `member`, owned for one call (dispose it); null when absent.
-    fn get(self: *UnderlyingSink, realm: Realm, member: Member) ?Value {
-        if (self.traced & bit(member) != 0) return js.readTraced(realm, self.controller.?, slotOf(member));
-        const value = self.field(member).* orelse return null;
-        return js.clone(value) catch null;
-    }
-
-    fn release(self: *UnderlyingSink) void {
-        for (members) |member| {
-            if (self.traced & bit(member) != 0) js.forgetTraced(self.controller.?, slotOf(member)) else js.disposeOptional(self.field(member));
-        }
-        self.traced = 0;
-        self.controller = null;
-    }
+    pub const Member = enum { this, start, write, close, abort };
 
     fn attachErased(ctx: ?*anyopaque, controller: *runtime.Instance) error{OutOfMemory}!void {
         const self: *UnderlyingSink = @ptrCast(@alignCast(ctx.?));
-        self.controller = controller;
         // start has run: nothing keeps it.
-        js.disposeOptional(&self.start);
+        self.values.drop(.start);
         // `this` only for the calls that use it.
-        if (self.write == null and self.close == null and self.abort == null) js.disposeOptional(&self.this);
-        for (members) |member| {
-            if (self.field(member).*) |value| {
-                // One that could not be kept stays the dictionary's (the
-                // setup fails, and `release` disposes it).
-                try js.keepTracedChecked(controller, slotOf(member), value);
-                js.dispose(value);
-                self.field(member).* = null;
-                self.traced |= bit(member);
-            }
-        }
+        if (!self.values.has(.write) and !self.values.has(.close) and !self.values.has(.abort)) self.values.drop(.this);
+        try self.values.keepTraced(controller);
+    }
+
+    fn traceErased(ctx: ?*anyopaque, tracer: *engine.Tracer) void {
+        const self: *UnderlyingSink = @ptrCast(@alignCast(ctx.?));
+        self.values.trace(tracer);
     }
 
     fn deinitErased(ctx: ?*anyopaque, allocator: std.mem.Allocator) void {
         const self: *UnderlyingSink = @ptrCast(@alignCast(ctx.?));
-        self.release();
+        self.values.release();
         allocator.destroy(self);
     }
 
@@ -444,22 +401,19 @@ pub const UnderlyingSink = struct {
     fn startErased(ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance) js.Error!js.Started {
         const self: *UnderlyingSink = @ptrCast(@alignCast(ctx.?));
         // Step 2: an algorithm that returns undefined.
-        const start_fn = self.start orelse return .{ .normal = try realm.undefinedValue() };
+        const start_fn = self.values.get(.start) orelse return .{ .normal = try realm.undefinedValue() };
         // Step 6: invoke start with « controller », exception behavior
         // "rethrow", callback this value underlyingSink.
-        return .of(try realm.invokeAny(callbacks.call.UnderlyingSinkStartCallback, start_fn, self.this, .{ .controller = controller }));
+        return .of(try realm.invokeAny(callbacks.call.UnderlyingSinkStartCallback, start_fn, self.values.get(.this), .{ .controller = controller }));
     }
 
     fn writeErased(ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance, chunk: Value) js.Error!js.Promised {
         const self: *UnderlyingSink = @ptrCast(@alignCast(ctx.?));
         // Step 3: an algorithm that returns a promise resolved with undefined.
-        const write_fn = self.get(realm, .write) orelse return .resolved;
-        defer js.dispose(write_fn);
-        const this = self.get(realm, .this);
-        defer if (this) |t| js.dispose(t);
+        const write_fn = self.values.get(.write) orelse return .resolved;
         // Step 7: invoke write with « chunk, controller ».
         const cb = realm.callbackOf(write_fn);
-        const promise = callbacks.call.UnderlyingSinkWriteCallback.invoke(realm.ctx, &cb, Realm.thisOf(this), .{ .chunk = chunk.value, .controller = controller }) catch |err|
+        const promise = callbacks.call.UnderlyingSinkWriteCallback.invoke(realm.ctx, &cb, Realm.thisOf(self.values.get(.this)), .{ .chunk = chunk.value, .controller = controller }) catch |err|
             return js.fromEngineError(err);
         return .{ .promise = realm.adoptOwned(promise) };
     }
@@ -468,12 +422,9 @@ pub const UnderlyingSink = struct {
         _ = controller;
         const self: *UnderlyingSink = @ptrCast(@alignCast(ctx.?));
         // Steps 4 and 8: invoke close with « ».
-        const close_fn = self.get(realm, .close) orelse return .resolved;
-        defer js.dispose(close_fn);
-        const this = self.get(realm, .this);
-        defer if (this) |t| js.dispose(t);
+        const close_fn = self.values.get(.close) orelse return .resolved;
         const cb = realm.callbackOf(close_fn);
-        const promise = callbacks.call.UnderlyingSinkCloseCallback.invoke(realm.ctx, &cb, Realm.thisOf(this), .{}) catch |err|
+        const promise = callbacks.call.UnderlyingSinkCloseCallback.invoke(realm.ctx, &cb, Realm.thisOf(self.values.get(.this)), .{}) catch |err|
             return js.fromEngineError(err);
         return .{ .promise = realm.adoptOwned(promise) };
     }
@@ -482,12 +433,9 @@ pub const UnderlyingSink = struct {
         _ = controller;
         const self: *UnderlyingSink = @ptrCast(@alignCast(ctx.?));
         // Steps 5 and 9: invoke abort with « reason ».
-        const abort_fn = self.get(realm, .abort) orelse return realm.promiseResolvedWithUndefined();
-        defer js.dispose(abort_fn);
-        const this = self.get(realm, .this);
-        defer if (this) |t| js.dispose(t);
+        const abort_fn = self.values.get(.abort) orelse return realm.promiseResolvedWithUndefined();
         const cb = realm.callbackOf(abort_fn);
-        const promise = callbacks.call.UnderlyingSinkAbortCallback.invoke(realm.ctx, &cb, Realm.thisOf(this), .{ .reason = .passed(reason.value) }) catch |err|
+        const promise = callbacks.call.UnderlyingSinkAbortCallback.invoke(realm.ctx, &cb, Realm.thisOf(self.values.get(.this)), .{ .reason = .passed(reason.value) }) catch |err|
             return js.fromEngineError(err);
         return realm.adoptOwned(promise);
     }
@@ -499,6 +447,7 @@ pub const UnderlyingSink = struct {
         .abort = abortErased,
         .deinit = deinitErased,
         .attach = attachErased,
+        .trace = traceErased,
     };
 };
 
@@ -511,18 +460,18 @@ pub fn convertUnderlyingSink(realm: Realm, allocator: std.mem.Allocator, object:
     const dict = try allocator.create(UnderlyingSink);
     dict.* = .{};
     errdefer {
-        dict.release();
+        dict.values.release();
         allocator.destroy(dict);
     }
     // Step 1: a missing underlyingSink is null, and null converts to the
     // default dictionary.
     const obj = object orelse return dict;
-    dict.this = try js.clone(obj);
+    dict.values.set(.this, try js.clone(obj));
     if (!js.isObject(obj)) return dict;
 
-    dict.abort = try js.getCallbackMember(realm, obj, "abort");
-    dict.close = try js.getCallbackMember(realm, obj, "close");
-    dict.start = try js.getCallbackMember(realm, obj, "start");
+    dict.values.set(.abort, try js.getCallbackMember(realm, obj, "abort"));
+    dict.values.set(.close, try js.getCallbackMember(realm, obj, "close"));
+    dict.values.set(.start, try js.getCallbackMember(realm, obj, "start"));
     // Step 3: if underlyingSinkDict["type"] exists, throw a RangeError.
     if (try js.getMember(realm, obj, "type")) |type_value| {
         js.dispose(type_value);
@@ -530,7 +479,7 @@ pub fn convertUnderlyingSink(realm: Realm, allocator: std.mem.Allocator, object:
         defer js.dispose(err);
         return realm.throwValue(err);
     }
-    dict.write = try js.getCallbackMember(realm, obj, "write");
+    dict.values.set(.write, try js.getCallbackMember(realm, obj, "write"));
     return dict;
 }
 
@@ -1226,7 +1175,7 @@ pub fn setUpController(realm: Realm, stream_instance: *runtime.Instance, control
     // existed would need an insert, which can fail.
     const setup_hold = try js.Hold.take(controller_instance);
     defer setup_hold.give();
-    try controller.size_algorithm.trace(controller_instance);
+    try controller.size_algorithm.keepTraced(controller_instance);
     // Step 5: Perform ! ResetQueue(controller).
     resetQueue(controller);
     // Step 6: Set controller.[[abortController]] to a new AbortController,
@@ -1353,7 +1302,7 @@ pub fn clearAlgorithms(controller: *Controller) void {
     if (controller.sink) |sink| sink.vtable.deinit(sink.ctx, controller.allocator);
     controller.sink = null;
     // Step 4: drop the size algorithm.
-    controller.size_algorithm.clear(controller.instance);
+    controller.size_algorithm.clear();
 }
 
 /// WritableStreamDefaultControllerClose(controller)
@@ -1391,8 +1340,7 @@ fn getChunkSize(realm: Realm, controller_instance: *runtime.Instance, chunk: Val
     const controller = controllerSlots(controller_instance);
     // Step 1: undefined once cleared (the stream is no longer writable), and
     // none given: 1.
-    const size_fn = controller.size_algorithm.function(realm, controller_instance) orelse return 1;
-    defer js.dispose(size_fn);
+    const size_fn = controller.size_algorithm.function() orelse return 1;
     // Step 2: Let returnValue be the result of performing the size algorithm,
     // passing in chunk, and interpreting the result as a completion record.
     // Generated `QueuingStrategySize.invoke` converts the return to
@@ -1517,8 +1465,8 @@ fn controllerWrite(realm: Realm, controller_instance: *runtime.Instance, chunk: 
         return;
     }
     // EnqueueValueWithSize step 4: the chunk, traced from the controller
-    // from here on (js.ListValue).
-    const value = js.ListValue.keep(controller_instance, chunk) catch return;
+    // from here on (js.TracedValue).
+    const value = js.TracedValue.keep(controller_instance, chunk) catch return;
     controller.queue.append(controller.allocator, .{ .chunk = .{ .value = value, .size = chunk_size } }) catch {
         value.release();
         return;
