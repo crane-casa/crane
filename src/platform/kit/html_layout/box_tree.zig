@@ -421,6 +421,15 @@ pub const Tree = struct {
         return self.by_node.get(node.id);
     }
 
+    /// How many boxes of nodes `index` is in (`max_depth`). An anonymous one is
+    /// not among them: it comes and goes with the box's siblings.
+    pub fn nesting(self: *const Tree, index: Index) u32 {
+        var boxes: u32 = 0;
+        var at = self.get(index).parent;
+        while (at != none) : (at = self.get(at).parent) boxes += @intFromBool(self.get(at).node.id != 0);
+        return boxes;
+    }
+
     /// The node whose box holds `index`'s level: `index`'s own, or past an
     /// anonymous box (a customizable select's picker) its nearest
     /// ancestor's; 0 for none.
@@ -808,6 +817,27 @@ pub const StyleStore = struct {
     }
 };
 
+/// How many boxes of nodes a box can be in: a node with more of them above it
+/// has no box, nor has anything under it - it measures 0 by 0, as one with
+/// display: none does. The functions here and beside this one call themselves
+/// for a box's children - they make, lay out, measure, compare and free it - so
+/// a page as deep as its script made it ended the process: at 8,192 elements in
+/// the release build, on a main thread's 8 MB (GitHub #830).
+///
+/// THE NUMBER cuts no page: the HTML parser nests 512 elements, and script
+/// that makes a page nests what a person wrote - the deepest box of the New
+/// York Times' front page is in 38 others, YouTube's in 29, GitHub's and
+/// Wikipedia's in 35 (2026-12-22). WebKit makes no renderer past 512 levels
+/// (Settings::defaultMaximumRenderTreeDepth; style/StyleTreeResolver.cpp,
+/// isTooDeepToRender). Gecko lays no frame out past 1,026, "Blink's magic depth
+/// limit from its HTML parser times two", which "just about fits" 8 MB
+/// (MAX_REFLOW_DEPTH, layout/generic/nsIFrame.h; nsContainerFrame::
+/// IsFrameTreeTooDeep gives the frame no size). Blink has no bound of its own
+/// after the parser's, and a deeper page ends its process. Here 4,096 boxes of
+/// every kind in one another fit 8 MB in the release build, and 1,024 in a
+/// Debug one.
+pub const max_depth = 1024;
+
 /// Generates boxes for `tree` from `reader`: a whole document (`build`), or
 /// the boxes of one level again (`regenerate`, incremental.zig).
 pub const Builder = struct {
@@ -822,6 +852,16 @@ pub const Builder = struct {
     // tombstones: short-lived - one regeneration's, in a scratch arena
     // reset after the pass.
     reusable: ?*std.AutoHashMapUnmanaged(u64, Index) = null,
+    /// How many boxes of nodes the boxes made now are in (`max_depth`), and
+    /// how many those of the level that is generated again are.
+    depth: u32 = 0,
+    level_depth: u32 = 0,
+
+    /// Generate boxes under `parent`, a box of the tree, from here on.
+    pub fn begin(self: *Builder, parent: Index) void {
+        self.depth = self.tree.nesting(parent) + 1;
+        self.level_depth = self.depth;
+    }
 
     /// `node`'s computed style, shared with every box whose values are the
     /// same, one reference the caller owns; null when it has none.
@@ -949,6 +989,8 @@ pub const Builder = struct {
             }
             return index;
         }
+        self.depth += 1;
+        defer self.depth -= 1;
         if (base_select) {
             try self.selectChildren(index, node, style);
         } else {
@@ -988,42 +1030,103 @@ pub const Builder = struct {
         }
     }
 
-    /// The boxes of `node`'s flat-tree children, under `parent`.
+    /// Flat-tree siblings whose boxes are being made, and the style their text
+    /// takes: `node`'s children, or a display: contents element's, whose style
+    /// the run holds a reference of.
+    const Run = struct {
+        children: []const LayoutNode,
+        next: usize = 0,
+        style: *const LayoutStyle,
+        contents: bool = false,
+
+        fn end(self: Run, builder: *Builder) void {
+            if (self.contents) builder.tree.styles.release(builder.allocator, self.style);
+        }
+    };
+
+    /// The boxes of `node`'s flat-tree children, under `parent`. The children
+    /// of a display: contents element are `parent`'s boxes too, in its place:
+    /// such elements in one another are a list here, not a call each - none
+    /// makes a box, so `max_depth` counts none of them (GitHub #830).
     pub fn childrenOf(self: *Builder, parent: Index, node: LayoutNode, parent_style: *const LayoutStyle) Allocator.Error!void {
-        for (try self.reader.children(node)) |child| try self.childOf(parent, child, parent_style);
+        // The runs this one interrupted, in the pass's scratch.
+        var outer: std.ArrayList(Run) = .empty;
+        var run: Run = .{ .children = try self.reader.children(node), .style = parent_style };
+        errdefer {
+            run.end(self);
+            for (outer.items) |interrupted| interrupted.end(self);
+        }
+        while (true) {
+            if (run.next == run.children.len) {
+                run.end(self);
+                run = outer.pop() orelse return;
+                continue;
+            }
+            const child = run.children[run.next];
+            run.next += 1;
+            const style = (try self.boxOf(parent, child, run.style)) orelse continue;
+            outer.append(self.reader.scratch, run) catch |err| {
+                self.tree.styles.release(self.allocator, style);
+                return err;
+            };
+            run = .{ .children = &.{}, .style = style, .contents = true };
+            run.children = try self.reader.children(child);
+        }
     }
 
     /// The boxes of flat-tree child `child`, appended under `parent`.
     pub fn childOf(self: *Builder, parent: Index, child: LayoutNode, parent_style: *const LayoutStyle) Allocator.Error!void {
+        const style = (try self.boxOf(parent, child, parent_style)) orelse return;
+        defer self.tree.styles.release(self.allocator, style);
+        try self.childrenOf(parent, child, style);
+    }
+
+    /// The box of flat-tree child `child`, with what is in it, appended under
+    /// `parent`. For an element with display: contents, whose children's boxes
+    /// are the caller's to make in its place, its style: a reference the caller
+    /// owns.
+    fn boxOf(self: *Builder, parent: Index, child: LayoutNode, parent_style: *const LayoutStyle) Allocator.Error!?*const LayoutStyle {
         self.tree.visits += 1;
         switch (self.reader.kind(child)) {
             .text => {
-                if (self.reader.text(child).len == 0) return self.noBox(child);
+                if (self.reader.text(child).len == 0) {
+                    self.noBox(child);
+                    return null;
+                }
                 self.tree.styles.retain(parent_style);
                 const index = try self.append(parent, .{ .node = child, .node_kind = .text, .kind = .text, .style = parent_style });
                 try self.tree.by_node.put(self.allocator, child.id, index);
             },
             .element, .before, .after, .marker => |kind| {
+                if (self.depth >= max_depth) {
+                    self.noBox(child);
+                    return null;
+                }
                 // An element box of the level being generated again, whose
                 // own subtree is current: linked as it is (incremental.zig).
-                if (kind == .element) if (self.reusable) |reusable| if (reusable.fetchRemove(child.id)) |kept| {
-                    self.tree.link(parent, kept.value);
-                    return;
+                if (kind == .element) if (self.reusable) |reusable| if (self.takeReusable(reusable, child)) |kept| {
+                    self.tree.link(parent, kept);
+                    return null;
                 };
-                const style = (try self.styleOf(child)) orelse return self.noBox(child);
+                const style = (try self.styleOf(child)) orelse {
+                    self.noBox(child);
+                    return null;
+                };
                 switch (style.display.box) {
                     .none => {
                         self.tree.styles.release(self.allocator, style);
-                        return self.noBox(child);
+                        self.noBox(child);
+                        return null;
                     },
                     .contents => {
-                        defer self.tree.styles.release(self.allocator, style);
                         self.noBox(child);
+                        errdefer self.tree.styles.release(self.allocator, style);
                         if (kind == .element) {
                             try self.tree.contents.put(self.allocator, child.id, self.tree.levelNode(parent));
-                            try self.childrenOf(parent, child, style);
+                            return style;
                         }
-                        return;
+                        self.tree.styles.release(self.allocator, style);
+                        return null;
                     },
                     else => {},
                 }
@@ -1031,11 +1134,52 @@ pub const Builder = struct {
                 // box and moves nothing in it.
                 if (kind == .marker and style.list_style_position == .outside) {
                     self.tree.styles.release(self.allocator, style);
-                    return self.noBox(child);
+                    self.noBox(child);
+                    return null;
                 }
                 _ = try self.element(parent, child, kind, style);
             },
             .document, .none => {},
+        }
+        return null;
+    }
+
+    /// `child`'s box in the level that is generated again, taken out of
+    /// `reusable` to be linked as it is; null when it has none there, or none
+    /// that would be the same made here.
+    fn takeReusable(self: *Builder, reusable: *std.AutoHashMapUnmanaged(u64, Index), child: LayoutNode) ?Index {
+        if (self.depth == self.level_depth) return if (reusable.fetchRemove(child.id)) |kept| kept.value else null;
+        // Deeper in the tree than it was: an element around it that had
+        // display: contents makes a box now.
+        const kept = reusable.get(child.id) orelse return null;
+        if (!self.standsHere(kept)) return null;
+        _ = reusable.remove(child.id);
+        return kept;
+    }
+
+    /// Whether the boxes of `kept`, made at the level's own depth, are what
+    /// they would be made here: no element of them is, or was, in the last place
+    /// a box can be in, whose children have none (`max_depth`).
+    fn standsHere(self: *const Builder, kept: Index) bool {
+        const tree = self.tree;
+        // How many boxes of nodes `at` is in.
+        var inside: usize = @max(self.depth, self.level_depth);
+        if (inside + tree.boxes.items.len < max_depth) return true;
+        var at = kept;
+        while (true) {
+            const box = tree.get(at);
+            if (box.node_kind == .element and inside + 1 >= max_depth) return false;
+            if (box.first_child != none) {
+                inside += @intFromBool(box.node.id != 0);
+                at = box.first_child;
+                continue;
+            }
+            while (at != kept and tree.get(at).next_sibling == none) {
+                at = tree.get(at).parent;
+                inside -= @intFromBool(tree.get(at).node.id != 0);
+            }
+            if (at == kept) return true;
+            at = tree.get(at).next_sibling;
         }
     }
 

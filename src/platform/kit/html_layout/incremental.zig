@@ -407,6 +407,7 @@ const Pass = struct {
         self.paint_order_stale = true;
         const last = tree.get(p).last_child;
         var builder = self.builder;
+        builder.begin(p);
         builder.reusable = null;
         try builder.childOf(p, child, tree.get(p).style);
         const made = tree.get(p).last_child;
@@ -1072,6 +1073,7 @@ const Pass = struct {
         for (old.items) |child| if (!parents.contains(child)) tree.freeSubtree(allocator, child);
         // The new level.
         var builder = self.builder;
+        builder.begin(index);
         builder.reusable = if (can_reuse) &reusable else null;
         if (box.node_kind == .element) {
             if (style.content_visibility_hidden) {
