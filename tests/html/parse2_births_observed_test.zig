@@ -12,7 +12,8 @@
 //! - The parser's own current node may be one script took out of the document and watches, or a
 //!   shadow host: its nodes go in one at a time there.
 //! - No fact of a page that stays true for good takes the lists away ([ruling ins653-46]): the same
-//!   calls link as many nodes on a page somebody works in, a DOM agent open, as on a new one.
+//!   calls link as many nodes on a page somebody works in as on a new one. A DOM agent open takes them
+//!   from the sinks as little; what the parser puts straight into the document it is told node by node.
 //! - A sink's markup is the call's own argument, read where the binding has it: a collection in the
 //!   middle of the parse, when nothing but the call holds the string, takes none of it
 //!   ([ruling parse2-53]).
@@ -258,9 +259,10 @@ fn customElements(page: Page) !void {
     // A name a definition extends makes a plain element without `is`, as a list.
     try testing.expectEqual(@as(u64, 4), try linksOf(page, "box.innerHTML = '<ul><li>one</li><li>two</li></ul>';"));
     try expectText(page, "|true|true", "[log.splice(0), box.querySelector('li').constructor === HTMLLIElement, box.querySelector('li').matches(':defined')].join('|')");
-    // A custom element, by its name or by `is`, is created, upgraded and connected by the steps.
-    try testing.expectEqual(@as(u64, 0), try linksOf(page, "box.innerHTML = '<ul><li is=\"x-li\">one</li></ul><p>a</p><x-a></x-a>';"));
-    try expectText(page, "built-in,made,in div after p", "String(log.splice(0))");
+    // A custom element, by its name or by `is`, is created, upgraded and connected by the steps; what
+    // stands between them may still go in as lists.
+    try run(page, "box.innerHTML = '<ul><li is=\"x-li\">one</li></ul><p>a</p><x-a></x-a>';");
+    try expectText(page, "built-in,made,in div after p|true|true", "[log.splice(0), box.querySelector('li').constructor === customElements.get('x-li'), box.lastChild.constructor === customElements.get('x-a')].join('|')");
     // One in a tree the list goes into hears nothing of its new child, as DOM has it.
     try testing.expectEqual(@as(u64, 3), try linksOf(page, "box.lastChild.innerHTML = '<ul><li></li></ul><b></b>';"));
     try expectText(page, "", "String(log.splice(0))");
@@ -288,10 +290,11 @@ fn mutationRecords(page: Page) !void {
     try run(page,
         \\globalThis.box = document.createElement('div'); document.body.append(box);
         \\box.innerHTML = '<p>old</p><i></i>';
-        \\globalThis.observer = new MutationObserver(() => {});
+        \\globalThis.heard = [];
+        \\globalThis.observer = new MutationObserver((records) => heard.push(...records));
         \\observer.observe(document, { childList: true, subtree: true, characterData: true });
         \\globalThis.name = (n) => !n ? '-' : n.nodeName + (n.nodeType === 3 ? ':' + n.data : '');
-        \\globalThis.records = () => observer.takeRecords().map((r) => [name(r.target), '+' + [...r.addedNodes].map(name), '-' + [...r.removedNodes].map(name), name(r.previousSibling), name(r.nextSibling)].join(' ')).join('; ');
+        \\globalThis.records = () => [...heard.splice(0), ...observer.takeRecords()].map((r) => [name(r.target), '+' + [...r.addedNodes].map(name), '-' + [...r.removedNodes].map(name), name(r.previousSibling), name(r.nextSibling)].join(' ')).join('; ');
     );
     // One record a call, with the fragment's own children and nothing of what is below them.
     try testing.expect(0 < try linksOf(page, "box.innerHTML = '<ul><li>a</li><li>b</li></ul>';"));
@@ -499,8 +502,8 @@ test "a collection in the middle of a sink's parse takes nothing of the markup o
 
 fn listsOnUsedPage(page: Page) !void {
     try run(page,
-        \\// Each sink, onto a node in the document and onto one outside it, and the parser's own.
-        \\globalThis.calls = () => {
+        \\// Each sink, onto a node in the document and onto one outside it.
+        \\globalThis.sinks = () => {
         \\  const inside = document.body.appendChild(document.createElement('div')), outside = document.createElement('div');
         \\  for (const e of [inside, outside]) {
         \\    e.innerHTML = '<ul><li class="a" id="i">one</li><li>two <b>three</b></li></ul>';
@@ -508,9 +511,12 @@ fn listsOnUsedPage(page: Page) !void {
         \\    e.lastChild.outerHTML = '<p>five</p><p nonce="n" style="color: red">six</p>';
         \\    e.querySelector('ul').innerHTML = '<li>seven</li>';
         \\  }
+        \\  inside.remove();
+        \\};
+        \\// The parser's own, into a document.
+        \\globalThis.written = () => {
         \\  const d = document.implementation.createHTMLDocument('');
         \\  d.open(); d.write('<ul><li>eight</li></ul><p>nine</p>'); d.close();
-        \\  inside.remove();
         \\};
         \\globalThis.use = () => {
         \\  const add = (name) => document.body.appendChild(document.createElement(name));
@@ -529,17 +535,22 @@ fn listsOnUsedPage(page: Page) !void {
         \\  const form = add('form'); form.innerHTML = '<input name="n">'; form.n;
         \\};
     );
-    const clean = try linksOf(page, "calls()");
-    try testing.expect(clean > 20);
+    const sinks = try linksOf(page, "sinks()");
+    const written = try linksOf(page, "written()");
+    try testing.expect(sinks > 20 and written >= 2);
     try run(page, "use()");
     const container = dom.policy_containers.of(page.document) orelse return error.NoPolicyContainer;
     container.csp_list.contains_header_policy = true;
-    try testing.expectEqual(clean, try linksOf(page, "calls()"));
+    try testing.expectEqual(sinks, try linksOf(page, "sinks()"));
+    try testing.expectEqual(written, try linksOf(page, "written()"));
+    // A client with a DOM agent hears of a sink's list once, where it goes in; of the parser's own
+    // nodes one by one, as they come into the document.
     const agent = try Agent.begin(page, false);
     defer agent.end();
-    try testing.expectEqual(clean, try linksOf(page, "calls()"));
+    try testing.expectEqual(sinks, try linksOf(page, "sinks()"));
+    try testing.expectEqual(@as(u64, 0), try linksOf(page, "written()"));
 }
 
-test "a page somebody works in, with a DOM agent open, links as many nodes as lists as a new one" {
+test "a page somebody works in, with a DOM agent open, links as many of a sink's nodes as lists as a new one" {
     try native_read_page.onPage(listsOnUsedPage);
 }
