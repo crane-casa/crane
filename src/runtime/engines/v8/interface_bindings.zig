@@ -25,10 +25,13 @@
 //! ```
 
 const std = @import("std");
+const builtin = @import("builtin");
 const build_options = @import("build_options");
 const log = std.log.scoped(.v8_bindings);
 const v8 = @import("ffi.zig");
 const engine = @import("engine");
+const invariant = @import("invariant");
+const runtime = @import("runtime");
 const interface_mod = @import("interface.zig");
 const V8Interface = interface_mod.V8Interface;
 pub const V8Namespace = @import("namespace.zig").V8Namespace;
@@ -1672,7 +1675,7 @@ pub fn tracedHoldBytes(blocks: []const StateBlock, state: *const anyopaque) usiz
 
 /// What the wrapper cache needs to know of an interface when it takes a
 /// wrapper of it (wrapper_cache.zig `WrapperCache.setConstructed`), read once
-/// per wrap by the interface's name.
+/// per wrap by the interface's key (`wrapperFactsFor`).
 pub const WrapperFacts = struct {
     /// The wrapper is not an unmodified API object from the moment it is
     /// made (`wrapperIsBornChanged`).
@@ -1715,6 +1718,54 @@ const wrapper_facts = blk: {
 /// an ordinary wrapper, no block - for a name no interface has.
 pub fn wrapperFactsOf(interface_name: []const u8) WrapperFacts {
     return wrapper_facts.get(interface_name) orelse .{};
+}
+
+/// `wrapper_facts` by `VTable.interface_key`: an open-addressed table of the
+/// places in it, 0 for none, so a wrap reads its interface's facts with one
+/// probe (a look-up by name compared the names of its length one by one:
+/// 397 instructions for a MutationObserver).
+const facts_table = blk: {
+    @setEvalBranchQuota(100_000_000);
+    const names = wrapper_facts.keys();
+    var table: [std.math.ceilPowerOfTwoAssert(usize, names.len * 2)]struct { key: u32 = 0, place: u16 = 0 } = @splat(.{});
+    for (names, 0..) |name, place| {
+        const key = runtime.interfaceKey(name);
+        var at = key & (table.len - 1);
+        while (table[at].key != 0) : (at = (at + 1) & (table.len - 1)) {
+            if (table[at].key == key) @compileError("two interfaces have one key: " ++ name ++ " (runtime.interfaceKey)");
+        }
+        table[at] = .{ .key = key, .place = place };
+    }
+    // An interface with no facts of its own must find none.
+    for (@typeInfo(interfaces).@"struct".decl_names) |decl_name| {
+        const InterfaceType = @field(interfaces, decl_name);
+        // hasdecl: every generated interface (src/webidl/interfaces/) declares `pub const Meta`; the root's other declarations have none
+        if (@typeInfo(InterfaceType) != .@"struct" or !@hasDecl(InterfaceType, "Meta")) continue;
+        // hasdecl: every generated interface's Meta declares `pub const name`
+        if (!@hasDecl(InterfaceType.Meta, "name")) continue;
+        const name: []const u8 = InterfaceType.Meta.name;
+        const key = runtime.interfaceKey(name);
+        var at = key & (table.len - 1);
+        while (table[at].key != 0) : (at = (at + 1) & (table.len - 1)) {
+            if (table[at].key == key and !std.mem.eql(u8, names[table[at].place], name)) @compileError("two interfaces have one key: " ++ name ++ " (runtime.interfaceKey)");
+        }
+    }
+    break :blk table;
+};
+
+/// The WrapperFacts of the interface whose vtable is `vtable`: `wrapperFactsOf`
+/// its name, found by its key.
+pub fn wrapperFactsFor(vtable: *const runtime.VTable) WrapperFacts {
+    const key = vtable.interface_key;
+    if (key == 0) return wrapperFactsOf(vtable.name);
+    var at = key & (facts_table.len - 1);
+    while (facts_table[at].key != 0) : (at = (at + 1) & (facts_table.len - 1)) {
+        if (facts_table[at].key != key) continue;
+        const place = facts_table[at].place;
+        if (builtin.mode == .debug) invariant.assert(std.mem.eql(u8, wrapper_facts.keys()[place], vtable.name), @src());
+        return wrapper_facts.values()[place];
+    }
+    return .{};
 }
 
 /// Whether a wrapper of the interface named `interface_name` is, from the
@@ -1841,52 +1892,6 @@ fn legacyWindowAliasMatches(comptime Interface: type, name: []const u8) bool {
             if (std.mem.eql(u8, name, attr.value.identifier)) return true;
         }
     }
-    return false;
-}
-
-/// Register accessor properties directly on a prototype object by interface name.
-///
-/// This is needed because V8's ObjectTemplate::SetAccessorProperty() does not transfer
-/// accessors to objects created via InstanceTemplate->NewInstance() when the prototype
-/// is manually set via SetPrototype(). The accessors are registered on the template
-/// but never appear on the materialized prototype.
-///
-/// This function looks up the interface by name and calls registerPropertiesAsOwnOnObject
-/// to install accessors directly on the prototype object.
-///
-/// @param isolate The V8 isolate
-/// @param context The V8 context
-/// @param interface_name The name of the interface (e.g., "MessageEvent")
-/// @param prototype_object The prototype object to install accessors on
-/// @return true if the interface was found and accessors were registered
-pub fn registerPropertiesOnPrototypeByName(
-    isolate: *v8.Isolate,
-    context: *v8.Context,
-    interface_name: []const u8,
-    prototype_object: *v8.Object,
-) bool {
-    @setEvalBranchQuota(200000);
-
-    const decls = zig017DeclsOf(@typeInfo(interfaces).@"struct".decl_names);
-
-    inline for (decls) |decl| {
-        const T = @field(interfaces, decl.name);
-        if (@typeInfo(@TypeOf(T)) == .type) {
-            if (@hasDecl(T, "Meta")) {
-                const meta = T.Meta;
-                const is_mixin = if (@hasDecl(meta, "is_mixin")) meta.is_mixin else false;
-                if (!is_mixin) {
-                    if (std.mem.eql(u8, meta.name, interface_name)) {
-                        // Found the interface - register its properties on the prototype
-                        const Binding = V8Interface(T);
-                        Binding.registerPropertiesAsOwnOnObject(isolate, context, prototype_object);
-                        return true;
-                    }
-                }
-            }
-        }
-    }
-
     return false;
 }
 

@@ -383,8 +383,8 @@ pub fn bindGlobalScope(comptime Interface: type, isolate: *ffi.Isolate, context:
     linkGlobalPrototype(Interface, isolate, context, global_obj);
 
     const Binding = V8Interface(Interface);
-    Binding.registerPropertiesAsOwnOnObject(isolate, context, global_obj);
-    Binding.registerMethodsAsOwnOnObject(isolate, context, global_obj);
+    Binding.registerPropertiesAsOwnOnObject(context, global_obj);
+    Binding.registerMethodsAsOwnOnObject(context, global_obj);
     Binding.hideSecureContextMembers(isolate, context, global_obj);
     return instance;
 }

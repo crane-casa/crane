@@ -49,6 +49,44 @@ pub const Registered = struct {
     index: u16,
 };
 
+/// The isolate's registered interfaces by name, hashed by the interface's key
+/// (runtime.interfaceKey), which a vtable carries: a wrap finds its
+/// interface's with no string hashed (`registeredFor`; lane node650).
+pub const RegisteredByName = std.HashMapUnmanaged([]const u8, Registered, NameHash, std.hash_map.default_max_load_percentage);
+
+const NameHash = struct {
+    pub fn hash(_: NameHash, name: []const u8) u64 {
+        return spread(runtime.interfaceKey(name));
+    }
+
+    pub fn eql(_: NameHash, a: []const u8, b: []const u8) bool {
+        return std.mem.eql(u8, a, b);
+    }
+
+    /// The map takes a slot from a hash's low bits and a mark from its high
+    /// ones: a key's 32 bits are spread over both.
+    fn spread(key: u32) u64 {
+        return @as(u64, key) *% 0x9E3779B97F4A7C15;
+    }
+};
+
+/// The registration in `storage` of the interface whose vtable is `vtable`.
+pub fn registeredFor(storage: *const IsolateTemplates, vtable: *const runtime.VTable) ?Registered {
+    if (vtable.interface_key == 0) return storage.registered.get(vtable.name);
+    const ByVTable = struct {
+        pub fn hash(_: @This(), wanted: *const runtime.VTable) u64 {
+            return NameHash.spread(wanted.interface_key);
+        }
+
+        // The registered name is the interface's own literal, as the
+        // vtable's is: the same bytes unless two copies of it were made.
+        pub fn eql(_: @This(), wanted: *const runtime.VTable, name: []const u8) bool {
+            return wanted.name.len == name.len and (wanted.name.ptr == name.ptr or std.mem.eql(u8, wanted.name, name));
+        }
+    };
+    return storage.registered.getAdapted(vtable, ByVTable{});
+}
+
 /// THE CALL ROOTS (lane seq1, GitHub #505, [ruling seq1-4]): the Globals of
 /// the platform objects the binding calls on the agent's stack reached
 /// through a property read or an iteration - a dictionary member, a sequence
@@ -311,7 +349,7 @@ pub const IsolateTemplates = struct {
     /// with the interface's registration index (`Registered`).
     /// The names are BORROWED (the generated interfaces' comptime names); the
     /// templates are disposed with the storage.
-    registered: std.StringHashMapUnmanaged(Registered) = .empty,
+    registered: RegisteredByName = .empty,
     /// The agent's deferred teardown queue (engine.AgentOptions.
     /// deferred_teardown), BORROWED from createAgent to the agent's end, for
     /// the "DOM algorithm active" depth every binding entry and callback
