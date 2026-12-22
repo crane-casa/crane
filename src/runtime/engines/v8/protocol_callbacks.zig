@@ -138,7 +138,7 @@ const CallbackRealm = struct {
     fn realmRunnable(realm: Context) bool {
         const scope = realm.browser_scope orelse return findRunnable(realm);
         const epoch = scope.activityEpoch();
-        if (false and realm.activity.epoch == epoch and realm.activity.callbacks_run) { // Not wired yet.
+        if (realm.activity.epoch == epoch and realm.activity.callbacks_run) {
             if (comptime builtin.mode == .debug) {
                 invariant.assert(findRunnable(realm), @src());
                 if (protocol_agents.fastRecordOf(@ptrCast(@alignCast(realm.agent orelse return true)))) |record| record.read_path_counts.callback_runnable_kept += 1;

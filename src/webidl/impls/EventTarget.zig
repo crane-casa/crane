@@ -2588,7 +2588,7 @@ fn listenerRealm(listener: Listener, place: ?ListenerPlace) ?runtime.Context {
     const found = engine.functionRealm(value);
     if (listener.bits.script == .unknown) if (place) |at| {
         const of_context = found != null and found == listener.context and engine.isScriptFunction(value);
-        if (false) at.list.setScriptCallback(at.cursor, listener.bits.id, if (of_context) .of_context else .other); // Not wired yet.
+        at.list.setScriptCallback(at.cursor, listener.bits.id, if (of_context) .of_context else .other);
     };
     return found;
 }

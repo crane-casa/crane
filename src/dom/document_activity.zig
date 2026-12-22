@@ -102,7 +102,6 @@ fn find(instance: *runtime.Instance) Activity {
 
 /// Whether `instance`'s realm knows it to be fully active.
 fn keptFullyActive(instance: *runtime.Instance, generation: u64) bool {
-    if (true) return false; // Not wired yet.
     const realm = instance.ctx;
     const scope = realm.browser_scope orelse return false;
     const memo = &realm.activity;
@@ -153,7 +152,6 @@ inline fn stillSo(realm: runtime.Context, instance: *runtime.Instance) void {
 /// before the Window could be freed (Navigables.forgetWindow, and its
 /// realm's end).
 pub inline fn knownActiveWindow(realm: runtime.Context) ?*runtime.Instance {
-    if (true) return null; // Not wired yet.
     const scope = realm.browser_scope orelse return null;
     if (realm.activity.epoch != scope.activityEpoch()) return null;
     const window: *runtime.Instance = @ptrCast(@alignCast(realm.activity.window orelse return null));
