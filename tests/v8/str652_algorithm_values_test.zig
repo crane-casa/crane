@@ -37,7 +37,7 @@ test "calling a stream's functions reads none of them back off a private propert
         .{ .name = "a readable's size()", .script = "new ReadableStream({ start(c) { for (let i = 0; i < 100; i++) c.enqueue(i); } }, { size() { calls++; return 1; } }); 'ok'" },
         .{ .name = "write()", .script = "{ const w = new WritableStream({ write() { calls++; } }).getWriter(); for (let i = 0; i < 100; i++) w.write(i); } 'ok'" },
         .{ .name = "a writable's size()", .script = "{ const w = new WritableStream({}, { size() { calls++; return 1; } }).getWriter(); for (let i = 0; i < 100; i++) w.write(i); } 'ok'" },
-        .{ .name = "transform()", .script = "{ const w = new TransformStream({ transform() { calls++; } }).writable.getWriter(); for (let i = 0; i < 100; i++) w.write(i); } 'ok'" },
+        .{ .name = "transform()", .script = "{ const w = new TransformStream({ transform() { calls++; } }, undefined, { highWaterMark: 100 }).writable.getWriter(); for (let i = 0; i < 100; i++) w.write(i); } 'ok'" },
     };
     var page: rounds_lib.Page = undefined;
     try page.start("https://str652.test");
@@ -51,12 +51,9 @@ test "calling a stream's functions reads none of them back off a private propert
         const reads = slotReads() - before;
         const calls = try rounds_lib.evalOwned(page.realm, "String(calls)");
         defer testing.allocator.free(calls);
-        // A transform stream's writable waits for its readable to be read.
-        if (std.mem.eql(u8, case.name, "transform()")) {
-            if (std.mem.eql(u8, calls, "0")) wrong = true;
-        } else if (!std.mem.eql(u8, calls, "100")) wrong = true;
-        if (reads != 0) wrong = true;
-        if (wrong) std.debug.print("{s}: called {s} times, {d} properties read\n", .{ case.name, calls, reads });
+        if (std.mem.eql(u8, calls, "100") and reads == 0) continue;
+        wrong = true;
+        std.debug.print("{s}: called {s} times, {d} properties read\n", .{ case.name, calls, reads });
     }
     if (wrong) return error.PropertiesRead;
 }

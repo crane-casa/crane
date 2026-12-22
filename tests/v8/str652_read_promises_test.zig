@@ -111,7 +111,7 @@ test "the turns of a reader's closed" {
             \\told('late', r.closed); Promise.resolve().then(() => told('later', r.closed));
             \\turn('b', 5);
             ,
-            .expected = "?",
+            .expected = "a5,early,r end,late,b5,a4,later,b4,a3,b3,a2,b2,a1,b1",
         },
         .{
             .name = "first read after the close",
@@ -123,7 +123,7 @@ test "the turns of a reader's closed" {
             \\told('late', r.closed); told('again', r.closed);
             \\turn('b', 5);
             ,
-            .expected = "?",
+            .expected = "a5,r end,late,again,b5,a4,b4,a3,b3,a2,b2,a1,b1",
         },
         .{
             .name = "an error",
@@ -135,7 +135,7 @@ test "the turns of a reader's closed" {
             \\told('late', r.closed);
             \\turn('b', 5);
             ,
-            .expected = "?",
+            .expected = "a5,early! x,r! x,late! x,b5,a4,b4,a3,b3,a2,b2,a1,b1",
         },
         .{
             .name = "a release, read before it and after it",
@@ -147,7 +147,7 @@ test "the turns of a reader's closed" {
             \\told('late', r.closed); told('q', q.closed);
             \\turn('b', 5);
             ,
-            .expected = "?",
+            .expected = "a5,early! TypeError,r! TypeError,late! TypeError,q! TypeError,b5,a4,b4,a3,b3,a2,b2,a1,b1",
         },
         .{
             .name = "a cancel",
@@ -157,7 +157,7 @@ test "the turns of a reader's closed" {
             \\told('early', r.closed); told('cancelled', r.cancel()); told('late', r.closed);
             \\turn('b', 5);
             ,
-            .expected = "?",
+            .expected = "cancel,a5,early,late,b5,a4,cancelled,b4,a3,b3,a2,b2,a1,b1",
         },
     });
 }
@@ -173,7 +173,7 @@ test "the turns of a writer's ready and closed" {
             \\told('close', w.close()); told('ready3', w.ready); told('closed', w.closed);
             \\turn('b', 8);
             ,
-            .expected = "?",
+            .expected = "a8,write 1,ready0,ready1,ready2,ready3,b8,a7,b7,a6,b6,a5,write 2,b5,a4,w1,b4,a3,b3,a2,b2,a1,w2,b1,close,closed",
         },
         .{
             .name = "ready first read in a turn after it changed",
@@ -185,7 +185,7 @@ test "the turns of a writer's ready and closed" {
             \\look(8);
             \\turn('b', 9);
             ,
-            .expected = "?",
+            .expected = "a9,write 1,b9,a8,b8,a7,b7,a6,write 2,b6,a5,w1,b5,a4,b4,a3,b3,a2,w2,ready8,ready7,ready6,ready5,ready4,ready3,ready2,b2,a1,ready1,b1",
         },
         .{
             .name = "an abort",
@@ -196,7 +196,7 @@ test "the turns of a writer's ready and closed" {
             \\told('aborted', w.abort('x')); told('ready2', w.ready); told('closed2', w.closed);
             \\turn('b', 6);
             ,
-            .expected = "?",
+            .expected = "a6,abort,ready,ready1! x,ready2! x,b6,a5,w1! x,b5,a4,aborted,closed! x,closed2! x,b4,a3,b3,a2,b2,a1,b1",
         },
         .{
             .name = "a write that fails, nothing read until it has",
@@ -208,7 +208,7 @@ test "the turns of a writer's ready and closed" {
             \\look(4);
             \\turn('b', 8);
             ,
-            .expected = "?",
+            .expected = "a8,b8,a7,b7,a6,w1! x,ready4! x,closed4! x,closed3! x,ready3! x,b6,a5,closed2! x,ready2! x,b5,a4,closed1! x,ready1! x,b4,a3,b3,a2,b2,a1,b1",
         },
         .{
             .name = "a release with a write pending",
@@ -220,7 +220,7 @@ test "the turns of a writer's ready and closed" {
             \\told('closed2', w.closed); told('ready2', w.ready);
             \\turn('b', 5);
             ,
-            .expected = "?",
+            .expected = "a5,ready! TypeError,closed! TypeError,closed2! TypeError,ready2! TypeError,b5,a4,b4,a3,w1,b3,a2,b2,a1,b1",
         },
     });
 }
@@ -236,7 +236,7 @@ test "the turns of the steps that wait on a pipe's and a tee's own reader and wr
             \\told('piped', new ReadableStream({ pull(c) { if (++n < 4) c.enqueue(n); else c.close(); } }).pipeTo(dest));
             \\turn('b', 16);
             ,
-            .expected = "?",
+            .expected = "a16,b16,a15,sink 1,b15,a14,b14,a13,b13,a12,b12,a11,b11,a10,sink 2,b10,a9,b9,a8,b8,a7,b7,a6,b6,a5,sink 3,b5,a4,b4,a3,b3,a2,b2,a1,sink close,b1,piped",
         },
         .{
             .name = "a pipe whose source errors later",
@@ -246,7 +246,7 @@ test "the turns of the steps that wait on a pipe's and a tee's own reader and wr
             \\const later = (k) => k ? Promise.resolve().then(() => later(k - 1)) : (turn('a', 7), c.error('x'), turn('b', 7));
             \\later(4);
             ,
-            .expected = "?",
+            .expected = "a7,abort x,b7,a6,b6,a5,b5,a4,piped! x,b4,a3,b3,a2,b2,a1,b1",
         },
         .{
             .name = "a pipe whose source closes later",
@@ -256,7 +256,7 @@ test "the turns of the steps that wait on a pipe's and a tee's own reader and wr
             \\const later = (k) => k ? Promise.resolve().then(() => later(k - 1)) : (turn('a', 7), c.close(), turn('b', 7));
             \\later(4);
             ,
-            .expected = "?",
+            .expected = "a7,sink close,b7,a6,b6,a5,b5,a4,piped,b4,a3,b3,a2,b2,a1,b1",
         },
         .{
             .name = "a pipe whose destination errors later",
@@ -266,7 +266,7 @@ test "the turns of the steps that wait on a pipe's and a tee's own reader and wr
             \\const later = (k) => k ? Promise.resolve().then(() => later(k - 1)) : (turn('a', 8), c.error('x'), turn('b', 8));
             \\later(4);
             ,
-            .expected = "?",
+            .expected = "a8,cancel x,b8,a7,b7,a6,b6,a5,piped! x,b5,a4,b4,a3,b3,a2,b2,a1,b1",
         },
         .{
             .name = "pipes from and into streams already closed or errored",
@@ -279,7 +279,7 @@ test "the turns of the steps that wait on a pipe's and a tee's own reader and wr
             \\told('into closed', new ReadableStream().pipeTo(shut)); told('into errored', new ReadableStream().pipeTo(broken));
             \\turn('b', 10);
             ,
-            .expected = "?",
+            .expected = "a10,b10,a9,b9,a8,into closed! TypeError,b8,a7,closed,errored! x,b7,a6,into errored! y,b6,a5,b5,a4,b4,a3,b3,a2,b2,a1,b1",
         },
         .{
             .name = "a tee whose stream errors, and one that closes",
@@ -290,7 +290,7 @@ test "the turns of the steps that wait on a pipe's and a tee's own reader and wr
             \\const later = (n) => n ? Promise.resolve().then(() => later(n - 1)) : (turn('a', 6), c.error('x'), k.close(), turn('b', 6));
             \\later(4);
             ,
-            .expected = "?",
+            .expected = "a6,d end,b6,a5,a! x,b! x,b5,a4,b4,a3,b3,a2,b2,a1,b1",
         },
         .{
             .name = "a byte tee whose stream errors, one branch read into",
@@ -301,7 +301,7 @@ test "the turns of the steps that wait on a pipe's and a tee's own reader and wr
             \\const later = (n) => n ? Promise.resolve().then(() => later(n - 1)) : (turn('a', 6), c.error('x'), turn('b', 6));
             \\later(4);
             ,
-            .expected = "?",
+            .expected = "a6,b6,a5,closed! x,a! x,b! x,b5,a4,b4,a3,b3,a2,b2,a1,b1",
         },
     });
 }
