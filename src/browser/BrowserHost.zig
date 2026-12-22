@@ -361,9 +361,34 @@ pub const BrowserHost = struct {
         if (self.sink) |sink| {
             _ = sink.post(.{ .run = stopTask, .drop = ignoreDrop, .data = self, .source = .internal });
         }
+        if (comptime builtin.is_test) if (self.test_give_up) |give_up| if (self.testWaitEnded(.{
+            .read = give_up.read,
+            .quiet_ms = @max(give_up.quiet_ms, test_stop_quiet_ms),
+            .limit_ms = @max(give_up.limit_ms, test_stop_limit_ms),
+            .note = give_up.note,
+        })) |why| std.debug.panic("BrowserHost.stop gave up ({s}): the Browser's thread, which holds this host, never ended, so the test cannot go on (GH #699)", .{@tagName(why)});
         if (self.thread) |thread| platform.joinThread(thread);
         if (self.sink) |sink| sink.release();
         self.allocator.destroy(self);
+    }
+
+    /// How long a test's `stop` waits for the thread at least, whatever the
+    /// test's own calls wait: the thread is quiet while it waits for its
+    /// Browser's workers to end, for a while on a busy host. Still under the
+    /// launcher's 300 s, whose kill names no wait.
+    const test_stop_quiet_ms: u64 = 120_000;
+    const test_stop_limit_ms: u64 = 240_000;
+
+    /// Test builds (GH #699): wait until the Browser's thread has ended, as
+    /// `stop` does before it joins it. Null once it has; else why the wait
+    /// gave up, recorded under "stop" (`noteGaveUp`) - a thread that stopped,
+    /// or never got to its end. `stop` joined such a thread for ever, until
+    /// the launcher killed the test with nothing naming the wait.
+    pub fn testWaitEnded(self: *BrowserHost, give_up: TestGiveUp) ?TestGaveUp {
+        comptime if (!builtin.is_test) @compileError("BrowserHost.testWaitEnded is a test build's (GH #699)");
+        const gave_up = self.waitWhileWorking("stop", &self.ended, give_up) orelse return null;
+        self.noteGaveUp("stop", give_up, gave_up);
+        return gave_up.why;
     }
 
     /// End the Browser on its thread - every tab closed, as `stop` ends it -

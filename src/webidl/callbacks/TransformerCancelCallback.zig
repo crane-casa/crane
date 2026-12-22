@@ -33,3 +33,13 @@ pub fn invokePromiseResolve(
 ) engine.Error!engine.Owned {
     return engine.invokeCallbackFunctionToPromise(.promise_resolve, "TransformerCancelCallback", realm, callback, this_arg, args);
 }
+
+/// `invoke` for a caller that only waits for the promise: null, and none made, for one resolved with a value that is no object.
+pub fn invokeResult(
+    realm: engine.Context,
+    callback: *const engine.CallbackFunction,
+    this_arg: engine.CallbackThis,
+    args: Args,
+) engine.Error!?engine.Owned {
+    return engine.invokeCallbackFunctionToResult("TransformerCancelCallback", realm, callback, this_arg, args);
+}

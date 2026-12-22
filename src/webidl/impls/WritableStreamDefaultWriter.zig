@@ -36,20 +36,16 @@ pub fn deinit(instance: *runtime.Instance) void {
 /// Perform ? SetUpWritableStreamDefaultWriter(this, stream).
 pub fn call_constructor(ctx: runtime.Context, stream: *runtime.Instance) !*runtime.Instance {
     _ = sw.streamOf(stream) orelse return error.TypeError;
-    const realm = try js.Realm.ofContext(ctx);
     const writer = try sw.newWriter(ctx);
     errdefer runtime.Instance.deinit(writer);
-    try sw.setUpWriter(realm, writer, stream);
+    try sw.setUpWriter(writer, stream);
     return writer;
 }
 
 /// `closed` - § 5.3.3: Return this.[[closedPromise]].
 pub fn get_closed(instance: *runtime.Instance) anyerror!runtime.JSValue {
     const writer = sw.writerOf(instance) orelse return error.TypeError;
-    // Traced from the writer (js.slot.closed_promise): a read of its slot,
-    // handed to the binding.
-    const promise = writer.closed_promise.?.promiseOf() orelse return error.OutOfMemory;
-    return js.toReturnOwned(promise);
+    return js.toReturnOwned(try writer.closed_promise.read());
 }
 
 /// `desiredSize` - § 5.3.3.
@@ -64,9 +60,7 @@ pub fn get_desiredSize(instance: *runtime.Instance) anyerror!?f64 {
 /// `ready` - § 5.3.3: Return this.[[readyPromise]].
 pub fn get_ready(instance: *runtime.Instance) anyerror!runtime.JSValue {
     const writer = sw.writerOf(instance) orelse return error.TypeError;
-    // Traced from the writer (js.slot.ready_promise), as `closed`.
-    const promise = writer.ready_promise.?.promiseOf() orelse return error.OutOfMemory;
-    return js.toReturnOwned(promise);
+    return js.toReturnOwned(try writer.ready_promise.read());
 }
 
 /// `abort(reason)` - § 5.3.3.
