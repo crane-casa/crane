@@ -1261,6 +1261,11 @@ pub fn createAgentWithYoungGeneration(options: engine.AgentOptions, young_genera
             // One restored from a snapshot may have it already.
             if (err != error.AllocatorAlreadyInitialized) log.warn("the isolate's allocator was not made: {}", .{err});
         };
+        // The slots just set are read in place from here on (ffi.isolateSlot,
+        // at the offset V8's header names): checked against V8's own read
+        // once per agent, so a V8 whose isolates are laid out otherwise ends
+        // the process here, not at a wild pointer later.
+        if (!ffi.isolateSlotsAgree(isolate, null)) @panic("an isolate's data slots are not where the V8 header this adapter was compiled with puts them");
         record.shadow_realms = shadow_realm.initializeShadowRealmSupport(isolate, options.allocator) catch |err| blk: {
             log.warn("ShadowRealm support was not installed: {}", .{err});
             break :blk null;

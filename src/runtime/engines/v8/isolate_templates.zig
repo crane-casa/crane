@@ -36,7 +36,7 @@ const log = std.log.scoped(.call_roots);
 /// V8 allows storing arbitrary data per-isolate using slot indices
 /// Slot 0 is used by isolate_allocator.zig for allocator storage
 // All four of V8's isolate data slots are taken: 0 isolate_allocator.zig, 1 this storage (which also carries the agent's deferred teardown queue for dom_algorithm.zig), 2 v8_wrapper.cpp kIsolateDataSlot, 3 v8_wrapper.cpp kBindingCatchScopeSlot - add a field here, never a slot.
-pub const TEMPLATE_SLOT: c_int = 1;
+pub const TEMPLATE_SLOT = 1;
 
 /// A registered interface: the template its objects are made from, and its
 /// place in the isolate's registration order - 0 for the first interface
@@ -441,7 +441,7 @@ pub fn storageFor(isolate: *v8.Isolate) ?*IsolateTemplates {
 
 /// Get template storage for an isolate (returns null if not initialized)
 pub fn getTemplateStorage(isolate: *v8.Isolate) ?*IsolateTemplates {
-    const data_ptr = v8.v8_Isolate_GetData(isolate, TEMPLATE_SLOT) orelse return null;
+    const data_ptr = v8.isolateSlot(isolate, TEMPLATE_SLOT) orelse return null;
     return @ptrCast(@alignCast(data_ptr));
 }
 
