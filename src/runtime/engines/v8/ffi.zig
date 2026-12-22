@@ -3300,7 +3300,34 @@ pub extern fn v8_WindowAgentQueue_Delete(holder: *WindowAgentQueueHolder) void;
 /// MicrotaskQueue::PerformCheckpoint, for any of the isolate's queues.
 pub extern fn v8_MicrotaskQueue_PerformCheckpoint(isolate: *Isolate, queue: *MicrotaskQueue) void;
 pub extern fn v8_MicrotaskQueue_IsRunningMicrotasks(queue: *MicrotaskQueue) bool;
-pub extern fn v8_MicrotaskQueue_EnqueueMicrotask(isolate: *Isolate, queue: *MicrotaskQueue, callback: *const fn (?*anyopaque) callconv(.c) void, data: ?*anyopaque) void;
+
+/// v8_wrapper.cpp HostMicrotaskRun: what the adapter knows of the last
+/// microtask it gave one of V8's queues for the host's
+/// (protocol_agents.MicrotaskQueueState).
+pub const HostMicrotaskRun = extern struct {
+    /// How many microtasks had entered V8's queue when it was given that one,
+    /// itself among them; -1 when no host microtask may join it any more.
+    entered: isize = -1,
+    /// The queue's last checkpoint has run its microtasks: until its completed
+    /// callbacks return, V8 says that it still runs them.
+    drained: bool = false,
+};
+/// How V8's queue was told of a host microtask.
+pub const HostMicrotaskQueued = enum(c_int) {
+    /// It was not: v8_MicrotaskQueue_EnqueueFunction's function is none it takes.
+    refused = 0,
+    /// It joined the last run: nothing was queued in V8.
+    joined = 1,
+    /// By a microtask of V8's own, which runs `callback(data)`.
+    started = 2,
+};
+/// A host microtask queued in `queue` (null: the isolate's own) after all that
+/// is in it.
+pub extern fn v8_MicrotaskQueue_EnqueueHost(isolate: *Isolate, queue: ?*MicrotaskQueue, run: *HostMicrotaskRun, callback: *const fn (?*anyopaque) callconv(.c) void, data: ?*anyopaque) HostMicrotaskQueued;
+/// The rest of a run of the current isolate's, below the microtask of V8's
+/// that it is: `run_next(data)`, which runs one and answers whether another is
+/// left, until none is or execution terminates.
+pub extern fn v8_Isolate_RunHostMicrotasks(run_next: *const fn (?*anyopaque) callconv(.c) bool, data: ?*anyopaque) void;
 
 /// A Global<Value> kept inside a record of the adapter's own, not in a box:
 /// one word, null for an empty one. Its address is a `*Value` for the calls
@@ -3322,11 +3349,11 @@ pub const GlobalSlot = extern struct {
     }
 };
 extern fn v8_GlobalSlot_Reset(slot: *GlobalSlot) void;
-/// v8_MicrotaskQueue_EnqueueMicrotask (`queue` null: the isolate's own) for a
-/// record whose `slot` takes `function` over - the binding's hold MOVED into
-/// it, `function` left empty - when it is a function of a script's code made
-/// in `realm`. False: it is not, and nothing was done.
-pub extern fn v8_MicrotaskQueue_EnqueueFunction(isolate: *Isolate, queue: ?*MicrotaskQueue, function: *Value, realm: *Context, slot: *GlobalSlot, callback: *const fn (?*anyopaque) callconv(.c) void, data: ?*anyopaque) bool;
+/// v8_MicrotaskQueue_EnqueueHost for a record whose `slot` takes `function`
+/// over - the binding's hold MOVED into it, `function` left empty - when it is
+/// a function of a script's code made in `realm`. Refused, and nothing was
+/// done, when it is not.
+pub extern fn v8_MicrotaskQueue_EnqueueFunction(isolate: *Isolate, queue: ?*MicrotaskQueue, run: *HostMicrotaskRun, function: *Value, realm: *Context, slot: *GlobalSlot, callback: *const fn (?*anyopaque) callconv(.c) void, data: ?*anyopaque) HostMicrotaskQueued;
 pub extern fn v8_MicrotaskQueue_AddMicrotasksCompletedCallback(queue: *MicrotaskQueue, callback: *const fn (*Isolate, ?*anyopaque) callconv(.c) void, data: ?*anyopaque) void;
 pub extern fn v8_MicrotaskQueue_RemoveMicrotasksCompletedCallback(queue: *MicrotaskQueue, callback: *const fn (*Isolate, ?*anyopaque) callconv(.c) void, data: ?*anyopaque) void;
 /// The current context's queue; null with no context current, or one whose
