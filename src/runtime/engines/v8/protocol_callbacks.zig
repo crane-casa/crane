@@ -2028,6 +2028,15 @@ const DirectRealm = union(enum) {
     },
 };
 
+/// A direct call's `this`, a platform object: its wrapper, from the call
+/// roots when a recent hand-off kept it (Receiver.of's), else held for the
+/// call and then kept there for the algorithm that made the call.
+fn directReceiver(isolate: *ffi.Isolate, instance: *runtime.Instance) Error!Receiver {
+    if (dom_algorithm.handedOffHandle(isolate, instance)) |kept| return .{ .value = kept };
+    const held = try support.relevantWrapper(isolate, instance);
+    return .{ .value = held, .made = held, .handed = instance, .isolate = isolate };
+}
+
 /// The one call in `callback_realm` (its context `context`), known as `how`
 /// says. Null - nothing ran - when `how` is a hint the call did not confirm.
 fn invokeDirectIn(
@@ -2047,22 +2056,32 @@ fn invokeDirectIn(
     behavior: engine.ExceptionBehavior,
     deferred: *DeferredReport,
 ) Error!?engine.Returned(R) {
-    // `this`: a platform object's wrapper, from the call roots when a recent
-    // hand-off kept it (Receiver.of's).
+    const records = record.hooks.recordTimingInfoForUserCallback != null;
+    const timing_recorded = switch (how) {
+        .is_function => false,
+        .confirm => |c| c.timing_recorded,
+        .script_function => |s| s.timing_recorded,
+    };
+    // `this`, whose wrapper the caller keeps, is passed as the wrapper it has
+    // (`support.lentWrapper`): read once the arguments are made, with nothing
+    // that allocates between here and the call's own locals - an entry point
+    // recorded for this call would.
+    const lend_this = switch (how) {
+        .script_function => |s| s.this_rooted and (timing_recorded or !records),
+        else => false,
+    };
     var receiver: Receiver = .{};
-    if (this_instance) |instance| {
-        if (dom_algorithm.handedOffHandle(isolate, instance)) |kept| {
-            receiver = .{ .value = kept };
-        } else {
-            const held = try support.relevantWrapper(isolate, instance);
-            receiver = .{ .value = held, .made = held, .handed = instance, .isolate = isolate };
-        }
-    }
     defer receiver.release();
+    if (!lend_this) if (this_instance) |instance| {
+        receiver = try directReceiver(isolate, instance);
+    };
     // 11 (3.11) / 10 (3.12). The arguments: platform objects.
     var js_args: DirectArguments(@TypeOf(args)) = .{};
     defer js_args.release();
     try js_args.convertTuple(isolate, context, args);
+    if (lend_this) if (this_instance) |instance| {
+        receiver = if (support.lentWrapper(instance)) |wrapper| .{ .value = wrapper } else try directReceiver(isolate, instance);
+    };
     var recording: DirectRecord = .{
         .clean_up = .{ .isolate = isolate, .context = context },
         .isolate = isolate,
@@ -2076,12 +2095,6 @@ fn invokeDirectIn(
     // function the Get returned, by v8_Callback_Call once it has it. Left
     // out entirely where the caller recorded the event listener entry point
     // for this realm, which the call has confirmed (lane evt657 round 3).
-    const records = record.hooks.recordTimingInfoForUserCallback != null;
-    const timing_recorded = switch (how) {
-        .is_function => false,
-        .confirm => |c| c.timing_recorded,
-        .script_function => |s| s.timing_recorded,
-    };
     switch (how) {
         .is_function => |is_function| if (is_function) protocol_agents.recordTimingInfoForUserCallback(isolate, callback_realm, identifier, callable),
         .script_function => if (records and !timing_recorded) protocol_agents.recordTimingInfoForUserCallback(isolate, callback_realm, identifier, callable),
@@ -2128,6 +2141,7 @@ fn invokeDirectIn(
         if (how == .confirm) record.read_path_counts.callback_realm_hints += 1;
         if (how == .script_function) record.read_path_counts.callback_script_functions += 1;
         if (nested) record.read_path_counts.callback_clean_ups_skipped += 1;
+        if (lend_this and receiver.value != null and receiver.made == null) record.read_path_counts.callback_receivers_lent += 1;
         if (timing_recorded) record.read_path_counts.callback_timing_skips += 1;
         if (call.context_was_entered != 0) record.read_path_counts.callback_context_reentries_skipped += 1;
     }

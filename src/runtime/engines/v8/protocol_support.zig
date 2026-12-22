@@ -111,6 +111,22 @@ pub fn relevantWrapper(isolate: *ffi.Isolate, instance: *engine.Instance) Error!
     return ffi.v8_Global_Clone(wrapper) orelse error.OperationFailed;
 }
 
+/// The main-world wrapper `instance` has now, where the instance itself keeps
+/// it: a node's wrapper slot (node_wrappers.wrapperOf), a Window's realm's
+/// global object. BORROWED, with no hold made and nothing asked of V8 - Blink
+/// reads a ScriptWrappable's own field the same way (DOMDataStore::
+/// GetWrapper) - so it is good only until something allocates on V8's heap
+/// or runs script: a young collection may drop a wrapper script never
+/// changed. Null: it has none now, or is an object whose wrapper its realm's
+/// cache holds.
+pub fn lentWrapper(instance: *engine.Instance) ?*ffi.Value {
+    if (@import("node_wrappers.zig").wrapperOfInstance(instance)) |wrapper| return @ptrCast(wrapper);
+    // The length first, as conversions.instanceToV8InWorld compares it.
+    const name = @import("template_registry.zig").getInstanceInterfaceName(instance);
+    if (name.len != "Window".len or !std.mem.eql(u8, name, "Window")) return null;
+    return @ptrCast(@alignCast(@import("dom").window_globals.boundGlobal(instance) orelse return null));
+}
+
 /// `value` with a platform object replaced by its wrapper in its relevant
 /// realm, BORROWED from the Global this holds until `release` - for handing a
 /// value to an adapter function that would wrap it wherever it is called.
