@@ -277,14 +277,15 @@ pub fn unregister(instance: *anyopaque) void {
 /// (`storageBytes`), were freed the plain way (dom.plain_teardown):
 /// `unregister`'s counts for all of them at once.
 pub fn nodesFreed(scope: *runtime.BrowserScope, n: usize, bytes: usize) void {
-    (scope.existingTable(.node_bases, Bridge) orelse return).nodesGone(scope, n, bytes);
+    // Every node's registration made the bridge.
+    scope.existingTable(.node_bases, Bridge).?.nodesGone(scope, n, bytes);
 }
 
 /// `nodesFreed` for nodes that were whole trees no queue ever had
 /// (dom.plain_teardown Slice.freeLone): their bytes are decided dead and freed
 /// here at once (ExternalMemory.freeDead).
 pub fn loneNodesFreed(scope: *runtime.BrowserScope, n: usize, bytes: usize) void {
-    (scope.existingTable(.node_bases, Bridge) orelse return).treesGone(scope, n, bytes);
+    scope.existingTable(.node_bases, Bridge).?.treesGone(scope, n, bytes);
 }
 
 /// Get the NodeBase for a runtime.Instance

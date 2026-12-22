@@ -685,6 +685,7 @@ pub const NodeBase = extern struct {
     /// then). A Document's own answer is null: `getNodeDocument` is DOM's
     /// "node document", which for a document is itself.
     pub inline fn documentBase(self: *const NodeBase) ?*NodeBase {
+        if (builtin.is_test) document_reads.ran();
         const word = self.document_word;
         if (word == 0 or word & document_no_base_tag != 0) return null;
         const document: *const runtime.Instance = @ptrFromInt(word);
@@ -1354,6 +1355,23 @@ pub const NodeBase = extern struct {
         return self.documentBase();
     }
 };
+
+/// A test's count of the times a node document was read from a node that names it
+/// (`NodeBase.documentBase`): how often one change of the tree asks for what it was told already
+/// (tests/dom/ins653_one_read_test.zig). It exists in test builds only: a build that is not a test
+/// has neither the variable nor the add.
+pub const document_reads = if (builtin.is_test) struct {
+    // process-wide: a test build's pointer to the count its test owns, null but while that test's override lives (hook.zig restores it); no other build has it
+    var counter: @import("hook.zig").Hook(?*u64) = .init(null);
+
+    pub fn overrideForTest(count: *u64) @TypeOf(counter).Override {
+        return counter.overrideForTest(count);
+    }
+
+    inline fn ran() void {
+        if (counter.get()) |count| count.* += 1;
+    }
+} else struct {};
 
 /// Where a node's NodeBase sits in its State block: in Node's embedded state,
 /// which every node interface's State nests at offset 0. One number for all
