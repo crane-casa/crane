@@ -810,6 +810,9 @@ pub fn reactToPromise(_: Context, _: JSValue, _: *const engine.PromiseReactionSt
 pub fn queueRealmMicrotask(_: Context, _: *const engine.PromiseReactionSteps, _: ?*anyopaque) Error!void {
     return error.NotSupported;
 }
+pub fn queueFunctionMicrotask(_: Context, comptime _: engine.FunctionMicrotask, _: engine.BorrowedCallbackFunction) Error!bool {
+    return false;
+}
 pub fn markPromiseAsHandled(_: Context, _: JSValue) void {}
 pub fn promiseIsHandled(_: Context, _: JSValue) bool {
     return false;

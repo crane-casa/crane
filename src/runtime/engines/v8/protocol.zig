@@ -1282,6 +1282,12 @@ pub fn queueRealmMicrotask(realm: Context, steps: *const engine.PromiseReactionS
     };
 }
 
+/// engine.queueFunctionMicrotask: the function in the record of V8's native
+/// microtask (GitHub #657, #665).
+pub fn queueFunctionMicrotask(realm: Context, comptime host: engine.FunctionMicrotask, callback: engine.BorrowedCallbackFunction) Error!bool {
+    return protocol_agents.enqueueFunctionMicrotask(realm, host, callback);
+}
+
 fn queueRealmMicrotaskAsReaction(realm: Context, steps: *const engine.PromiseReactionSteps, data: ?*anyopaque) Error!void {
     const isolate = realm_entry.agentOf(realm) orelse return error.OperationFailed;
     var pending: struct {

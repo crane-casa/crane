@@ -418,6 +418,8 @@ pub fn call_clearInterval(instance: *runtime.Instance, id: webidl.Opt(i32)) anye
 ///
 /// "Queue a microtask to invoke callback with « » and "report"."
 pub fn call_queueMicrotask(instance: *runtime.Instance, callback: callbacks.VoidFunction) anyerror!void {
+    // A script function of this realm: the engine queues it itself.
+    if (try engine.queueFunctionMicrotask(instance.ctx, .{ .identifier = "VoidFunction", .report = reportException }, callback)) return;
     // The callback is BORROWED for the call: kept before anything can fail.
     const function = callback.keep();
     const task = instance.ctx.allocator.create(Microtask) catch {

@@ -3161,6 +3161,32 @@ pub extern fn v8_WindowAgentQueue_Delete(holder: *WindowAgentQueueHolder) void;
 pub extern fn v8_MicrotaskQueue_PerformCheckpoint(isolate: *Isolate, queue: *MicrotaskQueue) void;
 pub extern fn v8_MicrotaskQueue_IsRunningMicrotasks(queue: *MicrotaskQueue) bool;
 pub extern fn v8_MicrotaskQueue_EnqueueMicrotask(isolate: *Isolate, queue: *MicrotaskQueue, callback: *const fn (?*anyopaque) callconv(.c) void, data: ?*anyopaque) void;
+
+/// A Global<Value> kept inside a record of the adapter's own, not in a box:
+/// one word, null for an empty one. Its address is a `*Value` for the calls
+/// that borrow one. Never weak, never tagged with a realm.
+pub const GlobalSlot = extern struct {
+    location: ?*anyopaque = null,
+
+    pub fn asValue(self: *GlobalSlot) *Value {
+        return @ptrCast(self);
+    }
+
+    pub fn isEmpty(self: GlobalSlot) bool {
+        return self.location == null;
+    }
+
+    /// Let go of what it holds, if anything.
+    pub fn reset(self: *GlobalSlot) void {
+        if (self.location != null) v8_GlobalSlot_Reset(self);
+    }
+};
+extern fn v8_GlobalSlot_Reset(slot: *GlobalSlot) void;
+/// v8_MicrotaskQueue_EnqueueMicrotask (`queue` null: the isolate's own) for a
+/// record whose `slot` takes `function` over - the binding's hold MOVED into
+/// it, `function` left empty - when it is a function of a script's code made
+/// in `realm`. False: it is not, and nothing was done.
+pub extern fn v8_MicrotaskQueue_EnqueueFunction(isolate: *Isolate, queue: ?*MicrotaskQueue, function: *Value, realm: *Context, slot: *GlobalSlot, callback: *const fn (?*anyopaque) callconv(.c) void, data: ?*anyopaque) bool;
 pub extern fn v8_MicrotaskQueue_AddMicrotasksCompletedCallback(queue: *MicrotaskQueue, callback: *const fn (*Isolate, ?*anyopaque) callconv(.c) void, data: ?*anyopaque) void;
 pub extern fn v8_MicrotaskQueue_RemoveMicrotasksCompletedCallback(queue: *MicrotaskQueue, callback: *const fn (*Isolate, ?*anyopaque) callconv(.c) void, data: ?*anyopaque) void;
 /// The current context's queue; null with no context current, or one whose

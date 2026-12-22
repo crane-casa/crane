@@ -4089,6 +4089,35 @@ pub inline fn queueRealmMicrotask(realm: Context, steps: *const PromiseReactionS
     return impl.queueRealmMicrotask(realm, steps, data);
 }
 
+/// What the host knows of a function microtask when it is compiled
+/// (`queueFunctionMicrotask`).
+pub const FunctionMicrotask = struct {
+    /// The callback function type's identifier (ReturnOptions.identifier).
+    identifier: []const u8,
+    /// "Report an exception" for what the function throws: called with the
+    /// realm it was queued in, as `Reporter.report` with its `host`.
+    report: *const fn (host: ?*anyopaque, info: *const ErrorInfo) void,
+};
+
+/// HTML queueMicrotask(callback), whole: "queue a microtask to invoke
+/// callback with « » and "report"", where the engine can queue the function
+/// itself - no host record, no incumbent kept: `callback` is a script function
+/// of `realm`, which is its own incumbent settings object while it runs. True:
+/// queued, and the engine has taken what it needs of `callback` (BORROWED,
+/// as for `keep`). False: nothing was done - a bound function, a built-in's, a
+/// proxy, another realm's function, or a realm the engine has no lean path for
+/// - and the host queues it through `queueRealmMicrotask`. The two are one
+/// queue, and a function microtask ends as that operation's do: run, or
+/// dropped at the realm's end, at the end of the abort that discarded its
+/// queue, or at the agent's; nothing of the host's is dropped with it.
+/// WebKit's queueMicrotask() likewise hands its engine the function itself
+/// (JSDOMWindow::queueMicrotask: a JSC::QueuedTask InvokeFunctionJob). JSC,
+/// QuickJS and the test adapter answer false.
+/// tests/v8/evt657_r5_function_microtask_test.zig pins the contract.
+pub inline fn queueFunctionMicrotask(realm: Context, comptime host: FunctionMicrotask, callback: BorrowedCallbackFunction) Error!bool {
+    return impl.queueFunctionMicrotask(realm, host, callback);
+}
+
 /// WebIDL "mark as handled". A value that is not a promise is left alone.
 pub inline fn markPromiseAsHandled(realm: Context, promise: JSValue) void {
     impl.markPromiseAsHandled(realm, promise);

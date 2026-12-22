@@ -15980,6 +15980,40 @@ void v8_MicrotaskQueue_EnqueueMicrotask(Isolate* isolate, MicrotaskQueue* queue,
     queue->EnqueueMicrotask(isolate, callback, data);
 }
 
+/// v8_MicrotaskQueue_EnqueueMicrotask (`queue` null: the isolate's own) for a
+/// record whose `slot` takes `function` over (protocol_agents.
+/// enqueueFunctionMicrotask, GitHub #657, #665), when it is a function whose
+/// code is a script's (v8_Value_IsScriptFunction) and that was made in
+/// `realm`. False, and nothing done, when it is not. A Global with a weak arm
+/// (v8_Global_TakeOver) is nobody's to move.
+bool v8_MicrotaskQueue_EnqueueFunction(
+    Isolate* isolate,
+    MicrotaskQueue* queue,
+    Global<Value>* function,
+    Global<Context>* realm,
+    Global<Value>* slot,
+    void (*callback)(void*),
+    void* data
+) {
+    static_assert(sizeof(Global<Value>) == sizeof(void*), "ffi.GlobalSlot is one word");
+    if (function->IsEmpty() || function->IsWeak()) return false;
+    HandleScope handle_scope(isolate);
+    Local<Value> held = function->Get(isolate);
+    if (!held->IsFunction()) return false;
+    if (held.As<Function>()->ScriptId() == UnboundScript::kNoScriptId) return false;
+    Local<Context> context;
+    if (!held.As<Function>()->GetCreationContext(isolate).ToLocal(&context) || context != realm->Get(isolate)) return false;
+    *slot = std::move(*function);
+    if (queue) queue->EnqueueMicrotask(isolate, callback, data);
+    else isolate->EnqueueMicrotask(callback, data);
+    return true;
+}
+
+/// Let go of what a record's own Global holds.
+void v8_GlobalSlot_Reset(Global<Value>* slot) {
+    slot->Reset();
+}
+
 /// v8_Isolate_AddMicrotasksCompletedCallback for `queue`.
 void v8_MicrotaskQueue_AddMicrotasksCompletedCallback(MicrotaskQueue* queue, void (*callback)(Isolate*, void*), void* data) {
     if (queue) queue->AddMicrotasksCompletedCallback(callback, data);
