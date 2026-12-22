@@ -14080,6 +14080,94 @@ test "train2: a train A/B's findings go to the member whose WPT area alone reach
     try testing.expect(!reportHas(&r5, "MISSING A/B attribution", ""));
 }
 
+/// One file's record in a re-run's journal.jsonl, as the production runner writes it.
+fn rerunRecord(comptime path: []const u8, comptime status: []const u8, comptime passed: []const u8, comptime failed: []const u8, comptime build: []const u8) []const u8 {
+    return "{\"index\":0,\"path\":\"" ++ path ++ "\",\"context\":\"\",\"status\":\"" ++ status ++ "\",\"passed\":" ++ passed ++ ",\"failed\":" ++ failed ++ ",\"timed_out\":0,\"notrun\":0,\"duration_ms\":17,\"build\":\"" ++ build ++ "\",\"heap_rung\":\"full\"}\n";
+}
+
+/// `files` with the train A/B's re-runs of its tip: `records` in the first
+/// two, `third` in the last ("" for an A/B whose third re-run is not there).
+fn withReruns(ar: Allocator, files: []const EvidenceFile, records: []const u8, third: []const u8) ![]const EvidenceFile {
+    var out = try withFile(ar, files, "train-3333333333/ab/rerun1-tip/journal.jsonl", records);
+    out = try withFile(ar, out, "train-3333333333/ab/rerun2-tip/journal.jsonl", records);
+    if (third.len > 0) out = try withFile(ar, out, "train-3333333333/ab/rerun3-tip/journal.jsonl", third);
+    return out;
+}
+
+test "rerun1: a train A/B's finding that the train's own tree passes in all three re-runs asks for no member's tree: it is ruled as a chance failure (GitHub #786)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    var g: FakeGit = .{};
+    try trainRepo(ar, &g);
+    try train2Lane2(ar, &g);
+    // Two WIDE members: every finding lies in both areas.
+    var wide = train_policy;
+    wide.ab_dirs = "src/dom/**\t*\twhy\nsrc/css/**\t*\twhy\n";
+    // The production run failed /html/z.html where the bug-finding run passed
+    // it; the bug-finding run failed /html/k.html.
+    const bug = "build compare: production 3 files, bug-finding 3 files\n" ++
+        "bug-finding gate: PASS - crashes 0, ownership violations 0, leaks 0, bad frees 0, panics 0, poison reads 0, refcount 0, heap leaks 0, unexpected rungs 0, handle leaks 0 (and 0 node(s) swept at Browser ends, not counted)\n" ++
+        "  handle gate: checked 3 of the bug-finding run's 3 OK file(s) (1 runner process summaries), 0 handle leak(s) over the baseline (first: -); baseline x\n" ++
+        "differences: 2 (0 known, 2 NEW, 0 STALE)\n" ++
+        "NEW differences\n" ++
+        "/html/z.html\tq\tFAIL\tPASS\n" ++
+        "/html/k.html\tk\tPASS\tFAIL\n" ++
+        "build compare: FAIL\n";
+    const base_files = try withOwnCost(ar, try trainShared(ar, "train-3333333333", sha_t, train2_tests, train_text, train2_attrib_compare, bug));
+    const cmp = "train-3333333333/ab/ab-compare.txt:";
+    const a = comptime rerunRecord("url/a.html", "OK", "5", "0", "production");
+    const p = comptime rerunRecord("css/p.html", "OK", "5", "0", "production");
+    const z = comptime rerunRecord("html/z.html", "OK", "3", "0", "production");
+    const good = a ++ p ++ z;
+    const passes = "the train's own tree passes its file in all 3 re-runs of the A/B";
+
+    const r = try check(ar, g.git(), train_opts, try readEvidence(ar, try withReruns(ar, base_files, good, good)), held_text, wide);
+    try testing.expect(reportHas(&r, "OK A/B: train-3333333333/ab/ab.log", train2_how));
+    // The three losses and the production build's own failure: ruled here.
+    try testing.expect(reportHas(&r, "NOTE A/B loss in several members' WPT areas", passes));
+    try testing.expect(reportHas(&r, "OK ruling lane1-1 (wpt-loss url/a.html)", ""));
+    try testing.expect(reportHas(&r, "REFUSED A/B loss without a ruling: " ++ cmp, "html/z.html: OK 3 -> OK 2"));
+    try testing.expect(reportHas(&r, "NOTE bug-finding gate: NEW difference /html/z.html\tq: in several members' WPT areas", passes));
+    try testing.expect(reportHas(&r, "REFUSED bug-finding gate: NEW difference /html/z.html\tq without a ruling", ""));
+    // The re-runs are the production build's: what the bug-finding run alone
+    // failed still needs each member's own tree.
+    try testing.expect(reportHas(&r, "MISSING A/B attribution: 1 finding(s)", "--files=<a list holding: html/k.html>"));
+    // The re-runs' journals are evidence the gate read, never a stray file.
+    try testing.expect(!reportHas(&r, "rerun1-tip/journal.jsonl", "no crane-remote header"));
+
+    // Anything short of three passes on the production build asks for the
+    // members' trees, as before.
+    const bad = comptime a ++ p;
+    const cases = [_]struct { third: []const u8, why: []const u8 }{
+        .{ .third = "", .why = "the third re-run is not there" },
+        .{ .third = bad, .why = "the third re-run did not run the file" },
+        .{ .third = bad ++ comptime rerunRecord("html/z.html", "OK", "2", "1", "production"), .why = "one re-run fails it too" },
+        .{ .third = bad ++ comptime rerunRecord("html/z.html", "TIMEOUT", "3", "0", "production"), .why = "one re-run timed out" },
+        .{ .third = bad ++ comptime rerunRecord("html/z.html", "OK", "3", "0", "bug-finding"), .why = "a re-run of the other build" },
+    };
+    for (cases) |cs| {
+        const c = try check(ar, g.git(), train_opts, try readEvidence(ar, try withReruns(ar, base_files, good, cs.third)), held_text, wide);
+        if (!reportHas(&c, "MISSING A/B attribution", "html/z.html") or reportHas(&c, "REFUSED A/B loss without a ruling", "html/z.html")) {
+            reportPrint(&c);
+            std.debug.print("case: {s}\n", .{cs.why});
+            return error.TestUnexpectedResult;
+        }
+    }
+
+    // The counts could hide a swap when the same file also gained a subtest.
+    const swapped = train2_attrib_compare ++ "    /html/z.html :: r  FAIL -> PASS\n";
+    const swap_files = try withFile(ar, base_files, "train-3333333333/ab/ab-compare.txt", swapped);
+    const s = try check(ar, g.git(), train_opts, try readEvidence(ar, try withReruns(ar, swap_files, good, good)), held_text, wide);
+    try testing.expect(reportHas(&s, "MISSING A/B attribution", "html/z.html"));
+
+    // A crash is never chance.
+    const crash_files = try withFile(ar, base_files, "train-3333333333/ab/bug-compare.txt", train2_attrib_bug);
+    const q = good ++ comptime rerunRecord("css/q.html", "OK", "1", "0", "production");
+    const x = try check(ar, g.git(), train_opts, try readEvidence(ar, try withReruns(ar, crash_files, q, q)), held_text, wide);
+    try testing.expect(reportHas(&x, "MISSING A/B attribution", "css/q.html"));
+}
+
 test "train2: a cost pair is never taken from a train, with a line that says so; the member's own pair still counts beside it" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
