@@ -55,6 +55,13 @@ pub const Registry = struct {
         for (self.forms.items) |entry| if (entry.link.get() == form) return;
         const base = instance_bridge.getNodeBase(@ptrCast(form)) orelse return error.InvalidState;
         try self.forms.append(self.allocator, .{ .link = Link.to(form), .base = base });
+        base.noteInDocument("form_owners_seen");
+    }
+
+    /// Whether a live form with a past names entry has the node document `document`.
+    pub fn hasFormIn(self: *const Registry, document: usize) bool {
+        for (self.forms.items) |entry| if (entry.link.get() != null and documentOf(entry.base) == document) return true;
+        return false;
     }
 
     /// Whether any form of the agent has a past names entry.

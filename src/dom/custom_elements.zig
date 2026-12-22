@@ -287,7 +287,10 @@ pub const OwnerSteps = struct {
 /// (html/custom_elements/form_owner.zig; CE2-S1).
 pub const FormSteps = struct {
     subtree_moved: *const fn (node: *runtime.Instance, old_parent: ?*runtime.Instance, new_parent: ?*runtime.Instance) void,
-    attribute_changed: *const fn (element: *runtime.Instance, local_name: []const u8, old_value: ?[]const u8, new_value: ?[]const u8) void,
+    /// Whether anything `subtree_moved` resets is in `node`'s document or subtree (Debug's check
+    /// of NodeBase.DocumentBits.form_owners_seen).
+    owners_kept: *const fn (node: *runtime.Instance) bool,
+    attribute_changed: *const fn (element: *runtime.Instance, steps: OwnAttributeSteps, local_name: []const u8, old_value: ?[]const u8, new_value: ?[]const u8) void,
 };
 const Implementation = struct { form: ?FormSteps = null, element: ?ElementSteps = null, owner: ?OwnerSteps = null, document: ?DocumentSteps = null, shadow: ?ShadowSteps = null, html_element: ?HTMLElementSteps = null, internals: ?InternalsSteps = null, custom_states: ?CustomStateSteps = null, validity: ?ValiditySteps = null };
 // process-wide: immutable function pointers installed at process start; all mutable data belongs to elements or agents, so many Browsers and threads share no reaction state
@@ -426,9 +429,16 @@ pub fn shadowKeepsRegistryNull(shadow: *runtime.Instance) bool {
 pub fn formSubtreeMoved(node: *runtime.Instance, old_parent: ?*runtime.Instance, new_parent: ?*runtime.Instance) void {
     (implementation.read().form orelse return).subtree_moved(node, old_parent, new_parent);
 }
-/// An attribute in no namespace changed on `element`.
-pub fn formAttributeChanged(element: *runtime.Instance, local_name: []const u8, old_value: ?[]const u8, new_value: ?[]const u8) void {
-    (implementation.read().form orelse return).attribute_changed(element, local_name, old_value, new_value);
+/// Whether a form owner is kept, not computed on each read, in `node`'s document or for an element
+/// of its subtree: what a document whose NodeBase.DocumentBits.form_owners_seen is clear has none of.
+pub fn formOwnersKept(node: *runtime.Instance) bool {
+    return (implementation.read().form orelse return false).owners_kept(node);
+}
+const OwnAttributeSteps = @import("attribute_change_steps.zig").OwnSteps;
+/// An attribute in no namespace changed on `element`, whose name has at
+/// least one of the form steps (`OwnSteps.anyForm`): `steps` says which.
+pub fn formAttributeChanged(element: *runtime.Instance, steps: OwnAttributeSteps, local_name: []const u8, old_value: ?[]const u8, new_value: ?[]const u8) void {
+    (implementation.read().form orelse return).attribute_changed(element, steps, local_name, old_value, new_value);
 }
 /// DOM's effective global custom element registry: a scoped registry yields null.
 pub fn effectiveGlobal(registry: ?*runtime.Instance) ?*runtime.Instance {

@@ -65,11 +65,11 @@ pub fn installHooks() void {
     // global callback lists ran nonce hiding first (crane/cn-nonce-hidden-
     // during-script.html; lane ins653's round-1 A/B caught these running
     // after the script's steps).
-    dom.node_steps.registerPostConnection(.{ .run = &nonceConnectionSteps, .filter = .{ .elements = true, .connected = true, .rare_data = true }, .phase = .before_kind });
-    // All three behind the element's rare data, where its nonce slot is (for cloning, the
-    // element's or its copy's: node_steps.runCloning): an element with none has no nonce.
-    dom.node_steps.registerInsertion(.{ .run = &nonceInsertionSteps, .filter = .{ .elements = true, .connected = true, .rare_data = true }, .phase = .before_kind });
-    dom.node_steps.registerCloning(.{ .run = &nonceCloningSteps, .filter = .{ .elements = true, .rare_data = true }, .phase = .after_kind });
+    dom.node_steps.registerPostConnection(.{ .run = &nonceConnectionSteps, .filter = .{ .elements = true, .connected = true, .nonce = true }, .phase = .before_kind });
+    // All three behind the nonce field of the element's rare data (for cloning, the element's or
+    // its copy's: node_steps.runCloning): an element with none has no nonce.
+    dom.node_steps.registerInsertion(.{ .run = &nonceInsertionSteps, .filter = .{ .elements = true, .connected = true, .nonce = true }, .phase = .before_kind });
+    dom.node_steps.registerCloning(.{ .run = &nonceCloningSteps, .filter = .{ .elements = true, .nonce = true }, .phase = .after_kind });
     // The parser's html/body attribute merge (dom.nonce_hiding).
     dom.nonce_hiding.install(.{ .hide = &hideMergedNonce, .has_nonce = &hasNonceValue });
 }

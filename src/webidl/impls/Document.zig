@@ -459,8 +459,9 @@ pub fn installHooks() void {
     // hooks.
     @import("dom").focused_area.install(.{ .get = &focusedArea, .set = &setFocusedArea, .start_range = &sequentialStartRange, .select_start = &selectSequentialStart, .clear_start = &clearSequentialStart });
     // HTML removing steps step 2: a removed focused area becomes the
-    // viewport at the removal (html.focus.removingSteps).
-    @import("dom").node_steps.registerRemoving(.{ .run = &@import("html").focus.removingSteps, .filter = .{ .connected = true, .subtree_root = true, .designations_seen = true }, .phase = .before_kind });
+    // viewport at the removal (html.focus.removingSteps): it is an element,
+    // so what holds it is one too.
+    @import("dom").node_steps.registerRemoving(.{ .run = &@import("html").focus.removingSteps, .filter = .{ .elements = true, .connected = true, .subtree_root = true, .designations_seen = true }, .phase = .before_kind });
     // HTML "update the rendering" step 6: reveal (dom.update_the_rendering).
     @import("dom").update_the_rendering.installStep(.reveal, &revealStep);
     // Step 12: Fullscreen "run the fullscreen steps"; the fullscreen
@@ -892,9 +893,8 @@ fn setInitialVisibilityStateFromHook(document: *runtime.Instance, state: @import
 
 /// DOM "clone a single node" step 3.1, for a Document: "set copy's encoding,
 /// content type, URL, origin, type, and mode to those of node" - and its
-/// allow declarative shadow roots. (Installed through dom.cloning_steps, as
-/// Node's clone algorithm may not reach Document's state; a no-op for any
-/// other node.)
+/// allow declarative shadow roots. (A step of dom.node_steps, as Node's clone
+/// algorithm may not reach Document's state; it runs for a Document alone.)
 fn cloningSteps(node: *runtime.Instance, copy: *runtime.Instance, subtree: bool) anyerror!void {
     _ = subtree;
     const source = getInternal(node) orelse return;
