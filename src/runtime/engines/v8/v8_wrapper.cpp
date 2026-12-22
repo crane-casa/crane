@@ -16407,6 +16407,14 @@ void v8_Debug_SetContinuationData(Isolate* isolate, Global<Value>* value) {
     isolate->SetContinuationPreservedEmbedderData(value ? value->Get(isolate) : Local<Value>());
 }
 
+/// Makes `count` handles in the scope that is open, as native steps with no
+/// scope of their own do, and answers how many the thread has open now: for
+/// tests that the handles of one microtask go before the next.
+int v8_Debug_LeaveHandles(Isolate* isolate, int count) {
+    for (int i = 0; i < count; i++) Local<Value> left = Number::New(isolate, 0.5 + i);
+    return HandleScope::NumberOfHandles(isolate);
+}
+
 Global<Value>* v8_Debug_ContinuationData(Isolate* isolate) {
     HandleScope handle_scope(isolate);
     return trackHandle(new Global<Value>(isolate, isolate->GetContinuationPreservedEmbedderData().As<Value>()));

@@ -3555,6 +3555,10 @@ pub extern fn v8_Global_SetWeakFinalizer(
 /// that a finalizer runs after the collection, never inside it.
 pub extern fn v8_Debug_InFirstPassWeakCallback() bool;
 
+/// Makes `count` handles in the scope that is open and answers how many are
+/// open now, for tests of the scopes the adapter opens for native steps.
+pub extern fn v8_Debug_LeaveHandles(isolate: *Isolate, count: c_int) c_int;
+
 /// The isolate's continuation-preserved embedder data, set and read by tests
 /// that every host microtask has what it was queued with. Null: undefined.
 pub extern fn v8_Debug_SetContinuationData(isolate: *Isolate, value: ?*Value) void;

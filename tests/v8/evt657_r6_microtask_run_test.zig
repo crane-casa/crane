@@ -281,6 +281,37 @@ test "evt657 r6: each microtask has the continuation-preserved data it was queue
     try host.expect(&.{ 1, 2, 0, 0, 3, 0, 0, 4 });
 }
 
+/// Native steps with no handle scope of their own, 100 handles a time: the
+/// most that were ever open after them.
+const Untidy = struct {
+    isolate: *ffi.Isolate,
+    ran: usize = 0,
+    first: c_int = 0,
+    most: c_int = 0,
+
+    fn run(data: ?*anyopaque) void {
+        const self: *Untidy = @ptrCast(@alignCast(data.?));
+        const open = ffi.v8_Debug_LeaveHandles(self.isolate, 100);
+        if (self.ran == 0) self.first = open;
+        self.most = @max(self.most, open);
+        self.ran += 1;
+    }
+};
+
+test "evt657 r6: the handles of one microtask of a run go before the next" {
+    var page = try fixture.Page.make();
+    defer page.end();
+    var untidy: Untidy = .{ .isolate = @ptrCast(@alignCast(page.agent)) };
+    const before = try runs(&page);
+    for (0..200) |_| try engine.queueAgentMicrotask(page.realm, Untidy.run, &untidy);
+    try engine.performMicrotaskCheckpoint(page.agent);
+    try testing.expectEqual(@as(usize, 200), untidy.ran);
+    if (comptime builtin.mode == .debug) try testing.expectEqual(before + 1, try runs(&page));
+    // The first one's stay open as long as the run: it ran in the scope V8
+    // opens for its own microtask. No other's do.
+    try testing.expect(untidy.most <= untidy.first + 100);
+}
+
 /// The microtasks an abort finds after the one it ends: the agent's own
 /// steps, a realm's, a function, the agent's own again - one run.
 const aborted_run =
