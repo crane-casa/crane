@@ -212,7 +212,8 @@ pub fn processSources(
     source_dirs: []const []const u8,
     cfg: *CodegenConfig,
 ) !void {
-    return processSourcesWith(allocator, source_dirs, cfg, if (isEverySource(source_dirs)) .remove else .keep);
+    cfg.every_source = isEverySource(source_dirs);
+    return processSourcesWith(allocator, source_dirs, cfg, if (cfg.every_source) .remove else .keep);
 }
 
 /// Whether `source_dirs` are exactly the default sources (cli.default_sources),
@@ -363,8 +364,7 @@ pub fn processFilesWith(
     try ir.checkIncludeRemovals();
     // The objects with no native half (held_results.zig): their interfaces'
     // ancestry, and no member that takes one.
-    // Every source is given to a run that may remove what it did not make.
-    const given: held_results.Sources = if (stale == .remove) .every else .some;
+    const given: held_results.Sources = if (cfg.every_source) .every else .some;
     try held_results.check(&ir, &held_results.entries, given);
     try held_results.checkKept(&ir, &held_results.kept, given);
 
