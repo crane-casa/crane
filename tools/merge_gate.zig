@@ -2706,6 +2706,18 @@ fn numberAfter(text: []const u8, key: []const u8) ?u64 {
     return std.fmt.parseInt(u64, it.next() orelse return null, 10) catch null;
 }
 
+/// Where a subtest line's `<base> -> <tip>` has its arrow, or null when the line does not end in two statuses.
+fn statusesArrow(s: []const u8) ?usize {
+    const arrow = mem.lastIndexOf(u8, s, " -> ") orelse return null;
+    const before = mem.trimEnd(u8, s[0..arrow], " ");
+    const word = before[if (mem.lastIndexOfScalar(u8, before, ' ')) |sp| sp + 1 else 0..];
+    for ([_][]const u8{ word, s[arrow + 4 ..] }) |status| {
+        if (status.len == 0) return null;
+        for (status) |ch| if (!std.ascii.isUpper(ch) and ch != '_') return null;
+    }
+    return arrow;
+}
+
 /// wpt_ab's comparison block ("==== THE A/B ..." and what follows), from
 /// ab-compare.txt or the log's copy of it.
 pub fn parseCompare(arena: Allocator, text: []const u8, first_line: usize) !Compare {
@@ -2713,6 +2725,7 @@ pub fn parseCompare(arena: Allocator, text: []const u8, first_line: usize) !Comp
     var files: std.ArrayList(FileLine) = .empty;
     var subs: std.ArrayList(SubLine) = .empty;
     var in_block = false;
+    var open: ?Found = null; // a subtest whose line goes on
     var n = first_line;
     var lines = mem.splitScalar(u8, text, '\n');
     while (lines.next()) |raw| : (n += 1) {
@@ -2743,15 +2756,23 @@ pub fn parseCompare(arena: Allocator, text: []const u8, first_line: usize) !Comp
         if (mem.startsWith(u8, l, "  upstream WPT: ") or mem.startsWith(u8, l, "  Crane's own tests (crane/): ")) continue;
         if (mem.startsWith(u8, l, "  files: ") or mem.startsWith(u8, l, "  passed subtests: ")) continue;
         if (mem.startsWith(u8, l, "    ")) {
-            const s = l[4..];
-            const arrow = mem.lastIndexOf(u8, s, " -> ") orelse continue;
+            // A subtest's name may have line breaks, which wpt_ab printed as they are until GitHub #809: its line goes on until
+            // one ends in two statuses. The breaks are written as wpt_build_compare and wpt_ab write them now.
+            if (open != null and mem.startsWith(u8, l, "    /") and mem.indexOf(u8, l, " :: ") != null) open = null;
+            const at: Found = .{ .line_no = if (open) |o| o.line_no else n, .line = if (open) |o| try mem.concat(arena, u8, &.{ o.line, "\\n", l }) else l };
+            open = null;
+            const s = at.line[4..];
+            const arrow = statusesArrow(s) orelse {
+                if (mem.startsWith(u8, s, "/")) open = at;
+                continue;
+            };
             const tip = s[arrow + 4 ..];
             const before = mem.trimEnd(u8, s[0..arrow], " ");
             const sp = mem.lastIndexOfScalar(u8, before, ' ') orelse continue;
             const base = before[sp + 1 ..];
             const name = mem.trimEnd(u8, before[0..sp], " ");
             const sep = mem.indexOf(u8, name, " :: ") orelse continue;
-            try subs.append(arena, .{ .test_id = name[0..sep], .subtest = name[sep + 4 ..], .base = base, .tip = tip, .line = .{ .line_no = n, .line = l } });
+            try subs.append(arena, .{ .test_id = name[0..sep], .subtest = name[sep + 4 ..], .base = base, .tip = tip, .line = at });
             continue;
         }
         if (mem.startsWith(u8, l, "  ")) {
