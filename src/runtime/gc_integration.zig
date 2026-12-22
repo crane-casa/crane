@@ -228,7 +228,9 @@ pub fn releaseSevered(instance: *Instance, generation: u64) void {
 ///   the agent's and the Browser's ends (`drainAll`, then `close`);
 /// - inline past the memory bound (`relieve`): over `high_water` queued nodes,
 ///   the safe point that queued an item frees as many nodes as it added, and a
-///   slice more, so churn inside one long script cannot grow the queue.
+///   slice more, so churn inside one long script cannot grow the queue;
+/// - inline too, at every safe point, for SMALL trees (`small_tree`): their
+///   memory is still in the cache, and the next tree is built in it.
 ///
 /// The queue never interprets an item: its `Steps` re-check whether the object
 /// may still be freed (a new owner may have taken it in between - the queue
@@ -268,6 +270,8 @@ pub const DeferredTeardown = struct {
     /// The nodes the queued items stood for when queued, less those freed
     /// since: what the memory bound reads.
     pending: usize = 0,
+    /// The bytes of the queued items that are small trees (`isSmall`).
+    small_waiting: usize = 0,
     /// A slice is running: the memory bound waits for it to return instead of
     /// running one inside it (a collection during a teardown queues more).
     slicing: bool = false,
@@ -366,6 +370,28 @@ pub const DeferredTeardown = struct {
     /// inside a callback: 8,000 delete-joins in one timer callback peaked at
     /// 56.6 MB Zig-side against 5.8 MB spread over 80 callbacks.
     pub const dying_floor: usize = 2 * 1024 * 1024;
+    /// THE SMALL TREES (lane parse2, [ruling parse2-50], GitHub #774's batch): past
+    /// `small_floor` bytes of dead trees of at most `small_tree` each, every safe
+    /// point frees them, the newest first: at depth zero any of them, in a
+    /// callback's own script those made inside the callback, as past the bound
+    /// above. A script that sets a list of 900 nodes again and again dropped more
+    /// at each return than the slice of the bound above frees: the queue grew to
+    /// `high_water`, a hundred lists and 20 MB, and each new list was built in the
+    /// memory used longest ago. The work is the same, and the script that dropped
+    /// the trees pays for it, as in WebKit, which frees a tree inside the removal
+    /// that drops its last reference (ContainerNode::removeDetachedChildren). A tree
+    /// larger than the cache gains nothing so: it waits as before.
+    pub const small_floor: usize = 64 * 1024;
+    pub const small_tree: usize = 512 * 1024;
+    /// What one safe point spends on small trees at most, in frees of a plain
+    /// node (dom.plain_teardown): as many as a small tree can have nodes, a node's
+    /// storage being 128 bytes at the least. So a script that puts one tree where
+    /// another was never drops more than is freed, and one that drops thousands of
+    /// small ones at once pays for half a millisecond of it in one place. The bound
+    /// is work, not nodes: one that takes its whole destruction chain costs about
+    /// `chain_cost` plain ones (`Progress.work`; 3,000 instructions to 300).
+    pub const small_slice: usize = small_tree / 128;
+    pub const chain_cost: usize = 10;
     /// Items `runFreshTrees` looks at, newest first, per safe point: the
     /// trees a callback dropped are queued last, so its fresh ones are at the
     /// tail; past this many it stops looking until a fresh tree is queued.
@@ -738,6 +764,9 @@ pub const DeferredTeardown = struct {
         freed: usize,
         /// The item is finished: freed, or no longer the queue's to free.
         done: bool,
+        /// What that cost, in frees of a plain node (`chain_cost`); null: one a
+        /// node.
+        work: ?usize = null,
     };
 
     pub const Steps = struct {
@@ -795,7 +824,7 @@ pub const DeferredTeardown = struct {
         self.queued_total += 1;
         // The memory bounds: past one, the next safe points free down to it.
         if (self.isFresh(item)) self.fresh_scan_spent = false;
-        if (!self.owed.drain and self.overBound()) self.owed.relief = true;
+        if (!self.owed.drain and (self.overBound() or self.smallTreesWait())) self.owed.relief = true;
         return true;
     }
 
@@ -971,9 +1000,12 @@ pub const DeferredTeardown = struct {
                 _ = self.runSlice(self.pending - high_water + slice_budget);
             } else if (self.overDyingBound()) {
                 _ = self.runSlice(slice_budget);
-                // Still past it: the next safe point frees another slice.
-                if (self.overBound()) self.owed.relief = true;
             }
+            // None among the newest: they are looked for again once another
+            // tree is queued (`push`).
+            if (self.smallTreesWait() and self.runNewest(.any, .small, small_slice) != 0 and self.smallTreesWait()) self.owed.relief = true;
+            // Still past one: the next safe point frees another slice.
+            if (self.overBound()) self.owed.relief = true;
         }
         // After the frees: the figure the engine is told is what they left.
         if (owed.report) if (self.report_steps) |steps| steps.run(steps.data);
@@ -1081,6 +1113,17 @@ pub const DeferredTeardown = struct {
         if (run(steps.data)) self.owed.report = false;
     }
 
+    /// More bytes of small dead trees wait than `small_floor`.
+    fn smallTreesWait(self: *const DeferredTeardown) bool {
+        return self.small_waiting > small_floor;
+    }
+
+    /// Whether what is left of `item`'s tree is a small one: measured, and at
+    /// most `small_tree`.
+    fn isSmall(item: *const Item) bool {
+        return item.dying != 0 and item.dying <= small_tree;
+    }
+
     /// Past a memory bound: `high_water` queued nodes, or the byte bound.
     fn overBound(self: *const DeferredTeardown) bool {
         return self.pending > high_water or self.overDyingBound();
@@ -1160,36 +1203,49 @@ pub const DeferredTeardown = struct {
     fn runFreshTrees(self: *DeferredTeardown) void {
         if (self.slicing) return;
         invariant.assert(self.algorithm_depth != 0 and self.algorithm_depth == self.callback.depth, @src());
-        if (!self.overBound()) {
+        if (!self.overBound() and !self.smallTreesWait()) {
             self.owed.relief = false;
             return;
         }
         if (self.fresh_scan_spent) return;
+        var freed: usize = 0;
+        if (self.overBound()) freed += self.runNewest(.fresh, .any, slice_budget);
+        if (self.smallTreesWait()) freed += self.runNewest(.fresh, .small, small_slice);
+        if (freed == 0) self.fresh_scan_spent = true;
+        self.freed_in_callbacks += freed;
+        if (!self.overBound() and !self.smallTreesWait()) self.owed.relief = false;
+    }
+
+    /// One slice, the newest item first of those that may go: `may` says of
+    /// which age, `size` whether a small tree alone (`isSmall`). Looked for among
+    /// the `fresh_scan_budget` newest. `budget` is in nodes, or, of small trees, in
+    /// work (`small_slice`). The nodes freed.
+    fn runNewest(self: *DeferredTeardown, comptime may: enum { any, fresh }, comptime size: enum { any, small }, budget: usize) usize {
         self.slicing = true;
         defer self.slicing = false;
         var freed: usize = 0;
-        while (freed < slice_budget) {
-            // Newest first, looking again from the tail each time: a teardown
-            // may unlink or free any item, so no pointer is kept across one.
+        var spent: usize = 0;
+        while (spent < budget) {
+            // Looking again from the tail each time: a teardown may unlink or
+            // free any item, so no pointer is kept across one.
             var at = self.tail;
             var looked: usize = 0;
-            const found: ?*Item = while (at) |item| : (at = item.prev) {
-                if (looked == fresh_scan_budget) break null;
+            const item = while (at) |item| : (at = item.prev) {
+                if ((size == .any or isSmall(item)) and (may == .any or self.isFresh(item))) break item;
                 looked += 1;
-                if (self.isFresh(item)) break item;
-            } else null;
-            const item = found orelse {
-                if (freed == 0) self.fresh_scan_spent = true;
-                break;
-            };
+                if (looked == fresh_scan_budget) return freed;
+            } else return freed;
             self.unlink(item);
-            const progress = self.runSteps(item, slice_budget - freed);
+            const left = budget - spent;
+            // Of a small tree as many nodes as fit whichever way each is freed, a
+            // few at the least; what plain ones left over goes to the next round.
+            const progress = self.runSteps(item, if (size == .small) @max(left / chain_cost, 32) else left);
             self.account(item, progress.freed);
             freed += @max(progress.freed, 1);
+            spent += @max(if (size == .small) progress.work orelse progress.freed else progress.freed, 1);
             if (progress.done) self.finish(item) else self.pushBack(item);
         }
-        self.freed_in_callbacks += freed;
-        if (!self.overBound()) self.owed.relief = false;
+        return freed;
     }
 
     /// One slice: items in the order they were queued, until `budget` nodes
@@ -1209,7 +1265,7 @@ pub const DeferredTeardown = struct {
             freed += @max(progress.freed, 1);
             if (progress.done) self.finish(item) else self.pushFront(item);
         }
-        if (self.owed.relief and !self.overBound()) self.owed.relief = false;
+        if (self.owed.relief and !self.overBound() and !self.smallTreesWait()) self.owed.relief = false;
         return freed;
     }
 
@@ -1396,6 +1452,7 @@ pub const DeferredTeardown = struct {
         if (self.tail) |tail| tail.next = item else self.head = item;
         self.tail = item;
         self.count += 1;
+        if (isSmall(item)) self.small_waiting += item.dying;
     }
 
     fn pushFront(self: *DeferredTeardown, item: *Item) void {
@@ -1404,6 +1461,7 @@ pub const DeferredTeardown = struct {
         if (self.head) |head| head.prev = item else self.tail = item;
         self.head = item;
         self.count += 1;
+        if (isSmall(item)) self.small_waiting += item.dying;
     }
 
     fn popFront(self: *DeferredTeardown) ?*Item {
@@ -1418,6 +1476,8 @@ pub const DeferredTeardown = struct {
         item.prev = null;
         item.next = null;
         self.count -= 1;
+        // An item's bytes change in a slice alone, which has it in hand.
+        if (isSmall(item)) self.small_waiting -= item.dying;
     }
 };
 

@@ -10,8 +10,11 @@
 //! - B1: a task that frees general blocks past the cap gives back one for each
 //!   it frees, and its cache neither spills nor refills;
 //! - B2: whatever the sizes and whatever else is freed, a block is issued to
-//!   nobody until an eighth of the cap has been freed after it;
-//! - B3: and the cap is never passed;
+//!   nobody until an eighth of the cap has been freed after it (a node's until a
+//!   quarter: parse2_held_spans_test.zig, G11);
+//! - B3: and the cap is never passed (a block of over three quarters of it is not
+//!   held, seven eighths until [ruling parse2-50]: what a pass leaves, so that
+//!   the frees up to the next one fit);
 //! - B4: general blocks and nodes' blocks freed by turns are held alike;
 //! - B5: which block leaves is a draw: among those held long enough, each may
 //!   stay or go, and its neighbour's leaving says nothing about it;
@@ -158,8 +161,8 @@ const Recent = struct {
             self.h.memory.free(block);
         }
         try testing.expect(engine.quarantine.held_bytes <= self.quarantine_cap);
-        // Larger than seven eighths of the cap: not held.
-        const held = bytes <= self.quarantine_cap - self.quarantine_cap / 8;
+        // Larger than three quarters of the cap: not held.
+        const held = bytes <= self.quarantine_cap - self.quarantine_cap / 4;
         try testing.expectEqual(before + @intFromBool(held), engine.quarantine.total_held);
         if (!held) return;
         self.freed += bytes;

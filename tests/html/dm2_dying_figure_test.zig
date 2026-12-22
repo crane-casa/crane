@@ -84,10 +84,20 @@ const HeldTree = struct {
     root_instance: *runtime.Instance,
     root_generation: u64,
 
-    const nodes: usize = 1 + 700 * 3;
+    const nodes: usize = nodesOf(700);
+
+    /// The nodes of the section with `ps` p's in it.
+    fn nodesOf(ps: usize) usize {
+        return 1 + ps * 3;
+    }
 
     fn make(page: h.Page, per_p: []const u8) !HeldTree {
-        try page.run("globalThis.host = document.createElement('div'); host.innerHTML = '<section>' + '<p><b>x</b></p>'.repeat(700) + '</section>';");
+        return makeOf(page, 700, per_p);
+    }
+
+    /// The section with `ps` p's in it.
+    fn makeOf(page: h.Page, comptime ps: usize, per_p: []const u8) !HeldTree {
+        try page.run(std.fmt.comptimePrint("globalThis.host = document.createElement('div'); host.innerHTML = '<section>' + '<p><b>x</b></p>'.repeat({d}) + '</section>';", .{ps}));
         if (per_p.len != 0) {
             // What `per_p` makes of each p (its wrapper, a rare block) while
             // script holds the tree; the wrappers go with the collections.
@@ -337,11 +347,16 @@ fn theEngineIsToldAtTheNextSafePoint() !void {
     if (engine.capabilities.external_memory == .unsupported or engine.capabilities.heap_statistics == .unsupported) return error.SkipZigTest;
     const page = try h.Page.open();
     defer page.close();
-    const tree = try HeldTree.make(page, "");
+    // Twice the other tests' tree: a safe point frees the trees of at most `small_tree` bytes itself, 64 KiB of them
+    // waiting ([ruling parse2-55]), and this test is about one that waits for its slices.
+    const ps = 1400;
+    const tree = try HeldTree.makeOf(page, ps, "");
     const memory = memoryOf(page);
     const queue = queueOf(page);
     const agent = page.browser.getAgent() orelse return error.NoAgent;
     const measure = dom.tree_teardown.measureUpTo(tree.root, DeferredTeardown.high_water);
+    try testing.expectEqual(HeldTree.nodesOf(ps), measure.nodes);
+    try testing.expect(measure.bytes > DeferredTeardown.small_tree and measure.bytes < DeferredTeardown.dying_floor);
     // Well over a report step, so the queueing owes a report.
     try testing.expect(measure.bytes > 2 * ExternalMemory.report_step);
 
@@ -355,7 +370,7 @@ fn theEngineIsToldAtTheNextSafePoint() !void {
     // engine, while the tree still waits for its slices.
     try page.run(a_binding_exit);
     try testing.expect(!tree.freed());
-    try testing.expectEqual(HeldTree.nodes, queue.pendingNodes());
+    try testing.expectEqual(HeldTree.nodesOf(ps), queue.pendingNodes());
     const told_queued = engine.heapStatistics(agent).external;
     const fell = told_alive -| told_queued;
     if (fell + 2 * ExternalMemory.report_step < measure.bytes)
@@ -375,21 +390,10 @@ test "the engine is told a queued tree's bytes are gone at the next safe point, 
     try h.onFreshThread(theEngineIsToldAtTheNextSafePoint);
 }
 
-/// THE DESIGN'S HOST-SIDE RED (tmp/plans/dom-memory-figure-design.md 6,
-/// batch A): a script makes and drops 400,000 divs in one task, in pairs, one
-/// in the other, and the figure never holds a queued tree. The divs' wrappers
-/// die in young collections; the agent's safe points release their references
-/// and the counts queue each pair (a div alone is freed at once, GitHub #650);
-/// nothing frees them but the queue's own bound
-/// (100,000 queued nodes), because no event loop turns. On main the figure
-/// was the counter: with P divs queued it read P x 224 B more than was
-/// alive (5.6, 14.3 and 26.8 MB at V8's three full collections of this
-/// script).
-///
-/// The Browser allocates from the churn tests' allocator: the queue makes
-/// and frees an item per dropped pair (tests/AGENTS.md, "Tests come first").
-fn theFigureHoldsNoQueuedTreeInOneTask() !void {
-    var churn = @import("root").poisoning.ChurnAllocator.init("dm2_dying_figure_test: 400,000 dropped divs in one task");
+/// `steps` on a page of a Browser that allocates from the churn tests' allocator - the queue makes and frees an item a
+/// dropped tree (tests/AGENTS.md, "Tests come first") - with nothing queued and nothing dying.
+fn onChurnPage(comptime name: []const u8, comptime steps: fn (page: h.Page) anyerror!void) !void {
+    var churn = @import("root").poisoning.ChurnAllocator.init("dm2_dying_figure_test: " ++ name);
     {
         const browser = try h.browser_mod.Browser.init(churn.allocator(), .{ .snapshot_path = "", .enable_test_utils = true });
         defer browser.deinit();
@@ -403,46 +407,112 @@ fn theFigureHoldsNoQueuedTreeInOneTask() !void {
             try page.run("TestUtils.gc(); TestUtils.gc();");
             try turn(page);
         }
-        const memory = memoryOf(page);
-        const queue = queueOf(page);
-
-        // What one detached div holds of the figure.
-        try page.run("globalThis.one = document.createElement('div');");
-        const per_div = dom.tree_teardown.measureUpTo(try page.node("one"), DeferredTeardown.high_water).bytes;
-        try testing.expect(per_div >= runtime.SlabAllocator.slot_bytes + @sizeOf(dom.NodeBase));
-        try page.collect();
         try turnUntilFreed(page);
-        try testing.expect(queue.isEmpty());
-        try testing.expectEqual(@as(usize, 0), memory.dying);
-
-        const figure_before = memory.live;
-        const nodes_before = dom.instance_bridge.entryCount(browser.scope);
-        var most_queued: usize = 0;
-        var most_over: usize = 0;
-        for (0..8) |_| {
-            // One chunk of the task: no event loop turn before or after it.
-            try page.run("for (let i = 0; i < 25000; i++) document.createElement('div').appendChild(document.createElement('div'));");
-            const queued = queue.pendingNodes();
-            most_queued = @max(most_queued, queued);
-            // Divs not freed yet, less those queued: the ones whose
-            // wrappers no collection has taken yet. They are alive.
-            const not_freed = dom.instance_bridge.entryCount(browser.scope) - nodes_before;
-            const alive_bytes = (not_freed - queued) * per_div;
-            const figure = memory.live -| figure_before;
-            most_over = @max(most_over, figure -| alive_bytes);
-            // Every queued div is dying, and none of them is in the figure.
-            try testing.expectEqual(queued * per_div, memory.dying);
-        }
-        if (most_over > 4096) std.debug.print("400,000 dropped divs in one task: the figure read up to {d} B more than was alive, with up to {d} divs queued\n", .{ most_over, most_queued });
-        try testing.expect(most_over <= 4096);
-        // The script did queue divs between its chunks: the figure was
-        // tested with trees waiting.
-        if (most_queued < 10_000) std.debug.print("400,000 dropped divs in one task: at most {d} divs were queued at a chunk's end - the test saw no queued trees\n", .{most_queued});
-        try testing.expect(most_queued >= 10_000);
+        try testing.expect(queueOf(page).isEmpty());
+        try testing.expectEqual(@as(usize, 0), memoryOf(page).dying);
+        try steps(page);
     }
     try churn.deinit();
 }
 
+/// THE DESIGN'S HOST-SIDE RED (tmp/plans/dom-memory-figure-design.md 6,
+/// batch A): a script makes and drops 400,000 divs in one task, in pairs, one
+/// in the other, and the figure never holds a queued tree. The divs' wrappers
+/// die in young collections; the agent's safe points release their references
+/// and the counts queue each pair (a div alone is freed at once, GitHub #650).
+/// On main the figure was the counter: with P divs queued it read P x 224 B
+/// more than was alive (5.6, 14.3 and 26.8 MB at V8's three full collections
+/// of this script), nothing but the queue's own bound (100,000 queued nodes)
+/// freeing them in the task. Since [ruling parse2-55] the safe points free
+/// them, 64 KiB of them waiting: the next test has the trees that wait.
+fn theFigureHoldsNoDroppedDivInOneTask(page: h.Page) !void {
+    const memory = memoryOf(page);
+    const queue = queueOf(page);
+
+    // What one detached div holds of the figure.
+    try page.run("globalThis.one = document.createElement('div');");
+    const per_div = dom.tree_teardown.measureUpTo(try page.node("one"), DeferredTeardown.high_water).bytes;
+    try testing.expect(per_div >= runtime.SlabAllocator.slot_bytes + @sizeOf(dom.NodeBase));
+    try page.collect();
+    try turnUntilFreed(page);
+    try testing.expect(queue.isEmpty());
+    try testing.expectEqual(@as(usize, 0), memory.dying);
+
+    const figure_before = memory.live;
+    const nodes_before = dom.instance_bridge.entryCount(page.browser.scope);
+    const queued_before = queue.queued_total;
+    var most_queued: usize = 0;
+    var most_over: usize = 0;
+    for (0..8) |_| {
+        // One chunk of the task: no event loop turn before or after it.
+        try page.run("for (let i = 0; i < 25000; i++) document.createElement('div').appendChild(document.createElement('div'));");
+        const queued = queue.pendingNodes();
+        most_queued = @max(most_queued, queued);
+        // Divs not freed yet, less those queued: the ones whose
+        // wrappers no collection has taken yet. They are alive.
+        const not_freed = dom.instance_bridge.entryCount(page.browser.scope) - nodes_before;
+        const alive_bytes = (not_freed - queued) * per_div;
+        const figure = memory.live -| figure_before;
+        most_over = @max(most_over, figure -| alive_bytes);
+        // Every queued div is dying, and none of them is in the figure.
+        try testing.expectEqual(queued * per_div, memory.dying);
+    }
+    if (most_over > 4096) std.debug.print("400,000 dropped divs in one task: the figure read up to {d} B more than was alive, with up to {d} divs queued\n", .{ most_over, most_queued });
+    try testing.expect(most_over <= 4096);
+    // The task did drop them: its own collections queued the pairs.
+    const queued_in_all = queue.queued_total - queued_before;
+    if (queued_in_all < 50_000) std.debug.print("400,000 dropped divs in one task: its collections queued {d} pairs of them\n", .{queued_in_all});
+    try testing.expect(queued_in_all >= 50_000);
+}
+
 test "a script that drops 400,000 divs in one task: the figure never holds a queued tree" {
-    try h.onFreshThread(theFigureHoldsNoQueuedTreeInOneTask);
+    try h.onFreshThread(struct {
+        fn run() !void {
+            try onChurnPage("400,000 dropped divs in one task", theFigureHoldsNoDroppedDivInOneTask);
+        }
+    }.run);
+}
+
+/// Trees that wait: a list of 4,200 nodes in an element of its own, so that it goes as one tree, larger than a safe point
+/// frees (`small_tree`), replaced again and again in one task. (Its paragraphs right under the host would go one by one,
+/// each a small tree.) A slice of 512 nodes runs at each return once 2 MiB are dying, so the queue grows to its bound of
+/// 100,000 nodes: 14 MB of dead lists beside the one that is alive, and the figure is that one.
+fn theFigureHoldsNoQueuedListInOneTask(page: h.Page) !void {
+    const memory = memoryOf(page);
+    const queue = queueOf(page);
+
+    try page.run("globalThis.host = document.createElement('div'); globalThis.list = '<section>' + '<p><b>x</b></p>'.repeat(1400) + '</section>'; host.innerHTML = list;");
+    try page.collect();
+    try turnUntilFreed(page);
+    const one = dom.tree_teardown.measureUpTo((try page.node("host")).firstChild() orelse return error.NoList, DeferredTeardown.high_water);
+    try testing.expect(one.bytes > DeferredTeardown.small_tree);
+    try testing.expectEqual(@as(usize, 0), memory.dying);
+    const figure_of_one = memory.live;
+    // What every node holds at the least.
+    const least_node = @sizeOf(dom.NodeBase);
+
+    var most_queued: usize = 0;
+    var most_over: usize = 0;
+    for (0..8) |_| {
+        // One chunk of the task: no event loop turn before or after it.
+        try page.run("for (let i = 0; i < 4; i++) host.innerHTML = list;");
+        const queued = queue.pendingNodes();
+        most_queued = @max(most_queued, queued);
+        most_over = @max(most_over, memory.live -| figure_of_one);
+        // What waits is dying, all of it.
+        try testing.expect(memory.dying >= queued * least_node);
+        try testing.expectEqual(memory.live + memory.dying, memory.held());
+    }
+    if (most_over > 4096 or most_queued < 10_000) std.debug.print("32 lists of {d} nodes ({d} B) in one task: the figure read up to {d} B more than the list that is alive, with up to {d} nodes queued\n", .{ one.nodes, one.bytes, most_over, most_queued });
+    try testing.expect(most_over <= 4096);
+    // The script did leave trees waiting between its chunks: the figure was tested with them.
+    try testing.expect(most_queued >= 10_000);
+}
+
+test "a script that replaces a list of 4,200 nodes 32 times in one task: the figure is the list that is alive, never the ones that wait" {
+    try h.onFreshThread(struct {
+        fn run() !void {
+            try onChurnPage("32 replaced lists in one task", theFigureHoldsNoQueuedListInOneTask);
+        }
+    }.run);
 }
