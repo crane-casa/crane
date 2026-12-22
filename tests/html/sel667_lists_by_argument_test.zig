@@ -1,5 +1,5 @@
-//! `document.getElementsByName(name)`, asked again while the list it made lives, is that list, and is answered from the
-//! document with no generic call; so are the list's `length`, `item(i)` and `[i]` while nothing in the document has changed
+//! `document.getElementsByName(name)`, and a document's and an element's getElementsByTagName and getElementsByClassName,
+//! asked again while the list they made lives, are that list, and are answered with no generic call; so are a NodeList's `length`, `item(i)` and `[i]` while nothing in the document has changed
 //! since its items were counted (lane sel667 round 7, GitHub #595).
 //!
 //! The direct path only skips work: the first test counts that it engaged, the others pin the answers where it must not, or
@@ -54,6 +54,56 @@ test "a list asked for again by its name, and its items, are answered with no ge
         try testing.expectEqual(@as(i64, 100), try fixture.counter("direct_member_calls") - direct);
         try testing.expectEqual(@as(u64, 0), try fixture.bindingEntries() - entries);
     }
+}
+
+/// The kept collections of a document and of an element.
+const collections =
+    \\document.body.innerHTML = '<section id=s class="one two"><p class=one><P class="two one"></p></section><p>';
+    \\globalThis.section = document.getElementById('s');
+    \\globalThis.kept = [doc.getElementsByTagName('p'), doc.getElementsByClassName('one'), section.getElementsByTagName('p'),
+    \\  section.getElementsByClassName('one'), doc.getElementsByTagName('P'), doc.getElementsByClassName('one two')];
+    \\const sizes = kept.map((list) => list.length).join();
+    \\if (sizes !== '3,3,2,2,3,2') throw new Error('the collections: ' + sizes);
+    \\'ok'
+;
+
+const direct_collections = [_][]const u8{
+    "if (doc.getElementsByTagName('p') === kept[0]) k++;",
+    "if (doc.getElementsByClassName('one') === kept[1]) k++;",
+    "if (section.getElementsByTagName('p') === kept[2]) k++;",
+    "if (section.getElementsByClassName('one') === kept[3]) k++;",
+    // The same elements, by another argument: another list.
+    "if (doc.getElementsByTagName('P') === kept[4]) k++;",
+    "if (doc.getElementsByClassName('one two') === kept[5]) k++;",
+};
+
+test "a collection asked for again by its tag name or its classes is answered with no generic call" {
+    if (!counts) return error.SkipZigTest;
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    try fixture.expectOk(collections);
+    inline for (direct_collections) |body| {
+        const direct = try fixture.counter("direct_member_calls");
+        const entries = try fixture.bindingEntries();
+        try fixture.expectOk(comptime loopOf(body));
+        errdefer std.debug.print("call: {s}\n", .{body});
+        try testing.expectEqual(@as(i64, 100), try fixture.counter("direct_member_calls") - direct);
+        try testing.expectEqual(@as(u64, 0), try fixture.bindingEntries() - entries);
+    }
+    try fixture.expectOk(
+        \\(() => {
+        \\  // No class at all is a new, empty collection each time; a new argument, a new one.
+        \\  if (doc.getElementsByClassName('') === doc.getElementsByClassName('') || doc.getElementsByClassName(' ').length !== 0) return 'no class';
+        \\  if (section.getElementsByTagName('nothing').length !== 0 || section.getElementsByTagName('*').length !== 2) return 'other names';
+        \\  // An element in another document starts over there.
+        \\  const parsed = new DOMParser().parseFromString('<p>', 'text/html');
+        \\  parsed.body.append(section);
+        \\  const moved = section.getElementsByTagName('p');
+        \\  if (moved.length !== 2 || moved !== section.getElementsByTagName('p') || kept[0].length !== 1) return 'moved';
+        \\  try { Element.prototype.getElementsByTagName.call(text, 'p'); return 'a text'; } catch (e) { if (!(e instanceof TypeError)) return 'threw ' + e; }
+        \\  try { doc.getElementsByClassName(); return 'no argument'; } catch (e) { return e instanceof TypeError ? 'ok' : 'threw ' + e; }
+        \\})()
+    );
 }
 
 test "a list follows every change of its document between two reads" {
