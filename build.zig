@@ -8517,6 +8517,8 @@ const CraneModules = struct {
     process: *std.Build.Module,
     /// src/base/invariant.zig: the checks that name their own site.
     invariant: *std.Build.Module,
+    /// src/base/sorting.zig: Crane's own sorts (GitHub #302).
+    sorting: *std.Build.Module,
     infra: *std.Build.Module,
     webidl: *std.Build.Module,
     storage: *std.Build.Module,
