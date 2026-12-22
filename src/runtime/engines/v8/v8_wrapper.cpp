@@ -4397,6 +4397,19 @@ class NodeWrapperRegistry final : public cppgc::GarbageCollected<NodeWrapperRegi
     /// The capacity kept after a collection empties most of `anchors`.
     static constexpr size_t kShrinkFloor = 1024;
 
+    /// A list of anchors - this one, or a record's list of dropped ones -
+    /// follows what it holds down: with less than a quarter of its buffer in
+    /// use it moves to one of twice its size, and gives the old one back.
+    /// Never below the floor.
+    template <typename Anchor>
+    static void followDown(std::vector<Anchor*>& list) {
+        if (list.capacity() <= kShrinkFloor || list.size() * 4 >= list.capacity()) return;
+        std::vector<Anchor*> smaller;
+        smaller.reserve(std::max(list.size() * 2, kShrinkFloor));
+        smaller.insert(smaller.end(), list.begin(), list.end());
+        list.swap(smaller);
+    }
+
     /// `anchor` joins the registry (its wrap, v8_NodeWrapper_Attach); room
     /// for it was reserved before it was made.
     void add(NodeAnchor* anchor) {
@@ -6841,6 +6854,10 @@ void NodeWrapperRegistry::ProcessWeak(const cppgc::LivenessBroker& broker) {
         if (broker.IsHeapObjectAlive(anchor)) dropped_platform[platform_waiting++] = anchor;
     }
     dropped_platform.resize(platform_waiting);
+    // With nothing left on them no free comes that would give their buffers
+    // back (freeDroppedAnchors), so this collection does (GitHub #652).
+    followDown(dropped);
+    followDown(dropped_platform);
     size_t kept = 0;
     bool released = false;
     for (NodeAnchor* anchor : anchors) {
@@ -6861,14 +6878,8 @@ void NodeWrapperRegistry::ProcessWeak(const cppgc::LivenessBroker& broker) {
     }
     anchors.resize(kept);
     // The bookkeeping follows the live count down (P2's note: its chunks
-    // never shrank): a collection that leaves a quarter of the capacity
-    // used gives the rest back, above a floor.
-    if (anchors.capacity() > kShrinkFloor && anchors.size() * 4 < anchors.capacity()) {
-        std::vector<NodeAnchor*> smaller;
-        smaller.reserve(anchors.size() * 2 > kShrinkFloor ? anchors.size() * 2 : kShrinkFloor);
-        smaller.insert(smaller.end(), anchors.begin(), anchors.end());
-        anchors.swap(smaller);
-    }
+    // never shrank).
+    followDown(anchors);
     const auto elapsed = std::chrono::steady_clock::now() - started;
     const uint64_t ns = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count());
     if (ns > record->gc_phases.anchor_weak_ns_max) record->gc_phases.anchor_weak_ns_max = ns;
@@ -7193,14 +7204,8 @@ static void freeDroppedAnchors(IsolateData* record) {
     dropped.clear();
     dropped_platform.clear();
     // The lists follow the drops down, as the registry does.
-    if (dropped.capacity() > NodeWrapperRegistry::kShrinkFloor) {
-        std::vector<NodeAnchor*>().swap(dropped);
-        dropped.reserve(NodeWrapperRegistry::kShrinkFloor);
-    }
-    if (dropped_platform.capacity() > NodeWrapperRegistry::kShrinkFloor) {
-        std::vector<PlatformAnchor*>().swap(dropped_platform);
-        dropped_platform.reserve(NodeWrapperRegistry::kShrinkFloor);
-    }
+    NodeWrapperRegistry::followDown(dropped);
+    NodeWrapperRegistry::followDown(dropped_platform);
 }
 
 // ---- The pointer-table entries dropped wrappers leave (lane wr1 b11) ----
