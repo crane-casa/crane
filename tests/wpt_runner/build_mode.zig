@@ -96,29 +96,24 @@ pub const RunnerModes = struct {
         return needsUbsanRuntimeFor(self.root, self.sanitize_c, self.c_libraries, self.sanitize_c);
     }
 
-    /// How the linker optimizes a build's executable for a target whose
-    /// object files are `format` (its compile step's `lto`): Crane's Zig and
-    /// the engine adapter's C++ - the root compiles both - as one program, so
-    /// a call between them can be inlined (GitHub #746: 4% fewer instructions
-    /// over the performance suite). The static libraries it links, the
-    /// engine's and the kit's, are machine code already and stay as they are.
+    /// How the linker optimizes a build's executable (its compile step's
+    /// `lto`): Crane's Zig and the engine adapter's C++ - the root compiles
+    /// both - as one program, so a call between them can be inlined (GitHub
+    /// #746: 4% fewer instructions over the performance suite). The static
+    /// libraries it links, the engine's and the kit's, are machine code
+    /// already and stay as they are.
     ///
-    /// Null for Mach-O: the toolchain optimizes at link time only through
-    /// LLD ("LTO requires using LLD"), and does not link Mach-O with it
-    /// ("using LLD to link macho files is unsupported"). To look at again
-    /// when the pinned toolchain changes.
+    /// `for_target` is what the toolchain can do for the build's target
+    /// (kit_build.zig `linkTimeOptimization`, which says why where it is
+    /// nothing).
     ///
     /// The release crane and the production WPT runner both take their `lto`
     /// from this, and build.zig holds them to it (`checkLinkTimeOptimization`):
     /// the runner that counts and the crane that ships never differ in it. No
     /// option of the build turns it off, so a crane's commit and target say
     /// it, and `crane.modes` does not.
-    pub fn linkTimeOptimization(self: RunnerModes, format: std.Target.ObjectFormat) ?std.zig.LtoMode {
-        if (!self.link_time_optimized) return null;
-        return switch (format) {
-            .elf => .full,
-            else => null,
-        };
+    pub fn linkTimeOptimization(self: RunnerModes, for_target: ?std.zig.LtoMode) ?std.zig.LtoMode {
+        return if (self.link_time_optimized) for_target else null;
     }
 };
 
@@ -793,17 +788,17 @@ test "the release crane and the production runner are optimized at link time, as
     for ([_]?Release{ null, .safe, .fast }) |release| {
         const runner = runnerBuild(.production, release, null, .Debug, false).modes;
         const crane = releaseCrane(release orelse .safe).modes;
-        try testing.expectEqual(@as(?std.zig.LtoMode, .full), crane.linkTimeOptimization(.elf));
-        try testing.expectEqual(@as(?std.zig.LtoMode, .full), runner.linkTimeOptimization(.elf));
-        // The toolchain refuses it for Mach-O, whose linker is its own.
-        try testing.expectEqual(@as(?std.zig.LtoMode, null), crane.linkTimeOptimization(.macho));
-        try testing.expectEqual(@as(?std.zig.LtoMode, null), runner.linkTimeOptimization(.macho));
+        try testing.expectEqual(@as(?std.zig.LtoMode, .full), crane.linkTimeOptimization(.full));
+        try testing.expectEqual(@as(?std.zig.LtoMode, .full), runner.linkTimeOptimization(.full));
+        // A target the toolchain cannot do it for.
+        try testing.expectEqual(@as(?std.zig.LtoMode, null), crane.linkTimeOptimization(null));
+        try testing.expectEqual(@as(?std.zig.LtoMode, null), runner.linkTimeOptimization(null));
     }
     // The bug-finding runner is never timed, so it does not pay for the link.
     for ([_]?Release{ null, .safe, .fast }) |release| {
-        try testing.expectEqual(@as(?std.zig.LtoMode, null), runnerBuild(.bug_finding, release, null, .Debug, false).modes.linkTimeOptimization(.elf));
+        try testing.expectEqual(@as(?std.zig.LtoMode, null), runnerBuild(.bug_finding, release, null, .Debug, false).modes.linkTimeOptimization(.full));
     }
-    try testing.expectEqual(@as(?std.zig.LtoMode, null), runnerModes(.ReleaseFast, .ReleaseFast, true).linkTimeOptimization(.elf));
+    try testing.expectEqual(@as(?std.zig.LtoMode, null), runnerModes(.ReleaseFast, .ReleaseFast, true).linkTimeOptimization(.full));
 }
 
 test "the link-time check names each executable that is not linked as its modes say, in both directions" {

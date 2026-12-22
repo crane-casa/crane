@@ -5504,7 +5504,7 @@ pub fn build(b: *std.Build) void {
     // Optimized at link time, as the production WPT runner is: one setting,
     // build_mode.zig `linkTimeOptimization` (addWptRunner reads it too, and
     // checkLinkedC holds both to it).
-    crane_release_exe.lto = crane_release_modes.linkTimeOptimization(target.result.ofmt);
+    crane_release_exe.lto = crane_release_modes.linkTimeOptimization(kit_build.linkTimeOptimization(target.result));
     engine.link(b, crane_release_exe.root_module, .{ .engine_headers_checked = crane_release_modes.engine_headers_checked });
     platform_build.linkArtifact(crane_release_exe.root_module, target);
 
@@ -5853,7 +5853,7 @@ pub fn build(b: *std.Build) void {
     // sanitizer (the shared graph's: -Doptimize's mode; see addWptRunner).
     if (gc_bench_modes.sanitize_c) |sanitizer| gc_bench_exe.root_module.sanitize_c = sanitizer;
     if (shared_c.compilesFull()) gc_bench_exe.bundle_ubsan_rt = true;
-    gc_bench_exe.lto = gc_bench_modes.linkTimeOptimization(target.result.ofmt);
+    gc_bench_exe.lto = gc_bench_modes.linkTimeOptimization(kit_build.linkTimeOptimization(target.result));
 
     b.installArtifact(gc_bench_exe);
 
@@ -8204,12 +8204,12 @@ pub fn build(b: *std.Build) void {
     // bug-finding runner carries `.full` everywhere, every kit C library
     // included, and the runtime it calls.
     const checked_builds = [_]CheckedBuild{
-        .{ .exe = wpt_runner_exe.exe, .root = .root(production_build.modes), .c = production_c, .lto = production_build.modes.linkTimeOptimization(target.result.ofmt), .engine_headers_checked = production_build.modes.engine_headers_checked, .step = wpt_runner_step },
-        .{ .exe = bug_finding_runner.exe, .root = .root(bug_finding_build.modes), .c = bug_finding_c, .lto = bug_finding_build.modes.linkTimeOptimization(target.result.ofmt), .engine_headers_checked = bug_finding_build.modes.engine_headers_checked, .step = bug_finding_step },
+        .{ .exe = wpt_runner_exe.exe, .root = .root(production_build.modes), .c = production_c, .lto = production_build.modes.linkTimeOptimization(kit_build.linkTimeOptimization(target.result)), .engine_headers_checked = production_build.modes.engine_headers_checked, .step = wpt_runner_step },
+        .{ .exe = bug_finding_runner.exe, .root = .root(bug_finding_build.modes), .c = bug_finding_c, .lto = bug_finding_build.modes.linkTimeOptimization(kit_build.linkTimeOptimization(target.result)), .engine_headers_checked = bug_finding_build.modes.engine_headers_checked, .step = bug_finding_step },
         // The release crane, Crane as it ships, on the production graph in
         // its modes (lane norepl1: the binary the merge smoke proves).
-        .{ .exe = crane_release_exe, .root = .root(crane_release_modes), .c = production_c, .lto = crane_release_modes.linkTimeOptimization(target.result.ofmt), .engine_headers_checked = crane_release_modes.engine_headers_checked, .step = crane_release_step },
-        .{ .exe = gc_bench_exe, .root = .root(gc_bench_modes), .c = shared_c, .lto = gc_bench_modes.linkTimeOptimization(target.result.ofmt), .engine_headers_checked = gc_bench_modes.engine_headers_checked, .step = null },
+        .{ .exe = crane_release_exe, .root = .root(crane_release_modes), .c = production_c, .lto = crane_release_modes.linkTimeOptimization(kit_build.linkTimeOptimization(target.result)), .engine_headers_checked = crane_release_modes.engine_headers_checked, .step = crane_release_step },
+        .{ .exe = gc_bench_exe, .root = .root(gc_bench_modes), .c = shared_c, .lto = gc_bench_modes.linkTimeOptimization(kit_build.linkTimeOptimization(target.result)), .engine_headers_checked = gc_bench_modes.engine_headers_checked, .step = null },
     };
     checkLinkedC(b, &engine, &checked_builds);
     // And once built, each of the three binaries is read back: its symbol
@@ -8636,7 +8636,7 @@ fn addWptRunner(b: *std.Build, which: runner_build_mode.RunnerBuild, config: run
     if (c_libraries.compilesFull()) exe.bundle_ubsan_rt = true;
     // As the release crane's (build_mode.zig `linkTimeOptimization`): set for
     // the production run, never for the bug-finding one.
-    exe.lto = config.modes.linkTimeOptimization(ctx.target.result.ofmt);
+    exe.lto = config.modes.linkTimeOptimization(kit_build.linkTimeOptimization(ctx.target.result));
     const install = b.addInstallArtifact(exe, .{});
     b.getInstallStep().dependOn(&install.step);
 
