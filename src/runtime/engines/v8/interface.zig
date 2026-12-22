@@ -6510,9 +6510,8 @@ pub fn V8Interface(comptime Interface: type) type {
             //      property setter, then return false."
             // Both are refuseDefine's false - a TypeError for
             // Object.defineProperty and strict code, Reflect.defineProperty's
-            // and the legacy platform object proxy's false otherwise. Thrown
-            // unconditionally, a sloppy-mode `collection[0] = x` through the
-            // proxy threw too.
+            // false otherwise. Thrown unconditionally, a sloppy-mode
+            // `collection[0] = x` threw too.
             if (!has_indexed_setter) return refuseDefine(info, isolate);
             if (!v8.v8_PropertyDescriptor_IsDataDescriptor(desc)) return refuseDefine(info, isolate);
 
