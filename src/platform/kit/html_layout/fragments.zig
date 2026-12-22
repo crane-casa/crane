@@ -194,8 +194,9 @@ pub inline fn isScrollContainer(tree: *const Tree, index: Index) bool {
 }
 
 /// Whether the overflow of `index`'s box, a box whose overflow is not
-/// visible, propagates to the viewport (`isScrollContainer` steps 1-3).
-fn propagatesToViewport(tree: *const Tree, index: Index) bool {
+/// visible, propagates to the viewport (`isScrollContainer` steps 1-3): its
+/// used overflow is then visible.
+pub fn propagatesToViewport(tree: *const Tree, index: Index) bool {
     const box = tree.get(index);
     // 1 and 3: the root's own propagates, whatever its namespace.
     if (index == tree.root) return true;
@@ -203,7 +204,7 @@ fn propagatesToViewport(tree: *const Tree, index: Index) bool {
     // visible in both axes, no containment on either.
     if (box.html_role != .body or box.parent == box_tree.none or box.parent != tree.root) return false;
     const root = tree.get(box.parent);
-    if (root.html_role != .root or style_mod.isScrollContainer(root.style)) return false;
+    if (root.html_role != .root or root.style.overflow_x != .visible or root.style.overflow_y != .visible) return false;
     if (root.style.contained or box.style.contained) return false;
     var sibling = root.first_child;
     while (sibling != index and sibling != box_tree.none) : (sibling = tree.get(sibling).next_sibling) {
