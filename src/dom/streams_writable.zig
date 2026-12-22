@@ -1219,9 +1219,8 @@ pub fn setUpController(realm: Realm, stream_instance: *runtime.Instance, control
     };
     // Unwrapped until here, so nothing could collect them; from here the
     // setup holds the controller (and through its edge the stream), and the
-    // start reaction holds it from the setup's end until start's promise
-    // settles - a microtask at the soonest, so the new stream's maker has it
-    // by then. Taken on the wrapper's own entry: a keep before the wrapper
+    // start step holds it from the setup's end until start's promise settles -
+    // a microtask at the soonest, so the new stream's maker has it by then. Taken on the wrapper's own entry: a keep before the wrapper
     // existed would need an insert, which can fail.
     const setup_hold = try js.Hold.take(controller_instance);
     defer setup_hold.give();
@@ -1266,10 +1265,12 @@ pub fn setUpController(realm: Realm, stream_instance: *runtime.Instance, control
     // (start may have cleared them: controller.sink is null then).
     if (controller.sink) |s| if (s.vtable.attach) |attach| try attach(s.ctx, controller_instance);
     // Step 16: Let startPromise be a promise resolved with startResult.
-    const start_promise = try realm.promiseResolvedWith(start_value);
-    defer js.dispose(start_promise);
-    // Steps 17-18, holding the controller until start's promise settles.
-    try realm.reactHolding(start_promise, controller_instance, null, onStartFulfilled, onStartRejected);
+    // Steps 17-18, holding the controller until start's promise settles - to
+    // the end, with no early give: a writable stream can neither close nor
+    // error before its start step has run (AdvanceQueueIfNeeded and
+    // StartErroring wait for [[started]]), and what script keeps of it, a
+    // writer's `closed` promise, settles from that step.
+    try realm.reactToResult(start_value, controller_instance, null, onStartFulfilled, onStartRejected);
 }
 
 fn onStartFulfilled(controller_instance: *runtime.Instance, _: Value) void {
@@ -1591,7 +1592,7 @@ pub fn createWritableStream(realm: Realm, ctx: runtime.Context, sink: Sink, hwm:
     const stream_generation = runtime.SlabAllocator.generationOf(stream_instance);
     errdefer stream_instance.releaseIfUnwrapped(stream_generation);
     // Steps 4-5: a new controller, set up with the given algorithms (which
-    // wraps the stream; its start reaction holds it for its maker).
+    // wraps the stream; its start step holds it for its maker).
     const controller_instance = try newController(ctx, stream_instance, sink, hwm, size);
     owns_algorithms = false;
     const controller_generation = runtime.SlabAllocator.generationOf(controller_instance);

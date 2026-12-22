@@ -225,8 +225,8 @@ pub const DefaultController = struct {
     /// by ClearAlgorithms if still pending - its steps do nothing a closed,
     /// errored or canceled stream shows, and a pull may wait on a promise
     /// that never settles (a TransformStream's readable side pulls on its
-    /// backpressure promise). The start reaction keeps its hold to the end:
-    /// it is what keeps a new stream for its maker (setup).
+    /// backpressure promise). Before the first pull it is the start step's
+    /// (`startKeeper`): no pull is made until that has run.
     pull_reaction: ?*js.ReactionHold = null,
     /// [[queue]]: each chunk traced from this controller (`traceHeldNodes`),
     /// as Blink's controller traces its QueueWithSizes (lane leak2).
@@ -790,7 +790,7 @@ pub fn createReadableStream(realm: Realm, ctx: runtime.Context, source: Source, 
     const stream_generation = runtime.SlabAllocator.generationOf(stream_instance);
     errdefer stream_instance.releaseIfUnwrapped(stream_generation);
     // Steps 6-7: a new controller, set up with the given algorithms (which
-    // wraps the stream; its start reaction holds it for its maker).
+    // wraps the stream; its start step holds it for its maker).
     const controller = try newDefaultController(ctx, stream_instance, source, hwm, size);
     owns_algorithms = false;
     const controller_generation = runtime.SlabAllocator.generationOf(controller);
@@ -1473,9 +1473,8 @@ pub fn setUpDefaultController(realm: Realm, stream_instance: *runtime.Instance, 
     };
     // Unwrapped until here, so nothing could collect them; from here the
     // setup holds the controller (and through its edge the stream), and the
-    // start reaction holds it from the setup's end until start's promise
-    // settles - a microtask at the soonest, so the new stream's maker has it
-    // by then. Taken on the wrapper's own entry: a keep before the wrapper
+    // start step holds it from the setup's end until start's promise settles -
+    // a microtask at the soonest, so the new stream's maker has it by then. Taken on the wrapper's own entry: a keep before the wrapper
     // existed would need an insert, which can fail.
     const setup_hold = try js.Hold.take(controller_instance);
     defer setup_hold.give();
@@ -1496,10 +1495,18 @@ pub fn setUpDefaultController(realm: Realm, stream_instance: *runtime.Instance, 
     // Steps 10-12 left out where nothing can see them.
     if (startNeedsNoReaction(s, start_value, stream, c.close_requested)) return;
     // Step 10: Let startPromise be a promise resolved with startResult.
-    const start_promise = try realm.promiseResolvedWith(start_value);
-    defer js.dispose(start_promise);
     // Steps 11-12, holding the controller until start's promise settles.
-    try realm.reactHolding(start_promise, controller_instance, null, onDefaultStartFulfilled, onDefaultStartRejected);
+    try realm.reactToResult(start_value, controller_instance, startKeeper(s, &c.pull_reaction), onDefaultStartFulfilled, onDefaultStartRejected);
+}
+
+/// Where a controller keeps its start step's hold, for ClearAlgorithms to give
+/// back: once the stream is closed, errored or cancelled the step can do
+/// nothing (`startNeedsNoReaction`), and a stream script dropped is
+/// collectable inside the task that made it. Script's own source only: that
+/// hold is what keeps a native maker's new stream for it, and one that closes
+/// it at once (fetch_body's empty stream) still counts on it.
+fn startKeeper(source: Source, pending: *?*js.ReactionHold) ?*?*js.ReactionHold {
+    return if (source.vtable == &UnderlyingSource.vtable) pending else null;
 }
 
 /// Whether a setup may end after start, leaving out SetUpReadableStream-
@@ -1518,8 +1525,8 @@ pub fn setUpDefaultController(realm: Realm, stream_instance: *runtime.Instance, 
 /// - the microtask they queue runs nothing, so script's own keep their order.
 /// Taken all the same, they hold the controller, its stream and what reads it
 /// until the task ends, though script may have dropped them all (lane str652:
-/// 200,000 such streams in one task), and cost a promise, a reaction and its
-/// job each.
+/// 200,000 such streams in one task), and cost a microtask each. A stream
+/// closed or errored AFTER its setup gives that hold back (`startKeeper`).
 ///
 /// Script's own underlying source only: a native maker (createReadableStream)
 /// may count on that hold to keep the new stream until it has it.
@@ -1585,9 +1592,8 @@ pub fn setUpByteController(realm: Realm, stream_instance: *runtime.Instance, con
     };
     // Unwrapped until here, so nothing could collect them; from here the
     // setup holds the controller (and through its edge the stream), and the
-    // start reaction holds it from the setup's end until start's promise
-    // settles - a microtask at the soonest, so the new stream's maker has it
-    // by then. Taken on the wrapper's own entry: a keep before the wrapper
+    // start step holds it from the setup's end until start's promise settles -
+    // a microtask at the soonest, so the new stream's maker has it by then. Taken on the wrapper's own entry: a keep before the wrapper
     // existed would need an insert, which can fail.
     const setup_hold = try js.Hold.take(controller_instance);
     defer setup_hold.give();
@@ -1606,10 +1612,8 @@ pub fn setUpByteController(realm: Realm, stream_instance: *runtime.Instance, con
     // Steps 15-17 left out where nothing can see them.
     if (startNeedsNoReaction(s, start_value, stream, c.close_requested)) return;
     // Step 15: Let startPromise be a promise resolved with startResult.
-    const start_promise = try realm.promiseResolvedWith(start_value);
-    defer js.dispose(start_promise);
     // Steps 16-17, holding the controller until start's promise settles.
-    try realm.reactHolding(start_promise, controller_instance, null, onByteStartFulfilled, onByteStartRejected);
+    try realm.reactToResult(start_value, controller_instance, startKeeper(s, &c.pull_reaction), onByteStartFulfilled, onByteStartRejected);
 }
 
 fn onByteStartFulfilled(controller_instance: *runtime.Instance, _: Value) void {

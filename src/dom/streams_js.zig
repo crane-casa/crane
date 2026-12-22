@@ -32,8 +32,10 @@
 //! - a `Hold` (below): pending work - a reaction, a pipe, a tee, an iterator,
 //!   a network source - keeps what it will touch until it ends, given back
 //!   in exactly one of its ends. A new stream is held by its setup, then by
-//!   its start reaction until start's promise settles (a microtask at the
-//!   soonest), so whoever made it has it by then.
+//!   its start step until that has run (a microtask at the soonest), so
+//!   whoever made it has it by then. Script's own readable stream gives that
+//!   hold back when it is closed, errored or cancelled first: the binding has
+//!   it by then.
 //! The JavaScript values a controller runs (an underlying source's
 //! callbacks and `this`, a size function) are traced from it too
 //! (`TracedAlgorithms`): a strong handle on a closure that reaches the
@@ -305,37 +307,98 @@ pub const Realm = struct {
         comptime on_fulfilled: fn (*runtime.Instance, Value) void,
         comptime on_rejected: fn (*runtime.Instance, Value) void,
     ) Error!void {
-        const Held = struct {
-            reaction_hold: ReactionHold,
-            allocator: std.mem.Allocator,
-
-            fn finish(held: *@This()) void {
-                const allocator = held.allocator;
-                held.reaction_hold.give();
-                allocator.destroy(held);
+        const Steps = struct {
+            fn fulfilled(held: *HeldSteps, value: Value) void {
+                defer held.finish();
+                if (held.reaction_hold.begin()) |instance| on_fulfilled(instance, value);
             }
 
-            fn fulfilled(held: *@This(), value: Value) void {
+            fn rejected(held: *HeldSteps, reason: Value) void {
                 defer held.finish();
-                if (held.reaction_hold.hold.alive()) on_fulfilled(held.reaction_hold.hold.instance, value);
-            }
-
-            fn rejected(held: *@This(), reason: Value) void {
-                defer held.finish();
-                if (held.reaction_hold.hold.alive()) on_rejected(held.reaction_hold.hold.instance, reason);
+                if (held.reaction_hold.begin()) |instance| on_rejected(instance, reason);
             }
         };
-        const held = try self.ctx.allocator.create(Held);
-        const hold = Hold.take(object) catch |err| {
-            self.ctx.allocator.destroy(held);
-            return err;
-        };
-        held.* = .{ .reaction_hold = .{ .hold = hold, .keeper = keeper }, .allocator = self.ctx.allocator };
-        if (keeper) |k| k.* = &held.reaction_hold;
-        self.react(promise, Held, held, Held.fulfilled, Held.rejected, Held.finish) catch |err| {
+        const held = try HeldSteps.take(self.ctx.allocator, object, keeper);
+        self.react(promise, HeldSteps, held, Steps.fulfilled, Steps.rejected, HeldSteps.finish) catch |err| {
             held.finish();
             return err;
         };
+    }
+
+    /// "Let promise be a promise resolved with `result`" - what an algorithm
+    /// of script's returned - and "upon fulfillment of promise", "upon
+    /// rejection of promise": `reactHolding`'s steps on `object`.
+    ///
+    /// A `result` that is no object resolves that promise at once: no `then`
+    /// is looked up on it, and it never rejects (ECMA-262 27.2.1.3.2 "Promise
+    /// Resolve Functions" step 8). All that anyone can tell of the promise is
+    /// the microtask its reaction takes, so the steps are that microtask - a
+    /// realm microtask (engine.queueRealmMicrotask), queued now, first in,
+    /// first out with script's own promise jobs, where the reaction's job
+    /// would be - with no promise, no function and no derived promise made
+    /// (lane str652: they were about a third of what a stream costs).
+    ///
+    /// `object` is held until the microtask has run, as a reaction holds it:
+    /// a stream script dropped at once must still get its pull(), whenever the
+    /// collector runs. `keeper` gives the hold back early.
+    pub fn reactToResult(
+        self: Realm,
+        result: Value,
+        object: *runtime.Instance,
+        keeper: ?*?*ReactionHold,
+        comptime on_fulfilled: fn (*runtime.Instance, Value) void,
+        comptime on_rejected: fn (*runtime.Instance, Value) void,
+    ) Error!void {
+        if (isObject(result)) {
+            const promise = try self.promiseResolvedWith(result);
+            defer dispose(promise);
+            return self.reactHolding(promise, object, keeper, on_fulfilled, on_rejected);
+        }
+        const Steps = struct {
+            fn run(data: ?*anyopaque, value: runtime.JSValue) void {
+                const held: *HeldSteps = @ptrCast(@alignCast(data.?));
+                defer held.finish();
+                const instance = held.reaction_hold.begin() orelse return;
+                on_fulfilled(instance, .{ .value = value, .realm = instance.ctx });
+            }
+
+            fn dropped(data: ?*anyopaque) void {
+                const held: *HeldSteps = @ptrCast(@alignCast(data.?));
+                held.finish();
+            }
+
+            const steps: engine.PromiseReactionSteps = .{ .fulfilled = run, .dropped = dropped };
+        };
+        const held = try HeldSteps.take(self.ctx.allocator, object, keeper);
+        engine.queueRealmMicrotask(self.ctx, &Steps.steps, held) catch |err| {
+            held.finish();
+            return fromEngineError(err);
+        };
+    }
+};
+
+/// The data of steps queued on an object they hold (`Realm.reactHolding`,
+/// `Realm.reactToResult`): freed by `finish`, at their one end.
+const HeldSteps = struct {
+    reaction_hold: ReactionHold,
+    allocator: std.mem.Allocator,
+
+    /// Holds `object`; `keeper`, when given, keeps the hold for it.
+    fn take(allocator: std.mem.Allocator, object: *runtime.Instance, keeper: ?*?*ReactionHold) Error!*HeldSteps {
+        const held = try allocator.create(HeldSteps);
+        const hold = Hold.take(object) catch |err| {
+            allocator.destroy(held);
+            return err;
+        };
+        held.* = .{ .reaction_hold = .{ .hold = hold, .keeper = keeper }, .allocator = allocator };
+        if (keeper) |k| k.* = &held.reaction_hold;
+        return held;
+    }
+
+    fn finish(held: *HeldSteps) void {
+        const allocator = held.allocator;
+        held.reaction_hold.give();
+        allocator.destroy(held);
     }
 };
 
@@ -354,10 +417,25 @@ pub const ReactionHold = struct {
     fn give(self: *ReactionHold) void {
         if (self.given) return;
         self.given = true;
-        if (self.keeper) |k| {
-            if (k.* == self) k.* = null;
-        }
+        self.forgetKeeper();
         self.hold.give();
+    }
+
+    fn forgetKeeper(self: *ReactionHold) void {
+        const k = self.keeper orelse return;
+        if (k.* == self) k.* = null;
+        self.keeper = null;
+    }
+
+    /// The reaction's steps begin: the object they run on, or null when they
+    /// have none - its realm's end freed it, or it gave the hold back early,
+    /// and then they can do nothing. From here to their end the hold is the
+    /// steps' own: a pull() that closes its stream (ClearAlgorithms gives a
+    /// PENDING hold early) returns into steps that still use the controller.
+    fn begin(self: *ReactionHold) ?*runtime.Instance {
+        if (self.given or !self.hold.alive()) return null;
+        self.forgetKeeper();
+        return self.hold.instance;
     }
 
     /// The object's early give of the hold `at` keeps, if one is: the
