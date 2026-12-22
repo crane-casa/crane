@@ -817,7 +817,10 @@ fn invokeCallback(instance: *runtime.Instance, records: []const *runtime.Instanc
     }
     // BORROWED from the hold, which outlives the call (the observer is
     // pending, and the call retains what it invokes).
-    const callback = traced.asFunction();
+    var callback = traced.asFunction();
+    // Most often a function of the observer's own realm: a hint, which the
+    // engine confirms (engine.CallbackFunction.realm).
+    callback.realm = realm;
 
     // The records are handed to the generated invoker, which makes them a
     // sequence<MutationRecord> in the callback's realm and world (WebIDL
