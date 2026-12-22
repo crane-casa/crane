@@ -820,6 +820,7 @@ A lane brief now carries the lessons chosen for its batch.
 - [One walk replaces several only when nothing runs inside it](performance-one-walk-replaces-several-when-the-snapshot-is-taken-in-it.md) - merge the walks that only write the data of the engine itself, run the steps after them over the list the walk made
 - [A path that skips a step runs the skipped step in Debug and compares](architecture-a-path-that-skips-a-step-runs-the-skipped-step-in-debug-and-compares.md) - Audit a skipped step where it is skipped. The suite then tests the proof, and what it finds first is likely to be a bug that was there before.
 - [An edge to a node of the same tree holds the tree against itself](architecture-an-edge-to-a-node-of-the-same-tree-holds-the-tree-against-itself.md) - An edge is a cost and a hold. Draw it only where no walk already joins its two ends, and count the wrappers a parse makes when script asked for none.
+- [An atomic type is for the reader; a locked instruction is for a second writer](performance-a-count-one-thread-writes-needs-no-locked-instruction.md) - look for it in the cycles
 
 ### Spec Compliance
 - [A th computes text-align center, so computed style cannot tell an author's center from the default](spec-compliance-a-th-computes-text-align-center-so-computed-style-cannot-tell-an-authors-center.md) - **A computed value equal to the user agent's default for that element is no evidence of an author's choice: before reading intent from computed style, check what html.css gives the element.**
@@ -1833,6 +1834,7 @@ A lane brief now carries the lessons chosen for its batch.
 - [A test of a reissued slot takes the slot it means](testing-a-test-of-a-reissued-slot-takes-the-slot-it-means.md) - The precondition of such a test is an address. Make it true by taking what comes before it, never by counting fillers.
 - [A -Dtest-file that names no file passes, having run nothing of yours](testing-a-test-file-option-that-names-no-file-passes-having-run-nothing.md) - Read the launcher's line for your own file, never the Build Summary: a filter that matches nothing runs nothing and passes.
 - [A build that is paused fails its tests](testing-a-paused-build-fails-its-tests.md) - zig's test runner limit goes on while both processes are stopped
+- [An audit of skipped work asks at the moment the work was skipped](testing-an-audit-of-skipped-work-asks-at-the-moment-the-work-was-skipped.md) - a check may only judge a decision by what the decision could see
 
 ### Debugging
 - [A hardened-runtime failure reproduces with an ad-hoc signature, on each architecture](debugging-a-hardened-runtime-failure-reproduces-with-an-ad-hoc-signature-on-each-architecture.md) - the signing path is tested only by a signed program running, on every architecture: `codesign --force --options runtime --entitlements <plist> -s -` puts the hardened runtime in front of a program in seconds, without the keychain, and turns "crashes only when notarized" into a bisection over entitlements.

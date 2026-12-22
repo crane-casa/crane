@@ -169,7 +169,7 @@ fn resetAlgorithm(instance: *runtime.Instance) void {
 pub const InternalState = struct {
     /// The textarea's children changed and cloning steps, dispatched by kind
     /// (dom.node_steps; GitHub #653/#676).
-    pub const node_steps: dom.node_steps.Steps = .{ .children_changed = &childrenChangedSteps, .cloning = &cloningSteps };
+    pub const node_steps: dom.node_steps.Steps = .{ .children_changed = &childrenChangedSteps, .children_changed_in_clone = .once, .cloning = &cloningSteps };
 
     validation: forms.Validation = .{},
     user_validity: bool = false,
