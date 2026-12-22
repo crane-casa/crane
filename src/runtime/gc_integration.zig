@@ -417,6 +417,10 @@ pub const DeferredTeardown = struct {
         /// wrapper alone held, freed at the safe point that let the wrapper's
         /// reference go (dom.refcount_teardown.releaseDead).
         freed_lone: u64 = 0,
+        /// Of those, the ones freed in one loop as the same element of the
+        /// same name as the one before them (dom.plain_teardown.Slice.
+        /// freeAlike). (Stubbed: none is.)
+        freed_alike: u64 = 0,
         /// Of `freed_nodes`, those freed without their destruction chain
         /// (dom.plain_teardown).
         freed_plain: u64 = 0,
