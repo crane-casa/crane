@@ -4594,7 +4594,7 @@ pub const Context = struct {
     /// Whether a test suite's run at `tree` stands for the tip: from a train
     /// that stands when it ran at that train's tree, which is the tree that
     /// merges (GitHub #750), else by `standing`.
-    fn suiteStanding(c: *Context, tree: []const u8, os: []const u8) !Standing {
+    fn suiteStanding(c: *Context, tree: []const u8, os: ?Os) !Standing {
         const t = (try c.trainAt(tree)) orelse return c.standing(tree, .suites, .native(os));
         if (t.problem) |p| return .{ .problem = try std.fmt.allocPrint(c.arena, "at the train tree {s} ({s}): {s}", .{ t.tree[0..@min(10, t.tree.len)], t.file, p }), .how = "" };
         return .{ .problem = null, .how = try c.trainHow(t, tree) };
@@ -14906,16 +14906,18 @@ test "train750: a red's test that passes by name in a run at its train's tree pa
     try testing.expect(!reportHas(&r, "REFUSED red", ""));
 
     // The whole suite's line at the train's tree, the declaration still in
-    // the tip, shows the pass as it does at the tip's own tree.
+    // the tip, shows the pass as it does at the tip's own tree (the lane's
+    // own suite run is taken out: it would be read first).
     try g.put(ar, "grep -h --no-color -F -e test \" " ++ sha_b ++ " -- *.zig", "test \"dom: a box keeps its lid\" {\n");
-    const by_suite = [_]EvidenceFile{.{ .path = "red-dom.log", .text = red }};
+    const by_suite = [_]EvidenceFile{ .{ .path = "red-dom.log", .text = red }, .{ .path = "gate-linux.log", .text = "" } };
     const r2 = try check(ar, g.git(), train_opts, try trainEvidence(ar, train_text, &by_suite), held_text, policy);
     try testing.expect(reportHas(&r2, "OK   passes at the tip, its suite tests-dom ran it whole", how));
 
     // A train that does not stand for the lane shows nothing for it.
     const others = "train " ++ sha_t ++ "\nmember lane2 " ++ sha_c ++ "\nmember lane3 " ++ sha_m ++ "\n";
     _ = g.answers.remove("grep -h --no-color -F -e test \" " ++ sha_b ++ " -- *.zig");
-    const r3 = try check(ar, g.git(), train_opts, try trainEvidence(ar, others, &by_name), held_text, policy);
+    const by_name_alone = by_name ++ [_]EvidenceFile{ .{ .path = "gate-linux.log", .text = "" }, .{ .path = "train-3333333333/gate-mac.log", .text = "" } };
+    const r3 = try check(ar, g.git(), train_opts, try trainEvidence(ar, others, &by_name_alone), held_text, policy);
     try testing.expect(reportHas(&r3, "REFUSED red: red-dom.log", "lane1 is not a member"));
 }
 
