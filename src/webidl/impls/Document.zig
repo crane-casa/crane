@@ -1620,8 +1620,9 @@ fn firstChildNamed(parent: *runtime.Instance, namespace: []const u8, local_name:
 
 /// The document element, if it is an SVG `svg` element.
 fn svgDocumentElement(document: *runtime.Instance) ?*runtime.Instance {
-    const element = documentElementOf(document) orelse return null;
-    return if (isElementNamed(element, svg_namespace, "svg")) element else null;
+    const root = direct_documentElement(nodeOf(document) orelse return null) orelse return null;
+    const element = @import("dom").element_data.ofNode(root) orelse return null;
+    return if (element.name.is(.svg, "svg")) root.registeredInstance() else null;
 }
 
 /// HTML "the html element": the document element, if it is an html
@@ -1638,18 +1639,24 @@ fn headElementOf(document: *runtime.Instance) ?*runtime.Instance {
 }
 
 /// HTML "the title element": the first title element in the document, in
-/// tree order, if there is one, or null otherwise.
+/// tree order, if there is one, or null otherwise. One loop over the tree's
+/// links, with no frame a level: a tree is as deep as a page's script makes
+/// it (lane ins653). A page's title is in its head, a few nodes on; Blink
+/// keeps the element with its document (Document::title_element_) and looks
+/// for it in the same way when one comes or goes.
 fn titleElementOf(document: *runtime.Instance) ?*runtime.Instance {
-    return firstDescendantNamed(document, html_namespace, "title");
-}
-
-/// The first inclusive descendant of `root`'s children, in tree order, that
-/// is an element in `namespace` named `local_name`.
-fn firstDescendantNamed(root: *runtime.Instance, namespace: []const u8, local_name: []const u8) ?*runtime.Instance {
-    var child = interfaces.Node.get_firstChild(root) catch null;
-    while (child) |c| : (child = interfaces.Node.get_nextSibling(c) catch null) {
-        if (isElementNamed(c, namespace, local_name)) return c;
-        if (firstDescendantNamed(c, namespace, local_name)) |found| return found;
+    const root = nodeOf(document) orelse return null;
+    var at = root.firstChild();
+    while (at) |node| {
+        if (isHtmlElement(node, "title")) return node.registeredInstance();
+        at = node.firstChild() orelse after: {
+            var up: *const NodeBase = node;
+            while (up.next_sibling == null) {
+                up = up.parent_node orelse break :after null;
+                if (up == root) break :after null;
+            }
+            break :after up.next_sibling;
+        };
     }
     return null;
 }
@@ -2307,18 +2314,21 @@ pub fn set_title(instance: *runtime.Instance, value: runtime.DOMString) anyerror
     };
 
     // "String replace all with the given value within element" - the
-    // textContent setter's steps for an element.
+    // textContent setter's steps for an element: into the Text it has where
+    // nobody can tell (dom.mutation.replaceOnlyText), which is every title
+    // but the first.
+    const dom = @import("dom");
+    if (value.asSlice().len > 0) if (dom.instance_bridge.getNodeBase(element)) |node| {
+        if (try dom.mutation.replaceOnlyText(node, value.asSlice())) return;
+    };
     try interfaces.Node.set_textContent(element, value);
 }
 
 /// Whether the document element is in the HTML namespace.
 fn documentElementInHtmlNamespace(document: *runtime.Instance) bool {
-    const element = documentElementOf(document) orelse return false;
-    if ((interfaces.Node.get_nodeType(element) catch 0) != interfaces.Node.get_ELEMENT_NODE()) return false;
-    const allocator = element.ctx.allocator;
-    var namespace = (interfaces.Element.get_namespaceURI(element) catch return false) orelse return false;
-    defer namespace.deinit(allocator);
-    return std.mem.eql(u8, namespace.asSlice(), html_namespace);
+    const root = direct_documentElement(nodeOf(document) orelse return false) orelse return false;
+    const element = @import("dom").element_data.ofNode(root) orelse return false;
+    return element.name.isHtml();
 }
 
 /// "Create an element" given `document` (the document element's node
