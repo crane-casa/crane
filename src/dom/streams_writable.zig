@@ -277,7 +277,8 @@ pub const Controller = struct {
     /// [[abortController]], kept by a traced edge (js.slot.abort_controller);
     /// the AbortController keeps its signal (its own edge once the signal is
     /// handed out). Two strong handles held them before - for the realm's
-    /// life, with the controller.
+    /// life, with the controller. Null until something asks for it
+    /// (`abortController`).
     abort_controller: ?*runtime.Instance = null,
 
     pub fn deinit(self: *Controller) void {
@@ -1133,23 +1134,8 @@ pub fn setUpController(realm: Realm, stream_instance: *runtime.Instance, control
     try controller.size_algorithm.keepTraced(controller_instance);
     // Step 5: Perform ! ResetQueue(controller).
     resetQueue(controller);
-    // Step 6: Set controller.[[abortController]] to a new AbortController,
-    // kept by an edge from the controller - drawn in the step that makes the
-    // wrapper, which nothing else holds (the worker variant of
-    // encoding/streams/decode-bad-chunks.any.js once crashed on a wrapper
-    // made and let go a step before its hold).
-    controller.abort_controller = interfaces.AbortController.call_constructor(controller_instance.ctx) catch null;
-    if (controller.abort_controller) |ac| {
-        const ac_generation = runtime.SlabAllocator.generationOf(ac);
-        // An edge that could not be drawn is no edge (lane traceerr1).
-        const kept = if (engine.traceChildChecked(controller_instance, ac, js.slot.abort_controller)) |_| engine.hasWrapper(ac) else |_| false;
-        if (!kept) {
-            // No edge without a wrapper (a realm with no engine left): it
-            // cannot stay this controller's, and nothing else frees it.
-            controller.abort_controller = null;
-            ac.releaseIfUnwrapped(ac_generation);
-        }
-    }
+    // Step 6: Set controller.[[abortController]] to a new AbortController -
+    // made when it is first asked for (`abortController`).
     // Step 7: Set controller.[[started]] to false.
     controller.started = false;
     // Steps 8-12: strategy and algorithms are already in place.
@@ -1455,6 +1441,33 @@ fn errorSteps(controller: *Controller) void {
     resetQueue(controller);
 }
 
+/// controller.[[abortController]], made for the first that asks: the
+/// controller's `signal`, or an abort. The specification makes it as the
+/// controller is set up (SetUpWritableStreamDefaultController step 6), which
+/// nothing can tell from this: script reaches it, and its signal, through
+/// `signal` alone, and an abort before that read finds it here too. Most
+/// writable streams - a transform's writable side among them - are never
+/// asked. Null when it could not be made, or its realm has no engine left.
+pub fn abortController(controller: *Controller) ?*runtime.Instance {
+    if (controller.abort_controller) |made| return made;
+    const ac = interfaces.AbortController.call_constructor(controller.instance.ctx) catch return null;
+    const generation = runtime.SlabAllocator.generationOf(ac);
+    // Kept by an edge from the controller - drawn in the step that makes the
+    // wrapper, which nothing else holds (the worker variant of
+    // encoding/streams/decode-bad-chunks.any.js once crashed on a wrapper
+    // made and let go a step before its hold). An edge that could not be
+    // drawn is no edge (lane traceerr1).
+    const kept = if (engine.traceChildChecked(controller.instance, ac, js.slot.abort_controller)) |_| engine.hasWrapper(ac) else |_| false;
+    if (!kept) {
+        // No edge without a wrapper (a realm with no engine left): it
+        // cannot stay this controller's, and nothing else frees it.
+        ac.releaseIfUnwrapped(generation);
+        return null;
+    }
+    controller.abort_controller = ac;
+    return ac;
+}
+
 /// Signal abort on controller.[[abortController]] with reason (DOM § 3.2).
 ///
 /// The signal keeps the reason as its [[abort reason]], a value traced from
@@ -1469,7 +1482,7 @@ fn errorSteps(controller: *Controller) void {
 /// controller signal_. Out of memory, the abort goes on with the reason
 /// held as before.
 fn signalAbort(realm: Realm, controller: *Controller, reason: Value) void {
-    const ac = controller.abort_controller orelse return;
+    const ac = abortController(controller) orelse return;
     _ = interfaces.AbortController.get_signal(ac) catch {};
     // Borrowed: the signal takes its own handle to the reason.
     _ = realm;

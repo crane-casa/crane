@@ -33,7 +33,7 @@ pub fn deinit(instance: *runtime.Instance) void {
 /// `signal` - § 5.4.3: Return this.[[abortController]]'s signal.
 pub fn get_signal(instance: *runtime.Instance) anyerror!*runtime.Instance {
     const controller = sw.controllerOf(instance) orelse return error.TypeError;
-    const abort_controller = controller.abort_controller orelse return error.InvalidStateError;
+    const abort_controller = sw.abortController(controller) orelse return error.InvalidStateError;
     return interfaces.AbortController.get_signal(abort_controller);
 }
 
