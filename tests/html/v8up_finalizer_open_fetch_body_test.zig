@@ -1,15 +1,20 @@
-//! A Response dropped while its body transfer is still open, then collected
-//! by a collection V8 delivers BY TASK, in a real Browser over a real socket
-//! (lane v8up b6).
+//! A Response's finalizer that ends its open body transfer, and so writes a
+//! JS object, after a collection V8 delivers BY TASK, in a real Browser over
+//! a real socket (lane v8up b6).
 //!
-//! The Response's finalizer is its teardown: nobody reads the body any more,
-//! so the transfer is cancelled, and the cancelled load is reported to the
-//! page's Resource Timing buffer (src/fetch AsyncFetch.stopProducing ->
-//! endBody -> FetchJob.bodyEnded; "Chromium's HandleLoaderError reports a
-//! cancelled load"). Fetch 5.7 "Garbage collection" lets the user agent
-//! terminate a fetch whose termination script cannot observe through
-//! fetch()'s arguments and return value; this fetch()'s promise has settled
-//! and its Response is unreachable.
+//! A Response that is only dropped ends nothing when it is collected: its
+//! body goes on arriving (GitHub #739; src/fetch/internal/body_pipe.zig
+//! `releaseCollected`; tests/html/fetch739_dropped_response_test.zig). One
+//! path is left on which a collection ends a transfer: script cancelled one
+//! copy of the Response and dropped the other. The cancel let the body go, so
+//! once the other copy is collected no reader is left, and that copy's
+//! finalizer - its teardown - cancels the transfer. The cancelled load is
+//! reported to the page's Resource Timing buffer (src/fetch AsyncFetch.
+//! stopProducing -> endBody -> FetchJob.bodyEnded; "Chromium's
+//! HandleLoaderError reports a cancelled load").
+//!
+//! The server never ends the body while the test looks, so the entry can come
+//! from nowhere else.
 //!
 //! Reporting the entry writes a JS object. V8 15.7 runs a collection's second
 //! pass - where the adapter ran the finalizer - under
@@ -37,8 +42,9 @@ const LoopbackListener = @import("loopback_listener").LoopbackListener;
 const Io = std.Io;
 
 /// A one-route HTTP server: GET /body answers a chunked body whose first
-/// chunk goes at once and whose end waits for the test (`release`), so the
-/// transfer stays open for as long as the test needs.
+/// chunk goes at once and whose end waits for `stop`, however long that is:
+/// no count gives up and ends the body, which would report the load with no
+/// finalizer run (GitHub #739: this test passed that way after 30 s).
 const OpenBodyServer = struct {
     io: Io,
     listener: LoopbackListener,
@@ -87,12 +93,9 @@ const OpenBodyServer = struct {
         }
         try self.write(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nCache-Control: no-store\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n");
         try self.write(stream, "5\r\nfirst\r\n");
-        var waited: usize = 0;
-        while (!self.released.load(.acquire) and waited < 6000) : (waited += 1) {
-            self.io.sleep(.fromMilliseconds(5), .awake) catch {};
-        }
-        // The client has usually cancelled by now: the write fails, and the
-        // connection closes either way.
+        while (!self.released.load(.acquire)) self.io.sleep(.fromMilliseconds(5), .awake) catch {};
+        // The client has cancelled by now, unless the test failed: the write
+        // fails, and the connection closes either way.
         try self.write(stream, "4\r\nlast\r\n0\r\n\r\n");
     }
 };
@@ -116,7 +119,7 @@ fn waitFor(browser: *browser_mod.Browser, source: []const u8) !void {
 
 const body_entries = "performance.getEntriesByType('resource').filter(function (e) { return e.name.endsWith('/body'); }).length";
 
-test "a Response dropped with its body transfer open is finalized after a collection delivered by task: the cancelled load is reported, and nothing dies" {
+test "a Response whose cancelled clone left it the last reader is finalized after a collection delivered by task: its open transfer ends, the cancelled load is reported, and nothing dies" {
     var server: OpenBodyServer = undefined;
     try server.start();
     defer server.stop();
@@ -129,19 +132,21 @@ test "a Response dropped with its body transfer open is finalized after a collec
     const context = browser.current_context orelse return error.NoPage;
     try context.loadHTML("<!doctype html><title>open body</title>", .{ .base_url = page_url });
 
-    // fetch() settles with the Response when its headers arrive; the reaction
-    // keeps nothing of it, so from here no script reaches the Response, and
-    // its body - one chunk in, the rest held by the server - is unread.
+    // fetch() settles with the Response when its headers arrive. The reaction
+    // cancels a clone's body and keeps neither copy, so from here no script
+    // reaches the Response, the one reader its body - one chunk in, the rest
+    // held by the server - has left.
     {
         const started = try browser.evaluateScript(
             \\window.state = 'pending';
-            \\fetch('/body').then(function (r) { window.state = 'headers:' + r.status; }, function () { window.state = 'failed'; });
+            \\fetch('/body').then(function (r) { r.clone().body.cancel(); window.state = 'headers:' + r.status; }, function () { window.state = 'failed'; });
             \\undefined
         );
         started.release();
     }
     try waitFor(browser, "window.state === 'headers:200'");
-    // The transfer is open: the load has not ended for Resource Timing.
+    // The transfer is open - the clone's cancel did not end it - so the load
+    // has not been reported before the first notice below.
     try testing.expect(try truthy(browser, body_entries ++ " === 0"));
 
     // The collection, by task, and the event loop's turns: V8's marking
@@ -159,10 +164,12 @@ test "a Response dropped with its body transfer open is finalized after a collec
         if (try truthy(browser, body_entries ++ " !== 0")) break true;
     } else false;
     if (!reported) {
-        std.debug.print("the dropped Response's load was never reported: {d} moderate memory-pressure rounds\n", .{rounds});
+        std.debug.print("the collected Response's load was never reported: {d} moderate memory-pressure rounds\n", .{rounds});
         return error.DroppedResponseNeverFinalized;
     }
-    // Reported once, to the page that is still there.
+    // By the finalizer: the server still holds the body. Reported once, to
+    // the page that is still there.
+    try testing.expect(!server.released.load(.acquire));
     try testing.expect(try truthy(browser, body_entries ++ " === 1"));
     try testing.expect(try truthy(browser, "window.state === 'headers:200'"));
 }
