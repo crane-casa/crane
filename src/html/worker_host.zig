@@ -3662,6 +3662,8 @@ const worker_hooks: engine.HostHooks = .{
     // ever heard one.
     .promiseRejectionTracker = rejected_promises.hooks.promiseRejectionTracker,
     .afterMicrotaskCheckpoint = @import("microtask_checkpoint.zig").afterMicrotaskCheckpoint,
+    // HTML HostEnqueuePromiseJob step 2.4.
+    .reportPromiseJobException = @import("report_exception.zig").promiseJobHook,
     // HTML 8.1.6.2 HostEnsureCanCompileStrings, 8.1.6.3 HostGetCodeForEval
     // and the WebAssembly JS API's HostEnsureCanCompileWasmBytes, as a
     // window agent's (browser/Browser.zig window_agent_hooks): eval,

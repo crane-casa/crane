@@ -165,7 +165,7 @@ pub fn cleanUpAfterRunningJob(scope: JobScope) void {
 
 /// `info` - what V8 caught - as HTML "extract error information" gives it.
 /// Every field is BORROWED from `info`.
-fn protocolErrorInfo(info: *const ffi.V8ErrorInfo, realm: ?Context) engine.ErrorInfo {
+pub fn protocolErrorInfo(info: *const ffi.V8ErrorInfo, realm: ?Context) engine.ErrorInfo {
     return .{
         .message = info.getMessage() orelse "Uncaught exception",
         .filename = info.getResourceName() orelse "",

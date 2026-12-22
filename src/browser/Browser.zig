@@ -82,6 +82,7 @@ const window_agent_hooks: engine.HostHooks = blk: {
     const html = @import("html");
     var hooks = html.rejected_promises.hooks;
     hooks.afterMicrotaskCheckpoint = html.microtask_checkpoint.afterMicrotaskCheckpoint;
+    hooks.reportPromiseJobException = html.report_exception.promiseJobHook;
     hooks.loadImportedModule = html.script_execution.module_hooks.loadImportedModule;
     hooks.importMetaUrl = html.script_execution.module_hooks.importMetaUrl;
     hooks.importMetaResolve = html.script_execution.module_hooks.importMetaResolve;

@@ -4481,6 +4481,15 @@ pub extern fn v8_Isolate_SetNativeErrorInstancePredicate(isolate: *Isolate, pred
 
 /// Remove HostPromiseRejectionTracker from `isolate` alone.
 pub extern fn v8_Isolate_ClearProtocolPromiseRejectCallback(isolate: *Isolate) void;
+/// The protocol's dispatcher for an exception a promise job itself ended
+/// with (engine.HostHooks.reportPromiseJobException): the job's realm is
+/// current, and `info` is the dispatcher's to free (v8_FreeErrorInfo).
+pub const ProtocolPromiseJobExceptionDispatch = *const fn (isolate: *Isolate, info: *V8ErrorInfo) callconv(.c) void;
+/// The process's: once, while the process starts (engine.initializeEngine).
+pub extern fn v8_SetProtocolPromiseJobExceptionDispatcher(dispatch: ?ProtocolPromiseJobExceptionDispatch) void;
+/// Hand `isolate`'s promise jobs' own exceptions to the process's dispatcher,
+/// for the isolate's life; the isolate is entered.
+pub extern fn v8_Isolate_AddProtocolPromiseJobExceptionListener(isolate: *Isolate) void;
 
 /// ECMAScript ParseModule: compile `source` as a module whose ScriptOrigin
 /// names `resource_name` (null: ""), puts it at the 0-based `line_offset` /

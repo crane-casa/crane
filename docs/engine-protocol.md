@@ -695,7 +695,12 @@ and a static import's is parseModule's SyntaxError),
 `import.meta.resolve` beside `url`, does its ToString, and asks the host to
 resolve a module specifier given the module's realm and base URL - null is
 the TypeError), `promiseRejectionTracker` (HostPromiseRejectionTracker, with
-the rejection reason) and `afterMicrotaskCheckpoint` (HTML "notify about
+the rejection reason), `reportPromiseJobException` (HTML HostEnqueuePromiseJob
+step 2.4: a promise job that itself ended with an exception - a capability's
+own reject function threw - with the job's realm; V8: its message listener,
+which hears uncaught exceptions of engine calls too and tells them apart by
+whether a checkpoint runs; the JavaScriptCore and QuickJS adapters: not
+called yet) and `afterMicrotaskCheckpoint` (HTML "notify about
 rejected promises"), and [code_generation_checks] `ensureCanCompileStrings`
 (HostEnsureCanCompileStrings: eval and the Function constructors, told the
 `StringCompilation` - compilation type, codeString, whether every argument

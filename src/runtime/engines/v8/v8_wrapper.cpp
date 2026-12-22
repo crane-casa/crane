@@ -21863,6 +21863,75 @@ void v8_Isolate_SetProtocolPromiseRejectCallback(Isolate* isolate) {
     isolate->SetPromiseRejectCallback(ProtocolPromiseRejectCallback);
 }
 
+/// The engine protocol's dispatcher for an exception a promise job itself
+/// ended with (HostHooks.reportPromiseJobException): one Zig function for
+/// every agent (protocol_agents.onPromiseJobException), called with the job's
+/// realm current. `info` is the dispatcher's to free (v8_FreeErrorInfo).
+typedef void (*ProtocolPromiseJobExceptionDispatch)(Isolate*, V8ErrorInfo*);
+
+// process-wide: the one Zig dispatcher every agent's isolate calls, finding its agent by isolate; set at process start (protocol_agents.initializeEngine), never per agent, as g_protocol_promise_reject.
+static std::atomic<ProtocolPromiseJobExceptionDispatch> g_protocol_promise_job_exception{nullptr};
+
+static V8ErrorInfo* errorInfoOf(Isolate* isolate, Local<Context> ctx, Local<Message> message, Local<Value> exception);
+
+/// V8's message listener, which hears every exception nobody caught:
+///
+/// - a promise job's own, ended abruptly by a capability function that threw
+///   (15.7.112.43 src/builtins/builtins-microtask-queue-gen.cc
+///   RunSingleMicrotask, whose handler around each kind of JavaScript job
+///   calls Runtime_ReportMessageFromMicrotask, src/runtime/
+///   runtime-internal.cc) - with the job's native context current. The one
+///   the host wants. A native microtask has no such handler;
+/// - one that left an API call the adapter made with no TryCatch around it,
+///   at the bottom of the stack (src/execution/isolate.cc
+///   ReportPendingMessages): its caller has the empty result, and deals with
+///   it. Never inside a checkpoint: there, the frame RunMicrotasks entered
+///   JavaScript with is the topmost handler, and V8 waits to see whether the
+///   exception is caught.
+///
+/// So a checkpoint running is the difference. (A verbose TryCatch would
+/// report from inside one: the adapter makes none.) With no listener V8
+/// prints both to stdout (src/execution/messages.cc DefaultMessageReport).
+///
+/// The message is made after the job's frames are gone, so it has a place
+/// only where the exception has: an Error's own stack.
+static void ProtocolMessageListener(Local<Message> message, Local<Value> exception) {
+    auto dispatch = g_protocol_promise_job_exception.load(std::memory_order_acquire);
+    if (!dispatch) return;
+    Isolate* isolate = Isolate::GetCurrent();
+    if (!v8_Isolate_AnyMicrotaskQueueRunning(isolate)) return;
+    HandleScope handle_scope(isolate);
+    Local<Context> context = isolate->GetCurrentContext();
+    if (context.IsEmpty()) return;
+    // V8 runs a listener under a TryCatch of its own, which would end a
+    // termination here - the host's error handler ran script, and the agent
+    // was asked to stop - with the listener: asked for again, it ends the
+    // checkpoint at the next job's first interrupt check, as one asked for
+    // in a job does.
+    bool terminated = false;
+    {
+        TryCatch try_catch(isolate);
+        V8ErrorInfo* info = errorInfoOf(isolate, context, message, exception);
+        info->exception = trackHandle(new Global<Value>(isolate, exception));
+        dispatch(isolate, info);
+        terminated = try_catch.HasTerminated() || isolate->IsExecutionTerminating();
+    }
+    if (terminated) isolate->TerminateExecution();
+}
+
+/// The process's promise job exception dispatcher: once, while the process
+/// starts (engine.initializeEngine), before any agent's thread runs.
+void v8_SetProtocolPromiseJobExceptionDispatcher(ProtocolPromiseJobExceptionDispatch dispatch) {
+    g_protocol_promise_job_exception.store(dispatch, std::memory_order_release);
+}
+
+/// Hand `isolate`'s promise jobs' own exceptions to the process's
+/// dispatcher, for the isolate's life: once its agent has ended the
+/// dispatcher finds none, and V8, with a listener, prints nothing.
+void v8_Isolate_AddProtocolPromiseJobExceptionListener(Isolate* isolate) {
+    isolate->AddMessageListener(ProtocolMessageListener);
+}
+
 /// V8's IsJSApiWrapperNativeErrorCallback, asked by Error.isError for an API
 /// wrapper only (15.7.112.43 src/builtins/builtins-error.cc ErrorIsError):
 /// the platform object behind `object`, given to the isolate's predicate.
@@ -22503,20 +22572,12 @@ Global<Value>* v8_Value_ToObject(Global<Context>* context, Global<Value>* value)
     return trackHandle(new Global<Value>(isolate, object));
 }
 
-/// HTML "extract error information" at the throw site: what the TryCatch
-/// that caught an exception knows of where it was thrown - its Message's
-/// script, line and column - taken while the TryCatch still holds it.
-/// v8::Exception::CreateMessage, asked after the call has returned, can only
-/// read a stack an Error object captured when it was made: a thrown string or
-/// number has none, and no frame is left to capture. The message is the
-/// value's ToString, as v8_Exception_GetErrorInfo makes it, under a TryCatch
-/// of its own so that a throwing toString neither replaces the exception nor
-/// stays pending. `exception` is null. Null when the TryCatch has no message.
-static V8ErrorInfo* errorInfoAtThrowSite(Isolate* isolate, Local<Context> ctx, TryCatch& try_catch) {
-    Local<Message> message = try_catch.Message();
-    if (message.IsEmpty()) return nullptr;
-    Local<Value> exception = try_catch.Exception();
-
+/// HTML "extract error information" from what V8 says of an exception: the
+/// place its `message` names (none, for a value thrown with no script known:
+/// "" and -1), and the value's ToString, as v8_Exception_GetErrorInfo makes
+/// it, under a TryCatch of its own so that a throwing toString neither
+/// replaces the exception nor stays pending. `exception` is left null.
+static V8ErrorInfo* errorInfoOf(Isolate* isolate, Local<Context> ctx, Local<Message> message, Local<Value> exception) {
     V8ErrorInfo* info = new V8ErrorInfo();
     info->has_error = true;
     info->message = nullptr;
@@ -22525,15 +22586,35 @@ static V8ErrorInfo* errorInfoAtThrowSite(Isolate* isolate, Local<Context> ctx, T
     info->resource_name = nullptr;
     info->exception = nullptr;
     info->line_number = message->GetLineNumber(ctx).FromMaybe(-1);
-    info->column_number = message->GetStartColumn();
-    String::Utf8Value resource(isolate, message->GetScriptResourceName());
-    info->resource_name = strdup(*resource ? *resource : "");
+    // V8 answers 0 for both when it has no place: no line is line 0, and
+    // column 0 is a line's first.
+    info->column_number = info->line_number > 0 ? message->GetStartColumn() : -1;
+    Local<Value> name = message->GetScriptResourceName();
+    if (name->IsString()) {
+        String::Utf8Value resource(isolate, name);
+        info->resource_name = strdup(*resource ? *resource : "");
+    } else {
+        info->resource_name = strdup("");
+    }
     {
         TryCatch to_string(isolate);
         String::Utf8Value text(isolate, exception);
         info->message = strdup(*text ? *text : "Uncaught exception");
     }
     return info;
+}
+
+/// HTML "extract error information" at the throw site: what the TryCatch
+/// that caught an exception knows of where it was thrown - its Message's
+/// script, line and column - taken while the TryCatch still holds it.
+/// v8::Exception::CreateMessage, asked after the call has returned, can only
+/// read a stack an Error object captured when it was made: a thrown string or
+/// number has none, and no frame is left to capture. `exception` is null.
+/// Null when the TryCatch has no message.
+static V8ErrorInfo* errorInfoAtThrowSite(Isolate* isolate, Local<Context> ctx, TryCatch& try_catch) {
+    Local<Message> message = try_catch.Message();
+    if (message.IsEmpty()) return nullptr;
+    return errorInfoOf(isolate, ctx, message, try_catch.Exception());
 }
 
 /// v8_Function_CallCatching, and on a throw `*site` is where it was thrown

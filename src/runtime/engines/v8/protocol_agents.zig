@@ -114,6 +114,8 @@ pub fn initializeEngine(options: engine.EngineOptions) Error!void {
     // docs/testing/test-variant-findings-2026-11-02.tsv F1); AGENTS.md
     // "Global state" rule 2: installed once, at process start.
     ffi.v8_SetProtocolPromiseRejectDispatcher(onPromiseReject);
+    // HostEnqueuePromiseJob step 2.4's, the same way.
+    ffi.v8_SetProtocolPromiseJobExceptionDispatcher(onPromiseJobException);
     ffi.v8_SetProtocolModuleDispatchers(protocol_modules.onDynamicImport, protocol_modules.onImportMetaUrl, protocol_modules.onImportMetaResolve);
     // HostCreateShadowRealmContextCallback's, the same way.
     shadow_realm.installDispatcher();
@@ -1239,6 +1241,7 @@ pub fn createAgentWithYoungGeneration(options: engine.AgentOptions, young_genera
         // The dispatcher is the process's (initializeEngine).
         ffi.v8_Isolate_SetProtocolPromiseRejectCallback(isolate);
     }
+    if (options.hooks.reportPromiseJobException != null) ffi.v8_Isolate_AddProtocolPromiseJobExceptionListener(isolate);
     // Every agent's, hook or none: a checkpoint that termination ended
     // marks the host microtasks it discarded (`onMicrotasksCompleted`).
     ffi.v8_Isolate_AddMicrotasksCompletedCallback(isolate, onMicrotasksCompleted, &record.default_queue);
@@ -2512,6 +2515,19 @@ fn onPromiseReject(isolate: *ffi.Isolate, event: c_int, promise: *ffi.Value, rea
         },
     };
     tracker(record.host, realm, support.owned(promise), operation, handed_reason);
+}
+
+/// HTML HostEnqueuePromiseJob step 2.4, for the host of the agent whose
+/// isolate this is: a promise job ended with the exception `info` tells of
+/// (v8_wrapper.cpp ProtocolMessageListener), V8 having made the job's realm
+/// current. An agent that has ended hears nothing.
+fn onPromiseJobException(isolate: *ffi.Isolate, info: *ffi.V8ErrorInfo) callconv(.c) void {
+    defer ffi.v8_FreeErrorInfo(info);
+    const record = callbackRecordOf(isolate) orelse return;
+    const report = record.hooks.reportPromiseJobException orelse return;
+    const realm: Context = current_realm.currentRealm() orelse return;
+    const extracted = @import("protocol_scripts.zig").protocolErrorInfo(info, realm);
+    report(record.host, realm, &extracted);
 }
 
 // ---- lane: cspenforce ----

@@ -58,6 +58,23 @@ pub fn reportErrorInfo(global: *runtime.Instance, info: *const runtime.ErrorInfo
     return not_handled;
 }
 
+/// HostHooks.reportPromiseJobException, of every agent - a window's and a
+/// worker's: HTML HostEnqueuePromiseJob step 2.4, "report the exception given
+/// by result.[[Value]] for realm's global object".
+pub fn promiseJobHook(_: ?*anyopaque, realm: runtime.Context, info: *const engine.ErrorInfo) void {
+    const record = realm.getRealm() orelse return;
+    const global: *runtime.Instance = @ptrCast(@alignCast(record.global_object orelse return));
+    const extracted: runtime.ErrorInfo = .{
+        .message = info.message,
+        .filename = info.filename,
+        .lineno = info.lineno,
+        .colno = info.colno,
+        .error_value = info.error_value,
+        .realm = realm,
+    };
+    _ = reportErrorInfo(global, &extracted, .{});
+}
+
 /// An exception step 7 reports, to the agent's inspector (engine section
 /// 4.2b [inspector_protocol]): Runtime.exceptionThrown to the sessions of
 /// the realm's group - Blink's LocalDOMWindow::ExceptionThrown ->
