@@ -12,6 +12,7 @@
 //!   they are, and anything V8 queues between two ends the run - in the
 //!   agent's own queue and in a window agent's;
 //! - an exception in one is its own, and the rest of the run goes on;
+//! - V8's continuation-preserved data is each microtask's own;
 //! - an abort inside one leaves the rest as an abort leaves a queue: the
 //!   agent's steps queued again by an interrupt's, the functions let go, a
 //!   realm's steps dropped once;
@@ -68,7 +69,7 @@ const Host = struct {
     child: ?runtime.Context = null,
     functions: [names.len]runtime.BuiltinFunction = undefined,
 
-    const names = [_][]const u8{ "note", "agentStep", "realmStep", "throwingStep", "abortAgent", "interruptAgent", "endChild" };
+    const names = [_][]const u8{ "note", "agentStep", "realmStep", "throwingStep", "abortAgent", "interruptAgent", "endChild", "setData", "noteData" };
 
     const Step = struct {
         host: *Host,
@@ -127,6 +128,19 @@ const Host = struct {
         } else if (comptime eql(u8, name, "endChild")) {
             engine.destroyWindowRealm(self.child.?, .global_detached);
             self.child = null;
+        } else if (comptime eql(u8, name, "setData")) {
+            const isolate: *ffi.Isolate = @ptrCast(@alignCast(self.page.agent));
+            if (number == 0) return ffi.v8_Debug_SetContinuationData(isolate, null);
+            const value: *ffi.Value = @ptrCast(ffi.v8_Integer_New(isolate, number));
+            defer ffi.v8_Global_Dispose(value);
+            ffi.v8_Debug_SetContinuationData(isolate, value);
+        } else if (comptime eql(u8, name, "noteData")) {
+            // The number set, and 0 for undefined.
+            const isolate: *ffi.Isolate = @ptrCast(@alignCast(self.page.agent));
+            const value = ffi.v8_Debug_ContinuationData(isolate) orelse return error.NoValue;
+            defer ffi.v8_Global_Dispose(value);
+            const context = self.page.realm.getEngineContextAs(ffi.Context) orelse return error.NoContext;
+            self.note(if (ffi.v8_Value_IsUndefined(value)) 0 else @intCast(ffi.v8_Value_Int32Value(value, context)));
         }
     }
 
@@ -245,6 +259,26 @@ test "evt657 r6: a microtask's exception is its own: reported before the next of
     // And after the checkpoint.
     try fixture.expect(page.realm, "note(1); String(6 * 7)", "42");
     try host.expect(&.{1});
+}
+
+test "evt657 r6: each microtask has the continuation-preserved data it was queued with, whatever the one before it left" {
+    var page = try fixture.Page.make();
+    defer page.end();
+    var host: Host = .{ .page = &page };
+    try host.define(page.realm);
+    // The first two have data of their own, so each is a run of its own; the
+    // rest have none and are one, though its first leaves some behind.
+    try expectRuns(&page, page.realm,
+        \\setData(1); queueMicrotask(() => noteData());
+        \\setData(2); queueMicrotask(() => noteData());
+        \\setData(0); queueMicrotask(() => { noteData(); setData(9); });
+        \\queueMicrotask(() => noteData());
+        \\agentStep(3);
+        \\queueMicrotask(() => { noteData(); setData(4); queueMicrotask(() => noteData()); });
+        \\queueMicrotask(() => noteData());
+        \\'ok'
+    , 4);
+    try host.expect(&.{ 1, 2, 0, 0, 3, 0, 0, 4 });
 }
 
 /// The microtasks an abort finds after the one it ends: the agent's own

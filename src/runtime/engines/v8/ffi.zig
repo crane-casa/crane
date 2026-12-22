@@ -3555,6 +3555,12 @@ pub extern fn v8_Global_SetWeakFinalizer(
 /// that a finalizer runs after the collection, never inside it.
 pub extern fn v8_Debug_InFirstPassWeakCallback() bool;
 
+/// The isolate's continuation-preserved embedder data, set and read by tests
+/// that every host microtask has what it was queued with. Null: undefined.
+pub extern fn v8_Debug_SetContinuationData(isolate: *Isolate, value: ?*Value) void;
+/// OWNED: v8_Global_Dispose.
+pub extern fn v8_Debug_ContinuationData(isolate: *Isolate) ?*Value;
+
 /// The bytes `isolate`'s heap has committed to the space V8 names `name`
 /// ("new_space", "old_space", ...: Isolate::GetHeapSpaceStatistics'
 /// space_size), 0 for no such space. Counters only. For tests of the heap's

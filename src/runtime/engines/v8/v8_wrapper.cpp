@@ -16399,6 +16399,19 @@ HostMicrotaskQueued v8_MicrotaskQueue_EnqueueHost(Isolate* isolate, MicrotaskQue
     return kHostMicrotaskStarted;
 }
 
+/// The isolate's continuation-preserved embedder data - for tests that every
+/// host microtask has what it was queued with, and no other's. Set: `value`,
+/// or undefined for null. Read: a Global the caller owns.
+void v8_Debug_SetContinuationData(Isolate* isolate, Global<Value>* value) {
+    HandleScope handle_scope(isolate);
+    isolate->SetContinuationPreservedEmbedderData(value ? value->Get(isolate) : Local<Value>());
+}
+
+Global<Value>* v8_Debug_ContinuationData(Isolate* isolate) {
+    HandleScope handle_scope(isolate);
+    return trackHandle(new Global<Value>(isolate, isolate->GetContinuationPreservedEmbedderData().As<Value>()));
+}
+
 /// The host microtasks of a run after its first, below the microtask of V8's
 /// that the run is: `run_next(data)` runs one, and answers whether another is
 /// left. Between two of them, what V8 does between two of its own
