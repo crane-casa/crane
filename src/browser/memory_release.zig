@@ -61,16 +61,34 @@
 //!    where a release that found nothing says the next will find nothing;
 //!    most of Crane's releases follow idle stretches, and the process's
 //!    first one - a page's first idle stretch, with little freed yet - found
-//!    little and then kept what the page freed next for half a minute. A
-//!    release a pressure event asks for (below) is held off by the same
-//!    rule. The process's hold-off is in the process's own record
-//!    (process.start MemoryHoldOff); `Gate` is the rule over it.
+//!    little and then kept what the page freed next for half a minute. The
+//!    process's hold-off is in the process's own record (process.start
+//!    MemoryHoldOff); `Gate` is the rule over it.
+//! 4. AT PRESSURE. A release a critical memory-pressure notice asks for is
+//!    held off only by the last one a critical notice asked for, by rule 3's
+//!    numbers - never by an idle loop's (GH #781: a page that went idle and
+//!    then dropped what it held got nothing back at a notice for 5 seconds).
+//!    One that comes while an idle release runs is answered by the same
+//!    thread when that one ends: it may have passed the arena already that
+//!    the notice's collection freed into. So however often a host repeats
+//!    the notice, releases at pressure take at most a twentieth of a thread's
+//!    time, and one starts at most every 5 seconds. As WebKit, whose critical
+//!    event ends a hold-off a lesser event began and waits out a critical
+//!    one's (MemoryPressureHandlerUnix.cpp, triggerMemoryPressureEvent,
+//!    m_holdOffDueToCritical). Chrome tells its listeners of a change of
+//!    level and not of the same level again, whatever its idle reclaim did
+//!    (partition_alloc_support.cc, MaybeNotifyMemoryPressureOnMainThread);
+//!    Firefox hands out one pending notice per turn of the main thread, also
+//!    apart from its idle purge (nsThread.cpp, DoMainThreadSpecificProcessing).
+//!    Crane's notice may come from a host as often as the host likes, so it
+//!    needs a limit in time, which is WebKit's.
 //!
 //! The OS's memory-pressure notification asks through the same gate: a
 //! critical one is two tasks of the window's loop, the first calling
 //! engine.notifyMemoryPressure, the second relieving the Browser heap and
-//! then calling `Gate.release(.pressure)` (platform_events.zig). Not here yet: a host that stops turning an idle
-//! loop (it gets no idle turn to ask on).
+//! then calling `Gate.release(.pressure)` (platform_events.zig). Not here
+//! yet: a host that stops turning an idle loop (it gets no idle turn to ask
+//! on).
 
 const std = @import("std");
 const platform = @import("platform");
@@ -163,16 +181,19 @@ pub const Source = struct {
         return true;
     }
 
-    /// The release's thread: the allocator's call, then the hold-off. It
-    /// touches the hold-off's atomics and the platform's clock, nothing
-    /// else - no loop, no realm, no Browser.
+    /// The release's thread: the allocator's call, then the hold-off - and
+    /// once more when a critical notice came meanwhile (`ended`). It touches
+    /// the hold-off's atomics and the platform's clock, nothing else - no
+    /// loop, no realm, no Browser.
     fn runRelease(context: ?*anyopaque) callconv(.c) void {
         const hold: *HoldOff = @ptrCast(@alignCast(context.?));
-        const level: platform.MemoryRelease = @fromBackingInt(@intCast(hold.level.load(.acquire)));
-        const start = platformNow(null);
-        const returned = platform.releaseFreeMemory(level);
-        const end = platformNow(null);
-        ended(hold, end, returned, end - start);
+        while (true) {
+            const level: platform.MemoryRelease = @fromBackingInt(@intCast(hold.level.load(.acquire)));
+            const start = platformNow(null);
+            const returned = platform.releaseFreeMemory(level);
+            const end = platformNow(null);
+            if (!ended(hold, end, returned, end - start)) return;
+        }
     }
 };
 
@@ -181,9 +202,24 @@ pub const Source = struct {
 /// Counts it and opens the record again after the hold-off - that store
 /// comes last: after it, a record that is not the process's may go. Atomics
 /// only; called on the release's thread.
-pub fn ended(hold: *HoldOff, end_ns: i64, returned_bytes: usize, duration_ns: i64) void {
+///
+/// True: the record stays claimed, now at pressure, and the caller makes one
+/// more release and calls this again - a critical notice came while an idle
+/// loop's release ran (`Gate.release`).
+pub fn ended(hold: *HoldOff, end_ns: i64, returned_bytes: usize, duration_ns: i64) bool {
     _ = hold.releases.fetchAdd(1, .monotonic);
-    hold.not_before_ns.store(end_ns +| holdOff(duration_ns, returned_bytes), .release);
+    const next = end_ns +| holdOff(duration_ns, returned_bytes);
+    const at_pressure = hold.not_before_ns.load(.acquire) == HoldOff.releasing_at_pressure;
+    if (at_pressure) {
+        // Before the record opens: whoever reads it open reads this too.
+        hold.pressure_not_before_ns.store(next, .release);
+        hold.not_before_ns.store(next, .release);
+        return false;
+    }
+    if (hold.not_before_ns.cmpxchgStrong(HoldOff.releasing, next, .acq_rel, .acquire) == null) return false;
+    hold.level.store(@backingInt(platform.MemoryRelease.pressure), .release);
+    hold.not_before_ns.store(HoldOff.releasing_at_pressure, .release);
+    return true;
 }
 
 /// The rule between releases, over one hold-off record: everything that
@@ -200,14 +236,44 @@ pub const Gate = struct {
     /// running - refuses. Whether one was started; it never waits for the
     /// release, whose thread writes the hold-off when it is over. When no
     /// thread could be started the gate asks again after `min_hold_off_ns`.
+    ///
+    /// At `.pressure` only the last release at pressure holds it off, and
+    /// one that finds an idle loop's release running leaves its wish with
+    /// that release's thread: true, one more is made when it ends.
     pub fn release(self: Gate, level: platform.MemoryRelease) bool {
         const now = self.source.now(self.source.context);
-        const not_before = self.hold.not_before_ns.load(.acquire);
-        if (now < not_before) return false;
-        if (self.hold.not_before_ns.cmpxchgStrong(not_before, HoldOff.releasing, .acq_rel, .acquire) != null) return false;
+        const claim = switch (level) {
+            .idle => HoldOff.releasing,
+            .pressure => HoldOff.releasing_at_pressure,
+        };
+        while (true) {
+            const not_before = self.hold.not_before_ns.load(.acquire);
+            switch (level) {
+                .idle => if (now < not_before) return false,
+                .pressure => {
+                    // Read after `not_before_ns`: a record a release at
+                    // pressure has opened says when the next may start.
+                    if (now < self.hold.pressure_not_before_ns.load(.acquire)) return false;
+                    switch (not_before) {
+                        HoldOff.releasing_at_pressure => return false,
+                        HoldOff.releasing_again => return true,
+                        HoldOff.releasing => {
+                            if (self.hold.not_before_ns.cmpxchgStrong(not_before, HoldOff.releasing_again, .acq_rel, .acquire) == null) return true;
+                            continue;
+                        },
+                        else => {},
+                    }
+                },
+            }
+            if (self.hold.not_before_ns.cmpxchgStrong(not_before, claim, .acq_rel, .acquire) == null) break;
+            // Another loop claimed it: an idle one has nothing more to ask.
+            if (level == .idle) return false;
+        }
         self.hold.level.store(@backingInt(level), .release);
         if (!self.source.start(self.source.context, self.hold)) {
-            self.hold.not_before_ns.store(now +| min_hold_off_ns, .release);
+            const next = now +| min_hold_off_ns;
+            if (level == .pressure) self.hold.pressure_not_before_ns.store(next, .release);
+            self.hold.not_before_ns.store(next, .release);
             return false;
         }
         return true;
@@ -220,7 +286,7 @@ pub const Gate = struct {
 
     /// Whether a release is running.
     pub fn isReleasing(self: Gate) bool {
-        return self.hold.not_before_ns.load(.acquire) == HoldOff.releasing;
+        return HoldOff.isRunning(self.hold.not_before_ns.load(.acquire));
     }
 
     /// Wait until no release is running: the process's end
@@ -286,7 +352,11 @@ const Fake = struct {
 
     fn end(self: *Fake, hold: *HoldOff) void {
         self.now_ns += self.release_takes_ns;
-        ended(hold, self.now_ns, self.release_returns, self.release_takes_ns);
+        while (ended(hold, self.now_ns, self.release_returns, self.release_takes_ns)) {
+            self.asked += 1;
+            self.last_level = @fromBackingInt(@intCast(hold.level.load(.acquire)));
+            self.now_ns += self.release_takes_ns;
+        }
     }
 
     /// End the release that was kept running.
@@ -442,7 +512,6 @@ test "Gate: starting does not wait for the release - while it runs none is start
     // another over the same record (another Browser's loop).
     fake.now_ns += 60 * std.time.ns_per_s;
     try testing.expect(!gate.release(.idle));
-    try testing.expect(!gate.release(.pressure));
     try testing.expect(!fake.gate().release(.idle));
     try testing.expectEqual(@as(u32, 1), fake.asked);
 
@@ -457,6 +526,70 @@ test "Gate: starting does not wait for the release - while it runs none is start
     fake.hold_open = false;
     try testing.expect(gate.release(.idle));
     try testing.expectEqual(@as(u32, 2), fake.asked);
+}
+
+test "Gate: a critical notice right after an idle release starts a release" {
+    const s = std.time.ns_per_s;
+    var fake: Fake = .{ .release_returns = 64 * 1024 * 1024 };
+    const gate = fake.gate();
+    try testing.expect(gate.release(.idle));
+    // A second later a page has let go of what it held, and the OS is short.
+    fake.now_ns += s;
+    try testing.expect(!gate.release(.idle));
+    try testing.expect(gate.release(.pressure));
+    try testing.expectEqual(platform.MemoryRelease.pressure, fake.last_level.?);
+    try testing.expectEqual(@as(u64, 2), gate.count());
+    // The idle loops wait from that one's end as from any other's.
+    fake.now_ns += 5 * s - 1;
+    try testing.expect(!gate.release(.idle));
+    fake.now_ns += 1;
+    try testing.expect(gate.release(.idle));
+}
+
+test "Gate: a repeated critical notice is held off by the last one's release, whatever idle loops released since" {
+    const ms = std.time.ns_per_ms;
+    const s = std.time.ns_per_s;
+    var fake: Fake = .{ .release_takes_ns = 300 * ms, .release_returns = 64 * 1024 * 1024 };
+    const gate = fake.gate();
+    try testing.expect(gate.release(.pressure));
+    const end = fake.now_ns;
+    // 20 x 300 ms, as after any release.
+    for (0..100) |_| try testing.expect(!gate.release(.pressure));
+    fake.now_ns = end + 6 * s - 1;
+    try testing.expect(!gate.release(.pressure));
+    try testing.expectEqual(@as(u32, 1), fake.asked);
+    fake.now_ns = end + 6 * s;
+    try testing.expect(gate.release(.idle));
+    try testing.expect(gate.release(.pressure));
+    try testing.expect(!gate.release(.pressure));
+    try testing.expectEqual(@as(u32, 3), fake.asked);
+}
+
+test "Gate: a critical notice while an idle release runs is answered when it ends; while a release at pressure runs, it is held off" {
+    const s = std.time.ns_per_s;
+    var fake: Fake = .{ .hold_open = true, .release_returns = 64 * 1024 * 1024 };
+    const gate = fake.gate();
+    // The idle release may have passed what the notice's collection freed.
+    try testing.expect(gate.release(.idle));
+    try testing.expect(gate.release(.pressure));
+    // However many notices come meanwhile, one release answers them.
+    try testing.expect(gate.release(.pressure));
+    try testing.expect(!gate.release(.idle));
+    try testing.expectEqual(@as(u32, 1), fake.asked);
+    fake.finish();
+    try testing.expect(!gate.isReleasing());
+    try testing.expectEqual(@as(u32, 2), fake.asked);
+    try testing.expectEqual(platform.MemoryRelease.pressure, fake.last_level.?);
+    try testing.expectEqual(@as(u64, 2), gate.count());
+    try testing.expect(!gate.release(.pressure));
+
+    fake.now_ns += 5 * s;
+    try testing.expect(gate.release(.pressure));
+    try testing.expect(gate.isReleasing());
+    try testing.expect(!gate.release(.pressure));
+    fake.finish();
+    try testing.expect(!gate.isReleasing());
+    try testing.expectEqual(@as(u32, 3), fake.asked);
 }
 
 test "Gate: when no thread can be started the gate asks again after 5 seconds, and nothing is counted" {
@@ -479,6 +612,7 @@ test "Gate: when no thread can be started the gate asks again after 5 seconds, a
 
 test "Gate: of several threads that find the record open at once, exactly one starts a release" {
     const Race = struct {
+        level: platform.MemoryRelease,
         hold: HoldOff = .{},
         asked: std.atomic.Value(u32) = .init(0),
         go: std.atomic.Value(bool) = .init(false),
@@ -490,25 +624,26 @@ test "Gate: of several threads that find the record open at once, exactly one st
         fn start(context: ?*anyopaque, hold: *HoldOff) bool {
             const self: *@This() = @ptrCast(@alignCast(context.?));
             _ = self.asked.fetchAdd(1, .monotonic);
-            ended(hold, 0, 0, 0);
-            return true;
+            return !ended(hold, 0, 0, 0);
         }
 
         fn thread(self: *@This()) void {
             while (!self.go.load(.acquire)) std.atomic.spinLoopHint();
             const gate: Gate = .{ .hold = &self.hold, .source = .{ .context = self, .now = now, .start = start } };
-            _ = gate.release(.idle);
+            _ = gate.release(self.level);
         }
     };
-    var race: Race = .{};
-    var threads: [8]std.Thread = undefined;
-    for (&threads) |*t| t.* = try std.Thread.spawn(.{}, Race.thread, .{&race});
-    race.go.store(true, .release);
-    for (threads) |t| t.join();
-    // The clock stands at 0 and the first release's hold-off ends at 5 s:
-    // every thread after the first finds the record claimed or held.
-    try testing.expectEqual(@as(u32, 1), race.asked.load(.monotonic));
-    try testing.expectEqual(@as(u64, 1), race.hold.releases.load(.monotonic));
+    for ([_]platform.MemoryRelease{ .idle, .pressure }) |level| {
+        var race: Race = .{ .level = level };
+        var threads: [8]std.Thread = undefined;
+        for (&threads) |*t| t.* = try std.Thread.spawn(.{}, Race.thread, .{&race});
+        race.go.store(true, .release);
+        for (threads) |t| t.join();
+        // The clock stands at 0 and the first release's hold-off ends at 5 s:
+        // every thread after the first finds the record claimed or held.
+        try testing.expectEqual(@as(u32, 1), race.asked.load(.monotonic));
+        try testing.expectEqual(@as(u64, 1), race.hold.releases.load(.monotonic));
+    }
 }
 
 test "Gate: the platform's release runs on a detached thread of its own, and settle waits for its end" {
@@ -549,7 +684,7 @@ test "Gate.settle - what the process's end waits with - returns only once the re
             const self: *@This() = @ptrCast(@alignCast(context.?));
             platform.sleepThread(50 * std.time.ns_per_ms);
             self.finished.store(true, .release);
-            ended(&self.hold, now(null), 2 * 1024 * 1024, 50 * std.time.ns_per_ms);
+            _ = ended(&self.hold, now(null), 2 * 1024 * 1024, 50 * std.time.ns_per_ms);
         }
     };
     var slow: Slow = .{};

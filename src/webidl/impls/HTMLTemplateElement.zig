@@ -54,10 +54,13 @@ fn establishContents(instance: *runtime.Instance) !void {
     // its content is never the collector's to free
     // (dom.template_contents.ownedByLiveTemplate), and deinit below frees it
     // or hands it to its wrapper. The content's WRAPPER - its identity and
-    // expandos - lasts while any wrapper of the template's tree does, and the
-    // owner document's while any of the content's: they are the walk's
-    // (dom.wrapper_tracing: a host-including tree, and a node's document's).
-    // An edge each did it before the walk (GitHub #785).
+    // expandos - and its owner document's live as long as the template's by the
+    // collector's walk of the host-including tree (dom.wrapper_tracing), as
+    // Blink's HTMLTemplateElement::Trace visits content_. No traced edge: a
+    // template script has not seen has no wrapper to hang one from, so the
+    // edge waited as a strong hold on the content, which counts in the
+    // template's own tree - parsed, untouched and dropped, it held itself
+    // until its page ended (lane parse2).
 }
 
 fn adoptingSteps(instance: *runtime.Instance) !void {
@@ -106,7 +109,7 @@ pub fn deinit(instance: *runtime.Instance) void {
     if (Registry.get(instance)) |internal| {
         // The template owns its content (establishContents): it goes with
         // the template. Script may still hold the content's wrapper - it can
-        // hold `t.content` without `t` - so a wrapped fragment is first made
+        // hold `t.content` without `t` - so a wrapped fragment is made
         // nobody's template contents and left to its wrapper, whose
         // collection then frees it; an unwrapped one is freed now. During a
         // coordinated teardown the realm's own sweep frees what is left, and
@@ -118,17 +121,27 @@ pub fn deinit(instance: *runtime.Instance) void {
         // collector took whole, kept their contents until the Browser ended).
         if (internal.content) |content| {
             if (runtime.SlabAllocator.generationOf(content) == internal.content_generation) {
-                dom.template_contents.releaseHost(content);
-                // The content's own wrapper state answers only for the
-                // content since the wrapper redesign's P7 (a wrap wraps no
-                // ancestor): a wrapped node inside it leaves it to the counts
-                // (refcount step 7) - its last wrapper's release makes it
-                // garbage, and the agent's queue frees it.
-                const wrapped_inside = if (dom.instance_bridge.getNodeBase(content)) |base| dom.wrapper_tracing.holdsWrapper(base) else false;
-                const unreachable_now = runtime.instance_lifecycle.provablyUnwrapped(engine.capabilities.wrap_tracking != .unsupported, content);
-                if (!instance.ctx.hasEngine() or (!wrapped_inside and (unreachable_now or
-                    (!runtime.cleanup_coordinator.isContextTearingDown() and !engine.hasWrapper(content)))))
+                const goes = goes: {
+                    if (!instance.ctx.hasEngine()) break :goes true;
+                    const unwrapped = runtime.instance_lifecycle.provablyUnwrapped(engine.capabilities.wrap_tracking != .unsupported, content);
+                    const base = dom.instance_bridge.getNodeBase(content);
+                    // A realm's end frees what the realm holds, whatever the
+                    // counts say - but never under a wrapper its sweep is
+                    // still to reach. The content's own wrapper state answers
+                    // only for the content since the wrapper redesign's P7
+                    // (a wrap wraps no ancestor), so its tree is asked too.
+                    if (runtime.cleanup_coordinator.isContextTearingDown())
+                        break :goes unwrapped and (base == null or !dom.wrapper_tracing.holdsWrapper(base.?));
+                    // Held - a wrapper's reference, a native holder's - it is
+                    // left to the counts (refcount step 7): the last release
+                    // makes it garbage, and the agent's queue frees it.
+                    if (base) |root| if (root.subtree_holds != 0) break :goes false;
+                    break :goes unwrapped or !engine.hasWrapper(content);
+                };
+                if (goes) {
+                    dom.template_contents.goesWithHost(content);
                     dom.node_creation.destroyUninserted(content);
+                } else dom.template_contents.releaseHost(content);
             }
             internal.content = null;
         }

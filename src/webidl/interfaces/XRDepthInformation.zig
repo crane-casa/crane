@@ -208,13 +208,16 @@ pub const XRDepthInformation = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_normDepthBufferFromNormView(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_normDepthBufferFromNormView orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_normDepthBufferFromNormView_generation)) cached else null;
+    }
+
     pub fn get_normDepthBufferFromNormView(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_normDepthBufferFromNormView) @compileError("XRDepthInformationImpl declares no get_normDepthBufferFromNormView: XRDepthInformation.normDepthBufferFromNormView is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_normDepthBufferFromNormView) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_normDepthBufferFromNormView_generation)) return cached;
-        }
+        if (kept_normDepthBufferFromNormView(state)) |cached| return cached;
         const value = try XRDepthInformationImpl.get_normDepthBufferFromNormView(instance);
         try @import("dom").same_object_cache.made(instance, value, "normDepthBufferFromNormView", .impl_keeps);
         state.own.cached_normDepthBufferFromNormView = value;
@@ -231,12 +234,15 @@ pub const XRDepthInformation = struct {
     pub const get_projectionMatrix = mixins.XRViewGeometry.get_projectionMatrix;
 
     /// Extended attributes: [SameObject], [SecureContext], [Exposed=Window]
+    pub inline fn kept_transform(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_transform orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_transform_generation)) cached else null;
+    }
+
     pub fn get_transform(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_transform) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_transform_generation)) return cached;
-        }
+        if (kept_transform(state)) |cached| return cached;
         const value = try mixins.XRViewGeometry.get_transform(instance);
         try @import("dom").same_object_cache.made(instance, value, "transform", .impl_keeps);
         state.own.cached_transform = value;

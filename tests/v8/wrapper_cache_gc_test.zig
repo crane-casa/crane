@@ -117,7 +117,6 @@ fn createMockInstance(allocator: std.mem.Allocator) !*runtime.Instance {
     ctx.* = try runtime.ContextData.init(allocator, .{});
     errdefer ctx.deinit();
     const instance = try runtime.BrowserScope.standalone().?.slab.alloc(&mock_vtable);
-    instance.state = undefined;
     instance.ctx = ctx;
     return instance;
 }
@@ -477,10 +476,11 @@ test "WrapperCache - integrity after removing specific entries" {
         if (i != 2) { // Skip the wrapper we already cleaned up
             destroyMockWrapper(testing.allocator, wrappers[i]);
         }
-        destroyMockInstance(testing.allocator, instances[i]);
     }
 
-    // Clean up remaining cache entries (indices 0, 1, 3, 4)
+    // Clean up remaining cache entries (indices 0, 1, 3, 4), and then the
+    // instances: each keeps its entry in a word of its own.
     var remaining_instances = [_]*runtime.Instance{ instances[0], instances[1], instances[3], instances[4] };
     cleanupMockCacheEntries(&cache, &remaining_instances, testing.allocator);
+    for (instances) |instance| destroyMockInstance(testing.allocator, instance);
 }

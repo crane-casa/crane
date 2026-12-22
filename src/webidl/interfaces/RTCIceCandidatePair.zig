@@ -169,13 +169,16 @@ pub const RTCIceCandidatePair = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_local(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_local orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_local_generation)) cached else null;
+    }
+
     pub fn get_local(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_local) @compileError("RTCIceCandidatePairImpl declares no get_local: RTCIceCandidatePair.local is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_local) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_local_generation)) return cached;
-        }
+        if (kept_local(state)) |cached| return cached;
         const value = try RTCIceCandidatePairImpl.get_local(instance);
         try @import("dom").same_object_cache.made(instance, value, "local", .impl_keeps);
         state.own.cached_local = value;
@@ -184,13 +187,16 @@ pub const RTCIceCandidatePair = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_remote(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_remote orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_remote_generation)) cached else null;
+    }
+
     pub fn get_remote(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_remote) @compileError("RTCIceCandidatePairImpl declares no get_remote: RTCIceCandidatePair.remote is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_remote) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_remote_generation)) return cached;
-        }
+        if (kept_remote(state)) |cached| return cached;
         const value = try RTCIceCandidatePairImpl.get_remote(instance);
         try @import("dom").same_object_cache.made(instance, value, "remote", .impl_keeps);
         state.own.cached_remote = value;

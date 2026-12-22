@@ -34,7 +34,9 @@ const ElementState = struct { _embedded: ElementInternal };
 const EventState = struct { words: [14]u64 = @splat(0) };
 
 const no_methods = .{};
-const slot_vtable: runtime.VTable = .{ .name = "Parse2Claim", .deinit = null, .methods_ptr = &no_methods };
+/// A slot and nothing else, as a node's is: an object that is no node has a block of its own beside it
+/// (runtime.Instance.engineWord).
+const slot_vtable: runtime.VTable = .{ .name = "Parse2Claim", .deinit = null, .methods_ptr = &no_methods, .counted = &runtime.lifetime.node };
 
 /// The slots of one word of a slot map: two bits a slot.
 const word_slots = 32;
@@ -392,7 +394,7 @@ test "C11: an Instance and its State made in one call are zeroed, whatever the S
         inline for (.{ false, true }) |node| {
             const State = Sized(words, node);
             comptime std.debug.assert(@sizeOf(State) == words * 8);
-            const vtable: runtime.VTable = .{ .name = "Parse2Sized", .deinit = null, .methods_ptr = &no_methods, .state_size = @sizeOf(State), .state_align = @alignOf(State) };
+            const vtable: runtime.VTable = .{ .name = "Parse2Sized", .deinit = null, .methods_ptr = &no_methods, .state_size = @sizeOf(State), .state_align = @alignOf(State), .counted = comptime runtime.lifetime.countedOf(State) };
             errdefer std.debug.print("a State of {d} words, a node's: {}\n", .{ words, node });
             const first = try scope.slab.allocWithState(&vtable, State);
             const second = try scope.slab.allocWithState(&vtable, State);

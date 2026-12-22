@@ -387,6 +387,9 @@ pub const DeferredTeardown = struct {
         /// Trees freed, and their nodes.
         freed_trees: u64 = 0,
         freed_nodes: u64 = 0,
+        /// Of `freed_nodes`, those freed without their destruction chain
+        /// (dom.plain_teardown).
+        freed_plain: u64 = 0,
         /// Garbage trees held again before their slice (a raw holder the
         /// counts did not see).
         resurrections: u64 = 0,
@@ -1560,23 +1563,26 @@ pub const ExternalMemory = struct {
     /// And `sub` of more than `live` holds. Such a free is of bytes that
     /// already left the figure and that no running teardown pays for: a
     /// tree predicted dead (`predicted`) that a forced teardown - its
-    /// realm's end - frees before its wrappers' references are released.
-    /// What `live` cannot give comes off that pool, so `settlePredictions`
-    /// does not put back bytes that are freed. Past the pool too, `live`
-    /// stops at zero, as it always did.
+    /// realm's end - frees before its wrappers' references are released, or
+    /// a queued tree freed outside its item, by who made it. What `live`
+    /// cannot give comes off `dying`, the predicted first, so neither
+    /// `settlePredictions` nor the item's end (`rescue`) puts back bytes
+    /// that are freed: `held` is what was counted less what was freed,
+    /// whoever freed it. It stopped at zero, and those bytes stayed in the
+    /// figure for good (GitHub #776). Past all of it, it is a free of bytes
+    /// nobody counted: a Debug build panics.
     noinline fn subDying(self: *ExternalMemory, bytes: usize) void {
-        const paid = @min(bytes, self.paying);
-        invariant.assert(self.dying >= paid, @src());
+        const paid = @min(bytes, self.paying, self.dying);
         self.paying -= paid;
-        self.dying -|= paid;
-        if (paid == bytes) return;
+        self.dying -= paid;
         const rest = bytes - paid;
-        if (rest > self.live) {
-            const freed_predicted = @min(rest - self.live, self.predicted);
-            self.predicted -= freed_predicted;
-            self.dying -|= freed_predicted;
-            self.live = 0;
-        } else self.live -= rest;
+        const alive = @min(rest, self.live);
+        self.live -= alive;
+        const over = rest - alive;
+        if (debug_checks) invariant.assert(over <= self.dying, @src());
+        self.predicted -|= over;
+        self.dying -|= over;
+        self.predicted = @min(self.predicted, self.dying);
         if (!self.due and self.live < self.low) self.becomeDue();
     }
 
@@ -1646,13 +1652,15 @@ pub const ExternalMemory = struct {
 
     /// `bytes` of `dying` are not dying any more and were not freed: the
     /// tree they were decided dead with is held again, or its item left the
-    /// queue with a rest. They are back in the figure.
+    /// queue with a rest. They are back in the figure - as many as are still
+    /// there: a tree freed outside its item may have taken them already
+    /// (`subDying`).
     pub fn rescue(self: *ExternalMemory, bytes: usize) void {
         if (bytes == 0) return;
         self.checkThread();
-        invariant.assert(self.dying >= bytes, @src());
         const moved = @min(bytes, self.dying);
         self.dying -= moved;
+        self.predicted = @min(self.predicted, self.dying);
         self.live += moved;
         if (!self.due and self.live > self.high) self.becomeDue();
     }

@@ -212,18 +212,21 @@ test "a [SameObject] child read through another live realm's getter is the one w
     try expectIn(page.realm, "[el.classList[" ++ mark ++ "], c.signal[" ++ mark ++ "]].join()", "1,2");
 }
 
-test "two live realms reading a dead realm's element through their own getters each keep a child of their own, the same at every read and across a collection" {
+test "a dead realm's element has one child for every live realm that reads it, the same at every read, across a collection and past the end of the realm it was wrapped in" {
     // A child whose relevant realm has ended is wrapped in the realm that
-    // reads it (conversions.instanceToV8InWorld's fallback), so the
-    // element's one wrapper is linked to a child's wrapper in each live realm
-    // that reads it: both must stay while the element does.
+    // reads it first (conversions.instanceToV8InWorld's fallback), and that
+    // wrapper is the child's own from then on, whichever realm reads: a
+    // platform object is one object of script (Web IDL 3.2.8), as a node of a
+    // dead realm is. Until lane bind621 (GitHub #663) each realm kept its own
+    // record of the child, and so an object of its own.
     const page = try Page.open();
     defer page.close();
     const dead = try windowRealm(page.agent);
     var dead_ended = false;
     defer if (!dead_ended) protocol.destroyWindowRealm(dead, .global_detached);
     const first = try windowRealm(page.agent);
-    defer protocol.destroyWindowRealm(first, .global_detached);
+    var first_ended = false;
+    defer if (!first_ended) protocol.destroyWindowRealm(first, .global_detached);
     const second = try windowRealm(page.agent);
     defer protocol.destroyWindowRealm(second, .global_detached);
 
@@ -233,23 +236,25 @@ test "two live realms reading a dead realm's element through their own getters e
     protocol.destroyWindowRealm(dead, .global_detached);
     dead_ended = true;
 
-    // Each realm's read: a DOMTokenList of its own realm, the same object at
-    // every read, marked with the realm's name and then dropped.
-    const own = "(() => {{ const list = " ++ read_class_list ++ "; list[" ++ mark ++ "] = '{s}'; " ++
-        "return [list instanceof DOMTokenList, list === " ++ read_class_list ++ "].join(); }})()";
-    var buffer: [512]u8 = undefined;
-    try expectIn(first, try std.fmt.bufPrint(&buffer, own, .{"first"}), "true,true");
-    try expectIn(second, try std.fmt.bufPrint(&buffer, own, .{"second"}), "true,true");
-    // The second realm's link left the first realm's child linked: each
-    // realm still reads its own.
-    try expectIn(first, read_class_list ++ "[" ++ mark ++ "]", "first");
-    try expectIn(second, read_class_list ++ "[" ++ mark ++ "]", "second");
+    // The first realm's read makes a DOMTokenList of its own realm, marked and then dropped.
+    try expectIn(first, "(() => { const list = " ++ read_class_list ++ "; list[" ++ mark ++ "] = 'first'; " ++
+        "return [list instanceof DOMTokenList, list === " ++ read_class_list ++ "].join(); })()", "true,true");
+    const same = "[" ++ read_class_list ++ "[" ++ mark ++ "], " ++ read_class_list ++ " === " ++ read_class_list ++ "].join()";
+    try expectIn(second, same, "first,true");
 
-    // Nothing in script holds either child now: only the element's edges do.
+    // Nothing in script holds the child now: only the element's edge does.
     _ = try page.usedAfterCollection();
-    try expectIn(first, "[" ++ read_class_list ++ "[" ++ mark ++ "], " ++ read_class_list ++ " === " ++ read_class_list ++ "].join()", "first,true");
-    try expectIn(second, "[" ++ read_class_list ++ "[" ++ mark ++ "], " ++ read_class_list ++ " === " ++ read_class_list ++ "].join()", "second,true");
-    // And the children still read and write through the element.
+    try expectIn(first, same, "first,true");
+    try expectIn(second, same, "first,true");
+    // And it still reads and writes through the element.
     try expectIn(first, read_class_list ++ ".add('x'); el.className", "x");
     try expectIn(second, read_class_list ++ ".contains('x') + ',' + " ++ read_class_list ++ ".length", "true,1");
+
+    // The realm it was wrapped in ends; the other one's reads go on.
+    protocol.destroyWindowRealm(first, .global_detached);
+    first_ended = true;
+    const goes_on = "(() => { const list = " ++ read_class_list ++ "; list.add('y'); return [list === " ++ read_class_list ++ ", list.length, el.className].join(); })()";
+    try expectIn(second, goes_on, "true,2,x y");
+    _ = try page.usedAfterCollection();
+    try expectIn(second, goes_on, "true,2,x y");
 }

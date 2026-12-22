@@ -1758,6 +1758,10 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         .{ .name = "lean_member_calls", .value = @intCast(protocol_agents.readPathCountsOfCurrent().lean_member_calls) },
         .{ .name = "direct_member_calls", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().direct_member_calls) },
         .{ .name = "current_global_calls", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().current_global_calls) },
+        .{ .name = "argument_string_hits", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().argument_string_hits) },
+        .{ .name = "result_string_hits", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().result_string_hits) },
+        .{ .name = "receiver_api_reads", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().receiver_api_reads) },
+        .{ .name = "argument_api_reads", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().argument_api_reads) },
         .{ .name = "same_object_links", .value = @intCast(protocol_agents.readPathCountsOfCurrent().same_object_links) },
         // Lane evt657 round 5: the callbacks called by one call into V8
         // (protocol_callbacks.invokeDirect) and the native microtasks queued.

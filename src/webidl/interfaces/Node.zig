@@ -440,6 +440,10 @@ pub const Node = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_childNodes(node: *const @import("dom").NodeBase) ?*runtime.Instance {
+        return @import("dom").same_object_cache.keptByNode(node, .child_nodes);
+    }
+
     pub fn get_childNodes(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_childNodes) @compileError("NodeImpl declares no get_childNodes: Node.childNodes is not implemented");
         // [SameObject] - Return the instance the node's rare data keeps
@@ -653,8 +657,8 @@ pub const Node = struct {
         return try NodeImpl.call_contains(instance, other);
     }
 
-    /// Direct members (codegen direct_members.zig): each reads its node and
-    /// nothing else, as a function of the node, which the binding answers with.
+    /// Direct members (codegen direct_members.zig): each reads its object and
+    /// nothing else, a function the binding answers with.
     pub const direct_nodeType = NodeImpl.direct_nodeType;
     pub const direct_isConnected = NodeImpl.direct_isConnected;
     pub const direct_ownerDocument = NodeImpl.direct_ownerDocument;

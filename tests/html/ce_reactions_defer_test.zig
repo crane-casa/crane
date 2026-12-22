@@ -27,7 +27,7 @@ test "CE deferred scope: a pending exception defers the popped frame without inv
     queue.begin();
     _ = try queue.enqueue(2, .{ .value = 20, .drops = &drops });
     try testing.expect(try queue.deferCurrent());
-    try testing.expectEqual(@as(usize, 1), queue.depth);
+    try testing.expectEqual(@as(usize, 1), queue.scopes.depth);
     try testing.expectEqual(@as(usize, 0), log.len);
     queue.end(&log, Log.invoke);
     try testing.expectEqualSlices(u32, &.{10}, log.values[0..log.len]);
@@ -50,7 +50,7 @@ test "CE deferred scope: existing backup work keeps its order and its single sch
     try testing.expectEqual(@as(usize, 2), drops);
     queue.begin();
     try testing.expect(!try queue.deferCurrent());
-    try testing.expectEqual(@as(usize, 0), queue.depth);
+    try testing.expectEqual(@as(usize, 0), queue.scopes.depth);
 }
 
 fn allocationFailures(allocator: std.mem.Allocator) !void {

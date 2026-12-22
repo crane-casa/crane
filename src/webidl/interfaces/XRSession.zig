@@ -377,13 +377,16 @@ pub const XRSession = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_renderState(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_renderState orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_renderState_generation)) cached else null;
+    }
+
     pub fn get_renderState(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_renderState) @compileError("XRSessionImpl declares no get_renderState: XRSession.renderState is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_renderState) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_renderState_generation)) return cached;
-        }
+        if (kept_renderState(state)) |cached| return cached;
         const value = try XRSessionImpl.get_renderState(instance);
         try @import("dom").same_object_cache.made(instance, value, "renderState", .impl_keeps);
         state.own.cached_renderState = value;
@@ -392,13 +395,16 @@ pub const XRSession = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_inputSources(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_inputSources orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_inputSources_generation)) cached else null;
+    }
+
     pub fn get_inputSources(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_inputSources) @compileError("XRSessionImpl declares no get_inputSources: XRSession.inputSources is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_inputSources) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_inputSources_generation)) return cached;
-        }
+        if (kept_inputSources(state)) |cached| return cached;
         const value = try XRSessionImpl.get_inputSources(instance);
         try @import("dom").same_object_cache.made(instance, value, "inputSources", .impl_keeps);
         state.own.cached_inputSources = value;
@@ -407,13 +413,16 @@ pub const XRSession = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_trackedSources(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_trackedSources orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_trackedSources_generation)) cached else null;
+    }
+
     pub fn get_trackedSources(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_trackedSources) @compileError("XRSessionImpl declares no get_trackedSources: XRSession.trackedSources is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_trackedSources) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_trackedSources_generation)) return cached;
-        }
+        if (kept_trackedSources(state)) |cached| return cached;
         const value = try XRSessionImpl.get_trackedSources(instance);
         try @import("dom").same_object_cache.made(instance, value, "trackedSources", .impl_keeps);
         state.own.cached_trackedSources = value;

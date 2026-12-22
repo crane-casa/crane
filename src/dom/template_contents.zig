@@ -76,6 +76,15 @@ pub fn releaseHost(fragment: *runtime.Instance) void {
     if (instance_bridge.getNodeBase(fragment)) |content| refcount.hostGone(content);
 }
 
+/// The template whose contents `fragment` is is being torn down, and the
+/// caller frees the fragment now: it is no template's, and no tree of its own
+/// either (refcount.hostedGoes).
+pub fn goesWithHost(fragment: *runtime.Instance) void {
+    const algorithm = hooks.read().clear_host orelse return;
+    algorithm(fragment);
+    if (instance_bridge.getNodeBase(fragment)) |content| refcount.hostedGoes(content);
+}
+
 /// A template's contents, or null for anything else (or a template whose
 /// contents are not established): the refcount checks read it.
 pub fn contentOf(node: *runtime.Instance) ?*runtime.Instance {

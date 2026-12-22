@@ -167,6 +167,8 @@ test "a dedicated worker's unhandledrejection task runs" {
     const context = browser.current_context orelse return error.NoPage;
     try context.loadHTML("<!doctype html><script>var heard = []; const worker = new Worker(URL.createObjectURL(new Blob([\"onunhandledrejection = (e) => { e.preventDefault(); postMessage('heard'); }; Promise.reject(1);\"]))); worker.onmessage = (e) => { heard.push(e.data); };</script>", .{ .base_url = page_url });
     try waitFor(browser, "heard.length === 1");
+    // A running worker may post at any time: the loop is idle once it ends.
+    try testing.expect(try truthy(browser, "worker.terminate(); true"));
     try loop_settle.settle(browser);
     try testing.expect(try truthy(browser, "heard.join() === 'heard'"));
 }

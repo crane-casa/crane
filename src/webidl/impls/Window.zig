@@ -496,21 +496,33 @@ pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, compti
 /// (`dropWindowAgent`): a window agent no Window holds goes once idle. The
 /// realm's key is the engine's (runtime.ContextData.agent_cluster, set
 /// before the Window is made).
+///
+/// A realm with no key - an opaque origin's: a file: or data: page
+/// (html.agent_clusters.windowAgentKey) - has its engine agent's own state,
+/// which outlives it: there is nothing to hold, but the realm names its
+/// reaction stack all the same (ContextData.reaction_scopes), or every
+/// [CEReactions] member of such a page would look it up.
 fn carryWindowAgent(instance: *runtime.Instance, internal: *InternalState) void {
-    const key = instance.ctx.agent_cluster;
-    if (key == 0) return;
     const host = @import("dom").agent_hosts.ofOwnAgent(instance.ctx) orelse return;
+    const key = instance.ctx.agent_cluster;
+    if (key == 0) {
+        // Unless it goes by its principal realm's key.
+        if (@import("dom").mutation_observer_algorithms.windowAgentKeyOf(instance.ctx) == 0) instance.ctx.reaction_scopes = &host.custom_elements.queues.scopes;
+        return;
+    }
     const window_agent = host.retainWindow(key) orelse return;
     internal.window_agent_host = host;
     internal.window_agent_key = key;
     // Found from the realm in one load while held (ContextData.window_agent_state).
     instance.ctx.window_agent_state = window_agent;
+    instance.ctx.reaction_scopes = &window_agent.custom_elements.queues.scopes;
 }
 
 /// The Window ends: it holds its window agent's state no more
 /// (`carryWindowAgent`) - nor does its realm, which the engine may keep
 /// past the Window's end.
 fn dropWindowAgent(instance: *runtime.Instance, internal: *InternalState) void {
+    instance.ctx.reaction_scopes = null;
     const host = internal.window_agent_host orelse return;
     internal.window_agent_host = null;
     instance.ctx.window_agent_state = null;

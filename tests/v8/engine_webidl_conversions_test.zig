@@ -1469,7 +1469,6 @@ const relevant_methods: u8 = 0;
 /// An interface with no template: a realm that has not wrapped the object
 /// cannot make it a wrapper, so only the wrapper its own realm made is found.
 const relevant_vtable = runtime.VTable{ .name = "MockRelevantRealm", .deinit = null, .methods_ptr = &relevant_methods };
-var relevant_state: u64 = 0;
 
 /// Returns its argument.
 fn identityFunction() !Made {
@@ -1486,7 +1485,6 @@ test "protocol: a platform object converts to its wrapper in its relevant realm,
     // A platform object of `other` (its relevant realm), wrapped there: a
     // plain object of `other`'s, in `other`'s wrapper cache.
     const instance = try runtime.BrowserScope.standalone().?.slab.alloc(&relevant_vtable);
-    instance.state = @ptrCast(&relevant_state);
     instance.ctx = other;
     ffi.v8_Context_Enter(other_context.?);
     const wrapper = ffi.v8_Object_New(test_isolate.?) orelse return error.ObjectFailed;

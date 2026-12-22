@@ -201,13 +201,16 @@ pub const MediaStreamTrackEvent = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_track(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_track orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_track_generation)) cached else null;
+    }
+
     pub fn get_track(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_track) @compileError("MediaStreamTrackEventImpl declares no get_track: MediaStreamTrackEvent.track is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_track) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_track_generation)) return cached;
-        }
+        if (kept_track(state)) |cached| return cached;
         const value = try MediaStreamTrackEventImpl.get_track(instance);
         try @import("dom").same_object_cache.made(instance, value, "track", .impl_keeps);
         state.own.cached_track = value;

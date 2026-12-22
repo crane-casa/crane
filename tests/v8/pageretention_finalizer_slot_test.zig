@@ -254,12 +254,12 @@ test "a node has one wrapper per agent, whichever realm asks, and is released wh
     const template = try interfaces.Document.call_createElement(document, runtime.DOMString.initInterned("template"), .notPassed());
     var template_live = true;
     defer if (template_live) dom.node_creation.destroyUninserted(template);
-    // Establishing the contents wraps nothing (GitHub #785); this realm
-    // asks for them and lets go, so only the weak wrapper is left.
+    // Establishing the contents wraps nothing (GitHub #779). Script's read of
+    // them does, and that weak wrapper is all there is: their live template
+    // keeps the contents, not the wrapper.
     const content = try interfaces.HTMLTemplateElement.get_content(template);
     try testing.expect(page.cache.get(content) == null);
-    (try engine.retainValue(page.realm, .{ .instance = content })).release();
-    const wrapper = page.cache.get(content) orelse return error.NotWrapped;
+    const wrapper = try page.wrapIn(page.cache, content);
     // The other realm asks: the same wrapper, no second one.
     try testing.expect(other_cache.get(content) == wrapper);
     // Script there keeps it.

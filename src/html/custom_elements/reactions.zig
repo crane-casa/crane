@@ -25,7 +25,10 @@ pub fn Reactions(comptime Element: type, comptime Payload: type) type {
         allocator: std.mem.Allocator,
         // Empty scopes have no queue allocation, including the scopes entered
         // before the agent's first custom element definition is registered.
-        depth: usize = 0,
+        // Counted where a realm of the agent finds the count in one load, so a
+        // [CEReactions] member whose steps queue nothing never comes here
+        // (runtime ce_reactions.zig).
+        scopes: infra.ReactionScopes = .{},
         frames: infra.List(Frame),
         /// Each element record with reactions waiting: put at its first
         /// reaction, removed when its last is taken. The agent's - alive for
@@ -65,11 +68,17 @@ pub fn Reactions(comptime Element: type, comptime Payload: type) type {
 
         /// [CEReactions] step 1: push an initially empty element queue.
         pub fn begin(self: *Self) void {
-            self.depth += 1;
+            self.scopes.depth += 1;
         }
 
         pub fn hasCurrentQueue(self: *const Self) bool {
-            return self.depth != 0 and self.frames.len != 0 and self.frames.get(self.frames.len - 1).?.depth == self.depth;
+            return self.scopes.depth != 0 and self.newestDepth() == self.scopes.depth;
+        }
+
+        /// The scope the newest frame is of; 0: no frame.
+        fn newestDepth(self: *const Self) usize {
+            const frames = self.frames.toSlice();
+            return if (frames.len == 0) 0 else frames[frames.len - 1].depth;
         }
 
         /// [CEReactions] step 3, even on abrupt completion: invoke the custom
@@ -92,10 +101,10 @@ pub fn Reactions(comptime Element: type, comptime Payload: type) type {
         /// frame grows while it is invoked: it is read by index, and no pointer
         /// into the frames or the pending map survives a script call.
         pub fn end(self: *Self, context: anytype, comptime invoke: anytype) void {
-            invariant.assert(self.depth != 0, @src());
-            const depth = self.depth;
-            defer self.depth -= 1;
-            if (self.frames.len == 0 or self.frames.get(self.frames.len - 1).?.depth != depth) return;
+            invariant.assert(self.scopes.depth != 0, @src());
+            const depth = self.scopes.depth;
+            defer self.scopes.depth -= 1;
+            if (self.newestDepth() != depth) return;
             // Nested scopes push their frames after this one and remove them
             // before they return, so this frame keeps its index.
             const index = self.frames.len - 1;
@@ -113,10 +122,10 @@ pub fn Reactions(comptime Element: type, comptime Payload: type) type {
         /// invoke its elements after the exception has unwound. True asks the
         /// owner to schedule the backup microtask; payload ownership never moves.
         pub fn deferCurrent(self: *Self) !bool {
-            invariant.assert(self.depth != 0, @src());
-            const depth = self.depth;
-            self.depth -= 1;
-            if (self.frames.len == 0 or self.frames.get(self.frames.len - 1).?.depth != depth) return false;
+            invariant.assert(self.scopes.depth != 0, @src());
+            const depth = self.scopes.depth;
+            self.scopes.depth -= 1;
+            if (self.newestDepth() != depth) return false;
             var frame = self.frames.remove(self.frames.len - 1) catch |err| invariant.unexpected(err, @src());
             defer frame.elements.deinit();
             if (self.backup.len == 0) {
@@ -152,10 +161,11 @@ pub fn Reactions(comptime Element: type, comptime Payload: type) type {
             try entry.value_ptr.items.append(payload);
             errdefer _ = entry.value_ptr.items.remove(entry.value_ptr.items.len - 1) catch |err| invariant.unexpected(err, @src());
 
-            if (self.depth != 0) {
+            const depth = self.scopes.depth;
+            if (depth != 0) {
                 // Appropriate-queue step 2. Materialise only a nonempty frame.
-                const new_frame = self.frames.len == 0 or self.frames.get(self.frames.len - 1).?.depth != self.depth;
-                if (new_frame) try self.frames.append(.{ .depth = self.depth, .elements = ElementQueue.init(self.allocator) });
+                const new_frame = self.newestDepth() != depth;
+                if (new_frame) try self.frames.append(.{ .depth = depth, .elements = ElementQueue.init(self.allocator) });
                 errdefer if (new_frame) {
                     var frame = self.frames.remove(self.frames.len - 1) catch |err| invariant.unexpected(err, @src());
                     frame.elements.deinit();

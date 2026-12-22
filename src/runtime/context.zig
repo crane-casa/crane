@@ -271,6 +271,14 @@ pub const ContextData = struct {
     /// Opaque here.
     window_agent_state: ?*anyopaque = null,
 
+    /// The open [CEReactions] scopes of that window agent's custom element
+    /// reactions stack - of the engine agent's own, for a Window in no window
+    /// agent of its own (an opaque origin's) - named while the Window lives: a
+    /// [CEReactions] member counts its scope here and is done with it, when
+    /// nothing was queued in it (ce_reactions.zig). Null: the stack's owner
+    /// finds it.
+    reaction_scopes: ?*infra.ReactionScopes = null,
+
     /// The cross-thread inbox of this realm's event loop (runtime.TaskSink):
     /// what another thread posts a task of this realm to - a message for a
     /// port of the realm, a worker's end for a Worker of it. Set with

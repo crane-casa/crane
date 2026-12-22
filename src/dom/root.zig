@@ -255,6 +255,7 @@ pub const svg_animation_values = @import("svg_animation_values.zig");
 /// An element's attribute list, ID, classes and qualified name, read in
 /// place by the tree's own algorithms (WebKit's ElementData).
 pub const element_data = @import("element_data.zig");
+pub const CallText = @import("call_text.zig").CallText;
 /// An element's qualified name as one shared record: static for known
 /// names, else its Browser's interned one (lane nd2 N2; Blink's QualifiedName).
 pub const element_name = @import("element_name.zig");
@@ -349,6 +350,8 @@ pub const node_creation = @import("node_creation.zig");
 /// Freeing a detached tree a bounded number of nodes at a time, leaves first
 /// (the agent's deferred teardown queue, runtime.gc.DeferredTeardown).
 pub const tree_teardown = @import("tree_teardown.zig");
+/// Freeing a node whose destruction chain has nothing to do (GitHub #680).
+pub const plain_teardown = @import("plain_teardown.zig");
 pub const custom_elements = @import("custom_elements.zig");
 /// HTML's user activation timestamps, the focused area of a document and a
 /// document's visibility state: the hooks the user input algorithms reach

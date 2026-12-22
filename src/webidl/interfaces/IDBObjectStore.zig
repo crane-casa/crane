@@ -256,13 +256,16 @@ pub const IDBObjectStore = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_transaction(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_transaction orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_transaction_generation)) cached else null;
+    }
+
     pub fn get_transaction(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_transaction) @compileError("IDBObjectStoreImpl declares no get_transaction: IDBObjectStore.transaction is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_transaction) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_transaction_generation)) return cached;
-        }
+        if (kept_transaction(state)) |cached| return cached;
         const value = try IDBObjectStoreImpl.get_transaction(instance);
         try @import("dom").same_object_cache.made(instance, value, "transaction", .impl_keeps);
         state.own.cached_transaction = value;

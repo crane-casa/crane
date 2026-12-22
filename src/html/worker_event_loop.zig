@@ -170,12 +170,15 @@ pub const WorkerEventLoop = struct {
         self.promise_arena.deinit();
     }
 
-    /// Free the records of host microtasks the agent dropped unrun. Call
-    /// once the agent has ended: a record still linked then never runs.
+    /// Free the records of host microtasks the agent dropped unrun, each
+    /// told so (Microtask.drop). Call once the agent has ended: a record
+    /// still linked then never runs.
     fn freeDroppedMicrotasks(self: *WorkerEventLoop) void {
         while (self.microtasks) |queued| {
             queued.unlink();
+            const task = queued.task;
             self.allocator.destroy(queued);
+            if (task.drop) |drop| drop(task.context);
         }
     }
 
@@ -553,10 +556,12 @@ pub const WorkerEventLoop = struct {
         const self: *WorkerEventLoop = @ptrCast(@alignCast(ptr));
         const agent = self.agent orelse {
             log.debug("a microtask queued before the agent exists; dropped", .{});
+            if (task.drop) |drop| drop(task.context);
             return;
         };
         const queued = self.allocator.create(QueuedMicrotask) catch {
             log.debug("out of memory queueing a microtask; dropped", .{});
+            if (task.drop) |drop| drop(task.context);
             return;
         };
         queued.* = .{ .task = task, .allocator = self.allocator, .list = &self.microtasks };
@@ -565,6 +570,7 @@ pub const WorkerEventLoop = struct {
             queued.unlink();
             self.allocator.destroy(queued);
             log.debug("a microtask was not queued", .{});
+            if (task.drop) |drop| drop(task.context);
         };
     }
 
