@@ -11,8 +11,8 @@
 //!   tell the first from the others;
 //! - the object is as any other of its kind to the collector: a young collection takes one script let go of, whether V8
 //!   would have dropped it itself or not, and its record with it; what the engine is told it holds is the same;
-//! - what waits for an object's first wrapper keeps the long way, which sees to it: a keep, a traced value; so does an
-//!   object another world has wrapped, and one that is more than a copy;
+//! - what waits for an object's first wrapper keeps the long way, which sees to it: a keep, a traced value, an edge to
+//!   another object; so does an object another world has wrapped, and one that is more than a copy;
 //! - the wrapper is of the object's own realm, and an ended realm makes none.
 
 const std = @import("std");
@@ -84,9 +84,6 @@ const Kind = struct {
 };
 
 const kinds = [_]Kind{
-    .{ .interface = "Range", .make = "document.createRange()" },
-    .{ .interface = "TreeWalker", .make = "document.createTreeWalker(document)" },
-    .{ .interface = "NodeIterator", .make = "document.createNodeIterator(document)" },
     .{ .interface = "NodeList", .make = "document.querySelectorAll('html')" },
     .{ .interface = "DOMRect", .make = "DOMRect.fromRect({ x: 1, width: 2 })" },
     .{ .interface = "DOMPoint", .make = "DOMPoint.fromPoint({ x: 1 })" },
@@ -94,6 +91,14 @@ const kinds = [_]Kind{
     .{ .interface = "MutationRecord", .make = "(document.body.setAttribute('a', i), observer.takeRecords()[0])" },
     .{ .interface = "Event", .make = "document.createEvent('Event')", .born_changed = true },
     .{ .interface = "CustomEvent", .make = "document.createEvent('CustomEvent')", .born_changed = true },
+};
+
+/// Made with an edge to the nodes they are about (engine.traceChild), which waits for their wrapper: the long way ties the
+/// two wrappers together.
+const tied_when_made = [_]Kind{
+    .{ .interface = "Range", .make = "document.createRange()" },
+    .{ .interface = "TreeWalker", .make = "document.createTreeWalker(document)" },
+    .{ .interface = "NodeIterator", .make = "document.createNodeIterator(document)" },
 };
 
 const setup =
@@ -155,9 +160,36 @@ test "node650: a young collection takes the ones script let go of, with their re
     }
 }
 
-/// A Range native code makes in the page's document, whose wrapper nothing has asked for.
-fn nativeRange(page: *Page) !*runtime.Instance {
-    return interfaces.Document.call_createRange(try page_mod.platformObject(page.realm, "document"));
+test "node650: an object made with an edge to another is wrapped the long way, and keeps what the edge names" {
+    var queue = DeferredTeardown.init(testing.allocator);
+    defer queue.deinit();
+    var page = try Page.makeWithQueue(.{}, &queue);
+    defer page.end();
+    try ok(page.realm, helpers);
+    inline for (tied_when_made) |kind|
+        try testing.expectEqual(@as(i64, 0), try entriesOf(page.realm, "globalThis.made = Array.from({ length: 10 }, () => " ++ kind.make ++ "); same(made, " ++ kind.interface ++ ".prototype)"));
+    // The nodes they are about have wrappers no script holds: what script put on them lives by the edge.
+    try ok(page.realm,
+        \\{
+        \\  const root = document.createElement('p');
+        \\  root.append('text');
+        \\  root.mark = 'root';
+        \\  root.firstChild.mark = 'text';
+        \\  globalThis.range = document.createRange();
+        \\  range.setStart(root.firstChild, 1);
+        \\  globalThis.walker = document.createTreeWalker(root);
+        \\  globalThis.iterator = document.createNodeIterator(root);
+        \\}
+        \\'ok'
+    );
+    fullGC(&page);
+    try young(&page);
+    try ok(page.realm, "[range.startContainer.mark, walker.root.mark, iterator.root.mark].join() === 'text,root,root' ? 'ok' : 'a node was wrapped again'");
+}
+
+/// A DOMRect native code makes in the page's realm, whose wrapper nothing has asked for.
+fn nativeRect(page: *Page) !*runtime.Instance {
+    return interfaces.DOMRect.call_constructor(page.realm, .passed(1), .passed(2), .notPassed(), .notPassed());
 }
 
 test "node650: an object kept for pending activity before script saw it is wrapped the long way, and its wrapper stays while it is kept" {
@@ -165,17 +197,21 @@ test "node650: an object kept for pending activity before script saw it is wrapp
     defer queue.deinit();
     var page = try Page.makeWithQueue(.{}, &queue);
     defer page.end();
-    try ok(page.realm, "document.createRange(); 'ok'");
-    const range = try nativeRange(&page);
-    engine.keepPlatformObjectAlive(range);
+    try ok(page.realm, "DOMRect.fromRect(); 'ok'");
+    const rect = try nativeRect(&page);
+    engine.keepPlatformObjectAlive(rect);
     const before = try counter("plain_object_wraps");
-    const wrapper = try engine.retainValue(page.realm, .{ .instance = range });
+    const wrapper = try engine.retainValue(page.realm, .{ .instance = rect });
     try testing.expectEqual(before, try counter("plain_object_wraps"));
     wrapper.release();
     fullGC(&page);
     try young(&page);
-    try testing.expect(engine.hasWrapper(range));
-    engine.releasePlatformObject(range);
+    try testing.expect(engine.hasWrapper(rect));
+    engine.releasePlatformObject(rect);
+    // The next, which nothing waits for, is in one entry.
+    const next = try engine.retainValue(page.realm, .{ .instance = try nativeRect(&page) });
+    defer next.release();
+    try testing.expectEqual(before + 1, try counter("plain_object_wraps"));
 }
 
 test "node650: a value an object kept for script before it had a wrapper lives by that wrapper" {
@@ -193,10 +229,11 @@ test "node650: a value an object kept for script before it had a wrapper lives b
     const wrapper = try engine.retainValue(page.realm, .{ .instance = event });
     defer wrapper.release();
     try testing.expectEqual(before, try counter("plain_object_wraps"));
-    try page_mod.setGlobal(page.realm, "event", @ptrCast(@alignCast(wrapper.value.handle.ptr)));
+    // Not `event`: Window has one of its own.
+    try page_mod.setGlobal(page.realm, "made", @ptrCast(@alignCast(wrapper.value.handle.ptr)));
     try ok(page.realm, "value = null; 'ok'");
     fullGC(&page);
-    try ok(page.realm, "event.detail.mark === 1 ? 'ok' : 'the value went before the event that keeps it'");
+    try ok(page.realm, "made.detail.mark === 1 ? 'ok' : 'the value went before the event that keeps it'");
 }
 
 test "node650: in a Browser that made an isolated world the page's objects take the one entry, and one the world wrapped first does not" {
@@ -205,16 +242,16 @@ test "node650: in a Browser that made an isolated world the page's objects take 
     var page = try Page.makeWithQueue(.{}, &queue);
     defer page.end();
     try ok(page.realm, helpers);
-    try ok(page.realm, "document.createRange(); document.querySelectorAll('html'); 'ok'");
+    try ok(page.realm, "document.querySelectorAll('html'); DOMRect.fromRect(); 'ok'");
     const world = try engine.createWorldRealm(page.realm, &.{ .world = 7, .name = "__node650_world__" });
-    try testing.expectEqual(@as(i64, 10), try entriesOf(page.realm, "globalThis.made = Array.from({ length: 10 }, () => document.createRange()); same(made, Range.prototype)"));
+    try testing.expectEqual(@as(i64, 10), try entriesOf(page.realm, "globalThis.made = Array.from({ length: 10 }, () => document.querySelectorAll('html')); same(made, NodeList.prototype)"));
 
     // The world's wrapper of the page's object is the world's own; it is made by its cache's rules.
-    const range = try nativeRange(&page);
-    const theirs = try engine.retainValue(world, .{ .instance = range });
+    const rect = try nativeRect(&page);
+    const theirs = try engine.retainValue(world, .{ .instance = rect });
     defer theirs.release();
     const before = try counter("plain_object_wraps");
-    const mine = try engine.retainValue(page.realm, .{ .instance = range });
+    const mine = try engine.retainValue(page.realm, .{ .instance = rect });
     defer mine.release();
     try testing.expectEqual(before, try counter("plain_object_wraps"));
 }
@@ -226,15 +263,15 @@ test "node650: a frame's object read by the page is the frame's, and the page's 
     defer page.end();
     try ok(page.realm, helpers);
     const frame = try page.frameRealm();
-    try ok(page.realm, "document.createRange(); 'ok'");
-    try ok(frame, "globalThis.d = new Document(); d.createRange(); globalThis.proto = Range.prototype; 'ok'");
+    try ok(page.realm, "document.querySelectorAll('html'); 'ok'");
+    try ok(frame, "globalThis.d = new Document(); d.querySelectorAll('html'); globalThis.proto = NodeList.prototype; 'ok'");
     for ([_][]const u8{ "d", "proto" }) |name| {
         const value = try page_mod.global(frame, name);
         defer ffi.v8_Global_Dispose(value);
         try page_mod.setGlobal(page.realm, if (name.len == 1) "theirs" else "theirProto", value);
     }
-    try testing.expectEqual(@as(i64, 10), try entriesOf(page.realm, "globalThis.made = Array.from({ length: 10 }, () => theirs.createRange()); theirProto === Range.prototype ? 'one realm' : same(made, theirProto)"));
-    try testing.expectEqual(@as(i64, 10), try entriesOf(page.realm, "globalThis.made = Array.from({ length: 10 }, () => document.createRange()); same(made, Range.prototype)"));
+    try testing.expectEqual(@as(i64, 10), try entriesOf(page.realm, "globalThis.made = Array.from({ length: 10 }, () => theirs.querySelectorAll('html')); theirProto === NodeList.prototype ? 'one realm' : same(made, theirProto)"));
+    try testing.expectEqual(@as(i64, 10), try entriesOf(page.realm, "globalThis.made = Array.from({ length: 10 }, () => document.querySelectorAll('html')); same(made, NodeList.prototype)"));
 }
 
 test "node650: an object that is more than a copy keeps the long way: a location, a window, an owner's one child" {
@@ -242,7 +279,7 @@ test "node650: an object that is more than a copy keeps the long way: a location
     defer queue.deinit();
     var page = try Page.makeWithQueue(.{}, &queue);
     defer page.end();
-    try ok(page.realm, "location === location && document.defaultView === window ? 'ok' : 'no'");
+    try page_mod.expect(page.realm, "[location === location, document.defaultView === document.defaultView, document.defaultView === window].join()", "true,true,true");
     // A class list is its element's: tied to it by an edge each way, so an expando on it lives as long as the element.
     try ok(page.realm, "globalThis.all = Array.from({ length: 20 }, () => document.createElement('p')); all.forEach((e, i) => { e.classList.mark = i; }); 'ok'");
     fullGC(&page);
@@ -255,10 +292,10 @@ test "node650: an object wrapped through its realm's end has a wrapper of it unt
     defer queue.deinit();
     var page = try Page.makeWithQueue(.{}, &queue);
     defer page.end();
-    try ok(page.realm, "document.createRange(); 'ok'");
+    try ok(page.realm, "document.querySelectorAll('html'); 'ok'");
     const child = try page.childRealm();
-    try ok(child, "globalThis.d = new Document(); globalThis.made = [d.createRange(), d.createRange(), d.createRange()]; made[2] instanceof Range ? 'ok' : 'no'");
+    try ok(child, "globalThis.d = new Document(); globalThis.made = [1, 2, 3].map(() => d.querySelectorAll('html')); made[2] instanceof NodeList ? 'ok' : 'no'");
     engine.destroyWindowRealm(child, .global_detached);
-    try testing.expectEqual(@as(i64, 3), try entriesOf(page.realm, "globalThis.made = [document.createRange(), document.createRange(), document.createRange()]; made.every((r) => r instanceof Range) ? 'ok' : 'no'"));
+    try testing.expectEqual(@as(i64, 3), try entriesOf(page.realm, "globalThis.made = [1, 2, 3].map(() => document.querySelectorAll('html')); made.every((list) => list instanceof NodeList) ? 'ok' : 'no'"));
     fullGC(&page);
 }

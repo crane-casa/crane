@@ -115,7 +115,9 @@ test "node650: each realm of an isolate copies its own object" {
         \\  return 'ok';
         \\})()
     );
-    try testing.expectEqual(before + 2, prepared(&page));
+    // Each realm's own: a signal's, which native code makes, and a controller's, which its constructor's next object is
+    // told by.
+    try testing.expectEqual(before + 4, prepared(&page));
 }
 
 test "node650: a realm that ended is not kept by its prepared objects" {
