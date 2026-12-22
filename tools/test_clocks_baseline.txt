@@ -54,7 +54,6 @@ tests/fetch/net_nav1_empty_response_retry_test.zig host-clock 2
 tests/fetch/netthread1_progress_test.zig host-clock 4
 tests/fetch/netthread1_rt_end_test.zig host-clock 5
 tests/fetch/netthread1_thread_test.zig host-clock 10
-tests/fetch/network_scheduler_test.zig host-clock 22
 tests/fetch/quick1b2_csp_request_location_test.zig host-clock 4
 tests/fetch/quick1b3_content_coding_test.zig host-clock 2
 tests/fetch/quick1b3_network_coding_test.zig host-clock 2

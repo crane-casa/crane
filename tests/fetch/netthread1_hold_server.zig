@@ -6,17 +6,22 @@
 
 const std = @import("std");
 const clock = @import("clock");
+const give_up = @import("give_up");
 const LoopbackListener = @import("loopback_listener").LoopbackListener;
 
 /// `GET /hold...` arrives (counted in `holds`) and is answered only once the
-/// test calls `release`; `GET /mark...` is counted in `marks` as it arrives
-/// and answered at once; anything else is answered at once.
+/// test calls `release`; `GET /parts` is answered a part at a time - its head,
+/// "first ", "second" - each when the test calls `sendPart`; `GET /mark...` is
+/// counted in `marks` as it arrives and answered at once; anything else is
+/// answered at once.
 pub const HoldServer = struct {
     listener: LoopbackListener,
     accept_thread: ?std.Thread = null,
     holds: std.atomic.Value(u32) = .init(0),
     marks: std.atomic.Value(u32) = .init(0),
     released: std.atomic.Value(bool) = .init(false),
+    /// The parts of `/parts` the test has let go.
+    parts: std.atomic.Value(u32) = .init(0),
     /// Connection threads still running.
     live: std.atomic.Value(u32) = .init(0),
 
@@ -29,6 +34,20 @@ pub const HoldServer = struct {
     /// Answer every held request, now and from now on.
     pub fn release(self: *HoldServer) void {
         self.released.store(true, .release);
+    }
+
+    /// Let the next part of `/parts` go.
+    pub fn sendPart(self: *HoldServer) void {
+        _ = self.parts.fetchAdd(1, .acq_rel);
+    }
+
+    /// Until `count` held requests have arrived; pumps nothing.
+    pub fn awaitHolds(self: *HoldServer, count: u32) error{GaveUp}!void {
+        const deadline = give_up.Deadline.default();
+        while (self.holds.load(.acquire) < count) {
+            try deadline.check("a held request to reach the server");
+            clock.sleep(std.time.ns_per_ms / 2);
+        }
     }
 
     /// After the client closed its connections (its network context's end).
@@ -77,7 +96,16 @@ pub const HoldServer = struct {
             const head = reader.interface.buffered()[0..end];
             const is_hold = std.mem.startsWith(u8, head, "GET /hold");
             const is_mark = std.mem.startsWith(u8, head, "GET /mark");
+            const in_parts = std.mem.startsWith(u8, head, "GET /parts");
             reader.interface.toss(end);
+            if (in_parts) {
+                for ([_][]const u8{ "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 12\r\n\r\n", "first ", "second" }, 1..) |part, number| {
+                    while (self.parts.load(.acquire) < number and !self.released.load(.acquire)) clock.sleep(std.time.ns_per_ms / 2);
+                    writer.interface.writeAll(part) catch return;
+                    writer.interface.flush() catch return;
+                }
+                continue;
+            }
             if (is_hold) {
                 _ = self.holds.fetchAdd(1, .acq_rel);
                 while (!self.released.load(.acquire)) clock.sleep(std.time.ns_per_ms / 2);
