@@ -184,6 +184,14 @@ fn getRealtimeWindows() Nanoseconds {
 /// a time origin is about 1.79e18 ns from the Unix epoch, beyond 2^53, so a double holds it only to
 /// 256 ns - and the milliseconds came out off the grid.
 pub fn toMilliseconds(ns: Nanoseconds) f64 {
+    // A duration that fits in 64 bits - every relative time stamp does - in
+    // 64-bit arithmetic: the same quotient, remainder and doubles, with no
+    // 128-bit division or i128 conversion (node650, GitHub #650).
+    if (std.math.cast(i64, ns)) |n| {
+        const whole_64: f64 = @floatFromInt(@divFloor(n, std.time.ns_per_ms));
+        const rest_64: f64 = @floatFromInt(@mod(n, std.time.ns_per_ms));
+        return whole_64 + rest_64 / @as(f64, std.time.ns_per_ms);
+    }
     const whole: f64 = @floatFromInt(@divFloor(ns, std.time.ns_per_ms));
     const rest: f64 = @floatFromInt(@mod(ns, std.time.ns_per_ms));
     return whole + rest / @as(f64, std.time.ns_per_ms);

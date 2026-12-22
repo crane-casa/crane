@@ -609,7 +609,17 @@ pub fn install(implementation: Access) void {
 }
 
 pub fn ofDocument(document: *runtime.Instance, create: bool) !?*State {
+    // Every element that enters the top layer comes through here with `create`
+    // first: the document says so from now on (NodeBase.DocumentBits.
+    // top_layer_seen; never cleared), so a removal from a document whose top
+    // layer was never used looks up no state ([ruling ins653-10]).
+    if (create) markTopLayerSeen(document);
     return (access.get() orelse return error.NotSupported).get(document, create);
+}
+
+fn markTopLayerSeen(document: *runtime.Instance) void {
+    const base = @import("node_base.zig").ofState(document.state);
+    if (base.node_type == @import("node_base.zig").NodeBase.DOCUMENT_NODE) base.documentBits().top_layer_seen = true;
 }
 
 /// Read without allocating the Document's optional top-layer state.

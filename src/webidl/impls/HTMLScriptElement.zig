@@ -43,44 +43,50 @@ pub const ImplError = error{
 // life) and installs the hook that reaches it.
 const script_element_state = @import("html").script_element;
 
-/// Internal state for HTMLScriptElement: the script element's state.
+/// Internal state for HTMLScriptElement: the script element's state, and this
+/// kind's DOM steps.
 /// Spec: https://html.spec.whatwg.org/multipage/scripting.html#script-processing-model
-pub const InternalState = script_element_state.State;
+pub const InternalState = struct {
+    script: script_element_state.State,
+
+    /// Its post-connection, children changed, removing and cloning steps, this
+    /// kind's own (dom.node_steps; lane ins653, [ruling ins653-8]): the script
+    /// element state is html's, so the steps are declared on this wrapper,
+    /// which only this kind has. A script element that becomes connected must
+    /// run "prepare the script element", and one whose children change may
+    /// too; a clone of one must not run again (its cloning steps copy
+    /// "already started", HTML 4.12.1.1).
+    pub const node_steps: dom_module.node_steps.Steps = .{
+        .post_connection = &scriptPostConnectionStepsCallback,
+        .children_changed = &scriptChildrenChangedCallback,
+        .removing = &scriptRemovingStepsCallback,
+        .cloning = &cloningSteps,
+    };
+
+    fn init(allocator: std.mem.Allocator) InternalState {
+        return .{ .script = script_element_state.State.init(allocator) };
+    }
+
+    pub fn deinit(self: *InternalState) void {
+        self.script.deinit();
+    }
+};
 
 /// Get the internal state from an instance - also what `script_element.of`
 /// answers, for html's script processing model.
-pub fn getInternal(instance: *runtime.Instance) ?*InternalState {
-    return Registry.get(instance);
+pub fn getInternal(instance: *runtime.Instance) ?*script_element_state.State {
+    const internal = Registry.get(instance) orelse return null;
+    return &internal.script;
 }
-
-/// This element's kind, for the filter of its generic DOM steps (lane ins653).
-const own_kind = [_]dom_module.node_steps.Kind{dom_module.node_steps.Kind.of(State)};
 
 /// The hooks this type owns (src/dom), installed once, at process start,
 /// by crane.Process through the generated interface (docs/instances.md).
 pub fn installHooks() void {
     // Its states left at its Browser's end (Browser.deinit).
     @import("dom").teardown_sweeps.install(.script_elements, &sweepRemaining);
-    // A script element that becomes connected must run "prepare the script
-    // element", and one whose children change may too.
-    // They are GENERIC steps filtered to its own kind (dom.node_steps; lane ins653): its
-    // InternalState is html's script element state, where no impl's steps can be declared.
-    // Before the kind steps, as an element's own steps run first.
-    const kinds = &own_kind;
-    // Its post-connection steps (prepare the script) after the generic steps that run before the
-    // kind steps - nonce hiding among them: interfaces install before mixins, so a before_kind
-    // registration here would run ahead of HTMLOrSVGOrMathMLElement's, and the script would see
-    // its nonce attribute not yet hidden (crane/cn-nonce-hidden-during-script.html). A script
-    // element has no other kind steps for this to move past.
-    dom_module.node_steps.registerPostConnection(.{ .run = &scriptPostConnectionStepsCallback, .filter = .{ .elements = true, .connected = true, .kinds = kinds }, .phase = .after_kind });
-    dom_module.node_steps.registerChildrenChanged(.{ .run = &scriptChildrenChangedCallback, .filter = .{ .elements = true, .kinds = kinds }, .phase = .before_kind });
-    dom_module.node_steps.registerRemoving(.{ .run = &scriptRemovingStepsCallback, .filter = .{ .elements = true, .kinds = kinds }, .phase = .before_kind });
     // html's script processing model reaches its state.
     script_element_state.install(.{ .state = &getInternal });
     @import("html").script_execution.installFetchHooks();
-    // And a clone of one must not run again: the cloning steps copy "already
-    // started" (HTML § 4.12.1.1).
-    dom_module.node_steps.registerCloning(.{ .run = &cloningSteps, .filter = .{ .elements = true, .kinds = kinds } });
     // And a connected one whose src is set prepares itself again.
     dom_module.attribute_change_steps.install("script", &attributeChangeSteps);
     // The parsers set its parser document, force async and already started.
@@ -102,7 +108,7 @@ fn scriptsDelayLoadEvent(document: *runtime.Instance) bool {
     // The document's Browser's script elements.
     var entries = Registry.iterator(runtime.BrowserScope.ofInstance(document)) orelse return false;
     while (entries.next()) |entry| {
-        const internal = entry.internal;
+        const internal = &entry.internal.script;
         if (internal.delaying_the_load_event and internal.preparation_time_document == document and
             internal.preparation_time_document_generation == generation) return true;
     }
@@ -684,7 +690,7 @@ fn scriptChildrenChangedCallback(parent: *NodeBase, change: dom_module.mutation.
 /// own script re-ran that script, which cloned the document again, forever.
 fn cloningSteps(node: *runtime.Instance, copy: *runtime.Instance, subtree: bool) anyerror!bool {
     _ = subtree;
-    // A script's alone (the dispatch filters by kind; the Debug audit calls it for every other
+    // A script's alone (its kind's own step; the Debug audit calls it for every other
     // node and requires false).
     if (node.stateAs(State) == null) return false;
     const source = getInternal(node) orelse return false;

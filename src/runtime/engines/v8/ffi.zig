@@ -1706,6 +1706,32 @@ pub extern fn v8_Object_Set(object: *Object, context: *Context, key: *Value, val
 pub extern fn v8_Object_Delete(object: *Object, context: *Context, key: *Value) bool;
 pub extern fn v8_Object_CreateDataProperty(object: *Object, context: *Context, key: *String, value: *Value) bool;
 pub extern fn v8_Object_Get(object: *Object, context: *Context, key: *Value) ?*Value;
+/// WebIDL 3.2.18: `object`'s dictionary member `name` (`length` bytes of
+/// UTF-8), as v8_Object_Get answers - OWNED, or null when the Get threw
+/// (the exception pending). `name` is the member's comptime name: the key
+/// made for it is the isolate's (node650, GitHub #650).
+pub extern fn v8_Object_GetMember(isolate: *Isolate, object: *Object, context: *Context, name: [*]const u8, length: c_int) ?*Value;
+/// How v8_Object_GetMemberBoolean / v8_Object_GetMemberNumber read a member.
+pub const MemberRead = enum(c_int) {
+    /// The Get or the ToNumber threw: the exception is pending.
+    threw = -1,
+    /// The member is undefined (not present); `out` is not written.
+    undefined = 0,
+    /// A present value; `out` is its ToBoolean or ToNumber.
+    value = 1,
+    /// The member is null; `out` is ToBoolean(null) or ToNumber(null).
+    null = 2,
+    /// A Symbol or a BigInt where a number is read: nothing ran, nothing is
+    /// pending (the caller's TypeError, as `conversions.toNumber`'s).
+    refused = 3,
+    _,
+};
+/// `object`'s dictionary member `name` and ToBoolean of it, with no handle.
+pub extern fn v8_Object_GetMemberBoolean(isolate: *Isolate, object: *Object, context: *Context, name: [*]const u8, length: c_int, out: *bool) MemberRead;
+/// `object`'s dictionary member `name` and ToNumber of it, with no handle.
+pub extern fn v8_Object_GetMemberNumber(isolate: *Isolate, object: *Object, context: *Context, name: [*]const u8, length: c_int, out: *f64) MemberRead;
+/// The dictionary member keys `isolate` made (tests: a key is made once).
+pub extern fn v8_Debug_DictionaryKeysMade(isolate: *Isolate) u64;
 pub extern fn v8_Object_HasOwnProperty(object: *Object, context: *Context, key: *Value) bool;
 /// ECMAScript HasOwnProperty(O, P) with its throw reported: 1 or 0, or -1 when
 /// [[GetOwnProperty]] threw (the exception left pending) or the key is no Name.
@@ -4560,10 +4586,22 @@ pub const CallbackCall = extern struct {
     status: i32 = -1,
     value: ?*Value = null,
     site: ?*V8ErrorInfo = null,
+    /// The caller's realm hint (lane evt657 round 3): the context the
+    /// callback's creation context must be, or status 3 with nothing run;
+    /// null for none.
+    expected_context: ?*Context = null,
+    /// Record a callable callback (`record_function`) just before the call:
+    /// a caller with a hint does not know whether it is callable.
+    record_callable: i32 = 0,
+    /// Out: 1 when the callback's context was already the entered and the
+    /// current one, and was not entered again.
+    context_was_entered: i32 = 0,
 };
 /// WebIDL 3.11 / 3.12 steps 7-12 in one call (v8_wrapper.cpp): the callback's
-/// realm entered, `incumbent` the backup incumbent, Get of `op` for an object
-/// that is not callable, Call - `clean_up` after the Get and after the call.
+/// realm entered (unless it is the entered and current one already),
+/// `incumbent` the backup incumbent, Get of `op` for an object that is not
+/// callable, Call - `clean_up` after the Get and after the call. Status 3:
+/// `expected_context` is not the callback's creation context; nothing ran.
 pub extern fn v8_Callback_Call(call: *CallbackCall) void;
 
 pub extern fn v8_RunCatchingWithSite(

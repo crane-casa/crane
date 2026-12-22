@@ -10,6 +10,7 @@
 src/dom/abort_algorithms.zig implementation 1 G H decl:ff436fb405f84ffb
 src/dom/activation.zig behaviors 1 G H decl:1522b2ba8cf8a95d
 src/dom/adopting_steps.zig entries 1 G H decl:568c911d6676a93d
+src/dom/agent_fetches.zig parse_steps 1 G H decl:a889d60aa7e42ace
 src/dom/ancestor_revealing.zig reveal_steps 1 G H decl:2a0e51069b1ca86c
 src/dom/animations/hooks.zig hooks 1 G P-res decl:25197d739fa0326e
 src/dom/attr_nodes.zig implementation 1 G H decl:ff436fb405f84ffb
@@ -47,6 +48,7 @@ src/dom/editor_states.zig steps 1 G H decl:b2503bead4c9677b
 src/dom/element_attributes.zig implementation 1 G H decl:ff436fb405f84ffb
 src/dom/element_data.zig implementation 1 G H decl:ff436fb405f84ffb
 src/dom/element_references.zig internals_aria 1 G H decl:a6122e91f6852424
+src/dom/embedded_rendering.zig implementation 1 G H decl:ff436fb405f84ffb
 src/dom/event_construction.zig event_steps 1 G H decl:a6c4867694b40595
 src/dom/event_construction.zig mouse_event_steps 1 G H decl:5bdab4e1fefa8263
 src/dom/event_construction.zig ui_event_steps 1 G H decl:809646f121ceb5ed
@@ -92,11 +94,7 @@ src/dom/live_collections.zig implementation 1 G H decl:ff436fb405f84ffb
 src/dom/local_event_steps.zig steps 1 G H decl:fd0ef800b557e170
 src/dom/media_elements.zig implementation 1 G H decl:ff436fb405f84ffb
 src/dom/message_ports.zig steps 1 G H decl:b2503bead4c9677b
-src/dom/mutation.zig children_changed_callbacks 1 G H decl:7b5bc27b7f8aa8af
-src/dom/mutation.zig insertion_steps_callbacks 1 G H decl:c3f7f75c5243f9f5
-src/dom/mutation.zig moving_steps_callbacks 1 G H decl:ee52e1a3a45d85a5
-src/dom/mutation.zig post_connection_steps_callbacks 1 G H decl:87d6c4c00f8484d6
-src/dom/mutation.zig removing_steps_callbacks 1 G H decl:75f2b345440a6e51
+src/dom/mutation.zig cloned_appends_for_test 1 G H decl:9c51785a8e85168e
 src/dom/navigable_container.zig implementation 1 G H decl:ff436fb405f84ffb
 src/dom/navigables.zig implementation 1 G H decl:ff436fb405f84ffb
 src/dom/navigation_api.zig implementation 1 G H decl:ff436fb405f84ffb
@@ -110,6 +108,14 @@ src/dom/navigation_objects.zig transitions 1 G H decl:6eca0be50ed09ec4
 src/dom/node_creation.zig node_steps 1 G H decl:25197d739fa0326e
 src/dom/node_document.zig implementation 1 G H decl:ff436fb405f84ffb
 src/dom/node_lists.zig implementation 1 G H decl:ff436fb405f84ffb
+src/dom/node_steps.zig auditing 1 G H decl:5ffb047123282b88
+src/dom/node_steps.zig declared 1 G H decl:4faddb860ab7c12e
+src/dom/node_steps.zig generic_children_changed 1 G H decl:17b242229e75f93b
+src/dom/node_steps.zig generic_cloning 1 G H decl:52f24b44c42cda01
+src/dom/node_steps.zig generic_insertion 1 G H decl:29e6728e7d0e736e
+src/dom/node_steps.zig generic_moving 1 G H decl:a540a1bb03f7d40b
+src/dom/node_steps.zig generic_post_connection 1 G H decl:feb4b4492e126b87
+src/dom/node_steps.zig generic_removing 1 G H decl:dd36e6f3672fc3d2
 src/dom/nonce_hiding.zig steps 1 G H decl:b2503bead4c9677b
 src/dom/observer_registrations.zig implementation 1 G H decl:ff436fb405f84ffb
 src/dom/performance_timeline.zig hooks 1 G H decl:25197d739fa0326e
@@ -117,6 +123,7 @@ src/dom/pointer_states.zig implementation 1 G H decl:ff436fb405f84ffb
 src/dom/policy_containers.zig implementation 1 G H decl:ff436fb405f84ffb
 src/dom/range_boundaries.zig live_range 1 G H decl:0affb2bf2dc6c435
 src/dom/range_boundaries.zig providers 1 G H decl:be5530a70dc2c879
+src/dom/rect_lists.zig implementation 1 G H decl:ff436fb405f84ffb
 src/dom/refcount.zig hooks 1 G H decl:25197d739fa0326e
 src/dom/refcount.zig tree_checks_requested 1 G P-res decl:4b877655cb3bb361
 src/dom/refcount_audit.zig audit_requested 1 G P-res decl:4b877655cb3bb361

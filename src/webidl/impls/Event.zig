@@ -14,7 +14,6 @@ const callbacks = @import("callbacks");
 const webidl = @import("webidl");
 const infra = @import("infra");
 const performance_timeline = @import("dom").performance_timeline;
-const InternalStateAccessor = @import("webidl").utils.InternalStateAccessor;
 const event_dispatch = @import("dom").event_dispatch;
 const event_construction = @import("dom").event_construction;
 const Event = interfaces.Event;
@@ -32,11 +31,27 @@ pub const ImplError = error{
 /// this impl's, created with the event and freed with it.
 pub const InternalState = event_dispatch.EventState;
 
-/// Get internal state from instance using shared accessor
-const Accessor = InternalStateAccessor(InternalState, State, *runtime.Instance);
+/// Kept by value in the event's own State (runtime.OwnState; node650,
+/// GitHub #650): no block of its own. An inheriting interface's event finds
+/// it at Event's level of its State, by the ancestry's offset.
+const Registry = runtime.OwnState(State, InternalState);
 
 fn getInternal(instance: *runtime.Instance) ?*InternalState {
-    return Accessor.get(instance);
+    return Registry.get(instance);
+}
+
+/// Make `instance`'s internal state, zeroed with its State, as a new event's.
+fn createInternal(instance: *runtime.Instance) !*InternalState {
+    const internal = try Registry.create(instance);
+    internal.* = InternalState.init(instance.ctx.allocator);
+    return internal;
+}
+
+/// dom.event_construction.initializeEventState: an inheriting interface's
+/// constructor makes the Event part's state, its initialized flag set.
+fn initializeStateHook(instance: *runtime.Instance) anyerror!void {
+    const internal = getInternal(instance) orelse try createInternal(instance);
+    internal.initialized_flag = true;
 }
 
 /// The hooks this type owns (src/dom), installed once, at process start,
@@ -44,7 +59,7 @@ fn getInternal(instance: *runtime.Instance) ?*InternalState {
 pub fn installHooks() void {
     // The constructing steps every subclass runs (dom.event_construction);
     // each subclass's init chains through this one.
-    event_construction.installEvent(.{ .inner_event_creation_steps = &innerEventCreationStepsHook, .dispatch_flag = &dispatchFlag, .force_canceled_flag = &forceCanceledFlag });
+    event_construction.installEvent(.{ .inner_event_creation_steps = &innerEventCreationStepsHook, .initialize_state = &initializeStateHook, .dispatch_flag = &dispatchFlag, .force_canceled_flag = &forceCanceledFlag });
     // The state dispatch works on, and what it does to an event that no IDL
     // member does (dom.event_dispatch).
     event_dispatch.install(.{ .state = &stateOf, .swap_type = &swapTypeHook });
@@ -65,8 +80,7 @@ pub fn init(
 /// dom.event_dispatch.of: `event`'s state, brand-checked - null for an
 /// instance that is not an Event (no unchecked cast) or one that has no state.
 fn stateOf(event: *runtime.Instance) ?*InternalState {
-    const state = event.stateAs(State) orelse return null;
-    return state.own._internal;
+    return Registry.get(event);
 }
 
 /// dom.event_dispatch: set `event`'s type attribute value to `event_type`
@@ -92,17 +106,14 @@ pub fn deinit(instance: *runtime.Instance) void {
     // DOMString.deinit is safe to call on empty/interned strings
     state.own.type.deinit(instance.ctx.allocator);
 
-    if (state.own._internal) |internal| {
+    if (getInternal(instance)) |internal| {
         // An event its wrapper's collection frees has no edge left to end.
         internal.forgetTarget(instance);
         internal.forgetRelatedTarget(instance);
+        // What the state OWNS; its bytes are the State block's, which goes
+        // back after the destruction chain (gc.releaseStorage).
         internal.deinit(runtime.allocatorOf(instance));
-        // Note: Internal state memory is managed by arena allocator
-        // Return the block itself, not just what it points to. `internal.deinit()`
-        // releases what the state OWNS; the state struct was staying allocated for
-        // the life of the process.
-        runtime.arenaOf(instance).destroy(InternalState, internal);
-        state.own._internal = null;
+        Registry.remove(instance);
     }
     // NOTE: Do NOT call runtime.Instance.deinit() - GC layer handles slab freeing
 }
@@ -118,10 +129,8 @@ pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString,
     // Get state and initialize
     const state = instance.getState(State);
 
-    // Create internal state
-    const internal = try runtime.arenaOf(instance).create(InternalState);
-    internal.* = InternalState.init(ctx.allocator);
-    state.own._internal = internal;
+    // Create internal state (in the State: no block of its own)
+    const internal = try createInternal(instance);
 
     // Set the initialized flag
     internal.initialized_flag = true;
@@ -133,8 +142,9 @@ pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString,
     const composed = event_init.composed orelse false;
 
     // Store event type - the event's own value: a listed type as the
-    // table's string, any other copied (dom.event_construction.ownedType).
-    state.own.type = try event_construction.ownedType(ctx.allocator, @"type");
+    // table's string, a short one in the event's own state, any other copied
+    // (dom.event_construction.ownedTypeIn).
+    state.own.type = try event_construction.ownedTypeIn(ctx.allocator, @"type", &internal.type_storage);
 
     // Initialize from EventInit dictionary
     state.own.bubbles = bubbles;
@@ -331,7 +341,9 @@ fn initializeEvent(instance: *runtime.Instance, @"type": runtime.DOMString, bubb
     // argument left `event.type` pointing at freed memory - and dispatch, which
     // matches listeners on `event.type`, then matched nothing at all. That is
     // what made registered handlers look like they were never invoked.
-    var next_type = try event_construction.ownedType(instance.ctx.allocator, @"type");
+    // A short type goes in the event's own type storage, which the current
+    // value may be using: from here only the new value is read.
+    var next_type = try event_construction.ownedTypeIn(instance.ctx.allocator, @"type", &internal.type_storage);
     errdefer next_type.deinit(instance.ctx.allocator);
 
     // Step 1: Set event's initialized flag
@@ -377,14 +389,11 @@ fn innerEventCreationSteps(instance: *runtime.Instance, @"type": runtime.DOMStri
 
     // The event's own copy of the type first: with the Event internal state
     // below, the only fallible steps - nothing is left half-initialized.
-    var next_type = try event_construction.ownedType(allocator, @"type");
+    const internal = getInternal(instance) orelse try createInternal(instance);
+    // The type into the event's own type storage when it is short (the
+    // current value may be using it: from here only the new value is read).
+    var next_type = try event_construction.ownedTypeIn(allocator, @"type", &internal.type_storage);
     errdefer next_type.deinit(allocator);
-    const internal = state.own._internal orelse blk: {
-        const created = try runtime.arenaOf(instance).create(InternalState);
-        created.* = InternalState.init(allocator);
-        state.own._internal = created;
-        break :blk created;
-    };
 
     // 2. Set event's initialized flag.
     internal.initialized_flag = true;

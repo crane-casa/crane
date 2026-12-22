@@ -473,6 +473,9 @@ fn wantsRecord(
 /// MutationObserverInterestGroup answers first - so that a mutation nobody
 /// observes costs one walk up the ancestors and allocates nothing.
 pub fn hasInterestedObservers(target: *NodeBase, mutation_type: MutationType, name: ?[]const u8, namespace: ?[]const u8) bool {
+    // No observer was ever registered on a node of the target's document: none can be on its
+    // inclusive ancestors, which share it (lane ins653 D6).
+    if (!observersPossible(target)) return false;
     var current: ?*NodeBase = target;
     var visited: usize = 0;
     while (current) |node| : (current = node.parent_node) {
@@ -497,6 +500,18 @@ pub fn hasInterestedObservers(target: *NodeBase, mutation_type: MutationType, na
         if (visited == walk_before_asking and !anyObserverMade(target)) return false;
     }
     return false;
+}
+
+/// Whether a registered observer - transient or not - can be on `node` or its inclusive ancestors:
+/// false only when its node document says no MutationObserver was ever registered on one of its
+/// nodes (NodeBase.DocumentBits.mutation_observers_seen, set by every registration in
+/// NodeBase.appendRegisteredObserver and carried by adoption; lane ins653 D6, [rulings ins653-8,
+/// -9]). A node and its ancestors share one node document. Blink's and WebKit's
+/// Document::hasMutationObserversOfType and Gecko's MayHaveDOMMutationObservers answer the same
+/// question first. True when the node names no live document, so that the walk goes on.
+pub inline fn observersPossible(node: *const NodeBase) bool {
+    const document = (if (node.node_type == NodeBase.DOCUMENT_NODE) @constCast(node) else node.documentBase()) orelse return true;
+    return document.documentBits().mutation_observers_seen;
 }
 
 /// How many ancestors a walk for registered observers visits before it asks

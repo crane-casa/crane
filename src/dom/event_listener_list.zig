@@ -152,14 +152,29 @@ comptime {
 pub const EventType = struct {
     bits: usize,
 
-    /// An owned copy of a type the table does not list: its length, then
-    /// its bytes.
+    /// An owned copy of a type the table does not list: its length and its
+    /// first word (`firstWord`), then its bytes. The word tells a listener's
+    /// type from the event's with one compare where the length agrees, and
+    /// is the whole comparison for a type of 8 bytes or fewer (lane evt657
+    /// round 3: a byte compare a listener, on every dispatch of a type the
+    /// table does not list).
+    ///
+    /// 4-byte aligned, the word too: a page chooses these bytes, so the
+    /// block belongs in the heap's bytes range, apart from every object. The
+    /// general heap puts a block there when its alignment is below a
+    /// pointer's and with the objects when it is not (runtime/heap/general.zig
+    /// `partitionFor`; tests/html/hard1b2_satellite_placement_test.zig B1).
     const Custom = extern struct {
         len: u32,
+        word: u64 align(4),
 
         fn bytes(self: *const Custom) []const u8 {
             const base: [*]const u8 = @ptrCast(self);
             return base[@sizeOf(Custom)..][0..self.len];
+        }
+
+        comptime {
+            if (@alignOf(Custom) != 4 or @sizeOf(Custom) != 12) @compileError("a custom type's block is page bytes: 4-byte aligned");
         }
     };
 
@@ -170,7 +185,7 @@ pub const EventType = struct {
         const len = std.math.cast(u32, bytes.len) orelse return error.OutOfMemory;
         const block = try allocator.alignedAlloc(u8, .of(Custom), @sizeOf(Custom) + bytes.len);
         const copy: *Custom = @ptrCast(block.ptr);
-        copy.len = len;
+        copy.* = .{ .len = len, .word = firstWord(bytes) };
         @memcpy(block[@sizeOf(Custom)..], bytes);
         return .{ .bits = @intFromPtr(copy) };
     }
@@ -198,7 +213,19 @@ pub const EventType = struct {
     pub fn matches(self: EventType, key: Key) bool {
         if (key.static_bits != 0) return self.bits == key.static_bits;
         const owned = self.ownedCopy() orelse return false;
-        return std.mem.eql(u8, owned.bytes(), key.bytes);
+        // The length and the first word, then - past 8 bytes - the rest.
+        if (owned.len != key.bytes.len or owned.word != key.word) return false;
+        if (owned.len <= @sizeOf(u64)) return true;
+        return std.mem.eql(u8, owned.bytes()[@sizeOf(u64)..], key.bytes[@sizeOf(u64)..]);
+    }
+
+    /// Whether `matches` tells this from `key` by length or first word
+    /// alone: an owned type and a key the table does not list. Debug
+    /// counting (DispatchCounts.type_word_rejects).
+    pub fn rejectedByWord(self: EventType, key: Key) bool {
+        if (key.static_bits != 0) return false;
+        const owned = self.ownedCopy() orelse return false;
+        return owned.len != key.bytes.len or owned.word != key.word;
     }
 
     /// Whether two kept types are the same string.
@@ -217,12 +244,25 @@ pub const Key = struct {
     /// The listed type's bits, or 0 for a type the table does not list.
     static_bits: usize,
     bytes: []const u8,
+    /// For a type the table does not list, its first word (`firstWord`),
+    /// which an owned copy keeps too; 0 otherwise.
+    word: u64 = 0,
 
     pub fn of(bytes: []const u8) Key {
-        const id = static_ids.get(bytes) orelse return .{ .static_bits = 0, .bytes = bytes };
+        const id = static_ids.get(bytes) orelse return .{ .static_bits = 0, .bytes = bytes, .word = firstWord(bytes) };
         return .{ .static_bits = (@as(usize, id) << 1) | 1, .bytes = bytes };
     }
 };
+
+/// A type's first 8 bytes as one little-endian word, zero past its end: two
+/// strings of one length up to 8 bytes are equal exactly when their words
+/// are.
+fn firstWord(bytes: []const u8) u64 {
+    var word: [@sizeOf(u64)]u8 = @splat(0);
+    const n = @min(bytes.len, word.len);
+    @memcpy(word[0..n], bytes[0..n]);
+    return std.mem.readInt(u64, &word, .little);
+}
 
 // ============================================================================
 // Listeners
@@ -588,6 +628,58 @@ pub const List = struct {
         return listener;
     }
 };
+
+/// Debug builds: what dispatch's fast paths did, per Browser (lane evt657,
+/// GitHub #657, round 3) - a BrowserScope supplement the tests read
+/// (`BrowserScope.existing`) to see that a fast path engaged. Outside Debug
+/// it has no fields, and `count` compiles to nothing: no build but Debug
+/// makes the supplement, reads the scope or touches a counter.
+pub const DispatchCounts = struct {
+    counts: if (builtin.mode == .debug) Fields else void = if (builtin.mode == .debug) .{} else {},
+
+    pub const Fields = struct {
+        /// Path items invoke visited with no listener and no local step:
+        /// returned from before currentTarget and inner invoke.
+        listless_visits: std.atomic.Value(u64) = .init(0),
+        /// targetGlobal's window found for a document (inner invoke step
+        /// 2.6): once per inner invoke and node document, not per listener.
+        target_window_lookups: std.atomic.Value(u64) = .init(0),
+        /// Listeners whose owned type was told apart from the event's by its
+        /// length and first word, with no byte compare.
+        type_word_rejects: std.atomic.Value(u64) = .init(0),
+    };
+
+    pub const Counter = enum { listless_visits, target_window_lookups, type_word_rejects };
+
+    pub fn init(_: std.mem.Allocator) DispatchCounts {
+        return .{};
+    }
+
+    pub fn deinit(_: *DispatchCounts) void {}
+
+    /// Count one `counter` for `instance`'s Browser. Debug builds only.
+    pub inline fn count(instance: *const runtime.Instance, comptime counter: Counter) void {
+        if (comptime builtin.mode == .debug) {
+            const scope = instance.ctx.browser_scope orelse return;
+            const self = scope.of(DispatchCounts) catch return;
+            _ = @field(self.counts, @tagName(counter)).fetchAdd(1, .monotonic);
+        }
+    }
+
+    /// `scope`'s count of `counter` (0 when none was made). Debug builds only.
+    pub fn read(scope: *runtime.BrowserScope, comptime counter: Counter) u64 {
+        if (comptime builtin.mode == .debug) {
+            const self = scope.existing(DispatchCounts) orelse return 0;
+            return @field(self.counts, @tagName(counter)).load(.monotonic);
+        }
+        return 0;
+    }
+};
+
+comptime {
+    // Outside Debug the counters are nothing ([ruling evt657-11]).
+    if (builtin.mode != .debug and @sizeOf(DispatchCounts) != 0) @compileError("DispatchCounts must be empty outside Debug");
+}
 
 /// A walk over a list's clone (`List.clone`): where it is, and where the
 /// clone ends.

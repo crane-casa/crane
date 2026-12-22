@@ -45,6 +45,7 @@ pub const Tokenizer = @import("tokenizer.zig").Tokenizer;
 
 // Tree construction
 pub const TreeBuilder = @import("tree_builder.zig").TreeBuilder;
+pub const ContentRunCounts = @import("tree_builder.zig").ContentRunCounts;
 pub const InsertionMode = @import("tree_builder.zig").InsertionMode;
 pub const TreeNode = @import("tree_builder.zig").TreeNode;
 pub const DeclarativeShadow = @import("tree_builder.zig").DeclarativeShadow;

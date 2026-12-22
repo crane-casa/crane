@@ -85,10 +85,18 @@ fn documentKey(root_base: *const NodeBase) usize {
 
 /// The root's CURRENT node document, so adoption cannot reuse the old
 /// document's version even if both documents happen to have the same number.
+///
+/// Read from the root's own node word (NodeBase.documentInstance, with its net documentIsLive) -
+/// what Node's nodeType and ownerDocument getters answer, without a call through the generated
+/// interface for each: every read after a mutation asks (lane ins653, GitHub #653).
 pub fn nodeDocument(root: *runtime.Instance) ?*runtime.Instance {
-    const interfaces = @import("interfaces");
-    if ((interfaces.Node.get_nodeType(root) catch 0) == interfaces.Node.get_DOCUMENT_NODE()) return root;
-    return interfaces.Node.get_ownerDocument(root) catch null;
+    const base = @import("instance_bridge.zig").getNodeBase(root) orelse return null;
+    if (base.node_type == NodeBase.DOCUMENT_NODE) return root;
+    const document = base.documentInstance() orelse return null;
+    // A document freed under a node that names it reads as none, as ownerDocument's
+    // InvalidStateError did through `catch null`.
+    if (!base.documentIsLive()) return null;
+    return document;
 }
 
 /// DOM's live view, amortized across unchanged reads. As in Blink's
