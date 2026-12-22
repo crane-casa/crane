@@ -309,25 +309,28 @@ test "node650: an anchor taken again answers for its new node, and the node it h
 /// One full collection V8 marks for incrementally, with wrappers dropped and
 /// made while it marks. False when it ended before the case was over: nothing
 /// is shown then. V8 ends a marking by itself about 50 ms after it has marked
-/// all there is, or in a posted task: so little runs while it marks, and no
-/// pump.
+/// all there is, in a posted task, or in place of any young collection asked
+/// for meanwhile: so little runs while it marks, no pump and no collection.
 fn reuseWhileMarking() !bool {
     var queue = DeferredTeardown.init(testing.allocator);
     defer queue.deinit();
     const page = try Page.open(&queue);
     defer page.close();
     try page.run("globalThis.d = new Document(); globalThis.root = d.createElement('div');" ++
+        "globalThis.tree = (name) => { const r = d.createElement('div'); for (let i = 0; i < 100; i++) r.appendChild(d.createElement(name)).setAttribute('n', name + i); return r; };" ++
+        "globalThis.one = tree('p'); globalThis.two = tree('b');" ++
         // Live ballast: V8's marking has work left while the case runs.
         "globalThis.ballast = Array.from({ length: 400000 }, (_, i) => ({ i }));");
     page.fullGC();
     try page.run("for (let i = 0; i < 1000; i++) { d.createElement('div'); new Event('x'); }");
     try page.minorGC(4);
-    // Events alive when the marking begins, dropped while it runs: V8's
-    // marker may have marked their anchors by then.
-    try page.run("globalThis.brief = Array.from({ length: 200 }, () => new Event('y'));");
+    // Wrappers nothing holds when the marking begins, dropped while it runs.
+    try page.run("{ let k = 0; for (let e = one.firstChild; e; e = e.nextSibling) k++; if (k !== 100) throw new Error('' + k); }");
+    const first = dom.instance_bridge.getNodeBase(try page.instance("one.firstChild")) orelse return error.NotANode;
     const waiting = try counter(page, waiting_name);
     try testing.expect(waiting >= 1500);
     var waited: i64 = 0;
+    var dropped: i64 = 0;
     var dropped_meanwhile: i64 = 0;
     {
         const entered = page.enter();
@@ -337,37 +340,38 @@ fn reuseWhileMarking() !bool {
         // did: none of those is marked, and nothing reaches one but its new
         // wrapper.
         const before_nodes = try counter(page, reused_name);
-        try page.run("globalThis.nodes = Array.from({ length: 100 }, (_, i) => { const e = root.appendChild(d.createElement('p')); e.id = 'n' + i; return e; });");
+        try page.run("globalThis.nodes = Array.from({ length: 100 }, (_, i) => { const e = root.appendChild(d.createElement('i')); e.id = 'n' + i; return e; });");
         waited = try counter(page, reused_name) - before_nodes;
-        // Events dropped meanwhile (a node's wrapper is a root then), and
-        // their anchors, the newest that wait, taken again.
-        try page.run("globalThis.brief = null;");
-        try page.scavenge(1);
-        const before_events = try counter(page, reused_name);
-        const waiting_now = try counter(page, waiting_name);
-        try page.run("globalThis.events = Array.from({ length: 100 }, (_, i) => new Event('e' + i));");
-        dropped_meanwhile = try counter(page, reused_name) - before_events;
+        // The first tree's wrappers dropped, and their anchors - the newest
+        // that wait - the second one's.
+        var node: ?*dom.NodeBase = first;
+        while (node) |at| : (node = at.next_sibling) {
+            if (ffi.v8_test_NodeWrapper_DropAsYoung(page.isolate(), @ptrCast(runtime.lifetime.slotOf(at)))) dropped += 1;
+        }
+        const before_two = try counter(page, reused_name);
+        try page.run("globalThis.kept = []; for (let e = two.firstChild; e; e = e.nextSibling) kept.push(e);");
+        dropped_meanwhile = try counter(page, reused_name) - before_two;
         const still = ffi.v8_test_Isolate_CppHeapIsMarking(page.isolate());
-        std.debug.print("node650 fact: {d} waited, {d} more were dropped while V8 marked ({s} at the end); {d} wraps took one that waited before, {d} one dropped meanwhile\n", .{ waiting, waiting_now - (waiting - waited), if (still) "marking" else "not marking", waited, dropped_meanwhile });
+        std.debug.print("node650 fact: {d} waited, {d} dropped while V8 marked ({s} at the end); {d} wraps took one that waited before, {d} one dropped meanwhile\n", .{ waiting, dropped, if (still) "marking" else "not marking", waited, dropped_meanwhile });
         if (!still) return false;
-        try testing.expect(waiting_now - (waiting - waited) >= 200);
     }
     try testing.expect(waited >= 100);
+    try testing.expect(dropped >= 90);
     try testing.expect(dropped_meanwhile >= 100);
-    try testing.expect(try counter(page, waiting_name) >= 1000);
 
     // The collection ends, and one more: every object made meanwhile is
     // whole, and answers for itself. What still waited is the collection's.
     for (0..2) |_| {
         page.fullGC();
         try testing.expectEqual(@as(i64, 0), try counter(page, waiting_name));
-        try page.expectHolds("events.length === 100 && events.every((e, i) => e.type === 'e' + i && e instanceof Event)");
         try page.expectHolds("nodes.length === 100 && nodes.every((e, i) => e.id === 'n' + i && e === root.childNodes[i])");
+        try page.expectHolds("kept.length === 100 && kept.every((e, i) => e.getAttribute('n') === 'b' + i && e.parentNode === two)");
+        try page.expectHolds("(() => { let i = 0; for (let e = one.firstChild; e; e = e.nextSibling, i++) if (e.getAttribute('n') !== 'p' + i || kept.includes(e)) return false; return i === 100; })()");
         // The anchors of this round's garbage are taken by the next wraps.
         try page.run("for (let i = 0; i < 1000; i++) { d.createElement('i'); new Event('z'); }");
         try page.minorGC(4);
     }
-    try page.expectHolds("events.every((e, i) => e.type === 'e' + i) && nodes.every((e, i) => e.id === 'n' + i)");
+    try page.expectHolds("nodes.every((e, i) => e.id === 'n' + i) && kept.every((e, i) => e.getAttribute('n') === 'b' + i)");
     return true;
 }
 

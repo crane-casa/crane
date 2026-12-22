@@ -3769,6 +3769,12 @@ pub extern fn v8_test_NodeWrappers_Dropped(isolate: *Isolate) u64;
 /// node (v8_wrapper.cpp NodeWrapperRootsHandler); the linked V8 never calls it.
 pub extern fn v8_test_NodeWrappers_TryResetRootCalls(isolate: *Isolate) u64;
 
+/// A node's wrapper dropped as a young-generation collection drops one it
+/// found unreachable and unmodified, with no collection run
+/// (NodeWrapperRootsHandler::ResetRoot). The wrapper must be unreachable from
+/// script. False for an empty slot.
+pub extern fn v8_test_NodeWrapper_DropAsYoung(isolate: *Isolate, slot: *anyopaque) bool;
+
 /// tests/v8: at least `n` young-generation collections of `isolate`
 /// (entered), by filling its young generation with unreachable arrays.
 pub extern fn v8_test_Isolate_MinorGC(isolate: *Isolate, n: u32) void;

@@ -8626,6 +8626,20 @@ extern "C" uint64_t v8_test_NodeWrappers_TryResetRootCalls(Isolate* isolate) {
     return record && record->roots_handler ? record->roots_handler->tryResetRootCalls() : 0;
 }
 
+/// What V8 has done with a node's wrapper that a young-generation collection
+/// found unreachable and unmodified (NodeWrapperRootsHandler::ResetRoot, all
+/// the embedder sees of it), with no collection run: for a test that needs it
+/// at one moment of a marking, which V8 ends when it is asked for a
+/// collection. The wrapper in `slot` must be unreachable from script, as V8's
+/// own finding says it is. False for an empty slot.
+extern "C" bool v8_test_NodeWrapper_DropAsYoung(Isolate* isolate, void* slot) {
+    IsolateData* record = isolateData(isolate);
+    const TracedReference<Object>* wrapper = static_cast<const TracedReference<Object>*>(slot);
+    if (!record || !record->roots_handler || wrapper->IsEmpty()) return false;
+    record->roots_handler->ResetRoot(wrapper->As<Value>());
+    return true;
+}
+
 /// At least `n` young-generation collections of `isolate` (entered by the
 /// caller), by filling its young generation with unreachable strings - V8's
 /// public API asks for a scavenge only with --expose-gc
