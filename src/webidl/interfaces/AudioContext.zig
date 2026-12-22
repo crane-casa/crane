@@ -352,13 +352,16 @@ pub const AudioContext = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_playbackStats(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_playbackStats orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_playbackStats_generation)) cached else null;
+    }
+
     pub fn get_playbackStats(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_playbackStats) @compileError("AudioContextImpl declares no get_playbackStats: AudioContext.playbackStats is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_playbackStats) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_playbackStats_generation)) return cached;
-        }
+        if (kept_playbackStats(state)) |cached| return cached;
         const value = try AudioContextImpl.get_playbackStats(instance);
         try @import("dom").same_object_cache.made(instance, value, "playbackStats", .impl_keeps);
         state.own.cached_playbackStats = value;

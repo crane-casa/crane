@@ -165,6 +165,8 @@ fn liveRealms(agent: *runtime.Agent) usize {
     return protocol.heapStatistics(agent).realm_count;
 }
 
+const mock_methods: u8 = 0;
+
 /// One realm record's life, as a worker realm's: a context the manager hosts,
 /// the record made for it (worker_realm.recordRealm), then the context removed
 /// and disposed.
@@ -176,9 +178,12 @@ fn recordRound(isolate: *ffi.Isolate) !void {
     ffi.v8_Context_Enter(context);
     defer ffi.v8_Context_Exit(context);
     const realm = try v8.context_manager.getOrCreateWithExternalEventLoop(context, null, null, std.heap.page_allocator);
-    // Stands in for the DedicatedWorkerGlobalScope: the record keeps only its address.
-    var global_scope: runtime.Instance = undefined;
-    try v8.worker_realm.recordRealm(isolate, context, realm, &global_scope, .dedicated_worker);
+    // Stands in for the DedicatedWorkerGlobalScope: an object with no wrapper, which the realm's end asks it for.
+    const slab = &(runtime.BrowserScope.standalone() orelse return error.NoScope).slab;
+    const global_scope = try slab.alloc(&.{ .name = "MockWorkerGlobalScope", .deinit = null, .methods_ptr = &mock_methods });
+    defer slab.free(global_scope);
+    global_scope.ctx = realm;
+    try v8.worker_realm.recordRealm(isolate, context, realm, global_scope, .dedicated_worker);
     try std.testing.expect(realm.getRealm().?.getIntrinsics().isPopulated());
     v8.context_manager.removeContext(context);
 }

@@ -263,8 +263,6 @@ pub const BrowserScope = struct {
         node_bases,
         /// EventTarget's state: listeners and event handlers.
         event_targets,
-        /// StaticRange's boundary points.
-        static_ranges,
         /// html.window.Navigables: every browsing context of the Browser,
         /// read by every navigable lookup (dom.browser_state).
         navigables,
@@ -832,11 +830,6 @@ pub const BrowserScope = struct {
         self.general = true;
     }
 
-    /// Whether `allocator` allocates this Browser's memory: where `allocator`
-    /// is the heap's general allocator, any general allocator over the same
-    /// heap (heap.general.engineOf: a block made through one agent's may be
-    /// freed through another's, each free routed by its address); else the
-    /// same allocator object.
     /// The allocator of this Browser's cache of its Profile's heap
     /// (`profile_cache`), or null without one: what the Browser's thread
     /// passes, by value, to the Profile state it works on (GH #413).
@@ -845,12 +838,22 @@ pub const BrowserScope = struct {
         return cache.allocator();
     }
 
+    /// Whether `allocator` allocates this Browser's memory: where `allocator`
+    /// is the heap's general allocator, any general allocator over the same
+    /// heap (heap.general.engineOf: a block made through one agent's may be
+    /// freed through another's, each free routed by its address); else the
+    /// same allocator object.
     pub fn isGeneralAllocator(self: *const BrowserScope, allocator: Allocator) bool {
-        if (self.general) {
-            const engine = heap_engine.general.engineOf(allocator) orelse return false;
-            return engine == heap_engine.general.engineOf(self.allocator).?;
-        }
-        return allocator.ptr == self.allocator.ptr and allocator.vtable == self.allocator.vtable;
+        // The scope's own, by far the most asked about: every node made asks
+        // of the allocator it is made with (Node's and Element's initOwn).
+        if (allocator.ptr == self.allocator.ptr and allocator.vtable == self.allocator.vtable) return true;
+        return self.general and self.isOfThisHeap(allocator);
+    }
+
+    /// Another general allocator than the scope's: over the same heap?
+    noinline fn isOfThisHeap(self: *const BrowserScope, allocator: Allocator) bool {
+        const engine = heap_engine.general.engineOf(allocator) orelse return false;
+        return engine == heap_engine.general.engineOf(self.allocator).?;
     }
 
     /// This scope's `T`, made on first use - its Profile's, for a type its

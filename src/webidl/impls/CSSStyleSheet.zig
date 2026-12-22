@@ -131,8 +131,8 @@ fn ruleList(instance: *runtime.Instance) !*runtime.Instance {
     const state = instance.getState(State);
     // Whichever attribute was read first made the list; the generated caches
     // are weak.
-    if (state.own.cached_cssRules) |list| if (dom.same_object_cache.liveChild(list, state.own.cached_cssRules_generation)) return list;
-    if (state.own.cached_rules) |list| if (dom.same_object_cache.liveChild(list, state.own.cached_rules_generation)) return list;
+    if (interfaces.CSSStyleSheet.kept_cssRules(state)) |list| return list;
+    if (interfaces.CSSStyleSheet.kept_rules(state)) |list| return list;
     return dom.style.objects.ruleList(.{ .sheet = record }, instance);
 }
 

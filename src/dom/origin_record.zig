@@ -210,6 +210,42 @@ pub const Origin = struct {
     }
 };
 
+/// `origin` as bytes, for a reader that outlives its record: a function of a
+/// page that was navigated away still has the page's origin
+/// (cross_origin.zig `ended_origin`). An opaque origin's identity is `nonce`
+/// (`OriginRecord.opaqueNonce`; null: nobody will know it again), and the
+/// domain is the record's now: no script can change it once the page is
+/// gone. OWNED by the caller. Read by `sameOriginDomainAsRecorded` only.
+pub fn recordBytes(allocator: Allocator, origin: Origin, nonce: ?u128) error{OutOfMemory}![]u8 {
+    const domain: []const u8 = origin.domain() orelse "";
+    const bytes = try allocator.alloc(u8, recorded_head + origin.serialized.len + domain.len);
+    std.mem.writeInt(u128, bytes[0..16], nonce orelse 0, .little);
+    std.mem.writeInt(u32, bytes[16..20], @intCast(origin.serialized.len), .little);
+    bytes[20] = @intFromBool(origin.domain() != null);
+    @memcpy(bytes[recorded_head..][0..origin.serialized.len], origin.serialized);
+    @memcpy(bytes[recorded_head + origin.serialized.len ..], domain);
+    return bytes;
+}
+
+/// The nonce, the serialization's length, and whether a domain follows it.
+const recorded_head = 16 + 4 + 1;
+
+/// HTML "same origin-domain" of the origin `recordBytes` wrote to `recorded`
+/// and `b`. An opaque one is only the origin that shares its identity.
+pub fn sameOriginDomainAsRecorded(recorded: []const u8, b: Origin) bool {
+    if (recorded.len < recorded_head) return false;
+    const nonce = std.mem.readInt(u128, recorded[0..16], .little);
+    const end = recorded_head + @as(usize, std.mem.readInt(u32, recorded[16..20], .little));
+    if (recorded.len < end) return false;
+    const serialized = recorded[recorded_head..end];
+    if (isOpaqueSerialization(serialized) and isOpaqueSerialization(b.serialized)) {
+        const record = b.record orelse return false;
+        return nonce != 0 and record.opaque_nonce == nonce;
+    }
+    const domain: ?[]const u8 = if (recorded[20] != 0) recorded[end..] else null;
+    return sameOriginDomainValues(serialized, domain, b.serialized, b.domain());
+}
+
 /// HTML "same origin".
 /// Spec: https://html.spec.whatwg.org/multipage/browsers.html#same-origin
 pub fn sameOrigin(a: Origin, b: Origin) bool {

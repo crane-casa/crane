@@ -84,6 +84,15 @@ pub const InternalState = struct {
     /// State's `_embedded`; lane perf2 batch 5, Z7): a node is one block.
     pub const embedded_in_state = true;
 
+    /// The name, the attributes and the style state are all `end` releases of
+    /// an element with no rare block, and `deinitOwn` does nothing more for one
+    /// no reaction was enqueued for: how such an element is freed without
+    /// either (dom.plain_teardown).
+    pub const plain_teardown: dom.plain_teardown.Level = .{ .element = .{
+        .data = @offsetOf(State, "_embedded") + @offsetOf(InternalState, "data") - dom.node_base.offset_in_state,
+        .style = @offsetOf(State, "_embedded") + @offsetOf(InternalState, "style") - dom.node_base.offset_in_state,
+    } };
+
     /// An element's State block lives in the heap's node partition with
     /// elements only (runtime.ArenaAllocator.targetOf; allocator-hardening
     /// design 3.2 step 4): a freed element block is never reissued as a
@@ -537,14 +546,8 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
         // a node its tree's teardown frees, or at the realm's end - and the
         // shadow root must go on working as a DocumentFragment. Its `host`
         // then answers InvalidStateError (ShadowRoot.get_host).
-        //
-        // Every hand-out's owner ends its edge (rare_data.keptEndHandOut,
-        // lane mem1). Today this finds nothing: attachShadow's second edge,
-        // the shadow root's to its host, wraps a host script never wrapped
-        // (a declarative shadow root's), which draws the waiting edge at
-        // once (tests/html/mem1_kept_edge_teardown_test.zig pins that the
-        // shadow root goes with such a host).
-        rare_data.keptEndHandOut(internal.rareHolder().*, .shadow_root, instance);
+        // (tests/html/mem1_kept_edge_teardown_test.zig pins that the shadow
+        // root goes with a host script never wrapped.)
         rare_data.keptRelease(internal.rareHolder(), .shadow_root, forgetHost);
         if (rare_data.get(internal.rareHolder().*, .references) != null) dom.element_references.State.releaseUnwrapped(instance);
         // The NamedNodeMap's edge (`get_attributes`), here and not in
@@ -684,6 +687,66 @@ pub fn get_className(instance: *runtime.Instance) anyerror!runtime.DOMString {
     // can change before a native caller is done with it. (`get_id` borrows:
     // its callers are audited; this one's are not yet.)
     return runtime.DOMString.initDupe(instance.ctx.allocator, attrsOf(instance, internal).classValue());
+}
+
+// ----------------------------------------------------------------------------
+// Direct members (src/webidl/codegen/direct_members.zig; lane bind621, GitHub
+// #621): the same answers as the get_ and call_ functions of their names, read
+// of the element alone and BORROWED from it.
+// ----------------------------------------------------------------------------
+
+pub fn direct_id(element: *const dom.NodeBase) []const u8 {
+    return dom.element_data.ofElement(element).idValue();
+}
+
+pub fn direct_className(element: *const dom.NodeBase) []const u8 {
+    return dom.element_data.ofElement(element).classValue();
+}
+
+pub fn direct_localName(element: *const dom.NodeBase) []const u8 {
+    return dom.element_data.ofElement(element).name.local_name;
+}
+
+/// DOM 4.9 "HTML-uppercased qualified name" (get_tagName).
+pub fn direct_tagName(element: *const dom.NodeBase) error{AskGeneric}![]const u8 {
+    const name = dom.element_data.ofElement(element).name;
+    if (!name.isHtml()) return name.tagName(false);
+    const document = element.documentBase() orelse return error.AskGeneric;
+    const html = document.child_facts.html_document;
+    if (comptime @import("builtin").mode == .debug) invariant.assert(html == (dom.document_internals.getDocumentType(document.instance()) == .html), @src());
+    return name.tagName(html);
+}
+
+/// DOM 4.9 getAttribute(qualifiedName). A name with an upper case letter is lowercased for some elements and not for
+/// others: call_getAttribute's.
+pub fn direct_getAttribute(element: *const dom.NodeBase, qualifiedName: dom.CallText) error{AskGeneric}!?[]const u8 {
+    if (!qualifiedName.isLowercase()) return error.AskGeneric;
+    const attributes = dom.element_data.ofElement(element);
+    const index = attributes.indexOfQualifiedName(qualifiedName.bytes) orelse return null;
+    return attributes.valueAt(index).?;
+}
+
+/// DOM 4.9 hasAttribute(qualifiedName).
+pub fn direct_hasAttribute(element: *const dom.NodeBase, qualifiedName: dom.CallText) error{AskGeneric}!bool {
+    if (!qualifiedName.isLowercase()) return error.AskGeneric;
+    return dom.element_data.ofElement(element).indexOfQualifiedName(qualifiedName.bytes) != null;
+}
+
+/// `removeAttribute` of a name the element has no attribute of: step 2's "if attr is non-null" ends it. An attribute that
+/// is there is the generic call's to remove.
+pub fn direct_removeAttribute(element: *const dom.NodeBase, qualifiedName: dom.CallText) error{AskGeneric}!void {
+    if (try direct_hasAttribute(element, qualifiedName)) return error.AskGeneric;
+}
+
+// Matching runs no script and makes no object: it reads the tree, and may keep a parse or an index with the document. A text
+// that is no selector is the generic call's to throw for.
+
+pub fn direct_matches(element: *const dom.NodeBase, selectors: dom.CallText) error{AskGeneric}!bool {
+    return dom.selector_matching.matchesText(element, selectors) catch error.AskGeneric;
+}
+
+pub fn direct_closest(element: *const dom.NodeBase, selectors: dom.CallText) error{AskGeneric}!?*const dom.NodeBase {
+    return dom.selector_matching.closestText(element, selectors) catch error.AskGeneric;
 }
 
 /// Getter for classList
@@ -3327,9 +3390,8 @@ fn attachShadowRootSteps(instance: *runtime.Instance, internal: *InternalState, 
     const shadow_root = try dom.custom_elements.createShadow(instance, init_data, registry);
 
     // Step 13: "Set element's shadow root to shadow." The element keeps it
-    // for its whole life - nothing else does - by an edge from its wrapper,
-    // which script holds: it is calling this. In place, through the holder
-    // read now (making the shadow root may have grown the block).
+    // for its whole life, natively. In place, through the holder read now
+    // (making the shadow root may have grown the block).
     rare_data.keptSet(internal.rareHolder(), .shadow_root, shadow_root);
     // The node's shadow host bit, the slot steps' fast-path guard
     // (NodeBase.is_shadow_host), and its document's, which every mutation in
@@ -3341,18 +3403,15 @@ fn attachShadowRootSteps(instance: *runtime.Instance, internal: *InternalState, 
     // Here, in the step itself, so every attach - scripted and declarative -
     // runs it.
     dom.shadow_hosts.attached(instance, shadow_root);
-    // Fails with the attach done (lane traceerr1): the shadow root is the
-    // element's, and the walk keeps its wrapper with its host's tree.
-    try rare_data.keptHandOut(internal.rareHolder(), .shadow_root, instance, shadow_root);
-    // And the shadow root keeps its host, whose `host` it answers for its
-    // whole life: script routinely holds only the shadow root
-    // (`document.createElement("div").attachShadow(...)`). Blink traces it
-    // (Node::Trace visits parent_or_shadow_host_node_), WebKit's shadow root
-    // keeps its host. An edge each way, so the pair keep each other while
-    // script holds either and go together once it holds neither. Drawn
-    // second: until the host's edge above, nothing kept the shadow root's
-    // new wrapper.
-    try engine.traceChildChecked(shadow_root, instance, .{ .name = "host" });
+    // The two keep each other from here on: script routinely holds only the
+    // shadow root (`document.createElement("div").attachShadow(...)`), whose
+    // `host` answers for its whole life. They are one host-including tree,
+    // which a hold on any node of it keeps (docs/refcount-design.md 1.4), and
+    // whose wrappers the collector's walk names from any of them
+    // (dom.wrapper_tracing) - Blink traces it (Node::Trace visits
+    // parent_or_shadow_host_node_), WebKit's shadow root keeps its host. An
+    // edge each way between their wrappers did it before the walk (GitHub
+    // #785), and wrapped both for a declarative shadow root nobody had seen.
 
     return shadow_root;
 }

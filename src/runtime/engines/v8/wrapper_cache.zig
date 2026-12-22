@@ -14,9 +14,13 @@
 //!
 //! ## Architecture (lane wrap1 b3; tmp/plans/object-wrap-design.md 3.4)
 //!
-//! - **Key**: `*runtime.Instance`. **Value**: `*Cell`, the cache's 32-byte
-//!   record of the wrapper, from the cache's own pool. A node is never here:
-//!   its wrapper lives in the node's own slot (node_wrappers.zig).
+//! - **The record** of a wrapper is a `Cell`, 32 bytes of the cache's own
+//!   pool. The main world's is named by the object itself
+//!   (runtime.Instance.engineWord; lane bind621, GitHub #663): one load finds
+//!   it, whatever realm asks, as Blink reads ScriptWrappable::wrapper_ - an
+//!   object has one main-world wrapper. An isolated world realm's cache has a
+//!   table of its own (world_records.zig). A node is never here but in such a
+//!   world: its wrapper lives in the node's own slot (node_wrappers.zig).
 //! - **The wrapper** is held by a `v8::TracedReference` in the record, which
 //!   the wrapper's anchor on the agent's C++ heap names (v8_wrapper.cpp
 //!   PlatformAnchor, "The wrapper cache's records") - Blink's
@@ -27,7 +31,7 @@
 //! - **Collection**: a young-generation collection drops an unmodified
 //!   wrapper nothing reaches (`dropped`); a full collection's weak processing
 //!   finds every record whose anchor was not marked (`processWeak`). Either
-//!   takes the record out of the map and puts its finalizer on the agent's
+//!   ends the record's being its instance's and puts its finalizer on the agent's
 //!   queue; the instance's teardown (`finalizeEntry`) runs at the agent's
 //!   safe point, never inside the collector.
 //! - **A wrapper V8 will not drop in a young collection** (an Event, a
@@ -55,6 +59,7 @@ const platform_anchor = @import("platform_anchor.zig");
 /// functions' own `protocol_worlds` imports, which it would shadow.
 const protocol_worlds_mod = @import("protocol_worlds.zig");
 const tombstones = @import("webidl").utils.tombstones;
+pub const WorldRecords = @import("world_records.zig").WorldRecords;
 /// Every map keyed by an instance hashes it under a seed of its own
 /// (infra.address_map): this cache's end frees objects by walking `cache`,
 /// and the slab issues their slots again in that order.
@@ -63,7 +68,7 @@ const address_map = @import("infra").address_map;
 const log = std.log.scoped(.wrapper_cache);
 
 /// The cache's record of one wrapper: 32 bytes of the cache's own pool
-/// (`Chunk`), which the map names and - for a wrapper with a platform anchor
+/// (`Chunk`), which its instance names and - for a wrapper with a platform anchor
 /// - the anchor names too (v8_wrapper.cpp CraneWrapperCell mirrors the
 /// layout). It replaces what the cache kept per wrapper until lane wrap1 b3:
 /// an 88-byte entry, a weak `v8::Global` in a 16-byte box with V8's 32-byte
@@ -93,7 +98,7 @@ const log = std.log.scoped(.wrapper_cache);
 ///   `Global<Object>*` the binding made, weak in the same way.
 ///
 /// The record outlives its wrapper: a collection that takes the wrapper
-/// leaves the record `collected`, out of the map, its reference empty, until
+/// leaves the record `collected`, its instance's no more, its reference empty, until
 /// its finalizer (`finalizeEntry`) frees it at the agent's safe point - so a
 /// handle borrowed from the cache (`handle`) reads empty there, never freed
 /// memory, exactly as the weak Global's box did.
@@ -160,7 +165,13 @@ pub const Cell = extern struct {
         /// second owner: a script element's queued task and its fetch both
         /// keep it, and the first release ended both (fix-list D15).
         /// Saturating: a count that reached the top stays there.
-        pending_activity: u20 = 0,
+        pending_activity: Keeps = 0,
+
+        /// The record is its instance's in its world: what `recordOf` answers
+        /// (`WrapperCache.list`, `unlist`). Not yet between its issue and
+        /// that, and no more once a collection took its wrapper, another
+        /// record took its place or it was removed.
+        listed: bool = false,
 
         /// The record is issued (a free record of the pool has every bit
         /// clear).
@@ -197,8 +208,8 @@ pub const Cell = extern struct {
         /// cache's end must not tear it down again.
         instance_already_cleaned: bool = false,
 
-        /// A collection took the wrapper and the record out of the cache's
-        /// map. Its finalizer (`finalizeCollected`) runs at the agent's next
+        /// A collection took the wrapper, and the record is `listed` no more.
+        /// Its finalizer (`finalizeCollected`) runs at the agent's next
         /// safe point; until then the record waits (`WrapperCache.pending`).
         collected: bool = false,
 
@@ -256,6 +267,9 @@ pub const Cell = extern struct {
     fn raw(self: *Cell) *v8.WrapperCell {
         return @ptrCast(self);
     }
+
+    /// Counted keeps (`Bits.pending_activity`).
+    pub const Keeps = u19;
 
     /// The realm's cache whose pool the record is from.
     fn cache(self: *const Cell) *WrapperCache {
@@ -474,10 +488,9 @@ fn slotReissued(entry: *const Cell) bool {
 }
 
 /// The bytes of host memory `instance` holds that V8 cannot see, as far as an
-/// instance says them itself: ONE function of the instance. Eight parts: its
-/// slab slot, its generated State block (the size its vtable carries), the
-/// cache's record of its wrapper and the record's slot in its realm's map
-/// (`map_slot_bytes`), what V8 keeps outside the heaps it counts for the
+/// instance says them itself: ONE function of the instance. Seven parts: its
+/// slab slot, its State block (the engine's word and the size its vtable
+/// carries), the cache's record of its wrapper, what V8 keeps outside the heaps it counts for the
 /// record's reference to the wrapper and for the wrapper's pointer to its C++
 /// anchor (interface_bindings `traced_reference_bytes`,
 /// `pointer_table_entry_bytes`), each internal state block of its own that
@@ -485,7 +498,7 @@ fn slotReissued(entry: *const Cell) bool {
 /// `stateBlocksOf`, read from the generated State's types), and the hold
 /// slab's cell and V8's reference of each traced value an internal state
 /// keeps now (interface_bindings `tracedHoldBytes`: a MutationObserver's
-/// callback). The map slot, the holds and what V8 keeps came with node650
+/// callback). The holds and what V8 keeps came with node650
 /// (GitHub #650, [rulings node650-8, node650-20]): a diagnosis console
 /// measured a constructed MutationObserver at about 420 bytes of host memory
 /// against 360 told, an Event at about 250 against 224 (2026-12-21,
@@ -516,22 +529,11 @@ pub fn instanceHeldBytes(instance: *const runtime.Instance) usize {
 
 fn heldBytes(instance: *const runtime.Instance, facts: WrapperFacts) usize {
     const bindings = @import("interface_bindings.zig");
-    return runtime.SlabAllocator.slot_bytes + instance.vtable.state_size + @sizeOf(Cell) + map_slot_bytes +
+    return runtime.SlabAllocator.slot_bytes + runtime.SlabAllocator.stateBlockBytes(instance.vtable) + @sizeOf(Cell) +
         bindings.traced_reference_bytes + bindings.pointer_table_entry_bytes +
         bindings.stateBlockBytes(facts.state_blocks, instance.state) +
         bindings.tracedHoldBytes(facts.state_blocks, instance.state);
 }
-
-/// A record's share of its realm's map (`WrapperCache.cache`, an
-/// infra.address_map table at std's default maximum load): its slot - the
-/// key, the value and the metadata byte - at the table's fullest, to the next
-/// `held_unit`. 24 bytes; a table that has just doubled holds twice that per
-/// record, so this is the least a record costs it (node650, GitHub #650).
-pub const map_slot_bytes: usize = std.mem.alignForward(
-    usize,
-    ((@sizeOf(*runtime.Instance) + @sizeOf(*Cell) + 1) * 100 + std.hash_map.default_max_load_percentage - 1) / std.hash_map.default_max_load_percentage,
-    held_unit,
-);
 
 /// The unit of `Cell.Stamp.held`: a record keeps what it put into the figure
 /// in one byte, so in steps of 8 bytes (every part of `heldBytes` is a
@@ -764,7 +766,7 @@ pub fn holdForPendingActivity(instance: *runtime.Instance) error{OutOfMemory}!vo
         if (protocol_worlds.realmMayHaveWorlds(instance.ctx)) protocol_worlds.holdPendingActivityInOtherWorlds(instance, cache);
         return;
     }
-    if (cache.cache.get(instance)) |entry| {
+    if (cache.recordOf(instance)) |entry| {
         entry.bits.pending_activity +|= 1;
         syncEntry(entry);
         if (protocol_worlds.realmMayHaveWorlds(instance.ctx)) protocol_worlds.holdPendingActivityInOtherWorlds(instance, cache);
@@ -799,10 +801,10 @@ pub fn releasePendingActivity(instance: *runtime.Instance) void {
         if (protocol_worlds.realmMayHaveWorlds(instance.ctx)) protocol_worlds.releasePendingActivityInOtherWorlds(instance, cache);
         return;
     }
-    if (cache.cache.get(instance)) |entry| {
+    if (cache.recordOf(instance)) |entry| {
         if (entry.bits.pending_activity == 0) return cache.unmatchedRelease(instance);
         // A count that saturated stays: its keeps can no longer be told apart.
-        if (entry.bits.pending_activity != std.math.maxInt(u20)) entry.bits.pending_activity -= 1;
+        if (entry.bits.pending_activity != std.math.maxInt(Cell.Keeps)) entry.bits.pending_activity -= 1;
         if (entry.bits.pending_activity == 0) syncEntry(entry);
         if (protocol_worlds.realmMayHaveWorlds(instance.ctx)) protocol_worlds.releasePendingActivityInOtherWorlds(instance, cache);
         return;
@@ -905,7 +907,15 @@ pub fn keepWrapperInYoungCollections(instance: *runtime.Instance, keep: bool) vo
 /// there or the cache is being torn down.
 fn entryOf(instance: *runtime.Instance) ?*Cell {
     const cache = cacheOf(instance) orelse return null;
-    return cache.cache.get(instance);
+    return cache.recordOf(instance);
+}
+
+/// The main world's record of `instance`'s wrapper, or null: the word its
+/// object keeps for the engine. A node has none (its wrapper is in its own
+/// slot: node_wrappers.zig).
+pub inline fn mainRecordOf(instance: *const runtime.Instance) ?*Cell {
+    if (instance.vtable.counted != null) return null;
+    return @ptrCast(@alignCast(instance.engineWord().*));
 }
 
 /// Hold or let go of `entry`'s wrapper to match `shouldBeStrong` - the one
@@ -1021,11 +1031,13 @@ fn currentCaches() ?*Caches {
 /// (engine.notifyMemoryPressure at `.critical`, protocol_agents.zig), and the
 /// collection of that notice has returned: each of the agent's caches - every
 /// realm's, every isolated world's - forgets the bursts its map was kept
-/// large for (`WrapperCache.giveBackSlots`). On the agent's own thread,
+/// large for (`WorldRecords.giveBackSlots`). On the agent's own thread,
 /// outside the collector.
 pub fn memoryPressure(isolate: *v8.Isolate) void {
     const caches = @import("protocol_agents.zig").cachesOf(isolate) orelse return;
-    for (caches.items) |cache| cache.giveBackSlots();
+    // The main world's records are words of their objects: only an isolated
+    // world's cache has a map.
+    for (caches.items) |cache| if (cache.world and !cache.is_tearing_down) cache.world_records.giveBackSlots(cache.allocator);
 }
 
 /// The wrappers every live cache of the current agent holds - every realm's -
@@ -1097,11 +1109,12 @@ pub fn endAgent(isolate: *v8.Isolate, caches: *Caches, allocator: std.mem.Alloca
 /// Whether a live cache other than `except`, of its agent, holds a wrapper
 /// for this very instance - same slot, same generation.
 fn wrappedElsewhere(instance: *runtime.Instance, except: *const WrapperCache) bool {
+    if (mainRecordOf(instance)) |entry| if (entry.cache() != except) return true;
     const generation = runtime.SlabAllocator.generationOf(instance);
     const caches = except.peers orelse currentCaches() orelse return false;
     for (caches.items) |other| {
-        if (other == except) continue;
-        const entry = other.cache.get(instance) orelse continue;
+        if (other == except or !other.world) continue;
+        const entry = other.recordOf(instance) orelse continue;
         if (entry.stamp.generation == generation) return true;
     }
     return false;
@@ -1457,7 +1470,7 @@ fn finalizeEntry(entry: *Cell) void {
     // through something the host holds, and a new wrapper was made: that
     // wrapper owns it now. Blink's second pass dropped only the collected
     // wrapper's reference for the same reason.
-    if (cache.cache.get(instance)) |current| {
+    if (cache.recordOf(instance)) |current| {
         if (current.stamp.generation == entry.stamp.generation) return cache.freeCell(entry);
     }
 
@@ -1538,46 +1551,19 @@ const DeferredTeardown = runtime.gc.DeferredTeardown;
 ///
 /// Per-context cache maintaining 1:1 mapping between Zig instances and V8 wrappers.
 pub const WrapperCache = struct {
-    /// HashMap: *runtime.Instance → its record. Each record is the pool's,
-    /// not the map's, so a `*Cell` read out of the map stays valid however
-    /// the map moves its slots; only a key or value POINTER into the map
-    /// (getPtr, getEntry, an iterator) is invalidated by an insert.
-    cache: address_map.AddressHashMap(*runtime.Instance, *Cell),
+    /// An isolated world's records by instance; empty in a main world's realm,
+    /// whose records their objects name (`recordOf`).
+    world_records: WorldRecords = .{},
 
-    /// Bounds the tombstones `cache`'s removals leave
-    /// (webidl.utils.tombstones). Every collected wrapper takes its entry out
-    /// (`unlinkCollected`), and a node waiting on the deferred teardown queue
-    /// keeps its address, so a page that makes and drops wrappers puts and
-    /// removes keys it never sees again: std's map never counts a tombstone
-    /// against its load, never grows, and a miss probes until a FREE slot.
-    /// Without the guard gc_bench's append/remove ended with no free slot in
-    /// 10 of 14 runs - each miss walked all 16,384 slots, and the realm's end
-    /// asks about each of ~78,000 queued nodes twice (2.4 s; 1.2 s with one
-    /// free slot left). Every removal is counted here, and `set` rehashes in
-    /// place before an insert once they could take half the unused slots -
-    /// WTF::HashTable's policy (HashTable.h: `shouldExpand` counts deleted
-    /// buckets, `mustRehashInPlace` rebuilds at the same size).
-    guard: tombstones.TombstoneGuard = .{},
+    /// How many of the pool's records are their instances' now
+    /// (`Cell.Bits.listed`).
+    listed: usize = 0,
 
-    /// Walks over `cache` in progress that call out of this file
-    /// (`beginWalk`), nested. A rehash moves the map's slots, so an insert
-    /// made while one is reading them - a teardown a walk runs can wrap a new
-    /// object - does not rehash; the guard keeps counting, and the first
-    /// insert after the walk does it.
+    /// Walks in progress that call out of this file and read a map of this
+    /// cache (`beginWalk`), nested. A rehash moves the map's slots, so an
+    /// insert made while one is reading them does not rehash; the guard keeps
+    /// counting, and the first insert after the walk does it.
     walks: u32 = 0,
-
-    /// How many times `shrinkMapIfSparse` rebuilt the map smaller: a
-    /// make-and-drop loop must not rebuild it at each young collection
-    /// (tests/v8/retain1_wrapper_map_test.zig).
-    map_shrinks: u32 = 0,
-
-    /// The most entries the map held in the collection epoch under way, and
-    /// in the two before it, the newer first (`endEpoch`): what
-    /// `shrinkMapIfSparse` asks before it rebuilds a map at or below
-    /// `map_shrink_floor`. An epoch ends where the records one collection
-    /// took have all been freed (`pending` back to 0, in `freeCell`).
-    epoch_peak: u32 = 0,
-    ended_epoch_peaks: [2]u32 = .{ 0, 0 },
 
     /// Allocator for cache entries
     allocator: std.mem.Allocator,
@@ -1871,10 +1857,9 @@ pub const WrapperCache = struct {
         return count;
     }
 
-    /// A walk over `cache` that calls out of this file begins: until the
-    /// matching `endWalk`, `set` inserts without rehashing, so the slots the
-    /// walk's iterator reads stay where they are. Every iteration of `cache`
-    /// whose body can reach code that may wrap an object takes one.
+    /// A walk over one of this cache's maps that calls out of this file
+    /// begins: until the matching `endWalk` nothing is inserted with a rehash,
+    /// so the slots the walk's iterator reads stay where they are.
     fn beginWalk(self: *Self) void {
         self.walks += 1;
     }
@@ -1884,13 +1869,82 @@ pub const WrapperCache = struct {
         self.walks -= 1;
     }
 
-    /// Tests: walk the entries as this cache's own walks do (`beginWalk`),
-    /// calling `visit` with each instance - which may wrap new objects.
+    /// This cache's record of `instance`'s wrapper, or null when it has none:
+    /// the object's own word in the main world, whatever realm's cache is
+    /// asked - an object has one main-world wrapper - and a world realm's
+    /// table in an isolated one.
+    pub inline fn recordOf(self: *const Self, instance: *runtime.Instance) ?*Cell {
+        if (self.world) return self.world_records.get(instance);
+        return mainRecordOf(instance);
+    }
+
+    /// `entry` is its instance's record from here: it has none in this world.
+    /// (A world's table has room: `set` reserved it.)
+    fn list(self: *Self, entry: *Cell) void {
+        invariant.assert(!entry.bits.listed, @src());
+        if (self.world) self.world_records.put(entry) else entry.instance.engineWord().* = entry;
+        entry.bits.listed = true;
+        self.listed += 1;
+    }
+
+    /// `entry` is its instance's record no more. It calls nothing and
+    /// allocates nothing: a collection does this (`died`). An instance whose
+    /// storage went back took its word with it.
+    fn unlist(self: *Self, entry: *Cell) void {
+        invariant.assert(entry.bits.listed, @src());
+        entry.bits.listed = false;
+        self.listed -= 1;
+        if (self.world) return self.world_records.remove(entry);
+        if (slotReissued(entry)) return;
+        const word = entry.instance.engineWord();
+        invariant.assert(word.* == @as(?*anyopaque, entry), @src());
+        word.* = null;
+    }
+
+    /// The records that are their instances' (`Cell.Bits.listed`), in the
+    /// pool's order. Between `beginPoolWalk` and `endPoolWalk`, which keep the
+    /// chunks: a record may be unlisted, removed or freed while one runs, the
+    /// one it gave last included, and one listed meanwhile may or may not be
+    /// met.
+    pub const Records = struct {
+        chunk: ?*Chunk,
+        index: usize = 0,
+
+        pub fn next(self: *Records) ?*Cell {
+            while (self.chunk) |chunk| {
+                while (self.index < Chunk.count) {
+                    const entry = &chunk.cells[self.index];
+                    self.index += 1;
+                    if (entry.bits.listed) return entry;
+                }
+                self.chunk = chunk.next;
+                self.index = 0;
+            }
+            return null;
+        }
+    };
+
+    pub fn records(self: *const Self) Records {
+        invariant.assert(self.pool_walks != 0, @src());
+        return .{ .chunk = self.chunks };
+    }
+
+    /// Tests: walk the records as this cache's own walks do, calling `visit`
+    /// with each instance - which may wrap new objects.
     pub fn walkEntriesForTest(self: *Self, context: anytype, comptime visit: fn (@TypeOf(context), *runtime.Instance) anyerror!void) !void {
-        self.beginWalk();
-        defer self.endWalk();
-        var it = self.cache.keyIterator();
-        while (it.next()) |key_ptr| try visit(context, key_ptr.*);
+        self.beginPoolWalk();
+        defer self.endPoolWalk();
+        var it = self.records();
+        while (it.next()) |entry| try visit(context, entry.instance);
+    }
+
+    /// Tests: whether a record names `instance` - by address alone: it may be freed, and nothing of it is read.
+    pub fn namesForTest(self: *Self, instance: *const runtime.Instance) bool {
+        self.beginPoolWalk();
+        defer self.endPoolWalk();
+        var it = self.records();
+        while (it.next()) |entry| if (entry.instance == instance) return true;
+        return false;
     }
 
     /// A new chunk for the pool, every record free, at the head of both
@@ -1957,14 +2011,14 @@ pub const WrapperCache = struct {
         self.allocator.free(memory[0..Chunk.bytes]);
     }
 
-    /// A walk over `chunks` that frees records begins (`pool_walks`).
-    fn beginPoolWalk(self: *Self) void {
+    /// A walk over `chunks` that may free records begins (`pool_walks`).
+    pub fn beginPoolWalk(self: *Self) void {
         self.pool_walks += 1;
     }
 
     /// The walk ends; the last one's end gives back the chunks the walks
     /// emptied.
-    fn endPoolWalk(self: *Self) void {
+    pub fn endPoolWalk(self: *Self) void {
         invariant.assert(self.pool_walks != 0, @src());
         self.pool_walks -= 1;
         if (self.pool_walks != 0 or !self.pool_release_owed) return;
@@ -1996,8 +2050,8 @@ pub const WrapperCache = struct {
         return cell;
     }
 
-    /// `entry` goes back to the pool: nothing names it any more - not the
-    /// map, not the agent's finalizer queue or holds, not its wrapper's
+    /// `entry` goes back to the pool: nothing names it any more - not its
+    /// instance, not the agent's finalizer queue or holds, not its wrapper's
     /// anchor (the caller let go of a live record's wrapper first, `letGo`;
     /// a collected one's is gone). What it still owns goes with it: a boxed
     /// record's emptied Global, the strong handle of one that was held. Its
@@ -2005,7 +2059,7 @@ pub const WrapperCache = struct {
     /// (`releaseIfSpare`): `entry` is not read after this.
     fn freeCell(self: *Self, entry: *Cell) void {
         invariant.assert(entry.bits.in_use and entry.cache() == self, @src());
-        invariant.assert(!entry.bits.strong, @src());
+        invariant.assert(!entry.bits.strong and !entry.bits.listed, @src());
         // A boxed record's Global, emptied by its collection; an anchored
         // record's reference is empty by now (let go of, or collected).
         letGo(entry, .keep);
@@ -2025,134 +2079,10 @@ pub const WrapperCache = struct {
         chunk.live -= 1;
         if (was_full) self.listPartial(chunk);
         if (chunk.live == 0) self.releaseIfSpare(chunk);
-        if (epoch_ended) self.endEpoch();
-        self.shrinkMapIfSparse();
+        if (!self.world) return;
+        if (epoch_ended) self.world_records.endEpoch();
+        if (!self.is_tearing_down) self.world_records.shrinkIfSparse(self.allocator);
     }
-
-    /// A collection epoch is over (`freeCell`): the next begins with what
-    /// the map holds now. Only a collection that TOOK records ends one, so a
-    /// page that goes quiet after a burst - it makes no wrapper and drops
-    /// none - ends no more of them: the burst stays among the last two until
-    /// two later collections take something, or the host's critical notice
-    /// (`giveBackSlots`).
-    fn endEpoch(self: *Self) void {
-        // One at a time: a literal of both is built in place, and its second
-        // value would read the first's new one.
-        self.ended_epoch_peaks[1] = self.ended_epoch_peaks[0];
-        self.ended_epoch_peaks[0] = self.epoch_peak;
-        self.epoch_peak = self.cache.count();
-    }
-
-    /// The map's slots follow the live wrappers down, as the pool's chunks
-    /// do (`releaseIfSpare`): std's map only grows. Called where a record is
-    /// freed: the agent's safe point or a remove, never inside the collector
-    /// (`died` only takes an entry out) - and it does nothing while a walk
-    /// reads the slots or the cache is torn down. With no memory for the
-    /// smaller map, the map stays.
-    ///
-    /// When an eighth or less of the slots is in use:
-    /// - Over `map_shrink_floor`, the entries move at once to a map with room
-    ///   for twice as many, never under a quarter of the floor. A page that
-    ///   held 200,000 streams at once - each with its reader and its
-    ///   controller - kept a million slots, 17.8 MB, for the realm's life
-    ///   once they were collected (lane wrap1 b3's reading of the perf
-    ///   suite's streams page; tmp/plans/lane-wrap1-handoff.md).
-    /// - At or below it, once two whole collection epochs, and the one under
-    ///   way, each held an eighth or less (`ended_epoch_peaks`,
-    ///   `epoch_peak`) - or at once when the host's critical memory-pressure
-    ///   notice has made the cache forget them (`giveBackSlots`) - to a map
-    ///   with room for twice the most of them, never for fewer than
-    ///   `map_min_entries`.
-    ///   A make-and-drop loop fills the map between two young collections and
-    ///   empties it at each, so the map
-    ///   keeps its size while the loop runs, and comes down at the end of
-    ///   the second epoch with no burst. ONE quiet epoch says nothing: a
-    ///   full collection asked for by what the loop's instances hold comes
-    ///   when that account is due, and right after a young one it ends an
-    ///   epoch the loop had no time to fill (lane str652, GitHub #652:
-    ///   400,000 Events rebuilt the map 6 times in 13 young collections
-    ///   once V8 was told 256 bytes for each in place of 200 - the same
-    ///   loop, the two collections in another phase). Rebuilt at each young
-    ///   collection instead (a floor of 256 slots), dom.event-ctor cost 2.1%
-    ///   more instructions, and with the floor alone the realm kept 65,536
-    ///   slots - 1.1 MB, every page of it written - after one row of Events
-    ///   (lane retain1, 2026-12-01: 6-7% of the perf suite's attributes
-    ///   page, steady and collected).
-    ///   What two epochs cost: a page that goes quiet after a burst ends no
-    ///   second one (`endEpoch`), so it keeps the burst's map - up to those
-    ///   1.1 MB - until its third collection that takes a wrapper, or the
-    ///   notice. With the epochs alone, seven rows of the perf suite kept
-    ///   0.5 to 1.1 MB more after a full collection and the notice than with
-    ///   one (node650, 2026-12-21, GitHub #650).
-    ///
-    /// The tables the browsers keep come down as far: WTF::HashTable
-    /// (Blink's platform/wtf/hash_table.h and WebKit's Source/WTF/wtf/
-    /// HashTable.h, `ShouldShrink` / `shouldShrink`) shrinks a table whose
-    /// keys take under a sixth of it to its minimum of 8 slots, with its
-    /// grow point at a half as the hysteresis; V8's ObjectHashTable::Remove
-    /// shrinks at a quarter, to a floor of 16 (src/objects/hash-table.h
-    /// kMinShrinkCapacity). Blink keeps no map for the main world's wrappers
-    /// at all - each is a field of its ScriptWrappable (script_wrappable.h,
-    /// dom_data_store.h) - so a loop's churn never meets one there; this
-    /// map's churn follows the young collections, so its hysteresis is a
-    /// collection epoch, not a load. (WebKit's HashTable.h is LGPL and
-    /// Blink's hash_table.h is BSD: the policies were read, no code taken.)
-    /// Each rebuild at least halves the slots, so a free pays a constant
-    /// share.
-    fn shrinkMapIfSparse(self: *Self) void {
-        const capacity = self.cache.capacity();
-        const count = self.cache.count();
-        if (count > capacity / 8) return;
-        const busiest = @max(self.epoch_peak, self.ended_epoch_peaks[0], self.ended_epoch_peaks[1]);
-        if (capacity <= map_shrink_floor and busiest > capacity / 8) return;
-        if (self.walks != 0 or self.is_tearing_down) return;
-        // Room for so many ENTRIES, which take more slots: 128 for
-        // `map_min_entries`. A rebuild that would not make the map smaller is
-        // none: a realm of sixteen wrappers or fewer has such a map, and was
-        // rebuilt at 128 slots for every record it freed.
-        const room = if (capacity > map_shrink_floor)
-            @max(count * 2, map_shrink_floor / 4)
-        else
-            @max(@max(count, busiest) * 2, map_min_entries);
-        if (@TypeOf(self.cache).capacityOf(room) >= capacity) return;
-        var smaller = @TypeOf(self.cache).init(self.allocator);
-        smaller.ensureTotalCapacity(room) catch return;
-        var entries = self.cache.iterator();
-        while (entries.next()) |kv| smaller.putAssumeCapacityNoClobber(kv.key_ptr.*, kv.value_ptr.*);
-        self.cache.deinit();
-        self.cache = smaller;
-        // A new table has no tombstones.
-        self.guard.reset();
-        self.map_shrinks +%= 1;
-    }
-
-    /// The host's critical memory-pressure notice (`memoryPressure`): the
-    /// bursts of the epochs so far are forgotten and the map comes down to
-    /// the wrappers it holds now, as the browsers give back the slack of
-    /// their tables and caches at one. A map past `map_shrink_floor` comes
-    /// down in two rebuilds, each at least halving it, so the loop ends.
-    /// While a walk reads the slots nothing is rebuilt here: the next record
-    /// freed does it, for the history is gone.
-    fn giveBackSlots(self: *Self) void {
-        self.ended_epoch_peaks = .{ 0, 0 };
-        self.epoch_peak = self.cache.count();
-        while (true) {
-            const rebuilds = self.map_shrinks;
-            self.shrinkMapIfSparse();
-            if (self.map_shrinks == rebuilds) return;
-        }
-    }
-
-    /// Over this many slots a sparse map is rebuilt smaller at once; at or
-    /// below it only after two collection epochs with no burst, or at the
-    /// host's critical notice (`shrinkMapIfSparse`): 17 bytes a slot, 1.1 MB
-    /// - what the perf suite's
-    /// Event rows fill between two young collections.
-    pub const map_shrink_floor = 1 << 16;
-
-    /// The map is never rebuilt with room for fewer entries than this (128
-    /// slots, 2 KiB): a realm's own few wrappers.
-    pub const map_min_entries = 64;
 
     /// The pool's memory, at the cache's end: every record was freed.
     fn freeChunks(self: *Self) void {
@@ -2220,11 +2150,10 @@ pub const WrapperCache = struct {
     }
 
     /// A collection took `entry`'s wrapper (its reference is empty): the
-    /// record leaves the map and waits for its finalizer. Inside the
+    /// record is its instance's no more and waits for its finalizer. Inside the
     /// collector - a young collection's ResetRoot, a full one's weak
     /// processing, a boxed record's first pass - so nothing here calls V8 or
-    /// inserts into the map (an insert may rehash - `set`): the record is
-    /// only made unreachable. A wrap from here on makes a new wrapper; the
+    /// allocates: the record is only made unreachable. A wrap from here on makes a new wrapper; the
     /// instance's teardown is the finalizer's, after the collection.
     fn died(self: *Self, entry: *Cell) void {
         entry.bits.collected = true;
@@ -2234,19 +2163,11 @@ pub const WrapperCache = struct {
         takeHeld(self.isolate, entry, .dead);
         self.pending += 1;
         self.deaths +%= 1;
-        // Due to memory reuse (SlabAllocator/ArenaAllocator), the same
-        // instance address can be used for different objects over time: take
-        // out only this record; one that replaced it stays.
-        const found = self.cache.getEntry(entry.instance);
-        const current = if (found) |kv| kv.value_ptr.* == entry else false;
-        // The mark first, while the map still says whether a newer record
+        const current = entry.bits.listed;
+        // The mark first, while the instance still says whether a newer record
         // replaced this one (`noteWrapperCollected`).
-        if (current or found == null) self.noteWrapperCollected(entry);
-        if (current) {
-            self.cache.removeByPtr(found.?.key_ptr);
-            self.guard.noteRemoval(&self.cache);
-            return;
-        }
+        if (current or slotReissued(entry) or self.recordOf(entry.instance) == null) self.noteWrapperCollected(entry);
+        if (current) return self.unlist(entry);
         entry.bits.stale = true;
     }
 
@@ -2270,7 +2191,7 @@ pub const WrapperCache = struct {
     /// which keeps the edges. Inside the collector: a write to the
     /// instance's slot byte, no V8 call, no allocation; a record whose slot
     /// went to another object, or that a newer record replaced (the caller
-    /// asks the map), marks nothing.
+    /// asks the instance), marks nothing.
     fn noteWrapperCollected(self: *Self, entry: *Cell) void {
         if (self.world or entry.bits.boxed) return;
         if (slotReissued(entry)) return;
@@ -2289,8 +2210,8 @@ pub const WrapperCache = struct {
     /// unmarked is a dead wrapper's. Its reference is written empty - raw: V8
     /// frees the unmarked TracedNode itself in this pause
     /// (TracedHandles::ResetDeadNodes; a Reset would free it twice) - and it
-    /// leaves the map for the finalizer queue. The pool is walked, not the
-    /// map: a record is 32 bytes and a chunk's records are adjacent.
+    /// leaves its instance for the finalizer queue. A record is 32 bytes and a
+    /// chunk's records are adjacent.
     ///
     /// A weak-handle record's wrapper is not judged here - its Global's
     /// first pass does that, after this pause (`dropped`) - but what its
@@ -2350,18 +2271,18 @@ pub const WrapperCache = struct {
     /// a weak processing whose marking did not reach its anchor - what
     /// `heldAgain` repairs at the next collection that does.
     pub fn forgetHeldForTest(self: *Self, instance: *runtime.Instance) bool {
-        const entry = self.cache.get(instance) orelse return false;
+        const entry = self.recordOf(instance) orelse return false;
         takeHeld(self.isolate, entry, .freed);
         return true;
     }
 
     /// Tests: stand in for the collection that takes `instance`'s wrapper -
-    /// the record leaves the map as `died` leaves it, its wrapper severed
+    /// the record leaves its instance as `died` leaves it, its wrapper severed
     /// and let go - without queueing its finalizer: the window between a
     /// collection and the agent's safe point, which `finalizePendingForTest`
     /// ends.
     pub fn collectForTest(self: *Self, instance: *runtime.Instance) bool {
-        const entry = self.cache.get(instance) orelse return false;
+        const entry = self.recordOf(instance) orelse return false;
         self.dropStrongHandle(entry);
         if (entry.bits.boxed) {
             if (entry.wrapper) |box| v8.v8_Global_ClearWeak(@ptrCast(box));
@@ -2372,7 +2293,7 @@ pub const WrapperCache = struct {
 
     /// Tests of the pool alone (tests/v8/wrapper_cache_pool_test.zig), with
     /// no engine behind the records: how many records a chunk holds, a
-    /// record issued for `instance` and given back (never in the map, its
+    /// record issued for `instance` and given back (never listed, its
     /// wrapper never set), a walk that frees records, and whether the pool
     /// is down to one chunk that records are issued from.
     pub const records_per_chunk = Chunk.count;
@@ -2419,11 +2340,11 @@ pub const WrapperCache = struct {
     /// `instance`'s record leaves the cache with no engine call - its box is
     /// the test's to end. Whether there was one.
     pub fn forgetMockForTest(self: *Self, instance: *runtime.Instance) bool {
-        const kv = self.cache.fetchRemove(instance) orelse return false;
-        self.guard.noteRemoval(&self.cache);
-        invariant.assert(kv.value.bits.boxed, @src());
-        kv.value.wrapper = null;
-        self.freeCell(kv.value);
+        const entry = self.recordOf(instance) orelse return false;
+        self.unlist(entry);
+        invariant.assert(entry.bits.boxed, @src());
+        entry.wrapper = null;
+        self.freeCell(entry);
         return true;
     }
 
@@ -2515,8 +2436,10 @@ pub const WrapperCache = struct {
         // queues the teardowns for the agent's safe point.
         self.beginWalk();
         defer self.endWalk();
-        var iter = self.cache.valueIterator();
-        while (iter.next()) |entry_ptr| syncEntry(entry_ptr.*);
+        self.beginPoolWalk();
+        defer self.endPoolWalk();
+        var iter = self.records();
+        while (iter.next()) |entry| syncEntry(entry);
         var deferred_iter = self.edges_before_wrap.valueIterator();
         while (deferred_iter.next()) |deferred| {
             for (deferred.edges.items) |edge| {
@@ -2757,7 +2680,6 @@ pub const WrapperCache = struct {
     /// Initialized WrapperCache
     pub fn init(allocator: std.mem.Allocator, context: *v8.Context) !Self {
         return .{
-            .cache = address_map.AddressHashMap(*runtime.Instance, *Cell).init(allocator),
             .allocator = allocator,
             .context = context,
         };
@@ -2765,14 +2687,14 @@ pub const WrapperCache = struct {
 
     /// Clean up cache resources
     ///
-    /// Lets go of every cached wrapper and frees the map and the pool.
+    /// Lets go of every cached wrapper and frees the pool.
     /// Should be called when the V8 Context is destroyed.
     /// This also calls gc.onObjectFreed for each instance to ensure
     /// type-specific deinit is called (the collector may never find a wrapper
     /// dead during shutdown).
     pub fn deinit(self: *Self) void {
         // The pool gives no chunk back from here: the sweeps below free
-        // records while they walk the map that still names them, and
+        // records while they walk them, and
         // `endStorage` frees every chunk at the end.
         self.beginPoolWalk();
 
@@ -2800,8 +2722,8 @@ pub const WrapperCache = struct {
         // teardown can collect - only joins the wait, and is finalized after
         // the sweep.)
         {
-            var iter = self.cache.valueIterator();
-            while (iter.next()) |entry_ptr| disarm(entry_ptr.*);
+            var iter = self.records();
+            while (iter.next()) |entry| disarm(entry);
         }
 
         // PHASE 2: Now clean up all entries.
@@ -2809,9 +2731,9 @@ pub const WrapperCache = struct {
         // another thread's object by now - the slab is the Browser's - and
         // nothing of it but its stamp is read until `slotReissued` says it is
         // still the entry's.)
-        log.debug("[wrapper_cache.deinit] cache={*} PHASE 2: Processing {} entries", .{ self, self.cache.count() });
-        // Each entry leaves the map before anything of it is torn down, so
-        // the map holds only the entries still to come - never one freed
+        log.debug("[wrapper_cache.deinit] cache={*} PHASE 2: Processing {} entries", .{ self, self.listed });
+        // Each entry leaves its instance before anything of it is torn down, so
+        // that only the entries still to come answer - never one freed
         // below. A teardown here runs a type's own steps, and they can reach
         // this cache: a response body freed ends its fetch's body, and mark
         // resource timing makes a PerformanceResourceTiming and asks whether
@@ -2820,20 +2742,13 @@ pub const WrapperCache = struct {
         // address next - "wrapped", by a freed record's wrapper - and that
         // object was never freed (lane exitleak1: the runner's intermittent
         // groups of 5 and 6 leaked blocks at exit). `set` refuses while the
-        // cache is torn down, so nothing joins the map this walks either.
-        // (The entry iterator, not the value iterator: it re-reads the map's
-        // size, which removal lowers.) A walk, though nothing is inserted
-        // while it runs.
-        self.beginWalk();
-        defer self.endWalk();
-        var iter = self.cache.iterator();
+        // cache is torn down, so nothing joins what this walks either.
+        var iter = self.records();
         var processed: usize = 0;
         var skipped_cleaned: usize = 0;
         var skipped_started: usize = 0;
-        while (iter.next()) |kv| {
-            const entry = kv.value_ptr.*;
-            self.cache.removeByPtr(kv.key_ptr);
-            self.guard.noteRemoval(&self.cache);
+        while (iter.next()) |entry| {
+            self.unlist(entry);
             processed += 1;
             const instance = entry.instance;
 
@@ -2943,7 +2858,8 @@ pub const WrapperCache = struct {
         if (self.document_cache_stale) |count| count.* -|= 1;
         self.document_cache_stale = null;
         self.unregister();
-        self.cache.deinit();
+        invariant.assert(self.listed == 0, @src());
+        self.world_records.deinit(self.allocator);
         self.pending_before_wrap.deinit(self.allocator);
         self.unwrapped_traced_owners.deinit(self.allocator);
         self.disposeDeferredEdges();
@@ -2985,9 +2901,9 @@ pub const WrapperCache = struct {
         // Every live record: its wrapper let go of (its instance goes with
         // the batch free, after this), then the record.
         {
-            var iter = self.cache.valueIterator();
-            while (iter.next()) |entry_ptr| {
-                const entry = entry_ptr.*;
+            var iter = self.records();
+            while (iter.next()) |entry| {
+                self.unlist(entry);
                 letGo(entry, .keep);
                 self.freeCell(entry);
             }
@@ -3045,14 +2961,14 @@ pub const WrapperCache = struct {
     /// the object V8 made for NewTarget (which `set` refuses).
     pub fn existingWrapper(self: *Self, instance: *runtime.Instance) ?*v8.Object {
         if (instance.vtable.counted != null and !self.world) return node_wrappers.wrapperOfInstance(instance);
-        const entry = self.cache.get(instance) orelse return null;
+        const entry = self.recordOf(instance) orelse return null;
         if (entry.bits.instance_already_cleaned or slotReissued(entry)) return null;
         return entry.handle();
     }
 
     /// [wrap_tracking] The object a wrap bound to `instance` was severed and
     /// disposed because this cache could not take it: `set` failed (its
-    /// record or its map slot could not be allocated) - template_registry's
+    /// record could not be allocated) - template_registry's
     /// failed insert, a constructor's unbound receiver. When that object was
     /// the instance's last - no wrapper of it in this cache or another
     /// realm's, none in a node's slot, and it is no realm's Window - the
@@ -3083,12 +2999,12 @@ pub const WrapperCache = struct {
     /// ## Returns
     /// The wrapper's handle if cached, BORROWED (`Cell.handle`), null
     /// otherwise
-    pub fn get(self: *Self, instance: *runtime.Instance) ?*v8.Object {
+    pub inline fn get(self: *const Self, instance: *runtime.Instance) ?*v8.Object {
         // A node's wrapper is in its own slot, whatever realm asks
         // (node_wrappers): never in a cache - but an isolated world's, which
         // its world realm's cache keeps (`world`).
         if (instance.vtable.counted != null and !self.world) return node_wrappers.wrapperOfInstance(instance);
-        if (self.cache.get(instance)) |entry| return entry.handle();
+        if (self.recordOf(instance)) |entry| return entry.handle();
         return null;
     }
 
@@ -3127,8 +3043,8 @@ pub const WrapperCache = struct {
         stamp: u32,
     ) !*v8.Object {
         // A cache being torn down takes no wrapper: its sweep (`deinit`)
-        // walks the map, and an entry put in now would be met or not as the
-        // hash order fell - a wrapper whose instance the sweep then never
+        // walks the records, and one listed now would be met or not as its
+        // place fell - a wrapper whose instance the sweep then never
         // freed. The object stays its maker's to free (releaseIfUnwrapped
         // finds it unwrapped). A node of a realm being torn down is not
         // wrapped either: the teardown under way frees it.
@@ -3137,24 +3053,25 @@ pub const WrapperCache = struct {
         const counted = instance.vtable.counted != null;
         if (counted and !self.world) return self.setNode(instance, wrapper, isolate);
 
-        // An instance has ONE wrapper in a realm. One that is live already
+        // An instance has ONE wrapper in a world. One that is live already
         // is never replaced: every edge drawn on it - a traced child, a
         // [SameObject] value - would go with it (a template's content was
         // freed this way when a constructor bound the template to
         // NewTarget's object, PR-M1). A constructor whose instance was
         // wrapped while it was made returns that wrapper instead
         // (interface.zig, `adoptExistingWrapper`). Only an entry left by a
-        // dead instance at a reissued address, or by a torn-down one, gives
-        // way below - and a realm's Window, whose wrapper is its realm's
+        // torn-down instance (or, in an isolated world's table, by a dead one
+        // at a reissued address) gives way below - and a realm's Window, whose wrapper is its realm's
         // global object, bound here when the realm is made: none of its edges
         // hang on a cached wrapper (protocol_tracing.zig holderOf hangs them
         // on the global object).
-        const replaced = self.cache.get(instance);
+        const replaced = self.recordOf(instance);
         if (replaced) |existing| {
             if (!existing.bits.instance_already_cleaned and !slotReissued(existing) and !isRealmWindow(instance))
                 return error.AlreadyWrapped;
         }
 
+        if (self.world) try self.world_records.reserve(self.allocator);
         const entry = try self.allocCell(instance, stamp);
         errdefer self.freeCell(entry);
         // An isolated world's wrapper of a node takes its own reference on
@@ -3167,23 +3084,18 @@ pub const WrapperCache = struct {
             entry.bits.world_counted = true;
         }
 
-        // Store in the map. Rehash first if the tombstones could take half
-        // the unused slots - never while a walk reads the slots (`walks`).
-        // The only insert into `cache`: nothing else here can move its slots
-        // but growth.
-        //
         // An existing entry here is a dead or torn-down instance's, or a
         // realm's Window's (a live one was refused above): it is let go of
         // as `remove` lets go of one - its wrapper severed, unless it is the
-        // realm's global - before the key is taken over.
-        if (replaced == null and self.walks == 0) self.guard.beforeInsert(&self.cache);
-        try self.cache.put(instance, entry);
-        self.epoch_peak = @max(self.epoch_peak, self.cache.count());
+        // realm's global - before its place is taken.
         if (replaced) |old_entry| {
             log.debug("[set] replacing existing wrapper for instance={*} old_entry={*} new_entry={*}", .{ instance, old_entry, entry });
+            const holder = old_entry.cache();
+            holder.unlist(old_entry);
             letGo(old_entry, if (isRealmWindow(instance)) .keep else .sever);
-            self.freeCell(old_entry);
+            holder.freeCell(old_entry);
         }
+        self.list(entry);
 
         // The cache's handle. A platform object's wrapper - an object
         // platform_anchor.bind bound, behind its proxy or not - is held by
@@ -3225,7 +3137,7 @@ pub const WrapperCache = struct {
             entry.bits.pending_activity = own_cache.?.pendingActivityCount(instance, entry.stamp.generation);
         } else if (self.pending_before_wrap.fetchRemove(instance)) |held| {
             self.pending_guard.noteRemoval(&self.pending_before_wrap);
-            if (held.value.generation == entry.stamp.generation) entry.bits.pending_activity = @intCast(@min(held.value.count, std.math.maxInt(u20)));
+            if (held.value.generation == entry.stamp.generation) entry.bits.pending_activity = @intCast(@min(held.value.count, std.math.maxInt(Cell.Keeps)));
         }
         // Edges traced from the instance before script saw it.
         self.drawDeferredEdges(instance, entry.stamp.generation, wrapper);
@@ -3323,10 +3235,9 @@ pub const WrapperCache = struct {
 
     /// Clear the entire cache
     ///
-    /// Lets go of all cached wrappers, tears their instances down and
-    /// clears the map. Useful for testing or explicit cache invalidation.
+    /// Lets go of all cached wrappers and tears their instances down. Useful for testing or explicit cache invalidation.
     pub fn clear(self: *Self) void {
-        // The sweep below frees records while it walks the map: the pool
+        // The sweep below frees records while it walks them: the pool
         // gives its empty chunks back when it is done.
         self.beginPoolWalk();
         defer self.endPoolWalk();
@@ -3338,19 +3249,15 @@ pub const WrapperCache = struct {
 
         // PHASE 1: End every weak arm first, as `deinit` does.
         {
-            var iter = self.cache.valueIterator();
-            while (iter.next()) |entry_ptr| disarm(entry_ptr.*);
+            var iter = self.records();
+            while (iter.next()) |entry| disarm(entry);
         }
 
-        // PHASE 2: Now clean up all entries. A walk: a teardown run here can
-        // wrap a new object (`set`).
-        self.beginWalk();
-        defer self.endWalk();
-        var iter = self.cache.iterator();
-        while (iter.next()) |kv| {
-            const entry = kv.value_ptr.*;
-            self.cache.removeByPtr(kv.key_ptr);
-            self.guard.noteRemoval(&self.cache);
+        // PHASE 2: Now clean up all entries. (A teardown run here can wrap a
+        // new object, `set`.)
+        var iter = self.records();
+        while (iter.next()) |entry| {
+            self.unlist(entry);
             const instance = entry.instance;
 
             // Call GC integration to invoke type-specific deinit - unless
@@ -3389,8 +3296,7 @@ pub const WrapperCache = struct {
     /// ## Returns
     /// true if entry was found and marked, false if not in cache
     pub fn markAsCleanedUp(self: *Self, instance: *runtime.Instance) bool {
-        // CRITICAL: Skip during teardown to avoid HashMap access corruption.
-        // During wrapper_cache.deinit, we're iterating and freeing entries.
+        // Skip during teardown: the cache's end is letting go of every entry.
         //
         // Instead, callers should use runtime.instance_lifecycle.markCleanupStarted()
         // which uses a SEPARATE tracking data structure that's safe to access
@@ -3400,7 +3306,7 @@ pub const WrapperCache = struct {
             return false;
         }
 
-        if (self.cache.get(instance)) |entry| {
+        if (self.recordOf(instance)) |entry| {
             // Mark as already cleaned - deinit will skip onObjectFreed
             entry.bits.instance_already_cleaned = true;
             // The instance is gone, its wrapper not: script may still hold
@@ -3428,9 +3334,9 @@ pub const WrapperCache = struct {
     /// ## Returns
     /// true if entry was found and removed, false if not in cache
     pub fn remove(self: *Self, instance: *runtime.Instance) bool {
-        if (self.cache.fetchRemove(instance)) |kv| {
-            self.guard.noteRemoval(&self.cache);
-            const entry = kv.value;
+        if (self.recordOf(instance)) |entry| {
+            if (entry.cache() != self) return false;
+            self.unlist(entry);
             letGo(entry, .keep);
             self.freeCell(entry);
             return true;
@@ -3445,7 +3351,7 @@ pub const WrapperCache = struct {
     /// a weak handle (a wrapper the binding changed) is not: only script
     /// keeps it. Read-only; nothing allocated.
     pub fn traceWorldEntry(self: *const Self, instance: *runtime.Instance, visitor: *anyopaque) void {
-        const entry = self.cache.get(instance) orelse return;
+        const entry = self.recordOf(instance) orelse return;
         const bits = entry.bits;
         if (!bits.in_use or bits.boxed or bits.weak_handle or bits.collected) return;
         if (entry.wrapper == null) return;
@@ -3467,7 +3373,7 @@ pub const WrapperCache = struct {
     /// traced reference: a boxed one, or a weak handle - a wrapper V8 never
     /// drops in a scavenge (`heldByWeakHandle`).
     pub fn keepEntryInYoungCollections(self: *const Self, isolate: *v8.Isolate, instance: *runtime.Instance, keep: bool) void {
-        const entry = self.cache.get(instance) orelse return;
+        const entry = self.recordOf(instance) orelse return;
         const bits = entry.bits;
         if (!bits.in_use or bits.boxed or bits.weak_handle or bits.collected) return;
         if (entry.wrapper == null) return;
@@ -3477,13 +3383,13 @@ pub const WrapperCache = struct {
     /// The canonical pending-activity keep count for `instance` on its own
     /// realm's cache (lane rc9 Part B.2): read by another world's `set` when
     /// it wraps an already-kept instance.
-    pub fn pendingActivityCount(self: *const Self, instance: *runtime.Instance, generation: u64) u20 {
+    pub fn pendingActivityCount(self: *const Self, instance: *runtime.Instance, generation: u64) Cell.Keeps {
         if (self.is_tearing_down) return 0;
-        if (self.cache.get(instance)) |entry| {
+        if (self.recordOf(instance)) |entry| {
             if (entry.stamp.generation == generation) return entry.bits.pending_activity;
         }
         if (self.pending_before_wrap.get(instance)) |held| {
-            if (held.generation == generation) return @intCast(@min(held.count, std.math.maxInt(u20)));
+            if (held.generation == generation) return @intCast(@min(held.count, std.math.maxInt(Cell.Keeps)));
         }
         return 0;
     }
@@ -3493,7 +3399,7 @@ pub const WrapperCache = struct {
     /// count on this world cache's wrapper of `instance`, if it has one.
     pub fn holdWorldEntryPendingActivity(self: *Self, instance: *runtime.Instance) void {
         if (self.is_tearing_down) return;
-        const entry = self.cache.get(instance) orelse return;
+        const entry = self.recordOf(instance) orelse return;
         if (entry.stamp.generation != runtime.SlabAllocator.generationOf(instance)) return;
         entry.bits.pending_activity +|= 1;
         syncEntry(entry);
@@ -3504,10 +3410,10 @@ pub const WrapperCache = struct {
     /// keep on this world cache's wrapper of `instance`, if it has one.
     pub fn releaseWorldEntryPendingActivity(self: *Self, instance: *runtime.Instance) void {
         if (self.is_tearing_down) return;
-        const entry = self.cache.get(instance) orelse return;
+        const entry = self.recordOf(instance) orelse return;
         if (entry.stamp.generation != runtime.SlabAllocator.generationOf(instance)) return;
         if (entry.bits.pending_activity == 0) return;
-        if (entry.bits.pending_activity != std.math.maxInt(u20)) entry.bits.pending_activity -= 1;
+        if (entry.bits.pending_activity != std.math.maxInt(Cell.Keeps)) entry.bits.pending_activity -= 1;
         if (entry.bits.pending_activity == 0) syncEntry(entry);
     }
 
@@ -3518,9 +3424,8 @@ pub const WrapperCache = struct {
     /// cache is torn down: its sweep severs every record.
     pub fn worldNodeDestroyed(self: *Self, instance: *runtime.Instance) void {
         if (self.is_tearing_down or !self.world) return;
-        const kv = self.cache.fetchRemove(instance) orelse return;
-        self.guard.noteRemoval(&self.cache);
-        const entry = kv.value;
+        const entry = self.recordOf(instance) orelse return;
+        self.unlist(entry);
         letGo(entry, .sever);
         if (entry.bits.world_counted) {
             entry.bits.world_counted = false;
@@ -3534,7 +3439,7 @@ pub const WrapperCache = struct {
     /// Returns the number of cached wrappers.
     /// Useful for debugging and monitoring.
     pub fn size(self: *const Self) usize {
-        return self.cache.count();
+        return self.listed;
     }
 };
 

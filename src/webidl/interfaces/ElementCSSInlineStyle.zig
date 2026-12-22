@@ -80,13 +80,16 @@ pub const ElementCSSInlineStyle = struct {
     }
 
     /// Extended attributes: [SameObject], [PutForwards=cssText]
+    pub inline fn kept_style(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_style orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_style_generation)) cached else null;
+    }
+
     pub fn get_style(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_style) @compileError("ElementCSSInlineStyleImpl declares no get_style: ElementCSSInlineStyle.style is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_style) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_style_generation)) return cached;
-        }
+        if (kept_style(state)) |cached| return cached;
         const value = try ElementCSSInlineStyleImpl.get_style(instance);
         try @import("dom").same_object_cache.made(instance, value, "style", .per_miss);
         state.own.cached_style = value;
@@ -106,13 +109,16 @@ pub const ElementCSSInlineStyle = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_attributeStyleMap(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_attributeStyleMap orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_attributeStyleMap_generation)) cached else null;
+    }
+
     pub fn get_attributeStyleMap(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_attributeStyleMap) @compileError("ElementCSSInlineStyleImpl declares no get_attributeStyleMap: ElementCSSInlineStyle.attributeStyleMap is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_attributeStyleMap) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_attributeStyleMap_generation)) return cached;
-        }
+        if (kept_attributeStyleMap(state)) |cached| return cached;
         const value = try ElementCSSInlineStyleImpl.get_attributeStyleMap(instance);
         try @import("dom").same_object_cache.made(instance, value, "attributeStyleMap", .per_miss);
         state.own.cached_attributeStyleMap = value;

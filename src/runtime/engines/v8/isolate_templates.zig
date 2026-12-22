@@ -387,6 +387,9 @@ pub const IsolateTemplates = struct {
     /// they return. Read at every binding entry and exit, beside
     /// `deferred_teardown`.
     call_roots: CallRoots = .{},
+    /// The short Strings the agent passes to DOM members and is given back
+    /// (string_caches.zig): made at the first.
+    strings: ?*@import("string_caches.zig").StringCaches = null,
     /// The names a collection's enumerator listed behind its indices, while
     /// V8 goes over them (listed_names.zig).
     listed_names: @import("listed_names.zig").ListedNames = .{},
@@ -513,6 +516,7 @@ fn endStorage(isolate: *v8.Isolate, dispose: bool) void {
     // The storage's own allocator: the isolate's agent allocator it was made
     // with (`storageFor`).
     const storage_allocator = storage.allocator;
+    if (storage.strings) |strings| strings.destroy(isolate, storage_allocator);
     storage.deinit(dispose);
     storage_allocator.destroy(storage);
 }

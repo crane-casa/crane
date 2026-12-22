@@ -8,6 +8,7 @@
 //
 //   CRANE_V8_FRAME(name, value, constant)     a constant of FunctionCallbackInfo's private frame enum
 //                                             (v8-function-callback.h, "Frame block")
+//   CRANE_V8_PROPERTY(name, value, constant)  a constant of PropertyCallbackInfo's private index list (the same header)
 //   CRANE_V8_LAYOUT(name, value, expression)  any other constant expression over V8's public headers
 //
 // One entry a line; `value` is a decimal or 0x integer.
@@ -19,9 +20,15 @@ CRANE_V8_FRAME(return_value_index, 6, kReturnValueIndex)
 CRANE_V8_FRAME(receiver_index, 9, kReceiverIndex)
 CRANE_V8_FRAME(first_argument_index, 10, kFirstJSArgumentIndex)
 
+// v8-function-callback.h, PropertyCallbackInfo<T>: indexes into args_, eight bytes each.
+CRANE_V8_PROPERTY(property_holder_index, 8, kHolderIndex)
+CRANE_V8_PROPERTY(property_isolate_index, 5, kIsolateIndex)
+CRANE_V8_PROPERTY(property_return_value_index, 6, kReturnValueIndex)
+
 // v8-internal.h, Internals: "IsolateData layout guarantees", byte offsets from the Isolate.
 CRANE_V8_LAYOUT(isolate_embedder_data_offset, 0x2b0, internal::Internals::kIsolateEmbedderDataOffset)
 CRANE_V8_LAYOUT(isolate_embedder_data_slots, 4, internal::Internals::kNumIsolateDataSlots)
+CRANE_V8_LAYOUT(isolate_catch_scope_slot, 3, kBindingCatchScopeSlot)
 CRANE_V8_LAYOUT(isolate_cpp_heap_pointer_table_offset, 0x2f8, internal::Internals::kIsolateCppHeapPointerTableOffset + internal::Internals::kExternalEntityTableBasePointerOffset)
 CRANE_V8_LAYOUT(isolate_roots_offset, 0x398, internal::Internals::kIsolateRootsOffset)
 
@@ -30,6 +37,7 @@ CRANE_V8_LAYOUT(undefined_root_index, 0, internal::Internals::kUndefinedValueRoo
 CRANE_V8_LAYOUT(null_root_index, 2, internal::Internals::kNullValueRootIndex)
 CRANE_V8_LAYOUT(true_root_index, 3, internal::Internals::kTrueValueRootIndex)
 CRANE_V8_LAYOUT(false_root_index, 4, internal::Internals::kFalseValueRootIndex)
+CRANE_V8_LAYOUT(empty_string_root_index, 5, internal::Internals::kEmptyStringRootIndex)
 
 // v8-internal.h: tagged values. A heap object's address has the low bit set; a Smi is its value shifted.
 CRANE_V8_LAYOUT(heap_object_tag, 1, internal::kHeapObjectTag)
@@ -47,6 +55,20 @@ CRANE_V8_LAYOUT(js_special_api_object_type, 0x410, internal::Internals::kJSSpeci
 CRANE_V8_LAYOUT(first_js_api_object_type, 0x422, internal::Internals::kFirstJSApiObjectType)
 CRANE_V8_LAYOUT(last_js_api_object_type, 0x80a, internal::Internals::kLastJSApiObjectType)
 
+// v8-internal.h, Internals: a String. Its instance type says how its characters are kept; the header names the two external
+// representations and the encoding's bit, and a sequential String's - the characters in the object itself - is the
+// encoding alone. An external String keeps its resource right after the header every String has: the map, the hash and
+// the length; a sequential one keeps its characters there.
+CRANE_V8_LAYOUT(first_nonstring_type, 0x80, internal::Internals::kFirstNonstringType)
+CRANE_V8_LAYOUT(string_representation_mask, 0x0f, internal::Internals::kStringRepresentationAndEncodingMask)
+CRANE_V8_LAYOUT(string_sequential_one_byte, 0x08, internal::Internals::kStringEncodingMask)
+CRANE_V8_LAYOUT(string_length_offset, 8, internal::Internals::kStringResourceOffset - internal::kApiInt32Size)
+CRANE_V8_LAYOUT(string_characters_offset, 12, internal::Internals::kStringResourceOffset)
+
+// v8-exception.h: a TryCatch, which catch_scope.zig keeps in a binding call's frame.
+CRANE_V8_LAYOUT(try_catch_size, 48, sizeof(TryCatch))
+CRANE_V8_LAYOUT(try_catch_alignment, 8, alignof(TryCatch))
+
 // v8-sandbox.h, ReadCppHeapPointerField, and v8-internal.h: the pointer Object::Wrap gives an API object.
 CRANE_V8_LAYOUT(object_cpp_heap_pointer_offset, 12, internal::Internals::kJSObjectHeaderSize)
 CRANE_V8_LAYOUT(cpp_heap_pointer_index_shift, 6, internal::kExternalPointerIndexShift)
@@ -57,3 +79,13 @@ CRANE_V8_LAYOUT(cpp_heap_pointer_handle_size, 4, sizeof(internal::CppHeapPointer
 // v8_wrapper.cpp's own: a node wrapper's anchor (NodeAnchor), the tag it is wrapped with, and its slot field.
 CRANE_V8_LAYOUT(node_anchor_tag, 2, crane_tags::kNodeAnchor)
 CRANE_V8_LAYOUT(node_anchor_slot_offset, 8, kNodeAnchorSlotOffset)
+
+// v8_wrapper.cpp's own: any other platform object's wrapper's anchor (PlatformAnchor) - the tags it is wrapped with, its
+// [SameObject] owner and its link, and the link's bit that says it is the wrapper cache's record of the wrapper
+// (CraneWrapperCell, wrapper_cache.zig `Cell`), which names the instance.
+CRANE_V8_LAYOUT(platform_anchor_first_tag, 0x80, static_cast<uint16_t>(crane_tags::kPlatformObjectAnchorRange.first))
+CRANE_V8_LAYOUT(platform_anchor_last_tag, 0x81, static_cast<uint16_t>(crane_tags::kPlatformObjectAnchorRange.last))
+CRANE_V8_LAYOUT(platform_anchor_owner_offset, 8, kPlatformAnchorOwnerOffset)
+CRANE_V8_LAYOUT(platform_anchor_link_offset, 16, kPlatformAnchorLinkOffset)
+CRANE_V8_LAYOUT(platform_link_record_bit, 1, PlatformAnchor::kCellBit)
+CRANE_V8_LAYOUT(wrapper_record_instance_offset, 8, offsetof(CraneWrapperCell, instance))

@@ -198,13 +198,16 @@ pub const RTCRtpTransceiver = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_sender(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_sender orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_sender_generation)) cached else null;
+    }
+
     pub fn get_sender(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_sender) @compileError("RTCRtpTransceiverImpl declares no get_sender: RTCRtpTransceiver.sender is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_sender) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_sender_generation)) return cached;
-        }
+        if (kept_sender(state)) |cached| return cached;
         const value = try RTCRtpTransceiverImpl.get_sender(instance);
         try @import("dom").same_object_cache.made(instance, value, "sender", .impl_keeps);
         state.own.cached_sender = value;
@@ -213,13 +216,16 @@ pub const RTCRtpTransceiver = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_receiver(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_receiver orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_receiver_generation)) cached else null;
+    }
+
     pub fn get_receiver(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_receiver) @compileError("RTCRtpTransceiverImpl declares no get_receiver: RTCRtpTransceiver.receiver is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_receiver) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_receiver_generation)) return cached;
-        }
+        if (kept_receiver(state)) |cached| return cached;
         const value = try RTCRtpTransceiverImpl.get_receiver(instance);
         try @import("dom").same_object_cache.made(instance, value, "receiver", .impl_keeps);
         state.own.cached_receiver = value;

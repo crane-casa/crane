@@ -509,18 +509,15 @@ fn templateOwnerDocument(document: *runtime.Instance) !*runtime.Instance {
     errdefer Document.deinit(owner);
     const owner_internal = getInternal(owner) orelse return error.InvalidStateError;
     owner_internal.is_template_owner_document = true;
-    owner_internal.doc_type = internal.doc_type;
+    try @import("dom").document_internals.setDocumentType(owner, internal.doc_type);
     owner_internal.scripting_enabled = false;
-    // The document keeps it from its wrapper - the edge first (lane
-    // traceerr1): a failed one is undone by the errdefer above, before the
-    // document names it.
-    try engine.traceChildChecked(document, owner, .{ .name = "template owner document" });
     rare.template_owner_document = owner;
     rare.template_owner_generation = runtime.SlabAllocator.generationOf(owner);
     // The document holds its template contents owner document counted
     // (refcount step 5i, H-RC8-DOC-TEMPLATE; WebKit's Document keeps
     // m_templateDocument as a RefPtr<Document>), taking its born reference
-    // over, until its own teardown (deinitOwn).
+    // over, until its own teardown (deinitOwn), and names it to the collector
+    // (dom.document_state InternalState.traceHeldNodes).
     if (@import("dom").instance_bridge.getNodeBase(@ptrCast(owner))) |base| {
         @import("dom").refcount.holderRef(base);
         @import("dom").refcount.takeOverCreatorReference(base);
@@ -890,7 +887,7 @@ fn cloningSteps(node: *runtime.Instance, copy: *runtime.Instance, subtree: bool)
     // The copy's origin IS the original's: shared, resolved first so the
     // copy - which has no window - can serialize it.
     try shareOriginInto(target, node);
-    target.doc_type = source.doc_type;
+    try @import("dom").document_internals.setDocumentType(copy, source.doc_type);
     target.mode = source.mode;
     // HTML 3.1.5: cloning creates a non-navigation document. Readiness and
     // a source modification time are not among DOM clone step 3.1's copies.
@@ -952,7 +949,6 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
                 census.alone,
             });
         }
-        engine.forgetTracedChild(instance, .{ .name = "template owner document" });
         // The template contents owner document outlives this document's
         // counted reference on it only as long as something else holds it
         // or a node of it: the counts free it (refcount step 7). Its nodes
@@ -6484,8 +6480,7 @@ pub fn call_measureText(instance: *runtime.Instance, text: runtime.DOMString, st
 
 /// Set the document type (html or xml)
 pub fn setDocumentType(instance: *runtime.Instance, doc_type: DocType) !void {
-    const internal = getInternal(instance) orelse return error.InvalidStateError;
-    internal.doc_type = doc_type;
+    return @import("dom").document_internals.setDocumentType(instance, doc_type);
 }
 
 /// Set the content type (e.g., "text/html", "application/xml")

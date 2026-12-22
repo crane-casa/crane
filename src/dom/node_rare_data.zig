@@ -128,8 +128,8 @@ pub const Field = enum(u6) {
     /// teardown that it is still that map.
     named_node_map,
     named_node_map_generation,
-    /// Element: its shadow root (Blink's kShadowRoot), kept by an edge from
-    /// its wrapper (`Flag.shadow_root_traced`), with its generation.
+    /// Element: its shadow root (Blink's kShadowRoot), a node its host holds
+    /// (dom.shadow_hosts), with its generation.
     shadow_root,
     shadow_root_generation,
     /// Element: the Attr nodes script was handed, by name record (Blink's
@@ -286,8 +286,6 @@ pub const Slot = u64;
 pub const Flags = packed struct(u16) {
     /// The element's wrapper draws an edge to its style object.
     style_traced: bool = false,
-    /// The element's wrapper draws an edge to its shadow root.
-    shadow_root_traced: bool = false,
     /// The element draws an edge to its ElementInternals.
     internals_traced: bool = false,
     /// attachInternals() was called (it can be only once).
@@ -300,9 +298,9 @@ pub const Flags = packed struct(u16) {
     /// step only asks about an element with a nonce
     /// (dom.csp_violations.markParsedDuplicateAttribute).
     parsed_duplicate_attribute: bool = false,
-    _unused: u11 = 0,
+    _unused: u12 = 0,
 };
-pub const Flag = enum { style_traced, shadow_root_traced, internals_traced, internals_attached, parsed_duplicate_attribute };
+pub const Flag = enum { style_traced, internals_traced, internals_attached, parsed_duplicate_attribute };
 
 /// A bit per `Field`.
 pub const Present = u48;
@@ -702,7 +700,6 @@ fn keptGeneration(comptime kept: Kept) Field {
 fn keptTraced(comptime kept: Kept) ?Flag {
     return switch (kept) {
         .style => .style_traced,
-        .shadow_root => .shadow_root_traced,
         .element_internals => .internals_traced,
         else => null,
     };
@@ -753,7 +750,6 @@ pub fn keptMade(ctx: Context, holder: *Holder, comptime kept: Kept, child: *runt
 fn keptSlot(comptime kept: Kept) engine.TracedSlot {
     return switch (kept) {
         .style => .{ .name = "style" },
-        .shadow_root => .{ .name = "shadowRoot" },
         else => @compileError(@tagName(kept) ++ "'s edge is drawn where it is made (dom.same_object_cache; HTMLElement's attachInternals)"),
     };
 }

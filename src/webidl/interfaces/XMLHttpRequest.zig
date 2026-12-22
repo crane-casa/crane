@@ -362,13 +362,16 @@ pub const XMLHttpRequest = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_upload(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_upload orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_upload_generation)) cached else null;
+    }
+
     pub fn get_upload(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_upload) @compileError("XMLHttpRequestImpl declares no get_upload: XMLHttpRequest.upload is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_upload) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_upload_generation)) return cached;
-        }
+        if (kept_upload(state)) |cached| return cached;
         const value = try XMLHttpRequestImpl.get_upload(instance);
         try @import("dom").same_object_cache.made(instance, value, "upload", .impl_keeps);
         state.own.cached_upload = value;

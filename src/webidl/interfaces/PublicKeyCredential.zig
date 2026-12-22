@@ -222,13 +222,16 @@ pub const PublicKeyCredential = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_response(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_response orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_response_generation)) cached else null;
+    }
+
     pub fn get_response(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_response) @compileError("PublicKeyCredentialImpl declares no get_response: PublicKeyCredential.response is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_response) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_response_generation)) return cached;
-        }
+        if (kept_response(state)) |cached| return cached;
         const value = try PublicKeyCredentialImpl.get_response(instance);
         try @import("dom").same_object_cache.made(instance, value, "response", .per_miss);
         state.own.cached_response = value;

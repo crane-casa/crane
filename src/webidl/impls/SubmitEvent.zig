@@ -36,16 +36,24 @@ pub const ImplError = error{
     NotImplemented,
 };
 
-/// The event traces its submitter; a cycle through the event is collected
-/// with it. The generation and saved realm are only the teardown net.
+/// The event keeps its submitter by one counted reference, named to the
+/// collector (`traceHeldNodes`; GitHub #785); a cycle through the event is
+/// collected with it. The generation and saved realm are only the teardown
+/// net.
 pub const InternalState = struct {
     allocator: std.mem.Allocator,
     submitter: ?same_object.Link = null,
     submitter_realm: ?runtime.Context = null,
-    /// One counted reference on the submitter (refcount step 5g), taken beside
-    /// the edge. SHADOW MODE: the edge keeps it until refcount step 9b.
-    submitter_hold: @import("dom").node_holds.RefHold = .{},
+    submitter_hold: @import("dom").node_holds.NodeMemberHold = .{},
+
+    /// VTable.trace_held_nodes.
+    pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
+        const internal = getInternal(instance) orelse return;
+        internal.submitter_hold.trace(tracer);
+    }
 };
+
+const submitter_slot: engine.TracedSlot = .{ .name = "submitter" };
 
 fn getInternal(instance: *runtime.Instance) ?*InternalState {
     const state = instance.stateAs(State) orelse return null;
@@ -71,10 +79,7 @@ pub fn init(
 pub fn deinit(instance: *runtime.Instance) void {
     const state = instance.getState(State);
     if (state.own._internal) |internal| {
-        // A native event can die before its wrapper exists: end the edge
-        // waiting for that wrapper, just as CustomEvent does for detail.
-        engine.forgetTracedChild(instance, .{ .name = "submitter" });
-        internal.submitter_hold.release();
+        internal.submitter_hold.releaseNoted(instance, submitter_slot);
         internal.allocator.destroy(internal);
         state.own._internal = null;
     }
@@ -90,13 +95,12 @@ pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString,
     internal.submitter = if (dict.submitter) |element| same_object.Link.to(element) else null;
     if (dict.submitter) |element| {
         internal.submitter_realm = element.ctx;
-        try engine.traceChildChecked(instance, element, .{ .name = "submitter" });
-        internal.submitter_hold.set(element);
+        internal.submitter_hold.takeNoted(instance, element, submitter_slot);
     }
 }
 
 /// Getter for submitter: "the submitter attribute must return the value it
-/// was initialized to". Its traced edge keeps the element alive.
+/// was initialized to". The event's hold keeps the element alive.
 pub fn get_submitter(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     const internal = getInternal(instance) orelse return null;
     const link = internal.submitter orelse return null;

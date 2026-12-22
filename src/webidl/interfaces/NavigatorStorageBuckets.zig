@@ -71,13 +71,16 @@ pub const NavigatorStorageBuckets = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_storageBuckets(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_storageBuckets orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_storageBuckets_generation)) cached else null;
+    }
+
     pub fn get_storageBuckets(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_storageBuckets) @compileError("NavigatorStorageBucketsImpl declares no get_storageBuckets: NavigatorStorageBuckets.storageBuckets is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_storageBuckets) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_storageBuckets_generation)) return cached;
-        }
+        if (kept_storageBuckets(state)) |cached| return cached;
         const value = try NavigatorStorageBucketsImpl.get_storageBuckets(instance);
         try @import("dom").same_object_cache.made(instance, value, "storageBuckets", .impl_keeps);
         state.own.cached_storageBuckets = value;

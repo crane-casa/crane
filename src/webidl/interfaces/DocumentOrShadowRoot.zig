@@ -100,13 +100,16 @@ pub const DocumentOrShadowRoot = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_styleSheets(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_styleSheets orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_styleSheets_generation)) cached else null;
+    }
+
     pub fn get_styleSheets(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_styleSheets) @compileError("DocumentOrShadowRootImpl declares no get_styleSheets: DocumentOrShadowRoot.styleSheets is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_styleSheets) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_styleSheets_generation)) return cached;
-        }
+        if (kept_styleSheets(state)) |cached| return cached;
         const value = try DocumentOrShadowRootImpl.get_styleSheets(instance);
         try @import("dom").same_object_cache.made(instance, value, "styleSheets", .impl_keeps);
         state.own.cached_styleSheets = value;

@@ -248,13 +248,16 @@ pub const DataTransfer = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_items(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_items orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_items_generation)) cached else null;
+    }
+
     pub fn get_items(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_items) @compileError("DataTransferImpl declares no get_items: DataTransfer.items is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_items) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_items_generation)) return cached;
-        }
+        if (kept_items(state)) |cached| return cached;
         const value = try DataTransferImpl.get_items(instance);
         try @import("dom").same_object_cache.made(instance, value, "items", .impl_keeps);
         state.own.cached_items = value;
@@ -268,13 +271,16 @@ pub const DataTransfer = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_files(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_files orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_files_generation)) cached else null;
+    }
+
     pub fn get_files(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_files) @compileError("DataTransferImpl declares no get_files: DataTransfer.files is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_files) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_files_generation)) return cached;
-        }
+        if (kept_files(state)) |cached| return cached;
         const value = try DataTransferImpl.get_files(instance);
         try @import("dom").same_object_cache.made(instance, value, "files", .impl_keeps);
         state.own.cached_files = value;

@@ -368,12 +368,15 @@ pub const SVGPolygonElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_points(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_points orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_points_generation)) cached else null;
+    }
+
     pub fn get_points(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_points) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_points_generation)) return cached;
-        }
+        if (kept_points(state)) |cached| return cached;
         const value = try mixins.SVGAnimatedPoints.get_points(instance);
         try @import("dom").same_object_cache.made(instance, value, "points", .per_miss);
         state.own.cached_points = value;
@@ -382,12 +385,15 @@ pub const SVGPolygonElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_animatedPoints(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_animatedPoints orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_animatedPoints_generation)) cached else null;
+    }
+
     pub fn get_animatedPoints(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_animatedPoints) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_animatedPoints_generation)) return cached;
-        }
+        if (kept_animatedPoints(state)) |cached| return cached;
         const value = try mixins.SVGAnimatedPoints.get_animatedPoints(instance);
         try @import("dom").same_object_cache.made(instance, value, "animatedPoints", .per_miss);
         state.own.cached_animatedPoints = value;

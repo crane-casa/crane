@@ -236,7 +236,8 @@ const KeptRunning = struct {
         self.ran_on.store(std.Thread.getCurrentId(), .release);
         self.running.store(true, .release);
         while (!self.let_go.load(.acquire)) platform.sleepThread(100 * std.time.ns_per_us);
-        memory_release.ended(&self.hold, now(null), 0, 0);
+        // Nothing asks at pressure here: one release, and the record opens.
+        _ = memory_release.ended(&self.hold, now(null), 0, 0);
     }
 };
 

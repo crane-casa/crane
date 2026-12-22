@@ -86,12 +86,13 @@ pub const InternalState = struct {
     /// `liveRange`'s teardown net.
     range_generation: u64 = 0,
 
-    /// The document this selection belongs to, retained by a traced edge.
-    /// Its generation is only the teardown safety net.
+    /// The document this selection belongs to. Its generation is only the
+    /// teardown safety net.
     document: ?Link = null,
-    /// One counted reference on that document (refcount step 5f), taken
-    /// beside the edge in `bindDocument`. SHADOW MODE: the edge keeps the
-    /// document until refcount step 9b; this decides nothing yet.
+    /// What keeps that document: one counted reference, taken in
+    /// `bindDocument` and named to the collector (`traceHeldNodes`; GitHub
+    /// #785). The document's wrapper keeps the selection's, so the two go
+    /// together.
     document_hold: dom.node_holds.RefHold = .{},
 
     /// The document's has-scheduled-selectionchange-event flag. Its unique
@@ -118,6 +119,13 @@ pub const InternalState = struct {
             .allocator = allocator,
             .visible_positions = .init(allocator),
         };
+    }
+
+    /// VTable.trace_held_nodes: what the selection's wrapper keeps, its
+    /// document. (Its range is kept by an edge: a range is no node.)
+    pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
+        const internal = getInternal(instance) orelse return;
+        internal.document_hold.trace(tracer);
     }
 
     pub fn deinit(self: *InternalState, selection: *runtime.Instance) void {
@@ -262,9 +270,6 @@ fn bindDocument(selection: *runtime.Instance, document: *runtime.Instance) void 
     const internal = getInternal(selection) orelse return;
     if (internal.document) |link| if (link.isLive() and link.instance == document) return;
     // Document has wrapped the Selection through KeptChild.handOut first.
-    // Two traced edges permit the document/selection cycle to collect.
-    // traced-edges: leak-shape: the document is held natively (document_hold, a counted hold) and named by a generation Link, so a lost edge never frees it
-    engine.traceChild(selection, document, .{ .name = "document" });
     internal.document = Link.to(document);
     internal.document_hold.set(document);
 }

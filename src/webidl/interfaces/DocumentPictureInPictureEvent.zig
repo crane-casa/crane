@@ -202,13 +202,16 @@ pub const DocumentPictureInPictureEvent = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_window(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_window orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_window_generation)) cached else null;
+    }
+
     pub fn get_window(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_window) @compileError("DocumentPictureInPictureEventImpl declares no get_window: DocumentPictureInPictureEvent.window is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_window) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_window_generation)) return cached;
-        }
+        if (kept_window(state)) |cached| return cached;
         const value = try DocumentPictureInPictureEventImpl.get_window(instance);
         try @import("dom").same_object_cache.made(instance, value, "window", .impl_keeps);
         state.own.cached_window = value;
