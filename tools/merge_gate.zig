@@ -13810,6 +13810,177 @@ test "train2: a cost pair is never taken from a train, with a line that says so;
 }
 
 // ---------------------------------------------------------------------------
+// Lane mg745 (GitHub #745): the Crane WPT tests a train's merge commits
+// bring, and a train rebuilt with no file changed.
+
+const pin_old = "4545454545454545454545454545454545454545";
+const pin_new = "4646464646464646464646464646464646464646";
+const mg745_list_old = "# 2 sources\ncrane/kept.html\ndom/a.html\n";
+const mg745_list_new = "# 3 sources\ncrane/kept.html\ncrane/new.html\ndom/a.html\n";
+const mg745_moved = "A\tcrane/new.html\nA\tcrane/resources/new.js\nM\tcrane/kept.html\n";
+const mg745_paths = train_paths ++ "tests/wpt\x00tests/wpt_0_1_worklist.txt\x00";
+
+/// trainRepo and train2Lane2, where a merge commit of the train also moved
+/// the tests/wpt gitlink from pin_old to pin_new and added crane/new.html's
+/// line to the worklist; no member's tip did.
+fn craneTrainRepo(ar: Allocator, g: *FakeGit) !void {
+    try trainRepo(ar, g);
+    try train2Lane2(ar, g);
+    try g.put(ar, "diff --name-only --no-renames -z main " ++ sha_t, mg745_paths);
+    try g.put(ar, "ls-tree main tests/wpt", "160000 commit " ++ pin_old ++ "\ttests/wpt\n");
+    try g.put(ar, "ls-tree " ++ sha_t ++ " tests/wpt", "160000 commit " ++ pin_new ++ "\ttests/wpt\n");
+    try g.put(ar, "-C tests/wpt diff --name-status --no-renames " ++ pin_old ++ " " ++ pin_new, mg745_moved);
+    try g.put(ar, "show main:tests/wpt_0_1_worklist.txt", mg745_list_old);
+    try g.put(ar, "show " ++ sha_t ++ ":tests/wpt_0_1_worklist.txt", mg745_list_new);
+}
+
+test "mg745: a train whose merge commits bring Crane WPT tests of its members stands for each of them, and the report names the files" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    var g: FakeGit = .{};
+    try craneTrainRepo(ar, &g);
+    const files = try withOwnCost(ar, try trainShared(ar, "train-3333333333", sha_t, train2_tests, train_text, abCompareAt(sha_n, sha_t), bug_text));
+    for ([_]Options{ train_opts, train2_lane2_opts }) |opts| {
+        const r = try check(ar, g.git(), opts, try readEvidence(ar, files), held_text, train_policy);
+        if (r.problems != 0 or !reportHas(&r, "NOTE train 3333333333", "the merge commits bring 3 file(s) of Crane's own WPT tests: crane/new.html, crane/resources/new.js, crane/kept.html")) {
+            reportPrint(&r);
+            std.debug.print("lane {s}\n", .{opts.lane});
+            return error.TestUnexpectedResult;
+        }
+        try testing.expect(reportHas(&r, "OK zig build test on macos: train-3333333333/gate-mac.log", train2_how));
+        try testing.expect(reportHas(&r, "OK A/B: train-3333333333/ab/ab.log, tip the train 3333333333", ""));
+    }
+}
+
+test "mg745: anything else the gitlink or the lists change is no member's, and the train counts for no gate" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    const Case = struct { put: []const [2][]const u8 = &.{}, drop: ?[]const u8 = null, needle: []const u8 };
+    const moved_key = "-C tests/wpt diff --name-status --no-renames " ++ pin_old ++ " " ++ pin_new;
+    const list_key = "show " ++ sha_t ++ ":tests/wpt_0_1_worklist.txt";
+    const cases = [_]Case{
+        // An upstream test: the pin's own move, which needs its own change.
+        .{ .put = &.{.{ moved_key, mg745_moved ++ "M\tdom/nodes/a.html\n" }}, .needle = "the tests/wpt gitlink's move changes dom/nodes/a.html, not one of Crane's own tests (crane/)" },
+        .{ .put = &.{.{ moved_key, "A\tcrane/new.html\nD\tcrane/gone.html\n" }}, .needle = "the tests/wpt gitlink's move removes crane/gone.html" },
+        // The move git cannot read here: a fork commit this checkout lacks.
+        .{ .drop = moved_key, .needle = "the tests/wpt gitlink's move from 4545454545 to 4646464646 cannot be read here" },
+        .{ .drop = "ls-tree main tests/wpt", .needle = "the tests/wpt gitlink cannot be read" },
+        // A list line of a file the move does not bring, added or lost.
+        .{ .put = &.{.{ list_key, mg745_list_new ++ "url/extra.html\n" }}, .needle = "tests/wpt_0_1_worklist.txt differs between main and the train tree at url/extra.html" },
+        .{ .put = &.{.{ list_key, "crane/kept.html\ncrane/new.html\n" }}, .needle = "tests/wpt_0_1_worklist.txt differs between main and the train tree at dom/a.html" },
+        // The list alone.
+        .{ .put = &.{.{ "diff --name-only --no-renames -z main " ++ sha_t, train_paths ++ "tests/wpt_0_1_worklist.txt\x00" }}, .needle = "tests/wpt_0_1_worklist.txt differs between main and the train tree at crane/new.html" },
+        .{ .put = &.{
+            .{ "diff --name-only --no-renames -z main " ++ sha_t, mg745_paths ++ "tests/wpt_0_1_crashtests.txt\x00" },
+            .{ "show main:tests/wpt_0_1_crashtests.txt", "" },
+            .{ "show " ++ sha_t ++ ":tests/wpt_0_1_crashtests.txt", "css/crash.html\n" },
+        }, .needle = "tests/wpt_0_1_crashtests.txt differs between main and the train tree at css/crash.html" },
+    };
+    for (cases) |cs| {
+        var g: FakeGit = .{};
+        try craneTrainRepo(ar, &g);
+        for (cs.put) |kv| try g.put(ar, kv[0], kv[1]);
+        if (cs.drop) |k| _ = g.answers.remove(k);
+        const r = try check(ar, g.git(), train_opts, try trainEvidence(ar, train_text, &.{}), held_text, train_policy);
+        if (!reportHas(&r, "MISSING zig build test on macos", cs.needle) or !reportHas(&r, "NOTE train 3333333333", "counts for no gate of lane1")) {
+            reportPrint(&r);
+            std.debug.print("case: {s}\n", .{cs.needle});
+            return error.TestUnexpectedResult;
+        }
+    }
+}
+
+test "mg745: the train's A/B must have run every Crane test its merge commits bring" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    var g: FakeGit = .{};
+    try craneTrainRepo(ar, &g);
+    var policy = train_policy;
+    policy.ab_dirs = train2_map;
+    const shared = try withOwnCost(ar, try trainShared(ar, "train-3333333333", sha_t, train2_tests, train_text, abCompareAt(sha_n, sha_t), bug_text));
+    // crane/new.html is the worklist's second file: no 1-in-4 sample file,
+    // in no member's area, so only this rule asks for it.
+    const all = try withFile(ar, shared, "train-3333333333/ab/list.txt", "crane/kept.html\ncrane/new.html\n");
+    const r = try check(ar, g.git(), train_opts, try readEvidence(ar, all), held_text, policy);
+    if (r.problems != 0) {
+        reportPrint(&r);
+        return error.TestUnexpectedResult;
+    }
+    const lacks = try withFile(ar, shared, "train-3333333333/ab/list.txt", "crane/kept.html\n");
+    const r2 = try check(ar, g.git(), train_opts, try readEvidence(ar, lacks), held_text, policy);
+    if (!reportHas(&r2, "MISSING A/B", "train-3333333333/ab/list.txt lacks crane/new.html, a Crane test the train's merge commits bring")) {
+        reportPrint(&r2);
+        return error.TestUnexpectedResult;
+    }
+}
+
+const sha_u = "9797979797979797979797979797979797979797";
+
+/// The runs of a train at sha_u, whose git tree is `tree`; the train now is
+/// sha_t, one more merge commit whose git tree is tree_t.
+fn rebuiltTrainRepo(ar: Allocator, g: *FakeGit, tree: []const u8) !void {
+    try trainRepo(ar, g);
+    try train2Lane2(ar, g);
+    for ([_][]const u8{ sha_u, sha_u[0..10] }) |s| try g.put(ar, try std.fmt.allocPrint(ar, "rev-parse --verify --quiet {s}^{{commit}}", .{s}), sha_u);
+    try g.put(ar, "rev-parse --verify --quiet " ++ sha_u ++ "^{tree}", tree);
+    try g.put(ar, "rev-parse --verify --quiet " ++ sha_t ++ "^{tree}", tree_t ++ "\n");
+    try g.put(ar, "rev-parse --verify --quiet " ++ sha_b ++ "^{tree}", tree_b ++ "\n");
+    try g.put(ar, "merge-base " ++ sha_u ++ " main", sha_n);
+    try g.put(ar, "merge-base --is-ancestor main " ++ sha_u, "");
+    try g.put(ar, "merge-base --is-ancestor " ++ sha_b ++ " " ++ sha_u, "");
+    try g.put(ar, "diff --name-only --no-renames -z " ++ sha_n ++ " " ++ sha_u, train_paths);
+    try g.put(ar, "diff --name-only --no-renames -z " ++ sha_u ++ " " ++ sha_b, "src/css/c.zig\x00tests/css/c_test.zig\x00");
+    try g.put(ar, "show " ++ sha_u ++ ":tools/merge_gate_ab_dirs.txt", "");
+    try g.put(ar, "show " ++ sha_u ++ ":tests/wpt_0_1_worklist.txt", "");
+}
+
+test "mg745: a run at a commit whose git tree is exactly the train's stands as a run at the train; at any other tree it does not" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    // The first train, sha_u, stood for nobody (a member had to merge main
+    // first): its train.txt is in the evidence too, and its runs are too.
+    const files = try withFile(ar, try withOwnCost(ar, try trainShared(ar, "train-9797979797", sha_u, train2_tests, "train " ++ sha_u ++ "\nmember lane1 " ++ sha_a ++ "\nmember lane2 " ++ sha_c ++ "\n", abCompareAt(sha_n, sha_u), bug_text)), "train-3333333333/train.txt", train_text);
+    var g: FakeGit = .{};
+    try rebuiltTrainRepo(ar, &g, tree_t ++ "\n");
+    const r = try check(ar, g.git(), train_opts, try readEvidence(ar, files), held_text, train_policy);
+    if (r.problems != 0) {
+        reportPrint(&r);
+        return error.TestUnexpectedResult;
+    }
+    for ([_][]const u8{
+        "OK zig build test on macos: train-9797979797/gate-mac.log",
+        "OK zig build test on linux: train-9797979797/gate-linux.log",
+        "OK test-verify (-Dsanitize-thread) on linux: train-9797979797/gate-linux.log",
+        "OK release smoke on macos: train-9797979797/smoke.log",
+        "OK A/B: train-9797979797/ab/ab.log, tip the train 3333333333",
+    }) |line| if (!reportHas(&r, line, "the tree that merges; run at 9797979797, whose git tree is exactly the train's")) {
+        reportPrint(&r);
+        std.debug.print("no line {s}\n", .{line});
+        return error.TestUnexpectedResult;
+    };
+
+    // One byte differs: another git tree, and the runs are the first
+    // train's, which stands for nobody.
+    var g2: FakeGit = .{};
+    try rebuiltTrainRepo(ar, &g2, tree_b[0..39] ++ "1\n");
+    const r2 = try check(ar, g2.git(), train_opts, try readEvidence(ar, files), held_text, train_policy);
+    try testing.expect(reportHas(&r2, "MISSING zig build test on macos", "names aaaaaaaaaa for lane1, not the tip bbbbbbbbbb"));
+    try testing.expect(reportHas(&r2, "MISSING A/B", "names aaaaaaaaaa for lane1, not the tip bbbbbbbbbb"));
+
+    // A cost pair there is the train's too, and never stands.
+    const cost = try withFile(ar, files, "cost/WINDOW", "tip=/w/tip " ++ sha_u[0..10] ++ "\nbase=/w/base 1111111111\nonly=\n");
+    const r3 = try check(ar, g.git(), train_opts, try readEvidence(ar, cost), held_text, train_policy);
+    if (!reportHas(&r3, "MISSING cost pair", "a cost pair never stands from a train")) {
+        reportPrint(&r3);
+        return error.TestUnexpectedResult;
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Lane gate3: the release smoke from the console store (main's rulings
 // macwork1-3, gate3-1 and gate3-2; tmp/remote/console-store.sh `smoke`).
 
