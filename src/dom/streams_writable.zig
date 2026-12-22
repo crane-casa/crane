@@ -191,7 +191,7 @@ pub const Sink = struct {
     pub const VTable = struct {
         /// startAlgorithm. Its completion is returned as-is: a throw is the
         /// setup's abrupt completion. Both arms owned.
-        start: *const fn (ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance) js.Error!js.Completion,
+        start: *const fn (ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance) js.Error!js.Started,
         /// writeAlgorithm and closeAlgorithm: the promise each returns
         /// (`Realm.reactToPromised`).
         write: *const fn (ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance, chunk: Value) js.Error!js.Promised,
@@ -441,13 +441,13 @@ pub const UnderlyingSink = struct {
     }
 
     /// Runs before `attach`: the dictionary's own values, borrowed.
-    fn startErased(ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance) js.Error!js.Completion {
+    fn startErased(ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance) js.Error!js.Started {
         const self: *UnderlyingSink = @ptrCast(@alignCast(ctx.?));
         // Step 2: an algorithm that returns undefined.
         const start_fn = self.start orelse return .{ .normal = try realm.undefinedValue() };
         // Step 6: invoke start with « controller », exception behavior
         // "rethrow", callback this value underlyingSink.
-        return realm.invokeAny(callbacks.call.UnderlyingSinkStartCallback, start_fn, self.this, .{ .controller = controller });
+        return .of(try realm.invokeAny(callbacks.call.UnderlyingSinkStartCallback, start_fn, self.this, .{ .controller = controller }));
     }
 
     fn writeErased(ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance, chunk: Value) js.Error!js.Promised {
@@ -1261,6 +1261,11 @@ pub fn setUpController(realm: Realm, stream_instance: *runtime.Instance, control
             defer js.dispose(e);
             return realm.throwValue(e);
         },
+        // A transform stream's startPromise: steps 16-18 as below.
+        .internal => |promise| {
+            if (controller.sink) |s| if (s.vtable.attach) |attach| try attach(s.ctx, controller_instance);
+            return realm.reactToInternalResult(promise, controller_instance, onStartFulfilled, onStartRejected);
+        },
     };
     defer js.dispose(start_value);
     // The controller takes the other algorithms over once start has run
@@ -1610,7 +1615,7 @@ pub const noop_sink = Sink{ .ctx = null, .vtable = &noop_vtable };
 
 const noop_vtable = Sink.VTable{
     .start = struct {
-        fn f(_: ?*anyopaque, realm: Realm, _: *runtime.Instance) js.Error!js.Completion {
+        fn f(_: ?*anyopaque, realm: Realm, _: *runtime.Instance) js.Error!js.Started {
             return .{ .normal = try realm.undefinedValue() };
         }
     }.f,

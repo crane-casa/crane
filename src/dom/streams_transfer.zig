@@ -425,7 +425,7 @@ fn algorithmsDeinit(ctx: ?*anyopaque, _: Allocator) void {
 }
 
 /// startAlgorithm (both sides): returns undefined.
-fn startAlgorithm(_: ?*anyopaque, realm: Realm, _: *runtime.Instance) js.Error!js.Completion {
+fn startAlgorithm(_: ?*anyopaque, realm: Realm, _: *runtime.Instance) js.Error!js.Started {
     return .{ .normal = try realm.undefinedValue() };
 }
 

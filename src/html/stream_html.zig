@@ -714,7 +714,7 @@ const Converted = struct {
 
 const sink_vtable = sw.Sink.VTable{
     .start = struct {
-        fn f(_: ?*anyopaque, realm: js.Realm, _: *runtime.Instance) js.Error!js.Completion {
+        fn f(_: ?*anyopaque, realm: js.Realm, _: *runtime.Instance) js.Error!js.Started {
             return .{ .normal = try realm.undefinedValue() };
         }
     }.f,

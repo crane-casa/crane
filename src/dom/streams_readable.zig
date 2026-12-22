@@ -182,7 +182,7 @@ pub const Source = struct {
 
     pub const VTable = struct {
         /// startAlgorithm; a throw is the setup's abrupt completion. Both arms owned.
-        start: *const fn (ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance) js.Error!js.Completion,
+        start: *const fn (ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance) js.Error!js.Started,
         /// pullAlgorithm: the promise it returns (`Realm.reactToPromised`).
         pull: *const fn (ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance) js.Error!js.Promised,
         /// cancelAlgorithm: an owned promise.
@@ -603,7 +603,7 @@ pub const UnderlyingSource = struct {
     }
 
     /// Runs before `attach`: the dictionary's own values, borrowed.
-    fn startErased(ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance) js.Error!js.Completion {
+    fn startErased(ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance) js.Error!js.Started {
         const self: *UnderlyingSource = @ptrCast(@alignCast(ctx.?));
         // An algorithm that returns undefined, unless start exists: invoke it
         // with « controller » and callback this value underlyingSource.
@@ -612,7 +612,7 @@ pub const UnderlyingSource = struct {
             .{ .readable_byte_stream_controller = controller }
         else
             .{ .readable_stream_default_controller = controller };
-        return realm.invokeAny(callbacks.call.UnderlyingSourceStartCallback, start_fn, self.this, .{ .controller = controller_arg });
+        return .of(try realm.invokeAny(callbacks.call.UnderlyingSourceStartCallback, start_fn, self.this, .{ .controller = controller_arg }));
     }
 
     fn pullErased(ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance) js.Error!js.Promised {
@@ -1498,6 +1498,11 @@ pub fn setUpDefaultController(realm: Realm, stream_instance: *runtime.Instance, 
             defer js.dispose(e);
             return realm.throwValue(e);
         },
+        // A transform stream's startPromise: steps 10-12 as below.
+        .internal => |promise| {
+            try takeAlgorithms(c.source, controller_instance);
+            return realm.reactToInternalResult(promise, controller_instance, onDefaultStartFulfilled, onDefaultStartRejected);
+        },
     };
     defer js.dispose(start_value);
     // The controller takes the other algorithms over once start has run
@@ -1615,6 +1620,11 @@ pub fn setUpByteController(realm: Realm, stream_instance: *runtime.Instance, con
         .thrown => |e| {
             defer js.dispose(e);
             return realm.throwValue(e);
+        },
+        // A transform stream's startPromise: steps 15-17 as below.
+        .internal => |promise| {
+            try takeAlgorithms(c.source, controller_instance);
+            return realm.reactToInternalResult(promise, controller_instance, onByteStartFulfilled, onByteStartRejected);
         },
     };
     defer js.dispose(start_value);
@@ -3093,7 +3103,7 @@ const TeeBranch = struct {
     second: bool,
     byte: bool,
 
-    fn start(_: ?*anyopaque, realm: Realm, _: *runtime.Instance) js.Error!js.Completion {
+    fn start(_: ?*anyopaque, realm: Realm, _: *runtime.Instance) js.Error!js.Started {
         return .{ .normal = try realm.undefinedValue() };
     }
 
@@ -4020,7 +4030,7 @@ pub const noop_source = Source{ .ctx = null, .vtable = &noop_source_vtable };
 
 const noop_source_vtable = Source.VTable{
     .start = struct {
-        fn f(_: ?*anyopaque, realm: Realm, _: *runtime.Instance) js.Error!js.Completion {
+        fn f(_: ?*anyopaque, realm: Realm, _: *runtime.Instance) js.Error!js.Started {
             return .{ .normal = try realm.undefinedValue() };
         }
     }.f,

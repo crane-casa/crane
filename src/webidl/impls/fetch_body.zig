@@ -341,7 +341,7 @@ pub fn textStream(o: Owner) !*runtime.Instance {
         // Streams §9.1 "set up": absent algorithms return undefined from
         // start, resolved promises from pull/cancel, and a size of one.
         const Empty = struct {
-            fn start(_: ?*anyopaque, realm: js.Realm, _: *runtime.Instance) js.Error!js.Completion {
+            fn start(_: ?*anyopaque, realm: js.Realm, _: *runtime.Instance) js.Error!js.Started {
                 return .{ .normal = try realm.undefinedValue() };
             }
             fn pull(_: ?*anyopaque, _: js.Realm, _: *runtime.Instance) js.Error!js.Promised {
@@ -1150,7 +1150,7 @@ const LazyStream = struct {
         }
     }
 
-    fn start(ctx: ?*anyopaque, realm: js.Realm, controller: *runtime.Instance) js.Error!js.Completion {
+    fn start(ctx: ?*anyopaque, realm: js.Realm, controller: *runtime.Instance) js.Error!js.Started {
         const self: *LazyStream = @ptrCast(@alignCast(ctx.?));
         self.controller = controller;
         return .{ .normal = try realm.undefinedValue() };
@@ -1446,7 +1446,7 @@ const PipeStream = struct {
         }
     }
 
-    fn start(ctx: ?*anyopaque, realm: js.Realm, controller: *runtime.Instance) js.Error!js.Completion {
+    fn start(ctx: ?*anyopaque, realm: js.Realm, controller: *runtime.Instance) js.Error!js.Started {
         const self: *PipeStream = @ptrCast(@alignCast(ctx.?));
         self.controller = controller;
         self.syncHold();

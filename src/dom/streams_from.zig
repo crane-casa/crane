@@ -94,7 +94,7 @@ const FromSource = struct {
     }
 
     /// Step 3: startAlgorithm, an algorithm that returns undefined.
-    fn start(_: ?*anyopaque, realm: Realm, _: *runtime.Instance) js.Error!js.Completion {
+    fn start(_: ?*anyopaque, realm: Realm, _: *runtime.Instance) js.Error!js.Started {
         return .{ .normal = try realm.undefinedValue() };
     }
 

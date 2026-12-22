@@ -772,7 +772,7 @@ const BlobStream = struct {
         }
     }
 
-    fn start(_: ?*anyopaque, realm: js.Realm, _: *runtime.Instance) js.Error!js.Completion {
+    fn start(_: ?*anyopaque, realm: js.Realm, _: *runtime.Instance) js.Error!js.Started {
         return .{ .normal = try realm.undefinedValue() };
     }
 

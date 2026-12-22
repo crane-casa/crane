@@ -346,6 +346,26 @@ pub const Realm = struct {
         return self.reactToPromised(promised, object, keeper, on_fulfilled, on_rejected);
     }
 
+    /// `reactToResult` when start()'s result is `promise`, one of the
+    /// specification's own (a TransformStream's startPromise): the new promise
+    /// adopts it in the turns the engine's would take, and is only ever these
+    /// steps' memory.
+    pub fn reactToInternalResult(
+        self: Realm,
+        promise: *runtime.InternalPromise,
+        object: *runtime.Instance,
+        comptime on_fulfilled: fn (*runtime.Instance, Value) void,
+        comptime on_rejected: fn (*runtime.Instance, Value) void,
+    ) Error!void {
+        const Waiting = WaitingSteps(on_fulfilled, on_rejected);
+        const waiting = try Waiting.make(self, object);
+        waiting.reaction.steps = &Waiting.adopting;
+        promise.reactInJob(&waiting.reaction) catch |err| {
+            Waiting.dropped(&waiting.reaction);
+            return fromEngineError(err);
+        };
+    }
+
     /// "Upon fulfillment of", "upon rejection of" the promise an algorithm
     /// returned (BORROWED): `reactHolding`'s steps on `object`, one turn after
     /// it settles.
@@ -359,7 +379,9 @@ pub const Realm = struct {
     ///
     /// `object` is held until the microtask has run, as a reaction holds it:
     /// a stream script dropped at once must still get its pull(), whenever the
-    /// collector runs. `keeper` gives the hold back early.
+    /// collector runs. `keeper` gives the hold back early. While steps wait on
+    /// an internal promise nothing holds it (runtime.InternalPromise): there is
+    /// no hold to give back.
     pub fn reactToPromised(
         self: Realm,
         promised: Promised,
@@ -370,6 +392,7 @@ pub const Realm = struct {
     ) Error!void {
         switch (promised) {
             .promise => |promise| return self.reactHolding(promise, object, keeper, on_fulfilled, on_rejected),
+            .internal => |promise| return promise.react(&(try WaitingSteps(on_fulfilled, on_rejected).make(self, object)).reaction),
             .resolved => {},
         }
         const Steps = struct {
@@ -407,14 +430,78 @@ pub const Promised = union(enum) {
     /// A promise of the engine's: script's own, or one that settles later.
     /// OWNED.
     promise: Value,
+    /// A promise script can never reach (BORROWED from the object whose slot
+    /// it is): reacted to before anything else runs.
+    internal: *runtime.InternalPromise,
 
     pub fn deinit(self: Promised) void {
         switch (self) {
-            .resolved => {},
+            .resolved, .internal => {},
             .promise => |promise| dispose(promise),
         }
     }
 };
+
+/// Steps on `object` waiting for an internal promise: memory of their own -
+/// the promise may outlive the object, and the object the promise - freed at
+/// their one end.
+fn WaitingSteps(comptime on_fulfilled: fn (*runtime.Instance, Value) void, comptime on_rejected: fn (*runtime.Instance, Value) void) type {
+    return struct {
+        const Self = @This();
+        const Reaction = runtime.InternalPromise.Reaction;
+
+        reaction: Reaction,
+        allocator: std.mem.Allocator,
+
+        const steps: Reaction.Steps = .{ .fulfilled = fulfilled, .rejected = rejected, .dropped = dropped };
+        /// The steps of a promise resolved with the internal one, run as it
+        /// takes that one's outcome.
+        const adopting: Reaction.Steps = .{ .fulfilled = adoptedFulfilled, .rejected = adoptedRejected, .dropped = dropped };
+
+        fn make(realm: Realm, object: *runtime.Instance) Error!*Self {
+            const self = try realm.ctx.allocator.create(Self);
+            self.* = .{ .reaction = .init(realm.ctx, object, &steps), .allocator = realm.ctx.allocator };
+            return self;
+        }
+
+        fn of(reaction: *Reaction) *Self {
+            return @fieldParentPtr("reaction", reaction);
+        }
+
+        fn fulfilled(reaction: *Reaction) void {
+            const object = reaction.object;
+            const realm = reaction.realm;
+            dropped(reaction);
+            on_fulfilled(object, .{ .value = .undefined, .realm = realm });
+        }
+
+        fn rejected(reaction: *Reaction, reason: runtime.JSValue) void {
+            const object = reaction.object;
+            const realm = reaction.realm;
+            dropped(reaction);
+            on_rejected(object, .{ .value = reason, .realm = realm });
+        }
+
+        fn dropped(reaction: *Reaction) void {
+            const self = of(reaction);
+            self.allocator.destroy(self);
+        }
+
+        fn adoptedFulfilled(reaction: *Reaction) void {
+            var promise: runtime.InternalPromise = .init(reaction.object);
+            reaction.steps = &steps;
+            promise.react(reaction);
+            promise.fulfill();
+        }
+
+        fn adoptedRejected(reaction: *Reaction, reason: runtime.JSValue) void {
+            var promise: runtime.InternalPromise = .init(reaction.object);
+            reaction.steps = &steps;
+            promise.react(reaction);
+            promise.reject(reason);
+        }
+    };
+}
 
 /// The data of steps queued on an object they hold (`Realm.reactHolding`,
 /// `Realm.reactToPromised`): freed by `finish`, at their one end.
@@ -921,6 +1008,22 @@ pub fn allocateBufferIn(realm: Realm, byte_length: usize) ?Value {
     const buffer = engine.allocateArrayBuffer(realm.ctx, byte_length) catch return null;
     return adopt(realm.ctx, buffer);
 }
+
+/// What a start algorithm returned: its completion, or - a TransformStream's,
+/// "an algorithm that returns startPromise" - a promise script never reaches,
+/// BORROWED from its stream.
+pub const Started = union(enum) {
+    normal: Value,
+    thrown: Value,
+    internal: *runtime.InternalPromise,
+
+    pub fn of(completion: Completion) Started {
+        return switch (completion) {
+            .normal => |value| .{ .normal = value },
+            .thrown => |value| .{ .thrown = value },
+        };
+    }
+};
 
 /// The completion of a call: a normal return value or a thrown value.
 pub const Completion = union(enum) {
