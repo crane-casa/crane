@@ -5560,6 +5560,10 @@ struct IsolateData {
     /// The objects made from either: the tests' engaged count
     /// (v8_Debug_DictionaryTemplateObjects). Isolate's thread only.
     uint64_t dictionary_template_objects = 0;
+    /// Where V8 counts this isolate's global handles (countHandlesApart):
+    /// V8 writes it, as an atomic, and only a test reads it. It outlives the
+    /// isolate's last handle: the record goes after Isolate::Dispose.
+    int global_handle_counter = 0;
 
     /// Take out the entry whose module is `module`, if any.
     SyntheticJsonExport* takeSyntheticExport(Local<Module> module) {
@@ -5588,6 +5592,32 @@ static void adoptCppHeap(IsolateData* record) {
 /// snapshot creator's).
 static IsolateData* isolateData(Isolate* isolate) {
     return isolate ? static_cast<IsolateData*>(isolate->GetData(kIsolateDataSlot)) : nullptr;
+}
+
+/// V8's CounterLookupCallback: where the current isolate counts its global
+/// handles; no place for any other counter, as without a callback.
+static int* handleCounterOf(const char* name) {
+    IsolateData* record = isolateData(Isolate::TryGetCurrent());
+    return record && std::strcmp(name, "c:V8.GlobalHandles") == 0 ? &record->global_handle_counter : nullptr;
+}
+
+/// Give `isolate` a place of its own to count its global handles in (GitHub
+/// #802). V8 adds one to a statistics counter for every global handle it makes
+/// and takes one away for every one it frees, each a locked instruction
+/// (src/handles/global-handles.cc NodeSpace::Acquire and Release). With no
+/// place given, the counters of every isolate of the process are one variable
+/// of V8's that nobody reads (src/logging/counters.cc unused_counter_dump), so
+/// browsers on threads of their own wait for each other at every handle: a
+/// handle made and freed took 12 ns on one thread, 160 on eight and 300 on
+/// sixteen (x86_64 Linux). The instructions themselves stay V8's.
+///
+/// V8 asks for a counter's place at its first use and keeps the answer: the
+/// handle made here is that use, with this isolate the current one.
+static void countHandlesApart(Isolate* isolate) {
+    Isolate::Scope entered(isolate);
+    HandleScope scope(isolate);
+    isolate->SetCounterFunction(handleCounterOf);
+    Global<Value> first(isolate, Undefined(isolate));
 }
 
 extern "C++" {
@@ -5943,6 +5973,13 @@ extern "C" uint64_t v8_Debug_ReactionPoolReleased(Isolate* isolate) {
 extern "C" uint64_t v8_Debug_ReactionPoolLive(Isolate* isolate) {
     IsolateData* record = isolateData(isolate);
     return record ? record->reaction_pool_live : 0;
+}
+
+/// The global handles V8 counts for `isolate` since it was made
+/// (IsolateData::global_handle_counter). For tests; any thread.
+extern "C" int v8_Debug_GlobalHandleCounter(Isolate* isolate) {
+    IsolateData* record = isolateData(isolate);
+    return record ? reinterpret_cast<std::atomic<int>*>(&record->global_handle_counter)->load(std::memory_order_relaxed) : 0;
 }
 
 /// The dictionaries `isolate` made from a cached template
@@ -9673,6 +9710,7 @@ Isolate* v8_Isolate_NewWithOptions(const CraneIsolateOptions* options) {
     isolate->SetData(kIsolateDataSlot, data);
     Isolate::Initialize(isolate, create_params);
     adoptCppHeap(data);
+    countHandlesApart(isolate);
     installGCPauseRecorder(isolate);
     installNodeWrapperRootsHandler(isolate);
     installUseCounter(isolate);
@@ -18962,6 +19000,7 @@ Isolate* v8_Isolate_NewFromSnapshotWithOptions(
     isolate->SetData(kIsolateDataSlot, isolate_data);
     Isolate::Initialize(isolate, create_params);
     adoptCppHeap(isolate_data);
+    countHandlesApart(isolate);
     installGCPauseRecorder(isolate);
     installNodeWrapperRootsHandler(isolate);
     installUseCounter(isolate);

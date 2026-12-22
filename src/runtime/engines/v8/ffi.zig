@@ -1154,6 +1154,9 @@ pub extern fn v8_Debug_ReactionCallables(isolate: ?*Isolate) u64;
 /// (v8_Object_NewDictionary, lane str652): the tests' engaged count. 0 for a
 /// null isolate or one the adapter did not make.
 pub extern fn v8_Debug_DictionaryTemplateObjects(isolate: ?*Isolate) u64;
+/// The global handles V8 counts for `isolate` in a place of its own (GitHub
+/// #802): v8_wrapper.cpp countHandlesApart. For tests.
+pub extern fn v8_Debug_GlobalHandleCounter(isolate: *Isolate) c_int;
 /// B1b's engaged counts (lane str652): the reaction functions `isolate` made,
 /// the reactions that re-armed a pooled one, the pooled holders let go.
 pub extern fn v8_Debug_ReactionFunctionsMade(isolate: ?*Isolate) u64;
