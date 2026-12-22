@@ -125,9 +125,8 @@ const Page = struct {
     /// counters).
     fn fullCollections(self: Page) !i64 {
         _ = self;
-        var bytes: [64 * @sizeOf(protocol.Counter)]u8 align(@alignOf(protocol.Counter)) = undefined;
-        var fixed = std.heap.FixedBufferAllocator.init(&bytes);
-        const read = try protocol.diagnosticCounters(fixed.allocator());
+        const read = try protocol.diagnosticCounters(testing.allocator);
+        defer testing.allocator.free(read);
         for (read) |c| if (std.mem.eql(u8, c.name, "full_gc_count")) return c.value;
         return error.NoCounter;
     }
