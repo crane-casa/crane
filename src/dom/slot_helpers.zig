@@ -223,6 +223,9 @@ pub inline fn stateOf(node: *const NodeBase) ?*SlottableState {
     return node_rare_data.get(node.rare, .slottable);
 }
 
+/// The `slot` attribute, by its static name id.
+const slot_attribute: @import("attribute_names.zig").NameSet = .of(&.{"slot"});
+
 /// DOM 4.2.2.2, a slottable's name: an Element's is its `slot` attribute's
 /// value, "initially the empty string", and a Text node's always the empty
 /// string. Null when `node` is not a slottable. Borrowed: good until the
@@ -231,8 +234,8 @@ pub fn nameOf(node: *NodeBase) ?[]const u8 {
     switch (node.node_type) {
         ELEMENT_NODE => {
             const instance = instanceOf(node) orelse return null;
-            // Most have no attribute: the node alone says so (lane ins653 D21).
-            if (!element_data.mayHaveAttributes(node)) return "";
+            // Most have no `slot` attribute: the list's name ids say so (lane ins653 D21).
+            if (!element_data.mayHaveNamed(node, &slot_attribute)) return "";
             const view = element_data.of(instance) orelse return null;
             const index = view.indexOfLocal("slot") orelse return "";
             return view.valueAt(index) orelse "";
