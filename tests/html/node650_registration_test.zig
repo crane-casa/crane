@@ -14,7 +14,6 @@ const testing = std.testing;
 const runtime = @import("runtime");
 const engine = @import("engine");
 const interfaces = @import("interfaces");
-const dictionaries = @import("dictionaries");
 const dom = @import("dom");
 const bind621_page = @import("bind621_page.zig");
 const loop_settle = @import("loop_settle.zig");
@@ -36,7 +35,8 @@ fn listed(node: *runtime.Instance) usize {
     return count;
 }
 
-const attributes: dictionaries.MutationObserverInit = .{ .attributes = true };
+const Options = @typeInfo(@TypeOf(interfaces.MutationObserver.call_observe)).@"fn".param_types[2].?;
+const attributes: @FieldType(Options, "value") = .{ .attributes = true };
 
 test "an observer that ends while its nodes live takes its registrations out of their lists" {
     var fixture = try Fixture.start();

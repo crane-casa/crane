@@ -1192,7 +1192,7 @@ pub fn liveDeferredEdgeCount() usize {
 /// is the agent's record's). A cache still on it outlived its agent's
 /// realms; it is taken off, so that its own end touches no freed list.
 pub fn endAgent(isolate: *v8.Isolate, caches: *Caches, allocator: std.mem.Allocator) void {
-    _ = v8.v8_Isolate_SetPlatformWrapperHooks(isolate, null, &noWeakProcessing, &nothingDropped, &nothingChanged, &finalizeCollected, &endPlainRun, &drained);
+    _ = v8.v8_Isolate_SetPlatformWrapperHooks(isolate, null, &noWeakProcessing, &nothingDropped, &nothingChanged, &finalizeCollected, &endPlainRun, &drained, null);
     v8.v8_Isolate_SetUnwrappedTracedHook(isolate, null);
     if (caches.items.len != 0) log.err("{d} wrapper cache(s) outlived their agent's realms", .{caches.items.len});
     for (caches.items) |cache| {
@@ -1332,6 +1332,36 @@ fn dropped(data: ?*anyopaque, raw: *v8.WrapperCell) callconv(.c) usize {
     const share = takeShare(entry);
     cache.died(entry);
     return share | @intFromBool(cache.isolate != null);
+}
+
+/// `dropped` for the wrappers a young collection dropped, at its end
+/// (v8_wrapper.cpp droppedCellsDied): `words` are the records' addresses, on the
+/// agent's queue already, and among them weak arms', whose low bit is set. Answers
+/// the bytes of the records' shares.
+///
+/// A page drops such objects by the thousand, and each was last touched when it
+/// was made, tens of thousands of objects ago: its record, its slot and the word
+/// before its State are read ahead of its turn, each from the one before.
+fn diedTogether(_: ?*anyopaque, words: [*]const usize, n: usize) callconv(.c) usize {
+    var share: usize = 0;
+    for (words[0..n], 0..) |word, i| {
+        const left = n - i;
+        if (left > 24) @prefetch(@as(*const anyopaque, @ptrFromInt(words[i + 24])), .{ .rw = .write });
+        if (left > 16) if (recordAt(words[i + 16])) |ahead| @prefetch(ahead.instance, .{ .rw = .write });
+        // The slot of one whose storage went back says so: its State is not asked for (`diedNamed`).
+        if (left > 8) if (recordAt(words[i + 8])) |ahead| @prefetch(@as(*allowzero const u8, @ptrFromInt(@intFromPtr(ahead.instance.state) -% @sizeOf(usize))), .{ .rw = .write });
+        const entry = recordAt(word) orelse continue;
+        share += takeShare(entry);
+        const cache = entry.cache();
+        if (comptime builtin.mode == std.builtin.OptimizeMode.Debug) invariant.assert(cache.isolate != null, @src());
+        cache.died(entry);
+    }
+    return share;
+}
+
+/// The record a word of the queue is, or null for a weak arm's.
+inline fn recordAt(word: usize) ?*Cell {
+    return if (word & 1 != 0) null else @ptrFromInt(word);
 }
 
 /// The binding changed the wrapper `raw` holds by a traced reference
@@ -2499,10 +2529,6 @@ pub const WrapperCache = struct {
         word.* = null;
     }
 
-    /// `entry`, an anchored record a collection just took (`died`), joins
-    /// its agent's finalizer queue (a boxed record's handle queues its own).
-    /// With no queue - an isolate with no record - it waits for the cache's
-    /// end (`finalizePending`).
     /// `entry`'s instance lives on past its wrapper - its teardown waits for
     /// the finalizer - so mark it (instance_lifecycle.markWrapperCollected),
     /// in every build (lane nl687, GitHub #687): from here a weak holder that
@@ -2527,8 +2553,12 @@ pub const WrapperCache = struct {
         runtime.instance_lifecycle.markWrapperCollected(entry.instance);
     }
 
-    fn queueFinalizer(self: *Self, entry: *Cell) void {
-        v8.v8_Isolate_QueueDeadWrapper(self.isolate orelse return, entry.raw());
+    /// `entries`, anchored records a full collection just took (`died`), join
+    /// their agent's finalizer queue (a boxed record's handle queues its own).
+    /// With no queue - an isolate with no record - they wait for the cache's
+    /// end (`finalizePending`).
+    fn queueFinalizers(self: *Self, entries: []const *v8.WrapperCell) void {
+        if (entries.len != 0) v8.v8_Isolate_QueueDeadWrappers(self.isolate orelse return, entries.ptr, entries.len);
     }
 
     /// The weak processing of a full collection's atomic pause (`processWeak`)
@@ -2548,6 +2578,10 @@ pub const WrapperCache = struct {
         // What the dead held, which leaves the figure once for all of them.
         var share: usize = 0;
         defer if (share != 0) if (self.isolate) |isolate| v8.v8_Isolate_NoteWrapperDead(isolate, share);
+        // Their records, which join the agent's queue some at a time.
+        var dead: [64]*v8.WrapperCell = undefined;
+        var count: usize = 0;
+        defer self.queueFinalizers(dead[0..count]);
         var at = self.chunks;
         while (at) |chunk| : (at = chunk.next) {
             for (&chunk.cells) |*entry| {
@@ -2576,7 +2610,12 @@ pub const WrapperCache = struct {
                 entry.wrapper = null;
                 share += takeShare(entry);
                 self.died(entry);
-                self.queueFinalizer(entry);
+                dead[count] = entry.raw();
+                count += 1;
+                if (count == dead.len) {
+                    self.queueFinalizers(&dead);
+                    count = 0;
+                }
             }
         }
     }
@@ -3276,7 +3315,7 @@ pub const WrapperCache = struct {
         // The anchors' registry, whose weak processing calls the caches',
         // is made with the agent's node wrapper registry.
         node_wrappers.prepareHolderTracing(isolate);
-        self.anchors = v8.v8_Isolate_SetPlatformWrapperHooks(isolate, caches, &processWeak, &dropped, &changed, &finalizeCollected, &endPlainRun, &drained);
+        self.anchors = v8.v8_Isolate_SetPlatformWrapperHooks(isolate, caches, &processWeak, &dropped, &changed, &finalizeCollected, &endPlainRun, &drained, &diedTogether);
         if (self.anchors) v8.v8_Isolate_SetUnwrappedTracedHook(isolate, &traceUnwrapped);
     }
 

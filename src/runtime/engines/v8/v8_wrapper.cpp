@@ -705,9 +705,12 @@ class Ring {
         if (size_ == 0 && room() * sizeof(T) > 4096) clear();
     }
     /// The values from the front on that lie one after another in the block, at most `most` of them.
-    const T* front_run(size_t most, size_t* n) const {
-        *n = std::min(most, std::min(size_, room() - head_));
-        return items_.data() + head_;
+    const T* front_run(size_t most, size_t* n) const { return run_from(0, most, n); }
+    /// The same from the `at`th on, of which there is one.
+    const T* run_from(size_t at, size_t most, size_t* n) const {
+        const size_t first = (head_ + at) & mask_;
+        *n = std::min(most, std::min(size_ - at, room() - first));
+        return items_.data() + first;
     }
     void clear() {
         std::vector<T>().swap(items_);
@@ -804,6 +807,8 @@ class FinalizerList {
     /// The words of the oldest, as many of at most `most` as lie one after
     /// another; and those `n` go.
     const uintptr_t* front_run(size_t most, size_t* n) const { return items_.front_run(most, n); }
+    /// The words from the `at`th on, as many of at most `most` as lie one after another.
+    const uintptr_t* run_from(size_t at, size_t most, size_t* n) const { return items_.run_from(at, most, n); }
     void drop_front(size_t n) {
         items_.drop_front(n);
         while (n != 0) {
@@ -5723,6 +5728,15 @@ struct IsolateData {
     /// is to be queued (kQueueIt).
     size_t (*platform_wrapper_dropped)(void* data, CraneWrapperCell* cell) = nullptr;
     static constexpr size_t kQueueIt = 1;
+    /// The same for all the records of the wrappers a young collection
+    /// dropped, at its end (gcMinorEpilogue): `words` are `n` of them, on the
+    /// agent's queue already, and the answer is their bytes. Null when the
+    /// caches are gone.
+    size_t (*platform_wrappers_died)(void* data, const uintptr_t* words, size_t n) = nullptr;
+    /// Those of the young collection under way: how many, and where they
+    /// begin on `unjudged_finalizers` (waitsForTheOthers).
+    size_t dropped_cells = 0;
+    size_t dropped_cells_from = 0;
     /// The finalizer of a record whose wrapper died (wrapper_cache.zig
     /// `finalizeCollected`).
     ZigWeakCallbackFn platform_finalize = nullptr;
@@ -6227,17 +6241,22 @@ static void gcMinorPrologue(Isolate* isolate, GCType, GCCallbackFlags, void* dat
     if (IsolateData* record = isolateData(isolate)) record->open_slots = record->dropped_slots;
 }
 
+static void droppedCellsDied(IsolateData* record);
+
 /// The young-generation collection is over, and no script has run since its
 /// prologue: the nodes whose wrappers it dropped are asked together
-/// (node_wrappers.zig `judgeDropped`). Zig bookkeeping only: no V8 call.
+/// (node_wrappers.zig `judgeDropped`), and so are its other objects
+/// (`droppedCellsDied`). Zig bookkeeping only: no V8 call.
 static void gcMinorEpilogue(Isolate* isolate, GCType, GCCallbackFlags, void*) {
     IsolateData* record = isolateData(isolate);
     if (!record || !record->open_slots) return;
     const CraneDroppedSlots* open = record->open_slots;
     record->open_slots = nullptr;
-    if (open->len == 0) return;
-    record->node_wrappers_dropped += open->len;
-    record->dropped_slots_judge(record->node_wrappers);
+    if (open->len != 0) {
+        record->node_wrappers_dropped += open->len;
+        record->dropped_slots_judge(record->node_wrappers);
+    }
+    if (record->dropped_cells != 0) droppedCellsDied(record);
 }
 
 static void gcPauseEpilogue(Isolate*, GCType, GCCallbackFlags, void* data) {
@@ -6568,15 +6587,21 @@ static inline void noteNewBatch(IsolateData* record) {
     record->batch_since_slice = true;
 }
 
+static inline void noteQueued(IsolateData* record);
+
 /// `entry` waits on `record`'s agent's queue from here, stamped with the
 /// collection that queued it.
 static inline void queueEntry(IsolateData* record, FinalizerList::Entry entry) {
     entry.epoch = record->collection_serial;
     record->unjudged_finalizers.push_back(entry);
-    // Owed once a collection, by the first it queues.
-    if (record->queue_noted && record->latest_queue_epoch == entry.epoch) return;
+    noteQueued(record);
+}
+
+/// What is queued is owed once a collection, by the first it queues.
+static inline void noteQueued(IsolateData* record) {
+    if (record->queue_noted && record->latest_queue_epoch == record->collection_serial) return;
     record->queue_noted = true;
-    record->latest_queue_epoch = entry.epoch;
+    record->latest_queue_epoch = record->collection_serial;
     noteNewBatch(record);
     oweFinalizers(record, record->finalizers_owed_mask | record->fresh_owed_mask | record->batch_owed_mask);
 }
@@ -7747,6 +7772,20 @@ V8_INLINE static ThreadName runningThread() {
 }
 #endif
 
+/// `cell`, whose wrapper the young collection under way dropped, waits on the
+/// agent's queue from here, and the caches are told of all of them at the
+/// collection's end (droppedCellsDied): each was a call through a pointer, and
+/// its lines came from memory while V8 waited. False when nobody hears that
+/// end: the caller tells its cache of this one alone.
+V8_INLINE static bool waitsForTheOthers(IsolateData* record, CraneWrapperCell* cell) {
+    if (!record->open_slots || !record->platform_wrappers_died) [[unlikely]] return false;
+    FinalizerList& list = record->unjudged_finalizers;
+    if (record->dropped_cells == 0) record->dropped_cells_from = list.size();
+    record->dropped_cells += 1;
+    list.push_back({nullptr, cell, record->collection_serial});
+    return true;
+}
+
 class NodeWrapperRootsHandler final : public EmbedderRootsHandler {
  public:
     /// Made on the isolate's own thread, right after Isolate::Initialize
@@ -7855,9 +7894,9 @@ class NodeWrapperRootsHandler final : public EmbedderRootsHandler {
     /// young-generation collection. Its cache's record holds the reference V8
     /// found (CHECKed, as for a node's slot): the reference is Reset - which
     /// V8 requires, it frees the TracedNode - the anchor severed, and the
-    /// record handed to its cache (wrapper_cache.zig `dropped`: out of the
-    /// cache's map, its finalizer onto the agent's queue - bookkeeping, no
-    /// V8 call but the queue push, no C++-heap allocation). The anchor is the
+    /// record put on the agent's queue and handed to its cache
+    /// (wrapper_cache.zig `diedTogether`: out of the cache's map -
+    /// bookkeeping, no V8 call, no C++-heap allocation). The anchor is the
     /// next such wrap's from here (SpareAnchors); its pointer-table entry is
     /// counted with the node wrappers' (reportDroppedTableEntries). A wrapper
     /// the cache
@@ -7869,12 +7908,13 @@ class NodeWrapperRootsHandler final : public EmbedderRootsHandler {
             fprintf(stderr, "v8_wrapper: ResetRoot for a platform object's wrapper whose cache record does not hold it\n");
             abort();
         }
-        anchor->sever();
         cell->wrapper.Reset();
         IsolateData* record = isolateData(isolate_);
-        if (!record) return;
-        record->node_wrappers_dropped += 1;
+        if (!record) return anchor->sever();
+        // Which severs it.
         record->spare_anchors.add(anchor);
+        if (waitsForTheOthers(record, cell)) [[likely]] return;
+        record->node_wrappers_dropped += 1;
         platformWrapperDied(record, cell);
         oweDrain(record);
     }
@@ -8206,6 +8246,28 @@ static inline void platformWrapperDied(IsolateData* record, CraneWrapperCell* ce
     const size_t answer = record->platform_wrapper_dropped(record->platform_wrappers, cell);
     if (const size_t held = answer & ~IsolateData::kQueueIt) noteWrapperDead(record, held);
     if (answer & IsolateData::kQueueIt) queueEntry(record, {nullptr, cell});
+}
+
+/// The caches are told of the wrappers a young collection dropped, whose
+/// records are on the queue (waitsForTheOthers): each leaves its object, and
+/// what the objects held the figure, once for all of them. Between them stand
+/// the weak arms whose first passes ran among theirs, which the caches pass by.
+/// In the collection's epilogue callback, as `platformWrapperDied`.
+static void droppedCellsDied(IsolateData* record) {
+    size_t at = record->dropped_cells_from;
+    size_t left = record->unjudged_finalizers.size() - at;
+    record->node_wrappers_dropped += record->dropped_cells;
+    record->dropped_cells = 0;
+    size_t held = 0;
+    while (left != 0) {
+        size_t here = 0;
+        const uintptr_t* words = record->unjudged_finalizers.run_from(at, left, &here);
+        held += record->platform_wrappers_died(record->platform_wrappers, words, here);
+        at += here;
+        left -= here;
+    }
+    if (held != 0) noteWrapperDead(record, held);
+    noteQueued(record);
 }
 
 /// A record that put `bytes` into the figure is freed with its wrapper not
@@ -8688,8 +8750,9 @@ static_assert(V8_MAJOR_VERSION == 15 && V8_MINOR_VERSION == 7,
 ///    those callbacks reads as full and leaves its anchor to the next full
 ///    collection.)
 /// 4. the record is handed to its cache (wrapper_cache.zig `dropped`: out of
-///    the map, its finalizer onto the agent's queue), as a traced record a
-///    young collection dropped is.
+///    the map, its finalizer onto the agent's queue), a young collection's
+///    with the others it dropped, at its end, as a traced record is
+///    (waitsForTheOthers).
 static void platformAnchorFirstPass(const WeakCallbackInfo<PlatformAnchor>& info) {
     PlatformAnchor* anchor = info.GetParameter();
     if (!anchor) return;
@@ -8710,20 +8773,24 @@ static void platformAnchorFirstPass(const WeakCallbackInfo<PlatformAnchor>& info
         }
     }
     weakHandleOf(cell)->Reset();
-    anchor->sever();
     // An isolate whose disposal has begun has no record and no cache left to
     // tell: the record's cache frees it at its own end.
-    if (!record) return;
-    if (record->gc_pauses.depth == 0) {
-        record->node_wrappers_dropped += 1;
-        record->spare_anchors.add(anchor);
-        oweDrain(record);
-    }
+    if (!record) return anchor->sever();
     // Made strong since V8 queued this pass (v8_WrapperCell_Disarm found the
     // handle dead already): the cache was told its wrapper is held, and its
     // owner ends that hold itself. The record stays the cache's, its handle
     // empty - what a v8_Global_ClearWeak in that window has always left.
-    if (cell->bits & kWrapperCellStrong) return;
+    const bool strong = cell->bits & kWrapperCellStrong;
+    if (record->gc_pauses.depth == 0) {
+        // Which severs it.
+        record->spare_anchors.add(anchor);
+        if (!strong && waitsForTheOthers(record, cell)) [[likely]] return;
+        record->node_wrappers_dropped += 1;
+        oweDrain(record);
+    } else {
+        anchor->sever();
+    }
+    if (strong) return;
     ++g_first_pass_depth;
     platformWrapperDied(record, cell);
     --g_first_pass_depth;
@@ -8929,7 +8996,8 @@ extern "C" bool v8_Isolate_SetPlatformWrapperHooks(Isolate* isolate, void* data,
                                                    ZigWeakCallbackFn finalize,
                                                    size_t (*end_plainly)(void*, const uintptr_t*, size_t, uint32_t,
                                                                          size_t),
-                                                   uint64_t (*drained)(void*)) {
+                                                   uint64_t (*drained)(void*),
+                                                   size_t (*died)(void*, const uintptr_t*, size_t)) {
     IsolateData* record = isolateData(isolate);
     if (!record || !record->node_anchors.Get()) return false;
     record->platform_wrappers = data;
@@ -8939,6 +9007,7 @@ extern "C" bool v8_Isolate_SetPlatformWrapperHooks(Isolate* isolate, void* data,
     record->platform_finalize = finalize;
     record->platform_wrappers_end = end_plainly;
     record->platform_wrappers_drained = drained;
+    record->platform_wrappers_died = died;
     return true;
 }
 
@@ -8952,18 +9021,20 @@ extern "C" void v8_Isolate_SetUnwrappedTracedHook(Isolate* isolate,
     record->platform_wrappers_trace_unwrapped = trace_unwrapped;
 }
 
-/// `cell`, a cache's record whose wrapper a collection took, joins `isolate`'s
-/// queue (IsolateData::unjudged_finalizers) with no weak Global behind it: the
-/// caches' finalizer runs for it at the agent's next safe point, with every
+/// `cells`, `n` records of caches whose wrappers a collection took, join
+/// `isolate`'s queue (IsolateData::unjudged_finalizers) with no weak Global
+/// behind them: the caches' finalizer runs for each at the agent's next safe point, with every
 /// other queued one and under the same rules (`runQueuedFinalizers`,
 /// `v8_Isolate_RunFreshFinalizers` - `stamp_of` is asked about it as about any
 /// record). Called from inside a full collection's weak processing: a place in
 /// the list and the agent's owed byte, nothing of V8's API and no memory of its
 /// own (GitHub #650). Nothing cancels it but v8_Isolate_TakeQueuedFinalizers.
 /// Nothing for an isolate with no record: its owner finalizes at its own end.
-extern "C" void v8_Isolate_QueueDeadWrapper(Isolate* isolate, CraneWrapperCell* cell) {
+extern "C" void v8_Isolate_QueueDeadWrappers(Isolate* isolate, CraneWrapperCell* const* cells, size_t n) {
     IsolateData* record = isolateData(isolate);
-    if (record && record->platform_finalize) queueEntry(record, {nullptr, cell});
+    if (!record || !record->platform_finalize || n == 0) return;
+    for (size_t i = 0; i < n; i++) record->unjudged_finalizers.push_back({nullptr, cells[i], record->collection_serial});
+    noteQueued(record);
 }
 
 /// Every finalizer on `isolate`'s queue that is `finalize` and that `belongs`
