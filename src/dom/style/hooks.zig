@@ -26,7 +26,7 @@ pub const Hooks = struct {
     media_values: ?*const fn (document: *runtime.Instance) css.media_queries.MediaValues = null,
     /// Document: where a style read finds what it reads outside its engine
     /// and its document, and those values now - for the active document of
-    /// a top-level traversable; null for every other.
+    /// a navigable; null for every other.
     read_environment: ?*const fn (document: *runtime.Instance) ?@import("read_environment.zig").ReadEnvironment = null,
     /// CSS Environment Variables 1: the revision of the document's
     /// environment variables, which moves whenever one changes (Codex row

@@ -2419,7 +2419,7 @@ pub fn scriptStyle(element: *runtime.Instance, pseudo: ?[]const u8) Error!?HeldS
 
 /// `provenRead`, checked in Debug builds.
 fn provenStyle(element: *runtime.Instance) Error!?*const ComputedStyle {
-    const style = provenRead(element) orelse return null;
+    const style = (try provenRead(element)) orelse return null;
     if (builtin.mode == .debug) try checkProvenRead(element, style);
     return style;
 }
@@ -2632,7 +2632,7 @@ pub const ReadProof = struct {
     /// The elements proven, and the epoch each was at.
     nodes: [slots]?*NodeBase = @splat(null),
     epochs: [slots]u32 = @splat(0),
-    /// GitHub #598: what the last lone read of a top-level document read
+    /// GitHub #598: what the last lone read of a navigable's document read
     /// outside its engine and its document, taken before it prepared; null
     /// before one, and for any other document. `provenRead` compares it.
     environment: ?read_environment.ReadEnvironment = null,
@@ -2737,8 +2737,10 @@ test "a read proof holds an element at its epoch alone, and forgets one of a ful
 /// `prepare` would move nothing and the lone read's stamp (`readStampOf`)
 /// would equal the kept one, but for the realm's style serial: another
 /// document's styles move it, and no style of this lineage can resolve again
-/// while no input moves. A document in a frame, a read inside a tree walk's
-/// scope and sheets that do not report their changes read in full.
+/// while no input moves. A read inside a tree walk's scope and sheets that do
+/// not report their changes read in full. A frame's document also asks its
+/// container (`frameHolds`), before the comparison: laying the parent out can
+/// tell the frame's document its size.
 ///
 /// How the browsers ask: each reads flags its writers push. Blink's
 /// CSSComputedStyleDeclaration::UpdateStyleAndLayoutTreeIfNeeded calls
@@ -2751,7 +2753,7 @@ test "a read proof holds an element at its epoch alone, and forgets one of a ful
 /// preferences, the host's overrides, the scripting flag, the quirks mode),
 /// a push from each would be one more thing to forget, and reading them all
 /// costs little more than reading a flag.
-fn provenRead(element: *runtime.Instance) ?*const ComputedStyle {
+fn provenRead(element: *runtime.Instance) Error!?*const ComputedStyle {
     const node = instance_bridge.getNodeBase(element) orelse return null;
     if (node.node_type != NodeBase.ELEMENT_NODE or !node.is_connected) return null;
     const document = (if (node.documentIsLive()) node.documentInstance() else null) orelse return null;
@@ -2762,10 +2764,25 @@ fn provenRead(element: *runtime.Instance) ?*const ComputedStyle {
     if (rare.tree_reader != null or !proof.has(node)) return null;
     const stamp = if (proof.stamp) |*s| s else return null;
     const environment = if (proof.environment) |*e| e else return null;
-    if (!environment.holds(state, document.ctx) or !engine.unmoved(rare, state, document, stamp, environment)) return null;
+    if (!environment.holds(state, document.ctx)) return null;
+    if (environment.framed and !try frameHolds(environment.window, element, if (engine.active) |*a| a else return null)) return null;
+    if (!engine.unmoved(rare, state, document, stamp, environment)) return null;
     const cached = if ((element_style.existingOf(element) orelse return null).cached) |*c| c else return null;
     if (cached.invalidated or cached.@"volatile") return null;
     return cached.style;
+}
+
+/// Whether the frame showing `window` still has a container that is being
+/// rendered (`hasComputedStyle`), and the viewport `active` - its document's
+/// active sheets - were chosen with: what a style read of its document reads
+/// of its parent. Both are asked, not kept; the container's own style read
+/// is usually proven in its turn.
+fn frameHolds(window: *runtime.Instance, element: *runtime.Instance, active: *const Active) Error!bool {
+    const container = navigable_container.of(window) orelse return false;
+    if (container == element or !try isBeingRendered(container)) return false;
+    const width: f64 = @floatFromInt(interfaces.Window.get_innerWidth(window) catch return false);
+    const height: f64 = @floatFromInt(interfaces.Window.get_innerHeight(window) catch return false);
+    return active.media.width == width and active.media.height == height;
 }
 
 /// Debug builds: `style`, `provenRead`'s answer for `element`, is what a

@@ -195,16 +195,19 @@ fn mediaValuesStamp(instance: *runtime.Instance, bc: *const @import("html").Brow
 }
 
 /// dom.style's `read_environment`: where a style read of this document
-/// finds what it reads outside it, for the active document of a top-level
-/// traversable (`keepsMediaValues`), which has no container to be rendered.
+/// finds what it reads outside it, for the active document of a navigable.
+/// A child navigable's container and viewport are its parent's to answer:
+/// the engine asks them at each read (`framed`).
 fn styleReadEnvironment(instance: *runtime.Instance) ?@import("dom").style.read_environment.ReadEnvironment {
     const window = (get_defaultView(instance) catch null) orelse return null;
-    const bc = keepsMediaValues(window) orelse return null;
+    const bc = @import("dom").browser_state.browsingContextOf(window) orelse return null;
+    const navigables = bc.navigables orelse return null;
     const platform_state = @import("html").platform_state;
     return .{
         .window = window,
-        .layout_inputs = &bc.navigables.?.layout_inputs,
-        .focus_visible_revision = &bc.focus_visible_revision,
+        .framed = bc.parent != null,
+        .layout_inputs = &navigables.layout_inputs,
+        .focus_visible_revision = &bc.getTop().focus_visible_revision,
         .tab = instance.ctx.tab_scope orelse return null,
         .registry = @import("dom").animations.registry.of(instance.ctx) orelse return null,
         .browser = platform_state.of(instance.ctx),

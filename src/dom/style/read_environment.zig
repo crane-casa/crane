@@ -1,4 +1,4 @@
-//! What a style read of a top-level document reads outside its style engine
+//! What a style read of a navigable's document reads outside its style engine
 //! and its document (GitHub #598): where each value lives, and what it was
 //! when the reads the engine's ReadProof holds were validated. A read
 //! answered before anything is prepared (engine.provenRead) reads the live
@@ -19,9 +19,10 @@
 //!   retains the scope and names it (ContextData.tab_scope, cleared at the
 //!   Window's end), so the scope is read through the realm, and the slot
 //!   lives while it is not closed.
-//! - `focus_visible_revision` is in the browsing context, which the Window
-//!   holds until its end (BrowsingContext.holdForWindow); that end clears the
-//!   view of its document, and the tab's end destroys it.
+//! - `focus_visible_revision` is in the tab's top-level browsing context,
+//!   which its Window holds until its end (BrowsingContext.holdForWindow).
+//!   Before that end the tab's end has destroyed its document and every
+//!   document framed in it, whatever holds them.
 //! - `layout_inputs` and `browser` are the Browser's, which every realm it
 //!   made ends before.
 //! Debug builds find each again and check.
@@ -38,6 +39,10 @@ const Registry = @import("../animations/registry.zig").Registry;
 pub const ReadEnvironment = struct {
     /// The document's default view.
     window: *runtime.Instance,
+    /// Whether the document is a child navigable's: its container and its
+    /// viewport are asked at each read (engine.frameHolds) - its viewport is
+    /// its container's box in its parent's layout, which no counter names.
+    framed: bool,
     /// Navigables.layout_inputs: the viewport, the host's overrides, the
     /// reported screen, which Window is active.
     layout_inputs: *const u64,
@@ -83,7 +88,7 @@ pub const ReadEnvironment = struct {
     pub fn check(self: *const ReadEnvironment, found: ?ReadEnvironment) void {
         if (builtin.mode != .debug) return;
         const now = found orelse invariant.fail(@src(), "a proven style read of a document no read can be proven for");
-        invariant.assert(self.window == now.window and self.layout_inputs == now.layout_inputs and self.focus_visible_revision == now.focus_visible_revision and
+        invariant.assert(self.window == now.window and self.framed == now.framed and self.layout_inputs == now.layout_inputs and self.focus_visible_revision == now.focus_visible_revision and
             self.registry == now.registry and self.browser == now.browser and self.tab == now.tab and self.media.eql(now.media), @src());
     }
 };
