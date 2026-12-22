@@ -20,8 +20,16 @@ const v8 = @import("v8");
 const ffi = v8.ffi;
 
 const Host = struct {
-    fn window(r: runtime.Context, _: runtime.JSValue, _: ?*anyopaque) ?*runtime.Instance {
-        return interfaces.Window.init(testing.allocator, r) catch null;
+    /// The realm's Window, bound to the global the engine made for it, as a
+    /// page's is (browser Context.createWindow): script is handed that global
+    /// for it - an event's target - and null for a Window with none.
+    fn window(r: runtime.Context, global_this: runtime.JSValue, _: ?*anyopaque) ?*runtime.Instance {
+        const made = interfaces.Window.init(testing.allocator, r) catch return null;
+        switch (global_this) {
+            .handle => |handle| dom.window_globals.bind(made, handle.ptr),
+            else => {},
+        }
+        return made;
     }
 };
 

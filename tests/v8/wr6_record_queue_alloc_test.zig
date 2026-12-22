@@ -20,10 +20,11 @@
 //!
 //! The test counts, through a counting allocator the realm's Browser scope was
 //! made with, the allocations and frees each queueing makes: none, but for the
-//! block of objects that many records share. Since GitHub #662 a record of one
-//! node allocates nothing beside its own object, so nothing a call makes
-//! belongs to the record either. Without a timer: the count is the cost's
-//! cause, whatever the allocator. A second case gives one node more observers
+//! block of objects that many records share and the growth of the queue that
+//! keeps them all. Since GitHub #662 a record of one node allocates nothing
+//! beside its own object, so nothing a call makes belongs to the record
+//! either. Without a timer: the count is the cost's cause, whatever the
+//! allocator. A second case gives one node more observers
 //! than the stack holds (the heap fallback), and every one still gets its
 //! record.
 
@@ -207,7 +208,7 @@ test "wr6: queueing a mutation record allocates and frees nothing in the call - 
         .counting = &counting,
         .target = dom.instance_bridge.getNodeBase(box) orelse return error.NotANode,
         .kid = dom.instance_bridge.getNodeBase(kid) orelse return error.NotANode,
-        .records = 100,
+        .records = 1000,
     };
     try engine.runInRealm(page.realm, Queueing.steps, &queueing);
     if (queueing.failed) |err| return err;
@@ -216,17 +217,17 @@ test "wr6: queueing a mutation record allocates and frees nothing in the call - 
     // ...and a call neither took nor gave any of its own: a per-record
     // call-lifetime allocation is what made every record map and unmap a
     // DebugAllocator bucket once its size class had no long-lived neighbour.
-    // The block a call may take is one many records' objects share.
-    if (queueing.allocations_in_calls >= queueing.records / 10) {
-        std.debug.print("{d} records made {d} allocations\n", .{ queueing.records, queueing.allocations_in_calls });
+    // The block a call may take is one many records' objects share, and what
+    // a call may give back is the queue's list as it was before it grew.
+    if (queueing.allocations_in_calls >= queueing.records / 10 or queueing.frees_in_calls >= queueing.records / 10) {
+        std.debug.print("{d} records made {d} allocations and {d} frees\n", .{ queueing.records, queueing.allocations_in_calls, queueing.frees_in_calls });
         return error.RecordsAllocate;
     }
-    try testing.expectEqual(@as(usize, 0), queueing.frees_in_calls);
     // Every record is queued, in order.
     try testing.expect(try page.holds(
         \\(() => {
         \\  const records = mo.takeRecords();
-        \\  return records.length === 100 && records.every((r) => r.type === 'childList' && r.target === box && r.addedNodes[0] === kid);
+        \\  return records.length === 1000 && records.every((r) => r.type === 'childList' && r.target === box && r.addedNodes[0] === kid);
         \\})()
     ));
     try page.run("mo.disconnect();");
