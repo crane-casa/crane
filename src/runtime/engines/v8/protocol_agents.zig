@@ -262,6 +262,9 @@ pub const ReadPathCounts = struct {
     /// Lane evt657 round 5: the functions queueMicrotask() queued in the
     /// record of the microtask itself (enqueueFunctionMicrotask).
     function_microtasks: DebugCount = debug_zero,
+    /// Lane evt657 round 5: the native microtasks queued for a host's steps
+    /// that carry nothing to drop (engine.queueMicrotask, queueAgentMicrotask).
+    native_microtasks: DebugCount = debug_zero,
 
     /// Round 3's and 4's counters are nothing outside Debug ([ruling evt657-11]):
     /// every count of them is under a comptime `builtin.mode == .debug`.
@@ -2339,6 +2342,9 @@ fn queueOfRealm(record: *AgentRecord, realm: Context) *MicrotaskQueueState {
 }
 
 fn enqueueMicrotaskIn(isolate: *ffi.Isolate, record: ?*AgentRecord, state: ?*MicrotaskQueueState, steps: engine.RealmSteps, data: ?*anyopaque) Error!void {
+    if (comptime builtin.mode == .debug) if (record) |r| {
+        r.read_path_counts.native_microtasks += 1;
+    };
     const queued: *QueuedMicrotask = if (record) |r| try acquireQueued(r, steps, data) else blk: {
         const alloc = allocatorOf(isolate);
         const made = alloc.create(QueuedMicrotask) catch return error.OutOfMemory;
