@@ -881,7 +881,7 @@ test "a relatively positioned box's inset changed moves it and its subtree, and 
     try testing.expectEqual(@as(f64, 20), f.layout.layoutBox(TestTree.document, .{ .id = body }).?.scroll_height);
 }
 
-test "a body put before the first one: the other's overflow is its own from then on, and its in-flow children count in its scroll size (CSS Overflow 3 3.1.4 and 3.3; GitHub #647)" {
+test "a body put before the first one: the other's overflow is its own from then on, and its in-flow children count in its scroll size where the flow put them (CSS Overflow 3 3.1.4 and 3.3; GitHub #647)" {
     var f = try Fixture.init();
     defer f.deinit();
     const html, const body = try test_tree.page(&f.tree);
@@ -889,9 +889,12 @@ test "a body put before the first one: the other's overflow is its own from then
     style.overflow_x = .hidden;
     style.overflow_y = .hidden;
     f.tree.at(body).style = style;
-    // No area: it counts in a scroll container's own size alone.
-    var wide = sized(test_tree.block(), 0, 40);
-    wide.margin[3] = LayoutLength.fixed(500);
+    // Moved from 490 back to 40: a scroll container's own size counts it at
+    // 490, any other box's at 40.
+    var wide = sized(test_tree.block(), 10, 40);
+    wide.margin[3] = LayoutLength.fixed(490);
+    wide.position = .relative;
+    wide.inset[3] = LayoutLength.fixed(-450);
     _ = try f.tree.element(body, "div", wide);
     try f.start();
     // The viewport's overflow: the body is no scroll container.
