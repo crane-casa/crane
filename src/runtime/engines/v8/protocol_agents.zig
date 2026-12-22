@@ -511,6 +511,11 @@ pub const AgentRecord = struct {
     /// churn in tight async pipelines. Freed in `endAgent`.
     free_promise_handles: ?*@import("engine.zig").V8PromiseHandle = null,
     free_promise_handles_count: u8 = 0,
+    /// The promise capabilities held strongly, by a Global each: what a
+    /// realm's detach looks through for its own (`weakenHandlesOf`). A list
+    /// through the handles, so that a promise is listed and taken off by a few
+    /// stores. The agent's thread only.
+    strong_capabilities: ?*@import("engine.zig").V8PromiseHandle = null,
     /// The agent is ending (`endAgent`): its hooks are forgotten, and
     /// `recordOf` no longer finds it - nothing reaches the host from here on,
     /// and nothing is made for the agent - while its realms end, which still
@@ -1502,10 +1507,13 @@ pub fn endAgent(agent: *Agent) void {
         }
         r.free_reactions_count = 0;
         while (r.free_promise_handles) |cached| {
-            r.free_promise_handles = cached.next_free;
+            r.free_promise_handles = cached.next;
             cached.allocator.destroy(cached);
         }
         r.free_promise_handles_count = 0;
+        // Its realms have ended. What a capability's owner releases later is
+        // in no list: the record goes below.
+        while (r.strong_capabilities) |handle| letStrongGo(handle);
         default_left.takeLeft(&r.default_queue);
         var window_agent = head;
         while (window_agent) |queue| : (window_agent = queue.next) queue.state.takeLeft(&queue.state);
@@ -1678,9 +1686,9 @@ pub inline fn acquirePromiseHandle(isolate: *ffi.Isolate, fallback: std.mem.Allo
     const V8PromiseHandle = @import("engine.zig").V8PromiseHandle;
     if (fastRecordOf(isolate)) |r| {
         if (r.free_promise_handles) |cached| {
-            r.free_promise_handles = cached.next_free;
+            r.free_promise_handles = cached.next;
             r.free_promise_handles_count -= 1;
-            cached.next_free = null;
+            cached.next = null;
             return cached;
         }
         const made = r.allocator.create(V8PromiseHandle) catch return error.OutOfMemory;
@@ -1697,13 +1705,79 @@ pub inline fn acquirePromiseHandle(isolate: *ffi.Isolate, fallback: std.mem.Allo
 pub inline fn releasePromiseHandle(handle: *@import("engine.zig").V8PromiseHandle) void {
     if (fastRecordOf(handle.isolate)) |r| {
         if (r.free_promise_handles_count < free_promise_handles_cap) {
-            handle.next_free = r.free_promise_handles;
+            handle.next = r.free_promise_handles;
             r.free_promise_handles = handle;
             r.free_promise_handles_count += 1;
             return;
         }
     }
     handle.allocator.destroy(handle);
+}
+
+/// `handle`'s promise is held by a Global from here: its realm's detach finds
+/// it (`weakenHandlesOf`). By a tag, as a callback's, where the agent's record
+/// is not at hand: an isolate createAgent did not make, an agent that ends.
+pub fn holdStrongly(handle: *@import("engine.zig").V8PromiseHandle) void {
+    if (handle.realm_key == 0) return;
+    const r = fastRecordOf(handle.isolate) orelse return ffi.v8_Global_TagRealm(@ptrCast(handle.resolver), handle.realm_key);
+    handle.next = r.strong_capabilities;
+    if (r.strong_capabilities) |first| first.linked_at = &handle.next;
+    handle.linked_at = &r.strong_capabilities;
+    r.strong_capabilities = handle;
+}
+
+/// The Global goes, or is weak now. (A tag goes with the Global.)
+pub fn letStrongGo(handle: *@import("engine.zig").V8PromiseHandle) void {
+    const at = handle.linked_at orelse return;
+    at.* = handle.next;
+    if (handle.next) |next| next.linked_at = at;
+    handle.linked_at = null;
+    handle.next = null;
+}
+
+/// How many capabilities `isolate`'s agent lists. For tests.
+pub fn strongCapabilities(isolate: *ffi.Isolate) usize {
+    const r = fastRecordOf(isolate) orelse return 0;
+    var count: usize = 0;
+    var next = r.strong_capabilities;
+    while (next) |handle| : (next = handle.next) count += 1;
+    return count;
+}
+
+/// The realm of `realm_key` is detached, or ends: what the host holds strongly
+/// for it - its promises' capabilities, and the callbacks its objects store -
+/// is made weak, each value kept by an edge from `store` instead, the realm's
+/// retained store (an array in its private `retained_key`). A capability whose
+/// realm the collector then takes reads empty. On the agent's thread, with
+/// `isolate` entered.
+pub fn weakenHandlesOf(isolate: *ffi.Isolate, store: *ffi.Value, realm_key: usize, retained_key: []const u8) void {
+    const key_length: c_int = @intCast(retained_key.len);
+    _ = ffi.v8_Object_WeakenTaggedHandles(store, realm_key, retained_key.ptr, key_length);
+    const r = fastRecordOf(isolate) orelse endingRecordOf(isolate) orelse return;
+    // Taken out first, into a list of this call's own that a release goes on
+    // working on: drawing the edges allocates in V8's heap.
+    var own: ?*@import("engine.zig").V8PromiseHandle = null;
+    var next = r.strong_capabilities;
+    while (next) |handle| {
+        next = handle.next;
+        if (handle.realm_key != realm_key) continue;
+        letStrongGo(handle);
+        handle.next = own;
+        if (own) |first| first.linked_at = &handle.next;
+        handle.linked_at = &own;
+        own = handle;
+    }
+    while (own != null) {
+        var batch: [32]*ffi.Value = undefined;
+        var count: usize = 0;
+        while (own) |handle| {
+            if (count == batch.len) break;
+            letStrongGo(handle);
+            batch[count] = @ptrCast(handle.resolver);
+            count += 1;
+        }
+        ffi.v8_Object_KeepWeakly(store, &batch, @intCast(count), retained_key.ptr, key_length);
+    }
 }
 
 /// A host microtask's steps and their data, until it runs (or `endAgent` frees

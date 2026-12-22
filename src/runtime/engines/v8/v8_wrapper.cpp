@@ -24523,6 +24523,8 @@ void v8_Global_TagRealm(Global<Value>* global, uintptr_t realm_key) {
 
 static void taggedHandleCollected(void*, size_t) {}
 
+void v8_Object_KeepWeakly(Global<Value>* holder, Global<Value>* const* handles, int count, const char* key, int key_len);
+
 /// A Window realm that is detached (`realm_key` its context's key): every
 /// handle tagged with it is kept by an edge from `holder` - its retained store,
 /// a member of its private Set `kRetainedTagKey` - instead, and made weak; its
@@ -24533,22 +24535,30 @@ static void taggedHandleCollected(void*, size_t) {}
 /// many it weakened.
 int v8_Object_WeakenTaggedHandles(Global<Value>* holder, uintptr_t realm_key, const char* key, int key_len) {
     if (!holder || holder->IsEmpty() || !realm_key) return 0;
-    std::vector<const void*> handles;
+    std::vector<Global<Value>*> handles;
     {
         // Taken out under the lock; made weak after it - SetWeak takes the
         // weak-arm lock, and nothing here may hold one lock into another.
         std::lock_guard<std::mutex> guard(realmTagLock());
         auto& tagged = realmTaggedHandles();
         for (const auto& kv : tagged) {
-            if (kv.second == realm_key) handles.push_back(kv.first);
+            if (kv.second == realm_key) handles.push_back(const_cast<Global<Value>*>(static_cast<const Global<Value>*>(kv.first)));
         }
-        for (const void* h : handles) {
+        for (const Global<Value>* h : handles) {
             tagged.erase(h);
             if (!handleIsEmpty(h)) clearHandleFlag(h, kRealmTaggedFlag);
         }
         realmTagCount().fetch_sub(handles.size(), std::memory_order_release);
     }
-    if (handles.empty()) return 0;
+    v8_Object_KeepWeakly(holder, handles.data(), static_cast<int>(handles.size()), key, key_len);
+    return static_cast<int>(handles.size());
+}
+
+/// `v8_Object_WeakenTaggedHandles`' step for `count` handles the host itself
+/// knows to be the realm's - its promises' (protocol_agents.zig
+/// `weakenHandlesOf`) - which carry no tag.
+void v8_Object_KeepWeakly(Global<Value>* holder, Global<Value>* const* handles, int count, const char* key, int key_len) {
+    if (!holder || holder->IsEmpty() || count <= 0) return;
     // One record for every handle this weakening keeps, made in the store's
     // isolate (the current one: a realm's detach runs on its agent's thread).
     Isolate* isolate = Isolate::GetCurrent();
@@ -24558,20 +24568,19 @@ int v8_Object_WeakenTaggedHandles(Global<Value>* holder, uintptr_t realm_key, co
         HandleScope handle_scope(isolate);
         store = std::make_shared<RetainedTagStore>(isolate, holder->Get(isolate));
     }
-    for (const void* h : handles) {
-        Global<Value>* global = const_cast<Global<Value>*>(static_cast<const Global<Value>*>(h));
+    for (int i = 0; i < count; i++) {
+        Global<Value>* global = handles[i];
         if (global->IsEmpty()) continue;
         if (store) {
             v8_Object_PrivateSetUpdate(holder, kRetainedTagKey, static_cast<int>(sizeof(kRetainedTagKey) - 1), global, true);
-            record->retained_tags.insert_or_assign(h, store);
+            record->retained_tags.insert_or_assign(static_cast<const void*>(global), store);
             // With the entry: an entry always has its flag.
-            setHandleFlag(h, kRealmRetainedFlag);
+            setHandleFlag(global, kRealmRetainedFlag);
         } else {
             v8_Object_RetainInPrivateArray(holder, key, key_len, global);
         }
         v8_Global_SetWeak(static_cast<void*>(global), nullptr, taggedHandleCollected);
     }
-    return static_cast<int>(handles.size());
 }
 
 /// How many weakened tagged handles the current isolate's detached realms'

@@ -1178,9 +1178,8 @@ fn recordPromiseResolver(capability: *engine.PromiseCapability, kind: engine.Pro
 
 pub fn releasePromiseCapability(capability: *engine.PromiseCapability) void {
     const handle: *v8_engine.V8PromiseHandle = @ptrCast(@alignCast(capability.state));
-    // v8_Global_Dispose drops the realm tag createPromise put on it. A traced
-    // capability has no promise Global: its one hold cell is the resolver's
-    // too, ended by v8DestroyPromiseHandle.
+    // A traced capability has no promise Global: its one hold cell is the
+    // resolver's too, ended by v8DestroyPromiseHandle.
     if (!handle.traced and !handle.one_global) ffi.v8_Global_Dispose(@ptrCast(handle.promise));
     v8_engine.v8DestroyPromiseHandle(capability.state, handle.allocator);
 }
@@ -1195,7 +1194,7 @@ pub fn capabilityPromise(capability: *const engine.PromiseCapability) ?JSValue {
 
 /// engine.keepPromiseCapabilityTraced on V8: one hold cell of the agent's
 /// hold slab for the JSPromise (resolver and promise are one object), the
-/// two realm-tagged Globals ended (v8_Global_Dispose untags them). An owner
+/// Global ended. An owner
 /// with no wrapper yet is registered first (noteUnwrappedTracedOwner), as
 /// engine.keepValueTracedFor does: its trace hook runs for it until it is
 /// wrapped. Nothing changes on any failure.
@@ -1214,6 +1213,7 @@ pub fn keepPromiseCapabilityTraced(owner: *Instance, capability: *engine.Promise
         ffi.v8_TracedHold_Dispose(cell);
         return err;
     };
+    protocol_agents.letStrongGo(handle);
     ffi.v8_Global_Dispose(@ptrCast(handle.resolver));
     if (!handle.one_global) ffi.v8_Global_Dispose(@ptrCast(handle.promise));
     handle.resolver = @ptrCast(cell);
@@ -1230,8 +1230,8 @@ pub fn tracePromiseCapability(tracer: *Tracer, capability: *const engine.Promise
     ffi.v8_Tracer_TraceHeld(tracer.visitor, @ptrCast(handle.resolver));
 }
 
-/// engine.keepPromiseCapabilityStrong on V8: one realm-tagged Global again
-/// - the resolver is the promise, so one serves as both (`one_global`) -
+/// engine.keepPromiseCapabilityStrong on V8: one Global again, listed with
+/// the agent - the resolver is the promise, so one serves as both (`one_global`) -
 /// made from the cell (a Global is made in the isolate's global handle
 /// blocks: no JavaScript heap allocation, so no collection), then the cell
 /// ended. A cell the collector already emptied is left as it is - its
@@ -1240,18 +1240,18 @@ pub fn keepPromiseCapabilityStrong(capability: *engine.PromiseCapability) Error!
     const handle: *v8_engine.V8PromiseHandle = @ptrCast(@alignCast(capability.state));
     if (!handle.traced or v8_engine.promiseCollected(handle)) return;
     // The agent only, as keepPromiseCapabilityTraced: v8_Global_Clone opens
-    // its own HandleScope. The tag is the one the capability was made with
-    // (V8PromiseHandle.realm_key) - kept: a pending abort's promise stays
-    // strong across tasks, where its realm's detach must find it.
+    // its own HandleScope. Its realm is the one it was made in
+    // (V8PromiseHandle.realm_key): a pipe's promise may stay strong across
+    // tasks, where its realm's detach must find it.
     const entered = enterIsolate(handle.isolate);
     defer entered.leave();
     const global = ffi.v8_Global_Clone(@ptrCast(handle.resolver)) orelse return error.OutOfMemory;
-    if (handle.realm_key != 0) ffi.v8_Global_TagRealm(global, handle.realm_key);
     ffi.v8_TracedHold_Dispose(@ptrCast(handle.resolver));
     handle.resolver = @ptrCast(global);
     handle.promise = @ptrCast(global);
     handle.traced = false;
     handle.one_global = true;
+    protocol_agents.holdStrongly(handle);
 }
 
 /// engine.createHeldPromise on V8: the JSPromise - which a

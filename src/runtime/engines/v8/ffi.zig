@@ -5107,6 +5107,10 @@ pub extern fn v8_Global_TagRealm(global: *Value, realm_key: usize) void;
 /// `holder`, its retained store (an array in private `key`), and made weak.
 /// Returns how many.
 pub extern fn v8_Object_WeakenTaggedHandles(holder: *Value, realm_key: usize, key: [*]const u8, key_len: c_int) c_int;
+/// The same for `count` handles the caller knows to be the realm's, which carry
+/// no tag: each is made weak, its value kept by an edge from `holder`. They stay
+/// their owner's to dispose.
+pub extern fn v8_Object_KeepWeakly(holder: *Value, handles: [*]const *Value, count: c_int, key: [*]const u8, key_len: c_int) void;
 /// Zig's reference to a realm global's GlobalAnchor (v8_wrapper.cpp): a
 /// cppgc::WeakPersistent, which cppgc clears in the collection that finds the
 /// anchor - and the global object holding it - dead. Disposed at the realm's
