@@ -467,6 +467,11 @@ fn setCustomElementState(instance: *runtime.Instance, state: CustomElementState)
 
 fn setCustomElementDefinition(instance: *runtime.Instance, definition: ?*dom.custom_elements.Definition) void {
     const internal = getInternal(instance) orelse return;
+    // A form-associated custom element keeps its form owner: from here the
+    // document's mutations reset kept owners (both ways an element comes to
+    // a definition pass here before the element is custom - an upgrade, and
+    // a construction).
+    if (definition) |value| if (value.form_associated) internal.node().noteInDocument("form_owners_seen");
     // Clearing one that was never set needs no rare data (`put` of null
     // never makes it). The hook cannot fail: an element whose block cannot
     // grow keeps its old definition, the out-of-memory answer.
@@ -3330,8 +3335,11 @@ fn attachShadowRootSteps(instance: *runtime.Instance, internal: *InternalState, 
     // read now (making the shadow root may have grown the block).
     rare_data.keptSet(internal.rareHolder(), .shadow_root, shadow_root);
     // The node's shadow host bit, the slot steps' fast-path guard
-    // (NodeBase.is_shadow_host).
-    if (dom.instance_bridge.getNodeBase(instance)) |base| base.is_shadow_host = true;
+    // (NodeBase.is_shadow_host), and its document's, which every mutation in
+    // the document asks first (NodeBase.DocumentBits.shadow_trees_seen).
+    const host_base = internal.node();
+    host_base.is_shadow_host = true;
+    host_base.noteInDocument("shadow_trees_seen");
     // The shadow root's holds count in its host's chain (refcount, step 3).
     // Here, in the step itself, so every attach - scripted and declarative -
     // runs it.
