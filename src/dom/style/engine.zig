@@ -412,13 +412,12 @@ pub const StyleEngine = struct {
         /// (tests/dom/style_engine_size_test.zig).
         tree_reader: ?*TreeStyleReader = null,
         tree_reads: u32 = 0,
-        /// GitHub #669 B1: the last walk's proof that its subtree's cached
-        /// styles hold (`WalkProof`), or none.
-        walk_proof: ?WalkProof = null,
         /// GitHub #667 ([rulings sel667-9, -10] R3-7; bst598's (D)): the
-        /// stamp of the inputs the last lone read saw (`ReadProof`). Made by
-        /// the first lone read that found its style cached: null in a
-        /// document whose styles no script read twice. Owned.
+        /// stamp of the inputs the last lone read saw (`ReadProof`), and the
+        /// elements, and the roots of whole walks (GitHub #669 B1), whose
+        /// cached styles hold under it. Made by the first lone read or walk
+        /// that found its style cached: null in a document whose styles no
+        /// script read twice. Owned.
         read_proof: ?*ReadProof = null,
         /// Debug builds (GitHub #669): the walks that took a proof
         /// (`TreeStyleReader.beginWalk`) and the proofs walks made
@@ -2438,7 +2437,7 @@ pub fn scriptStyle(element: *runtime.Instance, pseudo: ?[]const u8) Error!?HeldS
 
 /// `provenRead`, checked in Debug builds.
 fn provenStyle(element: *runtime.Instance) Error!?*const ComputedStyle {
-    const style = (try provenRead(element)) orelse return null;
+    const style = (try provenRead(element, false)) orelse return null;
     if (builtin.mode == .debug) try checkProvenRead(element, style);
     return style;
 }
@@ -2514,9 +2513,10 @@ fn provenStyle(element: *runtime.Instance) Error!?*const ComputedStyle {
 /// `ReadCheck` names each, and `coveredBy` maps it to its fields: a new
 /// check needs a new tag, which the exhaustive switch makes name its field.
 /// Debug builds validate every proven read in full and fail naming the
-/// check its cache fails (`explainInvalid`). A proof lives in the
-/// document's engine (its Rare state), so it ends with the document; a
-/// navigation makes another document.
+/// check its cache fails (`explainInvalid`). A proof is an entry of the
+/// document's `ReadProof` - its root, at the epoch of the stamp the walk
+/// ended under - so several roots are proven at once and a proof ends with
+/// the document; a navigation makes another document.
 pub const ReadCheck = enum {
     dom_version,
     style_tree_version,
@@ -2612,14 +2612,6 @@ test "a stamp that differs in one field, or in one field of its key, is another 
     }
 }
 
-/// A proof: the root of the walk that made it, and its stamp. The root is
-/// compared by address only: no node is freed before a removal moves the
-/// DOM tree version.
-pub const WalkProof = struct {
-    root: *NodeBase,
-    stamp: ProofStamp,
-};
-
 /// GitHub #667 ([rulings sel667-9, sel667-10] R3-7; bst598's (D)): a lone
 /// style read's proof - getComputedStyle with no walk and no reader. The
 /// stamp of the inputs the last lone read saw (`ProofStamp`, the walk
@@ -2643,6 +2635,10 @@ pub const WalkProof = struct {
 /// first. The epoch saturates instead of wrapping: past it no read is
 /// proven, so an old entry can never match again. Debug builds read in full
 /// as well and fail on another style.
+///
+/// A walk of a subtree (innerText) that resolved nothing proves its root
+/// too, and with it every style it read (GitHub #669 B1, `ReadCheck`): a
+/// bit of the root's entry.
 pub const ReadProof = struct {
     stamp: ?ProofStamp = null,
     epoch: u32 = 0,
@@ -2651,6 +2647,12 @@ pub const ReadProof = struct {
     /// The elements proven, and the epoch each was at.
     nodes: [slots]?*NodeBase = @splat(null),
     epochs: [slots]u32 = @splat(0),
+    /// A bit a slot: its element was the root of a walk that resolved
+    /// nothing at the slot's epoch (`TreeStyleReader.endWalk`); and, of
+    /// those, the walks that asked for more than their elements' styles - a
+    /// slot's rendering - and so need a reader again.
+    walks: u64 = 0,
+    reader_walks: u64 = 0,
     /// GitHub #598: what the last lone read of a navigable's document read
     /// outside its engine and its document, taken before it prepared; null
     /// before one, and for any other document. `provenRead` compares it.
@@ -2676,14 +2678,27 @@ pub const ReadProof = struct {
         return @as(usize, @intCast((mixed >> 32) % (slots / ways))) * ways;
     }
 
-    /// Whether `node` is proven at the current epoch - under the stamp and
-    /// the environment kept, whatever they are now.
-    fn has(self: *const ReadProof, node: *NodeBase) bool {
+    /// The slot that proves `node` at the current epoch - under the stamp
+    /// and the environment kept, whatever they are now.
+    fn slotOf(self: *const ReadProof, node: *NodeBase) ?Slot {
         const first = setOf(node);
-        for (self.nodes[first..][0..ways], self.epochs[first..][0..ways]) |held, epoch| {
-            if (held == node) return epoch == self.epoch and epoch != saturated;
+        for (self.nodes[first..][0..ways], self.epochs[first..][0..ways], first..) |held, epoch, slot| {
+            if (held == node) return if (epoch == self.epoch and epoch != saturated) @intCast(slot) else null;
         }
-        return false;
+        return null;
+    }
+
+    const Slot = std.math.IntFittingRange(0, slots - 1);
+
+    fn has(self: *const ReadProof, node: *NodeBase) bool {
+        return self.slotOf(node) != null;
+    }
+
+    /// Whether `slot`'s element was the root of a walk that proved its
+    /// subtree; `alone`: one that needs no reader.
+    fn walked(self: *const ReadProof, slot: Slot, alone: bool) bool {
+        const set = if (alone) self.walks & ~self.reader_walks else self.walks;
+        return set >> slot & 1 != 0;
     }
 
     /// The read's stamp `now`: moves the epoch when the inputs moved since
@@ -2698,9 +2713,12 @@ pub const ReadProof = struct {
     }
 
     /// `node`'s cached style was validated, its lineage from the root with
-    /// it, by a read that resolved nothing under the stamp kept now.
-    fn prove(self: *ReadProof, node: *NodeBase) void {
-        if (self.epoch == saturated or self.epoch == 0) return;
+    /// it, by a read that resolved nothing under the stamp kept now. Its
+    /// slot, or null past the last epoch.
+    fn prove(self: *ReadProof, node: *NodeBase) ?Slot {
+        if (self.epoch == saturated or self.epoch == 0) return null;
+        // Proven already: what its walk proved stands.
+        if (self.slotOf(node)) |slot| return slot;
         const first = setOf(node);
         const way = way: {
             for (self.nodes[first..][0..ways], 0..) |held, i| if (held == node) break :way i;
@@ -2708,8 +2726,20 @@ pub const ReadProof = struct {
             self.next = (self.next + 1) % ways;
             break :way self.next;
         };
-        self.nodes[first + way] = node;
-        self.epochs[first + way] = self.epoch;
+        const slot: Slot = @intCast(first + way);
+        self.nodes[slot] = node;
+        self.epochs[slot] = self.epoch;
+        self.walks &= ~(@as(u64, 1) << slot);
+        return slot;
+    }
+
+    /// `prove` of the root of a walk that resolved nothing under the stamp
+    /// kept now; `alone`: it asked for its elements' styles only.
+    fn proveWalk(self: *ReadProof, root: *NodeBase, alone: bool) void {
+        const slot = self.prove(root) orelse return;
+        const bit = @as(u64, 1) << slot;
+        self.walks |= bit;
+        if (alone) self.reader_walks &= ~bit else self.reader_walks |= bit;
     }
 };
 
@@ -2738,9 +2768,9 @@ test "a read proof holds an element at its epoch alone, and forgets one of a ful
     var proof: ReadProof = .{};
     for (nodes) |node| try std.testing.expect(!proof.has(node));
     try std.testing.expect(!proof.check(stamp, nodes[0]));
-    for (nodes[0..ReadProof.ways]) |node| proof.prove(node);
+    for (nodes[0..ReadProof.ways]) |node| try std.testing.expect(proof.prove(node) != null);
     for (nodes[0..ReadProof.ways]) |node| try std.testing.expect(proof.check(stamp, node));
-    proof.prove(nodes[ReadProof.ways]);
+    _ = proof.prove(nodes[ReadProof.ways]);
     try std.testing.expect(proof.has(nodes[ReadProof.ways]));
     var held: usize = 0;
     for (nodes) |node| held += @intFromBool(proof.has(node));
@@ -2751,8 +2781,39 @@ test "a read proof holds an element at its epoch alone, and forgets one of a ful
     try std.testing.expect(!proof.check(moved, nodes[ReadProof.ways]));
     for (nodes) |node| try std.testing.expect(!proof.has(node));
     proof.epoch = ReadProof.saturated;
-    proof.prove(nodes[0]);
+    try std.testing.expect(proof.prove(nodes[0]) == null);
     try std.testing.expect(!proof.has(nodes[0]));
+}
+
+test "a read proof knows a walk's root from an element read alone, and which walks need a reader" {
+    var stamp: ProofStamp = .{
+        .dom_version = 1,
+        .key = .{ .tree_version = 1, .generation = 1, .slot_version = 1, .singletons = @splat(0) },
+        .focused = null,
+        .focus_matches = false,
+        .state_changes = 0,
+        .rules_epoch = 0,
+        .style_serial = 0,
+        .values_revision = 1,
+        .animations = 0,
+    };
+    const node: *NodeBase = @ptrFromInt(0x10000);
+    var proof: ReadProof = .{};
+    try std.testing.expect(!proof.check(stamp, node));
+    const slot = proof.prove(node).?;
+    try std.testing.expect(!proof.walked(slot, false) and !proof.walked(slot, true));
+    proof.proveWalk(node, true);
+    try std.testing.expect(proof.walked(slot, false) and proof.walked(slot, true));
+    // A read of it alone, afterwards, leaves what its walk proved.
+    try std.testing.expectEqual(slot, proof.prove(node).?);
+    try std.testing.expect(proof.walked(slot, true));
+    proof.proveWalk(node, false);
+    try std.testing.expect(proof.walked(slot, false) and !proof.walked(slot, true));
+    // At another epoch only a read of it alone proved it.
+    stamp.dom_version = 2;
+    try std.testing.expect(!proof.check(stamp, node));
+    const again = proof.prove(node).?;
+    try std.testing.expect(!proof.walked(again, false) and !proof.walked(again, true));
 }
 
 /// GitHub #598: the cached style of `element` when every input a read of it
@@ -2782,7 +2843,10 @@ test "a read proof holds an element at its epoch alone, and forgets one of a ful
 /// preferences, the host's overrides, the scripting flag, the quirks mode),
 /// a push from each would be one more thing to forget, and reading them all
 /// costs little more than reading a flag.
-fn provenRead(element: *runtime.Instance) Error!?*const ComputedStyle {
+///
+/// `walk`: the same question of a walk's root, for the styles of its whole
+/// subtree (`provenWalk`).
+fn provenRead(element: *runtime.Instance, comptime walk: bool) Error!?*const ComputedStyle {
     const node = instance_bridge.getNodeBase(element) orelse return null;
     if (node.node_type != NodeBase.ELEMENT_NODE or !node.is_connected) return null;
     const document = (if (node.documentIsLive()) node.documentInstance() else null) orelse return null;
@@ -2790,7 +2854,9 @@ fn provenRead(element: *runtime.Instance) Error!?*const ComputedStyle {
     const engine = &state.style_engine;
     const rare = engine.rare orelse return null;
     const proof = rare.read_proof orelse return null;
-    if (rare.tree_reader != null or !proof.has(node)) return null;
+    if (rare.tree_reader != null) return null;
+    const slot = proof.slotOf(node) orelse return null;
+    if (walk and !proof.walked(slot, true)) return null;
     const stamp = if (proof.stamp) |*s| s else return null;
     const environment = if (proof.environment) |*e| e else return null;
     // The move a page makes between two reads, before the rest.
@@ -2799,6 +2865,33 @@ fn provenRead(element: *runtime.Instance) Error!?*const ComputedStyle {
     if (environment.framed and !try frameHolds(environment.window, element, if (engine.active) |*a| a else return null)) return null;
     if (!engine.unmoved(rare, state, document, stamp, environment)) return null;
     const cached = if ((element_style.existingOf(element) orelse return null).cached) |*c| c else return null;
+    if (cached.invalidated or cached.@"volatile") return null;
+    return cached.style;
+}
+
+/// GitHub #598: whether a walk of the subtree of `root` - innerText's, which
+/// reads each element's style once, from the root down - may take every
+/// style from its element's cache (`walkedStyle`) with no reader opened and
+/// nothing prepared: the last such walk resolved nothing, asked for nothing
+/// but its elements' styles, and everything its reads read is where it left
+/// it (`provenRead`). The walk is then as Blink's over its layout tree once
+/// the document is clean (ElementInnerTextCollector, core/editing/
+/// element_inner_text.cc). No script may run in it: it holds no style, but
+/// the claim is of now. Debug builds count it; the caller walks again
+/// prepared and checks that nothing resolved (`TreeStyleReader.endWalk`)
+/// and that the answers agree.
+pub fn provenWalk(root: *runtime.Instance) Error!bool {
+    if ((try provenRead(root, true)) == null) return false;
+    if (builtin.mode == .debug) hooks.engineOf(instance_bridge.getNodeBase(root).?.documentInstance().?).?.rare.?.unprepared_walks += 1;
+    return true;
+}
+
+/// The style of `element`, of a walk `provenWalk` answered for, from its
+/// cache: BORROWED, until the next style read. Null when it has none that
+/// stands: the walk begins again, prepared.
+pub inline fn walkedStyle(element: *runtime.Instance) ?*const ComputedStyle {
+    const state = element_style.existingOf(element) orelse return null;
+    const cached = if (state.cached) |*c| c else return null;
     if (cached.invalidated or cached.@"volatile") return null;
     return cached.style;
 }
@@ -3081,30 +3174,63 @@ pub const TreeStyleReader = struct {
         }
     }
 
-    /// GitHub #669 B1: a walk of `root`'s subtree begins, after the walk's
-    /// first read (which prepared the reader). Proven when the document's
-    /// proof names `root` and its stamp is the inputs' stamp now.
-    pub fn beginWalk(self: *TreeStyleReader, root: *NodeBase) Walk {
+    /// GitHub #669 B1: a walk of the subtree of `element`, whose node is
+    /// `root`, begins: the root's style is read first, which prepares the
+    /// reader. Proven when the document's proof holds `root` as a walk's
+    /// under the inputs' stamp now.
+    ///
+    /// What the reads read outside the document is taken before that read,
+    /// as a lone read takes it (`readStyle`), for a later walk that prepares
+    /// nothing to compare (`provenWalk`; GitHub #598). A reader prepared
+    /// earlier - a walk inside another's scope - may have read another
+    /// environment: such a walk takes a proof and leaves none.
+    pub fn beginWalk(self: *TreeStyleReader, element: *runtime.Instance, root: *NodeBase) Error!Walk {
+        const fresh = self.prepared == null;
+        if (fresh) self.takeEnvironment(element, root);
+        _ = try self.walkStyle(element);
         const now = self.stamp() orelse return .{ .root = root };
-        var walk: Walk = .{ .root = root, .serial = now.style_serial };
+        var walk: Walk = .{ .root = root, .serial = if (fresh) now.style_serial else null };
         const rare = self.prepared.?.engine.rare orelse return walk;
-        if (rare.walk_proof) |proof| if (proof.root == root and proof.stamp.eql(now)) {
-            walk.proven = true;
-            if (builtin.mode == .debug) rare.proven_walks += 1;
+        const proof = rare.read_proof orelse return walk;
+        const holds = if (fresh) proof.check(now, root) else if (proof.stamp) |*kept| kept.eql(now) else false;
+        if (holds) if (proof.slotOf(root)) |slot| {
+            walk.proven = proof.walked(slot, false);
         };
+        if (builtin.mode == .debug and walk.proven) rare.proven_walks += 1;
         return walk;
     }
 
+    /// `ReadProof.takeEnvironment` for a walk from `element`, the proof made
+    /// first for one whose style is cached: its document's styles are read
+    /// again.
+    fn takeEnvironment(self: *TreeStyleReader, element: *runtime.Instance, root: *NodeBase) void {
+        _ = self;
+        const document = (if (root.documentIsLive()) root.documentInstance() else null) orelse return;
+        const engine = hooks.engineOf(document) orelse return;
+        const made = if (engine.rare) |rare| rare.read_proof else null;
+        const proof = made orelse new: {
+            const state = element_style.existingOf(element) orelse return;
+            if (state.cached == null) return;
+            break :new engine.ensureReadProof() catch return;
+        };
+        proof.takeEnvironment(document);
+    }
+
     /// The walk ends: when no style was resolved across it - every read
-    /// came from a cache that held - the document keeps its proof for
-    /// `walk.root` (a proven walk's own included).
-    pub fn endWalk(self: *TreeStyleReader, walk: Walk) void {
-        const started = walk.serial orelse return;
-        const now = self.stamp() orelse return;
-        if (now.style_serial != started) return;
-        const rare = self.prepared.?.engine.rare orelse return;
+    /// came from a cache that held - the document's proof holds `walk.root`
+    /// as a walk's, and this answers true. `alone`: the walk asked for its
+    /// elements' styles and nothing else, so a later one needs no reader.
+    pub fn endWalk(self: *TreeStyleReader, walk: Walk, alone: bool) bool {
+        const started = walk.serial orelse return false;
+        const now = self.stamp() orelse return false;
+        if (now.style_serial != started) return false;
+        const rare = self.prepared.?.engine.rare orelse return false;
+        const proof = rare.read_proof orelse return false;
+        const kept = if (proof.stamp) |*s| s else return false;
+        if (!kept.eql(now)) return false;
         if (builtin.mode == .debug and !walk.proven) rare.proofs_made += 1;
-        rare.walk_proof = .{ .root = walk.root, .stamp = now };
+        proof.proveWalk(walk.root, alone);
+        return true;
     }
 
     /// A proven walk's read of `element` (`node`): its cached style, by
@@ -3861,7 +3987,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
     // the stamp it took, and resolved nothing, proves its element.
     if (read_stamp) |now| if (!resolved_any) if (engine.ensureReadProof() catch null) |proof| {
         if (proof.stamp == null) _ = proof.check(now, node);
-        if (proof.stamp.?.eql(now)) proof.prove(node);
+        if (proof.stamp.?.eql(now)) _ = proof.prove(node);
     };
     const p = pseudo orelse return own.style;
     if (!hasPseudoElement(element, p)) return null;

@@ -42,7 +42,76 @@ pub fn getText(element: *runtime.Instance) !runtime.DOMString {
 /// (editing/TextIterator.cpp). Only the items after a table separator that
 /// a later sibling decides wait in the list (`Collector.placeSeparator`).
 pub fn getTextCounting(element: *runtime.Instance, stats: ?*Stats) !runtime.DOMString {
+    // The walk's buffers, and nothing else: ReleaseSafe writes 0xAA over an
+    // `undefined` buffer where it is declared, 2 KB a call. Runtime safety
+    // is off for this declaration only - the user's approval, 2026-11-06
+    // 18:04 UTC ("ok to turn off ReleaseSafe's safety around the buffer"):
+    // renderedText and all it calls keep every check (@setRuntimeSafety is
+    // lexically scoped).
+    @setRuntimeSafety(false);
+    var buffers: Buffers = undefined;
+    return renderedText(&buffers, element, stats);
+}
+
+/// Where a walk's open elements and its answer begin (GitHub #598): on the
+/// stack of the call, so a small element's innerText allocates its answer
+/// and nothing else. A larger one moves to the heap (`Collector.grow`,
+/// `TextResult.grow`).
+const Buffers = struct {
+    frames: [16]Frame,
+    bytes: [256]u8,
+};
+
+fn renderedText(buffers: *Buffers, element: *runtime.Instance, stats: ?*Stats) !runtime.DOMString {
     const node = dom.instance_bridge.getNodeBase(element) orelse return .empty;
+    // GitHub #598: a walk whose every style, and everything a style read
+    // reads, is where the last one left it: nothing is prepared and no
+    // reader opened. Debug builds walk again prepared, and compare.
+    if (try dom.style.engine.provenWalk(element)) if (try unpreparedText(buffers, element, node, stats)) |text| {
+        errdefer element.ctx.allocator.free(text);
+        if (builtin.mode == .debug) try checkUnprepared(element, node, text);
+        return .initOwned(text);
+    };
+    return .initOwned((try preparedText(buffers, element, node, stats, null)) orelse
+        return (try interfaces.Node.get_textContent(element)) orelse .empty);
+}
+
+/// The collection from `node`, a walk `provenWalk` answered for: steps 1-2
+/// passed when the walk that made the proof took them, and every input they
+/// read - the root's and its ancestors' styles and attributes - is in the
+/// proof. OWNED. Null: a style of the walk does not stand after all; the
+/// walk begins again, prepared.
+fn unpreparedText(buffers: *Buffers, element: *runtime.Instance, node: *NodeBase, stats: ?*Stats) !?[]u8 {
+    const allocator = element.ctx.allocator;
+    var result: TextResult = .initBuffer(allocator, &buffers.bytes);
+    defer result.deinit();
+    var collector: Collector = .{ .allocator = allocator, .frames = .initBuffer(&buffers.frames), .frames_lent = true, .result = &result, .reads = .unprepared };
+    defer collector.deinit();
+    collector.collect(node) catch |err| switch (err) {
+        error.NotProven => return null,
+        else => return err,
+    };
+    invariant.assert(collector.pending == 0 and collector.tokens.items.len == 0, @src());
+    if (stats) |s| s.tokens = collector.kept;
+    return try result.take();
+}
+
+/// Debug builds: `text`, an unprepared walk's answer, is the prepared one's,
+/// and that walk resolved no style: every one stood.
+fn checkUnprepared(element: *runtime.Instance, node: *NodeBase, text: []const u8) !void {
+    var buffers: Buffers = undefined;
+    var proved = false;
+    const full = (try preparedText(&buffers, element, node, null, &proved)) orelse
+        invariant.fail(@src(), "innerText of an element that is not being rendered was collected by a walk that prepared nothing");
+    defer element.ctx.allocator.free(full);
+    if (!proved) invariant.fail(@src(), "a walk that prepared nothing took a style that does not stand: the walk's proof misses an input");
+    if (!std.mem.eql(u8, full, text)) invariant.fail(@src(), "a walk that prepared nothing collected another text than the prepared one");
+}
+
+/// The collection from `node` through a reader of its own, OWNED; null when
+/// steps 1-2 answer the text content instead. `proved`: whether it resolved
+/// no style, which the check of an unprepared walk asks.
+fn preparedText(buffers: *Buffers, element: *runtime.Instance, node: *NodeBase, stats: ?*Stats, proved: ?*bool) !?[]u8 {
     // GitHub #597: every style the collection reads, through one reader.
     var styles = dom.style.engine.TreeStyleReader.init(element.ctx.allocator);
     defer styles.deinit();
@@ -52,11 +121,7 @@ pub fn getTextCounting(element: *runtime.Instance, stats: ?*Stats) !runtime.DOMS
     // GitHub #669 B1: a walk the document proved, when its proof for this
     // root still holds, reads every style by pointer from its cache; a walk
     // that resolved nothing leaves the proof (TreeStyleReader.beginWalk).
-    // The root's own read prepares the reader first.
-    const walk: ?dom.style.engine.Walk = if (reader) |r| begin: {
-        _ = try r.walkStyle(element);
-        break :begin r.beginWalk(node);
-    } else null;
+    const walk: ?dom.style.engine.Walk = if (reader) |r| try r.beginWalk(element, node) else null;
     const proven = if (walk) |w| w.proven else false;
     // Step 1. display:contents uses collection too: all three browsers do
     // this (WHATWG/html#1837), even though the element has no box of its own.
@@ -65,28 +130,25 @@ pub fn getTextCounting(element: *runtime.Instance, stats: ?*Stats) !runtime.DOMS
     // attributes - is in the proof's stamp (GitHub #669 B2); Debug builds
     // take them anyway and check they still pass.
     if (!proven) {
-        if (!try rootParticipates(element, node)) return (try interfaces.Node.get_textContent(element)) orelse .empty;
+        if (!try rootParticipates(element, node)) return null;
     } else if (builtin.mode == .debug) {
         invariant.assert(try rootParticipates(element, node), @src());
     }
     const allocator = element.ctx.allocator;
-    var result = TextResult{ .allocator = allocator };
+    var result: TextResult = .initBuffer(allocator, &buffers.bytes);
     defer result.deinit();
-    // Room for a small element's text at once (GitHub #669 B2: the result
-    // grew from empty, copied at each doubling).
-    try result.bytes.ensureTotalCapacity(allocator, 256);
-    var collector = Collector{ .allocator = allocator, .reader = reader, .result = &result, .proven = proven };
+    var collector: Collector = .{ .allocator = allocator, .frames = .initBuffer(&buffers.frames), .frames_lent = true, .reader = reader, .result = &result, .reads = if (proven) .proven else .full };
     defer collector.deinit();
-    // Room for a small tree's open elements (GitHub #655: the list grew
-    // from empty, copied at every doubling, on every call).
-    try collector.frames.ensureTotalCapacity(allocator, 16);
     try collector.collect(node);
-    if (reader) |r| r.endWalk(walk.?);
+    if (reader) |r| {
+        const resolved_nothing = r.endWalk(walk.?, !collector.asked_slots);
+        if (proved) |p| p.* = resolved_nothing;
+    }
     // Every separator is decided when its context closes, the root's last.
     invariant.assert(collector.pending == 0 and collector.tokens.items.len == 0, @src());
     if (stats) |s| s.tokens = collector.kept;
     if (builtin.mode == .debug) try checkStream(allocator, reader, node, result.bytes.items);
-    return .initOwned(try result.bytes.toOwnedSlice(allocator));
+    return try result.take();
 }
 
 /// Steps 3-7 as written, OWNED: the list made whole, every item kept, then
@@ -519,6 +581,12 @@ const Style = struct {
         return of(element, style, bounded);
     }
 
+    /// `readWith` in a walk nothing was prepared for (GitHub #598): the
+    /// cached style, by pointer (dom.style.engine.walkedStyle).
+    inline fn readUnprepared(element: *runtime.Instance, comptime bounded: bool) !Style {
+        return of(element, dom.style.engine.walkedStyle(element) orelse return error.NotProven, bounded);
+    }
+
     /// `readWith` in a walk the document proved (GitHub #669 B1): the
     /// cached style, by pointer (TreeStyleReader.provenStyle).
     inline fn readProven(reader: *dom.style.engine.TreeStyleReader, element: *runtime.Instance, node: *NodeBase, comptime bounded: bool) !?Style {
@@ -769,6 +837,8 @@ const Collector = struct {
     /// from its earliest undecided table separator on (`placeSeparator`).
     tokens: std.ArrayList(Token) = .empty,
     frames: std.ArrayList(Frame) = .empty,
+    /// `frames` is in its caller's buffer (`Buffers`), not on the heap.
+    frames_lent: bool = false,
     // Only the bounded specialization fills this parallel array. Keeping
     // it separate preserves the ordinary innerText token size and traversal.
     range: ?TextRange = null,
@@ -789,18 +859,33 @@ const Collector = struct {
     points: std.ArrayList(u21) = .empty,
     /// The items the list kept (Stats.tokens).
     kept: usize = 0,
-    /// The walk's styles hold by the document's proof (GitHub #669 B1):
-    /// each is read by pointer from its cache (TreeStyleReader.provenStyle).
-    proven: bool = false,
+    /// How the walk reads its elements' styles: in full; by pointer from
+    /// their caches, which the document's proof says hold (GitHub #669 B1,
+    /// TreeStyleReader.provenStyle); or so with no reader at all
+    /// (GitHub #598, dom.style.engine.provenWalk).
+    reads: enum { full, proven, unprepared } = .full,
+    /// The walk asked for more than its elements' styles: a slot's
+    /// rendering (TreeStyleReader.endWalk).
+    asked_slots: bool = false,
 
     fn deinit(self: *Collector) void {
         for (self.tokens.items) |token| {
             if (token == .text and token.text.owned) self.allocator.free(token.text.bytes);
         }
         self.tokens.deinit(self.allocator);
-        self.frames.deinit(self.allocator);
+        if (!self.frames_lent) self.frames.deinit(self.allocator);
         self.spans.deinit(self.allocator);
         self.points.deinit(self.allocator);
+    }
+
+    /// Room for one more open element. A list in its caller's buffer that
+    /// filled it moves to the heap: the buffer is no allocation to grow.
+    noinline fn grow(self: *Collector) !void {
+        if (!self.frames_lent) return self.frames.ensureUnusedCapacity(self.allocator, 1);
+        var moved: std.ArrayList(Frame) = try .initCapacity(self.allocator, 4 * self.frames.capacity);
+        moved.appendSliceAssumeCapacity(self.frames.items);
+        self.frames = moved;
+        self.frames_lent = false;
     }
 
     /// `token` kept in the list.
@@ -945,6 +1030,9 @@ const Collector = struct {
                 var assigned_text_style: ?Style = null;
                 var assigned_user_select: ?Keyword = null;
                 if (top.node.is_shadow_host) {
+                    // The slot's rendering is asked, not its style alone.
+                    if (self.reads == .unprepared) return error.NotProven;
+                    self.asked_slots = true;
                     const slottable = dom.slot_helpers.slottable(child) orelse continue;
                     const slot = slottable.state.assignedSlot() orelse continue;
                     const slot_element = instanceOf(slot) orelse continue;
@@ -1015,15 +1103,17 @@ const Collector = struct {
     /// takes the whole chain (`enterChain`, out of line).
     inline fn enter(self: *Collector, node: *NodeBase, parent_index: ?usize, comptime bounded: bool) !void {
         const element = instanceOf(node) orelse return;
-        const style = (try if (self.proven)
-            Style.readProven(self.reader.?, element, node, bounded)
-        else if (parent_index) |index|
-            Style.readChildWith(self.reader, element, node, &self.frames.items[index], bounded)
-        else
-            Style.readWith(self.reader, element, bounded)) orelse return;
+        const style = switch (self.reads) {
+            .unprepared => try Style.readUnprepared(element, bounded),
+            .proven => (try Style.readProven(self.reader.?, element, node, bounded)) orelse return,
+            .full => (try if (parent_index) |index|
+                Style.readChildWith(self.reader, element, node, &self.frames.items[index], bounded)
+            else
+                Style.readWith(self.reader, element, bounded)) orelse return,
+        };
         // Its children's reads start at its entry (a proven walk reads no
         // lineage).
-        const entry: u32 = if (self.proven) no_entry else if (self.reader) |r| (if (r.lastEntry()) |k| @intCast(k) else no_entry) else no_entry;
+        const entry: u32 = if (self.reads != .full) no_entry else if (self.reader) |r| (if (r.lastEntry()) |k| @intCast(k) else no_entry) else no_entry;
         // Steps 1-3: a display:none subtree has no rendered descendants.
         if (style.display.box == .none) return;
         const data = dom.element_data.of(element) orelse return;
@@ -1033,7 +1123,7 @@ const Collector = struct {
         // The frame is made in place (GitHub #669: built aside and appended,
         // it was copied twice), with room made first so that the parent's
         // stays where it is; an element that adds no frame drops it.
-        if (self.frames.items.len == self.frames.capacity) try self.frames.ensureUnusedCapacity(self.allocator, 1);
+        if (self.frames.items.len == self.frames.capacity) try self.grow();
         const parent: ?*const Frame = if (parent_index) |index| &self.frames.items[index] else null;
         const own_index: u32 = @intCast(self.frames.items.len);
         const frame = self.frames.addOneAssumeCapacity();
@@ -1403,14 +1493,41 @@ fn allCssWhitespace(text: []const u8) bool {
 const TextResult = struct {
     allocator: Allocator,
     bytes: std.ArrayList(u8) = .empty,
+    /// `bytes` is in its caller's buffer (`Buffers`), not on the heap.
+    lent: bool = false,
     pending_breaks: u2 = 0,
     pending_space: bool = false,
     pending_space_at: usize = 0,
     pending_space_visible: bool = true,
     line_start: bool = true,
 
+    /// Room for a small element's text at once, in the caller's buffer.
+    fn initBuffer(allocator: Allocator, buffer: []u8) TextResult {
+        return .{ .allocator = allocator, .bytes = .initBuffer(buffer), .lent = true };
+    }
+
     fn deinit(self: *TextResult) void {
-        self.bytes.deinit(self.allocator);
+        if (!self.lent) self.bytes.deinit(self.allocator);
+    }
+
+    /// The text, OWNED by the caller.
+    fn take(self: *TextResult) ![]u8 {
+        if (self.lent) return self.allocator.dupe(u8, self.bytes.items);
+        return self.bytes.toOwnedSlice(self.allocator);
+    }
+
+    /// Room for `count` more bytes: every byte is appended into room made
+    /// here, as `bytes` may be in a buffer std's list must not grow.
+    inline fn room(self: *TextResult, count: usize) !void {
+        if (self.bytes.capacity - self.bytes.items.len < count) try self.grow(count);
+    }
+
+    noinline fn grow(self: *TextResult, count: usize) !void {
+        if (!self.lent) return self.bytes.ensureUnusedCapacity(self.allocator, count);
+        var moved: std.ArrayList(u8) = try .initCapacity(self.allocator, 2 * (self.bytes.items.len + count));
+        moved.appendSliceAssumeCapacity(self.bytes.items);
+        self.bytes = moved;
+        self.lent = false;
     }
 
     /// One list item folded (steps 4-7), its string as the list holds it.
@@ -1436,7 +1553,8 @@ const TextResult = struct {
     /// always - where appendNTimes of none still made room and filled none.
     inline fn flushBreaks(self: *TextResult) !void {
         if (self.pending_breaks == 0) return;
-        try self.bytes.appendNTimes(self.allocator, '\n', self.pending_breaks);
+        try self.room(self.pending_breaks);
+        self.bytes.appendNTimesAssumeCapacity('\n', self.pending_breaks);
         self.pending_breaks = 0;
     }
 
@@ -1447,10 +1565,11 @@ const TextResult = struct {
                 try self.flushBreaks();
                 self.pending_space_at += count;
                 // Nearly always at the end: nothing was appended after it.
+                try self.room(1);
                 if (self.pending_space_at == self.bytes.items.len) {
-                    try self.bytes.append(self.allocator, ' ');
+                    self.bytes.appendAssumeCapacity(' ');
                 } else {
-                    try self.bytes.insert(self.allocator, self.pending_space_at, ' ');
+                    self.bytes.insertAssumeCapacity(self.pending_space_at, ' ');
                 }
             }
             self.pending_space = false;
@@ -1465,7 +1584,8 @@ const TextResult = struct {
     fn literal(self: *TextResult, byte: u8) !void {
         self.pending_space = false;
         try self.flushBreaks();
-        try self.bytes.append(self.allocator, byte);
+        try self.room(1);
+        self.bytes.appendAssumeCapacity(byte);
         self.line_start = true;
     }
 
@@ -1498,7 +1618,8 @@ const TextResult = struct {
                 try self.flushSpace();
                 if (visible) {
                     try self.flushBreaks();
-                    try self.bytes.appendSlice(self.allocator, input[index..end]);
+                    try self.room(end - index);
+                    self.bytes.appendSliceAssumeCapacity(input[index..end]);
                 }
                 self.line_start = false;
                 index = end - 1;
@@ -1515,7 +1636,8 @@ const TextResult = struct {
                 {
                     if (visible) {
                         try self.flushBreaks();
-                        try self.bytes.appendSlice(self.allocator, input[index..][0..length]);
+                        try self.room(length);
+                        self.bytes.appendSliceAssumeCapacity(input[index..][0..length]);
                     }
                     index += length - 1;
                     continue;
@@ -1523,6 +1645,8 @@ const TextResult = struct {
                 try self.flushSpace();
                 if (visible) {
                     try self.flushBreaks();
+                    // Into the room made here: it grows nothing.
+                    try self.room(length);
                     try infra.wtf8.appendJoined(self.allocator, &self.bytes, input[index..][0..length]);
                 }
                 self.line_start = false;
@@ -1547,7 +1671,8 @@ const TextResult = struct {
                 if (visible) {
                     try self.flushBreaks();
                     if (space and whitespace == .preserve_spaces) byte = ' ';
-                    try self.bytes.append(self.allocator, byte);
+                    try self.room(1);
+                    self.bytes.appendAssumeCapacity(byte);
                 }
                 self.line_start = byte == '\n';
             }
