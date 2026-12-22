@@ -1196,7 +1196,7 @@ test "a box with no area adds nothing to the scrollable overflow where positioni
     };
 }
 
-test "a scroll container's own in-flow children count where the flow put them, their area or not and wherever they were moved; a deeper one's and a visible box's do where they are (CSS Overflow 3 3.3, as Chrome and Safari; GitHub #647)" {
+test "a scroll container's own in-flow children count where the flow put them, their area or not and wherever they were moved; a visible box's do where they are, and those with no area where the flow put them too; a deeper one's do where they have area (CSS Overflow 3 3.3; GitHub #647)" {
     var f = try Fixture.init();
     defer f.deinit();
     _, const body = try test_tree.page(&f.tree);
@@ -1205,19 +1205,23 @@ test "a scroll container's own in-flow children count where the flow put them, t
         child: platform.LayoutStyle,
         before: f64 = 0,
         /// The scroll size of a hidden container and of a visible one that
-        /// hold it, and of a hidden one that holds it in a 100x20 block.
+        /// hold it, and of a hidden one that holds it in a 100x20 block: what
+        /// the block adds, which is not what its own scroll size says.
         hidden: [2]f64,
         visible: [2]f64,
         deeper: [2]f64,
     };
     const up: [4]?LayoutLength = .{ fixed(-300), null, null, null };
     const cases = [_]Case{
-        .{ .child = withMargins(sized(test_tree.block(), 0, 40), .{ 0, 0, 0, 500 }), .hidden = .{ 500, 100 }, .visible = .{ 200, 100 }, .deeper = .{ 200, 100 } },
-        .{ .child = withMargins(sized(test_tree.block(), 0, 0), .{ 0, 0, 0, 500 }), .before = 150, .hidden = .{ 500, 150 }, .visible = .{ 200, 150 }, .deeper = .{ 200, 150 } },
-        .{ .child = sized(test_tree.block(), 400, 0), .before = 300, .hidden = .{ 400, 300 }, .visible = .{ 200, 300 }, .deeper = .{ 200, 300 } },
+        .{ .child = withMargins(sized(test_tree.block(), 0, 40), .{ 0, 0, 0, 500 }), .hidden = .{ 500, 100 }, .visible = .{ 500, 100 }, .deeper = .{ 200, 100 } },
+        .{ .child = withMargins(sized(test_tree.block(), 0, 0), .{ 0, 0, 0, 500 }), .before = 150, .hidden = .{ 500, 150 }, .visible = .{ 500, 150 }, .deeper = .{ 200, 150 } },
+        .{ .child = sized(test_tree.block(), 400, 0), .before = 300, .hidden = .{ 400, 300 }, .visible = .{ 400, 300 }, .deeper = .{ 200, 300 } },
         .{ .child = relative(sized(test_tree.block(), 10, 500), up), .hidden = .{ 200, 500 }, .visible = .{ 200, 200 }, .deeper = .{ 200, 200 } },
         .{ .child = relative(sized(test_tree.block(), 500, 10), .{ null, null, null, fixed(-450) }), .hidden = .{ 500, 100 }, .visible = .{ 200, 100 }, .deeper = .{ 200, 100 } },
         .{ .child = floated(relative(sized(test_tree.block(), 10, 500), up), .left), .hidden = .{ 200, 500 }, .visible = .{ 200, 200 }, .deeper = .{ 200, 200 } },
+        // Moved, with no area.
+        .{ .child = relative(sized(test_tree.block(), 0, 500), up), .hidden = .{ 200, 500 }, .visible = .{ 200, 500 }, .deeper = .{ 200, 100 } },
+        .{ .child = relative(withMargins(sized(test_tree.block(), 0, 40), .{ 0, 0, 0, 500 }), .{ null, null, null, fixed(-450) }), .hidden = .{ 500, 100 }, .visible = .{ 500, 100 }, .deeper = .{ 200, 100 } },
     };
     var boxes: [cases.len][3]u64 = undefined;
     for (cases, 0..) |case, i| {
@@ -1233,6 +1237,36 @@ test "a scroll container's own in-flow children count where the flow put them, t
         errdefer std.debug.print("case {d}, {s}: ", .{ i, which });
         try expectScrollSize(&f, box, expected[0], expected[1]);
     };
+}
+
+test "a box's scroll size is the same whatever its overflow says, when its content has no area too: a child as wide as its 0 wide container (WPT css/cssom-view/scrollWidthHeight-contain-layout.html; GitHub #647)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const overflows = [_]platform.LayoutStyle.Overflow{ .visible, .hidden, .auto, .scroll, .clip };
+    const displays = [_]platform.LayoutStyle{ test_tree.block(), test_tree.inlineBlock() };
+    var boxes: [overflows.len][displays.len][2]u64 = undefined;
+    for (overflows, 0..) |overflow, o| for (displays, 0..) |display, d| for ([_]f64{ 0, 2 }, 0..) |padding, p| {
+        var style = sized(display, 0, 0);
+        style.overflow_x = overflow;
+        style.overflow_y = overflow;
+        style.padding = @splat(fixed(padding));
+        style.border = .{ 3, 3, 3, 3 };
+        boxes[o][d][p] = try f.tree.element(body, "div", style);
+        _ = try f.tree.element(boxes[o][d][p], "div", sized(test_tree.block(), null, 2000));
+    };
+    // What a box around it scrolls to is what has area.
+    const around = try scrollBox(&f, body, .hidden);
+    const inside = try f.tree.element(around, "div", sized(test_tree.block(), 0, 0));
+    _ = try f.tree.element(inside, "div", sized(test_tree.block(), null, 2000));
+    f.start();
+    for (overflows, 0..) |overflow, o| for (0..displays.len) |d| {
+        errdefer std.debug.print("overflow {t}, display {d}: ", .{ overflow, d });
+        try expectScrollSize(&f, boxes[o][d][0], 0, 2000);
+        try expectScrollSize(&f, boxes[o][d][1], 4, 2002);
+    };
+    try expectScrollSize(&f, inside, 0, 2000);
+    try expectScrollSize(&f, around, 200, 100);
 }
 
 test "a line box counts in the scrollable overflow where the flow put it, whatever moves what is on it (CSS Overflow 3 3.3, as Chrome, Firefox and Safari; GitHub #647)" {

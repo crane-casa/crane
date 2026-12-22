@@ -236,14 +236,60 @@ pub fn offsetParent(tree: *const Tree, index: Index) ?Index {
 /// A box's scrollable overflow area (CSS Overflow 3 3.3), approximated: its
 /// padding box and what its contents reach (`extent`), from its padding
 /// box's origin. Its width and height.
+///
+/// DEPARTURE from 3.3's note "Border boxes with zero area do not affect the
+/// scrollable overflow area" (docs/deviations.md, [ruling bst598-51]): the
+/// box's own in-flow and floated children do, whatever its overflow is
+/// (`flatReach`); no ancestor's scroll size counts them, and none counts an
+/// absolutely positioned one. A scroll container's count in every browser, to
+/// be scrolled to. Chrome and Safari leave them out for a box that is none,
+/// so that `overflow` changes what scrollHeight says of the same contents;
+/// Firefox counts them for every box, which WPT
+/// css/cssom-view/scrollWidthHeight-contain-layout.html asks for. A script
+/// that reads scrollHeight asks how much room the contents take: a 0 wide,
+/// 100 high child takes 100 pixels of its parent's height, scrolled or not.
 pub fn overflow(tree: *Tree, index: Index) struct { f64, f64 } {
     const contents_right, const contents_bottom = extent(tree, index);
     const box = tree.get(index);
+    const flat_right, const flat_bottom = if (box.flat_reaches) flatReach(tree, index) else nowhere;
     const border = box.border();
     return .{
-        @max(0, @max(box.width - border[right], contents_right) - border[left]),
-        @max(0, @max(box.height - border[bottom], contents_bottom) - border[top]),
+        @max(0, @max(box.width - border[right], contents_right, flat_right) - border[left]),
+        @max(0, @max(box.height - border[bottom], contents_bottom, flat_bottom) - border[top]),
     };
+}
+
+/// How far the children of `index`'s box reach that have no area (`isFlat`),
+/// from its border box's origin, where the flow put them - wherever relative
+/// positioning moves them, as in a scroll container (`inFlowReach`). They
+/// count in its own scroll size alone.
+fn flatReach(tree: *const Tree, index: Index) Reach {
+    var max_right, var max_bottom = nowhere;
+    const child_x, const child_y = childOrigin(tree.get(index));
+    var it = tree.children(index);
+    while (it.next()) |child| {
+        const c = tree.get(child);
+        if (!isFlat(c)) continue;
+        max_right = @max(max_right, child_x + c.x + c.width);
+        max_bottom = @max(max_bottom, child_y + c.y + c.height);
+    }
+    return .{ max_right, max_bottom };
+}
+
+/// Whether child `box` is a block-level one with no area, in the flow or
+/// floated.
+inline fn isFlat(box: *const Box) bool {
+    if (hasArea(box) or !box.isBlockLevel()) return false;
+    return box.out_of_flow != .absolute and box.out_of_flow != .fixed and !box.flags.promoted;
+}
+
+/// Where the positions of `box`'s children are from, from its border box's
+/// origin: its content box, or - for inline flow content - the frame its own
+/// position is from too.
+inline fn childOrigin(box: *const Box) Reach {
+    if (!box.isFrame()) return .{ -box.x, -box.y };
+    const border = box.border();
+    return .{ border[left] + box.padding[left], border[top] + box.padding[top] };
 }
 
 /// How far something reaches right and down from a box's origin; minus
@@ -271,14 +317,13 @@ pub fn extent(tree: *Tree, index: Index) Reach {
     const box = tree.get(index);
     if (box.flags.overflow_valid) return .{ box.extent_right, box.extent_bottom };
     var max_right, var max_bottom = nowhere;
+    // Those of the children with no area (`flatReach`).
+    var flat_right, var flat_bottom = nowhere;
     const scrolls = isScrollContainer(tree, index);
     // The root's is the initial containing block's.
     const contains = box.style.position != .static or box.parent == box_tree.none;
     var escapes = false;
-    // Where the children's positions are from: this box's content box, or -
-    // for inline flow content - the frame this box's position is from too.
-    const border = box.border();
-    const child_x, const child_y = if (box.isFrame()) .{ border[left] + box.padding[left], border[top] + box.padding[top] } else .{ -box.x, -box.y };
+    const child_x, const child_y = childOrigin(box);
     var child = box.first_child;
     while (child != box_tree.none) {
         const contents = extent(tree, child);
@@ -301,11 +346,21 @@ pub fn extent(tree: *Tree, index: Index) Reach {
                 max_bottom = @max(max_bottom, y + moved.y + escaped_bottom);
             } else escapes = true;
         }
+        if (isFlat(c)) {
+            flat_right = @max(flat_right, x + c.width);
+            flat_bottom = @max(flat_bottom, y + c.height);
+        }
         child = c.next_sibling;
     }
     const kept = tree.get(index);
     kept.extent_right = max_right;
     kept.extent_bottom = max_bottom;
+    // An empty element is one of these, and nearly none reaches past what
+    // holds it.
+    kept.flat_reaches = flat_right != nothing and flat: {
+        const border = kept.border();
+        break :flat flat_right > @max(max_right, kept.width - border[right]) or flat_bottom > @max(max_bottom, kept.height - border[bottom]);
+    };
     kept.flags.overflow_valid = true;
     kept.flags.escapes = escapes;
     return .{ max_right, max_bottom };
@@ -317,9 +372,7 @@ pub fn extent(tree: *Tree, index: Index) Reach {
 /// computed extent of its own.
 fn escaped(tree: *Tree, index: Index) Reach {
     var max_right, var max_bottom = nowhere;
-    const box = tree.get(index);
-    const border = box.border();
-    const child_x, const child_y = if (box.isFrame()) .{ border[left] + box.padding[left], border[top] + box.padding[top] } else .{ -box.x, -box.y };
+    const child_x, const child_y = childOrigin(tree.get(index));
     var it = tree.children(index);
     while (it.next()) |child| {
         const c = tree.get(child);
@@ -367,10 +420,9 @@ inline fn reach(tree: *const Tree, index: Index, contents: Reach) Reach {
 ///   inline box holds, a block too.
 /// - `scrolls`, in a scroll container: every in-flow (or floated) child, its
 ///   area or not - scrolled to its end, the container shows the end of its
-///   "in-flow (or floated) content" (3.3's last item). Chrome and Safari
-///   count it for a scroll container alone; Firefox for every box, which the
-///   text does not ask for. No ancestor reads it: a scroll container's
-///   overflow stops at its own box.
+///   "in-flow (or floated) content" (3.3's last item). No ancestor reads it:
+///   a scroll container's overflow stops at its own box. (Another box's own
+///   scroll size counts those with no area: `overflow`.)
 inline fn inFlowReach(box: *const Box, contents: Reach, scrolls: bool) Reach {
     if (box.out_of_flow == .absolute or box.out_of_flow == .fixed) return nowhere;
     switch (box.kind) {

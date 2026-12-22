@@ -373,6 +373,12 @@ pub fn relativeOffset(tree: *const Tree, index: Index, width: f64, height: ?f64)
 /// width, margins, borders, paddings, its contents and its height.
 pub fn layoutBlockLevel(ctx: *Context, index: Index, available: Available, mode: WidthMode) Allocator.Error!Result {
     const tree = ctx.tree;
+    // A box that answers from its cache too: which of two opposite insets
+    // moves it is the direction's of the box that holds it to say
+    // (`relativeOffset`), and that may be another one now with nothing the
+    // cache compares changed - an inline-block in an inline box of an element
+    // whose direction changed, a float under an element that is a block now.
+    if (tree.get(index).style.position == .relative) try tree.setOffset(ctx.allocator, index, relativeOffset(tree, index, available.width, available.height));
     if (cacheHit(ctx, index, available, mode)) return tree.get(index).result();
     tree.layouts += 1;
     const box = tree.get(index);
@@ -382,7 +388,6 @@ pub fn layoutBlockLevel(ctx: *Context, index: Index, available: Available, mode:
     box.fragment_count = 0;
     const style = box.style;
     const cb_width = available.width;
-    if (style.position == .relative) try tree.setOffset(ctx.allocator, index, relativeOffset(tree, index, cb_width, available.height));
     const border = box.border();
     box.padding = style_mod.paddings(style, cb_width);
     const margins = style_mod.margins(style, cb_width);
