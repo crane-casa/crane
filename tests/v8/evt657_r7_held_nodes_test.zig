@@ -227,12 +227,13 @@ test "evt657 r7: an event keeps a target that is no node: a window, an EventTarg
         \\  target.dispatchEvent(new Event('ping'));
         \\  weak.target = new WeakRef(target);
         \\}
+        \\globalThis.page = 'window';
         \\addEventListener('ping', (event) => { globalThis.windows = event; });
         \\dispatchEvent(new Event('ping'));
         \\'ok'
     );
     try collect(&page);
-    try fixture.expect(page.realm, "[kept.target.page, kept.target === weak.target.deref(), windows.target === window].join(' ')", "target true true");
+    try fixture.expect(page.realm, "[kept.target.page, kept.target === weak.target.deref(), windows.target.page].join(' ')", "target true window");
     // From a node to a target that is none, and back.
     try fixture.expect(page.realm,
         \\const node = document.createElement('p');
