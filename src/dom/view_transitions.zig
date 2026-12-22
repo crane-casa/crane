@@ -309,7 +309,8 @@ pub const Transition = struct {
 };
 
 fn newSlot(id: u64, buffer: *[64]u8) engine.TracedSlot {
-    return .{ .name = std.fmt.bufPrint(buffer, "ViewTransition:new:{d}", .{id}) catch |err| invariant.unexpected(err, @src()) };
+    // traced-edges: to-node: drawn once for each element a view transition captures
+    return .{ .name = std.fmt.bufPrint(buffer, "ViewTransition:new:{d}", .{id}) catch |err| invariant.unexpected(err, @src()), .to_node = .written_once };
 }
 
 /// The model of a ViewTransition object, through its impl.

@@ -177,7 +177,10 @@ test "a pipe read to its end keeps nothing once script drops it" {
 /// writers are made when script reads them (js.LazyPromise), and script never
 /// sees these; the transform's own promises are no engine promises
 /// (runtime.InternalPromise).
-const unread_pipe_through_hold = 432;
+/// 384 B with the streams' edges in fields of their wrappers
+/// (engine.TracedSlot.field): three wrappers no longer changed by one are held
+/// by a traced reference, 16 B less than a weak Global.
+const unread_pipe_through_hold = 384;
 
 test "DECLARED: an unread pipeThrough is held by its pending pipe until its realm ends" {
     var page: rounds_lib.Page = undefined;

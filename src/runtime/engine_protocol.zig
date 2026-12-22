@@ -2931,7 +2931,7 @@ pub const ReturnOptions = struct {
     identifier: []const u8 = "",
 };
 
-/// A converted IDL value from a callback invocation or prose conversion, kept
+/// A converted IDL value from a callback invocation or construction, kept
 /// together with the owned JavaScript value that roots any borrowed references
 /// inside `value` (an `*Instance` wrapper, a dictionary's `any` handles, etc.)
 /// until the caller releases it with `release(allocator)` / `releaseReturned`.
@@ -2946,7 +2946,7 @@ pub fn Held(comptime R: type) type {
     };
 }
 
-/// Outcome of a typed callback invocation, construction, or prose conversion:
+/// Outcome of a typed callback invocation or construction:
 /// either a normal converted value (`Held(R)`, OWNED) or a thrown exception
 /// (`Owned`, OWNED).
 pub fn Returned(comptime R: type) type {
@@ -3084,21 +3084,36 @@ pub inline fn callUserObjectOperationAs(
     return impl.callUserObjectOperationAs(R, return_options, realm, callback, operation, this_arg, args, behavior, allocator);
 }
 
-/// Convert a JavaScript `value` to an IDL value of Zig type `T` in `realm`
-/// using the binding's WebIDL conversions (e.g. a dictionary conversion called
-/// from spec prose such as Web Animations' `BasePropertyIndexedKeyframe` /
-/// `BaseKeyframe`). Any exception thrown by getters or conversion rules is
-/// caught and returned as `.throw`; otherwise `.normal` holds the converted
-/// value and its owning JS handle.
-pub inline fn convertFromJS(
-    comptime T: type,
-    comptime options: ReturnOptions,
-    realm: Context,
-    value: JSValue,
-    allocator: std.mem.Allocator,
-) Error!Returned(T) {
+/// An IDL value `convertFromJS` made. OWNED, with every handle and allocation
+/// in it: `release` gives them back. A caller that keeps one of a dictionary's
+/// members takes it out of `value` and sets the member null.
+pub fn Converted(comptime T: type) type {
+    return struct {
+        value: T,
+
+        /// `allocator` is the one the value was converted with.
+        pub fn release(self: @This(), allocator: std.mem.Allocator) void {
+            impl.releaseReturned(T, allocator, .{ .value = self.value, .js = .{ .value = JSValue.jsUndefined } });
+        }
+    };
+}
+
+/// WebIDL 3.2, `value` converted to the IDL type `T` in `realm`, for an
+/// algorithm that converts one in its prose ("the result of converting
+/// underlyingSource to an IDL value of type UnderlyingSource") - the
+/// conversion the binding makes of an argument of that type. A dictionary's
+/// members are read each once, in the dictionary's order, and the first Get or
+/// conversion that fails ends it (3.2.18). What script threw, from the place
+/// it was thrown at, and the TypeError a conversion ends with are pending when
+/// it returns ExceptionPending: a binding lets them propagate, and
+/// `completionOf` catches them.
+///
+/// `T` is a type whose value keeps nothing of `value`'s own handle: a
+/// dictionary, a string, a sequence, a union of those. A callback function
+/// member's callback context is recorded by its `keep`, as an argument's is.
+pub inline fn convertFromJS(comptime T: type, realm: Context, value: JSValue, allocator: std.mem.Allocator) Error!Converted(T) {
     runtime.native_holds.assertNone(realm.agent, "convertFromJS");
-    return impl.convertFromJS(T, options, realm, value, allocator);
+    return .{ .value = try impl.convertFromJS(T, realm, value, allocator) };
 }
 
 /// Release what a `Held(R)` owns: the converted value's allocations/handles
@@ -4060,6 +4075,14 @@ pub inline fn resolvePromise(capability: *PromiseCapability, value: JSValue) Err
     return impl.resolvePromise(capability, value);
 }
 
+/// WebIDL "resolve" with a dictionary value, given as its present members in
+/// their order: `resolvePromise` with `createDictionaryObject(realm, members)`,
+/// `realm` the promise's own - a reader's `{ done, value }`, whose object
+/// nothing but the promise ever holds. One call into the engine for both.
+pub inline fn resolvePromiseWithDictionary(realm: Context, capability: *PromiseCapability, members: []const DictionaryMember) Error!void {
+    return impl.resolvePromiseWithDictionary(realm, capability, members);
+}
+
 /// WebIDL "reject" with `reason` (BORROWED).
 pub inline fn rejectPromise(capability: *PromiseCapability, reason: JSValue) Error!void {
     return impl.rejectPromise(capability, reason);
@@ -4183,11 +4206,13 @@ pub inline fn reactToPromise(realm: Context, promise: JSValue, steps: *const Pro
 ///   ends, or else at the realm's end - never during the checkpoint, never
 ///   after the realm's end.
 /// `dropped` never runs script. On error (an ended realm, no memory) neither
-/// step runs and `data` stays the caller's. V8 implements it as one native
-/// microtask (a CallbackTask) on the realm's queue, whose record is on the
-/// realm's finalizer list (protocol_agents.zig enqueueRealmMicrotask; GitHub
-/// #658) - Gecko's MicroTaskRunnable shape; a realm with no finalizer list
-/// takes a reaction to an already-fulfilled promise instead (protocol.zig).
+/// step runs and `data` stays the caller's. V8 implements it as a native
+/// microtask of the realm's queue - its own CallbackTask, or a part of the
+/// one the host microtask queued just before it has (protocol_agents.zig
+/// MicrotaskQueueState) - whose record is on the realm's finalizer list
+/// (enqueueRealmMicrotask; GitHub #658): Gecko's MicroTaskRunnable shape. A
+/// realm with no finalizer list takes a reaction to an already-fulfilled
+/// promise instead (protocol.zig).
 /// tests/v8/realm_microtask_test.zig pins the contract.
 pub inline fn queueRealmMicrotask(realm: Context, steps: *const PromiseReactionSteps, data: ?*anyopaque) Error!void {
     return impl.queueRealmMicrotask(realm, steps, data);
@@ -4510,6 +4535,23 @@ pub inline fn abortWebAssemblyResponse(compilation: *WebAssemblyResponseCompilat
 // it - script has run since - so a node wrapped again, put back in a tree, or
 // freed by someone else in between is not the queue's to free.
 
+/// WebIDL 3.7.2 [[Construct]]: constructor steps run "with O as the this
+/// value", O being the object the call returns. An impl's steps make the
+/// instance themselves, and the binding makes O its wrapper once they have
+/// returned it; steps that need the wrapper sooner - a stream's draw edges
+/// between it and its controller - say here, as soon as they have made
+/// `instance`, that it is the one: O is its wrapper from then on, and no
+/// second object is made for it.
+///
+/// From a call that succeeds inside a construct call, the instance is its
+/// wrapper's: steps that fail afterwards free it with `releaseIfUnwrapped`,
+/// which leaves a wrapped one to the collector. An error leaves it the
+/// caller's, unwrapped. Outside a construct call of the instance's interface
+/// - an algorithm that makes a stream of its own - nothing happens.
+pub inline fn bindConstructed(instance: *Instance) Error!void {
+    return impl.bindConstructed(instance);
+}
+
 /// Whether `instance` has a wrapper in ANY world: its relevant realm's, or
 /// an isolated world's (section 4.2a) - "has script seen it" asks every
 /// world, so a caller that frees an instance it finds unwrapped never frees
@@ -4731,7 +4773,65 @@ pub fn enterNativeFrame(agent: ?*Agent) NativeFrame {
 /// the owner's `Trace` visits. A key, never a property: script cannot see or
 /// reach it. One child per (owner, slot); a name is unique within its owner's
 /// interface, not across interfaces.
-pub const TracedSlot = struct { name: []const u8 };
+pub const TracedSlot = struct {
+    name: []const u8,
+    /// The place of the edge in its owner's wrapper itself, for an interface
+    /// whose every object has it - a stream's controller, a reader's stream -
+    /// and whose impl says how many such edges its objects have
+    /// (`traced_fields` on its InternalState: runtime.lifetime.tracedFieldsOf).
+    /// V8: an internal field, eight bytes the interface's template gives every
+    /// wrapper, written with one store - where an edge kept by name is a
+    /// private property, whose key is found and whose first one moves the
+    /// wrapper to another map. Null, or past what the owner's interface
+    /// declares: kept by `name`. A child's place only (`traceChildChecked`,
+    /// `traceEachOther`, `forgetTracedChild`), never a value's: a field
+    /// that holds undefined holds nothing.
+    field: ?u8 = null,
+
+    /// Why this slot's edge keeps a NODE. An object that keeps a node for
+    /// script holds it by a counted hold its `traceHeldNodes` names to the
+    /// collector (dom.node_holds): an edge to it writes a private property at
+    /// each change, 4,500 instructions, and makes a wrapper for a node nobody
+    /// asked for (GitHub #785). So a slot keeps none unless it says why: in
+    /// Debug an edge to a node from any other panics (`expectAdmits`). The
+    /// slots that say it are counted, each with its reason
+    /// (`zig build lint-traced-edges`), and the count only goes down.
+    to_node: ToNode = .no,
+
+    /// Kept in Debug, where it is asked; no bits of a slot anywhere else.
+    pub const ToNode = if (@import("builtin").mode == .debug) enum {
+        /// The edge keeps no node.
+        no,
+        /// The node keeps the owner, natively or by an edge of its own, which
+        /// is a strong hold while the node has no wrapper: a counted hold back
+        /// would be a cycle.
+        kept_by_the_node,
+        /// The edge is drawn once for each node the owner is given, never at
+        /// a change.
+        written_once,
+    } else struct {
+        pub const no: @This() = .{};
+        pub const kept_by_the_node: @This() = .{};
+        pub const written_once: @This() = .{};
+    };
+
+    /// Whether this slot's edge may keep `child`: anything but a node, or a
+    /// node it says why of. Always, outside Debug.
+    pub fn admits(self: TracedSlot, child: *const Instance) bool {
+        if (comptime @import("builtin").mode != .debug) return true;
+        return self.to_node != .no or child.vtable.counted == null;
+    }
+
+    inline fn expectAdmits(self: TracedSlot, owner: *const Instance, child: *const Instance) void {
+        if (comptime @import("builtin").mode != .debug) return;
+        if (!self.admits(child)) std.debug.panic("an edge keeps a node: {s}'s \"{s}\", a {s}: hold it by a counted hold its owner's traceHeldNodes names (dom.node_holds), or say in the slot why not (engine.TracedSlot.to_node)", .{ owner.vtable.name, self.name, child.vtable.name });
+    }
+};
+
+// What a slot says of a node costs the shipped build nothing.
+comptime {
+    if (@import("builtin").mode != .debug and @sizeOf(TracedSlot) != @sizeOf(struct { name: []const u8, field: ?u8 })) @compileError("a TracedSlot is its name and its field alone outside Debug");
+}
 
 /// `owner` keeps `child` alive: `child`'s wrapper lives for exactly as long as
 /// `owner`'s wrapper does - an edge the collector traces, never a root, so an
@@ -4794,7 +4894,24 @@ pub const TracedSlot = struct { name: []const u8 };
 /// of it: the caller never keeps a pointer to a child whose edge failed. An
 /// owner whose realm has no engine realm left draws nothing and succeeds.
 pub inline fn traceChildChecked(owner: *Instance, child: *Instance, slot: TracedSlot) Error!void {
+    slot.expectAdmits(owner, child);
     return impl.traceChildChecked(owner, child, slot);
+}
+
+/// `a` keeps `b` in `to_b` and `b` keeps `a` in `to_a`: a stream and its
+/// controller, a stream and its reader. `traceChildChecked` both ways, with
+/// each object's wrapper made first if script has not seen it, so neither edge
+/// waits for one. They are kept whole while anything reaches either, and
+/// collected together otherwise.
+///
+/// Success: both have a wrapper and both edges are drawn. error.OutOfMemory:
+/// not both - an object with no wrapper then is its maker's to free
+/// (`Instance.releaseIfUnwrapped`), a wrapped one the collector's. Must not run
+/// while the collector does.
+pub inline fn traceEachOther(a: *Instance, to_b: TracedSlot, b: *Instance, to_a: TracedSlot) Error!void {
+    to_b.expectAdmits(a, b);
+    to_a.expectAdmits(b, a);
+    return impl.traceEachOther(a, to_b, b, to_a);
 }
 
 /// DEBT (lane traceerr1): `traceChildChecked` with its failure dropped - an
@@ -4859,6 +4976,7 @@ pub const TracedFrom = enum {
 /// collector does. JavaScriptCore and QuickJS: `.none` (no edges, no
 /// worlds).
 pub inline fn traceChildFromWrappers(owner: *Instance, child: *Instance, slot: TracedSlot) Error!TracedFrom {
+    slot.expectAdmits(owner, child);
     return impl.traceChildFromWrappers(owner, child, slot);
 }
 

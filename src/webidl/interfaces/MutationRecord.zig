@@ -46,7 +46,6 @@ pub const MutationRecord = struct {
         /// [SameObject] attributes whose child the owner keeps (in its State, its rare
         /// data or its impl): the binding ties the child's wrapper to the owner's.
         pub const same_object_attributes = .{
-            "target",
             "addedNodes",
             "removedNodes",
         };
@@ -84,8 +83,6 @@ pub const MutationRecord = struct {
         Meta.BaseType,
         Meta.MixinTypes,
         struct {
-            cached_target: ?*runtime.Instance = null,
-            cached_target_generation: u64 = 0,
             cached_addedNodes: ?*runtime.Instance = null,
             cached_addedNodes_generation: u64 = 0,
             cached_removedNodes: ?*runtime.Instance = null,
@@ -200,21 +197,9 @@ pub const MutationRecord = struct {
     }
 
     /// Extended attributes: [SameObject]
-    pub inline fn kept_target(state: *const State) ?*runtime.Instance {
-        const cached = state.own.cached_target orelse return null;
-        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_target_generation)) cached else null;
-    }
-
     pub fn get_target(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_target) @compileError("MutationRecordImpl declares no get_target: MutationRecord.target is not implemented");
-        const state = instance.getState(State);
-        // [SameObject] - Return cached instance
-        if (kept_target(state)) |cached| return cached;
-        const value = try MutationRecordImpl.get_target(instance);
-        try @import("dom").same_object_cache.made(instance, value, "target", .impl_keeps);
-        state.own.cached_target = value;
-        state.own.cached_target_generation = runtime.SlabAllocator.generationOf(value);
-        return value;
+        return try MutationRecordImpl.get_target(instance);
     }
 
     /// Extended attributes: [SameObject]
@@ -277,6 +262,11 @@ pub const MutationRecord = struct {
         if (comptime !implemented.get_oldValue) @compileError("MutationRecordImpl declares no get_oldValue: MutationRecord.oldValue is not implemented");
         return try MutationRecordImpl.get_oldValue(instance);
     }
+
+    /// Direct members (codegen direct_members.zig): each reads its object and
+    /// nothing else, a function the binding answers with.
+    pub const direct_type = MutationRecordImpl.direct_type;
+    pub const direct_target = MutationRecordImpl.direct_target;
 
     /// GH #216 (src/webidl/AGENTS.md, "Names are the binding map"): whether
     /// each member function has steps - the impl's function, or steps this file
