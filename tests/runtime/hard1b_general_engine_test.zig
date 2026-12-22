@@ -481,9 +481,9 @@ test "M3 (D3): AgentCache keeps 8 KiB of a class, 8 to 64 blocks, and refill nev
 test "M8-4a: general blocks take span-divisor-clean halves_span classes (19: 5120 B span/3, no 12288 B)" {
     try testing.expectEqual(@as(usize, 19), heap.GeneralClasses.count);
     // 4800 B (e.g. querySelectorAll 200-node static NodeList) lands in 5120 B
-    // (3 slots per 16 KiB span instead of 2 in 6144 B).
+    // (3 slots per 16 KiB of a span instead of 2 in 6144 B).
     try testing.expectEqual(@as(usize, 5120), heap.GeneralClasses.bytes(heap.GeneralClasses.of(4800)));
-    try testing.expectEqual(@as(usize, 3), heap.span_bytes / heap.GeneralClasses.bytes(heap.GeneralClasses.of(4800)));
+    try testing.expectEqual(3 * heap.span_bytes / (16 * 1024), heap.span_bytes / heap.GeneralClasses.bytes(heap.GeneralClasses.of(4800)));
     // 12288 B is dropped (1 slot/span == 16384 B).
     try testing.expectEqual(@as(usize, 16384), heap.GeneralClasses.bytes(heap.GeneralClasses.of(12288)));
     var scope = BrowserScope.init(testing.allocator);

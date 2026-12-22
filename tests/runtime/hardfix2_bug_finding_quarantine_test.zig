@@ -39,7 +39,7 @@ const heap = runtime.heap;
 const EventState = struct { words: [14]u64 = @splat(0) };
 
 /// The largest State class: one block per span.
-const BigState = struct { words: [2048]u64 = @splat(0) };
+const BigState = struct { words: [heap.span_bytes / 8]u64 = @splat(0) };
 
 /// A heap as the bug-finding WPT runner's Browser has it
 /// (BrowserConfig.poison_freed_state: Browser.init sets these two before the
