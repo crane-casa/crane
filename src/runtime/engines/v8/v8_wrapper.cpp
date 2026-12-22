@@ -16389,7 +16389,7 @@ bool v8_MicrotaskQueue_IsRunningMicrotasks(MicrotaskQueue* queue) {
 struct HostMicrotaskRun {
     /// How many microtasks had entered the queue then, that one among them
     /// (microtasksEntered); -1 when no host microtask may join it any more.
-    intptr_t entered;
+    uintptr_t entered;
     /// The queue's last checkpoint has run its microtasks: until its completed
     /// callbacks return, V8 says that it still runs them.
     bool drained;
@@ -16398,6 +16398,13 @@ struct HostMicrotaskRun {
 /// ffi.HostMicrotaskQueued.
 enum HostMicrotaskQueued : int { kHostMicrotaskRefused = 0, kHostMicrotaskJoined = 1, kHostMicrotaskStarted = 2 };
 
+/// One of the two counts V8 keeps in `queue`, a word (intptr_t) at `offset`.
+static uintptr_t queueCount(const MicrotaskQueue* queue, size_t offset) {
+    uintptr_t count;
+    memcpy(&count, reinterpret_cast<const char*>(queue) + offset, sizeof(count));
+    return count;
+}
+
 /// How many microtasks have entered `queue` since it was made, less the ones a
 /// termination deleted: those that wait in it, those it finished, and the one
 /// it runs now, which V8 takes off the first count before it runs and adds to
@@ -16405,11 +16412,9 @@ enum HostMicrotaskQueued : int { kHostMicrotaskRefused = 0, kHostMicrotaskJoined
 /// runs inside one of them whenever the queue runs, but for the completed
 /// callbacks at a checkpoint's end (MicrotaskQueue::OnCompleted): the
 /// adapter's own is the first of them, and sets `run->drained`.
-static intptr_t microtasksEntered(MicrotaskQueue* queue, HostMicrotaskRun* run) {
-    using Queue = v8::internal::MicrotaskQueue;
-    const char* at = reinterpret_cast<const char*>(queue);
-    intptr_t entered = *reinterpret_cast<const intptr_t*>(at + Queue::kSizeOffset) +
-                       *reinterpret_cast<const intptr_t*>(at + Queue::kFinishedMicrotaskCountOffset);
+static uintptr_t microtasksEntered(MicrotaskQueue* queue, HostMicrotaskRun* run) {
+    uintptr_t entered = queueCount(queue, v8::internal::MicrotaskQueue::kSizeOffset) +
+                        queueCount(queue, v8::internal::MicrotaskQueue::kFinishedMicrotaskCountOffset);
     if (!queue->IsRunningMicrotasks()) {
         run->drained = false;
     } else if (!run->drained) {
@@ -16450,12 +16455,16 @@ HostMicrotaskQueued v8_MicrotaskQueue_EnqueueHost(Isolate* isolate, MicrotaskQue
         IsolateData* record = isolateData(isolate);
         counted = record ? record->own_queue : nullptr;
     }
+    constexpr uintptr_t none = static_cast<uintptr_t>(-1);
     const bool alone = !counted || hasContinuationData(isolate);
-    const intptr_t entered = alone ? -1 : microtasksEntered(counted, run);
+    const uintptr_t entered = alone ? none : microtasksEntered(counted, run);
     if (!alone && entered == run->entered) return kHostMicrotaskJoined;
+    const size_t waits_at = v8::internal::MicrotaskQueue::kSizeOffset;
+    const uintptr_t waited = alone ? none : queueCount(counted, waits_at);
     if (queue) queue->EnqueueMicrotask(isolate, callback, data);
     else isolate->EnqueueMicrotask(callback, data);
-    run->entered = !alone && microtasksEntered(counted, run) == entered + 1 ? entered + 1 : -1;
+    // Queueing runs nothing, so only the number of those that wait has changed.
+    run->entered = !alone && queueCount(counted, waits_at) == waited + 1 ? entered + 1 : none;
     return kHostMicrotaskStarted;
 }
 
