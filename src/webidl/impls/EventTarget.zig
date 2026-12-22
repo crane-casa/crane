@@ -13,6 +13,7 @@ const abort_algorithms = @import("dom").abort_algorithms;
 const dom_module = @import("dom");
 const event_dispatch = dom_module.event_dispatch;
 const EventState = event_dispatch.EventState;
+const ActiveDispatch = event_dispatch.ActiveDispatch;
 const typedefs = @import("typedefs");
 const enums = @import("enums");
 const dictionaries = @import("dictionaries");
@@ -1848,19 +1849,21 @@ fn dispatchWithThrowFlag(target: *runtime.Instance, event: *runtime.Instance, st
     path.only_world = only_world;
     defer path.deinit();
     // The path's nodes keep their wrappers - and with them the listeners
-    // still to be called - while the dispatch runs (refcount step 8).
-    var active: dom_module.event_dispatch.ActiveDispatch = .{ .path = &path };
+    // still to be called - while the dispatch runs (refcount step 8), and a
+    // `once` listener's callback stays while it is called.
+    var active: ActiveDispatch = .{ .path = &path };
     active.begin(target);
     defer active.end();
     // Whatever way the dispatch left, the event does not point at this
     // frame once it is gone.
     defer if (state.path == &path) state.clearPath();
-    return dispatchOnPath(&path, target, event, state, did_throw, target_override);
+    return dispatchOnPath(&active, target, event, state, did_throw, target_override);
 }
 
-/// `dispatchWithThrowFlag` with the dispatch's path, `dispatch_path`: empty
-/// on entry, the caller's to free.
-fn dispatchOnPath(dispatch_path: *dom_module.event_dispatch.DispatchPath, target: *runtime.Instance, event: *runtime.Instance, state: *EventState, did_throw: ?*bool, target_override: ?*runtime.Instance) !bool {
+/// `dispatchWithThrowFlag` with the dispatch's roots, `active`, whose path is
+/// empty on entry and the caller's to free.
+fn dispatchOnPath(active: *ActiveDispatch, target: *runtime.Instance, event: *runtime.Instance, state: *EventState, did_throw: ?*bool, target_override: ?*runtime.Instance) !bool {
+    const dispatch_path = active.path;
     // Step 1: Set event's dispatch flag.
     state.dispatch_flag = true;
 
@@ -1935,7 +1938,7 @@ fn dispatchOnPath(dispatch_path: *dom_module.event_dispatch.DispatchPath, target
         else
             event_dispatch.Phase.capturing;
         // Step 6.13.3.
-        invoke(dispatch_path, &path[i], event, state, .capturing, did_throw, type_key, local_step);
+        invoke(active, &path[i], event, state, .capturing, did_throw, type_key, local_step);
     }
 
     // Step 6.14: for each item of event's path, in order, invoke with "bubbling".
@@ -1951,7 +1954,7 @@ fn dispatchOnPath(dispatch_path: *dom_module.event_dispatch.DispatchPath, target
             state.phase = event_dispatch.Phase.bubbling;
         }
         // Step 6.14.3
-        invoke(dispatch_path, item, event, state, .bubbling, did_throw, type_key, local_step);
+        invoke(active, item, event, state, .bubbling, did_throw, type_key, local_step);
     }
 
     // Steps 7-11: eventPhase NONE, currentTarget null, the path empty, the
@@ -1980,11 +1983,12 @@ fn dispatchOnPath(dispatch_path: *dom_module.event_dispatch.DispatchPath, target
 /// DOM §2.9 - invoke
 /// https://dom.spec.whatwg.org/#concept-event-listener-invoke
 ///
-/// `item` is BORROWED from the event's path, `path`, which outlives the call.
+/// `item` is BORROWED from the event's path, `active.path`, which outlives the
+/// call.
 /// `event_type` is the event's type, looked up once per dispatch, and
 /// `local_step` the element types' own step for it (dom.local_event_steps),
 /// if any.
-fn invoke(path: *dom_module.event_dispatch.DispatchPath, item: *const dom_module.event_dispatch.PathItem, event: *runtime.Instance, state: *EventState, phase: ListenerPhase, did_throw: ?*bool, event_type: EventTypeKey, local_step: ?dom_module.local_event_steps.Run) void {
+fn invoke(active: *ActiveDispatch, item: *const dom_module.event_dispatch.PathItem, event: *runtime.Instance, state: *EventState, phase: ListenerPhase, did_throw: ?*bool, event_type: EventTypeKey, local_step: ?dom_module.local_event_steps.Run) void {
     // Steps 1-3: event's target is the shadow-adjusted target of the last
     // item at or before this one whose shadow-adjusted target is non-null -
     // recorded on the item when the path was built. Written raw: the path
@@ -1996,7 +2000,7 @@ fn invoke(path: *dom_module.event_dispatch.DispatchPath, item: *const dom_module
 
     // Step 5: "Set event's touch target list to pathItem's touch target
     // list." Both are empty for every event but a TouchEvent's.
-    const touch_targets = path.touchTargetsOf(item);
+    const touch_targets = active.path.touchTargetsOf(item);
     if (touch_targets.len > 0 or state.touch_target_list.toSlice().len > 0) {
         state.touch_target_list.assign(runtime.allocatorOf(event), touch_targets) catch {};
     }
@@ -2058,14 +2062,13 @@ fn invoke(path: *dom_module.event_dispatch.DispatchPath, item: *const dom_module
     // in registration order among the addEventListener listeners - and, being
     // non-capturing, only in the bubbling pass.
     const capture = phase == .capturing;
-    const in_shadow_tree = item.invocation_target_in_shadow_tree;
     const calls = list.calls(event_type, capture);
     if (calls.first) |first| {
         // Step 7: the currentTarget attribute's value is the dispatch's to
         // keep (null outside dispatch), with its slab generation.
-        path.setCurrentTarget(target);
+        active.path.setCurrentTarget(target);
         // Steps 9-10.
-        innerInvoke(event, state, target, listeners, first.*, calls.cursor, capture, in_shadow_tree, did_throw, event_type);
+        innerInvoke(active, item, event, state, listeners, first.*, calls.cursor, capture, did_throw, event_type);
     }
 
     // Step 11: "If found is false and event's isTrusted attribute is true:"
@@ -2081,8 +2084,8 @@ fn invoke(path: *dom_module.event_dispatch.DispatchPath, item: *const dom_module
     // Step 11.1: "Let originalEventType be event's type attribute value" -
     // the value the event held, handed back by the rename.
     const original_event_type = dom_module.event_dispatch.swapType(event, runtime.DOMString.initInterned(legacy)) orelse return;
-    path.setCurrentTarget(target);
-    innerInvoke(event, state, target, listeners, legacy_first.*, legacy_calls.cursor, capture, in_shadow_tree, did_throw, legacy_key);
+    active.path.setCurrentTarget(target);
+    innerInvoke(active, item, event, state, listeners, legacy_first.*, legacy_calls.cursor, capture, did_throw, legacy_key);
     // Step 11.4: "Set event's type attribute value to originalEventType."
     _ = dom_module.event_dispatch.swapType(event, original_event_type);
 }
@@ -2100,11 +2103,13 @@ fn countTypeWordRejects(target: *runtime.Instance, list: ListenerList, key: Even
 ///
 /// For the listeners the event calls in this pass, of which `first` is the
 /// first and `place` the walk's place at it (`List.calls`): its steps 1 to
-/// 2.4 are done, and what it returns, `found`, is `Calls.of_type`.
-/// `in_shadow_tree` is the path item's invocation-target-in-shadow-tree;
+/// 2.4 are done, and what it returns, `found`, is `Calls.of_type`. `listeners`
+/// is the list of `item`'s invocation target, the event's currentTarget;
 /// `event_type` is the event's type attribute value now, and `capture` whether
-/// this is the capturing pass. `listeners` is `current_target`'s list.
-fn innerInvoke(event: *runtime.Instance, state: *EventState, current_target: *runtime.Instance, listeners: Listeners, first: Listener, place: dom_module.event_listener_list.Cursor, capture: bool, in_shadow_tree: bool, did_throw: ?*bool, event_type: EventTypeKey) void {
+/// this is the capturing pass.
+fn innerInvoke(active: *ActiveDispatch, item: *const dom_module.event_dispatch.PathItem, event: *runtime.Instance, state: *EventState, listeners: Listeners, first: Listener, place: listener_list.Cursor, capture: bool, did_throw: ?*bool, event_type: EventTypeKey) void {
+    const current_target = item.invocation_target;
+    const in_shadow_tree = item.invocation_target_in_shadow_tree;
     // Step 8 of "invoke": "Let listeners be a clone of event's currentTarget
     // attribute value's event listener list." The clone copies nothing: it
     // is the listeners in the list now, walked by id, and every step below
@@ -2120,7 +2125,7 @@ fn innerInvoke(event: *runtime.Instance, state: *EventState, current_target: *ru
 
     // The world an error report is for (`skippedForWorld`), read once for
     // the walk: `any_world` for every other dispatch.
-    const only_world: u32 = if (state.path) |path| path.only_world else dom_module.event_dispatch.DispatchPath.any_world;
+    const only_world = active.path.only_world;
 
     // A host's performance monitor (dom.performance_monitor: handler and
     // blockedEvent violations): one load and a branch while none listens,
@@ -2138,13 +2143,18 @@ fn innerInvoke(event: *runtime.Instance, state: *EventState, current_target: *ru
         // Step 2.5: "If listener's once is true, then remove an event listener
         // given event's currentTarget attribute value and listener" - BEFORE
         // invoking it, so a re-entrant dispatch cannot reach it. Its callback
-        // is then this call's to release, after the call.
-        // (Out of the list, a traced callback is traced by nothing: the call
-        // retains it before anything can allocate - callListener's first
-        // step.)
+        // is then this call's to release, after the call, and the dispatch's
+        // to name to the collector until then: out of the list nothing else
+        // does.
         var expired: ?Listener = null;
-        if (listener.bits.once) expired = detachListener(listeners, current_target, listener.bits.id);
-        defer if (expired) |gone| releaseObject(gone.object, gone.bits.traced);
+        if (listener.bits.once) {
+            if (listener.bits.traced) active.once_callback = .{ .handle = listener.object };
+            expired = detachListener(listeners, current_target, listener.bits.id);
+        }
+        defer if (expired) |gone| {
+            active.once_callback = .{};
+            releaseObject(gone.object, gone.bits.traced);
+        };
 
         // Step 2.11 (passive): set event's in passive listener flag.
         if (listener.bits.passive) state.in_passive_listener_flag = true;
