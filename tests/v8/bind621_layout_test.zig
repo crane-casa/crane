@@ -80,8 +80,10 @@ fn receiverIsObject(info: *const ffi.FunctionCallbackInfo) callconv(.c) void {
 fn whatThis(info: *const ffi.FunctionCallbackInfo) callconv(.c) void {
     const isolate = layout.isolateOf(info);
     const wrapped = layout.receiverWrapped(isolate, info);
-    // The C++ read looks through Crane's proxies; the frame's does not, and says neither.
-    if (wrapped != .none) agree(instanceOf(wrapped) == ffi.FunctionCallbackInfo.v8_FunctionCallbackInfo_ThisInstance(info));
+    const through_api = ffi.FunctionCallbackInfo.v8_FunctionCallbackInfo_ThisInstance(info);
+    // The one object of the C++ read's that is no wrapper of either kind is a realm's global: the frame's says neither.
+    const global = if (through_api) |instance| @as(*const runtime.Instance, @ptrCast(@alignCast(instance))).vtable == &interfaces.Window.vtable else false;
+    agree(if (global) wrapped == .none else instanceOf(wrapped) == through_api);
     layout.returnInteger(info, kindOf(wrapped));
 }
 
@@ -288,10 +290,9 @@ test "the receiver of a call is read as the C++ API reads it: any other platform
     const page = try Page.open();
     defer page.close();
     try page.expectOk(objects ++
-        \\// One of Crane's proxies is looked through by the generic read alone.
-        \\const wrappers = ["url", "event", "target", "tokens", "style"];
+        \\const wrappers = ["url", "event", "target", "collection", "tokens", "style"];
         \\for (const k of wrappers) if (receiverIsObject.call(others[k]) !== true) wrong.push(k);
-        \\for (const k in others) if (!wrappers.includes(k) && k !== "collection" && receiverIsObject.call(others[k]) !== false) wrong.push(k);
+        \\for (const k in others) if (!wrappers.includes(k) && receiverIsObject.call(others[k]) !== false) wrong.push(k);
         \\for (const k in nodes) if (receiverIsObject.call(nodes[k]) !== false) wrong.push(k);
         \\wrong.length === 0 ? "ok" : wrong.join()
     );
@@ -301,11 +302,10 @@ test "a receiver or an argument is a node's wrapper, another platform object's, 
     const page = try Page.open();
     defer page.close();
     try page.expectOk(objects ++
-        \\const wrappers = ["url", "event", "target", "tokens", "style"];
+        \\const wrappers = ["url", "event", "target", "collection", "tokens", "style"];
         \\const is = (what, k, got, want) => { if (got !== want) wrong.push(what + " " + k + ": " + got + " not " + want); };
         \\for (const k in nodes) { is("this", k, whatThis.call(nodes[k]), 1); is("argument", k, whatArgument(0, nodes[k]), 1); }
         \\for (const k in others) {
-        \\  // A collection is behind a proxy of Crane's: neither here, the generic read's to look through.
         \\  const want = wrappers.includes(k) ? 2 : 0;
         \\  is("this", k, whatThis.call(others[k]), want); is("argument", k, whatArgument(0, others[k]), want);
         \\}

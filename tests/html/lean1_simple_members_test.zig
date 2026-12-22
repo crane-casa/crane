@@ -128,7 +128,7 @@ fn loopOf(comptime body: []const u8) []const u8 {
 }
 
 /// The members the lean path answers: each read or call is one count. One that
-/// only reads its node - `nodeType`, `firstChild`, `body`, `id`, `matches` -
+/// only reads its node - `nodeType`, `firstChild`, `body`, `id`, `matches`, `children` -
 /// is a direct member since lane bind621 (bind621_direct_members_test.zig): no
 /// bracket, and no lean count.
 const lean_members = [_][]const u8{
@@ -137,7 +137,6 @@ const lean_members = [_][]const u8{
     "k += doc.compatMode.length;",
     "k += el.compareDocumentPosition(doc);",
     "if (el.namespaceURI !== null) k++;",
-    "if (el.children !== null) k++;",
     "if (el.querySelector('span') !== null) k++;",
     "if (el.isEqualNode(el)) k++;",
 };
