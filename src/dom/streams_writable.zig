@@ -48,6 +48,9 @@ pub const PendingAbortRequest = struct {
 
 /// § 5.2.2 WritableStream internal slots.
 pub const Stream = struct {
+    /// Kept in the object's own State (runtime.OwnState).
+    pub const embedded_in_state = true;
+
     allocator: std.mem.Allocator,
     /// The WritableStream these are the slots of.
     instance: *runtime.Instance,
@@ -82,7 +85,6 @@ pub const Stream = struct {
         }
         for (self.write_requests.items()) |d| d.deinit();
         self.write_requests.deinit(self.allocator);
-        self.allocator.destroy(self);
     }
 
     /// VTable.trace_held_nodes (runtime.lifetime.heldNodesOf): the pending
@@ -131,6 +133,9 @@ fn clearStoredError(stream: *Stream) void {
 
 /// § 5.3.2 WritableStreamDefaultWriter internal slots.
 pub const Writer = struct {
+    /// Kept in the object's own State (runtime.OwnState).
+    pub const embedded_in_state = true;
+
     allocator: std.mem.Allocator,
     /// The writer these are the slots of.
     instance: *runtime.Instance,
@@ -141,7 +146,6 @@ pub const Writer = struct {
     pub fn deinit(self: *Writer) void {
         self.closed_promise.deinit();
         self.ready_promise.deinit();
-        self.allocator.destroy(self);
     }
 
     /// VTable.trace_held_nodes (runtime.lifetime.heldNodesOf): what
@@ -251,6 +255,9 @@ pub const QueueEntry = union(enum) {
 
 /// § 5.4.2 WritableStreamDefaultController internal slots.
 pub const Controller = struct {
+    /// Kept in the object's own State (runtime.OwnState).
+    pub const embedded_in_state = true;
+
     allocator: std.mem.Allocator,
     /// The controller these are the slots of: the owner of its traced
     /// algorithms and edges.
@@ -274,7 +281,6 @@ pub const Controller = struct {
         clearAlgorithms(self);
         resetQueue(self);
         self.queue.deinit(self.allocator);
-        self.allocator.destroy(self);
     }
 
     /// VTable.trace_held_nodes (runtime.lifetime.heldNodesOf): the chunks in
@@ -300,19 +306,22 @@ pub const Controller = struct {
 // Slot access (brand-checked)
 // ============================================================================
 
+/// Each object's internal slots, kept in its own State (`streams_readable.
+/// stream_slots`).
+pub const stream_slots = runtime.OwnState(interfaces.WritableStream.State, Stream);
+pub const writer_slots = runtime.OwnState(interfaces.WritableStreamDefaultWriter.State, Writer);
+pub const controller_slots = runtime.OwnState(interfaces.WritableStreamDefaultController.State, Controller);
+
 pub fn streamOf(instance: *runtime.Instance) ?*Stream {
-    const state = instance.stateAs(interfaces.WritableStream.State) orelse return null;
-    return state.own._internal;
+    return stream_slots.get(instance);
 }
 
 pub fn writerOf(instance: *runtime.Instance) ?*Writer {
-    const state = instance.stateAs(interfaces.WritableStreamDefaultWriter.State) orelse return null;
-    return state.own._internal;
+    return writer_slots.get(instance);
 }
 
 pub fn controllerOf(instance: *runtime.Instance) ?*Controller {
-    const state = instance.stateAs(interfaces.WritableStreamDefaultController.State) orelse return null;
-    return state.own._internal;
+    return controller_slots.get(instance);
 }
 
 fn streamSlots(instance: *runtime.Instance) *Stream {
@@ -517,11 +526,10 @@ fn dequeueValue(controller: *Controller) QueueEntry {
 pub fn newStream(ctx: runtime.Context) !*runtime.Instance {
     const instance = try interfaces.WritableStream.init(ctx.allocator, ctx);
     errdefer runtime.Instance.deinit(instance);
-    const slots = try ctx.allocator.create(Stream);
+    const slots = try stream_slots.create(instance);
     // Steps 1-4: writable, every slot undefined, no write requests, no
     // backpressure.
     slots.* = .{ .allocator = ctx.allocator, .instance = instance };
-    instance.getState(interfaces.WritableStream.State).own._internal = slots;
     return instance;
 }
 
@@ -543,9 +551,8 @@ pub fn acquireWriter(stream_instance: *runtime.Instance) !*runtime.Instance {
 pub fn newWriter(ctx: runtime.Context) !*runtime.Instance {
     const instance = try interfaces.WritableStreamDefaultWriter.init(ctx.allocator, ctx);
     errdefer runtime.Instance.deinit(instance);
-    const slots = try ctx.allocator.create(Writer);
+    const slots = try writer_slots.create(instance);
     slots.* = .{ .allocator = ctx.allocator, .instance = instance, .closed_promise = .init(instance), .ready_promise = .init(instance) };
-    instance.getState(interfaces.WritableStreamDefaultWriter.State).own._internal = slots;
     return instance;
 }
 
@@ -1083,7 +1090,7 @@ pub fn writerWrite(realm: Realm, writer: *Writer, chunk: Value) js.Error!Value {
 pub fn newController(ctx: runtime.Context, stream_instance: *runtime.Instance, sink: Sink, hwm: f64, size: SizeAlgorithm) !*runtime.Instance {
     const instance = try interfaces.WritableStreamDefaultController.init(ctx.allocator, ctx);
     errdefer runtime.Instance.deinit(instance);
-    const slots = try ctx.allocator.create(Controller);
+    const slots = try controller_slots.create(instance);
     slots.* = .{
         .allocator = ctx.allocator,
         .instance = instance,
@@ -1092,7 +1099,6 @@ pub fn newController(ctx: runtime.Context, stream_instance: *runtime.Instance, s
         .size_algorithm = size,
         .strategy_hwm = hwm,
     };
-    instance.getState(interfaces.WritableStreamDefaultController.State).own._internal = slots;
     return instance;
 }
 

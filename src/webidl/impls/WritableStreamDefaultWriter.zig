@@ -25,11 +25,9 @@ pub fn init(
 }
 
 pub fn deinit(instance: *runtime.Instance) void {
-    const state = instance.getState(State);
-    if (state.own._internal) |slots| {
-        state.own._internal = null;
-        slots.deinit();
-    }
+    const slots = sw.writer_slots.get(instance) orelse return;
+    sw.writer_slots.remove(instance);
+    slots.deinit();
 }
 
 /// `new WritableStreamDefaultWriter(stream)` - § 5.3.3:

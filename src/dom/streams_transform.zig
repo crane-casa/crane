@@ -32,6 +32,9 @@ const InternalPromise = runtime.InternalPromise;
 /// stream back: a script that keeps only `readable` keeps the transform it
 /// pulls through.
 pub const Stream = struct {
+    /// Kept in the object's own State (runtime.OwnState).
+    pub const embedded_in_state = true;
+
     allocator: std.mem.Allocator,
     /// [[backpressure]]; null is the spec's initial undefined.
     backpressure: ?bool = null,
@@ -76,7 +79,6 @@ pub const Stream = struct {
         self.start_promise.deinit();
         self.write_promise.deinit();
         self.transform_promise.deinit();
-        self.allocator.destroy(self);
     }
 };
 
@@ -106,6 +108,9 @@ pub const Transformer = struct {
 
 /// § 6.3.2 TransformStreamDefaultController internal slots.
 pub const Controller = struct {
+    /// Kept in the object's own State (runtime.OwnState).
+    pub const embedded_in_state = true;
+
     allocator: std.mem.Allocator,
     /// The controller these are the slots of: the owner of [[finishPromise]]
     /// and of the reason its steps carry (js.slot.finish_promise,
@@ -122,7 +127,6 @@ pub const Controller = struct {
     pub fn deinit(self: *Controller) void {
         clearAlgorithms(self);
         if (self.finish_promise) |d| d.deinit();
-        self.allocator.destroy(self);
     }
 
     /// VTable.trace_held_nodes (runtime.lifetime.heldNodesOf): a pending
@@ -135,14 +139,17 @@ pub const Controller = struct {
     }
 };
 
+/// Each object's internal slots, kept in its own State (`streams_readable.
+/// stream_slots`).
+pub const stream_slots = runtime.OwnState(interfaces.TransformStream.State, Stream);
+pub const controller_slots = runtime.OwnState(interfaces.TransformStreamDefaultController.State, Controller);
+
 pub fn streamOf(instance: *runtime.Instance) ?*Stream {
-    const state = instance.stateAs(interfaces.TransformStream.State) orelse return null;
-    return state.own._internal;
+    return stream_slots.get(instance);
 }
 
 pub fn controllerOf(instance: *runtime.Instance) ?*Controller {
-    const state = instance.stateAs(interfaces.TransformStreamDefaultController.State) orelse return null;
-    return state.own._internal;
+    return controller_slots.get(instance);
 }
 
 fn streamSlots(instance: *runtime.Instance) *Stream {
@@ -291,7 +298,7 @@ pub fn convertTransformer(realm: Realm, allocator: std.mem.Allocator, object: ?V
 pub fn newStream(ctx: runtime.Context) !*runtime.Instance {
     const instance = try interfaces.TransformStream.init(ctx.allocator, ctx);
     errdefer runtime.Instance.deinit(instance);
-    const slots = try ctx.allocator.create(Stream);
+    const slots = try stream_slots.create(instance);
     slots.* = .{
         .allocator = ctx.allocator,
         .backpressure_change_promise = .init(instance),
@@ -299,7 +306,6 @@ pub fn newStream(ctx: runtime.Context) !*runtime.Instance {
         .write_promise = .init(instance),
         .transform_promise = .init(instance),
     };
-    instance.getState(interfaces.TransformStream.State).own._internal = slots;
     return instance;
 }
 
@@ -392,9 +398,8 @@ fn unblockWrite(stream: *Stream) void {
 pub fn newController(ctx: runtime.Context, stream_instance: *runtime.Instance, transformer: Transformer) !*runtime.Instance {
     const instance = try interfaces.TransformStreamDefaultController.init(ctx.allocator, ctx);
     errdefer runtime.Instance.deinit(instance);
-    const slots = try ctx.allocator.create(Controller);
+    const slots = try controller_slots.create(instance);
     slots.* = .{ .allocator = ctx.allocator, .instance = instance, .stream = stream_instance, .transformer = transformer };
-    instance.getState(interfaces.TransformStreamDefaultController.State).own._internal = slots;
     return instance;
 }
 

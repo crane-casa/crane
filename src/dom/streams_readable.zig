@@ -40,6 +40,9 @@ pub const StreamState = enum { readable, closed, errored };
 
 /// § 4.2.2 ReadableStream internal slots.
 pub const Stream = struct {
+    /// Kept in the object's own State (runtime.OwnState).
+    pub const embedded_in_state = true;
+
     allocator: std.mem.Allocator,
     /// The ReadableStream these are the slots of.
     instance: *runtime.Instance,
@@ -62,7 +65,6 @@ pub const Stream = struct {
 
     pub fn deinit(self: *Stream) void {
         if (self.has_stored_error) js.forgetTraced(self.instance, js.slot.stored_error);
-        self.allocator.destroy(self);
     }
 };
 
@@ -142,6 +144,9 @@ pub const ReaderKind = enum { default, byob };
 
 /// § 4.3.2 / 4.4.2 / 4.5.2 reader internal slots, for both reader classes.
 pub const Reader = struct {
+    /// Kept in the object's own State (runtime.OwnState).
+    pub const embedded_in_state = true;
+
     allocator: std.mem.Allocator,
     /// The reader these are the slots of.
     instance: *runtime.Instance,
@@ -157,7 +162,6 @@ pub const Reader = struct {
         for (self.read_into_requests.items()) |r| r.vtable.drop(r.ctx);
         self.read_into_requests.deinit(self.allocator);
         self.closed_promise.deinit();
-        self.allocator.destroy(self);
     }
 
     /// VTable.trace_held_nodes (runtime.lifetime.heldNodesOf): the pending
@@ -212,6 +216,9 @@ pub const QueueItem = struct { value: js.TracedValue, size: f64 };
 
 /// § 4.6.2 ReadableStreamDefaultController internal slots.
 pub const DefaultController = struct {
+    /// Kept in the object's own State (runtime.OwnState).
+    pub const embedded_in_state = true;
+
     allocator: std.mem.Allocator,
     /// The controller these are the slots of: the owner of its traced
     /// algorithms (ClearAlgorithms ends them).
@@ -246,7 +253,6 @@ pub const DefaultController = struct {
         defaultClearAlgorithms(self);
         defaultResetQueue(self);
         self.queue.deinit(self.allocator);
-        self.allocator.destroy(self);
     }
 
     /// VTable.trace_held_nodes (runtime.lifetime.heldNodesOf): the chunks in
@@ -385,6 +391,9 @@ pub const ByteEntry = struct {
 
 /// § 4.7.2 ReadableByteStreamController internal slots.
 pub const ByteController = struct {
+    /// Kept in the object's own State (runtime.OwnState).
+    pub const embedded_in_state = true;
+
     allocator: std.mem.Allocator,
     /// The controller these are the slots of (see DefaultController).
     instance: *runtime.Instance,
@@ -410,7 +419,6 @@ pub const ByteController = struct {
         self.queue.deinit(self.allocator);
         for (self.pending_pull_intos.items()) |p| p.buffer.release();
         self.pending_pull_intos.deinit(self.allocator);
-        self.allocator.destroy(self);
     }
 
     /// VTable.trace_held_nodes (runtime.lifetime.heldNodesOf): the buffers
@@ -446,6 +454,9 @@ pub const ByteController = struct {
 
 /// § 4.8.2 ReadableStreamBYOBRequest internal slots.
 pub const ByobRequest = struct {
+    /// Kept in the object's own State (runtime.OwnState).
+    pub const embedded_in_state = true;
+
     allocator: std.mem.Allocator,
     /// The ReadableStreamBYOBRequest these are the slots of.
     instance: *runtime.Instance,
@@ -459,7 +470,6 @@ pub const ByobRequest = struct {
 
     pub fn deinit(self: *ByobRequest) void {
         if (self.has_view) js.forgetTraced(self.instance, js.slot.view);
-        self.allocator.destroy(self);
     }
 };
 
@@ -474,30 +484,35 @@ pub fn viewOf(request: *const ByobRequest) ?Value {
 // Slot access (brand-checked)
 // ============================================================================
 
+/// Each object's internal slots are kept in its own State (runtime.OwnState,
+/// `embedded_in_state`), as Blink's are members of the object: a stream, its
+/// controller and its reader were three allocations more, made and ended with
+/// them (lane str652, GitHub #652).
+pub const stream_slots = runtime.OwnState(interfaces.ReadableStream.State, Stream);
+pub const default_reader_slots = runtime.OwnState(interfaces.ReadableStreamDefaultReader.State, Reader);
+pub const byob_reader_slots = runtime.OwnState(interfaces.ReadableStreamBYOBReader.State, Reader);
+pub const default_controller_slots = runtime.OwnState(interfaces.ReadableStreamDefaultController.State, DefaultController);
+pub const byte_controller_slots = runtime.OwnState(interfaces.ReadableByteStreamController.State, ByteController);
+pub const byob_request_slots = runtime.OwnState(interfaces.ReadableStreamBYOBRequest.State, ByobRequest);
+
 pub fn streamOf(instance: *runtime.Instance) ?*Stream {
-    const state = instance.stateAs(interfaces.ReadableStream.State) orelse return null;
-    return state.own._internal;
+    return stream_slots.get(instance);
 }
 
 pub fn readerOf(instance: *runtime.Instance) ?*Reader {
-    if (instance.stateAs(interfaces.ReadableStreamDefaultReader.State)) |st| return st.own._internal;
-    if (instance.stateAs(interfaces.ReadableStreamBYOBReader.State)) |st| return st.own._internal;
-    return null;
+    return default_reader_slots.get(instance) orelse byob_reader_slots.get(instance);
 }
 
 pub fn defaultControllerOf(instance: *runtime.Instance) ?*DefaultController {
-    const state = instance.stateAs(interfaces.ReadableStreamDefaultController.State) orelse return null;
-    return state.own._internal;
+    return default_controller_slots.get(instance);
 }
 
 pub fn byteControllerOf(instance: *runtime.Instance) ?*ByteController {
-    const state = instance.stateAs(interfaces.ReadableByteStreamController.State) orelse return null;
-    return state.own._internal;
+    return byte_controller_slots.get(instance);
 }
 
 pub fn byobRequestOf(instance: *runtime.Instance) ?*ByobRequest {
-    const state = instance.stateAs(interfaces.ReadableStreamBYOBRequest.State) orelse return null;
-    return state.own._internal;
+    return byob_request_slots.get(instance);
 }
 
 fn streamSlots(instance: *runtime.Instance) *Stream {
@@ -666,10 +681,9 @@ fn byteResetQueue(c: *ByteController) void {
 pub fn newStream(ctx: runtime.Context) !*runtime.Instance {
     const instance = try interfaces.ReadableStream.init(ctx.allocator, ctx);
     errdefer runtime.Instance.deinit(instance);
-    const slots = try ctx.allocator.create(Stream);
+    const slots = try stream_slots.create(instance);
     // Steps 1-3: readable, no reader, no stored error, not disturbed.
     slots.* = .{ .allocator = ctx.allocator, .instance = instance };
-    instance.getState(interfaces.ReadableStream.State).own._internal = slots;
     return instance;
 }
 
@@ -715,12 +729,11 @@ pub fn newReader(ctx: runtime.Context, kind: ReaderKind) !*runtime.Instance {
         .byob => try interfaces.ReadableStreamBYOBReader.init(ctx.allocator, ctx),
     };
     errdefer runtime.Instance.deinit(instance);
-    const slots = try ctx.allocator.create(Reader);
+    const slots = switch (kind) {
+        .default => try default_reader_slots.create(instance),
+        .byob => try byob_reader_slots.create(instance),
+    };
     slots.* = .{ .allocator = ctx.allocator, .instance = instance, .kind = kind, .closed_promise = .init(instance) };
-    switch (kind) {
-        .default => instance.getState(interfaces.ReadableStreamDefaultReader.State).own._internal = slots,
-        .byob => instance.getState(interfaces.ReadableStreamBYOBReader.State).own._internal = slots,
-    }
     return instance;
 }
 
@@ -1209,9 +1222,8 @@ fn defaultPullSteps(realm: Realm, controller_instance: *runtime.Instance, c: *De
 pub fn newDefaultController(ctx: runtime.Context, stream_instance: *runtime.Instance, source: Source, hwm: f64, size: sw.SizeAlgorithm) !*runtime.Instance {
     const instance = try interfaces.ReadableStreamDefaultController.init(ctx.allocator, ctx);
     errdefer runtime.Instance.deinit(instance);
-    const slots = try ctx.allocator.create(DefaultController);
+    const slots = try default_controller_slots.create(instance);
     slots.* = .{ .allocator = ctx.allocator, .instance = instance, .stream = stream_instance, .source = source, .size_algorithm = size, .strategy_hwm = hwm };
-    instance.getState(interfaces.ReadableStreamDefaultController.State).own._internal = slots;
     return instance;
 }
 
@@ -1510,7 +1522,7 @@ fn onDefaultStartRejected(controller_instance: *runtime.Instance, r: Value) void
 pub fn newByteController(ctx: runtime.Context, stream_instance: *runtime.Instance, source: Source, hwm: f64, auto_allocate_chunk_size: ?u64) !*runtime.Instance {
     const instance = try interfaces.ReadableByteStreamController.init(ctx.allocator, ctx);
     errdefer runtime.Instance.deinit(instance);
-    const slots = try ctx.allocator.create(ByteController);
+    const slots = try byte_controller_slots.create(instance);
     slots.* = .{
         .allocator = ctx.allocator,
         .instance = instance,
@@ -1519,7 +1531,6 @@ pub fn newByteController(ctx: runtime.Context, stream_instance: *runtime.Instanc
         .strategy_hwm = hwm,
         .auto_allocate_chunk_size = auto_allocate_chunk_size,
     };
-    instance.getState(interfaces.ReadableByteStreamController.State).own._internal = slots;
     return instance;
 }
 
@@ -1887,12 +1898,11 @@ pub fn byteGetByobRequest(realm: Realm, controller_instance: *runtime.Instance) 
         defer js.dispose(view);
         // 1.3-1.6
         const request = interfaces.ReadableStreamBYOBRequest.init(c.allocator, controller_instance.ctx) catch return null;
-        const slots = c.allocator.create(ByobRequest) catch {
+        const slots = byob_request_slots.create(request) catch {
             runtime.Instance.deinit(request);
             return null;
         };
         slots.* = .{ .allocator = c.allocator, .instance = request, .controller = controller_instance };
-        request.getState(interfaces.ReadableStreamBYOBRequest.State).own._internal = slots;
         // The controller and its request keep each other until it is
         // invalidated; the edge makes the request's wrapper, the cache's -
         // one the engine could not cache is nobody's, and freed here.

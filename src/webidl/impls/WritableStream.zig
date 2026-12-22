@@ -29,11 +29,9 @@ pub fn init(
 }
 
 pub fn deinit(instance: *runtime.Instance) void {
-    const state = instance.getState(State);
-    if (state.own._internal) |slots| {
-        state.own._internal = null;
-        slots.deinit();
-    }
+    const slots = sw.stream_slots.get(instance) orelse return;
+    sw.stream_slots.remove(instance);
+    slots.deinit();
 }
 
 /// `new WritableStream(underlyingSink, strategy)` - § 5.2.4.

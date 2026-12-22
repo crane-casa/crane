@@ -27,11 +27,9 @@ pub fn init(
 }
 
 pub fn deinit(instance: *runtime.Instance) void {
-    const state = instance.getState(State);
-    if (state.own._internal) |slots| {
-        state.own._internal = null;
-        slots.deinit();
-    }
+    const slots = srd.byob_reader_slots.get(instance) orelse return;
+    srd.byob_reader_slots.remove(instance);
+    slots.deinit();
 }
 
 /// `new ReadableStreamBYOBReader(stream)` - § 4.5.3:

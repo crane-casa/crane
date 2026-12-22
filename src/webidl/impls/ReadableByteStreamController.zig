@@ -25,11 +25,9 @@ pub fn init(
 }
 
 pub fn deinit(instance: *runtime.Instance) void {
-    const state = instance.getState(State);
-    if (state.own._internal) |slots| {
-        state.own._internal = null;
-        slots.deinit();
-    }
+    const slots = srd.byte_controller_slots.get(instance) orelse return;
+    srd.byte_controller_slots.remove(instance);
+    slots.deinit();
 }
 
 /// `byobRequest` - § 4.7.3: Return ! ReadableByteStreamControllerGetBYOBRequest(this).
