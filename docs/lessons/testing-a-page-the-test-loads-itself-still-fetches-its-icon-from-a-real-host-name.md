@@ -12,7 +12,7 @@
 - That a lookup was slow during the gate is inferred: nothing on the machine records it.
 
 **Fix**:
-1. The testing platform defines the test executable's getaddrinfo (src/platform/adapters/testing/host_lookup.c), weak, so an executable with a resolver stub of its own keeps it (tests/fetch/dns1_resolver_test.zig). A name under .test is answered "no such host" at once; every other name goes on to the C library.
+1. The testing platform defines the test executable's getaddrinfo (src/platform/adapters/testing/host_lookup.c). A test with a resolver stub of its own puts it in front (`setResolver`, tests/fetch/dns1_resolver_test.zig); why it is not a weak definition: testing-a-weak-definition-does-not-beat-a-system-librarys-on-macos.md. A name under .test is answered "no such host" at once; every other name goes on to the C library.
 2. The test counts lookups: the page did ask for its host, and the machine's resolver was asked for none (tests/html/dns734_test_names_test.zig). A timed test passes on every machine whose DNS is fast.
 
 **Takeaway**: **A repeated run measures how often an outside condition happens, not whether the code depends on it. When a wait fails once and never again, print what it was waiting for, then hold that one thing.**

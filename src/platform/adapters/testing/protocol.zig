@@ -387,6 +387,15 @@ const ClipboardHold = struct {
 
 extern fn crane_testing_test_name_lookups() c_uint;
 extern fn crane_testing_test_name_system_lookups() c_uint;
+extern fn crane_testing_set_resolver(resolver: ?*const Resolver) void;
+
+/// getaddrinfo's type: a test's own resolver (`setResolver`).
+const Resolver = fn (
+    noalias node: ?[*:0]const u8,
+    noalias service: ?[*:0]const u8,
+    noalias hints: ?*const std.c.addrinfo,
+    noalias res: *?*std.c.addrinfo,
+) callconv(.c) std.c.EAI;
 
 /// Per-Browser test state: fresh for every Browser, so nothing one test does
 /// reaches the next (WebKitTestRunner's process-global mocks need a reset).
@@ -687,6 +696,12 @@ pub const protocol = struct {
     /// test compares two readings: the counts are the process's.
     pub fn testNameLookups() struct { asked: u32, sent_to_system: u32 } {
         return .{ .asked = crane_testing_test_name_lookups(), .sent_to_system = crane_testing_test_name_system_lookups() };
+    }
+
+    /// The process's host lookups all go to `resolver`; null puts the
+    /// platform's own answers back. A test that sets one takes it out again.
+    pub fn setResolver(resolver: ?*const Resolver) void {
+        crane_testing_set_resolver(resolver);
     }
 
     pub fn postEvent(browser: *platform.BrowserPlatform, event: *const platform.PlatformEvent) void {

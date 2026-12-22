@@ -13,11 +13,11 @@
  * comes before the C library's. Chromium's tests replace theirs the same way
  * for every lookup (net/dns/host_resolver_proc.h, HostResolverProc).
  *
- * Weak, so NOT in every test executable: tests/fetch has a resolver of its own
- * (tests/fetch/dns1_resolver_test.zig exports getaddrinfo), and there this one
- * is not used - that executable's other names under .test still go to the
- * machine's resolver, and `testNameLookups` counts nothing. Everywhere else
- * tests/html/dns734_test_names_test.zig's counts show which one the link took. */
+ * Not weak: where this definition and the C library's meet, the Mach-O link
+ * takes the C library's over a weak one, and nothing here was ever called. So
+ * an executable has room for no second getaddrinfo, and a test with a resolver
+ * of its own hands it to crane_testing_set_resolver, which is asked first
+ * (tests/fetch/dns1_resolver_test.zig). */
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <netdb.h>
@@ -58,16 +58,15 @@ static int is_test_name(const char *name) {
   return length == 4 || name[length - 5] == '.';
 }
 
-/* On Darwin hidden too: dyld settles an executable's exported weak definition
- * against every loaded library's, and libSystem's getaddrinfo is not weak, so
- * it won and this one was never called. Hidden, only the static link chooses. */
-#ifdef __APPLE__
-#define CRANE_LOOKUP __attribute__((weak, visibility("hidden")))
-#else
-#define CRANE_LOOKUP __attribute__((weak))
-#endif
+/* process-wide: a test's own resolver, NULL for none; as getaddrinfo itself. */
+static _Atomic(lookup_fn) test_resolver;
 
-CRANE_LOOKUP int getaddrinfo(const char *restrict name, const char *restrict service, const struct addrinfo *restrict hints, struct addrinfo **restrict result) {
+/* `resolver` answers every lookup from now on; NULL: this file does again. */
+void crane_testing_set_resolver(lookup_fn resolver) { atomic_store(&test_resolver, resolver); }
+
+int getaddrinfo(const char *restrict name, const char *restrict service, const struct addrinfo *restrict hints, struct addrinfo **restrict result) {
+  lookup_fn own = atomic_load(&test_resolver);
+  if (own != NULL) return own(name, service, hints, result);
   if (name != NULL && is_test_name(name)) {
     atomic_fetch_add(&asked, 1);
     return EAI_NONAME; /* no such host: what the root's NXDOMAIN reads as */
