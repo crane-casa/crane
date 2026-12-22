@@ -38,6 +38,7 @@ const hook = @import("hook.zig");
 const invariant = @import("invariant");
 const runtime = @import("runtime");
 const attribute_names = @import("attribute_names.zig");
+const element_data = @import("element_data.zig");
 const element_name = @import("element_name.zig");
 const NameId = attribute_names.NameId;
 const Namespace = element_name.Namespace;
@@ -200,6 +201,19 @@ pub const AttributeSteps = struct {
     /// itself which: SVG's href, in none or in the XLink namespace. Any
     /// other step is not called for one.
     namespaced: bool = false,
+    /// Whether the change has anything to do for a copy that "clone a node" has just made
+    /// (`actsOnCopy`), given the copied attribute's value; null when it may have for any.
+    acts_on_copy: ?*const fn (copies: *Copies, value: []const u8) bool = null,
+};
+
+/// The copies of one "clone a node", for a step that asks their node document something before it
+/// knows whether a copied attribute has a change to make (`AttributeSteps.acts_on_copy`): each
+/// answer is asked once a clone. Nothing in a clone changes one - no script runs in it, and a copy
+/// is in no document's tree.
+pub const Copies = struct {
+    document: *runtime.Instance,
+    /// Whether the document's base URL is a blob URL (hyperlink_url_origin.actsOnCopy).
+    base_is_blob: ?bool = null,
 };
 
 const AttributeEntry = struct {
@@ -239,7 +253,7 @@ const Tables = struct {
     namespaced: EntryMask = 0,
     /// For each static name, whether a change of it can act on a copy (`actsOnCopy`). Rebuilt with
     /// `by_name`.
-    on_copy: [attribute_names.names.len]bool = own_on_copy,
+    on_copy: [attribute_names.names.len]OnCopy = own_on_copy,
     /// Debug: every element type's steps by its local name, for the search
     /// `Audit` makes.
     searched: if (audits) Searched else void = if (audits) .{} else {},
@@ -254,7 +268,7 @@ const Tables = struct {
             self.by_name[@backingInt(id)] |= bit;
             if (entry.steps.namespaced) self.namespaced |= bit;
         }
-        for (&self.on_copy, own_on_copy, self.by_name) |*acts, own, installed| acts.* = own or installed != 0;
+        for (&self.on_copy, own_on_copy, self.by_name) |*acts, own, installed| acts.* = if (own == .no and installed != 0) .asks else own;
     }
 
     inline fn entriesOf(self: *const Tables, key: Key) EntryMask {
@@ -266,42 +280,83 @@ const Tables = struct {
 /// Process-wide, written once at start-up (hook.zig).
 var entries: hook.Hook(Tables) = .init(.{});
 
-/// The static names whose own steps (`OwnSteps`) can act on a copy (`actsOnCopy`): an event handler
-/// attribute and the inline style are kept beside the attribute, and a background may be a style
-/// resource of an element in no tree.
-const own_on_copy: [attribute_names.names.len]bool = blk: {
+/// Whether a change of a name can act on a copy (`actsOnCopy`).
+const OnCopy = enum(u8) {
+    no,
+    yes,
+    /// It has installed steps: one for the element's namespace says (`AttributeSteps.acts_on_copy`).
+    asks,
+};
+
+/// The names whose own steps (`OwnSteps`) can act on a copy: an event handler attribute and the
+/// inline style are kept beside the attribute, and a background may be a style resource of an
+/// element in no tree.
+const own_on_copy: [attribute_names.names.len]OnCopy = blk: {
     @setEvalBranchQuota(1_000_000);
-    var table: [attribute_names.names.len]bool = @splat(false);
-    for (&table, own_by_name) |*acts, own| acts.* = own.event_handler or own.style or own.background;
+    var table: [attribute_names.names.len]OnCopy = @splat(.no);
+    for (&table, own_by_name) |*acts, own| {
+        if (own.event_handler or own.style or own.background) acts.* = .yes;
+    }
     break :blk table;
 };
 
-/// Whether "handle attribute changes" for the attribute `id`, whose
-/// record is `name`, with a null old value, can do anything
-/// for a copy "clone a node" has just made from its source (dom.node_copy) - an element with no
-/// parent and no rare data, that nothing observes, whose type declares no steps of its own. The
-/// other steps ask for what such an element has not: a tree scope's maps (id, name), a slot (slot),
-/// element references kept beside it (references), a connected tree (resource), a kept form owner
-/// or a form's past names (the three form steps). A Debug build holds each skip to that
-/// (`auditCopySkips`).
-pub inline fn actsOnCopy(id: NameId, name: *const attribute_names.QualifiedName) bool {
-    // A name of this Browser's own table has a step only in a namespace (`Key.ofDynamic`).
-    if (!id.isStatic()) return name.namespace_uri != null or name.prefix != null;
-    const index: u32 = @backingInt(id);
-    // An attribute in a namespace, by its own steps' word.
-    if (index >= attribute_names.names.len) return true;
-    return entries.read().on_copy[index];
+/// Whether "handle attribute changes" for `entry`, an attribute of an element named `element`,
+/// with a null old value, can do anything for a copy "clone a node" has just made from its source
+/// (dom.node_copy) - an element with no parent and no rare data, that nothing observes, whose type
+/// declares no steps of its own. The other steps ask for what such an element has not: a tree
+/// scope's maps (id, name), a slot (slot), element references kept beside it (references), a
+/// connected tree (resource), a kept form owner or a form's past names (the three form steps). A
+/// Debug build holds each skip to that (`auditCopySkip`).
+pub inline fn actsOnCopy(copies: *Copies, element: *const element_name.ElementName, tables: element_data.Tables, entry: element_data.Entry) bool {
+    const acts = acts: {
+        if (!entry.name.isStatic()) {
+            // A name of this Browser's own table has a step only in a namespace (`Key.ofDynamic`).
+            const name = tables.name(entry.name);
+            break :acts name.namespace_uri != null or name.prefix != null;
+        }
+        const index: u32 = @backingInt(entry.name);
+        // An attribute in a namespace, by its own steps' word.
+        if (index >= attribute_names.names.len) break :acts true;
+        break :acts switch (entries.read().on_copy[index]) {
+            .no => false,
+            .yes => true,
+            .asks => installedActOnCopy(copies, element, index, tables.value(entry.value)),
+        };
+    };
+    if (audits and !acts) auditCopySkip(copies, element, tables.name(entry.name), tables.value(entry.value));
+    return acts;
+}
+
+/// Whether some step installed for the static name `index`, in no namespace, on `element`'s
+/// namespace has something to do for a copy whose attribute has `value`.
+fn installedActOnCopy(copies: *Copies, element: *const element_name.ElementName, index: u32, value: []const u8) bool {
+    const tables = entries.read();
+    var bits = tables.by_name[index];
+    while (bits != 0) : (bits &= bits - 1) {
+        const entry = &tables.attributes.slice()[@ctz(bits)];
+        if (!entry.takes(element.namespace, element.namespace_uri)) continue;
+        const acts = entry.steps.acts_on_copy orelse return true;
+        if (acts(copies, value)) return true;
+    }
+    return false;
 }
 
 /// Debug: every step the search by strings finds for the attribute `name` of `element`, whose
 /// change a copy skipped (`actsOnCopy`), is one that has nothing to do there.
-pub inline fn auditCopySkips(element: *const element_name.ElementName, name: *const attribute_names.QualifiedName) void {
-    if (!audits) return;
+fn auditCopySkip(copies: *Copies, element: *const element_name.ElementName, name: *const attribute_names.QualifiedName, value: []const u8) void {
     const audit = Audit.begin(element, name.namespace_uri, name.local_name);
-    for (audit.expected.slice()) |step| switch (step.kind) {
-        .resource, .references, .id, .name, .slot, .form_association, .form_past_names, .form_owner => {},
-        .background, .event_handler, .style, .installed, .element_type => std.debug.panic("a clone skipped the attribute change steps of \"{s}\", which has one that can act on a copy: {s}", .{ name.local_name, @tagName(step.kind) }),
-    };
+    for (audit.expected.slice()) |step| {
+        const idle = switch (step.kind) {
+            .resource, .references, .id, .name, .slot, .form_association, .form_past_names, .form_owner => true,
+            .background, .event_handler, .style, .element_type => false,
+            .installed => for (entries.read().attributes.slice()) |entry| {
+                if (entry.steps.change != step.run) continue;
+                const acts = entry.steps.acts_on_copy orelse break false;
+                break !acts(copies, value);
+            } else false,
+        };
+        if (!idle) std.debug.panic("a clone skipped the attribute change steps of \"{s}\", which has one that can act on a copy: {s}", .{ name.local_name, @tagName(step.kind) });
+    }
 }
 
 /// A test's swap of the steps tables for empty ones, whose own steps it may

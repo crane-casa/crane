@@ -535,18 +535,15 @@ fn initCopied(comptime StateType: type, instance: *runtime.Instance, birth: dom.
 /// For any other name each of its steps does nothing: no node is observed or connected or in a
 /// tree scope, no document holds a form owner of it, and no other element's style reads it. The
 /// document's tree version does not move for it either: it is in no tree a cache has walked.
-fn runCopiedAttributeSteps(element: *runtime.Instance) void {
+fn runCopiedAttributeSteps(element: *runtime.Instance, copies: *dom.attribute_change_steps.Copies) void {
     const internal = getInternal(element) orelse return;
     const scope = runtime.BrowserScope.ofInstance(element);
     const type_steps = if (dom.node_steps.ofInstance(element)) |steps| steps.attribute_changed != null else false;
     const tables = AttributeTables.of(scope);
     var index: usize = 0;
     while (internal.data.storedAt(index)) |entry| : (index += 1) {
+        if (!type_steps and !dom.attribute_change_steps.actsOnCopy(copies, internal.data.name, tables, entry)) continue;
         const record = tables.name(entry.name);
-        if (!type_steps and !dom.attribute_change_steps.actsOnCopy(entry.name, record)) {
-            dom.attribute_change_steps.auditCopySkips(internal.data.name, record);
-            continue;
-        }
         // Held: a step can change the list (handleSetAttributes).
         ElementData.retainEntry(scope, entry);
         defer ElementData.releaseEntry(scope, entry);

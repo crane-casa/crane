@@ -190,9 +190,10 @@ pub fn register(instance: *anyopaque, node_base: *NodeBase) !void {
     scope.dom_memory.add(storageBytes(@ptrCast(@alignCast(instance))));
 }
 
-/// `register` for the copy a clone makes from its source (dom.node_copy), whose clone has found
-/// the Browser and its bridge already: the same counts, `bytes` what `storageBytes` answers for
-/// the copy's type. No DOM agent is told: a clone makes no copy so while one listens.
+/// `register` for the copy a clone makes from its source (dom.node_copy), but for its counts,
+/// which its clone gives for several copies at once (`registerCopies`): `bytes` is what
+/// `storageBytes` answers for the copy's type. No DOM agent is told: a clone makes no copy so
+/// while one listens.
 pub inline fn registerCopy(bridge: *Bridge, scope: *runtime.BrowserScope, instance: *runtime.Instance, node_base: *NodeBase, comptime bytes: usize) void {
     if (@import("builtin").mode == .debug) {
         const invariant = @import("invariant");
@@ -201,7 +202,11 @@ pub inline fn registerCopy(bridge: *Bridge, scope: *runtime.BrowserScope, instan
     }
     node_base.setOwnerInstance(instance);
     node_base.traces_held.by_type = instance.vtable.trace_held_nodes != null;
-    _ = bridge.live.fetchAdd(1, .monotonic);
+}
+
+/// The counts of `registerCopy`: `copies` nodes that hold `bytes`.
+pub fn registerCopies(bridge: *Bridge, scope: *runtime.BrowserScope, copies: usize, bytes: usize) void {
+    _ = bridge.live.fetchAdd(copies, .monotonic);
     scope.dom_memory.add(bytes);
 }
 

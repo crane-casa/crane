@@ -148,6 +148,35 @@ pub const InClone = enum {
     each_insertion,
 };
 
+/// What "clone a node" asks of a copy's kind and of its parent's (dom.node_copy, dom.mutation
+/// DetachedCopies): which of its declared steps can have something to do for a copy no document
+/// holds. Known at compile time for a copy made from its source (`InterfaceKind.traits`).
+pub const CopyTraits = packed struct(u8) {
+    /// The kind has cloning steps: "create an element" makes its copies.
+    cloning: bool = false,
+    /// It has insertion steps: its copies are appended with them.
+    insertion: bool = false,
+    /// It has steps for a child's insertion, or children changed steps for each one: its
+    /// children's copies are appended with them.
+    child_insertion: bool = false,
+    /// It has children changed steps that a clone runs once (`InClone.once`).
+    children_changed: bool = false,
+    /// It has attribute change steps.
+    attribute_changed: bool = false,
+    _: u3 = 0,
+
+    pub fn of(steps: ?*const Steps) CopyTraits {
+        const own = steps orelse return .{};
+        return .{
+            .cloning = own.cloning != null,
+            .insertion = own.insertion != null,
+            .child_insertion = own.child_insertion != null or own.children_changed_in_clone == .each_insertion,
+            .children_changed = own.children_changed_in_clone == .once,
+            .attribute_changed = own.attribute_changed != null,
+        };
+    }
+};
+
 /// A field's composed function: every level's, in order.
 fn Composed(comptime name: []const u8, comptime list: anytype) type {
     const F = @typeInfo(@FieldType(Steps, name)).optional.child;
@@ -944,6 +973,14 @@ pub fn runCloning(node: *runtime.Instance, copy: *runtime.Instance, subtree: boo
     };
     try runPhaseTry(&lists.after, generic.after, .{ node, copy, subtree });
     if (auditingNow()) try auditCloning(node, copy, subtree, base, lists, facts);
+}
+
+/// Whether a generic children changed step may be for some element or fragment that no document
+/// holds, in the document `node` is in: what a clone asks once, to run step 9 of its copies'
+/// insertions for the kinds that declare such steps alone (dom.mutation DetachedCopies).
+pub fn childrenChangedMayActDetached(node: *const NodeBase) bool {
+    const most = ofDocument(node) | Facts.element | Facts.nonce | Facts.attributes | Facts.named;
+    return !generic_children_changed.read().steps(most).none();
 }
 
 /// Whether a generic cloning step may be for some element or Text with no rare data in the document

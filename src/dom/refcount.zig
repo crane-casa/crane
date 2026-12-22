@@ -1209,26 +1209,26 @@ pub fn linkChild(node: *NodeBase, parent: *NodeBase) void {
     adjustForeign(tree_root, delta);
 }
 
-/// A copy a clone made from its source (dom.node_copy) names its node document, whose counts are
-/// `counts`: `nodeDocumentChanged` for a node's first document, without its place among the
-/// document's detached trees - which the copy's link takes at once (`linkCopy`), or
+/// `copies` copies that a clone made from their sources (dom.node_copy) name their node document,
+/// whose counts are `counts`: `nodeDocumentChanged` for a node's first document, without its place
+/// among the document's detached trees - which a copy's link takes at once (`linkCopy`), or
 /// `copyStandsAlone` gives it.
-pub inline fn copyMade(counts: *DocumentCounts) void {
-    addTo(&counts.referencing_nodes, 1, "referencing_nodes");
+pub fn copiesMade(counts: *DocumentCounts, copies: usize) void {
+    addTo(&counts.referencing_nodes, @intCast(copies), "referencing_nodes");
 }
 
-/// The copy `node`, just made (`copyMade`), is not linked at once: the root of a detached tree of
-/// its document.
+/// The copy `node`, just made, is not linked at once: the root of a detached tree of its document.
 pub fn copyStandsAlone(node: *NodeBase, counts: *DocumentCounts) void {
     node.rc_flags.foreign = true;
     addTo(&counts.foreign_holds, node.subtree_holds, "foreign_holds");
     foreignRootJoined(counts);
 }
 
-/// `linkChild` for a copy and its parent's copy, in one document whose counts are `counts`. A
-/// copy as it was made - one reference, its creator's, and no hold but that - is taken over with
-/// one write: nothing of it is counted in its document's detached trees (`copyMade`), and what
-/// its creator's reference held never reaches the parent's chain. Any other takes the full link.
+/// `linkChild` for a copy and its parent's copy, in one document whose counts are `counts`, but for
+/// the tree version, which moves once for all a clone's links (`copiesLinked`). A copy as it was
+/// made - one reference, its creator's, and no hold but that - is taken over with one write:
+/// nothing of it is counted in its document's detached trees, and what its creator's reference held
+/// never reaches the parent's chain. Any other takes the full link.
 pub inline fn linkCopy(node: *NodeBase, parent: *NodeBase, counts: *DocumentCounts) void {
     const made: NodeBase.RcFlags = .{ .creator = true };
     if (@as(u8, @bitCast(node.rc_flags)) != @as(u8, @bitCast(made)) or node.rc != NodeBase.rc_one or node.subtree_holds != 1) return linkChild(node, parent);
@@ -1237,7 +1237,16 @@ pub inline fn linkCopy(node: *NodeBase, parent: *NodeBase, counts: *DocumentCoun
     node.rc = 0;
     node.subtree_holds = 0;
     node.setParent(parent);
-    bumpTreeVersionChild(counts, parent, node, .inserted);
+}
+
+/// The tree version's move for every link `linkCopy` made in `copy`, a clone's copy, whose
+/// document's counts are `counts`: at the clone's end, once. Until then only the clone has seen
+/// the copies, so an answer kept against the version about one of them is a step's of the clone,
+/// and this move ends it; about any other node of the document a detached copy changes nothing.
+/// Blink and WebKit move theirs at each append (ContainerNode::AppendChildCommon's
+/// IncDOMTreeVersion).
+pub fn copiesLinked(copy: *NodeBase, counts: *DocumentCounts) void {
+    bumpTreeVersionChild(counts, copy, copy.lastChild() orelse return, .inserted);
 }
 
 /// Removal (DOM remove 7): `node` leaves its parent and is the root of a

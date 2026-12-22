@@ -50,8 +50,10 @@ pub const ElementSteps = struct {
     /// IDL getters, which copy each one).
     names: ?*const fn (*runtime.Instance) ?ElementNames = null,
     /// Run the change steps of the attributes `element`, a copy made from its source, was born with.
-    run_copied_attribute_steps: ?*const fn (element: *runtime.Instance) void = null,
+    run_copied_attribute_steps: ?*const fn (element: *runtime.Instance, copies: *Copies) void = null,
 };
+
+const Copies = @import("attribute_change_steps.zig").Copies;
 
 /// What DocumentType supplies.
 pub const DocumentTypeSteps = struct {
@@ -121,9 +123,9 @@ pub fn elementNames(element: *runtime.Instance) ?ElementNames {
 
 /// DOM "clone a single node" step 3 for `element`, a copy born with its source's attribute list
 /// (dom.node_copy): the attribute change steps that can act on it. Element's.
-pub fn runCopiedAttributeSteps(element: *runtime.Instance) void {
+pub fn runCopiedAttributeSteps(element: *runtime.Instance, copies: *Copies) void {
     const steps = node_steps.read().element orelse return;
-    if (steps.run_copied_attribute_steps) |run| run(element);
+    if (steps.run_copied_attribute_steps) |run| run(element, copies);
 }
 
 pub fn elementIsValue(element: *runtime.Instance) ?[]const u8 {

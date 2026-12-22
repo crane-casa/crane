@@ -12,7 +12,7 @@
 //! the copy from the source's own name object; Gecko's also skips the name's lookup of the class,
 //! since the source's class makes it, as here.
 //!
-//! WHICH copies (`Destination.maker`): the source is in the document the copy is for, and it is a
+//! WHICH copies (`Destination.kindOf`): the source is in the document the copy is for, and it is a
 //! Text or a Comment, or an element that is "uncustomized" - so no definition matched when it was
 //! made, and none can: DOM "create an element" step 6 gives an HTML element with a valid custom
 //! element name or an is value the state "undefined" - whose registry is its document's or none,
@@ -23,6 +23,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const runtime = @import("runtime");
 const invariant = @import("invariant");
+const attribute_change_steps = @import("attribute_change_steps.zig");
 const custom_elements = @import("custom_elements.zig");
 const element_data = @import("element_data.zig");
 const inspector_probes = @import("inspector_probes.zig");
@@ -33,12 +34,14 @@ const node_steps = @import("node_steps.zig");
 const refcount = @import("refcount.zig");
 const NodeBase = node_base.NodeBase;
 
-/// Makes a copy of one interface: its construction chain, given a `Birth`.
-pub const Maker = *const fn (birth: Birth) anyerror!*runtime.Instance;
+/// Makes `source`'s copy: its interface's construction chain, given a `Birth`. Null when it failed,
+/// with the error in `destination.failure`: a pointer and no error union, which a call through a
+/// pointer would return in memory.
+pub const Maker = *const fn (destination: *Destination, source: *NodeBase) ?*NodeBase;
 
 /// What a copy is born with: its source, and what its clone read once.
 pub const Birth = struct {
-    destination: *const Destination,
+    destination: *Destination,
     /// The source's NodeBase: a live node the clone reached through its tree.
     source: *NodeBase,
 
@@ -66,7 +69,11 @@ pub const Birth = struct {
 };
 
 /// The document a clone's copies are made in, with what every copy asks of it and of its Browser.
-/// Nothing in it can change while a clone runs: no script does (mutation.appendClonedChild).
+/// None of that can change while a clone runs: no script does (mutation.appendClonedChild).
+///
+/// What each copy adds to the Browser's and the document's figures - a node of the document, an
+/// entry of the bridge, its bytes of DOM memory - is added here first and given to them together
+/// (`settle`): before anything that could read them or free a copy, and at the clone's end.
 pub const Destination = struct {
     ctx: runtime.Context,
     scope: *runtime.BrowserScope,
@@ -83,6 +90,13 @@ pub const Destination = struct {
     has_registry: bool,
     /// Whether some cloning step is for a source with no rare data.
     plain_cloning_steps: bool,
+    /// What the attribute change steps of the copies ask of the document.
+    copies: attribute_change_steps.Copies,
+    /// Why the last maker failed.
+    failure: anyerror = error.OutOfMemory,
+    /// The copies made and their bytes, not settled yet.
+    made: usize = 0,
+    made_bytes: usize = 0,
 
     /// The destination for copies made in `document`, or null when they are created there one by
     /// one: a DOM agent is told of each node (inspector_probes), or the document is no whole one (a
@@ -106,23 +120,46 @@ pub const Destination = struct {
             .interfaces = custom_elements.copyMakers() orelse return null,
             .has_registry = custom_elements.effectiveGlobal(registry) != null,
             .plain_cloning_steps = node_steps.cloningMayActOnPlain(base),
+            .copies = .{ .document = document },
         };
+    }
+
+    /// `register` and the document's count for a copy just made, `bytes` what it holds
+    /// (instance_bridge.storageBytes).
+    pub inline fn count(self: *Destination, bytes: usize) void {
+        self.made += 1;
+        self.made_bytes += bytes;
+    }
+
+    /// Give the figures the copies made since the last time.
+    pub fn settle(self: *Destination) void {
+        if (self.made == 0) return;
+        instance_bridge.registerCopies(self.bridge, self.scope, self.made, self.made_bytes);
+        refcount.copiesMade(self.counts, self.made);
+        self.made = 0;
+        self.made_bytes = 0;
     }
 
     inline fn dataOf(self: *const Destination, node: *const NodeBase) *element_data.ElementData {
         return @constCast(self.reader.viewOf(node).data);
     }
 
-    /// Whether the element `node`, in the document's tree or a detached one, has an attribute list.
-    pub inline fn hasAttributes(self: *const Destination, node: *const NodeBase) bool {
-        return self.dataOf(node).attrs != null;
+    /// Whether some attribute of the element `source` has a change step that can act on its copy
+    /// (attribute_change_steps.actsOnCopy).
+    pub inline fn attributesAct(self: *Destination, source: *const NodeBase) bool {
+        const view = self.reader.viewOf(source);
+        const list = view.data.attrs orelse return false;
+        const tables: element_data.Tables = .of(self.scope);
+        for (list.items()) |entry| {
+            if (attribute_change_steps.actsOnCopy(&self.copies, view.name, tables, entry)) return true;
+        }
+        return false;
     }
 
     /// What makes the copy of `source` from it, or null when "create an element", or the type's own
     /// construction, does. `fallback_registry` is "clone a node"'s, for an element with none.
-    pub inline fn maker(self: *const Destination, source: *const NodeBase, fallback_registry: ?*runtime.Instance) ?Maker {
+    pub inline fn kindOf(self: *const Destination, source: *const NodeBase, fallback_registry: ?*runtime.Instance) ?*const InterfaceKind {
         if (source.document_word != self.word or source.document_generation != self.generation) return null;
-        const vtable = source.instance().vtable;
         switch (source.node_type) {
             NodeBase.ELEMENT_NODE => {
                 if (source.element.customElementState() != .uncustomized) return null;
@@ -132,60 +169,65 @@ pub const Destination = struct {
                     .node_document => if (!self.has_registry) return null,
                     .rare => return null,
                 }
-                if (node_steps.ofInstance(source.instance())) |steps| if (steps.cloning != null) return null;
             },
             NodeBase.TEXT_NODE, NodeBase.COMMENT_NODE => {},
             else => return null,
         }
-        return self.interfaces.find(vtable.interface_key);
+        return self.interfaces.find(source.instance().vtable.interface_key);
     }
+};
+
+/// How the copies of one interface are made and what they have steps for.
+pub const InterfaceKind = struct {
+    /// runtime.VTable.interface_key.
+    key: u32 = 0,
+    traits: node_steps.CopyTraits = .{},
+    make: ?Maker = null,
 };
 
 /// The interfaces whose construction chain takes a `Birth`, by their vtable's key
 /// (runtime.VTable.interface_key: node650's one numbering of interfaces). Made at compile time by
 /// the owner of "create an element" (html/custom_elements/copying.zig), which names the interfaces;
-/// two with one key do not compile.
+/// two with one key do not compile, nor does one whose kind has cloning steps: its copies are
+/// created, and the clone does not ask again.
 pub const Interfaces = struct {
     /// Open addressing: a key is in the first free slot from its own on. 0 is no interface's key.
-    keys: [slots]u32,
-    makers: [slots]?Maker,
+    kinds: [slots]InterfaceKind,
 
     pub const slots = 512;
 
-    /// The table of `entries`, each a key and its maker.
-    pub fn init(comptime entries: []const Entry) Interfaces {
+    /// The table of `kinds`.
+    pub fn init(comptime kinds: []const InterfaceKind) Interfaces {
         comptime {
-            if (entries.len > slots / 2) @compileError("node_copy.Interfaces: more than half full; double `slots`");
+            if (kinds.len > slots / 2) @compileError("node_copy.Interfaces: more than half full; double `slots`");
             @setEvalBranchQuota(1_000_000);
-            var table: Interfaces = .{ .keys = @splat(0), .makers = @splat(null) };
-            for (entries) |entry| {
-                if (entry.key == 0) @compileError("node_copy.Interfaces: 0 is no interface's key");
-                var at: usize = entry.key % slots;
-                while (table.keys[at] != 0) : (at = (at + 1) % slots) {
-                    if (table.keys[at] == entry.key) @compileError("node_copy.Interfaces: two interfaces have one key (runtime.interfaceKey)");
+            var table: Interfaces = .{ .kinds = @splat(.{}) };
+            for (kinds) |kind| {
+                if (kind.key == 0 or kind.make == null) @compileError("node_copy.Interfaces: 0 is no interface's key, and each has its maker");
+                if (kind.traits.cloning) @compileError("node_copy.Interfaces: an interface with cloning steps is created");
+                var at: usize = kind.key % slots;
+                while (table.kinds[at].key != 0) : (at = (at + 1) % slots) {
+                    if (table.kinds[at].key == kind.key) @compileError("node_copy.Interfaces: two interfaces have one key (runtime.interfaceKey)");
                 }
-                table.keys[at] = entry.key;
-                table.makers[at] = entry.maker;
+                table.kinds[at] = kind;
             }
             return table;
         }
     }
 
-    pub const Entry = struct { key: u32, maker: Maker };
-
-    pub inline fn find(self: *const Interfaces, key: u32) ?Maker {
+    pub inline fn find(self: *const Interfaces, key: u32) ?*const InterfaceKind {
         var at: usize = key % slots;
-        while (self.keys[at] != key) : (at = (at + 1) % slots) {
-            if (self.keys[at] == 0) return null;
+        while (self.kinds[at].key != key) : (at = (at + 1) % slots) {
+            if (self.kinds[at].key == 0) return null;
         }
-        return self.makers[at];
+        return &self.kinds[at];
     }
 };
 
 /// Whether the tree under `copy` is linked as `source`'s is: the same node types in the same
 /// places, each copy's parent, sibling and last-child links telling one story. A Debug build asks
 /// it once of each clone whose copies were linked by the clone's own append and had no steps
-/// (dom.mutation appendDetachedCopy), in place of the checks "insert" makes of each. No recursion.
+/// (dom.mutation DetachedCopies), in place of the checks "insert" makes of each. No recursion.
 pub fn linksAgree(source: *NodeBase, copy: *NodeBase) bool {
     var from = source;
     var to = copy;
@@ -217,27 +259,30 @@ pub fn linksAgree(source: *NodeBase, copy: *NodeBase) bool {
     }
 }
 
-test "Interfaces finds each entry past a collision, and none for another key" {
+test "Interfaces finds each kind past a collision, and none for another key" {
     const makers = struct {
-        fn one(_: Birth) anyerror!*runtime.Instance {
-            return error.One;
+        fn one(_: *Destination, _: *NodeBase) ?*NodeBase {
+            return null;
         }
-        fn two(_: Birth) anyerror!*runtime.Instance {
-            return error.Two;
+        fn two(destination: *Destination, _: *NodeBase) ?*NodeBase {
+            destination.failure = error.Two;
+            return null;
         }
-        fn three(_: Birth) anyerror!*runtime.Instance {
-            return error.Three;
+        fn three(destination: *Destination, _: *NodeBase) ?*NodeBase {
+            destination.failure = error.Three;
+            return null;
         }
     };
     // The first two share a slot, and the third is in the slot after it: the second goes past it.
     const table = comptime Interfaces.init(&.{
-        .{ .key = 5, .maker = &makers.one },
-        .{ .key = 6, .maker = &makers.three },
-        .{ .key = 5 + Interfaces.slots, .maker = &makers.two },
+        .{ .key = 5, .make = &makers.one },
+        .{ .key = 6, .make = &makers.three, .traits = .{ .insertion = true } },
+        .{ .key = 5 + Interfaces.slots, .make = &makers.two },
     });
-    try std.testing.expectEqual(@as(?Maker, &makers.one), table.find(5));
-    try std.testing.expectEqual(@as(?Maker, &makers.two), table.find(5 + Interfaces.slots));
-    try std.testing.expectEqual(@as(?Maker, &makers.three), table.find(6));
-    try std.testing.expectEqual(@as(?Maker, null), table.find(5 + 2 * Interfaces.slots));
-    try std.testing.expectEqual(@as(?Maker, null), table.find(100));
+    try std.testing.expectEqual(@as(?Maker, &makers.one), table.find(5).?.make);
+    try std.testing.expectEqual(@as(?Maker, &makers.two), table.find(5 + Interfaces.slots).?.make);
+    try std.testing.expectEqual(@as(?Maker, &makers.three), table.find(6).?.make);
+    try std.testing.expect(table.find(6).?.traits.insertion and !table.find(5).?.traits.insertion);
+    try std.testing.expect(table.find(5 + 2 * Interfaces.slots) == null);
+    try std.testing.expect(table.find(100) == null);
 }

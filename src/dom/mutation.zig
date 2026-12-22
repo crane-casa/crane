@@ -974,7 +974,7 @@ const InsertSteps = enum {
     /// appendClonedChild.
     cloned_child,
     /// `cloned_child` in a tree no document holds, whose clone runs the parent's children changed
-    /// steps itself, once for all the children it gives the parent - see appendDetachedCopy.
+    /// steps itself, once for all the children it gives the parent - see DetachedCopies.
     cloned_detached,
     /// The fast fragment parser's build of a tree no document holds ([rulings parse1-8,
     /// parse1-9]): every step but 7.7's custom element and insertion steps, which do nothing
@@ -1078,13 +1078,29 @@ pub fn appendClonedChild(copy: *NodeBase, parent: *NodeBase) DOMException!void {
     return insertWithBuffer(&nodes_buf, copy, parent, null, false, .cloned_child);
 }
 
-/// What a clone's appends to detached copies read, once for the whole clone.
+/// The clone's own append, for copies in a tree no document holds and no tree scope's maps cover:
+/// what a clone reads once for all of them, and what is left of "insert" for each - the link, and
+/// the steps `copy`'s kind declares for its insertion or its parent's for a child's
+/// (`appendWithSteps`). Every other step of 7.4-7.7 and 10-12 is for a node in a document or a
+/// shadow tree. Step 9 is run after the parent's last child (`childrenCopied`), and the tree
+/// version moves once, at the clone's end (`end`). Blink's ContainerNode::CloneChildNodesFrom
+/// appends each copy with the whole of AppendChild; WebKit's ContainerNode::cloneChildNodesImpl
+/// links it and runs notifyChildNodeInserted, whose work is for a connected parent too, and tells
+/// the parent of its children once.
+///
+/// A Debug build runs the insertion steps' dispatch for a copy that skips them, and fails if one
+/// acts; the links are checked once, after the clone (dom.node_copy.linksAgree).
 pub const DetachedCopies = struct {
     counts: *refcount.DocumentCounts,
-    /// The document's bits, none of which a clone sets.
-    seen: NodeBase.DocumentBits,
+    /// Whether the document has ever kept a form owner (NodeBase.DocumentBits.form_owners_seen):
+    /// a clone keeps none.
+    form_owners_seen: bool,
+    /// Whether some generic children changed step may be for a parent in a detached tree.
+    generic_children_changed: bool,
     /// Whether a copy was linked with steps, which may have changed the copied tree.
     steps_ran: bool = false,
+
+    const Traits = node_steps.CopyTraits;
 
     /// For the copies of the descendants of `root`'s source, made in `document`, whose copy is
     /// `root`; or null where appendClonedChild links them: a copy with a place in a document or in
@@ -1096,63 +1112,76 @@ pub const DetachedCopies = struct {
         if (named.registeredInstance() != document or tree_ordered_map.inScope(root)) return null;
         const due: node_steps.Due(.insertion) = .init(root, false, false, null);
         if (due.generic) return null;
-        return .{ .counts = refcount.documentCounts(document) orelse return null, .seen = named.documentBits().* };
+        return .{
+            .counts = refcount.documentCounts(document) orelse return null,
+            .form_owners_seen = named.documentBits().form_owners_seen,
+            .generic_children_changed = node_steps.childrenChangedMayActDetached(root),
+        };
+    }
+
+    /// What `parent`, a copy whose children are linked next, has steps for: a shadow host's
+    /// children are assigned to slots, which is `appendWithSteps`'s too.
+    pub inline fn traitsOf(parent: *const NodeBase) Traits {
+        var traits: Traits = .of(node_steps.ofInstance(parent.instance()));
+        if (parent.is_shadow_host) traits.child_insertion = true;
+        return traits;
+    }
+
+    /// Whether `append` links a copy whose kind has `copy` under a parent that has `parent`.
+    pub inline fn appendsPlain(copy: Traits, parent: Traits) bool {
+        return !copy.insertion and !parent.child_insertion;
+    }
+
+    /// Link `copy`, a copy no step is for (`appendsPlain`), after `parent`'s other children.
+    pub inline fn append(self: *const DetachedCopies, copy: *NodeBase, parent: *NodeBase) void {
+        if (builtin.is_test) cloned_appends.ran();
+        parent.linkChildBefore(copy, null);
+        refcount.linkCopy(copy, parent, self.counts);
+        joinedTree(copy, parent);
+        if (node_steps.auditingNow()) {
+            invariant.assert(!parent.is_connected and copy.documentWordEquals(parent), @src());
+            insertionSlotSteps(parent.allocator(), copy, parent);
+            // It answers for a post-connection step too, which runs for a connected node alone.
+            const post = if (node_steps.of(copy)) |steps| steps.post_connection != null else false;
+            invariant.assert(!node_steps.runInsertion(copy) or post, @src());
+        }
+        if (self.form_owners_seen or node_steps.auditingNow()) formSubtreeMoved(copy, null, parent);
+    }
+
+    /// `append` for a copy that a step of its kind, or of its parent's, is for.
+    pub noinline fn appendWithSteps(self: *DetachedCopies, copy: *NodeBase, parent: *NodeBase) DOMException!void {
+        if (builtin.is_test) cloned_appends.ran();
+        self.steps_ran = true;
+        const each = if (node_steps.of(parent)) |steps| steps.children_changed_in_clone == .each_insertion else false;
+        var nodes_buf: [1]*NodeBase = undefined;
+        if (each) return insertWithBuffer(&nodes_buf, copy, parent, null, false, .cloned_child);
+        return insertWithBuffer(&nodes_buf, copy, parent, null, false, .cloned_detached);
+    }
+
+    /// DOM "insert" step 9 for `parent`, a copy that has its last child: the children changed
+    /// steps, once for all of them (node_steps.InClone says why that is the same). Nothing where
+    /// they ran after each child, and nothing is called where no step can be for `parent` - which
+    /// a Debug build holds them to.
+    pub inline fn childrenCopied(self: *const DetachedCopies, parent: *NodeBase, traits: Traits) void {
+        if (self.generic_children_changed or traits.children_changed or node_steps.auditingNow()) childrenChangedOnce(self, parent, traits);
+    }
+
+    noinline fn childrenChangedOnce(self: *const DetachedCopies, parent: *NodeBase, traits: Traits) void {
+        if (node_steps.of(parent)) |steps| if (steps.children_changed_in_clone == .each_insertion) return;
+        const acted = node_steps.runChildrenChanged(parent, .inserted);
+        if (builtin.mode == .debug) invariant.assert(!acted or self.generic_children_changed or traits.children_changed, @src());
+    }
+
+    /// The clone is done, or failed, with `root` its copy: the tree version's move for its links
+    /// (refcount.copiesLinked).
+    pub fn end(self: *const DetachedCopies, root: *NodeBase) void {
+        const last = root.lastChild() orelse return;
+        refcount.copiesLinked(root, self.counts);
+        // A document whose styles were read counts the version moves that cannot reach them.
+        const document = root.documentBase() orelse return;
+        if (document.documentBits().styles_read) style_engine.childListChanged(root, last, last.previousSibling(), null, true);
     }
 };
-
-/// `appendClonedChild` in a tree no document holds and no tree scope's maps cover: what is left of
-/// "insert" is the link, the tree version's move, and the steps `copy`'s kind declares for its
-/// insertion or `parent`'s for a child's. Every other step of 7.4-7.7 and 10-12 is for a node in a
-/// document or a shadow tree. Step 9 is the clone's own, after the parent's last child
-/// (childrenCopied) - unless the parent's kind runs it after each. Blink's
-/// ContainerNode::CloneChildNodesFrom appends each copy with the whole of AppendChild; WebKit's
-/// ContainerNode::cloneChildNodesImpl links it and runs notifyChildNodeInserted, whose work is for
-/// a connected parent too.
-///
-/// A Debug build runs the insertion steps' dispatch for a copy that skips them, and fails if one
-/// acts; the links are checked once, after the clone (dom.node_copy.linksAgree).
-pub fn appendDetachedCopy(to: *DetachedCopies, copy: *NodeBase, parent: *NodeBase) DOMException!void {
-    const parent_steps = node_steps.of(parent);
-    const own_steps = node_steps.of(copy);
-    if (parent.is_shadow_host or
-        (if (own_steps) |steps| steps.insertion != null else false) or
-        (if (parent_steps) |steps| steps.child_insertion != null or steps.children_changed_in_clone == .each_insertion else false))
-    {
-        to.steps_ran = true;
-        return appendCopyWithSteps(copy, parent, parent_steps);
-    }
-    if (builtin.is_test) cloned_appends.ran();
-    parent.linkChildBefore(copy, null);
-    refcount.linkCopy(copy, parent, to.counts);
-    // A document whose styles were read counts the version moves that cannot reach them.
-    if (to.seen.styles_read) style_engine.childListChanged(parent, copy, copy.previousSibling(), null, true);
-    joinedTree(copy, parent);
-    if (node_steps.auditingNow()) {
-        invariant.assert(!parent.is_connected and copy.documentWordEquals(parent), @src());
-        insertionSlotSteps(parent.allocator(), copy, parent);
-        // It answers for a post-connection step too, which runs for a connected node alone.
-        const post = if (own_steps) |steps| steps.post_connection != null else false;
-        invariant.assert(!node_steps.runInsertion(copy) or post, @src());
-    }
-    if (to.seen.form_owners_seen or node_steps.auditingNow()) formSubtreeMoved(copy, null, parent);
-}
-
-/// appendDetachedCopy for a copy that a step of its kind, or of its parent's, is for.
-noinline fn appendCopyWithSteps(copy: *NodeBase, parent: *NodeBase, parent_steps: ?*const node_steps.Steps) DOMException!void {
-    const each = if (parent_steps) |steps| steps.children_changed_in_clone == .each_insertion else false;
-    if (builtin.is_test) cloned_appends.ran();
-    var nodes_buf: [1]*NodeBase = undefined;
-    if (each) return insertWithBuffer(&nodes_buf, copy, parent, null, false, .cloned_child);
-    return insertWithBuffer(&nodes_buf, copy, parent, null, false, .cloned_detached);
-}
-
-/// DOM "insert" step 9 for `parent`, a copy that a clone has given its last child with
-/// appendDetachedCopy: the children changed steps, once for all of them (node_steps.InClone says
-/// why that is the same). Nothing where they ran after each child.
-pub fn childrenCopied(parent: *NodeBase) void {
-    if (node_steps.of(parent)) |steps| if (steps.children_changed_in_clone == .each_insertion) return;
-    _ = node_steps.runChildrenChanged(parent, .inserted);
-}
 
 /// Whether "clone a node" may append the copies of `root`'s descendants with appendClonedChild:
 /// `parent` is the parent the clone's caller gave its root's copy (null for none). The copies
