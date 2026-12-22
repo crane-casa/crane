@@ -41,7 +41,7 @@ pub const compared = builtin.mode == .debug;
 
 /// The constant `name` of v8_layout.h.
 fn constant(comptime name: []const u8) comptime_int {
-    @setEvalBranchQuota(200_000);
+    @setEvalBranchQuota(2_000_000);
     comptime {
         const source = @embedFile("v8_layout.h");
         const key = "(" ++ name ++ ", ";
