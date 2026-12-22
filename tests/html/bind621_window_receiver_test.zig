@@ -55,7 +55,7 @@ const Fixture = struct {
     }
 
     fn expectOkIn(target: runtime.Context, source: []const u8) !void {
-        const answer = try engine.evaluateClassicScriptToString(target, .{ .utf8 = source }, "", null, testing.allocator, .{ .report = ignoreReport });
+        const answer = try engine.evaluateClassicScriptToString(target, .{ .utf8 = source }, "", null, testing.allocator, .{ .report = sayWhatWasThrown });
         defer testing.allocator.free(answer);
         testing.expectEqualStrings("ok", answer) catch |err| {
             std.debug.print("script: {s}\n", .{source});
@@ -70,7 +70,7 @@ const Fixture = struct {
     /// Turn the event loop until `condition` holds in the page.
     fn runUntil(self: *Fixture, condition: []const u8) !void {
         for (0..500) |_| {
-            const answer = try engine.evaluateClassicScriptToString(try self.realm(), .{ .utf8 = condition }, "", null, testing.allocator, .{ .report = ignoreReport });
+            const answer = try engine.evaluateClassicScriptToString(try self.realm(), .{ .utf8 = condition }, "", null, testing.allocator, .{ .report = sayWhatWasThrown });
             defer testing.allocator.free(answer);
             if (std.mem.eql(u8, answer, "true")) return;
             try self.browser.runEventLoop(20);
@@ -115,7 +115,10 @@ const Fixture = struct {
     }
 };
 
-fn ignoreReport(_: ?*anyopaque, _: *const engine.ErrorInfo) void {}
+/// A script here is to throw nothing: what one threw is part of the failure's output.
+fn sayWhatWasThrown(_: ?*anyopaque, info: *const engine.ErrorInfo) void {
+    std.debug.print("line {d}: {s}\n", .{ info.lineno, info.message });
+}
 
 /// The counters count in Debug alone.
 const counts = builtin.mode == .debug;
