@@ -101,6 +101,8 @@ test "generated promise callbacks emit invokeCallbackFunctionToPromise and callb
     try testing.expect(contains(file, "engine.invokeCallbackFunctionToPromise(.webidl, \"SamplePromise\", realm, callback, this_arg, args)"));
     try testing.expect(contains(file, "pub fn invokePromiseResolve("));
     try testing.expect(contains(file, "engine.invokeCallbackFunctionToPromise(.promise_resolve, \"SamplePromise\", realm, callback, this_arg, args)"));
+    try testing.expect(contains(file, "pub fn invokeResult("));
+    try testing.expect(contains(file, "engine.invokeCallbackFunctionToResult(\"SamplePromise\", realm, callback, this_arg, args)"));
 
     const root = try out.fileIn("callbacks", "root");
     defer testing.allocator.free(root);

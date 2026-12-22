@@ -16,12 +16,12 @@ const Result = @typeInfo(TransformFn).@"fn".return_type.?;
 const Counter = struct {
     deinits: usize = 0,
 
-    fn transform(_: ?*anyopaque, realm: Realm, _: *runtime.Instance, _: Value) Result {
-        return realm.promiseResolvedWithUndefined();
+    fn transform(_: ?*anyopaque, _: Realm, _: *runtime.Instance, _: Value) Result {
+        return .resolved;
     }
 
-    fn flush(_: ?*anyopaque, realm: Realm, _: *runtime.Instance) Result {
-        return realm.promiseResolvedWithUndefined();
+    fn flush(_: ?*anyopaque, _: Realm, _: *runtime.Instance) Result {
+        return .resolved;
     }
 
     fn destroy(raw: ?*anyopaque, _: std.mem.Allocator) void {

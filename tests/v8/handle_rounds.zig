@@ -38,13 +38,21 @@ const Reports = struct {
 
 const no_hooks: protocol.HostHooks = .{};
 
+/// The completion value, as a string, of `source` evaluated in `realm` as a
+/// classic script, which must report nothing. OWNED: testing.allocator.free.
+pub fn evalOwned(realm: runtime.Context, source: []const u8) ![]u8 {
+    var reports: Reports = .{};
+    const answer = try protocol.evaluateClassicScriptToString(realm, .{ .utf8 = source }, "", null, testing.allocator, reports.reporter());
+    if (reports.count == 0) return answer;
+    testing.allocator.free(answer);
+    return error.ScriptThrew;
+}
+
 /// Evaluate `source` in `realm` as a classic script; its completion value,
 /// as a string, must be `expected`, and it must report nothing.
 pub fn expectEval(realm: runtime.Context, source: []const u8, expected: []const u8) !void {
-    var reports: Reports = .{};
-    const answer = try protocol.evaluateClassicScriptToString(realm, .{ .utf8 = source }, "", null, testing.allocator, reports.reporter());
+    const answer = try evalOwned(realm, source);
     defer testing.allocator.free(answer);
-    if (reports.count != 0) return error.ScriptThrew;
     try testing.expectEqualStrings(expected, answer);
 }
 
