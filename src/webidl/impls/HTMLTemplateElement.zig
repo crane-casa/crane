@@ -53,13 +53,14 @@ fn establishContents(instance: *runtime.Instance) !void {
     // The fragment is this template's natively: while the template lives,
     // its content is never the collector's to free
     // (dom.template_contents.ownedByLiveTemplate), and deinit below frees it
-    // or hands it to its wrapper. This edge only keeps the content's WRAPPER
-    // - its identity and expandos - while the template's lives. The template
-    // has no wrapper yet (nothing here makes one: a wrapper made now would be
-    // replaced when a constructor binds the template to NewTarget's object),
-    // so the edge waits for it in the realm's wrapper cache.
-    try engine.traceChildChecked(instance, content, .{ .name = "content" });
-    try engine.traceChildChecked(content, owner, .{ .name = "template owner document" });
+    // or hands it to its wrapper. The content's WRAPPER - its identity and
+    // expandos - and its owner document's live as long as the template's by the
+    // collector's walk of the host-including tree (dom.wrapper_tracing), as
+    // Blink's HTMLTemplateElement::Trace visits content_. No traced edge: a
+    // template script has not seen has no wrapper to hang one from, so the
+    // edge waited as a strong hold on the content, which counts in the
+    // template's own tree - parsed, untouched and dropped, it held itself
+    // until its page ended (lane parse2).
 }
 
 fn adoptingSteps(instance: *runtime.Instance) !void {
@@ -70,7 +71,6 @@ fn adoptingSteps(instance: *runtime.Instance) !void {
     const content_base = dom.instance_bridge.getNodeBase(content) orelse return error.InvalidStateError;
     const owner_base = dom.instance_bridge.getNodeBase(owner) orelse return error.InvalidStateError;
     try dom.mutation.adopt(content_base, @as(*interfaces.Document, @ptrCast(@alignCast(owner_base))));
-    try engine.traceChildChecked(content, owner, .{ .name = "template owner document" });
 }
 
 fn cloningSteps(node: *runtime.Instance, copy: *runtime.Instance, subtree: bool) anyerror!bool {
@@ -107,7 +107,6 @@ pub fn init(
 /// Deinitialize instance
 pub fn deinit(instance: *runtime.Instance) void {
     if (Registry.get(instance)) |internal| {
-        engine.forgetTracedChild(instance, .{ .name = "content" });
         // The template owns its content (establishContents): it goes with
         // the template. Script may still hold the content's wrapper - it can
         // hold `t.content` without `t` - so a wrapped fragment is made
