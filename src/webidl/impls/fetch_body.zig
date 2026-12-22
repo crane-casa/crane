@@ -830,9 +830,9 @@ pub fn cancelStream(realm: js.Realm, stream: *runtime.Instance, reason: js.Value
     js.dispose(promise);
 }
 
-/// Fetch "consume body": step 1's unusable check, then "fully read body" - a
-/// reader takes every chunk - and the method's own steps on the bytes
-/// (`settleWithBytes`).
+/// Fetch "consume body": step 1's unusable check, then "fully read a body" -
+/// a reader takes every chunk, and a fetch task runs the method's own steps on
+/// the bytes (`FullRead`, `settleWithBytes`).
 pub fn consume(o: Owner, method: Method) anyerror!runtime.JSValue {
     const instance = o.instance;
     const realm = try js.Realm.of(instance);
@@ -860,7 +860,7 @@ pub fn consume(o: Owner, method: Method) anyerror!runtime.JSValue {
     }
 
     const stream = (try bodyStream(o)) orelse {
-        // Step 5: a null body reads as no bytes.
+        // Step 5: a null body reads as no bytes - at once, in no task.
         try settleWithBytes(instance, o.kind, method, &.{}, realm, deferred);
         deferred_taken = true;
         return finishReturn(deferred);
@@ -887,8 +887,8 @@ pub fn consume(o: Owner, method: Method) anyerror!runtime.JSValue {
         read.destroy();
         return err;
     };
-    // Taken first: a stream already closed settles, and frees, the read
-    // before readNext returns.
+    // Taken first: the read may be over, and freed, before readNext returns
+    // (a realm with no event loop has no task to wait for).
     const promise = js.clone(deferred.promise) catch |err| {
         read.destroy();
         return err;
@@ -1077,8 +1077,8 @@ fn utf8Decode(allocator: std.mem.Allocator, bytes: []const u8) error{OutOfMemory
     };
 }
 
-/// Fetch "fully read body" through the body's stream: read every chunk,
-/// then run the method's steps. Streams "read-loop": each chunk step reads
+/// Fetch "fully read a body" through the body's stream: read every chunk,
+/// then queue a fetch task for the method's steps (`queueSettling`). Streams "read-loop": each chunk step reads
 /// again - from a microtask, so a queue of many chunks is not a deep stack.
 const FullRead = struct {
     allocator: std.mem.Allocator,
@@ -1089,6 +1089,8 @@ const FullRead = struct {
     deferred: js.Deferred,
     reader: *runtime.Instance,
     bytes: std.ArrayListUnmanaged(u8) = .empty,
+    /// What the read failed with, OWNED, from its error steps to their task.
+    failure: ?js.Value = null,
     keep: same_object.Pin = .{},
 
     const vtable = srd.ReadRequest.VTable{ .chunk = chunk, .close = close, .err = fail, .drop = drop };
@@ -1116,16 +1118,19 @@ const FullRead = struct {
         js.queueMicrotask(self.realm, FullRead, self, readNext, destroy);
     }
 
-    fn close(ctx: *anyopaque, realm: js.Realm) void {
+    fn close(ctx: *anyopaque, _: js.Realm) void {
         const self: *FullRead = @ptrCast(@alignCast(ctx));
-        settleWithBytes(self.instance, self.kind, self.method, self.bytes.items, realm, self.deferred) catch {};
-        self.destroy();
+        self.queueSettling();
     }
 
-    fn fail(ctx: *anyopaque, realm: js.Realm, e: js.Value) void {
+    fn fail(ctx: *anyopaque, _: js.Realm, e: js.Value) void {
         const self: *FullRead = @ptrCast(@alignCast(ctx));
-        self.deferred.reject(realm, e);
-        self.destroy();
+        self.failure = js.clone(e) catch {
+            // Out of memory, and nothing to keep it by: rejected now.
+            self.deferred.reject(self.realm, e);
+            return self.destroy();
+        };
+        self.queueSettling();
     }
 
     fn drop(ctx: *anyopaque) void {
@@ -1134,14 +1139,54 @@ const FullRead = struct {
     }
 
     fn finishWithTypeError(self: *FullRead, message: []const u8) void {
-        const e = self.realm.typeError(message) catch return self.destroy();
-        defer js.dispose(e);
-        self.deferred.reject(self.realm, e);
+        self.failure = self.realm.typeError(message) catch return self.destroy();
+        self.queueSettling();
+    }
+
+    /// "Fully read a body" steps 2-3, successSteps and errorSteps: queue a
+    /// fetch task for the steps that settle the promise - a global task on
+    /// the networking task source given the object's relevant global object
+    /// ("consume body" step 6), dropped with a document that is destroyed
+    /// first. Not run in the microtask the read ended in: Blink posts a task
+    /// (core/fetch/body.cc BodyConsumerBase::ResolveLater), as the
+    /// specification says; WebKit settles a body in memory inside the call
+    /// (FetchBody::consumeText).
+    fn queueSettling(self: *FullRead) void {
+        // A bare realm with no event loop (a unit test's) has no task.
+        runtime.global_tasks.queueRealmGlobalTask(self.instance.ctx, .networking, runSettling, self, dropSettling) catch self.settle();
+    }
+
+    fn runSettling(context: ?*anyopaque) void {
+        const self: *FullRead = @ptrCast(@alignCast(context.?));
+        // In the realm, which ends the task (its microtask checkpoint, a
+        // worker's end of task). An error means the steps never ran: the
+        // realm is gone, and nobody is left to be told.
+        engine.runTaskInRealm(self.instance.ctx, settlingSteps, self) catch self.destroy();
+    }
+
+    fn dropSettling(context: ?*anyopaque) void {
+        const self: *FullRead = @ptrCast(@alignCast(context.?));
+        self.destroy();
+    }
+
+    fn settlingSteps(data: ?*anyopaque) void {
+        const self: *FullRead = @ptrCast(@alignCast(data.?));
+        self.settle();
+    }
+
+    /// "Consume body" steps 3-4: resolve the promise with the method's value
+    /// of the bytes, or reject it with what the read failed with.
+    fn settle(self: *FullRead) void {
+        if (self.failure) |failure|
+            self.deferred.reject(self.realm, failure)
+        else
+            settleWithBytes(self.instance, self.kind, self.method, self.bytes.items, self.realm, self.deferred) catch {};
         self.destroy();
     }
 
     fn destroy(self: *FullRead) void {
         self.keep.release();
+        if (self.failure) |failure| js.dispose(failure);
         self.deferred.deinit();
         self.bytes.deinit(self.allocator);
         self.allocator.destroy(self);
