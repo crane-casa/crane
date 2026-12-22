@@ -530,6 +530,8 @@ pub fn AsyncPromise(comptime T: type) type {
             self.event_loop.queueMicrotask(.{
                 .callback = executeReaction,
                 .context = ctx,
+                // The loop's promise arena's, freed with it.
+                .drop = null,
             });
         }
 
@@ -546,6 +548,7 @@ pub fn AsyncPromise(comptime T: type) type {
             self.event_loop.queueMicrotask(.{
                 .callback = executeFireAndForgetReaction,
                 .context = ctx,
+                .drop = null,
             });
         }
 
