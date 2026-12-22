@@ -11,9 +11,10 @@ const interfaces = @import("interfaces");
 const dom = @import("dom");
 const NodeBase = dom.NodeBase;
 const css = dom.style.css;
-const Keyword = css.style_values.Keyword;
-const Display = css.style_values.Display;
 const TextTransform = css.style_values.TextTransform;
+const TextFacts = dom.style.TextFacts;
+const Whitespace = TextFacts.Whitespace;
+const UserSelect = enum { auto, text, none, contain, all };
 
 /// What one innerText call kept besides its answer (GitHub #669), for the
 /// tests that pin the collection's structure.
@@ -42,7 +43,83 @@ pub fn getText(element: *runtime.Instance) !runtime.DOMString {
 /// (editing/TextIterator.cpp). Only the items after a table separator that
 /// a later sibling decides wait in the list (`Collector.placeSeparator`).
 pub fn getTextCounting(element: *runtime.Instance, stats: ?*Stats) !runtime.DOMString {
+    // The walk's buffers, and nothing else: ReleaseSafe writes 0xAA over an
+    // `undefined` buffer where it is declared, 2 KB a call. Runtime safety
+    // is off for this declaration only - the user's approval, 2026-11-06
+    // 18:04 UTC ("ok to turn off ReleaseSafe's safety around the buffer"):
+    // renderedText and all it calls keep every check (@setRuntimeSafety is
+    // lexically scoped).
+    @setRuntimeSafety(false);
+    var buffers: Buffers = undefined;
+    return renderedText(&buffers, element, stats);
+}
+
+/// Where a walk's open elements and its answer begin (GitHub #598): on the
+/// stack of the call, so a small element's innerText allocates its answer
+/// and nothing else. A larger one moves to the heap (`Collector.grow`,
+/// `TextResult.grow`).
+const Buffers = struct {
+    frames: [16]Frame,
+    bytes: [256]u8,
+};
+
+fn renderedText(buffers: *Buffers, element: *runtime.Instance, stats: ?*Stats) !runtime.DOMString {
     const node = dom.instance_bridge.getNodeBase(element) orelse return .empty;
+    // GitHub #598: a walk whose every style, and everything a style read
+    // reads, is where the last one left it: nothing is prepared and no
+    // reader opened. Debug builds walk again prepared, and compare.
+    if (try dom.style.engine.provenWalk(element)) if (try unpreparedText(buffers, element, node, stats)) |text| {
+        errdefer element.ctx.allocator.free(text);
+        if (builtin.mode == .debug) try checkUnprepared(element, node, text);
+        return .initOwned(text);
+    };
+    return .initOwned((try preparedText(buffers, element, node, stats, null)) orelse
+        return (try interfaces.Node.get_textContent(element)) orelse .empty);
+}
+
+/// The collection from `node`, a walk `provenWalk` answered for: steps 1-2
+/// passed when the walk that made the proof took them, and every input they
+/// read - the root's and its ancestors' styles and attributes - is in the
+/// proof. OWNED. Null: a style of the walk does not stand after all; the
+/// walk begins again, prepared.
+fn unpreparedText(buffers: *Buffers, element: *runtime.Instance, node: *NodeBase, stats: ?*Stats) !?[]u8 {
+    const allocator = element.ctx.allocator;
+    var result: TextResult = .initBuffer(allocator, &buffers.bytes);
+    defer result.deinit();
+    var collector: Collector = .{
+        .allocator = allocator,
+        .frames = .initBuffer(&buffers.frames),
+        .frames_lent = true,
+        .result = &result,
+        .styles = dom.style.engine.WalkedStyles.find() orelse return null,
+        .elements = elementsOf(element),
+    };
+    defer collector.deinit();
+    collector.collect(node, .unprepared) catch |err| switch (err) {
+        error.NotProven => return null,
+        else => return err,
+    };
+    invariant.assert(collector.pending == 0 and collector.tokens.items.len == 0, @src());
+    if (stats) |s| s.tokens = collector.kept;
+    return try result.take();
+}
+
+/// Debug builds: `text`, an unprepared walk's answer, is the prepared one's,
+/// and that walk resolved no style: every one stood.
+fn checkUnprepared(element: *runtime.Instance, node: *NodeBase, text: []const u8) !void {
+    var buffers: Buffers = undefined;
+    var proved = false;
+    const full = (try preparedText(&buffers, element, node, null, &proved)) orelse
+        invariant.fail(@src(), "innerText of an element that is not being rendered was collected by a walk that prepared nothing");
+    defer element.ctx.allocator.free(full);
+    if (!proved) invariant.fail(@src(), "a walk that prepared nothing took a style that does not stand: the walk's proof misses an input");
+    if (!std.mem.eql(u8, full, text)) invariant.fail(@src(), "a walk that prepared nothing collected another text than the prepared one");
+}
+
+/// The collection from `node` through a reader of its own, OWNED; null when
+/// steps 1-2 answer the text content instead. `proved`: whether it resolved
+/// no style, which the check of an unprepared walk asks.
+fn preparedText(buffers: *Buffers, element: *runtime.Instance, node: *NodeBase, stats: ?*Stats, proved: ?*bool) !?[]u8 {
     // GitHub #597: every style the collection reads, through one reader.
     var styles = dom.style.engine.TreeStyleReader.init(element.ctx.allocator);
     defer styles.deinit();
@@ -52,11 +129,7 @@ pub fn getTextCounting(element: *runtime.Instance, stats: ?*Stats) !runtime.DOMS
     // GitHub #669 B1: a walk the document proved, when its proof for this
     // root still holds, reads every style by pointer from its cache; a walk
     // that resolved nothing leaves the proof (TreeStyleReader.beginWalk).
-    // The root's own read prepares the reader first.
-    const walk: ?dom.style.engine.Walk = if (reader) |r| begin: {
-        _ = try r.walkStyle(element);
-        break :begin r.beginWalk(node);
-    } else null;
+    const walk: ?dom.style.engine.Walk = if (reader) |r| try r.beginWalk(element, node) else null;
     const proven = if (walk) |w| w.proven else false;
     // Step 1. display:contents uses collection too: all three browsers do
     // this (WHATWG/html#1837), even though the element has no box of its own.
@@ -65,36 +138,41 @@ pub fn getTextCounting(element: *runtime.Instance, stats: ?*Stats) !runtime.DOMS
     // attributes - is in the proof's stamp (GitHub #669 B2); Debug builds
     // take them anyway and check they still pass.
     if (!proven) {
-        if (!try rootParticipates(element, node)) return (try interfaces.Node.get_textContent(element)) orelse .empty;
+        if (!try rootParticipates(element, node)) return null;
     } else if (builtin.mode == .debug) {
         invariant.assert(try rootParticipates(element, node), @src());
     }
     const allocator = element.ctx.allocator;
-    var result = TextResult{ .allocator = allocator };
+    var result: TextResult = .initBuffer(allocator, &buffers.bytes);
     defer result.deinit();
-    // Room for a small element's text at once (GitHub #669 B2: the result
-    // grew from empty, copied at each doubling).
-    try result.bytes.ensureTotalCapacity(allocator, 256);
-    var collector = Collector{ .allocator = allocator, .reader = reader, .result = &result, .proven = proven };
+    var collector: Collector = .{
+        .allocator = allocator,
+        .frames = .initBuffer(&buffers.frames),
+        .frames_lent = true,
+        .result = &result,
+        .reader = reader,
+        .proven = proven,
+        .elements = elementsOf(element),
+    };
     defer collector.deinit();
-    // Room for a small tree's open elements (GitHub #655: the list grew
-    // from empty, copied at every doubling, on every call).
-    try collector.frames.ensureTotalCapacity(allocator, 16);
-    try collector.collect(node);
-    if (reader) |r| r.endWalk(walk.?);
+    try collector.collect(node, .reader);
+    if (reader) |r| {
+        const resolved_nothing = r.endWalk(walk.?, !collector.asked_slots);
+        if (proved) |p| p.* = resolved_nothing;
+    }
     // Every separator is decided when its context closes, the root's last.
     invariant.assert(collector.pending == 0 and collector.tokens.items.len == 0, @src());
     if (stats) |s| s.tokens = collector.kept;
     if (builtin.mode == .debug) try checkStream(allocator, reader, node, result.bytes.items);
-    return .initOwned(try result.bytes.toOwnedSlice(allocator));
+    return try result.take();
 }
 
 /// Steps 3-7 as written, OWNED: the list made whole, every item kept, then
 /// folded - the stream's reference (`checkStream`).
 fn listText(allocator: Allocator, reader: ?*dom.style.engine.TreeStyleReader, node: *NodeBase) ![]u8 {
-    var collector = Collector{ .allocator = allocator, .reader = reader };
+    var collector = Collector{ .allocator = allocator, .reader = reader, .elements = elementsOf(instanceOf(node).?) };
     defer collector.deinit();
-    try collector.collect(node);
+    try collector.collect(node, .reader);
     try collector.transformText();
     var result = TextResult{ .allocator = allocator };
     defer result.deinit();
@@ -131,10 +209,10 @@ pub fn getRenderedText(common: *runtime.Instance, bounds: ?dom.range_boundaries.
     const context = try selectionContext(common) orelse return .empty;
     const element = instanceOf(context.style_node) orelse return .empty;
     if (!try rootParticipates(element, context.style_node)) return .empty;
-    var collector = Collector{ .allocator = common.ctx.allocator, .range = range, .reader = if (styles_scope) |scope| scope.reader() else null };
+    var collector = Collector{ .allocator = common.ctx.allocator, .range = range, .reader = if (styles_scope) |scope| scope.reader() else null, .elements = elementsOf(element) };
     defer collector.deinit();
     if (context.node == context.style_node) {
-        try collector.enter(context.node, null, true);
+        try collector.enter(context.node, null, .bounded);
     } else {
         const style = (try Style.read(element, true)) orelse return .empty;
         try collector.frames.append(collector.allocator, .{
@@ -142,10 +220,11 @@ pub fn getRenderedText(common: *runtime.Instance, bounds: ?dom.range_boundaries.
             .style = style,
             .next_child = if (style.skips_contents) null else context.node.firstChild(),
             .language = ownLanguage(element) orelse inheritedLanguage(context.style_node),
+            .flags = .{ .language_known = true },
             .used_user_select = usedUserSelect(element, style.user_select, try inheritedUserSelect(context.style_node)),
         });
     }
-    try collector.collectFrames(true);
+    try collector.collectFrames(.bounded);
     try collector.transformTextForRange(true);
     var result = TextResult{ .allocator = common.ctx.allocator };
     defer result.deinit();
@@ -238,7 +317,7 @@ fn selectionContext(common: *runtime.Instance) !?struct { node: *NodeBase, style
         if (node.node_type == NodeBase.ELEMENT_NODE) {
             const element = instanceOf(node) orelse return null;
             const style = (try Style.read(element, false)) orelse return null;
-            if (style.display.box == .none or style.display.isBlockLevel() or node.parent_node == null)
+            if (style.facts.box == .none or style.facts.block or node.parent_node == null)
                 return .{ .node = node, .style_node = node };
         } else if (node.node_type == NodeBase.DOCUMENT_NODE) {
             var child = node.firstChild();
@@ -278,6 +357,12 @@ fn instanceOf(node: *NodeBase) ?*runtime.Instance {
 fn isHtml(element: *runtime.Instance, name: []const u8) bool {
     const names = dom.node_creation.elementNames(element) orelse return false;
     return std.mem.eql(u8, names.namespace orelse "", html_namespace) and std.mem.eql(u8, names.local_name, name);
+}
+
+/// Where a walk from `element` reads its elements' names and attributes from
+/// their nodes: a tree is of one Browser.
+fn elementsOf(element: *runtime.Instance) ?dom.element_data.NodeReader {
+    return dom.element_data.NodeReader.of(runtime.BrowserScope.ofInstance(element));
 }
 
 fn hasAttribute(element: *runtime.Instance, name: []const u8) bool {
@@ -320,7 +405,7 @@ fn editableElement(element: *runtime.Instance) bool {
     return std.mem.eql(u8, mode.asSlice(), "on");
 }
 
-fn usedUserSelect(element: *runtime.Instance, specified: Keyword, parent: Keyword) Keyword {
+fn usedUserSelect(element: *runtime.Instance, specified: UserSelect, parent: UserSelect) UserSelect {
     // Used-value exceptions 1-2; contain/all constrain interactive selection
     // but do not expand an explicit script-created Range (row 118 Q11).
     if (editableElement(element)) return .contain;
@@ -330,7 +415,7 @@ fn usedUserSelect(element: *runtime.Instance, specified: Keyword, parent: Keywor
 
 /// The starting frame can be below an unvisited none/all ancestor, and a
 /// slotted node's inheritance parent can differ from its DOM traversal parent.
-fn inheritedUserSelect(node: *NodeBase) !Keyword {
+fn inheritedUserSelect(node: *NodeBase) !UserSelect {
     var ancestor = parentElement(node);
     while (ancestor) |parent| : (ancestor = parentElement(parent)) {
         const element = instanceOf(parent) orelse return .text;
@@ -338,7 +423,7 @@ fn inheritedUserSelect(node: *NodeBase) !Keyword {
         const style = (try Style.read(element, false)) orelse return .text;
         switch (style.user_select) {
             .auto => {},
-            .none, .all => return style.user_select,
+            .none, .all => |used| return used,
             else => return .text,
         }
     }
@@ -491,18 +576,19 @@ fn rootParticipates(element: *runtime.Instance, node: *NodeBase) !bool {
     return true;
 }
 
-/// Copy values immediately: resolving a volatile descendant style can evict
-/// an ancestor's cached ComputedStyle. No borrowed style escapes read().
+/// What the walk keeps of an element's style: its facts, copied at once -
+/// resolving a volatile descendant style can evict an ancestor's cached
+/// ComputedStyle, so no borrowed style escapes a read - and two answers that
+/// are not the style's alone.
 const Style = struct {
-    display: Display,
-    visible: bool,
-    whitespace: Keyword,
-    transform: TextTransform,
-    position: Keyword,
-    floating: Keyword,
-    user_select: Keyword,
-    skips_contents: bool,
-    selectable: bool,
+    facts: TextFacts,
+    /// CSS Contain 2 section 4: the element's contents are skipped.
+    skips_contents: bool = false,
+    /// UI 4 §6.3: only Selection consults inertness. Host inertness cannot
+    /// be undone by an explicit interactivity:auto child.
+    selectable: bool = true,
+    /// Selection's too.
+    user_select: UserSelect = .auto,
 
     fn read(element: *runtime.Instance, comptime bounded: bool) !?Style {
         const style_hold = (try dom.style.computedStyle(element, null)) orelse return null;
@@ -512,7 +598,7 @@ const Style = struct {
 
     /// `read` through the walk's reader (GitHub #655: its pointer read with
     /// no setup of a full read), else `read`. The style is borrowed only
-    /// until the values are copied out.
+    /// until its facts are made.
     fn readWith(reader: ?*dom.style.engine.TreeStyleReader, element: *runtime.Instance, comptime bounded: bool) !?Style {
         const r = reader orelse return read(element, bounded);
         const style = (try r.walkStyle(element)) orelse return null;
@@ -539,27 +625,28 @@ const Style = struct {
         return of(element, style, bounded);
     }
 
-    /// GitHub #669: each value read in place (ComputedStyle.at), with no
-    /// run-time longhand lookup and no Value copied.
-    inline fn of(element: *runtime.Instance, style: *const css.computed_style.ComputedStyle, comptime bounded: bool) Style {
-        const transform = style.at(.text_transform);
+    fn of(element: *runtime.Instance, style: *const css.computed_style.ComputedStyle, comptime bounded: bool) Style {
+        var read_: Style = ofFacts(element, .of(style));
+        if (bounded) {
+            read_.selectable = style.keywordAt(.interactivity) != .inert and !@import("focus.zig").isHostInert(element);
+            read_.user_select = switch (style.keywordAt(.user_select)) {
+                .text => .text,
+                .none => .none,
+                .contain => .contain,
+                .all => .all,
+                else => .auto,
+            };
+        }
+        return read_;
+    }
+
+    /// The style of `element`, of innerText's walk, whose facts are `facts`.
+    inline fn ofFacts(element: *runtime.Instance, facts: TextFacts) Style {
         return .{
-            .display = style.at(.display).display,
-            .visible = style.keywordAt(.visibility) == .visible,
-            .whitespace = style.keywordAt(.white_space_collapse),
-            .transform = if (transform.* == .text_transform) transform.text_transform else .{},
-            .position = style.keywordAt(.position),
-            .floating = style.keywordAt(.float),
-            .user_select = style.keywordAt(.user_select),
-            // contentsSkipped's own first test, read in place: only
-            // content-visibility: hidden skips (CSS Contain 2 section 4).
-            .skips_contents = style.keywordAt(.content_visibility) == .hidden and
-                dom.style.content_visibility.contentsSkipped(element, style),
-            // UI 4 §6.3: only Selection consults inertness. Host inertness
-            // cannot be undone by an explicit interactivity:auto child.
-            // Copy scalars; no borrowed style survives another style read.
-            .selectable = !bounded or (style.keyword(.interactivity) != .inert and
-                !@import("focus.zig").isHostInert(element)),
+            .facts = facts,
+            // Only content-visibility: hidden skips, and not every box's
+            // contents (CSS Contain 2 section 4).
+            .skips_contents = facts.contents_hidden and dom.style.content_visibility.applies(element, facts.display()),
         };
     }
 };
@@ -577,7 +664,7 @@ const Token = union(enum) {
 /// A Text's string in the list: its bytes and what CSS processes them with.
 const TextRun = struct {
     bytes: []const u8,
-    whitespace: Keyword,
+    whitespace: Whitespace,
     transform: TextTransform = .{},
     language: []const u8 = "",
     visible: bool = true,
@@ -595,30 +682,49 @@ const Frame = struct {
     node: *NodeBase,
     style: Style,
     next_child: ?*NodeBase,
-    only_child: bool = false,
-    /// HTML's language of the element (its own lang, else its parent's),
-    /// found when a text run's transform first reads it (`frameLanguage`).
-    language: ?[]const u8 = null,
-    breaks: u2 = 0,
-    atomic: bool = false,
-    context_break: bool = false,
-    word_boundary: bool = true,
-    text_allowed: bool = true,
-    selection: enum(u2) { none, select, optgroup } = .none,
-    suffix: enum(u2) { none, cell, row } = .none,
-    used_user_select: Keyword = .text,
+    flags: Flags = .{},
     /// The frames of the nearest table and row around it.
     table: u32 = no_frame,
     row: u32 = no_frame,
-    /// As a cell's or row's context: the separator placed after its last
-    /// row and its last cell, not decided yet (`placeSeparator`).
-    last_row_end: u32 = no_entry,
-    last_cell_end: u32 = no_entry,
-    /// As a cell or row: the frame its separator goes to.
-    suffix_context: u32 = 0,
     /// Its element's entry in the walk's style reader's lineage, where its
     /// children's reads start (TreeStyleReader.walkChild), or none.
     entry: u32 = no_entry,
+    /// As a cell or row (`flags.suffix`): the frame its separator goes to.
+    suffix_context: u32 = 0,
+    /// As a cell's or row's context (`flags.separators`): the separator
+    /// placed after its last row and its last cell, not decided yet
+    /// (`placeSeparator`).
+    last_row_end: u32 = no_entry,
+    last_cell_end: u32 = no_entry,
+    /// HTML's language of the element (its own lang, else its parent's),
+    /// found when a text run's transform first reads it (`frameLanguage`,
+    /// `flags.language_known`).
+    language: []const u8 = "",
+    used_user_select: UserSelect = .text,
+
+    const Flags = packed struct(u16) {
+        // What closing the element does (`closes`), first.
+        breaks: u2 = 0,
+        atomic: bool = false,
+        context_break: bool = false,
+        suffix: enum(u2) { none, cell, row } = .none,
+        /// A separator waits in it, or did (`last_row_end`, `last_cell_end`).
+        separators: bool = false,
+
+        word_boundary: bool = true,
+        text_allowed: bool = true,
+        /// `next_child` is the one child rendered: a closed details' summary.
+        only_child: bool = false,
+        selection: enum(u2) { none, select, optgroup } = .none,
+        language_known: bool = false,
+        _: u3 = 0,
+
+        /// Whether closing the element adds anything to the text: nothing
+        /// for an inline box, one test for it.
+        inline fn closes(self: Flags) bool {
+            return @as(u16, @bitCast(self)) & 0x7f != 0;
+        }
+    };
 };
 
 /// Capitalize's word context (CSS Text 4 2.1.1; the UA-defined word
@@ -694,7 +800,7 @@ const Decision = struct {
     atomic: bool = false,
     context_break: bool = false,
     word_boundary: bool = true,
-    selection: @FieldType(Frame, "selection") = .none,
+    selection: @FieldType(Frame.Flags, "selection") = .none,
     /// The element adds no frame: an optgroup inside a select's optgroup.
     skip: bool = false,
 };
@@ -703,25 +809,25 @@ const Decision = struct {
 /// though HTML emits required line breaks around their boxes. WebKit
 /// previousCharacter and Gecko CanTextCrossFrameBoundary include floats
 /// here (browser majority; no newer spec, Q13).
-fn wordBoundary(style: Style, parent: ?*const Frame) bool {
-    const flex_or_grid_item = if (parent) |p| p.style.display.box == .normal and
-        (p.style.display.inner == .flex or p.style.display.inner == .grid) else false;
-    return style.position != .absolute and style.position != .fixed and
-        (style.floating == .none or flex_or_grid_item);
+inline fn wordBoundary(facts: TextFacts, parent: ?*const Frame) bool {
+    if (facts.out_of_flow) return false;
+    return !facts.floating or (parent != null and parent.?.style.facts.flex_or_grid);
 }
 
 /// The element's Decision: `has_parent` is false for the collection's root,
 /// `used_user_select` its used value (the bounded walk's; `.text` else).
-fn decide(kind: Kind, style: Style, parent: ?*const Frame, has_parent: bool, used_user_select: Keyword, comptime bounded: bool) Decision {
+fn decide(kind: Kind, style: Style, parent: ?*const Frame, has_parent: bool, used_user_select: UserSelect, comptime bounded: bool) Decision {
+    const facts = style.facts;
     var d: Decision = .{
-        .word_boundary = wordBoundary(style, parent),
-        .selection = if (parent) |p| p.selection else .none,
+        .word_boundary = wordBoundary(facts, parent),
+        .selection = if (parent) |p| p.flags.selection else .none,
     };
-    const visible = style.visible and (!bounded or (style.selectable and used_user_select != .none));
-    const has_box = visible and style.display.box != .contents;
+    const visible = facts.visible and (!bounded or (style.selectable and used_user_select != .none));
+    const has_box = visible and facts.box != .contents;
     const option = kind == .option;
     const optgroup = kind == .optgroup;
     const select = kind == .select;
+    const block_level = facts.block or facts.isInternal(.table_caption);
     // HTML step 3's synthetic select boxes. Arbitrary wrappers are
     // traversed for option descendants but do not contribute own text.
     if (d.selection == .optgroup and optgroup) {
@@ -730,7 +836,7 @@ fn decide(kind: Kind, style: Style, parent: ?*const Frame, has_parent: bool, use
     }
     if (select) d.selection = .select;
     if (optgroup and d.selection != .none) d.selection = .optgroup;
-    const selected_wrapper = parent != null and parent.?.selection != .none and !option and !optgroup;
+    const selected_wrapper = parent != null and parent.?.flags.selection != .none and !option and !optgroup;
     if (has_box and !selected_wrapper) {
         if (select) {
             // The select's synthetic box is inline, regardless of the
@@ -741,7 +847,7 @@ fn decide(kind: Kind, style: Style, parent: ?*const Frame, has_parent: bool, use
             // Steps 8-9. A paragraph's two breaks subsume a block's one.
             if (kind == .p) {
                 d.breaks = 2;
-            } else if (style.display.isBlockLevel() or isInternal(style.display, .table_caption)) {
+            } else if (block_level) {
                 d.breaks = 1;
             }
         }
@@ -749,18 +855,29 @@ fn decide(kind: Kind, style: Style, parent: ?*const Frame, has_parent: bool, use
         // presence also preserves an outer space on either side, even
         // when the element's own text is empty (e.g. an img).
         d.atomic = has_parent and d.breaks == 0 and !select and !option and !optgroup and
-            (kind.ignoresChildren() or (style.display.box == .normal and style.display.outer == .inline_ and style.display.inner != .flow and style.display.inner != .ruby));
+            (kind.ignoresChildren() or facts.atomic);
     }
     // A hidden box still participates in CSS text processing, even
     // though HTML collection contributes none of its own strings or
     // required breaks. Its visible descendants remain collectible.
-    if (!visible and style.display.box != .contents and !selected_wrapper and !select and has_parent) {
-        d.context_break = style.display.isBlockLevel() or isInternal(style.display, .table_caption) or option or optgroup;
-        d.atomic = !d.context_break and (kind.ignoresChildren() or
-            (style.display.box == .normal and style.display.outer == .inline_ and style.display.inner != .flow and style.display.inner != .ruby));
+    if (!visible and facts.box != .contents and !selected_wrapper and !select and has_parent) {
+        d.context_break = block_level or option or optgroup;
+        d.atomic = !d.context_break and (kind.ignoresChildren() or facts.atomic);
     }
     return d;
 }
+
+/// How a walk reads its elements' styles: one of these for all of it.
+const Reads = enum {
+    /// innerText's with nothing prepared, from its elements' caches
+    /// (GitHub #598, dom.style.engine.provenWalk).
+    unprepared,
+    /// innerText's through its reader.
+    reader,
+    /// Selection's, between two boundaries (`Collector.range`), through its
+    /// reader.
+    bounded,
+};
 
 const Collector = struct {
     allocator: Allocator,
@@ -769,6 +886,8 @@ const Collector = struct {
     /// from its earliest undecided table separator on (`placeSeparator`).
     tokens: std.ArrayList(Token) = .empty,
     frames: std.ArrayList(Frame) = .empty,
+    /// `frames` is in its caller's buffer (`Buffers`), not on the heap.
+    frames_lent: bool = false,
     // Only the bounded specialization fills this parallel array. Keeping
     // it separate preserves the ordinary innerText token size and traversal.
     range: ?TextRange = null,
@@ -789,18 +908,37 @@ const Collector = struct {
     points: std.ArrayList(u21) = .empty,
     /// The items the list kept (Stats.tokens).
     kept: usize = 0,
-    /// The walk's styles hold by the document's proof (GitHub #669 B1):
-    /// each is read by pointer from its cache (TreeStyleReader.provenStyle).
+    /// The styles the reader answers hold by the document's proof (GitHub
+    /// #669 B1): each is read by pointer from its cache
+    /// (TreeStyleReader.provenStyle).
     proven: bool = false,
+    /// Where an unprepared walk finds its elements' styles.
+    styles: ?dom.style.engine.WalkedStyles = null,
+    /// Where a walk finds its elements' names, from their nodes; null in a
+    /// collector no walk runs in (tests).
+    elements: ?dom.element_data.NodeReader = null,
+    /// The walk asked for more than its elements' styles: a slot's
+    /// rendering (TreeStyleReader.endWalk).
+    asked_slots: bool = false,
 
     fn deinit(self: *Collector) void {
         for (self.tokens.items) |token| {
             if (token == .text and token.text.owned) self.allocator.free(token.text.bytes);
         }
         self.tokens.deinit(self.allocator);
-        self.frames.deinit(self.allocator);
+        if (!self.frames_lent) self.frames.deinit(self.allocator);
         self.spans.deinit(self.allocator);
         self.points.deinit(self.allocator);
+    }
+
+    /// Room for one more open element. A list in its caller's buffer that
+    /// filled it moves to the heap: the buffer is no allocation to grow.
+    noinline fn grow(self: *Collector) !void {
+        if (!self.frames_lent) return self.frames.ensureUnusedCapacity(self.allocator, 1);
+        var moved: std.ArrayList(Frame) = try .initCapacity(self.allocator, 4 * self.frames.capacity);
+        moved.appendSliceAssumeCapacity(self.frames.items);
+        self.frames = moved;
+        self.frames_lent = false;
     }
 
     /// `token` kept in the list.
@@ -886,16 +1024,28 @@ const Collector = struct {
         if (self.pending == 0) try self.flush(result);
     }
 
+    const Suffix = @FieldType(Frame.Flags, "suffix");
+
+    /// Where `frame`, a context, keeps its waiting separator of `kind`:
+    /// none, when it had no separator yet.
+    fn separatorIn(frame: *Frame, kind: Suffix) *u32 {
+        if (!frame.flags.separators) {
+            frame.last_row_end = no_entry;
+            frame.last_cell_end = no_entry;
+            frame.flags.separators = true;
+        }
+        return switch (kind) {
+            .cell => &frame.last_cell_end,
+            .row => &frame.last_row_end,
+            .none => invariant.fail(@src(), "a separator follows a cell or a row"),
+        };
+    }
+
     /// The separator after `context`'s last cell or row is `marker` (or none,
     /// after a hidden one). One a nested cell or row placed in the same
     /// context before it stays empty.
-    fn setSeparator(self: *Collector, context: u32, kind: @FieldType(Frame, "suffix"), marker: u32) !void {
-        const frame = &self.frames.items[context];
-        const slot = switch (kind) {
-            .cell => &frame.last_cell_end,
-            .row => &frame.last_row_end,
-            .none => invariant.fail(@src(), "a frame with a suffix is a cell or a row"),
-        };
+    fn setSeparator(self: *Collector, context: u32, kind: Suffix, marker: u32) !void {
+        const slot = separatorIn(&self.frames.items[context], kind);
         const replaced = slot.*;
         slot.* = marker;
         if (replaced != no_entry) try self.decideSeparator(replaced, null);
@@ -903,13 +1053,8 @@ const Collector = struct {
 
     /// The cell or row starting in `context`: the separator after the last
     /// one there is `byte`.
-    fn followSeparator(self: *Collector, context: u32, kind: @FieldType(Frame, "suffix"), byte: u8) !void {
-        const frame = &self.frames.items[context];
-        const slot = switch (kind) {
-            .cell => &frame.last_cell_end,
-            .row => &frame.last_row_end,
-            .none => invariant.fail(@src(), "a separator follows a cell or a row"),
-        };
+    fn followSeparator(self: *Collector, context: u32, kind: Suffix, byte: u8) !void {
+        const slot = separatorIn(&self.frames.items[context], kind);
         const marker = slot.*;
         slot.* = no_entry;
         if (marker != no_entry) try self.decideSeparator(marker, byte);
@@ -920,31 +1065,36 @@ const Collector = struct {
     /// one HTML inherits from its ancestors (`inheritedLanguage`). Found once
     /// per frame, when a text run's transform first reads it.
     fn frameLanguage(self: *Collector, index: usize) []const u8 {
-        if (self.frames.items[index].language) |known| return known;
+        if (self.frames.items[index].flags.language_known) return self.frames.items[index].language;
         const node = self.frames.items[index].node;
         const own = if (instanceOf(node)) |element| ownLanguage(element) else null;
         const language = own orelse if (index > 0) self.frameLanguage(index - 1) else inheritedLanguage(node);
         self.frames.items[index].language = language;
+        self.frames.items[index].flags.language_known = true;
         return language;
     }
 
-    fn collect(self: *Collector, root: *NodeBase) !void {
-        try self.enter(root, null, false);
-        try self.collectFrames(false);
+    fn collect(self: *Collector, root: *NodeBase, comptime reads: Reads) !void {
+        try self.enter(root, null, reads);
+        try self.collectFrames(reads);
     }
 
-    fn collectFrames(self: *Collector, comptime bounded: bool) !void {
+    fn collectFrames(self: *Collector, comptime reads: Reads) !void {
+        const bounded = reads == .bounded;
         while (self.frames.items.len > 0) {
             const index = self.frames.items.len - 1;
             // The open element; no frame is added before `enter` below.
             const top = &self.frames.items[index];
             if (top.next_child) |child| {
-                top.next_child = if (top.only_child) null else child.next_sibling;
+                top.next_child = if (top.flags.only_child) null else child.next_sibling;
                 // HTML collection uses DOM children, never shadow-tree
                 // expansion. Unassigned light children produce no text box.
                 var assigned_text_style: ?Style = null;
-                var assigned_user_select: ?Keyword = null;
+                var assigned_user_select: ?UserSelect = null;
                 if (top.node.is_shadow_host) {
+                    // The slot's rendering is asked, not its style alone.
+                    if (reads == .unprepared) return error.NotProven;
+                    self.asked_slots = true;
                     const slottable = dom.slot_helpers.slottable(child) orelse continue;
                     const slot = slottable.state.assignedSlot() orelse continue;
                     const slot_element = instanceOf(slot) orelse continue;
@@ -961,47 +1111,33 @@ const Collector = struct {
                     }
                 }
                 if (child.node_type == NodeBase.TEXT_NODE or child.node_type == NodeBase.CDATA_SECTION_NODE) {
-                    const frame = top;
-                    if (!frame.text_allowed or frame.selection != .none) continue;
-                    const text_node = instanceOf(child) orelse continue;
-                    const data = dom.character_data.dataOf(text_node) orelse continue;
-                    const text_style = assigned_text_style orelse frame.style;
+                    if (!top.flags.text_allowed or top.flags.selection != .none) continue;
+                    // From its node: it is in the tree the walk goes down.
+                    const data = dom.character_data.Data.ofLeaf(child).getData();
+                    const text_style = if (reads == .unprepared) top.style else assigned_text_style orelse top.style;
+                    const facts = text_style.facts;
                     // CSS Tables suppresses whitespace-only anonymous table
                     // children, including when white-space is preserved.
-                    if (tableContainer(text_style.display) and allCssWhitespace(data)) continue;
+                    if (facts.table_container and allCssWhitespace(data)) continue;
                     if (bounded) self.current_span = self.range.?.textSpan(child, data);
                     try self.emitForRange(bounded, .{
                         .text = .{
                             .bytes = data,
-                            .whitespace = text_style.whitespace,
-                            .transform = text_style.transform,
+                            .whitespace = facts.whitespace,
+                            .transform = facts.transform(),
                             // Only a transform reads it (`transformRun`).
-                            .language = if (transforms(text_style.transform)) self.frameLanguage(index) else "",
+                            .language = if (facts.transforms()) self.frameLanguage(index) else "",
                             // Keep CSS whitespace context while omitting the
                             // unselectable run, as Blink's TextIterator does.
-                            .visible = text_style.visible and (!bounded or (text_style.selectable and
-                                (assigned_user_select orelse frame.used_user_select) != .none)),
+                            .visible = facts.visible and (!bounded or (text_style.selectable and
+                                (assigned_user_select orelse top.used_user_select) != .none)),
                         },
                     });
                 } else if (child.node_type == NodeBase.ELEMENT_NODE) {
-                    try self.enter(child, index, bounded);
+                    try self.enter(child, index, reads);
                 }
             } else {
-                // Read in place: nothing below adds a frame.
-                const frame = &self.frames.items[index];
-                if (bounded) self.current_span = self.range.?.boundarySpan(frame.node, true);
-                // The separators after its last cell and row as a context:
-                // no cell or row followed them in it.
-                if (frame.last_cell_end != no_entry) try self.decideSeparator(frame.last_cell_end, null);
-                if (frame.last_row_end != no_entry) try self.decideSeparator(frame.last_row_end, null);
-                if (frame.suffix != .none) {
-                    const visible = frame.style.visible and (!bounded or (frame.style.selectable and frame.used_user_select != .none));
-                    const marker = if (visible) try self.placeSeparator(bounded) else no_entry;
-                    try self.setSeparator(frame.suffix_context, frame.suffix, marker);
-                }
-                if (frame.atomic) try self.emitForRange(bounded, .close_atomic);
-                if (frame.breaks > 0) try self.emitForRange(bounded, .{ .required = .{ .count = frame.breaks, .word_boundary = frame.word_boundary } });
-                if (frame.context_break) try self.emitForRange(bounded, .{ .context_break = frame.word_boundary });
+                if (bounded or top.flags.closes()) try self.close(index, bounded);
                 // The frame is done with: dropped without pop's copy and its
                 // undefined fill (0xaa bytes in ReleaseSafe; GitHub #655).
                 self.frames.items.len -= 1;
@@ -1009,78 +1145,121 @@ const Collector = struct {
         }
     }
 
+    /// What frame `index` adds after its element's contents.
+    inline fn close(self: *Collector, index: usize, comptime bounded: bool) !void {
+        // Read in place: nothing below adds a frame.
+        const frame = &self.frames.items[index];
+        if (bounded) self.current_span = self.range.?.boundarySpan(frame.node, true);
+        // The separators after its last cell and row as a context: no cell
+        // or row followed them in it.
+        if (frame.flags.separators) {
+            if (frame.last_cell_end != no_entry) try self.decideSeparator(frame.last_cell_end, null);
+            if (frame.last_row_end != no_entry) try self.decideSeparator(frame.last_row_end, null);
+        }
+        if (frame.flags.suffix != .none) {
+            const visible = frame.style.facts.visible and (!bounded or (frame.style.selectable and frame.used_user_select != .none));
+            const marker = if (visible) try self.placeSeparator(bounded) else no_entry;
+            try self.setSeparator(frame.suffix_context, frame.flags.suffix, marker);
+        }
+        if (frame.flags.atomic) try self.emitForRange(bounded, .close_atomic);
+        if (frame.flags.breaks > 0) try self.emitForRange(bounded, .{ .required = .{ .count = frame.flags.breaks, .word_boundary = frame.flags.word_boundary } });
+        if (frame.flags.context_break) try self.emitForRange(bounded, .{ .context_break = frame.flags.word_boundary });
+    }
+
     /// An element of the walk: its style read, its frame made and, for the
     /// ordinary element, its edges emitted here (GitHub #669 B2: inline in
     /// the walk's loop, where nearly every element ends); every other one
     /// takes the whole chain (`enterChain`, out of line).
-    inline fn enter(self: *Collector, node: *NodeBase, parent_index: ?usize, comptime bounded: bool) !void {
-        const element = instanceOf(node) orelse return;
-        const style = (try if (self.proven)
-            Style.readProven(self.reader.?, element, node, bounded)
-        else if (parent_index) |index|
-            Style.readChildWith(self.reader, element, node, &self.frames.items[index], bounded)
-        else
-            Style.readWith(self.reader, element, bounded)) orelse return;
-        // Its children's reads start at its entry (a proven walk reads no
-        // lineage).
-        const entry: u32 = if (self.proven) no_entry else if (self.reader) |r| (if (r.lastEntry()) |k| @intCast(k) else no_entry) else no_entry;
+    inline fn enter(self: *Collector, node: *NodeBase, parent_index: ?usize, comptime reads: Reads) !void {
+        const bounded = reads == .bounded;
+        const style: Style = switch (reads) {
+            // GitHub #598: from its node, its instance not asked.
+            .unprepared => style: {
+                const facts = self.styles.?.textFacts(node) orelse return error.NotProven;
+                break :style if (facts.contents_hidden) .ofFacts(instanceOf(node) orelse return, facts) else .{ .facts = facts };
+            },
+            .bounded, .reader => style: {
+                const element = instanceOf(node) orelse return;
+                break :style (try if (self.proven)
+                    Style.readProven(self.reader.?, element, node, bounded)
+                else if (parent_index) |index|
+                    Style.readChildWith(self.reader, element, node, &self.frames.items[index], bounded)
+                else
+                    Style.readWith(self.reader, element, bounded)) orelse return;
+            },
+        };
+        const facts = style.facts;
         // Steps 1-3: a display:none subtree has no rendered descendants.
-        if (style.display.box == .none) return;
-        const data = dom.element_data.of(element) orelse return;
+        if (facts.box == .none) return;
+        const data = self.elements.?.viewOf(node);
         const kind = kindOf(data.name);
         if (kind == .audio and !dom.element_data.hasAttribute(data, "controls")) return;
         if (bounded) self.current_span = self.range.?.boundarySpan(node, false);
         // The frame is made in place (GitHub #669: built aside and appended,
         // it was copied twice), with room made first so that the parent's
         // stays where it is; an element that adds no frame drops it.
-        if (self.frames.items.len == self.frames.capacity) try self.frames.ensureUnusedCapacity(self.allocator, 1);
+        if (self.frames.items.len == self.frames.capacity) try self.grow();
         const parent: ?*const Frame = if (parent_index) |index| &self.frames.items[index] else null;
         const own_index: u32 = @intCast(self.frames.items.len);
         const frame = self.frames.addOneAssumeCapacity();
-        frame.* = .{ .node = node, .style = style, .next_child = node.firstChild(), .entry = entry };
-        if (parent) |p| {
-            frame.table = p.table;
-            frame.row = p.row;
-        }
+        // What every element's frame holds. The rest - a cell's or a row's
+        // fields, the language, a selection's user-select - is written where
+        // it is first asked for (`Frame.Flags` says whether it was).
+        frame.node = node;
+        frame.style = style;
+        frame.next_child = node.firstChild();
+        frame.flags = .{};
+        frame.table = if (parent) |p| p.table else no_frame;
+        frame.row = if (parent) |p| p.row else no_frame;
+        // Its children's reads start at its entry (a proven walk reads no
+        // lineage).
+        frame.entry = no_entry;
+        if (reads != .unprepared and !self.proven) if (self.reader) |r| if (r.lastEntry()) |k| {
+            frame.entry = @intCast(k);
+        };
         // GitHub #669: the ordinary element - no table box, no select,
         // option, optgroup, br, paragraph or details, visible, not inside a
         // select, contents not skipped - adds at most a block's one required
         // break or an atomic inline's edges, which its display (and, for a
-        // replaced or embedded element, its kind) alone decides. Every other element takes the whole
-        // chain below; Debug builds take it for this one too and check the
-        // two agree.
-        if (!bounded and (kind == .other or kind.ignoresChildren()) and style.visible and style.display.box == .normal and
-            style.display.inner != .table and !style.skips_contents and (parent == null or parent.?.selection == .none))
-        {
+        // replaced or embedded element, its kind) alone decides. Every other
+        // element takes the whole chain below; Debug builds take it for this
+        // one too and check the two agree.
+        const childless = kind.ignoresChildren();
+        if (!bounded and facts.ordinary and (kind == .other or childless) and (parent == null or parent.?.flags.selection == .none)) {
+            // The replaced and embedded elements render no child text.
+            if (childless) frame.next_child = null;
             if (parent_index != null) {
-                if (style.display.isBlockLevel()) {
-                    frame.breaks = 1;
-                    frame.word_boundary = wordBoundary(style, parent);
-                } else {
+                if (facts.block) {
+                    const word_boundary = wordBoundary(facts, parent);
+                    frame.flags.breaks = 1;
+                    frame.flags.word_boundary = word_boundary;
+                    try self.emitForRange(false, .{ .required = .{ .count = 1, .word_boundary = word_boundary } });
+                } else if (childless or facts.atomic) {
                     // A replaced element is an atomic inline whatever its
                     // inner display.
-                    frame.atomic = kind.ignoresChildren() or
-                        (style.display.outer == .inline_ and style.display.inner != .flow and style.display.inner != .ruby);
+                    frame.flags.atomic = true;
+                    try self.emitForRange(false, .open_atomic);
                 }
             }
-            // The replaced and embedded elements render no child text.
-            if (kind.ignoresChildren()) frame.next_child = null;
             if (builtin.mode == .debug) {
                 const chain = decide(kind, style, parent, parent_index != null, .text, false);
                 invariant.assert(!chain.skip and !chain.context_break and chain.selection == .none and
-                    chain.breaks == frame.breaks and chain.atomic == frame.atomic and
-                    (frame.breaks == 0 or chain.word_boundary == frame.word_boundary), @src());
+                    chain.breaks == frame.flags.breaks and chain.atomic == frame.flags.atomic and
+                    (frame.flags.breaks == 0 or chain.word_boundary == frame.flags.word_boundary), @src());
             }
-            if (frame.breaks > 0) try self.emitForRange(false, .{ .required = .{ .count = frame.breaks, .word_boundary = frame.word_boundary } });
-            if (frame.atomic) try self.emitForRange(false, .open_atomic);
             return;
         }
-        return self.enterChain(node, element, style, data, kind, parent_index, own_index, bounded);
+        return self.enterChain(node, style, data, kind, parent_index, own_index, bounded);
     }
 
     /// `enter` for an element the ordinary path does not decide: its frame
     /// (the last) made, its table and row copied from its parent's.
-    noinline fn enterChain(self: *Collector, node: *NodeBase, element: *runtime.Instance, style: Style, data: dom.element_data.View, kind: Kind, parent_index: ?usize, own_index: u32, comptime bounded: bool) !void {
+    noinline fn enterChain(self: *Collector, node: *NodeBase, style: Style, data: dom.element_data.View, kind: Kind, parent_index: ?usize, own_index: u32, comptime bounded: bool) !void {
+        const element = instanceOf(node) orelse {
+            self.frames.items.len -= 1;
+            return;
+        };
+        const facts = style.facts;
         const parent: ?*const Frame = if (parent_index) |index| &self.frames.items[index] else null;
         const frame = &self.frames.items[own_index];
         if (bounded) {
@@ -1090,6 +1269,7 @@ const Collector = struct {
                 try inheritedUserSelect(node);
             frame.used_user_select = usedUserSelect(element, style.user_select, inherited);
         }
+        const used_user_select: UserSelect = if (bounded) frame.used_user_select else .text;
         const option = kind == .option;
         // Chrome 151/Safari 27 expose no Selection text for select-owned
         // options in either widget mode; Firefox 158 agrees for size=1.
@@ -1099,52 +1279,52 @@ const Collector = struct {
             self.frames.items.len -= 1;
             return;
         }
-        const decided = decide(kind, style, parent, parent_index != null, frame.used_user_select, bounded);
+        const decided = decide(kind, style, parent, parent_index != null, used_user_select, bounded);
         if (decided.skip) {
             self.frames.items.len -= 1;
             return;
         }
         // The language is found when a text run's transform reads it
         // (`frameLanguage`): an attribute search per element otherwise.
-        frame.text_allowed = kind != .svg;
-        frame.word_boundary = decided.word_boundary;
-        frame.selection = decided.selection;
-        frame.breaks = decided.breaks;
-        frame.context_break = decided.context_break;
-        frame.atomic = decided.atomic;
+        frame.flags.text_allowed = kind != .svg;
+        frame.flags.word_boundary = decided.word_boundary;
+        frame.flags.selection = decided.selection;
+        frame.flags.breaks = decided.breaks;
+        frame.flags.context_break = decided.context_break;
+        frame.flags.atomic = decided.atomic;
         // A box's breaks, or a hidden box's context break, then an atomic
         // inline's opening edge (never both a break and a context break).
-        if (frame.breaks > 0) try self.emitForRange(bounded, .{ .required = .{ .count = frame.breaks, .word_boundary = frame.word_boundary } });
-        if (frame.context_break) try self.emitForRange(bounded, .{ .context_break = frame.word_boundary });
-        if (frame.atomic) try self.emitForRange(bounded, .open_atomic);
-        if (style.display.box == .normal and style.display.inner == .table) {
+        if (decided.breaks > 0) try self.emitForRange(bounded, .{ .required = .{ .count = decided.breaks, .word_boundary = decided.word_boundary } });
+        if (decided.context_break) try self.emitForRange(bounded, .{ .context_break = decided.word_boundary });
+        if (decided.atomic) try self.emitForRange(bounded, .open_atomic);
+        if (facts.box == .normal and facts.inner == .table) {
             frame.table = own_index;
             frame.row = no_frame;
         }
-        if (isInternal(style.display, .table_row)) {
+        if (facts.isInternal(.table_row)) {
             if (parent_index) |pi| {
                 const context: u32 = if (frame.table != no_frame) frame.table else @intCast(pi);
                 try self.followSeparator(context, .row, '\n');
-                frame.suffix = .row;
+                frame.flags.suffix = .row;
                 frame.suffix_context = context;
             }
             frame.row = own_index;
         }
-        if (isInternal(style.display, .table_cell)) {
+        if (facts.isInternal(.table_cell)) {
             if (parent_index) |pi| {
                 const context: u32 = if (frame.row != no_frame) frame.row else if (frame.table != no_frame) frame.table else @intCast(pi);
                 try self.followSeparator(context, .cell, '\t');
-                frame.suffix = .cell;
+                frame.flags.suffix = .cell;
                 frame.suffix_context = context;
             }
             // A cell starts a new text line even though its separator is a tab.
-            if (!frame.atomic) {
-                frame.atomic = true;
+            if (!frame.flags.atomic) {
+                frame.flags.atomic = true;
                 try self.emitForRange(bounded, .open_atomic);
             }
         }
-        const visible = style.visible and (!bounded or (style.selectable and frame.used_user_select != .none));
-        const has_box = visible and style.display.box != .contents;
+        const visible = facts.visible and (!bounded or (style.selectable and used_user_select != .none));
+        const has_box = visible and facts.box != .contents;
         if (style.skips_contents) {
             // CSS Contain 2 section 4: its own box remains; none of its
             // skipped descendants contributes rendered text.
@@ -1170,14 +1350,14 @@ const Collector = struct {
         } else if (kind.ignoresChildren() or kind == .br) {
             frame.next_child = null;
             // Step 5 applies to descendants only: a br root returns empty.
-            if (parent_index != null and kind == .br and style.display.box != .contents) {
+            if (parent_index != null and kind == .br and facts.box != .contents) {
                 if (has_box) try self.emitForRange(bounded, .{ .literal = '\n' }) else try self.emitForRange(bounded, .{ .context_break = true });
             }
         } else if (kind == .details and !dom.element_data.hasAttribute(data, "open")) {
             // Closed details has only its first summary's rendered subtree.
             // Mark that one child below; sibling iteration stops after it.
             frame.next_child = firstSummary(node);
-            frame.only_child = true;
+            frame.flags.only_child = true;
         }
     }
 
@@ -1207,8 +1387,9 @@ const Collector = struct {
                             const parent_node = parentElement(node) orelse break :selection_allowed false;
                             const parent_element = instanceOf(parent_node) orelse break :selection_allowed false;
                             const parent_style = (try Style.read(parent_element, true)) orelse break :selection_allowed false;
-                            const inherited = if (parent_style.user_select == .auto) try inheritedUserSelect(parent_node) else .text;
-                            break :selection_allowed parent_style.selectable and usedUserSelect(parent_element, parent_style.user_select, inherited) != .none;
+                            const specified = parent_style.user_select;
+                            const inherited = if (specified == .auto) try inheritedUserSelect(parent_node) else .text;
+                            break :selection_allowed parent_style.selectable and usedUserSelect(parent_element, specified, inherited) != .none;
                         };
                         try self.emitForRange(true, .{ .text = .{ .bytes = bytes, .whitespace = .collapse, .owned = owned, .visible = selectable } });
                     }
@@ -1379,16 +1560,6 @@ fn inheritedLanguage(node: *NodeBase) []const u8 {
     return "";
 }
 
-fn isInternal(display: Display, internal: Display.Internal) bool {
-    return display.box == .internal and display.internal == internal;
-}
-
-fn tableContainer(display: Display) bool {
-    return (display.box == .normal and display.inner == .table) or
-        isInternal(display, .table_row) or isInternal(display, .table_row_group) or
-        isInternal(display, .table_header_group) or isInternal(display, .table_footer_group);
-}
-
 fn allCssWhitespace(text: []const u8) bool {
     for (text) |byte| switch (byte) {
         ' ', '\t', '\n', '\r' => {},
@@ -1403,14 +1574,41 @@ fn allCssWhitespace(text: []const u8) bool {
 const TextResult = struct {
     allocator: Allocator,
     bytes: std.ArrayList(u8) = .empty,
+    /// `bytes` is in its caller's buffer (`Buffers`), not on the heap.
+    lent: bool = false,
     pending_breaks: u2 = 0,
     pending_space: bool = false,
     pending_space_at: usize = 0,
     pending_space_visible: bool = true,
     line_start: bool = true,
 
+    /// Room for a small element's text at once, in the caller's buffer.
+    fn initBuffer(allocator: Allocator, buffer: []u8) TextResult {
+        return .{ .allocator = allocator, .bytes = .initBuffer(buffer), .lent = true };
+    }
+
     fn deinit(self: *TextResult) void {
-        self.bytes.deinit(self.allocator);
+        if (!self.lent) self.bytes.deinit(self.allocator);
+    }
+
+    /// The text, OWNED by the caller.
+    fn take(self: *TextResult) ![]u8 {
+        if (self.lent) return self.allocator.dupe(u8, self.bytes.items);
+        return self.bytes.toOwnedSlice(self.allocator);
+    }
+
+    /// Room for `count` more bytes: every byte is appended into room made
+    /// here, as `bytes` may be in a buffer std's list must not grow.
+    inline fn room(self: *TextResult, count: usize) !void {
+        if (self.bytes.capacity - self.bytes.items.len < count) try self.grow(count);
+    }
+
+    noinline fn grow(self: *TextResult, count: usize) !void {
+        if (!self.lent) return self.bytes.ensureUnusedCapacity(self.allocator, count);
+        var moved: std.ArrayList(u8) = try .initCapacity(self.allocator, 2 * (self.bytes.items.len + count));
+        moved.appendSliceAssumeCapacity(self.bytes.items);
+        self.bytes = moved;
+        self.lent = false;
     }
 
     /// One list item folded (steps 4-7), its string as the list holds it.
@@ -1436,7 +1634,8 @@ const TextResult = struct {
     /// always - where appendNTimes of none still made room and filled none.
     inline fn flushBreaks(self: *TextResult) !void {
         if (self.pending_breaks == 0) return;
-        try self.bytes.appendNTimes(self.allocator, '\n', self.pending_breaks);
+        try self.room(self.pending_breaks);
+        self.bytes.appendNTimesAssumeCapacity('\n', self.pending_breaks);
         self.pending_breaks = 0;
     }
 
@@ -1447,10 +1646,11 @@ const TextResult = struct {
                 try self.flushBreaks();
                 self.pending_space_at += count;
                 // Nearly always at the end: nothing was appended after it.
+                try self.room(1);
                 if (self.pending_space_at == self.bytes.items.len) {
-                    try self.bytes.append(self.allocator, ' ');
+                    self.bytes.appendAssumeCapacity(' ');
                 } else {
-                    try self.bytes.insert(self.allocator, self.pending_space_at, ' ');
+                    self.bytes.insertAssumeCapacity(self.pending_space_at, ' ');
                 }
             }
             self.pending_space = false;
@@ -1465,7 +1665,8 @@ const TextResult = struct {
     fn literal(self: *TextResult, byte: u8) !void {
         self.pending_space = false;
         try self.flushBreaks();
-        try self.bytes.append(self.allocator, byte);
+        try self.room(1);
+        self.bytes.appendAssumeCapacity(byte);
         self.line_start = true;
     }
 
@@ -1479,11 +1680,11 @@ const TextResult = struct {
         self.line_start = false;
     }
 
-    fn text(self: *TextResult, input: []const u8, whitespace: Keyword) !void {
+    fn text(self: *TextResult, input: []const u8, whitespace: Whitespace) !void {
         try self.textRun(input, whitespace, true);
     }
 
-    fn textRun(self: *TextResult, input: []const u8, whitespace: Keyword, visible: bool) !void {
+    fn textRun(self: *TextResult, input: []const u8, whitespace: Whitespace, visible: bool) !void {
         var index: usize = 0;
         while (index < input.len) : (index += 1) {
             var byte = input[index];
@@ -1498,7 +1699,8 @@ const TextResult = struct {
                 try self.flushSpace();
                 if (visible) {
                     try self.flushBreaks();
-                    try self.bytes.appendSlice(self.allocator, input[index..end]);
+                    try self.room(end - index);
+                    self.bytes.appendSliceAssumeCapacity(input[index..end]);
                 }
                 self.line_start = false;
                 index = end - 1;
@@ -1515,7 +1717,8 @@ const TextResult = struct {
                 {
                     if (visible) {
                         try self.flushBreaks();
-                        try self.bytes.appendSlice(self.allocator, input[index..][0..length]);
+                        try self.room(length);
+                        self.bytes.appendSliceAssumeCapacity(input[index..][0..length]);
                     }
                     index += length - 1;
                     continue;
@@ -1523,6 +1726,8 @@ const TextResult = struct {
                 try self.flushSpace();
                 if (visible) {
                     try self.flushBreaks();
+                    // Into the room made here: it grows nothing.
+                    try self.room(length);
                     try infra.wtf8.appendJoined(self.allocator, &self.bytes, input[index..][0..length]);
                 }
                 self.line_start = false;
@@ -1547,7 +1752,8 @@ const TextResult = struct {
                 if (visible) {
                     try self.flushBreaks();
                     if (space and whitespace == .preserve_spaces) byte = ' ';
-                    try self.bytes.append(self.allocator, byte);
+                    try self.room(1);
+                    self.bytes.appendAssumeCapacity(byte);
                 }
                 self.line_start = byte == '\n';
             }

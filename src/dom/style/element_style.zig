@@ -133,6 +133,10 @@ pub const Cached = struct {
     base_serial: u32 = 0,
     parent_serial: u32 = 0,
     parent_base_serial: u32 = 0,
+    /// What innerText asks of `style`, made by the first walk that reads it
+    /// with nothing prepared (engine.WalkedStyles; GitHub #598). The last
+    /// byte of the record's alignment padding.
+    text: @import("text_facts.zig").Code = .unknown,
 
     /// Whether this cached style's inputs still hold under `key` and
     /// `is_focused_now` (Blink's AffectedBy* selective invalidation):
