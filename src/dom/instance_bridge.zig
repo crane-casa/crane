@@ -52,17 +52,17 @@ pub const BridgeContext = struct {
 /// `.node_bases`, instances B1). The Instance -> NodeBase answer is the node's
 /// own (`getNodeBase`); what is left here is counted.
 ///
-/// The counts are atomic. They were made so when the V8 wrapper cache asked
-/// `getNodeBase` about every platform object, a worker's included (lane
-/// tsanfix1, `dead_slot_lookups` below). Since the wrapper redesign that is
-/// no longer so: every adapter call is gated on `vtable.counted` first
-/// (node_wrappers.zig `targetOf`, wrapper_cache.zig), and a worker reaches
-/// no node through the adapter (the deep review's appendix-wr1 F10). A
-/// caller on another thread that holds a stale instance still lands in
-/// `dead_slot_lookups`, so the atomics stay.
+/// `dead_slot_lookups` is written by any thread. It was made atomic when the V8
+/// wrapper cache asked `getNodeBase` about every platform object, a worker's
+/// included (lane tsanfix1). Since the wrapper redesign that is no longer so:
+/// every adapter call is gated on `vtable.counted` first (node_wrappers.zig
+/// `targetOf`, wrapper_cache.zig), and a worker reaches no node through the
+/// adapter (the deep review's appendix-wr1 F10). A caller on another thread
+/// that holds a stale instance still lands there, so it stays atomic. `live`
+/// has one writer (`nodesMade`).
 pub const Bridge = struct {
     /// How many nodes are registered: made and not yet torn down
-    /// (`entryCount`).
+    /// (`entryCount`). Written by `nodesMade` and `nodesGone` alone.
     live: std.atomic.Value(usize) = .init(0),
     /// How many `getNodeBase` calls asked about a slot that was freed: a
     /// caller that still holds a pointer to an instance gone from the slab.
@@ -81,6 +81,20 @@ pub const Bridge = struct {
 
     pub fn deinit(self: *Bridge) void {
         self.* = undefined;
+    }
+
+    /// `n` nodes were registered. A Browser's nodes are made and torn down on its window agent's
+    /// thread, the one writer of this count - as of `scope.dom_memory`, which moves beside it at
+    /// every call and holds its caller to that thread in a Debug build - so a load and a store do,
+    /// and no locked read-modify-write: one of those a node was 8% of the cycles of freeing a
+    /// tree (GitHub #775). Another thread may read it (`entryCount`).
+    inline fn nodesMade(self: *Bridge, n: usize) void {
+        self.live.store(self.live.load(.monotonic) + n, .monotonic);
+    }
+
+    /// `n` registered nodes were torn down.
+    inline fn nodesGone(self: *Bridge, n: usize) void {
+        self.live.store(self.live.load(.monotonic) - n, .monotonic);
     }
 };
 
@@ -179,7 +193,7 @@ pub fn register(instance: *anyopaque, node_base: *NodeBase) !void {
     // A node holder's walk asks it for what it holds (dom.wrapper_tracing).
     node_base.traces_held.by_type = node.vtable.trace_held_nodes != null;
     if (!fresh) return;
-    _ = bridge.live.fetchAdd(1, .monotonic);
+    bridge.nodesMade(1);
     // CDP's DOM agents (dom.inspector_probes; one load while none is
     // enabled): Blink's Node constructor calls probe::NodeCreated, which an
     // agent capturing node stack traces answers with the running script's
@@ -206,7 +220,7 @@ pub inline fn registerCopy(bridge: *Bridge, scope: *runtime.BrowserScope, instan
 
 /// The counts of `registerCopy`: `copies` nodes that hold `bytes`.
 pub fn registerCopies(bridge: *Bridge, scope: *runtime.BrowserScope, copies: usize, bytes: usize) void {
-    _ = bridge.live.fetchAdd(copies, .monotonic);
+    bridge.nodesMade(copies);
     scope.dom_memory.add(bytes);
 }
 
@@ -245,7 +259,7 @@ pub fn unregister(instance: *anyopaque) void {
     // Not strictly required - the field dies with the node - but clearing it
     // keeps a freed instance from being observable through a resurrected node.
     node_base.setOwnerInstance(null);
-    _ = bridge.live.fetchSub(1, .monotonic);
+    bridge.nodesGone(1);
     scope.dom_memory.sub(storageBytes(@ptrCast(@alignCast(instance))));
 }
 
