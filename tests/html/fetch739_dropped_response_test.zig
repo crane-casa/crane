@@ -419,6 +419,35 @@ test "clone751: cancelling both copies ends the transfer, cancelling one does no
     }.check);
 }
 
+// [ruling bst598-35]: every body whose stream is made here, not script's.
+test "clone751: a cancelled copy of a string, Blob, FormData, URLSearchParams or buffer body settles at once, in a Response and a Request, and the other copy has the whole body" {
+    try eachPlace(struct {
+        fn check(fixture: *Fixture, where: Where) !void {
+            try fixture.expect(where,
+                \\const form = () => { const f = new FormData(); f.append('a', 'text'); return f; };
+                \\const bodies = { string: () => 'text', empty: () => '', blob: () => new Blob(['text']), form, params: () => new URLSearchParams('a=text'), buffer: () => new TextEncoder().encode('text') };
+                \\const wrong = [];
+                \\for (const [kind, body] of Object.entries(bodies))
+                \\  for (const type of ['Response', 'Request'])
+                \\    for (const read of [true, false])
+                \\      for (const which of ['clone', 'original']) {
+                \\        const make = () => type === 'Response' ? new Response(body()) : new Request(base, { method: 'POST', body: body() });
+                \\        // A form's boundary differs between two bodies: its length does not.
+                \\        const length = (await make().text()).length;
+                \\        const r = make(), held = read ? r.body : null, c = r.clone();
+                \\        const [one, other] = which === 'clone' ? [c, r] : [r, c];
+                \\        let promise = 'pending';
+                \\        one.body.cancel().then(() => { promise = 'settled'; }, e => { promise = String(e); });
+                \\        await new Promise(r => setTimeout(r, 5));
+                \\        const got = [promise, (await other.text()).length === length, !held || (held.locked && held !== r.body)].join();
+                \\        if (got !== 'settled,true,true') wrong.push([kind, type, read ? 'read' : 'unread', which, got].join(' '));
+                \\      }
+                \\return wrong.join('; ') || 'all settled';
+            , "all settled");
+        }
+    }.check);
+}
+
 test "clone751: a body made from the page's own stream keeps the Streams tee: a cancelled copy waits for the other" {
     try eachPlace(struct {
         fn check(fixture: *Fixture, where: Where) !void {
