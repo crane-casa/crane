@@ -23,13 +23,53 @@ const each = [_]Owed{
     .{ .whole = true },
 };
 
-test "node650: at depth zero anything owed runs at the next return, and nothing owed runs nowhere" {
+test "node650: at depth zero what is owed runs at the next return, but for what only a callback's return looks at" {
     var queue: DeferredTeardown = .{ .allocator = testing.allocator };
     try testing.expect(!queue.owesHere());
     for (each) |owed| {
         queue.owed = owed;
-        try testing.expect(queue.owesHere());
+        // `fresh` and `batch` say something of the finalizers, which `finalizers` owes.
+        try testing.expectEqual(!owed.fresh and !owed.batch, queue.owesHere());
     }
+    // Beneath a slice of the queue's own, a return runs nothing.
+    queue.slicing = true;
+    for (each) |owed| {
+        queue.owed = owed;
+        try testing.expect(!queue.owesHere());
+    }
+}
+
+test "node650: finalizers that wait for their pacing let a return pass, and it counts as one of those they wait for" {
+    var queue: DeferredTeardown = .{ .allocator = testing.allocator };
+    // A page that drops ten thousand objects owes finalizers for a hundred slices; between two slices no return runs
+    // any, and a call that is no bracket of its own must stay so.
+    queue.owed = .{ .finalizers = true };
+    queue.finalizer_skip = 3;
+    for (0..3) |i| {
+        try testing.expect(!queue.owesHere());
+        try testing.expectEqual(@as(u32, @intCast(2 - i)), queue.finalizer_skip);
+    }
+    try testing.expect(queue.owesHere());
+    // A collection queued more since: the next return asks, whatever the pacing. So does a requested collection's.
+    queue.finalizer_skip = 3;
+    queue.owed = .{ .finalizers = true, .batch = true };
+    try testing.expect(queue.owesHere());
+    queue.owed = .{ .finalizers = true, .whole = true };
+    try testing.expect(queue.owesHere());
+    // And what is owed beside them is not theirs to put off.
+    queue.owed = .{ .finalizers = true, .report = true };
+    try testing.expect(queue.owesHere());
+    try testing.expectEqual(@as(u32, 3), queue.finalizer_skip);
+
+    // In a callback's own script, the fresh ones alike.
+    const outer = queue.enterCallback(.{});
+    queue.owed = .{ .finalizers = true, .fresh = true };
+    try testing.expect(!queue.owesHere());
+    try testing.expectEqual(@as(u32, 2), queue.finalizer_skip);
+    queue.finalizer_skip = 0;
+    try testing.expect(queue.owesHere());
+    queue.owed = .{};
+    queue.leaveCallback(outer);
 }
 
 test "node650: in a callback's own script only what may run there is owed, and beneath a binding call nothing is" {
