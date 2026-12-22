@@ -95,6 +95,24 @@ pub const InternalState = struct {
         self.active.deinit(allocator);
     }
 
+    /// runtime.VTable.ends_plainly: it observes nothing, so it is not on its
+    /// Browser's list (`holdWhileObserving`), and keeps no list of its own:
+    /// `deinit` would find the hold of its callback and nothing else (`letGo`).
+    pub fn endsPlainly(state: anytype) bool {
+        comptime {
+            runtime.endKnowsFields(@TypeOf(state.own), &.{});
+            runtime.endKnowsFields(InternalState, &.{ "callback", "observations", "active", "skipped", "kept_alive", "delivering" });
+        }
+        const self: *const InternalState = &state._embedded;
+        return !self.kept_alive and self.observations.len == 0 and self.observations.block_capacity == 0 and
+            self.active.capacity == 0 and self.delivering.len == 0;
+    }
+
+    pub fn letGo(state: anytype) void {
+        if (state._embedded.callback) |callback| callback.release();
+        state._embedded.callback = null;
+    }
+
     /// runtime.VTable.trace_held_nodes: trace the callback and entries being
     /// wrapped (each entry reaches its target through its own trace).
     pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {

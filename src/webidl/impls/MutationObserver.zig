@@ -83,9 +83,7 @@ pub const InternalState = struct {
     /// (`endObservingIfIdle`), null meanwhile.
     observing: ?*Observing = null,
 
-    /// DOM 4.3: "a creation index (a number) set on creation" - its
-    /// relevant agent's mutation observer counter when it was constructed.
-    creation_index: u64 = 0,
+    creation: Creation = .{},
 
     /// Records taken out of the queue that are being wrapped for script
     /// (takeRecords(), notify step 6.4) - unwrapped until the sequence holds
@@ -95,6 +93,17 @@ pub const InternalState = struct {
     /// outside that step. Here and not in `Observing`: script runs while it
     /// is set, and script can free that block.
     delivering: ?*const []const *runtime.Instance = null,
+
+    /// Two facts in one word: an idle observer's State is one 48-byte block.
+    const Creation = packed struct(u64) {
+        /// DOM 4.3: "a creation index (a number) set on creation" - its
+        /// relevant agent's mutation observer counter when it was constructed.
+        index: u63 = 0,
+        /// Whether its record queue was ever asked for (`recordQueueOf`): only
+        /// such an observer can be among its agent's pending mutation
+        /// observers. Never cleared.
+        was_queued: bool = false,
+    };
 
     const no_callback: engine.TracedCallback = .{ .hold = .{}, .context = null };
 
@@ -122,6 +131,23 @@ pub const InternalState = struct {
     fn traceRecord(record: *runtime.Instance, tracer: *engine.Tracer) void {
         const trace = record.vtable.trace_held_nodes orelse return;
         trace(record, tracer);
+    }
+
+    /// runtime.VTable.ends_plainly: no node lists it, it holds no record and
+    /// no list of its agent's can name it, so `deinit` would find the hold of
+    /// its callback and nothing else (`letGo`).
+    pub fn endsPlainly(state: anytype) bool {
+        comptime {
+            runtime.endKnowsFields(@TypeOf(state.own), &.{});
+            runtime.endKnowsFields(InternalState, &.{ "callback", "observing", "creation", "delivering" });
+        }
+        const self: *const InternalState = &state._embedded;
+        return self.observing == null and self.delivering == null and !self.creation.was_queued;
+    }
+
+    pub fn letGo(state: anytype) void {
+        state._embedded.callback.release();
+        state._embedded.callback = no_callback;
     }
 };
 
@@ -376,7 +402,7 @@ pub fn call_constructor(instance: *runtime.Instance, callback: callbacks.Mutatio
     // Steps 2-3: "Set this's creation index to this's relevant agent's
     // mutation observer counter. Increase this's relevant agent's mutation
     // observer counter by 1."
-    internal.creation_index = dom_module.mutation_observer_algorithms.takeCreationIndex(instance.ctx);
+    internal.creation.index = @intCast(dom_module.mutation_observer_algorithms.takeCreationIndex(instance.ctx));
 
     std.log.debug("[MutationObserver] call_constructor returning instance={*}", .{instance});
 }
@@ -781,14 +807,16 @@ pub fn call_takeRecords(instance: *runtime.Instance) anyerror!runtime.JSValue {
 /// dom.observer_registrations: this observer's creation index, which "notify
 /// mutation observers" step 2 orders the pending observers by.
 fn creationIndexOf(instance: *runtime.Instance) u64 {
-    return getInternal(instance).creation_index;
+    return getInternal(instance).creation.index;
 }
 
 /// dom.observer_registrations: this observer's record queue, which "queue a
 /// mutation record" enqueues to and "notify mutation observers" empties.
 /// Null for an observer that observes nothing and holds no record.
 fn recordQueueOf(instance: *runtime.Instance) ?*RecordQueue {
-    const observing = getInternal(instance).observing orelse return null;
+    const internal = getInternal(instance);
+    const observing = internal.observing orelse return null;
+    internal.creation.was_queued = true;
     return &observing.record_queue;
 }
 
