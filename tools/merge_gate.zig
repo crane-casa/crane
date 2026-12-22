@@ -13783,7 +13783,7 @@ test "the check: a member's macOS native gate, its macOS plain verify and the sm
     try testing.expect(reportHas(&r5, "MISSING release smoke on macos", "train-3333333333/smoke.log: the job exited 1"));
 }
 
-test "the check: a train counts for a member only when git shows it is main plus exactly its members, disjoint, five at most, holding this tip (lane gate2)" {
+test "the check: a train counts for a member only when git shows it is main plus exactly its members, disjoint, eight at most, holding this tip (lane gate2)" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const ar = arena.allocator();
@@ -13791,7 +13791,7 @@ test "the check: a train counts for a member only when git shows it is main plus
     const cases = [_]Case{
         .{ .train = "train " ++ sha_t ++ "\nmember lane2 " ++ sha_c ++ "\n", .needle = "lane1 is not a member" },
         .{ .train = "train " ++ sha_t ++ "\nmember lane1 " ++ sha_a ++ "\nmember lane2 " ++ sha_c ++ "\n", .needle = "names aaaaaaaaaa for lane1, not the tip bbbbbbbbbb" },
-        .{ .train = train_text ++ "member lane3 " ++ sha_m ++ "\nmember lane4 " ++ sha_a ++ "\nmember lane5 " ++ sha_t ++ "\nmember lane6 " ++ sha_n ++ "\n", .needle = "6 members: a train holds at most 5" },
+        .{ .train = train_text ++ "member lane3 " ++ sha_m ++ "\nmember lane4 " ++ sha_a ++ "\nmember lane5 " ++ sha_t ++ "\nmember lane6 " ++ sha_n ++ "\nmember lane7 " ++ sha_m ++ "\nmember lane8 " ++ sha_a ++ "\nmember lane9 " ++ sha_t ++ "\n", .needle = "9 members: a train holds at most 8" },
         .{ .drop = "merge-base --is-ancestor main " ++ sha_t, .needle = "main is not an ancestor of the train tree" },
         .{ .drop = "merge-base --is-ancestor " ++ sha_c ++ " " ++ sha_t, .needle = "lane2's tip cccccccccc is not in the train tree" },
         .{ .put = &.{.{ "diff --name-only --no-renames -z main " ++ sha_t, train_paths ++ "src/x/evil.zig\x00" }}, .needle = "src/x/evil.zig differs between main and the train tree, and no member changes it" },
@@ -14207,7 +14207,7 @@ test "train2: a train A/B refuses exactly as a train does - a member is not a me
     const Case = struct { train: []const u8 = train_text, put: []const [2][]const u8 = &.{}, drop: ?[]const u8 = null, map: ?[]const u8 = null, needle: []const u8 };
     const cases = [_]Case{
         .{ .train = "train " ++ sha_t ++ "\nmember lane2 " ++ sha_c ++ "\n", .needle = "lane1 is not a member" },
-        .{ .train = train_text ++ "member lane3 " ++ sha_m ++ "\nmember lane4 " ++ sha_a ++ "\nmember lane5 " ++ sha_t ++ "\nmember lane6 " ++ sha_n ++ "\n", .needle = "6 members: a train holds at most 5" },
+        .{ .train = train_text ++ "member lane3 " ++ sha_m ++ "\nmember lane4 " ++ sha_a ++ "\nmember lane5 " ++ sha_t ++ "\nmember lane6 " ++ sha_n ++ "\nmember lane7 " ++ sha_m ++ "\nmember lane8 " ++ sha_a ++ "\nmember lane9 " ++ sha_t ++ "\n", .needle = "9 members: a train holds at most 8" },
         .{ .drop = "merge-base --is-ancestor main " ++ sha_t, .needle = "main is not an ancestor of the train tree" },
         .{ .put = &.{.{ "diff --name-only --no-renames -z main " ++ sha_t, train_paths ++ "src/x/evil.zig\x00" }}, .needle = "src/x/evil.zig differs between main and the train tree, and no member changes it" },
         .{ .put = &.{.{ "diff --name-only --no-renames -z " ++ sha_n ++ " " ++ sha_c, "src/css/c.zig\x00src/dom/a.zig\x00tests/css/c_test.zig\x00" }}, .needle = "src/dom/a.zig is changed by both lane1 and lane2" },
