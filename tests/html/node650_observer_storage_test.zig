@@ -27,6 +27,7 @@ const std = @import("std");
 const testing = std.testing;
 const runtime = @import("runtime");
 const engine = @import("engine");
+const interfaces = @import("interfaces");
 const helpers = @import("edges_node_holders_helpers.zig");
 
 /// Every block, and every byte of those blocks, the Browser's heap holds
@@ -282,6 +283,36 @@ fn idleMutationObserverIsSmall() !void {
 
 test "node650: a MutationObserver that observes nothing keeps no more than a ResizeObserver" {
     try helpers.onFreshThread(idleMutationObserverIsSmall);
+}
+
+fn internalStateIsInTheStateBlock() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(setup_script);
+    try page.run(siblings_script);
+    // What each constructed observer keeps on the heap is its generated State
+    // and the cache's record of its wrapper: its internal state is inside the
+    // State (runtime.OwnState), as an Event's is.
+    const event = try keptPerObject(page, "new Event('x')");
+    std.debug.print("node650: a constructed Event keeps {d:.2} heap blocks, {d:.0} heap bytes\n", .{ event.blocks, event.bytes });
+    var over: usize = 0;
+    inline for (.{ "mo()", "ro()", "io()" }) |maker| {
+        const got = try keptPerObject(page, maker);
+        std.debug.print("node650: {s} keeps {d:.2} heap blocks, {d:.0} heap bytes; V8 is told {d:.0} B\n", .{ maker, got.blocks, got.bytes, got.told });
+        if (got.blocks > event.blocks + 0.05 or got.blocks > 2.1) over += 1;
+        // V8 is told at least that.
+        try testing.expect(got.told >= got.bytes);
+    }
+    try testing.expectEqual(@as(usize, 0), over);
+    // An idle MutationObserver's whole State, its callback and its creation
+    // index in it, is one 48-byte block.
+    const State = interfaces.MutationObserver.State;
+    std.debug.print("node650: a MutationObserver's State is {d} bytes, in a block of {d}\n", .{ @sizeOf(State), runtime.ArenaAllocator.heldBytes(@sizeOf(State), @alignOf(State)) });
+    try testing.expect(runtime.ArenaAllocator.heldBytes(@sizeOf(State), @alignOf(State)) <= 48);
+}
+
+test "node650: a constructed observer's internal state is in its State block" {
+    try helpers.onFreshThread(internalStateIsInTheStateBlock);
 }
 
 /// Heap blocks per observer `maker` makes and the page keeps, whatever it

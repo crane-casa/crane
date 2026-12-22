@@ -8,7 +8,11 @@
 //! and called itself a floor: NOT counted were the cache's map slot (each
 //! record's entry in its realm's map) and the hold cell of each callback an
 //! internal state keeps traced (a MutationObserver's callback, a 16-byte cell
-//! of the agent's hold slab: v8_wrapper.cpp `HoldCell`). A diagnosis console
+//! of the agent's hold slab: v8_wrapper.cpp `HoldCell`); and, added after
+//! them, what V8 keeps for the record in memory it counts in none of its own
+//! figures: a node for each traced handle, the wrapper's and each such
+//! callback's, and the wrapper's entry in its C++ pointer table
+//! ([rulings node650-19, node650-20]). A diagnosis console
 //! measured a constructed MutationObserver at about 420 bytes of host memory
 //! against 360 told, an Event at about 250 against 224 (2026-12-21,
 //! wpt-results/lanes/node650/diag/), and a collector told less waits longer
@@ -98,28 +102,85 @@ const Page = struct {
     }
 };
 
-test "node650: V8 is told a record's map slot and each traced callback its state keeps" {
+test "node650: V8 is told a record's map slot, each traced callback its state keeps, and what V8 keeps for each handle" {
     const page = try Page.open();
     defer page.close();
     // A hold cell is two words (v8_wrapper.cpp HoldCell's static_assert); a
     // map slot is at least a key and a value, a pointer each.
     const hold_cell = 16;
     const map_slot_floor = 16;
+    // What V8 keeps for one handle: a node of two words in a block of 256
+    // (4,176 bytes measured), and its address in the list of young handles.
+    const handle_node = 24;
+    // What V8 keeps for one wrapper of a C++ object: its entry in the
+    // CppHeapPointerTable (v8-internal.h kCppHeapPointerTableEntrySize).
+    const table_entry = 8;
 
     // A MutationObserver keeps its callback traced from the moment it is
     // constructed (DOM 4.3.1 step 1: "set this's callback to callback").
     const observer = try page.told("MutationObserver", "new MutationObserver(() => {})");
     std.debug.print("node650: V8 is told {d} B for a MutationObserver ({d} B before node650)\n", .{ observer.told, observer.parts_before });
-    try testing.expect(observer.told >= observer.parts_before + map_slot_floor + hold_cell);
+    // Two handles: its wrapper's, and its callback's.
+    try testing.expect(observer.told >= observer.parts_before + map_slot_floor + table_entry + hold_cell + 2 * handle_node);
 
-    // An Event keeps no callback: its map slot alone.
+    // An Event keeps no callback: its map slot, and its wrapper's handle and
+    // table entry.
     const event = try page.told("Event", "new Event('x')");
     std.debug.print("node650: V8 is told {d} B for an Event ({d} B before node650)\n", .{ event.told, event.parts_before });
-    try testing.expect(event.told >= event.parts_before + map_slot_floor);
-    try testing.expect(event.told < event.parts_before + map_slot_floor + 2 * hold_cell);
+    try testing.expect(event.told >= event.parts_before + map_slot_floor + table_entry + handle_node);
+    try testing.expect(event.told < event.parts_before + map_slot_floor + table_entry + handle_node + 2 * hold_cell);
 
     // The figure stays within what a record's byte can hold (Cell.Stamp.held:
     // up to 2,040 bytes) and a multiple of its unit.
     try testing.expect(observer.told <= 2040);
     try testing.expectEqual(@as(usize, 0), observer.told % v8_mod.wrapper_cache_mod.held_unit);
+}
+
+test "node650: a traced callback is counted in a state kept inside the State block as in one of its own" {
+    // The account reads a State's types (interface_bindings `stateBlocksOf`,
+    // `tracedHoldBytes`), and an impl keeps its internal state either in a
+    // block of its own or by value in the State (runtime.OwnState). Where it
+    // is kept decides whose bytes the state's are - by value, the State
+    // block's, counted with it - and nothing about its holds.
+    const bindings = v8_mod.interface_bindings;
+    const ByPointer = struct { callback: ?protocol.TracedCallback = null, word: u64 = 0 };
+    const ByValue = struct {
+        pub const embedded_in_state = true;
+        word: u64 = 0,
+        callback: protocol.TracedCallback = .{ .hold = .{}, .context = null },
+        second: ?protocol.TracedHold = null,
+    };
+    const NoHolds = struct {
+        pub const embedded_in_state = true;
+        word: u64 = 0,
+    };
+    const PointerState = runtime.FlattenedState(null, &.{}, struct { _internal: ?*ByPointer = null });
+    const ValueState = runtime.FlattenedState(null, &.{}, struct { a: u32 = 0, _internal: ?*ByValue = null });
+    const PlainState = runtime.FlattenedState(null, &.{}, struct { _internal: ?*NoHolds = null });
+
+    // A cell is only looked at, never read: any address stands for one.
+    var cell: u64 = 0;
+    const held: protocol.TracedCallback = .{ .hold = .{ .handle = &cell }, .context = null };
+
+    var pointed: ByPointer = .{ .callback = held };
+    var pointer_state = std.mem.zeroes(PointerState);
+    pointer_state.own._internal = &pointed;
+    const pointer_blocks = comptime bindings.stateBlocksOf(PointerState);
+    const one = bindings.tracedHoldBytes(pointer_blocks, &pointer_state);
+    try testing.expect(one >= 16);
+    try testing.expectEqual(@as(usize, @sizeOf(ByPointer)), bindings.stateBlockBytes(pointer_blocks, &pointer_state));
+
+    const value_blocks = comptime bindings.stateBlocksOf(ValueState);
+    var value_state = std.mem.zeroes(ValueState);
+    // Made zeroed: it holds nothing yet.
+    try testing.expectEqual(@as(usize, 0), bindings.tracedHoldBytes(value_blocks, &value_state));
+    value_state._embedded.callback = held;
+    try testing.expectEqual(one, bindings.tracedHoldBytes(value_blocks, &value_state));
+    value_state._embedded.second = .{ .handle = &cell };
+    try testing.expectEqual(2 * one, bindings.tracedHoldBytes(value_blocks, &value_state));
+    // Its bytes are the State block's: no block of its own.
+    try testing.expectEqual(@as(usize, 0), bindings.stateBlockBytes(value_blocks, &value_state));
+
+    // A state by value that can keep no hold names nothing to look at.
+    try testing.expectEqual(@as(usize, 0), (comptime bindings.stateBlocksOf(PlainState)).len);
 }
