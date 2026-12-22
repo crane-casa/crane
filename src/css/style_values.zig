@@ -982,12 +982,51 @@ pub const Color = union(enum) {
 /// opaque, else `rgba(r, g, b, a)`, the alpha its shortest form at 8 bits
 /// of precision.
 pub fn serializeRgba(c: RgbaColor, out: *std.ArrayList(u8), allocator: Allocator) Allocator.Error!void {
-    if (c.a >= 1.0) {
-        return out.print(allocator, "rgb({d}, {d}, {d})", .{ c.r, c.g, c.b });
+    // Written by hand into one buffer and appended once: through
+    // `out.print` the three channels' formatting was about 500 instructions
+    // of every getComputedStyle read of a color (GitHub #598).
+    var buffer: ["rgba(255, 255, 255, ".len]u8 = undefined;
+    var n: usize = 0;
+    const opaque_color = c.a >= 1.0;
+    const head: []const u8 = if (opaque_color) "rgb(" else "rgba(";
+    @memcpy(buffer[0..head.len], head);
+    n = head.len;
+    n += putChannel(buffer[n..], c.r);
+    @memcpy(buffer[n..][0..2], ", ");
+    n += 2;
+    n += putChannel(buffer[n..], c.g);
+    @memcpy(buffer[n..][0..2], ", ");
+    n += 2;
+    n += putChannel(buffer[n..], c.b);
+    if (opaque_color) {
+        try out.ensureUnusedCapacity(allocator, n + 1);
+        out.appendSliceAssumeCapacity(buffer[0..n]);
+        out.appendAssumeCapacity(')');
+        return;
     }
-    try out.print(allocator, "rgba({d}, {d}, {d}, ", .{ c.r, c.g, c.b });
+    @memcpy(buffer[n..][0..2], ", ");
+    n += 2;
+    try out.appendSlice(allocator, buffer[0..n]);
     try appendAlpha(c.a, out, allocator);
     try out.append(allocator, ')');
+}
+
+/// `value`'s decimal digits at the start of `into` (at least 3 bytes long):
+/// their count.
+fn putChannel(into: []u8, value: u8) usize {
+    if (value >= 100) {
+        into[0] = '0' + value / 100;
+        into[1] = '0' + (value / 10) % 10;
+        into[2] = '0' + value % 10;
+        return 3;
+    }
+    if (value >= 10) {
+        into[0] = '0' + value / 10;
+        into[1] = '0' + value % 10;
+        return 2;
+    }
+    into[0] = '0' + value;
+    return 1;
 }
 
 /// CSS Color 4 15.1 "serializing alpha values": the alpha rounded to the
@@ -1586,6 +1625,12 @@ pub fn appendNumber(value: f64, out: *std.ArrayList(u8), allocator: Allocator) A
     if (std.math.isInf(value)) return out.appendSlice(allocator, if (value > 0) "infinity" else "-infinity");
     if (value == 0) return out.append(allocator, '0');
     const magnitude = @abs(value);
+    // A whole number below 2^53 - a length in px, a count, a channel -
+    // prints its digits as they are: the `{d:.N}` form below gives the same
+    // digits with no fraction to trim (decimals 0 past 6 digits), and its
+    // float formatting was most of a resolved length's serialization
+    // (GitHub #598). The test against the std.fmt form pins the equality.
+    if (magnitude < 9.007199254740992e15 and @floor(value) == value) return appendInteger(@intFromFloat(value), out, allocator);
     // Six significant digits, and never more than CSSOM's 6 decimals.
     const exponent: i32 = @intFromFloat(@floor(std.math.log10(magnitude)));
     const decimals: usize = @intCast(std.math.clamp(5 - exponent, 0, 6));
@@ -1602,6 +1647,24 @@ pub fn appendNumber(value: f64, out: *std.ArrayList(u8), allocator: Allocator) A
     // "-0" after rounding is 0.
     if (std.mem.eql(u8, trimmed, "-0")) return out.append(allocator, '0');
     try out.appendSlice(allocator, trimmed);
+}
+
+/// `value`'s decimal digits, a minus sign first when it is negative.
+fn appendInteger(value: i64, out: *std.ArrayList(u8), allocator: Allocator) Allocator.Error!void {
+    var buffer: [20]u8 = undefined;
+    var at: usize = buffer.len;
+    var rest: u64 = @abs(value);
+    while (true) {
+        at -= 1;
+        buffer[at] = '0' + @as(u8, @intCast(rest % 10));
+        rest /= 10;
+        if (rest == 0) break;
+    }
+    if (value < 0) {
+        at -= 1;
+        buffer[at] = '-';
+    }
+    try out.appendSlice(allocator, buffer[at..]);
 }
 
 /// A length as CSSOM serializes a <dimension>/<percentage>: the number,
@@ -1703,6 +1766,91 @@ test "colors serialize as rgb() or rgba()" {
     out.clearRetainingCapacity();
     try serializeRgba(RgbaColor.rgba(0, 0, 0, 0.5), &out, std.testing.allocator);
     try std.testing.expectEqualStrings("rgba(0, 0, 0, 0.5)", out.items);
+}
+
+/// The serializations as they were made through std.fmt before GitHub #598's
+/// round 2 (`out.print` for the channels, `{d:.N}` for numbers): what the
+/// hand-written forms must equal, byte for byte.
+const ReferenceSerialization = struct {
+    fn number(value: f64, out: *std.ArrayList(u8), allocator: Allocator) !void {
+        if (std.math.isNan(value)) return out.appendSlice(allocator, "NaN");
+        if (std.math.isInf(value)) return out.appendSlice(allocator, if (value > 0) "infinity" else "-infinity");
+        if (value == 0) return out.append(allocator, '0');
+        const magnitude = @abs(value);
+        const exponent: i32 = @intFromFloat(@floor(std.math.log10(magnitude)));
+        const decimals: usize = @intCast(std.math.clamp(5 - exponent, 0, 6));
+        var buffer: [320]u8 = undefined;
+        const text = try std.fmt.bufPrint(&buffer, "{d:.[1]}", .{ value, decimals });
+        var end = text.len;
+        if (std.mem.indexOfScalar(u8, text, '.') != null) {
+            while (end > 0 and text[end - 1] == '0') end -= 1;
+            if (end > 0 and text[end - 1] == '.') end -= 1;
+        }
+        const trimmed = text[0..end];
+        if (std.mem.eql(u8, trimmed, "-0")) return out.append(allocator, '0');
+        try out.appendSlice(allocator, trimmed);
+    }
+
+    fn rgba(c: RgbaColor, out: *std.ArrayList(u8), allocator: Allocator) !void {
+        if (c.a >= 1.0) return out.print(allocator, "rgb({d}, {d}, {d})", .{ c.r, c.g, c.b });
+        try out.print(allocator, "rgba({d}, {d}, {d}, ", .{ c.r, c.g, c.b });
+        try appendAlpha(c.a, out, allocator);
+        try out.append(allocator, ')');
+    }
+};
+
+test "bst598: numbers serialize as std.fmt's form did, for integers, fractions, large and tiny values" {
+    const a = std.testing.allocator;
+    var got: std.ArrayList(u8) = .empty;
+    defer got.deinit(a);
+    var want: std.ArrayList(u8) = .empty;
+    defer want.deinit(a);
+    var prng: std.Random.DefaultPrng = .init(0x598);
+    const random = prng.random();
+    const fixed = [_]f64{ 0, -0.0, 1, -1, 2, 7, 10, 99, 100, 255, 1000, 65535, 999999, 1000000, 1234567, 1e9, 1e15, 9.007199254740991e15, 1e16, 1e20, 1e300, -1e300, 0.5, 0.1, 0.25, 1.5, -2.5, 14.222222, 17.97530862, 1234.5678, 1.0 / 3.0, 2.0 / 3.0, 1e-7, -1e-7, 5e-7, 4.9e-7, 0.000001, 0.0000015, 123.4565, 99.99995, 999.9995, 0.999999, 0.9999995, std.math.nan(f64), std.math.inf(f64), -std.math.inf(f64), std.math.floatMax(f64), -std.math.floatMax(f64) };
+    for (fixed) |value| {
+        got.clearRetainingCapacity();
+        want.clearRetainingCapacity();
+        try appendNumber(value, &got, a);
+        try ReferenceSerialization.number(value, &want, a);
+        try std.testing.expectEqualStrings(want.items, got.items);
+    }
+    var i: usize = 0;
+    while (i < 20000) : (i += 1) {
+        const value: f64 = switch (i % 4) {
+            // Integers, the common case a length or a count takes.
+            0 => @floatFromInt(random.intRangeAtMost(i64, -2_000_000, 2_000_000)),
+            1 => @floatFromInt(random.int(i48)),
+            2 => (random.float(f64) - 0.5) * 2000,
+            else => @as(f64, @floatFromInt(random.intRangeAtMost(i32, -100_000, 100_000))) / 64,
+        };
+        got.clearRetainingCapacity();
+        want.clearRetainingCapacity();
+        try appendNumber(value, &got, a);
+        try ReferenceSerialization.number(value, &want, a);
+        try std.testing.expectEqualStrings(want.items, got.items);
+    }
+}
+
+test "bst598: rgb() and rgba() serialize as std.fmt's form did, for every channel value and many alphas" {
+    const a = std.testing.allocator;
+    var got: std.ArrayList(u8) = .empty;
+    defer got.deinit(a);
+    var want: std.ArrayList(u8) = .empty;
+    defer want.deinit(a);
+    const alphas = [_]f32{ 1, 1.5, 0, 0.5, 0.25, 0.2, 0.333, 0.004, 0.996, 0.0001, 0.999 };
+    var channel: u16 = 0;
+    while (channel < 256) : (channel += 1) {
+        const v: u8 = @intCast(channel);
+        for (alphas) |alpha| {
+            const c = RgbaColor.rgba(v, 255 - v, v / 3, alpha);
+            got.clearRetainingCapacity();
+            want.clearRetainingCapacity();
+            try serializeRgba(c, &got, a);
+            try ReferenceSerialization.rgba(c, &want, a);
+            try std.testing.expectEqualStrings(want.items, got.items);
+        }
+    }
 }
 
 test "SharedText counts, and an immortal one is never counted" {

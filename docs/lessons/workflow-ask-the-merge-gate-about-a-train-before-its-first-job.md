@@ -1,13 +1,12 @@
-# Workflow: Ask the merge gate about a train before its first job, and let no lane stand on a member whose pair still runs
+# Workflow: Ask the merge gate about a train before its first job, and repair a staged train on its own history
 
 **Date**: 2026-12-21
 **Lesson**: A checker that will judge an hour of shared runs is asked about the
-parts it can already judge before the first run starts. And a tree is a base
-for other lanes only once every member of it has passed on its own.
+parts it can already judge before the first run starts. And a train is
+repaired on its own history, never built again from main.
 
 **Why**: a merge train's evidence belongs to one git tree. Whatever refuses the
-tree at the end refuses every run on it, and every lane that merged it has to
-take it out again.
+tree at the end refuses every run on it.
 
 **What Happened**: two trains were in flight on one evening, about 70 minutes
 of gates and WPT runs each.
@@ -22,9 +21,12 @@ of gates and WPT runs each.
    the line it prints when nothing changed.
 2. The second train started while the cost pairs of two members were still
    running, to save time. Seventy minutes in, one pair came back 3% to 9% over
-   the bar on 24 rows. The train was rebuilt without that member. Its own runs
-   were lost, and so were the branches of three other lanes, which had already
-   merged the train and taken their cost base from it.
+   the bar on 24 rows, and eleven minutes after the rebuild the other one failed
+   on memory. The first rebuild began again from main: nine branches had merged
+   the train and would have met every member a second time. Reverting the one
+   merge on the same history gave the same tree, and those branches went on as
+   they were. The second and third repairs were commits on the member's own
+   branch, merged on top. Lost were the shared runs, three times.
 
 **Fix**:
 - Run the gate for every member as soon as the tree exists. It takes seconds.
@@ -32,9 +34,11 @@ of gates and WPT runs each.
   now.
 - Feed the gate one real log of each kind as soon as one exists, not only when
   all are in.
-- A train may start its own runs while a pair is open, since a late verdict then
-  costs only those runs. No lane merges the train, and no cost base is made from
-  it, until every member's pair is in.
+- A train may start its own runs while a pair is open: a late verdict costs
+  those runs. Do it when the open rows look safe, not by habit.
+- Take a member out with a revert of its merge, or merge its fix on top. The old
+  tree stays a good cost base for the lanes that hold it: both sides of their
+  pairs have the same code.
 
 **Takeaway**: **Ask the judge early about everything it can already judge, and
-build nothing on a tree that one open verdict can still take away.**
+repair a staged tree on its own history.**

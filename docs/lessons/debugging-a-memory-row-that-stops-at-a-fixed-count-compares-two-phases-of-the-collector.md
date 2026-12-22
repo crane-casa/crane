@@ -9,7 +9,7 @@
 - The wrapper cache's map doubled. One young generation held about 52,750 wrappers, just over 80% of 65,536 slots, so the table went to 131,072 slots of 17 bytes, 3.34 MB while the old one was still there, against 0.56 MB.
 - The collected figure's excess was free memory inside the C library. `mallinfo2` read 2.13 MB in use on main and 2.11 on the branch, with 2.17 and 5.69 MB free.
 
-Two readings were wrong on the way. A 2 MB block was named after a V8 list that does not exist, from its size alone; V8's source and an allocation trace showed it was the lane's own 64 KB chunks, already told. And measurements were run on a host inside another lane's timed window, because the tool that ran them did not ask.
+One cause was added on the way: a cache that waits for one more collection before it comes down keeps its largest size on a page that has gone quiet. The map's rebuild rule asked for two quiet epochs in place of one, and up to 1.1 MB more stayed after a collection on pages as different as events, blobs and timers. Two readings were wrong on the way. A 2 MB block was named after a V8 list that does not exist, from its size alone; V8's source and an allocation trace showed it was the lane's own 64 KB chunks, already told. And measurements were run on a host inside another lane's timed window, because the tool that ran them did not ask.
 
 **Fix**:
 1. Take the page's length from its URL and sweep it over a whole cycle, both sides at once, then compare the means beside the row's own figure.
@@ -20,3 +20,6 @@ Two readings were wrong on the way. A 2 MB block was named after a V8 list that 
 6. Measure inside a queued job, never by a plain remote command.
 
 **Takeaway**: **A change that makes less garbage delays the collector, so everything that waits for it costs more. Before you call that a cost, read both sides over a whole cycle; one length compares two moments.**
+
+**Status** (2026-12-22): the map's final rule is both halves: it comes down after two whole quiet collection epochs (one alone rebuilt it
+inside a loop, once a full collection followed a young one), or at once at the host's critical memory-pressure notice.

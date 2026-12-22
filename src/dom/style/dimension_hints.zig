@@ -94,7 +94,7 @@ pub const Attributes = struct {
         self.values[@backingInt(name)] = value;
     }
 
-    fn any(self: Attributes) bool {
+    pub fn any(self: Attributes) bool {
         for (self.values) |v| if (v != null) return true;
         return false;
     }

@@ -62,11 +62,30 @@ pub const Reaction = struct {
     /// holder handle (disposing it cancels a finalizer still to come) -
     /// and return it to the agent's L1-hot freelist (or destroy it).
     /// Returns what the host's step needs.
-    fn end(self: *Reaction) struct { steps: *const engine.PromiseReactionSteps, data: ?*anyopaque } {
+    /// What the host's step needs once its record has ended.
+    const Host = struct { steps: *const engine.PromiseReactionSteps, data: ?*anyopaque };
+
+    fn end(self: *Reaction) Host {
+        return self.endHow(.dispose);
+    }
+
+    /// `end`, where `.pool` (the reaction's own settlement only) gives its
+    /// function's holder to its realm's pool (realm_finalizers.ReactionPool)
+    /// for the realm's next reaction. A function whose reaction ended any
+    /// other way - its realm's end, the collector, a failure - is never
+    /// pooled: another realm's promise may still run it, and it must find
+    /// nothing.
+    fn endHow(self: *Reaction, how: enum { dispose, pool }) Host {
         const steps = self.steps;
         const data = self.data;
+        const list = self.node.list;
         self.node.unlink();
-        if (self.holder) |holder| ffi.v8_Global_Dispose(holder);
+        if (self.holder) |holder| {
+            if (how == .pool and list != null and !list.?.ended) {
+                ffi.v8_Reaction_Pool(holder);
+                list.?.reaction_pool.give(holder);
+            } else ffi.v8_Global_Dispose(holder);
+        }
         protocol_agents.releaseReaction(self);
         return .{ .steps = steps, .data = data };
     }
@@ -75,7 +94,9 @@ pub const Reaction = struct {
     /// ended first): `value` is a new Global this owns.
     fn settled(raw: ?*anyopaque, value: ?*ffi.Value, rejected: bool) callconv(.c) void {
         const self: *Reaction = @ptrCast(@alignCast(raw.?));
-        const host = self.end();
+        // Its function ran - V8 calls it once - and its holder is disarmed
+        // (the trampoline cleared it): the realm may re-arm it.
+        const host = self.endHow(.pool);
         defer if (value) |v| ffi.v8_Global_Dispose(v);
         const argument: JSValue = if (value) |v| support.borrowed(v) else JSValue.jsUndefined;
         // HTML HostEnqueuePromiseJob: the job runs between "prepare to run
@@ -165,8 +186,18 @@ pub fn reactToPromise(realm: Context, promise: JSValue, steps: *const engine.Pro
     //      promise's realm) - V8's derived promise.
     // 7. Perform PerformPromiseThen(promise.[[Promise]], onFulfilled,
     //    onRejected, newCapability).
+    // A function of the realm's pool, re-armed (batch B1b), or a new one.
     var holder: ?*ffi.Value = null;
-    if (!ffi.v8_Promise_React(entered.context(), target, Reaction.settled, reaction, &holder)) {
+    if (list) |l| {
+        while (l.reaction_pool.take()) |pooled| {
+            if (ffi.v8_Promise_ReactAgain(entered.context(), target, pooled, Reaction.settled, reaction)) {
+                holder = pooled;
+                break;
+            }
+            ffi.v8_Reaction_PoolRelease(pooled);
+        }
+    }
+    if (holder == null and !ffi.v8_Promise_React(entered.context(), target, Reaction.settled, reaction, &holder)) {
         protocol_agents.releaseReaction(reaction);
         return error.OperationFailed;
     }

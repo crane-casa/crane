@@ -160,6 +160,7 @@ Before 2026-12-21, each member's Linux gates, TSan verify, check-cross-links and
 
 **Who qualifies:**
 - merge_gate refuses the lane for nothing but evidence the train will provide. Its red and cost pair pass at its own tip first.
+- Its READY names two runs at its tip, with their counts (docs/lessons/workflow-a-filtered-green-is-not-ready-run-every-lint-and-the-whole-suites-before-a-train-does.md): every lint of `zig build test` with codegen-check, check-src-tests and check-impls-boundary (`tmp/remote/ready-lints.sh <mirror>`, about 5 minutes), and the WHOLE of each test directory that reaches its changed files, without a filter.
 - The members' files are disjoint: no path is changed by two members. Docs are the exception, because no gate reads them (merge_gate's `isDocsPath`). Two members may each change a section of one AGENTS.md, and the integrator resolves that while building the train.
 - Their WPT areas may overlap, and WIDE members may train together ([ruling train2-5]). The train's A/B runs at the combined tree, so it measures how the members interact in a shared area. The areas only decide how its findings are attributed (above). Until 2026-12-21, disjoint areas were a qualification. On that day every in-flight lane that needed an A/B was WIDE, so under that rule no two of them could have shared one.
 - Main has changed none of a member's files since that member last merged main. If it has, that member merges main first.
@@ -183,8 +184,8 @@ Before 2026-12-21, each member's Linux gates, TSan verify, check-cross-links and
    member <b> <tipB>
    ```
 4. **Ask the gate before the first job.** Run merge_gate for each member now, with the train's directory in its evidence. The missing logs are expected. A line that refuses the TRAIN is a fault in how it was built, and it costs seconds now against every shared run later.
-   **No lane stands on a train whose members' cost pairs are still running:** it does not merge the train and takes no cost base from it. A train's own jobs may start while a pair runs, because a late verdict then costs only those jobs. Every lane that merged a train that fails has to take it out of its branch again.
-5. Run the train's jobs from the integrate worktree, on a clean tree. Write each log whole into `wpt-results/lanes/train-<T10>/evidence/`.
+   **A train whose members' cost pairs are still running may start its jobs:** a late verdict costs those jobs, about an hour on four hosts, and nothing else, as long as the train is repaired on its OWN history ("Taking a member out", below). Start early only when the open rows look safe: on 2026-12-21 two trains started so, and both pairs came back over the bar.
+5. Run `tmp/remote/ready-lints.sh <mirror>` on the train tree first: a red lint is known in minutes. Then run the train's jobs from the integrate worktree, on a clean tree. Write each log whole into `wpt-results/lanes/train-<T10>/evidence/`.
    - The macOS gate and plain verify, as one job. `-Dverify-files` names every member's files: the `options:` line of `merge_gate --verify-plan --tip=<tip>`, joined. Add the same verify with `-Dsanitize-thread` when any member's plan asks for macOS TSan.
      ```
      crane-remote.sh --os macos <mirror> 'zig build test -j2 -Dlaunch-seed=random --summary line && zig build test-browser -j2 --summary line && zig build wpt-runner -j2 --summary line && zig build test-verify -j2 -Dverify-files=<a's files>,<b's files> --summary line'
@@ -205,6 +206,11 @@ Before 2026-12-21, each member's Linux gates, TSan verify, check-cross-links and
 6. Copy the train's directory into each member's evidence, for example `cp -R wpt-results/lanes/train-<T10>/evidence wpt-results/lanes/<a>/evidence/train-<T10>`, and the same for b.
 7. Run merge_gate for each member: `merge_gate --lane=<a> --tip=<tipA>`, then b. Each must PASS. Its NOTE line says how the train stands, and the OK lines of every gate, verify, the smoke and the A/B name "the train <T10> (members ...): the tree that merges". A train A/B's finding in another member's area is a NOTE in this member's report and a ruling in that member's.
 8. Merge the train as its tree: `cd /Users/bcardarella/projects/crane && git merge -q --ff-only lane/integrate && git push -q origin main`. Never merge one member alone on train evidence: the train's tree is the only tree that evidence stands for.
+
+**Taking a member out, or repairing one, never starts the train again from main.** Branches that merged the train hold its commits, so a new history would bring them every member twice.
+- Out: revert the member's merge commit on the train branch (`git revert -m 1 <merge>`). Every branch that merged the old train merges the new one as it is. Only the member that left has to keep its own side of the reverted files when it merges main later; tell it which files.
+- Repaired: the member commits its fix on its own branch, and the new tip is merged on top of the train.
+- Either way the train is a new tree: a new `train.txt`, the gate asked again, every shared job again. The old tree stays a good cost base for a lane that merged it, because both sides of that lane's pair hold the same code; `cost-base` rulings name it.
 
 **A red train is split and re-run:**
 1. Move the red train's directory out of each member's evidence, to `superseded/train-<T10>/` beside `evidence/`. The newest run of a gate decides, so while the red run is there it refuses every member.

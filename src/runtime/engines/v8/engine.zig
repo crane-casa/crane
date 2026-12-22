@@ -30,8 +30,9 @@ const DebugAssertions = pointer_tag.DebugAssertions;
 /// Promise handle for tracking V8 promise state
 pub const V8PromiseHandle = struct {
     allocator: std.mem.Allocator,
-    /// Two realm-tagged Globals to the one JSPromise (a v8::Promise::Resolver
-    /// is its promise) - or, once `traced` (engine.keepPromiseCapabilityTraced),
+    /// One realm-tagged Global to the JSPromise, which a
+    /// v8::Promise::Resolver is (`one_global`, from creation since lane
+    /// str652) - or, once `traced` (engine.keepPromiseCapabilityTraced),
     /// both the same hold cell of the agent's hold slab, read through the
     /// Global readers only (v8_wrapper.cpp "the agent's hold slab": a cell is
     /// read as a Global, never written as one).
@@ -43,9 +44,10 @@ pub const V8PromiseHandle = struct {
     /// The promise is held by one traced hold cell its owner traces
     /// (protocol.keepPromiseCapabilityTraced), not by the two Globals.
     traced: bool = false,
-    /// `resolver` and `promise` are ONE Global (the capability was made
-    /// strong again from its cell: protocol.keepPromiseCapabilityStrong),
-    /// ended once, as the resolver's.
+    /// `resolver` and `promise` are ONE Global - from creation, and again
+    /// once the capability was made strong from its cell
+    /// (protocol.keepPromiseCapabilityStrong) - ended once, as the
+    /// resolver's.
     one_global: bool = false,
     /// The key the Globals were tagged with (context_manager.keyOf of
     /// `context`, read once at creation), 0 for none: a Global made strong
@@ -68,19 +70,24 @@ pub fn v8CreatePromise(
 
     const resolver = ffi.v8_PromiseResolver_New(context) orelse
         return EngineError.PromiseError;
-
     errdefer ffi.v8_Global_Dispose(@ptrCast(resolver));
-    const promise = ffi.v8_PromiseResolver_GetPromise(resolver) orelse return EngineError.PromiseError;
-    errdefer ffi.v8_Global_Dispose(@ptrCast(promise));
+    // ONE Global serves as resolver and promise: a v8::Promise::Resolver is
+    // its promise, the same JSPromise (lane str652, GitHub #652). Two cost a
+    // second handle and a second realm tag - a process-wide table under a
+    // lock - made and later dropped for every native promise; the capability
+    // was already one Global once made strong again from its traced cell
+    // (protocol.keepPromiseCapabilityStrong). Ended once, as the resolver's
+    // (`one_global`).
+    const promise: *ffi.Promise = @ptrCast(resolver);
 
     // Allocate or reuse L1-hot `.objects` handle from the agent's freelist.
     const handle = @import("protocol_agents.zig").acquirePromiseHandle(isolate, allocator) catch
         return EngineError.OutOfMemory;
 
-    // Both handles are tagged with the realm the promise is made in. If that
+    // The handle is tagged with the realm the promise is made in. If that
     // realm is detached - its navigable destroyed, or its document replaced
-    // by a navigation - its detach keeps them by an edge from its global
-    // object instead of as roots (protocol_realms,
+    // by a navigation - its detach keeps it by an edge from its global
+    // object instead of as a root (protocol_realms,
     // v8_Object_WeakenTaggedHandles): a capability that realm's own objects
     // keep, such as a navigation API method tracker's, which HTML leaves
     // ongoing on a document a cross-document navigation left, must not keep
@@ -88,10 +95,7 @@ pub fn v8CreatePromise(
     // settling it does nothing (no one can observe the promise). Released
     // through v8_Global_Dispose, which untags.
     const realm_key = context_manager.keyOf(context) orelse 0;
-    if (realm_key != 0) {
-        ffi.v8_Global_TagRealm(@ptrCast(resolver), realm_key);
-        ffi.v8_Global_TagRealm(@ptrCast(promise), realm_key);
-    }
+    if (realm_key != 0) ffi.v8_Global_TagRealm(@ptrCast(resolver), realm_key);
 
     handle.* = .{
         .allocator = handle.allocator,
@@ -100,6 +104,7 @@ pub fn v8CreatePromise(
         .isolate = isolate,
         .context = context,
         .next_free = null,
+        .one_global = true,
         .realm_key = realm_key,
     };
 
