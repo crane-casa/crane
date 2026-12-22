@@ -289,13 +289,11 @@ test "the style update a geometry read in a timer handler forces is its forced s
     try run(browser,
         \\setTimeout(function restyle() {
         \\  const box = document.getElementById("box");
-        \\  const start = performance.now();
-        \\  let i = 0;
-        \\  while (performance.now() - start < 30) {
-        \\    box.className = (i++ % 2) ? "a" : "b";
+        \\  for (let i = 0; i < 20; i++) {
+        \\    box.className = (i % 2) ? "a" : "b";
         \\    void box.clientHeight;
         \\  }
-        \\  busy(40);
+        \\  busy(60);
         \\  done = true;
         \\}, 0);
     );
