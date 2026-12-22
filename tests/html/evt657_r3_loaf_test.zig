@@ -19,6 +19,10 @@
 //! not fully active, stops the listeners after it, though inner invoke finds
 //! the target's window once per node document.
 //!
+//! A listener is long on the Browser's virtual clock: `busy(ms)` moves it
+//! through a built-in the test defines (`advanceClock`), as real time moves
+//! under a long script, and no real time passes.
+//!
 //! tests/html is one executable: the engine may already be started.
 
 const std = @import("std");
@@ -27,15 +31,46 @@ const runtime = @import("runtime");
 const engine = @import("engine");
 const dom = @import("dom");
 const browser_mod = @import("browser");
+const html = @import("html");
+const platform = @import("platform");
 const loop_settle = @import("loop_settle.zig");
 
 const isolated_worlds = browser_mod.isolated_worlds;
 
+const is_testing = std.mem.eql(u8, platform.name, "testing");
+
 const page_url = "http://evt657-r3.test/page.html";
 
 const busy_script =
-    \\<script>globalThis.done = false; globalThis.busy = (ms) => { const t = performance.now(); while (performance.now() - t < ms) {} };</script>
+    \\<script>globalThis.done = false; globalThis.busy = (ms) => advanceClock(ms);</script>
 ;
+
+/// `advanceClock(ms)`: the testing platform's advanceClock for the Browser
+/// whose platform state is `data`, called from inside a listener.
+fn advanceSteps(data: ?*anyopaque, args: []const runtime.JSValue) runtime.EngineError!runtime.JSValue {
+    const browser_platform: *platform.BrowserPlatform = @ptrCast(@alignCast(data.?));
+    if (args.len == 0) return runtime.EngineError.TypeError;
+    const ms = switch (args[0]) {
+        .number => |n| n,
+        else => return runtime.EngineError.TypeError,
+    };
+    if (!(ms > 0) or ms > 1_000) return runtime.EngineError.TypeError;
+    platform.adapter.advanceClock(browser_platform, @intFromFloat(ms * std.time.ns_per_ms));
+    return .undefined;
+}
+
+/// `body` in a Browser on the virtual clock, with `busy` ready. `advance`
+/// outlives the realm it is defined on: the caller's Browser ends first.
+fn openTimed(advance: *runtime.BuiltinFunction, body: []const u8) !*browser_mod.Browser {
+    const browser = try browser_mod.Browser.init(testing.allocator, .{ .snapshot_path = "", .platform = .{ .virtual_clock = true } });
+    errdefer browser.deinit();
+    const state = browser.scope.existing(html.platform_state.PlatformState) orelse return error.NoPlatformState;
+    advance.* = .{ .steps = advanceSteps, .data = state.browser orelse return error.NoPlatformState };
+    try loadPage(browser, body);
+    const realm = browser.getRealm() orelse return error.NoRealm;
+    try engine.defineBuiltinFunction(realm, "advanceClock", 1, advance);
+    return browser;
+}
 
 fn truthy(browser: *browser_mod.Browser, source: []const u8) !bool {
     const held = try browser.evaluateScript(source);
@@ -61,9 +96,9 @@ fn platformObject(browser: *browser_mod.Browser, source: []const u8) !*runtime.I
 fn loadPage(browser: *browser_mod.Browser, body: []const u8) !void {
     try browser.navigateWithOptions(page_url, .window, .{ .skip_load = true });
     const context = browser.current_context orelse return error.NoPage;
-    const html = try std.mem.concat(testing.allocator, u8, &.{ "<!doctype html>", busy_script, body });
-    defer testing.allocator.free(html);
-    try context.loadHTML(html, .{ .base_url = page_url });
+    const source = try std.mem.concat(testing.allocator, u8, &.{ "<!doctype html>", busy_script, body });
+    defer testing.allocator.free(source);
+    try context.loadHTML(source, .{ .base_url = page_url });
     try loop_settle.settle(browser);
 }
 
@@ -111,9 +146,10 @@ fn expectOneListenerScript(browser: *browser_mod.Browser, document: *runtime.Ins
 const listener_page = "<script>function only_listener() { busy(60); done = true; }</script>";
 
 test "evt657 r3: a long listener is one event-listener script with its source location, and no user-callback script (the one call)" {
-    const browser = try browser_mod.Browser.init(testing.allocator, .{ .snapshot_path = "" });
+    if (comptime !is_testing) return error.SkipZigTest;
+    var advance: runtime.BuiltinFunction = undefined;
+    const browser = try openTimed(&advance, listener_page);
     defer browser.deinit();
-    try loadPage(browser, listener_page);
     const document = try platformObject(browser, "document");
     const script = try expectOneListenerScript(browser, document, "only_listener");
     try testing.expectEqualStrings("only_listener", script.attribution.source_function_name);
@@ -123,9 +159,10 @@ test "evt657 r3: a long listener is one event-listener script with its source lo
 }
 
 test "evt657 r3: a long listener is one event-listener script with its source location, and no user-callback script (the generic call: an isolated world)" {
-    const browser = try browser_mod.Browser.init(testing.allocator, .{ .snapshot_path = "" });
+    if (comptime !is_testing) return error.SkipZigTest;
+    var advance: runtime.BuiltinFunction = undefined;
+    const browser = try openTimed(&advance, listener_page);
     defer browser.deinit();
-    try loadPage(browser, listener_page);
     const main_realm = (browser.current_context orelse return error.NoPage).realm orelse return error.NoRealm;
     _ = try isolated_worlds.createIsolatedWorld(main_realm, 1, "__evt657_r3_world__", false);
     try loop_settle.settle(browser);
@@ -137,9 +174,10 @@ test "evt657 r3: a long listener is one event-listener script with its source lo
 }
 
 test "evt657 r3: a bound function of a frame's function on the page's target is one event-listener script, bound in either realm" {
-    const browser = try browser_mod.Browser.init(testing.allocator, .{ .snapshot_path = "" });
+    if (comptime !is_testing) return error.SkipZigTest;
+    var advance: runtime.BuiltinFunction = undefined;
+    const browser = try openTimed(&advance, "<iframe id=f srcdoc=\"<script>function frame_listener(e) { parent.seen.push(window.event === e); parent.busy(60); parent.done = true; }</script>\"></iframe>");
     defer browser.deinit();
-    try loadPage(browser, "<iframe id=f srcdoc=\"<script>function frame_listener(e) { parent.seen.push(window.event === e); parent.busy(60); parent.done = true; }</script>\"></iframe>");
     try expectString(browser, "globalThis.seen = []; globalThis.fw = document.getElementById('f').contentWindow; typeof fw.frame_listener", "function");
     const document = try platformObject(browser, "document");
     _ = try expectOneListenerScript(browser, document, "fw.frame_listener.bind(null)");
