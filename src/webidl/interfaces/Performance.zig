@@ -275,13 +275,16 @@ pub const Performance = struct {
     }
 
     /// Extended attributes: [SameObject], [Exposed=Window]
+    pub inline fn kept_eventCounts(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_eventCounts orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_eventCounts_generation)) cached else null;
+    }
+
     pub fn get_eventCounts(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_eventCounts) @compileError("PerformanceImpl declares no get_eventCounts: Performance.eventCounts is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_eventCounts) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_eventCounts_generation)) return cached;
-        }
+        if (kept_eventCounts(state)) |cached| return cached;
         const value = try PerformanceImpl.get_eventCounts(instance);
         try @import("dom").same_object_cache.made(instance, value, "eventCounts", .impl_keeps);
         state.own.cached_eventCounts = value;
@@ -296,13 +299,16 @@ pub const Performance = struct {
     }
 
     /// Extended attributes: [SameObject], [Exposed=Window]
+    pub inline fn kept_timing(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_timing orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_timing_generation)) cached else null;
+    }
+
     pub fn get_timing(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_timing) @compileError("PerformanceImpl declares no get_timing: Performance.timing is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_timing) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_timing_generation)) return cached;
-        }
+        if (kept_timing(state)) |cached| return cached;
         const value = try PerformanceImpl.get_timing(instance);
         try @import("dom").same_object_cache.made(instance, value, "timing", .per_miss);
         state.own.cached_timing = value;
@@ -311,13 +317,16 @@ pub const Performance = struct {
     }
 
     /// Extended attributes: [SameObject], [Exposed=Window]
+    pub inline fn kept_navigation(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_navigation orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_navigation_generation)) cached else null;
+    }
+
     pub fn get_navigation(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_navigation) @compileError("PerformanceImpl declares no get_navigation: Performance.navigation is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_navigation) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_navigation_generation)) return cached;
-        }
+        if (kept_navigation(state)) |cached| return cached;
         const value = try PerformanceImpl.get_navigation(instance);
         try @import("dom").same_object_cache.made(instance, value, "navigation", .per_miss);
         state.own.cached_navigation = value;

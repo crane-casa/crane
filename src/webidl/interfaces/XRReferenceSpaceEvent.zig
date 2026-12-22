@@ -209,13 +209,16 @@ pub const XRReferenceSpaceEvent = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_referenceSpace(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_referenceSpace orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_referenceSpace_generation)) cached else null;
+    }
+
     pub fn get_referenceSpace(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_referenceSpace) @compileError("XRReferenceSpaceEventImpl declares no get_referenceSpace: XRReferenceSpaceEvent.referenceSpace is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_referenceSpace) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_referenceSpace_generation)) return cached;
-        }
+        if (kept_referenceSpace(state)) |cached| return cached;
         const value = try XRReferenceSpaceEventImpl.get_referenceSpace(instance);
         try @import("dom").same_object_cache.made(instance, value, "referenceSpace", .impl_keeps);
         state.own.cached_referenceSpace = value;

@@ -50,13 +50,14 @@
 //! dom.node_rare_data, lane rare1): `elementGet` / `elementReserve` /
 //! `elementMade`, and `endElement` in the destruction chain. A div paid 56
 //! bytes for 7 pointers that are null on nearly every element; the block
-//! costs nothing until one is read, and 16 bytes for the first. classList is
+//! costs nothing until one is read, and 32 bytes for the first (the child and
+//! its generation; 16 for a live collection, which has none). classList is
 //! bit 0, read with no popcount. Blink keeps the same objects in its
 //! ElementRareDataVector (Element::classList() -> EnsureElementRareData()
 //! .GetClassList / SetClassList; kDataset, kPart, kCssomMapWrapper) and the
 //! children collection in NodeListsNodeData. The codegen decides which
 //! caches go where (writer.zig `sameObjectPlace`). Identity is unchanged: a
-//! field, once set, is never cleared while its element lives.
+//! field, once set, names its child for as long as that child lives.
 //!
 //! A NODE's childNodes list is in the same block, for any node (lane nm2:
 //! the block's word is the node's NodeBase's, and Node's State carried 8
@@ -284,6 +285,15 @@ pub fn end(comptime State: type, owner: *runtime.Instance) void {
 // ============================================================================
 // An element's caches: in its rare data
 // ============================================================================
+
+/// The child `node` keeps in its rare data's `field`, or null before it made
+/// one: `elementGet` and `nodeGet` for a caller that has the node (a node's
+/// rare data and an element's are one word, its NodeBase's) - the binding's
+/// read of a [SameObject] attribute, through the generated `kept_<attribute>`
+/// (engines/v8 direct_members.zig `answerKept`, lane bind621).
+pub inline fn keptByNode(node: *const @import("node_base.zig").NodeBase, comptime field: node_rare_data.Field) ?*runtime.Instance {
+    return keptIn(node.rare, field);
+}
 
 /// The child `owner`, an element, keeps in its rare data's `field`, or null
 /// before it made one. The generated getter's hit: the element's holder,

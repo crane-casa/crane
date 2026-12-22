@@ -462,13 +462,16 @@ pub const SVGTextPathElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_startOffset(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_startOffset orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_startOffset_generation)) cached else null;
+    }
+
     pub fn get_startOffset(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_startOffset) @compileError("SVGTextPathElementImpl declares no get_startOffset: SVGTextPathElement.startOffset is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_startOffset) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_startOffset_generation)) return cached;
-        }
+        if (kept_startOffset(state)) |cached| return cached;
         const value = try SVGTextPathElementImpl.get_startOffset(instance);
         try @import("dom").same_object_cache.made(instance, value, "startOffset", .per_miss);
         state.own.cached_startOffset = value;
@@ -477,13 +480,16 @@ pub const SVGTextPathElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_method(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_method orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_method_generation)) cached else null;
+    }
+
     pub fn get_method(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_method) @compileError("SVGTextPathElementImpl declares no get_method: SVGTextPathElement.method is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_method) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_method_generation)) return cached;
-        }
+        if (kept_method(state)) |cached| return cached;
         const value = try SVGTextPathElementImpl.get_method(instance);
         try @import("dom").same_object_cache.made(instance, value, "method", .per_miss);
         state.own.cached_method = value;
@@ -492,13 +498,16 @@ pub const SVGTextPathElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_spacing(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_spacing orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_spacing_generation)) cached else null;
+    }
+
     pub fn get_spacing(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_spacing) @compileError("SVGTextPathElementImpl declares no get_spacing: SVGTextPathElement.spacing is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_spacing) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_spacing_generation)) return cached;
-        }
+        if (kept_spacing(state)) |cached| return cached;
         const value = try SVGTextPathElementImpl.get_spacing(instance);
         try @import("dom").same_object_cache.made(instance, value, "spacing", .per_miss);
         state.own.cached_spacing = value;
@@ -507,13 +516,16 @@ pub const SVGTextPathElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_side(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_side orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_side_generation)) cached else null;
+    }
+
     pub fn get_side(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_side) @compileError("SVGTextPathElementImpl declares no get_side: SVGTextPathElement.side is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_side) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_side_generation)) return cached;
-        }
+        if (kept_side(state)) |cached| return cached;
         const value = try SVGTextPathElementImpl.get_side(instance);
         try @import("dom").same_object_cache.made(instance, value, "side", .per_miss);
         state.own.cached_side = value;
@@ -522,12 +534,15 @@ pub const SVGTextPathElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_href(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_href orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_href_generation)) cached else null;
+    }
+
     pub fn get_href(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_href) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_href_generation)) return cached;
-        }
+        if (kept_href(state)) |cached| return cached;
         const value = try mixins.SVGURIReference.get_href(instance);
         try @import("dom").same_object_cache.made(instance, value, "href", .per_miss);
         state.own.cached_href = value;

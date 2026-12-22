@@ -402,13 +402,16 @@ pub const SVGFEDiffuseLightingElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_in1(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_in1 orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_in1_generation)) cached else null;
+    }
+
     pub fn get_in1(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_in1) @compileError("SVGFEDiffuseLightingElementImpl declares no get_in1: SVGFEDiffuseLightingElement.in1 is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_in1) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_in1_generation)) return cached;
-        }
+        if (kept_in1(state)) |cached| return cached;
         const value = try SVGFEDiffuseLightingElementImpl.get_in1(instance);
         try @import("dom").same_object_cache.made(instance, value, "in1", .per_miss);
         state.own.cached_in1 = value;
@@ -417,13 +420,16 @@ pub const SVGFEDiffuseLightingElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_surfaceScale(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_surfaceScale orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_surfaceScale_generation)) cached else null;
+    }
+
     pub fn get_surfaceScale(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_surfaceScale) @compileError("SVGFEDiffuseLightingElementImpl declares no get_surfaceScale: SVGFEDiffuseLightingElement.surfaceScale is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_surfaceScale) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_surfaceScale_generation)) return cached;
-        }
+        if (kept_surfaceScale(state)) |cached| return cached;
         const value = try SVGFEDiffuseLightingElementImpl.get_surfaceScale(instance);
         try @import("dom").same_object_cache.made(instance, value, "surfaceScale", .per_miss);
         state.own.cached_surfaceScale = value;
@@ -432,13 +438,16 @@ pub const SVGFEDiffuseLightingElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_diffuseConstant(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_diffuseConstant orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_diffuseConstant_generation)) cached else null;
+    }
+
     pub fn get_diffuseConstant(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_diffuseConstant) @compileError("SVGFEDiffuseLightingElementImpl declares no get_diffuseConstant: SVGFEDiffuseLightingElement.diffuseConstant is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_diffuseConstant) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_diffuseConstant_generation)) return cached;
-        }
+        if (kept_diffuseConstant(state)) |cached| return cached;
         const value = try SVGFEDiffuseLightingElementImpl.get_diffuseConstant(instance);
         try @import("dom").same_object_cache.made(instance, value, "diffuseConstant", .per_miss);
         state.own.cached_diffuseConstant = value;
@@ -447,13 +456,16 @@ pub const SVGFEDiffuseLightingElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_kernelUnitLengthX(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_kernelUnitLengthX orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_kernelUnitLengthX_generation)) cached else null;
+    }
+
     pub fn get_kernelUnitLengthX(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_kernelUnitLengthX) @compileError("SVGFEDiffuseLightingElementImpl declares no get_kernelUnitLengthX: SVGFEDiffuseLightingElement.kernelUnitLengthX is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_kernelUnitLengthX) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_kernelUnitLengthX_generation)) return cached;
-        }
+        if (kept_kernelUnitLengthX(state)) |cached| return cached;
         const value = try SVGFEDiffuseLightingElementImpl.get_kernelUnitLengthX(instance);
         try @import("dom").same_object_cache.made(instance, value, "kernelUnitLengthX", .per_miss);
         state.own.cached_kernelUnitLengthX = value;
@@ -462,13 +474,16 @@ pub const SVGFEDiffuseLightingElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_kernelUnitLengthY(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_kernelUnitLengthY orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_kernelUnitLengthY_generation)) cached else null;
+    }
+
     pub fn get_kernelUnitLengthY(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_kernelUnitLengthY) @compileError("SVGFEDiffuseLightingElementImpl declares no get_kernelUnitLengthY: SVGFEDiffuseLightingElement.kernelUnitLengthY is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_kernelUnitLengthY) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_kernelUnitLengthY_generation)) return cached;
-        }
+        if (kept_kernelUnitLengthY(state)) |cached| return cached;
         const value = try SVGFEDiffuseLightingElementImpl.get_kernelUnitLengthY(instance);
         try @import("dom").same_object_cache.made(instance, value, "kernelUnitLengthY", .per_miss);
         state.own.cached_kernelUnitLengthY = value;
@@ -477,12 +492,15 @@ pub const SVGFEDiffuseLightingElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_x(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_x orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_x_generation)) cached else null;
+    }
+
     pub fn get_x(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_x) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_x_generation)) return cached;
-        }
+        if (kept_x(state)) |cached| return cached;
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_x(instance);
         try @import("dom").same_object_cache.made(instance, value, "x", .per_miss);
         state.own.cached_x = value;
@@ -491,12 +509,15 @@ pub const SVGFEDiffuseLightingElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_y(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_y orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_y_generation)) cached else null;
+    }
+
     pub fn get_y(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_y) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_y_generation)) return cached;
-        }
+        if (kept_y(state)) |cached| return cached;
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_y(instance);
         try @import("dom").same_object_cache.made(instance, value, "y", .per_miss);
         state.own.cached_y = value;
@@ -505,12 +526,15 @@ pub const SVGFEDiffuseLightingElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_width(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_width orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_width_generation)) cached else null;
+    }
+
     pub fn get_width(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_width) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_width_generation)) return cached;
-        }
+        if (kept_width(state)) |cached| return cached;
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_width(instance);
         try @import("dom").same_object_cache.made(instance, value, "width", .per_miss);
         state.own.cached_width = value;
@@ -519,12 +543,15 @@ pub const SVGFEDiffuseLightingElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_height(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_height orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_height_generation)) cached else null;
+    }
+
     pub fn get_height(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_height) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_height_generation)) return cached;
-        }
+        if (kept_height(state)) |cached| return cached;
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_height(instance);
         try @import("dom").same_object_cache.made(instance, value, "height", .per_miss);
         state.own.cached_height = value;
@@ -533,12 +560,15 @@ pub const SVGFEDiffuseLightingElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_result(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_result orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_result_generation)) cached else null;
+    }
+
     pub fn get_result(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_result) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_result_generation)) return cached;
-        }
+        if (kept_result(state)) |cached| return cached;
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_result(instance);
         try @import("dom").same_object_cache.made(instance, value, "result", .per_miss);
         state.own.cached_result = value;

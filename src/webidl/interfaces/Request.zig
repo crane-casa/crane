@@ -302,13 +302,16 @@ pub const Request = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_headers(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_headers orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_headers_generation)) cached else null;
+    }
+
     pub fn get_headers(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_headers) @compileError("RequestImpl declares no get_headers: Request.headers is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_headers) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_headers_generation)) return cached;
-        }
+        if (kept_headers(state)) |cached| return cached;
         const value = try RequestImpl.get_headers(instance);
         try @import("dom").same_object_cache.made(instance, value, "headers", .per_miss);
         state.own.cached_headers = value;

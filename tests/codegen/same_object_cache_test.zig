@@ -78,14 +78,15 @@ test "a [SameObject] getter traces the child it caches from its owner" {
     try testing.expect(keep < store);
     // A cached child that lives is returned as it is: nothing is traced
     // again. One freed before its owner is made again (lane bind621).
-    const cached_return = std.mem.indexOf(u8, part, "if (@import(\"dom\").same_object_cache.liveChild(cached, state.own.cached_part_generation)) return cached;") orelse return error.NotWeak;
+    const cached_return = std.mem.indexOf(u8, part, "if (kept_part(state)) |cached| return cached;") orelse return error.NoHit;
+    try testing.expect(contains(try function(owner, "kept_part"), "return if (@import(\"dom\").same_object_cache.liveChild(cached, state.own.cached_part_generation)) cached else null;"));
     try testing.expect(cached_return < keep);
     try testing.expect(contains(part, "state.own.cached_part_generation = runtime.SlabAllocator.generationOf(value);"));
 
     // A nullable one traces only a child.
     const maybe = try function(owner, "get_maybePart");
     try testing.expect(contains(maybe, "if (value) |child| try @import(\"dom\").same_object_cache.made(instance, child, \"maybePart\", .impl_keeps);"));
-
+    try testing.expect(contains(maybe, "if (@import(\"dom\").same_object_cache.liveChild(cached, state.own.cached_maybePart_generation)) return cached;"));
     try testing.expect(contains(maybe, "state.own.cached_maybePart_generation = if (value) |child| runtime.SlabAllocator.generationOf(child) else 0;"));
 
     // A JSValue has no generated cache (the impl keeps it): nothing to trace.

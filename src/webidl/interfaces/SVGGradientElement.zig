@@ -402,13 +402,16 @@ pub const SVGGradientElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_gradientUnits(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_gradientUnits orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_gradientUnits_generation)) cached else null;
+    }
+
     pub fn get_gradientUnits(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_gradientUnits) @compileError("SVGGradientElementImpl declares no get_gradientUnits: SVGGradientElement.gradientUnits is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_gradientUnits) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_gradientUnits_generation)) return cached;
-        }
+        if (kept_gradientUnits(state)) |cached| return cached;
         const value = try SVGGradientElementImpl.get_gradientUnits(instance);
         try @import("dom").same_object_cache.made(instance, value, "gradientUnits", .per_miss);
         state.own.cached_gradientUnits = value;
@@ -417,13 +420,16 @@ pub const SVGGradientElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_gradientTransform(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_gradientTransform orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_gradientTransform_generation)) cached else null;
+    }
+
     pub fn get_gradientTransform(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_gradientTransform) @compileError("SVGGradientElementImpl declares no get_gradientTransform: SVGGradientElement.gradientTransform is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_gradientTransform) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_gradientTransform_generation)) return cached;
-        }
+        if (kept_gradientTransform(state)) |cached| return cached;
         const value = try SVGGradientElementImpl.get_gradientTransform(instance);
         try @import("dom").same_object_cache.made(instance, value, "gradientTransform", .per_miss);
         state.own.cached_gradientTransform = value;
@@ -432,13 +438,16 @@ pub const SVGGradientElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_spreadMethod(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_spreadMethod orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_spreadMethod_generation)) cached else null;
+    }
+
     pub fn get_spreadMethod(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_spreadMethod) @compileError("SVGGradientElementImpl declares no get_spreadMethod: SVGGradientElement.spreadMethod is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_spreadMethod) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_spreadMethod_generation)) return cached;
-        }
+        if (kept_spreadMethod(state)) |cached| return cached;
         const value = try SVGGradientElementImpl.get_spreadMethod(instance);
         try @import("dom").same_object_cache.made(instance, value, "spreadMethod", .per_miss);
         state.own.cached_spreadMethod = value;
@@ -447,12 +456,15 @@ pub const SVGGradientElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_href(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_href orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_href_generation)) cached else null;
+    }
+
     pub fn get_href(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_href) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_href_generation)) return cached;
-        }
+        if (kept_href(state)) |cached| return cached;
         const value = try mixins.SVGURIReference.get_href(instance);
         try @import("dom").same_object_cache.made(instance, value, "href", .per_miss);
         state.own.cached_href = value;

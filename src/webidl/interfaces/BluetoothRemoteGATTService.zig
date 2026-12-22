@@ -238,13 +238,16 @@ pub const BluetoothRemoteGATTService = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_device(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_device orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_device_generation)) cached else null;
+    }
+
     pub fn get_device(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_device) @compileError("BluetoothRemoteGATTServiceImpl declares no get_device: BluetoothRemoteGATTService.device is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_device) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_device_generation)) return cached;
-        }
+        if (kept_device(state)) |cached| return cached;
         const value = try BluetoothRemoteGATTServiceImpl.get_device(instance);
         try @import("dom").same_object_cache.made(instance, value, "device", .impl_keeps);
         state.own.cached_device = value;

@@ -76,7 +76,7 @@ fn runTerminated(browser: *Browser, source: []const u8) !void {
 /// the terminated script opened was popped, and nothing else was.
 fn expectStackEmpty(browser: *Browser) !void {
     const state = html.custom_elements.stateForRealm(browser.getRealm().?) orelse return error.NoAgentState;
-    try testing.expectEqual(@as(usize, 0), state.queues.depth);
+    try testing.expectEqual(@as(usize, 0), state.queues.scopes.depth);
     try testing.expectEqual(@as(usize, 0), state.queues.frames.len);
 }
 

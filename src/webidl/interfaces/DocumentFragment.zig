@@ -267,12 +267,15 @@ pub const DocumentFragment = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_children(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_children orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_children_generation)) cached else null;
+    }
+
     pub fn get_children(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_children) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_children_generation)) return cached;
-        }
+        if (kept_children(state)) |cached| return cached;
         const value = try mixins.ParentNode.get_children(instance);
         try @import("dom").same_object_cache.madeCollection(instance, value, "children", .per_miss);
         state.own.cached_children = value;
@@ -300,11 +303,12 @@ pub const DocumentFragment = struct {
 
     pub const call_append = mixins.ParentNode.call_append;
 
-    /// Direct members (codegen direct_members.zig): each reads its node and
-    /// nothing else, as a function of the node, which the binding answers with.
+    /// Direct members (codegen direct_members.zig): each reads its object and
+    /// nothing else, a function the binding answers with.
     pub const direct_firstElementChild = mixins.ParentNode.direct_firstElementChild;
     pub const direct_lastElementChild = mixins.ParentNode.direct_lastElementChild;
     pub const direct_childElementCount = mixins.ParentNode.direct_childElementCount;
+    pub const direct_getElementById = mixins.NonElementParentNode.direct_getElementById;
 
     /// WebIDL interface types: the interface each interface-typed argument
     /// and attribute value converts to - a TypeError unless the value implements

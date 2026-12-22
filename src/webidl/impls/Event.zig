@@ -264,6 +264,56 @@ pub fn get_timeStamp(instance: *runtime.Instance) anyerror!typedefs.DOMHighResTi
     return state.own.timeStamp;
 }
 
+// The getters above that a handler reads, as direct members (codegen direct_members.zig): of the event's State alone.
+
+pub fn direct_type(state: *const State) []const u8 {
+    return state.own.type.asSlice();
+}
+
+pub fn direct_target(state: *const State) error{AskGeneric}!?*const runtime.Instance {
+    return (try directState(state)).targetForScript();
+}
+
+pub fn direct_srcElement(state: *const State) error{AskGeneric}!?*const runtime.Instance {
+    return (try directState(state)).targetForScript();
+}
+
+pub fn direct_currentTarget(state: *const State) error{AskGeneric}!?*const runtime.Instance {
+    return (try directState(state)).currentTargetForScript();
+}
+
+pub fn direct_eventPhase(state: *const State) error{AskGeneric}!u16 {
+    return (try directState(state)).phase;
+}
+
+pub fn direct_cancelBubble(state: *const State) error{AskGeneric}!bool {
+    return (try directState(state)).stop_propagation_flag;
+}
+
+pub fn direct_bubbles(state: *const State) bool {
+    return state.own.bubbles;
+}
+
+pub fn direct_cancelable(state: *const State) bool {
+    return state.own.cancelable;
+}
+
+pub fn direct_returnValue(state: *const State) error{AskGeneric}!bool {
+    return !(try directState(state)).canceled_flag;
+}
+
+pub fn direct_defaultPrevented(state: *const State) error{AskGeneric}!bool {
+    return (try directState(state)).canceled_flag;
+}
+
+pub fn direct_composed(state: *const State) bool {
+    return state.own.composed;
+}
+
+fn directState(state: *const State) error{AskGeneric}!*const InternalState {
+    return Registry.ofState(state) orelse error.AskGeneric;
+}
+
 /// Setter for cancelBubble (legacy)
 /// Spec: https://dom.spec.whatwg.org/#dom-event-cancelbubble
 /// The cancelBubble setter steps are to set this's stop propagation flag if

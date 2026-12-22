@@ -30,6 +30,7 @@ const invariant = @import("invariant");
 const ffi = @import("ffi.zig");
 
 const FunctionCallbackInfo = ffi.FunctionCallbackInfo;
+const PropertyCallbackInfo = ffi.PropertyCallbackInfo;
 const Isolate = ffi.Isolate;
 
 /// A tagged value as V8's handles and frame slots hold it - `internal::Address`: a Smi, or a heap object's full
@@ -77,12 +78,23 @@ pub const NodeArgument = union(enum) {
     other,
 };
 
+/// What an argument is to a nullable or an optional parameter.
+pub const Nullish = enum(c_int) { missing = 0, undefined = 1, null = 2, other = 3 };
+
 /// What `v8_FunctionCallbackInfo_DebugReturnIs` compares the return slot with.
-pub const ReturnKind = enum(c_int) { undefined = 0, null = 1, true = 2, false = 3, integer = 4 };
+pub const ReturnKind = enum(c_int) { undefined = 0, null = 1, true = 2, false = 3, integer = 4, empty_string = 5 };
 
 /// A layout with one constant a word out of place, for bind621_layout_test.zig: what these reads would give on a V8 that
 /// moved it, had the static_assert not stopped the build. The comparison then says so in `noticed` instead of panicking.
 pub const Moved = struct { constant: []const u8, noticed: *bool };
+
+/// The isolate data slot of the innermost binding catch scope (catch_scope.zig).
+pub const catch_scope_slot: u32 = constant("isolate_catch_scope_slot");
+/// A v8::TryCatch's own bytes.
+pub const TryCatchStorage = [@divExact(constant("try_catch_size"), @sizeOf(usize))]usize;
+comptime {
+    if (constant("try_catch_alignment") != @alignOf(TryCatchStorage)) @compileError("a TryCatch is not aligned as a word");
+}
 
 /// The reads; the adapter's are v8_layout.zig's, with nothing moved.
 pub fn Reads(comptime moved: ?Moved) type {
@@ -186,6 +198,14 @@ pub fn Reads(comptime moved: ?Moved) type {
             return data;
         }
 
+        /// `Isolate::SetData` (`Internals::SetEmbedderData`).
+        pub inline fn setIsolateData(isolate: *Isolate, comptime slot: u32, data: ?*anyopaque) void {
+            comptime std.debug.assert(slot < placed("isolate_embedder_data_slots"));
+            const word = @intFromPtr(isolate) +% placed("isolate_embedder_data_offset") + slot * @sizeOf(usize);
+            @as(*allowzero align(1) ?*anyopaque, @ptrFromInt(word)).* = data;
+            if (comptime compared) agree(ffi.v8_Isolate_GetData(isolate, slot) == data, @src());
+        }
+
         /// The wrapper slot of the node `this` wraps, or null (`nodeSlotOf`). `FunctionCallbackInfo::This` is an object
         /// always: V8 converts an API function's receiver before it calls (v8_wrapper.cpp
         /// v8_FunctionCallbackInfo_LeanNodeReceiver says where).
@@ -198,12 +218,18 @@ pub fn Reads(comptime moved: ?Moved) type {
             return slot;
         }
 
+        /// `FunctionCallbackInfo::operator[]`: argument `index`, or null when the call passed fewer.
+        inline fn argumentAt(info: *const FunctionCallbackInfo, index: c_int) ?Tagged {
+            if (index < 0 or argumentCount(info) <= index) return null;
+            const value = frameOf(info)[first_argument_index + @as(usize, @intCast(index))];
+            if (comptime compared) agree(ffi.v8_FunctionCallbackInfo_DebugArgument(info, index) == value, @src());
+            return value;
+        }
+
         /// Argument `index` when it is a Smi (`Internals::SmiValue`); null for anything else - a missing argument, any other
         /// number, a value with a conversion to run - which the caller reads as before.
-        pub inline fn smiArgument(info: *const FunctionCallbackInfo, comptime index: c_int) ?i32 {
-            if (argumentCount(info) <= index) return null;
-            const value = frameOf(info)[first_argument_index + index];
-            if (comptime compared) agree(ffi.v8_FunctionCallbackInfo_DebugArgument(info, index) == value, @src());
+        pub inline fn smiArgument(info: *const FunctionCallbackInfo, index: c_int) ?i32 {
+            const value = argumentAt(info, index) orelse return null;
             if (value & ((1 << smi_shift) - 1) != 0) return null;
             const integer = @as(i32, @bitCast(@as(u32, @truncate(value)))) >> smi_shift;
             if (comptime compared) {
@@ -211,6 +237,40 @@ pub fn Reads(comptime moved: ?Moved) type {
                 agree(ffi.v8_FunctionCallbackInfo_DebugArgumentInt32(info, index, &answer) and answer == integer, @src());
             }
             return integer;
+        }
+
+        /// Argument `index` when it is a heap object: its tagged address, compared by a caller and never kept past a collection
+        /// (string_caches.zig). Null for a Smi and for a missing argument.
+        pub inline fn heapObjectArgument(info: *const FunctionCallbackInfo, index: c_int) ?Tagged {
+            const value = argumentAt(info, index) orelse return null;
+            return if (isHeapObject(value)) value else null;
+        }
+
+        /// What argument `index` is to a nullable or an optional parameter: undefined and null by their roots
+        /// (`Value::IsUndefined`, `IsNull`: QuickIsUndefined and QuickIsNull ask an oddball its kind; each kind has one root).
+        pub inline fn nullishArgument(isolate: *Isolate, info: *const FunctionCallbackInfo, index: c_int) Nullish {
+            const value = argumentAt(info, index) orelse return .missing;
+            const answer: Nullish = if (value == root(isolate, "undefined")) .undefined else if (value == root(isolate, "null")) .null else .other;
+            if (comptime compared) agree(@min(ffi.v8_FunctionCallbackInfo_DebugArgumentKind(info, index), @backingInt(Nullish.other)) == @backingInt(answer), @src());
+            return answer;
+        }
+
+        /// Argument `index` when it is a Boolean, by its root (`Value::IsTrue`, `IsFalse`).
+        pub inline fn booleanArgument(isolate: *Isolate, info: *const FunctionCallbackInfo, index: c_int) ?bool {
+            const value = argumentAt(info, index) orelse return null;
+            const answer: ?bool = if (value == root(isolate, "true")) true else if (value == root(isolate, "false")) false else null;
+            if (comptime compared) {
+                const kind = ffi.v8_FunctionCallbackInfo_DebugArgumentKind(info, index);
+                agree(kind == @as(c_int, if (answer) |boolean| boolean_kind + @as(c_int, @intFromBool(boolean)) else @backingInt(nullishArgument(isolate, info, index))), @src());
+            }
+            return answer;
+        }
+        /// `v8_FunctionCallbackInfo_DebugArgumentKind`'s false; true is one more, and `Nullish` has the values below it.
+        const boolean_kind: c_int = @backingInt(Nullish.other) + 1;
+
+        /// The platform object argument `index` is the own wrapper of (`wrappedOf`).
+        pub inline fn wrappedArgument(isolate: *Isolate, info: *const FunctionCallbackInfo, index: c_int) Wrapped {
+            return wrappedOf(isolate, heapObjectArgument(info, index) orelse return .none);
         }
 
         /// Argument `index`, for a parameter of type `Node?`.
@@ -243,9 +303,42 @@ pub fn Reads(comptime moved: ?Moved) type {
             return load(?*NodeSlot, anchor, placed("node_anchor_slot_offset"));
         }
 
+        /// What a heap object is the own API wrapper of: a node, by its wrapper slot - null once its teardown severed it -
+        /// another platform object, by what its wrapper names, or neither: an ordinary object, a function, a global, a proxy.
+        pub const Wrapped = union(enum) { none, node: ?*NodeSlot, object: PlatformLink };
+
+        /// Both kinds of anchor from one look at the pointer table: `instanceOfObject` in v8_wrapper.cpp, of an object that is
+        /// no proxy, which unwraps under the one tag range and then the other.
+        inline fn wrappedOf(isolate: *Isolate, object: Tagged) Wrapped {
+            const entry = wrapperEntry(isolate, object);
+            const tag = placed("node_anchor_tag");
+            const wrapped: Wrapped = wrapped: {
+                const node = entryPointer(entry, tag, tag);
+                if (node != 0) break :wrapped .{ .node = load(?*NodeSlot, node, placed("node_anchor_slot_offset")) };
+                const anchor = entryPointer(entry, placed("platform_anchor_first_tag"), placed("platform_anchor_last_tag"));
+                if (anchor != 0) break :wrapped .{ .object = .{ .word = load(usize, anchor, placed("platform_anchor_link_offset")) } };
+                break :wrapped .none;
+            };
+            if (comptime compared) {
+                agree(ffi.v8_Debug_NodeSlot(isolate, object) == @as(?*anyopaque, if (wrapped == .node) wrapped.node else null), @src());
+                agree(ffi.v8_Debug_PlatformLink(isolate, object) == if (wrapped == .object) wrapped.object.word else 0, @src());
+            }
+            return wrapped;
+        }
+
+        /// What `this` is the own wrapper of.
+        pub inline fn receiverWrapped(isolate: *Isolate, info: *const FunctionCallbackInfo) Wrapped {
+            return wrappedOf(isolate, frameOf(info)[receiver_index]);
+        }
+
         /// `Object::Unwrap` of the heap object `object`, an API wrapper under a tag in `[first, last]`; 0 for any other object
         /// (`nodeSlotOf` says which two header functions this is, and why the type is asked first).
         inline fn wrappedPointer(isolate: *Isolate, object: Tagged, comptime first: u16, comptime last: u16) usize {
+            return entryPointer(wrapperEntry(isolate, object), first, last);
+        }
+
+        /// The CppHeap pointer table's entry for the API wrapper `object`; 0, which no tag's range has, for any other object.
+        inline fn wrapperEntry(isolate: *Isolate, object: Tagged) usize {
             const first_type = placed("first_js_api_object_type");
             const object_type = instanceType(object);
             if (object_type -% @as(u16, first_type) > placed("last_js_api_object_type") - first_type) {
@@ -256,7 +349,12 @@ pub fn Reads(comptime moved: ?Moved) type {
             const handle = load(u32, object, placed("object_cpp_heap_pointer_offset") - heap_object_tag);
             const index: usize = handle >> placed("cpp_heap_pointer_index_shift");
             const table = load([*]const usize, @intFromPtr(isolate), placed("isolate_cpp_heap_pointer_table_offset"));
-            const entry = @atomicLoad(usize, &table[index], .monotonic);
+            return @atomicLoad(usize, &table[index], .monotonic);
+        }
+
+        /// The pointer in `entry` when its tag is in `[first, last]`, else 0.
+        inline fn entryPointer(entry: usize, comptime first: u16, comptime last: u16) usize {
+            comptime std.debug.assert(first > 0);
             // The tag is shifted left by one; the low bit is the collector's mark.
             const actual_tag: u32 = @as(u16, @truncate(entry));
             const first_tag: u32 = @as(u32, first) << placed("cpp_heap_pointer_tag_shift");
@@ -265,6 +363,90 @@ pub fn Reads(comptime moved: ?Moved) type {
             const checked: *volatile usize = &safe_entry;
             checked.* = if (actual_tag >= first_tag and actual_tag <= last_tag) entry >> placed("cpp_heap_pointer_payload_shift") else 0;
             return checked.*;
+        }
+
+        /// What a non-node platform object's wrapper names (v8_wrapper.cpp PlatformAnchor::link_): the wrapper cache's record of
+        /// the wrapper, or - while no cache holds it - the instance itself, or nothing: a severed one, and no wrapper at all.
+        pub const PlatformLink = struct {
+            word: usize,
+
+            /// The instance the wrapper reaches (`PlatformAnchor::instance`).
+            pub inline fn instance(self: PlatformLink) ?*align(@alignOf(usize)) anyopaque {
+                const bit = placed("platform_link_record_bit");
+                if (self.word & bit != 0) return load(*align(@alignOf(usize)) anyopaque, self.word, placed("wrapper_record_instance_offset") - bit);
+                return @ptrFromInt(self.word);
+            }
+
+            /// Whether `record` - a wrapper cache's - is this wrapper's.
+            pub inline fn isRecord(self: PlatformLink, record: *const anyopaque) bool {
+                return self.word == @intFromPtr(record) + placed("platform_link_record_bit");
+            }
+        };
+
+        /// What `this` names when it is a non-node platform object's own wrapper.
+        pub inline fn receiverPlatformLink(isolate: *Isolate, info: *const FunctionCallbackInfo) PlatformLink {
+            const object = frameOf(info)[receiver_index];
+            const anchor = platformAnchorOf(isolate, object);
+            const link: PlatformLink = .{ .word = if (anchor == 0) 0 else load(usize, anchor, placed("platform_anchor_link_offset")) };
+            if (comptime compared) agree(ffi.v8_Debug_PlatformLink(isolate, object) == link.word, @src());
+            return link;
+        }
+
+        /// The anchor of the non-node platform object whose own wrapper the heap object `object` is, or 0
+        /// (`platformAnchorOf` in v8_wrapper.cpp, of an object that is no proxy).
+        inline fn platformAnchorOf(isolate: *Isolate, object: Tagged) usize {
+            return wrappedPointer(isolate, object, placed("platform_anchor_first_tag"), placed("platform_anchor_last_tag"));
+        }
+
+        /// Return the [SameObject] child whose wrapper `value` holds - a wrapper cache record's word, the address of a V8
+        /// handle - when that wrapper is tied to `owner` already (v8_wrapper.cpp v8_Value_SameObjectLinkedTo; PlatformAnchor::
+        /// same_object_owner_ says why a match can only name the linked owner). False, and nothing set, when it is not: the
+        /// caller's generic read draws the edge.
+        pub inline fn returnLinkedChild(isolate: *Isolate, info: *const FunctionCallbackInfo, value: *const anyopaque, owner: *const anyopaque) bool {
+            const location = load(usize, @intFromPtr(value), 0);
+            if (location == 0) return false;
+            const object = load(Tagged, location, 0);
+            if (!isHeapObject(object)) return false;
+            const anchor = platformAnchorOf(isolate, object);
+            const child_owner = if (anchor == 0) 0 else load(usize, anchor, placed("platform_anchor_owner_offset"));
+            if (comptime compared) agree(ffi.v8_Debug_PlatformOwner(isolate, object) == child_owner, @src());
+            if (child_owner != @intFromPtr(owner)) return false;
+            setReturn(info, object);
+            return true;
+        }
+
+        // ============================================================================
+        // An interceptor's call: v8-function-callback.h, PropertyCallbackInfo
+        // ============================================================================
+
+        /// `info`'s words: PropertyCallbackInfo's `args_`, slots a collection rewrites as a call's frame's are.
+        inline fn propertyArgumentsOf(info: *const PropertyCallbackInfo) [*]align(1) Tagged {
+            return @ptrCast(@constCast(info));
+        }
+
+        /// `PropertyCallbackInfo::GetIsolate`.
+        pub inline fn isolateOfProperty(info: *const PropertyCallbackInfo) *Isolate {
+            const isolate = load(*Isolate, @intFromPtr(info), placed("property_isolate_index") * @sizeOf(Tagged));
+            if (comptime compared) agree(PropertyCallbackInfo.v8_PropertyCallbackInfo_GetIsolate(info) == isolate, @src());
+            return isolate;
+        }
+
+        /// What the holder - the object that has the interceptor: the list, for `heir[i]` too - is the own wrapper of
+        /// (`PropertyCallbackInfo::Holder`).
+        pub inline fn holderWrapped(isolate: *Isolate, info: *const PropertyCallbackInfo) Wrapped {
+            const holder = propertyArgumentsOf(info)[placed("property_holder_index")];
+            if (comptime compared) agree(ffi.v8_PropertyCallbackInfo_DebugHolder(info) == holder, @src());
+            return wrappedOf(isolate, holder);
+        }
+
+        /// `returnNodeWrapper` of an interceptor's call: `ReturnValue::Set(BasicTracedReference)`.
+        pub inline fn returnPropertyWrapper(info: *const PropertyCallbackInfo, slot: *const anyopaque) bool {
+            const location = load(usize, @intFromPtr(slot), 0);
+            if (location == 0) return false;
+            const value = load(Tagged, location, 0);
+            propertyArgumentsOf(info)[placed("property_return_value_index")] = value;
+            if (comptime compared) agree(ffi.v8_PropertyCallbackInfo_DebugReturnValue(info) == value, @src());
+            return true;
         }
 
         // ============================================================================
@@ -297,6 +479,18 @@ pub fn Reads(comptime moved: ?Moved) type {
         pub inline fn returnUndefined(isolate: *Isolate, info: *const FunctionCallbackInfo) void {
             setReturn(info, root(isolate, "undefined"));
             compareReturn(info, .undefined, 0);
+        }
+
+        /// `ReturnValue::SetEmptyString`.
+        pub inline fn returnEmptyString(isolate: *Isolate, info: *const FunctionCallbackInfo) void {
+            setReturn(info, root(isolate, "empty_string"));
+            compareReturn(info, .empty_string, 0);
+        }
+
+        /// `ReturnValue::Set(const Global<S>&)` of the String `strings` keeps in `slot`, which it has (string_caches.zig
+        /// Results; v8_wrapper.cpp CraneResultStrings, an array of Global<String>, each one word: its handle's address).
+        pub inline fn returnKeptString(info: *const FunctionCallbackInfo, strings: *const ffi.ResultStrings, slot: usize) void {
+            setReturn(info, load(Tagged, load(usize, @intFromPtr(strings), slot * @sizeOf(usize)), 0));
         }
 
         /// `ReturnValue::Set` of an integer: a Smi where it fits (`Internals::IntegralToSmi`; every 8- and 16-bit value does,

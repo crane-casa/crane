@@ -236,7 +236,7 @@ pub const Data = struct {
     /// (dom.node_base.ofState). Only while the node stands - its State block
     /// is there; after CharacterData's teardown the data is empty.
     pub fn ofLeaf(base: *const node_base.NodeBase) Data {
-        invariant.assert(base.leaf, @src());
+        invariant.assert(base.child_facts.leaf, @src());
         const state: *interfaces.CharacterData.State = @ptrFromInt(@intFromPtr(base) - node_base.offset_in_state);
         return ofHead(&state._embedded);
     }

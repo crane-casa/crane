@@ -38,7 +38,7 @@ const real_nodes = @import("real_nodes.zig");
 const NodeBase = dom.NodeBase;
 
 /// Whether this build's leaves keep their data's word in the NodeBase.
-const leaf_word = @hasDecl(NodeBase, "leafWord") and @hasField(NodeBase, "leaf");
+const leaf_word = @hasDecl(NodeBase, "leafWord") and @hasField(NodeBase, "child_facts");
 
 fn str(text: []const u8) runtime.DOMString {
     return runtime.DOMString.initInterned(text);
@@ -48,7 +48,7 @@ test "NodeBase has no field named first_child; CharacterData's own state is its 
     if (comptime !leaf_word) return error.NoLeafWord;
     try testing.expect(!@hasField(NodeBase, "first_child"));
     try testing.expectEqual(@as(usize, 8), @sizeOf(@FieldType(interfaces.CharacterData.State, "_embedded")));
-    try testing.expectEqual(@as(usize, 1), @sizeOf(@FieldType(NodeBase, "leaf")));
+    try testing.expectEqual(@as(usize, 1), @sizeOf(@FieldType(NodeBase, "child_facts")));
 }
 
 test "a container's firstChild is its first child; a leaf's is null whatever its word holds" {
@@ -62,7 +62,7 @@ test "a container's firstChild is its first child; a leaf's is null whatever its
     const parent = try nodes.bare(.element);
     const a = try nodes.bare(.element);
     const b = try nodes.bare(.text);
-    try testing.expect(b.leaf and !a.leaf and !parent.leaf);
+    try testing.expect(b.child_facts.leaf and !a.child_facts.leaf and !parent.child_facts.leaf);
     try testing.expect(parent.firstChild() == null);
     parent.linkChildBefore(a, null);
     parent.linkChildBefore(b, null);
@@ -132,8 +132,8 @@ test "every CharacterData node is a leaf and no other node is; its data lives in
     const fragment = try interfaces.Document.call_createDocumentFragment(page.document);
     _ = try interfaces.Node.call_appendChild(page.div, text);
     _ = try interfaces.Node.call_appendChild(page.div, comment);
-    for ([_]*runtime.Instance{ text, comment }) |node| try testing.expect(dom.instance_bridge.getNodeBase(node).?.leaf);
-    for ([_]*runtime.Instance{ page.div, page.document, fragment }) |node| try testing.expect(!dom.instance_bridge.getNodeBase(node).?.leaf);
+    for ([_]*runtime.Instance{ text, comment }) |node| try testing.expect(dom.instance_bridge.getNodeBase(node).?.child_facts.leaf);
+    for ([_]*runtime.Instance{ page.div, page.document, fragment }) |node| try testing.expect(!dom.instance_bridge.getNodeBase(node).?.child_facts.leaf);
     dom.node_creation.destroyUninserted(fragment);
 
     // Eight bytes: in the word itself, which is the NodeBase's.
