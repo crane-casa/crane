@@ -7191,8 +7191,9 @@ const FoundGroup = struct {
 /// another group's tree as its ancestor, else the later commit time, else
 /// the first in the evidence's order (lesson workflow-evidence-is-chosen-
 /// by-its-tree-and-the-run-that-decides-is-the-one-quoted). A window with no
-/// VERDICT line (a diagnostic run) joins no group. `nearest`: why the first
-/// window that does not stand does not, when no group is found.
+/// VERDICT line (a diagnostic run) joins no group. `nearest`: why the window
+/// at the newest tree does not stand, when no group is found - the one main
+/// is about to rule on, not the first folder's (GitHub #760).
 ///
 /// A group at a later tip whose windows measure only rows the suite at an
 /// older group's tip did not have - rows main added after that pair - joins
@@ -7202,12 +7203,18 @@ const FoundGroup = struct {
 /// window that measures a row the older tip already had joins nothing.
 fn findCostGroup(arena: Allocator, ctx: *Context, git: Git, opts: Options, ev: Evidence, want: CostWant) !FoundGroup {
     var nearest: ?[]const u8 = null;
+    var nearest_time: i64 = std.math.minInt(i64);
     const Building = struct { tip: []const u8, base: []const u8, runs: std.ArrayList(CostRun), joined: bool = false };
     var groups: std.ArrayList(Building) = .empty;
     for (ev.costs) |run| {
         if (!want.takes(run)) continue;
         if (try costRunProblem(arena, ctx, git, opts, run, want.evidenceKinds(run))) |w| {
-            if (nearest == null) nearest = try std.fmt.allocPrint(arena, "{s}: {s}", .{ run.dir, w });
+            const tree = try git.resolve(arena, run.tip);
+            const time = (if (tree) |t| try git.commitTime(arena, t) else null) orelse std.math.minInt(i64);
+            if (nearest == null or time > nearest_time) {
+                nearest = try std.fmt.allocPrint(arena, "{s}: {s}", .{ run.dir, w });
+                nearest_time = time;
+            }
             continue;
         }
         // costRunProblem resolved both.
