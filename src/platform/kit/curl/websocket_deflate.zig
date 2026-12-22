@@ -124,7 +124,7 @@ fn windowBits(value: []const u8) ?u4 {
 }
 
 // ---------------------------------------------------------------------------
-// zlib, as kit/inflate/zlib.zig declares it (z_stream from zlib.h 1.3.x).
+// zlib, as kit/inflate/zlib.zig declares it (z_stream from zlib.h 1.4).
 
 const ZStream = extern struct {
     next_in: ?[*]const u8,
@@ -163,7 +163,7 @@ const Z_DEFAULT_COMPRESSION = -1;
 const Z_DEFAULT_STRATEGY = 0;
 /// deflateInit2's memLevel: zlib's default (Chromium's deflater uses it).
 const mem_level = 8;
-const declared_version = "1.3.2";
+const declared_version = "1.4";
 
 /// 7.2.1 step 3 and 7.2.2 step 1: the empty stored block's tail.
 const tail = [_]u8{ 0x00, 0x00, 0xff, 0xff };

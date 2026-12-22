@@ -21,7 +21,7 @@ const mbedtls = @import("mbedtls_version_c");
 
 /// The versions root build.zig.zon pins (`.mbedtls`, `.zlib`). Bump with them.
 const expected_mbedtls = "3.6.8";
-const expected_zlib = "1.3.2";
+const expected_zlib = "1.4";
 /// `.sqlite`'s version, as sqlite_build.zig states it beside the pin.
 const expected_sqlite = @import("sqlite_pin").version;
 
