@@ -122,7 +122,11 @@ test "a [SameObject] mixin attribute caches in the includer's state around the i
     const out = buffer.written();
 
     // The mixin has no state; the includer's own State holds the cache.
-    try testing.expect(contains(out, "if (state.own.cached_leash) |cached| {"));
+    // Read first by a function of its own, which the binding answers a kept
+    // object with (engines/v8 direct_members.zig `answerKept`).
+    try testing.expect(contains(out, "pub inline fn kept_leash(state: *const State) ?*runtime.Instance {"));
+    try testing.expect(contains(out, "return state.own.cached_leash;"));
+    try testing.expect(contains(out, "if (kept_leash(state)) |cached| return cached;"));
     try testing.expect(contains(out, "const value = try mixins.Walkable.get_leash(instance);"));
     try testing.expect(!contains(out, "pub const get_leash ="));
 }
