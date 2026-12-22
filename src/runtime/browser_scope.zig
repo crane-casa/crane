@@ -263,8 +263,6 @@ pub const BrowserScope = struct {
         node_bases,
         /// EventTarget's state: listeners and event handlers.
         event_targets,
-        /// StaticRange's boundary points.
-        static_ranges,
         /// html.window.Navigables: every browsing context of the Browser,
         /// read by every navigable lookup (dom.browser_state).
         navigables,

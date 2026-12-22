@@ -8,9 +8,7 @@
 //! It extends AbstractRange.
 //!
 //! NOTE: StaticRange has no OWN attributes in WebIDL (inherits all from AbstractRange).
-//! However, it still needs internal storage for boundary points since it's a concrete
-//! type that can be instantiated. We store boundary points directly in a global
-//! hash map keyed by instance pointer since the generated State has no _internal field.
+//! It keeps its boundary points itself, in its own State.
 //!
 //! Migrated from: webidl/src/dom/StaticRange.zig
 
@@ -25,7 +23,7 @@ const StaticRange = interfaces.StaticRange;
 const AbstractRange = interfaces.AbstractRange;
 const range_boundaries = @import("dom").range_boundaries;
 const node_holds = @import("dom").node_holds;
-const same_object = @import("dom").same_object;
+const engine = @import("engine");
 
 pub const State = StaticRange.State;
 
@@ -44,10 +42,13 @@ pub const ImplError = error{
 /// (third_party/blink/renderer/core/dom/static_range.h), WebKit's holds
 /// Ref<Node>. As bare pointers, a container script let go was freed by the
 /// next collection and the range answered from its freed slot
-/// (crane/ed-static-range-gc.html). Each is an edge from the range's wrapper
-/// - waiting, held strongly, while a constructor's range has none yet
-/// (engine.traceChild).
+/// (crane/ed-static-range-gc.html). Each is a counted reference named to the
+/// collector (`traceHeldNodes`; GitHub #785): it was an edge from the range's
+/// wrapper.
 pub const InternalState = struct {
+    /// Kept by value in the range's own State (runtime.OwnState).
+    pub const embedded_in_state = true;
+
     /// Start boundary point - node
     start_container: ?*runtime.Instance,
     /// Start boundary point - offset
@@ -56,15 +57,11 @@ pub const InternalState = struct {
     end_container: ?*runtime.Instance,
     /// End boundary point - offset
     end_offset: u32,
-    /// The edges that keep the two containers.
-    kept_start: same_object.Traced = .{ .slot = .{ .name = "startContainer" } },
-    kept_end: same_object.Traced = .{ .slot = .{ .name = "endContainer" } },
-    /// One counted reference on each container (refcount step 5f; WebKit's
-    /// StaticRange holds `Ref<Node>` start and end containers,
-    /// Source/WebCore/dom/StaticRange.h). SHADOW MODE: the edges above keep
-    /// the containers until refcount step 9b; these decide nothing yet.
-    start_hold: node_holds.RefHold = .{},
-    end_hold: node_holds.RefHold = .{},
+    /// One counted reference on each container, WebKit's StaticRange's
+    /// `Ref<Node>` start and end containers (Source/WebCore/dom/
+    /// StaticRange.h).
+    start_hold: node_holds.NodeMemberHold = .{},
+    end_hold: node_holds.NodeMemberHold = .{},
 
     pub fn init() InternalState {
         return .{
@@ -74,11 +71,23 @@ pub const InternalState = struct {
             .end_offset = 0,
         };
     }
+
+    /// VTable.trace_held_nodes: what the range's wrapper keeps, its two
+    /// containers.
+    pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
+        const internal = getInternal(instance) orelse return;
+        internal.start_hold.trace(tracer);
+        internal.end_hold.trace(tracer);
+    }
 };
 
-/// StaticRange's state, in its Browser's side table (instances B1): StaticRange
-/// has no _internal in its generated State.
-const Registry = runtime.InstanceRegistry(.static_ranges, InternalState);
+/// The edges an engine that traces no held node keeps in the holds' place
+/// (node_holds.NodeMemberHold).
+const start_slot: engine.TracedSlot = .{ .name = "startContainer" };
+const end_slot: engine.TracedSlot = .{ .name = "endContainer" };
+
+/// StaticRange's state, by value in its own State.
+const Registry = runtime.OwnState(State, InternalState);
 
 /// Get the internal state for an instance
 fn getInternal(instance: *runtime.Instance) ?*InternalState {
@@ -97,15 +106,11 @@ fn boundariesOf(range: *runtime.Instance) ?range_boundaries.Boundaries {
     };
 }
 
-/// Remove internal state for an instance, returning its block to the arena.
+/// Let go of the containers, and of the state.
 fn removeInternal(instance: *runtime.Instance) void {
     if (Registry.get(instance)) |internal| {
-        // A range freed unwrapped (a failed construction) lets the edges
-        // waiting for its wrapper go; a collected one's went with it.
-        internal.kept_start.release(instance);
-        internal.kept_end.release(instance);
-        internal.start_hold.release();
-        internal.end_hold.release();
+        internal.start_hold.release(instance, start_slot);
+        internal.end_hold.release(instance, end_slot);
     }
     Registry.remove(instance);
 }
@@ -126,8 +131,7 @@ pub fn init(
     const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
     errdefer runtime.Instance.deinit(instance);
 
-    // Internal state, from its Browser's arena, in its Browser's table.
-    const internal = try Registry.createIn(instance, runtime.arenaOf(instance));
+    const internal = try Registry.create(instance);
     internal.* = InternalState.init();
 
     return instance;
@@ -180,19 +184,15 @@ pub fn call_constructor(instance: *runtime.Instance, init_data: dictionaries.Sta
 /// Set the start boundary point; the range keeps its container.
 pub fn setStart(instance: *runtime.Instance, node: *runtime.Instance, offset: u32) !void {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
-    // The edge first (lane traceerr1): a failed one changes nothing.
-    try internal.kept_start.hold(instance, node);
     internal.start_container = node;
     internal.start_offset = offset;
-    internal.start_hold.set(node);
+    internal.start_hold.set(instance, node, start_slot);
 }
 
 /// Set the end boundary point; the range keeps its container.
 pub fn setEnd(instance: *runtime.Instance, node: *runtime.Instance, offset: u32) !void {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
-    // The edge first (lane traceerr1): a failed one changes nothing.
-    try internal.kept_end.hold(instance, node);
     internal.end_container = node;
     internal.end_offset = offset;
-    internal.end_hold.set(node);
+    internal.end_hold.set(instance, node, end_slot);
 }
