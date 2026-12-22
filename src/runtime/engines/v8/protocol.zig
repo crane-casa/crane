@@ -1600,6 +1600,8 @@ pub fn writeHeapSnapshot(agent: *Agent, path: [:0]const u8) bool {
 ///   asked the host about (the wrapper redesign's P5, node_wrappers.zig "The
 ///   walk") - and the walk oracle's findings (-Dv8-wrapper-trace-check; 0 in
 ///   every other build), cumulative; 0 with no isolate current;
+/// - `node_wrapper_walk_lookups`: the current isolate's look-ups so far in
+///   the set of trees a collection has walked (engine.traceVisitOnce);
 /// - `node_wrapper_table_bytes`: what the current isolate's V8 is told, as
 ///   external memory, of the pointer-table entries left by node wrappers
 ///   dropped since its last full collection began (v8_wrapper.cpp
@@ -1680,6 +1682,7 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         .{ .name = "full_gc_pause_p95_us", .value = @intCast(full_gc_p95_us) },
         .{ .name = "minor_gc_count", .value = @intCast(ffi.v8_Debug_MinorGCCount(ffi.v8_Isolate_GetCurrent())) },
         .{ .name = "node_wrapper_walks", .value = @intCast(walk_counts.walks) },
+        .{ .name = "node_wrapper_walk_lookups", .value = @intCast(walk_counts.visit_lookups) },
         .{ .name = "node_wrapper_holder_traces", .value = @intCast(walk_counts.holder_traces) },
         .{ .name = "wrapper_trace_check_failures", .value = @intCast(walk_counts.check_failures) },
         .{ .name = "node_anchors_registered", .value = @intCast(anchors.registered) },

@@ -261,6 +261,8 @@ pub const Registry = struct {
     walk_absent: bool = false,
     /// Anchors and keeps whose walk ran, cumulative (diagnostics, tests).
     walks: u64 = 0,
+    /// Look-ups in `visited`, cumulative (diagnostics, tests).
+    visit_lookups: u64 = 0,
     /// Holder anchors whose holder's nodes were traced, cumulative
     /// (diagnostics, tests; the redesign's P6).
     holder_traces: u64 = 0,
@@ -797,6 +799,7 @@ pub fn noteWorlds(isolate: *ffi.Isolate, worlds: ?*const @import("protocol_world
 pub fn traceVisitOnce(tracer: *Tracer, key: *const anyopaque) bool {
     const registry = tracer.registry;
     if (registry.last_visited == @intFromPtr(key)) return false;
+    registry.visit_lookups += 1;
     const entry = registry.visited.getOrPut(registry.allocator, @intFromPtr(key)) catch return true;
     registry.last_visited = @intFromPtr(key);
     return !entry.found_existing;
@@ -1036,10 +1039,10 @@ fn nodeTypeOfSlot(slot: *NodeWrapperSlot) u16 {
 /// anchors' traces and the oracle's findings (diagnosticCounters'
 /// `node_wrapper_walks`, `node_wrapper_holder_traces` and
 /// `wrapper_trace_check_failures`).
-pub fn walkCountsOfCurrent() struct { walks: u64, holder_traces: u64, check_failures: u64 } {
-    const isolate = ffi.v8_Isolate_GetCurrent() orelse return .{ .walks = 0, .holder_traces = 0, .check_failures = 0 };
-    const registry = registryOf(isolate) orelse return .{ .walks = 0, .holder_traces = 0, .check_failures = 0 };
-    return .{ .walks = registry.walks, .holder_traces = registry.holder_traces, .check_failures = registry.trace_check_failures };
+pub fn walkCountsOfCurrent() struct { walks: u64 = 0, visit_lookups: u64 = 0, holder_traces: u64 = 0, check_failures: u64 = 0 } {
+    const isolate = ffi.v8_Isolate_GetCurrent() orelse return .{};
+    const registry = registryOf(isolate) orelse return .{};
+    return .{ .walks = registry.walks, .visit_lookups = registry.visit_lookups, .holder_traces = registry.holder_traces, .check_failures = registry.trace_check_failures };
 }
 
 /// engine.releaseNodeWrappers: `isolate`'s agent will run no more script.
