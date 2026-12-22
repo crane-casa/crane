@@ -140,7 +140,11 @@ pub const Cached = struct {
     /// invalidate only when this style depended on that singleton (or this
     /// element's own focus state flipped).
     pub fn validFor(self: *const Cached, key: Key, is_focused_now: bool) bool {
-        if (self.invalidated) return false;
+        return !self.invalidated and self.inputsHold(key, is_focused_now);
+    }
+
+    /// `validFor`, whether or not a change marked it since (`invalidated`).
+    pub fn inputsHold(self: *const Cached, key: Key, is_focused_now: bool) bool {
         if (self.key.tree_version != key.tree_version or
             self.key.generation != key.generation or
             self.key.slot_version != key.slot_version) return false;

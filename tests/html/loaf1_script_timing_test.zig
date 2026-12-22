@@ -275,6 +275,36 @@ test "computed style reads a timer handler forces are its forced style duration"
     try testing.expectEqual(@as(f64, 0), script.forced_layout_duration_ms);
 }
 
+// GitHub #598: the update begins the style recalculation, and what its walk
+// resolves begins none of its own: the duration is counted all the same.
+test "the style update a geometry read in a timer handler forces is its forced style duration" {
+    const browser = try browser_mod.Browser.init(testing.allocator, .{ .snapshot_path = "" });
+    defer browser.deinit();
+    // A transition declared: a geometry read updates the document's styles
+    // first (engine.updateStyleForRead).
+    try loadPage(browser, "<style>span { transition: opacity 1s } .a span { color: red } .b span { color: blue }</style><div id=box><span>a</span><span>b</span></div>");
+    const document = try platformObject(browser, "document");
+    const before = dom.frame_timing.completedFrames(document).len;
+
+    try run(browser,
+        \\setTimeout(function restyle() {
+        \\  const box = document.getElementById("box");
+        \\  const start = performance.now();
+        \\  let i = 0;
+        \\  while (performance.now() - start < 30) {
+        \\    box.className = (i++ % 2) ? "a" : "b";
+        \\    void box.clientHeight;
+        \\  }
+        \\  busy(40);
+        \\  done = true;
+        \\}, 0);
+    );
+    const script = try onlyScript(document, before, .user_callback);
+    try testing.expectEqualStrings("restyle", script.attribution.source_function_name);
+    try testing.expect(script.forced_style_duration_ms > 0);
+    try testing.expect(script.forced_style_duration_ms + script.forced_layout_duration_ms <= spanMs(script));
+}
+
 test "a script nested in a long script is not an entry point of its own" {
     const browser = try browser_mod.Browser.init(testing.allocator, .{ .snapshot_path = "" });
     defer browser.deinit();
