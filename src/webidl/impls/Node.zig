@@ -951,6 +951,8 @@ pub fn set_textContent(instance: *runtime.Instance, value: ?runtime.DOMString) a
             // new Text node whose data is string and node document is
             // parent's node document."
             const slice = if (value) |v| v.asSlice() else "";
+            // Where the Text it has cannot be told from the new one: that one, with the new data.
+            if (slice.len > 0 and try dom_module.mutation.replaceOnlyText(node_base, slice)) return;
             var text_base: ?*NodeBase = null;
             if (slice.len > 0) {
                 const text_node = try interfaces.Text.initWith(

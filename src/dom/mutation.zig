@@ -46,6 +46,8 @@ const custom_elements = @import("custom_elements.zig");
 const tree_ordered_map = @import("tree_ordered_map.zig");
 const heading_offsets = @import("heading_offsets.zig");
 const inspector_probes = @import("inspector_probes.zig");
+const slot_helpers = @import("slot_helpers.zig");
+const character_data = @import("character_data.zig");
 const node_steps = @import("node_steps.zig");
 
 // Interface types needed for mutation observer integration
@@ -1445,6 +1447,49 @@ pub fn replaceAll(
     if (added_nodes.len > 0 or removed_nodes.len > 0) {
         queueTreeMutationRecord(allocator, parent, added_nodes, removed_nodes, null, null);
     }
+}
+
+/// "String replace all" with `string`, not empty, within `parent`, where `parent`'s one child is a
+/// Text that nobody could tell from the new Text the standard makes: it takes `string` as its data,
+/// and no node is made, linked, unlinked or freed. Returns false where somebody could, with nothing
+/// changed: the caller makes the new Text and replaces all with it. Out of memory changes nothing.
+///
+/// The standard ("string replace all" steps 2-3) makes a new Text each time, as Blink and Gecko do
+/// (Node::setTextContent; nsContentUtils::SetNodeTextContent). WebKit writes into the old one for
+/// innerHTML (editing/markup.cpp canUseSetDataOptimization: "We can use setData instead of replacing
+/// Text node as long as script can't observe the difference"): nothing holds the child - its count
+/// is zero, so it has no wrapper - and no mutation observer sees it. It is not a deviation: every
+/// condition below is one way to see the old Text leave or the new one come.
+///
+/// - A holder: the wrapper, a range's boundary point, a record, a task (dom.refcount). Rare data:
+///   event listeners, the assigned slot (dom.node_rare_data).
+/// - The records and boundary points of step 3's "replace all": the document never had a mutation
+///   observer, a live range or a NodeIterator (NodeBase.DocumentBits).
+/// - The slots of a shadow host's child and of a slot's own children (slotchange).
+/// - A step for the Text or, by `parent`'s kind, for its children (node_steps.noStepForText).
+/// - A CDP client, which is told of both nodes (dom.inspector_probes).
+///
+/// What reads the tree or the text hears of it as "replace data": the document's tree version moves
+/// and the style that reads the text (an auto direction) is made again. An empty old text goes the
+/// whole way, so that whether `parent` has text never changes here (`:empty`).
+pub fn replaceOnlyText(parent: *NodeBase, string: []const u8) error{OutOfMemory}!bool {
+    invariant.assert(string.len > 0, @src());
+    const text = parent.firstChild() orelse return false;
+    if (text.node_type != TEXT_NODE or text.next_sibling != null) return false;
+    if (refcount.isHeld(text) or text.rare.block != null) return false;
+    const seen = (text.getNodeDocument() orelse return false).documentBits().*;
+    if (seen.mutation_observers_seen or seen.live_ranges_seen or seen.node_iterators_seen) return false;
+    if (parent.is_shadow_host or slot_helpers.isSlot(parent)) return false;
+    if (inspector_probes.active() or !node_steps.noStepForText(parent, text)) return false;
+    if (character_data.Data.ofLeaf(text).byteLength() == 0) return false;
+
+    const instance = text.registeredInstance() orelse return false;
+    try character_data.setData(instance, string);
+    refcount.characterDataChanged(instance);
+    style_engine.characterDataChanged(text);
+    // "Replace all" ends with insert's step 9: "Run the children changed steps for parent."
+    _ = node_steps.runChildrenChanged(parent, .inserted);
+    return true;
 }
 
 /// `nodes` copied into `buffer` when it fits, or into a new allocation.

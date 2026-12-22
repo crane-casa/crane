@@ -378,8 +378,9 @@ pub fn installHooks() void {
     // hooks.
     @import("dom").focused_area.install(.{ .get = &focusedArea, .set = &setFocusedArea, .start_range = &sequentialStartRange, .select_start = &selectSequentialStart, .clear_start = &clearSequentialStart });
     // HTML removing steps step 2: a removed focused area becomes the
-    // viewport at the removal (html.focus.removingSteps).
-    @import("dom").node_steps.registerRemoving(.{ .run = &@import("html").focus.removingSteps, .filter = .{ .connected = true, .subtree_root = true, .designations_seen = true }, .phase = .before_kind });
+    // viewport at the removal (html.focus.removingSteps): it is an element,
+    // so what holds it is one too.
+    @import("dom").node_steps.registerRemoving(.{ .run = &@import("html").focus.removingSteps, .filter = .{ .elements = true, .connected = true, .subtree_root = true, .designations_seen = true }, .phase = .before_kind });
     // HTML "update the rendering" step 6: reveal (dom.update_the_rendering).
     @import("dom").update_the_rendering.installStep(.reveal, &revealStep);
     // Step 12: Fullscreen "run the fullscreen steps"; the fullscreen

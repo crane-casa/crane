@@ -521,6 +521,21 @@ fn countOf(lists: anytype, node: *const NodeBase, is_connected: bool, is_root: b
     return @popCount(@as(u32, @bitCast(lists.steps(Facts.of(node, is_connected, is_root, &asks)))));
 }
 
+/// Whether no step would hear of `text`, a Text child of `parent` with no rare data, replaced by
+/// another: no generic removing, insertion or post-connection step takes a Text there, and
+/// `parent`'s kind has no step for a child or for its children's change (a Text's own kind has
+/// none). The generic children changed steps are the caller's to run (mutation.replaceOnlyText).
+pub fn noStepForText(parent: *const NodeBase, text: *const NodeBase) bool {
+    if (of(parent)) |steps| {
+        if (steps.children_changed != null or steps.child_insertion != null or steps.child_removing != null) return false;
+    }
+    // As the root of a removed subtree: the most any of the three kinds' filters asks of a Text.
+    const facts = Facts.of(text, text.is_connected, true, &.{ .document = true });
+    return generic_removing.read().steps(facts).none() and
+        generic_insertion.read().steps(facts).none() and
+        generic_post_connection.read().steps(facts).none();
+}
+
 /// A test's own copies of the generic registries, until `restore()`.
 pub const RegistriesOverride = struct {
     insertion: @TypeOf(generic_insertion).Override,
