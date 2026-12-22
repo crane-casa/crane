@@ -23,7 +23,8 @@
 //! Nine sites, covering both halves of the problem: the callback entry points,
 //! where V8 hands over the isolate, and the deferred-use sites, which store one and
 //! hand it back to V8 later - `GlobalHandle.get`/`asAnyopaque`,
-//! `JsScope.initFromIsolate`, `template_registry.wrapInstanceAsV8Object`.
+//! `template_registry.wrapInstanceAsV8Object`, and `JsScope.initFromIsolate`,
+//! which is gone: nobody called it.
 //!
 //! Zero violations across `html/webappapis/timers/` at `--parallel=3`, worker
 //! variants included, ~1,500-2,400 checks per run and 0 crashes in 8 runs, which

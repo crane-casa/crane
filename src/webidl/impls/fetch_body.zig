@@ -362,7 +362,7 @@ pub fn takeBackStream(o: Owner) !void {
     if (slots.disturbed or srd.isLocked(slots) or slots.state == .errored) return;
     // Nothing is queued in a stream nobody has read: its source is pulled
     // only by a read. Were a chunk there, the tee would give it to both.
-    _ = (try srd.retireByteStream(try js.Realm.of(o.instance), stream, body, takeBackPipe)) orelse return;
+    _ = (try srd.retireByteStream(stream, body, takeBackPipe)) orelse return;
     body.stream_made = false;
     o.pin.release(o.instance);
     o.stream.* = null;
@@ -388,11 +388,11 @@ pub fn textStream(o: Owner) !*runtime.Instance {
         // Streams §9.1 "set up": absent algorithms return undefined from
         // start, resolved promises from pull/cancel, and a size of one.
         const Empty = struct {
-            fn start(_: ?*anyopaque, realm: js.Realm, _: *runtime.Instance) js.Error!js.Completion {
+            fn start(_: ?*anyopaque, realm: js.Realm, _: *runtime.Instance) js.Error!js.Started {
                 return .{ .normal = try realm.undefinedValue() };
             }
-            fn pull(_: ?*anyopaque, realm: js.Realm, _: *runtime.Instance) js.Error!js.Value {
-                return realm.promiseResolvedWithUndefined();
+            fn pull(_: ?*anyopaque, _: js.Realm, _: *runtime.Instance) js.Error!js.Promised {
+                return .resolved;
             }
             fn cancel(_: ?*anyopaque, realm: js.Realm, _: *runtime.Instance, _: js.Value) js.Error!js.Value {
                 return realm.promiseResolvedWithUndefined();
@@ -462,7 +462,7 @@ pub fn proxyInto(input: Owner, target: Owner) !void {
         // copy carried them), so nothing need flow through a pipe. `input`'s
         // stream is locked and disturbed, as piping it would leave it.
         // The stream keeps its reader (a traced edge), and `input` its stream.
-        _ = try srd.acquireDefaultReader(realm, stream);
+        _ = try srd.acquireDefaultReader(stream);
         if (srd.streamOf(stream)) |slots| slots.disturbed = true;
         return;
     }
@@ -519,7 +519,7 @@ pub const ReadAll = struct {
         done: *const fn (context: *anyopaque, bytes: []const u8) void,
         failed: *const fn (context: *anyopaque, e: ?js.Value) void,
     ) !*ReadAll {
-        const reader = try srd.acquireDefaultReader(realm, stream);
+        const reader = try srd.acquireDefaultReader(stream);
         const reader_hold = try js.Hold.take(reader);
         const self = allocator.create(ReadAll) catch |err| {
             reader_hold.give();
@@ -657,7 +657,7 @@ pub const UploadPump = struct {
     /// Acquire a reader for `stream` and make the pipe its chunks go into;
     /// reading starts at `begin`, once the caller holds both.
     pub fn start(allocator: std.mem.Allocator, realm: js.Realm, stream: *runtime.Instance, owner: Listener) !Started {
-        const reader = try srd.acquireDefaultReader(realm, stream);
+        const reader = try srd.acquireDefaultReader(stream);
         const reader_hold = try js.Hold.take(reader);
         errdefer reader_hold.give();
         const self = try allocator.create(UploadPump);
@@ -868,7 +868,7 @@ pub fn consume(o: Owner, method: Method) anyerror!runtime.JSValue {
     // The read keeps the object (`keep`), the object its body's stream (its
     // traced `pin`), and the stream its reader (a traced edge): the reader
     // lives until the read ends.
-    const reader = try srd.acquireDefaultReader(realm, stream);
+    const reader = try srd.acquireDefaultReader(stream);
 
     const read = try instance.ctx.allocator.create(FullRead);
     deferred_taken = true;
@@ -1198,13 +1198,13 @@ const LazyStream = struct {
         }
     }
 
-    fn start(ctx: ?*anyopaque, realm: js.Realm, controller: *runtime.Instance) js.Error!js.Completion {
+    fn start(ctx: ?*anyopaque, realm: js.Realm, controller: *runtime.Instance) js.Error!js.Started {
         const self: *LazyStream = @ptrCast(@alignCast(ctx.?));
         self.controller = controller;
         return .{ .normal = try realm.undefinedValue() };
     }
 
-    fn pull(ctx: ?*anyopaque, realm: js.Realm, controller: *runtime.Instance) js.Error!js.Value {
+    fn pull(ctx: ?*anyopaque, realm: js.Realm, controller: *runtime.Instance) js.Error!js.Promised {
         const self: *LazyStream = @ptrCast(@alignCast(ctx.?));
         self.controller = controller;
         self.busy += 1;
@@ -1212,12 +1212,12 @@ const LazyStream = struct {
             self.busy -= 1;
             self.freeIfDone();
         }
-        if (self.done) return realm.promiseResolvedWithUndefined();
+        if (self.done) return .resolved;
         if (self.bytes == null and self.chunked == null) {
             const lazy = self.lazy orelse {
                 self.done = true;
                 try srd.byteControllerClose(realm, controller);
-                return realm.promiseResolvedWithUndefined();
+                return .resolved;
             };
             // Every lazy body source is a BlobData (blob_lazy_ops): read it
             // a chunk per task.
@@ -1232,7 +1232,7 @@ const LazyStream = struct {
                     self.done = true;
                     if (err == error.OutOfMemory) return error.OutOfMemory;
                     self.errorWith(realm, controller, err);
-                    return realm.promiseResolvedWithUndefined();
+                    return .resolved;
                 };
             }
         }
@@ -1248,7 +1248,7 @@ const LazyStream = struct {
             d.handOver();
             self.pending_pull = d;
             read.next();
-            return promise;
+            return .{ .promise = promise };
         }
 
         const bytes = self.bytes.?;
@@ -1261,7 +1261,7 @@ const LazyStream = struct {
             self.done = true;
             try srd.byteControllerClose(realm, controller);
         }
-        return realm.promiseResolvedWithUndefined();
+        return .resolved;
     }
 
     fn enqueueBytes(realm: js.Realm, controller: *runtime.Instance, chunk: []const u8) js.Error!void {
@@ -1494,14 +1494,14 @@ const PipeStream = struct {
         }
     }
 
-    fn start(ctx: ?*anyopaque, realm: js.Realm, controller: *runtime.Instance) js.Error!js.Completion {
+    fn start(ctx: ?*anyopaque, realm: js.Realm, controller: *runtime.Instance) js.Error!js.Started {
         const self: *PipeStream = @ptrCast(@alignCast(ctx.?));
         self.controller = controller;
         self.syncHold();
         return .{ .normal = try realm.undefinedValue() };
     }
 
-    fn pull(ctx: ?*anyopaque, realm: js.Realm, controller: *runtime.Instance) js.Error!js.Value {
+    fn pull(ctx: ?*anyopaque, realm: js.Realm, controller: *runtime.Instance) js.Error!js.Promised {
         const self: *PipeStream = @ptrCast(@alignCast(ctx.?));
         self.controller = controller;
         self.busy += 1;
@@ -1509,7 +1509,7 @@ const PipeStream = struct {
         self.busy -= 1;
         if (acted or self.detached) {
             self.freeIfDone();
-            return realm.promiseResolvedWithUndefined();
+            return .resolved;
         }
         // Nothing yet: the pull waits for the network.
         var d = try js.Deferred.init(realm);
@@ -1523,7 +1523,7 @@ const PipeStream = struct {
         // (Deferred.handOver).
         d.handOver();
         self.pending_pull = d;
-        return promise;
+        return .{ .promise = promise };
     }
 
     /// Act on what the pipe has: enqueue its bytes, close at its end, error

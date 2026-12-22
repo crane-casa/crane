@@ -135,52 +135,24 @@ pub const Writer = struct {
     /// The writer these are the slots of.
     instance: *runtime.Instance,
     stream: ?*runtime.Instance = null,
-    /// [[closedPromise]] and [[readyPromise]]: each traced from `instance`
-    /// once set (`setClosedPromise`, `setReadyPromise`; js.slot).
-    closed_promise: ?Deferred = null,
-    ready_promise: ?Deferred = null,
+    closed_promise: js.LazyPromise,
+    ready_promise: js.LazyPromise,
 
     pub fn deinit(self: *Writer) void {
-        if (self.closed_promise) |d| d.deinit();
-        if (self.ready_promise) |d| d.deinit();
+        self.closed_promise.deinit();
+        self.ready_promise.deinit();
         self.allocator.destroy(self);
     }
 
-    /// VTable.trace_held_nodes (runtime.lifetime.heldNodesOf): a pending
-    /// [[closedPromise]]'s and [[readyPromise]]'s capabilities, traced from
-    /// the writer (Blink: WritableStreamDefaultWriter::Trace visits
+    /// VTable.trace_held_nodes (runtime.lifetime.heldNodesOf): what
+    /// [[closedPromise]] and [[readyPromise]] keep, traced from the writer (Blink: WritableStreamDefaultWriter::Trace visits
     /// closed_resolver_ and ready_resolver_; lane leak2).
     pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
         const self = writerOf(instance) orelse return;
-        if (self.closed_promise) |*closed| closed.traceCapability(tracer);
-        if (self.ready_promise) |*ready| ready.traceCapability(tracer);
+        self.closed_promise.trace(tracer);
+        self.ready_promise.trace(tracer);
     }
 };
-
-/// writer.[[closedPromise]] becomes `promise`, traced from the writer - its
-/// capability too while it is pending; the promise it replaces, if any,
-/// leaves the slot before it is let go, since the writer's trace reads the
-/// slot and tracing the new one can collect.
-fn setClosedPromise(writer: *Writer, promise: Deferred) void {
-    const old = writer.closed_promise;
-    writer.closed_promise = null;
-    if (old) |o| o.deinit();
-    var traced = promise;
-    traced.traceFrom(writer.instance, js.slot.closed_promise);
-    traced.keepCapabilityTraced(writer.instance);
-    writer.closed_promise = traced;
-}
-
-/// writer.[[readyPromise]] becomes `promise`, as `setClosedPromise`.
-fn setReadyPromise(writer: *Writer, promise: Deferred) void {
-    const old = writer.ready_promise;
-    writer.ready_promise = null;
-    if (old) |o| o.deinit();
-    var traced = promise;
-    traced.traceFrom(writer.instance, js.slot.ready_promise);
-    traced.keepCapabilityTraced(writer.instance);
-    writer.ready_promise = traced;
-}
 
 /// The underlying sink's algorithms (§ 5.4.2 [[writeAlgorithm]] etc.): either
 /// author callbacks (`UnderlyingSink`) or engine-provided ones.
@@ -191,20 +163,25 @@ pub const Sink = struct {
     pub const VTable = struct {
         /// startAlgorithm. Its completion is returned as-is: a throw is the
         /// setup's abrupt completion. Both arms owned.
-        start: *const fn (ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance) js.Error!js.Completion,
-        /// writeAlgorithm, closeAlgorithm, abortAlgorithm: owned promises.
-        write: *const fn (ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance, chunk: Value) js.Error!Value,
-        close: *const fn (ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance) js.Error!Value,
+        start: *const fn (ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance) js.Error!js.Started,
+        /// writeAlgorithm and closeAlgorithm: the promise each returns
+        /// (`Realm.reactToPromised`).
+        write: *const fn (ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance, chunk: Value) js.Error!js.Promised,
+        close: *const fn (ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance) js.Error!js.Promised,
+        /// abortAlgorithm: an owned promise.
         abort: *const fn (ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance, reason: Value) js.Error!Value,
         /// Release what `ctx` owns. Runs once, at ClearAlgorithms or teardown.
         deinit: *const fn (ctx: ?*anyopaque, allocator: std.mem.Allocator) void,
-        /// The controller takes the algorithms over, before start runs: it
-        /// traces what they close over (the dictionary's values; a
-        /// TransformStream). Null for algorithms that close over nothing
-        /// script can reach.
+        /// The controller takes the algorithms over: it traces what they close
+        /// over (the dictionary's values; a TransformStream). Null for
+        /// algorithms that close over nothing script can reach.
         /// Fails when the controller could not keep what the sink's
         /// algorithms run on (lane traceerr1): the setup fails.
         attach: ?*const fn (ctx: ?*anyopaque, controller: *runtime.Instance) error{OutOfMemory}!void = null,
+        /// The controller's traceHeldNodes, while it has the algorithms: what
+        /// they run with (js.AlgorithmValues). In the collection's atomic
+        /// pause. Null for algorithms that keep nothing so.
+        trace: ?*const fn (ctx: ?*anyopaque, tracer: *engine.Tracer) void = null,
     };
 };
 
@@ -213,12 +190,12 @@ pub const SizeAlgorithm = union(enum) {
     /// ExtractSizeAlgorithm without strategy["size"]: returns 1.
     one,
     /// strategy["size"], owned - until its controller takes it over
-    /// (`traceSizeAlgorithm`).
+    /// (`keepTraced`).
     callback: Value,
-    /// strategy["size"], a value traced from its controller (js.slot.size):
-    /// a size function whose closure reaches the stream goes with it, where
-    /// a strong handle kept both for the realm's life.
-    traced,
+    /// strategy["size"], traced from its controller, whose traceHeldNodes
+    /// calls `trace`: a size function whose closure reaches the stream goes
+    /// with it, where a strong handle kept both for the realm's life.
+    traced: js.TracedValue,
     /// Set to undefined by ClearAlgorithms.
     cleared,
 
@@ -226,32 +203,38 @@ pub const SizeAlgorithm = union(enum) {
     /// becomes a value traced from `controller`. One that could not be kept
     /// stays a callback, owned (the setup fails; ClearAlgorithms or the
     /// controller's teardown releases it).
-    pub fn trace(self: *SizeAlgorithm, controller: *runtime.Instance) error{OutOfMemory}!void {
+    pub fn keepTraced(self: *SizeAlgorithm, controller: *runtime.Instance) error{OutOfMemory}!void {
         switch (self.*) {
             .callback => |f| {
-                try js.keepTracedChecked(controller, js.slot.size, f);
+                const kept = js.TracedValue.keep(controller, f) catch return error.OutOfMemory;
                 js.dispose(f);
-                self.* = .traced;
+                self.* = .{ .traced = kept };
             },
             else => {},
         }
     }
 
-    /// The function to call for a chunk, owned (dispose it); null for an
+    /// From the controller's traceHeldNodes, in the collection's atomic pause.
+    pub fn trace(self: SizeAlgorithm, tracer: *engine.Tracer) void {
+        if (self == .traced) self.traced.trace(tracer);
+    }
+
+    /// The function to call for a chunk, BORROWED (the engine reads it before
+    /// any script runs: the function may end its own algorithms); null for an
     /// algorithm that returns 1 - none given, or cleared.
-    pub fn function(self: SizeAlgorithm, realm: Realm, controller: *runtime.Instance) ?Value {
+    pub fn function(self: SizeAlgorithm) ?Value {
         return switch (self) {
             .one, .cleared => null,
-            .callback => |f| js.clone(f) catch null,
-            .traced => js.readTraced(realm, controller, js.slot.size),
+            .callback => |f| f,
+            .traced => |f| f.get(),
         };
     }
 
     /// ClearAlgorithms' "set [[strategySizeAlgorithm]] to undefined".
-    pub fn clear(self: *SizeAlgorithm, controller: *runtime.Instance) void {
+    pub fn clear(self: *SizeAlgorithm) void {
         switch (self.*) {
             .callback => |f| js.dispose(f),
-            .traced => js.forgetTraced(controller, js.slot.size),
+            .traced => |f| f.release(),
             else => {},
         }
         self.* = .cleared;
@@ -259,10 +242,10 @@ pub const SizeAlgorithm = union(enum) {
 };
 
 /// § 8.1 value-with-size of a writable controller's [[queue]]: a chunk,
-/// traced from the controller (js.ListValue; `Controller.traceHeldNodes`) -
+/// traced from the controller (js.TracedValue; `Controller.traceHeldNodes`) -
 /// never held strongly - or the close sentinel.
 pub const QueueEntry = union(enum) {
-    chunk: struct { value: js.ListValue, size: f64 },
+    chunk: struct { value: js.TracedValue, size: f64 },
     close_sentinel,
 };
 
@@ -308,6 +291,8 @@ pub const Controller = struct {
             .chunk => |c| c.value.trace(tracer),
             .close_sentinel => {},
         };
+        if (self.sink) |sink| if (sink.vtable.trace) |trace| trace(sink.ctx, tracer);
+        self.size_algorithm.trace(tracer);
     }
 };
 
@@ -360,132 +345,63 @@ pub fn give(value: Value) runtime.JSValue {
 /// controller kept the whole stream for the realm's life through a strong
 /// handle. `start` runs once, before, with the values as they are.
 pub const UnderlyingSink = struct {
-    this: ?Value = null,
-    start: ?Value = null,
-    write: ?Value = null,
-    close: ?Value = null,
-    abort: ?Value = null,
-    /// The controller that traces the values, once attached.
-    controller: ?*runtime.Instance = null,
-    /// Which members are traced from `controller` (bit per Member).
-    traced: u8 = 0,
+    values: js.AlgorithmValues(Member) = .{},
 
-    const members = [_]Member{ .this, .start, .write, .close, .abort };
-
-    const Member = enum(u3) { this, start, write, close, abort };
-
-    fn bit(member: Member) u8 {
-        return @as(u8, 1) << @backingInt(member);
-    }
-
-    fn slotOf(member: Member) engine.TracedSlot {
-        return switch (member) {
-            .this => js.slot.this,
-            .start => js.slot.start,
-            .write => js.slot.write,
-            .close => js.slot.close,
-            .abort => js.slot.abort,
-        };
-    }
-
-    fn field(self: *UnderlyingSink, member: Member) *?Value {
-        return switch (member) {
-            .this => &self.this,
-            .start => &self.start,
-            .write => &self.write,
-            .close => &self.close,
-            .abort => &self.abort,
-        };
-    }
-
-    /// `member`, owned for one call (dispose it); null when absent.
-    fn get(self: *UnderlyingSink, realm: Realm, member: Member) ?Value {
-        if (self.traced & bit(member) != 0) return js.readTraced(realm, self.controller.?, slotOf(member));
-        const value = self.field(member).* orelse return null;
-        return js.clone(value) catch null;
-    }
-
-    fn release(self: *UnderlyingSink) void {
-        for (members) |member| {
-            if (self.traced & bit(member) != 0) js.forgetTraced(self.controller.?, slotOf(member)) else js.disposeOptional(self.field(member));
-        }
-        self.traced = 0;
-        self.controller = null;
-    }
+    pub const Member = enum { this, start, write, close, abort };
 
     fn attachErased(ctx: ?*anyopaque, controller: *runtime.Instance) error{OutOfMemory}!void {
         const self: *UnderlyingSink = @ptrCast(@alignCast(ctx.?));
-        self.controller = controller;
         // start has run: nothing keeps it.
-        js.disposeOptional(&self.start);
+        self.values.drop(.start);
         // `this` only for the calls that use it.
-        if (self.write == null and self.close == null and self.abort == null) js.disposeOptional(&self.this);
-        for (members) |member| {
-            if (self.field(member).*) |value| {
-                // One that could not be kept stays the dictionary's (the
-                // setup fails, and `release` disposes it).
-                try js.keepTracedChecked(controller, slotOf(member), value);
-                js.dispose(value);
-                self.field(member).* = null;
-                self.traced |= bit(member);
-            }
-        }
+        if (!self.values.has(.write) and !self.values.has(.close) and !self.values.has(.abort)) self.values.drop(.this);
+        try self.values.keepTraced(controller);
+    }
+
+    fn traceErased(ctx: ?*anyopaque, tracer: *engine.Tracer) void {
+        const self: *UnderlyingSink = @ptrCast(@alignCast(ctx.?));
+        self.values.trace(tracer);
     }
 
     fn deinitErased(ctx: ?*anyopaque, allocator: std.mem.Allocator) void {
         const self: *UnderlyingSink = @ptrCast(@alignCast(ctx.?));
-        self.release();
+        self.values.release();
         allocator.destroy(self);
     }
 
     /// Runs before `attach`: the dictionary's own values, borrowed.
-    fn startErased(ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance) js.Error!js.Completion {
+    fn startErased(ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance) js.Error!js.Started {
         const self: *UnderlyingSink = @ptrCast(@alignCast(ctx.?));
         // Step 2: an algorithm that returns undefined.
-        const start_fn = self.start orelse return .{ .normal = try realm.undefinedValue() };
+        const start_fn = self.values.get(.start) orelse return .{ .normal = try realm.undefinedValue() };
         // Step 6: invoke start with « controller », exception behavior
         // "rethrow", callback this value underlyingSink.
-        return realm.invokeAny(callbacks.call.UnderlyingSinkStartCallback, start_fn, self.this, .{ .controller = controller });
+        return .of(try realm.invokeAny(callbacks.call.UnderlyingSinkStartCallback, start_fn, self.values.get(.this), .{ .controller = controller }));
     }
 
-    fn writeErased(ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance, chunk: Value) js.Error!Value {
+    fn writeErased(ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance, chunk: Value) js.Error!js.Promised {
         const self: *UnderlyingSink = @ptrCast(@alignCast(ctx.?));
         // Step 3: an algorithm that returns a promise resolved with undefined.
-        const write_fn = self.get(realm, .write) orelse return realm.promiseResolvedWithUndefined();
-        defer js.dispose(write_fn);
-        const this = self.get(realm, .this);
-        defer if (this) |t| js.dispose(t);
+        const write_fn = self.values.get(.write) orelse return .resolved;
         // Step 7: invoke write with « chunk, controller ».
-        const cb = realm.callbackOf(write_fn);
-        const promise = callbacks.call.UnderlyingSinkWriteCallback.invoke(realm.ctx, &cb, Realm.thisOf(this), .{ .chunk = chunk.value, .controller = controller }) catch |err|
-            return js.fromEngineError(err);
-        return realm.adoptOwned(promise);
+        return realm.invokeAlgorithm(callbacks.call.UnderlyingSinkWriteCallback, write_fn, self.values.get(.this), .{ .chunk = chunk.value, .controller = controller });
     }
 
-    fn closeErased(ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance) js.Error!Value {
+    fn closeErased(ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance) js.Error!js.Promised {
         _ = controller;
         const self: *UnderlyingSink = @ptrCast(@alignCast(ctx.?));
         // Steps 4 and 8: invoke close with « ».
-        const close_fn = self.get(realm, .close) orelse return realm.promiseResolvedWithUndefined();
-        defer js.dispose(close_fn);
-        const this = self.get(realm, .this);
-        defer if (this) |t| js.dispose(t);
-        const cb = realm.callbackOf(close_fn);
-        const promise = callbacks.call.UnderlyingSinkCloseCallback.invoke(realm.ctx, &cb, Realm.thisOf(this), .{}) catch |err|
-            return js.fromEngineError(err);
-        return realm.adoptOwned(promise);
+        const close_fn = self.values.get(.close) orelse return .resolved;
+        return realm.invokeAlgorithm(callbacks.call.UnderlyingSinkCloseCallback, close_fn, self.values.get(.this), .{});
     }
 
     fn abortErased(ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance, reason: Value) js.Error!Value {
         _ = controller;
         const self: *UnderlyingSink = @ptrCast(@alignCast(ctx.?));
         // Steps 5 and 9: invoke abort with « reason ».
-        const abort_fn = self.get(realm, .abort) orelse return realm.promiseResolvedWithUndefined();
-        defer js.dispose(abort_fn);
-        const this = self.get(realm, .this);
-        defer if (this) |t| js.dispose(t);
+        const abort_fn = self.values.get(.abort) orelse return realm.promiseResolvedWithUndefined();
         const cb = realm.callbackOf(abort_fn);
-        const promise = callbacks.call.UnderlyingSinkAbortCallback.invoke(realm.ctx, &cb, Realm.thisOf(this), .{ .reason = .passed(reason.value) }) catch |err|
+        const promise = callbacks.call.UnderlyingSinkAbortCallback.invoke(realm.ctx, &cb, Realm.thisOf(self.values.get(.this)), .{ .reason = .passed(reason.value) }) catch |err|
             return js.fromEngineError(err);
         return realm.adoptOwned(promise);
     }
@@ -497,6 +413,7 @@ pub const UnderlyingSink = struct {
         .abort = abortErased,
         .deinit = deinitErased,
         .attach = attachErased,
+        .trace = traceErased,
     };
 };
 
@@ -509,18 +426,18 @@ pub fn convertUnderlyingSink(realm: Realm, allocator: std.mem.Allocator, object:
     const dict = try allocator.create(UnderlyingSink);
     dict.* = .{};
     errdefer {
-        dict.release();
+        dict.values.release();
         allocator.destroy(dict);
     }
     // Step 1: a missing underlyingSink is null, and null converts to the
     // default dictionary.
     const obj = object orelse return dict;
-    dict.this = try js.clone(obj);
+    dict.values.set(.this, try js.clone(obj));
     if (!js.isObject(obj)) return dict;
 
-    dict.abort = try js.getCallbackMember(realm, obj, "abort");
-    dict.close = try js.getCallbackMember(realm, obj, "close");
-    dict.start = try js.getCallbackMember(realm, obj, "start");
+    dict.values.set(.abort, try js.getCallbackMember(realm, obj, "abort"));
+    dict.values.set(.close, try js.getCallbackMember(realm, obj, "close"));
+    dict.values.set(.start, try js.getCallbackMember(realm, obj, "start"));
     // Step 3: if underlyingSinkDict["type"] exists, throw a RangeError.
     if (try js.getMember(realm, obj, "type")) |type_value| {
         js.dispose(type_value);
@@ -528,7 +445,7 @@ pub fn convertUnderlyingSink(realm: Realm, allocator: std.mem.Allocator, object:
         defer js.dispose(err);
         return realm.throwValue(err);
     }
-    dict.write = try js.getCallbackMember(realm, obj, "write");
+    dict.values.set(.write, try js.getCallbackMember(realm, obj, "write"));
     return dict;
 }
 
@@ -614,12 +531,12 @@ pub fn isLocked(stream: *Stream) bool {
 }
 
 /// AcquireWritableStreamDefaultWriter(stream)
-pub fn acquireWriter(realm: Realm, stream_instance: *runtime.Instance) !*runtime.Instance {
+pub fn acquireWriter(stream_instance: *runtime.Instance) !*runtime.Instance {
     // Step 1: Let writer be a new WritableStreamDefaultWriter.
     const writer = try newWriter(stream_instance.ctx);
     errdefer runtime.Instance.deinit(writer);
     // Step 2: Perform ? SetUpWritableStreamDefaultWriter(writer, stream).
-    try setUpWriter(realm, writer, stream_instance);
+    try setUpWriter(writer, stream_instance);
     return writer;
 }
 
@@ -627,13 +544,13 @@ pub fn newWriter(ctx: runtime.Context) !*runtime.Instance {
     const instance = try interfaces.WritableStreamDefaultWriter.init(ctx.allocator, ctx);
     errdefer runtime.Instance.deinit(instance);
     const slots = try ctx.allocator.create(Writer);
-    slots.* = .{ .allocator = ctx.allocator, .instance = instance };
+    slots.* = .{ .allocator = ctx.allocator, .instance = instance, .closed_promise = .init(instance), .ready_promise = .init(instance) };
     instance.getState(interfaces.WritableStreamDefaultWriter.State).own._internal = slots;
     return instance;
 }
 
 /// SetUpWritableStreamDefaultWriter(writer, stream)
-pub fn setUpWriter(realm: Realm, writer_instance: *runtime.Instance, stream_instance: *runtime.Instance) !void {
+pub fn setUpWriter(writer_instance: *runtime.Instance, stream_instance: *runtime.Instance) !void {
     const writer = writerOf(writer_instance).?;
     const stream = streamSlots(stream_instance);
     // Step 1: If ! IsWritableStreamLocked(stream) is true, throw a TypeError.
@@ -644,43 +561,36 @@ pub fn setUpWriter(realm: Realm, writer_instance: *runtime.Instance, stream_inst
     writer.stream = stream_instance;
     stream.writer = writer_instance;
     // Step 4: Let state be stream.[[state]].
-    // Each promise is traced from the writer, which its stream's edge
-    // wrapped above.
+    // The writer has both promises, pending ("a new promise").
+    const ready = &writer.ready_promise;
+    const closed = &writer.closed_promise;
     switch (stream.state) {
         // Step 5
         .writable => {
             // 5.1-5.2: a pending ready promise under backpressure, else resolved.
-            setReadyPromise(writer, if (!closeQueuedOrInFlight(stream) and stream.backpressure)
-                try Deferred.init(realm)
-            else
-                try Deferred.initResolved(realm));
-            // 5.3
-            setClosedPromise(writer, try Deferred.init(realm));
+            if (closeQueuedOrInFlight(stream) or !stream.backpressure) ready.resolve();
+            // 5.3: a pending closed promise.
         },
         // Step 6
         .erroring => {
-            // 6.1-6.2
+            // 6.1-6.2, marked handled.
             const stored_error = storedError(stream);
             defer js.dispose(stored_error);
-            setReadyPromise(writer, try Deferred.initRejected(realm, stored_error));
-            writer.ready_promise.?.markHandled();
-            // 6.3
-            setClosedPromise(writer, try Deferred.init(realm));
+            ready.reject(stored_error);
+            // 6.3: a pending closed promise.
         },
         // Step 7
         .closed => {
-            setReadyPromise(writer, try Deferred.initResolved(realm));
-            setClosedPromise(writer, try Deferred.initResolved(realm));
+            ready.resolve();
+            closed.resolve();
         },
         // Step 8
         .errored => {
-            // 8.2-8.6
+            // 8.2-8.6, each marked handled.
             const stored_error = storedError(stream);
             defer js.dispose(stored_error);
-            setReadyPromise(writer, try Deferred.initRejected(realm, stored_error));
-            writer.ready_promise.?.markHandled();
-            setClosedPromise(writer, try Deferred.initRejected(realm, stored_error));
-            writer.closed_promise.?.markHandled();
+            ready.reject(stored_error);
+            closed.reject(stored_error);
         },
     }
 }
@@ -751,7 +661,7 @@ pub fn close(realm: Realm, stream_instance: *runtime.Instance) js.Error!Value {
     // Steps 7-8: a close releases backpressure on the writer.
     if (stream.writer) |writer_instance| {
         if (stream.backpressure and stream.state == .writable) {
-            if (writerOf(writer_instance).?.ready_promise) |ready| ready.resolveUndefined(realm);
+            writerOf(writer_instance).?.ready_promise.resolve();
         }
     }
     // Step 9: Perform ! WritableStreamDefaultControllerClose(stream.[[controller]]).
@@ -944,7 +854,7 @@ fn finishInFlightClose(realm: Realm, stream_instance: *runtime.Instance) void {
     stream.state = .closed;
     // Steps 8-9: resolve the writer's closed promise.
     if (stream.writer) |writer_instance| {
-        if (writerOf(writer_instance).?.closed_promise) |closed| closed.resolveUndefined(realm);
+        writerOf(writer_instance).?.closed_promise.resolve();
     }
 }
 
@@ -1022,10 +932,7 @@ fn rejectCloseAndClosedPromiseIfNeeded(realm: Realm, stream: *Stream) void {
     }
     // Steps 3-4: reject the writer's closed promise, marked handled.
     if (stream.writer) |writer_instance| {
-        if (writerOf(writer_instance).?.closed_promise) |closed| {
-            closed.reject(realm, stored_error);
-            closed.markHandled();
-        }
+        writerOf(writer_instance).?.closed_promise.reject(stored_error);
     }
 }
 
@@ -1039,14 +946,14 @@ fn startErroring(realm: Realm, stream_instance: *runtime.Instance, reason: Value
     // Step 6: Set stream.[[storedError]] to reason.
     setStoredError(stream, reason);
     // Steps 7-8: reject the writer's ready promise.
-    if (stream.writer) |writer_instance| writerEnsureReadyPromiseRejected(realm, writerOf(writer_instance).?, reason);
+    if (stream.writer) |writer_instance| ensurePromiseRejected(&writerOf(writer_instance).?.ready_promise, reason);
     // Step 9: finish erroring now when nothing is in flight and the sink has
     // started.
     if (!hasOperationMarkedInFlight(stream) and controller.started) finishErroring(realm, stream_instance);
 }
 
 /// WritableStreamUpdateBackpressure(stream, backpressure)
-fn updateBackpressure(realm: Realm, stream: *Stream, backpressure: bool) void {
+fn updateBackpressure(stream: *Stream, backpressure: bool) void {
     // Steps 1-2: Assert: writable, no close queued or in flight.
     // Steps 3-4: a change of backpressure replaces or resolves the ready
     // promise.
@@ -1055,10 +962,10 @@ fn updateBackpressure(realm: Realm, stream: *Stream, backpressure: bool) void {
             const writer = writerOf(writer_instance).?;
             if (backpressure) {
                 // 4.1: Set writer.[[readyPromise]] to a new promise.
-                if (Deferred.init(realm)) |fresh| setReadyPromise(writer, fresh) else |_| {}
+                writer.ready_promise.renew();
             } else {
                 // 4.2: Resolve writer.[[readyPromise]] with undefined.
-                if (writer.ready_promise) |ready| ready.resolveUndefined(realm);
+                writer.ready_promise.resolve();
             }
         }
     }
@@ -1100,28 +1007,15 @@ fn rejectedWithStoredError(realm: Realm, stream: *const Stream) js.Error!Value {
     return realm.promiseRejectedWith(stored_error);
 }
 
-/// WritableStreamDefaultWriterEnsureClosedPromiseRejected(writer, error)
-fn writerEnsureClosedPromiseRejected(realm: Realm, writer: *Writer, err: Value) void {
-    // Steps 1-2: reject a pending promise, else replace it with a rejected one.
-    if (writer.closed_promise != null and writer.closed_promise.?.isPending()) {
-        writer.closed_promise.?.reject(realm, err);
-    } else if (Deferred.initRejected(realm, err)) |fresh| {
-        setClosedPromise(writer, fresh);
-    } else |_| {}
+/// WritableStreamDefaultWriterEnsureClosedPromiseRejected(writer, error) and
+/// WritableStreamDefaultWriterEnsureReadyPromiseRejected(writer, error), on the
+/// writer's slot of that name.
+fn ensurePromiseRejected(promise: *js.LazyPromise, err: Value) void {
+    // Step 1: If the promise is pending, reject it with error.
+    // Step 2: Otherwise, set the slot to a promise rejected with error.
     // Step 3: Set [[PromiseIsHandled]] to true.
-    if (writer.closed_promise) |closed| closed.markHandled();
-}
-
-/// WritableStreamDefaultWriterEnsureReadyPromiseRejected(writer, error)
-fn writerEnsureReadyPromiseRejected(realm: Realm, writer: *Writer, err: Value) void {
-    // Steps 1-2: reject a pending promise, else replace it with a rejected one.
-    if (writer.ready_promise != null and writer.ready_promise.?.isPending()) {
-        writer.ready_promise.?.reject(realm, err);
-    } else if (Deferred.initRejected(realm, err)) |fresh| {
-        setReadyPromise(writer, fresh);
-    } else |_| {}
-    // Step 3: Set [[PromiseIsHandled]] to true.
-    if (writer.ready_promise) |ready| ready.markHandled();
+    if (!promise.isPending()) promise.renew();
+    promise.reject(err);
 }
 
 /// WritableStreamDefaultWriterGetDesiredSize(writer)
@@ -1144,8 +1038,8 @@ pub fn writerRelease(realm: Realm, writer_instance: *runtime.Instance) void {
     const released_error = realm.typeError("Writer was released") catch return;
     defer js.dispose(released_error);
     // Steps 5-6
-    writerEnsureReadyPromiseRejected(realm, writer, released_error);
-    writerEnsureClosedPromiseRejected(realm, writer, released_error);
+    ensurePromiseRejected(&writer.ready_promise, released_error);
+    ensurePromiseRejected(&writer.closed_promise, released_error);
     // Step 7: Set stream.[[writer]] to undefined.
     const stream_instance = writer.stream.?;
     stream.writer = null;
@@ -1219,13 +1113,12 @@ pub fn setUpController(realm: Realm, stream_instance: *runtime.Instance, control
     };
     // Unwrapped until here, so nothing could collect them; from here the
     // setup holds the controller (and through its edge the stream), and the
-    // start reaction holds it from the setup's end until start's promise
-    // settles - a microtask at the soonest, so the new stream's maker has it
-    // by then. Taken on the wrapper's own entry: a keep before the wrapper
+    // start step holds it from the setup's end until start's promise settles -
+    // a microtask at the soonest, so the new stream's maker has it by then. Taken on the wrapper's own entry: a keep before the wrapper
     // existed would need an insert, which can fail.
     const setup_hold = try js.Hold.take(controller_instance);
     defer setup_hold.give();
-    try controller.size_algorithm.trace(controller_instance);
+    try controller.size_algorithm.keepTraced(controller_instance);
     // Step 5: Perform ! ResetQueue(controller).
     resetQueue(controller);
     // Step 6: Set controller.[[abortController]] to a new AbortController,
@@ -1249,7 +1142,7 @@ pub fn setUpController(realm: Realm, stream_instance: *runtime.Instance, control
     controller.started = false;
     // Steps 8-12: strategy and algorithms are already in place.
     // Steps 13-14: publish the initial backpressure.
-    updateBackpressure(realm, stream, getBackpressure(controller));
+    updateBackpressure(stream, getBackpressure(controller));
     // Step 15: Let startResult be the result of performing startAlgorithm.
     // (This may throw an exception.)
     const sink = controller.sink.?;
@@ -1260,16 +1153,23 @@ pub fn setUpController(realm: Realm, stream_instance: *runtime.Instance, control
             defer js.dispose(e);
             return realm.throwValue(e);
         },
+        // A transform stream's startPromise: steps 16-18 as below.
+        .internal => |promise| {
+            if (controller.sink) |s| if (s.vtable.attach) |attach| try attach(s.ctx, controller_instance);
+            return realm.reactToInternalResult(promise, controller_instance, onStartFulfilled, onStartRejected);
+        },
     };
     defer js.dispose(start_value);
     // The controller takes the other algorithms over once start has run
     // (start may have cleared them: controller.sink is null then).
     if (controller.sink) |s| if (s.vtable.attach) |attach| try attach(s.ctx, controller_instance);
     // Step 16: Let startPromise be a promise resolved with startResult.
-    const start_promise = try realm.promiseResolvedWith(start_value);
-    defer js.dispose(start_promise);
-    // Steps 17-18, holding the controller until start's promise settles.
-    try realm.reactHolding(start_promise, controller_instance, null, onStartFulfilled, onStartRejected);
+    // Steps 17-18, holding the controller until start's promise settles - to
+    // the end, with no early give: a writable stream can neither close nor
+    // error before its start step has run (AdvanceQueueIfNeeded and
+    // StartErroring wait for [[started]]), and what script keeps of it, a
+    // writer's `closed` promise, settles from that step.
+    try realm.reactToResult(start_value, controller_instance, null, onStartFulfilled, onStartRejected);
 }
 
 fn onStartFulfilled(controller_instance: *runtime.Instance, _: Value) void {
@@ -1345,7 +1245,7 @@ pub fn clearAlgorithms(controller: *Controller) void {
     if (controller.sink) |sink| sink.vtable.deinit(sink.ctx, controller.allocator);
     controller.sink = null;
     // Step 4: drop the size algorithm.
-    controller.size_algorithm.clear(controller.instance);
+    controller.size_algorithm.clear();
 }
 
 /// WritableStreamDefaultControllerClose(controller)
@@ -1383,8 +1283,7 @@ fn getChunkSize(realm: Realm, controller_instance: *runtime.Instance, chunk: Val
     const controller = controllerSlots(controller_instance);
     // Step 1: undefined once cleared (the stream is no longer writable), and
     // none given: 1.
-    const size_fn = controller.size_algorithm.function(realm, controller_instance) orelse return 1;
-    defer js.dispose(size_fn);
+    const size_fn = controller.size_algorithm.function() orelse return 1;
     // Step 2: Let returnValue be the result of performing the size algorithm,
     // passing in chunk, and interpreting the result as a completion record.
     // Generated `QueuingStrategySize.invoke` converts the return to
@@ -1426,14 +1325,14 @@ fn processClose(realm: Realm, controller_instance: *runtime.Instance) void {
     // Step 4: Assert: controller.[[queue]] is empty.
     // Step 5: Let sinkClosePromise be the result of performing the close algorithm.
     const sink_close_promise = blk: {
-        const sink = controller.sink orelse break :blk realm.promiseResolvedWithUndefined();
+        const sink = controller.sink orelse break :blk js.Promised.resolved;
         break :blk sink.vtable.close(sink.ctx, realm, controller_instance);
     } catch return;
-    defer js.dispose(sink_close_promise);
+    defer sink_close_promise.deinit();
     // Step 6: Perform ! WritableStreamDefaultControllerClearAlgorithms(controller).
     clearAlgorithms(controller);
     // Steps 7-8, holding the stream until the sink's close settles.
-    realm.reactHolding(sink_close_promise, stream_instance, null, onSinkCloseFulfilled, onSinkCloseRejected) catch {};
+    realm.reactToPromised(sink_close_promise, stream_instance, null, onSinkCloseFulfilled, onSinkCloseRejected) catch {};
 }
 
 fn onSinkCloseFulfilled(stream_instance: *runtime.Instance, _: Value) void {
@@ -1457,12 +1356,12 @@ fn processWrite(realm: Realm, controller_instance: *runtime.Instance, chunk: Val
     // Step 3: Let sinkWritePromise be the result of performing the write
     // algorithm, passing in chunk.
     const sink_write_promise = blk: {
-        const sink = controller.sink orelse break :blk realm.promiseResolvedWithUndefined();
+        const sink = controller.sink orelse break :blk js.Promised.resolved;
         break :blk sink.vtable.write(sink.ctx, realm, controller_instance, chunk);
     } catch return;
-    defer js.dispose(sink_write_promise);
+    defer sink_write_promise.deinit();
     // Steps 4-5, holding the controller until the sink's write settles.
-    realm.reactHolding(sink_write_promise, controller_instance, null, onSinkWriteFulfilled, onSinkWriteRejected) catch {};
+    realm.reactToPromised(sink_write_promise, controller_instance, null, onSinkWriteFulfilled, onSinkWriteRejected) catch {};
 }
 
 fn onSinkWriteFulfilled(controller_instance: *runtime.Instance, _: Value) void {
@@ -1480,7 +1379,7 @@ fn onSinkWriteFulfilled(controller_instance: *runtime.Instance, _: Value) void {
     }
     // 4.5 Publish backpressure while still writable and not closing.
     if (!closeQueuedOrInFlight(stream) and state == .writable) {
-        updateBackpressure(realm, stream, getBackpressure(controller));
+        updateBackpressure(stream, getBackpressure(controller));
     }
     // 4.6 Perform ! WritableStreamDefaultControllerAdvanceQueueIfNeeded(controller).
     advanceQueueIfNeeded(realm, controller_instance);
@@ -1509,8 +1408,8 @@ fn controllerWrite(realm: Realm, controller_instance: *runtime.Instance, chunk: 
         return;
     }
     // EnqueueValueWithSize step 4: the chunk, traced from the controller
-    // from here on (js.ListValue).
-    const value = js.ListValue.keep(controller_instance, chunk) catch return;
+    // from here on (js.TracedValue).
+    const value = js.TracedValue.keep(controller_instance, chunk) catch return;
     controller.queue.append(controller.allocator, .{ .chunk = .{ .value = value, .size = chunk_size } }) catch {
         value.release();
         return;
@@ -1519,7 +1418,7 @@ fn controllerWrite(realm: Realm, controller_instance: *runtime.Instance, chunk: 
     // Steps 3-4: publish backpressure while writable and not closing.
     const stream = streamSlots(controller.stream);
     if (!closeQueuedOrInFlight(stream) and stream.state == .writable) {
-        updateBackpressure(realm, stream, getBackpressure(controller));
+        updateBackpressure(stream, getBackpressure(controller));
     }
     // Step 5: Perform ! WritableStreamDefaultControllerAdvanceQueueIfNeeded(controller).
     advanceQueueIfNeeded(realm, controller_instance);
@@ -1591,7 +1490,7 @@ pub fn createWritableStream(realm: Realm, ctx: runtime.Context, sink: Sink, hwm:
     const stream_generation = runtime.SlabAllocator.generationOf(stream_instance);
     errdefer stream_instance.releaseIfUnwrapped(stream_generation);
     // Steps 4-5: a new controller, set up with the given algorithms (which
-    // wraps the stream; its start reaction holds it for its maker).
+    // wraps the stream; its start step holds it for its maker).
     const controller_instance = try newController(ctx, stream_instance, sink, hwm, size);
     owns_algorithms = false;
     const controller_generation = runtime.SlabAllocator.generationOf(controller_instance);
@@ -1601,24 +1500,24 @@ pub fn createWritableStream(realm: Realm, ctx: runtime.Context, sink: Sink, hwm:
 }
 
 /// Algorithms for a sink that accepts everything and does nothing: start
-/// returns undefined and every other algorithm a promise resolved with
-/// undefined. Used where the engine has no sink yet.
+/// returns undefined and every other algorithm what stands for a promise
+/// resolved with undefined. Used where the engine has no sink yet.
 pub const noop_sink = Sink{ .ctx = null, .vtable = &noop_vtable };
 
 const noop_vtable = Sink.VTable{
     .start = struct {
-        fn f(_: ?*anyopaque, realm: Realm, _: *runtime.Instance) js.Error!js.Completion {
+        fn f(_: ?*anyopaque, realm: Realm, _: *runtime.Instance) js.Error!js.Started {
             return .{ .normal = try realm.undefinedValue() };
         }
     }.f,
     .write = struct {
-        fn f(_: ?*anyopaque, realm: Realm, _: *runtime.Instance, _: Value) js.Error!Value {
-            return realm.promiseResolvedWithUndefined();
+        fn f(_: ?*anyopaque, _: Realm, _: *runtime.Instance, _: Value) js.Error!js.Promised {
+            return .resolved;
         }
     }.f,
     .close = struct {
-        fn f(_: ?*anyopaque, realm: Realm, _: *runtime.Instance) js.Error!Value {
-            return realm.promiseResolvedWithUndefined();
+        fn f(_: ?*anyopaque, _: Realm, _: *runtime.Instance) js.Error!js.Promised {
+            return .resolved;
         }
     }.f,
     .abort = struct {
