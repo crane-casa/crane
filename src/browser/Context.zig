@@ -453,27 +453,6 @@ test "a suspended timer keeps the wait it had left, and a resumed one is armed f
 // definitions of a spec constant is how the two paths diverged in the first place.
 const clampTimeout = runtime.timer.clampTimeout;
 
-/// Restore the timer nesting level at the start of the microtask checkpoint.
-///
-/// A plain `defer` around the callback restores too late. The engine drains the
-/// microtask queue when the JS call stack empties - which happens INSIDE the
-/// callback's invocation - so a microtask queued by a timer callback would still
-/// observe the task's nesting level and have its sub-4ms timeout clamped.
-///
-/// Microtasks run FIFO, so enqueueing this BEFORE invoking the callback puts it
-/// ahead of anything the callback enqueues. That lands the reset exactly on the
-/// spec boundary: a setTimeout called synchronously from the callback nests one
-/// deeper, while one scheduled from a microtask does not inherit the level at all.
-/// The checkpoint runs between tasks, so the level there is 0 by definition.
-///
-/// Kept against all three browsers, which clamp there (AGENTS.md golden rule 2, "Crane already
-/// follows the spec and the browsers just haven't implemented it"; queue 135): WebKit landed this
-/// behaviour and reverted it with bug 301008 still open - "not yet", not rejection.
-fn resetNestingMicrotask(data: ?*anyopaque) void {
-    const level: *u32 = @ptrCast(@alignCast(data orelse return));
-    level.* = 0;
-}
-
 /// HTML timer initialization step 3's "currently running task"'s timer nesting
 /// level, of the agent `realm` belongs to: the agent's, kept on its host
 /// (html AgentHost.timer_nesting_level), BORROWED for as long as the agent.
@@ -482,6 +461,15 @@ fn resetNestingMicrotask(data: ?*anyopaque) void {
 fn timerNestingLevel(realm: runtime.Context) ?*u32 {
     const host: *html_mod.agent_host.AgentHost = @import("dom").agent_hosts.ofOwnAgent(realm) orelse return null;
     return &host.timer_nesting_level;
+}
+
+/// Timer initialization step 3's nesting level for a timer being set in
+/// `realm` now: 0 for one that a microtask sets (AgentHost.
+/// currentTimerNestingLevel, shared with a worker's timers).
+fn currentTimerNestingLevel(realm: runtime.Context) u32 {
+    const agent = realm.agent orelse return 0;
+    const host: *html_mod.agent_host.AgentHost = @import("dom").agent_hosts.ofOwnAgent(realm) orelse return 0;
+    return host.currentTimerNestingLevel(agent);
 }
 
 /// Give back a value the engine handed over (OWNED).
@@ -1352,22 +1340,15 @@ fn runTimerSteps(opaque_data: ?*anyopaque) void {
     }
 
     // The "current timer nesting level" is this timer's level for the DURATION OF
-    // THE CALLBACK ONLY, so timers the callback creates nest one deeper. It is
-    // restored before the microtask checkpoint the caller performs: per HTML the
-    // checkpoint runs after the task's callback returns, so a timer scheduled from a
-    // microtask must NOT inherit the task's nesting level and must not be clamped to
-    // 4ms. (wpt: html/webappapis/timers/timer-nesting-not-inherited-in-microtask.html)
+    // THE CALLBACK ONLY, so timers the callback creates nest one deeper. The
+    // microtasks that run before the callback's invocation is over are other tasks:
+    // a timer one of them sets does not nest (AgentHost.currentTimerNestingLevel).
     const level = timerNestingLevel(data.realm);
     const saved_nesting = if (level) |l| l.* else 0;
     if (level) |l| l.* = data.nesting_level;
     defer if (level) |l| {
         l.* = saved_nesting;
     };
-
-    // Runs ahead of any microtask the callback enqueues; see resetNestingMicrotask.
-    // [window_agent_microtask_queues] In the timer's realm's window agent's
-    // queue (engine.queueAgentMicrotask), ahead of the callback's own.
-    if (level) |l| if (data.realm.agent != null) engine.queueAgentMicrotask(data.realm, resetNestingMicrotask, l) catch {};
 
     // This handler owns the wrapper for the duration of the callback, so a
     // clearTimeout/clearInterval from inside it defers the free to us.
@@ -1738,7 +1719,7 @@ fn initializeTimer(realm: runtime.Context, converted: runtime.WindowTimerHandler
 
     // Step 3: this timer's nesting level is one deeper than the running
     // task's, if that task is a timer's; 0 otherwise.
-    const nesting: u32 = if (timerNestingLevel(realm)) |level| level.* else 0;
+    const nesting = currentTimerNestingLevel(realm);
     // Step 4: a negative timeout is 0.
     const timeout_ms: i64 = @max(timeout, 0);
 

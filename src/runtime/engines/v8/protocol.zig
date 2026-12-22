@@ -646,6 +646,10 @@ pub fn performMicrotaskCheckpoint(agent: *Agent) Error!void {
     protocol_agents.performMicrotaskCheckpoint(agent);
 }
 
+pub fn performingMicrotaskCheckpoint(agent: *Agent) bool {
+    return protocol_agents.inMicrotaskCheckpoint(@ptrCast(@alignCast(agent)));
+}
+
 pub fn queueMicrotask(agent: *Agent, steps: engine.RealmSteps, data: ?*anyopaque) Error!void {
     return protocol_agents.queueMicrotask(agent, steps, data);
 }

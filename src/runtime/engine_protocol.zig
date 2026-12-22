@@ -2612,6 +2612,18 @@ pub inline fn performMicrotaskCheckpoint(agent: *Agent) Error!void {
     return impl.performMicrotaskCheckpoint(agent);
 }
 
+/// HTML: `agent`'s event loop's "performing a microtask checkpoint" - true
+/// while a microtask of any of the agent's queues runs, from the first of a
+/// checkpoint to its last, so that the event loop's currently running task is
+/// that microtask and not the task the checkpoint follows ("perform a
+/// microtask checkpoint" steps 2 and 3.2). On the agent's thread, at any
+/// time. An engine that drains its queue itself and does not say when -
+/// JavaScriptCore, QuickJS - answers false, as does the test adapter.
+/// tests/v8/evt657_r5_performing_checkpoint_test.zig pins the contract.
+pub inline fn performingMicrotaskCheckpoint(agent: *Agent) bool {
+    return impl.performingMicrotaskCheckpoint(agent);
+}
+
 /// HTML "queue a microtask": `steps(data)` at `agent`'s next checkpoint -
 /// the surrounding agent's event loop's microtask queue: with
 /// [window_agent_microtask_queues], the window agent's of the realm current

@@ -2133,6 +2133,9 @@ pub const WorkerHost = struct {
         // be neither cleared nor freed with its global.
         try self.timers.ensureUnusedCapacity(self.allocator, 1);
 
+        // Step 3: 0 for a timer that a microtask sets, whatever task its
+        // checkpoint follows (GitHub #778).
+        const nesting = self.agent_host.currentTimerNestingLevel(self.agent);
         const timer_ctx = try self.allocator.create(WorkerTimerContext);
         errdefer self.allocator.destroy(timer_ctx);
         timer_ctx.* = .{
@@ -2141,7 +2144,8 @@ pub const WorkerHost = struct {
             .current_timer_id = 0, // Updated after scheduling
             .is_interval = repeat,
             .interval_delay_ms = 0,
-            .nesting_level = self.agent_host.timer_nesting_level +| 1,
+            // Steps 9-10.
+            .nesting_level = nesting +| 1,
             .allocator = self.allocator,
             .cancelled = false,
             .worker_host = self,
@@ -2174,7 +2178,7 @@ pub const WorkerHost = struct {
         // against the CURRENT nesting level: the spec reads it in step 4,
         // clamps in step 6, and only then increments for the timer it is
         // creating (steps 11-12).
-        const clamped_ms = runtime.timer.clampTimeout(@max(timeout, 0), self.agent_host.timer_nesting_level);
+        const clamped_ms = runtime.timer.clampTimeout(@max(timeout, 0), nesting);
         const delay_u64: u64 = if (clamped_ms >= 0) @intCast(clamped_ms) else 0;
         timer_ctx.interval_delay_ms = delay_u64;
 

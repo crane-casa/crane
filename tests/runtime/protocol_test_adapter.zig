@@ -331,6 +331,9 @@ pub fn runTaskInRealm(_: Context, _: engine.RealmSteps, _: ?*anyopaque) Error!vo
     return error.NotSupported;
 }
 pub fn performMicrotaskCheckpoint(_: *Agent) Error!void {}
+pub fn performingMicrotaskCheckpoint(_: *Agent) bool {
+    return false;
+}
 pub fn queueMicrotask(_: *Agent, _: engine.RealmSteps, _: ?*anyopaque) Error!void {
     return error.NotSupported;
 }
