@@ -69,7 +69,7 @@ pub const DictionaryReader = struct {
         if (index == self.end) {
             const end = self.readFrom(index);
             // The value was an object when it was opened.
-            invariant.assert(end > @as(c_int, @intCast(index)));
+            invariant.assert(end > @as(c_int, @intCast(index)), @src());
             self.end = @intCast(end);
         }
         return self.reads[index];
