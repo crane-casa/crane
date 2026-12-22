@@ -31,6 +31,7 @@
 //!
 
 const std = @import("std");
+const sorting = @import("sorting");
 const clock = @import("clock");
 
 // Import backend types - use relative import for standalone testing or parent for module
@@ -643,7 +644,7 @@ pub const MemoryBackend = struct {
         }
 
         // Sort keys
-        std.mem.sort([]const u8, keys.items, {}, struct {
+        sorting.stable([]const u8, keys.items, {}, struct {
             fn lessThan(_: void, a: []const u8, b: []const u8) bool {
                 return std.mem.order(u8, a, b) == .lt;
             }

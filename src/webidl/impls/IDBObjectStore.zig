@@ -7,6 +7,7 @@
 //! IDBObjectStore represents an object store in a database. It provides CRUD operations.
 
 const std = @import("std");
+const sorting = @import("sorting");
 const invariant = @import("invariant");
 const dom = @import("dom");
 const engine = @import("engine");
@@ -148,7 +149,7 @@ pub fn get_indexNames(instance: *runtime.Instance) anyerror!*runtime.Instance {
     const names = try store.indexNames();
     defer store.allocator.free(names);
     // create a sorted name list step 1: UTF-16 code unit order.
-    std.mem.sort([]const u8, names, {}, struct {
+    sorting.stable([]const u8, names, {}, struct {
         fn lessThan(_: void, a: []const u8, b: []const u8) bool {
             return storage.indexeddb.key.compareStrings(a, b) < 0;
         }

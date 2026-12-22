@@ -39,6 +39,7 @@
 //! Spec: https://drafts.csswg.org/css-animations-1/#animations
 //! Spec: https://drafts.csswg.org/css-animations-2/#keyframes
 const std = @import("std");
+const sorting = @import("sorting");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const interfaces = @import("interfaces");
@@ -974,7 +975,7 @@ pub fn buildKeyframes(allocator: Allocator, rule: *const Rule, default_easing: [
     // keyframe with its own timing function before the generated one
     // (KeyframeEffect-getKeyframes.tentative "implicit values and a
     // non-default timing function"), where the text says to prepend it.
-    std.sort.block(keyframes_mod.Keyframe, list.frames.items, {}, struct {
+    sorting.stable(keyframes_mod.Keyframe, list.frames.items, {}, struct {
         fn lessThan(_: void, a: keyframes_mod.Keyframe, b: keyframes_mod.Keyframe) bool {
             return a.computed_offset < b.computed_offset;
         }

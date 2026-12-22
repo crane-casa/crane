@@ -48,6 +48,7 @@
 //! - HTML Standard: Navigation and session history https://html.spec.whatwg.org/multipage/nav-history-apis.html
 
 const std = @import("std");
+const sorting = @import("sorting");
 const builtin = @import("builtin");
 const invariant = @import("invariant");
 const log = std.log.scoped(.browser);
@@ -1479,7 +1480,7 @@ pub const Browser = struct {
                 try contexts.append(allocator, bc);
             }
         }
-        std.mem.sort(*html_mod.BrowsingContext, contexts.items, host_id, struct {
+        sorting.stable(*html_mod.BrowsingContext, contexts.items, host_id, struct {
             fn lessThan(host_tab: ?u64, a: *html_mod.BrowsingContext, b: *html_mod.BrowsingContext) bool {
                 if (host_tab) |h| {
                     if (a.id == h) return b.id != h;
@@ -1525,7 +1526,7 @@ pub const Browser = struct {
             count += 1;
         }
         const written = @min(count, out.len);
-        if (written > first_popup) std.mem.sort(u64, out[first_popup..written], {}, std.sort.asc(u64));
+        if (written > first_popup) sorting.stable(u64, out[first_popup..written], {}, std.sort.asc(u64));
         return count;
     }
 

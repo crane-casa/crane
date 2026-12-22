@@ -7,6 +7,7 @@
 //! document's viewport.
 
 const std = @import("std");
+const sorting = @import("sorting");
 const log = std.log.scoped(.intersection_observer);
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
@@ -305,13 +306,9 @@ pub fn call_constructor(instance: *runtime.Instance, callback: callbacks.Interse
     internal.callback = callback.keepTraced();
 
     // 7. "Sort thresholds in ascending order." Equal doubles are the same
-    //    value, so an unstable sort gives the same list; and one or none is
-    //    sorted already. std.mem.sort (a block sort) took about a quarter
-    //    of every construction's time for the default single [0] - a
-    //    sampled profile of perf_bench observers.intersection-construct
-    //    (lane bind1 B5 3a, 2026-11-25).
+    //    value, so an unstable sort gives the same list.
     try internal.thresholds.appendSlice(allocator, given);
-    if (internal.thresholds.len > 1) std.mem.sortUnstable(f64, internal.thresholds.items(), {}, std.sort.asc(f64));
+    sorting.unstable(f64, internal.thresholds.items(), {}, std.sort.asc(f64));
     // 8. "If thresholds is empty, append 0 to thresholds."
     if (internal.thresholds.len == 0) try internal.thresholds.append(allocator, 0.0);
     // 9. "The thresholds attribute getter will return this sorted

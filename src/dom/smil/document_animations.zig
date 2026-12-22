@@ -55,6 +55,7 @@
 //!
 //! lint-impls: hook for SVGAnimationElement, SVGSVGElement
 const std = @import("std");
+const sorting = @import("sorting");
 const invariant = @import("invariant");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
@@ -1109,7 +1110,7 @@ const AttributeCandidate = struct {
 /// priority, ascending - the order splitComputed gives the CSS property
 /// layers.
 fn foldAttributes(allocator: Allocator, state: *DocumentState, candidates: []AttributeCandidate) void {
-    std.mem.sort(AttributeCandidate, candidates, {}, struct {
+    sorting.stable(AttributeCandidate, candidates, {}, struct {
         fn lessThan(_: void, a: AttributeCandidate, b: AttributeCandidate) bool {
             if (a.target != b.target) return @intFromPtr(a.target) < @intFromPtr(b.target);
             const by_namespace = std.mem.order(u8, a.namespace orelse "", b.namespace orelse "");
@@ -1216,7 +1217,7 @@ fn splitComputed(allocator: Allocator, state: *DocumentState, candidates: []CssC
     var start: usize = 0;
     // Group by (target, property) in place: a stable sort by target address,
     // property, then priority, ascending.
-    std.mem.sort(CssCandidate, candidates, {}, struct {
+    sorting.stable(CssCandidate, candidates, {}, struct {
         fn lessThan(_: void, a: CssCandidate, b: CssCandidate) bool {
             if (a.target != b.target) return @intFromPtr(a.target) < @intFromPtr(b.target);
             const order = std.mem.order(u8, a.property, b.property);

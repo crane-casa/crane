@@ -95,6 +95,7 @@
 //! only, as the groups it holds are (css/computed_style.zig, "Storage").
 
 const std = @import("std");
+const sorting = @import("sorting");
 const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const css = @import("css");
@@ -541,7 +542,7 @@ pub const MatchedPropertiesCache = struct {
         };
         self.weigh(own, served);
         if (stamps.items.len <= prune_target) return;
-        std.mem.sortUnstable(u32, stamps.items, {}, std.sort.asc(u32));
+        sorting.unstable(u32, stamps.items, {}, std.sort.asc(u32));
         const cutoff = stamps.items[stamps.items.len - prune_target - 1];
         var keys: std.ArrayList(u64) = .empty;
         defer keys.deinit(self.allocator);

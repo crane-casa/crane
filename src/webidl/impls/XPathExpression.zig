@@ -5,6 +5,7 @@
 //! separate short-lived arena. No node or callback survives evaluation here.
 //! Results cross the generated XPathResult construction chain, never its impl.
 const std = @import("std");
+const sorting = @import("sorting");
 const invariant = @import("invariant");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
@@ -831,7 +832,7 @@ const Evaluation = struct {
                 attribute = false;
             }
         }
-        std.mem.sort(*Node, roots.items, {}, addressLess);
+        sorting.stable(*Node, roots.items, {}, addressLess);
 
         var count: usize = 0;
         for (roots.items) |tree_root| {
