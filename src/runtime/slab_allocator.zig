@@ -223,12 +223,55 @@ pub const SlabAllocator = struct {
         for (instances) |inst| frees.free(@ptrCast(inst), @ptrCast(inst.state), inst.vtable.state_size, inst.vtable.state_align);
     }
 
-    /// Whether `inst`'s storage waits for the next object of its type (dead_storage.zig). A stub: none does.
-    pub inline fn isResting(_: *const Instance) bool {
-        return false;
+    /// `inst`, torn down, keeps its two blocks for the next object of its
+    /// type (dead_storage.zig): freed for whoever still names it - its slot
+    /// reads dead under a mark no other slot has (`resting`), its words and its
+    /// State read as in a freed block. Answers its State's block, for
+    /// `issueAgain` or `endRest`.
+    pub inline fn rest(inst: *Instance) [*]align(16) u8 {
+        const vtable = inst.vtable;
+        const head = headOf(vtable, vtable.state_align);
+        const block: [*]align(16) u8 = @alignCast(@as([*]u8, @ptrCast(inst.state)) - head);
+        const slot: *Slot = @ptrCast(inst);
+        slot.storeStamp((@as(u64, resting) << generation_bits) | dead_generation);
+        heap.Engine.of(browser_heap.heapOf(inst)).restPair(@ptrCast(slot), block[0 .. head + vtable.state_size]);
+        return block;
+    }
+
+    /// `inst`, which rested with `block`, is an object of `vtable` from here,
+    /// whose State is a `StateType`: zeroed, and under a generation no earlier
+    /// occupant of its address carried, as `allocWithState` makes one.
+    pub inline fn issueAgain(self: *SlabAllocator, inst: *Instance, vtable: *const VTable, comptime StateType: type, block: [*]align(16) u8) void {
+        const head = comptime if (@import("lifetime.zig").countedOf(StateType) != null) 0 else @max(@sizeOf(usize), @alignOf(StateType));
+        if (@import("builtin").mode == .debug) invariant.assert(isResting(inst) and vtable.state_size == @sizeOf(StateType) and head == headOf(vtable, vtable.state_align), @src());
+        const slot: *Slot = @ptrCast(inst);
+        heap.Engine.of(browser_heap.heapOf(inst)).wakePair(@ptrCast(@alignCast(slot)), head + @sizeOf(StateType), block);
+        const generation = @atomicRmw(u64, &self.next_generation, .Add, 1, .monotonic);
+        slot.storeStamp(generation & generation_mask);
+        inst.* = .{
+            .vtable = vtable,
+            .state = @ptrCast(@alignCast(block + head)),
+            .ctx = undefined, // Caller will set this
+        };
+    }
+
+    /// `inst`, an object of `vtable` which rested with `block`, waits for no
+    /// other: it is as `markTornDown` leaves one, for `freeTornDown`.
+    pub fn endRest(inst: *Instance, vtable: *const VTable, block: [*]align(16) u8) void {
+        invariant.assert(isResting(inst), @src());
+        inst.* = .{ .vtable = vtable, .state = @ptrCast(block + headOf(vtable, vtable.state_align)), .ctx = undefined };
+        markTornDown(inst);
+    }
+
+    /// Whether `inst`'s storage rests (`rest`).
+    pub inline fn isResting(inst: *const Instance) bool {
+        const slot: *const Slot = @ptrCast(inst);
+        return slot.loadStamp() == (@as(u64, resting) << generation_bits) | dead_generation;
     }
 
     const torn_down: u8 = @bitCast(@import("instance_lifecycle.zig").LifecycleFlags{ .cleanup_started = true, .cleanup_complete = true });
+    /// The lifecycle flags of a resting slot: every one, which no teardown leaves.
+    const resting: u8 = 0xff;
 
     /// Raise the generation counter to at least `seed` (never back).
     pub fn seedGenerations(self: *SlabAllocator, seed: u64) void {
@@ -285,8 +328,11 @@ pub const SlabAllocator = struct {
     /// `free` of the slot alone.
     fn freeSlot(self: *SlabAllocator, inst: *Instance) void {
         const slot: *Slot = @ptrCast(inst);
-        slot.storeStamp((slot.loadStamp() & ~generation_mask) | dead_generation);
         const e = self.engine() catch @panic("SlabAllocator.free: an Instance of a scope that never had a heap");
+        // Freed, and waiting for the next object of its type (`rest`): the
+        // heap has its blocks as issued, and could not say so.
+        if (isResting(inst)) return e.namedFreedTwice(@ptrCast(slot));
+        slot.storeStamp((slot.loadStamp() & ~generation_mask) | dead_generation);
         e.freeInstance(@ptrCast(slot));
     }
 
@@ -331,10 +377,17 @@ pub const SlabAllocator = struct {
         const scope: *BrowserScope = @fieldParentPtr("slab", self);
         const e = scope.existingHeapEngine() orelse return .{};
         const counts = e.instanceCounts();
+        // Resting storage is no object's (`rest`), though the heap has it as
+        // issued.
+        var live = counts.live;
+        var slots = e.instanceSlots();
+        while (slots.next()) |bytes| {
+            if (isResting(@ptrCast(@alignCast(bytes)))) live -= 1;
+        }
         return .{
             .total_allocated = counts.issued,
-            .total_freed = counts.issued - counts.live,
-            .currently_allocated = counts.live,
+            .total_freed = counts.issued - live,
+            .currently_allocated = live,
             .peak_allocated = counts.peak,
             .total_capacity = counts.capacity,
         };

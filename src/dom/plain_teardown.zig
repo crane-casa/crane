@@ -354,6 +354,9 @@ pub const Slice = struct {
     document_node: ?*NodeBase = null,
     /// Whether each node freed was a tree no queue ever had (`beginLone`).
     whole_trees: bool = false,
+    /// Where the lone nodes of the last document and type leave their storage (dom.prepared_elements), null for the heap.
+    kept_type: ?*const runtime.VTable = null,
+    kept_in: ?*runtime.DeadStorage = null,
     /// The nodes freed whose storage is still to go back to the heap, `waiting` of them.
     storage: [16]*runtime.Instance = undefined,
     waiting: usize = 0,
@@ -402,6 +405,12 @@ pub const Slice = struct {
         self.owe(node, plain);
         self.lone += @intFromBool(node.rc_flags.foreign);
         releaseContent(node, plain, self.scope);
+        if (instance.vtable != self.kept_type) {
+            self.kept_type = instance.vtable;
+            self.kept_in = if (self.document_node) |document| @import("prepared_elements.zig").storageIn(document, instance.vtable) else null;
+        }
+        // Its document's next element of the type is written there.
+        if (self.kept_in) |storage| if (storage.keep(instance)) return true;
         self.freeNode(instance);
         return true;
     }
@@ -434,6 +443,7 @@ pub const Slice = struct {
         self.document = node.document_generation;
         self.counts = documentCountsOf(node);
         self.document_node = node.documentBase();
+        self.kept_type = null;
     }
 
     fn leaveDocument(self: *Slice) void {

@@ -3922,6 +3922,50 @@ pub const Engine = struct {
         }
     };
 
+    // ------------------------------------------------------------------
+    // Storage that waits for the next object of its type
+    // ------------------------------------------------------------------
+
+    /// An Instance slot and its State's block, freed for everyone but the one
+    /// who keeps them for the next object of that type (runtime.DeadStorage):
+    /// filled as a freed block is, from here until `wakePair`. The heap has
+    /// them as issued meanwhile: no quarantine, no span takes them, and their
+    /// site stays what it was, that type's.
+    pub inline fn restPair(self: *Engine, slot: *[instance_slot_bytes]u8, state: []align(16) u8) void {
+        switch (self.config.fill) {
+            inline else => |fill| {
+                fillHeld(state.ptr, state.len, fill.byte());
+                @memset(slot[0..instance_fill_bytes], fill.byte());
+            },
+        }
+        if (comptime alloc_log_compiled) {
+            self.noteFree(.objects, @intFromPtr(slot));
+            self.noteFree(self.partitionOfOffset(self.offsetOf(@intFromPtr(state.ptr)).?).?, @intFromPtr(state.ptr));
+        }
+    }
+
+    /// The two are issued to an object again, its State's `state_bytes` bytes
+    /// long: both read as `restPair` left them, or someone wrote into a freed
+    /// block, which is said; and both are zero.
+    pub inline fn wakePair(self: *Engine, slot: *align(16) [instance_slot_bytes]u8, comptime state_bytes: usize, state: [*]align(16) u8) void {
+        if (self.config.fill == .zero) {
+            if (!zeroSized(state_bytes, state)) self.wroteAfterFree(state[0..state_bytes]);
+            if (!zeroSized(instance_fill_bytes, slot)) self.wroteAfterFree(slot[0..instance_fill_bytes]);
+        } else {
+            self.verifyFreed(state[0..state_bytes], false);
+            self.verifyFreed(slot[0..instance_fill_bytes], false);
+        }
+        if (comptime alloc_log_compiled) {
+            self.noteAlloc(.objects, instance_fill_bytes, @intFromPtr(slot));
+            self.noteAlloc(self.partitionOfOffset(self.offsetOf(@intFromPtr(state)).?).?, state_bytes, @intFromPtr(state));
+        }
+    }
+
+    /// Storage that waits was freed already.
+    pub fn namedFreedTwice(self: *Engine, slot: *[instance_slot_bytes]u8) void {
+        self.violation(.double_free, @intFromPtr(slot));
+    }
+
     inline fn offsetOf(self: *Engine, address: usize) ?usize {
         const base = self.heap.reserved.base;
         if (address -% base >= self.heap.reserved.size) return null;

@@ -248,6 +248,9 @@ pub fn releaseDead(dead: []const runtime.lifetime.DeadWrapper, queue: ?*Deferred
     const plain_teardown = @import("plain_teardown.zig");
     const frees = if (queue) |q| q.freesHere() else false;
     var slice: plain_teardown.Slice = if (frees) .beginLone(dead[dead.len - 1].instance) else undefined;
+    // Elements among them leave their storage with their document, for its next ones.
+    const prepared_elements = @import("prepared_elements.zig");
+    if (frees) prepared_elements.openStorage(slice.scope, dead.len);
     var left = dead.len;
     while (left != 0) : (left -= 1) {
         const wrapper = dead[left - 1];
@@ -265,6 +268,7 @@ pub fn releaseDead(dead: []const runtime.lifetime.DeadWrapper, queue: ?*Deferred
         if (node.wrapper.isEmpty()) runtime.instance_lifecycle.markWrapperGone(wrapper.instance);
         refcount.wrapperRelease(node);
     }
+    if (frees) prepared_elements.closeStorage(slice.scope);
     if (frees and slice.plain != 0) {
         const books = &queue.?.books;
         books.freed_trees += slice.plain;

@@ -19,9 +19,15 @@
 //! - THE ELEMENT, when it is made (plain_teardown.isAsMade): those pointers are null, and nothing of it is anywhere but in
 //!   its State. A template has its contents from the start, a control its value.
 //!
+//! WHERE the next one is written: into the two blocks of a dead one of the same interface, when the document has any that
+//! waited long enough (runtime.DeadStorage). The lone elements a collection found dead leave their storage with their
+//! document at the safe point that frees them (`openStorage`, plain_teardown.Slice.freeLone, `closeStorage`), up to as many
+//! as it made since the one before. A page that draws a list again for every message makes as many as it drops, and the heap
+//! is asked for none.
+//!
 //! WHEN it ends: with the document; when the document's custom element registry changes, which moves where a new element's
 //! registry is (`forget`); and with every other document's of its Browser when the event loop is idle or the system is
-//! short of memory (`forgetAll`). Nothing else a prepared State says can change while the document stands. A document has
+//! short of memory (`forgetAll`; the storage at the first idle turn, `letGoOfStorage`). Nothing else a prepared State says can change while the document stands. A document has
 //! one for each name of HTML's it made an element of, at most.
 //!
 //! The browsers run the constructors: Blink's Document::CreateElementForBinding finds the tag's factory by the address of
@@ -57,6 +63,8 @@ pub const PreparedElements = struct {
     /// By the tag's place among HTML's tag names (html_core.tag_name_intern.html_tag_names): null for one the document
     /// made no element of, or whose elements are more than their State.
     of_tag: []?*const Prepared,
+    /// The storage of dead elements, one of these an interface the document prepared elements of. OWNED.
+    storage: ?*Storage = null,
     /// The document's field that names this one, and its place among its Browser's (instance_bridge.Bridge.prepared).
     field: *?*PreparedElements,
     next: ?*PreparedElements = null,
@@ -94,8 +102,33 @@ pub const PreparedElements = struct {
         if (self.previous) |previous| previous.next = self.next else self.bridge.prepared = self.next;
         for (self.of_tag) |prepared| if (prepared) |one| one.destroy(self.allocator, one);
         self.allocator.free(self.of_tag);
+        while (self.storage) |storage| {
+            self.storage = storage.next;
+            storage.dead.letGo();
+            self.allocator.destroy(storage);
+        }
         self.allocator.destroy(self);
     }
+
+    /// The storage of the interface whose vtable is `vtable`, or null when the document prepared none of its elements.
+    fn storageOf(self: *const PreparedElements, vtable: *const runtime.VTable) ?*runtime.DeadStorage {
+        var at = self.storage;
+        while (at) |storage| : (at = storage.next) if (storage.dead.vtable == vtable) return &storage.dead;
+        return null;
+    }
+
+    fn makeStorage(self: *PreparedElements, vtable: *const runtime.VTable) ?*runtime.DeadStorage {
+        if (self.storageOf(vtable)) |dead| return dead;
+        const storage = self.allocator.create(Storage) catch return null;
+        storage.* = .{ .dead = .init(self.allocator, &self.scope.slab, vtable), .next = self.storage };
+        self.storage = storage;
+        return &storage.dead;
+    }
+};
+
+const Storage = struct {
+    dead: runtime.DeadStorage,
+    next: ?*Storage,
 };
 
 /// What the elements of one tag are made from: the head of a `Like(Interface).Image`, whose State follows.
@@ -105,6 +138,8 @@ pub const Prepared = struct {
     /// no figure yet, which is the caller's to do, once for as many as it makes (`make`). Null without memory.
     copy: *const fn (elements: *const PreparedElements, prepared: *const Prepared, document: *const NodeBase) ?*NodeBase,
     destroy: *const fn (allocator: std.mem.Allocator, prepared: *const Prepared) void,
+    /// Where dead ones of its interface leave their storage: the document's (PreparedElements.storage).
+    storage: *runtime.DeadStorage,
     /// What one's blocks are in its Browser's figure of the DOM's bytes (instance_bridge.registerCopies).
     bytes: usize,
 };
@@ -212,10 +247,11 @@ fn Like(comptime Interface: type) type {
             state: State,
         };
 
-        fn keep(allocator: std.mem.Allocator, element: *const runtime.Instance) ?*const Prepared {
-            const image = allocator.create(Image) catch return null;
+        fn keep(elements: *PreparedElements, element: *const runtime.Instance) ?*const Prepared {
+            const storage = elements.makeStorage(&Interface.vtable) orelse return null;
+            const image = elements.allocator.create(Image) catch return null;
             image.* = .{
-                .prepared = .{ .copy = &another, .destroy = &destroy, .bytes = instance_bridge.bytesOfState(@sizeOf(State), @alignOf(State)) },
+                .prepared = .{ .copy = &another, .destroy = &destroy, .storage = storage, .bytes = instance_bridge.bytesOfState(@sizeOf(State), @alignOf(State)) },
                 .state = @as(*const State, @ptrCast(@alignCast(element.state))).*,
             };
             node_base.ofState(&image.state).setOwnerInstance(null);
@@ -229,7 +265,7 @@ fn Like(comptime Interface: type) type {
 
         fn another(elements: *const PreparedElements, prepared: *const Prepared, document: *const NodeBase) ?*NodeBase {
             const image: *const Image = @alignCast(@fieldParentPtr("prepared", prepared));
-            const instance = elements.scope.slab.allocWithState(&Interface.vtable, State) catch return null;
+            const instance = prepared.storage.take(State) orelse elements.scope.slab.allocWithState(&Interface.vtable, State) catch return null;
             instance.ctx = document.instance().ctx;
             const state: *State = @ptrCast(@alignCast(instance.state));
             state.* = image.state;
@@ -286,7 +322,7 @@ pub fn learn(document: *runtime.Instance, tag: u8, tags: usize, comptime Interfa
     if (!allNull(element.state, comptime nullsOf(Interface.State, 0).?) or !plain_teardown.isAsMade(node_base.ofState(element.state))) return;
     const field = fieldOf(node_base.ofState(document.state));
     const elements = field.* orelse PreparedElements.create(document, field, tags) orelse return;
-    if (elements.of_tag[tag] == null) elements.of_tag[tag] = Like(Interface).keep(elements.allocator, element);
+    if (elements.of_tag[tag] == null) elements.of_tag[tag] = Like(Interface).keep(elements, element);
 }
 
 /// `document`'s custom element registry is about to change: what it prepared is let go of.
@@ -301,9 +337,55 @@ pub fn forgetAll(scope: *runtime.BrowserScope) void {
     while (bridge.prepared) |elements| elements.destroy();
 }
 
-/// How many dead elements' storage the documents of `scope`'s Browser keep. A stub: none do.
-pub fn resting(_: *runtime.BrowserScope) usize {
-    return 0;
+/// A safe point is about to free up to `dead` lone nodes of `scope`'s Browser: every document gives the heap the storage it
+/// did not use since the last one, and may be left some of theirs until `closeStorage`.
+pub fn openStorage(scope: *runtime.BrowserScope, dead: usize) void {
+    var at = firstOf(scope);
+    while (at) |elements| : (at = elements.next) {
+        var storage = elements.storage;
+        while (storage) |one| : (storage = one.next) one.dead.open(dead);
+    }
+}
+
+pub fn closeStorage(scope: *runtime.BrowserScope) void {
+    var at = firstOf(scope);
+    while (at) |elements| : (at = elements.next) {
+        var storage = elements.storage;
+        while (storage) |one| : (storage = one.next) one.dead.close();
+    }
+}
+
+/// Where a dead element of `document`, a live Document's node, whose vtable is `vtable` leaves its storage; null when the
+/// document makes none like it.
+pub fn storageIn(document: *const NodeBase, vtable: *const runtime.VTable) ?*runtime.DeadStorage {
+    const elements = fieldOf(document).* orelse return null;
+    return elements.storageOf(vtable);
+}
+
+/// Every document of `scope`'s Browser gives the heap the dead elements' storage it has: the event loop has nothing to do.
+/// What the elements are made from stays: it is a few hundred bytes a name, and goes with a release of memory (`forgetAll`).
+pub fn letGoOfStorage(scope: *runtime.BrowserScope) void {
+    var at = firstOf(scope);
+    while (at) |elements| : (at = elements.next) {
+        var storage = elements.storage;
+        while (storage) |one| : (storage = one.next) one.dead.letGo();
+    }
+}
+
+/// How many dead elements' storage the documents of `scope`'s Browser keep, for tests and reports.
+pub fn resting(scope: *runtime.BrowserScope) usize {
+    var count: usize = 0;
+    var at = firstOf(scope);
+    while (at) |elements| : (at = elements.next) {
+        var storage = elements.storage;
+        while (storage) |one| : (storage = one.next) count += one.dead.waiting();
+    }
+    return count;
+}
+
+fn firstOf(scope: *runtime.BrowserScope) ?*PreparedElements {
+    const bridge = scope.existingTable(.node_bases, instance_bridge.Bridge) orelse return null;
+    return bridge.prepared;
 }
 
 /// Debug builds: `node`, made in `document` from a prepared State, is what "create an element" makes now.

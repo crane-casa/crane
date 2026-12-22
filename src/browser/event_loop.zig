@@ -1180,6 +1180,8 @@ pub const EventLoop = struct {
         // Work waiting for the next turn: not idle.
         if (self.runnableQueued() or self.sink.hasPosted() or self.deferredPending()) return self.memory_idle.worked();
         if (!self.memory_idle.idleTurn(if (self.browser_clock.isReal()) turn_now else realMonotonicNs())) return;
+        // The storage of dead elements goes whatever the gate says: it is megabytes where a page made many.
+        if (self.heap) |heap| dom.prepared_elements.letGoOfStorage(runtime.BrowserScope.ofHeap(heap.heap));
         if (!self.memory_gate.idleReleaseMayStart()) return;
         self.letGoOfCaches();
         if (self.memory_gate.release(.idle)) self.memory_idle.released();
