@@ -33,9 +33,10 @@ const Removed = struct {
         from_elsewhere = 0;
     }
 
-    fn removing(_: *dom.NodeBase, old_parent: ?*dom.NodeBase) void {
-        const parent = old_parent orelse return;
+    fn removing(_: *dom.NodeBase, old_parent: ?*dom.NodeBase) bool {
+        const parent = old_parent orelse return true;
         if (parent.node_type == dom.NodeBase.DOCUMENT_FRAGMENT_NODE) from_fragment += 1 else from_elsewhere += 1;
+        return true;
     }
 };
 
@@ -53,7 +54,7 @@ fn holdsUnnotified(fragment: *runtime.Instance) bool {
 fn sinksMoveWithoutRemovingSteps(page: Page) !void {
     const registries = dom.mutation.overrideRegistriesForTest();
     defer registries.restore();
-    try dom.mutation.registerRemovingStepsCallback(&Removed.removing);
+    dom.node_steps.registerRemoving(.{ .run = &Removed.removing });
 
     // innerHTML into an empty box, then over its children; insertAdjacentHTML; outerHTML.
     // Every markup here is the fast parser's.
@@ -122,7 +123,7 @@ test "#677: the sinks' fast-parsed fragment is marked, and its insertion clears 
 fn scriptFragmentsKeepEveryStep(page: Page) !void {
     const registries = dom.mutation.overrideRegistriesForTest();
     defer registries.restore();
-    try dom.mutation.registerRemovingStepsCallback(&Removed.removing);
+    dom.node_steps.registerRemoving(.{ .run = &Removed.removing });
 
     // createContextualFragment's fragment goes to script: never marked, though the fast
     // parser builds it.

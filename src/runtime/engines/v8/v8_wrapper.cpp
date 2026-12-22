@@ -22434,16 +22434,48 @@ struct CraneCallbackCall {
     int32_t want_result;
     /// 0 a normal return (`value` its Global when want_result), 1 thrown
     /// (`value` and `site`, which may be null), 2 ended by the host's abort,
-    /// -1 nothing ran.
+    /// 3 `expected_context` is not the callback's creation context (nothing
+    /// ran: the caller finds the realm itself), -1 nothing ran.
     int32_t status;
     Global<Value>* value;
     V8ErrorInfo* site;
+    /// The caller's realm hint (protocol_callbacks, engine.CallbackInterface.
+    /// realm; lane evt657 round 3): the context the callback's creation
+    /// context must be. BORROWED; null for none.
+    Global<Context>* expected_context;
+    /// Record a callable callback through `record_function` just before the
+    /// call (a caller with a hint does not know whether it is callable).
+    int32_t record_callable;
+    /// Out: 1 when the callback's context was already the entered and the
+    /// current context, and was not entered again.
+    int32_t context_was_entered;
+};
+
+/// Enter `context` unless `skip` - it is the entered and the current context
+/// already - and leave it at the end of the scope (v8_Callback_Call).
+class MaybeContextScope {
+public:
+    MaybeContextScope(Local<Context> context, bool skip) : context_(context), entered_(!skip) {
+        if (entered_) context_->Enter();
+    }
+    ~MaybeContextScope() {
+        if (entered_) context_->Exit();
+    }
+    MaybeContextScope(const MaybeContextScope&) = delete;
+    MaybeContextScope& operator=(const MaybeContextScope&) = delete;
+
+private:
+    Local<Context> context_;
+    bool entered_;
 };
 
 /// Steps 9-12 of the one call, in the callback's realm with the backup
 /// incumbent pushed (v8_Callback_Call).
 static void callbackCallIn(CraneCallbackCall* call, Local<Context> context, Local<Object> object) {
     Isolate* isolate = call->isolate;
+    // Long Animation Frames 4.1 for a callable callback, just before the
+    // call, when the caller left it here (it had only a realm hint).
+    if (call->record_callable && call->record_function && object->IsFunction()) call->record_function(call->data, call->callable);
     Local<Value> this_value = call->receiver ? call->receiver->Get(isolate) : Undefined(isolate).As<Value>();
     // 9. X is O.
     Local<Value> function = object;
@@ -22544,15 +22576,34 @@ void v8_Callback_Call(CraneCallbackCall* call) {
     call->status = -1;
     call->value = nullptr;
     call->site = nullptr;
+    call->context_was_entered = 0;
     if (!isolate || !call->callable || call->callable->IsEmpty() || call->argc < 0 || call->argc > 8) return;
     HandleScope handle_scope(isolate);
     Local<Value> callable = call->callable->Get(isolate);
     if (!callable->IsObject()) return;
     Local<Object> object = callable.As<Object>();
     Local<Context> context;
-    if (!object->GetCreationContext(isolate).ToLocal(&context)) return;
-    // 7. Prepare to run script: the callback's realm entered.
-    Context::Scope context_scope(context);
+    if (!object->GetCreationContext(isolate).ToLocal(&context)) {
+        // A hint the caller cannot have right: it finds the realm itself.
+        if (call->expected_context) call->status = 3;
+        return;
+    }
+    // 3-5. The caller's realm hint is only a hint: the callback's associated
+    // realm is its creation context, which a bound function's or a proxy's
+    // function realm need not be. Not it: nothing has run, and the caller
+    // finds the realm itself ([ruling evt657-10]).
+    if (call->expected_context && (call->expected_context->IsEmpty() || call->expected_context->Get(isolate) != context)) {
+        call->status = 3;
+        return;
+    }
+    // 7. Prepare to run script: the callback's realm entered - unless it is
+    // already both the entered context (the entry realm) and the current
+    // one, where entering it again changes neither (lane evt657 round 3,
+    // [ruling evt657-12]: a callback of the entered realm called while
+    // another realm's function runs is still entered).
+    const bool already = isolate->GetEnteredOrMicrotaskContext() == context && isolate->GetCurrentContext() == context;
+    call->context_was_entered = already ? 1 : 0;
+    MaybeContextScope context_scope(context, already);
     // 8. Prepare to run a callback with the stored settings.
     if (call->incumbent && !call->incumbent->IsEmpty()) {
         Context::BackupIncumbentScope incumbent(call->incumbent->Get(isolate));

@@ -46,7 +46,7 @@ fn fastTree(allocator: std.mem.Allocator, fast_parser: *fast.Parser, input: []co
     for (fast_parser.nodes.items, made) |node, *out| {
         const tree_node = switch (node.kind) {
             .element => blk: {
-                const element = try TreeNode.initElement(allocator, node.name, .html);
+                const element = try TreeNode.initElement(allocator, node.name(), .html);
                 for (fast_parser.attributes.items[node.first_attribute..][0..node.attribute_count]) |attribute| try element.addAttribute(attribute.name, attribute.value, null);
                 break :blk element;
             },
@@ -162,4 +162,52 @@ test "parse2: the fast fragment parser equals the full parser on 20,000 random f
     try churn.deinit();
     // The fuzzer reaches the fast path often: most inputs whose references all end in ";".
     try testing.expect(taken > 2_000);
+}
+
+/// Whether the fast parser takes `<name>x</name>` with `after` behind it, as one element of
+/// that name with its text.
+fn takesName(fast_parser: *fast.Parser, name: []const u8, after: []const u8) !bool {
+    const input = try std.fmt.allocPrint(testing.allocator, "<{s}>x</{s}>{s}", .{ name, name, after });
+    defer testing.allocator.free(input);
+    if (!try fast_parser.parse(input)) return false;
+    try testing.expectEqual(@as(usize, if (after.len == 0) 2 else 3), fast_parser.nodes.items.len);
+    try testing.expect(std.ascii.eqlIgnoreCase(name, fast_parser.nodes.items[0].name()));
+    try testing.expectEqualStrings("x", fast_parser.nodes.items[1].text);
+    return true;
+}
+
+test "parse2: a tag name read as a word is the name: any byte in place of any of its bytes" {
+    var fast_parser: fast.Parser = .init(testing.allocator);
+    defer fast_parser.deinit();
+    var taken: usize = 0;
+    for (fast.supported_names) |name| {
+        var changed: [16]u8 = undefined;
+        const bytes = changed[0..name.len];
+        // Next to the input's end a name is read a byte at a time.
+        for ([_][]const u8{ "", "more text after it" }) |after| {
+            for (0..name.len) |at| for (0..256) |byte| {
+                @memcpy(bytes, name);
+                bytes[at] = @intCast(byte);
+                // The bytes that end a name, and make other markup of the rest.
+                switch (bytes[at]) {
+                    '\t', '\n', 0x0C, ' ', '/', '>', 0, '\r' => continue,
+                    else => {},
+                }
+                var lower: [16]u8 = undefined;
+                const known = for (fast.supported_names) |other| {
+                    if (std.mem.eql(u8, other, std.ascii.lowerString(&lower, bytes))) break true;
+                } else false;
+                // A name the parser takes at the top (no li, no table part, no void element).
+                const expected = known and try takesName(&fast_parser, lower[0..name.len], after);
+                const actual = try takesName(&fast_parser, bytes, after);
+                if (actual != expected) {
+                    std.log.err("<{f}>: taken {}, expected {}", .{ std.zig.fmtString(bytes), actual, expected });
+                    return error.WrongName;
+                }
+                taken += @intFromBool(actual);
+            };
+        }
+    }
+    // Each name itself, in both cases, at every place: most of them are taken.
+    try testing.expect(taken > 2 * fast.supported_names.len);
 }

@@ -701,7 +701,7 @@ fn ensureInternals(instance: *runtime.Instance) !*runtime.Instance {
 
 pub fn installHooks() void {
     dom.attribute_change_steps.installForAttribute("http://www.w3.org/1999/xhtml", "popover", .{ .change = &@import("html").popover.attributeChanged });
-    dom.node_steps.registerRemoving(.{ .run = &@import("html").popover.removingSteps, .filter = .{ .elements = true, .connected = true }, .phase = .after_kind });
+    dom.node_steps.registerRemoving(.{ .run = &@import("html").popover.removingSteps, .filter = .{ .elements = true, .connected = true, .top_layer_seen = true }, .phase = .after_kind });
     // Its states left at its Browser's end (Browser.deinit).
     @import("dom").teardown_sweeps.install(.html_elements, &sweepRemaining);
     @import("dom").html_pseudo_classes.install(.{ .matches = &@import("html").pseudo_classes.matches, .popover_showing = &popoverShowing });

@@ -210,6 +210,33 @@ pub const Tokenizer = struct {
         return self.input.position;
     }
 
+    /// Whether the next token is a start tag taken from the data state at the input's
+    /// position, with nothing before it: where the tree builder looks for a content run
+    /// (TreeBuilder.takeContentRun).
+    pub fn atStartTag(self: *const Tokenizer) bool {
+        if (self.state != .data or self.reconsume or !self.fast_paths or self.error_callback != null) return false;
+        if (self.token_queue_head < self.token_queue.len) return false;
+        const data = self.input.data;
+        const at = self.input.position;
+        return at + 1 < data.len and data[at] == '<' and std.ascii.isAlphabetic(data[at + 1]);
+    }
+
+    /// The input after a content run took what is before `end`.
+    pub fn skipTo(self: *Tokenizer, end: usize) void {
+        self.input.position = end;
+    }
+
+    /// The tokenizer's tag token as a start tag of the interned name `id` names, lending
+    /// `attributes`: for a content run's formatting elements, whose tokens the tree builder's
+    /// list of active formatting elements copies.
+    pub fn lendStartTag(self: *Tokenizer, id: tag_name_intern.TagId, attributes: anytype) !*const TagToken {
+        const tag = self.newTag(false);
+        self.tag.id = id;
+        self.tag.lent_name = tag_name_intern.tree_tag_names[id];
+        for (attributes) |attribute| try self.tag.attributes.append(.{ .name = attribute.name, .value = attribute.value });
+        return tag;
+    }
+
     /// Out of readable input with more to come: the stream ends at the
     /// insertion point document.write() is being processed to, or the parser
     /// is waiting for input that has not arrived. The tokenizer stops before
@@ -264,12 +291,6 @@ pub const Tokenizer = struct {
     /// Get current input position (batch optimization).
     fn getInputPosition(self: *const Tokenizer) usize {
         return self.input.position;
-    }
-
-    /// Set input position and column (batch optimization).
-    fn setInputPositionAndColumn(self: *Tokenizer, position: usize, column_delta: u32) void {
-        self.input.position = position;
-        self.input.column += column_delta;
     }
 
     /// Check if input matches string case-insensitively (for static input).
@@ -598,28 +619,181 @@ pub const Tokenizer = struct {
     // State implementations
     // =========================================================================
 
-    /// §13.2.5.1 Data state
-    /// Optimized for batch text processing: scans ahead to collect runs of
-    /// consecutive text characters and emits them as a single text_run token.
-    /// One pass of the main loop in the data state, for an input character no check of the
-    /// loop's would stop at: printable ASCII but "&" (the character reference state's), and
-    /// "<" only before a tag's first letter or "/". Null with the tokenizer where the pass
-    /// left it - the general loop goes on from there - or untouched for any other character.
+    /// The data state's next token taken straight from the input (lane parse2): a whole tag
+    /// (`tagWhole`), a text run, or a whitespace character - what the main loop's passes over
+    /// the same characters give. Null, with nothing consumed, for anything else: the main loop
+    /// takes the character.
     fn dataFast(self: *Tokenizer) !?Token {
         const data = self.input.data;
         const at = self.input.position;
         if (at >= data.len) return null;
         const c = data[at];
-        if (c < 0x20 or c > 0x7E or c == '&') return null;
-        if (c == '<') {
-            if (at + 1 >= data.len) return null;
-            const next = data[at + 1];
-            if (!std.ascii.isAlphabetic(next) and next != '/') return null;
+        switch (c) {
+            '<' => return try self.tagWhole(at + 1),
+            // Its own token, never a run's first character (`textRun`). Not an LF after a CR:
+            // that one the input stream drops.
+            '\t', '\n', 0x0C, ' ' => {
+                if (c == '\n' and self.input.afterCr()) return null;
+                self.input.position = at + 1;
+                return Token{ .character = c };
+            },
+            else => {
+                // "Anything else: Emit the current input character as a character token" - and
+                // the plain characters after it. The run is empty for a character it stops at:
+                // "&", a control character, bad UTF-8.
+                const end = scanRun(data, at, .{ .less_than = true, .ampersand = true });
+                if (end == at) return null;
+                self.input.position = end;
+                if (count_fast_paths) self.fast_counts.data_run_bytes += end - at;
+                return Token{ .text_run = .{ .data = data[at..end] } };
+            },
         }
-        self.current_char = self.consumeNextChar();
-        return try self.dataState();
     }
 
+    /// The whole tag whose "<" is before `data[start]`, when every character of it up to its
+    /// ">" is one the tag states take with no parse error, no character reference and no
+    /// newline to normalize: its token, its name and attributes lent from where they are -
+    /// the input's own bytes, the interned name of a name the tables know - with nothing
+    /// copied (lane parse2 round 3). Null with nothing consumed for any other tag, and for one
+    /// the readable input does not hold whole: `tagFast` and the state machine take it from
+    /// its "<", up to the character they stop at.
+    ///
+    /// The same states as `tagFast` (HTML 13.2.5.6-13.2.5.8, 13.2.5.32-13.2.5.40). Copied once,
+    /// as a whole, when it cannot stay in the input: a script-created parser's input moves
+    /// when document.write() inserts into it, which a custom element reaction can do while the
+    /// tree builder still holds the tag; and an upper-case name is lowered.
+    ///
+    /// Blink's tokenizer copies each name and value into the token's vectors as it goes
+    /// (HTMLToken::AppendToName, AppendToAttributeValue); its innerHTML fast path reads them as
+    /// spans of the input (HTMLFastPathParser ScanAttributes), as html5ever's tendrils do.
+    fn tagWhole(self: *Tokenizer, start: usize) !?Token {
+        const data = self.input.data;
+        if (start >= data.len) return null;
+        const is_end_tag = data[start] == '/';
+        const name_start = if (is_end_tag) start + 1 else start;
+        var at = name_start;
+        if (at >= data.len or !std.ascii.isAlphabetic(data[at])) return null;
+        // The classes of every name byte taken: an upper-case one is lowered in a copy.
+        var classes: u8 = tag_bytes[data[at]];
+        at += 1;
+        while (at < data.len and tag_bytes[data[at]] & TagByte.ends_name == 0) : (at += 1) classes |= tag_bytes[data[at]];
+        const name_end = at;
+
+        const tag = &self.tag;
+        tag.attributes.clear();
+        while (true) {
+            // Before attribute name: whitespace ignored.
+            at = skipHtmlWhitespace(data, at);
+            if (at >= data.len) return null;
+            if (data[at] == '>') break;
+            if (data[at] == '/') {
+                if (at + 1 >= data.len or data[at + 1] != '>') return null;
+                break;
+            }
+            // An end tag's attribute is a parse error, and past a few names the duplicate check
+            // hashes: not here.
+            if (is_end_tag or tag.attributes.len >= max_whole_attributes) return null;
+            const attribute_start = at;
+            while (at < data.len and tag_bytes[data[at]] & TagByte.ends_attribute_name == 0) : (at += 1) classes |= tag_bytes[data[at]];
+            const attribute_end = at;
+            if (attribute_end == attribute_start) return null;
+            // After attribute name: whitespace before a "=", or before the next attribute.
+            at = skipHtmlWhitespace(data, at);
+            if (at >= data.len) return null;
+            var value: []const u8 = "";
+            if (data[at] == '=') {
+                at += 1;
+                // Before attribute value: whitespace ignored.
+                at = skipHtmlWhitespace(data, at);
+                if (at >= data.len) return null;
+                const quote = data[at];
+                if (quote == '"' or quote == '\'') {
+                    at += 1;
+                    const end = scanQuotedValue(data, at, quote);
+                    if (end >= data.len or data[end] != quote) return null;
+                    value = data[at..end];
+                    at = end + 1;
+                    // After attribute value (quoted): whitespace, "/" or ">".
+                    if (at >= data.len) return null;
+                    switch (data[at]) {
+                        '\t', '\n', 0x0C, ' ', '/', '>' => {},
+                        else => return null,
+                    }
+                } else {
+                    const value_start = at;
+                    while (at < data.len and tag_bytes[data[at]] & TagByte.ends_unquoted_value == 0) at += 1;
+                    if (at >= data.len or at == value_start) return null;
+                    switch (data[at]) {
+                        '\t', '\n', 0x0C, ' ', '>' => {},
+                        else => return null,
+                    }
+                    value = data[value_start..at];
+                }
+                if (count_fast_paths) self.fast_counts.attribute_value_bytes += value.len;
+            } else if (attribute_end == at) switch (data[at]) {
+                // The attribute name state goes on to the after attribute name state.
+                '/', '>' => {},
+                else => return null,
+            };
+            const name = data[attribute_start..attribute_end];
+            for (tag.attributes.toSlice()) |attribute| {
+                // A duplicate is dropped (TagToken.finishCurrentAttribute): not here.
+                if (std.ascii.eqlIgnoreCase(attribute.name, name)) return null;
+            }
+            try tag.attributes.append(.{ .name = name, .value = value });
+        }
+        const self_closing = data[at] == '/';
+        at += if (self_closing) 2 else 1;
+
+        var name = data[name_start..name_end];
+        const upper = classes & TagByte.upper != 0;
+        var id = if (upper) tag_name_intern.unknown_tag else tokenTagId(name);
+        const moves = self.input_stream_manager != null;
+        if (upper or (moves and (tag.attributes.len != 0 or id == tag_name_intern.unknown_tag))) {
+            const whole = data[name_start..at];
+            tag.bytes.clearRetainingCapacity();
+            try tag.bytes.appendSlice(tag.allocator, whole);
+            const copy = tag.bytes.items;
+            name = copy[0..name.len];
+            if (upper) lowerInPlace(copy[0..name.len]);
+            if (upper) id = tokenTagId(name);
+            for (tag.attributes.toSliceMut()) |*attribute| {
+                const name_at = @intFromPtr(attribute.name.ptr) - @intFromPtr(whole.ptr);
+                if (upper) lowerInPlace(copy[name_at..][0..attribute.name.len]);
+                attribute.name = copy[name_at..][0..attribute.name.len];
+                if (attribute.value.len == 0) continue;
+                const value_at = @intFromPtr(attribute.value.ptr) - @intFromPtr(whole.ptr);
+                attribute.value = copy[value_at..][0..attribute.value.len];
+            }
+        }
+        tag.id = id;
+        tag.lent_name = if (id != tag_name_intern.unknown_tag) tag_name_intern.tree_tag_names[id] else name;
+        tag.is_end_tag = is_end_tag;
+        tag.self_closing = self_closing;
+        tag.self_closing_acknowledged = false;
+        tag.had_duplicate_attribute = false;
+
+        self.input.position = at;
+        if (count_fast_paths) self.fast_counts.tags += 1;
+        if (is_end_tag) return Token{ .end_tag = tag };
+        try self.keepLastStartTag();
+        return Token{ .start_tag = tag };
+    }
+
+    /// The last start tag's name, for "an appropriate end tag token": its id, or for a name
+    /// with none a copy in one buffer, reused.
+    fn keepLastStartTag(self: *Tokenizer) !void {
+        self.last_start_tag_id = self.tag.id;
+        if (self.tag.id != tag_name_intern.unknown_tag) return;
+        if (self.last_start_tag_name) |*name| {
+            name.clear();
+        } else {
+            self.last_start_tag_name = infra.List(u8).init(self.allocator);
+        }
+        try self.last_start_tag_name.?.appendSlice(self.tag.getTagName());
+    }
+
+    /// §13.2.5.1 Data state
     fn dataState(self: *Tokenizer) !?Token {
         const char = self.current_char;
 
@@ -679,25 +853,10 @@ pub const Tokenizer = struct {
         var encoded: [4]u8 = undefined;
         const len = std.unicode.utf8Encode(cp, &encoded) catch return null;
         if (position < len or !std.mem.eql(u8, data[position - len .. position], encoded[0..len])) return null;
-        const scan = scanRun(data, position, stops);
-        if (scan.end == position) return null;
-        self.takeRun(scan);
-        return data[position - len .. scan.end];
-    }
-
-    /// The input after a run `scan` took: its position past the run, and the line and
-    /// column consuming the run's characters one at a time leaves (an LF starts a line at
-    /// column 1, every other character adds one). No CR is in a run, so the run's last
-    /// character is no CR either.
-    fn takeRun(self: *Tokenizer, scan: RunScan) void {
-        self.input.position = scan.end;
-        if (scan.lines == 0) {
-            self.input.column += scan.tail;
-        } else {
-            self.input.line += scan.lines;
-            self.input.column = 1 + scan.tail;
-        }
-        self.input.last_was_cr = false;
+        const end = scanRun(data, position, stops);
+        if (end == position) return null;
+        self.input.position = end;
+        return data[position - len .. end];
     }
 
     /// §13.2.5.2 RCDATA state
@@ -878,8 +1037,6 @@ pub const Tokenizer = struct {
         if (!std.ascii.isAlphabetic(letter)) return null;
         // Consumed: the input stream passes each on as it is.
         self.input.position = letter_at + 1;
-        self.input.column += @intCast(letter_at + 1 - at);
-        self.input.last_was_cr = false;
         self.current_char = .{ .codepoint = letter };
         return try self.tagFast(is_end_tag);
     }
@@ -905,40 +1062,44 @@ pub const Tokenizer = struct {
         self.current_token = if (is_end_tag) Token{ .end_tag = self.newTag(true) } else Token{ .start_tag = self.newTag(false) };
         const tag = &self.tag;
         const data = self.input.data;
-        var cursor: FastCursor = .{ .at = self.input.position, .line = self.input.line, .column = self.input.column };
+        var at = self.input.position;
         // The tag name state reconsumes the first letter: appended in lower case.
         try tag.tag_name.append(std.ascii.toLower(@intCast(self.current_char.getCodepoint().?)));
         // The rest of the name: up to whitespace, "/" or ">".
-        try appendLowered(&tag.tag_name, cursor.takeName(data, .tag_name));
-        if (cursor.at >= data.len) return self.leaveFast(cursor, .tag_name);
-        switch (data[cursor.at]) {
+        const name_start = at;
+        at = plainNameEnd(data, at, .tag_name);
+        try appendLowered(&tag.tag_name, data[name_start..at]);
+        if (at >= data.len) return self.leaveFast(at, .tag_name);
+        switch (data[at]) {
             '\t', '\n', 0x0C, ' ' => {},
-            '/', '>' => return try self.endFast(cursor, .before_attribute_name),
-            else => return self.leaveFast(cursor, .tag_name),
+            '/', '>' => return try self.endFast(at, .before_attribute_name),
+            else => return self.leaveFast(at, .tag_name),
         }
         while (true) {
             // Before attribute name: whitespace ignored.
-            cursor.skipWhitespace(data);
-            if (cursor.at >= data.len) return self.leaveFast(cursor, .before_attribute_name);
-            switch (data[cursor.at]) {
-                '/', '>' => return try self.endFast(cursor, .before_attribute_name),
+            at = skipHtmlWhitespace(data, at);
+            if (at >= data.len) return self.leaveFast(at, .before_attribute_name);
+            switch (data[at]) {
+                '/', '>' => return try self.endFast(at, .before_attribute_name),
                 else => {},
             }
             // An end tag's attribute is a parse error, the state machine's.
-            if (is_end_tag or !isPlainNameByte(data[cursor.at], .attribute_name) or data[cursor.at] == '=')
-                return self.leaveFast(cursor, .before_attribute_name);
+            if (is_end_tag or !isPlainNameByte(data[at], .attribute_name) or data[at] == '=')
+                return self.leaveFast(at, .before_attribute_name);
             // Attribute name state.
             try tag.startNewAttribute();
-            try appendLoweredAttributeName(tag, cursor.takeName(data, .attribute_name));
-            if (cursor.at >= data.len) return self.leaveFast(cursor, .attribute_name);
-            switch (data[cursor.at]) {
+            const attribute_start = at;
+            at = plainNameEnd(data, at, .attribute_name);
+            try appendLoweredAttributeName(tag, data[attribute_start..at]);
+            if (at >= data.len) return self.leaveFast(at, .attribute_name);
+            switch (data[at]) {
                 '\t', '\n', 0x0C, ' ' => {
                     // After attribute name.
-                    cursor.skipWhitespace(data);
-                    if (cursor.at >= data.len) return self.leaveFast(cursor, .after_attribute_name);
-                    switch (data[cursor.at]) {
+                    at = skipHtmlWhitespace(data, at);
+                    if (at >= data.len) return self.leaveFast(at, .after_attribute_name);
+                    switch (data[at]) {
                         '=' => {},
-                        '/', '>' => return try self.endFast(cursor, .after_attribute_name),
+                        '/', '>' => return try self.endFast(at, .after_attribute_name),
                         // Anything else starts a new attribute - the before attribute name
                         // state's step too.
                         else => continue,
@@ -947,47 +1108,44 @@ pub const Tokenizer = struct {
                 '=' => {},
                 // The attribute name state reconsumes "/" and ">" in the after attribute name
                 // state.
-                '/', '>' => return try self.endFast(cursor, .after_attribute_name),
-                else => return self.leaveFast(cursor, .attribute_name),
+                '/', '>' => return try self.endFast(at, .after_attribute_name),
+                else => return self.leaveFast(at, .attribute_name),
             }
             // "=": before attribute value.
-            cursor.step();
-            cursor.skipWhitespace(data);
-            if (cursor.at >= data.len) return self.leaveFast(cursor, .before_attribute_value);
-            const quote = data[cursor.at];
+            at += 1;
+            at = skipHtmlWhitespace(data, at);
+            if (at >= data.len) return self.leaveFast(at, .before_attribute_value);
+            const quote = data[at];
             if (quote == '"' or quote == '\'') {
-                cursor.step();
+                at += 1;
                 const state: State = if (quote == '"') .attribute_value_double_quoted else .attribute_value_single_quoted;
-                const scan = if (quote == '"')
-                    scanRun(data, cursor.at, .{ .ampersand = true, .quote = '"' })
-                else
-                    scanRun(data, cursor.at, .{ .ampersand = true, .quote = '\'' });
-                if (scan.end > cursor.at) {
-                    try tag.appendSliceToAttributeValue(data[cursor.at..scan.end]);
-                    if (count_fast_paths) self.fast_counts.attribute_value_bytes += scan.end - cursor.at;
-                    cursor.take(scan);
+                const end = scanQuotedValue(data, at, quote);
+                if (end > at) {
+                    try tag.appendSliceToAttributeValue(data[at..end]);
+                    if (count_fast_paths) self.fast_counts.attribute_value_bytes += end - at;
+                    at = end;
                 }
-                if (cursor.at >= data.len or data[cursor.at] != quote) return self.leaveFast(cursor, state);
-                cursor.step();
+                if (at >= data.len or data[at] != quote) return self.leaveFast(at, state);
+                at += 1;
                 // After attribute value (quoted): whitespace, "/" or ">", else a parse error.
-                if (cursor.at >= data.len) return self.leaveFast(cursor, .after_attribute_value_quoted);
-                switch (data[cursor.at]) {
+                if (at >= data.len) return self.leaveFast(at, .after_attribute_value_quoted);
+                switch (data[at]) {
                     '\t', '\n', 0x0C, ' ' => continue,
-                    '/', '>' => return try self.endFast(cursor, .after_attribute_value_quoted),
-                    else => return self.leaveFast(cursor, .after_attribute_value_quoted),
+                    '/', '>' => return try self.endFast(at, .after_attribute_value_quoted),
+                    else => return self.leaveFast(at, .after_attribute_value_quoted),
                 }
             }
-            if (quote == '>' or !isPlainNameByte(quote, .unquoted_value)) return self.leaveFast(cursor, .before_attribute_value);
+            if (quote == '>' or !isPlainNameByte(quote, .unquoted_value)) return self.leaveFast(at, .before_attribute_value);
             // Attribute value (unquoted).
-            const start = cursor.at;
-            while (cursor.at < data.len and isPlainNameByte(data[cursor.at], .unquoted_value)) cursor.step();
-            try tag.appendSliceToAttributeValue(data[start..cursor.at]);
-            if (count_fast_paths) self.fast_counts.attribute_value_bytes += cursor.at - start;
-            if (cursor.at >= data.len) return self.leaveFast(cursor, .attribute_value_unquoted);
-            switch (data[cursor.at]) {
+            const start = at;
+            at = plainNameEnd(data, at, .unquoted_value);
+            try tag.appendSliceToAttributeValue(data[start..at]);
+            if (count_fast_paths) self.fast_counts.attribute_value_bytes += at - start;
+            if (at >= data.len) return self.leaveFast(at, .attribute_value_unquoted);
+            switch (data[at]) {
                 '\t', '\n', 0x0C, ' ' => continue,
-                '>' => return try self.endFast(cursor, .attribute_value_unquoted),
-                else => return self.leaveFast(cursor, .attribute_value_unquoted),
+                '>' => return try self.endFast(at, .attribute_value_unquoted),
+                else => return self.leaveFast(at, .attribute_value_unquoted),
             }
         }
     }
@@ -995,35 +1153,26 @@ pub const Tokenizer = struct {
     /// The tag fast path at "/" or ">" in `state`: ">" emits the tag, "/>" the tag with its
     /// self-closing flag set (the self-closing start tag state's ">"); a "/" before anything
     /// else is the state machine's (unexpected-solidus-in-tag).
-    fn endFast(self: *Tokenizer, cursor: FastCursor, state: State) !?Token {
+    fn endFast(self: *Tokenizer, at: usize, state: State) !?Token {
         const data = self.input.data;
-        var at = cursor;
-        if (data[at.at] == '/') {
-            if (at.at + 1 >= data.len or data[at.at + 1] != '>') return self.leaveFast(cursor, state);
-            at.step();
+        var end = at;
+        if (data[end] == '/') {
+            if (end + 1 >= data.len or data[end + 1] != '>') return self.leaveFast(at, state);
+            end += 1;
             self.tag.self_closing = true;
         }
-        at.step();
-        self.leaveAt(at);
+        self.input.position = end + 1;
         self.state = .data;
         if (count_fast_paths) self.fast_counts.tags += 1;
         return try self.emitCurrentTag();
     }
 
-    /// The tag fast path stops before the character at `cursor`, in `state`.
-    fn leaveFast(self: *Tokenizer, cursor: FastCursor, state: State) ?Token {
-        self.leaveAt(cursor);
+    /// The tag fast path stops before the character at `at`, in `state`: every character it
+    /// took is one the input stream passes on as it is.
+    fn leaveFast(self: *Tokenizer, at: usize, state: State) ?Token {
+        self.input.position = at;
         self.state = state;
         return null;
-    }
-
-    fn leaveAt(self: *Tokenizer, cursor: FastCursor) void {
-        // Every character the fast path takes is one the input stream passes on as it is,
-        // none a CR: the line and column are the ones consuming them one at a time leaves,
-        // and the current input character (a letter) already ended any CR's pairing.
-        self.input.position = cursor.at;
-        self.input.line = cursor.line;
-        self.input.column = cursor.column;
     }
 
     /// §13.2.5.8 Tag name state
@@ -1074,11 +1223,7 @@ pub const Tokenizer = struct {
     /// (NULL) or report (control characters: "control-character-in-input-
     /// stream"), and none a newline would normalize - consumed at once (lane
     /// parse1: one main-loop pass a name, not one a character; the attribute
-    /// value states batch the same way, attributeValueRun). Every
-    /// state a character goes through updates the input's position and
-    /// column and forgets a preceding CR (lesson spec-compliance-a-fast-path-
-    /// that-advances-the-input-must-clear-the-state-the-slow-path-keeps.md):
-    /// so does this.
+    /// value states batch the same way, attributeValueRun).
     fn plainNameRun(self: *Tokenizer, comptime kind: enum { tag_name, attribute_name }) []const u8 {
         if (!self.fast_paths) return &.{};
         const data = self.input.data;
@@ -1091,8 +1236,6 @@ pub const Tokenizer = struct {
         }
         if (end == start) return &.{};
         self.input.position = end;
-        self.input.column += @intCast(end - start);
-        self.input.last_was_cr = false;
         return data[start..end];
     }
 
@@ -2961,11 +3104,7 @@ pub const Tokenizer = struct {
             run[run_len] = next;
             run_len += 1;
         }
-        if (at > start) {
-            self.input.position = at;
-            self.input.column += @intCast(at - start);
-            self.input.last_was_cr = false;
-        }
+        self.input.position = at;
         const read = run[0..run_len];
 
         const result = entities.lookup(read);
@@ -3370,13 +3509,13 @@ pub const Tokenizer = struct {
     /// or a character the per-character path treats apart. Not after a CR: an LF next to it
     /// is that CR's (CRLF is one newline), for the input stream to drop.
     fn attributeValueRun(self: *Tokenizer, comptime quote: u8) !void {
-        if (!self.fast_paths or self.input.last_was_cr) return;
+        if (!self.fast_paths or self.input.afterCr()) return;
         const start = self.input.position;
-        const scan = scanRun(self.input.data, start, .{ .ampersand = true, .quote = quote });
-        if (scan.end == start) return;
-        try self.appendSliceToCurrentAttributeValue(self.input.data[start..scan.end]);
-        self.takeRun(scan);
-        if (count_fast_paths) self.fast_counts.attribute_value_bytes += scan.end - start;
+        const end = scanRun(self.input.data, start, .{ .ampersand = true, .quote = quote });
+        if (end == start) return;
+        try self.appendSliceToCurrentAttributeValue(self.input.data[start..end]);
+        self.input.position = end;
+        if (count_fast_paths) self.fast_counts.attribute_value_bytes += end - start;
     }
 
     /// Set self-closing flag on current tag.
@@ -3401,17 +3540,7 @@ pub const Tokenizer = struct {
             switch (token) {
                 .start_tag => {
                     try self.tag.finishCurrentAttribute();
-                    // The last start tag's name, for "an appropriate end tag token": its id,
-                    // or for a name with none a copy in one buffer, reused.
-                    self.last_start_tag_id = self.tag.id;
-                    if (self.tag.id == tag_name_intern.unknown_tag) {
-                        if (self.last_start_tag_name) |*name| {
-                            name.clear();
-                        } else {
-                            self.last_start_tag_name = infra.List(u8).init(self.allocator);
-                        }
-                        try self.last_start_tag_name.?.appendSlice(self.tag.tag_name.toSlice());
-                    }
+                    try self.keepLastStartTag();
                 },
                 .end_tag => try self.tag.finishCurrentAttribute(),
                 else => {},
@@ -3544,48 +3673,61 @@ pub const Tokenizer = struct {
     }
 };
 
-/// Where the tag fast path is in the input, with the line and column the characters it took
-/// one at a time would leave.
-const FastCursor = struct {
-    at: usize,
-    line: u32,
-    column: u32,
+/// The first index at or after `start` that is no whitespace the tag states skip.
+fn skipHtmlWhitespace(data: []const u8, start: usize) usize {
+    var at = start;
+    while (at < data.len) : (at += 1) switch (data[at]) {
+        '\t', '\n', 0x0C, ' ' => {},
+        else => break,
+    };
+    return at;
+}
 
-    /// One character that is no LF.
-    fn step(self: *FastCursor) void {
-        self.at += 1;
-        self.column += 1;
-    }
+/// The end of the plain name bytes from `start` (`isPlainNameByte`).
+fn plainNameEnd(data: []const u8, start: usize, comptime kind: NameKind) usize {
+    var at = start;
+    while (at < data.len and isPlainNameByte(data[at], kind)) at += 1;
+    return at;
+}
 
-    fn skipWhitespace(self: *FastCursor, data: []const u8) void {
-        while (self.at < data.len) : (self.at += 1) switch (data[self.at]) {
-            '\t', 0x0C, ' ' => self.column += 1,
-            '\n' => {
-                self.line += 1;
-                self.column = 1;
-            },
-            else => return,
-        };
-    }
+/// Where a quoted attribute value's plain characters end, from `start` (`scanRun`).
+fn scanQuotedValue(data: []const u8, start: usize, quote: u8) usize {
+    return if (quote == '"')
+        scanRun(data, start, .{ .ampersand = true, .quote = '"' })
+    else
+        scanRun(data, start, .{ .ampersand = true, .quote = '\'' });
+}
 
-    /// The plain name bytes from here (`isPlainNameByte`), taken.
-    fn takeName(self: *FastCursor, data: []const u8, comptime kind: NameKind) []const u8 {
-        const start = self.at;
-        while (self.at < data.len and isPlainNameByte(data[self.at], kind)) self.at += 1;
-        self.column += @intCast(self.at - start);
-        return data[start..self.at];
-    }
-
-    fn take(self: *FastCursor, scan: RunScan) void {
-        self.at = scan.end;
-        if (scan.lines == 0) {
-            self.column += scan.tail;
-        } else {
-            self.line += scan.lines;
-            self.column = 1 + scan.tail;
-        }
-    }
+/// What a byte is to the whole-tag path, one load each (Tokenizer.tagWhole): whether it ends
+/// a tag name, an attribute name or an unquoted value - it is one the state switches on or
+/// reports, or the input stream treats apart (`isPlainNameByte`) - and whether a name state
+/// lowers it.
+const TagByte = struct {
+    const ends_name: u8 = 1;
+    const ends_attribute_name: u8 = 2;
+    const ends_unquoted_value: u8 = 4;
+    const upper: u8 = 8;
 };
+
+const tag_bytes: [256]u8 = blk: {
+    @setEvalBranchQuota(10_000);
+    var table: [256]u8 = @splat(0);
+    for (&table, 0..) |*classes, byte| {
+        if (!isPlainNameByte(byte, .tag_name)) classes.* |= TagByte.ends_name;
+        if (!isPlainNameByte(byte, .attribute_name)) classes.* |= TagByte.ends_attribute_name;
+        if (!isPlainNameByte(byte, .unquoted_value)) classes.* |= TagByte.ends_unquoted_value;
+        if (std.ascii.isUpper(byte)) classes.* |= TagByte.upper;
+    }
+    break :blk table;
+};
+
+/// The whole-tag path's attribute limit: past it a token's duplicate check hashes names
+/// (TagToken.hash_set_from).
+const max_whole_attributes = 16;
+
+fn lowerInPlace(name: []u8) void {
+    for (name) |*byte| byte.* = std.ascii.toLower(byte.*);
+}
 
 const NameKind = enum { tag_name, attribute_name, unquoted_value };
 
@@ -3607,14 +3749,13 @@ fn isPlainNameByte(byte: u8, comptime kind: NameKind) bool {
     };
 }
 
-/// `name` appended to `into`, ASCII upper case lowered (the tag name state).
 /// The element-name id of a tag token's (lower-case) name (lane parse2, B5): a name of at
 /// most eight bytes is one little-endian word, looked up with one multiply in a table of the
 /// short lower-case names - Gecko keys its element names by a hash of the length and a few
 /// bytes (nsHtml5ElementName::bufToHash), Blink by the name's characters
 /// (LookupHtmlTag); a longer name takes the names' perfect hash. In Debug builds every
 /// answer is checked against the perfect hash's.
-fn tokenTagId(name: []const u8) tag_name_intern.TagId {
+pub fn tokenTagId(name: []const u8) tag_name_intern.TagId {
     const id = shortTagId(name) orelse tag_name_intern.tagId(name);
     if (builtin.mode == .debug) invariant.assert(id == tag_name_intern.tagId(name), @src());
     return id;
@@ -3661,7 +3802,12 @@ const short_tags: ShortTags = blk: {
 /// for it, or unknown_tag when no short name is that word.
 fn shortTagId(name: []const u8) ?tag_name_intern.TagId {
     if (name.len == 0 or name.len > 8) return null;
-    const key = ShortTags.pack(name);
+    return tagIdOfWord(ShortTags.pack(name));
+}
+
+/// The id of the lower-case name whose bytes are `key`'s, from the lowest, zeros after them;
+/// unknown_tag when no short name is.
+pub fn tagIdOfWord(key: u64) tag_name_intern.TagId {
     var at = ShortTags.slot(key);
     while (true) : (at = (at + 1) & (ShortTags.size - 1)) {
         const stored = short_tags.keys[at];
@@ -3695,9 +3841,8 @@ fn appendLoweredAttributeName(tag: *TagToken, name: []const u8) !void {
 // at once: the bytes up to the first one the state switches on, or that the per-character
 // path treats apart. Those are a NUL, a CR (newline normalization: CRLF is one LF), a
 // control character or noncharacter the input stream reports as a parse error, and anything
-// that is no valid UTF-8 (the per-character path makes it U+FFFD). An LF stays in the run;
-// the run counts it into the input's line and column, as consuming it one character at a
-// time would.
+// that is no valid UTF-8 (the per-character path makes it U+FFFD). An LF stays in the run:
+// lines are counted when someone asks (InputStream.location).
 //
 // The scan is SIMD, 16 bytes a step (@Vector; SSE2 on x86-64 baseline, NEON on aarch64):
 // each byte classified by a few compares into one mask, the first stop found by counting
@@ -3718,14 +3863,6 @@ const RunStops = struct {
     ampersand: bool = false,
     /// The quote that ends a quoted attribute value.
     quote: ?u8 = null,
-};
-
-/// What a run's scan took: up to `end` (the first byte not taken), with `lines` LFs among
-/// them and `tail` code points after the last one (all of them, when there is none).
-const RunScan = struct {
-    end: usize,
-    lines: u32 = 0,
-    tail: u32 = 0,
 };
 
 const Block = @Vector(16, u8);
@@ -3785,89 +3922,47 @@ fn goodSequence(data: []const u8, at: usize) usize {
     return len;
 }
 
-/// The run from `data[start]` (see RunScan), by 16-byte vector steps.
-fn scanRun(data: []const u8, start: usize, comptime stops: RunStops) RunScan {
-    const scan = scanRunVector(data, start, stops);
-    if (builtin.mode == .debug) {
-        const scalar = scanRunScalar(data, start, stops);
-        invariant.assert(scan.end == scalar.end and scan.lines == scalar.lines and scan.tail == scalar.tail, @src());
-    }
-    return scan;
+/// The end of the run from `data[start]`: the first byte it does not take, by 16-byte vector
+/// steps.
+pub fn scanRun(data: []const u8, start: usize, comptime stops: RunStops) usize {
+    const end = scanRunVector(data, start, stops);
+    if (builtin.mode == .debug) invariant.assert(end == scanRunScalar(data, start, stops), @src());
+    return end;
 }
 
-fn scanRunVector(data: []const u8, start: usize, comptime stops: RunStops) RunScan {
-    var scan: RunScan = .{ .end = start };
+fn scanRunVector(data: []const u8, start: usize, comptime stops: RunStops) usize {
     var at = start;
     while (true) {
-        var stopped = false;
-        while (at + 16 <= data.len) {
-            const block: Block = data[at..][0..16].*;
-            const stop = stopMask(block, stops);
-            const take: u32 = if (stop == 0) 16 else @ctz(stop);
-            const taken: u16 = if (take == 16) 0xFFFF else @intCast((@as(u32, 1) << @intCast(take)) - 1);
-            const newlines = blockEquals(block, '\n') & taken;
-            if (newlines != 0) {
-                scan.lines += @popCount(newlines);
-                // The last LF's index, from the top.
-                const last: u32 = 15 - @as(u32, @clz(newlines));
-                scan.tail = take - last - 1;
-            } else {
-                scan.tail += take;
-            }
-            at += take;
-            if (stop != 0) {
-                stopped = true;
-                break;
-            }
-        }
+        const stopped = while (at + 16 <= data.len) : (at += 16) {
+            const stop = stopMask(data[at..][0..16].*, stops);
+            if (stop == 0) continue;
+            at += @ctz(stop);
+            break true;
+        } else false;
         if (!stopped) {
-            while (at < data.len and !stopsRun(data[at], stops)) : (at += 1) {
-                if (data[at] == '\n') {
-                    scan.lines += 1;
-                    scan.tail = 0;
-                } else {
-                    scan.tail += 1;
-                }
-            }
+            while (at < data.len and !stopsRun(data[at], stops)) at += 1;
         }
-        if (at < data.len and data[at] >= 0x80) {
-            const len = goodSequence(data, at);
-            if (len != 0) {
-                at += len;
-                scan.tail += 1;
-                continue;
-            }
-        }
-        break;
+        if (at == data.len or data[at] < 0x80) return at;
+        const len = goodSequence(data, at);
+        if (len == 0) return at;
+        at += len;
     }
-    scan.end = at;
-    return scan;
 }
 
 /// The same run, a byte at a time: the Debug build's check of the vector scan (every test
 /// that tokenizes runs it; tests/html/parse2_tokenizer_bulk_test.zig puts each stop at
 /// every offset of a block).
-fn scanRunScalar(data: []const u8, start: usize, comptime stops: RunStops) RunScan {
-    var scan: RunScan = .{ .end = start };
+fn scanRunScalar(data: []const u8, start: usize, comptime stops: RunStops) usize {
     var at = start;
     while (at < data.len) {
-        const byte = data[at];
-        if (stopsRun(byte, stops)) {
-            if (byte < 0x80) break;
-            const len = goodSequence(data, at);
-            if (len == 0) break;
-            at += len;
-            scan.tail += 1;
+        if (!stopsRun(data[at], stops)) {
+            at += 1;
             continue;
         }
-        if (byte == '\n') {
-            scan.lines += 1;
-            scan.tail = 0;
-        } else {
-            scan.tail += 1;
-        }
-        at += 1;
+        if (data[at] < 0x80) break;
+        const len = goodSequence(data, at);
+        if (len == 0) break;
+        at += len;
     }
-    scan.end = at;
-    return scan;
+    return at;
 }

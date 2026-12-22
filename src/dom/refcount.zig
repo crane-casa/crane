@@ -586,8 +586,18 @@ noinline fn renderingWatchFired(mutated: Mutated) void {
         .instance => |node_instance| node_instance,
         .node => |node| node.registeredInstance() orelse return,
     };
-    // A Document's ownerDocument is null: the node is its own document.
-    const document = (interfaces.Node.get_ownerDocument(instance) catch return) orelse instance;
+    // A Document's ownerDocument is null: the node is its own document. Read from the node's own
+    // document word, not the ownerDocument getter through the generated interface (lane ins653 D7,
+    // [ruling ins653-8]); a document freed under the node reads as none, as the getter's
+    // InvalidStateError did.
+    const base = @import("node_base.zig").ofState(instance.state);
+    const document = if (base.node_type == NodeBase.DOCUMENT_NODE)
+        instance
+    else blk: {
+        const named = base.documentInstance() orelse break :blk instance;
+        if (!base.documentIsLive()) return;
+        break :blk named;
+    };
     @import("update_the_rendering.zig").requestFrame(document);
 }
 

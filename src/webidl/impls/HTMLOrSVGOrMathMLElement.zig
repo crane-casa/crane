@@ -66,8 +66,10 @@ pub fn installHooks() void {
     // during-script.html; lane ins653's round-1 A/B caught these running
     // after the script's steps).
     dom.node_steps.registerPostConnection(.{ .run = &nonceConnectionSteps, .filter = .{ .elements = true, .connected = true, .rare_data = true }, .phase = .before_kind });
-    dom.node_steps.registerInsertion(.{ .run = &nonceInsertionSteps, .filter = .{ .elements = true, .connected = true }, .phase = .before_kind });
-    dom.node_steps.registerCloning(.{ .run = &nonceCloningSteps, .filter = .{ .elements = true }, .phase = .after_kind });
+    // All three behind the element's rare data, where its nonce slot is (for cloning, the
+    // element's or its copy's: node_steps.runCloning): an element with none has no nonce.
+    dom.node_steps.registerInsertion(.{ .run = &nonceInsertionSteps, .filter = .{ .elements = true, .connected = true, .rare_data = true }, .phase = .before_kind });
+    dom.node_steps.registerCloning(.{ .run = &nonceCloningSteps, .filter = .{ .elements = true, .rare_data = true }, .phase = .after_kind });
     // The parser's html/body attribute merge (dom.nonce_hiding).
     dom.nonce_hiding.install(.{ .hide = &hideMergedNonce, .has_nonce = &hasNonceValue });
 }
@@ -167,9 +169,9 @@ fn nonceConnectionSteps(node: *dom.NodeBase) bool {
     return true;
 }
 
-/// A connected element with a nonce slot: every connected element passes
-/// here, and one without a slot has no nonce to hide - nothing is made for
-/// it. Only includers ever have one (set_nonce).
+/// A connected element with a nonce slot: every connected element with rare
+/// data passes here, and one without a slot has no nonce to hide - nothing is
+/// made for it. Only includers ever have one (set_nonce).
 fn nonceCandidate(node: *dom.NodeBase) ?*runtime.Instance {
     if (node.node_type != 1 or !node.is_connected) return null;
     const instance: *runtime.Instance = @ptrCast(@alignCast(dom.instance_bridge.getInstance(node) orelse return null));
@@ -221,8 +223,8 @@ fn hideNonce(instance: *runtime.Instance) void {
 /// the attributes may have set the copy's slot from the nonce attribute; a
 /// node with no slot leaves the copy with none.
 fn nonceCloningSteps(node: *runtime.Instance, copy: *runtime.Instance, _: bool) anyerror!bool {
-    // An element (the step's filter, dom.node_steps). Not filtered on the source's rare data: a
-    // copy whose attributes gave it a slot the source does not have is cleared below.
+    // An element (the step's filter, dom.node_steps), it or its copy with rare data: a copy whose
+    // attributes gave it a slot the source does not have is cleared below.
     const base = dom.instance_bridge.getNodeBase(node) orelse return false;
     if (base.node_type != dom.NodeBase.ELEMENT_NODE) return false;
     if (rare_data.getBytes(rare_data.of(node), .nonce)) |value| {

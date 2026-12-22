@@ -71,8 +71,9 @@ test "a detached parentless element has sibling index and count one" {
 test "a callback registered twice runs once" {
     const Counter = struct {
         var calls: usize = 0;
-        fn childrenChanged(_: *NodeBase, _: dom.mutation.ChildrenChange) void {
+        fn childrenChanged(_: *NodeBase, _: dom.mutation.ChildrenChange) bool {
             calls += 1;
+            return true;
         }
     };
     Counter.calls = 0;
@@ -84,8 +85,8 @@ test "a callback registered twice runs once" {
     const registries = dom.mutation.overrideRegistriesForTest();
     defer registries.restore();
 
-    try dom.mutation.registerChildrenChangedCallback(&Counter.childrenChanged);
-    try dom.mutation.registerChildrenChangedCallback(&Counter.childrenChanged);
+    dom.node_steps.registerChildrenChanged(.{ .run = &Counter.childrenChanged });
+    dom.node_steps.registerChildrenChanged(.{ .run = &Counter.childrenChanged });
     const parent = try nodes.bare(.fragment);
     dom.mutation.runChildrenChangedSteps(parent, .inserted);
     try testing.expectEqual(@as(usize, 1), Counter.calls);

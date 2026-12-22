@@ -79,6 +79,8 @@ const Count = struct {
     var element_insertion: usize = 0;
     var root_removing: usize = 0;
     var connected_removing: usize = 0;
+    var document_children_changed: usize = 0;
+    var late_insertion: usize = 0;
     var order: [8]u8 = undefined;
     var order_len: usize = 0;
 
@@ -87,7 +89,18 @@ const Count = struct {
         element_insertion = 0;
         root_removing = 0;
         connected_removing = 0;
+        document_children_changed = 0;
+        late_insertion = 0;
         order_len = 0;
+    }
+
+    fn documentChildrenChanged(_: *NodeBase, _: node_steps.ChildrenChange) bool {
+        document_children_changed += 1;
+        return true;
+    }
+    fn lateInsertion(_: *NodeBase) bool {
+        late_insertion += 1;
+        return true;
     }
 
     fn connectedInsertion(_: *NodeBase) bool {
@@ -132,6 +145,45 @@ test "the kinds the tree rows insert declare no node steps" {
     }
 }
 
+/// Whether `node`'s own kind declares a step of `which`.
+fn declaresDetachedStep(comptime which: node_steps.DetachedStep, node: Node) bool {
+    const steps = node_steps.ofInstance(node) orelse return false;
+    return switch (which) {
+        .insertion => steps.insertion != null,
+        .removing => steps.removing != null,
+        .children_changed => steps.children_changed != null,
+    };
+}
+
+test "no step acts on a kind the fast fragment parser makes while its tree is detached" {
+    // The audit mutation.fast_parser_audited_kinds records (lane parse1's R2 audit, [ruling
+    // parse1-14], GitHub #677), held to the steps as they are: a kind the fast parser makes declares
+    // no insertion, removing or children changed step of its own, and every generic one needs a
+    // connected node, a document or another kind. A kind added to the list, or a step added to one
+    // of its kinds, fails here until the audit is redone. (The steps still registered the legacy way,
+    // Element's resource loading and autofocus, are outside this check: their own first test is
+    // connectedness.)
+    var page: Page = undefined;
+    try page.open(testing.allocator);
+    defer page.close();
+    var subjects: [dom.mutation.fast_parser_audited_kinds.len + 2]Node = undefined;
+    for (dom.mutation.fast_parser_audited_kinds, 0..) |name, i| subjects[i] = try page.element(name);
+    // The Text it makes, and the DocumentFragment that holds the tree (a children changed parent).
+    subjects[subjects.len - 2] = try page.text("x");
+    subjects[subjects.len - 1] = try interfaces.Document.call_createDocumentFragment(page.document);
+    for (subjects) |node| {
+        const base = dom.instance_bridge.getNodeBaseUnaudited(node) orelse return error.TestExpectedNode;
+        inline for (.{ node_steps.DetachedStep.insertion, .removing, .children_changed }) |which| {
+            if (declaresDetachedStep(which, node) or node_steps.genericMayActDetached(which, base)) {
+                std.debug.print("a {s} step may act on {s} in a detached tree\n", .{ @tagName(which), if (dom.node_creation.elementNames(node)) |names| names.local_name else "a non-element" });
+                return error.TestUnauditedStep;
+            }
+        }
+    }
+    for (subjects[0 .. subjects.len - 1]) |node| _ = try interfaces.Node.call_appendChild(page.html, node);
+    dom.node_creation.destroyUninserted(subjects[subjects.len - 1]);
+}
+
 /// The steps `Interface`'s vtable declares, or a test failure.
 fn stepsOf(comptime Interface: type) !*const node_steps.Steps {
     const steps = Interface.vtable.node_steps orelse return error.TestExpectedSteps;
@@ -144,9 +196,21 @@ test "the kinds whose steps the HTML Standard defines by local name declare them
     try testing.expect(track.insertion != null and track.removing != null);
     const base = try stepsOf(interfaces.HTMLBaseElement);
     try testing.expect(base.insertion != null and base.removing != null and base.moving != null);
-    // (The HTML and SVG style elements and the HTML script element keep their state in a type
-    // they share - html's StyleBlock, the script element state - so their steps are generic
-    // steps filtered to their kind; dom.node_steps.Filter.kinds.)
+    // The HTML and SVG style elements and the HTML script element share html's state types (the
+    // style block, the script element state), and declare their steps on a state of their own
+    // that holds it; img and source each their picture steps ([ruling ins653-8], D5).
+    inline for (.{ interfaces.HTMLStyleElement, interfaces.SVGStyleElement }) |Style| {
+        const style = try stepsOf(Style);
+        try testing.expect(style.insertion != null and style.removing != null and style.children_changed != null);
+    }
+    const script = try stepsOf(interfaces.HTMLScriptElement);
+    try testing.expect(script.post_connection != null and script.children_changed != null and script.removing != null and script.cloning != null);
+    inline for (.{ interfaces.HTMLImageElement, interfaces.HTMLSourceElement }) |Picture| {
+        const picture = try stepsOf(Picture);
+        try testing.expect(picture.insertion != null and picture.removing != null and picture.moving != null);
+    }
+    // The two style kinds' steps are their own, not one function deciding by kind.
+    try testing.expect((try stepsOf(interfaces.HTMLStyleElement)).insertion.? != (try stepsOf(interfaces.SVGStyleElement)).insertion.?);
     const iframe = try stepsOf(interfaces.HTMLIFrameElement);
     try testing.expect(iframe.removing != null and iframe.post_connection != null);
     const dialog = try stepsOf(interfaces.HTMLDialogElement);
@@ -277,6 +341,204 @@ test "generic steps run before or after the node's kind steps, each in registrat
     Count.reset();
     _ = try interfaces.Node.call_appendChild(page.html, div);
     try testing.expectEqualSlices(u8, "ba", Count.order[0..Count.order_len]);
+}
+
+test "a document-only generic step runs for a document parent and for no element" {
+    var page: Page = undefined;
+    try page.open(testing.allocator);
+    defer page.close();
+    const registries = dom.mutation.overrideRegistriesForTest();
+    defer registries.restore();
+    const no_audit = node_steps.overrideAuditForTest(false);
+    defer no_audit.restore();
+    node_steps.registerChildrenChanged(.{ .run = &Count.documentChildrenChanged, .filter = .{ .node_type = NodeBase.DOCUMENT_NODE } });
+
+    Count.reset();
+    const comment = try interfaces.Document.call_createComment(page.document, str("c"));
+    _ = try interfaces.Node.call_appendChild(page.document, comment);
+    try testing.expectEqual(@as(usize, 1), Count.document_children_changed);
+    _ = try page.add(page.html, "div");
+    try testing.expectEqual(@as(usize, 1), Count.document_children_changed);
+    _ = try interfaces.Node.call_removeChild(page.document, comment);
+    try testing.expectEqual(@as(usize, 2), Count.document_children_changed);
+}
+
+test "a step that needs one of its document's bits runs only once the document has it" {
+    var page: Page = undefined;
+    try page.open(testing.allocator);
+    defer page.close();
+    const registries = dom.mutation.overrideRegistriesForTest();
+    defer registries.restore();
+    const no_audit = node_steps.overrideAuditForTest(false);
+    defer no_audit.restore();
+    node_steps.registerRemoving(.{ .run = &Count.connectedRemoving, .filter = .{ .connected = true, .designations_seen = true } });
+    node_steps.registerRemoving(.{ .run = &Count.rootRemoving, .filter = .{ .connected = true, .top_layer_seen = true } });
+    node_steps.registerChildrenChanged(.{ .run = &Count.documentChildrenChanged, .filter = .{ .connected = true, .use_trees_seen = true } });
+    const bits = dom.instance_bridge.getNodeBase(page.document).?.documentBits();
+    try testing.expect(!bits.designations_seen and !bits.top_layer_seen and !bits.use_trees_seen);
+
+    // None: no step runs, for the document's own children either.
+    Count.reset();
+    _ = try interfaces.Node.call_removeChild(page.html, try page.add(page.html, "div"));
+    const comment = try interfaces.Document.call_createComment(page.document, str("c"));
+    _ = try interfaces.Node.call_appendChild(page.document, comment);
+    try testing.expectEqual(@as(usize, 0), Count.connected_removing);
+    try testing.expectEqual(@as(usize, 0), Count.root_removing);
+    try testing.expectEqual(@as(usize, 0), Count.document_children_changed);
+
+    // Each bit lets its own step through, and no other's.
+    bits.designations_seen = true;
+    Count.reset();
+    _ = try interfaces.Node.call_removeChild(page.html, try page.add(page.html, "div"));
+    try testing.expectEqual(@as(usize, 1), Count.connected_removing);
+    try testing.expectEqual(@as(usize, 0), Count.root_removing);
+    try testing.expectEqual(@as(usize, 0), Count.document_children_changed);
+    bits.top_layer_seen = true;
+    bits.use_trees_seen = true;
+    Count.reset();
+    _ = try interfaces.Node.call_removeChild(page.html, try page.add(page.html, "div"));
+    _ = try interfaces.Node.call_removeChild(page.document, comment);
+    try testing.expectEqual(@as(usize, 2), Count.connected_removing);
+    try testing.expectEqual(@as(usize, 2), Count.root_removing);
+    // The div in and out of html, the comment out of the document.
+    try testing.expectEqual(@as(usize, 3), Count.document_children_changed);
+}
+
+test "a removal from a document that never used its top layer or designated an element calls one generic step" {
+    var page: Page = undefined;
+    try page.open(testing.allocator);
+    defer page.close();
+    const div = try page.add(page.html, "div");
+    const node = dom.instance_bridge.getNodeBase(div).?;
+    // The CSS transitions' alone, which ask the element's own style record: popover's and
+    // fullscreen's wait for the top layer, the pointer states' and the focus fixup for a designation.
+    try testing.expectEqual(@as(usize, 1), node_steps.genericSteps(.removing, node, true, true));
+    // The style resources' alone; the use trees' waits for a use element.
+    try testing.expectEqual(@as(usize, 1), node_steps.genericSteps(.children_changed, node, true, false));
+    const bits = dom.instance_bridge.getNodeBase(page.document).?.documentBits();
+    bits.top_layer_seen = true;
+    bits.designations_seen = true;
+    bits.use_trees_seen = true;
+    try testing.expectEqual(@as(usize, 5), node_steps.genericSteps(.removing, node, true, true));
+    try testing.expectEqual(@as(usize, 2), node_steps.genericSteps(.children_changed, node, true, false));
+}
+
+test "an inserted element with no content attribute calls no generic insertion step, and one with an attribute the steps that read them" {
+    // Red before D14: nonce hiding and the internal resource links ran for every connected element,
+    // and two more steps (autofocus, the style resources) for every node, through lists with no
+    // filter (lane ins653 D14).
+    var page: Page = undefined;
+    try page.open(testing.allocator);
+    defer page.close();
+    const base = dom.instance_bridge.getNodeBase;
+    const bare = try page.element("div");
+    try testing.expectEqual(@as(usize, 0), node_steps.genericSteps(.insertion, base(bare).?, true, true));
+    const text = try page.text("t");
+    try testing.expectEqual(@as(usize, 0), node_steps.genericSteps(.insertion, base(text).?, true, true));
+
+    // With an attribute: autofocus, the style resources and the internal resource links.
+    const named = try page.element("div");
+    try interfaces.Element.call_setAttribute(named, str("id"), .{ .domstring = str("a") });
+    try testing.expectEqual(@as(usize, 3), node_steps.genericSteps(.insertion, base(named).?, true, true));
+    // Detached, none of them can act.
+    try testing.expectEqual(@as(usize, 0), node_steps.genericSteps(.insertion, base(named).?, false, true));
+
+    // A nonce lives in the element's rare data: hidden at insertion for an SVG or MathML element,
+    // whose step waits for that.
+    const guarded = try page.element("div");
+    try interfaces.Element.call_setAttribute(guarded, str("nonce"), .{ .domstring = str("abc") });
+    try testing.expect(base(guarded).?.rare.block != null);
+    try testing.expectEqual(@as(usize, 4), node_steps.genericSteps(.insertion, base(guarded).?, true, true));
+}
+
+test "a step for elements with a content attribute runs for no other node" {
+    var page: Page = undefined;
+    try page.open(testing.allocator);
+    defer page.close();
+    const registries = dom.mutation.overrideRegistriesForTest();
+    defer registries.restore();
+    const no_audit = node_steps.overrideAuditForTest(false);
+    defer no_audit.restore();
+    node_steps.registerInsertion(.{ .run = &Count.connectedInsertion, .filter = .{ .elements = true, .connected = true, .attributes = true } });
+
+    Count.reset();
+    const div = try page.add(page.html, "div");
+    _ = try interfaces.Node.call_appendChild(div, try page.text("t"));
+    try testing.expectEqual(@as(usize, 0), Count.connected_insertion);
+
+    const span = try page.element("span");
+    try interfaces.Element.call_setAttribute(span, str("title"), .{ .domstring = str("x") });
+    _ = try interfaces.Node.call_appendChild(div, span);
+    try testing.expectEqual(@as(usize, 1), Count.connected_insertion);
+
+    // Its last attribute gone, an element may still be asked (its list may stay): never missed.
+    _ = try interfaces.Node.call_removeChild(div, span);
+    try interfaces.Element.call_setAttribute(span, str("lang"), .{ .domstring = str("en") });
+    _ = try interfaces.Node.call_appendChild(div, span);
+    try testing.expectEqual(@as(usize, 2), Count.connected_insertion);
+}
+
+/// Steps that give an element its first attribute during its own insertion.
+const Late = struct {
+    fn name(node: *NodeBase) bool {
+        const element = node.registeredInstance() orelse return false;
+        if (dom.element_data.of(element).?.getAttributeCount() != 0) return false;
+        dom.element_attributes.set(element, "data-late", "", .{}) catch return false;
+        return true;
+    }
+};
+
+test "an attribute an earlier step of the same insertion added lets the steps after it run" {
+    const filter: node_steps.Filter = .{ .elements = true, .connected = true };
+    var for_attributes = filter;
+    for_attributes.attributes = true;
+    // The step that adds the attribute runs in the phase before the one that reads it, then in the
+    // same phase.
+    for ([_]node_steps.Phase{ .before_kind, .after_kind }) |phase| {
+        var page: Page = undefined;
+        try page.open(testing.allocator);
+        defer page.close();
+        const registries = dom.mutation.overrideRegistriesForTest();
+        defer registries.restore();
+        const no_audit = node_steps.overrideAuditForTest(false);
+        defer no_audit.restore();
+        node_steps.registerInsertion(.{ .run = &Late.name, .filter = filter, .phase = phase });
+        node_steps.registerInsertion(.{ .run = &Count.connectedInsertion, .filter = for_attributes, .phase = .after_kind });
+        Count.reset();
+        _ = try page.add(page.html, "div");
+        try testing.expectEqual(@as(usize, 1), Count.connected_insertion);
+        // Detached, neither runs.
+        const div = try page.element("div");
+        _ = try page.add(div, "p");
+        try testing.expectEqual(@as(usize, 1), Count.connected_insertion);
+    }
+}
+
+test "a step registered after others have dispatched runs from the next dispatch on: each registration enters its phase's table" {
+    // The table of a phase is rebuilt by each registration, in the same write - which the hook
+    // slot allows only during the process start or into a test's override (src/process/hook.zig
+    // `installing`; a registration after start panics in every build). A Debug build checks the
+    // table against the steps at every dispatch (node_steps.auditTable), with the audit on here.
+    var page: Page = undefined;
+    try page.open(testing.allocator);
+    defer page.close();
+    const registries = dom.mutation.overrideRegistriesForTest();
+    defer registries.restore();
+    _ = try page.add(page.html, "div");
+    // With the audit on, a step that acts must be one the dispatch runs: off while it counts.
+    {
+        const no_audit = node_steps.overrideAuditForTest(false);
+        defer no_audit.restore();
+        node_steps.registerInsertion(.{ .run = &Count.lateInsertion, .filter = .{ .elements = true, .connected = true } });
+        Count.reset();
+        _ = try page.add(page.html, "p");
+        try testing.expectEqual(@as(usize, 1), Count.late_insertion);
+        const detached = try page.element("span");
+        _ = try interfaces.Node.call_appendChild(detached, try page.element("b"));
+        try testing.expectEqual(@as(usize, 1), Count.late_insertion);
+        _ = try interfaces.Node.call_appendChild(page.html, detached);
+        try testing.expectEqual(@as(usize, 3), Count.late_insertion);
+    }
 }
 
 test "a Kind matches the interface it was made from and the interfaces derived from it" {
