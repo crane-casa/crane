@@ -41,17 +41,6 @@ pub fn installHooks() void {
     dom.activation.install(.{ .has = &hasActivationBehavior, .run = &runActivationBehavior });
 }
 
-/// Initialize instance (creates the instance)
-/// Chains to parent class: HTMLElement -> Element -> Node -> EventTarget
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    return interfaces.HTMLElement.initWithState(allocator, StateType, vtable, ctx);
-}
-
 /// Deinitialize instance
 pub fn deinit(instance: *runtime.Instance) void {
     interfaces.HTMLElement.deinit(instance);
