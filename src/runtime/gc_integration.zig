@@ -387,6 +387,10 @@ pub const DeferredTeardown = struct {
         /// Trees freed, and their nodes.
         freed_trees: u64 = 0,
         freed_nodes: u64 = 0,
+        /// Of those trees, the ones never queued: a lone node its dead
+        /// wrapper alone held, freed at the safe point that let the wrapper's
+        /// reference go (dom.refcount_teardown.releaseDead).
+        freed_lone: u64 = 0,
         /// Of `freed_nodes`, those freed without their destruction chain
         /// (dom.plain_teardown).
         freed_plain: u64 = 0,
