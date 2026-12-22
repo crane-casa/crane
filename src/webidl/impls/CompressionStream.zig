@@ -107,7 +107,7 @@ fn push(codec: *Codec, realm: js.Realm, controller: *runtime.Instance, input: []
     const allocator = codec.allocator;
     const bytes = codec.push(input, final) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        error.InvalidData => return realm.promiseRejectedWithTypeError("Invalid or incomplete compressed data"),
+        error.InvalidData => return .{ .promise = try realm.promiseRejectedWithTypeError("Invalid or incomplete compressed data") },
     };
     defer allocator.free(bytes);
     // Finish reading the input before enqueue can run author code. The

@@ -79,8 +79,10 @@ pub const InternalPromise = struct {
     /// "Set the slot to a new promise": this one again, pending. What waited
     /// on the promise it was has been settled, or is dropped.
     pub fn renew(self: *InternalPromise) void {
+        // A job still to run is to react to the promise it was queued for.
+        std.debug.assert(self.jobs == 0);
         self.deinit();
-        self.* = .{ .owner = self.owner, .jobs = self.jobs };
+        self.* = .{ .owner = self.owner };
     }
 
     /// ECMAScript FulfillPromise, with undefined. A promise already resolved

@@ -106,6 +106,26 @@ const Setup = struct {
         try protocol.performMicrotaskCheckpoint(self.page.agent);
     }
 
+    /// `steps` of `case` in one turn of the page's own, then the turns after
+    /// it. A script evaluated from outside one ends with a checkpoint, so
+    /// nothing the test queues beside it could be put in order with it.
+    fn inOneTurn(self: *Setup, case: anytype) !void {
+        const Turn = struct {
+            case: @TypeOf(case),
+            result: anyerror!void = error.NeverRan,
+
+            fn run(data: ?*anyopaque, _: runtime.JSValue) void {
+                const turn: *@This() = @ptrCast(@alignCast(data.?));
+                turn.result = turn.case.steps();
+            }
+            fn dropped(_: ?*anyopaque) void {}
+        };
+        var turn: Turn = .{ .case = case };
+        try protocol.queueRealmMicrotask(self.page.realm, &.{ .fulfilled = Turn.run, .dropped = Turn.dropped }, &turn);
+        try self.turns();
+        try turn.result;
+    }
+
     fn expectLog(self: *Setup, expected: []const u8) !void {
         try rounds_lib.expectEval(self.page.realm, "log.splice(0).join()", expected);
     }
@@ -130,15 +150,24 @@ test "reactions run after it settles, first in, first out with script's own; a l
     promise.react(&two.reaction);
     try s.turns();
     try s.expectLog("before");
-    try s.script("say('a')");
-    promise.fulfill();
-    try s.script("say('b')");
-    promise.react(&late.reaction);
-    // Settled for good: a second settling does nothing.
-    promise.fulfill();
-    promise.reject(.undefined);
-    try s.expectLog("");
-    try s.turns();
+    const Case = struct {
+        s: *Setup,
+        promise: *InternalPromise,
+        late: *Told,
+
+        fn steps(case: @This()) !void {
+            try case.s.script("say('a')");
+            case.promise.fulfill();
+            try case.s.script("say('b')");
+            case.promise.react(&case.late.reaction);
+            // Settled for good: a second settling does nothing.
+            case.promise.fulfill();
+            case.promise.reject(.undefined);
+            // None ran yet.
+            try case.s.expectLog("");
+        }
+    };
+    try s.inOneTurn(Case{ .s = &s, .promise = &promise, .late = &late });
     try s.expectLog("a,one,two,b,late");
     for ([_]*const Told{ &one, &two, &late }) |t| try testing.expectEqual([3]usize{ 1, 0, 0 }, t.ends());
 }
@@ -203,18 +232,25 @@ test "resolving one promise with another, and reacting to that: the turns of ECM
         var told = s.told("native");
         outer.react(&told.reaction);
         try s.script("{ let go; const inner = new Promise((r) => { go = r; }); globalThis.go = go; globalThis.outer = () => new Promise((r) => r(inner)).then(() => log.push('script')); }");
-        try s.script("turn('t', 5)");
-        if (settled_first) {
-            inner.fulfill();
-            try s.script("go()");
-        }
-        try inner.reactInJob(&adopts.reaction);
-        try s.script("outer()");
-        if (!settled_first) {
-            inner.fulfill();
-            try s.script("go()");
-        }
-        try s.turns();
+        const Case = struct {
+            s: *Setup,
+            inner: *InternalPromise,
+            adopts: *Told,
+            settled_first: bool,
+
+            fn settle(case: @This()) !void {
+                case.inner.fulfill();
+                try case.s.script("go()");
+            }
+            fn steps(case: @This()) !void {
+                try case.s.script("turn('t', 5)");
+                if (case.settled_first) try case.settle();
+                try case.inner.reactInJob(&case.adopts.reaction);
+                try case.s.script("outer()");
+                if (!case.settled_first) try case.settle();
+            }
+        };
+        try s.inOneTurn(Case{ .s = &s, .inner = &inner, .adopts = &adopts, .settled_first = settled_first });
         try s.expectLog("t5,t4,t3,native,script,t2,t1");
         try testing.expectEqual([3]usize{ 1, 0, 0 }, told.ends());
         try testing.expectEqual([3]usize{ 1, 0, 0 }, adopts.ends());
@@ -226,9 +262,11 @@ test "resolved with an engine promise, it settles as that one does, in its turns
     var s: Setup = .{};
     try s.start();
     defer s.end();
-    const before = s.handles();
     try s.script("globalThis.turn = (n, k) => k && Promise.resolve().then(() => { log.push(n + k); turn(n, k - 1); })");
-    for ([_]bool{ true, false }) |fulfils| {
+    // The first round of each makes what the realm keeps for good.
+    var before: usize = 0;
+    for ([_]bool{ true, false, true, false, true, false }, 0..) |fulfils, round| {
+        if (round == 2) before = s.handles();
         var promise: InternalPromise = .init(s.object);
         defer promise.deinit();
         var waited = s.told("waited");
