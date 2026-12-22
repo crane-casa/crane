@@ -665,6 +665,16 @@ pub const Table = struct {
         value.references += 1;
     }
 
+    /// `retain` for a caller that kept `id` without a reference (module `retainIf`).
+    fn retainIf(self: *Table, id: ValueId, bytes: []const u8) bool {
+        if (!self.isCurrent(id)) return false;
+        const value = self.recordAt(id.slot());
+        // A record nobody has is parked: `intern` takes it out of the ring.
+        if (value.references == 0 or !std.mem.eql(u8, value.bytes(), bytes)) return false;
+        self.retain(id);
+        return true;
+    }
+
     /// Drop one reference to `id` (none for .empty); the last parks the
     /// record (`Parking`), or frees it now when it is too big to wait.
     pub fn release(self: *Table, id: ValueId) void {
@@ -1015,6 +1025,17 @@ pub fn retain(scope: *runtime.BrowserScope, id: ValueId) void {
     if (id == .empty) return;
     element_name.checkOwnerThread(scope);
     scope.existingTable(.attribute_values, Table).?.retain(id);
+}
+
+/// `retain` for a caller that kept `id` and no reference to it, so that its record may have been let
+/// go of since: takes one only when the record `id` names still has a holder and is that of `bytes`.
+/// False, and nothing taken, otherwise: the record is parked, or its slot is free or another
+/// value's by now, which an id does not show outside Debug.
+pub fn retainIf(scope: *runtime.BrowserScope, id: ValueId, bytes: []const u8) bool {
+    if (id == .empty) return bytes.len == 0;
+    element_name.checkOwnerThread(scope);
+    const table = scope.existingTable(.attribute_values, Table) orelse return false;
+    return table.retainIf(id, bytes);
 }
 
 /// Drop a reference `intern` or `retain` gave. After the scope's tables

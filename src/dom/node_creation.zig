@@ -148,6 +148,17 @@ pub fn destroyUninserted(node: *runtime.Instance) void {
     steps.destroy_uninserted(node);
 }
 
+/// `node`, of the slab generation `generation`, is what a sink's parse gave it to insert
+/// (html.html_insertion.legacyParse), and the sink is done with it: the fragment, whose children
+/// have moved, or the only child the fragment would have had. A node that was inserted is its
+/// tree's from then on, or whoever took it out again, and may be gone; one its maker still has - the
+/// reference it was born with says so (NodeBase.RcFlags.creator) - goes.
+pub fn destroyUnlessInserted(node: *runtime.Instance, generation: u64) void {
+    if (runtime.SlabAllocator.generationOf(node) != generation) return;
+    const base = @import("node_base.zig").ofLiveNode(node) orelse return;
+    if (base.rc_flags.creator) destroyUninserted(node);
+}
+
 /// A node a native creator made for its own use and is done with - a
 /// scratch DocumentFragment (a selectedcontent's clone, the options length
 /// setter's batch, execCommand's extraction, "converting nodes into a

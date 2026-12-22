@@ -19,6 +19,15 @@
 //! and whose kind has no cloning steps. Every other copy (another document, importNode's and a
 //! template's among them, a scoped registry, a custom element name, a template, an input) goes
 //! through "create an element" as before.
+//!
+//! A PARSER'S LIST is the second user (GitHub #651, lane parse2). The fast fragment parser's scan
+//! lists the nodes of simple markup before any of them is made (html_core.parser.fast_fragment):
+//! elements HTML names, with no `is`, and Texts. The answers "create an element for the token" would
+//! look up for each are the list's document's, the same for all of them, and the tag's own. So the
+//! construction chain takes a second argument, `scanned` (`ScannedBirth`), and a clone's append links
+//! the nodes (mutation.DetachedCopies). Blink's fast path makes its elements by the tag's constructor
+//! too (HTMLDocumentParserFastPath's `Create(Document&)` of each tag it takes), and each links itself
+//! with ParserAppendChildInDocumentFragment.
 const std = @import("std");
 const builtin = @import("builtin");
 const runtime = @import("runtime");
@@ -26,6 +35,7 @@ const invariant = @import("invariant");
 const attribute_change_steps = @import("attribute_change_steps.zig");
 const custom_elements = @import("custom_elements.zig");
 const element_data = @import("element_data.zig");
+const element_name = @import("element_name.zig");
 const inspector_probes = @import("inspector_probes.zig");
 const instance_bridge = @import("instance_bridge.zig");
 const interfaces = @import("interfaces");
@@ -49,17 +59,10 @@ pub const Birth = struct {
     /// document, the custom element state and the registry's place its source has. `live` is its
     /// chain's live bits so far.
     pub inline fn nodeBase(self: Birth, node_type: u16, live: u8) NodeBase {
-        const element: NodeBase.ElementBits = if (node_type != NodeBase.ELEMENT_NODE) .{} else .{
+        return self.destination.newNode(node_type, live, if (node_type != NodeBase.ELEMENT_NODE) .{} else .{
             .custom_element_state = self.source.element.custom_element_state,
             .registry_place = self.source.element.registry_place,
-        };
-        return .{
-            .node_type = @intCast(node_type),
-            .live = live,
-            .element = element,
-            .document_word = self.destination.word,
-            .document_generation = self.destination.generation,
-        };
+        });
     }
 
     /// The source element's own data: its name record and its attribute list.
@@ -68,8 +71,32 @@ pub const Birth = struct {
     }
 };
 
-/// The document a clone's copies are made in, with what every copy asks of it and of its Browser.
-/// None of that can change while a clone runs: no script does (mutation.appendClonedChild).
+/// What a node of a parser's list is born with (html.parser_construction.Births): an element HTML
+/// names, which is no custom element, or a Text.
+pub const ScannedBirth = struct {
+    destination: *Destination,
+    /// The element's name record: a static one, which counts nothing.
+    name: *const element_name.ElementName = &element_name.unnamed,
+    /// Where "create an element" given the list's registry keeps it.
+    registry_place: custom_elements.RegistryPlace = .none,
+
+    /// The node's NodeBase, as Node's own construction step writes it. DOM "create an element" step 6:
+    /// an HTML element with no valid custom element name and no is value is "uncustomized".
+    pub inline fn nodeBase(self: ScannedBirth, node_type: u16, live: u8) NodeBase {
+        return self.destination.newNode(node_type, live, if (node_type != NodeBase.ELEMENT_NODE) .{} else .{
+            .custom_element_state = @backingInt(custom_elements.State.uncustomized),
+            .registry_place = self.registry_place,
+        });
+    }
+};
+
+/// Makes the element of a parser's list: its interface's construction chain, given a `ScannedBirth`.
+/// Null when it failed, with the error in `Destination.failure` (`Maker` says why).
+pub const ScannedMaker = *const fn (birth: *const ScannedBirth) ?*NodeBase;
+
+/// The document a clone's copies are made in, or a parser's list, with what every node made asks of
+/// it and of its Browser. None of that can change while a clone runs, or a list is built: no script
+/// does (mutation.appendClonedChild).
 ///
 /// What each copy adds to the Browser's and the document's figures - a node of the document, an
 /// entry of the bridge, its bytes of DOM memory - is added here first and given to them together
@@ -99,11 +126,11 @@ pub const Destination = struct {
     made_bytes: usize = 0,
 
     /// The destination for copies made in `document`, or null when they are created there one by
-    /// one: a DOM agent is told of each node (inspector_probes), or the document is no whole one (a
-    /// test's).
+    /// one: a DOM agent records something of each new node (inspector_probes.recordsNewNodes), or
+    /// the document is no whole one (a test's).
     pub fn of(document: *runtime.Instance) ?Destination {
         const base = node_base.ofLiveNode(document) orelse return null;
-        if (base.node_type != NodeBase.DOCUMENT_NODE or inspector_probes.active()) return null;
+        if (base.node_type != NodeBase.DOCUMENT_NODE or inspector_probes.recordsNewNodes(document)) return null;
         const ctx = document.ctx;
         // Node's own construction step asserts this of each node it makes: once for all, here.
         if (!runtime.isScopeAllocator(document, ctx.allocator)) return null;
@@ -121,6 +148,18 @@ pub const Destination = struct {
             .has_registry = custom_elements.effectiveGlobal(registry) != null,
             .plain_cloning_steps = node_steps.cloningMayActOnPlain(base),
             .copies = .{ .document = document },
+        };
+    }
+
+    /// The NodeBase of a node made in the document: a new node's, `element` an element's flags.
+    /// `live` is its chain's live bits so far.
+    inline fn newNode(self: *const Destination, node_type: u16, live: u8, element: NodeBase.ElementBits) NodeBase {
+        return .{
+            .node_type = @intCast(node_type),
+            .live = live,
+            .element = element,
+            .document_word = self.word,
+            .document_generation = self.generation,
         };
     }
 

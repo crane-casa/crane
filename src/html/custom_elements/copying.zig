@@ -5,6 +5,9 @@
 //! interfaces as node"), so the source's vtable says which: no tag name is looked up. The names of
 //! the interfaces are the ones creation.zig chooses among: HTML's element interfaces, SVG's, the
 //! two MathML ones, Element, and the two CharacterData kinds a clone makes the same way.
+//!
+//! And what makes the nodes of a parser's list, for each tag the fast fragment parser takes (GitHub
+//! #651): the tag says the interface, and the name record is one HTML's names have from the start.
 const std = @import("std");
 const interfaces = @import("interfaces");
 const runtime = @import("runtime");
@@ -44,4 +47,45 @@ fn Copy(comptime Interface: type) type {
             return dom.node_base.ofState(copy.state);
         }
     };
+}
+
+/// What makes a tag's element for a parser's list, and the record of its name in no prefix.
+pub const ScannedTag = struct { make: node_copy.ScannedMaker, name: *const dom.element_name.ElementName };
+
+/// `ScannedTag` by TagId, for the kinds dom.mutation.fast_parser_audited_kinds lists; null for every
+/// other tag. A listed kind whose construction chain takes no such argument does not compile: its
+/// elements would be the only ones created one by one.
+pub const scanned_tags: [core.parser.tag_name_intern.tree_tag_names.len]?ScannedTag = tags: {
+    @setEvalBranchQuota(1_000_000);
+    const names = core.parser.tag_name_intern;
+    var tags: [names.tree_tag_names.len]?ScannedTag = @splat(null);
+    for (dom.mutation.fast_parser_audited_kinds) |name| {
+        const Interface = @field(interfaces, @tagName(core.element_interface.forLocalName(name)));
+        if (!Interface.takesConstructionArg("scanned")) @compileError("custom_elements.copying: the construction chain of " ++ name ++ " takes no `scanned`");
+        tags[names.tagId(name)] = .{ .make = &OfList(Interface).make, .name = names.internElementName("http://www.w3.org/1999/xhtml", null, name).? };
+    }
+    break :tags tags;
+};
+
+fn OfList(comptime Interface: type) type {
+    return struct {
+        fn make(birth: *const node_copy.ScannedBirth) ?*dom.NodeBase {
+            const ctx = birth.destination.ctx;
+            const element = Interface.initWith(ctx.allocator, ctx, .{ .scanned = birth.* }) catch |err| {
+                birth.destination.failure = err;
+                return null;
+            };
+            return dom.node_base.ofState(element.state);
+        }
+    };
+}
+
+/// The Text of a parser's list with `data`: DOM "create a text node" in the list's document.
+pub fn makeText(destination: *node_copy.Destination, data: []const u8) ?*dom.NodeBase {
+    const ctx = destination.ctx;
+    const text = interfaces.Text.initWith(ctx.allocator, ctx, .{ .scanned = node_copy.ScannedBirth{ .destination = destination }, .data = data }) catch |err| {
+        destination.failure = err;
+        return null;
+    };
+    return dom.node_base.ofState(text.state);
 }

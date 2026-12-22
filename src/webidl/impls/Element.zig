@@ -296,6 +296,7 @@ pub fn installHooks() void {
         .node_at = &attrNodeAtHook,
         .existing_node_at = &existingAttrNodeAtHook,
         .set_parsed = &setParsedAttributesHook,
+        .set_scanned = &setScannedAttributesHook,
         .clone_from = &cloneAttributesHook,
     });
     // The list, the ID and classes and the qualified name, read in place by
@@ -500,6 +501,12 @@ fn setCustomElementDefinition(instance: *runtime.Instance, definition: ?*dom.cus
 /// own State field (`own._internal`, runtime.OwnState).
 pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, comptime StateType: type, args: anytype) !void {
     if (comptime @hasField(@TypeOf(args), "copied")) return initCopied(StateType, instance, args.copied);
+    if (comptime @hasField(@TypeOf(args), "scanned")) {
+        // An element of a parser's list (dom.node_copy.ScannedBirth): its name's static record, which
+        // counts nothing, and no attribute yet.
+        Registry.createFor(StateType, instance).* = .{ .data = .{ .name = args.scanned.name } };
+        return;
+    }
 
     // Everything the element allocates later, and every free, goes through
     // its Browser's allocator, runtime.allocatorOf, found from its address -
@@ -546,7 +553,12 @@ fn initCopied(comptime StateType: type, instance: *runtime.Instance, birth: dom.
 /// tree scope, no document holds a form owner of it, and no other element's style reads it. The
 /// document's tree version does not move for it either: it is in no tree a cache has walked.
 fn runCopiedAttributeSteps(element: *runtime.Instance, copies: *dom.attribute_change_steps.Copies) void {
-    const internal = getInternal(element) orelse return;
+    runNewAttributeSteps(element, getInternal(element) orelse return, copies, true);
+}
+
+/// The loop of runCopiedAttributeSteps, for a clone's copy or an element of a parser's list
+/// (setScannedIn): an element just made, whose list was given to it whole.
+fn runNewAttributeSteps(element: *runtime.Instance, internal: *InternalState, copies: *dom.attribute_change_steps.Copies, comptime by_cloning: bool) void {
     const scope = runtime.BrowserScope.ofInstance(element);
     const type_steps = if (dom.node_steps.ofInstance(element)) |steps| steps.attribute_changed != null else false;
     const tables = AttributeTables.of(scope);
@@ -557,8 +569,10 @@ fn runCopiedAttributeSteps(element: *runtime.Instance, copies: *dom.attribute_ch
         // Held: a step can change the list (handleSetAttributes).
         ElementData.retainEntry(scope, entry);
         defer ElementData.releaseEntry(scope, entry);
-        internal.bits().appending_clone = record.namespace_uri == null and std.mem.eql(u8, record.local_name, "style");
-        defer internal.bits().appending_clone = false;
+        if (by_cloning) internal.bits().appending_clone = record.namespace_uri == null and std.mem.eql(u8, record.local_name, "style");
+        defer if (by_cloning) {
+            internal.bits().appending_clone = false;
+        };
         handleAttributeChanges(element, internal, entry.name, record, null, null, tables.value(entry.value));
     }
 }
@@ -1656,6 +1670,39 @@ fn setParsedAttributesHook(element: *runtime.Instance, attributes: []const dom.e
     handleSetAttributes(element, internal, scope, entries, false);
 }
 
+/// `dom.element_attributes.setScanned`: HTML "create an element for the token" step 10, "append each
+/// attribute in the given token to element", for an element of a parser's list: the whole list
+/// first, as setParsedAttributesHook, then the change steps that can do anything for it.
+fn setScannedAttributesHook(element: *runtime.Instance, attributes: []const dom.element_attributes.ScannedAttribute, cache: ?*dom.element_attributes.SharingCache, copies: *dom.attribute_change_steps.Copies, ids: *dom.element_attributes.ScannedIds) dom.element_attributes.Error!void {
+    // The buffer without ReleaseSafe's 0xaa fill (the user's approval of 2026-11-06 for a buffer's
+    // declaration on a hot path): `setScannedIn`, which uses it, keeps every check.
+    @setRuntimeSafety(false);
+    var stack: [dom.element_attributes.max_scanned]AttributeEntryIds = undefined;
+    return setScannedIn(&stack, element, attributes, cache, copies, ids);
+}
+
+fn setScannedIn(stack: []AttributeEntryIds, element: *runtime.Instance, attributes: []const dom.element_attributes.ScannedAttribute, cache: ?*dom.element_attributes.SharingCache, copies: *dom.attribute_change_steps.Copies, ids: *dom.element_attributes.ScannedIds) dom.element_attributes.Error!void {
+    const internal = getInternal(element) orelse return error.InvalidStateError;
+    const scope = runtime.BrowserScope.ofInstance(element);
+    const entries = stack[0..attributes.len];
+    var made: usize = 0;
+    errdefer for (entries[0..made]) |entry| ElementData.releaseEntry(scope, entry);
+    var heading_offset = false;
+    for (attributes, entries) |attribute, *entry| {
+        const name = try ids.name(scope, attribute.name);
+        const value = ids.value(scope, attribute.value) catch |err| {
+            dom.attribute_names.release(scope, name);
+            return err;
+        };
+        entry.* = .{ .name = name, .value = value };
+        made += 1;
+        heading_offset = heading_offset or dom.heading_offsets.names(name);
+    }
+    if (heading_offset) noteHeadingOffset(element);
+    try internal.data.adoptEntries(scope, entries, cache);
+    runNewAttributeSteps(element, internal, copies, false);
+}
+
 /// `dom.element_attributes.cloneFrom`: DOM "clone a single node" step 3 -
 /// `copy`'s list is `node`'s, shared (dom.element_data.ElementData.
 /// shareFrom: Blink's Element::CloneAttributesFrom, WebKit's Element::
@@ -1859,6 +1906,13 @@ pub fn set_innerHTML(instance: *runtime.Instance, value: typedefs.TrustedHTMLOrD
         return;
     }
 
+    // Steps 1-3 for a fragment that is one Text, given to an element whose one child is a Text nobody
+    // could tell from the new one: its data is written in place (mutation.replaceOnlyText says who
+    // could tell). WebKit's innerHTML does the same (canUseSetDataOptimization, markup.cpp).
+    if (compliant.options == null and element_base.firstChild() != null and @import("html").dom_parser.isOnlyText(instance, html_string)) {
+        if (try dom.mutation.replaceOnlyText(element_base, html_string)) return;
+    }
+
     // Step 1: "Let fragment be the result of invoking the fragment parsing
     // algorithm steps with context and compliantString."
     const fragment = @import("html").html_insertion.legacyParse(instance, html_string, if (compliant.options) |*options| options else null) catch |err| switch (err) {
@@ -1869,7 +1923,8 @@ pub fn set_innerHTML(instance: *runtime.Instance, value: typedefs.TrustedHTMLOrD
     };
 
     // The fragment is empty once its children have moved.
-    defer dom.node_creation.destroyUninserted(fragment);
+    const fragment_generation = runtime.SlabAllocator.generationOf(fragment);
+    defer dom.node_creation.destroyUnlessInserted(fragment, fragment_generation);
     const fragment_base = dom.instance_bridge.getNodeBase(@ptrCast(fragment)) orelse return error.InvalidStateError;
 
     // Step 2: "If context is a template element, then set context to the
@@ -1926,7 +1981,8 @@ pub fn set_outerHTML(instance: *runtime.Instance, value: typedefs.TrustedHTMLOrD
         error.SyntaxError => return error.SyntaxError,
         else => return error.NotSupportedError,
     };
-    defer dom.node_creation.destroyUninserted(fragment);
+    const fragment_generation = runtime.SlabAllocator.generationOf(fragment);
+    defer dom.node_creation.destroyUnlessInserted(fragment, fragment_generation);
 
     // Step 7: one replacement, including its single child-list mutation
     // record. Use this's actual parent after parsing, not the fictional body.
@@ -3241,7 +3297,8 @@ pub fn call_insertAdjacentHTML(instance: *runtime.Instance, position: runtime.DO
 
     // Step 5: the existing fragment parser owns parsing and upgrades.
     const fragment = try @import("html").html_insertion.legacyParse(context, compliant.html, if (compliant.options) |*options| options else null);
-    defer dom.node_creation.destroyUninserted(fragment);
+    const fragment_generation = runtime.SlabAllocator.generationOf(fragment);
+    defer dom.node_creation.destroyUnlessInserted(fragment, fragment_generation);
     const fragment_base = dom.instance_bridge.getNodeBase(@ptrCast(fragment)) orelse return error.InvalidStateError;
 
     // Step 6: insert the whole fragment within the calling IDL member's

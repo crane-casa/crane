@@ -415,16 +415,22 @@ pub fn createForPolicy(
 // The legacy sinks: innerHTML, outerHTML, insertAdjacentHTML
 // ============================================================================
 
-/// What a legacy sink's Trusted Types step yields: the markup (OWNED), and
-/// the options a default policy's createParserOptions gave - null when they
-/// are the sink's own empty dictionary, which changes nothing about the
-/// Legacy parse.
+/// What a legacy sink's Trusted Types step yields: the markup, and the
+/// options a default policy's createParserOptions gave - null when they are
+/// the sink's own empty dictionary, which changes nothing about the Legacy
+/// parse.
 pub const LegacyInput = struct {
-    html: []u8,
+    /// The string the sink was given, BORROWED - the binding's until the call
+    /// ends: bytes of its frame or a copy it frees then, never the engine's
+    /// own memory, which a collection may let go of; or the data of the
+    /// Trusted Type object that is the argument - or the one a policy made
+    /// (`made`).
+    html: []const u8,
+    made: ?[]u8 = null,
     options: ?ParserOptions = null,
 
     pub fn deinit(self: *LegacyInput, allocator: Allocator) void {
-        allocator.free(self.html);
+        if (self.made) |bytes| allocator.free(bytes);
         if (self.options) |*options| options.deinit();
         self.* = undefined;
     }
@@ -438,14 +444,14 @@ pub const LegacyInput = struct {
 /// it is the value as given (3.4 step 2.1 returns the dictionary, 3.5 step
 /// 3 the string), as the sinks always read it.
 pub fn legacyCompliantInput(allocator: Allocator, this: *runtime.Instance, value: trusted_types.Input, sink: []const u8) Error!LegacyInput {
-    const global = trusted_types.relevantGlobalOf(this) orelse return .{ .html = try allocator.dupe(u8, value.stringified()) };
-    if (!trusted_types.doesSinkTypeRequireTrustedTypes(global, script_sink_group, true)) return .{ .html = try allocator.dupe(u8, value.stringified()) };
+    const global = trusted_types.relevantGlobalOf(this) orelse return .{ .html = value.stringified() };
+    if (!trusted_types.doesSinkTypeRequireTrustedTypes(global, script_sink_group, true)) return .{ .html = value.stringified() };
     const document = if (this.stateAs(@import("interfaces").Document.State) != null) this else (try @import("interfaces").Node.get_ownerDocument(this));
     const is_xml = if (document) |d| dom.document_internals.getDocumentType(d) == .xml else false;
     const options = try ParserOptions.fromDictionary(this.ctx, null, null);
     const compliant = try compliantInput(allocator, global, value, options, sink, if (is_xml) .xml else .html, false);
-    if (compliant.options.isTrusted()) return .{ .html = compliant.html, .options = compliant.options };
+    if (compliant.options.isTrusted()) return .{ .html = compliant.html, .made = compliant.html, .options = compliant.options };
     var plain = compliant.options;
     plain.deinit();
-    return .{ .html = compliant.html };
+    return .{ .html = compliant.html, .made = compliant.html };
 }
