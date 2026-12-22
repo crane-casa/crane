@@ -1490,6 +1490,13 @@ fn hasOwnRealmWrapper(instance: *Instance) bool {
     return v8_engine.v8GetWrapperForInstance(cache, cache, instance) != null;
 }
 
+/// engine.instanceStorageChanged: the share the instance's record has of the
+/// agent's figure of what live wrappers keep, worked out again. A node's
+/// memory is its Browser's to tell (runtime.BrowserScope.dom_memory): nothing.
+pub fn instanceStorageChanged(instance: *Instance) void {
+    @import("wrapper_cache.zig").storageChanged(instance);
+}
+
 /// engine.keepPlatformObjectAliveChecked: a node's keep in its agent's keep
 /// table (node_wrappers.keepChecked); any other instance's on its realm's
 /// wrapper cache record, or in the table its wrapper takes it from
