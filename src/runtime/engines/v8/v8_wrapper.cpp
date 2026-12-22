@@ -21862,7 +21862,13 @@ static void ProtocolMessageListener(Local<Message> message, Local<Value> excepti
 /// Hand `isolate`'s promise jobs' own exceptions to the process's
 /// dispatcher, for the isolate's life: once its agent has ended the
 /// dispatcher finds none, and V8, with a listener, prints nothing.
+///
+/// With the isolate entered: V8 keeps the listeners in an array on its heap,
+/// and writes to a heap only on the thread's current isolate (Check failed:
+/// isolate_ == isolate) - which is another agent's when a second Browser
+/// starts on a thread that has one.
 void v8_Isolate_AddProtocolPromiseJobExceptionListener(Isolate* isolate) {
+    Isolate::Scope isolate_scope(isolate);
     isolate->AddMessageListener(ProtocolMessageListener);
 }
 
