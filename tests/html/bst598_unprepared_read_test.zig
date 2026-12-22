@@ -158,8 +158,9 @@ test "bst598: an element whose document outlives its window and its tab is read 
         \\inner.style.color = 'rgb(4, 4, 4)';
         \\var view = getComputedStyle(inner);
         \\(() => { globalThis.w = open('about:blank'); w.document.body.append(inner); })();
-        \\view.color; view.color; view.color;
+        \\view.color;
     , "rgb(4, 4, 4)");
+    for (0..6) |_| try p.expectText("view.color", "rgb(4, 4, 4)");
     const popup, const tab = popup: {
         const navigables = dom.browser_state.existingNavigablesIn(p.browser.scope) orelse return error.NoNavigables;
         const main = p.browser.hostTraversableId() orelse return error.NoTab;
