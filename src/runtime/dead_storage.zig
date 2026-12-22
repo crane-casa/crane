@@ -235,9 +235,20 @@ pub const DeadStorage = struct {
         /// `node`, of this type and torn down. Only while there is `room`.
         pub inline fn keep(self: *Keeper, node: Node) void {
             SlabAllocator.rest(node, self.engine, self.state_size);
+            self.put(node);
+        }
+
+        /// `keep` where the State's size is known when Crane is compiled, in a heap that `freesToZero`.
+        pub inline fn keepOf(self: *Keeper, comptime state_size: usize, node: Node) void {
+            SlabAllocator.restZero(node, self.engine, state_size);
+            self.put(node);
+        }
+
+        /// There is room: the caller takes no more turns than that (`room`).
+        inline fn put(self: *Keeper, node: Node) void {
             self.next[0] = node;
             self.next += 1;
-            self.room -= 1;
+            self.room -%= 1;
         }
     };
 

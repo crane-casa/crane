@@ -4040,6 +4040,19 @@ pub const Engine = struct {
         if (comptime alloc_log_compiled) self.noteFree(.node, @intFromPtr(block.ptr));
     }
 
+    /// Whether a freed block of this heap reads zero: what `restZero` is for.
+    pub fn freesToZero(self: *const Engine) bool {
+        return self.config.fill == .zero;
+    }
+
+    /// `restNode` for a block of `bytes`, known when Crane is compiled, in a heap that `freesToZero`: ten stores, with nothing
+    /// asked for each of a collection's hundred thousand dead.
+    pub inline fn restZero(self: *Engine, comptime bytes: usize, block: *align(16) [bytes]u8) void {
+        block[0..instance_fill_bytes].* = @splat(0);
+        block[node_head_bytes..bytes].* = @splat(0);
+        if (comptime alloc_log_compiled) self.noteFree(.node, @intFromPtr(block));
+    }
+
     /// The block is issued to a node again, `bytes` of it in all: it reads as
     /// `restNode` left it, or someone wrote into a freed block, which is said;
     /// and it is zero, all but its stamp, which the caller writes.

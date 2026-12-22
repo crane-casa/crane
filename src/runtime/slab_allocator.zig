@@ -255,6 +255,14 @@ pub const SlabAllocator = struct {
         engine_of_it.restNode(block[0 .. heap.node_head_bytes + state_size]);
     }
 
+    /// `rest` for a State whose size is known when Crane is compiled, in a heap that `freesToZero`.
+    pub inline fn restZero(node: *align(16) Instance, engine_of_it: *heap.Engine, comptime state_size: usize) void {
+        if (builtin.mode == .debug) invariant.assert(isNode(node.vtable) and node.vtable.state_size == state_size, @src());
+        const slot: *Slot = @ptrCast(node);
+        slot.storeStamp((@as(u64, resting) << generation_bits) | dead_generation);
+        engine_of_it.restZero(heap.node_head_bytes + state_size, @ptrCast(node));
+    }
+
     /// Whether `inst` stands under `generation`, with the lifecycle flags `flags` and no other: one read of its stamp.
     pub inline fn standsWith(inst: *const Instance, generation: u64, flags: u8) bool {
         const slot: *const Slot = @ptrCast(inst);

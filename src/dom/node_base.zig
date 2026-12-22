@@ -332,6 +332,13 @@ pub const NodeBase = extern struct {
         return self.child_or_leaf.first_child;
     }
 
+    /// The address of the first child of a node known to be no leaf (`child_facts.leaf`), 0 for none: a loop over nodes that
+    /// are alike has asked their flags together (dom.plain_teardown).
+    pub inline fn firstChildAddress(self: *const NodeBase) usize {
+        if (builtin.mode == .debug and self.child_facts.leaf) @panic("NodeBase.firstChildAddress on a leaf");
+        return @intFromPtr(self.child_or_leaf.first_child);
+    }
+
     /// The node type that owns this node's leaf word takes it, once, at the
     /// node's construction - before the node can be linked anywhere, so the
     /// word is still null: from here `firstChild()` answers null and the
