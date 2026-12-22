@@ -1609,7 +1609,7 @@ pub fn performMicrotaskCheckpoint(agent: *Agent) void {
 
 /// 24 records to a block: under 4 KB, one block of which an agent that queues
 /// microtasks one at a time keeps.
-const MicrotaskRecords = @import("record_pool.zig").RecordPool(QueuedMicrotask, 24, .{});
+const MicrotaskRecords = @import("record_pool.zig").RecordPool(QueuedMicrotask, 24);
 const free_reactions_cap: u8 = 32;
 const free_promise_handles_cap: u8 = 32;
 
