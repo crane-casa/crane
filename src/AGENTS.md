@@ -53,6 +53,12 @@ generation check is only a teardown net. Collected trees are freed in slices fro
 - **Checked by `zig build lint-refcount`** (part of `zig build test`; tools/lint_refcount.zig):
   no direct `.parent_node =` writes outside NodeBase's setter, and no counted reference stored in
   node state (back links stay raw). Its baseline only goes down.
+- **A State level that comes to own something says so.** `pub const plain_teardown` on an impl's
+  InternalState declares what the level's own teardown does (src/dom/plain_teardown.zig, GitHub
+  #680). A new field that owns memory, a handle or an entry elsewhere takes the declaration away or
+  adds its release there, and a fact that gives a node more to end leaves a mark in a word
+  `refusedBy` reads. No declaration is the safe answer: the full chain. The Debug audit stops the
+  first test that frees such a node wrongly.
 
 ## Checks name their site
 

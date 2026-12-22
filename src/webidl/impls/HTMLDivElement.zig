@@ -18,7 +18,10 @@ pub const ImplError = error{
 
 /// Internal state for implementation-specific data
 /// HTMLDivElement has no additional internal state beyond HTMLElement
-pub const InternalState = struct {};
+pub const InternalState = struct {
+    /// Nothing to end (dom.plain_teardown).
+    pub const plain_teardown: @import("dom").plain_teardown.Level = .nothing;
+};
 
 /// Constructor implementation
 /// This is called when the interface is constructed from JavaScript

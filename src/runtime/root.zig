@@ -171,6 +171,10 @@ pub const buildVTableWithDeinit = @import("vtable_builder.zig").buildVTableWithD
 /// The levels of a State chain that declare DOM steps (VTable.node_steps), most derived first:
 /// what a test pins a kind's step order by (lane ins653).
 pub const nodeStepsLevels = @import("node_steps_of.zig").declaringLevels;
+/// A State chain's plain teardown (VTable.plain_teardown): what its declarations are composed with,
+/// and its levels, for a test (lane parse2).
+pub const PlainTeardownShape = @import("plain_teardown_of.zig").Shape;
+pub const plainTeardownLevels = @import("plain_teardown_of.zig").declaringLevels;
 pub const FlattenedState = @import("field_merger.zig").FlattenedState;
 
 // GC integration
