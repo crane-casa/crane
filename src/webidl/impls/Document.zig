@@ -194,6 +194,24 @@ fn mediaValuesStamp(instance: *runtime.Instance, bc: *const @import("html").Brow
     return stamp;
 }
 
+/// dom.style's `read_environment`: where a style read of this document
+/// finds what it reads outside it, for the active document of a top-level
+/// traversable (`keepsMediaValues`), which has no container to be rendered.
+fn styleReadEnvironment(instance: *runtime.Instance) ?@import("dom").style.read_environment.ReadEnvironment {
+    const window = (get_defaultView(instance) catch null) orelse return null;
+    const bc = keepsMediaValues(window) orelse return null;
+    const platform_state = @import("html").platform_state;
+    return .{
+        .window = window,
+        .layout_inputs = &bc.navigables.?.layout_inputs,
+        .focus_visible_revision = &bc.focus_visible_revision,
+        .tab = instance.ctx.tab_scope orelse return null,
+        .registry = @import("dom").animations.registry.of(instance.ctx) orelse return null,
+        .browser = platform_state.of(instance.ctx),
+        .media = mediaValuesStamp(instance, bc, @import("dom").document_scripts.scriptingEnabled(instance)),
+    };
+}
+
 /// `styleMediaValues` built from its inputs.
 fn buildMediaValues(instance: *runtime.Instance, window: *runtime.Instance, scripting: bool) @import("css").media_queries.MediaValues {
     const platform = @import("platform");
@@ -341,7 +359,7 @@ pub fn installHooks() void {
     @import("dom").teardown_sweeps.install(.documents, &sweepRemaining);
     // The style engine this document keeps, and the media environment its
     // elements are styled in (lane style1).
-    @import("dom").style.hooks.install(.{ .engine_of = &styleEngineOf, .media_values = &styleMediaValues, .document_adopted_sheets = &adoptedSheetsOf, .environment_revision = &@import("dom").style.environment_variables.revision });
+    @import("dom").style.hooks.install(.{ .engine_of = &styleEngineOf, .media_values = &styleMediaValues, .read_environment = &styleReadEnvironment, .document_adopted_sheets = &adoptedSheetsOf, .environment_revision = &@import("dom").style.environment_variables.revision });
     @import("dom").template_contents.install(.{ .owner_document = &templateOwnerDocument, .existing_owner_document = &existingTemplateOwnerDocument });
     @import("dom").refcount.install(.{ .document_counts = &countsOf });
     // domindex1: its tree scope's ID and named-property maps.

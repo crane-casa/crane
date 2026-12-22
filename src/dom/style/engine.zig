@@ -74,6 +74,7 @@ const inspect_mod = @import("inspect.zig");
 const ua_sheet = @import("ua_sheet.zig");
 const element_style = @import("element_style.zig");
 const held_style = @import("held_style.zig");
+const read_environment = @import("read_environment.zig");
 pub const HeldStyle = held_style.HeldStyle;
 // H-R3-ENGINE-KEY / H-R3-ENGINE-RESOLVE (lane rendering3): Web Animations.
 const animations = struct {
@@ -1261,6 +1262,39 @@ pub const StyleEngine = struct {
         return true;
     }
 
+    /// Whether every input `prepare` reads is where the last one that took
+    /// `stamp` left it (`provenRead`). `environment` holds
+    /// (ReadEnvironment.holds), so the media values do.
+    fn unmoved(self: *const StyleEngine, rare: *const Rare, state: *const document_internals.InternalState, document: *runtime.Instance, stamp: *const ProofStamp, environment: *const read_environment.ReadEnvironment) bool {
+        const registry = environment.registry;
+        // The tree, then the styles' own versions.
+        const tree = state.refcounts.version.tree;
+        if (tree != stamp.dom_version or tree -% rare.invalidation.handled != stamp.key.tree_version or
+            rare.invalidation.state_changes != stamp.state_changes or rare.rules_epoch != stamp.rules_epoch or
+            rare.slot_version != stamp.key.slot_version) return false;
+        // The generation, and the serials' epoch it carries
+        // (effect_stack.beginStyleReadOn), which a read may be due to roll.
+        if (self.generation +% registry.serial_epoch != stamp.key.generation or registry.style_serial >= registry.serial_epoch_end or
+            registry.values_revision != stamp.values_revision or registry.animations.items.len != stamp.animations) return false;
+        // The active sheets (`ensureActive`): changed ones move
+        // `sheets_version` when each reports here.
+        const active = if (self.active) |*a| a else return false;
+        if (active.sheets_version != self.sheets_version or !active.reported or active.quirks != (state.mode == .quirks) or self.page_color_schemes_dirty) return false;
+        // What `ensureActive` observes.
+        const top_layer: u64 = if (state.interaction_state) |shared| (if (shared.top_layer) |layer| layer.revision else 0) else 0;
+        if (top_layer != rare.top_layer_revision or environment.focus_visible_revision.* != rare.focus_visible_revision or
+            environment.variablesRevision() != rare.environment_revision) return false;
+        // The singleton states: usually none, and then nothing to look up.
+        const none = state.active_element == null and (if (state.rareData()) |links|
+            links.hovered_element == null and links.pointed_element == null and links.activated_element == null and links.target_element == null
+        else
+            true);
+        const singletons: SingletonState = if (none) .{ .key = @splat(0), .focused = null } else singletonState(document);
+        if (singletons.focused != stamp.focused or !std.mem.eql(u64, &singletons.key, &stamp.key.singletons)) return false;
+        const focused = singletons.focused orelse return true;
+        return @import("../focus_matching.zig").matchesFocus(focused) == stamp.focus_matches;
+    }
+
     /// The active sheets, rebuilt first if anything they depend on moved.
     fn ensureActive(self: *StyleEngine, document: *runtime.Instance) Error!*Active {
         if (builtin.mode == .debug) if (self.rare) |rare| {
@@ -2368,8 +2402,26 @@ noinline fn scopedProximity(res: *Resolution, matcher: *selector_matching.StyleM
 /// it. Null for an element that has no style: not connected, not in the
 /// flat tree, or before a Document installed its engine.
 pub fn computedStyle(element: *runtime.Instance, pseudo: ?[]const u8) Error!?HeldStyle {
+    if (pseudo == null) if (try provenStyle(element)) |style| return try held_style.hold(element.ctx, style);
     const style = (try resolvedStyle(element, pseudo)) orelse return null;
     return try held_style.hold(element.ctx, style);
+}
+
+/// `computedStyle` for a script read - a computed declaration's read (CSSOM 7.2) or
+/// a computed style map's (CSS Typed OM 1), innerText's - and null as well for an element
+/// `hasComputedStyle` answers false for: connected, in a document shown.
+pub fn scriptStyle(element: *runtime.Instance, pseudo: ?[]const u8) Error!?HeldStyle {
+    if (pseudo == null) if (try provenStyle(element)) |style| return try held_style.hold(element.ctx, style);
+    if (!try hasComputedStyle(element)) return null;
+    const style = (try resolvedStyle(element, pseudo)) orelse return null;
+    return try held_style.hold(element.ctx, style);
+}
+
+/// `provenRead`, checked in Debug builds.
+fn provenStyle(element: *runtime.Instance) Error!?*const ComputedStyle {
+    const style = provenRead(element) orelse return null;
+    if (builtin.mode == .debug) try checkProvenRead(element, style);
+    return style;
 }
 
 /// A reader of many elements' computed styles in one tree, in tree order,
@@ -2560,10 +2612,10 @@ pub const WalkProof = struct {
 /// style without the lineage walk - the proof TreeStyleReader's readerInputs
 /// makes for a whole walk, made per element.
 ///
-/// The table is small - 32 elements, searched in full, the oldest entry
-/// replaced (a lone read is usually of the few elements a script keeps
-/// reading: style.computed-read cycles through 16) - and lives with the
-/// document's engine:
+/// The table is small - 64 elements in sets of four by address, an entry of
+/// an earlier epoch replaced first (a lone read is usually of the few
+/// elements a script keeps reading: style.computed-read cycles through 16) -
+/// and lives with the document's engine:
 /// an element in it is one of the document's, at the epoch the document
 /// gave it. The stamp's counters only grow, so no stamp comes back (no
 /// A->B->A); every removal and insertion moves the DOM tree version, so an
@@ -2575,19 +2627,34 @@ pub const WalkProof = struct {
 pub const ReadProof = struct {
     stamp: ?ProofStamp = null,
     epoch: u32 = 0,
-    proven: [slots]Entry = @splat(.{}),
-
-    /// The entry `prove` replaces next.
+    /// The way of a full set `prove` replaces next.
     next: u8 = 0,
+    /// The elements proven, and the epoch each was at.
+    nodes: [slots]?*NodeBase = @splat(null),
+    epochs: [slots]u32 = @splat(0),
+    /// GitHub #598: what the last lone read of a top-level document read
+    /// outside its engine and its document, taken before it prepared; null
+    /// before one, and for any other document. `provenRead` compares it.
+    environment: ?read_environment.ReadEnvironment = null,
 
-    pub const slots = 32;
+    pub const slots = 64;
+    const ways = 4;
     const saturated = std.math.maxInt(u32);
 
-    const Entry = struct { node: ?*NodeBase = null, epoch: u32 = 0 };
+    /// The first slot of `node`'s set.
+    fn setOf(node: *NodeBase) usize {
+        const mixed = (@as(u64, @intFromPtr(node)) >> 4) *% 0x9E37_79B9_7F4A_7C15;
+        return @as(usize, @intCast((mixed >> 32) % (slots / ways))) * ways;
+    }
 
-    fn indexOf(self: *const ReadProof, node: *NodeBase) ?usize {
-        for (self.proven, 0..) |entry, i| if (entry.node == node) return i;
-        return null;
+    /// Whether `node` is proven at the current epoch - under the stamp and
+    /// the environment kept, whatever they are now.
+    fn has(self: *const ReadProof, node: *NodeBase) bool {
+        const first = setOf(node);
+        for (self.nodes[first..][0..ways], self.epochs[first..][0..ways]) |held, epoch| {
+            if (held == node) return epoch == self.epoch and epoch != saturated;
+        }
+        return false;
     }
 
     /// The read's stamp `now`: moves the epoch when the inputs moved since
@@ -2598,23 +2665,127 @@ pub const ReadProof = struct {
             if (self.epoch != saturated) self.epoch += 1;
             return false;
         }
-        if (self.epoch == saturated) return false;
-        const i = self.indexOf(node) orelse return false;
-        return self.proven[i].epoch == self.epoch;
+        return self.has(node);
     }
 
     /// `node`'s cached style was validated, its lineage from the root with
     /// it, by a read that resolved nothing under the stamp kept now.
     fn prove(self: *ReadProof, node: *NodeBase) void {
         if (self.epoch == saturated or self.epoch == 0) return;
-        const i = self.indexOf(node) orelse replaced: {
-            const oldest = self.next;
-            self.next = @intCast((oldest + 1) % slots);
-            break :replaced oldest;
+        const first = setOf(node);
+        const way = way: {
+            for (self.nodes[first..][0..ways], 0..) |held, i| if (held == node) break :way i;
+            for (self.epochs[first..][0..ways], 0..) |epoch, i| if (epoch != self.epoch) break :way i;
+            self.next = (self.next + 1) % ways;
+            break :way self.next;
         };
-        self.proven[i] = .{ .node = node, .epoch = self.epoch };
+        self.nodes[first + way] = node;
+        self.epochs[first + way] = self.epoch;
     }
 };
+
+test "a read proof holds an element at its epoch alone, and forgets one of a full set for a fifth" {
+    const stamp: ProofStamp = .{
+        .dom_version = 1,
+        .key = .{ .tree_version = 1, .generation = 1, .slot_version = 1, .singletons = @splat(0) },
+        .focused = null,
+        .focus_matches = false,
+        .state_changes = 0,
+        .rules_epoch = 0,
+        .style_serial = 0,
+        .values_revision = 1,
+        .animations = 0,
+    };
+    // Addresses only: no node is read. Five of one set.
+    var nodes: [ReadProof.ways + 1]*NodeBase = undefined;
+    var found: usize = 0;
+    var address: usize = 0x10000;
+    while (found < nodes.len) : (address += @alignOf(NodeBase)) {
+        const node: *NodeBase = @ptrFromInt(address);
+        if (ReadProof.setOf(node) != ReadProof.setOf(@ptrFromInt(0x10000))) continue;
+        nodes[found] = node;
+        found += 1;
+    }
+    var proof: ReadProof = .{};
+    for (nodes) |node| try std.testing.expect(!proof.has(node));
+    try std.testing.expect(!proof.check(stamp, nodes[0]));
+    for (nodes[0..ReadProof.ways]) |node| proof.prove(node);
+    for (nodes[0..ReadProof.ways]) |node| try std.testing.expect(proof.check(stamp, node));
+    proof.prove(nodes[ReadProof.ways]);
+    try std.testing.expect(proof.has(nodes[ReadProof.ways]));
+    var held: usize = 0;
+    for (nodes) |node| held += @intFromBool(proof.has(node));
+    try std.testing.expectEqual(@as(usize, ReadProof.ways), held);
+    // Another stamp: another epoch, and nothing is proven at it.
+    var moved = stamp;
+    moved.dom_version += 1;
+    try std.testing.expect(!proof.check(moved, nodes[ReadProof.ways]));
+    for (nodes) |node| try std.testing.expect(!proof.has(node));
+    proof.epoch = ReadProof.saturated;
+    proof.prove(nodes[0]);
+    try std.testing.expect(!proof.has(nodes[0]));
+}
+
+/// GitHub #598: the cached style of `element` when every input a read of it
+/// would prepare is where the read that proved it found it; null: read in
+/// full. Asked before anything is prepared: `prepare` finds each input
+/// through its owner and compares it with what the engine observed last -
+/// 2,500 instructions - to learn that nothing moved. Here each is read where
+/// it lives and compared with the same record: the engine's own fields and
+/// the document's state directly, and the Browser's, the tab's and the
+/// platform's through ReadProof.environment. So this holds exactly when
+/// `prepare` would move nothing and the lone read's stamp (`readStampOf`)
+/// would equal the kept one, but for the realm's style serial: another
+/// document's styles move it, and no style of this lineage can resolve again
+/// while no input moves. A document in a frame, a read inside a tree walk's
+/// scope and sheets that do not report their changes read in full.
+///
+/// How the browsers ask: each reads flags its writers push. Blink's
+/// CSSComputedStyleDeclaration::UpdateStyleAndLayoutTreeIfNeeded calls
+/// Document::UpdateStyleAndLayoutTreeForElement, WebKit's Style::Extractor::
+/// updateStyleIfNeededForProperty calls Document::updateStyleIfNeeded, and
+/// both return when nothing is marked; Gecko's nsComputedDOMStyle::
+/// UpdateCurrentStyleSources flushes and then compares its kept style's
+/// generation with GetUndisplayedRestyleGeneration. Crane reads the inputs
+/// instead: several have writers outside the DOM (the platform's
+/// preferences, the host's overrides, the scripting flag, the quirks mode),
+/// a push from each would be one more thing to forget, and reading them all
+/// costs little more than reading a flag.
+fn provenRead(element: *runtime.Instance) ?*const ComputedStyle {
+    const node = instance_bridge.getNodeBase(element) orelse return null;
+    if (node.node_type != NodeBase.ELEMENT_NODE or !node.is_connected) return null;
+    const document = (if (node.documentIsLive()) node.documentInstance() else null) orelse return null;
+    const state = document_internals.getInternal(document) orelse return null;
+    const engine = &state.style_engine;
+    const rare = engine.rare orelse return null;
+    const proof = &rare.read_proof;
+    if (rare.tree_reader != null or !proof.has(node)) return null;
+    const stamp = if (proof.stamp) |*s| s else return null;
+    const environment = if (proof.environment) |*e| e else return null;
+    if (!environment.holds(state, document.ctx) or !engine.unmoved(rare, state, document, stamp, environment)) return null;
+    const cached = if ((element_style.existingOf(element) orelse return null).cached) |*c| c else return null;
+    if (cached.invalidated or cached.@"volatile") return null;
+    return cached.style;
+}
+
+/// Debug builds: `style`, `provenRead`'s answer for `element`, is what a
+/// full read answers, and that read found every input where the proof said.
+fn checkProvenRead(element: *runtime.Instance, style: *const ComputedStyle) Error!void {
+    const document = instance_bridge.getNodeBase(element).?.documentInstance().?;
+    const rare = document_internals.getInternal(document).?.style_engine.rare.?;
+    rare.unprepared_reads += 1;
+    const was = rare.read_proof.stamp.?;
+    rare.read_proof.environment.?.check(hooks.readEnvironment(document));
+    if (!try hasComputedStyle(element)) invariant.fail(@src(), "a style read answered before preparing gave a style to an element that has none");
+    const full = try resolvedStyle(element, null);
+    const now = rare.read_proof.stamp.?;
+    inline for (@typeInfo(ProofStamp).@"struct".field_names) |name| {
+        if (comptime std.mem.eql(u8, name, "style_serial")) continue;
+        const same = if (comptime std.mem.eql(u8, name, "key")) was.key.eql(now.key) else @field(was, name) == @field(now, name);
+        if (!same) invariant.fail(@src(), "a style read answered before preparing missed a move of the stamp's " ++ name);
+    }
+    if (full != style) invariant.fail(@src(), "a style read answered before preparing gave another style than the full read");
+}
 
 /// The stamp of the inputs a lone read prepared (`ReadProof`): the walk
 /// proof's (TreeStyleReader.stamp), from inputs prepared just now. Null
@@ -3233,6 +3404,15 @@ fn readStyle(element: *runtime.Instance, pseudo: ?[]const u8, given_walk: ?*ance
     };
     const reader = given_reader orelse scoped;
     const walk = if (scoped) |r| &r.filter else given_walk;
+    const lone = pseudo == null and reader == null and walk == null;
+    // GitHub #598: what this read reads outside its document, taken before
+    // it prepares - so a proof says no less than what was prepared - unless
+    // the kept one still holds.
+    const state_of_document = if (lone) document_internals.getInternal(document) else null;
+    const environment: ?read_environment.ReadEnvironment = if (state_of_document) |s| environment: {
+        if (engine.rare) |rare| if (rare.read_proof.environment) |*kept| if (kept.holds(s, document.ctx)) break :environment null;
+        break :environment hooks.readEnvironment(document);
+    } else null;
     // Long Animation Frames §3.2.3: a read that recalculates a style is a
     // style recalculation of its document - "begin style recalculation" and
     // "end style recalculation" - counted, while a script is pending, as
@@ -3265,8 +3445,10 @@ fn readStyle(element: *runtime.Instance, pseudo: ?[]const u8, given_walk: ?*ance
     // GitHub #667 ([rulings sel667-9, -10] R3-7): a lone read of an
     // element the read proof holds takes its cached style (ReadProof).
     // Debug builds read in full as well and compare at the end.
-    const lone = pseudo == null and reader == null and walk == null;
     const read_stamp: ?ProofStamp = if (lone) readStampOf(&prepared) else null;
+    if (environment) |found| if (engine.rare) |rare| {
+        rare.read_proof.environment = found;
+    };
     var proven_style: ?*const ComputedStyle = null;
     if (read_stamp) |now| if (engine.rare) |rare| if (rare.read_proof.check(now, node)) {
         if (element_style.existingOf(element)) |state| if (state.cached) |cached| {
@@ -7613,7 +7795,10 @@ fn renderedInFlatTreeWith(selection: ?*ResourceSelection, reader: ?*TreeStyleRea
     // guaranteed current immediately after this call, avoiding an O(depth^2)
     // loop of redundant resolvedStyle calls.
     ResourceSelection.noteRead(selection);
-    const style = (try resolvedStyleWith(element, null, if (reader) |r| &r.filter else null, reader)) orelse return false;
+    // A proven style's lineage was validated under the same inputs, so its
+    // ancestors' cached styles are current too (GitHub #598).
+    const proven = if (reader == null) try provenStyle(element) else null;
+    const style = proven orelse (try resolvedStyleWith(element, null, if (reader) |r| &r.filter else null, reader)) orelse return false;
     if (style.display().box == .none) return false;
     if (!accepts_contents and style.display().box == .contents) return false;
     // Inherited computed interactivity is checked on the target only. An

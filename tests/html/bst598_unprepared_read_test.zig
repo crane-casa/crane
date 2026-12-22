@@ -32,7 +32,7 @@ const Page = struct {
     browser: *Browser,
 
     fn open(source: []const u8) !Page {
-        const browser = try Browser.init(testing.allocator, .{ .snapshot_path = "" });
+        const browser = try Browser.init(testing.allocator, .{ .snapshot_path = "", .enable_test_utils = true });
         errdefer browser.deinit();
         try browser.navigateWithOptions(base_url, .window, .{ .skip_load = true });
         const context = browser.current_context orelse return error.NoContext;
@@ -147,17 +147,53 @@ test "bst598: the quirks mode, disabled scripting and the sandboxed scripts flag
     try p.expectText(s, "rgb(0, 0, 0)");
 }
 
-test "bst598: an element of a window closed since its last read has no style" {
+test "bst598: an element whose document outlives its window and its tab is read in full, and has no style" {
     var p = try Page.open(markup);
     defer p.close();
+    // The element is this page's, moved into the popup: its wrapper is of
+    // this realm, so held here it keeps the popup's document (its tree), and
+    // nothing keeps the popup's realm (rc7b_realm_end_counts_test.zig).
     try p.expectText(
-        \\var w = open('about:blank');
-        \\var inner = w.document.body.appendChild(w.document.createElement('b'));
+        \\var inner = document.createElement('b');
         \\inner.style.color = 'rgb(4, 4, 4)';
         \\var view = getComputedStyle(inner);
+        \\(() => { globalThis.w = open('about:blank'); w.document.body.append(inner); })();
         \\view.color; view.color; view.color;
     , "rgb(4, 4, 4)");
+    const popup, const tab = popup: {
+        const navigables = dom.browser_state.existingNavigablesIn(p.browser.scope) orelse return error.NoNavigables;
+        const main = p.browser.hostTraversableId() orelse return error.NoTab;
+        for (navigables.live.items) |context| {
+            if (context.parent != null or context.id == main) continue;
+            const document: *runtime.Instance = @ptrCast(@alignCast(context.active_document orelse return error.NoDocument));
+            // Held here so that its end can be read.
+            break :popup .{ document, (context.tabScope() orelse return error.NoTab).retain() };
+        }
+        return error.NoPopup;
+    };
+    defer tab.release();
+    const generation = runtime.SlabAllocator.generationOf(popup);
+    if (builtin.mode == .debug) {
+        const rare = dom.style.engine.engineOf(popup).?.rare orelse return error.NoRareState;
+        try testing.expect(rare.unprepared_reads > 0);
+        try testing.expect(rare.read_proof.environment.?.tab == tab);
+    }
+    // Closed, its document still in its tab: no view, no style.
     try p.expectText("w.close(); 0", "0");
     _ = try p.browser.runEventLoopBlocking(50);
     try p.expectText("w.closed + '|' + view.color", "true|");
+    try p.expectText("delete globalThis.w", "true");
+    for (0..40) |_| {
+        if (tab.closed) break;
+        try p.expectText("TestUtils.gc(); TestUtils.gc(); 0", "0");
+        _ = try p.browser.runEventLoopBlocking(20);
+    }
+    // The tab's slots - the animations the proof names among them - are
+    // freed, and poisoned; the document, its style engine and its proof live.
+    try testing.expect(tab.closed);
+    try testing.expectEqual(generation, runtime.SlabAllocator.generationOf(popup));
+    try p.expectText("inner.isConnected + '|' + view.color", "true|");
+    try p.expectText("inner.style.color = 'rgb(5, 5, 5)'; view.color + getComputedStyle(inner).color", "");
+    // Back in this page.
+    try p.expectText("document.body.append(inner); view.color", "rgb(5, 5, 5)");
 }
