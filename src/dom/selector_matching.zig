@@ -94,13 +94,22 @@ pub const Error = error{ SyntaxError, OutOfMemory };
 /// off ReleaseSafe's safety around the buffer"): the function that uses the
 /// buffer keeps every check (dom/mutation.zig `insert`).
 pub fn querySelector(scope: *runtime.Instance, selectors: []const u8) Error!?*runtime.Instance {
-    @setRuntimeSafety(false);
-    var operands: AttributeOperands = undefined;
-    return querySelectorWith(&operands, scope, selectors);
+    const scope_node = instance_bridge.getNodeBase(scope) orelse return querySelectorGeneral(scope, selectors);
+    return instanceOf(try firstMatch(scope_node, scope, selectors) orelse return null);
 }
 
-inline fn querySelectorWith(operands: *AttributeOperands, scope: *runtime.Instance, selectors: []const u8) Error!?*runtime.Instance {
-    const scope_node = instance_bridge.getNodeBase(scope) orelse return querySelectorGeneral(scope, selectors);
+/// `querySelector` for a direct member, as `matchesText` is `matches`.
+pub fn querySelectorText(scope: *const NodeBase, selectors: CallText) Error!?*const NodeBase {
+    return firstMatch(@constCast(scope), scope.instance(), selectors);
+}
+
+inline fn firstMatch(scope_node: *NodeBase, scope: *runtime.Instance, selectors: anytype) Error!?*NodeBase {
+    @setRuntimeSafety(false);
+    var operands: AttributeOperands = undefined;
+    return firstMatchWith(&operands, scope_node, scope, selectors);
+}
+
+inline fn firstMatchWith(operands: *AttributeOperands, scope_node: *NodeBase, scope: *runtime.Instance, selectors: anytype) Error!?*NodeBase {
     const call = DomCall.of(scope_node, scope);
     var matcher = call.matcher(scope_node);
     // DOM "scope-match a selectors string" steps 1-2: parse, or throw.
@@ -128,17 +137,17 @@ inline fn querySelectorWith(operands: *AttributeOperands, scope: *runtime.Instan
             return false;
         }
     };
-    if (try forEachById(&matcher, scope_node, list, fast, narrowing, &first, Sink.take)) return if (first) |node| instanceOf(node) else null;
+    if (try forEachById(&matcher, scope_node, list, fast, narrowing, &first, Sink.take)) return first;
     // A query of this text ended at the first elements it met: so does this
     // one, most often, and nothing it could look up costs less.
     if (plan.ends_early) {
-        if (try walkFirst(&matcher, scope_node, list, fast, &first, Sink.take)) return if (first) |node| instanceOf(node) else null;
+        if (try walkFirst(&matcher, scope_node, list, fast, &first, Sink.take)) return first;
         plan.ends_early = false;
     }
     var asked: Asked = .{};
     if (narrowing.subject) if (try forEachByIndex(false, &matcher, scope_node, list, fast, &asked, &first, Sink.take)) |read| {
         asked.pay(&matcher, scope_node, read);
-        return if (first) |node| instanceOf(node) else null;
+        return first;
     };
     asked.tag = narrowing.tagOf(fast);
     const read = try forEachByTagOrRoots(false, &matcher, scope_node, list, fast, narrowing, &asked, call.caches(), &first, Sink.take);
@@ -146,14 +155,14 @@ inline fn querySelectorWith(operands: *AttributeOperands, scope: *runtime.Instan
         const visited = try walkMatches(&matcher, scope_node, list, fast, &first, Sink.take);
         plan.ends_early = visited <= Asked.cheap;
         asked.pay(&matcher, scope_node, visited);
-        return if (first) |node| instanceOf(node) else null;
+        return first;
     }
     const visited = switch (read) {
         .roots, .tag => |visited| visited,
         .none, .nothing => 0,
     };
     asked.pay(&matcher, scope_node, visited);
-    return if (first) |node| instanceOf(node) else null;
+    return first;
 }
 
 /// DOM querySelectorAll(selectors): every element among `scope`'s

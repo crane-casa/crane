@@ -309,6 +309,7 @@ pub const DocumentFragment = struct {
     pub const direct_lastElementChild = mixins.ParentNode.direct_lastElementChild;
     pub const direct_childElementCount = mixins.ParentNode.direct_childElementCount;
     pub const direct_getElementById = mixins.NonElementParentNode.direct_getElementById;
+    pub const direct_querySelector = mixins.ParentNode.direct_querySelector;
 
     /// WebIDL interface types: the interface each interface-typed argument
     /// and attribute value converts to - a TypeError unless the value implements

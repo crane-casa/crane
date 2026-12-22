@@ -4,7 +4,7 @@
 //!
 //! An entry is a promise about the member's algorithm: it reads its object, or two nodes, and changes nothing a program
 //! can see - no object made, no script run, no exception thrown. A member that does more in some states is one for the
-//! rest: `removeAttribute` with no such attribute, `matches` with a selector that parses. IDL has no word for that - Gecko adds its own, [Pure] and
+//! rest: `removeAttribute` with no such attribute, `matches` and `querySelector` with a selector that parses. IDL has no word for that - Gecko adds its own, [Pure] and
 //! [Affects=Nothing] - so it is declared here, a member at a time. The promise is kept by the TYPE of what the impl
 //! declares, `direct_<member>`:
 //!
@@ -51,6 +51,7 @@ pub const entries = [_]Entry{
     .{ .definer = "ParentNode", .member = "firstElementChild" },
     .{ .definer = "ParentNode", .member = "lastElementChild" },
     .{ .definer = "ParentNode", .member = "childElementCount" },
+    .{ .definer = "ParentNode", .member = "querySelector" },
     .{ .definer = "NonDocumentTypeChildNode", .member = "previousElementSibling" },
     .{ .definer = "NonDocumentTypeChildNode", .member = "nextElementSibling" },
     .{ .definer = "NonElementParentNode", .member = "getElementById" },
