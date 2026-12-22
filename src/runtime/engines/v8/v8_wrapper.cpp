@@ -6555,6 +6555,7 @@ static void freeDroppedAnchors(IsolateData* record) {
 /// object itself).
 #ifdef V8_COMPRESS_POINTERS
 static constexpr size_t kWrapperTableEntryBytes = static_cast<size_t>(internal::kCppHeapPointerTableEntrySize);
+static_assert(kWrapperTableEntryBytes == 8, "interface_bindings.zig pointer_table_entry_bytes is this size");
 #else
 static constexpr size_t kWrapperTableEntryBytes = 0;
 #endif
@@ -6622,18 +6623,23 @@ static void tableEntriesPrologue(Isolate* isolate, GCType, GCCallbackFlags, void
 //
 // WHAT a record adds: its instance's slab slot, its generated State block,
 // the cache's record and its slot in the realm's map, the internal state
-// block its impl keeps for it when its State names one, and the hold slab's
-// cell of each traced value such a block keeps (wrapper_cache.zig
-// `instanceHeldBytes`: ONE function of the instance) - for a wrapper of every
-// shape. The map slot and the hold cells joined with node650 (GitHub #650): a
-// MutationObserver held about 420 bytes and V8 was told 360. The record keeps
-// the amount in a byte of its own (wrapper_cache.zig `Cell.Stamp.held`), so
-// what leaves the figure for it is exactly what entered, and nothing of the
-// instance is read when it leaves. NOT COUNTED - so the figure is a floor:
-// whatever the state allocates beyond its block after the wrap (a
-// URLSearchParams' or Headers' list once it spills, a Response's body, a
-// stream's queue); a state frees the storage of what it empties
-// (MutationObserver's disconnect()).
+// block its impl keeps for it when its State names one, the hold slab's cell
+// of each traced value an internal state keeps, and what V8 keeps for all of
+// it in memory V8 counts nowhere - the node behind each traced reference, the
+// wrapper's own and each hold's, and the wrapper's CppHeapPointerTable entry
+// (wrapper_cache.zig `instanceHeldBytes`: ONE function of the instance) - for
+// a wrapper of every shape. The map slot, the holds and what V8 keeps joined
+// with node650 (GitHub #650): a MutationObserver held about 420 bytes and V8
+// was told 360. The table entry is told while the wrapper lives and, like all
+// of a record's share, until the full collection that takes the entry back;
+// a node wrapper's has the account above. The record keeps the amount in a
+// byte of its own (wrapper_cache.zig `Cell.Stamp.held`), so what leaves the
+// figure for it is exactly what entered, and nothing of the instance is read
+// when it leaves. NOT COUNTED - so the figure is a floor: what V8's handle
+// blocks and its pointer table hold unused, and whatever the state allocates
+// beyond its block after the wrap (a URLSearchParams' or Headers' list once
+// it spills, a Response's body, a stream's queue); a state frees the storage
+// of what it empties (MutationObserver's disconnect()).
 //
 // WHEN it grows: at the wrap (v8_Isolate_NoteWrappedInstance: an add, no V8
 // call). WHEN it falls: where a collection FINDS THE WRAPPER DEAD

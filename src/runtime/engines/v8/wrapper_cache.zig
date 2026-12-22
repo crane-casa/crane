@@ -470,15 +470,19 @@ fn slotReissued(entry: *const Cell) bool {
 }
 
 /// The bytes of host memory `instance` holds that V8 cannot see, as far as an
-/// instance says them itself: ONE function of the instance. Six parts: its
+/// instance says them itself: ONE function of the instance. Eight parts: its
 /// slab slot, its generated State block (the size its vtable carries), the
 /// cache's record of its wrapper and the record's slot in its realm's map
-/// (`map_slot_bytes`), each internal state block of its own that its impl
-/// keeps when its State names one now (interface_bindings `stateBlocksOf`,
-/// read from the generated State's types), and the hold slab's cell of each
-/// traced value such a block keeps now (interface_bindings
-/// `tracedHoldBytes`: a MutationObserver's callback). The last two parts
-/// came with node650 (GitHub #650, [ruling node650-8]): a diagnosis console
+/// (`map_slot_bytes`), what V8 keeps outside the heaps it counts for the
+/// record's reference to the wrapper and for the wrapper's pointer to its C++
+/// anchor (interface_bindings `traced_reference_bytes`,
+/// `pointer_table_entry_bytes`), each internal state block of its own that
+/// its impl keeps when its State names one now (interface_bindings
+/// `stateBlocksOf`, read from the generated State's types), and the hold
+/// slab's cell and V8's reference of each traced value an internal state
+/// keeps now (interface_bindings `tracedHoldBytes`: a MutationObserver's
+/// callback). The map slot, the holds and what V8 keeps came with node650
+/// (GitHub #650, [rulings node650-8, node650-20]): a diagnosis console
 /// measured a constructed MutationObserver at about 420 bytes of host memory
 /// against 360 told, an Event at about 250 against 224 (2026-12-21,
 /// wpt-results/lanes/node650/diag/; tests/v8/node650_told_bytes_test.zig).
@@ -509,6 +513,7 @@ pub fn instanceHeldBytes(instance: *const runtime.Instance) usize {
 fn heldBytes(instance: *const runtime.Instance, facts: WrapperFacts) usize {
     const bindings = @import("interface_bindings.zig");
     return runtime.SlabAllocator.slot_bytes + instance.vtable.state_size + @sizeOf(Cell) + map_slot_bytes +
+        bindings.traced_reference_bytes + bindings.pointer_table_entry_bytes +
         bindings.stateBlockBytes(facts.state_blocks, instance.state) +
         bindings.tracedHoldBytes(facts.state_blocks, instance.state);
 }
