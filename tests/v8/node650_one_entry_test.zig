@@ -205,6 +205,26 @@ fn worldKeepsItsOwn(universal: bool) !void {
     try ok(page.realm, "all.every((e, i) => e.mark === 'page ' + i && e === document.body.childNodes[i]) ? 'ok' : 'the page lost its own'");
 }
 
+test "node650: a node that has its wrapper is answered by it, and nothing is looked up" {
+    var page = try Page.make();
+    defer page.end();
+    // An element of a kind the realm wrapped before, a text, the first and only one of its kind, and the document.
+    try ok(page.realm, "document.createElement('p'); globalThis.p = document.createElement('p'); globalThis.t = document.createTextNode('t'); globalThis.m = document.createElement('meter'); globalThis.d = document; 'ok'");
+    const cache = v8.wrapper_cache_mod.cacheOf(try page_mod.platformObject(page.realm, "p")).?;
+    for ([_][]const u8{ "p", "t", "m", "d" }) |name| {
+        const node = try page_mod.platformObject(page.realm, name);
+        const wrapper = try v8.conversions.instanceToV8Checked(isolateOf(&page), node);
+        const made = try entries();
+        const met = cache.nodes_met_for_test;
+        for (0..100) |_| try testing.expectEqual(wrapper, try v8.conversions.instanceToV8Checked(isolateOf(&page), node));
+        errdefer std.debug.print("{s}: {d} of 100 were looked up\n", .{ name, cache.nodes_met_for_test - met });
+        try testing.expectEqual(met, cache.nodes_met_for_test);
+        try testing.expectEqual(made, try entries());
+    }
+    // Script reads the same objects.
+    try ok(page.realm, "document.body.append(p); document.body.firstChild === p && p.parentNode === document.body && p.ownerDocument === d ? 'ok' : 'no'");
+}
+
 test "node650: an isolated world's wrapper of a node is its world's, and the page's beside it takes the one entry" {
     try worldKeepsItsOwn(false);
 }
