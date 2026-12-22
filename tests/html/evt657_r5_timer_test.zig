@@ -273,7 +273,7 @@ test "evt657 r5: what a timer's handler throws is reported where it was thrown, 
     try expectString(browser, "rejected.join()", "r");
     try expectString(browser, "log.length = 0; const f = document.getElementById('f').contentWindow; setTimeout(f.g, 0); f.setTimeout(f.g, 0); f.setTimeout(() => { throw 'of the page'; }, 0); 'set'", "set");
     try loop_settle.settle(browser);
-    try expectString(browser, "log.map((l) => l.slice(0, 22)).join('; ')", "frame: Uncaught of the f; frame: Uncaught of the f; page: Uncaught of the pa");
+    try expectString(browser, "log.map((l) => l.split(' ', 4).join(' ')).join('; ')", "frame: of the frame; frame: of the frame; page: of the page");
 }
 
 test "evt657 r5: a handler may end its own timer, its frame or its page's realm" {
