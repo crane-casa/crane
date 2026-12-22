@@ -819,10 +819,7 @@ pub fn keepCallbackInterfaceTraced(_: engine.BorrowedCallbackInterface) engine.T
     return .{ .hold = .{}, .context = null };
 }
 pub fn keepValueTraced(_: Context, value: JSValue) Error!engine.TracedValueHold {
-    return switch (value) {
-        .undefined, .null, .boolean, .number => .{ .inline_value = value },
-        else => error.NotSupported,
-    };
+    return engine.TracedValueHold.byValue(value) orelse error.NotSupported;
 }
 pub fn noteUnwrappedTracedOwner(_: *Instance) Error!void {}
 pub fn forgetUnwrappedTracedOwner(_: *Instance) void {}

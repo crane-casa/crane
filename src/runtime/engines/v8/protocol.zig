@@ -832,6 +832,10 @@ pub fn retainValue(realm: Context, value: JSValue) Error!Owned {
         // No engine resource to hold: by value, with nothing entered, so a
         // realm with no engine behind it (a host's stack context) will do.
         .undefined, .null, .boolean, .number => return .{ .value = value },
+        // A handle of the agent the thread is in: copied, with nothing
+        // entered either (support.inItsAgent; a held value a getter returns,
+        // an event's data or detail).
+        .handle => if (support.inItsAgent(realm)) return support.owned(ffi.v8_Global_Clone(support.handleOf(value).?) orelse return error.OperationFailed),
         else => {},
     }
     const entered = try enter(realm);
