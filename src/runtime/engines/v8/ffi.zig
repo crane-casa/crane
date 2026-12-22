@@ -4531,10 +4531,22 @@ pub const CallbackCall = extern struct {
     status: i32 = -1,
     value: ?*Value = null,
     site: ?*V8ErrorInfo = null,
+    /// The caller's realm hint (lane evt657 round 3): the context the
+    /// callback's creation context must be, or status 3 with nothing run;
+    /// null for none.
+    expected_context: ?*Context = null,
+    /// Record a callable callback (`record_function`) just before the call:
+    /// a caller with a hint does not know whether it is callable.
+    record_callable: i32 = 0,
+    /// Out: 1 when the callback's context was already the entered and the
+    /// current one, and was not entered again.
+    context_was_entered: i32 = 0,
 };
 /// WebIDL 3.11 / 3.12 steps 7-12 in one call (v8_wrapper.cpp): the callback's
-/// realm entered, `incumbent` the backup incumbent, Get of `op` for an object
-/// that is not callable, Call - `clean_up` after the Get and after the call.
+/// realm entered (unless it is the entered and current one already),
+/// `incumbent` the backup incumbent, Get of `op` for an object that is not
+/// callable, Call - `clean_up` after the Get and after the call. Status 3:
+/// `expected_context` is not the callback's creation context; nothing ran.
 pub extern fn v8_Callback_Call(call: *CallbackCall) void;
 
 pub extern fn v8_RunCatchingWithSite(
