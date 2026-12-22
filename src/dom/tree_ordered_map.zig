@@ -1681,11 +1681,18 @@ pub const QueryStats = struct {
     /// The selectors of a list a walk matched at an element, past what its
     /// name, attributes and class said of them (selector_matching.ListFilter).
     list_matches: usize = 0,
+    /// The elements a :has() walk matched with the whole of its argument, past
+    /// the first simple selector of it (selector_matching.Matcher.
+    /// anyBelowMatches).
+    has_matches: usize = 0,
     /// querySelector and querySelectorAll candidates whose combinators the
     /// query's chain walked (selector_matching.QueryChain), and those an
     /// ancestor's remembered answer decided.
     chained: usize = 0,
     remembered: usize = 0,
+    /// The siblings a chain asked for a selector whose combinator is a
+    /// sibling's.
+    siblings: usize = 0,
     /// Candidates tested by their own compound alone, the one element with
     /// the selector's ID having decided its combinators
     /// (selector_matching.forEachBelowId).

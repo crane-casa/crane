@@ -178,6 +178,12 @@ pub const BacktrackingInfo = struct {
     /// `matchCombinatorsEasy`; Blink's EasySelectorChecker); the subject
     /// compound is matched first by the general path, so it may be anything.
     easy_combinators: bool = false,
+
+    /// The one combinator is a sibling's, `+` or `~`, and the compound left of
+    /// it an easy one, in a selector that is not relative: `.title ~ .link`
+    /// (dom.selector_matching `QueryChain.holdsBeside`; lane sel667 round 7,
+    /// GitHub #689).
+    beside: bool = false,
 };
 
 /// Complex selector (combinator chain)
@@ -331,6 +337,11 @@ pub const ComplexSelector = struct {
             }
         }
         self.backtracking.easy_combinators = self.hasEasyCombinators();
+        self.backtracking.beside = !self.is_relative and self.combinators.len == 1 and easyCompound(&self.combinators[0].compound) and
+            switch (self.combinators[0].combinator) {
+                .NextSibling, .SubsequentSibling => true,
+                .Descendant, .Child => false,
+            };
     }
 
     /// BacktrackingInfo.easy_combinators: a combinator to walk, each one a

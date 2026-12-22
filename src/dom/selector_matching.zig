@@ -377,7 +377,8 @@ fn testEach(matcher: *const Matcher, walk: anytype, list: *const SelectorList, f
         .filtered => |filter| switch (filter) {
             inline else => |payload, kind| {
                 var own: WalkFilter(kind) = .of(matcher, payload, reader);
-                const chained = combinators == .open and list.selectors[0].backtracking.easy_combinators;
+                const backtracking = &list.selectors[0].backtracking;
+                const chained = combinators == .open and (backtracking.easy_combinators or backtracking.beside);
                 var candidates: usize = 0;
                 while (walk.next()) |node| {
                     if (!own.passes(matcher, reader, node)) {
@@ -796,15 +797,17 @@ const ListFilter = struct {
 /// Debug: `answer`, the walk's own test of `node`, is the plain matcher's.
 fn checkTestedInline(matcher: *const Matcher, node: *NodeBase, list: *const SelectorList, answer: bool) void {
     // Without the query's :has() cache, whose counts a test reads
-    // (tests/html/has2_query_cache_test.zig).
+    // (tests/html/has2_query_cache_test.zig), and without its other counts.
     var checker = matcher.*;
     checker.has_cache = null;
+    checker.query_stats = null;
     if (answer != checker.matchesList(.{ .node = node }, list))
         invariant.fail(@src(), "the query walk's inline test answered otherwise than the plain matcher");
 }
 
 /// The rest of `testEach`'s walk for a selector of descendant and child
-/// combinators over simple compounds, once a few candidates reached them:
+/// combinators over simple compounds, or of one sibling combinator, once a
+/// few candidates reached them:
 /// the subject compound tested as `testEach` tests it - once, when the
 /// filter is the whole compound - and the combinators by a `QueryChain`.
 /// Its own function: the chain's table is made only for a query that gets
@@ -832,7 +835,8 @@ noinline fn testEachChained(matcher: *const Matcher, walk: anytype, list: *const
 }
 
 /// The combinators of one complex selector - descendant and child ones over
-/// type, `*`, class and ID compounds (parser's `easy_combinators`) - for the
+/// type, `*`, class and ID compounds (parser's `easy_combinators`), or one
+/// sibling combinator (its `beside`: `holdsBeside`) - for the
 /// many candidates of one query (lane sel667 round 5, GitHub #689): the walk
 /// of `Matcher.easyWalk`, with
 /// - each compound read once into what its test compares (`Step`);
@@ -883,6 +887,9 @@ const QueryChain = struct {
     /// `key` of an ancestor and a step, with the answer in the low bit; 0
     /// for none. Two that share a slot replace each other.
     remembered: [slots]u64,
+    /// The last candidate `holdsBeside` answered for, and its answer.
+    answered: ?*NodeBase = null,
+    answer: bool = false,
 
     /// The candidates that reach the combinators before a query makes a
     /// chain: making it costs about two of them.
@@ -955,6 +962,7 @@ const QueryChain = struct {
     ///
     /// In line: a candidate of `ul > li` asks two elements, and the call was a tenth of it.
     inline fn holds(self: *QueryChain, subject: *NodeBase) bool {
+        if (self.complex.backtracking.beside) return self.holdsBeside(subject);
         const pairs = self.complex.combinators;
         if (pairs.len > max_steps) return self.matcher.easyWalk(self.complex, subject);
         const steps = self.steps[0..pairs.len];
@@ -993,6 +1001,28 @@ const QueryChain = struct {
             index += 1;
         } else true;
         if (answer) self.rememberMatched(steps, restart);
+        if (debug_checks) self.count("chained");
+        return answer;
+    }
+
+    /// `holds` for a selector of one sibling combinator, `.title ~ .link` or `.title + .tag`: an earlier sibling, or the one
+    /// before, matches the compound left of it. The general matcher took 600 instructions for the two siblings of such a link.
+    ///
+    /// A sibling that was a candidate has answered for all before it, so a walk that reaches the last one takes its answer:
+    /// `.nope ~ li` asks each item of a list once, where each item asked all the items before it.
+    inline fn holdsBeside(self: *QueryChain, subject: *NodeBase) bool {
+        const next_only = self.complex.combinators[0].combinator == .NextSibling;
+        var at = subject;
+        const answer = while (at.previousSibling()) |sibling| {
+            at = sibling;
+            if (sibling.node_type != ELEMENT_NODE) continue;
+            if (debug_checks) self.count("siblings");
+            if (self.passes(0, sibling)) break true;
+            if (next_only) break false;
+            if (sibling == self.answered) break self.answer;
+        } else false;
+        self.answered = subject;
+        self.answer = answer;
         if (debug_checks) self.count("chained");
         return answer;
     }
@@ -4888,6 +4918,7 @@ const Matcher = struct {
         var scratch: StateReads = .{};
         var checker = self.*;
         checker.has_cache = null;
+        checker.query_stats = null;
         const check_reads: ?*StateReads = if (self.state_reads) |reads| blk: {
             scratch.non_subject = reads.non_subject;
             break :blk &scratch;
@@ -4927,26 +4958,46 @@ const Matcher = struct {
                         }
                         continue;
                     }
-                    var walk = Walk.init(node);
-                    while (walk.next()) |candidate| {
-                        if (anchored.matchesComplex(.{ .node = candidate }, relative)) return true;
-                    }
+                    if (anchored.anyBelowMatches(node, relative)) return true;
                 },
                 .NextSibling, .SubsequentSibling => {
                     var sibling = nextElementSibling(node);
                     while (sibling) |s| : (sibling = nextElementSibling(s)) {
                         if (anchored.matchesComplex(.{ .node = s }, relative)) return true;
-                        if (!simple_chain) {
-                            var walk = Walk.init(s);
-                            while (walk.next()) |candidate| {
-                                if (anchored.matchesComplex(.{ .node = candidate }, relative)) return true;
-                            }
-                        }
+                        if (!simple_chain and anchored.anyBelowMatches(s, relative)) return true;
                         if (simple_chain and combinator == .NextSibling) break;
                     }
                 },
             }
         }
+        return false;
+    }
+
+    /// Whether an element below `root` matches the relative selector `relative`. Each is asked the first simple selector of
+    /// its compound in the walk (`WalkFilter`), and the whole selector once it passes: most fail there, where `matchesCompound`
+    /// tests it first too, with nothing recorded before it. `article:has(input[disabled])` asked every element of an article
+    /// through `matchesComplex`, 130 instructions each (lane sel667, GitHub #689).
+    ///
+    /// Out of line: the walk and its filter stay in registers, whatever `matchesComplex` needs.
+    noinline fn anyBelowMatches(self: *const Matcher, root: *NodeBase, relative: *const ComplexSelector) bool {
+        const reader = self.reader;
+        if (reader.exists()) if (SubjectFilter.of(&relative.compound)) |filter| switch (filter) {
+            inline else => |payload, kind| {
+                var own: WalkFilter(kind) = .of(self, payload, reader);
+                var walk = Walk.init(root);
+                while (walk.next()) |node| {
+                    if (own.passes(self, reader, node)) {
+                        if (debug_checks) if (self.query_stats) |stats| {
+                            stats.has_matches += 1;
+                        };
+                        if (self.matchesComplex(.{ .node = node }, relative)) return true;
+                    } else if (debug_checks) invariant.assert(!self.matchesCompound(.{ .node = node }, &relative.compound), @src());
+                }
+                return false;
+            },
+        };
+        var walk = Walk.init(root);
+        while (walk.next()) |node| if (self.matchesComplex(.{ .node = node }, relative)) return true;
         return false;
     }
 
