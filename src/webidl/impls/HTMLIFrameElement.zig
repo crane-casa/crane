@@ -64,7 +64,7 @@ pub const ImplError = error{
 pub const InternalState = struct {
     /// The iframe element's removing and post-connection steps (HTML 4.8.5),
     /// dispatched by kind (dom.node_steps; GitHub #653/#676).
-    pub const node_steps: dom_module.node_steps.Steps = .{ .removing = &iframeRemovingStepsCallback, .post_connection = &iframePostConnectionSteps };
+    pub const node_steps: dom_module.node_steps.Steps = .{ .removing = &iframeRemovingStepsCallback, .post_connection = &iframePostConnectionSteps, .attribute_changed = &iframeAttributeChangeSteps };
 
     /// The iframe integration managing the browsing context lifecycle
     integration: *IFrameIntegration,

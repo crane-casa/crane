@@ -136,7 +136,7 @@ pub fn installHooks() void {
     // CE2-S1: the mutations that can change a form-associated custom
     // element's owner or disabled state reset just the elements they reach.
     const form_owner = @import("html").custom_elements.form_owner;
-    ce.installForm(.{ .subtree_moved = &form_owner.subtreeMoved, .attribute_changed = &form_owner.attributeChanged });
+    ce.installForm(.{ .subtree_moved = &form_owner.subtreeMoved, .owners_kept = &form_owner.ownersKept, .attribute_changed = &form_owner.attributeChanged });
     @import("dom").element_references.installInternalsAria(.{
         .get_string = &getAriaString,
         .set_string = &setAriaString,

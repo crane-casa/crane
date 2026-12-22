@@ -176,45 +176,81 @@ pub fn findSlot(slottable: *NodeBase, open: bool) ?*NodeBase {
     return firstSlotNamed(shadow, own.name);
 }
 
+/// What DOM "find slottables" finds for a slot, one at a time and in its order, so that a caller
+/// that only compares or counts them makes no list (lane ins653 D26).
+///
+/// Spec: https://dom.spec.whatwg.org/#find-slotables
+const Slottables = struct {
+    host: *NodeBase = undefined,
+    /// The slot's name.
+    name: []const u8 = "",
+    from: union(enum) {
+        none,
+        /// Step 5: the manually assigned nodes still to look at.
+        manual: []const NodeRef,
+        /// Step 6: the next child of host to look at.
+        named: ?*NodeBase,
+    } = .none,
+
+    /// Steps 2 to 4, and which of 5 and 6 it is.
+    fn of(slot: *NodeBase, state: *const slot_helpers.SlotState) Slottables {
+        // Step 2: "Let root be slot's root."
+        const root = rootOf(slot);
+        // Step 3: "If root is not a shadow root, then return result."
+        if (!isShadowRoot(root)) return .{};
+        // Step 4: "Let host be root's host."
+        const host = hostOf(root) orelse return .{};
+        if (isManual(root)) return .{ .host = host, .from = .{ .manual = state.manually_assigned_nodes.items } };
+        // Step 6's test of the slot itself (`next`).
+        if (firstSlotNamed(root, state.name) != slot) return .{};
+        return .{ .host = host, .name = state.name, .from = .{ .named = host.firstChild() } };
+    }
+
+    fn next(self: *Slottables) ?NodeRef {
+        switch (self.from) {
+            .none => return null,
+            // Step 5: "If root's slot assignment is "manual"": "for each slottable
+            // slottable of slot's manually assigned nodes, if slottable's parent is
+            // host, append slottable to result."
+            .manual => |*rest| {
+                while (rest.len != 0) {
+                    const ref = rest.*[0];
+                    rest.* = rest.*[1..];
+                    const node = ref.get() orelse continue;
+                    if (node.parent_node == self.host) return ref;
+                }
+                return null;
+            },
+            // Step 6: "Otherwise, for each slottable child slottable of host, in tree
+            // order": "let foundSlot be the result of finding a slot given
+            // slottable" and "if foundSlot is slot, then append slottable to result".
+            //
+            // For a child of host, finding a slot (open false, named assignment)
+            // returns the first slot in root named as the child is - so it returns
+            // slot exactly when slot is the first slot with its own name and the
+            // child's name is that name. Testing slot once, then each child's name,
+            // is the same result without a tree walk per child.
+            .named => |*upcoming| {
+                while (upcoming.*) |child| {
+                    upcoming.* = child.next_sibling;
+                    const name = slot_helpers.nameOf(child) orelse continue;
+                    if (name.len != self.name.len or !std.mem.eql(u8, name, self.name)) continue;
+                    return NodeRef.to(child) orelse continue;
+                }
+                return null;
+            },
+        }
+    }
+};
+
 /// DOM "find slottables" for `slot`, appended to `result`.
 ///
 /// Spec: https://dom.spec.whatwg.org/#find-slotables
 pub fn findSlottables(allocator: Allocator, slot: *NodeBase, result: *std.ArrayListUnmanaged(NodeRef)) Error!void {
     // Step 1: "Let result be « »." (The caller's list.)
-    // Step 2: "Let root be slot's root."
-    const root = rootOf(slot);
-    // Step 3: "If root is not a shadow root, then return result."
-    if (!isShadowRoot(root)) return;
-    // Step 4: "Let host be root's host."
-    const host = hostOf(root) orelse return;
     const state = slot_helpers.slotState(slot) orelse return;
-    // Step 5: "If root's slot assignment is "manual"": "for each slottable
-    // slottable of slot's manually assigned nodes, if slottable's parent is
-    // host, append slottable to result."
-    if (isManual(root)) {
-        for (state.manually_assigned_nodes.items) |ref| {
-            const node = ref.get() orelse continue;
-            if (node.parent_node == host) try result.append(allocator, ref);
-        }
-        return;
-    }
-    // Step 6: "Otherwise, for each slottable child slottable of host, in tree
-    // order": "let foundSlot be the result of finding a slot given
-    // slottable" and "if foundSlot is slot, then append slottable to result".
-    //
-    // For a child of host, finding a slot (open false, named assignment)
-    // returns the first slot in root named as the child is - so it returns
-    // slot exactly when slot is the first slot with its own name and the
-    // child's name is that name. Testing slot once, then each child's name,
-    // is the same result without a tree walk per child.
-    if (firstSlotNamed(root, state.name) != slot) return;
-    var child = host.firstChild();
-    while (child) |c| : (child = c.next_sibling) {
-        const name = slot_helpers.nameOf(c) orelse continue;
-        if (!std.mem.eql(u8, name, state.name)) continue;
-        const ref = NodeRef.to(c) orelse continue;
-        try result.append(allocator, ref);
-    }
+    var found: Slottables = .of(slot, state);
+    while (found.next()) |ref| try result.append(allocator, ref);
     // Step 7: "Return result."
 }
 
@@ -277,18 +313,24 @@ pub fn assignSlottables(allocator: Allocator, slot: *NodeBase) Error!void {
     // longer be the one "find slottables" finds.
     errdefer state.exact = false;
     // Step 1: "Let slottables be the result of finding slottables for slot."
-    // A scratch list: most slots hold a handful of nodes.
-    var scratch_buffer: [16 * @sizeOf(NodeRef)]u8 = undefined;
-    var scratch: std.heap.BufferFirstAllocator = .init(&scratch_buffer, allocator);
-    const scratch_allocator = scratch.allocator();
-    var slottables: std.ArrayListUnmanaged(NodeRef) = .empty;
-    defer slottables.deinit(scratch_allocator);
-    try findSlottables(scratch_allocator, slot, &slottables);
-
-    // Step 2: "If slottables and slot's assigned nodes are not identical,
-    // then run signal a slot change for slot." Identical lists leave steps 3
-    // and 4 nothing to change: each of those slottables already names slot.
-    if (identical(slottables.items, state.assigned_nodes.items)) {
+    // Step 2: "If slottables and slot's assigned nodes are not identical, then
+    // run signal a slot change for slot." The slottables are compared as they
+    // are found, and counted: identical lists leave steps 3 and 4 nothing to
+    // change - each of those slottables already names slot - so most slots of
+    // a tree need no list of them (lane ins653 D26). They are kept in the free
+    // room of the slot's own list, as far as it goes: the one that is written
+    // when they differ.
+    var found: Slottables = .of(slot, state);
+    var again = found;
+    const held = state.assigned_nodes.items.len;
+    const room = state.assigned_nodes.unusedCapacitySlice();
+    var count: usize = 0;
+    var same = true;
+    while (found.next()) |ref| : (count += 1) {
+        same = same and count < held and state.assigned_nodes.items[count].eql(ref);
+        if (count < room.len) room[count] = ref;
+    }
+    if (same and count == held) {
         state.exact = true;
         return;
     }
@@ -296,16 +338,26 @@ pub fn assignSlottables(allocator: Allocator, slot: *NodeBase) Error!void {
     // Step 4 writes each slottable's state, which a node keeps in its rare
     // data (dom.slot_helpers' writers' path, lane perf3 E1), and step 3 the
     // slot's list: both made here, before anything changes, so that running
-    // out of memory changes nothing.
-    try state.assigned_nodes.ensureTotalCapacity(state.satellite, slottables.items.len);
-    for (slottables.items) |ref| {
-        const node = ref.get() orelse continue;
+    // out of memory changes nothing. Slottables the room did not hold are
+    // found again: in the room of the grown list where the slot had none, and
+    // in a list of their own otherwise - until step 3 both are read.
+    var own_list: []NodeRef = &.{};
+    defer allocator.free(own_list);
+    const slottables: []NodeRef = if (count <= room.len) room[0..count] else grown: {
+        try state.assigned_nodes.ensureTotalCapacity(state.satellite, count);
+        if (state.assigned_nodes.capacity - held < count) own_list = try allocator.alloc(NodeRef, count);
+        const all = if (own_list.len != 0) own_list else state.assigned_nodes.unusedCapacitySlice()[0..count];
+        // Nothing between the two passes changed a tree or a name.
+        for (all) |*to| to.* = again.next().?;
+        break :grown all;
+    };
+    for (slottables) |ref| if (ref.get()) |node| {
         _ = try slot_helpers.ensureSlottable(node);
-    }
+    };
     signalSlotChange(slot);
     // The styles the change reaches: the nodes whose slot changes, from the
     // assigned nodes to the slottables (style.slotAssignmentChanged).
-    @import("style/root.zig").slotAssignmentChanged(slot, state.assigned_nodes.items, slottables.items);
+    @import("style/root.zig").slotAssignmentChanged(slot, state.assigned_nodes.items, slottables);
 
     // A slottable slot no longer finds stops being assigned to it. The
     // standard never resets an assigned slot - a removed node, or one whose
@@ -325,8 +377,9 @@ pub fn assignSlottables(allocator: Allocator, slot: *NodeBase) Error!void {
     }
 
     // Step 3: "Set slot's assigned nodes to slottables."
-    state.assigned_nodes.clearRetainingCapacity();
-    state.assigned_nodes.appendSliceAssumeCapacity(slottables.items);
+    state.assigned_nodes.items.len = count;
+    // Its own free room or another list: never before where it is written.
+    std.mem.copyForwards(NodeRef, state.assigned_nodes.items, slottables);
     state.exact = true;
 
     // Step 4: "For each slottable of slottables: set slottable's assigned
@@ -517,6 +570,16 @@ pub fn signalSlotChange(slot: *NodeBase) void {
 // ============================================================================
 // The steps that run the algorithms
 // ============================================================================
+
+/// Whether the slot steps below have anything to look at for `node`, a child `parent` gained or
+/// lost: `parent` is a shadow host, or the tree it is in is a shadow tree and `parent` is a slot or
+/// `node` may bring or take one. What dom.mutation's Debug check asks where a document's bit
+/// (NodeBase.DocumentBits.shadow_trees_seen) let it skip them.
+pub fn slotStepsApply(node: *NodeBase, parent: *NodeBase) bool {
+    if (parent.is_shadow_host) return true;
+    if (!slot_helpers.isSlot(parent) and node.firstChild() == null and !slot_helpers.isSlot(node)) return false;
+    return isShadowRoot(rootOf(parent));
+}
 
 /// DOM insert steps 7.4-7.6 (and move steps 21-23, which are the same) for
 /// `node`, just inserted into `parent`.

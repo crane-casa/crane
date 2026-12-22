@@ -17,6 +17,7 @@ const Allocator = std.mem.Allocator;
 const runtime = @import("runtime");
 const css = @import("css");
 const hooks = @import("hooks.zig");
+const instance_bridge = @import("../instance_bridge.zig");
 const css_transitions = @import("../animations/css_transitions.zig");
 const css_animations = @import("../animations/css_animations.zig");
 
@@ -665,6 +666,8 @@ pub fn of(element: *runtime.Instance) ?*ElementStyle {
     if (slot.*) |found| return found;
     const made = ElementStyle.createForElement(element) catch return null;
     slot.* = made;
+    // Its removal has something to end from here (css_transitions.removingSteps).
+    if (instance_bridge.getNodeBase(element)) |base| base.noteInDocument("element_styles_seen");
     hooks.controlStyleStateCreated(element);
     return made;
 }
