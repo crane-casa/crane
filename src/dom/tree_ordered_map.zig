@@ -1278,8 +1278,8 @@ pub const QueryCaches = struct {
     lists_sweep_at: u32 = 16,
     /// The parsed selectors, by their text: Blink's SelectorQueryCache.
     selectors: SelectorQueryCache,
-    /// The query index at the tree version it was built at (dom.query_index;
-    /// lane qperf1): read only at that version.
+    /// The query index (dom.query_index; lane qperf1): read only while the
+    /// document's changes are reported to it.
     index: query_index.Slot = .{},
     /// The image maps (dom.image_maps; GitHub #624).
     image_maps: image_maps.Slot = .{},
@@ -1457,16 +1457,39 @@ pub inline fn queryContext(document: *runtime.Instance) QueryContext {
     return .{ .html_document = internal.doc_type == .html, .quirks = internal.mode == .quirks, .caches = caches };
 }
 
-/// `document`'s query index at its current tree version (dom.query_index):
-/// the lists queries have asked for at this version - made empty on the
-/// first ask - or null with no live document, no version, or no memory.
-/// Borrowed until the tree next changes; the caller runs no script while it
+/// `document`'s query index (dom.query_index): the lists its queries asked
+/// for and paid for, right for the tree as it is - made empty on the first
+/// ask, and the document's changes reported to it from here on - or null with
+/// no live document or no memory. Borrowed until the tree next changes; the caller runs no script while it
 /// reads it.
 pub fn queryIndex(document: *runtime.Instance) ?*query_index.Index {
-    const counts = @import("refcount.zig").documentCounts(document) orelse return null;
     const caches = queryCaches(document) orelse return null;
+    return queryIndexIn(caches, document, instance_bridge.getNodeBase(document) orelse return null);
+}
+
+/// `queryIndex` for a query that has the document's caches and its node at
+/// hand.
+pub inline fn queryIndexIn(caches: *QueryCaches, document: *runtime.Instance, node: *NodeBase) ?*query_index.Index {
+    const refcount = @import("refcount.zig");
+    const counts = refcount.countsOfDocumentNode(node) orelse return null;
+    const watched = refcount.watchQueries(counts);
+    if (caches.index.current(watched, counts.referencing_nodes)) |index| return index;
     const maps = documentMaps(document) orelse return null;
-    return caches.index.current(maps.allocator, runtime.BrowserScope.ofInstance(document), counts.version.tree, counts.referencing_nodes);
+    return caches.index.make(maps.allocator, document, counts.referencing_nodes);
+}
+
+/// `document`'s query index if it is right as it is (query_index.Slot.standing).
+pub fn standingQueryIndex(document: *runtime.Instance, caches: *const QueryCaches) ?*query_index.Index {
+    const counts = @import("refcount.zig").documentCounts(document) orelse return null;
+    return caches.index.standing(counts.version.query_watch, counts.referencing_nodes);
+}
+
+/// refcount's report of `change` in `document`'s tree to the query index: whether the index is right for the tree as it is
+/// now (query_index.Slot.follow).
+pub fn queryIndexFollows(document: *runtime.Instance, change: query_index.Change) bool {
+    const maps = documentMaps(document) orelse return false;
+    const caches = maps.query_caches orelse return false;
+    return caches.index.follow(change);
 }
 
 /// `document`'s image maps at its current tree version (dom.image_maps;
@@ -1508,6 +1531,24 @@ pub fn queryIndexStats(document: *runtime.Instance) query_index.Stats {
     const caches = maps.query_caches orelse return .{};
     const index = caches.index.index orelse return .{};
     return index.stats();
+}
+
+/// Frees `document`'s query index: the next query starts over (tests; an idle loop frees every one of its Browser,
+/// query_index.releaseAll).
+pub fn releaseQueryIndex(document: *runtime.Instance) void {
+    const maps = documentMaps(document) orelse return;
+    if (maps.query_caches) |caches| caches.index.release();
+}
+
+/// Brings every list of `document`'s query index up to the tree and compares it with a new walk (query_index.Index.audit;
+/// tests): how many there were, the words they hold and the elements that bounds them by.
+pub fn auditQueryIndex(document: *runtime.Instance) struct { lists: usize = 0, held: usize = 0, elements: usize = 0 } {
+    const counts = @import("refcount.zig").documentCounts(document) orelse return .{};
+    const maps = documentMaps(document) orelse return .{};
+    const caches = maps.query_caches orelse return .{};
+    const index = caches.index.standing(counts.version.query_watch, counts.referencing_nodes) orelse return .{};
+    const held = index.held();
+    return .{ .lists = index.audit(), .held = held, .elements = index.elements };
 }
 
 /// How many parsed selectors `document` keeps (tests).

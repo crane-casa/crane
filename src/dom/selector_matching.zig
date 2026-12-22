@@ -145,7 +145,7 @@ inline fn firstMatchWith(operands: *AttributeOperands, scope_node: *NodeBase, sc
         plan.ends_early = false;
     }
     var asked: Asked = .{};
-    if (narrowing.subject) if (try forEachByIndex(false, &matcher, scope_node, list, fast, &asked, &first, Sink.take)) |read| {
+    if (narrowing.subject) if (try forEachByIndex(false, &matcher, scope_node, list, fast, &asked, call.caches(), &first, Sink.take)) |read| {
         asked.pay(&matcher, scope_node, read);
         return first;
     };
@@ -206,7 +206,7 @@ inline fn querySelectorAllWith(operands: *AttributeOperands, allocator: std.mem.
     const sink: Sink = .{ .list = out, .allocator = allocator };
     if (try forEachById(&matcher, scope_node, list, fast, narrowing, &sink, Sink.take)) return;
     var asked: Asked = .{};
-    if (narrowing.subject) if (try forEachByIndex(true, &matcher, scope_node, list, fast, &asked, &sink, Sink.take)) |read| return asked.pay(&matcher, scope_node, read);
+    if (narrowing.subject) if (try forEachByIndex(true, &matcher, scope_node, list, fast, &asked, call.caches(), &sink, Sink.take)) |read| return asked.pay(&matcher, scope_node, read);
     const start = out.items.len;
     asked.tag = narrowing.tagOf(fast);
     const read: Narrowed = if (asked.collect != null) .none else try forEachByTagOrRoots(true, &matcher, scope_node, list, fast, narrowing, &asked, call.caches(), &sink, Sink.take);
@@ -281,7 +281,7 @@ noinline fn walkCollecting(matcher: *const Matcher, root: *NodeBase, list: *cons
         // One simple selector: its matches are the list.
         else => index.allocator.dupe(*NodeBase, out.items[start..]),
     } catch return query_index.Index.whole_document;
-    index.keep(wanted, nodes, root, runtime.BrowserScope.ofInstance(matcher.document.?));
+    index.keep(wanted, nodes, walk.visited);
     return query_index.Index.whole_document;
 }
 
@@ -1406,7 +1406,7 @@ inline fn noteBelowId(matcher: *const Matcher, visited: usize) void {
 /// document, and the full matcher tests each, so the answer is the general
 /// walk's (tests/dom/qperf1_query_index_test.zig compares them). The made
 /// list with the fewest elements is read; a requirement whose queries paid
-/// for its list by what they visited at this version (`Asked.pay`) is made
+/// for its list by what they visited (`Asked.pay`) is made
 /// first, with the compound's other paid ones, in one walk. Only the
 /// document's own tree: the scope's root is the Document (a shadow tree and
 /// a disconnected tree walk). Returns the elements read, which the caller
@@ -1416,10 +1416,10 @@ inline fn noteBelowId(matcher: *const Matcher, visited: usize) void {
 /// itself where the one to make is its subject filter's (`walkCollecting`).
 /// An `:nth-child(An+B of S)` whose S is one compound names S's requirements
 /// too: an element it matches is one S matches (Selectors 4 14.4.1). A
-/// subject with only a tag name is `forEachByTagOrRoots`'s. Not yet: a query
-/// after a mutation, which drops the index instead of updating it (GitHub
-/// #566).
-fn forEachByIndex(comptime all: bool, matcher: *const Matcher, scope_node: *NodeBase, list: *const SelectorList, fast: FastPath, asked: *Asked, context: anytype, comptime take: anytype) error{OutOfMemory}!?usize {
+/// subject with only a tag name is `forEachByTagOrRoots`'s. A change of the
+/// tree is followed by the lists (query_index "RIGHT WHILE IT IS WATCHED";
+/// GitHub #566, #743).
+fn forEachByIndex(comptime all: bool, matcher: *const Matcher, scope_node: *NodeBase, list: *const SelectorList, fast: FastPath, asked: *Asked, caches: ?*tree_ordered_map.QueryCaches, context: anytype, comptime take: anytype) error{OutOfMemory}!?usize {
     const complex = &list.selectors[0];
     const document = matcher.document orelse return null;
     const document_node = instance_bridge.getNodeBase(document) orelse return null;
@@ -1435,11 +1435,20 @@ fn forEachByIndex(comptime all: bool, matcher: *const Matcher, scope_node: *Node
         .nothing => return 0,
         .some => {},
     }
-    const index = tree_ordered_map.queryIndex(document) orelse return null;
+    const index = tree_ordered_map.queryIndexIn(caches orelse return null, document, document_node) orelse return null;
     asked.index = index;
     const whole = scope_node == document_node;
+    if (whole and plan.isAllOf(fast)) if (plan.requirements[0].made(index)) |made| {
+        // The list's elements are the matches: nothing is left to test.
+        var each = made.iterator();
+        while (each.next()) |node| {
+            if (debug_checks) invariant.assert(matcher.matchesForQuery(node, list, fast), @src());
+            if (!try take(context, node)) break;
+        }
+        return each.at;
+    };
     const own = if (all and whole) filterKey(matcher, fast, scope) else null;
-    const candidates = (plan.candidates(matcher, index, document_node, scope, null, own, asked) orelse return null).candidates;
+    const candidates = (plan.candidates(matcher, index, null, own, asked) orelse return null).candidates;
     // An element's query tests each candidate for being inside it, a walk
     // up the tree: past a few dozen candidates the walk of its own subtree
     // is the cheaper answer.
@@ -1530,11 +1539,11 @@ const max_scoped_candidates = 64;
 /// Gecko's filters hash no tag name, so `li:first-child` walks in all three.
 ///
 /// `.none` when neither applies or neither's list is made, and the caller
-/// walks; so it does after a mutation, which drops the index (GitHub #566).
+/// walks.
 inline fn forEachByTagOrRoots(comptime all: bool, matcher: *const Matcher, scope_node: *NodeBase, list: *const SelectorList, fast: FastPath, narrowing: *const Narrowing, asked: *Asked, caches: ?*tree_ordered_map.QueryCaches, context: anytype, comptime take: anytype) error{OutOfMemory}!Narrowed {
     // From an element, an ancestor of it could match the left compounds.
     const whole = scope_node.node_type == DOCUMENT_NODE;
-    if (whole) if (narrowing.root) |compound| return forEachByRoots(matcher, scope_node, list, fast, asked, compound, context, take);
+    if (whole) if (narrowing.root) |compound| return forEachByRoots(matcher, list, fast, asked, compound, context, take);
     // Most queries end here, a few loads after they began: a page that
     // changes, or asks for a name's first element, has no list to read.
     const name = asked.tag orelse return .none;
@@ -1549,12 +1558,10 @@ inline fn forEachByTagOrRoots(comptime all: bool, matcher: *const Matcher, scope
 noinline fn forEachByTag(comptime all: bool, matcher: *const Matcher, scope_node: *NodeBase, list: *const SelectorList, fast: FastPath, name: []const u8, caches: *tree_ordered_map.QueryCaches, asked: *Asked, context: anytype, comptime take: anytype) error{OutOfMemory}!Narrowed {
     const document = matcher.document orelse return .none;
     const document_node = instance_bridge.getNodeBase(document) orelse return .none;
-    const scope = runtime.BrowserScope.ofInstance(document);
-    const version = @import("live_collections.zig").treeVersion(document) orelse return .none;
-    const index = caches.index.standing(scope, version) orelse return .none;
+    const index = tree_ordered_map.standingQueryIndex(document, caches) orelse return .none;
     const at = index.tagNamed(name) orelse return .none;
     const whole = scope_node == document_node;
-    const named = index.tags.items[at].nodes orelse made: {
+    const named = index.tagNodes(at) orelse made: {
         if (!index.tagPaid(at)) return .none;
         // The caller walks the whole document: it collects the list itself.
         if (all and whole) {
@@ -1564,11 +1571,11 @@ noinline fn forEachByTag(comptime all: bool, matcher: *const Matcher, scope_node
         }
         if (!index.affords()) return .none;
         // No memory: the caller walks.
-        const listed = index.make(&.{}, at, document_node, scope) catch return .none;
+        const listed = index.make(&.{}, at) catch return .none;
         if (debug_checks) if (matcher.query_stats) |stats| {
             stats.listed += listed;
         };
-        break :made index.tags.items[at].nodes.?;
+        break :made index.tagNodes(at) orelse return .none;
     };
     if (!whole and (named.len > max_scoped_candidates or rootOf(scope_node) != document_node)) return .none;
     return readTag(matcher, index, named, if (whole) null else scope_node, list, fast, context, take);
@@ -1576,7 +1583,7 @@ noinline fn forEachByTag(comptime all: bool, matcher: *const Matcher, scope_node
 
 /// `forEachByTagOrRoots` for a document's query whose subject has an
 /// ancestor that matches `compound`, and perhaps a name (`asked.tag`).
-noinline fn forEachByRoots(matcher: *const Matcher, document_node: *NodeBase, list: *const SelectorList, fast: FastPath, asked: *Asked, compound: *const CompoundSelector, context: anytype, comptime take: anytype) error{OutOfMemory}!Narrowed {
+noinline fn forEachByRoots(matcher: *const Matcher, list: *const SelectorList, fast: FastPath, asked: *Asked, compound: *const CompoundSelector, context: anytype, comptime take: anytype) error{OutOfMemory}!Narrowed {
     const document = matcher.document orelse return .none;
     const scope = runtime.BrowserScope.ofInstance(document);
     var plan: IndexPlan = .{};
@@ -1586,9 +1593,9 @@ noinline fn forEachByRoots(matcher: *const Matcher, document_node: *NodeBase, li
     const index = tree_ordered_map.queryIndex(document) orelse return .none;
     asked.index = index;
     const at = if (asked.tag) |name| index.tagNamed(name) else null;
-    const paid = if (at) |i| index.tags.items[i].nodes == null and index.tagPaid(i) else false;
-    const roots = plan.candidates(matcher, index, document_node, scope, if (paid) at else null, null, asked);
-    if (at) |i| if (index.tags.items[i].nodes) |named| {
+    const paid = if (at) |i| index.tagNodes(i) == null and index.tagPaid(i) else false;
+    const roots = plan.candidates(matcher, index, if (paid) at else null, null, asked);
+    if (at) |i| if (index.tagNodes(i)) |named| {
         const fewer = if (roots) |found| fewerBelow(index, &found, named.len) else false;
         if (!fewer) return readTag(matcher, index, named, null, list, fast, context, take);
     };
@@ -1742,7 +1749,29 @@ const IndexPlan = struct {
         key: query_index.Key,
         /// An exact value of the one name `key` names.
         value: ?attribute_values.ValueId = null,
+        /// The elements with it are the ones its simple selector matches, and
+        /// no others.
+        exact: bool = false,
+
+        /// Its elements, when there is a list of them.
+        fn made(self: *const Requirement, index: *query_index.Index) ?query_index.Candidates {
+            const nodes = switch (index.standing(self.key)) {
+                .made => |nodes| nodes,
+                .paid, .unpaid => return null,
+            };
+            const value = self.value orelse return .{ .nodes = nodes };
+            return index.withValue(self.key, @fromBackingInt(self.key.first), value);
+        }
     };
+
+    /// Whether the selector `fast` tests an element by is one simple selector
+    /// and the plan's one requirement is all of it.
+    fn isAllOf(self: *const IndexPlan, fast: FastPath) bool {
+        return self.len == 1 and self.requirements[0].exact and switch (fast) {
+            .class, .attribute => true,
+            else => false,
+        };
+    }
 
     const Read = enum { none, nothing, some };
 
@@ -1761,7 +1790,7 @@ const IndexPlan = struct {
                     // bytes, which the index does not key).
                     const token = classOperand(matcher.quirks, table, class) orelse continue;
                     if (token == .empty) return .nothing;
-                    break :blk .{ .key = .class(token) };
+                    break :blk .{ .key = .class(token), .exact = true };
                 },
                 .Attribute => |*attribute| blk: {
                     if (attribute.namespace != .none) continue;
@@ -1773,9 +1802,9 @@ const IndexPlan = struct {
                         const name = (if (cased and matcher.html_document) lower else written) orelse return .nothing;
                         if (exactValue(attribute, matcher)) |bytes| {
                             const value = valueIdOf(scope, bytes) orelse return .nothing;
-                            break :blk .{ .key = .name(name, name), .value = value };
+                            break :blk .{ .key = .name(name, name), .value = value, .exact = true };
                         }
-                        break :blk .{ .key = .name(name, name) };
+                        break :blk .{ .key = .name(name, name), .exact = attribute.matcher == .Presence };
                     }
                     // Lowercase for HTML elements, as written for the rest.
                     const first = lower orelse written orelse return .nothing;
@@ -1813,12 +1842,12 @@ const IndexPlan = struct {
     };
 
     /// The smallest made requirement's candidates - after making, in one
-    /// walk, every requirement paid for at this version (the rest go to
+    /// walk, every requirement paid for (the rest go to
     /// `asked`), and the list of the index's tag `tag` - or null when none
     /// is made. `own`: the key whose list the caller's own walk of the whole
     /// document finds; when that is the one to make, the caller collects it
     /// (`asked.collect`).
-    fn candidates(self: *const IndexPlan, matcher: *const Matcher, index: *query_index.Index, root: *NodeBase, scope: *runtime.BrowserScope, tag: ?usize, own: ?query_index.Key, asked: *Asked) ?Found {
+    fn candidates(self: *const IndexPlan, matcher: *const Matcher, index: *query_index.Index, tag: ?usize, own: ?query_index.Key, asked: *Asked) ?Found {
         const requirements = self.requirements[0..self.len];
         var lists: [query_index.max_keys]?[]const *NodeBase = undefined;
         var to_make: [query_index.max_keys]query_index.Key = undefined;
@@ -1846,7 +1875,7 @@ const IndexPlan = struct {
         }
         // No memory: those stay paid for and the made ones are read.
         if ((count > 0 or tag != null) and index.affords()) {
-            const listed = index.make(to_make[0..count], tag, root, scope) catch 0;
+            const listed = index.make(to_make[0..count], tag) catch 0;
             if (debug_checks) if (matcher.query_stats) |stats| {
                 stats.listed += listed;
             };
@@ -1859,7 +1888,7 @@ const IndexPlan = struct {
         for (requirements, lists[0..requirements.len]) |requirement, held| {
             const nodes = held orelse continue;
             const these: query_index.Candidates = if (requirement.value) |value|
-                index.withValue(requirement.key, @fromBackingInt(requirement.key.first), value, scope) orelse .{ .nodes = nodes }
+                index.withValue(requirement.key, @fromBackingInt(requirement.key.first), value) orelse .{ .nodes = nodes }
             else
                 .{ .nodes = nodes };
             if (best == null or these.count() < best.?.candidates.count()) best = .{ .candidates = these, .key = requirement.key, .value = if (these.refs != null) requirement.value else null };

@@ -1145,7 +1145,7 @@ fn handleAttributeChanges(
 
     // Collections filter on any attribute: the node document's DOM tree
     // version moves (Blink's InvalidateNodeListCaches on attribute change).
-    dom.refcount.attributeChanged(instance, document);
+    dom.refcount.attributeChanged(instance, document, id, if (old_value == null) null else old_id);
     // Used style resources are reconsidered at the next rendering turn.
     // Names are filtered before values; no style resolution occurs here.
     if (own.background) {
