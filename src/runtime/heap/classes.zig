@@ -187,6 +187,20 @@ pub fn requestBytes(size: usize, alignment: usize) usize {
     return @max(1, std.mem.alignForward(usize, size, if (a > natural_alignment) a else 1));
 }
 
+/// The bytes of the class block that serves a request, or null when it is past
+/// the largest class. For nearly every State - 1 to 4,096 bytes, aligned as its
+/// block is anyway - its bytes rounded up to a multiple of 16.
+pub inline fn blockBytesOf(size: usize, alignment: usize) ?usize {
+    if (class_scheme == .quantum16 and size -% 1 < 4096 and alignment <= natural_alignment)
+        return (size + 15) & ~@as(usize, 15);
+    return blockBytesByClass(size, alignment);
+}
+
+/// `blockBytesOf` for any request: its class's bytes.
+pub noinline fn blockBytesByClass(size: usize, alignment: usize) ?usize {
+    return Classes.bytes(classOf(size, alignment) orelse return null);
+}
+
 /// The class of a request, or null when it is past the largest class (a
 /// large block: a run of whole spans).
 pub fn classOf(size: usize, alignment: usize) ?usize {

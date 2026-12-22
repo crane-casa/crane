@@ -74,13 +74,13 @@ pub const ArenaAllocator = struct {
     /// block, or its run of spans. What a Browser's DOM memory counts for a
     /// node's state (dom.instance_bridge.storageBytes); unchanged by the
     /// move to the heap (the arena's classes are the heap's).
-    pub fn heldBytes(size: usize, alignment: usize) usize {
+    pub inline fn heldBytes(size: usize, alignment: usize) usize {
         if (size == 0) return 0;
-        const class = heap.classes.classOf(size, alignment) orelse {
-            const bytes = heap.classes.requestBytes(size, alignment);
-            return std.mem.alignForward(usize, bytes, heap.span_bytes);
-        };
-        return Classes.bytes(class);
+        return heap.classes.blockBytesOf(size, alignment) orelse largeHeldBytes(size, alignment);
+    }
+
+    noinline fn largeHeldBytes(size: usize, alignment: usize) usize {
+        return std.mem.alignForward(usize, heap.classes.requestBytes(size, alignment), heap.span_bytes);
     }
 
     /// The partition and kind a State of type `T` goes to: a node's State
