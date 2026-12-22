@@ -70,14 +70,21 @@ thread inside a task:
 - It is held, issued to nobody, until the task ends if the task frees less than three quarters of the cap.
 - In a task that frees more, it is held for at least an eighth of the cap's later frees. A page that frees a block
   and allocates at once to get it back never does.
-- After that it leaves at random, on its own draw (1 in 8 a pass), when what is held would pass seven eighths of the
-  cap. What is held never passes the cap.
+- After that it leaves at random, on its own draw, when what is held would pass seven eighths of the cap. What is held
+  never passes the cap.
+- HOW MANY leave, and WHEN, a page can work out; WHICH, it cannot ([ruling parse2-38]). A State block, a satellite or an
+  `Instance` slot leaves in a pass, one every eighth of the cap freed, with odds of 2 or 3 in 16 for a task of small
+  frees. A general block leaves when another is freed, as many bytes as are the general blocks' part of what must go:
+  one for one in a task that frees nothing else. Both follow from the sizes freed. Which of the old blocks leaves is
+  drawn from the heap's own generator, for a general block uniformly among thousands of old ones, and says nothing about
+  its neighbour or about the order of the frees (G2 and G2b of parse2_held_spans_test, P3 of parse2_pass_test, B5
+  and B5b of parse2_held_blocks_test).
 - Early: a block larger than seven eighths of the cap is not held; and with no memory left for the quarantine's own
   list or marks, the cap wins over the wait.
 - A double free is caught at the call, held or let go, inside the task or after it. A write after free is caught when
   the block is issued again.
-A held State block or `Instance` slot has no record of its own: its span's slot map says `quarantined`, and the
-quarantine lists the span once.
+A held State block, satellite or `Instance` slot has no record of its own: its span's slot map says `held_young` or, since
+the last pass, `quarantined`, and the quarantine lists the span once. A general block has an entry in a list of its own.
 B3's rest (2026-10-12, lane inst5): each Browser's browsing contexts are its own
 (`html.window.Navigables`, a BrowserScope side table; every context carries its list, lookups go
 through the realm - `dom.browser_state.navigablesOf` / `browsingContextOf` - and a Browser's end

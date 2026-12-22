@@ -97,7 +97,7 @@ test "G1: a tree's blocks freed last to first are held in one entry per span, an
     try testing.expectEqual(@as(usize, count * (112 + 96 + 2 * 32)), held.quarantine_bytes);
     // 4,800 blocks: 9 spans of elements, 8 of texts, 5 of slots, and one more
     // at each kind's end.
-    try testing.expect(engine.quarantine.count <= 25);
+    try testing.expect(engine.quarantine.spans <= 25);
     try testing.expectEqual(@as(usize, 0), held.quarantine_external_bytes);
     engine.endTask();
     const after = engine.stats();
