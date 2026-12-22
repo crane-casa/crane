@@ -20,7 +20,8 @@ const LoopbackListener = @import("loopback_listener").LoopbackListener;
 const probe = @import("refcount_probe.zig");
 
 /// More than a pipe holds before its reader takes some of it
-/// (fetch.internal.body_pipe.low_water_mark), in both halves.
+/// (fetch.internal.body_pipe.low_water_mark) in each half, and more than one
+/// holds unread (high_water_mark) in both.
 const half_len = 600_000;
 const body_len = 2 * half_len;
 
@@ -276,6 +277,18 @@ test "a body still arriving is read to its end, whatever the pipe holds" {
         \\const all = await bytes;
         \\return [used, response.body.locked, text.length === whole, inOrder(text), all.length === whole, inOrder(new TextDecoder().decode(all))].join(' ');
     , "true true true in order true in order");
+}
+
+test "a body the network was held back for before its read began is read to its end" {
+    // Longer than a pipe takes unread (body_pipe.high_water_mark): by the time
+    // it is read the transfer has stopped, and only the read lets it go on.
+    try eachPlace(
+        \\await fetch(base + 'release');
+        \\const response = await fetch(base + 'held');
+        \\for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 10));
+        \\const text = await response.text();
+        \\return [text.length === whole, inOrder(text)].join(' ');
+    , "true in order");
 }
 
 test "an abort ends the read of a body still arriving with its reason, and stops the transfer" {
