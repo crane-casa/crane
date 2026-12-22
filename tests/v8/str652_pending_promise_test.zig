@@ -33,6 +33,7 @@ test "a stream that waits for a promise nobody can settle goes with it" {
         .{ "a sink's close()", "const own = {}; own.stream = new WritableStream({ close() { return never(own); } }); own.stream.getWriter().close();", 3 },
         .{ "a TransformStream's start()", "const own = {}; own.stream = new TransformStream({ start() { return never(own); } });", 6 },
         .{ "transform()", "const own = {}; own.stream = new TransformStream({ transform() { return never(own); } }); own.stream.writable.getWriter().write(1); own.stream.readable.getReader().read();", 8 },
+        .{ "an iterable's next()", "const own = {}; own.stream = ReadableStream.from({ [Symbol.asyncIterator]: () => ({ next: () => never(own) }) }); own.stream.getReader().read();", 3 },
         .{ "cancel()", "const own = {}; own.stream = new ReadableStream({ cancel() { return never(own); } }); own.stream.cancel().then(() => own);", 2 },
         .{ "abort()", "const own = {}; own.stream = new WritableStream({ abort() { return never(own); } }); own.stream.abort().then(() => own);", 2 },
         .{ "abort() behind a write", "const own = {}; own.stream = new WritableStream({ write() { return never(own); } }); const w = own.stream.getWriter(); w.write(1); w.abort().then(() => own);", 3 },

@@ -1,9 +1,10 @@
-//! A pipe nobody can reach goes: both streams, its reader and its writer (GitHub #652).
+//! A pipe nobody can reach goes: both streams, its reader and its writer (GitHub #652). So does a body that is read, `text()` on a stream
+//! nobody can reach, and what it was read for.
 //!
 //! `src.pipeTo(dest)` and `src.pipeThrough(transform)` run on their own: script needs to keep neither stream. What moves them is a source's
-//! producer or a promise its sink returned, so once nobody can reach those the pipe is over for good. In Blink its engine is collected with the
-//! streams (PipeToEngine::Trace, core/streams/pipe_to_engine.h). A pipe that holds its four objects by handles of its own keeps them, and all
-//! their frames reach, for its realm's life.
+//! producer or a promise its sink returned, so once nobody can reach those the pipe is over for good. Its members are linked, as Blink's
+//! PipeToEngine traces its own (core/streams/pipe_to_engine.h) - Chrome 160 keeps a dropped pipe all the same. A pipe that holds its four
+//! objects by handles of its own keeps them, and all their frames reach, for its realm's life.
 //!
 //! The first test counts them. The others pin the other side: a pipe whose streams script has dropped still carries every chunk to the end,
 //! whenever the collector runs, and its signal, its source's producer and its sink's promise each keep it.
@@ -38,6 +39,10 @@ test "a pipe nobody can reach goes" {
         .{ "pipeThrough()", "new ReadableStream().pipeThrough(new TransformStream());", 10 },
         .{ "pipeThrough() read", "const out = new ReadableStream().pipeThrough(new TransformStream()).pipeThrough(new TransformStream()).getReader(); out.read().then(() => out);", 19 },
         .{ "a response's body piped", "new Response(new ReadableStream()).body.pipeTo(new WritableStream());", 7 },
+        .{ "a response's body read", "new Response(new ReadableStream()).text();", 4 },
+        .{ "a response's body read, and awaited", "const source = new ReadableStream({ type: 'bytes' }); new Response(source).bytes().then(() => source);", 4 },
+        .{ "a response's body read with a clone's", "const r = new Response(new ReadableStream()); r.clone().text(); r.text().then(() => r);", 11 },
+        .{ "a request's body read", "new Request('https://a.test', { method: 'POST', body: new ReadableStream(), duplex: 'half' }).arrayBuffer();", 4 },
     }) |case| {
         const source = try std.fmt.allocPrint(testing.allocator, "for (let i = 0; i < 300; i++) {{ {s} }} 'ok'", .{case[1]});
         defer testing.allocator.free(source);
@@ -71,6 +76,13 @@ test "a pipe script has dropped carries every chunk, whenever the collector runs
         \\  kept.abort = new AbortController();
         \\  new ReadableStream({ cancel(e) { log.push('signal canceled ' + e); } }).pipeTo(new WritableStream({ abort(e) { log.push('signal aborted ' + e); } }), { signal: kept.abort.signal }).catch((e) => log.push('signal failed ' + e));
         \\}
+        \\{ // Script keeps the body's producer, and the method its response.
+        \\  new Response(new ReadableStream({ start(c) { kept.body = c; } }), { headers: { 'content-type': 'text/a' } }).blob().then((b) => log.push('body of ' + b.size + ', ' + b.type));
+        \\}
+        \\{ // Script keeps what settles the iterator's next().
+        \\  ReadableStream.from({ [Symbol.asyncIterator]: () => ({ next: () => new Promise((resolve) => { kept.next = (value) => resolve({ value, done: value === undefined }); }) }) })
+        \\    .pipeTo(new WritableStream({ write(x) { log.push('next ' + x); } })).then(() => log.push('no next'));
+        \\}
         \\{ // Script keeps the sink's controller.
         \\  new ReadableStream({ cancel(e) { log.push('dest canceled ' + e); } }).pipeTo(new WritableStream({ start(c) { kept.dest = c; } })).catch((e) => log.push('dest failed ' + e));
         \\}
@@ -85,6 +97,11 @@ test "a pipe script has dropped carries every chunk, whenever the collector runs
         .{ "kept.wrote();", "sink done" },
         .{ "kept.abort.abort('e2');", "signal aborted e2,signal canceled e2,signal failed e2" },
         .{ "kept.dest.error('e3');", "dest canceled e3,dest failed e3" },
+        .{ "kept.body.enqueue(new Uint8Array([104])); collectNow(); kept.body.enqueue(new Uint8Array([105]));", "" },
+        .{ "kept.body.close(); kept.body = null;", "body of 2, text/a" },
+        .{ "kept.next('a');", "next a" },
+        .{ "kept.next('b');", "next b" },
+        .{ "kept.next();", "no next" },
     }) |step| {
         const source = try std.fmt.allocPrint(testing.allocator, "collectNow(); {s} collectNow(); 'ok'", .{step[0]});
         defer testing.allocator.free(source);
