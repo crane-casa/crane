@@ -16649,6 +16649,11 @@ int v8_Debug_LeaveHandles(Isolate* isolate, int count) {
     return HandleScope::NumberOfHandles(isolate);
 }
 
+/// Whether an exception waits on `isolate` for somebody to take it - for tests
+/// that one microtask leaves none to the next: script cannot tell, for V8 drops
+/// one as it enters JavaScript (src/execution/execution.cc Invoke).
+bool v8_Debug_HasPendingException(Isolate* isolate) { return isolate->HasPendingException(); }
+
 Global<Value>* v8_Debug_ContinuationData(Isolate* isolate) {
     HandleScope handle_scope(isolate);
     return trackHandle(new Global<Value>(isolate, isolate->GetContinuationPreservedEmbedderData().As<Value>()));

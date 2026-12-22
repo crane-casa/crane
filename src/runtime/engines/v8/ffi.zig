@@ -3603,6 +3603,9 @@ pub extern fn v8_Debug_LeaveHandles(isolate: *Isolate, count: c_int) c_int;
 pub extern fn v8_Debug_SetContinuationData(isolate: *Isolate, value: ?*Value) void;
 /// OWNED: v8_Global_Dispose.
 pub extern fn v8_Debug_ContinuationData(isolate: *Isolate) ?*Value;
+/// Whether an exception waits on `isolate` for somebody to take it: for tests
+/// that one microtask leaves none to the next.
+pub extern fn v8_Debug_HasPendingException(isolate: *Isolate) bool;
 
 /// The bytes `isolate`'s heap has committed to the space V8 names `name`
 /// ("new_space", "old_space", ...: Isolate::GetHeapSpaceStatistics'
