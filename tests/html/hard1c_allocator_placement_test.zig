@@ -165,19 +165,29 @@ fn memoryMapPerTypeAttribution() !void {
     try testing.expectEqual(div_row.count * runtime.SlabAllocator.slot_bytes, div_row.slot_bytes);
     try testing.expect(div_row.satellite_bytes > 0);
     try testing.expect(report.heap_stats != null);
-    // The map's totals are the heap's own figure: a node's one block, and the slot and the State of
-    // every object that is no node.
-    const Own = struct {
+    // The map counts a node as the heap holds it: its one block, and the node partition has no other. (The
+    // objects partition's classes hold side blocks beside the State blocks of what is no node.)
+    const Blocks = struct {
         bytes: usize = 0,
         fn visit(self: *@This(), class: runtime.heap.ClassStats) void {
-            if (!class.general) self.bytes += class.live_bytes;
+            self.bytes += class.live_bytes;
         }
     };
-    var own: Own = .{};
+    const Held = struct {
+        nodes: usize = 0,
+        others: usize = 0,
+        fn visit(self: *@This(), instance: *runtime.Instance) void {
+            const held = runtime.SlabAllocator.heldBytes(instance.vtable);
+            if (instance.vtable.counted != null) self.nodes += held else self.others += held;
+        }
+    };
+    var blocks: Blocks = .{};
     const engine = page.browser.scope.existingHeapEngine() orelse return error.NoHeap;
-    engine.classStats(.node, &own, Own.visit);
-    engine.classStats(.objects, &own, Own.visit);
-    try testing.expectEqual(own.bytes, report.total_slot_bytes + report.total_state_bytes);
+    engine.classStats(.node, &blocks, Blocks.visit);
+    var held: Held = .{};
+    page.browser.scope.slab.forEachLive(&held, Held.visit);
+    try testing.expectEqual(blocks.bytes, held.nodes);
+    try testing.expectEqual(held.nodes + held.others, report.total_slot_bytes + report.total_state_bytes);
 
     var out: std.Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
