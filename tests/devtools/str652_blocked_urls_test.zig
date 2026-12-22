@@ -153,7 +153,7 @@ test "#706: a refused request is announced and fails with an empty error text an
     try fx.ok("Log.enable", "{}", fx.page_session);
     try block(&fx, fx.page_session, "{\"urls\":[\"blocked\"]}");
     try expectFetch(&fx, "/blocked.json", false);
-    // A request the server refuses, after it: its Log entry is the first.
+    // A request the server refuses, after it: that one has a Log entry.
     try expectText(&fx, "get('/absent')", "status 404");
 
     const client = fx.client.?;
@@ -165,9 +165,15 @@ test "#706: a refused request is announced and fails with an empty error text an
     try testing.expectEqualStrings("", cdp.stringAt(failed.value, "params.errorText").?);
     try testing.expect(!cdp.at(failed.value, "params.canceled").?.bool);
     try testing.expectEqualStrings("inspector", cdp.stringAt(failed.value, "params.blockedReason").?);
-    const logged = try client.waitEventOn("Log.entryAdded", fx.page_session);
-    defer logged.deinit();
-    try testing.expect(std.mem.endsWith(u8, cdp.stringAt(logged.value, "params.entry.url").?, "/absent"));
+    // The entries come in the requests' order, the page's own default icon's
+    // 404 wherever its first idle moment puts it.
+    while (true) {
+        const logged = try client.waitEventOn("Log.entryAdded", fx.page_session);
+        defer logged.deinit();
+        const url = cdp.stringAt(logged.value, "params.entry.url") orelse "";
+        try testing.expect(!std.mem.endsWith(u8, url, "/blocked.json"));
+        if (std.mem.endsWith(u8, url, "/absent")) break;
+    }
 }
 
 test "#706: a redirect to a listed URL is followed no further, and fails once" {
