@@ -1384,17 +1384,17 @@ pub fn selectorCache(document: *runtime.Instance) ?*SelectorQueryCache {
 /// getDocumentType and getMode, and the caches through Document's
 /// treeIndexOf hook), 174-243 instructions of every matches() and closest()
 /// call. Blink reads the same as fields of its Document (InQuirksMode,
-/// GetSelectorQueryCache). Null for no live Document.
+/// GetSelectorQueryCache). All unset for no live Document.
 pub const QueryContext = struct {
-    html_document: bool,
-    quirks: bool,
-    caches: ?*QueryCaches,
+    html_document: bool = false,
+    quirks: bool = false,
+    caches: ?*QueryCaches = null,
 };
 
-pub fn queryContext(document: *runtime.Instance) ?QueryContext {
+pub inline fn queryContext(document: *runtime.Instance) QueryContext {
     // document_state is src/dom's: the state Document's own hooks read
     // (Document.treeIndexOf, document_internals) - no impl is named.
-    const internal = document_state.Registry.get(document) orelse return null;
+    const internal = document_state.Registry.get(document) orelse return .{};
     const maps = &internal.tree_index;
     const caches: ?*QueryCaches = if (maps.ended) null else queryCachesIn(document, maps);
     if (builtin.mode == .debug) if (caches) |c| {
