@@ -16027,3 +16027,194 @@ test "#692: a lane's change to the tripwire's fences needs main's `fences` rulin
     try testing.expect(!reportHas(&r2, "REFUSED tests/perf/fences.tsv", ""));
     try testing.expect(reportHas(&r2, "OK ruling lane1-1 (fences tests/perf/fences.tsv)", ""));
 }
+
+// ---------------------------------------------------------------------------
+// Lane mg825 (GitHub #825): a train's tree that changes by a test file keeps
+// what ran at the earlier one. On 2026-12-22 one corrected test of train 9
+// made every shared job run again, and the next day's train had one flaky.
+
+const sha_e = "7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e";
+const mg825_tests = "tests/css/c_test.zig";
+
+/// trainRepo, where the train was sha_e before lane2 corrected its test: the
+/// two trees differ in `changed`, of which the train no longer has `gone`.
+fn earlierRepo(ar: Allocator, g: *FakeGit, changed: []const u8, gone: []const u8) !void {
+    try trainRepo(ar, g);
+    try train2Lane2(ar, g);
+    for ([_][]const u8{ sha_e, sha_e[0..10] }) |r| try g.put(ar, try std.fmt.allocPrint(ar, "rev-parse --verify --quiet {s}^{{commit}}", .{r}), sha_e);
+    try g.put(ar, "merge-base " ++ sha_e ++ " main", sha_n);
+    try g.put(ar, "diff --name-only --no-renames -z " ++ sha_n ++ " " ++ sha_e, train_paths);
+    try g.put(ar, "diff --name-only --no-renames -z " ++ sha_e ++ " " ++ sha_t, changed);
+    try g.put(ar, "diff --name-only --no-renames -z --diff-filter=D " ++ sha_e ++ " " ++ sha_t, gone);
+    for ([_][]const u8{ sha_b, sha_c }) |tip| try g.put(ar, try std.fmt.allocPrint(ar, "diff --name-only --no-renames -z " ++ sha_e ++ " {s}", .{tip}), if (mem.eql(u8, tip, sha_b)) "src/css/c.zig\x00tests/css/c_test.zig\x00" else "src/dom/a.zig\x00tests/dom/a_test.zig\x00tests/css/c_test.zig\x00");
+    try g.put(ar, "show " ++ sha_e ++ ":tools/merge_gate_ab_dirs.txt", "");
+    try g.put(ar, "show " ++ sha_e ++ ":tests/wpt_0_1_worklist.txt", "");
+    try g.put(ar, "ls-tree -r --name-only -z " ++ sha_t, "src/dom/a.zig\x00src/css/c.zig\x00tests/dom/a_test.zig\x00tests/css/c_test.zig\x00tests/devtools/cdpt2_target_lifecycle_test.zig\x00");
+}
+
+/// test-verify over `tests` at `tree` on `os`, plain and under
+/// ThreadSanitizer, and nothing else: what a corrected test file needs.
+fn verifyOnly(comptime tree: []const u8, comptime os: []const u8, comptime tests: []const u8) []const u8 {
+    return remoteLogAt("20261222T220000", "tree " ++ tree ++ " clean", os, "zig build test-verify -Dverify-files=" ++ tests ++ " --summary line && zig build test-verify -Dverify-files=" ++ tests ++ " -Dsanitize-thread --summary line", "test_launcher: tests-css: verify: 4 of 4 tests PASS, 0 FAIL; 21 processes\nBuild Summary: 60/60 steps succeeded\ntest_launcher: tests-css: verify: 4 of 4 tests PASS, 0 FAIL; 1 processes\nBuild Summary: 60/60 steps succeeded\n", "0");
+}
+
+/// Every shared job at sha_e, the corrected test's own runs at the train's
+/// tree sha_t (unless `own` says otherwise) and each member's cost pair.
+fn earlierEvidence(ar: Allocator, own: []const EvidenceFile) ![]const EvidenceFile {
+    var files = try trainShared(ar, "train-earlier", sha_e, train2_tests, train_text, abCompareAt(sha_n, sha_e), bug_text);
+    files = try withOwnCost(ar, files);
+    for (own) |f| files = try withFile(ar, files, f.path, f.text);
+    return files;
+}
+
+const mg825_own = [_]EvidenceFile{
+    .{ .path = "train-earlier/verify-mac.log", .text = verifyOnly(sha_t, "macos", mg825_tests) },
+    .{ .path = "train-earlier/verify-linux.log", .text = verifyOnly(sha_t, "linux", mg825_tests) },
+};
+
+test "mg825: a train rebuilt over one corrected test keeps every run it had, and the test has its own at the new tree, for each member" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    var g: FakeGit = .{};
+    try earlierRepo(ar, &g, "docs/lessons/l.md\x00" ++ mg825_tests ++ "\x00", "");
+    for ([_]Options{ train_opts, train2_lane2_opts }) |opts| {
+        const r = try check(ar, g.git(), opts, try readEvidence(ar, try earlierEvidence(ar, &mg825_own)), held_text, train_policy);
+        if (r.problems != 0) {
+            reportPrint(&r);
+            return error.TestUnexpectedResult;
+        }
+        const from = "run at 7e7e7e7e7e, an earlier tree of the train";
+        for ([_][]const u8{
+            "OK zig build test on linux: train-earlier/gate-linux.log",
+            "OK zig build test on macos: train-earlier/gate-mac.log",
+            "OK zig build test-browser on linux: train-earlier/gate-linux.log",
+            "OK zig build wpt-runner on macos: train-earlier/gate-mac.log",
+            "OK release smoke on macos: train-earlier/smoke.log",
+            "OK A/B: train-earlier/ab/ab.log, tip the train 3333333333",
+        }) |line| if (!reportHas(&r, line, from)) {
+            reportPrint(&r);
+            std.debug.print("{s}: no line {s}\n", .{ opts.lane, line });
+            return error.TestUnexpectedResult;
+        };
+        try testing.expect(reportHas(&r, "OK zig build test on linux: train-earlier/gate-linux.log", "tests/css/c_test.zig, verified at the train's tree on linux (train-earlier/verify-linux.log)"));
+    }
+    // The member whose test it is: its own run answers for it. The other
+    // member's test did not change: the earlier run still answers.
+    const theirs = try check(ar, g.git(), train2_lane2_opts, try readEvidence(ar, try earlierEvidence(ar, &mg825_own)), held_text, train_policy);
+    try testing.expect(reportHas(&theirs, "OK test-verify (plain) on linux: train-earlier/verify-linux.log", "the tree that merges"));
+    const other = try check(ar, g.git(), train_opts, try readEvidence(ar, try earlierEvidence(ar, &mg825_own)), held_text, train_policy);
+    try testing.expect(reportHas(&other, "OK test-verify (-Dsanitize-thread) on linux: train-earlier/gate-linux.log", "which this run does not cover: tests/css/c_test.zig"));
+}
+
+test "mg825: a member with a corrected test and others has a verify file by file: each from the newest run that covers it" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    const second = "tests/css/d_test.zig";
+    const both = "src/css/c.zig\x00" ++ mg825_tests ++ "\x00" ++ second ++ "\x00";
+    var g: FakeGit = .{};
+    try earlierRepo(ar, &g, mg825_tests ++ "\x00", "");
+    try g.put(ar, "diff --name-only --no-renames -z " ++ sha_n ++ " " ++ sha_c, both);
+    try g.put(ar, "diff --name-only --no-renames -z --diff-filter=AMR " ++ sha_n ++ " " ++ sha_c, both);
+    try g.put(ar, "diff --name-only --no-renames -z main " ++ sha_t, train_paths ++ second ++ "\x00");
+    try g.put(ar, "diff --name-only --no-renames -z " ++ sha_b ++ " " ++ sha_t, both);
+    const three = train2_tests ++ "," ++ second;
+    var files = try trainShared(ar, "train-earlier", sha_e, three, train_text, abCompareAt(sha_n, sha_e), bug_text);
+    files = try withOwnCost(ar, files);
+    const without = try check(ar, g.git(), train2_lane2_opts, try readEvidence(ar, files), held_text, train_policy);
+    try testing.expect(reportHas(&without, "MISSING test-verify (plain) on linux", "tests/css/c_test.zig changed since"));
+    for (mg825_own) |f| files = try withFile(ar, files, f.path, f.text);
+    const r = try check(ar, g.git(), train2_lane2_opts, try readEvidence(ar, files), held_text, train_policy);
+    if (r.problems != 0) {
+        reportPrint(&r);
+        return error.TestUnexpectedResult;
+    }
+    try testing.expect(reportHas(&r, "OK test-verify (plain) on linux: train-earlier/verify-linux.log", "for tests/css/c_test.zig"));
+    try testing.expect(reportHas(&r, "OK test-verify (plain) on linux: train-earlier/gate-linux.log", "for tests/css/d_test.zig"));
+    // A newer run of the second file that fails decides for it.
+    const fails = remoteLogAt("20261222T230000", "tree " ++ sha_t ++ " clean", "linux", "zig build test-verify -Dverify-files=" ++ second ++ " --summary line", "VERIFY FAIL css.d_test.test.x: batch: 3 of 10\ntest_launcher: tests-css: verify: 3 of 4 tests PASS, 1 FAIL; 21 processes\nBuild Summary: 59/60 steps succeeded (1 failed)\n", "1");
+    const red = try check(ar, g.git(), train2_lane2_opts, try readEvidence(ar, try withFile(ar, files, "train-earlier/verify-again.log", fails)), held_text, train_policy);
+    try testing.expect(reportHas(&red, "MISSING test-verify (plain) on linux", "train-earlier/verify-again.log"));
+}
+
+test "mg825: a corrected test with no run of its own at the train's tree, or one that fails there, leaves the whole test run standing for nothing" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    var g: FakeGit = .{};
+    try earlierRepo(ar, &g, mg825_tests ++ "\x00", "");
+    // On macOS alone: Linux has none, and the smoke and the A/B need none.
+    const mac_only = try check(ar, g.git(), train2_lane2_opts, try readEvidence(ar, try earlierEvidence(ar, mg825_own[0..1])), held_text, train_policy);
+    try testing.expect(reportHas(&mac_only, "MISSING zig build test on linux", "tests/css/c_test.zig changed since: a changed test file needs its own run, and no plain test-verify at the train's tree names it on linux"));
+    try testing.expect(reportHas(&mac_only, "MISSING zig build test-browser on linux", "tests/css/c_test.zig changed since"));
+    try testing.expect(reportHas(&mac_only, "MISSING test-verify (plain) on linux", "tests/css/c_test.zig changed since"));
+    try testing.expect(reportHas(&mac_only, "OK zig build test on macos", "an earlier tree of the train"));
+    try testing.expect(reportHas(&mac_only, "OK zig build wpt-runner on linux", "an earlier tree of the train"));
+    try testing.expect(reportHas(&mac_only, "OK release smoke on macos", "an earlier tree of the train"));
+    // A failing one decides, though the earlier tree's run passed.
+    const fails = remoteLogAt("20261222T220000", "tree " ++ sha_t ++ " clean", "linux", "zig build test-verify -Dverify-files=" ++ mg825_tests ++ " --summary line", "VERIFY FAIL css.c_test.test.x: batch: 3 of 10\ntest_launcher: tests-css: verify: 3 of 4 tests PASS, 1 FAIL; 21 processes\nBuild Summary: 59/60 steps succeeded (1 failed)\n", "1");
+    const red = try check(ar, g.git(), train2_lane2_opts, try readEvidence(ar, try earlierEvidence(ar, &.{ mg825_own[0], .{ .path = "train-earlier/verify-linux.log", .text = fails } })), held_text, train_policy);
+    try testing.expect(reportHas(&red, "MISSING zig build test on linux", "its test-verify at the train's tree does not pass"));
+    try testing.expect(reportHas(&red, "MISSING test-verify (plain) on linux", "train-earlier/verify-linux.log"));
+}
+
+test "mg825: a tree that differs from the train in product code, in the comparison's lists or by a test file taken out is no earlier tree of it" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    {
+        var g: FakeGit = .{};
+        try earlierRepo(ar, &g, "src/css/c.zig\x00" ++ mg825_tests ++ "\x00", "");
+        const r = try check(ar, g.git(), train_opts, try readEvidence(ar, try earlierEvidence(ar, &mg825_own)), held_text, train_policy);
+        for ([_][]const u8{ "MISSING zig build test on linux", "MISSING release smoke on macos", "MISSING A/B" }) |l| try testing.expect(reportHas(&r, l, ""));
+        try testing.expect(!reportHas(&r, "OK zig build wpt-runner on linux", ""));
+    }
+    {
+        // A test file that is gone has no run of its own to show.
+        var g: FakeGit = .{};
+        try earlierRepo(ar, &g, "tests/css/old_test.zig\x00", "tests/css/old_test.zig\x00");
+        const r = try check(ar, g.git(), train_opts, try readEvidence(ar, try earlierEvidence(ar, &mg825_own)), held_text, train_policy);
+        try testing.expect(reportHas(&r, "MISSING zig build test on linux", ""));
+        try testing.expect(reportHas(&r, "MISSING release smoke on macos", ""));
+    }
+    {
+        // The worklist: the runners and a suite read it, the smoke does not.
+        var g: FakeGit = .{};
+        try earlierRepo(ar, &g, "tests/wpt_0_1_worklist.txt\x00", "");
+        const r = try check(ar, g.git(), train_opts, try readEvidence(ar, try earlierEvidence(ar, &mg825_own)), held_text, train_policy);
+        try testing.expect(reportHas(&r, "OK release smoke on macos", "1 gate data file(s)"));
+        try testing.expect(reportHas(&r, "MISSING A/B", "tests/wpt_0_1_worklist.txt (a gate data file the WPT runners read"));
+        try testing.expect(reportHas(&r, "MISSING zig build test on linux", "tests/wpt_0_1_worklist.txt, a gate data file a test suite opens"));
+    }
+}
+
+test "mg825: a flake at the earlier tree is answered by its test's corrected file, and only where that file changed" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    const devtools = "tests/devtools/cdpt2_target_lifecycle_test.zig";
+    const flaky_log = remoteLog("tree " ++ sha_e ++ " clean", "linux", "zig build test -Dlaunch-seed=random --summary line;", flaky_body, "1");
+    const own = verifyOnly(sha_t, "linux", devtools ++ "," ++ mg825_tests);
+    const own_mac = verifyOnly(sha_t, "macos", devtools ++ "," ++ mg825_tests);
+    const files = try earlierEvidence(ar, &.{
+        .{ .path = "train-earlier/gate-linux-unit.log", .text = flaky_log },
+        .{ .path = "train-earlier/verify-linux.log", .text = own },
+        .{ .path = "train-earlier/verify-mac.log", .text = own_mac },
+    });
+    // The unit run decides by its own log: take the whole gate's away.
+    const lone = try withFile(ar, files, "train-earlier/gate-linux.log", null);
+    var g: FakeGit = .{};
+    try earlierRepo(ar, &g, devtools ++ "\x00" ++ mg825_tests ++ "\x00", "");
+    const r = try check(ar, g.git(), train_opts, try readEvidence(ar, lone), held_text, train_policy);
+    if (!reportHas(&r, "OK zig build test on linux: train-earlier/gate-linux-unit.log", "an earlier tree of the train")) {
+        reportPrint(&r);
+        return error.TestUnexpectedResult;
+    }
+    try testing.expect(reportHas(&r, "OK   FLAKY tests-devtools", devtools ++ " changed since, and passes test-verify at the train's tree"));
+    // Its file is as it was: the flake needs main's ruling, as ever.
+    var g2: FakeGit = .{};
+    try earlierRepo(ar, &g2, mg825_tests ++ "\x00", "");
+    const r2 = try check(ar, g2.git(), train_opts, try readEvidence(ar, lone), held_text, train_policy);
+    try testing.expect(reportHas(&r2, "MISSING zig build test on linux", "no `flaky` ruling names it"));
+}
