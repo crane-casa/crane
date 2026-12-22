@@ -69,7 +69,7 @@ pub fn call_constructor(instance: *runtime.Instance, format: enums.CompressionFo
     try engine.traceChildChecked(instance, transform_stream, js.slot.transform_stream);
 }
 
-fn transform(raw: ?*anyopaque, realm: js.Realm, controller: *runtime.Instance, chunk: js.Value) js.Error!js.Value {
+fn transform(raw: ?*anyopaque, realm: js.Realm, controller: *runtime.Instance, chunk: js.Value) js.Error!js.Promised {
     const codec: *Codec = @ptrCast(@alignCast(raw.?));
     const Copy = struct {
         realm: runtime.Context,
@@ -89,21 +89,21 @@ fn transform(raw: ?*anyopaque, realm: js.Realm, controller: *runtime.Instance, c
     var copy: Copy = .{ .realm = realm.ctx, .chunk = chunk.value };
     if (engine.completionOf(realm.ctx, Copy.run, &copy) catch |err| return js.fromEngineError(err)) |thrown| {
         defer thrown.release();
-        return realm.promiseRejectedWith(.{ .realm = realm.ctx, .value = thrown.value });
+        return .{ .promise = try realm.promiseRejectedWith(.{ .realm = realm.ctx, .value = thrown.value }) };
     }
     // Step 1 rejects both non-buffer values and shared buffer views. An
     // actual thrown value above remains unchanged (Streams §9.3 step 5.1).
-    const bytes = copy.bytes orelse return realm.promiseRejectedWithTypeError("DecompressionStream chunk must be a BufferSource backed by a non-shared ArrayBuffer");
+    const bytes = copy.bytes orelse return .{ .promise = try realm.promiseRejectedWithTypeError("DecompressionStream chunk must be a BufferSource backed by a non-shared ArrayBuffer") };
     defer realm.ctx.allocator.free(bytes);
     return push(codec, realm, controller, bytes, false);
 }
 
-fn flush(raw: ?*anyopaque, realm: js.Realm, controller: *runtime.Instance) js.Error!js.Value {
+fn flush(raw: ?*anyopaque, realm: js.Realm, controller: *runtime.Instance) js.Error!js.Promised {
     const codec: *Codec = @ptrCast(@alignCast(raw.?));
     return push(codec, realm, controller, &.{}, true);
 }
 
-fn push(codec: *Codec, realm: js.Realm, controller: *runtime.Instance, input: []const u8, final: bool) js.Error!js.Value {
+fn push(codec: *Codec, realm: js.Realm, controller: *runtime.Instance, input: []const u8, final: bool) js.Error!js.Promised {
     const allocator = codec.allocator;
     var invalid = false;
     const bytes = codec.push(input, final) catch |err| switch (err) {
@@ -123,19 +123,19 @@ fn push(codec: *Codec, realm: js.Realm, controller: *runtime.Instance, input: []
         defer view.release();
         if (try st.controllerEnqueueCompletion(realm, controller, .{ .realm = realm.ctx, .value = view.value })) |thrown| {
             defer js.dispose(thrown);
-            return realm.promiseRejectedWith(thrown);
+            return .{ .promise = try realm.promiseRejectedWith(thrown) };
         }
     }
     // Compression's decompress-and-enqueue step 6, after the completed
     // prefix has reached a pending reader. Blink InflateTransformer::Inflate
     // follows the same ordering for junk after Z_STREAM_END:
     // https://github.com/chromium/chromium/blob/main/third_party/blink/renderer/modules/compression/inflate_transformer.cc
-    if (invalid) return realm.promiseRejectedWithTypeError("Invalid or incomplete compressed data");
-    return realm.promiseResolvedWithUndefined();
+    if (invalid) return .{ .promise = try realm.promiseRejectedWithTypeError("Invalid or incomplete compressed data") };
+    return .resolved;
 }
 
-fn cancel(_: ?*anyopaque, realm: js.Realm, _: *runtime.Instance, _: js.Value) js.Error!js.Value {
-    return realm.promiseResolvedWithUndefined();
+fn cancel(_: ?*anyopaque, _: js.Realm, _: *runtime.Instance, _: js.Value) js.Error!js.Promised {
+    return .resolved;
 }
 
 fn destroyCodec(raw: ?*anyopaque, _: std.mem.Allocator) void {
