@@ -311,6 +311,13 @@ pub const CallbackInterface = struct {
     /// only when the hint was confirmed: an entry point of another realm is
     /// still recorded.
     timing_recorded: bool = false,
+    /// For one call, with `realm`: the caller knows the object to be a
+    /// function whose code is a script's, made in `realm` (`isScriptFunction`
+    /// and `functionRealm` said so once, and neither can change for a
+    /// function: lane evt657 round 4). Not a hint: the engine confirms
+    /// neither again. While such a function runs it is its own incumbent, so
+    /// the callback context has nothing to say in a call made from script.
+    script_function: bool = false,
 
     pub fn release(self: CallbackInterface) void {
         self.object.release();

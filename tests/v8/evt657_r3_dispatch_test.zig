@@ -182,7 +182,11 @@ test "evt657 r3: a page listener called from page script takes the confirmed rea
     const reentries_before = try reentriesSkipped(&page);
     try fixture.expect(page.realm, "for (let i = 0; i < 10; i++) el.dispatchEvent(new Event('ping')); String(n)", "10");
     if (builtin.mode == .debug) {
-        try testing.expect(try hints(&page) >= hints_before + 10);
+        // The first call confirms the hint; the later ones are of a listener
+        // known to be that realm's script function (round 4), which has
+        // nothing to confirm.
+        const known = (try page.record()).read_path_counts.callback_script_functions;
+        try testing.expect(try hints(&page) + known >= hints_before + 10);
         // The listener's global is a Window: inner invoke ran the event
         // listener entry point for the hint's realm, so the call leaves out
         // the user callback one.

@@ -4588,6 +4588,11 @@ pub const CallbackCall = extern struct {
 /// callable, Call - `clean_up` after the Get and after the call. Status 3:
 /// `expected_context` is not the callback's creation context; nothing ran.
 pub extern fn v8_Callback_Call(call: *CallbackCall) void;
+/// `v8_Callback_Call` for a callback known to be a function whose code is a
+/// script's, made in `expected_context`: neither is asked, there is no
+/// operation to Get, and Long Animation Frames is the caller's. `clean_up`
+/// runs when it is given.
+pub extern fn v8_Callback_CallScriptFunction(call: *CallbackCall) void;
 
 pub extern fn v8_RunCatchingWithSite(
     isolate: *Isolate,

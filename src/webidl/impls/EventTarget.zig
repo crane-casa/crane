@@ -2241,9 +2241,8 @@ fn detachListener(listeners: Listeners, target: *runtime.Instance, id: ListenerI
 /// the call holds a value of its own: Long Animation Frames' entry point,
 /// whose attribution is taken at its end.
 ///
-/// `function_realm` is the realm of the callback's object, where the engine
-/// knows it (`listenerRealm`).
-fn callListener(callback: engine.CallbackInterface, function_realm: ?runtime.Context, event: *runtime.Instance, current_target: *runtime.Instance, in_shadow_tree: bool, did_throw: ?*bool, only_world: u32) void {
+/// `found_realm` is what `listenerRealm` found of the callback's object.
+fn callListener(callback: engine.CallbackInterface, found_realm: ListenerRealm, event: *runtime.Instance, current_target: *runtime.Instance, in_shadow_tree: bool, did_throw: ?*bool, only_world: u32) void {
     const realm = current_target.ctx;
     var held = callback;
 
@@ -2251,7 +2250,7 @@ fn callListener(callback: engine.CallbackInterface, function_realm: ?runtime.Con
     // has the event as its current event for the duration of the call
     // (`window.event`) - unless invocationTargetInShadowTree, when it keeps
     // the one it has - and step 2.15 restores whatever it was before.
-    const listener_realm = function_realm orelse held.context orelse realm;
+    const listener_realm = found_realm.realm orelse held.context orelse realm;
 
     // An error report reaches the listeners of its throwing script's world
     // only (`skippedForWorld`).
@@ -2302,8 +2301,8 @@ fn callListener(callback: engine.CallbackInterface, function_realm: ?runtime.Con
     // evt657-10]) - only a function realm the engine named, never the
     // fallback. Step 2.12 ran for it when listenerGlobal is a Window, so the
     // call's user callback entry point, nested in it, is left out.
-    held.realm = function_realm;
-    held.timing_recorded = function_realm != null and listener_window != null;
+    held.realm = found_realm.realm;
+    held.timing_recorded = found_realm.realm != null and listener_window != null;
 
     // Step 2.11: call a user object's operation with the listener's callback,
     // "handleEvent", « event », and event's currentTarget attribute value -
@@ -2572,8 +2571,8 @@ fn windowOfRealm(realm: runtime.Context) ?*runtime.Instance {
 /// then on (`ScriptCallback`): its realm and its code cannot change. `place`
 /// is where the walk read `listener`, with nothing run since; null for a
 /// listener that is in no list any more.
-fn listenerRealm(listener: Listener, place: ?ListenerPlace) ?runtime.Context {
-    if (comptime engine.capabilities.exact_function_realm == .unsupported) return null;
+fn listenerRealm(listener: Listener, place: ?ListenerPlace) ListenerRealm {
+    if (comptime engine.capabilities.exact_function_realm == .unsupported) return .{ .realm = null };
     const value = callbackOf(listener).object.value;
     if (listener.bits.script == .of_context) {
         const context = listener.context.?;
@@ -2581,7 +2580,7 @@ fn listenerRealm(listener: Listener, place: ?ListenerPlace) ?runtime.Context {
         // while the listener is - but for a realm that ended under it.
         if (context.hasEngine()) {
             if (comptime builtin.mode == .debug) invariant.assert(engine.functionRealm(value) == context and engine.isScriptFunction(value), @src());
-            return context;
+            return .{ .realm = context, .script_function = true };
         }
     }
     dom_module.event_listener_list.DispatchCounts.countIn(listener.context, .listener_realm_lookups);
@@ -2589,9 +2588,18 @@ fn listenerRealm(listener: Listener, place: ?ListenerPlace) ?runtime.Context {
     if (listener.bits.script == .unknown) if (place) |at| {
         const of_context = found != null and found == listener.context and engine.isScriptFunction(value);
         at.list.setScriptCallback(at.cursor, listener.bits.id, if (of_context) .of_context else .other);
+        return .{ .realm = found, .script_function = of_context };
     };
-    return found;
+    return .{ .realm = found };
 }
+
+/// What is known of a listener's callback object before its call: its
+/// function realm, null where the engine cannot name it, and whether it is a
+/// script function of that realm (`ScriptCallback.of_context`).
+const ListenerRealm = struct {
+    realm: ?runtime.Context,
+    script_function: bool = false,
+};
 
 /// Where the walk of a list read a listener last.
 const ListenerPlace = struct { list: listener_list.List, cursor: listener_list.Cursor };
