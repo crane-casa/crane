@@ -227,9 +227,18 @@ pub const ReadPathCounts = struct {
     /// GitHub #621: the members answered from the node alone, with no
     /// DOM-algorithm bracket (direct_members.zig).
     direct_member_calls: DebugCount = debug_zero,
+    /// GitHub #621: the reads of a named property the object said it has not
+    /// (named_members.zig), and the property names read out of V8 for the
+    /// table the next read finds them in (string_caches.zig propertyText).
+    direct_named_misses: DebugCount = debug_zero,
+    property_name_reads: DebugCount = debug_zero,
     /// GitHub #621: the Window members' receivers found in their own context
     /// (context_manager.currentGlobal), with no handle and no lookup.
     current_global_calls: DebugCount = debug_zero,
+    /// Of those, and of the calls with another receiver, the ones V8 was
+    /// asked about: the call before had another receiver or context, or a
+    /// collection came between (context_manager.askedGlobal).
+    current_global_api_reads: DebugCount = debug_zero,
     /// GitHub #621: String arguments read from, and results answered with,
     /// what an earlier call kept (string_caches.zig).
     argument_string_hits: DebugCount = debug_zero,
@@ -239,6 +248,12 @@ pub const ReadPathCounts = struct {
     /// (binding_plumbing.receiverOf, conversions.quickArgument).
     receiver_api_reads: DebugCount = debug_zero,
     argument_api_reads: DebugCount = debug_zero,
+    /// GitHub #621: callback arguments read where the call's frame keeps them
+    /// (interface.zig frameCallback), and the callbacks kept as a script
+    /// function of their own realm, with no walk of the stack for the
+    /// incumbent (protocol_callbacks.callbackContext).
+    callback_frame_reads: DebugCount = debug_zero,
+    callback_own_realms: DebugCount = debug_zero,
     /// Lane evt657 round 3: one-call invokes whose callback realm was the
     /// caller's hint (engine.CallbackInterface.realm), confirmed in the call's
     /// own frame - no realm id read and no context lookup of their own.

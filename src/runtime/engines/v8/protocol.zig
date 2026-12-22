@@ -1771,6 +1771,8 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         // answered, and the [SameObject] links the binding ran.
         .{ .name = "lean_member_calls", .value = @intCast(protocol_agents.readPathCountsOfCurrent().lean_member_calls) },
         .{ .name = "direct_member_calls", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().direct_member_calls) },
+        .{ .name = "direct_named_misses", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().direct_named_misses) },
+        .{ .name = "property_name_reads", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().property_name_reads) },
         .{ .name = "current_global_calls", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().current_global_calls) },
         .{ .name = "argument_string_hits", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().argument_string_hits) },
         .{ .name = "result_string_hits", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().result_string_hits) },

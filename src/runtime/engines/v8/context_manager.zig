@@ -678,6 +678,7 @@ pub const CurrentGlobal = union(enum) {
 /// Window member and every `frame.member()` - answered from the context, with
 /// no handle and no lookup (lane bind621, GitHub #621).
 pub inline fn currentGlobal(info: *const v8.FunctionCallbackInfo) CurrentGlobal {
+    protocol_agents.countReadPath(info.getIsolate(), "current_global_api_reads");
     const found = v8.FunctionCallbackInfo.v8_FunctionCallbackInfo_CurrentGlobalEntry(info) orelse return .not_current;
     const entry: *ContextEntry = @ptrCast(@alignCast(found));
     if (!entry.registered) return .ended;

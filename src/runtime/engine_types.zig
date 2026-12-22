@@ -156,6 +156,32 @@ pub const CallbackThis = union(enum) {
     value: JSValue,
 };
 
+/// Whether a value of `T` keeps a borrowed callback value in itself: a record
+/// that would outlive the call must not (runtime.ArenaAllocator.create, where
+/// every platform object's state is made, refuses it at compile time). Pointers
+/// are not followed.
+pub fn holdsBorrowedCallback(comptime T: type) bool {
+    return comptime holdsBorrowedCallbackIn(T, 8);
+}
+
+fn holdsBorrowedCallbackIn(comptime T: type, comptime depth: comptime_int) bool {
+    @setEvalBranchQuota(100_000);
+    if (T == BorrowedCallbackFunction or T == BorrowedCallbackInterface) return true;
+    if (depth == 0) return false;
+    return switch (@typeInfo(T)) {
+        .optional => |info| holdsBorrowedCallbackIn(info.child, depth - 1),
+        .array => |info| holdsBorrowedCallbackIn(info.child, depth - 1),
+        .@"struct" => |info| anyHoldsBorrowedCallback(info.field_types, depth - 1),
+        .@"union" => |info| anyHoldsBorrowedCallback(info.field_types, depth - 1),
+        else => false,
+    };
+}
+
+fn anyHoldsBorrowedCallback(comptime types: []const type, comptime depth: comptime_int) bool {
+    for (types) |T| if (holdsBorrowedCallbackIn(T, depth)) return true;
+    return false;
+}
+
 /// WebIDL: a callback function type's value (3.2.19) as the binding hands it
 /// to an impl - an argument, a dictionary member, a union arm, a sequence
 /// element, an attribute's value. BORROWED for the call, like every value the

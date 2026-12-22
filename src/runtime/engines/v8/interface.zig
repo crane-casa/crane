@@ -7145,6 +7145,7 @@ pub fn V8Interface(comptime Interface: type) type {
             // of a document reaches it - tests/html/docfast1_read_paths_test).
             // Here, in the steps, where runtime safety is on.
             if (comptime std.mem.eql(u8, interface_name, "Document")) protocol_agents.countReadPath(info.getIsolate(), "document_named_interceptor_gets");
+            protocol_agents.countReadPath(info.getIsolate(), "property_name_reads");
             return namedGet(info, key.read(property, info) orelse return .kNo, false);
         }
 

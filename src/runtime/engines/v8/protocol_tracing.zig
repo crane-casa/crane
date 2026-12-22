@@ -188,6 +188,7 @@ pub fn traceChildChecked(owner: *Instance, child: *Instance, slot: TracedSlot) e
     switch (holder) {
         .object => |object| {
             defer ffi.v8_Global_Dispose(child_wrapper);
+            if (std.mem.startsWith(u8, slot.name, "SameObject:")) protocol_agents.countReadPath(entered.isolate, "same_object_links");
             ffi.v8_Object_SetPrivateRef(@ptrCast(object), key.ptr, @intCast(key.len), child_wrapper);
         },
         // The cache takes the child's Global over, on failure too.
@@ -239,6 +240,7 @@ pub fn traceChildFromWrappers(owner: *Instance, child: *Instance, slot: TracedSl
     };
     defer ffi.v8_Global_Dispose(child_wrapper);
     if (!ffi.v8_Value_IsObject(child_wrapper)) return .none;
+    if (own and std.mem.startsWith(u8, slot.name, "SameObject:")) protocol_agents.countReadPath(entered.isolate, "same_object_links");
     if (own) ffi.v8_Object_SetPrivateRef(@ptrCast(holder.object), key.ptr, @intCast(key.len), child_wrapper);
     // Each other realm's wrapper read now: making the child's wrapper may
     // have collected one.

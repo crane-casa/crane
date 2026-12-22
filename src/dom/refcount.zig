@@ -646,6 +646,12 @@ pub fn treeVersion(document: *runtime.Instance) ?u64 {
     return counts.version.tree;
 }
 
+/// The version of what `document`'s forms hold: the tree version's low half, which every mutation moves.
+pub fn formsVersion(document: *runtime.Instance) ?u32 {
+    const counts = documentCounts(document) orelse return null;
+    return @truncate(counts.version.tree);
+}
+
 /// An attribute of `element` was set, changed or removed (DOM "handle
 /// attribute changes"): its node document's tree version moves. `document`
 /// is that document's own node, null when it was freed under the element.
