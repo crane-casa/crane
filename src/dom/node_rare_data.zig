@@ -441,6 +441,13 @@ pub fn get(holder: Holder, comptime field: Field) ?Value(field) {
     return fromSlot(field, b.slots()[indexOf(b.present, field)]);
 }
 
+/// Whether the block has `field` - which stays once it was put, removed (null) or not: one bit of
+/// the block, no slot found (dom.node_steps asks it of every node a mutation reaches).
+pub inline fn has(holder: Holder, comptime field: Field) bool {
+    const b = holder.block orelse return false;
+    return b.present & bit(field) != 0;
+}
+
 /// A flag of a present field.
 pub fn flag(holder: Holder, comptime which: Flag) bool {
     const b = holder.block orelse return false;

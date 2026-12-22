@@ -47,6 +47,7 @@ const invariant = @import("invariant");
 const runtime = @import("runtime");
 const hook = @import("hook.zig");
 const element_data = @import("element_data.zig");
+const node_rare_data = @import("node_rare_data.zig");
 const node_base = @import("node_base.zig");
 const NodeBase = node_base.NodeBase;
 const NameSet = @import("attribute_names.zig").NameSet;
@@ -197,8 +198,9 @@ pub const Filter = struct {
     connected: bool = false,
     /// Removing and moving: only the subtree root (a descendant keeps its parent).
     subtree_root: bool = false,
-    /// Only a node with rare data (where a nonce slot lives).
-    rare_data: bool = false,
+    /// Only a node whose rare data has a nonce field: an element that was ever given a nonce (its
+    /// [[CryptographicNonce]]). Rare data alone says little - every shadow host has some.
+    nonce: bool = false,
     /// Only an element that has a content attribute: a step that reads whatever attributes it has.
     attributes: bool = false,
     /// Only an element that has an attribute, in no namespace, one of these static names or one
@@ -223,7 +225,7 @@ pub const Filter = struct {
         if (self.elements) mask |= Facts.element;
         if (self.connected) mask |= Facts.connected;
         if (self.subtree_root) mask |= Facts.subtree_root;
-        if (self.rare_data) mask |= Facts.rare_data;
+        if (self.nonce) mask |= Facts.nonce;
         if (self.attributes) mask |= Facts.element | Facts.attributes;
         if (!self.named.isEmpty()) mask |= Facts.element | Facts.named;
         if (self.node_type) |node_type| {
@@ -258,7 +260,7 @@ const Facts = struct {
     const element: Set = 1;
     const connected: Set = 2;
     const subtree_root: Set = 4;
-    const rare_data: Set = 8;
+    const nonce: Set = 8;
     const document: Set = 16;
     /// The element has a content attribute (element_data.mayHaveAttributes).
     const attributes: Set = 32;
@@ -314,7 +316,7 @@ const Facts = struct {
         if (node.node_type == DOCUMENT_NODE) bits |= document;
         if (is_connected) bits |= connected;
         if (is_root) bits |= subtree_root;
-        if (node.rare.block != null) bits |= rare_data;
+        if (node_rare_data.has(node.rare, .nonce)) bits |= nonce;
         if (asks.document) bits |= ofDocument(node);
         return bits | ofAttributes(node, bits, asks);
     }
@@ -581,7 +583,7 @@ pub const SubtreeStep = enum { insertion, removing };
 /// one walk that connects or disconnects it (dom.mutation insertedSubtree, removedSubtree; lane
 /// ins653 D23). What the nodes share - whether they are connected, their node document's bits, the
 /// steps those two leave - is read once (`init`), and a node is then asked for what is its own:
-/// its kind, its rare data, its attributes. Most nodes of most subtrees answer no, so the walk
+/// its kind, its nonce, its attributes. Most nodes of most subtrees answer no, so the walk
 /// lists nothing and nothing is dispatched for them. Blink does this with a virtual call a node:
 /// InsertedInto and RemovedFrom are what a kind overrides, and only the nodes that ask
 /// for more are kept in a list (ContainerNode::NotifyNodeInsertedInternal's
@@ -624,7 +626,7 @@ pub fn Due(comptime which: SubtreeStep) type {
             if (connected) shared |= Facts.connected;
             if (root) shared |= Facts.subtree_root;
             // A filter's tests must all pass, so a node with fewer facts passes no other step.
-            const own = Facts.element | Facts.rare_data | Facts.attributes | Facts.named;
+            const own = Facts.element | Facts.nonce | Facts.attributes | Facts.named;
             const most = lists.steps(shared | own);
             const post_most = if (inserting) post.steps(shared | own) else Passed{};
             const parent_steps = if (parent) |p| of(p) else null;
@@ -666,7 +668,7 @@ pub fn Due(comptime which: SubtreeStep) type {
             var facts = self.shared;
             if (node.node_type == ELEMENT_NODE) facts |= Facts.element;
             if (node.node_type == DOCUMENT_NODE) facts |= Facts.document;
-            if (node.rare.block != null) facts |= Facts.rare_data;
+            if (node_rare_data.has(node.rare, .nonce)) facts |= Facts.nonce;
             if (attributes != .none) {
                 facts |= Facts.attributes;
                 if (self.names and attributes.mayHaveNamed(node, &self.lists.asks.names)) facts |= Facts.named;
@@ -900,14 +902,14 @@ pub fn runMoving(node: *NodeBase, old_parent: ?*NodeBase) void {
 }
 
 /// DOM cloning steps for `node` and its `copy` ("clone a node" step 3), both live nodes: the clone
-/// algorithm reached `node` through its tree and has just made `copy`. The two have rare data if
+/// algorithm reached `node` through its tree and has just made `copy`. The two have a nonce field if
 /// EITHER has: a step that copies a field kept there copies from the one and clears the other.
 pub fn runCloning(node: *runtime.Instance, copy: *runtime.Instance, subtree: bool) !void {
     const base = node_base.ofLiveNode(node) orelse return;
     const copy_base = node_base.ofLiveNode(copy) orelse return;
     const lists = generic_cloning.read();
     var facts = Facts.of(base, connectedNode(base), false, &lists.asks);
-    if (copy_base.rare.block != null) facts |= Facts.rare_data;
+    if (node_rare_data.has(copy_base.rare, .nonce)) facts |= Facts.nonce;
     const generic = lists.steps(facts);
     try runPhaseTry(&lists.before, generic.before, .{ node, copy, subtree });
     if (ofInstance(node)) |steps| if (steps.cloning) |run| {
