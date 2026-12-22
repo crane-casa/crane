@@ -181,17 +181,66 @@ pub const Patch = struct {
 
     /// InnerPatchNode.
     fn innerPatchNode(self: *Patch, old: *Digest, new: *Digest) Error!void {
-        if (std.mem.eql(u8, &old.sha, &new.sha)) return;
+        if (try self.beginPatchNode(old, new)) |level| try self.patchLevels(level);
+    }
+
+    /// InnerPatchChildren.
+    fn innerPatchChildren(self: *Patch, parent: *runtime.Instance, old_list: []*Digest, new_list: []*Digest) Error!void {
+        try self.patchLevels(try self.beginPatchChildren(parent, old_list, new_list, null));
+    }
+
+    /// `first`, and the levels under it. Blink's InnerPatchNode and
+    /// InnerPatchChildren call each other, with frames for each level of the
+    /// document; here the levels begun are a list (GitHub #796: the document is
+    /// as deep as its page's script made it).
+    fn patchLevels(self: *Patch, first: Level) Error!void {
+        var begun: std.ArrayListUnmanaged(Level) = .empty;
+        try begun.append(self.arena, first);
+        while (begun.items.len != 0) {
+            const level = &begun.items[begun.items.len - 1];
+            // 2. Patch nodes marked for merge.
+            if (level.merged < level.merges.count()) {
+                const pair = level.merged;
+                level.merged += 1;
+                if (try self.beginPatchNode(level.merges.values()[pair], level.merges.keys()[pair])) |under| try begun.append(self.arena, under);
+                continue;
+            }
+            const done = begun.pop().?;
+            try self.finishPatchChildren(done);
+            if (done.sha) |sha| _ = self.unused.remove(sha);
+        }
+    }
+
+    /// The children of an old node under way, between their first pass and
+    /// their last (InnerPatchChildren).
+    const Level = struct {
+        parent: *runtime.Instance,
+        /// The new node's own digest, for a level that is a node's: its node is
+        /// used once its children are done.
+        sha: ?Sha,
+        new_list: []*Digest,
+        old_map: []Pair,
+        new_map: []Pair,
+        merges: std.AutoArrayHashMapUnmanaged(*Digest, *Digest),
+        /// How many of `merges` were begun.
+        merged: usize = 0,
+    };
+
+    /// InnerPatchNode, up to the children: the level to go on with, or null
+    /// when the node is done.
+    fn beginPatchNode(self: *Patch, old: *Digest, new: *Digest) Error!?Level {
+        if (std.mem.eql(u8, &old.sha, &new.sha)) return null;
         const old_node = old.node;
         const new_node = new.node;
         if (!sameTypeAndName(old_node, new_node)) {
-            const parent = (interfaces.Node.get_parentNode(old_node) catch null) orelse return;
-            return self.editor.replaceChild(parent, new_node, old_node);
+            const parent = (interfaces.Node.get_parentNode(old_node) catch null) orelse return null;
+            try self.editor.replaceChild(parent, new_node, old_node);
+            return null;
         }
         const old_value = try valueOf(self.arena, old_node);
         const new_value = try valueOf(self.arena, new_node);
         if (!optionalEql(old_value, new_value)) try self.editor.setNodeValue(old_node, new_value orelse "");
-        if ((interfaces.Node.get_nodeType(old_node) catch 0) != 1) return;
+        if ((interfaces.Node.get_nodeType(old_node) catch 0) != 1) return null;
         // Patch attributes.
         if (!optionalShaEql(old.attrs_sha, new.attrs_sha)) {
             while (dom.element_attributes.count(old_node) != 0) {
@@ -204,8 +253,7 @@ pub const Patch = struct {
                 try self.editor.setAttribute(old_node, try qualified(self.arena, attribute), try self.arena.dupe(u8, attribute.value));
             }
         }
-        defer _ = self.unused.remove(new.sha);
-        try self.innerPatchChildren(old_node, old.children, new.children);
+        return try self.beginPatchChildren(old_node, old.children, new.children, new.sha);
     }
 
     const Pair = struct { digest: ?*Digest = null, index: usize = 0 };
@@ -273,8 +321,8 @@ pub const Patch = struct {
         return .{ .old = old_map, .new = new_map };
     }
 
-    /// InnerPatchChildren.
-    fn innerPatchChildren(self: *Patch, parent: *runtime.Instance, old_list: []*Digest, new_list: []*Digest) Error!void {
+    /// InnerPatchChildren, up to the nodes marked for merge.
+    fn beginPatchChildren(self: *Patch, parent: *runtime.Instance, old_list: []*Digest, new_list: []*Digest, sha: ?Sha) Error!Level {
         const maps = try self.diff(old_list, new_list);
         const old_map = maps.old;
         const new_map = maps.new;
@@ -328,16 +376,20 @@ pub const Patch = struct {
                 if (old_body) |body| if (isHtml(new.node, "body")) try merges.put(self.arena, new, body);
             }
         }
-        // 2. Patch nodes marked for merge.
-        for (merges.keys(), merges.values()) |new, old| try self.innerPatchNode(old, new);
+        return .{ .parent = parent, .sha = sha, .new_list = new_list, .old_map = old_map, .new_map = new_map, .merges = merges };
+    }
+
+    /// InnerPatchChildren, once the nodes marked for merge are patched.
+    fn finishPatchChildren(self: *Patch, level: Level) Error!void {
+        const parent = level.parent;
         // 3. Insert missing nodes.
-        for (new_map, 0..) |pair, i| {
-            if (pair.digest != null or merges.contains(new_list[i])) continue;
-            try self.insertBeforeAndMarkAsUsed(parent, new_list[i], childAt(parent, i));
+        for (level.new_map, 0..) |pair, i| {
+            if (pair.digest != null or level.merges.contains(level.new_list[i])) continue;
+            try self.insertBeforeAndMarkAsUsed(parent, level.new_list[i], childAt(parent, i));
         }
         // 4. Then put all nodes that retained into their slots (sort by new
         // index).
-        for (old_map) |pair| {
+        for (level.old_map) |pair| {
             const digest = pair.digest orelse continue;
             const node = digest.node;
             const anchor = childAt(parent, pair.index);
@@ -350,10 +402,37 @@ pub const Patch = struct {
     }
 
     /// CreateDigest; with `unused` the digest (and every one under it) joins
-    /// unused_nodes_map_.
-    fn createDigest(self: *Patch, node: *runtime.Instance, unused: bool) Error!*Digest {
-        const digest = try self.arena.create(Digest);
-        digest.* = .{ .node = node, .sha = undefined };
+    /// unused_nodes_map_. A node's digest takes in its children's, so the nodes
+    /// begun are a list, not frames (GitHub #796).
+    fn createDigest(self: *Patch, top: *runtime.Instance, unused: bool) Error!*Digest {
+        var begun: std.ArrayListUnmanaged(Hashing) = .empty;
+        defer begun.deinit(self.arena);
+        try begun.append(self.arena, try self.beginDigest(top));
+        while (true) {
+            const at = &begun.items[begun.items.len - 1];
+            if (at.next_child) |child| {
+                at.next_child = interfaces.Node.get_nextSibling(child) catch null;
+                try begun.append(self.arena, try self.beginDigest(child));
+                continue;
+            }
+            var done = begun.pop().?;
+            const digest = try self.finishDigest(&done, unused);
+            if (begun.items.len == 0) return digest;
+            const parent = &begun.items[begun.items.len - 1];
+            parent.hasher.update(&digest.sha);
+            try parent.children.append(self.arena, digest);
+        }
+    }
+
+    /// A node whose digest is under way.
+    const Hashing = struct {
+        node: *runtime.Instance,
+        hasher: std.crypto.hash.sha2.Sha256,
+        next_child: ?*runtime.Instance,
+        children: std.ArrayListUnmanaged(*Digest) = .empty,
+    };
+
+    fn beginDigest(self: *Patch, node: *runtime.Instance) Error!Hashing {
         var hasher = std.crypto.hash.sha2.Sha256.init(.{});
         const node_type: u32 = interfaces.Node.get_nodeType(node) catch 0;
         hasher.update(std.mem.asBytes(&node_type));
@@ -361,15 +440,14 @@ pub const Patch = struct {
         defer name.deinit(node.ctx.allocator);
         hasher.update(name.asSlice());
         if (try valueOf(self.arena, node)) |value| hasher.update(value);
-        if (node_type == 1) {
-            var children: std.ArrayListUnmanaged(*Digest) = .empty;
-            var child = interfaces.Node.get_firstChild(node) catch null;
-            while (child) |c| : (child = interfaces.Node.get_nextSibling(c) catch null) {
-                const child_digest = try self.createDigest(c, unused);
-                hasher.update(&child_digest.sha);
-                try children.append(self.arena, child_digest);
-            }
-            digest.children = children.items;
+        return .{ .node = node, .hasher = hasher, .next_child = if (node_type == 1) interfaces.Node.get_firstChild(node) catch null else null };
+    }
+
+    fn finishDigest(self: *Patch, hashing: *Hashing, unused: bool) Error!*Digest {
+        const node = hashing.node;
+        const digest = try self.arena.create(Digest);
+        digest.* = .{ .node = node, .sha = undefined, .children = hashing.children.items };
+        if ((interfaces.Node.get_nodeType(node) catch 0) == 1) {
             const count = dom.element_attributes.count(node);
             if (count != 0) {
                 var attrs = std.crypto.hash.sha2.Sha256.init(.{});
@@ -379,10 +457,10 @@ pub const Patch = struct {
                     attrs.update(attribute.value);
                 }
                 digest.attrs_sha = base64Of(&attrs);
-                hasher.update(&digest.attrs_sha.?);
+                hashing.hasher.update(&digest.attrs_sha.?);
             }
         }
-        digest.sha = base64Of(&hasher);
+        digest.sha = base64Of(&hashing.hasher);
         if (unused) {
             const got = try self.unused.getOrPut(self.arena, digest.sha);
             if (!got.found_existing) got.value_ptr.* = digest;
@@ -399,20 +477,28 @@ pub const Patch = struct {
     /// RemoveChildAndMoveToNew: the old node goes; if the new tree has a
     /// digest equal to it, the old node takes that one's place there ("in
     /// order not to lose the node identity when user prepends their HTML
-    /// with "<div>""), else its children are tried the same way.
-    fn removeChildAndMoveToNew(self: *Patch, old: *Digest) Error!void {
-        const old_node = old.node;
-        const parent = (interfaces.Node.get_parentNode(old_node) catch null) orelse return;
-        try self.editor.removeChild(parent, old_node);
-        if (self.unused.get(old.sha)) |new| {
-            const new_node = new.node;
-            const new_parent = (interfaces.Node.get_parentNode(new_node) catch null) orelse return;
-            try self.editor.replaceChild(new_parent, old_node, new_node);
-            new.node = old_node;
-            self.markNodeAsUsed(new);
-            return;
+    /// with "<div>""), else its children are tried the same way, one after
+    /// another from a list, the next one last.
+    fn removeChildAndMoveToNew(self: *Patch, top: *Digest) Error!void {
+        var pending: std.ArrayListUnmanaged(*Digest) = .empty;
+        defer pending.deinit(self.arena);
+        try pending.append(self.arena, top);
+        while (pending.pop()) |old| {
+            const old_node = old.node;
+            const parent = (interfaces.Node.get_parentNode(old_node) catch null) orelse continue;
+            try self.editor.removeChild(parent, old_node);
+            if (self.unused.get(old.sha)) |new| {
+                const new_node = new.node;
+                const new_parent = (interfaces.Node.get_parentNode(new_node) catch null) orelse continue;
+                try self.editor.replaceChild(new_parent, old_node, new_node);
+                new.node = old_node;
+                self.markNodeAsUsed(new);
+                continue;
+            }
+            const before = pending.items.len;
+            try pending.appendSlice(self.arena, old.children);
+            std.mem.reverse(*Digest, pending.items[before..]);
         }
-        for (old.children) |child| try self.removeChildAndMoveToNew(child);
     }
 
     /// MarkNodeAsUsed: the digest and every one under it leave the unused
