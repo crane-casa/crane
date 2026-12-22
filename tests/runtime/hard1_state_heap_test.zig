@@ -287,11 +287,12 @@ test "A9: a task that frees twice the cap still holds a chosen block often (rand
         }
         engine.endTask();
     }
-    // Past the cap a block leaves with probability 1/8 for each eighth of the
-    // cap freed (`Engine.thin`): after n more frees, for a quarantine of n
-    // blocks, it is still held with (7/8)^8, 34%: about 69 of 200. A FIFO
-    // would hold it in none. At least half the expectation.
-    try testing.expect(held >= 37);
+    // From seven eighths of the cap on, an old block leaves with probability
+    // 1/7 for each eighth of the cap freed (`Engine.pass`): nine times here,
+    // so it is still held with (6/7)^9, 25%: about 50 of 200. A FIFO would
+    // hold it in none. At least half the expectation (4 standard deviations
+    // below it).
+    try testing.expect(held >= 25);
     try testing.expect(held < trials);
 }
 

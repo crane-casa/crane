@@ -9,9 +9,10 @@
 //! 32 slots.
 //!
 //! What must not change, and is pinned here: a freed block is held for the
-//! rest of its task, up to the cap; past the cap blocks leave at random, each
-//! on its own draw and never a word of neighbours together ([ruling
-//! parse2-28]); a double free is caught at the call wherever the first free
+//! rest of its task, up to the cap; before the cap would be passed, old blocks
+//! leave at random, each on its own draw and never a word of neighbours
+//! together ([ruling parse2-28]), and a block just freed never does ([ruling
+//! parse2-31]); a double free is caught at the call wherever the first free
 //! left the block; a write after free is caught when the block is issued
 //! again; and what the heap says it holds is what it holds.
 
@@ -123,14 +124,14 @@ test "G2: past the cap, a word's 32 neighbours do not leave the quarantine toget
     for (blocks) |block| scope.arena.destroy(ElementState, block);
     const stats = engine.stats();
     try testing.expect(stats.quarantine_bytes <= cap);
-    // A pass over the cap lets one block in eight go: 73 of 585, and 97 is
-    // three standard deviations more.
-    try testing.expect(stats.quarantine_bytes > cap - 98 * 112);
+    // A pass takes what is held to seven eighths of the cap or less, by one
+    // draw of 1 in 8 or two.
+    try testing.expect(stats.quarantine_bytes > cap / 2);
     // The blocks freed in the second third have seen one to two caps of
-    // later frees, 8 to 16 passes: each is still held with probability
-    // (7/8)^8 to (7/8)^16, 34% to 12%, on its own. Read in runs of 32
-    // neighbours, about 18 runs: a run goes, or stays, as one only if the
-    // draw takes neighbours together.
+    // later frees, 7 to 15 passes past its first interval: each is still held
+    // with probability (6/7)^7 to (6/7)^15, 34% to 10%, on its own. Read in
+    // runs of 32 neighbours, about 18 runs: a run goes, or stays, as one only
+    // if the draw takes neighbours together.
     var whole: usize = 0;
     var gone: usize = 0;
     var mixed: usize = 0;
@@ -144,7 +145,7 @@ test "G2: past the cap, a word's 32 neighbours do not leave the quarantine toget
     }
     try testing.expect(mixed >= 15);
     try testing.expectEqual(@as(usize, 0), whole);
-    // All 32 gone on their own: 0.88^32, 2% at the oldest run.
+    // All 32 gone on their own: 0.9^32, 3% at the oldest run.
     try testing.expect(gone <= 1);
     // And as many held as single draws leave.
     const of: usize = (mixed + gone + whole) * 32;
@@ -152,32 +153,122 @@ test "G2: past the cap, a word's 32 neighbours do not leave the quarantine toget
     engine.endTask();
 }
 
-test "G2b: one pass over the cap lets one held block in eight go, and says nothing about its neighbour" {
+test "G2b: one pass lets one old block in eight go, says nothing about its neighbour, and lets no young one go" {
     var scope = BrowserScope.init(testing.allocator);
     defer scope.deinit();
     const cap = 256 * 1024;
     const engine = try cappedScope(&scope, cap);
     engine.prng = std.Random.DefaultPrng.init(0xd1ce);
-    const count = cap / 112 + 1;
+    // The task's first pass comes past three quarters of the cap and lets
+    // nothing go; the next, an eighth of the cap later, is the first to draw.
+    const old = 3 * cap / 4 / 112 + 1;
+    const count = old + cap / 8 / 112 + 1;
     const blocks = try testing.allocator.alloc(*ElementState, count);
     defer testing.allocator.free(blocks);
     for (blocks) |*block| block.* = try scope.arena.create(ElementState);
     engine.beginTask();
     for (blocks[0 .. count - 1]) |block| scope.arena.destroy(ElementState, block);
     try testing.expectEqual(@as(usize, 0), engine.stats().quarantine_total_evicted);
-    // The free that is over the cap: one pass.
     scope.arena.destroy(ElementState, blocks[count - 1]);
     const gone = engine.stats().quarantine_total_evicted;
-    // 2,341 blocks at 1/8: 293, standard deviation 16.
-    try testing.expect(gone > 293 - 64 and gone < 293 + 64);
-    // Two neighbours both gone: 1/64 of the pairs, 37; were a block's leaving
-    // to take its neighbour with it, 293.
+    // 1,756 old blocks at 1/8: 220, standard deviation 14.
+    try testing.expect(gone > 220 - 56 and gone < 220 + 56);
+    // Two neighbours both gone: 1/64 of the pairs, 27; were a block's leaving
+    // to take its neighbour with it, 220.
     var both: usize = 0;
-    for (blocks[1..], blocks[0 .. count - 1]) |block, before| {
+    for (blocks[1..old], blocks[0 .. old - 1]) |block, before| {
         both += @intFromBool(!engine.isQuarantined(block) and !engine.isQuarantined(before));
     }
-    try testing.expect(both > 12 and both < 65);
+    try testing.expect(both > 7 and both < 55);
+    for (blocks[old..]) |block| try testing.expect(engine.isQuarantined(block));
+    // A free of a block the pass let go is a double free as well.
+    engine.checks = .report;
+    for (blocks) |block| {
+        if (engine.isQuarantined(block)) continue;
+        scope.arena.destroy(ElementState, block);
+        try testing.expectEqual(@as(?heap.Violation, .double_free), engine.takeViolation());
+        break;
+    } else return error.TestUnexpectedResult;
     engine.endTask();
+}
+
+test "G11: a block just freed never leaves at a pass, wherever in the interval its free falls, until an eighth of the cap has been freed after it" {
+    var scope = BrowserScope.init(testing.allocator);
+    defer scope.deinit();
+    const cap = 64 * 1024;
+    const engine = try cappedScope(&scope, cap);
+    // The last block freed before a pass, the one whose free makes it, and
+    // the ones after it: every place in the interval, over three caps' worth
+    // of frees and many seeds. A page that fills the quarantine to just under
+    // a pass and lets its own free start it is one of these.
+    const after = cap / 8 / 112;
+    const count = 3 * cap / 112;
+    const blocks = try testing.allocator.alloc(*ElementState, count);
+    defer testing.allocator.free(blocks);
+    var early: usize = 0;
+    var passes: usize = 0;
+    for (0..64) |seed| {
+        engine.prng = std.Random.DefaultPrng.init(seed);
+        for (blocks) |*block| block.* = try scope.arena.create(ElementState);
+        engine.beginTask();
+        var evicted = engine.quarantine.total_evicted;
+        for (blocks, 0..) |block, i| {
+            scope.arena.destroy(ElementState, block);
+            passes += @intFromBool(engine.quarantine.total_evicted != evicted);
+            evicted = engine.quarantine.total_evicted;
+            early += @intFromBool(!engine.isQuarantined(block));
+            if (i >= after) early += @intFromBool(!engine.isQuarantined(blocks[i - after]));
+        }
+        engine.endTask();
+    }
+    try testing.expectEqual(@as(usize, 0), early);
+    // Seventeen a seed: one an eighth of the cap, from seven eighths on.
+    try testing.expect(passes > 64 * 14);
+}
+
+test "G12: what is held never passes the cap, with small and large blocks mixed, and each block just freed is held" {
+    var scope = BrowserScope.init(testing.allocator);
+    defer scope.deinit();
+    const engine = try productionScope(&scope);
+    const cap = heap.Config.production_quarantine_cap;
+    engine.checks = .report;
+    const Sized = struct {
+        fn Of(comptime bytes: usize) type {
+            return struct { words: [bytes / 8]u64 = @splat(0) };
+        }
+    };
+    const sizes = [_]usize{ 112, 1040, 5000 / 8 * 8, 40 * 1024, 100 * 1024, 200 * 1024 };
+    var random = std.Random.DefaultPrng.init(3);
+    engine.beginTask();
+    var most: usize = 0;
+    for (0..600) |_| {
+        const pick = random.random().uintLessThan(usize, 4 * sizes.len);
+        const which = if (pick < sizes.len) pick else pick % 3;
+        const address: *const anyopaque = switch (which) {
+            inline 0...sizes.len - 1 => |k| made: {
+                const T = Sized.Of(sizes[k]);
+                const block = try scope.arena.create(T);
+                scope.arena.destroy(T, block);
+                break :made block;
+            },
+            else => unreachable,
+        };
+        try testing.expect(engine.isQuarantined(address));
+        const held = engine.stats().quarantine_bytes;
+        try testing.expect(held <= cap);
+        most = @max(most, held);
+    }
+    // And the cap is used.
+    try testing.expect(most > cap - cap / 8);
+    engine.endTask();
+    // Larger than seven eighths of it: free at once.
+    engine.beginTask();
+    const Large = Sized.Of(cap - cap / 8 + 16);
+    const large = try scope.arena.create(Large);
+    scope.arena.destroy(Large, large);
+    try testing.expect(!engine.isQuarantined(large));
+    engine.endTask();
+    try testing.expectEqual(@as(?heap.Violation, null), engine.takeViolation());
 }
 
 test "G3: a double free is caught at the call, soon after the block's free, with other spans freed into since, and after the task ended" {

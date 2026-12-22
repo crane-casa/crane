@@ -228,8 +228,8 @@ pub const Checks = enum(u8) {
 
 pub const Config = struct {
     fill: Fill,
-    /// The bytes the window agent's quarantine holds before it evicts at
-    /// random. Decision U2 (design 9.1), the user's ruling 2026-11-24 on
+    /// The most bytes the window agent's quarantine holds: before it would
+    /// hold more, old blocks leave at random (`Engine.pass`). Decision U2 (design 9.1), the user's ruling 2026-11-24 on
     /// batch A's numbers: 512 KiB, over the 2 MiB proposed - about half the
     /// quarantine's memory cost on the rows that free inside one task
     /// (events.dispatch peak 1.110 against 1.213 at 2 MiB; dom.build-tree
@@ -1019,6 +1019,14 @@ const SpanFrees = struct {
     }
 };
 
+/// Of one held span, the slots held at the last pass and not let go since: a
+/// bit a slot, two words of its slot map to a word (`Engine.pass`). They lie
+/// at the top of `layout.quarantine` and grow down, towards the entries.
+const OldSlots = [map_words / 2]u64;
+
+/// The high bit of each slot's pair: set alone (`10`) in a held slot's.
+const pair_high: u64 = 0xaaaa_aaaa_aaaa_aaaa;
+
 /// The spans whose `SpanFrees` are kept, each in the place its index names. A
 /// tree's teardown frees by turns into its elements' spans (each interface
 /// draws one of `random_buckets`), its texts' and their Instance slots'.
@@ -1041,6 +1049,15 @@ const Quarantine = struct {
     window_cache: std.atomic.Value(?*AgentCache) = .init(null),
     count: usize = 0,
     held_bytes: usize = 0,
+    /// Past this many held bytes, the next pass (`Engine.pass`).
+    next_pass: usize = 0,
+    /// The first `old_count` entries were in the list at the last pass, and
+    /// the first `old_spans` spans among them have their `OldSlots`, in the
+    /// list's order.
+    old_count: usize = 0,
+    old_spans: usize = 0,
+    /// Bytes committed for `OldSlots` at the top of `layout.quarantine`.
+    old_committed: usize = 0,
     /// Whether `layout.quarantine` has been committed (false while `count`
     /// fits in `inline_entries`: M8-4c).
     using_external: bool = false,
@@ -3432,7 +3449,7 @@ pub const Engine = struct {
         b.requested -|= size;
 
         // A State block or an Instance slot comes here past `freeHeld` only
-        // when it is larger than the cap: free at once.
+        // when it is larger than the quarantine takes: free at once.
         if (p.id != .bytes and self.holds(thread) and (b.general or b.kind == .large)) {
             slotSet(map, slot, .quarantined, isSharedPartition(p.id));
             e.quarantined += 1;
@@ -3481,9 +3498,9 @@ pub const Engine = struct {
             // No room for the span's entry: free at once.
             @branchHint(.cold);
             q.total_evicted += 1;
-            q.held_bytes -= self.releaseHeldSpan(index, .every);
+            q.held_bytes -= self.releaseHeldSpan(index);
         }
-        if (q.held_bytes > self.config.quarantine_cap) self.thin(objects_locked);
+        if (q.held_bytes > q.next_pass) self.pass(g.block_bytes, .{ .span = index, .slot = slot }, objects_locked);
         return true;
     }
 
@@ -3517,7 +3534,7 @@ pub const Engine = struct {
         const e = self.entry(index);
         if (e.state != .active or e.bucket == huge_bucket) return false;
         const b = &self.buckets(pid)[e.bucket];
-        if (b.general or b.kind == .large or b.block_bytes > self.config.quarantine_cap) return false;
+        if (b.general or b.kind == .large or b.block_bytes > heldBlockMax(self.config.quarantine_cap)) return false;
         g.* = .{
             .span = index,
             .magic = SpanFrees.magicOf(b.block_bytes),
@@ -3658,36 +3675,45 @@ pub const Engine = struct {
         return false;
     }
 
-    /// Held blocks of span `index` are free again, all at once: one write to
-    /// each word of its slot map, one step of its counts. Returns their bytes.
+    /// Every held block of span `index` is free again, all at once: one write
+    /// to each word of its slot map, one step of its counts. Returns their
+    /// bytes.
     ///
     /// They go to their span and not to the bucket's magazine: the span takes
     /// them in one write, and the next blocks issued are then its lowest free
     /// ones (design 3.2). The objects lock held for a span of that partition.
-    fn releaseHeldSpan(self: *Engine, index: usize, comptime which: enum { every, one_in_eight }) usize {
+    fn releaseHeldSpan(self: *Engine, index: usize) usize {
+        const e = self.entry(index);
+        var n: u16 = 0;
+        var lowest_slot: usize = 0;
+        for (self.slotMap(index)[0..issuedWords(e)], 0..) |*word, w| {
+            const old = @atomicLoad(u64, word, .monotonic);
+            const held = heldPairs(old);
+            if (held == 0) continue;
+            @atomicStore(u64, word, old ^ held, .monotonic);
+            if (n == 0) lowest_slot = w * 32 + @ctz(held) / 2;
+            n += @popCount(held);
+        }
+        return self.heldFreed(index, lowest_slot, n);
+    }
+
+    /// The words of the span's slot map with a slot ever issued.
+    inline fn issuedWords(e: *const SpanEntry) usize {
+        return (@as(usize, e.issued_hi) + 31) / 32;
+    }
+
+    /// The held slots of a word of a slot map, by their pairs' high bits.
+    inline fn heldPairs(word: u64) u64 {
+        comptime std.debug.assert(@backingInt(SlotState.quarantined) == 2 and @backingInt(SlotState.free) == 0);
+        return word & pair_high & ~(word << 1);
+    }
+
+    /// `n` held slots of span `index` are free in its map: its counts.
+    fn heldFreed(self: *Engine, index: usize, lowest_slot: usize, n: u16) usize {
+        if (n == 0) return 0;
         const p = self.partition(self.partitionOfOffset(index * span_bytes).?);
         const e = self.entry(index);
         const b = &self.buckets(p.id)[e.bucket];
-        // A held slot's pair is `10`: its high bit set and its low one clear.
-        comptime std.debug.assert(@backingInt(SlotState.quarantined) == 2 and @backingInt(SlotState.free) == 0);
-        const high: u64 = 0xaaaa_aaaa_aaaa_aaaa;
-        var n: u16 = 0;
-        var lowest_slot: usize = 0;
-        for (self.slotMap(index)[0 .. (@as(usize, e.issued_hi) + 31) / 32], 0..) |*word, w| {
-            const old = @atomicLoad(u64, word, .monotonic);
-            var leaving = old & high & ~(old << 1);
-            if (leaving == 0) continue;
-            if (which == .one_in_eight) {
-                // Three random bits a slot, all its own.
-                const two = self.prng.next();
-                leaving &= two & (two << 1) & self.prng.next();
-                if (leaving == 0) continue;
-            }
-            @atomicStore(u64, word, old ^ leaving, .monotonic);
-            if (n == 0) lowest_slot = w * 32 + @ctz(leaving) / 2;
-            n += @popCount(leaving);
-        }
-        if (n == 0) return 0;
         e.quarantined -= n;
         self.slotsFreed(p, b, index, lowest_slot, n, self.now_ms.load(.monotonic));
         return @as(usize, n) * b.block_bytes;
@@ -3877,6 +3903,7 @@ pub const Engine = struct {
     /// it are held until `endTask`.
     pub fn beginTask(self: *Engine) void {
         self.quarantine.thread.store(platform.currentThreadToken(), .monotonic);
+        if (self.quarantine.held_bytes == 0) self.quarantine.next_pass = firstPass(self.config.quarantine_cap);
         self.quarantine.active.store(true, .monotonic);
     }
 
@@ -3897,7 +3924,7 @@ pub const Engine = struct {
                     std.Io.Threaded.mutexLockUncancelable(&self.objects.mutex);
                     objects_locked = true;
                 }
-                _ = self.releaseHeldSpan(index, .every);
+                _ = self.releaseHeldSpan(index);
                 continue;
             }
             const raw: usize = @intCast(entry_word);
@@ -3915,6 +3942,9 @@ pub const Engine = struct {
         }
         q.count = 0;
         q.held_bytes = 0;
+        q.old_count = 0;
+        q.old_spans = 0;
+        q.next_pass = firstPass(self.config.quarantine_cap);
     }
 
     /// The turn ended: purge, and hold nothing until the next.
@@ -3970,17 +4000,17 @@ pub const Engine = struct {
 
     /// Hold a freed block that is not held in its span (`freeHeld`): a general
     /// block of the window agent's cache, tagged with its class, or a large
-    /// one. A block larger than the cap is free at once, as in Chromium's
-    /// scheduler-loop quarantine.
+    /// one. A block larger than `heldBlockMax` is free at once, as one larger
+    /// than the cap is in Chromium's scheduler-loop quarantine.
     fn hold(self: *Engine, entry_raw: usize, bytes: usize, objects_locked: bool) void {
         const q = &self.quarantine;
-        if (bytes > self.config.quarantine_cap or !self.addEntry(entry_raw)) {
+        if (bytes > heldBlockMax(self.config.quarantine_cap) or !self.addEntry(entry_raw)) {
             _ = self.releaseHeldLocked(entry_raw, objects_locked);
             return;
         }
         q.held_bytes += bytes;
         q.total_held += 1;
-        if (q.held_bytes > self.config.quarantine_cap) self.thin(objects_locked);
+        if (q.held_bytes > q.next_pass) self.pass(bytes, null, objects_locked);
     }
 
     /// Add an entry to the list; false when there is no room for one.
@@ -4002,7 +4032,7 @@ pub const Engine = struct {
         const q = &self.quarantine;
         const base: usize = @intCast(layout.quarantine.offset);
         const have = if (q.using_external) q.committed * @sizeOf(u64) else 0;
-        const room: usize = @intCast(layout.quarantine.bytes);
+        const room: usize = @as(usize, @intCast(layout.quarantine.bytes)) - q.old_committed;
         const min_want = @max(self.page, quarantine_inline_cap * 2 * @sizeOf(u64));
         const want = @min(room, std.mem.alignForward(usize, @max(have * 2, min_want), self.page));
         if (want <= have) return false;
@@ -4016,62 +4046,217 @@ pub const Engine = struct {
         return true;
     }
 
-    /// Past the cap: one held block in eight leaves, drawn block by block; and
-    /// again, in the rare case that this was not enough.
+    /// The bytes freed between two passes: an eighth of the cap.
+    inline fn passInterval(cap: usize) usize {
+        return cap / 8;
+    }
+
+    /// The largest block held, and the most held when a pass ends: seven
+    /// eighths of the cap, so that the next interval fits under it.
+    inline fn heldBlockMax(cap: usize) usize {
+        return cap - passInterval(cap);
+    }
+
+    /// The held bytes past which a task's first pass comes: it lets nothing
+    /// go, but gives the second one - the first past seven eighths of the cap -
+    /// its old blocks. A task that frees less than this makes no pass.
+    inline fn firstPass(cap: usize) usize {
+        return cap - 2 * passInterval(cap);
+    }
+
+    /// A free took what is held past `next_pass`: old blocks leave at random
+    /// until it is within seven eighths of the cap again, and what is held
+    /// then is old for the next pass. `just_bytes` is that free's block, and
+    /// `just` its place, or null for the list's last entry.
     ///
-    /// Each block's draw is its own, so every block held is as likely to leave
-    /// as any other, and that its neighbour left says nothing about it
-    /// ([ruling parse2-28]). Chromium's scheduler-loop quarantine evicts one
-    /// uniformly random entry a free past its cap (scheduler_loop_quarantine.cc,
-    /// SchedulerLoopQuarantineBranch::QuarantineWithSize and PurgeInternal,
-    /// Chromium 461c62b66d7c), as this heap did: a block is then still held
-    /// after a cap's worth of later frees with probability 1/e, and here with
-    /// (7/8)^8, 0.34. What is held moves between 7/8 of the cap and the cap.
-    /// Drawing for all at once reads each word of the slot maps once for all
-    /// its slots; one draw a block reads a cold one each time, and - of a word
-    /// with few blocks left - often finds an empty slot.
+    /// WHO MAY LEAVE ([ruling parse2-31]): only an OLD block, one held at the
+    /// last pass, or one freed before a block that is an interval by itself.
+    /// So every block stays held until an eighth of the cap has been freed
+    /// after it, or its task ends. A page that frees a block and allocates at
+    /// once to get it back never does, wherever in the interval it frees it.
     ///
-    /// The list keeps its order, the order the blocks came: the task-end purge
-    /// then releases them mostly in address order.
-    fn thin(self: *Engine, objects_locked: bool) void {
+    /// WHICH LEAVES: each old block on its own draw, 1 in 8, and again while
+    /// this was not enough. So each is as likely to leave as any other, and
+    /// that its neighbour left says nothing about it ([ruling parse2-28]).
+    ///
+    /// NEVER PAST THE CAP. With C the cap and I = C/8: a pass ends with at
+    /// most C - I held and the next one comes when I more were freed, so a
+    /// small block's free leaves at most C - I + I = C. (The free that goes
+    /// past `next_pass` makes the pass before it returns.) A pass always gets
+    /// there: what it may not let go is less than an interval and the block
+    /// just freed, together under 2I <= C - I; or, for a block of I bytes or
+    /// more, that block alone, and `heldBlockMax` is C - I.
+    ///
+    /// HOW MANY: to free I of at most C - I old bytes takes one draw or two,
+    /// 1 in 7 on average: a block outlives a cap's worth of later frees past
+    /// its first interval with probability (6/7)^7, about 1/3. One random
+    /// block a free, as Chromium's scheduler-loop quarantine does it
+    /// (scheduler_loop_quarantine.cc, SchedulerLoopQuarantineBranch::
+    /// QuarantineWithSize and PurgeInternal, Chromium 461c62b66d7c) and this
+    /// heap did, gives 1/e - but lets the block just freed go at once now and
+    /// then. Scudo empties its quarantine a batch at a time, to 90% of its
+    /// size (scudo/standalone/quarantine.h, GlobalQuarantine::init's MinSize
+    /// and recycle, LLVM 40984676bec4), oldest batches first.
+    ///
+    /// THE COST: a word of the slot maps is read once for all its slots. One
+    /// draw a block read a cold one each time and - of a word with few blocks
+    /// left - often found an empty slot: 450 to 600 instructions a block.
+    fn pass(self: *Engine, just_bytes: usize, just: ?HeldSlot, objects_locked: bool) void {
+        const q = &self.quarantine;
+        const cap = self.config.quarantine_cap;
+        if (!objects_locked) std.Io.Threaded.mutexLockUncancelable(&self.objects.mutex);
+        defer if (!objects_locked) std.Io.Threaded.mutexUnlock(&self.objects.mutex);
+        if (just_bytes >= passInterval(cap)) {
+            self.markOld();
+            if (just) |at| self.unmarkOld(at) else q.old_count -= 1;
+        }
+        while (q.held_bytes > heldBlockMax(cap)) self.thinOld();
+        self.markOld();
+        q.next_pass = q.held_bytes + passInterval(cap);
+    }
+
+    const HeldSlot = struct { span: u32, slot: usize };
+
+    /// What is held now is old from here on.
+    fn markOld(self: *Engine) void {
+        const q = &self.quarantine;
+        var spans: usize = 0;
+        for (self.quarantineEntries()[0..q.count]) |raw| {
+            const index = heldSpan(raw) orelse continue;
+            if ((spans + 1) * @sizeOf(OldSlots) > q.old_committed and !self.growOldSlots(spans + 1)) break;
+            const old = self.oldSlots(spans);
+            const words = self.slotMap(index)[0..issuedWords(self.entry(index))];
+            for (old, 0..) |*o, w| {
+                const even = if (2 * w < words.len) heldPairs(@atomicLoad(u64, &words[2 * w], .monotonic)) else 0;
+                const odd = if (2 * w + 1 < words.len) heldPairs(@atomicLoad(u64, &words[2 * w + 1], .monotonic)) else 0;
+                o.* = even | odd >> 1;
+            }
+            spans += 1;
+        }
+        q.old_spans = spans;
+        q.old_count = q.count;
+    }
+
+    /// Not that one.
+    fn unmarkOld(self: *Engine, at: HeldSlot) void {
+        const q = &self.quarantine;
+        var spans: usize = 0;
+        for (self.quarantineEntries()[0..q.old_count]) |raw| {
+            const index = heldSpan(raw) orelse continue;
+            if (spans == q.old_spans) return;
+            if (index == at.span) {
+                const bit = @as(u64, 2) << @intCast((at.slot % 32) * 2);
+                self.oldSlots(spans)[at.slot / 64] &= ~(if (at.slot / 32 % 2 == 0) bit else bit >> 1);
+                return;
+            }
+            spans += 1;
+        }
+    }
+
+    /// Each old block leaves with probability 1/8. The list keeps its order,
+    /// the order the blocks came: the task-end purge then releases them mostly
+    /// in address order, and the old entries stay ahead of the young. The
+    /// objects lock held.
+    fn thinOld(self: *Engine) void {
         const q = &self.quarantine;
         const entries = self.quarantineEntries();
-        var locked = objects_locked;
-        defer if (locked and !objects_locked) std.Io.Threaded.mutexUnlock(&self.objects.mutex);
-        while (q.held_bytes > self.config.quarantine_cap) {
-            var bits: u64 = 0;
-            var draws: usize = 0;
-            var kept: usize = 0;
-            for (entries[0..q.count]) |raw| {
-                if (heldSpan(raw)) |index| {
-                    if (!locked and self.partitionOfOffset(index * span_bytes).? == .objects) {
-                        std.Io.Threaded.mutexLockUncancelable(&self.objects.mutex);
-                        locked = true;
+        var bits: u64 = 0;
+        var draws: usize = 0;
+        var kept: usize = 0;
+        var spans: usize = 0;
+        var spans_kept: usize = 0;
+        for (entries[0..q.old_count]) |raw| {
+            if (heldSpan(raw)) |index| {
+                const e = self.entry(index);
+                const before = e.quarantined;
+                if (spans < q.old_spans) {
+                    const old = self.oldSlots(spans);
+                    q.held_bytes -= self.thinSpan(index, old);
+                    if (e.quarantined != 0) {
+                        if (spans_kept != spans) self.oldSlots(spans_kept).* = old.*;
+                        spans_kept += 1;
                     }
-                    const e = self.entry(index);
-                    const before = e.quarantined;
-                    q.held_bytes -= self.releaseHeldSpan(index, .one_in_eight);
-                    q.total_evicted += before - e.quarantined;
-                    if (e.quarantined == 0) continue;
                 } else {
-                    if (draws == 0) {
-                        bits = self.prng.next();
-                        draws = 64 / 3;
-                    }
-                    const leaves = bits & 7 == 0;
-                    bits >>= 3;
-                    draws -= 1;
-                    if (leaves) {
-                        q.held_bytes -|= self.releaseHeldLocked(@intCast(raw), locked);
-                        q.total_evicted += 1;
-                        continue;
-                    }
+                    // No memory for its `OldSlots` (`growOldSlots`): all its
+                    // blocks go, so that the cap holds.
+                    q.held_bytes -= self.releaseHeldSpan(index);
                 }
+                spans += 1;
+                q.total_evicted += before - e.quarantined;
+                if (e.quarantined == 0) continue;
+            } else {
+                if (draws == 0) {
+                    bits = self.oneInEight();
+                    draws = 64;
+                }
+                const leaves = bits & 1 != 0;
+                bits >>= 1;
+                draws -= 1;
+                if (leaves) {
+                    q.held_bytes -|= self.releaseHeldLocked(@intCast(raw), true);
+                    q.total_evicted += 1;
+                    continue;
+                }
+            }
+            entries[kept] = raw;
+            kept += 1;
+        }
+        const old_count = kept;
+        if (kept != q.old_count) {
+            for (entries[q.old_count..q.count]) |raw| {
                 entries[kept] = raw;
                 kept += 1;
             }
             q.count = kept;
         }
+        q.old_count = old_count;
+        q.old_spans = spans_kept;
+    }
+
+    /// Each old slot of the span is free again with probability 1/8. Returns
+    /// their bytes.
+    fn thinSpan(self: *Engine, index: usize, old: *OldSlots) usize {
+        const map = self.slotMap(index);
+        var n: u16 = 0;
+        var lowest_slot: usize = 0;
+        for (old, 0..) |*o, w| {
+            if (o.* == 0) continue;
+            const leaving = o.* & self.oneInEight();
+            if (leaving == 0) continue;
+            o.* ^= leaving;
+            for ([2]u64{ leaving & pair_high, (leaving << 1) & pair_high }, 2 * w..) |pairs, m| {
+                if (pairs == 0) continue;
+                const word = @atomicLoad(u64, &map[m], .monotonic);
+                invariant.assert(heldPairs(word) & pairs == pairs, @src());
+                @atomicStore(u64, &map[m], word ^ pairs, .monotonic);
+                if (n == 0) lowest_slot = m * 32 + @ctz(pairs) / 2;
+                n += @popCount(pairs);
+            }
+        }
+        return self.heldFreed(index, lowest_slot, n);
+    }
+
+    /// 64 bits, each set with probability 1/8 on its own: three draws.
+    inline fn oneInEight(self: *Engine) u64 {
+        return self.prng.next() & self.prng.next() & self.prng.next();
+    }
+
+    inline fn oldSlots(self: *Engine, at: usize) *OldSlots {
+        const top: usize = @intCast(layout.quarantine.end());
+        return @ptrFromInt(self.heap.at(top - (at + 1) * @sizeOf(OldSlots)));
+    }
+
+    /// Room for `n` spans' `OldSlots`; false with no memory for it.
+    fn growOldSlots(self: *Engine, n: usize) bool {
+        const q = &self.quarantine;
+        const entries_bytes = if (q.using_external) q.committed * @sizeOf(u64) else 0;
+        const room = @as(usize, @intCast(layout.quarantine.bytes)) - entries_bytes;
+        const want = @min(room, std.mem.alignForward(usize, @max(n * @sizeOf(OldSlots), 2 * q.old_committed), self.page));
+        if (want < n * @sizeOf(OldSlots)) return false;
+        const top: usize = @intCast(layout.quarantine.end());
+        self.heap.commit(top - want, want - q.old_committed) catch return false;
+        q.old_committed = want;
+        return true;
     }
 
     /// Recycle a cache-owned quarantined `.objects` block directly back into
@@ -4312,7 +4497,7 @@ pub const Engine = struct {
             .bytes = self.bytes.stats,
             .quarantine_blocks = 0,
             .quarantine_bytes = self.quarantine.held_bytes,
-            .quarantine_external_bytes = if (self.quarantine.using_external) self.quarantine.committed * @sizeOf(u64) else 0,
+            .quarantine_external_bytes = self.quarantine.old_committed + if (self.quarantine.using_external) self.quarantine.committed * @sizeOf(u64) else 0,
             .quarantine_total_held = self.quarantine.total_held,
             .quarantine_total_evicted = self.quarantine.total_evicted,
         };
