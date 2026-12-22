@@ -7105,7 +7105,8 @@ void NodeWrapperRegistry::ProcessWeak(const cppgc::LivenessBroker& broker) {
 //
 // THE RULE: only ResetRoot touches node memory - the node's slot, the
 // anchor, the registry, the record, the Zig side's collected callback - and
-// it runs on the isolate's own thread (checked below in Debug). TryResetRoot
+// it runs on the isolate's own thread (checked below, in Crane as it ships
+// too: `onItsThread`). TryResetRoot
 // touches none of them: it answers false, and V8 then calls ResetRoot on the
 // isolate's thread for that handle. Why the rule must be written down: who
 // calls TryResetRoot depends on the V8 version.
@@ -7142,17 +7143,39 @@ static_assert(V8_MAJOR_VERSION == 15 && V8_MINOR_VERSION == 7,
               "the young-generation EmbedderRootsHandler contract was read from V8 15.7.112.43: re-read "
               "TracedHandles::ProcessWeakYoungObjects / TryResetRoot before upgrading");
 
+/// The running thread, by a name no other running thread has. Every dropped
+/// wrapper asks (ResetRoot), so it is one read of the thread's own register
+/// where the C library keeps the address of the thread's control block in the
+/// one the compiler knows: Linux, whose ABIs lay it down (x86-64: the word at
+/// %fs:0; arm64: TPIDR_EL0). Anywhere else it is the library's answer - Apple's
+/// systems keep another register - which on Linux is the same word, by a call:
+/// eight instructions for the check instead of three.
+#if defined(__linux__) && __has_builtin(__builtin_thread_pointer)
+using ThreadName = void*;
+V8_INLINE static ThreadName runningThread() {
+    return __builtin_thread_pointer();
+}
+#else
+using ThreadName = std::thread::id;
+V8_INLINE static ThreadName runningThread() {
+    return std::this_thread::get_id();
+}
+#endif
+
 class NodeWrapperRootsHandler final : public EmbedderRootsHandler {
  public:
     /// Made on the isolate's own thread, right after Isolate::Initialize
     /// (installNodeWrapperRootsHandler) - the agent's thread, the one thread
     /// that touches its nodes.
-    explicit NodeWrapperRootsHandler(Isolate* isolate) : isolate_(isolate), owner_(std::this_thread::get_id()) {}
+    explicit NodeWrapperRootsHandler(Isolate* isolate) : isolate_(isolate), owner_(runningThread()) {}
+
+    /// Whether the caller runs on the isolate's own thread.
+    bool onItsThread() const { return runningThread() == owner_; }
 
     void ResetRoot(const TracedReference<Value>& handle) final {
 #ifndef NDEBUG
         // The rule above: node memory is touched on the agent's thread only.
-        if (std::this_thread::get_id() != owner_) {
+        if (!onItsThread()) [[unlikely]] {
             fprintf(stderr, "v8_wrapper: ResetRoot called off the isolate's own thread - only TryResetRoot may run on "
                             "V8's workers, and it touches no node\n");
             abort();
@@ -7265,7 +7288,7 @@ class NodeWrapperRootsHandler final : public EmbedderRootsHandler {
 
  private:
     Isolate* isolate_;
-    std::thread::id owner_;
+    ThreadName owner_;
     std::atomic<uint64_t> try_reset_root_calls_{0};
 };
 
@@ -8859,6 +8882,14 @@ extern "C" uint64_t v8_test_NodeWrappers_Dropped(Isolate* isolate) {
 extern "C" uint64_t v8_test_NodeWrappers_TryResetRootCalls(Isolate* isolate) {
     IsolateData* record = isolateData(isolate);
     return record && record->roots_handler ? record->roots_handler->tryResetRootCalls() : 0;
+}
+
+/// tests/v8: what every dropped wrapper asks before it touches a node: whether
+/// the caller runs on `isolate`'s own thread. Asked from any thread; it reads
+/// what was written when the isolate was made, and nothing else.
+extern "C" bool v8_test_NodeWrappers_OnTheirThread(Isolate* isolate) {
+    IsolateData* record = isolateData(isolate);
+    return record && record->roots_handler && record->roots_handler->onItsThread();
 }
 
 /// What V8 has done with a node's wrapper that a young-generation collection

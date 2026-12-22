@@ -3826,6 +3826,11 @@ pub extern fn v8_test_NodeWrappers_Dropped(isolate: *Isolate) u64;
 /// node (v8_wrapper.cpp NodeWrapperRootsHandler); the linked V8 never calls it.
 pub extern fn v8_test_NodeWrappers_TryResetRootCalls(isolate: *Isolate) u64;
 
+/// tests/v8: what the roots handler asks at every dropped wrapper, and stops
+/// the process on: whether the caller runs on `isolate`'s own thread. From any
+/// thread.
+pub extern fn v8_test_NodeWrappers_OnTheirThread(isolate: *Isolate) bool;
+
 /// A node's wrapper dropped as a young-generation collection drops one it
 /// found unreachable and unmodified, with no collection run
 /// (NodeWrapperRootsHandler::ResetRoot). The wrapper must be unreachable from
