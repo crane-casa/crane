@@ -167,6 +167,10 @@ fn resetAlgorithm(instance: *runtime.Instance) void {
 /// `el.value = "a\r\nb"` reads back "a\nb", which
 /// `value-defaultValue-textContent.html` asserts in two places.
 pub const InternalState = struct {
+    /// The textarea's children changed and cloning steps, dispatched by kind
+    /// (dom.node_steps; GitHub #653/#676).
+    pub const node_steps: dom.node_steps.Steps = .{ .children_changed = &childrenChangedSteps, .cloning = &cloningSteps };
+
     validation: forms.Validation = .{},
     user_validity: bool = false,
     labels: form_associated.LabelsCache = .{},
@@ -279,25 +283,22 @@ pub fn installHooks() void {
     // The steps other code runs on textareas (each idempotent).
     dom.form_controls.install(.{ .is = &isTextArea, .reset = &resetAlgorithm, .validity_flags = &constraintFlags, .user_validity = &userValidity, .set_user_validity = &setUserValidity, .user_edit = &userEdit, .editor_text = &editorText, .editor_selection = &editorSelection, .set_editor_selection = &setEditorSelection });
     dom.teardown_sweeps.install(.element_types, &cleanupAllRemainingInternal);
-    dom.cloning_steps.install(&cloningSteps);
-    dom.mutation.registerChildrenChangedCallback(&childrenChangedSteps) catch |err| {
-        log.warn("textarea children changed steps not registered: {}", .{err});
-    };
 }
 
 /// HTML 4.10.11 updates a clean raw value from child text on each mutation.
 /// 4.10.20's relevant-value-change steps 1.1–2 clamp the selection/cursor
 /// immediately, including the empty interval of a replace-all operation.
-fn childrenChangedSteps(parent: *dom.NodeBase, _: dom.mutation.ChildrenChange) void {
-    if (parent.node_type != 1) return;
-    const instance_ptr = dom.instance_bridge.getInstance(parent) orelse return;
+fn childrenChangedSteps(parent: *dom.NodeBase, _: dom.mutation.ChildrenChange) bool {
+    if (parent.node_type != 1) return false;
+    const instance_ptr = dom.instance_bridge.getInstance(parent) orelse return false;
     const instance: *runtime.Instance = @ptrCast(@alignCast(instance_ptr));
-    if (!isTextArea(instance)) return;
-    const internal = StateMap.get(instance) orelse return;
-    if (internal.raw_value != null or (internal.selection.start == 0 and internal.selection.end == 0)) return;
-    const value = currentApiValue(instance) catch return;
+    if (!isTextArea(instance)) return false;
+    const internal = StateMap.get(instance) orelse return false;
+    if (internal.raw_value != null or (internal.selection.start == 0 and internal.selection.end == 0)) return false;
+    const value = currentApiValue(instance) catch return false;
     defer instance.ctx.allocator.free(value);
     internal.selection = internal.selection.clamped(form_associated.utf16Length(value));
+    return true;
 }
 
 /// HTML 4.10.11: "The cloning steps for textarea elements given node, copy,
@@ -313,15 +314,16 @@ fn childrenChangedSteps(parent: *dom.NodeBase, _: dom.mutation.ChildrenChange) v
 /// TextControlElement::CloneNonAttributePropertiesFrom copies
 /// last_change_was_user_edit_ (html/semantics/selectors/pseudo-classes/
 /// invalid-after-clone.html, PASS in all three at wpt.fyi cc74d2669f).
-fn cloningSteps(node: *runtime.Instance, copy: *runtime.Instance, subtree: bool) anyerror!void {
+fn cloningSteps(node: *runtime.Instance, copy: *runtime.Instance, subtree: bool) anyerror!bool {
     _ = subtree;
-    const source = StateMap.get(node) orelse return;
-    const raw = source.raw_value orelse return;
-    if (!isTextArea(copy)) return;
+    const source = StateMap.get(node) orelse return false;
+    const raw = source.raw_value orelse return false;
+    if (!isTextArea(copy)) return false;
     const last_user_edit = source.last_user_edit;
     const target = try StateMap.getOrPut(copy);
     try target.setRawValue(copy.ctx.allocator, raw);
     target.last_user_edit = last_user_edit;
+    return true;
 }
 
 /// Initialize instance (creates the instance)

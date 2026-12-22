@@ -40,6 +40,14 @@ pub const ImplError = error{
 /// exit is then the sweep at its Browser's end. A block of its own
 /// (`allocator.create`) had none, and leaked per orphaned script.
 pub const InternalState = struct {
+    /// The SVG script element's insertion, children changed and cloning
+    /// steps, dispatched by kind (dom.node_steps; GitHub #653/#676).
+    pub const node_steps: dom_module.node_steps.Steps = .{
+        .insertion = &insertionSteps,
+        .children_changed = &childrenChangedSteps,
+        .cloning = &cloningSteps,
+    };
+
     /// Kept by value in this interface's own State (runtime.OwnState, the
     /// State's `_embedded`; lane perf2 batch 5, Z7): a node is one block.
     pub const embedded_in_state = true;
@@ -57,13 +65,10 @@ const Registry = runtime.OwnState(State, InternalState);
 /// The hooks this type owns (src/dom), installed once, at process start,
 /// by crane.Process through the generated interface (docs/instances.md).
 pub fn installHooks() void {
-    dom_module.mutation.registerInsertionStepsCallback(&insertionSteps) catch {};
-    dom_module.mutation.registerChildrenChangedCallback(&childrenChangedSteps) catch {};
     // The parsers and html's script processing reach its state through
     // dom.script_elements, and a connected one prepares on insertion and on
     // children changing: installed before any SVG script exists.
     dom_module.script_elements.installSvg(.{ .flags = &flagsOf });
-    dom_module.cloning_steps.install(&cloningSteps);
     // HTML's third trigger, for its URL attribute: href or xlink:href.
     dom_module.attribute_change_steps.installForAttribute(svg_namespace, "href", .{ .change = &hrefChangeSteps });
     // Its states no exit reached - orphaned scripts' - at its Browser's end.
@@ -85,10 +90,11 @@ fn sweepRemaining(scope: *runtime.BrowserScope) void {
 /// https://github.com/WebKit/WebKit/blob/main/Source/WebCore/svg/SVGScriptElement.cpp
 /// https://github.com/chromium/chromium/blob/main/third_party/blink/renderer/core/svg/svg_script_element.cc
 /// https://github.com/mozilla-firefox/firefox/blob/main/dom/svg/SVGScriptElement.cpp
-fn cloningSteps(node: *runtime.Instance, copy: *runtime.Instance, _: bool) anyerror!void {
-    const source = flagsOf(node) orelse return;
-    const target = flagsOf(copy) orelse return;
+fn cloningSteps(node: *runtime.Instance, copy: *runtime.Instance, _: bool) anyerror!bool {
+    const source = flagsOf(node) orelse return false;
+    const target = flagsOf(copy) orelse return false;
     target.already_started = source.already_started;
+    return true;
 }
 
 /// SVGScriptElement's own construction steps: the generated chain runs SVGElement's first.
@@ -191,9 +197,10 @@ fn svgScriptOf(node: *NodeBase) ?*runtime.Instance {
 /// one of the events listed in the following list, the user agent must
 /// immediately prepare the script element: The script element becomes
 /// connected."
-fn insertionSteps(node: *NodeBase) void {
-    const instance = svgScriptOf(node) orelse return;
+fn insertionSteps(node: *NodeBase) bool {
+    const instance = svgScriptOf(node) orelse return false;
     @import("html").script_execution.svgScriptInsertionOrChildrenChanged(instance.ctx.allocator, instance);
+    return true;
 }
 
 const svg_namespace = "http://www.w3.org/2000/svg";
@@ -225,15 +232,16 @@ fn hrefChangeSteps(element: *runtime.Instance, local_name: []const u8, old_value
 /// HTML's script children changed steps: "1. If the script element is not
 /// connected, then return. 2. Run the script HTML element post-connection
 /// steps" - which prepare a script that is not parser-inserted.
-fn childrenChangedSteps(node: *NodeBase, change: dom_module.mutation.ChildrenChange) void {
+fn childrenChangedSteps(node: *NodeBase, change: dom_module.mutation.ChildrenChange) bool {
     // As for HTML scripts (DOM 808/1261, HTML 10188/4354), skip removal.
     // WebKit SVGScriptElement::childrenChanged delegates to ScriptElement,
     // whose childrenChanged requires childChange.isInsertion(). And a move,
     // as HTMLScriptElement's: Blink SVGScriptElement::ChildrenChanged skips
     // the loader during an atomic move, Gecko ScriptElement::ContentInserted
     // returns for one.
-    if (change == .removed or change == .moved) return;
-    if (!node.is_connected) return;
-    const instance = svgScriptOf(node) orelse return;
+    if (change == .removed or change == .moved) return false;
+    if (!node.is_connected) return false;
+    const instance = svgScriptOf(node) orelse return false;
     @import("html").script_execution.svgScriptInsertionOrChildrenChanged(instance.ctx.allocator, instance);
+    return true;
 }

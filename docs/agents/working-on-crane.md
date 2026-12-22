@@ -110,10 +110,15 @@ ReleaseSafe runner build about 12, and a sweep over an hour. Never pay those for
   A Mac memory window from an earlier tip still pairs with a later Linux window when every file of yours
   changed since stands by main's `evidence-stands` ruling for the memory window's tree: ask for the ruling
   instead of re-running the Mac window.
-- **An `evidence-stands` ruling may name the kinds of evidence it covers** (lane mgtool3, GitHub #602): an
-  optional last column, `ab`, `native`, `smoke`, `cost-instructions`, `cost-memory`, comma-separated. A refactor
-  on a per-call path leaves the A/B and the memory window standing, not the instruction pair; main names the
-  kinds, and you write them into the line. A line without the column covers every kind.
+- **An `evidence-stands` ruling names the kinds of evidence it covers** (lane mgtool3, GitHub #602; required
+  since lane mg733, GitHub #732): the last column, `ab`, `native`, `smoke`, `cost-instructions`, `cost-memory`,
+  comma-separated. `native` and `cost-instructions` may name one OS: `native:linux`, `cost-instructions:macos`.
+  A refactor on a per-call path leaves the A/B and the memory window standing, not the instruction pair; main
+  names the kinds, and you write them into the line. merge_gate refuses a line without the column and prints
+  what each ruling let stand.
+- **A second A/B can stand in for files the first one lacks** (lane mg733): main's `ab-waived` ruling with the
+  key `in:<the other A/B's tip>` says so. merge_gate judges the other A/B as it judges the first: every file its
+  list adds, every loss. When both lists hold a file, the A/B whose tip descends from the other's decides.
 - **Rows main added to the perf suite after your pair are not yours** (lane mgtool3, GitHub #619, [ruling
   mgtool3-1]): merge_gate holds a pair to the suite at its own tip. A new row is required only when a row-map
   line of your own diff names it (a WIDE line does not); then run a window over only the new rows at your
@@ -127,36 +132,43 @@ ReleaseSafe runner build about 12, and a sweep over an hour. Never pay those for
 - **Merge current main into your branch before you report.** If your gated tip's tree is the tree the
   integrator would merge, your gates stand and the merge needs no re-run.
 
-### The merge train (the user, 2026-12-14)
+### The merge train (the user, 2026-12-14; widened 2026-12-21)
 
-The user decided this at 2:23 PM ET on 2026-12-14 ("1 yes"), on the scheduling research (tmp/research/sched/report-reconciled.md); [ruling gate2-1].
+The user decided this at 2:23 PM ET on 2026-12-14 ("1 yes"), on the scheduling research (tmp/research/sched/report-reconciled.md); [ruling gate2-1]. The user widened it at 9:58 AM ET on 2026-12-21 ("share the comparisons"; lane train2, [rulings train2-1, train2-3, train2-5]).
 
-The Macs are the pool's binding constraint. A macOS gate takes 24-36 min alone and 51-104 min beside other jobs. So when lanes are ready together, the integrator builds their combined merge tree and runs three things ONCE on it:
-- the macOS native gate (test, test-browser, the wpt-runner build);
-- macOS plain test-verify;
-- the release-console smoke.
+In 2026-12 the Macs were the pool's binding constraint first: a macOS gate takes 24-36 min alone and 51-104 min beside other jobs. Then the two Linux hosts were. In two days they held about 90 hours of exclusive windows, 54 of the last 80 windows, most of them an 80-150-minute FULL A/B or a whole-suite cost pair, one per lane per round. So when lanes are ready together, the integrator builds their combined merge tree and runs these ONCE on it:
+- every native gate on both OSes: test, test-browser, the wpt-runner build, and check-cross-links when a member's diff needs it;
+- test-verify, plain and under ThreadSanitizer, on Linux, and on macOS where `merge_gate --verify-plan` asks for it;
+- the release smoke;
+- the FULL WPT A/B, with its bug-finding run, timers x3 and WPT verify.
 
-That evidence counts for every member, because the combined tree is exactly the tree that merges: main fast-forwards to it. merge_gate checks this against git (tools/merge_gate.zig, `checkTrain`).
+That evidence counts for every member, because the combined tree is exactly the tree that merges: main fast-forwards to it. merge_gate checks this against git (tools/merge_gate.zig, `checkTrain`). A run counts at the train's commit, or at any other commit whose git tree is exactly the train's: a train rebuilt only because a member had to merge main holds the same files, so nothing runs a second time (GitHub #745).
 
-**What stays each lane's own, at its own tip, passing before it joins:**
-- its Linux gates: test, test-browser, wpt-runner, and verify plain and under ThreadSanitizer;
-- its macOS TSan verify, when its diff touches macOS-specific code (`merge_gate --verify-plan`);
-- check-cross-links;
-- its A/B with the bug-finding run;
-- its cost pair.
+**How the train's A/B is read.** Its base is main, the train tree's merge base. Its list is the union of the members' lists, which is the whole worklist when any member is WIDE. Each loss and each bug-finding finding (a CRASH, a NEW difference) is attributed to a member ([ruling train2-5]; merge_gate's `attributeTrainFinding`). A member's area is its A/B plan from the A/B map at its merge base (`merge_gate --ab-plan`).
+- **Exactly one member's area reaches it.** That member's gate rules on it, and the other gates note it and pass over it.
+- **Several members' areas reach it** (a WIDE plan reaches every file), **or none does** (a sample file, main's own area). The finding's file is re-run in a targeted A/B at each such member's own tree, against the same base. "Own tree" means main plus that member alone, which is its tip once it has merged main. merge_gate names each missing run in a MISSING line with its exact `wpt_ab` options (`--tip-commit=<tip> --base-shared=<base> --files=<list> --steps=ab,bug,rerun`). Copy each run's out into the train's evidence. Each gate then rules on what its own tree shows. A finding that no member's tree reproduces is main's, ruled in every member's gate as any loss is.
+- **Never write one ruling id blind into every member's rulings.txt.** A targeted run takes a few minutes and keeps every loss attributable to one diff.
 
-merge_gate never counts a run of these kinds from a train.
+Counters with no key, such as leaks or STALE entries, still need the gate-wide `bug-gate *` ruling.
+
+**What stays each lane's own, at its own tip:**
+- its cost pair. A cost row must be attributable to one lane's diff, so merge_gate refuses a window at a train's tree, with a line that says so;
+- its red, which comes from its own commits;
+- the targeted attribution runs at its own tree, when the train's A/B has a finding that several members' areas reach or none does.
+
+Before 2026-12-21, each member's Linux gates, TSan verify, check-cross-links and A/B also stayed its own.
 
 **Who qualifies:**
-- merge_gate refuses the lane for nothing but the macOS native gate, macOS plain verify and the smoke.
-- The members' files are disjoint: no path is changed by both. Docs are the exception, because no gate reads them (merge_gate's `isDocsPath`). Two members may each change a section of one AGENTS.md, and the integrator resolves that while building the train.
-- Their WPT areas are disjoint. Run `merge_gate --ab-plan --tip=<tip>` for each: a `--full` plan meets every other plan, and the two plans' `--dirs` must not nest. merge_gate reads the same A/B map at the merge base.
+- merge_gate refuses the lane for nothing but evidence the train will provide. Its red and cost pair pass at its own tip first.
+- The members' files are disjoint: no path is changed by two members. Docs are the exception, because no gate reads them (merge_gate's `isDocsPath`). Two members may each change a section of one AGENTS.md, and the integrator resolves that while building the train.
+- Their WPT areas may overlap, and WIDE members may train together ([ruling train2-5]). The train's A/B runs at the combined tree, so it measures how the members interact in a shared area. The areas only decide how its findings are attributed (above). Until 2026-12-21, disjoint areas were a qualification. On that day every in-flight lane that needed an A/B was WIDE, so under that rule no two of them could have shared one.
 - Main has changed none of a member's files since that member last merged main. If it has, that member merges main first.
-- At most two members: start with pairs (`train_max_members`). More only by main's ruling, once pairs run clean.
+- A member that brings Crane's own WPT tests moves the `tests/wpt` gitlink in its merge commit and adds the tests to the worklist. The gate accepts that when the move only adds or changes files under `crane/`, the worklist and the crashtest list only gain those files' lines, and the train's A/B ran every one of them.
+- At most three members (`train_max_members`). Pairs came first, from 2026-12-14 to 2026-12-21. Every check is pairwise, so the bound is the only place the number appears. Raising it is main's ruling.
 
 **The integrator's procedure:**
-1. Pick a pair that qualifies, and note each tip.
-2. Build the train tree in the integrate worktree. Each member keeps its own merge commit and message, `Fixes #N` included, and its lessons index line goes into its merge commit as usual, BEFORE the train's jobs run. The jobs must run on the tree that merges, and merge_gate lets docs differ from main only in the train tree itself. The merges are clean because the code files are disjoint; a conflict outside docs means the pair does not qualify.
+1. Pick two or three lanes that qualify, and note each tip.
+2. Build the train tree in the integrate worktree. Each member keeps its own merge commit and message, `Fixes #N` included, and its lessons index line goes into its merge commit as usual, BEFORE the train's jobs run. The jobs must run on the tree that merges, and merge_gate lets docs differ from main only in the train tree itself. The merges are clean because the code files are disjoint; a conflict outside docs means the train does not qualify.
    ```
    cd /Users/bcardarella/projects/crane/.claude/worktrees/integrate
    git merge -q --ff-only main
@@ -170,11 +182,16 @@ merge_gate never counts a run of these kinds from a train.
    member <a> <tipA>
    member <b> <tipB>
    ```
-4. Run the train's jobs from the integrate worktree, on a clean tree. Write each log whole into `wpt-results/lanes/train-<T10>/evidence/`.
-   - The macOS gate and plain verify, as one job. `-Dverify-files` names every member's files: the `options:` line of `merge_gate --verify-plan --tip=<tip>`, joined.
+4. **Ask the gate before the first job.** Run merge_gate for each member now, with the train's directory in its evidence. The missing logs are expected. A line that refuses the TRAIN is a fault in how it was built, and it costs seconds now against every shared run later.
+   **No lane stands on a train whose members' cost pairs are still running:** it does not merge the train and takes no cost base from it. A train's own jobs may start while a pair runs, because a late verdict then costs only those jobs. Every lane that merged a train that fails has to take it out of its branch again.
+5. Run the train's jobs from the integrate worktree, on a clean tree. Write each log whole into `wpt-results/lanes/train-<T10>/evidence/`.
+   - The macOS gate and plain verify, as one job. `-Dverify-files` names every member's files: the `options:` line of `merge_gate --verify-plan --tip=<tip>`, joined. Add the same verify with `-Dsanitize-thread` when any member's plan asks for macOS TSan.
      ```
      crane-remote.sh --os macos <mirror> 'zig build test -j2 -Dlaunch-seed=random --summary line && zig build test-browser -j2 --summary line && zig build wpt-runner -j2 --summary line && zig build test-verify -j2 -Dverify-files=<a's files>,<b's files> --summary line'
      ```
+   - The Linux gate with both verifies, as one job (the same command, plus `&& zig build test-verify -j2 -Dverify-files=<every member's files> -Dsanitize-thread --summary line`, `--os linux`). Add check-cross-links when a member's diff changes a release build's graph.
+   - The FULL A/B with its bug-finding run, timers and WPT verify, at the train tree against main, the train's merge base. Its list is the union of the members' `merge_gate --ab-plan` lists, or the whole worklist. Queue it as any lane's A/B (`crane-pool.sh queue linux ...`), and copy its out (ab.log, ab-compare.txt, bug-compare.txt, list.txt and any verify tally) into the train's evidence.
+   - Then run merge_gate for each member. For every MISSING `A/B attribution` line, run the targeted A/B it prints at that member's own tree. Copy each out into the train's evidence (for example `train-<T10>/attr-<lane>/`), and copy the train's directory into each member's evidence again.
    - The release smoke, as one macOS job whose last command is the release crane's dump of the smoke page (AGENTS.md "The release crane runs before every merge"). The job's command:
      ```
      zig build crane-release -j2 -Dcpu=apple_m1 --summary line && ./zig-out/bin/crane --dump-dom 'data:text/html,<body><script>document.body.textContent=6*7</script>'
@@ -185,21 +202,21 @@ merge_gate never counts a run of these kinds from a train.
      ```
      The verb checks the entry (BUILD_INFO's tree= and zig=, SHA256SUMS, crane.modes ReleaseSafe + apple_m1), runs a clone's dump of the smoke page, and exits with the crane's status. merge_gate counts it only when tree= is exactly the train's git tree. If the job lands on a Mac without the release crane, it prints `MISS` and exits 1, and that log is no gate. Then `tmp/remote/console-store.sh get <T> <that host> <abs dir> --crane` copies it into that Mac's store (a Mac with the same toolchain only), and the verb runs again. Or build the smoke as above.
    - Merge nothing into main while they run. If main moves past the train, the train stands for nobody: rebuild it on main and run its jobs again.
-5. Copy the train's directory into each member's evidence, for example `cp -R wpt-results/lanes/train-<T10>/evidence wpt-results/lanes/<a>/evidence/train-<T10>`, and the same for b.
-6. Run merge_gate for each member: `merge_gate --lane=<a> --tip=<tipA>`, then b. Each must PASS. Its NOTE line says how the train stands, and the OK lines of the macOS gate, macOS plain verify and the smoke name "the train <T10> (members ...): the tree that merges".
-7. Merge the train as its tree: `cd /Users/bcardarella/projects/crane && git merge -q --ff-only lane/integrate && git push -q origin main`. Never merge one member alone on train evidence: the train's tree is the only tree that evidence stands for.
+6. Copy the train's directory into each member's evidence, for example `cp -R wpt-results/lanes/train-<T10>/evidence wpt-results/lanes/<a>/evidence/train-<T10>`, and the same for b.
+7. Run merge_gate for each member: `merge_gate --lane=<a> --tip=<tipA>`, then b. Each must PASS. Its NOTE line says how the train stands, and the OK lines of every gate, verify, the smoke and the A/B name "the train <T10> (members ...): the tree that merges". A train A/B's finding in another member's area is a NOTE in this member's report and a ruling in that member's.
+8. Merge the train as its tree: `cd /Users/bcardarella/projects/crane && git merge -q --ff-only lane/integrate && git push -q origin main`. Never merge one member alone on train evidence: the train's tree is the only tree that evidence stands for.
 
 **A red train is split and re-run:**
 1. Move the red train's directory out of each member's evidence, to `superseded/train-<T10>/` beside `evidence/`. The newest run of a gate decides, so while the red run is there it refuses every member.
-2. Read the failure. If it names one member's file or test, that member is out: it fixes the failure and gates again. The other member runs its own macOS gate and smoke, or joins the next train.
-3. If it names neither member, split the pair: each member runs the macOS gate and smoke on its own, at its tip.
+2. Read the failure. If it names one member's file or test, or a train A/B's loss falls in its WPT area, that member is out: it fixes the failure and gates again. The others run the train's jobs again without it, or join the next train.
+3. If it names no member, split the train: each member runs the failing job on its own, at its tip.
    - Red alone: that member owns the failure.
    - Both green alone: re-run the pair once.
      - Red again: the two members interact. Merge one; the other merges main and gates again on its own.
      - Green: the first red was a flake. File it as a bug with an owner (flakes are bugs), and the train merges on its green run.
 4. A known flake in a train's run clears only when each member's rulings.txt has the `flaky` ruling, and only when no member changes the test's file.
 
-**Measure it.** Count macOS gate jobs per merge and red trains. If red trains pass 15%, stay at pairs and fix the flakes first (the research's rule).
+**Measure it.** Count gate jobs and A/B windows per merge, and red trains. If red trains pass 15%, go back to pairs and fix the flakes first (the research's rule).
 
 ### The red in every merge report (the user, 2026-12-17, GH #594)
 

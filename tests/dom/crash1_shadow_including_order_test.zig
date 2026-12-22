@@ -68,14 +68,15 @@ const Seen = struct {
         count = 0;
     }
 
-    fn insertion(node: *dom.NodeBase) void {
+    fn insertion(node: *dom.NodeBase) bool {
         if (count < nodes.len) nodes[count] = node;
         count += 1;
+        return true;
     }
 
-    fn removing(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) void {
+    fn removing(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) bool {
         _ = old_parent;
-        insertion(node);
+        return insertion(node);
     }
 };
 
@@ -98,8 +99,8 @@ test "insert and remove run their steps over a light-and-shadow tree in shadow-i
     defer page.close();
     const registries = dom.mutation.overrideRegistriesForTest();
     defer registries.restore();
-    try dom.mutation.registerInsertionStepsCallback(&Seen.insertion);
-    try dom.mutation.registerRemovingStepsCallback(&Seen.removing);
+    dom.node_steps.registerInsertion(.{ .run = &Seen.insertion });
+    dom.node_steps.registerRemoving(.{ .run = &Seen.removing });
 
     // host > [shadow > [a1 > a1x, a2 (host) > shadow > [b1 > b2]], c1 > c2, c3 (host, closed) > shadow > [d1]]
     const host = try page.element("div");

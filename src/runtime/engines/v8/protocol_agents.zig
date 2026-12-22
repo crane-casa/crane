@@ -9,6 +9,7 @@
 //! Agents live on different threads (a worker's is its own), hence the lock.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const invariant = @import("invariant");
 const runtime = @import("runtime");
 const engine = @import("engine");
@@ -205,7 +206,45 @@ pub const ReadPathCounts = struct {
     /// linkSameObject): each a full check of both edges, drawing what is
     /// missing - a read whose child is tied to its owner already runs none.
     same_object_links: u64 = 0,
+    /// GitHub #657, #665: the agent's record found on its isolate's own
+    /// storage by `ownRecordOf` (windowRealmsOf) on the thread that has the
+    /// isolate entered. The registry's locked answers - recordOf's and the
+    /// pure-Zig accessors' - are `AgentRecord.locked_record_answers`.
+    record_fast_answers: u64 = 0,
+    /// GitHub #657: two callback values compared by the identity of the
+    /// objects they hold (protocol_values.sameValue's object arm), with no
+    /// realm entered and no handle made.
+    object_identity_compares: u64 = 0,
+    /// GitHub #657: a traced value read straight off its owner's wrapper
+    /// (protocol_tracing.tracedValue's direct read: CustomEvent's detail),
+    /// with no realm entered and no holder handle made.
+    traced_value_direct_reads: u64 = 0,
+    /// GitHub #665, #657: the callbacks invoked by one call into V8
+    /// (protocol_callbacks.invokeDirect, v8_Callback_Call) - an event
+    /// listener's, a microtask's, an observer's - where the generic path
+    /// entered three realms and made a Global for each.
+    callback_one_call_invokes: u64 = 0,
+    /// Lane evt657 round 3: one-call invokes whose callback realm was the
+    /// caller's hint (engine.CallbackInterface.realm), confirmed in the call's
+    /// own frame - no realm id read and no context lookup of their own.
+    callback_realm_hints: DebugCount = debug_zero,
+    /// Lane evt657 round 3: Long Animation Frames' "record timing info for
+    /// user callback" left out because the caller recorded the event listener
+    /// entry point for the same realm (engine.CallbackInterface.timing_recorded).
+    callback_timing_skips: DebugCount = debug_zero,
+    /// Lane evt657 round 3: one-call invokes made with the callback's context
+    /// already the entered and current one - no Context::Scope of their own.
+    callback_context_reentries_skipped: DebugCount = debug_zero,
+
+    /// Round 3's counters are nothing outside Debug ([ruling evt657-11]):
+    /// every count of them is under a comptime `builtin.mode == .debug`.
+    pub const DebugCount = if (builtin.mode == .debug) u64 else void;
+    const debug_zero: DebugCount = if (builtin.mode == .debug) 0 else {};
 };
+
+comptime {
+    if (builtin.mode != .debug and @sizeOf(ReadPathCounts.DebugCount) != 0) @compileError("round 3's read-path counters must be empty outside Debug");
+}
 
 /// Count one call on the current agent's `read_path_counts` - in Debug
 /// builds; nothing at all in the others.
@@ -256,6 +295,16 @@ pub const AgentRecord = struct {
     /// where a test asks that an ordinary read made no such call and that the
     /// call still happens where it must.
     read_path_counts: ReadPathCounts = .{},
+    /// GitHub #657, #665: the times this record was found in the registry,
+    /// under its lock (recordOf, the accessors, `ownRecordOf` off the
+    /// isolate's thread). Debug builds only (a test pins that a listener call
+    /// takes none); atomic, as any thread may count one.
+    locked_record_answers: std.atomic.Value(u64) = .init(0),
+    /// The private keys of the traced slots the agent's script read
+    /// (protocol_tracing.TracedKeys; lane evt657, GitHub #657): one per slot
+    /// kind, made on the agent's thread by a slot's first direct read,
+    /// released by forgetAgent with the isolate entered.
+    traced_keys: @import("protocol_tracing.zig").TracedKeys = .{},
     /// How many of the agent's realms have a stale cached `document`
     /// (WrapperCache.document_cache_stale, lane docfast1): above 0, an entry
     /// into any realm of the agent points them again (realm_entry.enter).
@@ -627,7 +676,9 @@ pub fn recordOf(isolate: *ffi.Isolate) ?*AgentRecord {
     std.Io.Threaded.mutexLockUncancelable(&agents_lock);
     defer std.Io.Threaded.mutexUnlock(&agents_lock);
     const record = agents.get(isolate) orelse return null;
-    return if (record.ending) null else record;
+    if (record.ending) return null;
+    if (comptime @import("builtin").mode == .debug) _ = record.locked_record_answers.fetchAdd(1, .monotonic);
+    return record;
 }
 
 /// `recordOf` for code only V8 reaches - a V8 callback, a binding, a
@@ -638,6 +689,35 @@ pub fn recordOf(isolate: *ffi.Isolate) ?*AgentRecord {
 /// runtime.ContextData.host_state, a field read).
 pub fn callbackRecordOf(isolate: *ffi.Isolate) ?*AgentRecord {
     return fastRecordOf(isolate) orelse recordOf(isolate);
+}
+
+/// The record of the agent whose isolate this is, for code only V8 reaches
+/// that answers through the agent's end (`windowRealmsOf`): `fastRecordOf`
+/// on the thread that has the isolate entered, the registry under its lock
+/// anywhere else - ending or not, as the registry answers.
+///
+/// The same answer either way, by the order of the record's two homes: the
+/// registry has it from before createAgent puts it on the isolate's storage
+/// until after forgetAgent takes it off (removeAgent), so whenever the
+/// storage answers, the registry would have answered the same record. Lane
+/// evt657 (GitHub #657, #665): a callback call's refusal check asked for the
+/// agent's Window realms twice under the lock. The accessors beside it
+/// (realmsOf, preparedScriptsOf, deferredTeardownOf, ...) stay pure Zig and
+/// locked, as recordOf does: executables that link no V8 - the src/dom
+/// module's tests - reach them, and fastRecordOf calls into V8. Blink, WebKit
+/// and Gecko reach their per-isolate state through a field
+/// (V8PerIsolateData from Isolate::GetData, JSVMClientData,
+/// CycleCollectedJSContext::Get), never a lock per call.
+fn ownRecordOf(isolate: *ffi.Isolate) ?*AgentRecord {
+    if (fastRecordOf(isolate)) |record| {
+        if (comptime @import("builtin").mode == .debug) record.read_path_counts.record_fast_answers += 1;
+        return record;
+    }
+    std.Io.Threaded.mutexLockUncancelable(&agents_lock);
+    defer std.Io.Threaded.mutexUnlock(&agents_lock);
+    const record = agents.get(isolate) orelse return null;
+    if (comptime @import("builtin").mode == .debug) _ = record.locked_record_answers.fetchAdd(1, .monotonic);
+    return record;
 }
 
 /// The record with no lock, for the thread that has `isolate` entered: the
@@ -707,7 +787,21 @@ pub fn endingWindowRealmsOf(isolate: *ffi.Isolate) ?*?*const protocol_realms.End
     std.Io.Threaded.mutexLockUncancelable(&agents_lock);
     defer std.Io.Threaded.mutexUnlock(&agents_lock);
     const record = agents.get(isolate) orelse return null;
+    if (comptime @import("builtin").mode == .debug) _ = record.locked_record_answers.fetchAdd(1, .monotonic);
     return &record.ending_window_realms;
+}
+
+/// The agent's Window realms (`AgentRecord.window_realms`;
+/// protocol_realms.realmsOfAgent), until its end begins - as `recordOf`
+/// answered them, which the realms' every state lookup asked under the
+/// registry's lock: twice a callback call, in the callback realm's refusal
+/// check (protocol_realms.isDetached, isAttachedFrame; lane evt657, GitHub
+/// #665). Null for an isolate createAgent did not make, or once its end has
+/// begun (`AgentRecord.ending`).
+pub fn windowRealmsOf(isolate: *ffi.Isolate) ?*protocol_realms.WindowRealms {
+    const record = ownRecordOf(isolate) orelse return null;
+    if (record.ending) return null;
+    return &record.window_realms;
 }
 
 /// The count of the agent's open "prepare to run script"s
@@ -718,6 +812,7 @@ pub fn preparedScriptsOf(isolate: *ffi.Isolate) ?*u32 {
     std.Io.Threaded.mutexLockUncancelable(&agents_lock);
     defer std.Io.Threaded.mutexUnlock(&agents_lock);
     const record = agents.get(isolate) orelse return null;
+    if (comptime @import("builtin").mode == .debug) _ = record.locked_record_answers.fetchAdd(1, .monotonic);
     return &record.prepared_scripts;
 }
 
@@ -729,6 +824,7 @@ pub fn modulesOf(isolate: *ffi.Isolate) ?*protocol_modules.Records {
     std.Io.Threaded.mutexLockUncancelable(&agents_lock);
     defer std.Io.Threaded.mutexUnlock(&agents_lock);
     const record = agents.get(isolate) orelse return null;
+    if (comptime @import("builtin").mode == .debug) _ = record.locked_record_answers.fetchAdd(1, .monotonic);
     return &record.modules;
 }
 
@@ -739,6 +835,7 @@ pub fn workerRealmsOf(isolate: *ffi.Isolate) ?*worker_realm.Records {
     std.Io.Threaded.mutexLockUncancelable(&agents_lock);
     defer std.Io.Threaded.mutexUnlock(&agents_lock);
     const record = agents.get(isolate) orelse return null;
+    if (comptime @import("builtin").mode == .debug) _ = record.locked_record_answers.fetchAdd(1, .monotonic);
     return &record.worker_realms;
 }
 
@@ -750,6 +847,7 @@ pub fn cachesOf(isolate: *ffi.Isolate) ?*@import("wrapper_cache.zig").Caches {
     std.Io.Threaded.mutexLockUncancelable(&agents_lock);
     defer std.Io.Threaded.mutexUnlock(&agents_lock);
     const record = agents.get(isolate) orelse return null;
+    if (comptime @import("builtin").mode == .debug) _ = record.locked_record_answers.fetchAdd(1, .monotonic);
     return &record.caches;
 }
 
@@ -762,6 +860,7 @@ pub fn realmsOf(isolate: *ffi.Isolate) ?*context_manager.Realms {
     std.Io.Threaded.mutexLockUncancelable(&agents_lock);
     defer std.Io.Threaded.mutexUnlock(&agents_lock);
     const record = agents.get(isolate) orelse return null;
+    if (comptime @import("builtin").mode == .debug) _ = record.locked_record_answers.fetchAdd(1, .monotonic);
     return &record.realms;
 }
 
@@ -773,6 +872,7 @@ pub fn worldsOf(isolate: *ffi.Isolate) ?*@import("protocol_worlds.zig").AgentWor
     std.Io.Threaded.mutexLockUncancelable(&agents_lock);
     defer std.Io.Threaded.mutexUnlock(&agents_lock);
     const record = agents.get(isolate) orelse return null;
+    if (comptime @import("builtin").mode == .debug) _ = record.locked_record_answers.fetchAdd(1, .monotonic);
     return &record.worlds;
 }
 
@@ -855,6 +955,7 @@ pub fn deferredTeardownOf(isolate: *ffi.Isolate) ?*runtime.gc.DeferredTeardown {
     std.Io.Threaded.mutexLockUncancelable(&agents_lock);
     defer std.Io.Threaded.mutexUnlock(&agents_lock);
     const record = agents.get(isolate) orelse return null;
+    if (comptime @import("builtin").mode == .debug) _ = record.locked_record_answers.fetchAdd(1, .monotonic);
     // A host's queue is not answered once the agent's end began: the host
     // drained it, and freed what was left of its DOM (a Browser's sweeps,
     // Browser.deinit), before ending the agent. The agent's OWN queue (a test
@@ -2266,6 +2367,10 @@ pub fn forgetAgent(agent: *Agent) void {
         defer entered.leave();
         invariant.assert(ffi.v8_Isolate_GetCurrent() == isolate, @src());
         if (isolate_templates.getTemplateStorage(isolate)) |storage| storage.agent_record = null;
+        // The traced slots' keys (protocol_tracing.TracedKeys): read only
+        // through the storage's record, which is gone now - released with the
+        // isolate still alive.
+        record.traced_keys.deinit(record.allocator);
     }
     // This isolate's tracker alone: the dispatcher is every agent's.
     if (record.hooks.promiseRejectionTracker != null) ffi.v8_Isolate_ClearProtocolPromiseRejectCallback(isolate);

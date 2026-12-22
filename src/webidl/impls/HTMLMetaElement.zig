@@ -30,18 +30,19 @@ pub const ImplError = error{
 /// Implementations can replace this with a real struct containing:
 /// - Private data not exposed via WebIDL attributes
 /// - Cached computations, buffers, etc.
-pub const InternalState = struct {};
+pub const InternalState = struct {
+    /// The meta element's insertion, post-connection and removing steps,
+    /// dispatched by kind (dom.node_steps; GitHub #653/#676).
+    pub const node_steps: dom_module.node_steps.Steps = .{
+        .insertion = &insertionSteps,
+        .removing = &removingSteps,
+        .post_connection = &postConnectionSteps,
+    };
+};
 
 /// The hooks this type owns (src/dom), installed once, at process start,
 /// by crane.Process through the generated interface (docs/instances.md).
 pub fn installHooks() void {
-    // A meta element's pragma runs when it is inserted into a document.
-    dom_module.mutation.registerInsertionStepsCallback(&insertionSteps) catch {};
-    // The color-scheme metadata name runs again after a meta element is
-    // inserted into the document (its post-connection steps) or removed
-    // from it.
-    dom_module.mutation.registerPostConnectionStepsCallback(&postConnectionSteps) catch {};
-    dom_module.mutation.registerRemovingStepsCallback(&removingSteps) catch {};
     // The "referrer" and "color-scheme" metadata names run again when name
     // or content changes.
     dom_module.attribute_change_steps.install("meta", &attributeChangeSteps);
@@ -67,9 +68,9 @@ inline fn metaOf(node: *NodeBase) ?*runtime.Instance {
 /// Blink's HTMLMetaElement::DidNotifySubtreeInsertionsToDocument and
 /// WebKit's HTMLMetaElement::postConnectionSteps; whatwg/html#10241 (open)
 /// proposes moving the meta steps to post-insertion for that reason.
-fn postConnectionSteps(node: *NodeBase) void {
-    const meta = metaOf(node) orelse return;
-    if (!inDocumentTree(node)) return;
+fn postConnectionSteps(node: *NodeBase) bool {
+    const meta = metaOf(node) orelse return false;
+    if (!inDocumentTree(node)) return false;
     // HTML 4.2.5.1, the "referrer" metadata name, "if any meta element is
     // inserted into the document": run in the post-connection steps, as
     // Chrome and Safari do - a script inserted before the meta in one
@@ -82,6 +83,7 @@ fn postConnectionSteps(node: *NodeBase) void {
     referrerMetadataName(meta);
     if (namedColorScheme(meta)) colorSchemesChanged(meta);
     defaultStyleState(meta);
+    return true;
 }
 
 /// HTML 4.2.5.3, the default style state (`http-equiv="default-style"`):
@@ -117,11 +119,13 @@ fn defaultStyleState(meta: *runtime.Instance) void {
 /// the page's supported color schemes. `old_parent` is the removed tree's
 /// old parent, for every node of that tree: the meta was in a document tree
 /// when old_parent's root is a document.
-fn removingSteps(node: *NodeBase, old_parent: ?*NodeBase) void {
-    const meta = metaOf(node) orelse return;
-    const parent = old_parent orelse return;
-    if (!inDocumentTree(parent)) return;
-    if (namedColorScheme(meta)) colorSchemesChanged(meta);
+fn removingSteps(node: *NodeBase, old_parent: ?*NodeBase) bool {
+    const meta = metaOf(node) orelse return false;
+    const parent = old_parent orelse return false;
+    if (!inDocumentTree(parent)) return false;
+    if (!namedColorScheme(meta)) return false;
+    colorSchemesChanged(meta);
+    return true;
 }
 
 /// Whether `meta`'s name attribute is an ASCII case-insensitive match for
@@ -171,30 +175,31 @@ pub fn call_constructor(instance: *runtime.Instance) !void {
 /// the default style state and the "referrer" metadata name run in the
 /// post-connection steps (`postConnectionSteps`); the other states (encoding declaration,
 /// set-cookie, X-UA-Compatible) do nothing.
-fn insertionSteps(node: *NodeBase) void {
-    if (node.node_type != 1) return;
+fn insertionSteps(node: *NodeBase) bool {
+    if (node.node_type != 1) return false;
     // Brand-checked by the instance's state, not by `node.node_name`: an
     // element's NodeBase name is set only where its own init sets it (an
     // iframe's, a script's), and is empty for a meta element.
-    const instance: *runtime.Instance = @ptrCast(@alignCast(instance_bridge.getInstance(node) orelse return));
-    if (instance.stateAs(State) == null) return;
+    const instance: *runtime.Instance = @ptrCast(@alignCast(instance_bridge.getInstance(node) orelse return false));
+    if (instance.stateAs(State) == null) return false;
     // "Inserted into a document": the insertion steps ran for it and it is
     // now in a document tree - not a shadow tree
     // (attr-meta-http-equiv-refresh/not-in-shadow-tree).
-    if (!inDocumentTree(node)) return;
+    if (!inDocumentTree(node)) return false;
     // An http-equiv that cannot be read names no state we can rule out: it
     // may be the Content Security Policy state, so the document's CSP list
     // fails closed (`pragmaUnreadable`). It used to `catch return`, and the
     // pragma - a policy among them - was dropped without a word.
     const http_equiv = (interfaces.Element.call_getAttribute(instance, runtime.DOMString.initInterned("http-equiv")) catch |err| {
         pragmaUnreadable(instance, err);
-        return;
-    }) orelse return;
+        return true;
+    }) orelse return false;
     // The attribute is an enumerated attribute: its keywords match ASCII
     // case-insensitively.
     if (std.ascii.eqlIgnoreCase(http_equiv.asSlice(), "refresh")) refreshState(instance);
     if (std.ascii.eqlIgnoreCase(http_equiv.asSlice(), "content-security-policy")) contentSecurityPolicyState(instance, node);
     if (std.ascii.eqlIgnoreCase(http_equiv.asSlice(), "content-language")) contentLanguageState(instance);
+    return true;
 }
 
 /// HTML 4.2.5.3, content language state: step 1 requires a content attribute;

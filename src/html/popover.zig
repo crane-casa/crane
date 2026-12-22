@@ -484,16 +484,28 @@ pub fn attributeChanged(element: *Instance, _: []const u8, old: ?[]const u8, val
     hideImpl(element, true, true, false, null, false, true) catch {};
 }
 
-pub fn removingSteps(node: *dom.NodeBase, _: ?*dom.NodeBase) void {
-    if (node.node_type != 1) return;
-    const element: *Instance = @ptrCast(@alignCast(dom.instance_bridge.getInstance(node) orelse return));
-    const state = (layer.ofElement(element, false) catch null) orelse return;
+pub fn removingSteps(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) bool {
+    if (node.node_type != 1) return false;
+    // Removed from a connected tree (the step's filter, dom.node_steps).
+    const parent = old_parent orelse return false;
+    if (!parent.is_connected and parent.node_type != dom.NodeBase.DOCUMENT_NODE) return false;
+    // Everything these steps touch - a showing popover, a pending top-layer
+    // removal, the pointerdown target - lives in the document's top-layer
+    // state, which is made before any of it is set: a document whose top
+    // layer was never used has none (NodeBase.DocumentBits.top_layer_seen,
+    // [ruling ins653-10]'s bit), and its lookup - the ownerDocument getter
+    // and the Document's state - cost about 100 instructions a removal.
+    const document_node = node.documentBase() orelse return false;
+    if (!document_node.documentBits().top_layer_seen) return false;
+    const element: *Instance = @ptrCast(@alignCast(dom.instance_bridge.getInstance(node) orelse return false));
+    const state = (layer.ofElement(element, false) catch null) orelse return false;
     // HTML removal steps: hide without events or focus restoration, and remove
     // any pending top-layer removal immediately (Position 4 §3.3).
     if (state.find(element) != null) hide(element, false, false, false, null, false) catch {};
     if (state.findKind(element, true) != null) hide(element, false, false, false, null, true) catch {};
     state.removePendingRemovalsFor(element, true);
     if (state.pointerdown_target.get() == element) state.setPointerdownTarget(null);
+    return true;
 }
 
 /// togglePopover(options)'s steps, given what its `(TogglePopoverOptions or

@@ -114,6 +114,14 @@ fn cleanupAllRemainingInternal(scope: *runtime.BrowserScope) void {
 /// attribute, dirtiness, or the single select's processed selection. An implicit selection is a real stored bit,
 /// so an unread option retains it when removed (row61 Q14/Q21).
 pub const InternalState = struct {
+    /// The option's insertion, removing and post-connection steps,
+    /// dispatched by kind (dom.node_steps; GitHub #653/#676).
+    pub const node_steps: dom.node_steps.Steps = .{
+        .insertion = &insertionSteps,
+        .removing = &removingSteps,
+        .post_connection = &postConnectionSteps,
+    };
+
     selectedness: bool = false,
     dirtiness: bool = false,
     /// Selected and processed by a single select. Later, unprocessed members
@@ -133,10 +141,8 @@ pub fn installHooks() void {
     dom.attribute_change_steps.install("select", &selectAttributeChanged);
     dom.attribute_change_steps.install("optgroup", &optgroupAttributeChanged);
     dom.finish_parsing_children.install("option", .{ .finished = &finishedParsingChildren });
-    dom.mutation.registerPostConnectionStepsCallback(&postConnectionSteps) catch {};
-    dom.mutation.registerInsertionStepsCallback(&insertionSteps) catch {};
-    dom.mutation.registerRemovingStepsCallback(&removingSteps) catch {};
-    dom.mutation.registerMovingStepsCallback(&movingSteps) catch {};
+    // A moved SUBTREE may hold options, whatever its root is: not the option's own kind's step.
+    dom.node_steps.registerMoving(.{ .run = &movingSteps, .filter = .{ .elements = true, .subtree_root = true }, .phase = .before_kind });
 }
 
 /// HTML option children parsed steps, given option.
@@ -155,17 +161,18 @@ fn finishedParsingChildren(option: *runtime.Instance) void {
 /// a consistent state, and only once when several options are inserted
 /// together: the select's pending flag, not this option's selectedness,
 /// decides.
-fn postConnectionSteps(node: *dom.NodeBase) void {
-    const option = optionInstance(node) orelse return;
+fn postConnectionSteps(node: *dom.NodeBase) bool {
+    const option = optionInstance(node) orelse return false;
     // 1. Let select be insertedOption's cached nearest ancestor select
     // element. (Crane caches no owner: the ancestor walk answers it, and no
     // script ran since the insertion steps that set it.)
     // 2. If select is null or select's pending selectedcontent update is
     // false, then return.
-    const select = ownerSelect(option) orelse return;
-    if (!dom.form_controls.selectedcontentPending(select)) return;
+    const select = ownerSelect(option) orelse return false;
+    if (!dom.form_controls.selectedcontentPending(select)) return false;
     // 3. Update a select's descendant selectedcontent elements given select.
     selected_content.updateAll(select) catch {};
+    return true;
 }
 
 /// HTMLOptionElement's own construction steps: the generated chain runs HTMLElement's first.
@@ -568,24 +575,25 @@ fn insertedInto(select: *runtime.Instance, option: *runtime.Instance) !bool {
 }
 
 /// HTML option insertion steps, given insertedOption.
-fn insertionSteps(node: *dom.NodeBase) void {
-    const option = optionInstance(node) orelse return;
+fn insertionSteps(node: *dom.NodeBase) bool {
+    const option = optionInstance(node) orelse return false;
     // 1. Let selects be the result of update an option's nearest ancestor
     // select given insertedOption.
-    const select = ownerSelect(option) orelse return;
+    const select = ownerSelect(option) orelse return false;
     // Update an option's nearest ancestor select, step 4: insertion of a
     // whole select preserves its options' owner, including a cleared
     // selection: no select needs its selectedcontent updated.
-    if (controls.optionOwnerUnchanged(select)) return;
+    if (controls.optionOwnerUnchanged(select)) return false;
     // Step 6.2-6.3: the selectedness setting algorithm, and the select is
     // one to update when the option is selected or something changed.
-    const changed = insertedInto(select, option) catch return;
-    if (!ownSelectedness(option) and !changed) return;
+    const changed = insertedInto(select, option) catch return true;
+    if (!ownSelectedness(option) and !changed) return true;
     // 2. If insertedOption is not connected, then return.
-    if (!node.is_connected) return;
+    if (!node.is_connected) return true;
     // 3. For each select of selects: queue an update of a select's
     // descendant selectedcontent elements given select.
     selected_content.queueUpdate(select.ctx.allocator, select) catch {};
+    return true;
 }
 
 /// Reconstruct only the old ancestor walk, replacing the edge the DOM just
@@ -635,21 +643,30 @@ fn changedOwner(option: *runtime.Instance, old_select: ?*runtime.Instance) void 
     }
 }
 
-fn removingSteps(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) void {
-    const option = optionInstance(node) orelse return;
+fn removingSteps(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) bool {
+    const option = optionInstance(node) orelse return false;
     changedOwner(option, ownerBeforeChange(option, null, old_parent));
+    return true;
 }
 
-fn movedOptions(node: *dom.NodeBase, root: *dom.NodeBase, old_parent: *dom.NodeBase) void {
-    if (optionInstance(node)) |option| changedOwner(option, ownerBeforeChange(option, root, old_parent));
+/// Whether any option was in `node`'s subtree.
+fn movedOptions(node: *dom.NodeBase, root: *dom.NodeBase, old_parent: *dom.NodeBase) bool {
+    var any = false;
+    if (optionInstance(node)) |option| {
+        changedOwner(option, ownerBeforeChange(option, root, old_parent));
+        any = true;
+    }
     var children = node.children();
-    while (children.next()) |child| movedOptions(child, root, old_parent);
+    while (children.next()) |child| {
+        if (movedOptions(child, root, old_parent)) any = true;
+    }
+    return any;
 }
 
-fn movingSteps(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) void {
+fn movingSteps(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) bool {
     // Only the root receives the old parent. Walk its own subtree once;
     // descendant callbacks carry null and must not reset the same select again.
-    movedOptions(node, node, old_parent orelse return);
+    return movedOptions(node, node, old_parent orelse return false);
 }
 
 /// Read-only diagnostic for native tests, never a production write-path

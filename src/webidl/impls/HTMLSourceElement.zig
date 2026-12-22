@@ -15,6 +15,14 @@ pub const InternalState = struct {
     allocator: std.mem.Allocator,
     url: ?[]const u8 = null,
 
+    /// Its insertion, removing and moving steps for a picture parent, this
+    /// kind's own (dom.node_steps; lane ins653, [ruling ins653-8]).
+    pub const node_steps: dom.node_steps.Steps = .{
+        .insertion = &insertionSteps,
+        .removing = &removingSteps,
+        .moving = &movingSteps,
+    };
+
     /// What the state owns, without its element (dom.orphan_states).
     pub fn deinit(self: *InternalState) void {
         if (self.url) |url| self.allocator.free(url);
@@ -75,6 +83,69 @@ fn isHtmlElement(instance: *runtime.Instance, name: []const u8) bool {
     const data = dom.element_data.of(instance) orelse return false;
     return std.mem.eql(u8, data.localName(), name) and
         std.mem.eql(u8, data.namespaceSlice() orelse "", "http://www.w3.org/1999/xhtml");
+}
+
+/// The source `node` is, when it is an HTML source element.
+fn sourceOf(node: *dom.NodeBase) ?*runtime.Instance {
+    if (node.node_type != dom.NodeBase.ELEMENT_NODE) return null;
+    const element: *runtime.Instance = @ptrCast(@alignCast(dom.instance_bridge.getInstance(node) orelse return null));
+    return if (isHtmlElement(element, "source")) element else null;
+}
+
+fn isPictureNode(node: *dom.NodeBase) bool {
+    if (node.node_type != dom.NodeBase.ELEMENT_NODE) return false;
+    const element: *runtime.Instance = @ptrCast(@alignCast(dom.instance_bridge.getInstance(node) orelse return false));
+    return isHtmlElement(element, "picture");
+}
+
+/// Update the image data of each img child of `picture` (the relevant
+/// mutation a source child's insertion, removal or move is to them).
+fn updatePictureImages(picture: *dom.NodeBase) void {
+    var children = picture.children();
+    while (children.next()) |child| {
+        if (child.node_type != dom.NodeBase.ELEMENT_NODE) continue;
+        const element: *runtime.Instance = @ptrCast(@alignCast(dom.instance_bridge.getInstance(child) orelse continue));
+        if (isHtmlElement(element, "img")) dom.image_sources.updateImageData(element);
+    }
+}
+
+/// HTML source insertion step 3: "If insertedNode's parent is a picture
+/// element", each img child of it sees a relevant mutation. (The media
+/// resource selection steps of a source in a media element are the media
+/// element's child steps.)
+fn insertionSteps(node: *dom.NodeBase) bool {
+    _ = sourceOf(node) orelse return false;
+    const parent = node.parent_node orelse return false;
+    if (!isPictureNode(parent)) return false;
+    updatePictureImages(parent);
+    return true;
+}
+
+/// HTML source removing step 1: removed from a picture parent (only the
+/// removed subtree root has no parent after the removal; DOM supplies
+/// oldParent to every descendant).
+fn removingSteps(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) bool {
+    if (node.parent_node != null) return false;
+    const parent = old_parent orelse return false;
+    _ = sourceOf(node) orelse return false;
+    if (!isPictureNode(parent)) return false;
+    updatePictureImages(parent);
+    return true;
+}
+
+/// HTML source moving step 2, for the old picture and - as Chrome and
+/// Firefox do (HTMLImageElement's imgMovingSteps cites the ruling) - the new
+/// one; a same-parent move updates once. DOM supplies old_parent only for
+/// the subtree root.
+fn movingSteps(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) bool {
+    const previous = old_parent orelse return false;
+    _ = sourceOf(node) orelse return false;
+    const current = node.parent_node;
+    const old_picture = isPictureNode(previous);
+    const new_picture = if (current) |parent| isPictureNode(parent) else false;
+    if (old_picture) updatePictureImages(previous);
+    if (new_picture and current.? != previous) updatePictureImages(current.?);
+    return old_picture or new_picture;
 }
 
 fn updateFollowingImages(source: *runtime.Instance) void {

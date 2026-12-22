@@ -84,6 +84,13 @@ pub fn FlattenedState(
         /// How this level keeps its impl's InternalState (`InternalKind`).
         pub const internal_kind: InternalKind = kind;
 
+        /// This level's impl InternalState type, whatever its kind - kept by
+        /// pointer, by value, or (with no fields) not at all - or null for a
+        /// hand-written State: what a comptime reader of the level's
+        /// declarations finds it by (VTable.node_steps, lane ins653), so it
+        /// names no impl.
+        pub const internal_state: ?type = InternalTarget(OwnFields);
+
         /// The base interface's State when this State does NOT nest it
         /// (`omitsBaseState`), else null. An instance of this State still
         /// implements that interface - its ancestry lists the State, with

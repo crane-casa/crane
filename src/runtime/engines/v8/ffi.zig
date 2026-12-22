@@ -1650,6 +1650,12 @@ pub extern fn v8_Value_Uint32Value(value: *Value, context: *Context) u32;
 pub extern fn v8_Value_IntegerValue(value: *Value, context: *Context) i64;
 pub extern fn v8_Value_ToString(value: *Value, context: *Context) ?*String;
 pub extern fn v8_Value_StrictEquals(value1: *Value, value2: *Value) bool;
+/// Lane evt657 (GitHub #657): whether two handles - a Global or a traced
+/// hold's cell, read alike - hold the same object: 1 the same, 0 two
+/// different objects, -1 not two objects (or an empty handle), which the
+/// caller answers another way. A HandleScope of its own on `isolate`, which
+/// must be current; no context needed, no handle made for the caller.
+pub extern fn v8_Value_SameObject(isolate: *Isolate, a: *Value, b: *Value) c_int;
 pub extern fn v8_Value_Dispose(value: *Value) void;
 
 // Name Functions
@@ -1692,6 +1698,32 @@ pub extern fn v8_Object_Set(object: *Object, context: *Context, key: *Value, val
 pub extern fn v8_Object_Delete(object: *Object, context: *Context, key: *Value) bool;
 pub extern fn v8_Object_CreateDataProperty(object: *Object, context: *Context, key: *String, value: *Value) bool;
 pub extern fn v8_Object_Get(object: *Object, context: *Context, key: *Value) ?*Value;
+/// WebIDL 3.2.18: `object`'s dictionary member `name` (`length` bytes of
+/// UTF-8), as v8_Object_Get answers - OWNED, or null when the Get threw
+/// (the exception pending). `name` is the member's comptime name: the key
+/// made for it is the isolate's (node650, GitHub #650).
+pub extern fn v8_Object_GetMember(isolate: *Isolate, object: *Object, context: *Context, name: [*]const u8, length: c_int) ?*Value;
+/// How v8_Object_GetMemberBoolean / v8_Object_GetMemberNumber read a member.
+pub const MemberRead = enum(c_int) {
+    /// The Get or the ToNumber threw: the exception is pending.
+    threw = -1,
+    /// The member is undefined (not present); `out` is not written.
+    undefined = 0,
+    /// A present value; `out` is its ToBoolean or ToNumber.
+    value = 1,
+    /// The member is null; `out` is ToBoolean(null) or ToNumber(null).
+    null = 2,
+    /// A Symbol or a BigInt where a number is read: nothing ran, nothing is
+    /// pending (the caller's TypeError, as `conversions.toNumber`'s).
+    refused = 3,
+    _,
+};
+/// `object`'s dictionary member `name` and ToBoolean of it, with no handle.
+pub extern fn v8_Object_GetMemberBoolean(isolate: *Isolate, object: *Object, context: *Context, name: [*]const u8, length: c_int, out: *bool) MemberRead;
+/// `object`'s dictionary member `name` and ToNumber of it, with no handle.
+pub extern fn v8_Object_GetMemberNumber(isolate: *Isolate, object: *Object, context: *Context, name: [*]const u8, length: c_int, out: *f64) MemberRead;
+/// The dictionary member keys `isolate` made (tests: a key is made once).
+pub extern fn v8_Debug_DictionaryKeysMade(isolate: *Isolate) u64;
 pub extern fn v8_Object_HasOwnProperty(object: *Object, context: *Context, key: *Value) bool;
 /// ECMAScript HasOwnProperty(O, P) with its throw reported: 1 or 0, or -1 when
 /// [[GetOwnProperty]] threw (the exception left pending) or the key is no Name.
@@ -4499,6 +4531,50 @@ pub extern fn v8_Value_ToObject(context: *Context, value: *Value) ?*Value;
 /// value that is not an Error carries no position of its own.
 pub extern fn v8_Function_CallCatchingWithSite(context: *Context, function: *Value, recv: ?*Value, argc: c_int, argv: ?[*]const *Value, threw: *bool, site: *?*V8ErrorInfo) ?*Value;
 
+// ---- lane evt657 (GitHub #665, #657): a callback invoked by one call into V8 ----
+/// The Crane id of the context `value` (a callback's object) was created in,
+/// with no handle made; 0 for an empty handle, no object, or no creation
+/// context. `is_function`: whether it is callable. `isolate` must be current.
+pub extern fn v8_Callback_RealmId(isolate: *Isolate, value: *Value, is_function: *bool) usize;
+/// The Crane id of `value`'s function realm (GetFunctionRealm through bound
+/// functions and proxies), with no handle made; 0 for none, `revoked_proxy`
+/// for a revoked proxy on the way. `isolate` must be current.
+pub extern fn v8_Value_FunctionRealmId(isolate: *Isolate, value: *Value, revoked_proxy: *bool) usize;
+/// v8_wrapper.cpp's CraneCallbackCall: the same fields, in its order.
+pub const CallbackCall = extern struct {
+    isolate: *Isolate,
+    callable: *Value,
+    incumbent: ?*Context = null,
+    receiver: ?*Value = null,
+    argv: [*]const *Value,
+    argc: i32 = 0,
+    op_len: i32 = 0,
+    op: [*]const u8 = "",
+    data: ?*anyopaque = null,
+    record_function: ?*const fn (?*anyopaque, *Value) callconv(.c) void = null,
+    clean_up: ?*const fn (?*anyopaque) callconv(.c) void = null,
+    want_result: i32 = 0,
+    status: i32 = -1,
+    value: ?*Value = null,
+    site: ?*V8ErrorInfo = null,
+    /// The caller's realm hint (lane evt657 round 3): the context the
+    /// callback's creation context must be, or status 3 with nothing run;
+    /// null for none.
+    expected_context: ?*Context = null,
+    /// Record a callable callback (`record_function`) just before the call:
+    /// a caller with a hint does not know whether it is callable.
+    record_callable: i32 = 0,
+    /// Out: 1 when the callback's context was already the entered and the
+    /// current one, and was not entered again.
+    context_was_entered: i32 = 0,
+};
+/// WebIDL 3.11 / 3.12 steps 7-12 in one call (v8_wrapper.cpp): the callback's
+/// realm entered (unless it is the entered and current one already),
+/// `incumbent` the backup incumbent, Get of `op` for an object that is not
+/// callable, Call - `clean_up` after the Get and after the call. Status 3:
+/// `expected_context` is not the callback's creation context; nothing ran.
+pub extern fn v8_Callback_Call(call: *CallbackCall) void;
+
 pub extern fn v8_RunCatchingWithSite(
     isolate: *Isolate,
     context: *Context,
@@ -4537,6 +4613,20 @@ pub extern fn v8_Object_DeletePrivateRef(holder: *Object, key: [*]const u8, key_
 /// owned Global), or null when there is none (the engine protocol's
 /// tracedValue). Needs an entered context.
 pub extern fn v8_Object_GetPrivateRef(holder: *Object, key: [*]const u8, key_len: c_int) ?*Value;
+/// Lane evt657 (GitHub #657): a private key kept for an agent's life - one per
+/// traced slot kind (protocol_tracing.TracedKeys) - a Global<Private> of
+/// Private::ForApi(`name`); null when it could not be made. Released by
+/// `v8_PrivateKey_Dispose`, on the agent's thread, before its isolate goes.
+pub const PrivateKey = opaque {};
+pub extern fn v8_PrivateKey_New(isolate: *Isolate, name: [*]const u8, name_len: c_int) ?*PrivateKey;
+pub extern fn v8_PrivateKey_Dispose(key: ?*PrivateKey) void;
+/// The value `v8_Object_SetPrivateRef` keeps on `holder` under `key` - the
+/// owner's wrapper, a Global or the wrapper cache's handle, BORROWED and read
+/// first - as an owned Global, read in `holder`'s own realm (its creation
+/// context, as tracedValue entered it): `status` 1 with the value, 0 none
+/// there (or a holder that is no object), -1 not read (no creation context:
+/// the caller reads the old way). `isolate` must be current.
+pub extern fn v8_Object_GetPrivateByKey(isolate: *Isolate, holder: *Value, key: *PrivateKey, status: *c_int) ?*Value;
 /// Keep `value` alive exactly as long as `holder` (an object - a detached
 /// realm's retained store, which its global's GlobalAnchor traces): appended
 /// to an array in a private property (`key`) of it - an edge, never a root.

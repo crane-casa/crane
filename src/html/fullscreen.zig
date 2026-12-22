@@ -125,18 +125,22 @@ fn otherFullscreenElement(state: *layer.State, except: *Instance) ?*Instance {
 /// removing steps for the removed node and then for each of its
 /// shadow-including descendants, in shadow-including tree order, so step 2's
 /// list is `node` itself, each time: the result is the spec's.
-pub fn removingSteps(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) void {
-    _ = old_parent;
-    if (node.node_type != dom.NodeBase.ELEMENT_NODE) return;
-    // A document with no top-layer state has no fullscreen element: the
-    // common case reads one pointer.
-    const document_node = node.documentBase() orelse return;
-    const document: *Instance = @ptrCast(@alignCast(dom.instance_bridge.getInstance(document_node) orelse return));
-    const state = (layer.ofDocument(document, false) catch null) orelse return;
-    const element: *Instance = @ptrCast(@alignCast(dom.instance_bridge.getInstance(node) orelse return));
+pub fn removingSteps(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) bool {
+    if (node.node_type != dom.NodeBase.ELEMENT_NODE) return false;
+    // Removed from a connected tree (the step's filter, dom.node_steps).
+    const parent = old_parent orelse return false;
+    if (!parent.is_connected and parent.node_type != dom.NodeBase.DOCUMENT_NODE) return false;
+    const document_node = node.documentBase() orelse return false;
+    // A document whose top layer was never used has no fullscreen element
+    // (NodeBase.DocumentBits.top_layer_seen; [ruling ins653-10]): one bit,
+    // where the top-layer state's lookup cost about 170 instructions a removal.
+    if (!document_node.documentBits().top_layer_seen) return false;
+    const document: *Instance = @ptrCast(@alignCast(dom.instance_bridge.getInstance(document_node) orelse return false));
+    const state = (layer.ofDocument(document, false) catch null) orelse return false;
+    const element: *Instance = @ptrCast(@alignCast(dom.instance_bridge.getInstance(node) orelse return false));
     // 2. nodes: removedNode's shadow-including inclusive descendants that
     // have their fullscreen flag set.
-    if (state.fullscreenEntry(element) == null) return;
+    if (state.fullscreenEntry(element) == null) return false;
     // 3.1 "If node is document's fullscreen element, exit fullscreen
     // document."
     if (state.fullscreenElement() == element) {
@@ -148,6 +152,7 @@ pub fn removingSteps(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) void {
     // 3.3 "If document's top layer contains node, remove from the top layer
     // immediately given node." - its fullscreen entry is gone with its
     // flag; a dialog's or a popover's membership is theirs to end.
+    return true;
 }
 
 /// HTML's unloading document cleanup steps: "fully exit fullscreen

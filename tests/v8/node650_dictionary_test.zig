@@ -1,0 +1,401 @@
+//! node650 (GitHub #650): a dictionary's member keys are made once per
+//! isolate, and a boolean or numeric member is read with no handle.
+//!
+//! Measured at main 1054354ee (Linux, release crane, two-point instruction
+//! counts, branch stacks; wpt-results/lanes/node650/measure/): converting a
+//! dictionary cost about 2-3 k instructions PER MEMBER. Each member's key was
+//! made from UTF-8 and internalized on every call (v8_String_NewFromUtf8,
+//! the string table's lookup, MakeThin), its value came back as a Global, and
+//! IsNull / IsUndefined were FFI calls of their own. `new Event('x', {bubbles:
+//! true, cancelable: true})` was 8.8 k above `new Event('x')`; observe()'s
+//! MutationObserverInit was 17 k of its 24.7 k.
+//!
+//! Blink makes the keys once per isolate (GetV8OwnMemberNames ->
+//! V8PerIsolateData::FindOrCreateEternalNameCache, a vector of
+//! v8::Eternal<v8::Name> keyed by the static name array's address) and reads
+//! each member into a plain v8::Local; Gecko pins one atom per member per
+//! JSContext (the generated <Dict>Atoms, InitIds once). WebKit atomizes the
+//! name per call (Identifier::fromString) - still no decode and no handle.
+//!
+//! What must not change, and is pinned here: WebIDL 3.2.18's order (the
+//! inherited dictionary first, then each dictionary's members in
+//! lexicographic order), one Get per member, ToBoolean / ToNumber / ToString
+//! as the member's type asks, a present null converted by the type unless the
+//! member is nullable, the abrupt completion of a Get or a ToNumber ending the
+//! conversion, and an undefined or null dictionary read as every member
+//! undefined - with no Get, since there is no object.
+
+const std = @import("std");
+const test_process = @import("test_process.zig");
+const testing = std.testing;
+const runtime = @import("runtime");
+const v8 = @import("v8");
+const ffi = v8.ffi;
+const interfaces = @import("interfaces");
+const conversions = v8.conversions;
+const iface = v8.interface_mod;
+
+/// Generated dictionaries, named through the operations that take them
+/// (tests/v8 has no `dictionaries` import of its own).
+const dictionaries = struct {
+    /// new Event(type, eventInitDict)'s `eventInitDict`.
+    const EventInit = @FieldType(@typeInfo(@TypeOf(interfaces.Event.call_constructor)).@"fn".param_types[2].?, "value");
+    /// observer.observe(target, options)'s `options`.
+    const MutationObserverInit = @FieldType(@typeInfo(@TypeOf(interfaces.MutationObserver.call_observe)).@"fn".param_types[2].?, "value");
+    /// new CustomEvent(type, eventInitDict)'s: an `any` member and an
+    /// inherited dictionary.
+    const CustomEventInit = @FieldType(@typeInfo(@TypeOf(interfaces.CustomEvent.call_constructor)).@"fn".param_types[2].?, "value");
+    /// new PromiseRejectionEvent(type, eventInitDict)'s: `required
+    /// Promise<any> promise`.
+    const PromiseRejectionEventInit = @typeInfo(@TypeOf(interfaces.PromiseRejectionEvent.call_constructor)).@"fn".param_types[2].?;
+};
+
+const Env = struct {
+    isolate: *ffi.Isolate,
+    context: *ffi.Context,
+};
+
+var test_env: ?Env = null;
+
+/// The test's own agent, ended with the test (test_process.TestAgent);
+/// `reset` clears what the file caches of it.
+var test_agent: test_process.TestAgent = .{ .reset = reset };
+
+fn reset() void {
+    test_env = null;
+}
+
+fn env() !Env {
+    const isolate = try test_agent.open(.{});
+    if (test_env == null) test_env = .{ .isolate = isolate, .context = test_agent.context.? };
+    return test_env.?;
+}
+
+/// Script's value of `code`, OWNED.
+fn eval(code: []const u8) !*ffi.Value {
+    const e = try env();
+    const text = ffi.v8_String_NewFromUtf8(e.isolate, code.ptr, @intCast(code.len)) orelse return error.StringFailed;
+    defer ffi.v8_String_Dispose(text);
+    const script = ffi.v8_Script_Compile(e.context, text) orelse return error.CompileFailed;
+    defer ffi.v8_Script_Dispose(script);
+    return ffi.v8_Script_Run(e.context, script) orelse error.RunFailed;
+}
+
+/// `code`'s value as a string, OWNED by testing.allocator.
+fn evalString(code: []const u8) ![]u8 {
+    const e = try env();
+    const value = try eval(code);
+    defer ffi.v8_Value_Dispose(value);
+    const str = ffi.v8_Value_ToString(value, e.context) orelse return error.StringFailed;
+    defer ffi.v8_String_Dispose(str);
+    const len: usize = @intCast(ffi.v8_String_Utf8Length(str));
+    const buf = try testing.allocator.alloc(u8, len);
+    _ = ffi.v8_String_WriteUtf8(str, buf.ptr, @intCast(len));
+    return buf;
+}
+
+/// Convert `value` to `T` inside a TryCatch: the result, and what was thrown
+/// (OWNED), if anything.
+fn convertCatching(comptime T: type, value: *ffi.Value) struct { result: anyerror!T, thrown: ?*ffi.Value } {
+    const e = test_env.?;
+    const Body = struct {
+        isolate: *ffi.Isolate,
+        context: *ffi.Context,
+        value: *ffi.Value,
+        result: anyerror!T = error.NotRun,
+        fn call(data: ?*anyopaque) callconv(.c) void {
+            const self: *@This() = @ptrCast(@alignCast(data.?));
+            self.result = conversions.fromV8Value(T, testing.allocator, self.isolate, self.context, self.value);
+        }
+    };
+    var body = Body{ .isolate = e.isolate, .context = e.context, .value = value };
+    var thrown: ?*ffi.Value = null;
+    _ = ffi.v8_RunCatching(e.isolate, Body.call, &body, &thrown);
+    return .{ .result = body.result, .thrown = thrown };
+}
+
+const Kind = enum { a, b };
+
+/// A dictionary as codegen emits one (every optional member `?T = null`),
+/// with a member of each kind the fused reads take and one of each they
+/// leave to the general conversion. Declared out of order: the reads must
+/// still come in lexicographic order.
+const Mixed = struct {
+    pub const webidl_dictionary = true;
+    zeta: ?bool = null,
+    alpha: ?bool = null,
+    count: ?u32 = null,
+    clamped: ?u8 = null,
+    enforced: ?i32 = null,
+    ratio: ?f64 = null,
+    single: ?f32 = null,
+    kind: ?Kind = null,
+    text: ?runtime.DOMString = null,
+    nullable_flag: ?bool = null,
+    nullable_count: ?u32 = null,
+
+    pub const nullable_members = .{ "nullable_flag", "nullable_count" };
+    pub const clamp_members = .{"clamped"};
+    pub const enforce_range_members = .{"enforced"};
+    pub const restricted_members = .{"ratio"};
+};
+
+/// A dictionary with required members: a string, and a boolean and a
+/// number the fused reads take.
+const WithRequired = struct {
+    pub const webidl_dictionary = true;
+    flag: ?bool = null,
+    must: bool,
+    name: runtime.DOMString,
+    total: u32,
+};
+
+fn freeMixed(mixed: *Mixed) void {
+    if (mixed.text) |*text| text.deinit(testing.allocator);
+}
+
+/// A Proxy over `object_source` whose get trap records each key read in
+/// `globalThis.reads`, in order.
+fn recordingProxy(comptime object_source: []const u8) []const u8 {
+    return "globalThis.reads = []; new Proxy(" ++ object_source ++ ", { get(target, key, receiver) { globalThis.reads.push(String(key)); return Reflect.get(target, key, receiver); } })";
+}
+
+test "node650: a dictionary reads its members in WebIDL order, one Get each, on every conversion" {
+    defer test_agent.close();
+    _ = try env();
+    const proxy = try eval(recordingProxy("{ alpha: true, count: 3, kind: 'a', text: 'x' }"));
+    defer ffi.v8_Value_Dispose(proxy);
+    const expected = "alpha,clamped,count,enforced,kind,nullable_count,nullable_flag,ratio,single,text,zeta";
+    for (0..3) |_| {
+        const reset_log = try eval("globalThis.reads.length = 0");
+        ffi.v8_Value_Dispose(reset_log);
+        var mixed = try conversions.fromV8Value(Mixed, testing.allocator, test_env.?.isolate, test_env.?.context, proxy);
+        defer freeMixed(&mixed);
+        const reads = try evalString("globalThis.reads.join()");
+        defer testing.allocator.free(reads);
+        try testing.expectEqualStrings(expected, reads);
+        try testing.expectEqual(true, mixed.alpha.?);
+        try testing.expectEqual(@as(u32, 3), mixed.count.?);
+        try testing.expectEqual(Kind.a, mixed.kind.?);
+        try testing.expectEqualStrings("x", mixed.text.?.asSlice());
+    }
+}
+
+test "node650: generated dictionaries keep their order: EventInit, MutationObserverInit, CustomEventInit (inherited first)" {
+    defer test_agent.close();
+    const e = try env();
+    {
+        const proxy = try eval(recordingProxy("{ bubbles: 1, cancelable: '', composed: {} }"));
+        defer ffi.v8_Value_Dispose(proxy);
+        const init = try conversions.fromV8Value(dictionaries.EventInit, testing.allocator, e.isolate, e.context, proxy);
+        try testing.expectEqual(true, init.bubbles.?);
+        try testing.expectEqual(false, init.cancelable.?);
+        try testing.expectEqual(true, init.composed.?);
+        const reads = try evalString("globalThis.reads.join()");
+        defer testing.allocator.free(reads);
+        try testing.expectEqualStrings("bubbles,cancelable,composed", reads);
+    }
+    {
+        const proxy = try eval(recordingProxy("{ attributes: true, subtree: 0 }"));
+        defer ffi.v8_Value_Dispose(proxy);
+        const init = try conversions.fromV8Value(dictionaries.MutationObserverInit, testing.allocator, e.isolate, e.context, proxy);
+        defer iface.freeConvertedArg(dictionaries.MutationObserverInit, testing.allocator, init);
+        try testing.expectEqual(true, init.attributes.?);
+        try testing.expectEqual(false, init.subtree.?);
+        try testing.expect(init.childList == null);
+        const reads = try evalString("globalThis.reads.join()");
+        defer testing.allocator.free(reads);
+        try testing.expectEqualStrings("attributeFilter,attributeOldValue,attributes,characterData,characterDataOldValue,childList,subtree", reads);
+    }
+    {
+        const proxy = try eval(recordingProxy("{ bubbles: true, detail: 7 }"));
+        defer ffi.v8_Value_Dispose(proxy);
+        const init = try conversions.fromV8Value(dictionaries.CustomEventInit, testing.allocator, e.isolate, e.context, proxy);
+        defer iface.freeConvertedArg(dictionaries.CustomEventInit, testing.allocator, init);
+        try testing.expectEqual(true, init.base.bubbles.?);
+        try testing.expect(init.detail != null);
+        const reads = try evalString("globalThis.reads.join()");
+        defer testing.allocator.free(reads);
+        try testing.expectEqualStrings("bubbles,cancelable,composed,detail", reads);
+    }
+}
+
+test "node650: boolean members are ToBoolean, numeric members ToNumber then the member's ConvertToInt or float rule" {
+    defer test_agent.close();
+    const e = try env();
+    const object = try eval("({ alpha: 0, zeta: 'x', count: 2 ** 32 + 5, clamped: 300, enforced: -5, ratio: 1.5, single: 0.1, kind: 'b', text: 'hi', nullable_flag: false, nullable_count: '12' })");
+    defer ffi.v8_Value_Dispose(object);
+    var mixed = try conversions.fromV8Value(Mixed, testing.allocator, e.isolate, e.context, object);
+    defer freeMixed(&mixed);
+    try testing.expectEqual(false, mixed.alpha.?);
+    try testing.expectEqual(true, mixed.zeta.?);
+    try testing.expectEqual(@as(u32, 5), mixed.count.?);
+    try testing.expectEqual(@as(u8, 255), mixed.clamped.?);
+    try testing.expectEqual(@as(i32, -5), mixed.enforced.?);
+    try testing.expectEqual(@as(f64, 1.5), mixed.ratio.?);
+    try testing.expectEqual(@as(f32, 0.1), mixed.single.?);
+    try testing.expectEqual(Kind.b, mixed.kind.?);
+    try testing.expectEqualStrings("hi", mixed.text.?.asSlice());
+    try testing.expectEqual(false, mixed.nullable_flag.?);
+    try testing.expectEqual(@as(u32, 12), mixed.nullable_count.?);
+}
+
+test "node650: a present null is false or 0 for a non-nullable member, null for a nullable one; undefined is not present" {
+    defer test_agent.close();
+    const e = try env();
+    const object = try eval("({ alpha: null, count: null, clamped: null, enforced: null, ratio: null, single: null, nullable_flag: null, nullable_count: null, zeta: undefined })");
+    defer ffi.v8_Value_Dispose(object);
+    var mixed = try conversions.fromV8Value(Mixed, testing.allocator, e.isolate, e.context, object);
+    defer freeMixed(&mixed);
+    try testing.expectEqual(false, mixed.alpha.?);
+    try testing.expectEqual(@as(u32, 0), mixed.count.?);
+    try testing.expectEqual(@as(u8, 0), mixed.clamped.?);
+    try testing.expectEqual(@as(i32, 0), mixed.enforced.?);
+    try testing.expectEqual(@as(f64, 0), mixed.ratio.?);
+    try testing.expectEqual(@as(f32, 0), mixed.single.?);
+    try testing.expect(mixed.nullable_flag == null);
+    try testing.expect(mixed.nullable_count == null);
+    try testing.expect(mixed.zeta == null);
+    try testing.expect(mixed.kind == null);
+    try testing.expect(mixed.text == null);
+}
+
+test "node650: ToNumber's failures: a Symbol or a BigInt is a TypeError, a throwing valueOf ends the conversion with its exception" {
+    defer test_agent.close();
+    _ = try env();
+    {
+        const object = try eval("({ count: Symbol() })");
+        defer ffi.v8_Value_Dispose(object);
+        const outcome = convertCatching(Mixed, object);
+        if (outcome.thrown) |thrown| ffi.v8_Value_Dispose(thrown);
+        try testing.expectError(error.TypeError, outcome.result);
+    }
+    {
+        const object = try eval("({ count: 1n })");
+        defer ffi.v8_Value_Dispose(object);
+        const outcome = convertCatching(Mixed, object);
+        if (outcome.thrown) |thrown| ffi.v8_Value_Dispose(thrown);
+        try testing.expectError(error.TypeError, outcome.result);
+    }
+    {
+        // The member after `count` (`enforced`) is never read.
+        const object = try eval(recordingProxy("{ count: { valueOf() { throw new RangeError('boom'); } }, enforced: 1 }"));
+        defer ffi.v8_Value_Dispose(object);
+        const outcome = convertCatching(Mixed, object);
+        try testing.expectError(error.ExceptionPending, outcome.result);
+        const thrown = outcome.thrown orelse return error.ExpectedThrow;
+        ffi.v8_Value_Dispose(thrown);
+        const reads = try evalString("globalThis.reads.join()");
+        defer testing.allocator.free(reads);
+        try testing.expectEqualStrings("alpha,clamped,count", reads);
+    }
+    {
+        // A getter that throws ends it at its own member.
+        const object = try eval("({ alpha: true, get clamped() { throw new Error('getter'); } })");
+        defer ffi.v8_Value_Dispose(object);
+        const outcome = convertCatching(Mixed, object);
+        try testing.expectError(error.ExceptionPending, outcome.result);
+        const thrown = outcome.thrown orelse return error.ExpectedThrow;
+        ffi.v8_Value_Dispose(thrown);
+    }
+    {
+        // [EnforceRange]: out of range and NaN are TypeErrors; [restricted]
+        // double: NaN is a TypeError.
+        const object = try eval("({ enforced: 2 ** 40 })");
+        defer ffi.v8_Value_Dispose(object);
+        const outcome = convertCatching(Mixed, object);
+        if (outcome.thrown) |thrown| ffi.v8_Value_Dispose(thrown);
+        try testing.expectError(error.TypeError, outcome.result);
+        const nan = try eval("({ ratio: NaN })");
+        defer ffi.v8_Value_Dispose(nan);
+        const nan_outcome = convertCatching(Mixed, nan);
+        if (nan_outcome.thrown) |thrown| ffi.v8_Value_Dispose(thrown);
+        try testing.expectError(error.TypeError, nan_outcome.result);
+    }
+}
+
+test "node650: an undefined or null dictionary is every member's default, and a missing required member is a TypeError" {
+    defer test_agent.close();
+    const e = try env();
+    inline for (.{ "undefined", "null" }) |source| {
+        const value = try eval(source);
+        defer ffi.v8_Value_Dispose(value);
+        var mixed = try conversions.fromV8Value(Mixed, testing.allocator, e.isolate, e.context, value);
+        defer freeMixed(&mixed);
+        inline for (comptime std.meta.fieldNames(Mixed)) |name| {
+            try testing.expect(@field(mixed, name) == null);
+        }
+        const init = try conversions.fromV8Value(dictionaries.CustomEventInit, testing.allocator, e.isolate, e.context, value);
+        defer iface.freeConvertedArg(dictionaries.CustomEventInit, testing.allocator, init);
+        try testing.expect(init.base.bubbles == null and init.base.cancelable == null and init.base.composed == null);
+        try testing.expect(init.detail == null);
+        const outcome = convertCatching(WithRequired, value);
+        if (outcome.thrown) |thrown| ffi.v8_Value_Dispose(thrown);
+        try testing.expectError(error.TypeError, outcome.result);
+    }
+}
+
+test "node650: a required member that is missing is a TypeError, whatever its type; present, it converts" {
+    defer test_agent.close();
+    const e = try env();
+    inline for (.{ "({})", "({ name: 'n', total: 3 })", "({ name: 'n', must: true })", "({ must: true, total: 3 })", "({ name: 'n', must: true, total: undefined })" }) |source| {
+        const object = try eval(source);
+        defer ffi.v8_Value_Dispose(object);
+        const outcome = convertCatching(WithRequired, object);
+        if (outcome.thrown) |thrown| ffi.v8_Value_Dispose(thrown);
+        if (outcome.result) |converted| {
+            var value = converted;
+            value.name.deinit(testing.allocator);
+            std.debug.print("{s} converted, a required member missing\n", .{source});
+            return error.TestExpectedError;
+        } else |err| try testing.expectEqual(error.TypeError, err);
+    }
+    {
+        const object = try eval("({ name: 'n', must: 0, total: '7', flag: null })");
+        defer ffi.v8_Value_Dispose(object);
+        var converted = try conversions.fromV8Value(WithRequired, testing.allocator, e.isolate, e.context, object);
+        defer converted.name.deinit(testing.allocator);
+        try testing.expectEqualStrings("n", converted.name.asSlice());
+        try testing.expectEqual(false, converted.must);
+        try testing.expectEqual(@as(u32, 7), converted.total);
+        try testing.expectEqual(false, converted.flag.?);
+    }
+    {
+        // A generated one: PromiseRejectionEventInit's `required Promise<any> promise`.
+        const object = try eval("({ bubbles: true })");
+        defer ffi.v8_Value_Dispose(object);
+        const outcome = convertCatching(dictionaries.PromiseRejectionEventInit, object);
+        if (outcome.thrown) |thrown| ffi.v8_Value_Dispose(thrown);
+        try testing.expectError(error.TypeError, outcome.result);
+    }
+}
+
+test "node650: a dictionary's member keys are made once per isolate" {
+    defer test_agent.close();
+    const e = try env();
+    const object = try eval("({ alpha: true, count: 1, kind: 'a', text: 't' })");
+    defer ffi.v8_Value_Dispose(object);
+    {
+        var first = try conversions.fromV8Value(Mixed, testing.allocator, e.isolate, e.context, object);
+        freeMixed(&first);
+    }
+    const after_first = ffi.v8_Debug_DictionaryKeysMade(e.isolate);
+    // Eleven members, so at most eleven keys (fewer when another conversion
+    // in this isolate made some of them first).
+    try testing.expect(after_first <= 11);
+    for (0..4) |_| {
+        var again = try conversions.fromV8Value(Mixed, testing.allocator, e.isolate, e.context, object);
+        freeMixed(&again);
+        const event_init = try conversions.fromV8Value(dictionaries.EventInit, testing.allocator, e.isolate, e.context, object);
+        _ = event_init;
+    }
+    const after_event_init = ffi.v8_Debug_DictionaryKeysMade(e.isolate);
+    // EventInit's three keys, once; Mixed's none again.
+    try testing.expectEqual(after_first + 3, after_event_init);
+    // An undefined dictionary makes none.
+    const undefined_value = try eval("undefined");
+    defer ffi.v8_Value_Dispose(undefined_value);
+    const empty = try conversions.fromV8Value(dictionaries.MutationObserverInit, testing.allocator, e.isolate, e.context, undefined_value);
+    defer iface.freeConvertedArg(dictionaries.MutationObserverInit, testing.allocator, empty);
+    try testing.expectEqual(after_event_init, ffi.v8_Debug_DictionaryKeysMade(e.isolate));
+}
