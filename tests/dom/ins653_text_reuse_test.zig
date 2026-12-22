@@ -5,9 +5,10 @@
 //!   length are the new ones (short, long and non-ASCII), the document's tree version moves, and
 //!   the children changed steps of the parent run once.
 //! - Not taken, one case each: the Text is held; it has rare data; it is not the only child; the
-//!   only child is an element, a comment or a CDATA section; the new or the old text is empty; the
-//!   document had a mutation observer, a live range or a NodeIterator; the parent is a shadow host,
-//!   a slot, or of a kind with children changed steps; a generic step takes a Text.
+//!   only child is an element, a comment or a CDATA section; the new or the old text is empty; an
+//!   observer is on the parent or above it; a range starts or ends in the parent; the document had a
+//!   NodeIterator; the parent is a shadow host, a slot, or of a kind with children changed steps; a
+//!   generic step takes a Text. An observer and a range elsewhere in the document are no reason.
 //! - Out of memory changes nothing.
 
 const std = @import("std");
@@ -20,6 +21,7 @@ const Node = *runtime.Instance;
 const NodeBase = dom.NodeBase;
 const NodeRef = dom.slot_helpers.NodeRef;
 const node_steps = dom.node_steps;
+const RegisteredObserver = dom.node_base.RegisteredObserverType;
 
 fn str(text: []const u8) runtime.DOMString {
     return runtime.DOMString.initInterned(text);
@@ -180,34 +182,56 @@ test "only a lone, non-empty text is written into" {
     try testing.expect(!try keepsTextOver(empty, "x"));
 }
 
-test "a document that ever had an observer, a range or an iterator gets a new text" {
-    inline for (.{ "mutation_observers_seen", "live_ranges_seen", "node_iterators_seen" }) |field| {
-        var page: Page = undefined;
-        try page.open(testing.allocator);
-        defer page.close();
-        const p = try page.withText("p", "one");
-        try testing.expect(try keepsTextOver(p, "two"));
-        @field(base(page.document).documentBits(), field) = true;
-        try testing.expect(!try keepsTextOver(p, "three"));
-    }
-    // What a range on the parent shows: the removal of its child moves the boundary point.
+/// An observer of attributes alone: no record of these changes is for it. It is named by an Instance of the heap that lives as
+/// long as the test - the page's document stands in for one - since a removal keeps its generation (transient observers).
+fn observe(page: *const Page, node: Node) !*RegisteredObserver {
+    return base(node).appendRegisteredObserver(RegisteredObserver.initFromPtr(@ptrCast(page.document), .{ .attributes = true, .subtree = true }));
+}
+
+test "an observer above the parent, a range in it and an iterator of its document get a new text" {
     var page: Page = undefined;
     try page.open(testing.allocator);
     defer page.close();
     const p = try page.withText("p", "one");
+    const beside = try page.withText("p", "beside");
+
+    // A page that has both somewhere else, as one with a focused element, a selection or a widget has.
+    const elsewhere = try observe(&page, beside);
+    defer base(beside).removeRegisteredObserver(elsewhere);
     const range = try interfaces.Document.call_createRange(page.document);
     defer runtime.Instance.deinit(range);
+    try interfaces.Range.call_selectNodeContents(range, beside);
+    const seen = base(page.document).documentBits();
+    try testing.expect(seen.mutation_observers_seen and seen.live_ranges_seen);
+    try testing.expect(try keepsTextOver(p, "two"));
+
+    // On the parent, and on an ancestor of it.
+    for ([_]Node{ p, page.body }) |node| {
+        const registered = try observe(&page, node);
+        defer base(node).removeRegisteredObserver(registered);
+        try testing.expect(!try keepsTextOver(p, "three"));
+    }
+    try testing.expect(try keepsTextOver(p, "four"));
+
+    // What a range in the parent shows: the removal of its child moves the boundary point.
     try interfaces.Range.call_setStart(range, p, 1);
-    try write(p, "two");
+    try testing.expect(!try keepsTextOver(p, "five"));
     try testing.expectEqual(@as(u32, 0), try interfaces.AbstractRange.get_startOffset(range));
+    try interfaces.Range.call_selectNodeContents(range, beside);
+    try testing.expect(try keepsTextOver(p, "six"));
+
+    // An iterator's reference may be anywhere.
+    seen.node_iterators_seen = true;
+    try testing.expect(!try keepsTextOver(p, "seven"));
 }
 
 test "a parent whose kind reads its children's change gets a new text" {
     var page: Page = undefined;
     try page.open(testing.allocator);
     defer page.close();
-    // HTML's children changed steps are these kinds'; a media element has steps for each child.
-    for ([_][]const u8{ "style", "script", "title", "textarea", "audio" }) |name| {
+    // HTML's children changed steps are these kinds', and a title's, which read the text alone; a media element has
+    // steps for each child.
+    for ([_][]const u8{ "style", "script", "textarea", "audio" }) |name| {
         try testing.expect(!try keepsTextOver(try page.withText(name, "a{}"), "b{}"));
     }
     // A slot's fallback content, and a shadow host's text, which a slot is assigned.
@@ -216,8 +240,8 @@ test "a parent whose kind reads its children's change gets a new text" {
     const shadow = try interfaces.Element.call_attachShadow(host, .{ .mode = ._open_, .slotAssignment = null });
     defer interfaces.ShadowRoot.deinit(shadow);
     try testing.expect(!try keepsTextOver(host, "two"));
-    // Kinds with steps of their own that no text child reaches.
-    for ([_][]const u8{ "option", "a", "td", "b" }) |name| {
+    // Kinds with steps of their own that no text child reaches, and a title.
+    for ([_][]const u8{ "option", "a", "td", "b", "title" }) |name| {
         try testing.expect(try keepsTextOver(try page.withText(name, "one"), "two"));
     }
 }
@@ -273,6 +297,35 @@ test "the parent's children changed steps run once, and a generic step for a tex
         try testing.expect(!try keepsTextOver(p, "four"));
         try testing.expectEqual(@as(usize, 1), Count.texts);
     }
+}
+
+test "document.title writes into the Text the title element has, and a first title makes one" {
+    var page: Page = undefined;
+    try page.open(testing.allocator);
+    defer page.close();
+    // In the document's own order: a body needs an html element round it for a title to be looked for.
+    const root = try page.element("html");
+    _ = try interfaces.Node.call_removeChild(page.document, page.body);
+    _ = try interfaces.Node.call_appendChild(page.document, root);
+    _ = try interfaces.Node.call_appendChild(root, try page.element("head"));
+    _ = try interfaces.Node.call_appendChild(root, page.body);
+    try interfaces.Document.set_title(page.document, str("one"));
+    const title = base(root).firstChild().?.firstChild().?;
+    const text = NodeRef.to(title.firstChild().?).?;
+    for ([_][]const u8{ "two", "a title that is longer than the words a node keeps its short data in", "three" }) |given| {
+        const before = page.version();
+        try interfaces.Document.set_title(page.document, str(given));
+        try testing.expect(text.is(title.firstChild().?));
+        try testing.expect(title.firstChild().?.next_sibling == null);
+        try testing.expectEqualStrings(given, dataOf(title.firstChild().?));
+        try testing.expect(page.version() != before);
+        var read = try interfaces.Document.get_title(page.document);
+        defer read.deinit(page.document.ctx.allocator);
+        try testing.expectEqualStrings(given, read.asSlice());
+    }
+    // An empty title leaves the element with no Text.
+    try interfaces.Document.set_title(page.document, str(""));
+    try testing.expect(title.firstChild() == null);
 }
 
 test "out of memory leaves the text as it was" {

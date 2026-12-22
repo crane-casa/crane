@@ -717,6 +717,7 @@ pub const Browser = struct {
         // task, and its empty spans go back when the loop is idle
         // (allocator-hardening batch A).
         event_loop.heap = scope.existingHeapEngine();
+        event_loop.scope = scope;
         // The pause a CPU throttle's debt is paid in (EventLoop.throttleAfterWork).
         event_loop.pause = scope.of(runtime.BrowserPause) catch null;
         // The cached localStorage areas the end of each task checkpoints,

@@ -88,5 +88,6 @@ CRANE_V8_LAYOUT(platform_anchor_first_tag, 0x80, static_cast<uint16_t>(crane_tag
 CRANE_V8_LAYOUT(platform_anchor_last_tag, 0x81, static_cast<uint16_t>(crane_tags::kPlatformObjectAnchorRange.last))
 CRANE_V8_LAYOUT(platform_anchor_owner_offset, 8, kPlatformAnchorOwnerOffset)
 CRANE_V8_LAYOUT(platform_anchor_link_offset, 16, kPlatformAnchorLinkOffset)
-CRANE_V8_LAYOUT(platform_link_record_bit, 1, PlatformAnchor::kCellBit)
+CRANE_V8_LAYOUT(platform_link_main_record_bit, 1, PlatformAnchor::kMainCellBit)
+CRANE_V8_LAYOUT(platform_link_world_record_bit, 2, PlatformAnchor::kWorldCellBit)
 CRANE_V8_LAYOUT(wrapper_record_instance_offset, 8, offsetof(CraneWrapperCell, instance))

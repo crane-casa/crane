@@ -529,6 +529,14 @@ pub fn typeOf(_: Context, value: JSValue) engine.ValueType {
         .handle, .instance => .object,
     };
 }
+/// engine.sameObject: the two arms an object has, by identity.
+pub fn sameObject(a: JSValue, b: JSValue) bool {
+    return switch (a) {
+        .handle => |x| b == .handle and x.ptr == b.handle.ptr,
+        .instance => |x| b == .instance and x == b.instance,
+        else => false,
+    };
+}
 /// SameValue over the IDL arms: numbers by SameValue (NaN is NaN, +0 is not
 /// -0), strings by their code units, objects by identity.
 pub fn sameValue(_: Context, a: JSValue, b: JSValue) bool {
@@ -964,8 +972,8 @@ pub fn keepWrapperInYoungCollections(_: *Instance, _: bool) void {}
 pub fn keepCallbackFunctionTraced(_: engine.BorrowedCallbackFunction) engine.TracedCallback {
     return .{ .hold = .{}, .context = null };
 }
-pub fn keepCallbackInterfaceTraced(_: engine.BorrowedCallbackInterface) engine.TracedCallback {
-    return .{ .hold = .{}, .context = null };
+pub fn keepCallbackInterfaceTraced(_: engine.BorrowedCallbackInterface) engine.KeptCallbackInterface {
+    return .{ .callback = .{ .hold = .{}, .context = null } };
 }
 pub fn keepValueTraced(_: Context, value: JSValue) Error!engine.TracedValueHold {
     return engine.TracedValueHold.byValue(value) orelse error.NotSupported;

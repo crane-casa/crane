@@ -56,7 +56,7 @@ pub const InternalState = struct {
         .child_insertion = &childInserted,
         .child_removing = &childRemoved,
         .child_moving = &moved,
-        .attribute_changed = &attributeChanged,
+        .attribute_changed = .of(Stepped, attributeChanged),
     };
 
     /// The arena the block came from: its element's Browser's.
@@ -1141,8 +1141,8 @@ pub fn deinit(instance: *runtime.Instance) void {
     interfaces.HTMLElement.deinit(instance);
 }
 pub fn installHooks() void {
-    dom.attribute_change_steps.install("audio", attributeChanged);
-    dom.attribute_change_steps.install("video", attributeChanged);
+    dom.attribute_change_steps.install("audio", InternalState.node_steps.attribute_changed.?);
+    dom.attribute_change_steps.install("video", InternalState.node_steps.attribute_changed.?);
     dom.media_elements.installMediaElement(delaysLoad, trackParentChanged, trackModeChanged, cuesChanged, naturalSize, selectorState);
     dom.document_fetches.install(.{ .discard = cancelRealm, .prepare_abort = prepareDocumentAbort, .abort = abortDocument });
     dom.unloading_cleanup.install(cancelRealm);
@@ -1312,9 +1312,11 @@ fn delaysLoad(document: *runtime.Instance) bool {
     }
     return false;
 }
-fn attributeChanged(instance: *runtime.Instance, name: []const u8, old_value: ?[]const u8, value: ?[]const u8, namespace: ?[]const u8) void {
-    if (namespace != null) return;
-    if (std.mem.eql(u8, name, "loading")) {
+/// The attributes `attributeChanged` is for (dom.attribute_change_steps.TypeSteps).
+const Stepped = enum { loading, preload, src };
+
+fn attributeChanged(instance: *runtime.Instance, name: Stepped, old_value: ?[]const u8, value: ?[]const u8) void {
+    if (name == .loading) {
         // HTML 4.8.11.2: "When the loading attribute's state is changed to
         // the Eager state": the lazy load resumption steps (5). A video's
         // poster lazy load resumption steps (6) are its own impl's
@@ -1322,14 +1324,14 @@ fn attributeChanged(instance: *runtime.Instance, name: []const u8, old_value: ?[
         if (isLazyValue(old_value) and !isLazyValue(value)) resumeLazyLoad(instance);
         return;
     }
-    if (std.mem.eql(u8, name, "preload")) {
+    if (name == .preload) {
         // A preload attribute leaving the None state asks for a deferred
         // resource (Blink SetPlayerPreload -> StartDeferredLoad, Gecko
         // UpdatePreloadAction -> ResumeLoad).
         if (value == null or !std.ascii.eqlIgnoreCase(value.?, "none")) data(instance).askForResource();
         return;
     }
-    if (!std.mem.eql(u8, name, "src") or value == null) return;
+    if (value == null) return;
     const self = data(instance);
     // A new src is a load nobody asked for: preload=none defers it again
     // (Blink ParseAttribute: ignore_preload_none_ = false).

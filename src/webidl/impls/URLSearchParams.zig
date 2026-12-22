@@ -440,58 +440,12 @@ pub fn call_sort(instance: *runtime.Instance) anyerror!void {
     const items = internal.list.toSliceMut();
     sorting.stable(Tuple, items, {}, struct {
         fn lessThan(_: void, a: Tuple, b: Tuple) bool {
-            return orderByCodeUnits(a.name, b.name) == .lt;
+            return infra.wtf8.order(a.name, b.name) == .lt;
         }
     }.lessThan);
 
     // Run update steps
     try updateSteps(instance);
-}
-
-/// The UTF-16 code units of a UTF-8 string, one at a time.
-const CodeUnits = struct {
-    bytes: []const u8,
-    index: usize = 0,
-    /// The low surrogate still owed for the last code point, if any.
-    pending: ?u16 = null,
-
-    fn next(self: *CodeUnits) ?u16 {
-        if (self.pending) |low| {
-            self.pending = null;
-            return low;
-        }
-        if (self.index >= self.bytes.len) return null;
-        const len = std.unicode.utf8ByteSequenceLength(self.bytes[self.index]) catch {
-            // Not UTF-8 (a USVString always is): order by the byte.
-            self.index += 1;
-            return self.bytes[self.index - 1];
-        };
-        const end = @min(self.index + len, self.bytes.len);
-        const code_point = std.unicode.utf8Decode(self.bytes[self.index..end]) catch {
-            self.index += 1;
-            return self.bytes[self.index - 1];
-        };
-        self.index = end;
-        if (code_point < 0x10000) return @intCast(code_point);
-        const offset = code_point - 0x10000;
-        self.pending = @intCast(0xDC00 + (offset & 0x3FF));
-        return @intCast(0xD800 + (offset >> 10));
-    }
-};
-
-/// The order of two UTF-8 strings by their UTF-16 code units (URL's "by
-/// comparison of code units").
-fn orderByCodeUnits(a: []const u8, b: []const u8) std.math.Order {
-    var left: CodeUnits = .{ .bytes = a };
-    var right: CodeUnits = .{ .bytes = b };
-    while (true) {
-        const x = left.next();
-        const y = right.next();
-        if (x == null and y == null) return .eq;
-        if (x == null) return .lt;
-        if (y == null) return .gt;
-        if (x.? != y.?) return std.math.order(x.?, y.?);
-    }
 }
 
 /// Internal: stringifier implementation

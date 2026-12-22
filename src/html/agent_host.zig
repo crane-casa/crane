@@ -63,6 +63,14 @@ pub const AgentHost = struct {
     /// their elements another form owner. Read and written only on the
     /// agent's thread.
     form_past_names: dom.form_past_names.Registry,
+    /// The last stamp something of the agent took: a number nothing else of the
+    /// agent has, now or later, for what answers for the state it is in and
+    /// takes another when that changes - a collection's names (dom.
+    /// name_answers), a document's parsed selectors (selector.
+    /// SelectorQueryCache). Whoever kept an answer with the stamp sees by one
+    /// compare that it is over, and whose it was (dom.CallText.found_stamp).
+    /// Read and written only on the agent's thread. 0 is nobody's.
+    last_stamp: u64 = 0,
     /// DOM 4.3: the agent's mutation observer microtask queued flag, its
     /// pending mutation observers and its signal slots
     /// (dom.mutation_observer_algorithms, found from a realm with `agentOf`).

@@ -61,7 +61,8 @@ pub const Fixture = struct {
         const answer = try engine.evaluateClassicScriptToString(target, .{ .utf8 = source }, "", null, testing.allocator, .{ .report = ignoreReport });
         defer testing.allocator.free(answer);
         testing.expectEqualStrings("ok", answer) catch |err| {
-            std.debug.print("script: {s}\n", .{source});
+            // The answer last: a long script is all that a cut report shows.
+            std.debug.print("script: {s}\nanswered: {s}\n", .{ source, answer });
             return err;
         };
     }

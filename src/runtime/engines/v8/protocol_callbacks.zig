@@ -940,11 +940,36 @@ fn withCallbackContext(isolate: *ffi.Isolate, callback_context: ?Context, body: 
     ffi.v8_RunWithBackupIncumbent(isolate, incumbent, Trampoline.call, body);
 }
 
-/// The incumbent realm now, as the context manager hosts it.
-fn incumbentRealm(isolate: *ffi.Isolate) ?Context {
-    const context = ffi.v8_Isolate_GetIncumbentContext(isolate) orelse return null;
-    defer ffi.v8_Context_Dispose(context);
-    return context_manager.get(context);
+/// The callback context a kept callback value gets, and whether it is a script function's (`callbackContext`).
+const KeptContext = struct { realm: ?Context, script_function: bool = false };
+
+/// The callback context of the callback value `handle`, for as long as it is
+/// kept (WebIDL 3.2.16 and 3.2.19 step 2): the incumbent settings object's
+/// realm now, which is the conversion's.
+///
+/// For a function whose code is a script's it is the function's own realm
+/// instead. The callback context is only ever the backup incumbent
+/// ("prepare to run a callback" pushes it), which HTML's incumbent settings
+/// object is while no script's execution context is above it on the stack -
+/// and this function is one, in its own realm, for the whole call. The
+/// callback is over ("clean up after running a callback" takes the entry off)
+/// before the microtask checkpoint of "clean up after running script". So
+/// nothing can tell which realm was recorded, and asking V8 for the incumbent
+/// is a walk of the stack, about 700 instructions of each addEventListener
+/// (lane bind621, GitHub #621, with lane evt657's proof that the entry is not
+/// seen: `invokeDirectIn`). What it says is of use: the listener's realm, which
+/// DOM inner invoke asks before each call, is known from the start
+/// (`script_function`).
+///
+/// A bound function, a built-in one, a platform object's operation and an
+/// object with a handleEvent keep the incumbent: `window.postMessage` as a
+/// listener reads it.
+fn callbackContext(isolate: *ffi.Isolate, handle: *ffi.Value) KeptContext {
+    if (context_manager.scriptFunctionRealm(isolate, handle)) |realm| {
+        protocol_agents.countReadPath(isolate, "callback_own_realms");
+        return .{ .realm = realm, .script_function = true };
+    }
+    return .{ .realm = context_manager.incumbentRealm(isolate) };
 }
 
 /// WebIDL "invoke a callback function" (3.12), `realm` being where the
@@ -1954,58 +1979,80 @@ pub fn releaseReturned(comptime R: type, allocator: std.mem.Allocator, held: eng
 /// element's own Get handle), kept as a CallbackFunction of the caller's own:
 /// the function MOVES out of the binding's Global into one of the caller's
 /// (`keptHandle`), tagged with the realm whose API keeps it, with its callback
-/// context - the incumbent realm now, which is the conversion's (WebIDL 3.2.19
-/// step 2): a borrowed value lives only for its call. Blink records the same
-/// realm when it converts (CallbackFunctionBase's constructor,
-/// `isolate->GetIncumbentContext()`). A value kept already gives undefined.
+/// context (`callbackContext`). A value kept already gives undefined.
 pub fn keepCallbackFunction(callback: engine.BorrowedCallbackFunction) engine.CallbackFunction {
-    const function = keptHandle(callback.function);
+    const function = keptHandle(callback);
     const isolate = ffi.v8_Isolate_GetCurrent() orelse return .{ .function = .{ .value = function }, .context = null };
-    tagWithCurrentRealm(isolate, function);
-    return .{ .function = .{ .value = function }, .context = incumbentRealm(isolate) };
+    const handle = support.handleOf(function) orelse return .{ .function = .{ .value = function }, .context = context_manager.incumbentRealm(isolate) };
+    tagWithCurrentRealm(isolate, handle);
+    return .{ .function = .{ .value = function }, .context = callbackContext(isolate, handle).realm };
 }
 
 /// engine.keepCallbackFunctionTraced: the function's value in a traced hold
 /// (v8_TracedHold_New: a TracedReference its owner traces, no root, in a
 /// cell of the agent's hold slab), with its
-/// callback context the incumbent realm now. The binding's Global stays the
-/// binding's, released when the call returns; no realm tag - a traced value
+/// callback context (`callbackContext`). The binding's hold of it, if it made
+/// one, stays the binding's; no realm tag - a traced value
 /// roots nothing, so a detached realm has nothing to weaken. A value with no
 /// handle gives an empty hold.
 pub fn keepCallbackFunctionTraced(callback: engine.BorrowedCallbackFunction) engine.TracedCallback {
-    return keptTraced(callback.function);
+    return keptTraced(callback.function).callback;
 }
 
 /// engine.keepCallbackInterfaceTraced, as keepCallbackFunctionTraced.
-pub fn keepCallbackInterfaceTraced(callback: engine.BorrowedCallbackInterface) engine.TracedCallback {
+pub fn keepCallbackInterfaceTraced(callback: engine.BorrowedCallbackInterface) engine.KeptCallbackInterface {
     return keptTraced(callback.object);
 }
 
-fn keptTraced(value: JSValue) engine.TracedCallback {
-    const handle = support.handleOf(value) orelse return .{ .hold = .{}, .context = null };
-    const hold: engine.TracedHold = .{ .handle = ffi.v8_TracedHold_New(handle) };
-    const isolate = ffi.v8_Isolate_GetCurrent() orelse return .{ .hold = hold, .context = null };
-    return .{ .hold = hold, .context = incumbentRealm(isolate) };
+fn keptTraced(value: JSValue) engine.KeptCallbackInterface {
+    const none: engine.KeptCallbackInterface = .{ .callback = .{ .hold = .{}, .context = null } };
+    const handle = support.handleOf(value) orelse return none;
+    const isolate = ffi.v8_Isolate_GetCurrent() orelse return none;
+    // `callbackContext`'s two answers, the first from the call that makes the
+    // hold.
+    var script_realm: ?*anyopaque = null;
+    const hold: engine.TracedHold = .{ .handle = ffi.v8_TracedHold_NewCallback(isolate, handle, &script_realm) };
+    if (script_realm) |entry| if (context_manager.hosted(isolate, entry)) |realm| {
+        protocol_agents.countReadPath(isolate, "callback_own_realms");
+        return .{ .callback = .{ .hold = hold, .context = realm }, .script_function = true };
+    };
+    return .{ .callback = .{ .hold = hold, .context = context_manager.incumbentRealm(isolate) } };
 }
 
 /// A borrowed callback interface value, kept as keepCallbackFunction keeps a
 /// function (WebIDL 3.2.16 step 2).
 pub fn keepCallbackInterface(callback: engine.BorrowedCallbackInterface) engine.CallbackInterface {
-    const object = keptHandle(callback.object);
+    const object = keptHandle(callback);
     const isolate = ffi.v8_Isolate_GetCurrent() orelse return .{ .object = .{ .value = object }, .context = null };
-    tagWithCurrentRealm(isolate, object);
-    return .{ .object = .{ .value = object }, .context = incumbentRealm(isolate) };
+    const handle = support.handleOf(object) orelse return .{ .object = .{ .value = object }, .context = context_manager.incumbentRealm(isolate) };
+    tagWithCurrentRealm(isolate, handle);
+    const context = callbackContext(isolate, handle);
+    return .{ .object = .{ .value = object }, .context = context.realm, .script_function = context.script_function };
 }
 
-/// The value the binding's Global holds, MOVED into a Global of the caller's
-/// own (v8_Global_TakeOver: no V8 handle made, one 16 B box; a weak Global is
-/// copied instead, its arm left on the box). The binding's Global is left
-/// empty, still the binding's to free when the call returns
-/// (v8_Global_DisposeCallbackValue deletes an emptied one without the general
-/// dispose's lookups). An empty one - kept already - gives undefined.
-fn keptHandle(value: JSValue) JSValue {
-    const handle = support.handleOf(value) orelse return JSValue.jsUndefined;
-    const own = ffi.v8_Global_TakeOver(handle) orelse return JSValue.jsUndefined;
+/// A borrowed callback value in a Global of the caller's own.
+///
+/// One the binding made a Global for is MOVED out of it (v8_Global_TakeOver:
+/// no V8 handle made, one 16 B box; a weak Global is copied instead, its arm
+/// left on the box). The binding's Global is left empty, still the binding's
+/// to free when the call returns (v8_Global_DisposeCallbackValue deletes an
+/// emptied one without the general dispose's lookups). An empty one - kept
+/// already - gives undefined.
+///
+/// An argument read where the call's frame keeps it (HandleOwner.frame:
+/// interface.zig frameCallback) has no Global to move from, so the caller's
+/// own is the first one made for it, and somebody else's hold (`.holder`) is
+/// not the caller's to empty: keeping either is a new Global.
+fn keptHandle(callback: anytype) JSValue {
+    const own = switch (callback.owner) {
+        .binding => ffi.v8_Global_TakeOver(interface.callbackGlobal(callback)),
+        .frame, .holder => own: {
+            const handle = interface.callbackHandle(callback) orelse break :own null;
+            // Empty: its call has ended, and nothing keeps a borrowed value until then.
+            if (comptime builtin.mode == .debug) invariant.assert(callback.owner != .frame or !ffi.v8_Global_IsEmpty(handle), @src());
+            break :own ffi.v8_Global_Clone(handle);
+        },
+    } orelse return JSValue.jsUndefined;
     return realm_entry.owned(@ptrCast(own));
 }
 
@@ -2015,12 +2062,8 @@ fn keptHandle(value: JSValue) JSValue {
 /// whichever realm called it. If that realm's navigable is destroyed, its
 /// detach makes the handle weak (protocol_realms) - a listener whose closure
 /// reaches the frame must not be a root that keeps the frame forever.
-fn tagWithCurrentRealm(isolate: *ffi.Isolate, value: JSValue) void {
-    const handle = support.handleOf(value) orelse return;
-    const current = ffi.v8_Isolate_GetCurrentContext(isolate) orelse return;
-    defer ffi.v8_Context_Dispose(current);
-    const key = context_manager.keyOf(current) orelse return;
-    ffi.v8_Global_TagRealm(handle, key);
+fn tagWithCurrentRealm(isolate: *ffi.Isolate, handle: *ffi.Value) void {
+    ffi.v8_Global_TagRealm(handle, ffi.v8_Isolate_CurrentRealmKey(isolate));
 }
 
 // ============================================================================

@@ -156,6 +156,50 @@ pub const CallbackThis = union(enum) {
     value: JSValue,
 };
 
+/// Whose handle a borrowed callback value (`BorrowedCallbackFunction`,
+/// `BorrowedCallbackInterface`) is, for the engine adapter: which one a keeper
+/// can move from, and which the binding has to let go of. The V8 adapter asks
+/// in one place (interface.zig callbackGlobal).
+pub const HandleOwner = enum {
+    /// Someone's who keeps it: a getter's answer, which is its list's own
+    /// hold. Nobody else lets it go or empties it.
+    holder,
+    /// The binding made a hold for it: a keeper may take that over, and the
+    /// binding releases what is left when the call returns. A dictionary
+    /// member's, a union arm's, a sequence element's.
+    binding,
+    /// The call's own frame: an argument, read where the engine passed it. No
+    /// hold was made and none is let go of; a keeper makes the first. The value
+    /// is the call's in the strict sense - past it, it names nothing.
+    frame,
+};
+
+/// Whether a value of `T` keeps a borrowed callback value in itself: a record
+/// that would outlive the call must not (runtime.ArenaAllocator.create, where
+/// every platform object's state is made, refuses it at compile time). Pointers
+/// are not followed.
+pub fn holdsBorrowedCallback(comptime T: type) bool {
+    return comptime holdsBorrowedCallbackIn(T, 8);
+}
+
+fn holdsBorrowedCallbackIn(comptime T: type, comptime depth: comptime_int) bool {
+    @setEvalBranchQuota(100_000);
+    if (T == BorrowedCallbackFunction or T == BorrowedCallbackInterface) return true;
+    if (depth == 0) return false;
+    return switch (@typeInfo(T)) {
+        .optional => |info| holdsBorrowedCallbackIn(info.child, depth - 1),
+        .array => |info| holdsBorrowedCallbackIn(info.child, depth - 1),
+        .@"struct" => |info| anyHoldsBorrowedCallback(info.field_types, depth - 1),
+        .@"union" => |info| anyHoldsBorrowedCallback(info.field_types, depth - 1),
+        else => false,
+    };
+}
+
+fn anyHoldsBorrowedCallback(comptime types: []const type, comptime depth: comptime_int) bool {
+    for (types) |T| if (holdsBorrowedCallbackIn(T, depth)) return true;
+    return false;
+}
+
 /// WebIDL: a callback function type's value (3.2.19) as the binding hands it
 /// to an impl - an argument, a dictionary member, a union arm, a sequence
 /// element, an attribute's value. BORROWED for the call, like every value the
@@ -176,6 +220,8 @@ pub const BorrowedCallbackFunction = struct {
     /// [LegacyTreatNonObjectAsNull] callback (WebIDL 3.2.19 step 1).
     /// BORROWED: compare it or read it during the call; never keep it.
     function: JSValue,
+    /// The engine adapter's: whose handle `function` is.
+    owner: HandleOwner = .holder,
 
     /// A CallbackFunction of the caller's own (OWNED: released exactly once)
     /// - engine.keepCallbackFunction. Keep at most once, during the call: an
@@ -201,6 +247,8 @@ pub const BorrowedCallbackFunction = struct {
 pub const BorrowedCallbackInterface = struct {
     /// The object. BORROWED.
     object: JSValue,
+    /// As BorrowedCallbackFunction.owner.
+    owner: HandleOwner = .holder,
 
     /// A CallbackInterface of the caller's own (OWNED) -
     /// engine.keepCallbackInterface. Keep at most once, during the call, as
@@ -209,9 +257,9 @@ pub const BorrowedCallbackInterface = struct {
         return @import("engine").keepCallbackInterface(self);
     }
 
-    /// A TracedCallback of the caller's own, traced from its owner
-    /// (engine.keepCallbackInterfaceTraced; refcount step 8). During the call.
-    pub fn keepTraced(self: BorrowedCallbackInterface) @import("engine").TracedCallback {
+    /// A TracedCallback of the caller's own, traced from its owner, and what
+    /// the engine saw of the value (engine.keepCallbackInterfaceTraced; refcount step 8). During the call.
+    pub fn keepTraced(self: BorrowedCallbackInterface) @import("engine").KeptCallbackInterface {
         return @import("engine").keepCallbackInterfaceTraced(self);
     }
 };

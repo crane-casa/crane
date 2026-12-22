@@ -58,7 +58,7 @@ pub fn installHooks() void {
     States.installSweep();
     animations.installAnimationElement(.{ .state_of = &getInternal });
     inline for (.{ "set", "animate", "animateMotion", "animateTransform" }) |name| {
-        dom.attribute_change_steps.installForSvgElement(name, &animations.attributeChanged);
+        dom.attribute_change_steps.installForSvgElement(name, InternalState.node_steps.attribute_changed.?);
     }
 }
 

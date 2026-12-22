@@ -2910,7 +2910,7 @@ pub fn fromV8LegacyCallbackAttribute(comptime T: type, value: *v8.Value) Convers
 /// is why the conversion adopts its input. Its callback context is recorded
 /// when an impl keeps it (engine.keepCallbackFunction).
 fn borrowedCallbackFunction(value: *v8.Value) runtime.BorrowedCallbackFunction {
-    return .{ .function = .{ .handle = .{ .ptr = @ptrCast(value) } } };
+    return .{ .function = .{ .handle = .{ .ptr = @ptrCast(value) } }, .owner = .binding };
 }
 
 /// `fromV8Value`, where `T`'s interface-typed positions convert to
@@ -3205,7 +3205,7 @@ fn convertValueAs(
         //    callback context": the binding's Global, BORROWED for the call
         //    (freed with the value; engine.keepCallbackInterface records the
         //    context when an impl keeps it).
-        return .{ .object = .{ .handle = .{ .ptr = @ptrCast(value) } } };
+        return .{ .object = .{ .handle = .{ .ptr = @ptrCast(value) } }, .owner = .binding };
     }
 
     // WebIDL 3.2.25: a union, by its arms table (`unionFromValue`).

@@ -35,8 +35,8 @@ const Page = native_read_page.Page;
 const str = native_read_page.str;
 
 /// The traced slot the generated childNodes getter keeps its list in
-/// (dom.same_object_cache, "SameObject:" ++ the attribute's name).
-const child_nodes_slot: engine.TracedSlot = .{ .name = "SameObject:childNodes" };
+/// (dom.same_object_cache's `slotOf`).
+const child_nodes_slot: engine.TracedSlot = .{ .name = "childNodes", .same_object = true };
 
 /// `node`'s rare block's bytes as its allocator was asked for them; 0 for none.
 fn blockBytes(node: *runtime.Instance) usize {
