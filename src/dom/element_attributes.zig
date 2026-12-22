@@ -55,6 +55,14 @@ pub const Attribute = struct {
     by_cloning: bool = false,
 };
 
+/// An attribute of a parser's list (html_core.parser.fast_fragment): in no namespace and with no
+/// prefix, its name in lower case, both BORROWED from the parse.
+pub const ScannedAttribute = struct { name: []const u8, value: []const u8 };
+
+/// The most attributes an element of a parser's list has: the scan leaves one with more to the
+/// tokenizer.
+pub const max_scanned = 16;
+
 /// What the Element impl supplies.
 pub const Implementation = struct {
     at: *const fn (element: *runtime.Instance, index: usize) ?Attribute,

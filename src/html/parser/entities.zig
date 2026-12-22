@@ -2263,6 +2263,44 @@ pub const entities = [_]Entity{
 /// Total number of named character references
 pub const entity_count = entities.len;
 
+/// The code point of one of the named character references most pages use, given its name with the
+/// ";": found by the name's bytes as one word, where `lookup` searches all of the names. Null for
+/// any other. Each is what the table has for it (tests/html/parse2_births_test.zig).
+pub fn commonCodePoint(name: []const u8) ?u21 {
+    if (name.len > 8) return null;
+    var word: u64 = 0;
+    for (name, 0..) |c, i| word |= @as(u64, c) << @intCast(8 * i);
+    return switch (word) {
+        wordOf("amp;") => '&',
+        wordOf("lt;") => '<',
+        wordOf("gt;") => '>',
+        wordOf("quot;") => '"',
+        wordOf("apos;") => '\'',
+        wordOf("nbsp;") => 0xA0,
+        wordOf("copy;") => 0xA9,
+        wordOf("middot;") => 0xB7,
+        wordOf("raquo;") => 0xBB,
+        wordOf("times;") => 0xD7,
+        wordOf("ndash;") => 0x2013,
+        wordOf("mdash;") => 0x2014,
+        wordOf("lsquo;") => 0x2018,
+        wordOf("rsquo;") => 0x2019,
+        wordOf("ldquo;") => 0x201C,
+        wordOf("rdquo;") => 0x201D,
+        wordOf("bull;") => 0x2022,
+        wordOf("hellip;") => 0x2026,
+        else => null,
+    };
+}
+
+fn wordOf(comptime name: []const u8) u64 {
+    comptime {
+        var word: u64 = 0;
+        for (name, 0..) |c, i| word |= @as(u64, c) << @intCast(8 * i);
+        return word;
+    }
+}
+
 /// Look up a named character reference by prefix.
 /// This implements the "longest match" algorithm required by §13.2.5.78.
 /// Returns the longest matching entity and the number of characters consumed.

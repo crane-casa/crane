@@ -722,7 +722,7 @@ fn fastFragment(allocator: Allocator, ctx: runtime.Context, html: []const u8, co
     const names = dom.node_creation.elementNames(context) orelse return null;
     if (!(if (names.namespace) |ns| std.mem.eql(u8, ns, "http://www.w3.org/1999/xhtml") else false)) return null;
     if (names.prefix != null) return null;
-    if (!fast.allowedContext(html_core.parser.tag_name_intern.tagId(names.local_name))) return null;
+    const model = fast.contextModel(html_core.parser.tag_name_intern.tagId(names.local_name)) orelse return null;
     // No markup: the fragment the fast parser's empty list builds, with nothing to validate
     // (in a context the fast path takes, the full parser makes no node from it either).
     if (html.len == 0) {
@@ -738,7 +738,7 @@ fn fastFragment(allocator: Allocator, ctx: runtime.Context, html: []const u8, co
     const scratch_allocator = scratch_first.allocator();
     var parser = fast.Parser.init(scratch_allocator);
     defer parser.deinit();
-    if (!(parser.parse(html) catch return error.OutOfMemory)) return null;
+    if (!(parser.parseIn(html, model) catch return error.OutOfMemory)) return null;
 
     const fragment = interfaces.DocumentFragment.init(allocator, ctx) catch return error.OutOfMemory;
     errdefer dom.node_creation.destroyUninserted(fragment);
