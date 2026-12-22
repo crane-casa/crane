@@ -44,17 +44,16 @@ fn printLayout(comptime T: type) void {
     }
 }
 
-test "a style declaration's own state is at most 56 bytes: the kinds that need more keep it out of line" {
-    // Kept: the kind, the inline owner and its generation, the rule, the
-    // allocator, and one pointer to what only a computed or a detached
-    // declaration reads.
+test "a style declaration's own state is at most 40 bytes: the kinds that need more keep it out of line" {
+    // Kept: the kind, and what that kind reads - at most a computed one's
+    // held element (24 bytes) and the pointer to its rare part.
     const held = runtime.ArenaAllocator.heldBytes(@sizeOf(DeclarationState), @alignOf(DeclarationState));
-    if (@sizeOf(DeclarationState) > 56) {
+    if (@sizeOf(DeclarationState) > 40) {
         printLayout(DeclarationState);
-        std.debug.print("{d} bytes in a {d}-byte arena block, at most 56 wanted\n", .{ @sizeOf(DeclarationState), held });
+        std.debug.print("{d} bytes in a {d}-byte arena block, at most 40 wanted\n", .{ @sizeOf(DeclarationState), held });
         return error.DeclarationStateTooLarge;
     }
-    try testing.expect(held <= 64);
+    try testing.expect(held <= 48);
 }
 
 // ============================================================================
@@ -190,14 +189,28 @@ test "computed: getComputedStyle reads the element's resolved style, read-only, 
     try expectValue(computed, "color", "rgb(4, 5, 6)");
 }
 
-fn computedWithFailures(failing: std.mem.Allocator, page: *WindowPage) !void {
-    const style = try interfaces.CSSStyleProperties.initWith(failing, &page.context, .{
+/// A `::before` declaration made with the page's allocator, read and freed.
+fn readComputedBefore(page: *WindowPage) !void {
+    const style = try interfaces.CSSStyleProperties.initWith(page.context.allocator, &page.context, .{
         .computed_for = dom.style.ComputedFor{ .element = page.target, .pseudo = "::before" },
     });
     defer runtime.Instance.deinit(style);
     // Its serialization allocates too; the value itself is not this test's.
     var value = try interfaces.CSSStyleDeclaration.call_getPropertyValue(style, str("display"));
     value.deinit(style.ctx.allocator);
+}
+
+fn computedWithFailures(failing: std.mem.Allocator, page: *WindowPage) !void {
+    // Once with nothing failing: the document's own style data is made by
+    // its first read and lives as long as the document, which `failing` does
+    // not.
+    try readComputedBefore(page);
+    // The realm's allocator is the declaration's: failing while it is made,
+    // read and freed.
+    const realm_allocator = page.context.allocator;
+    page.context.allocator = failing;
+    defer page.context.allocator = realm_allocator;
+    try readComputedBefore(page);
 }
 
 test "computed: a construction that runs out of memory leaves no state behind" {

@@ -121,8 +121,11 @@ pub const XRFrame = struct {
         Meta.MixinTypes,
         struct {
             cached_session: ?*runtime.Instance = null,
+            cached_session_generation: u64 = 0,
             cached_trackedAnchors: ?*runtime.Instance = null,
+            cached_trackedAnchors_generation: u64 = 0,
             cached_body: ?*runtime.Instance = null,
+            cached_body_generation: u64 = 0,
             _internal: ?*XRFrameImpl.InternalState = null,
         },
     );
@@ -241,11 +244,12 @@ pub const XRFrame = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_session) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_session_generation)) return cached;
         }
         const value = try XRFrameImpl.get_session(instance);
         try @import("dom").same_object_cache.made(instance, value, "session", .impl_keeps);
         state.own.cached_session = value;
+        state.own.cached_session_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -260,11 +264,12 @@ pub const XRFrame = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_trackedAnchors) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_trackedAnchors_generation)) return cached;
         }
         const value = try XRFrameImpl.get_trackedAnchors(instance);
         try @import("dom").same_object_cache.made(instance, value, "trackedAnchors", .impl_keeps);
         state.own.cached_trackedAnchors = value;
+        state.own.cached_trackedAnchors_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -274,11 +279,12 @@ pub const XRFrame = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_body) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_body_generation)) return cached;
         }
         const value = try XRFrameImpl.get_body(instance);
         if (value) |child| try @import("dom").same_object_cache.made(instance, child, "body", .impl_keeps);
         state.own.cached_body = value;
+        state.own.cached_body_generation = if (value) |child| runtime.SlabAllocator.generationOf(child) else 0;
         return value;
     }
 

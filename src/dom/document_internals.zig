@@ -544,6 +544,8 @@ pub fn addParserFormAssociation(instance: *runtime.Instance, association: Parser
     const internal = getInternal(instance) orelse return error.InvalidStateError;
     const rare = try internal.ensureRareData(instance);
     try rare.parser_form_associations.append(internal.allocator, association);
+    // From now on a mutation looks for an association it parts (lane ins653 D17; never cleared).
+    documentBits(instance).form_owners_seen = true;
 }
 
 /// Set the document's stored "allow declarative shadow roots".

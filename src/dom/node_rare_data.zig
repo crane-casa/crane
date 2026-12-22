@@ -49,7 +49,7 @@
 //! tmp/redesign/review/zig/bench/shapes/s04_rare.zig):
 //!
 //! - an 8-byte `extern struct` header (Z2: a block other code computes into
-//!   has an explicit layout) - a u32 presence bitmap and a u32 of flags that
+//!   has an explicit layout) - a 48-bit presence bitmap and 16 bits of flags that
 //!   belong to present fields - then one 8-byte `Slot` per present field, in
 //!   field order. Capacity is implicit too: 1, 3, 7, 15... slots, so the
 //!   block is 16, 32, 64, 128 bytes, each a whole 16-byte malloc quantum.
@@ -109,7 +109,7 @@ const origin_record = @import("origin_record.zig");
 const hyperlink_url = @import("hyperlink_url.zig");
 
 /// The fields, one presence bit each, in the order of their use.
-pub const Field = enum(u5) {
+pub const Field = enum(u6) {
     /// classList's [SameObject] DOMTokenList (Blink's kClassList): the
     /// generated getter's cache (dom.same_object_cache's element accessors;
     /// lane cg1, N1). The grid reads it 58,137 times in 20 screens: bit 0,
@@ -119,6 +119,9 @@ pub const Field = enum(u5) {
     /// Blink's kCssomWrapper), with its generation below: made by the
     /// ElementCSSInlineStyle mixin's impl, released by HTMLElement's teardown.
     style = 1,
+    /// The slab generation `class_list` had when the element kept it. Each
+    /// child a wrapper owns has one (`Kept`).
+    class_list_generation,
     style_generation,
     /// Element: the cached NamedNodeMap of `attributes` (Blink's
     /// kAttributeMap), with the slab generation that proves at the element's
@@ -155,6 +158,7 @@ pub const Field = enum(u5) {
     /// HTMLElement: the ElementInternals attachInternals() made (Blink's
     /// kElementInternals).
     element_internals,
+    element_internals_generation,
 
     // The generated [SameObject] getters' caches (lane cg1, N1: they left
     // every element's generated State, 8 bytes each). Each holds the object
@@ -164,19 +168,24 @@ pub const Field = enum(u5) {
     // load-app, none of the rest on any page).
     /// HTMLOrSVGOrMathMLElement's dataset DOMStringMap (Blink's kDataset).
     dataset,
+    dataset_generation,
     /// ParentNode's children HTMLCollection of an element (Blink's
     /// NodeListsNodeData).
     children,
     /// Element's part DOMTokenList (Blink's kPart).
     part,
+    part_generation,
     /// ElementCSSInlineStyle's attributeStyleMap (Blink's kCssomMapWrapper).
     attribute_style_map,
+    attribute_style_map_generation,
     /// ElementCSSInlineStyle's style object of an SVG or MathML element:
     /// the generated cache's, owned by its wrapper - never an HTML element's
     /// `style`, which the element keeps and frees whole.
     inline_style,
+    inline_style_generation,
     /// SVGElement's className SVGAnimatedString.
     svg_class_name,
+    svg_class_name_generation,
     /// HTMLHyperlinkElementUtils (HTML a and area, SVG a): the origin of its
     /// url's blob URL entry, which "set the url" captured
     /// (dom.hyperlink_url_origin) - the entry's environment's origin, an
@@ -229,6 +238,15 @@ pub const Field = enum(u5) {
     /// weak-pointer control block the listener map lives in
     /// (WeakPtrImplWithEventTargetData, dom/EventTarget.h).
     event_listeners,
+    /// DOM 4.2.1: the kept number of the node's children and the index of
+    /// its cursor (dom.child_index.Index): made when script counts or
+    /// indexes more than a few (Blink's CollectionIndexCache, in the list
+    /// Blink's NodeListsNodeData holds). Written only by dom.child_index.
+    child_index,
+    /// The child that cursor is at: a child of this node, moved or cleared
+    /// before the child is unlinked (NodeBase.unlinkChild), so never one
+    /// that left. Written only by dom.child_index.
+    child_cursor,
 };
 
 /// A node's name brand: borrowed bytes (a literal), or bytes the node owns.
@@ -242,7 +260,11 @@ pub fn Value(comptime field: Field) type {
     return switch (field) {
         .class_list, .style, .named_node_map, .shadow_root, .element_internals => *runtime.Instance,
         .dataset, .children, .part, .attribute_style_map, .inline_style, .svg_class_name, .child_nodes => *runtime.Instance,
-        .style_generation, .named_node_map_generation, .shadow_root_generation => u64,
+        .class_list_generation, .style_generation, .named_node_map_generation, .shadow_root_generation => u64,
+        .element_internals_generation, .dataset_generation, .part_generation => u64,
+        .attribute_style_map_generation, .inline_style_generation, .svg_class_name_generation => u64,
+        .child_index => u64,
+        .child_cursor => *NodeBase,
         .attr_nodes => *element_data.AttrNodeList,
         .custom_element_definition => *custom_elements.Definition,
         .custom_element_registry => *custom_elements.RegistryAssociation,
@@ -261,7 +283,7 @@ pub fn Value(comptime field: Field) type {
 pub const Slot = u64;
 
 /// Flags of present fields (they never make a block of their own).
-pub const Flags = packed struct(u32) {
+pub const Flags = packed struct(u16) {
     /// The element's wrapper draws an edge to its style object.
     style_traced: bool = false,
     /// The element's wrapper draws an edge to its shadow root.
@@ -278,28 +300,37 @@ pub const Flags = packed struct(u32) {
     /// step only asks about an element with a nonce
     /// (dom.csp_violations.markParsedDuplicateAttribute).
     parsed_duplicate_attribute: bool = false,
-    _unused: u27 = 0,
+    _unused: u11 = 0,
 };
 pub const Flag = enum { style_traced, shadow_root_traced, internals_traced, internals_attached, parsed_duplicate_attribute };
 
+/// A bit per `Field`.
+pub const Present = u48;
+
 /// The block's header; the slots follow it.
 pub const Block = extern struct {
-    /// One bit per present `Field`. 8-aligned: the slots follow directly.
-    present: u32 align(8) = 0,
-    flags: Flags = .{},
+    head: Head = .{},
+
+    /// One word: the slots follow it directly.
+    const Head = packed struct(u64) {
+        /// One bit per present `Field`.
+        present: Present = 0,
+        flags: Flags = .{},
+    };
 
     fn slots(self: *Block) [*]Slot {
         return @ptrCast(@alignCast(@as([*]u8, @ptrCast(self)) + @sizeOf(Block)));
     }
 
     fn count(self: *const Block) u32 {
-        return @popCount(self.present);
+        return @popCount(self.head.present);
     }
 };
 
 comptime {
-    // A u5 field id: every field has a bit of `present`. The slots follow
-    // the 8-byte header directly, aligned.
+    // Every field has a bit of `present`. The slots follow the 8-byte header
+    // directly, aligned.
+    std.debug.assert(@typeInfo(Field).@"enum".field_names.len <= @bitSizeOf(Present));
     std.debug.assert(@sizeOf(Block) == 8 and @alignOf(Block) >= @alignOf(Slot));
 }
 
@@ -401,8 +432,8 @@ pub const Bytes = extern struct {
     }
 };
 
-fn bit(comptime field: Field) u32 {
-    return @as(u32, 1) << @backingInt(field);
+fn bit(comptime field: Field) Present {
+    return @as(Present, 1) << @backingInt(field);
 }
 
 fn toSlot(comptime field: Field, value: ?Value(field)) Slot {
@@ -416,7 +447,7 @@ fn fromSlot(comptime field: Field, slot: Slot) ?Value(field) {
 }
 
 /// The index of `field`'s slot in a block whose bits are `present`.
-fn indexOf(present: u32, comptime field: Field) u32 {
+fn indexOf(present: Present, comptime field: Field) u32 {
     return @popCount(present & (bit(field) - 1));
 }
 
@@ -427,14 +458,21 @@ fn indexOf(present: u32, comptime field: Field) u32 {
 /// `field`'s value, or null when it has no bit or was cleared.
 pub fn get(holder: Holder, comptime field: Field) ?Value(field) {
     const b = holder.block orelse return null;
-    if (b.present & bit(field) == 0) return null;
-    return fromSlot(field, b.slots()[indexOf(b.present, field)]);
+    if (b.head.present & bit(field) == 0) return null;
+    return fromSlot(field, b.slots()[indexOf(b.head.present, field)]);
+}
+
+/// Whether the block has `field` - which stays once it was put, removed (null) or not: one bit of
+/// the block, no slot found (dom.node_steps asks it of every node a mutation reaches).
+pub inline fn has(holder: Holder, comptime field: Field) bool {
+    const b = holder.block orelse return false;
+    return b.head.present & bit(field) != 0;
 }
 
 /// A flag of a present field.
 pub fn flag(holder: Holder, comptime which: Flag) bool {
     const b = holder.block orelse return false;
-    return @field(b.flags, @tagName(which));
+    return @field(b.head.flags, @tagName(which));
 }
 
 /// A bytes field's value, borrowed until it is set or cleared.
@@ -454,10 +492,10 @@ pub fn getBytes(holder: Holder, comptime field: Field) ?[]const u8 {
 /// old block freed. The holder is read here, after the caller built every
 /// value. Nothing allocates when every field already has its bit.
 fn write(ctx: Context, holder: *Holder, comptime fields: []const Field, values: [fields.len]Slot) error{OutOfMemory}!void {
-    comptime var adding: u32 = 0;
+    comptime var adding: Present = 0;
     inline for (fields) |field| adding |= comptime bit(field);
     const old = holder.block;
-    const old_present: u32 = if (old) |b| b.present else 0;
+    const old_present: Present = if (old) |b| b.head.present else 0;
     const present = old_present | adding;
     if (old) |b| if (present == old_present or capacityFor(@popCount(present)) == capacityFor(@popCount(old_present))) {
         // In place: the slots above each new bit move up, from the top down.
@@ -466,12 +504,12 @@ fn write(ctx: Context, holder: *Holder, comptime fields: []const Field, values: 
             var from: u32 = @popCount(old_present);
             var bits = old_present;
             while (bits != 0) {
-                const top: u32 = @as(u32, 1) << @intCast(31 - @clz(bits));
+                const top: Present = @as(Present, 1) << @intCast(@bitSizeOf(Present) - 1 - @clz(bits));
                 bits &= ~top;
                 from -= 1;
                 slots[@popCount(present & (top - 1))] = slots[from];
             }
-            b.present = present;
+            b.head.present = present;
         }
         inline for (fields, 0..) |field, i| b.slots()[indexOf(present, field)] = values[i];
         return;
@@ -480,7 +518,7 @@ fn write(ctx: Context, holder: *Holder, comptime fields: []const Field, values: 
     const bytes = blockBytesFor(@popCount(present));
     const memory = try ctx.sat().alignedAlloc(u8, .of(Block), bytes);
     const b: *Block = @ptrCast(memory.ptr);
-    b.* = .{ .present = present, .flags = if (old) |o| o.flags else .{} };
+    b.* = .{ .head = .{ .present = present, .flags = if (old) |o| o.head.flags else .{} } };
     const slots = b.slots();
     @memset(slots[0..capacityFor(@popCount(present))], 0);
     if (old) |o| {
@@ -515,23 +553,23 @@ pub fn put(ctx: Context, holder: *Holder, comptime field: Field, value: ?Value(f
 /// Give `field` its bit (a cleared field) before its value is made, so that
 /// keeping the value after (`putReserved`) cannot fail.
 pub fn reserve(ctx: Context, holder: *Holder, comptime field: Field) error{OutOfMemory}!void {
-    if (holder.block) |b| if (b.present & bit(field) != 0) return;
+    if (holder.block) |b| if (b.head.present & bit(field) != 0) return;
     try write(ctx, holder, &.{field}, .{0});
 }
 
 /// Set a field `reserve` gave its bit, in place: never allocates.
 pub fn putReserved(holder: *Holder, comptime field: Field, value: ?Value(field)) void {
     const b = holder.block.?;
-    invariant.assert(b.present & bit(field) != 0, @src());
-    b.slots()[indexOf(b.present, field)] = toSlot(field, value);
+    invariant.assert(b.head.present & bit(field) != 0, @src());
+    b.slots()[indexOf(b.head.present, field)] = toSlot(field, value);
 }
 
 /// Clear `field`, keeping its bit (Blink's SetFieldToNullIfExists): what its
 /// value owned is the caller's.
 pub fn clear(holder: *Holder, comptime field: Field) void {
     const b = holder.block orelse return;
-    if (b.present & bit(field) == 0) return;
-    b.slots()[indexOf(b.present, field)] = 0;
+    if (b.head.present & bit(field) == 0) return;
+    b.slots()[indexOf(b.head.present, field)] = 0;
 }
 
 /// Set a flag of a present field: a flag never makes a block.
@@ -540,7 +578,7 @@ pub fn setFlag(holder: *Holder, comptime which: Flag, value: bool) void {
         invariant.assert(!value, @src());
         return;
     };
-    @field(b.flags, @tagName(which)) = value;
+    @field(b.head.flags, @tagName(which)) = value;
 }
 
 /// `field`'s value, made now when it has none: `make(context)` builds it
@@ -624,8 +662,8 @@ pub fn takeBytes(holder: *Holder, comptime field: Field) ?*Bytes {
 pub fn restoreBytes(ctx: Context, holder: *Holder, comptime field: Field, saved: *Bytes) void {
     if (get(holder.*, field)) |since| since.destroy(ctx.allocator);
     const b = holder.block.?;
-    invariant.assert(b.present & bit(field) != 0, @src());
-    b.slots()[indexOf(b.present, field)] = @intFromPtr(saved);
+    invariant.assert(b.head.present & bit(field) != 0, @src());
+    b.slots()[indexOf(b.head.present, field)] = @intFromPtr(saved);
 }
 
 // ============================================================================
@@ -634,36 +672,49 @@ pub fn restoreBytes(ctx: Context, holder: *Holder, comptime field: Field, saved:
 
 /// The children an element keeps with their generations: dom.same_object's
 /// KeptChild, as slots (a pointer and a generation) and a flag.
-pub const Kept = enum { style, named_node_map, shadow_root };
+///
+/// A child is its wrapper's: the wrapper cache of the realm it was wrapped in
+/// frees it once the wrapper is collected - never while the element's wrapper
+/// lives, an edge sees to that - or when that realm ends, which the element, a
+/// node, can outlive. So a kept child is read through its generation
+/// (`keptGet`): the next read makes another.
+pub const Kept = enum { style, named_node_map, shadow_root, class_list, element_internals, dataset, part, attribute_style_map, inline_style, svg_class_name };
+
+/// The kept child whose pointer `field` holds, or null for a field that is
+/// none: the live collections (`children`, `child_nodes`) hold their node and
+/// clear their slot as they are freed (same_object_cache.collectionFreed).
+pub fn keptOf(comptime field: Field) ?Kept {
+    for (@typeInfo(Kept).@"enum".field_names) |name| {
+        const kept = @field(Kept, name);
+        if (keptPointer(kept) == field) return kept;
+    }
+    return null;
+}
 
 fn keptPointer(comptime kept: Kept) Field {
-    return switch (kept) {
-        .style => .style,
-        .named_node_map => .named_node_map,
-        .shadow_root => .shadow_root,
-    };
+    return @field(Field, @tagName(kept));
 }
 
 fn keptGeneration(comptime kept: Kept) Field {
-    return switch (kept) {
-        .style => .style_generation,
-        .named_node_map => .named_node_map_generation,
-        .shadow_root => .shadow_root_generation,
-    };
+    return @field(Field, @tagName(kept) ++ "_generation");
 }
 
 fn keptTraced(comptime kept: Kept) ?Flag {
     return switch (kept) {
         .style => .style_traced,
-        .named_node_map => null,
         .shadow_root => .shadow_root_traced,
+        .element_internals => .internals_traced,
+        else => null,
     };
 }
 
-/// The child the element made, or null before it made one (and after its
-/// release) - KeptChild.get: no liveness check.
+/// The child the element made, or null before it made one, after its
+/// release, and once something else freed it (KeptChild.get).
 pub fn keptGet(holder: Holder, comptime kept: Kept) ?*runtime.Instance {
-    return get(holder, keptPointer(kept));
+    // A shadow root is a node its host holds: only the host's end lets it go.
+    if (comptime kept == .shadow_root) return get(holder, .shadow_root);
+    const link = keptLink(holder, kept) orelse return null;
+    return if (link.isLive()) link.instance else null;
 }
 
 /// The child with the generation it had when it was made.
@@ -677,7 +728,7 @@ pub fn keptLink(holder: Holder, comptime kept: Kept) ?same_object.Link {
 /// kept.
 pub fn keptReserve(ctx: Context, holder: *Holder, comptime kept: Kept) error{OutOfMemory}!void {
     const b = holder.block;
-    if (b) |block| if (block.present & bit(keptPointer(kept)) != 0) return;
+    if (b) |block| if (block.head.present & bit(keptPointer(kept)) != 0) return;
     try write(ctx, holder, &.{ keptPointer(kept), keptGeneration(kept) }, .{ 0, 0 });
 }
 
@@ -685,9 +736,9 @@ pub fn keptReserve(ctx: Context, holder: *Holder, comptime kept: Kept) error{Out
 /// and only here. Never allocates.
 pub fn keptSet(holder: *Holder, comptime kept: Kept, child: *runtime.Instance) void {
     const b = holder.block.?;
-    invariant.assert(b.present & bit(keptPointer(kept)) != 0, @src());
-    b.slots()[indexOf(b.present, keptPointer(kept))] = @intFromPtr(child);
-    b.slots()[indexOf(b.present, keptGeneration(kept))] = runtime.SlabAllocator.generationOf(child);
+    invariant.assert(b.head.present & bit(keptPointer(kept)) != 0, @src());
+    b.slots()[indexOf(b.head.present, keptPointer(kept))] = @intFromPtr(child);
+    b.slots()[indexOf(b.head.present, keptGeneration(kept))] = runtime.SlabAllocator.generationOf(child);
     if (comptime keptTraced(kept)) |traced| setFlag(holder, traced, false);
 }
 
@@ -703,7 +754,7 @@ fn keptSlot(comptime kept: Kept) engine.TracedSlot {
     return switch (kept) {
         .style => .{ .name = "style" },
         .shadow_root => .{ .name = "shadowRoot" },
-        .named_node_map => @compileError("the NamedNodeMap's edge is dom.same_object_cache's (\"attributes\")"),
+        else => @compileError(@tagName(kept) ++ "'s edge is drawn where it is made (dom.same_object_cache; HTMLElement's attachInternals)"),
     };
 }
 
@@ -777,14 +828,14 @@ fn keptClear(holder: *Holder, comptime kept: Kept) void {
 /// block (`releaseElementFields`) for its NodeBase's (`destroy`).
 fn isNodeField(comptime field: Field) bool {
     return switch (field) {
-        .registered_observers, .node_name, .child_nodes, .event_listeners => true,
+        .registered_observers, .node_name, .child_nodes, .event_listeners, .child_index, .child_cursor => true,
         else => false,
     };
 }
 
 /// The presence bits of every field that is not the node's own.
-const element_fields_mask: u32 = blk: {
-    var mask: u32 = 0;
+const element_fields_mask: Present = blk: {
+    var mask: Present = 0;
     for (@typeInfo(Field).@"enum".field_names) |name| {
         const field = @field(Field, name);
         if (!isNodeField(field)) mask |= bit(field);
@@ -796,7 +847,7 @@ const element_fields_mask: u32 = blk: {
 /// element's teardown part has anything to do (`releaseElementFields`).
 pub fn hasElementFields(holder: Holder) bool {
     const b = holder.block orelse return false;
-    return b.present & element_fields_mask != 0;
+    return b.head.present & element_fields_mask != 0;
 }
 
 /// Free what one field's slot still owns (a block of its own, bytes of its
@@ -855,7 +906,7 @@ pub fn releaseElementFields(ctx: Context, holder: *Holder) void {
         const field = comptime @field(Field, name);
         if (comptime !isNodeField(field)) releaseField(ctx, holder, field);
     }
-    b.flags = .{};
+    b.head.flags = .{};
 }
 
 /// The node's teardown (NodeBase.deinitRareData), after its registered

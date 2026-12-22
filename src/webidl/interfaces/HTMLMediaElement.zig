@@ -394,9 +394,13 @@ pub const HTMLMediaElement = struct {
         Meta.MixinTypes,
         struct {
             cached_audioTracks: ?*runtime.Instance = null,
+            cached_audioTracks_generation: u64 = 0,
             cached_videoTracks: ?*runtime.Instance = null,
+            cached_videoTracks_generation: u64 = 0,
             cached_textTracks: ?*runtime.Instance = null,
+            cached_textTracks_generation: u64 = 0,
             cached_remote: ?*runtime.Instance = null,
+            cached_remote_generation: u64 = 0,
             _internal: ?*HTMLMediaElementImpl.InternalState = null,
         },
     );
@@ -878,11 +882,12 @@ pub const HTMLMediaElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_audioTracks) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_audioTracks_generation)) return cached;
         }
         const value = try HTMLMediaElementImpl.get_audioTracks(instance);
         try @import("dom").same_object_cache.made(instance, value, "audioTracks", .impl_keeps);
         state.own.cached_audioTracks = value;
+        state.own.cached_audioTracks_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -892,11 +897,12 @@ pub const HTMLMediaElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_videoTracks) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_videoTracks_generation)) return cached;
         }
         const value = try HTMLMediaElementImpl.get_videoTracks(instance);
         try @import("dom").same_object_cache.made(instance, value, "videoTracks", .impl_keeps);
         state.own.cached_videoTracks = value;
+        state.own.cached_videoTracks_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -906,11 +912,12 @@ pub const HTMLMediaElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_textTracks) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_textTracks_generation)) return cached;
         }
         const value = try HTMLMediaElementImpl.get_textTracks(instance);
         try @import("dom").same_object_cache.made(instance, value, "textTracks", .impl_keeps);
         state.own.cached_textTracks = value;
+        state.own.cached_textTracks_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -958,11 +965,12 @@ pub const HTMLMediaElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_remote) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_remote_generation)) return cached;
         }
         const value = try HTMLMediaElementImpl.get_remote(instance);
         try @import("dom").same_object_cache.made(instance, value, "remote", .impl_keeps);
         state.own.cached_remote = value;
+        state.own.cached_remote_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

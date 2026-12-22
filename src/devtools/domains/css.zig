@@ -145,7 +145,7 @@ pub const State = struct {
 pub fn sessionEnded(session: *PageSession) void {
     const st = &session.states.CSS;
     st.enabled = false;
-    if (st.forced.count() != 0) forcedStatesChanged(session);
+    endForcedStates(session);
     st.deinit(session.allocator);
 }
 
@@ -187,7 +187,7 @@ pub fn enable(session: *PageSession, _: C.enable.Params) !C.enable.Result {
 
 pub fn disable(session: *PageSession, _: C.disable.Params) !C.disable.Result {
     const st = &session.states.CSS;
-    if (st.forced.count() != 0) forcedStatesChanged(session);
+    endForcedStates(session);
     st.clear(session.allocator);
     if (st.take_reply) |r| r.drop();
     st.take_reply = null;
@@ -1581,12 +1581,12 @@ pub fn getAnimatedStylesForNode(session: *PageSession, params: C.getAnimatedStyl
 
 pub fn forceStartingStyle(session: *PageSession, params: C.forceStartingStyle.Params) !C.forceStartingStyle.Result {
     try assertEnabled(session);
-    _ = try dom_domain.elementNamed(session, params.nodeId);
+    const element = try dom_domain.elementNamed(session, params.nodeId);
     const st = &session.states.CSS;
     const current = st.forced_starting.contains(params.nodeId);
     if (current == params.forced) return .{};
     if (params.forced) try st.forced_starting.put(session.allocator, params.nodeId, {}) else _ = st.forced_starting.swapRemove(params.nodeId);
-    forcedStatesChanged(session);
+    forcedStatesChanged(element);
     return .{};
 }
 
@@ -2112,14 +2112,13 @@ fn bit(which: ForcedPseudo) u32 {
 
 pub fn forcePseudoState(session: *PageSession, params: C.forcePseudoState.Params) !C.forcePseudoState.Result {
     try assertEnabled(session);
-    _ = try dom_domain.elementNamed(session, params.nodeId);
+    const element = try dom_domain.elementNamed(session, params.nodeId);
     const st = &session.states.CSS;
     const mask = pseudoClassMask(params.forcedPseudoClasses);
     const current = st.forced.get(params.nodeId) orelse 0;
     if (mask == current) return .{};
     if (mask != 0) try st.forced.put(session.allocator, params.nodeId, mask) else _ = st.forced.swapRemove(params.nodeId);
-    // MarkAllElementsForStyleRecalc.
-    forcedStatesChanged(session);
+    forcedStatesChanged(element);
     return .{};
 }
 
@@ -2151,11 +2150,30 @@ fn focusedDescendant(session: *PageSession, map: anytype, element: *runtime.Inst
     return false;
 }
 
-/// The documents' styles are computed again (Blink:
-/// MarkAllElementsForStyleRecalc).
-fn forcedStatesChanged(session: *PageSession) void {
-    const document = dom_domain.topDocument(session) orelse return;
+/// The styles of `element`'s document - the page's or a frame's - are
+/// computed again (Blink: element->GetDocument().GetStyleEngine().
+/// MarkAllElementsForStyleRecalc; GitHub #765).
+fn forcedStatesChanged(element: *runtime.Instance) void {
+    const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return;
     if (dom.style.hooks.engineOf(document)) |engine| engine.notifyDynamicStateChanged(document);
+}
+
+/// The session forces nothing from now on, because its CSS agent or its
+/// node ids go (Blink's ResetPseudoStates): the styles of every document of
+/// its tab are computed again. Blink asks its DOM agent for the document of
+/// each forced node; here the ids can be gone already (a session's end), so
+/// each document is told. One whose styles nothing has read does nothing.
+pub fn endForcedStates(session: *PageSession) void {
+    const st = &session.states.CSS;
+    if (st.forced.count() == 0 and st.forced_starting.count() == 0) return;
+    st.forced.clearRetainingCapacity();
+    st.forced_starting.clearRetainingCapacity();
+    if (frames.navigable(session, session.tab)) |top| restyleFrames(top);
+}
+
+fn restyleFrames(bc: *frames.BrowsingContext) void {
+    if (frames.documentOf(bc)) |document| if (dom.style.hooks.engineOf(document)) |engine| engine.notifyDynamicStateChanged(document);
+    for (bc.children.items) |child| if (!child.is_closed and child.active_window != null) restyleFrames(child);
 }
 
 // ============================================================================

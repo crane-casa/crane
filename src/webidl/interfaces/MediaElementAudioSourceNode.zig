@@ -94,6 +94,7 @@ pub const MediaElementAudioSourceNode = struct {
         Meta.MixinTypes,
         struct {
             cached_mediaElement: ?*runtime.Instance = null,
+            cached_mediaElement_generation: u64 = 0,
             _internal: ?*MediaElementAudioSourceNodeImpl.InternalState = null,
         },
     );
@@ -228,11 +229,12 @@ pub const MediaElementAudioSourceNode = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_mediaElement) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_mediaElement_generation)) return cached;
         }
         const value = try MediaElementAudioSourceNodeImpl.get_mediaElement(instance);
         try @import("dom").same_object_cache.made(instance, value, "mediaElement", .impl_keeps);
         state.own.cached_mediaElement = value;
+        state.own.cached_mediaElement_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

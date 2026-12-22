@@ -75,8 +75,11 @@ pub const XRRigidTransform = struct {
         Meta.MixinTypes,
         struct {
             cached_position: ?*runtime.Instance = null,
+            cached_position_generation: u64 = 0,
             cached_orientation: ?*runtime.Instance = null,
+            cached_orientation_generation: u64 = 0,
             cached_inverse: ?*runtime.Instance = null,
+            cached_inverse_generation: u64 = 0,
             _internal: ?*XRRigidTransformImpl.InternalState = null,
         },
     );
@@ -205,11 +208,12 @@ pub const XRRigidTransform = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_position) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_position_generation)) return cached;
         }
         const value = try XRRigidTransformImpl.get_position(instance);
         try @import("dom").same_object_cache.made(instance, value, "position", .impl_keeps);
         state.own.cached_position = value;
+        state.own.cached_position_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -219,11 +223,12 @@ pub const XRRigidTransform = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_orientation) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_orientation_generation)) return cached;
         }
         const value = try XRRigidTransformImpl.get_orientation(instance);
         try @import("dom").same_object_cache.made(instance, value, "orientation", .impl_keeps);
         state.own.cached_orientation = value;
+        state.own.cached_orientation_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -238,11 +243,12 @@ pub const XRRigidTransform = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_inverse) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_inverse_generation)) return cached;
         }
         const value = try XRRigidTransformImpl.get_inverse(instance);
         try @import("dom").same_object_cache.made(instance, value, "inverse", .impl_keeps);
         state.own.cached_inverse = value;
+        state.own.cached_inverse_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

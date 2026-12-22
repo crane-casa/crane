@@ -162,7 +162,9 @@ tree (`tests/wpt_runner/build_mode.zig` `RunnerBuild`, pinned by its tests):
 
 - **The PRODUCTION run: `wpt_runner`** (the `wpt-runner` step). It is Crane
   exactly as its own browser, the release console, runs. Every part is
-  ReleaseSafe, the C code is at ReleaseSafe's own sanitizer (`.trap`), it
+  ReleaseSafe, the C code is at ReleaseSafe's own sanitizer (`.trap`; two
+  exceptions, each the user's ruling: docs/building.md "What the shipped build
+  checks"), it
   allocates with libc's malloc (the allocator the console passes to
   Browser.init), and it links the console's platform graph (linux, darwin),
   the very graph the release console links. It has no poisoning, no debug

@@ -24,7 +24,6 @@
 const std = @import("std");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
-const webidl = @import("webidl");
 const dom = @import("dom");
 const css = @import("css");
 const common = @import("common.zig");
@@ -103,22 +102,15 @@ pub fn containsWord(value: []const u8, word: []const u8) bool {
 // The style attribute
 // ============================================================================
 
-/// `element`'s inline CSSStyleDeclaration, or null for an element that is
-/// not an HTML element (the commands only write HTML elements' styles):
-/// for the writes, which go through CSSOM's setProperty and removeProperty.
-fn declarationOf(element: *Instance) !?*Instance {
-    if (!try common.isHtmlElement(element)) return null;
-    return try interfaces.HTMLElement.get_style(element);
-}
-
 /// `element`'s inline declaration block - its style attribute's, the one
 /// element.style reads (dom.style.inline_style.blockOf, which that object's
 /// getters read too) - or null for an element that is not an HTML element.
-/// The READS take it natively, as Blink's editing reads Element::
+/// Reads and writes take it natively, as Blink's editing takes Element::
 /// InlineStyle() (EditingStyle, editing_style.cc) and never the CSSOM
 /// object: element.style made through the interface is a platform object,
 /// and its hand-out makes it a wrapper, kept by the element (lane mem1:
-/// the typing-style reads of every join made one per element read).
+/// the typing-style reads of every join made one per element read; and
+/// every write until GitHub #764).
 pub fn inlineBlockOf(element: *Instance) !?*css.declarations.DeclarationBlock {
     if (!try common.isHtmlElement(element)) return null;
     return try dom.style.inline_style.blockOf(element);
@@ -189,15 +181,15 @@ fn belongsTo(declared: []const u8, property: css.properties.Property) bool {
     }
 }
 
-/// Set `name` to `value` in the style attribute (CSSStyleDeclaration
-/// setProperty, as `element.style[property] = value` does; an invalid value
-/// changes nothing).
+/// Set `name` to `value` in the style attribute (CSSOM's setProperty, on the
+/// element's block; an invalid value changes nothing). HTML elements only,
+/// as every write of the commands.
 pub fn setInline(element: *Instance, name: []const u8, value: []const u8) !void {
-    const declaration = (try declarationOf(element)) orelse return;
+    if (!try common.isHtmlElement(element)) return;
     // Recorded as a change of the style attribute (undo.zig).
     var write = try undo.AttributeWrite.begin(element, "style");
     errdefer write.abandon();
-    try interfaces.CSSStyleDeclaration.call_setProperty(declaration, DOMString.initInterned(name), DOMString.initInterned(value), webidl.Opt(DOMString).notPassed());
+    try dom.style.inline_style.setProperty(element, name, value, "");
     try write.end();
 }
 
@@ -206,11 +198,10 @@ pub fn setInline(element: *Instance, name: []const u8, value: []const u8) !void 
 /// removeAttribute("style")` after every unset, which the WPT expectations
 /// (and the browsers) follow.
 pub fn removeInline(element: *Instance, name: []const u8) !void {
-    const declaration = (try declarationOf(element)) orelse return;
+    if (!try common.isHtmlElement(element)) return;
     var write = try undo.AttributeWrite.begin(element, "style");
     errdefer write.abandon();
-    var old = try interfaces.CSSStyleDeclaration.call_removeProperty(declaration, DOMString.initInterned(name));
-    old.deinit(element.ctx.allocator);
+    element.ctx.allocator.free(try dom.style.inline_style.removeProperty(element, name, element.ctx.allocator));
     try write.end();
     try dropEmptyStyleAttribute(element);
 }

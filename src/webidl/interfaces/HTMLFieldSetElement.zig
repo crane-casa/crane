@@ -281,6 +281,7 @@ pub const HTMLFieldSetElement = struct {
         Meta.MixinTypes,
         struct {
             cached_validity: ?*runtime.Instance = null,
+            cached_validity_generation: u64 = 0,
             _internal: ?*HTMLFieldSetElementImpl.InternalState = null,
         },
     );
@@ -477,11 +478,12 @@ pub const HTMLFieldSetElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_validity) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_validity_generation)) return cached;
         }
         const value = try HTMLFieldSetElementImpl.get_validity(instance);
         try @import("dom").same_object_cache.made(instance, value, "validity", .impl_keeps);
         state.own.cached_validity = value;
+        state.own.cached_validity_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

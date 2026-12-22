@@ -77,6 +77,7 @@ pub const InternalState = struct {
         .insertion = &insertionSteps,
         .removing = &removingSteps,
         .children_changed = &childrenChangedSteps,
+        .attribute_changed = &attributeChangeSteps,
     };
 
     pub fn deinit(self: *InternalState) void {

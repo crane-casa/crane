@@ -199,6 +199,50 @@ pub const MemberHold = struct {
     }
 };
 
+/// A `MemberHold` whose member is always a node: 24 bytes on an engine that
+/// traces held nodes itself, half a MemberHold, for a holder script makes in
+/// numbers - every getComputedStyle's declaration names its element with one
+/// (GitHub #598), as Blink's CSSComputedStyleDeclaration does with its
+/// `Member<Element> element_`. The same counted reference, the same trace,
+/// and - while the engine keeps node edges - the same keep.
+pub const NodeMemberHold = struct {
+    hold: Hold = .{},
+    /// Whether a keep was taken (`keepMemberOf`): never on an engine that
+    /// traces held nodes itself.
+    kept: if (keeps_node_edges) bool else void = if (keeps_node_edges) false else {},
+
+    const keeps_node_edges = engine.capabilities.wrapper_tracing == .emulated;
+
+    /// Hold `member`, a node, from `owner`, and keep its opaque root in
+    /// `slot`. Holds nothing yet.
+    pub fn take(self: *NodeMemberHold, owner: *runtime.Instance, member: *runtime.Instance, slot: engine.TracedSlot) void {
+        invariant.assert(self.hold.node == null, @src());
+        const base = instance_bridge.getNodeBase(@ptrCast(member)) orelse invariant.fail(@src(), "a NodeMemberHold's member is a node");
+        self.hold.link(member, base);
+        const kept = keepMemberOf(owner, member, true, slot);
+        if (keeps_node_edges) self.kept = kept;
+    }
+
+    /// The member, or null once it was freed (a teardown net).
+    pub fn get(self: *const NodeMemberHold) ?*runtime.Instance {
+        return self.hold.get();
+    }
+
+    /// Let the member go, and the keep: the owner is cleared or going.
+    pub fn release(self: *NodeMemberHold, owner: *runtime.Instance, slot: engine.TracedSlot) void {
+        self.hold.unlink();
+        if (keeps_node_edges) {
+            if (self.kept) engine.forgetTracedChild(owner, slot);
+            self.kept = false;
+        }
+    }
+
+    /// The collector's pause: the member node's wrappers (`Hold.trace`).
+    pub fn trace(self: *const NodeMemberHold, tracer: *engine.Tracer) void {
+        self.hold.trace(tracer);
+    }
+};
+
 // ============================================================================
 // Counted references: a holder's Ref(Node)
 // ============================================================================

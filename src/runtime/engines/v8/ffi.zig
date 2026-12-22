@@ -165,7 +165,7 @@ pub const FunctionCallbackInfo = opaque {
     pub extern fn v8_FunctionCallbackInfo_This(self: *const FunctionCallbackInfo) *Object;
 
     /// The instance the receiver reaches (v8_Object_Instance's rule: its
-    /// platform anchor's, looked through a legacy platform object's proxy; a
+    /// platform anchor's, looked through the Location proxy; a
     /// node's; a realm's global's field); null for a receiver that is no
     /// wrapper, a severed one, or one that is not an object. Makes no handle.
     /// The brand check is the instance's state ancestry (`conv.implements`).
@@ -181,7 +181,7 @@ pub const FunctionCallbackInfo = opaque {
     /// the callback's isolate and its embedder data in `data_slot` (the
     /// adapter's IsolateTemplates) into `out`, and the receiver's node
     /// wrapper slot when `this` is a node's own API wrapper; null for any
-    /// other receiver - a legacy platform object's proxy, an isolated
+    /// other receiver - the Location proxy, an isolated
     /// world's wrapper, a plain object, a severed anchor - which the generic
     /// callback reads instead. Makes no handle.
     pub extern fn v8_FunctionCallbackInfo_LeanNodeReceiver(self: *const FunctionCallbackInfo, data_slot: c_int, out: *LeanReceiver) ?*anyopaque;
@@ -325,6 +325,23 @@ pub const FunctionCallbackInfo = opaque {
     pub inline fn getNewTarget(self: *const FunctionCallbackInfo) ?*Value {
         return v8_FunctionCallbackInfo_NewTarget(self);
     }
+
+    /// What the receiver V8 made for a construct call was given as its
+    /// prototype (v8_wrapper.cpp).
+    pub const ReceiverPrototype = enum(c_int) {
+        /// NewTarget's `prototype`.
+        from_new_target = 0,
+        /// %Object.prototype%, NewTarget's `prototype` being no object.
+        no_object = 1,
+        /// Unknown: an exception is pending.
+        threw = 2,
+        _,
+    };
+
+    /// `ReceiverPrototype` of this construct call. `realm`: with `no_object`,
+    /// GetFunctionRealm(NewTarget), OWNED (v8_Context_Dispose); null
+    /// otherwise.
+    pub extern fn v8_FunctionCallbackInfo_ReceiverPrototype(self: *const FunctionCallbackInfo, realm: *?*Context) ReceiverPrototype;
 };
 
 /// PropertyCallbackInfo - Encapsulates information about a property access from JavaScript
@@ -1737,30 +1754,85 @@ pub extern fn v8_Object_Set(object: *Object, context: *Context, key: *Value, val
 pub extern fn v8_Object_Delete(object: *Object, context: *Context, key: *Value) bool;
 pub extern fn v8_Object_CreateDataProperty(object: *Object, context: *Context, key: *String, value: *Value) bool;
 pub extern fn v8_Object_Get(object: *Object, context: *Context, key: *Value) ?*Value;
-/// WebIDL 3.2.18: `object`'s dictionary member `name` (`length` bytes of
-/// UTF-8), as v8_Object_Get answers - OWNED, or null when the Get threw
-/// (the exception pending). `name` is the member's comptime name: the key
-/// made for it is the isolate's (node650, GitHub #650).
-pub extern fn v8_Object_GetMember(isolate: *Isolate, object: *Object, context: *Context, name: [*]const u8, length: c_int) ?*Value;
-/// How v8_Object_GetMemberBoolean / v8_Object_GetMemberNumber read a member.
-pub const MemberRead = enum(c_int) {
-    /// The Get or the ToNumber threw: the exception is pending.
-    threw = -1,
-    /// The member is undefined (not present); `out` is not written.
-    undefined = 0,
-    /// A present value; `out` is its ToBoolean or ToNumber.
-    value = 1,
-    /// The member is null; `out` is ToBoolean(null) or ToNumber(null).
-    null = 2,
-    /// A Symbol or a BigInt where a number is read: nothing ran, nothing is
-    /// pending (the caller's TypeError, as `conversions.toNumber`'s).
-    refused = 3,
-    _,
+/// One member of a dictionary type, as `v8_Dictionary_Read` reads it: the
+/// C++ side's DictionaryMember, field for field.
+pub const DictionaryMember = extern struct {
+    /// Its identifier, `length` bytes of UTF-8 for the process's life.
+    name: [*]const u8,
+    length: i32,
+    kind: Kind,
+    /// The read stops after this member when it is present: its conversion
+    /// can still fail, and the next member's Get must then never run.
+    last: bool,
+    /// A required member: the read stops at it when it is undefined.
+    required: bool,
+
+    pub const Kind = enum(u8) {
+        /// ToBoolean of the value: MemberRead `.false`, `.true` or `.null`.
+        boolean = 0,
+        /// ToNumber of the value: `.number`, `.null` or `.refused`.
+        number = 1,
+        /// The value itself: `.value` or `.null` with an OWNED handle, at
+        /// which the read stops - its conversion may run script.
+        value = 2,
+    };
 };
-/// `object`'s dictionary member `name` and ToBoolean of it, with no handle.
-pub extern fn v8_Object_GetMemberBoolean(isolate: *Isolate, object: *Object, context: *Context, name: [*]const u8, length: c_int, out: *bool) MemberRead;
-/// `object`'s dictionary member `name` and ToNumber of it, with no handle.
-pub extern fn v8_Object_GetMemberNumber(isolate: *Isolate, object: *Object, context: *Context, name: [*]const u8, length: c_int, out: *f64) MemberRead;
+
+/// A dictionary type's members, its inherited dictionaries' first
+/// (`conversions.DictionaryTable`). Its address, constant for the process,
+/// names the type: the isolate keeps the member keys by it.
+pub const Dictionary = extern struct {
+    members: [*]const DictionaryMember,
+    count: i32,
+};
+
+/// What `v8_Dictionary_Read` read of one member: the C++ side's MemberRead.
+pub const MemberRead = extern struct {
+    value: extern union {
+        /// `.number`: ToNumber of the value.
+        number: f64,
+        /// `.value`, and a `.null` of a member of `Kind.value`: OWNED.
+        handle: *Value,
+    },
+    state: State,
+
+    pub const State = enum(i32) {
+        undefined = 0,
+        null = 1,
+        false = 2,
+        true = 3,
+        number = 4,
+        value = 5,
+        /// A Symbol or a BigInt where a number is read: nothing ran, nothing
+        /// is pending (the caller's TypeError, as `conversions.toNumber`'s).
+        refused = 6,
+        /// The Get or the ToNumber threw: the exception is pending.
+        threw = 7,
+    };
+};
+
+/// What `v8_Dictionary_Read` answers for a value that is no object.
+pub const dictionary_is_undefined: c_int = -1;
+pub const dictionary_is_null: c_int = -2;
+pub const dictionary_is_refused: c_int = -3;
+
+/// sizeof and field offsets of the C++ side's three structs, for the test
+/// that pins this file's against them.
+pub extern fn v8_Dictionary_Layout(out: *[8]usize) void;
+
+/// WebIDL 3.2.18 step 4 for `value`: members `first` on of `dictionary`, in
+/// order, each with one Get, into `reads` - up to the first member the
+/// caller has to convert before the next may be read (a value, a number
+/// marked `last`), or that ends the conversion (a Get that threw, a refused
+/// number, a required member that is undefined). Returns the index after the
+/// last member read, or one of the answers above, having read nothing.
+pub extern fn v8_Dictionary_Read(isolate: *Isolate, value: *Value, context: *Context, dictionary: *const Dictionary, first: c_int, reads: [*]MemberRead) c_int;
+/// `v8_Dictionary_Read` of argument `index` of the call `info`, in the
+/// current context: no handle of the argument is made.
+pub extern fn v8_FunctionCallbackInfo_ReadDictionary(info: *const FunctionCallbackInfo, index: c_int, dictionary: *const Dictionary, first: c_int, reads: [*]MemberRead) c_int;
+/// The reads `isolate` made (v8_Dictionary_Read and
+/// v8_FunctionCallbackInfo_ReadDictionary; tests: one for a whole dictionary).
+pub extern fn v8_Debug_DictionaryReads(isolate: *Isolate) u64;
 /// The dictionary member keys `isolate` made (tests: a key is made once).
 pub extern fn v8_Debug_DictionaryKeysMade(isolate: *Isolate) u64;
 pub extern fn v8_Object_HasOwnProperty(object: *Object, context: *Context, key: *Value) bool;
@@ -1788,7 +1860,7 @@ pub extern fn v8_Object_GetPropertyNames(context: *Context, obj: *Object) ?*Arra
 /// `value` may be null: clearing field 0 is how a discarded Window is severed
 /// from its global proxy (realm_global.clearInstance).
 pub extern fn v8_Object_SetAlignedPointerInInternalField(object: *Object, index: c_int, value: ?*anyopaque) void;
-/// The object's internal field count - of a legacy platform object's proxy,
+/// The object's internal field count - of the Location proxy,
 /// its target's.
 pub extern fn v8_Object_InternalFieldCount(object: *Object) c_int;
 /// The aligned pointer in internal field `index` (a proxy's target's), or
@@ -1797,14 +1869,14 @@ pub extern fn v8_Object_InternalFieldCount(object: *Object) c_int;
 pub extern fn v8_Object_GetAlignedPointerFromInternalField(object: *Object, index: c_int) ?*anyopaque;
 /// The instance `object` reaches, or null - the binding's ONE read of a
 /// platform object's instance (v8_wrapper.cpp instanceOfObject; Blink's
-/// ToAnyScriptWrappable): looked through a legacy platform object's proxy to
+/// ToAnyScriptWrappable): looked through the Location proxy to
 /// its target, a non-node platform object's PlatformAnchor (Object::Unwrap
 /// under the platform anchors' tags; null once severed), a node's NodeAnchor
 /// (its slot's node), or a realm's global's internal field 0. Null for any
 /// other object. The isolate is the current one.
 pub extern fn v8_Object_Instance(object: *Object) ?*anyopaque;
 /// THE LINK (platform_anchor.zig `bind`; Blink's V8DOMWrapper::SetNativeInfo):
-/// `box`'s object - through a legacy platform object's proxy, its target -
+/// `box`'s object - through the Location proxy, its target -
 /// reaches `instance` from here, by a new anchor on `isolate`'s C++ heap that
 /// the object is Wrapped with (v8::Object::Wrap): a HolderAnchor when
 /// `holds_nodes` (once the realm's cache has taken the wrapper, a collection
@@ -1843,6 +1915,9 @@ pub extern fn v8_WrapperCell_Detach(isolate: *Isolate, cell: *WrapperCell, keep_
 /// no more. On `isolate`'s thread; it is entered for the call if it is not
 /// current.
 pub extern fn v8_WrapperCell_SetStrong(isolate: *Isolate, cell: *WrapperCell, strong: bool) void;
+/// The wrappers `isolate`'s caches hold strongly by a handle beside their
+/// record's reference, and the places kept for them. For tests.
+pub extern fn v8_test_WrapperCells_Strong(isolate: *Isolate, places: ?*u64) u64;
 /// The wrapper caches' two steps inside `isolate`'s collections, installed
 /// once per isolate: `weak(data)` in a full collection's atomic pause after
 /// its marking, `dropped(data, cell)` when a young-generation collection
@@ -1926,16 +2001,78 @@ pub extern fn v8_Debug_WrappedInstanceDeadBytes(isolate: ?*Isolate) u64;
 pub extern fn v8_Object_Dispose(obj: *Object) void;
 pub extern fn v8_Object_DefineProperty(object: *Object, context: *Context, key: *Value, value: *Value, writable: bool, enumerable: bool, configurable: bool) bool;
 
-/// Set an accessor property (getter/setter) on an existing V8 Object
-/// This creates an own property with getter/setter functions, visible to Object.getOwnPropertyDescriptor
-/// Used to make Window properties own properties of the global object for cross-realm compliance
-pub extern fn v8_Object_SetAccessorProperty(
-    object: *Object,
-    context: *Context,
-    name: *String,
-    getter: ?FunctionCallback,
-    setter: ?FunctionCallback,
-) bool;
+/// A function the binding installs on each realm's objects - a [Global]
+/// interface's members, a namespace's, a static one, an iterator's - as WebIDL
+/// 3.7.6 makes it: a built-in function with its name and length that is no
+/// constructor. The C++ side's MemberFunction, field for field. Its address,
+/// constant for the process, names it: the isolate makes its template once
+/// and every realm its function from that (`v8_Context_MemberFunction`), so
+/// nothing here may say which realms have it.
+pub const MemberFunction = extern struct {
+    callback: FunctionCallback,
+    /// The property's identifier: the function's name, after "get " or "set "
+    /// for an attribute's.
+    name: [*]const u8,
+    /// A getter's: the private property of the holder V8 reads instead of
+    /// calling it (`v8_Object_DefineAccessor`).
+    cache_key: ?[*]const u8,
+    name_length: i32,
+    cache_key_length: i32,
+    length: i32,
+    kind: Kind,
+    /// False: V8 runs WebIDL's security check on the receiver first
+    /// (cross_origin.zig).
+    accepts_any_receiver: bool,
+
+    pub const Kind = enum(u8) {
+        operation = 0,
+        getter = 1,
+        setter = 2,
+        /// A legacy factory function: a constructor, with a `prototype`.
+        constructor = 3,
+    };
+
+    pub const Description = struct {
+        kind: Kind,
+        name: []const u8,
+        callback: FunctionCallback,
+        length: i32 = 0,
+        accepts_any_receiver: bool = true,
+        cache_key: ?[]const u8 = null,
+    };
+
+    /// The process's one constant for `description`.
+    pub fn of(comptime description: Description) *const MemberFunction {
+        return &struct {
+            const member: MemberFunction = .{
+                .callback = description.callback,
+                .name = description.name.ptr,
+                .cache_key = if (description.cache_key) |key| key.ptr else null,
+                .name_length = description.name.len,
+                .cache_key_length = if (description.cache_key) |key| key.len else 0,
+                .length = description.length,
+                .kind = description.kind,
+                .accepts_any_receiver = description.accepts_any_receiver,
+            };
+        }.member;
+    }
+};
+/// `context`'s function for `member`: one a context. OWNED; null on failure.
+pub extern fn v8_Context_MemberFunction(context: *Context, member: *const MemberFunction) ?*Function;
+/// Define operation `member` on `object`: a data property holding `context`'s
+/// function for it, with `attributes` (PropertyAttribute).
+pub extern fn v8_Object_DefineOperation(object: *Object, context: *Context, member: *const MemberFunction, attributes: c_int) bool;
+/// Define an attribute on `object`: an accessor property of `getter`'s name
+/// whose functions are `context`'s for `getter` and `setter` (null:
+/// undefined), visible to Object.getOwnPropertyDescriptor, with `attributes`.
+pub extern fn v8_Object_DefineAccessor(object: *Object, context: *Context, getter: *const MemberFunction, setter: ?*const MemberFunction, attributes: c_int) bool;
+/// sizeof and offsets of the C++ side's MemberFunction, for the test that
+/// pins this file's against them.
+pub extern fn v8_MemberFunction_Layout(out: *[8]usize) void;
+/// The FunctionTemplates the binding asked `isolate` for, those of
+/// `v8_FunctionTemplate_New` and of member functions (tests: a second realm
+/// asks for none).
+pub extern fn v8_Debug_FunctionTemplatesMade(isolate: *Isolate) u64;
 
 pub extern fn v8_Object_SetPrototype(object: *Object, context: *Context, prototype: *Value) bool;
 /// Set the prototype using the newer V2 API that works properly with global objects
@@ -1951,6 +2088,9 @@ pub extern fn v8_Context_ErrorPrototype(context: *Context) ?*Object;
 /// %AsyncIteratorPrototype% of `context` - the realm's intrinsic, by V8's own
 /// name for it (no script is evaluated), kept per context. Caller owns it.
 pub extern fn v8_Context_AsyncIteratorPrototype(isolate: *Isolate, context: *Context) ?*Value;
+/// `context`'s %Iterator.prototype%, whatever script did to Array. OWNED;
+/// null on failure.
+pub extern fn v8_Context_IteratorPrototype(isolate: *Isolate, context: *Context) ?*Value;
 /// Whether two module handles name the same module.
 pub extern fn v8_Module_Equals(a: *Module, b: *Module) bool;
 
@@ -4346,12 +4486,6 @@ pub extern fn v8_Proxy_New(context: *Context, target: *Object, handler: *Object)
 /// @return true if the value is a Proxy, false otherwise
 pub extern fn v8_Value_IsProxy(value: *Value) bool;
 
-/// Get the target of a Proxy
-///
-/// @param proxy - The Proxy object
-/// @return Global handle to the target, or null if not a Proxy
-pub extern fn v8_Proxy_GetTarget(proxy: *Object) ?*Value;
-
 /// Get the handler of a Proxy
 ///
 /// @param proxy - The Proxy object
@@ -4375,8 +4509,6 @@ pub extern fn v8_Proxy_IsRevoked(proxy: *Object) bool;
 /// (WebDriver BiDi "serialize as a remote value" step 6's order); 0 for none.
 pub extern fn v8_Value_ObjectKind(value: *Value) c_int;
 
-/// Create a transparent Proxy for legacy platform objects with WebIDL-compliant
-/// [[OwnPropertyKeys]] enumeration order: indexed → named → own → symbols
 /// A strong edge, invisible to script, from `holder` to `value` (a private
 /// property keyed `key`): `value` lives as long as `holder`. Neither handle is
 /// taken over.
@@ -4404,8 +4536,6 @@ pub extern fn v8_Isolate_GetSameObjectKeyCount(isolate: *Isolate) usize;
 /// The String arguments `FunctionCallbackInfo.v8_FunctionCallbackInfo_ReadArgument`
 /// read by UTF-8 encoding in `isolate`. For tests.
 pub extern fn v8_Isolate_GetArgumentUtf8Writes(isolate: *Isolate) u64;
-
-pub extern fn v8_CreateLegacyPlatformObjectProxy(context: *Context, target: *Object, named_setter: bool) ?*Object;
 
 // Lane regions for additive FFI (AGENTS.md "The engine boundary"): each lane adds
 // its functions only inside its own region, so parallel lanes never edit the same lines.
@@ -4968,17 +5098,6 @@ pub extern fn v8_ObjectTemplate_SetAccessorPropertyChecked(
 pub extern fn v8_CreateLocationObject(context: *Context, target: *Object) ?*Object;
 
 pub extern fn v8_ObjectTemplate_SetLocationValueOfAndToPrimitive(tpl: *ObjectTemplate) void;
-/// v8_Object_SetAccessorProperty with each function's receiver check.
-pub extern fn v8_Object_SetAccessorPropertyChecked(
-    object: *Object,
-    context: *Context,
-    name: *String,
-    getter: ?FunctionCallback,
-    setter: ?FunctionCallback,
-    getter_accepts_any_receiver: bool,
-    setter_accepts_any_receiver: bool,
-    attributes: c_int,
-) bool;
 /// The cross-origin template callbacks, for the snapshot's external
 /// references: writes up to `capacity`, answers the count.
 pub extern fn v8_CrossOrigin_ExternalReferences(out: [*]usize, capacity: usize) usize;
@@ -5220,21 +5339,6 @@ pub extern fn v8_ObservableArray_DefineProperty(info: *const FunctionCallbackInf
 // Cached Window accessors and Document named shadows (GitHub #556, #559;
 // v8_wrapper.cpp's lane docfast1 block).
 
-/// v8_Object_SetAccessorPropertyChecked with a getter V8 never calls for a
-/// property read (FunctionTemplate::NewWithCache): the holder's private
-/// `cache_key` answers it, and must be set before any script runs.
-pub extern fn v8_Object_SetCachedAccessorPropertyChecked(
-    object: *Object,
-    context: *Context,
-    name: *String,
-    getter: FunctionCallback,
-    setter: ?FunctionCallback,
-    getter_accepts_any_receiver: bool,
-    setter_accepts_any_receiver: bool,
-    attributes: c_int,
-    cache_key: [*]const u8,
-    cache_key_len: c_int,
-) bool;
 /// Whether `context`'s global proxy is attached to `context`'s own global
 /// object: false once a navigation handed it on, or detached it.
 pub extern fn v8_Context_GlobalIsAttached(context: *Context) bool;

@@ -24,6 +24,13 @@
 //! member is nullable, the abrupt completion of a Get or a ToNumber ending the
 //! conversion, and an undefined or null dictionary read as every member
 //! undefined - with no Get, since there is no object.
+//!
+//! The members are read in one call into the adapter (dictionary_reader.zig,
+//! batch 2): a second one only after a member whose conversion can run script
+//! or fail. At 86b56a3d9 observe(node, {attributes: true}) spent 6,866 of its
+//! 28.7 k instructions there - 848 to 967 a member, of which V8's Get was
+//! about 500: each a call, a HandleScope, two Locals from Globals and a hash
+//! look-up of the key.
 
 const std = @import("std");
 const test_process = @import("test_process.zig");
@@ -34,6 +41,7 @@ const ffi = v8.ffi;
 const interfaces = @import("interfaces");
 const conversions = v8.conversions;
 const iface = v8.interface_mod;
+const webidl_opt = @import("webidl");
 
 /// Generated dictionaries, named through the operations that take them
 /// (tests/v8 has no `dictionaries` import of its own).
@@ -398,4 +406,204 @@ test "node650: a dictionary's member keys are made once per isolate" {
     const empty = try conversions.fromV8Value(dictionaries.MutationObserverInit, testing.allocator, e.isolate, e.context, undefined_value);
     defer iface.freeConvertedArg(dictionaries.MutationObserverInit, testing.allocator, empty);
     try testing.expectEqual(after_event_init, ffi.v8_Debug_DictionaryKeysMade(e.isolate));
+}
+
+/// The adapter's reads of dictionaries while `value` converts to `T`.
+fn readsOf(comptime T: type, value: *ffi.Value) !u64 {
+    const e = test_env.?;
+    const before = ffi.v8_Debug_DictionaryReads(e.isolate);
+    const converted = try conversions.fromV8Value(T, testing.allocator, e.isolate, e.context, value);
+    defer iface.freeConvertedArg(T, testing.allocator, converted);
+    return ffi.v8_Debug_DictionaryReads(e.isolate) - before;
+}
+
+test "node650: a dictionary is read in one call, its inherited members with it, and in one more after a member that converts here" {
+    defer test_agent.close();
+    _ = try env();
+    inline for (.{
+        // Seven members, one present; every one a boolean but
+        // attributeFilter, which is undefined.
+        .{ dictionaries.MutationObserverInit, "({ attributes: true })", 1 },
+        .{ dictionaries.MutationObserverInit, "({})", 1 },
+        // attributeFilter converts here, and the six after it follow.
+        .{ dictionaries.MutationObserverInit, "({ attributeFilter: ['a'], attributes: true })", 2 },
+        .{ dictionaries.MutationObserverInit, "undefined", 1 },
+        .{ dictionaries.MutationObserverInit, "null", 1 },
+        // EventInit's three and CustomEventInit's own, from the one object.
+        .{ dictionaries.CustomEventInit, "({ bubbles: true, cancelable: false })", 1 },
+        .{ dictionaries.CustomEventInit, "({ detail: 1 })", 1 },
+        // Numbers are read on past, but one its [EnforceRange] can refuse.
+        .{ Mixed, "({ alpha: 1, clamped: 9, count: 2, single: 1, zeta: 0 })", 1 },
+        .{ Mixed, "({ enforced: 1 })", 2 },
+        .{ Mixed, "({ enforced: 1, ratio: 0.5 })", 3 },
+        .{ Mixed, "({ enforced: null, ratio: undefined })", 1 },
+    }) |case| {
+        const value = try eval(case[1]);
+        defer ffi.v8_Value_Dispose(value);
+        const reads = readsOf(case[0], value) catch |err| {
+            std.debug.print("{s}: {s}\n", .{ case[1], @errorName(err) });
+            return err;
+        };
+        testing.expectEqual(@as(u64, case[2]), reads) catch |err| {
+            std.debug.print("{s} took {d} reads\n", .{ case[1], reads });
+            return err;
+        };
+    }
+}
+
+test "node650: a member whose conversion fails ends the reads before the next member's Get" {
+    defer test_agent.close();
+    _ = try env();
+    inline for (.{
+        // [EnforceRange], out of range: `kind` is never read.
+        .{ "{ enforced: 2 ** 40 }", "alpha,clamped,count,enforced" },
+        // A restricted double: `single` is never read.
+        .{ "{ ratio: Infinity }", "alpha,clamped,count,enforced,kind,nullable_count,nullable_flag,ratio" },
+        // An enumeration's TypeError: `nullable_count` is never read.
+        .{ "{ kind: 'neither' }", "alpha,clamped,count,enforced,kind" },
+        // ToNumber of a Symbol.
+        .{ "{ count: Symbol() }", "alpha,clamped,count" },
+    }) |case| {
+        const object = try eval(comptime recordingProxy(case[0]));
+        defer ffi.v8_Value_Dispose(object);
+        const outcome = convertCatching(Mixed, object);
+        if (outcome.thrown) |thrown| ffi.v8_Value_Dispose(thrown);
+        try testing.expectError(error.TypeError, outcome.result);
+        const reads = try evalString("globalThis.reads.join()");
+        defer testing.allocator.free(reads);
+        try testing.expectEqualStrings(case[1], reads);
+    }
+    // A required member that is undefined: `name`, after `must`, is not read.
+    const object = try eval(comptime recordingProxy("{ flag: true, name: 'n' }"));
+    defer ffi.v8_Value_Dispose(object);
+    const outcome = convertCatching(WithRequired, object);
+    if (outcome.thrown) |thrown| ffi.v8_Value_Dispose(thrown);
+    try testing.expectError(error.TypeError, outcome.result);
+    const reads = try evalString("globalThis.reads.join()");
+    defer testing.allocator.free(reads);
+    try testing.expectEqualStrings("flag,must", reads);
+}
+
+/// The interfaces whose constructor takes (type, optional eventInitDict):
+/// more dictionary types than an isolate's table of keys starts with.
+const event_interfaces = .{
+    "UIEvent",      "MouseEvent",      "KeyboardEvent", "FocusEvent",          "InputEvent",
+    "WheelEvent",   "PointerEvent",    "ErrorEvent",    "ProgressEvent",       "MessageEvent",
+    "CloseEvent",   "HashChangeEvent", "PopStateEvent", "CompositionEvent",    "AnimationEvent",
+    "StorageEvent", "TransitionEvent", "SubmitEvent",   "PageTransitionEvent",
+};
+
+/// A native function converting its argument, an object, to each of
+/// `event_interfaces`' dictionaries and to MutationObserverInit.
+fn convertOthers(info: *const ffi.FunctionCallbackInfo) callconv(.c) void {
+    const e = test_env.?;
+    const value = info.get(0);
+    defer ffi.v8_Value_Dispose(value);
+    others_failed = false;
+    inline for (event_interfaces) |name| {
+        const Init = @FieldType(@typeInfo(@TypeOf(@field(interfaces, name).call_constructor)).@"fn".param_types[2].?, "value");
+        if (conversions.fromV8Value(Init, testing.allocator, e.isolate, e.context, value)) |init| {
+            iface.freeConvertedArg(Init, testing.allocator, init);
+            iface.releaseAnyArgument(Init, init);
+        } else |_| others_failed = true;
+    }
+}
+var others_failed = false;
+
+/// `callback` as the global function `name`.
+fn install(name: []const u8, callback: ffi.FunctionCallback) !void {
+    const e = try env();
+    const template = ffi.v8_FunctionTemplate_New(e.isolate, callback, null) orelse return error.TemplateFailed;
+    defer ffi.v8_FunctionTemplate_Dispose(template);
+    const function = ffi.v8_FunctionTemplate_GetFunction(template, e.context) orelse return error.FunctionFailed;
+    defer ffi.v8_Function_Dispose(function);
+    const global = ffi.v8_Context_Global(e.context) orelse return error.NoGlobal;
+    defer ffi.v8_Object_Dispose(global);
+    const key = ffi.v8_String_NewFromUtf8(e.isolate, name.ptr, @intCast(name.len)) orelse return error.StringFailed;
+    defer ffi.v8_String_Dispose(key);
+    if (!ffi.v8_Object_Set(global, e.context, @ptrCast(key), @ptrCast(function))) return error.SetFailed;
+}
+
+test "node650: a getter that converts other dictionaries leaves the keys of the one being read where they are" {
+    defer test_agent.close();
+    const e = try env();
+    try install("convertOthers", convertOthers);
+    // The first conversion of all: `count`'s getter makes the keys of
+    // nineteen other dictionaries, whose table grows under the read.
+    const object = try eval("({ alpha: true, get count() { convertOthers({ bubbles: true }); return 4; }, single: 2, text: { toString() { convertOthers({}); return 'made'; } }, zeta: true })");
+    defer ffi.v8_Value_Dispose(object);
+    for (0..2) |_| {
+        var mixed = try conversions.fromV8Value(Mixed, testing.allocator, e.isolate, e.context, object);
+        defer freeMixed(&mixed);
+        try testing.expect(!others_failed);
+        try testing.expectEqual(true, mixed.alpha.?);
+        try testing.expectEqual(@as(u32, 4), mixed.count.?);
+        try testing.expectEqual(@as(f32, 2), mixed.single.?);
+        try testing.expectEqualStrings("made", mixed.text.?.asSlice());
+        try testing.expectEqual(true, mixed.zeta.?);
+    }
+}
+
+/// What `takesOptions` converted of its call.
+var taken: struct { passed: bool = false, failed: bool = false, attributes: ?bool = null, filters: usize = 0, reads: u64 = 0, contexts: bool = false } = .{};
+
+/// A native function converting argument 0 as a binding does an operation's
+/// `optional MutationObserverInit`: from the call, with no handle of it.
+fn takesOptions(info: *const ffi.FunctionCallbackInfo) callconv(.c) void {
+    const e = test_env.?;
+    const Options = webidl_opt.Opt(dictionaries.MutationObserverInit);
+    var frame = v8.call_frame.CallFrame.init(info, false);
+    defer frame.release();
+    const before = ffi.v8_Debug_DictionaryReads(e.isolate);
+    const options = conversions.dictionaryArgument(Options, null, testing.allocator, e.isolate, &frame, info, 0) catch {
+        taken = .{ .failed = true };
+        return;
+    };
+    defer iface.freeConvertedArg(Options, testing.allocator, options);
+    taken = .{
+        .passed = options.wasPassed(),
+        .attributes = if (options.wasPassed()) options.getValue().attributes else null,
+        .filters = if (options.wasPassed()) (if (options.getValue().attributeFilter) |filter| filter.len else 0) else 0,
+        .reads = ffi.v8_Debug_DictionaryReads(e.isolate) - before,
+        .contexts = frame.current != null,
+    };
+}
+
+test "node650: a dictionary argument is read from the call: undefined is not passed, null is empty, a primitive a TypeError" {
+    defer test_agent.close();
+    _ = try env();
+    try install("takesOptions", takesOptions);
+    const Taken = @TypeOf(taken);
+    inline for (.{
+        .{ "takesOptions({ attributes: true })", Taken{ .passed = true, .attributes = true, .reads = 1 } },
+        // The filter's conversion asks for the context, and the six after it
+        // for a second read.
+        .{ "takesOptions({ attributes: 0, attributeFilter: ['a', 'b'] })", Taken{ .passed = true, .attributes = false, .filters = 2, .reads = 2, .contexts = true } },
+        .{ "takesOptions(undefined)", Taken{ .reads = 1 } },
+        .{ "takesOptions()", Taken{ .reads = 1 } },
+        .{ "takesOptions(null)", Taken{ .passed = true, .reads = 1 } },
+        .{ "takesOptions(3)", Taken{ .failed = true } },
+        .{ "takesOptions('options')", Taken{ .failed = true } },
+    }) |case| {
+        ffi.v8_Value_Dispose(try eval(case[0]));
+        testing.expectEqual(case[1], taken) catch |err| {
+            std.debug.print("{s}\n", .{case[0]});
+            return err;
+        };
+    }
+}
+
+test "node650: the bridge's dictionary structs are the binding's" {
+    var layout: [8]usize = undefined;
+    ffi.v8_Dictionary_Layout(&layout);
+    try testing.expectEqual([8]usize{
+        @sizeOf(ffi.DictionaryMember),
+        @offsetOf(ffi.DictionaryMember, "length"),
+        @offsetOf(ffi.DictionaryMember, "kind"),
+        @offsetOf(ffi.DictionaryMember, "last"),
+        @offsetOf(ffi.DictionaryMember, "required"),
+        @sizeOf(ffi.Dictionary),
+        @sizeOf(ffi.MemberRead),
+        @offsetOf(ffi.MemberRead, "state"),
+    }, layout);
 }
