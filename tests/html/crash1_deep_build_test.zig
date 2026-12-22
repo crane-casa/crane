@@ -2,7 +2,7 @@
 //! native frame per level (lane crash1 batch 3; the zero-crashes rule).
 //!
 //! The insert and remove steps walk the moved subtree: its connected flags
-//! (mutation.setConnectedRecursive), its insertion and removing steps in
+//! (mutation.insertedInto and removedFrom), its insertion and removing steps in
 //! shadow-including tree order (tree_helpers.collectShadowIncludingDescendants,
 //! behind insert step 7.7 and remove step 14). Both recursed once per level,
 //! so appending a deep detached tree to the body, or removing it, overflowed

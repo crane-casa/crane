@@ -26,7 +26,7 @@ pub const ImplError = error{ NotImplemented, InvalidStateError, OutOfMemory };
 pub const InternalState = struct {
     /// The dialog's insertion and removing steps, dispatched by kind
     /// (dom.node_steps; GitHub #653/#676).
-    pub const node_steps: dom.node_steps.Steps = .{ .insertion = &insertionSteps, .removing = &removingSteps };
+    pub const node_steps: dom.node_steps.Steps = .{ .insertion = &insertionSteps, .removing = &removingSteps, .attribute_changed = &attributeChangeSteps };
 
     allocator: std.mem.Allocator,
     owner: KeptInstance,

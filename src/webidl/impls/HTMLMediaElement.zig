@@ -56,6 +56,7 @@ pub const InternalState = struct {
         .child_insertion = &childInserted,
         .child_removing = &childRemoved,
         .child_moving = &moved,
+        .attribute_changed = &attributeChanged,
     };
 
     /// The arena the block came from: its element's Browser's.

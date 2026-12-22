@@ -21,7 +21,7 @@ pub const ImplError = error{
 /// - Cached computations, buffers, etc.
 pub const InternalState = struct {
     /// Its DOM steps, dispatched by kind (dom.node_steps; lane ins653 D14).
-    pub const node_steps: @import("dom").node_steps.Steps = .{ .insertion = &insertionSteps };
+    pub const node_steps: @import("dom").node_steps.Steps = .{ .insertion = &insertionSteps, .attribute_changed = &attributeChangeSteps };
 };
 
 /// Filter Effects 1 §15.13: an href (or xlink:href, which an href attribute

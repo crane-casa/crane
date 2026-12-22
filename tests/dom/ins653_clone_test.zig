@@ -5,7 +5,7 @@
 //! selectedcontent's fragment) through the full append.
 //!
 //! - A deep clone's every copied descendant goes through the clone's own append (the counter
-//!   `mutation.overrideClonedAppendsForTest` reads), and the copy is the source's tree: names,
+//!   `mutation.cloned_appends` keeps), and the copy is the source's tree: names,
 //!   data, node document.
 //! - A document's clone: its children are copied into the copy, which is their node document.
 //! - A template's clone: the contents' children are appended to the copy's contents (a parent the
@@ -119,7 +119,7 @@ test "a deep clone appends every copied descendant through the clone's own appen
     _ = try page.add(div, "p");
 
     var appends: u64 = 0;
-    const counting = dom.mutation.overrideClonedAppendsForTest(&appends);
+    const counting = dom.mutation.cloned_appends.overrideForTest(&appends);
     defer counting.restore();
 
     const detached_copy = try interfaces.Node.call_cloneNode(div, deep);
@@ -153,7 +153,7 @@ test "a document's clone copies its children into the copy, their node document"
     _ = try interfaces.Node.call_appendChild(body, try page.text("hello"));
 
     var appends: u64 = 0;
-    const counting = dom.mutation.overrideClonedAppendsForTest(&appends);
+    const counting = dom.mutation.cloned_appends.overrideForTest(&appends);
     defer counting.restore();
 
     const copy = try interfaces.Node.call_cloneNode(page.document, deep);
@@ -184,7 +184,7 @@ test "a template's clone appends the contents' children by the full append, thei
     _ = try interfaces.Node.call_appendChild(content, try interfaces.Document.call_createElement(contents_owner, str("p"), .notPassed()));
 
     var appends: u64 = 0;
-    const counting = dom.mutation.overrideClonedAppendsForTest(&appends);
+    const counting = dom.mutation.cloned_appends.overrideForTest(&appends);
     defer counting.restore();
 
     const copy = try interfaces.Node.call_cloneNode(template, deep);
@@ -216,7 +216,7 @@ test "a clonable shadow root's copy gets its children through the clone's own ap
     try testing.expect((try interfaces.Slottable.get_assignedSlot(light)) == slot);
 
     var appends: u64 = 0;
-    const counting = dom.mutation.overrideClonedAppendsForTest(&appends);
+    const counting = dom.mutation.cloned_appends.overrideForTest(&appends);
     defer counting.restore();
 
     const copy = try interfaces.Node.call_cloneNode(host, deep);

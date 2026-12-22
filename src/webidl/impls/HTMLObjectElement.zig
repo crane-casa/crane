@@ -38,7 +38,7 @@ pub const ImplError = error{
 pub const InternalState = struct {
     /// The object element's post-connection and removing steps, dispatched
     /// by kind (dom.node_steps; GitHub #653/#676).
-    pub const node_steps: dom.node_steps.Steps = .{ .removing = &removingSteps, .post_connection = &postConnectionSteps };
+    pub const node_steps: dom.node_steps.Steps = .{ .removing = &removingSteps, .post_connection = &postConnectionSteps, .attribute_changed = &attributeChangeSteps };
 
     /// The allocator the custom validity message came from: the context's.
     allocator: std.mem.Allocator,

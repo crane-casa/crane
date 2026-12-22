@@ -29,7 +29,7 @@ const runtime = @import("runtime");
 const node_wrappers = @import("node_wrappers.zig");
 
 /// `wrapper` - a fresh object the binding made from `instance`'s interface's template, or the receiver V8 made
-/// for a constructor's NewTarget; a legacy platform object's proxy stands for its target - reaches `instance`
+/// for a constructor's NewTarget; the Location proxy stands for its target - reaches `instance`
 /// from here: its anchor is made on `isolate`'s C++ heap and the object Wrapped with it.
 ///
 /// Nothing for a node: its wrapper gets its NodeAnchor when the wrapper cache takes it (WrapperCache.set ->
@@ -75,7 +75,7 @@ pub fn sever(wrapper: *ffi.Object) void {
 }
 
 /// The instance `object` reaches, or null: the binding's ONE read of a platform object's instance, whatever
-/// kind of wrapper it is - a platform object's (its anchor), a legacy platform object's proxy (its target's),
+/// kind of wrapper it is - a platform object's (its anchor), the Location proxy (its target's),
 /// a node's (its NodeAnchor's slot), a realm's global (internal field 0). Null for any other object, and for a
 /// severed wrapper. It says nothing about which interface the instance implements.
 pub fn instanceOf(object: *ffi.Object) ?*anyopaque {

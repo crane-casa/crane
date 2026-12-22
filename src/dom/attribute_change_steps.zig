@@ -1,23 +1,46 @@
-//! Per-element-type "attribute change steps" (DOM 4.9), which HTML defines
-//! for many elements - an iframe's src and srcdoc navigate it, for one.
+//! The "attribute change steps" (DOM 4.9), which DOM, HTML and SVG define for
+//! elements - an iframe's src and srcdoc navigate it, a changed id moves the
+//! element in its tree's maps - and which of them a change runs (lane ins653
+//! D16, [ruling ins653-27]; GitHub #653).
 //!
-//! Element runs its own change steps (id, class, slot, event handlers) and
-//! then asks this hook, which calls the steps the element's own type
-//! installed. An element type's steps read and write that type's state, so
-//! its impl installs them here and Element never imports it. The shape of
-//! `navigable_container.zig`, keyed by element: each owner installs steps for
-//! the HTML local name it implements.
-//! Namespace-wide attributes, such as HTML and SVG nonce, use a second list
-//! keyed by attribute local name and element namespace. Their owners may
-//! install a borrowed private-value reader beside the change step.
+//! Every attribute an element is given, by the parser, a clone or script,
+//! runs them, and most run none: a class or a data-* name on a div. So a
+//! change compares no string to find that out. It asks two things:
+//!
+//! - the attribute's NAME ID (dom.attribute_names). A name in the static
+//!   table has its steps written beside it: Element's own (`OwnSteps`, a
+//!   comptime table) and the steps an owner installs for one attribute of every
+//!   element of a namespace (`installForAttribute`: nonce, href, popover). A
+//!   name in no static table has none. WebKit's Element::attributeChanged
+//!   switches on NodeName, an integer; Blink and Gecko compare the pointers
+//!   of their static names;
+//! - the element's TYPE, through its vtable (`node_steps.Steps.
+//!   attribute_changed`): the steps of an iframe, an img or an input are
+//!   declared by that type's impl, beside its insertion and removing steps.
+//!   Blink's and WebKit's virtual parseAttribute / attributeChanged and
+//!   Gecko's virtual AfterSetAttr are the same call.
+//!
+//! An attribute in a namespace runs only the steps that say they take one:
+//! an entry installed with `namespaced` (SVG's xlink:href) and an SVG type's
+//! own. Every other step is "if namespace is null" in its standard.
+//!
+//! In a Debug build each change is also planned by the search this replaced,
+//! over the names as strings (`Audit`): the steps that ran must be the steps
+//! it found, in its order.
 //!
 //! Spec: https://dom.spec.whatwg.org/#concept-element-attributes-change-ext
 //!
 //! lint-impls: hook for HTMLIFrameElement, HTMLScriptElement, HTMLDetailsElement, HTMLLinkElement, HTMLInputElement, HTMLSlotElement, HTMLElement, SVGElement, SVGStyleElement, SVGScriptElement
 
 const std = @import("std");
+const builtin = @import("builtin");
 const hook = @import("hook.zig");
+const invariant = @import("invariant");
 const runtime = @import("runtime");
+const attribute_names = @import("attribute_names.zig");
+const element_name = @import("element_name.zig");
+const NameId = attribute_names.NameId;
+const Namespace = element_name.Namespace;
 
 /// The attribute change steps of one element type: given the element, the
 /// attribute's local name, its old value and new value (null when absent),
@@ -30,29 +53,169 @@ pub const Steps = *const fn (
     namespace: ?[]const u8,
 ) void;
 
-const Entry = struct {
-    /// The element's local name, in the HTML namespace.
-    element: []const u8,
-    steps: Steps,
+// ============================================================================
+// Element's own steps, by the attribute's name
+// ============================================================================
+
+/// Which of the steps Element runs for every element a change of one name
+/// has: those written in Element.zig and in the modules it calls, for an
+/// attribute in no namespace.
+pub const OwnSteps = packed struct(u16) {
+    /// HTML "reflecting content attributes": the explicitly set
+    /// attr-element or attr-elements goes (dom.element_references).
+    references: bool = false,
+    /// DOM 4.9: the element's ID (dom.tree_ordered_map).
+    id: bool = false,
+    /// The names of embed, form, iframe, img and object elements
+    /// (dom.tree_ordered_map).
+    name: bool = false,
+    /// DOM 4.2.2.2: the slottable's name (dom.shadow_dom_algorithms).
+    slot: bool = false,
+    /// HTML 8.1.8.1: an event handler content attribute.
+    event_handler: bool = false,
+    /// HTML 3.2.6.5: the style attribute.
+    style: bool = false,
+    /// HTML 15.3: the background presentational hint is read again.
+    background: bool = false,
+    /// The value may name a style resource
+    /// (style/resource_loading.canCarryResource).
+    resource: bool = false,
+    /// HTML 4.10.18.3: the control's form owner is reset - its parser
+    /// association goes (html.form_associated). A plain input's too, on a
+    /// page with no custom element.
+    form_association: bool = false,
+    /// HTML 4.10.3: the form's past names map (html.form_past_names).
+    /// Plain controls' too.
+    form_past_names: bool = false,
+    /// HTML 4.10.18.3 and 4.10.19.5: the owner and the disabled state of
+    /// the form-associated custom elements the change reaches. The only one
+    /// of the three that waits for such an element's definition.
+    form_owner: bool = false,
+    _unused: u5 = 0,
+
+    pub inline fn any(self: OwnSteps) bool {
+        return @as(u16, @bitCast(self)) != 0;
+    }
+
+    /// The three form steps, which run after the element type's own.
+    pub inline fn anyForm(self: OwnSteps) bool {
+        return self.form_association or self.form_past_names or self.form_owner;
+    }
 };
+
+/// Each of `OwnSteps`'s steps and the names that have it. `event_handler` is
+/// every static name that starts with "on" (`own_by_name`).
+const own_names = .{
+    .references = @import("element_references.zig").array_attributes ++ .{ "aria-activedescendant", "popovertarget" },
+    .id = .{"id"},
+    .name = .{"name"},
+    .slot = .{"slot"},
+    .style = .{"style"},
+    .background = .{"background"},
+    .resource = @import("style/resource_loading.zig").resource_attributes,
+    .form_association = .{"form"},
+    .form_past_names = .{ "form", "id" },
+    .form_owner = .{ "form", "id", "disabled" },
+};
+
+/// The steps of each static name in no namespace, by its id. A name listed
+/// above that is not in the static table fails the build.
+const own_by_name: [attribute_names.names.len]OwnSteps = blk: {
+    @setEvalBranchQuota(1_000_000);
+    var table: [attribute_names.names.len]OwnSteps = @splat(.{});
+    for (@typeInfo(@TypeOf(own_names)).@"struct".field_names) |step| {
+        for (@field(own_names, step)) |name| @field(table[@backingInt(attribute_names.comptimeLocalId(name))], step) = true;
+    }
+    for (attribute_names.names, 0..) |name, i| {
+        if (name.len > 2 and std.mem.startsWith(u8, name, "on")) table[i].event_handler = true;
+    }
+    break :blk table;
+};
+
+// ============================================================================
+// A change's key
+// ============================================================================
+
+/// What the name of a changed attribute says about its steps.
+pub const Key = struct {
+    /// The static id of its LOCAL name - which `namespaced` qualifies - or
+    /// `unknown` for a name no static table has: no step takes it.
+    index: u16,
+    /// Whether the attribute has a namespace.
+    namespaced: bool,
+
+    const unknown = std.math.maxInt(u16);
+
+    /// The key of the attribute named `id`, whose record is `name`. An
+    /// attribute in no namespace with a static name always carries the
+    /// static id: `attribute_names.intern`, the one maker of ids, asks the
+    /// static table first.
+    pub inline fn of(id: NameId, name: *const attribute_names.QualifiedName) Key {
+        if (id.isStatic()) {
+            const index: u32 = @backingInt(id);
+            if (index < attribute_names.names.len) return .{ .index = @intCast(index), .namespaced = false };
+            return .{ .index = foreign_local[index - attribute_names.names.len], .namespaced = true };
+        }
+        return ofDynamic(name);
+    }
+
+    /// A name of this Browser's own table: in no namespace it is in no
+    /// static table, and it has no step. One in a namespace is looked up by
+    /// its local name, for the steps that take a namespace.
+    noinline fn ofDynamic(name: *const attribute_names.QualifiedName) Key {
+        const local: ?NameId = if (name.namespace_uri == null and name.prefix == null) null else attribute_names.staticLocalId(name.local_name);
+        return .{
+            .index = if (local) |id| @intCast(@backingInt(id)) else unknown,
+            .namespaced = name.namespace_uri != null,
+        };
+    }
+
+    /// Element's own steps for the change.
+    pub inline fn own(self: Key) OwnSteps {
+        if (self.namespaced or self.index == unknown) return .{};
+        return own_by_name[self.index];
+    }
+};
+
+/// The static local name of each of `attribute_names.foreign`.
+const foreign_local: [attribute_names.foreign.len]u16 = blk: {
+    @setEvalBranchQuota(1_000_000);
+    var table: [attribute_names.foreign.len]u16 = undefined;
+    for (attribute_names.foreign, 0..) |name, i| {
+        table[i] = if (attribute_names.staticLocalId(name.local_name)) |id| @intCast(@backingInt(id)) else Key.unknown;
+    }
+    break :blk table;
+};
+
+// ============================================================================
+// The steps an owner installs for one attribute
+// ============================================================================
 
 /// A namespace-wide attribute step, and an optional reader for its private
 /// value. The reader borrows until that value next changes; IDL getters copy.
 pub const AttributeSteps = struct {
     change: Steps,
     read: ?*const fn (element: *runtime.Instance) []const u8 = null,
+    /// Whether the step takes the attribute in a namespace too, and says
+    /// itself which: SVG's href, in none or in the XLink namespace. Any
+    /// other step is not called for one.
+    namespaced: bool = false,
 };
 
 const AttributeEntry = struct {
+    /// The elements it is for: those in `element_namespace`, whose URI is
+    /// compared only for a namespace `element_name.Namespace` does not name.
     element_namespace: []const u8,
+    namespace: Namespace,
     attribute: []const u8,
     steps: AttributeSteps,
+
+    inline fn takes(self: *const AttributeEntry, namespace: Namespace, uri: ?[]const u8) bool {
+        if (self.namespace != namespace) return false;
+        return namespace != .other or std.mem.eql(u8, self.element_namespace, uri orelse return false);
+    }
 };
 
-/// Few element types have steps, so a short list beats a map. Sixteen types
-/// install steps (the slot element made it sixteen); an entry dropped here is
-/// a type whose steps never run, so the bound stays well above the count.
-const max_entries = 32;
 /// Per (namespace, attribute) steps: nine at lane quick1 (2026-11-12: the
 /// nonce step for each of the three namespaces whose elements include
 /// HTMLOrSVGOrMathMLElement), ten with the SVG style element's media step
@@ -61,41 +224,41 @@ const max_entries = 32;
 /// for one (namespace, attribute) - SVG's href is a resource reference
 /// (style/svg_resources.zig) and an SVG script's URL - and each runs.
 const max_attribute_entries = 16;
-/// SVG element types with steps of their own: the four animation elements
-/// (SVG Animations 2, lane dnd1).
-const max_svg_entries = 8;
+/// A bit per entry of `Tables.attributes`.
+const EntryMask = u16;
+comptime {
+    if (@bitSizeOf(EntryMask) < max_attribute_entries) @compileError("attribute_change_steps: an EntryMask has a bit per entry");
+}
+
 const Tables = struct {
-    elements: hook.List(Entry, max_entries) = .empty,
     attributes: hook.List(AttributeEntry, max_attribute_entries) = .empty,
-    /// Keyed by local name in the SVG namespace (`Entry.element` holds it).
-    svg_elements: hook.List(Entry, max_svg_entries) = .empty,
-    /// For each name length (`lengthBucket`), the entries of `elements` and of
-    /// `attributes` whose name has it, a bit per entry: every attribute change
-    /// of every element asks both lists, and a scan compared up to 32 element
-    /// names and 16 attribute names each time (about 160 instructions an
-    /// attribute; lane ins653, [ruling ins653-10]). Rebuilt by each install,
-    /// in the same write.
-    elements_by_length: [length_buckets]ElementMask = @splat(0),
-    attributes_by_length: [length_buckets]AttributeMask = @splat(0),
+    /// For each static name, its entries in `attributes`: read by the
+    /// attribute's id. Rebuilt by each install, in the same write.
+    by_name: [attribute_names.names.len]EntryMask = @splat(0),
+    /// The entries that take an attribute in a namespace.
+    namespaced: EntryMask = 0,
+    /// Debug: every element type's steps by its local name, for the search
+    /// `Audit` makes.
+    searched: if (audits) Searched else void = if (audits) .{} else {},
 
     fn index(self: *Tables) void {
-        self.elements_by_length = @splat(0);
-        for (self.elements.slice(), 0..) |entry, i| self.elements_by_length[lengthBucket(entry.element.len)] |= @as(ElementMask, 1) << @intCast(i);
-        self.attributes_by_length = @splat(0);
-        for (self.attributes.slice(), 0..) |entry, i| self.attributes_by_length[lengthBucket(entry.attribute.len)] |= @as(AttributeMask, 1) << @intCast(i);
+        self.by_name = @splat(0);
+        self.namespaced = 0;
+        for (self.attributes.slice(), 0..) |entry, i| {
+            const bit = @as(EntryMask, 1) << @intCast(i);
+            const id = attribute_names.staticLocalId(entry.attribute) orelse
+                std.debug.panic("attribute_change_steps: steps installed for \"{s}\", which attribute_names.names does not have: a change finds its steps by the static id", .{entry.attribute});
+            self.by_name[@backingInt(id)] |= bit;
+            if (entry.steps.namespaced) self.namespaced |= bit;
+        }
+    }
+
+    inline fn entriesOf(self: *const Tables, key: Key) EntryMask {
+        if (key.index == Key.unknown) return 0;
+        const entries_of_name = self.by_name[key.index];
+        return if (key.namespaced) entries_of_name & self.namespaced else entries_of_name;
     }
 };
-
-const ElementMask = u32;
-const AttributeMask = u16;
-comptime {
-    if (@bitSizeOf(ElementMask) < max_entries or @bitSizeOf(AttributeMask) < max_attribute_entries) @compileError("attribute_change_steps: a length bucket's mask has a bit per entry");
-}
-/// Names up to 22 bytes have a bucket each; every longer one shares the last.
-const length_buckets = 24;
-fn lengthBucket(len: usize) usize {
-    return @min(len, length_buckets - 1);
-}
 /// Process-wide, written once at start-up (hook.zig).
 var entries: hook.Hook(Tables) = .init(.{});
 
@@ -105,62 +268,15 @@ var entries: hook.Hook(Tables) = .init(.{});
 /// that runs before another and changes the element, which no installed
 /// step does today.
 pub fn overrideForTest() @TypeOf(entries).Override {
-    return entries.overrideForTest(.{});
-}
-
-/// Install `steps` for HTML elements whose local name is `element` (a string
-/// that lives for the program). Idempotent: installing the same steps again
-/// changes nothing; installing different ones replaces them.
-pub fn install(element: []const u8, steps: Steps) void {
-    const tables = entries.installing();
-    for (tables.elements.mutableSlice()) |*entry| {
-        if (std.mem.eql(u8, entry.element, element)) {
-            // The same steps again write nothing (hook.zig, Hook.install).
-            if (entry.steps != steps) entry.steps = steps;
-            return;
-        }
-    }
-    tables.elements.append(.{ .element = element, .steps = steps });
-    tables.index();
-}
-
-/// Install `steps` for SVG elements whose local name is `element` (a string
-/// that lives for the program): `install`'s contract, in the SVG namespace.
-pub fn installForSvgElement(element: []const u8, steps: Steps) void {
-    const tables = entries.installing();
-    for (tables.svg_elements.mutableSlice()) |*entry| {
-        if (std.mem.eql(u8, entry.element, element)) {
-            if (entry.steps != steps) entry.steps = steps;
-            return;
-        }
-    }
-    tables.svg_elements.append(.{ .element = element, .steps = steps });
-}
-
-/// Run the attribute change steps an SVG element's type installed, if any.
-/// The caller has checked that `element` is in the SVG namespace.
-pub fn runSvg(
-    element: *runtime.Instance,
-    element_local_name: []const u8,
-    local_name: []const u8,
-    old_value: ?[]const u8,
-    value: ?[]const u8,
-    namespace: ?[]const u8,
-) void {
-    for (entries.read().svg_elements.slice()) |entry| {
-        if (std.mem.eql(u8, entry.element, element_local_name)) {
-            entry.steps(element, local_name, old_value, value, namespace);
-            return;
-        }
-    }
+    return entries.overrideForTest(.{ .searched = if (audits) entries.get().searched else {} });
 }
 
 /// Install once, at process start, for an ATTRIBUTE local name on every
 /// element in `namespace`. The strings live for the process. Idempotent per
 /// change step: installing the same `steps.change` again for the same
 /// (namespace, attribute) updates its reader; a different change step is
-/// another owner's, and both run. One key's owners are kept adjacent, so a
-/// change stops looking at the first entry after them (`runForAttribute`).
+/// another owner's, and both run. One key's owners are kept adjacent, in
+/// the order they came.
 pub fn installForAttribute(namespace: []const u8, attribute_local_name: []const u8, steps: AttributeSteps) void {
     const tables = entries.installing();
     var last_of_key: ?usize = null;
@@ -172,7 +288,7 @@ pub fn installForAttribute(namespace: []const u8, attribute_local_name: []const 
         }
         last_of_key = index;
     }
-    tables.attributes.append(.{ .element_namespace = namespace, .attribute = attribute_local_name, .steps = steps });
+    tables.attributes.append(.{ .element_namespace = namespace, .namespace = element_name.namespaceOf(namespace), .attribute = attribute_local_name, .steps = steps });
     // Another owner's steps for the key: move the new entry right after them.
     if (last_of_key) |index| {
         const all = tables.attributes.mutableSlice();
@@ -181,19 +297,25 @@ pub fn installForAttribute(namespace: []const u8, attribute_local_name: []const 
     tables.index();
 }
 
-/// HTML 2.5.6's nonce step applies to both HTML and SVG elements. Compare
-/// the attribute's length and bytes FIRST: ordinary attributes do no
-/// namespace lookup, state lookup or allocation in this hook.
-pub fn runForAttribute(element: *runtime.Instance, element_namespace: []const u8, local_name: []const u8, old_value: ?[]const u8, value: ?[]const u8, namespace: ?[]const u8) void {
+/// Run the steps installed for the changed attribute `key` names, on an
+/// element in `element_namespace` (whose URI is `element_uri`).
+pub inline fn runForAttribute(
+    element: *runtime.Instance,
+    element_namespace: Namespace,
+    element_uri: ?[]const u8,
+    key: Key,
+    local_name: []const u8,
+    old_value: ?[]const u8,
+    value: ?[]const u8,
+    namespace: ?[]const u8,
+    audit: *Audit,
+) void {
     const tables = entries.read();
-    const all = tables.attributes.slice();
-    // Only the entries whose attribute name has this length; a key's owners are
-    // adjacent and in order (installForAttribute), and each runs.
-    var bits = tables.attributes_by_length[lengthBucket(local_name.len)];
+    var bits = tables.entriesOf(key);
     while (bits != 0) : (bits &= bits - 1) {
-        const entry = all[@ctz(bits)];
-        if (!std.mem.eql(u8, entry.attribute, local_name)) continue;
-        if (!std.mem.eql(u8, entry.element_namespace, element_namespace)) continue;
+        const entry = &tables.attributes.slice()[@ctz(bits)];
+        if (!entry.takes(element_namespace, element_uri)) continue;
+        audit.ran(.installed, entry.steps.change);
         entry.steps.change(element, local_name, old_value, value, namespace);
     }
 }
@@ -201,59 +323,179 @@ pub fn runForAttribute(element: *runtime.Instance, element_namespace: []const u8
 /// Read the private value installed beside an attribute's change step.
 /// Borrowed until its next change: callers copy anything they keep.
 pub fn readForAttribute(element: *runtime.Instance, element_namespace: []const u8, local_name: []const u8) ?[]const u8 {
+    const id = attribute_names.staticLocalId(local_name) orelse return null;
     const tables = entries.read();
-    var bits = tables.attributes_by_length[lengthBucket(local_name.len)];
+    const namespace = element_name.namespaceOf(element_namespace);
+    var bits = tables.by_name[@backingInt(id)];
     while (bits != 0) : (bits &= bits - 1) {
-        const entry = tables.attributes.slice()[@ctz(bits)];
-        if (!std.mem.eql(u8, entry.attribute, local_name)) continue;
-        if (!std.mem.eql(u8, entry.element_namespace, element_namespace)) continue;
+        const entry = &tables.attributes.slice()[@ctz(bits)];
+        if (!entry.takes(namespace, element_namespace)) continue;
         const read = entry.steps.read orelse return null;
         return read(element);
     }
     return null;
 }
 
-/// Run the attribute change steps `element`'s type installed, if any.
-/// `element_local_name` is the element's local name; the caller has already
-/// checked it is an HTML element.
-pub fn run(
-    element: *runtime.Instance,
-    element_local_name: []const u8,
-    local_name: []const u8,
-    old_value: ?[]const u8,
-    value: ?[]const u8,
-    namespace: ?[]const u8,
-) void {
-    const tables = entries.read();
-    // Only the element types whose name has this length (a div asks one or two).
-    var bits = tables.elements_by_length[lengthBucket(element_local_name.len)];
-    while (bits != 0) : (bits &= bits - 1) {
-        const entry = tables.elements.slice()[@ctz(bits)];
-        if (std.mem.eql(u8, entry.element, element_local_name)) {
-            entry.steps(element, local_name, old_value, value, namespace);
+// ============================================================================
+// Debug: the search by strings this replaced
+// ============================================================================
+
+/// Whether each change is checked against the search. Until the round after
+/// lane ins653's third ([ruling ins653-27] 5): then `Audit`, `Searched`,
+/// `install` and `installForSvgElement` go, with their calls in the impls.
+pub const audits = builtin.mode == .debug;
+
+/// Every element type's steps, keyed by the element's local name in the HTML
+/// or the SVG namespace.
+const Searched = struct {
+    const Entry = struct { element: []const u8, steps: Steps };
+    html: hook.List(Entry, 32) = .empty,
+    svg: hook.List(Entry, 8) = .empty,
+
+    fn put(list: anytype, element: []const u8, steps: Steps) void {
+        for (list.mutableSlice()) |*entry| {
+            if (!std.mem.eql(u8, entry.element, element)) continue;
+            // The same steps again write nothing (hook.zig, Hook.install).
+            if (entry.steps != steps) entry.steps = steps;
             return;
         }
+        list.append(.{ .element = element, .steps = steps });
     }
+};
+
+/// Tell the search that HTML elements named `element` have `steps`: the ones
+/// their type declares (`node_steps.Steps.attribute_changed`). Nothing in a
+/// release build.
+pub fn install(element: []const u8, steps: Steps) void {
+    if (audits) Searched.put(&entries.installing().searched.html, element, steps);
 }
 
-test "steps run only for the element type that installed them, once however often installed" {
-    const override = entries.overrideForTest(.{});
-    defer override.restore();
-    // The test's steps: their count lives in the test, not in the product.
-    const Test = struct {
-        var calls: usize = 0;
-        fn steps(_: *runtime.Instance, _: []const u8, _: ?[]const u8, _: ?[]const u8, _: ?[]const u8) void {
-            calls += 1;
-        }
+/// `install`, for SVG elements named `element`.
+pub fn installForSvgElement(element: []const u8, steps: Steps) void {
+    if (audits) Searched.put(&entries.installing().searched.svg, element, steps);
+}
+
+/// One change's steps as the search by strings finds them, and the steps
+/// that ran: `begin` before the first, `ran` at each, `end` after the last.
+/// Nothing in a release build.
+pub const Audit = struct {
+    const Kind = enum { background, resource, references, id, name, slot, event_handler, style, installed, element_type, form_association, form_past_names, form_owner };
+    const Step = struct {
+        kind: Kind,
+        /// The function, for the two kinds an owner installs.
+        run: ?Steps = null,
     };
-    install("x-test", &Test.steps);
-    install("x-test", &Test.steps);
-    try std.testing.expectEqual(@as(usize, 1), entries.get().elements.len);
-    // Never dereferenced: the steps ignore the element.
-    var element: runtime.Instance = undefined;
-    run(&element, "x-test", "src", null, "a", null);
-    run(&element, "div", "src", null, "a", null);
-    try std.testing.expectEqual(@as(usize, 1), Test.calls);
+    const List = if (audits) struct {
+        steps: [16]Step = undefined,
+        len: u8 = 0,
+
+        fn add(self: *@This(), step: Step) void {
+            if (self.len == self.steps.len) invariant.fail(@src(), "one attribute change has more steps than the audit holds");
+            self.steps[self.len] = step;
+            self.len += 1;
+        }
+
+        pub fn slice(self: *const @This()) []const Step {
+            return self.steps[0..self.len];
+        }
+    } else struct {};
+
+    expected: List = .{},
+    did: List = .{},
+    /// Whether the element has a name to search its type's steps by. Every
+    /// element of a page has one; a unit test's own `init` of an element type
+    /// gives none, and its vtable still says its steps.
+    named: if (audits) bool else void = if (audits) true else {},
+
+    /// The search: every rule as it was written over strings, in the order
+    /// its step runs. `element` is the element's name record.
+    pub fn begin(element: *const element_name.ElementName, namespace: ?[]const u8, local_name: []const u8) Audit {
+        var self: Audit = .{};
+        if (!audits) return self;
+        const eql = std.mem.eql;
+        const plain = namespace == null;
+        self.named = element.local_name.len > 0;
+        const list = &self.expected;
+        if (plain and eql(u8, local_name, "background")) list.add(.{ .kind = .background });
+        if (plain and @import("style/resource_loading.zig").canCarryResource(local_name)) list.add(.{ .kind = .resource });
+        const references = @import("element_references.zig").array_attributes;
+        const reference = eql(u8, local_name, "aria-activedescendant") or eql(u8, local_name, "popovertarget") or inline for (references) |name| {
+            if (eql(u8, local_name, name)) break true;
+        } else false;
+        if (plain and reference) list.add(.{ .kind = .references });
+        if (plain and eql(u8, local_name, "id")) list.add(.{ .kind = .id });
+        if (plain and eql(u8, local_name, "name")) list.add(.{ .kind = .name });
+        if (plain and eql(u8, local_name, "slot")) list.add(.{ .kind = .slot });
+        // Element fails its build for a handler's name that is not static.
+        if (plain and local_name.len > 2 and std.mem.startsWith(u8, local_name, "on") and attribute_names.staticLocalId(local_name) != null) list.add(.{ .kind = .event_handler });
+        if (plain and eql(u8, local_name, "style")) list.add(.{ .kind = .style });
+        const tables = entries.read();
+        for (tables.attributes.slice()) |entry| {
+            if (!eql(u8, entry.attribute, local_name) or !eql(u8, entry.element_namespace, element.namespace_uri orelse continue)) continue;
+            if (plain or entry.steps.namespaced) list.add(.{ .kind = .installed, .run = entry.steps.change });
+        }
+        const types = if (eql(u8, element.namespace_uri orelse "", svg_uri))
+            tables.searched.svg.slice()
+        else if (plain and eql(u8, element.namespace_uri orelse "", html_uri))
+            tables.searched.html.slice()
+        else
+            &.{};
+        for (types) |entry| {
+            if (eql(u8, entry.element, element.local_name)) list.add(.{ .kind = .element_type, .run = entry.steps });
+        }
+        if (plain and eql(u8, local_name, "form")) list.add(.{ .kind = .form_association });
+        if (plain and (eql(u8, local_name, "form") or eql(u8, local_name, "id"))) list.add(.{ .kind = .form_past_names });
+        if (plain and (eql(u8, local_name, "form") or eql(u8, local_name, "id") or eql(u8, local_name, "disabled"))) list.add(.{ .kind = .form_owner });
+        return self;
+    }
+
+    pub inline fn ran(self: *Audit, kind: Kind, run: ?Steps) void {
+        if (!audits) return;
+        if (kind == .element_type and !self.named) return;
+        self.did.add(.{ .kind = kind, .run = run });
+    }
+
+    /// Fail unless what ran is what the search found, in its order.
+    pub inline fn end(self: *const Audit) void {
+        if (!audits) return;
+        if (self.disagreement()) |at| {
+            const wanted = self.expected.slice();
+            const did = self.did.slice();
+            std.debug.panic("an attribute change's steps are not the ones the search by name finds: step {d} should be {s} and was {s} ({d} of {d} ran)", .{
+                at,
+                if (at < wanted.len) @tagName(wanted[at].kind) else "none",
+                if (at < did.len) @tagName(did[at].kind) else "none",
+                did.len,
+                wanted.len,
+            });
+        }
+    }
+
+    /// The first step at which what ran differs from what the search found.
+    fn disagreement(self: *const Audit) ?usize {
+        const wanted = self.expected.slice();
+        const did = self.did.slice();
+        for (0..@max(wanted.len, did.len)) |i| {
+            if (i >= wanted.len or i >= did.len or !std.meta.eql(wanted[i], did[i])) return i;
+        }
+        return null;
+    }
+};
+
+const html_uri = "http://www.w3.org/1999/xhtml";
+const svg_uri = "http://www.w3.org/2000/svg";
+
+// ============================================================================
+// Tests
+// ============================================================================
+/// The steps installed for `name` on an element in the namespace `uri`, run as Element runs them.
+fn runNamed(element: *runtime.Instance, uri: []const u8, name: []const u8, namespace: ?[]const u8) void {
+    const key: Key = .{
+        .index = if (attribute_names.staticLocalId(name)) |id| @intCast(@backingInt(id)) else Key.unknown,
+        .namespaced = namespace != null,
+    };
+    var audit: Audit = .{};
+    runForAttribute(element, element_name.namespaceOf(uri), uri, key, name, null, "value", namespace, &audit);
 }
 
 test "attribute steps dispatch by attribute then element namespace, with an independent reader" {
@@ -264,98 +506,102 @@ test "attribute steps dispatch by attribute then element namespace, with an inde
         fn steps(_: *runtime.Instance, _: []const u8, _: ?[]const u8, _: ?[]const u8, _: ?[]const u8) void {
             calls += 1;
         }
-    };
-    const Read = struct {
         fn read(_: *runtime.Instance) []const u8 {
             return "private slot";
         }
     };
-    installForAttribute("urn:a", "nonce", .{ .change = &Test.steps, .read = &Read.read });
-    installForAttribute("urn:a", "nonce", .{ .change = &Test.steps, .read = &Read.read });
+    installForAttribute("urn:a", "nonce", .{ .change = &Test.steps, .read = &Test.read });
+    installForAttribute("urn:a", "nonce", .{ .change = &Test.steps, .read = &Test.read });
     try std.testing.expectEqual(@as(usize, 1), entries.get().attributes.len);
+    // Never dereferenced: the steps ignore the element.
     var element: runtime.Instance = undefined;
-    runForAttribute(&element, "urn:a", "nonce", null, "value", null);
-    runForAttribute(&element, "urn:a", "class", null, "value", null);
-    runForAttribute(&element, "urn:b", "nonce", null, "value", null);
+    runNamed(&element, "urn:a", "nonce", null);
+    runNamed(&element, "urn:a", "class", null);
+    runNamed(&element, "urn:a", "data-x", null);
+    runNamed(&element, "urn:b", "nonce", null);
+    // A step that did not ask for attributes in a namespace is not called for one.
+    runNamed(&element, "urn:a", "nonce", "urn:n");
     try std.testing.expectEqual(@as(usize, 1), Test.calls);
     try std.testing.expectEqualStrings("private slot", readForAttribute(&element, "urn:a", "nonce").?);
     try std.testing.expect(readForAttribute(&element, "urn:b", "nonce") == null);
+    try std.testing.expect(readForAttribute(&element, "urn:a", "data-x") == null);
 }
 
-test "two owners' steps for one (namespace, attribute) both run, each installed once" {
+test "two owners' steps for one (namespace, attribute) both run in order, each installed once" {
     const override = entries.overrideForTest(.{});
     defer override.restore();
     const Test = struct {
-        var first: usize = 0;
-        var second: usize = 0;
+        var order: [8]u8 = undefined;
+        var len: usize = 0;
         fn one(_: *runtime.Instance, _: []const u8, _: ?[]const u8, _: ?[]const u8, _: ?[]const u8) void {
-            first += 1;
+            order[len] = '1';
+            len += 1;
         }
         fn two(_: *runtime.Instance, _: []const u8, _: ?[]const u8, _: ?[]const u8, _: ?[]const u8) void {
-            second += 1;
+            order[len] = '2';
+            len += 1;
         }
     };
     installForAttribute("urn:a", "href", .{ .change = &Test.one });
     installForAttribute("urn:a", "nonce", .{ .change = &Test.one });
-    installForAttribute("urn:a", "href", .{ .change = &Test.two });
+    installForAttribute("urn:a", "href", .{ .change = &Test.two, .namespaced = true });
     installForAttribute("urn:a", "href", .{ .change = &Test.one });
     try std.testing.expectEqual(@as(usize, 3), entries.get().attributes.len);
     // The key's owners are adjacent, the other key after them.
     try std.testing.expectEqualStrings("href", entries.get().attributes.slice()[1].attribute);
     try std.testing.expectEqualStrings("nonce", entries.get().attributes.slice()[2].attribute);
     var element: runtime.Instance = undefined;
-    runForAttribute(&element, "urn:a", "href", null, "x", null);
-    try std.testing.expectEqual(@as(usize, 1), Test.first);
-    try std.testing.expectEqual(@as(usize, 1), Test.second);
+    runNamed(&element, "urn:a", "href", null);
+    try std.testing.expectEqualStrings("12", Test.order[0..Test.len]);
+    // In a namespace, only the owner that takes one.
+    runNamed(&element, "urn:a", "href", "urn:n");
+    try std.testing.expectEqualStrings("122", Test.order[0..Test.len]);
 }
 
-test "the steps a change runs are found by their name's length bucket: same-length names, a long name, adjacent owners" {
-    // [ruling ins653-10]: run and runForAttribute read only the entries whose name has the changed
-    // name's length (Tables.elements_by_length, attributes_by_length).
+test "the comparison with the search by name covers which steps ran and their order" {
+    if (!audits) return error.SkipZigTest;
     const override = entries.overrideForTest(.{});
     defer override.restore();
     const Test = struct {
-        var a: usize = 0;
-        var b: usize = 0;
-        var long: usize = 0;
-        var first_owner: usize = 0;
-        var second_owner: usize = 0;
-        fn stepsA(_: *runtime.Instance, _: []const u8, _: ?[]const u8, _: ?[]const u8, _: ?[]const u8) void {
-            a += 1;
-        }
-        fn stepsB(_: *runtime.Instance, _: []const u8, _: ?[]const u8, _: ?[]const u8, _: ?[]const u8) void {
-            b += 1;
-        }
-        fn stepsLong(_: *runtime.Instance, _: []const u8, _: ?[]const u8, _: ?[]const u8, _: ?[]const u8) void {
-            long += 1;
-        }
-        fn firstOwner(_: *runtime.Instance, _: []const u8, _: ?[]const u8, _: ?[]const u8, _: ?[]const u8) void {
-            first_owner += 1;
-        }
-        fn secondOwner(_: *runtime.Instance, _: []const u8, _: ?[]const u8, _: ?[]const u8, _: ?[]const u8) void {
-            second_owner += 1;
-        }
+        fn of_type(_: *runtime.Instance, _: []const u8, _: ?[]const u8, _: ?[]const u8, _: ?[]const u8) void {}
+        fn of_name(_: *runtime.Instance, _: []const u8, _: ?[]const u8, _: ?[]const u8, _: ?[]const u8) void {}
     };
-    install("img", &Test.stepsA);
-    install("del", &Test.stepsB);
-    install("x-a-very-long-element-name-indeed", &Test.stepsLong);
-    installForAttribute("urn:x", "href", .{ .change = &Test.firstOwner });
-    installForAttribute("urn:x", "name", .{ .change = &Test.stepsA });
-    installForAttribute("urn:x", "href", .{ .change = &Test.secondOwner });
-    // Never dereferenced: the steps ignore the element.
-    var element: runtime.Instance = undefined;
-    run(&element, "del", "src", null, "a", null);
-    run(&element, "img", "src", null, "a", null);
-    run(&element, "div", "src", null, "a", null);
-    run(&element, "x-a-very-long-element-name-indeed", "src", null, "a", null);
-    run(&element, "x-a-very-long-element-name-other", "src", null, "a", null);
-    try std.testing.expectEqual(@as(usize, 1), Test.a);
-    try std.testing.expectEqual(@as(usize, 1), Test.b);
-    try std.testing.expectEqual(@as(usize, 1), Test.long);
-    runForAttribute(&element, "urn:x", "href", null, "a", null);
-    runForAttribute(&element, "urn:x", "hreg", null, "a", null);
-    runForAttribute(&element, "urn:y", "href", null, "a", null);
-    try std.testing.expectEqual(@as(usize, 1), Test.first_owner);
-    try std.testing.expectEqual(@as(usize, 1), Test.second_owner);
-    try std.testing.expectEqual(@as(usize, 1), Test.a);
+    install("x-test", &Test.of_type);
+    install("x-test", &Test.of_type);
+    installForSvgElement("x-test", &Test.of_type);
+    installForAttribute(html_uri, "id", .{ .change = &Test.of_name });
+    try std.testing.expectEqual(@as(usize, 1), entries.get().searched.html.len);
+    const element: element_name.ElementName = .{ .namespace_uri = html_uri, .prefix = null, .local_name = "x-test", .qualified_name = "x-test", .qualified_name_upper = "X-TEST", .namespace = .html, .is_static = false };
+    var svg_element = element;
+    svg_element.namespace_uri = svg_uri;
+
+    const Kind = Audit.Kind;
+    const wanted = [_]Kind{ .id, .installed, .element_type, .form_past_names, .form_owner };
+    var audit = Audit.begin(&element, null, "id");
+    for (audit.expected.slice(), wanted) |step, kind| try std.testing.expectEqual(kind, step.kind);
+    try std.testing.expectEqual(wanted.len, audit.expected.slice().len);
+    audit.ran(.id, null);
+    audit.ran(.installed, &Test.of_name);
+    audit.ran(.element_type, &Test.of_type);
+    audit.ran(.form_past_names, null);
+    // One step short, then complete.
+    try std.testing.expectEqual(@as(?usize, 4), audit.disagreement());
+    audit.ran(.form_owner, null);
+    try std.testing.expectEqual(@as(?usize, null), audit.disagreement());
+    // One too many.
+    audit.ran(.style, null);
+    try std.testing.expectEqual(@as(?usize, 5), audit.disagreement());
+
+    // The same steps in another order, and another function in a step's place.
+    var swapped = Audit.begin(&element, null, "id");
+    swapped.ran(.installed, &Test.of_name);
+    swapped.ran(.id, null);
+    try std.testing.expectEqual(@as(?usize, 0), swapped.disagreement());
+    var other = Audit.begin(&element, null, "title");
+    other.ran(.element_type, &Test.of_name);
+    try std.testing.expectEqual(@as(?usize, 0), other.disagreement());
+
+    // In a namespace: nothing for an HTML element, the type's own for an SVG one.
+    try std.testing.expectEqual(@as(usize, 0), Audit.begin(&element, "urn:n", "id").expected.slice().len);
+    try std.testing.expectEqual(@as(usize, 1), Audit.begin(&svg_element, "urn:n", "id").expected.slice().len);
 }

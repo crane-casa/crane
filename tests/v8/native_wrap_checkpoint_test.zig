@@ -8,10 +8,10 @@
 //! (api-inl.h, CallDepthScope; isolate.cc,
 //! FireCallCompletedCallbackInternal). That is "clean up after running a
 //! callback" when the call invoked a callback, and a checkpoint HTML does not
-//! have when it did not: v8_CreateLegacyPlatformObjectProxy set its handler's
-//! traps with v8::Object::Set (ENTER_V8, 13.1 api.cc:4469), so the first wrap
-//! of any NodeList, HTMLCollection, DOMTokenList or other legacy platform
-//! object from native code ran every queued microtask - from inside whatever
+//! have when it did not: legacy platform objects were Proxies once, whose
+//! handler's traps were set with v8::Object::Set (ENTER_V8, 13.1
+//! api.cc:4469), so the first wrap of any NodeList, HTMLCollection or
+//! DOMTokenList from native code ran every queued microtask - from inside whatever
 //! DOM algorithm was wrapping it (edges: MutationRecord.create during a
 //! parse delivered each mutation record on its own).
 //!

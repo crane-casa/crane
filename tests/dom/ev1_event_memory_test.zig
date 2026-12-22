@@ -17,13 +17,14 @@
 //! counted hold) is a block made only for an event that has one, as Blink
 //! and WebKit keep the related target on MouseEvent and FocusEvent alone;
 //! the phase is one byte beside the seven flags; and a CustomEvent kept a
-//! block of its own for a flag nothing read. What remains in every Event's
+//! block of its own for a flag nothing read (its detail is in its State now). What remains in every Event's
 //! 88 bytes: DOM's flags, phase, target and relatedTarget, the touch target
 //! list and path pointers, the related keep's pointer, and what keeps the
 //! target safe to read after dispatch - its slab generation, the traced
 //! edge's record and the counted hold.
 const std = @import("std");
 const dom = @import("dom");
+const engine = @import("engine");
 const interfaces = @import("interfaces");
 
 const EventState = dom.event_dispatch.EventState;
@@ -62,7 +63,7 @@ test "an Event's state is 112 bytes: 88 and its inline type" {
     try std.testing.expect(@FieldType(dom.event_dispatch.DispatchPath, "current_target_generation") == u64);
 }
 
-test "an Event is one State block with its dispatch state in it, and a CustomEvent's is the same size" {
+test "an Event is one State block with its dispatch state in it, and a CustomEvent's is that and its detail" {
     if (@sizeOf(usize) != 8) return error.SkipZigTest;
     // The generated State: the type (24), six booleans, the time stamp, and
     // since node650 the dispatch state itself (runtime.OwnState) and the
@@ -70,9 +71,13 @@ test "an Event is one State block with its dispatch state in it, and a CustomEve
     // own: 40 + 112 + the live byte, aligned.
     try std.testing.expectEqual(@as(usize, 160), @sizeOf(interfaces.Event.State));
     try std.testing.expect(interfaces.Event.State.internal_kind == .embedded);
-    // Its detail is its wrapper's; it had an 8-byte pointer here, to a
-    // 16-byte block that held one flag nothing read.
-    try std.testing.expectEqual(@sizeOf(interfaces.Event.State), @sizeOf(interfaces.CustomEvent.State));
+    // An Event and its detail: a value of two words since node650
+    // (engine.TracedValueHold), as each browser's event has one field for it.
+    // Lane ev1 had it on the wrapper instead, which took a private property
+    // and a wait in the wrapper cache for every CustomEvent, no detail
+    // included; before that it was a 16-byte block and a pointer to it.
+    try std.testing.expectEqual(@sizeOf(interfaces.Event.State) + @sizeOf(engine.TracedValueHold), @sizeOf(interfaces.CustomEvent.State));
+    try std.testing.expectEqual(@as(usize, 16), @sizeOf(engine.TracedValueHold));
 }
 
 test "a dispatch keeps 32 path items of 72 bytes in its frame" {

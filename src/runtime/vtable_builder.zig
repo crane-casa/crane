@@ -23,6 +23,15 @@ const MethodMap = @import("instance.zig").MethodMap;
 const VTable = @import("instance.zig").VTable;
 const Instance = @import("instance.zig").Instance;
 
+/// The key of the interface named `name` (`VTable.interface_key`): FNV-1a in
+/// 32 bits, never 0. That no two interfaces share one is checked at compile
+/// time where a table is made of them (the V8 adapter's interface_bindings).
+pub fn interfaceKey(name: []const u8) u32 {
+    var hash: u32 = 0x811C9DC5;
+    for (name) |byte| hash = (hash ^ byte) *% 0x01000193;
+    return if (hash == 0) 1 else hash;
+}
+
 /// Build a VTable from delegate functions using compile-time reflection
 ///
 /// Takes a pointer to a const delegates struct. If the struct has a `.deinit` field,
@@ -64,6 +73,7 @@ pub fn buildVTable(comptime delegates_ptr: anytype, comptime name: []const u8, c
 
     return VTable{
         .name = name,
+        .interface_key = comptime interfaceKey(name),
         // Ancestry table: retires the assumption that every `base` sits at offset 0.
         // See Instance.stateAs and tests/runtime/state_brand_test.zig.
         .ancestors = @import("instance.zig").ancestorsOf(State),

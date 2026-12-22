@@ -18,6 +18,7 @@ const window_documents = @import("../window_documents.zig");
 const document_activity = @import("../document_activity.zig");
 const instance_bridge = @import("../instance_bridge.zig");
 const element_data = @import("../element_data.zig");
+const attribute_names = @import("../attribute_names.zig");
 const NodeBase = @import("../node_base.zig").NodeBase;
 pub const font_loading = @import("font_loading.zig");
 pub const svg_resources = @import("svg_resources.zig");
@@ -508,14 +509,25 @@ pub fn isSimpleImageOccurrence(text: []const u8, range: css.style_values.Resourc
 /// Attribute names are checked before their values: arbitrary data-* and
 /// class changes on documents without resources never scan a value.
 pub fn canCarryResource(local_name: []const u8) bool {
-    const names = std.StaticStringMap(void).initComptime(.{
-        .{ "style", {} },      .{ "background", {} }, .{ "fill", {} },
-        .{ "stroke", {} },     .{ "marker", {} },     .{ "marker-start", {} },
-        .{ "marker-mid", {} }, .{ "marker-end", {} }, .{ "clip-path", {} },
-        .{ "mask", {} },       .{ "filter", {} },     .{ "cursor", {} },
+    const names = std.StaticStringMap(void).initComptime(comptime blk: {
+        var pairs: [resource_attributes.len]struct { []const u8 } = undefined;
+        for (resource_attributes, 0..) |name, i| pairs[i] = .{name};
+        break :blk pairs;
     });
     return names.has(local_name);
 }
+
+/// The attributes, in no namespace, whose value may name a style resource
+/// (`canCarryResource`). dom.attribute_change_steps finds them by their
+/// static name ids.
+pub const resource_attributes = [_][]const u8{
+    "style",      "background", "fill",      "stroke", "marker", "marker-start",
+    "marker-mid", "marker-end", "clip-path", "mask",   "filter", "cursor",
+};
+
+/// `resource_attributes` as a set of name ids: what the insertion step's filter names and its loop
+/// asks of each attribute.
+pub const resource_names: attribute_names.NameSet = .of(&resource_attributes);
 
 /// `node`'s node document (a Document is its own), read from the node's own
 /// document word - not the ownerDocument getter through the generated
@@ -536,20 +548,23 @@ fn attributeMayIntroduce(local_name: []const u8, value: ?[]const u8) bool {
     return if (std.mem.eql(u8, local_name, "background")) text.len != 0 else mayHaveResources(text);
 }
 
-/// DOM handle-attribute-changes: invalidate, never resolve style or fetch.
-pub fn attributeChanged(element: *runtime.Instance, local_name: []const u8, value: ?[]const u8, namespace: ?[]const u8) void {
-    if (namespace == null and std.mem.eql(u8, local_name, "background")) {
-        if (@import("element_style.zig").existingOf(element)) |state| state.dropBackgroundHint();
-    }
-    const node = instance_bridge.getNodeBase(element) orelse return;
-    if (!node.is_connected) return;
-    const document = nodeDocument(node, element) orelse return;
+/// An element's `background` attribute changed (in no namespace): the hint
+/// read from it goes.
+pub fn backgroundChanged(element: *runtime.Instance) void {
+    if (@import("element_style.zig").existingOf(element)) |state| state.dropBackgroundHint();
+}
+
+/// DOM handle-attribute-changes, for a connected `element` whose node
+/// document is `document_node`: invalidate, never resolve style or fetch.
+/// `carries`: the attribute is in no namespace and `canCarryResource`.
+pub fn attributeChanged(element: *runtime.Instance, document_node: *NodeBase, local_name: []const u8, value: ?[]const u8, carries: bool) void {
+    const document = document_node.registeredInstance() orelse return;
     const engine = hooks.engineOf(document) orelse return;
     if (engine.resourceState()) |state| {
         state.invalidate();
         if (state.css_interested) return;
     }
-    if (namespace != null or !attributeMayIntroduce(local_name, value)) return;
+    if (!carries or !attributeMayIntroduce(local_name, value)) return;
     if (std.mem.eql(u8, local_name, "background") and !isBackgroundHintElement(element)) return;
     const state = engine.ensureResourceState(document) catch return;
     state.noteInterest();
@@ -557,22 +572,25 @@ pub fn attributeChanged(element: *runtime.Instance, local_name: []const u8, valu
 
 /// An inserted subtree can bring resource-bearing inline/presentation
 /// attributes that were set while detached: called once per inserted
-/// connected element that has an attribute (dom.node_steps
-/// `Filter.attributes`, set by Element's installHooks). It acts on the
-/// attributes `canCarryResource` names and reads nothing else of the
-/// element, so one without an attribute has nothing here: what a sheet's
+/// connected element that has one of them, or the attribute another
+/// insertion step reads (dom.node_steps `Filter.named`, set by Element's
+/// installHooks). It acts on the attributes `canCarryResource` names and
+/// reads nothing else of the element, so one without has nothing here: what a sheet's
 /// rule names for it is noted when the sheet comes (`sheetChanged`) and
 /// looked for again after the insertion (`childrenChanged`).
 pub fn insertionSteps(node: *NodeBase) bool {
     if (node.node_type != NodeBase.ELEMENT_NODE or !node.is_connected) return false;
     const element: *runtime.Instance = @ptrCast(@alignCast(instance_bridge.getInstance(node) orelse return false));
     const data = element_data.of(element) orelse return false;
-    var attributes = data.attributeIterator();
-    while (attributes.next()) |attribute| {
-        if (attribute.namespace_uri != null) continue;
+    for (0..data.getAttributeCount()) |index| {
+        // A name in no namespace, by its id: nothing decoded for the others.
+        const entry = data.data.storedAt(index) orelse break;
+        if (!resource_names.has(entry.name)) continue;
+        const attribute = data.attributeAt(index) orelse break;
         if (!attributeMayIntroduce(attribute.local_name, attribute.value)) continue;
         if (std.mem.eql(u8, attribute.local_name, "background") and !isBackgroundHintElement(element)) continue;
-        attributeChanged(element, attribute.local_name, attribute.value, null);
+        if (std.mem.eql(u8, attribute.local_name, "background")) backgroundChanged(element);
+        attributeChanged(element, node.getNodeDocument() orelse return true, attribute.local_name, attribute.value, true);
         return true;
     }
     return false;
