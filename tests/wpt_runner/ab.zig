@@ -302,6 +302,15 @@ pub fn countSide(arena: Allocator, records: []const journal.Record, list: []cons
     return .{ .count = c, .side = s };
 }
 
+/// A file that took this long in the run read before a sweep is one of the sweep's first (`slowFirst`).
+pub const slow_file_ms: u64 = 20_000;
+
+/// `list` as a sweep of many runners should take it. Not ordered yet (GitHub #807).
+pub fn slowFirst(arena: Allocator, records: []const journal.Record, list: []const []const u8) ![]const []const u8 {
+    _ = .{ arena, records };
+    return list;
+}
+
 // ---------------------------------------------------------------------------
 // The comparison.
 
@@ -1820,6 +1829,25 @@ test "a run's records against its list: complete, or INCOMPLETE with what is mis
     // A generation's full run as the base: its other files are not unlisted.
     const g = try countSide(a, &[_]journal.Record{ rec("dom/x.html", .ok, 1, 0), whole[0], whole[1], whole[2] }, &list, true);
     try testing.expect(g.count.complete());
+}
+
+test "a sweep takes the files that ran longest before first, the longest first; every other file keeps its place" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const list = [_][]const u8{ "dom/a.html", "crane/six-minutes.html", "dom/b.html", "dom/unrecorded.html", "websockets/five-minutes.any.js", "dom/c.html" };
+    const took = struct {
+        fn f(path: []const u8, ms: u64) journal.Record {
+            var r = rec(path, .ok, 1, 0);
+            r.wall_ms = ms;
+            return r;
+        }
+    }.f;
+    const records = [_]journal.Record{ took("dom/a.html", 40), took("dom/b.html", slow_file_ms - 1), took("dom/c.html", slow_file_ms), took("websockets/five-minutes.any.js", 282_000), took("crane/six-minutes.html", 370_000), took("dom/not-listed.html", 900_000) };
+    const order = try slowFirst(a, &records, &list);
+    for ([_][]const u8{ "crane/six-minutes.html", "websockets/five-minutes.any.js", "dom/c.html", "dom/a.html", "dom/b.html", "dom/unrecorded.html" }, order) |want, got| try testing.expectEqualStrings(want, got);
+    // A run with no records keeps its list.
+    for (list, try slowFirst(a, &.{}, &list)) |want, got| try testing.expectEqualStrings(want, got);
 }
 
 test "the comparison: files that lost subtests, newly blocking or crashing, and each test and subtest that changed, named by its source file" {
