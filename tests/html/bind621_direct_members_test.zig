@@ -160,7 +160,7 @@ test "a call the direct path does not know never counts, and a direct member's o
     }
 }
 
-test "a result with no wrapper yet is wrapped by the generic callback, once, and read from the node from then on" {
+test "a result with no wrapper yet is given one by the same call, and is read from the node from then on" {
     if (!counts) return error.SkipZigTest;
     var fixture = try Fixture.start();
     defer fixture.stop();
@@ -171,9 +171,9 @@ test "a result with no wrapper yet is wrapped by the generic callback, once, and
     );
     const before = try fixture.counter("direct_member_calls");
     try fixture.expectOk("globalThis.kept = fresh.firstChild; kept.nodeName === 'I' ? 'ok' : 'wrong'");
-    try testing.expectEqual(before, try fixture.counter("direct_member_calls"));
-    try fixture.expectOk("fresh.firstChild === kept ? 'ok' : 'another wrapper'");
     try testing.expectEqual(before + 1, try fixture.counter("direct_member_calls"));
+    try fixture.expectOk("fresh.firstChild === kept ? 'ok' : 'another wrapper'");
+    try testing.expectEqual(before + 2, try fixture.counter("direct_member_calls"));
 }
 
 test "every direct member's answer is the tree's, for every kind of node" {

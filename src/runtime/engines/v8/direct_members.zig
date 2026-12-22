@@ -30,9 +30,14 @@
 //! one taken here: a list, and a type that makes the promise.
 //!
 //! A receiver, an argument or a result the direct path does not know - a receiver that is no node's own wrapper, one
-//! that does not implement the interface, an isolated world's, an argument that needs a conversion, a node with no
-//! wrapper yet, `error.AskGeneric` - has it answer false with nothing done, and the caller runs today's callback from
-//! its first step. So every TypeError, realm and wrap is made by the same code as before.
+//! that does not implement the interface, an isolated world's, an argument that needs a conversion, an object that is no
+//! node and has no wrapper yet, `error.AskGeneric` - has it answer false with nothing done, and the caller runs today's
+//! callback from its first step. So every TypeError, realm and wrap is made by the same code as before.
+//!
+//! A node with no wrapper yet is given one by the generic callback's own conversion (binding_plumbing.returnNewWrapper;
+//! lane sel667 round 6, GitHub #689): `document.querySelector('.menu')` is most often asked once, of an element script has
+//! not seen, and a query run again to answer the same is the dearest read there is. Like a string's, that step is the last
+//! thing the call does.
 //!
 //! A string argument is what the argument table keeps of it (string_caches.zig), or is read into the table first; a
 //! longer one is the generic callback's. A string result is found among the kept Strings by its text, or made: the one
@@ -234,7 +239,7 @@ fn returnsWrapper(comptime Result: type) bool {
     };
 }
 
-/// The result as the call's return value. Nothing is set for a node or another object with no wrapper yet.
+/// The result as the call's return value. Nothing is set for an object with no wrapper yet that is no node.
 inline fn setResult(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, value: anytype) AskGeneric!void {
     switch (@TypeOf(value)) {
         // V8 starts the return slot at undefined (builtins, Generate_CallApiCallbackImpl).
@@ -243,7 +248,8 @@ inline fn setResult(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo
         u8, u16, i16, i32, u32 => layout.returnInteger(info, value),
         ?*const NodeBase, ?*NodeBase => {
             const node = value orelse return layout.returnNull(isolate, info);
-            if (!layout.returnNodeWrapper(info, &node.wrapper)) return error.AskGeneric;
+            if (layout.returnNodeWrapper(info, &node.wrapper)) return;
+            if (!binding_plumbing.returnNewWrapper(info, node.registeredInstance() orelse return error.AskGeneric)) return error.AskGeneric;
         },
         // An object of any kind: a node by its own slot, another by its main-world record - but a realm's global, whose
         // record is a box, or one no main-world cache holds, by the generic conversion.
@@ -251,7 +257,8 @@ inline fn setResult(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo
             const instance = value orelse return layout.returnNull(isolate, info);
             if (instance.vtable.counted != null) {
                 const slot = node_wrappers.slotOfInstance(@constCast(instance)) orelse return error.AskGeneric;
-                if (!layout.returnNodeWrapper(info, @ptrCast(slot))) return error.AskGeneric;
+                if (layout.returnNodeWrapper(info, @ptrCast(slot))) return;
+                if (!binding_plumbing.returnNewWrapper(info, @constCast(instance))) return error.AskGeneric;
                 return;
             }
             const record = wrapper_cache.mainRecordOf(instance) orelse return error.AskGeneric;
