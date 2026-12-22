@@ -119,7 +119,7 @@ pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString,
     if (eventInitDict.reason) |reason| internal.reason = try hold(instance, ctx, reason);
 
     // Without the initialized flag dispatchEvent throws InvalidStateError.
-    try webidl.utils.initEventBase(&state.base.own, runtime.arenaOf(instance), ctx.allocator);
+    try @import("dom").event_construction.initializeEventState(instance);
 }
 
 /// This event's own traced hold on `value` (borrowed), or null for undefined -

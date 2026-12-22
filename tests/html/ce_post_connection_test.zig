@@ -42,8 +42,8 @@ const Hook = struct {
     // Registered only into the test's own copy of the registries (restored
     // at its end). Zig runs tests serially, and this thread is joined.
     var current: ?*Fixture = null;
-    fn run(node: *dom.NodeBase) void {
-        const fixture = current orelse return;
+    fn run(node: *dom.NodeBase) bool {
+        const fixture = current orelse return true;
         if (node == fixture.trigger and !fixture.replaced) {
             fixture.replace() catch |err| {
                 fixture.failure = err;
@@ -51,6 +51,7 @@ const Hook = struct {
         } else if (node == fixture.replacement) {
             fixture.replacement_calls += 1;
         }
+        return true;
     }
 };
 
@@ -60,7 +61,7 @@ fn exercise() !void {
     // away at its end: never left registered for the process's later tests.
     const registries = dom.mutation.overrideRegistriesForTest();
     defer registries.restore();
-    try dom.mutation.registerPostConnectionStepsCallback(Hook.run);
+    dom.node_steps.registerPostConnection(.{ .run = &Hook.run });
     runtime.initializeRuntime(testing.allocator);
     defer runtime.deinitializeRuntime();
     var context = try runtime.ContextData.init(testing.allocator, .{});

@@ -69,7 +69,33 @@ const Tables = struct {
     attributes: hook.List(AttributeEntry, max_attribute_entries) = .empty,
     /// Keyed by local name in the SVG namespace (`Entry.element` holds it).
     svg_elements: hook.List(Entry, max_svg_entries) = .empty,
+    /// For each name length (`lengthBucket`), the entries of `elements` and of
+    /// `attributes` whose name has it, a bit per entry: every attribute change
+    /// of every element asks both lists, and a scan compared up to 32 element
+    /// names and 16 attribute names each time (about 160 instructions an
+    /// attribute; lane ins653, [ruling ins653-10]). Rebuilt by each install,
+    /// in the same write.
+    elements_by_length: [length_buckets]ElementMask = @splat(0),
+    attributes_by_length: [length_buckets]AttributeMask = @splat(0),
+
+    fn index(self: *Tables) void {
+        self.elements_by_length = @splat(0);
+        for (self.elements.slice(), 0..) |entry, i| self.elements_by_length[lengthBucket(entry.element.len)] |= @as(ElementMask, 1) << @intCast(i);
+        self.attributes_by_length = @splat(0);
+        for (self.attributes.slice(), 0..) |entry, i| self.attributes_by_length[lengthBucket(entry.attribute.len)] |= @as(AttributeMask, 1) << @intCast(i);
+    }
 };
+
+const ElementMask = u32;
+const AttributeMask = u16;
+comptime {
+    if (@bitSizeOf(ElementMask) < max_entries or @bitSizeOf(AttributeMask) < max_attribute_entries) @compileError("attribute_change_steps: a length bucket's mask has a bit per entry");
+}
+/// Names up to 22 bytes have a bucket each; every longer one shares the last.
+const length_buckets = 24;
+fn lengthBucket(len: usize) usize {
+    return @min(len, length_buckets - 1);
+}
 /// Process-wide, written once at start-up (hook.zig).
 var entries: hook.Hook(Tables) = .init(.{});
 
@@ -95,6 +121,7 @@ pub fn install(element: []const u8, steps: Steps) void {
         }
     }
     tables.elements.append(.{ .element = element, .steps = steps });
+    tables.index();
 }
 
 /// Install `steps` for SVG elements whose local name is `element` (a string
@@ -151,31 +178,33 @@ pub fn installForAttribute(namespace: []const u8, attribute_local_name: []const 
         const all = tables.attributes.mutableSlice();
         std.mem.rotate(AttributeEntry, all[index + 1 ..], all.len - index - 2);
     }
+    tables.index();
 }
 
 /// HTML 2.5.6's nonce step applies to both HTML and SVG elements. Compare
 /// the attribute's length and bytes FIRST: ordinary attributes do no
 /// namespace lookup, state lookup or allocation in this hook.
 pub fn runForAttribute(element: *runtime.Instance, element_namespace: []const u8, local_name: []const u8, old_value: ?[]const u8, value: ?[]const u8, namespace: ?[]const u8) void {
-    const all = entries.read().attributes.slice();
-    for (all, 0..) |entry, index| {
+    const tables = entries.read();
+    const all = tables.attributes.slice();
+    // Only the entries whose attribute name has this length; a key's owners are
+    // adjacent and in order (installForAttribute), and each runs.
+    var bits = tables.attributes_by_length[lengthBucket(local_name.len)];
+    while (bits != 0) : (bits &= bits - 1) {
+        const entry = all[@ctz(bits)];
         if (!std.mem.eql(u8, entry.attribute, local_name)) continue;
         if (!std.mem.eql(u8, entry.element_namespace, element_namespace)) continue;
         entry.steps.change(element, local_name, old_value, value, namespace);
-        // The key's other owners follow it (installForAttribute): run them,
-        // and look no further.
-        for (all[index + 1 ..]) |next| {
-            if (!std.mem.eql(u8, next.attribute, local_name) or !std.mem.eql(u8, next.element_namespace, element_namespace)) break;
-            next.steps.change(element, local_name, old_value, value, namespace);
-        }
-        return;
     }
 }
 
 /// Read the private value installed beside an attribute's change step.
 /// Borrowed until its next change: callers copy anything they keep.
 pub fn readForAttribute(element: *runtime.Instance, element_namespace: []const u8, local_name: []const u8) ?[]const u8 {
-    for (entries.read().attributes.slice()) |entry| {
+    const tables = entries.read();
+    var bits = tables.attributes_by_length[lengthBucket(local_name.len)];
+    while (bits != 0) : (bits &= bits - 1) {
+        const entry = tables.attributes.slice()[@ctz(bits)];
         if (!std.mem.eql(u8, entry.attribute, local_name)) continue;
         if (!std.mem.eql(u8, entry.element_namespace, element_namespace)) continue;
         const read = entry.steps.read orelse return null;
@@ -195,7 +224,11 @@ pub fn run(
     value: ?[]const u8,
     namespace: ?[]const u8,
 ) void {
-    for (entries.read().elements.slice()) |entry| {
+    const tables = entries.read();
+    // Only the element types whose name has this length (a div asks one or two).
+    var bits = tables.elements_by_length[lengthBucket(element_local_name.len)];
+    while (bits != 0) : (bits &= bits - 1) {
+        const entry = tables.elements.slice()[@ctz(bits)];
         if (std.mem.eql(u8, entry.element, element_local_name)) {
             entry.steps(element, local_name, old_value, value, namespace);
             return;
@@ -274,4 +307,55 @@ test "two owners' steps for one (namespace, attribute) both run, each installed 
     runForAttribute(&element, "urn:a", "href", null, "x", null);
     try std.testing.expectEqual(@as(usize, 1), Test.first);
     try std.testing.expectEqual(@as(usize, 1), Test.second);
+}
+
+test "the steps a change runs are found by their name's length bucket: same-length names, a long name, adjacent owners" {
+    // [ruling ins653-10]: run and runForAttribute read only the entries whose name has the changed
+    // name's length (Tables.elements_by_length, attributes_by_length).
+    const override = entries.overrideForTest(.{});
+    defer override.restore();
+    const Test = struct {
+        var a: usize = 0;
+        var b: usize = 0;
+        var long: usize = 0;
+        var first_owner: usize = 0;
+        var second_owner: usize = 0;
+        fn stepsA(_: *runtime.Instance, _: []const u8, _: ?[]const u8, _: ?[]const u8, _: ?[]const u8) void {
+            a += 1;
+        }
+        fn stepsB(_: *runtime.Instance, _: []const u8, _: ?[]const u8, _: ?[]const u8, _: ?[]const u8) void {
+            b += 1;
+        }
+        fn stepsLong(_: *runtime.Instance, _: []const u8, _: ?[]const u8, _: ?[]const u8, _: ?[]const u8) void {
+            long += 1;
+        }
+        fn firstOwner(_: *runtime.Instance, _: []const u8, _: ?[]const u8, _: ?[]const u8, _: ?[]const u8) void {
+            first_owner += 1;
+        }
+        fn secondOwner(_: *runtime.Instance, _: []const u8, _: ?[]const u8, _: ?[]const u8, _: ?[]const u8) void {
+            second_owner += 1;
+        }
+    };
+    install("img", &Test.stepsA);
+    install("del", &Test.stepsB);
+    install("x-a-very-long-element-name-indeed", &Test.stepsLong);
+    installForAttribute("urn:x", "href", .{ .change = &Test.firstOwner });
+    installForAttribute("urn:x", "name", .{ .change = &Test.stepsA });
+    installForAttribute("urn:x", "href", .{ .change = &Test.secondOwner });
+    // Never dereferenced: the steps ignore the element.
+    var element: runtime.Instance = undefined;
+    run(&element, "del", "src", null, "a", null);
+    run(&element, "img", "src", null, "a", null);
+    run(&element, "div", "src", null, "a", null);
+    run(&element, "x-a-very-long-element-name-indeed", "src", null, "a", null);
+    run(&element, "x-a-very-long-element-name-other", "src", null, "a", null);
+    try std.testing.expectEqual(@as(usize, 1), Test.a);
+    try std.testing.expectEqual(@as(usize, 1), Test.b);
+    try std.testing.expectEqual(@as(usize, 1), Test.long);
+    runForAttribute(&element, "urn:x", "href", null, "a", null);
+    runForAttribute(&element, "urn:x", "hreg", null, "a", null);
+    runForAttribute(&element, "urn:y", "href", null, "a", null);
+    try std.testing.expectEqual(@as(usize, 1), Test.first_owner);
+    try std.testing.expectEqual(@as(usize, 1), Test.second_owner);
+    try std.testing.expectEqual(@as(usize, 1), Test.a);
 }

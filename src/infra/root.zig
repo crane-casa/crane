@@ -33,12 +33,16 @@ pub const tombstones = @import("tombstones.zig");
 /// each table with a seed of its own (AddressHashMap), so that a teardown
 /// walking one table cannot line up the next table's keys.
 pub const address_map = @import("address_map.zig");
+/// Not Infra's: a list whose first entry is stored in the list itself, for
+/// the many that almost always have one (an observer's targets).
+pub const first_in_place_list = @import("first_in_place_list.zig");
 
 pub const String = string.String;
 pub const CodePoint = code_point.CodePoint;
 pub const ByteSequence = bytes.ByteSequence;
 pub const List = list.List;
 pub const ListWithCapacity = list.ListWithCapacity;
+pub const FirstInPlaceList = first_in_place_list.FirstInPlaceList;
 pub const OrderedMap = map.OrderedMap;
 pub const OrderedSet = set.OrderedSet;
 pub const Stack = stack.Stack;

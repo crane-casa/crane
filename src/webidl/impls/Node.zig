@@ -805,32 +805,51 @@ pub fn get_nodeValue(instance: *runtime.Instance) anyerror!?runtime.DOMString {
     };
 }
 
-/// Helper to recursively collect text content from descendants
-fn collectTextContent(node: *runtime.Instance, allocator: std.mem.Allocator, result: *std.ArrayListUnmanaged(u8)) !void {
-    const node_internal = getInternal(node) orelse return;
-
-    // If this is a text node, add its content from CharacterData storage
-    if (node_internal.base.node_type == NodeType.TEXT_NODE or
-        node_internal.base.node_type == NodeType.CDATA_SECTION_NODE)
-    {
-        if (dom_module.character_data.dataOf(node)) |data_slice| {
-            try result.appendSlice(allocator, data_slice);
-        }
-        return;
+/// DOM "descendant text content" of `root`: the data of its Text descendants (CDATA sections
+/// included), in tree order, concatenated - into one exact allocation of `allocator`, or null
+/// for none. Two walks over the tree's own links (NodeBase), the lengths and then the copies,
+/// where a recursion through every child's Instance grew a list as it went (lane ins653, GitHub
+/// #653: dom.text-content's read). Blink's Node::textContent and WebKit's walk the links the same
+/// way (NodeTraversal); a shadow tree is no descendant.
+fn descendantTextContent(root: *NodeBase, allocator: std.mem.Allocator) !?[]u8 {
+    var total: usize = 0;
+    var at = nextInSubtree(root, root);
+    while (at) |node| : (at = nextInSubtree(node, root)) total += (textDataOf(node) orelse continue).len;
+    if (total == 0) return null;
+    const out = try allocator.alloc(u8, total);
+    var written: usize = 0;
+    at = nextInSubtree(root, root);
+    while (at) |node| : (at = nextInSubtree(node, root)) {
+        const data = textDataOf(node) orelse continue;
+        @memcpy(out[written..][0..data.len], data);
+        written += data.len;
     }
+    return out;
+}
 
-    // Otherwise, recursively collect from children using NodeBase
-    const node_base = &node_internal.base;
-    var child_base = node_base.firstChild();
-    while (child_base) |c| {
-        const child_opaque = instance_bridge.getInstance(c) orelse {
-            child_base = c.next_sibling;
-            continue;
-        };
-        const child_instance: *runtime.Instance = @ptrCast(@alignCast(child_opaque));
-        try collectTextContent(child_instance, allocator, result);
-        child_base = c.next_sibling;
+/// A Text or CDATA node's data, borrowed; null for every other node. Read from the node's own block
+/// (dom.character_data.Data.ofLeaf), with no hook and no brand check a node of the tree.
+fn textDataOf(node: *NodeBase) ?[]const u8 {
+    if (node.node_type != NodeType.TEXT_NODE and node.node_type != NodeType.CDATA_SECTION_NODE) return null;
+    return leafDataOf(node);
+}
+
+/// The data of `node`, a CharacterData node by its type, borrowed; null for one that has claimed no
+/// data yet, or no longer stands.
+inline fn leafDataOf(node: *NodeBase) ?[]const u8 {
+    if (!node.leaf or node.registeredInstance() == null) return null;
+    return dom_module.character_data.Data.ofLeaf(node).getData();
+}
+
+/// The node after `node` in `root`'s light subtree, in tree order; null past its end.
+fn nextInSubtree(node: *NodeBase, root: *NodeBase) ?*NodeBase {
+    if (node.firstChild()) |child| return child;
+    var current = node;
+    while (current != root) {
+        if (current.next_sibling) |sibling| return sibling;
+        current = current.parent_node orelse return null;
     }
+    return null;
 }
 
 /// Getter for textContent
@@ -858,25 +877,10 @@ pub fn get_textContent(instance: *runtime.Instance) anyerror!?runtime.DOMString 
         // Attr: this's value, as for nodeValue.
         NodeType.ATTRIBUTE_NODE => interfaces.Attr.get_value(instance) catch runtime.DOMString.initEmpty(),
         NodeType.ELEMENT_NODE, NodeType.DOCUMENT_FRAGMENT_NODE => {
-            // IMPORTANT: Use instance.ctx.allocator for returned DOMStrings
-            // The V8 callback will free returned strings using instance.ctx.allocator
-            // Note: This returns ?runtime.DOMString so may not be auto-cleaned, but we use
-            // ctx.allocator for consistency and to prevent issues if cleanup behavior changes
-            const allocator = instance.ctx.allocator;
-
-            // Returns concatenation of descendant text content
-            var result = std.ArrayListUnmanaged(u8).empty;
-            errdefer result.deinit(allocator);
-
-            // Recursively collect text from all descendants
-            try collectTextContent(instance, allocator, &result);
-
-            if (result.items.len == 0) {
-                return runtime.DOMString.initEmpty();
-            }
-
-            // Create DOMString from collected text - take ownership of the array
-            return runtime.DOMString.initOwned(result.toOwnedSlice(allocator) catch return runtime.DOMString.initEmpty());
+            // The descendant text content, in instance.ctx.allocator: the V8 callback frees a
+            // returned string with it.
+            const text = (try descendantTextContent(&internal.base, instance.ctx.allocator)) orelse return runtime.DOMString.initEmpty();
+            return runtime.DOMString.initOwned(text);
         },
         else => runtime.DOMString.initEmpty(),
     };
@@ -1261,11 +1265,84 @@ pub fn cloneANode(
     parent: ?*runtime.Instance,
     fallback_registry: ?*runtime.Instance,
 ) !*runtime.Instance {
-    const node_internal = getInternal(node) orelse return error.InvalidStateError;
+    const node_base = &(getInternal(node) orelse return error.InvalidStateError).base;
+    const given: ?*NodeBase = if (parent) |p| (if (getInternal(p)) |internal| &internal.base else null) else null;
+    var scope: CloneScope = .{ .direct = dom_module.mutation.clonedChildrenAppendDirectly(given) };
+    return cloneInto(&scope, node, node_base, document, subtree, if (parent) |p| .{ .given = p } else .none, fallback_registry);
+}
 
+/// What one "clone a node" works out once for all its copies ([ruling ins653-7]): nothing it
+/// reads can change while it runs, since no script does (mutation.appendClonedChild).
+const CloneScope = struct {
+    /// Whether a copy is appended to the copy of its parent with mutation.appendClonedChild
+    /// (mutation.clonedChildrenAppendDirectly).
+    direct: bool,
+    /// The document `global` was read for, and the effective global custom element registry of
+    /// its registry: "clone a single node" step 2.1.2 for a copy whose registry is not scoped.
+    global_for: ?*runtime.Instance = null,
+    global: ?*runtime.Instance = null,
+    /// The node document `own` was read for, and its effective global registry: the registry of
+    /// each cloned element that names its document's (`registryOfElement`).
+    own_for: ?*runtime.Instance = null,
+    own: ?*runtime.Instance = null,
+
+    fn globalRegistryOf(self: *CloneScope, document: *runtime.Instance) !?*runtime.Instance {
+        if (self.global_for != document) {
+            self.global = dom_module.custom_elements.effectiveGlobal(try interfaces.Document.get_customElementRegistry(document));
+            self.global_for = document;
+        }
+        return self.global;
+    }
+
+    /// `element`'s custom element registry, from its own flags (dom.custom_elements.
+    /// RegistryPlace): none, its node document's - read once per clone, since a tree has one node
+    /// document - or its own association. What Element.customElementRegistry answers.
+    fn registryOfElement(self: *CloneScope, element: *runtime.Instance, element_base: *const NodeBase) !?*runtime.Instance {
+        switch (element_base.element.registry_place) {
+            .none => return null,
+            .node_document => {
+                if (!element_base.documentIsLive()) return null;
+                const document = element_base.documentInstance() orelse return null;
+                if (self.own_for != document) {
+                    self.own = dom_module.custom_elements.effectiveGlobal(interfaces.Document.get_customElementRegistry(document) catch return null);
+                    self.own_for = document;
+                }
+                return self.own;
+            },
+            .rare => return interfaces.Element.get_customElementRegistry(element),
+        }
+    }
+};
+
+/// Where "clone a node" step 4 appends a copy.
+const CloneParent = union(enum) {
+    /// None: the clone's root, given no parent.
+    none,
+    /// The parent the clone's caller gave (a template copy's contents, a selectedcontent's
+    /// fragment): the full append.
+    given: *runtime.Instance,
+    /// A copy this clone made - of the node's parent (step 5), of a clonable shadow root (step
+    /// 6): mutation.appendClonedChild while the scope allows it.
+    made: *runtime.Instance,
+};
+
+/// `node_base` is `node`'s NodeBase: the clone's root's found once through
+/// Node's state, every other node's - a child or shadow child of a node of
+/// this clone, a copy this clone made - read from its tree links or its
+/// State's fixed offset (dom.node_base.ofLiveNode), with no brand check per
+/// node (lane ins653 D4).
+fn cloneInto(
+    scope: *CloneScope,
+    node: *runtime.Instance,
+    node_base: *NodeBase,
+    document: ?*runtime.Instance,
+    subtree: bool,
+    parent: CloneParent,
+    fallback_registry: ?*runtime.Instance,
+) !*runtime.Instance {
     // Step 2: "Let copy be the result of cloning a single node given node,
     // document, and fallbackRegistry."
-    const copy = try cloneSingleNode(node, document, fallback_registry);
+    const copy = try cloneSingleNode(scope, node, node_base, document, fallback_registry);
     // Until step 4 hands the copy to its parent, nothing else holds it.
     var attached = false;
     errdefer if (!attached) runtime.Instance.deinit(copy);
@@ -1276,11 +1353,29 @@ pub fn cloneANode(
     // that has run does not run again when it is inserted.
     try dom_module.cloning_steps.run(node, copy, subtree);
 
-    // Step 4: "If parent is non-null, then append copy to parent."
-    if (parent) |p| {
-        _ = try call_appendChild(p, copy);
-        attached = true;
+    // Step 4: "If parent is non-null, then append copy to parent." A copy of
+    // this clone's appends with every step of "append" that can act on two
+    // nodes no script has seen (mutation.appendClonedChild).
+    switch (parent) {
+        .none => {},
+        .given => |p| {
+            _ = try call_appendChild(p, copy);
+            attached = true;
+        },
+        .made => |p| {
+            const copy_base = dom_module.node_base.ofLiveNode(copy) orelse return error.InvalidStateError;
+            const parent_base = dom_module.node_base.ofLiveNode(p) orelse return error.InvalidStateError;
+            dom_module.mutation.appendClonedChild(copy_base, parent_base) catch |err| return switch (err) {
+                error.HierarchyRequestError => error.HierarchyRequestError,
+                error.NotFoundError => error.NotFoundError,
+                else => error.InvalidStateError,
+            };
+            attached = true;
+        },
     }
+    // The copies below are appended to copies: directly, unless the given
+    // parent is observed (CloneScope.direct).
+    const children_parent: CloneParent = if (scope.direct) .{ .made = copy } else .{ .given = copy };
 
     // Step 5: "If subtree is true, then for each child of node's children, in
     // tree order: clone a node given child with document set to document,
@@ -1290,23 +1385,23 @@ pub fn cloneANode(
     // 5 sets document to copy when node is a document, and Blink creates each
     // child in the clone's own document (ContainerNode::CloneChildNodesFrom).
     if (subtree) {
-        const children_document = if (node_internal.base.node_type == NodeType.DOCUMENT_NODE) copy else document;
-        const node_base = &node_internal.base;
+        const children_document = if (node_base.node_type == NodeType.DOCUMENT_NODE) copy else document;
         var child_base = node_base.firstChild();
         while (child_base) |c| : (child_base = c.next_sibling) {
             const child_opaque = instance_bridge.getInstance(c) orelse continue;
             const child_instance: *runtime.Instance = @ptrCast(@alignCast(child_opaque));
-            _ = try cloneANode(child_instance, children_document, subtree, copy, fallback_registry);
+            _ = try cloneInto(scope, child_instance, c, children_document, subtree, children_parent, fallback_registry);
         }
     }
 
-    // Step 6 clones a clonable shadow tree even for a shallow host clone.
-    if (dom_module.custom_elements.shadowRootOf(node)) |shadow| {
+    // Step 6 clones a clonable shadow tree even for a shallow host clone (a
+    // node with none answers at its own flag).
+    if (node_base.is_shadow_host) if (dom_module.custom_elements.shadowRootOf(node)) |shadow| {
         if (try interfaces.ShadowRoot.get_clonable(shadow)) {
             var registry = try interfaces.ShadowRoot.get_customElementRegistry(shadow);
             if (registry) |value| if (!dom_module.custom_elements.isScoped(value)) {
-                const target = document orelse node_internal.base.documentInstance() orelse return error.InvalidStateError;
-                registry = dom_module.custom_elements.effectiveGlobal(try interfaces.Document.get_customElementRegistry(target));
+                const target = document orelse node_base.documentInstance() orelse return error.InvalidStateError;
+                registry = try scope.globalRegistryOf(target);
             };
             const shadow_copy = try dom_module.custom_elements.attachShadow(copy, .{
                 .mode = try interfaces.ShadowRoot.get_mode(shadow),
@@ -1316,20 +1411,22 @@ pub fn cloneANode(
                 .clonable = true,
             }, registry);
             dom_module.custom_elements.cloneShadowFlags(shadow, shadow_copy);
-            var child = try interfaces.Node.get_firstChild(shadow);
-            while (child) |value| {
-                _ = try cloneANode(value, document, true, shadow_copy, null);
-                child = try interfaces.Node.get_nextSibling(value);
+            const shadow_parent: CloneParent = if (scope.direct) .{ .made = shadow_copy } else .{ .given = shadow_copy };
+            const shadow_base = dom_module.node_base.ofLiveNode(shadow) orelse return error.InvalidStateError;
+            var child_base = shadow_base.firstChild();
+            while (child_base) |c| : (child_base = c.next_sibling) {
+                const child_opaque = instance_bridge.getInstance(c) orelse continue;
+                const child_instance: *runtime.Instance = @ptrCast(@alignCast(child_opaque));
+                _ = try cloneInto(scope, child_instance, c, document, true, shadow_parent, null);
             }
         }
-    }
+    };
     return copy;
 }
 
 /// Clone a single node without children
 /// Creates a new node with the same type and properties
-fn cloneSingleNode(node: *runtime.Instance, document: ?*runtime.Instance, fallback_registry: ?*runtime.Instance) !*runtime.Instance {
-    const node_internal = getInternal(node) orelse return error.InvalidStateError;
+fn cloneSingleNode(scope: *CloneScope, node: *runtime.Instance, node_base: *NodeBase, document: ?*runtime.Instance, fallback_registry: ?*runtime.Instance) !*runtime.Instance {
 
     // The node's Browser's allocator (runtime.allocatorOf): the one it was
     // made with.
@@ -1341,7 +1438,7 @@ fn cloneSingleNode(node: *runtime.Instance, document: ?*runtime.Instance, fallba
     // its data is silently lost. Build those through their own interfaces, which
     // also keeps them off `Registry.createIn` (see AGENTS.md: createIn hands out
     // a block the arena will reissue).
-    switch (node_internal.base.node_type) {
+    switch (node_base.node_type) {
         NodeType.TEXT_NODE,
         NodeType.CDATA_SECTION_NODE,
         NodeType.COMMENT_NODE,
@@ -1349,25 +1446,26 @@ fn cloneSingleNode(node: *runtime.Instance, document: ?*runtime.Instance, fallba
         => {
             // Clone a single node step 4 / create a node step 2: the copy is
             // created in the destination node document's relevant realm.
-            const copy_ctx = if (document orelse node_internal.base.documentInstance()) |owner| owner.ctx else node.ctx;
-            var data_str = try interfaces.CharacterData.get_data(node);
-            defer data_str.deinit(node.ctx.allocator);
+            const copy_ctx = if (document orelse node_base.documentInstance()) |owner| owner.ctx else node.ctx;
+            // Borrowed from the node (character_data.dataOf), which nothing
+            // changes before the copy has its own: the copy's creation copies it.
+            const data = leafDataOf(node_base) orelse return error.InvalidStateError;
 
-            const copy = switch (node_internal.base.node_type) {
+            const copy = switch (node_base.node_type) {
                 NodeType.TEXT_NODE => try interfaces.Text.initWith(
                     copy_ctx.allocator,
                     copy_ctx,
-                    .{ .data = data_str.asSlice() },
+                    .{ .data = data },
                 ),
                 NodeType.COMMENT_NODE => try interfaces.Comment.initWith(
                     copy_ctx.allocator,
                     copy_ctx,
-                    .{ .data = data_str.asSlice() },
+                    .{ .data = data },
                 ),
                 NodeType.CDATA_SECTION_NODE => blk: {
                     const cdata = try interfaces.CDATASection.init(copy_ctx.allocator, copy_ctx);
                     errdefer runtime.Instance.deinit(cdata);
-                    try interfaces.CharacterData.set_data(cdata, data_str);
+                    try interfaces.CharacterData.set_data(cdata, runtime.DOMString.initInterned(data));
                     break :blk cdata;
                 },
                 // Clone-a-single-node step 5 copies target/data without the
@@ -1380,13 +1478,13 @@ fn cloneSingleNode(node: *runtime.Instance, document: ?*runtime.Instance, fallba
                     defer target.deinit(node.ctx.allocator);
                     break :blk try interfaces.ProcessingInstruction.initWith(copy_ctx.allocator, copy_ctx, .{
                         .target = target.asSlice(),
-                        .data = data_str.asSlice(),
+                        .data = data,
                     });
                 },
             };
             errdefer runtime.Instance.deinit(copy);
 
-            if (document orelse node_internal.base.documentInstance()) |owner_doc| {
+            if (document orelse node_base.documentInstance()) |owner_doc| {
                 try setOwnerDocument(copy, owner_doc);
             }
             return copy;
@@ -1397,40 +1495,34 @@ fn cloneSingleNode(node: *runtime.Instance, document: ?*runtime.Instance, fallba
         // A bare Node copy has no Element state, so every later attribute or
         // name access on the clone fails with InvalidStateError.
         NodeType.ELEMENT_NODE => {
-            const owner = document orelse node_internal.base.documentInstance() orelse
+            const owner = document orelse node_base.documentInstance() orelse
                 return error.InvalidStateError;
-            // These getters BORROW the element's own name record (lane nd2
-            // N2, dom.element_name): valid while `node` lives, and their
-            // deinit frees nothing. They stay DOMStrings with a deinit, so a
-            // getter that copies again needs no change here.
-            const instance_allocator = node.ctx.allocator;
-
-            var namespace_owned = try interfaces.Element.get_namespaceURI(node);
-            defer if (namespace_owned) |*n| n.deinit(instance_allocator);
-            var local_name_owned = try interfaces.Element.get_localName(node);
-            defer local_name_owned.deinit(instance_allocator);
-            var prefix_owned = try interfaces.Element.get_prefix(node);
-            defer if (prefix_owned) |*pfx| pfx.deinit(instance_allocator);
+            // The element's names, BORROWED from its name record (lane nd2
+            // N2, dom.element_name: valid while `node` lives), read in one
+            // call - the IDL getters made a DOMString of each.
+            const names = dom_module.node_creation.elementNames(node) orelse return error.InvalidStateError;
 
             // Clone-single-node steps 1.1–1.2: use the internal is value,
             // independently of any is attribute, and enqueue an asynchronous
             // upgrade. Attributes and descendants are copied before it runs.
-            const custom = dom_module.custom_elements.get(node);
-            var registry = (try interfaces.Element.get_customElementRegistry(node)) orelse fallback_registry;
+            // An "uncustomized" element has no is value: create an element
+            // step 6 makes one with an is value "undefined".
+            const custom = if (node_base.element.customElementState() == .uncustomized) null else dom_module.custom_elements.get(node);
+            var registry = (try scope.registryOfElement(node, node_base)) orelse fallback_registry;
+            // Step 2.1.2: a registry that is not scoped becomes the
+            // document's effective global one - read once per clone and
+            // document (CloneScope).
             if (registry) |value| if (!dom_module.custom_elements.isScoped(value)) {
-                registry = dom_module.custom_elements.effectiveGlobal(try interfaces.Document.get_customElementRegistry(owner));
+                registry = try scope.globalRegistryOf(owner);
             };
-            // Step 1.1 copies the namespace prefix, which is null when absent.
-            // The legacy getter returns an empty string for that case; preserve
-            // the old createElementNS caller's empty-to-null normalization.
-            const prefix = if (prefix_owned) |value|
-                (if (value.asSlice().len != 0) value.asSlice() else null)
-            else
-                null;
+            // Step 1.1 copies the namespace prefix, which is null when absent;
+            // an empty one is the same absence (the old createElementNS
+            // caller's empty-to-null normalization).
+            const prefix = if (names.prefix) |value| (if (value.len != 0) value else null) else null;
             const copy = try dom_module.custom_elements.create(.{
                 .document = owner,
-                .local_name = local_name_owned.asSlice(),
-                .namespace = if (namespace_owned) |value| value.asSlice() else null,
+                .local_name = names.local_name,
+                .namespace = names.namespace,
                 .prefix = prefix,
                 .is_value = if (custom) |value| value.is_value else null,
                 .registry = .{ .explicit = registry },
@@ -1450,7 +1542,11 @@ fn cloneSingleNode(node: *runtime.Instance, document: ?*runtime.Instance, fallba
             // check, as all three browsers do: Element).
             try dom_module.element_attributes.cloneFrom(copy, node);
 
-            try setOwnerDocument(copy, owner);
+            // "Create an element" made the copy in `owner`: setting its node
+            // document again would only rewrite the same word (after reading
+            // the document's counts for a move that does not happen).
+            const copy_base = dom_module.node_base.ofLiveNode(copy) orelse return error.InvalidStateError;
+            if (copy_base.documentInstance() != owner or !copy_base.documentIsLive()) try setOwnerDocument(copy, owner);
             return copy;
         },
         // DOM §4.4 "clone a single node" step 3: "let copy be a node that
@@ -1487,7 +1583,7 @@ fn cloneSingleNode(node: *runtime.Instance, document: ?*runtime.Instance, fallba
             // "DocumentType: set copy's name, public ID, and system ID to those
             // of node." Built by the owner's DOMImplementation, which is the one
             // factory the interfaces expose for a doctype.
-            const owner = document orelse node_internal.base.documentInstance() orelse
+            const owner = document orelse node_base.documentInstance() orelse
                 return error.InvalidStateError;
             const instance_allocator = node.ctx.allocator;
             // Getters clone; the caller frees (AGENTS.md, "Interface getters clone").
@@ -1512,7 +1608,7 @@ fn cloneSingleNode(node: *runtime.Instance, document: ?*runtime.Instance, fallba
             // value to those of node." Field for field through the Attr hook:
             // createAttributeNS would validate, and reject a name an attribute
             // made by setAttribute legitimately holds ("a:b" as a local name).
-            const owner = document orelse node_internal.base.documentInstance() orelse
+            const owner = document orelse node_base.documentInstance() orelse
                 return error.InvalidStateError;
             const instance_allocator = node.ctx.allocator;
             var namespace = try interfaces.Attr.get_namespaceURI(node);
@@ -1538,7 +1634,7 @@ fn cloneSingleNode(node: *runtime.Instance, document: ?*runtime.Instance, fallba
         NodeType.DOCUMENT_FRAGMENT_NODE => {
             // "Otherwise: do nothing." A fragment carries no fields; it only has
             // to be a fragment of the right document.
-            const owner = document orelse node_internal.base.documentInstance() orelse
+            const owner = document orelse node_base.documentInstance() orelse
                 return error.InvalidStateError;
             const copy = try interfaces.Document.call_createDocumentFragment(owner);
             try setOwnerDocument(copy, owner);
@@ -1653,9 +1749,8 @@ fn followingInTree(node: *runtime.Instance, root: *runtime.Instance, descend: bo
 // This file should NOT contain tree manipulation logic.
 // Use dom_module.mutation.* functions for all tree operations.
 
-// TODO: Iframe insertion steps should be registered as a callback with
-// dom_module.mutation.registerInsertionStepsCallback() to handle
-// iframe-specific insertion per HTML Standard §4.8.5
+// A node type's insertion, removing, moving, children changed, post-connection
+// and cloning steps are its own impl's `node_steps` (dom.node_steps).
 
 /// Find the owner document for a node (walking up the tree if needed)
 fn findOwnerDocument(node: *runtime.Instance) ?*runtime.Instance {

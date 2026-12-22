@@ -106,7 +106,7 @@ pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString,
     // Create the INHERITED Event internal state and set the initialized flag.
     // Without it dispatchEvent throws InvalidStateError, so the event can be
     // constructed but never dispatched. Same thing MouseEvent does by hand.
-    try webidl.utils.initEventBase(&state.base.own, runtime.arenaOf(instance), ctx.allocator);
+    try @import("dom").event_construction.initializeEventState(instance);
 }
 
 /// Getter for wasClean

@@ -295,6 +295,22 @@ pub const BorrowedCallbackInterface = runtime.BorrowedCallbackInterface;
 pub const CallbackInterface = struct {
     object: Owned,
     context: ?Context,
+    /// For one call (callUserObjectOperationAs), optional: the realm the
+    /// caller found for the object this call - its function realm
+    /// (`functionRealm`), as DOM inner invoke finds the listener's global
+    /// ([ruling evt657-10]). A hint, never trusted: the engine uses it only
+    /// when it is the object's associated realm (V8: its creation context,
+    /// which a bound function's or a proxy's function realm need not be),
+    /// confirmed before anything runs, and decides a refused or ended hint
+    /// the way it decides with none. Null: the engine finds the realm itself.
+    realm: ?Context = null,
+    /// For one call, with `realm`: the caller ran Long Animation Frames'
+    /// "record timing info for event listener" for this call in `realm`, so
+    /// "record timing info for user callback" in the same realm - nested in
+    /// it, a no-op (create script entry point step 7) - is left out. Honoured
+    /// only when the hint was confirmed: an entry point of another realm is
+    /// still recorded.
+    timing_recorded: bool = false,
 
     pub fn release(self: CallbackInterface) void {
         self.object.release();
