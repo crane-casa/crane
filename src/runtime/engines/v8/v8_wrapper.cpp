@@ -4977,6 +4977,10 @@ struct IsolateData {
     /// objects in this isolate, made once and used by every realm
     /// (memberFunction; node650, GitHub #650). The isolate's thread only.
     AddressTable<MemberTemplate> member_templates;
+    /// The template whose instance in a realm holds the realm's
+    /// %Iterator.prototype% (v8_Context_IteratorPrototype). The isolate's
+    /// thread only.
+    Eternal<ObjectTemplate> iterator_prototype_holder;
     /// The FunctionTemplates the binding asked for: those of memberFunction
     /// and v8_FunctionTemplate_New (v8_Debug_FunctionTemplatesMade, for
     /// tests: a second realm asks for none).
@@ -10416,6 +10420,38 @@ Global<Value>* v8_Context_AsyncIteratorPrototype(Isolate* isolate, Global<Contex
     return new Global<Value>(isolate, intrinsic);
 }
 
+/// `context`'s %Iterator.prototype%, an intrinsic a template asks for as
+/// v8_Context_AsyncIteratorPrototype's does (kIteratorPrototype): the
+/// [[Prototype]] of an iterator prototype object (WebIDL 3.7.9.2). It was
+/// found by calling [].values() and reading two prototypes up, so a page that
+/// replaced Array.prototype.values had its function called, and its answer
+/// used. Asked once for each iterable interface in a realm, so the template is
+/// the isolate's (IsolateData::iterator_prototype_holder). OWNED by the
+/// caller; null on failure.
+Global<Value>* v8_Context_IteratorPrototype(Isolate* isolate, Global<Context>* context) {
+    HandleScope handle_scope(isolate);
+    Local<Context> realm = context->Get(isolate);
+    Context::Scope entered(realm);
+    // V8's own failure alone (out of memory) could throw here.
+    TryCatch failure(isolate);
+    Local<String> name = String::NewFromUtf8Literal(isolate, "intrinsic", NewStringType::kInternalized);
+    IsolateData* record = g_snapshot_mode ? nullptr : isolateData(isolate);
+    Local<ObjectTemplate> holder;
+    if (record && !record->iterator_prototype_holder.IsEmpty()) {
+        holder = record->iterator_prototype_holder.Get(isolate);
+    } else {
+        holder = ObjectTemplate::New(isolate);
+        holder->SetIntrinsicDataProperty(name, kIteratorPrototype);
+        if (record) record->iterator_prototype_holder.Set(isolate, holder);
+    }
+    Local<Object> instance;
+    if (!holder->NewInstance(realm).ToLocal(&instance)) return nullptr;
+    // An own data property of an object script has never seen.
+    Local<Value> intrinsic;
+    if (!instance->Get(realm, name).ToLocal(&intrinsic) || !intrinsic->IsObject()) return nullptr;
+    return trackHandle(new Global<Value>(isolate, intrinsic));
+}
+
 Global<Object>* v8_Context_Global(Global<Context>* context) {
     g_obj_src[2].fetch_add(1, std::memory_order_relaxed);
     Isolate* isolate = Isolate::GetCurrent();
@@ -14686,6 +14722,9 @@ void v8_ObjectTemplate_SetAccessorPropertyChecked(
     // Per WebIDL spec, getter.length should be 0
     getter_tpl->SetLength(0);
     getter_tpl->SetAcceptAnyReceiver(getter_accepts_any_receiver);
+    // A built-in function that is no constructor (WebIDL 3.7.6 "create an
+    // attribute getter"): no `prototype`, and no object and map for one.
+    getter_tpl->RemovePrototype();
 
     // Create FunctionTemplate for setter (if provided)
     Local<FunctionTemplate> setter_tpl;
@@ -14706,6 +14745,7 @@ void v8_ObjectTemplate_SetAccessorPropertyChecked(
         // Per WebIDL spec, setter.length should be 1
         setter_tpl->SetLength(1);
         setter_tpl->SetAcceptAnyReceiver(setter_accepts_any_receiver);
+        setter_tpl->RemovePrototype();
     }
     
     // Set as accessor property with proper attributes
@@ -14759,10 +14799,12 @@ void v8_ObjectTemplate_SetIndexedAccessorProperties(
         std::string getter_name = std::string("get ") + name;
         getter_tpl->SetClassName(String::NewFromOneByte(isolate, reinterpret_cast<const uint8_t*>(getter_name.data()), NewStringType::kNormal, static_cast<int>(getter_name.size())).ToLocalChecked());
         getter_tpl->SetLength(0);
+        getter_tpl->RemovePrototype();  // no constructor (v8_ObjectTemplate_SetAccessorPropertyChecked)
         Local<FunctionTemplate> setter_tpl = FunctionTemplate::New(isolate, setter, data);
         std::string setter_name = std::string("set ") + name;
         setter_tpl->SetClassName(String::NewFromOneByte(isolate, reinterpret_cast<const uint8_t*>(setter_name.data()), NewStringType::kNormal, static_cast<int>(setter_name.size())).ToLocalChecked());
         setter_tpl->SetLength(1);
+        setter_tpl->RemovePrototype();
         local_tpl->SetAccessorProperty(key.As<Name>(), getter_tpl, setter_tpl, PropertyAttribute::None);
     }
 }

@@ -2875,7 +2875,6 @@ pub fn V8Interface(comptime Interface: type) type {
                 ext_refs.registerCallbackRuntime(valuesCallback);
                 ext_refs.registerCallbackRuntime(forEachCallback);
                 // Also register iterator prototype callbacks (used by getOrCreateIteratorPrototype)
-                ext_refs.registerCallbackRuntime(iteratorSelfCallback);
                 ext_refs.registerCallbackRuntime(pairIteratorNextCallback);
                 ext_refs.registerCallbackRuntime(unifiedIteratorNextCallback);
             }
@@ -2897,7 +2896,6 @@ pub fn V8Interface(comptime Interface: type) type {
 
             // Register pair iterator callbacks
             if (@hasDecl(Meta, "pair_iterable")) {
-                ext_refs.registerCallbackRuntime(iteratorSelfCallback);
                 ext_refs.registerCallbackRuntime(pairIteratorNextCallback);
                 // Also register the unified iterator callback (used for shared iterator prototype)
                 ext_refs.registerCallbackRuntime(unifiedIteratorNextCallback);
@@ -2905,7 +2903,6 @@ pub fn V8Interface(comptime Interface: type) type {
 
             // Register value iterator callbacks
             if (@hasDecl(Meta, "value_iterable")) {
-                ext_refs.registerCallbackRuntime(iteratorSelfCallback);
                 ext_refs.registerCallbackRuntime(iteratorNextCallback);
                 // Also register the unified iterator callback (used for shared iterator prototype)
                 ext_refs.registerCallbackRuntime(unifiedIteratorNextCallback);
@@ -7611,38 +7608,6 @@ pub fn V8Interface(comptime Interface: type) type {
 
         const IteratorKind = enum { entries, keys, values };
 
-        /// Get %IteratorPrototype% from the JavaScript realm. OWNED.
-        /// Per WebIDL §3.7.7, iterator prototypes must have %IteratorPrototype% in their chain.
-        /// We obtain %IteratorPrototype% via: Object.getPrototypeOf(Object.getPrototypeOf([].values()))
-        fn getIteratorPrototype(isolate: *v8.Isolate, context: *v8.Context) ?*v8.Value {
-            // Create an empty array
-            const arr = v8.v8_Array_New(isolate, 0);
-            defer v8.v8_Array_Dispose(arr);
-
-            // Get the values() iterator from the array
-            const values_key = v8.v8_String_NewFromUtf8(isolate, "values", 6) orelse return null;
-            defer v8.v8_String_Dispose(values_key);
-            const values_fn_val = v8.v8_Object_Get(@ptrCast(arr), context, @ptrCast(values_key)) orelse return null;
-            defer v8.v8_Value_Dispose(values_fn_val);
-            if (!v8.v8_Value_IsFunction(values_fn_val)) return null;
-
-            // Call values() to get an array iterator
-            const values_fn: *v8.Function = @ptrCast(@alignCast(values_fn_val));
-            // For zero-argument calls, we still need a valid pointer (even though argc=0)
-            var dummy_args: [1]*v8.Value = undefined;
-            const array_iterator_val = v8.v8_Function_Call(values_fn, context, @ptrCast(arr), 0, &dummy_args) orelse return null;
-            defer v8.v8_Value_Dispose(array_iterator_val);
-
-            // Get Array Iterator's prototype (this is the Array Iterator prototype object)
-            const array_iterator_obj: *v8.Object = @ptrCast(@alignCast(array_iterator_val));
-            const array_iterator_proto = v8.v8_Object_GetPrototype(array_iterator_obj) orelse return null;
-            defer v8.v8_Value_Dispose(array_iterator_proto);
-
-            // Get %IteratorPrototype% (the prototype of Array Iterator prototype)
-            const array_iterator_proto_obj: *v8.Object = @ptrCast(@alignCast(array_iterator_proto));
-            return v8.v8_Object_GetPrototype(array_iterator_proto_obj);
-        }
-
         /// The isolate's template for this interface's iterator prototype
         /// (borrowed), kept in the isolate's template storage beside the
         /// interface templates - made for an isolate that has none yet, as the
@@ -7668,8 +7633,8 @@ pub fn V8Interface(comptime Interface: type) type {
         /// This realm's iterator prototype object for this interface - WebIDL
         /// §3.7.10 "%<Interface> Iterator Prototype%" (§3.7.8 for the iterator
         /// objects): one object per interface per realm, whose [[Prototype]] is
-        /// the realm's %IteratorPrototype%, with next(), @@iterator and
-        /// @@toStringTag. OWNED by the caller.
+        /// the realm's %Iterator.prototype% - its @@iterator with it - and
+        /// whose own are next() and @@toStringTag. OWNED by the caller.
         ///
         /// Made from `iteratorPrototypeTemplate`: V8 caches a template's
         /// instantiation per native context, so GetFunction(context).prototype
@@ -7711,8 +7676,9 @@ pub fn V8Interface(comptime Interface: type) type {
 
         /// Give this realm's iterator prototype its [[Prototype]] and members.
         fn setUpIteratorPrototype(isolate: *v8.Isolate, context: *v8.Context, prototype: *v8.Object) void {
-            // Set [[Prototype]] to %IteratorPrototype%
-            if (getIteratorPrototype(isolate, context)) |builtin_iter_proto| {
+            // WebIDL 3.7.9.2: its [[Prototype]] is %Iterator.prototype%, whose
+            // @@iterator makes the iterators iterable.
+            if (v8.v8_Context_IteratorPrototype(isolate, context)) |builtin_iter_proto| {
                 defer v8.v8_Value_Dispose(builtin_iter_proto);
                 _ = v8.v8_Object_SetPrototype(prototype, context, builtin_iter_proto);
             }
@@ -7741,17 +7707,6 @@ pub fn V8Interface(comptime Interface: type) type {
             // setlike interface's iterators are its set iterators, a maplike
             // interface's its map iterators).
             defineIterationMethod(context, prototype, "next", if (has_setlike) setlikeIteratorNextCallback else if (has_maplike) maplikeIteratorNextCallback else unifiedIteratorNextCallback, 0);
-
-            // Set Symbol.iterator on the prototype (returns this)
-            // This makes iterators iterable (required for for...of and spread)
-            if (v8.v8_Symbol_GetIterator(isolate)) |symbol| {
-                defer v8.v8_Symbol_Dispose(symbol);
-                const self_iterator = v8.MemberFunction.of(.{ .kind = .operation, .name = "[Symbol.iterator]", .callback = iteratorSelfCallback });
-                if (v8.v8_Context_MemberFunction(context, self_iterator)) |function| {
-                    defer v8.v8_Function_Dispose(function);
-                    _ = v8.v8_Object_Set(prototype, context, @ptrCast(symbol), @ptrCast(function));
-                }
-            }
         }
 
         /// Unified next() callback that handles both pair and indexed iterators
@@ -7969,13 +7924,6 @@ pub fn V8Interface(comptime Interface: type) type {
             const key = v8.v8_String_NewFromUtf8(isolate, slot_name.ptr, @intCast(slot_name.len)) orelse return;
             defer v8.v8_String_Dispose(key);
             _ = v8.v8_Object_Set(iterator, context, @ptrCast(key), value);
-        }
-
-        /// Callback for [Symbol.iterator] on iterator objects - returns this
-        fn iteratorSelfCallback(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
-            const this_obj = info.getThis();
-            defer v8.v8_Object_Dispose(this_obj);
-            info.setReturnValue(@ptrCast(this_obj));
         }
 
         /// next() callback for pair iterator objects (uses LIVE entries from target)
@@ -8797,7 +8745,6 @@ pub fn V8Interface(comptime Interface: type) type {
             inline for (.{
                 setlikeSizeCallback,   setlikeHasCallback,     setlikeForEachCallback,
                 setlikeValuesCallback, setlikeEntriesCallback, setlikeIteratorNextCallback,
-                iteratorSelfCallback,
             }) |callback| ext_refs.registerCallbackRuntime(callback);
             if (comptime !(Meta.setlike.readonly or declaresOperation("add"))) ext_refs.registerCallbackRuntime(setlikeAddCallback);
             if (comptime !(Meta.setlike.readonly or declaresOperation("delete"))) ext_refs.registerCallbackRuntime(setlikeDeleteCallback);
@@ -9136,7 +9083,7 @@ pub fn V8Interface(comptime Interface: type) type {
             inline for (.{
                 maplikeSizeCallback,    maplikeGetCallback,          maplikeHasCallback,
                 maplikeForEachCallback, maplikeEntriesCallback,      maplikeKeysCallback,
-                maplikeValuesCallback,  maplikeIteratorNextCallback, iteratorSelfCallback,
+                maplikeValuesCallback,  maplikeIteratorNextCallback,
             }) |callback| ext_refs.registerCallbackRuntime(callback);
             if (comptime !(Meta.maplike.readonly or declaresOperation("set"))) ext_refs.registerCallbackRuntime(maplikeSetCallback);
             if (comptime !(Meta.maplike.readonly or declaresOperation("delete"))) ext_refs.registerCallbackRuntime(maplikeDeleteCallback);

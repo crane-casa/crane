@@ -2049,6 +2049,9 @@ pub extern fn v8_Context_ErrorPrototype(context: *Context) ?*Object;
 /// %AsyncIteratorPrototype% of `context` - the realm's intrinsic, by V8's own
 /// name for it (no script is evaluated), kept per context. Caller owns it.
 pub extern fn v8_Context_AsyncIteratorPrototype(isolate: *Isolate, context: *Context) ?*Value;
+/// `context`'s %Iterator.prototype%, whatever script did to Array. OWNED;
+/// null on failure.
+pub extern fn v8_Context_IteratorPrototype(isolate: *Isolate, context: *Context) ?*Value;
 /// Whether two module handles name the same module.
 pub extern fn v8_Module_Equals(a: *Module, b: *Module) bool;
 
