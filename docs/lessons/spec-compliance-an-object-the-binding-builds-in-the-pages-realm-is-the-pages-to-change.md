@@ -1,6 +1,7 @@
 # Spec Compliance: An object the binding builds in the page's realm is the page's to change - no prototype, own data fields, and never a name looked up on the global
 
 **Date**: 2026-11-13
+**Status (2026-12-21, lane bind621, GitHub #741)**: the lesson stands, and its first fix went further: the best helper object is none. A legacy platform object has no Proxy and no handler any more; the descriptors its interceptors answer keep rules 1 and 2. tests/v8/wrap1_legacy_proxy_traps_test.zig is tests/v8/legacy_platform_object_methods_test.zig.
 **Lesson**: A spec's internal algorithm reads records and internal slots. When the binding implements it with script-level pieces - a Proxy handler object, a property-descriptor object, a call to `Reflect.x` found on the global - each piece is an ordinary object in the page's realm, and the page can replace what it inherits or what its name resolves to. Then an operation no browser lets script see calls the page's code, or aborts.
 
 **Why**: Three instances in one function family (v8_wrapper.cpp, the Proxy around a legacy platform object with named properties, and the descriptors its interceptors answer):
