@@ -17,6 +17,7 @@
 CRANE_V8_FRAME(argc_index, 0, kArgcIndex)
 CRANE_V8_FRAME(isolate_index, 5, kIsolateIndex)
 CRANE_V8_FRAME(return_value_index, 6, kReturnValueIndex)
+CRANE_V8_FRAME(context_index, 7, kContextIndex)
 CRANE_V8_FRAME(receiver_index, 9, kReceiverIndex)
 CRANE_V8_FRAME(first_argument_index, 10, kFirstJSArgumentIndex)
 

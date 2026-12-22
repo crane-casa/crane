@@ -132,6 +132,8 @@ pub const v8_layout = @import("v8_layout.zig");
 /// no handles.
 pub extern fn v8_FunctionCallbackInfo_DebugArgument(info: *const FunctionCallbackInfo, index: c_int) usize;
 pub extern fn v8_FunctionCallbackInfo_DebugArgumentInt32(info: *const FunctionCallbackInfo, index: c_int, out: *i32) bool;
+/// Whether the call runs in the realm whose context `context` holds (v8_layout.zig runsInContext).
+pub extern fn v8_FunctionCallbackInfo_RunsInContext(info: *const FunctionCallbackInfo, context: *const Context) bool;
 /// v8_layout.Nullish's values, then 4 for false and 5 for true.
 pub extern fn v8_FunctionCallbackInfo_DebugArgumentKind(info: *const FunctionCallbackInfo, index: c_int) c_int;
 pub extern fn v8_FunctionCallbackInfo_DebugReturnValue(info: *const FunctionCallbackInfo) usize;

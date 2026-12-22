@@ -4456,6 +4456,14 @@ uintptr_t v8_FunctionCallbackInfo_DebugArgument(const FunctionCallbackInfo<Value
     return *reinterpret_cast<const uintptr_t*>(*(*info)[index]);
 }
 
+/// Whether the call runs in the realm whose context `context` holds: V8 enters
+/// a function's own realm for it.
+bool v8_FunctionCallbackInfo_RunsInContext(const FunctionCallbackInfo<Value>* info, const Global<Context>* context) {
+    Isolate* isolate = info->GetIsolate();
+    HandleScope scope(isolate);
+    return isolate->GetCurrentContext() == *context;
+}
+
 /// The tagged value in the call's return slot, as GetReturnValue reads it.
 /// Debug comparisons only.
 uintptr_t v8_FunctionCallbackInfo_DebugReturnValue(const FunctionCallbackInfo<Value>* info) {

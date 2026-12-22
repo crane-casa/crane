@@ -1180,7 +1180,16 @@ pub const EventLoop = struct {
         // Work waiting for the next turn: not idle.
         if (self.runnableQueued() or self.sink.hasPosted() or self.deferredPending()) return self.memory_idle.worked();
         if (!self.memory_idle.idleTurn(if (self.browser_clock.isReal()) turn_now else realMonotonicNs())) return;
+        self.letGoOfCaches();
         if (self.memory_gate.release(.idle)) self.memory_idle.released();
+    }
+
+    /// What the Browser's documents keep to save work alone goes before the
+    /// allocator's free memory does, so that it is part of it: their prepared
+    /// elements (dom.prepared_elements). On the loop's thread, the documents'.
+    pub fn letGoOfCaches(self: *Self) void {
+        const heap = self.heap orelse return;
+        dom.prepared_elements.forgetAll(runtime.BrowserScope.ofHeap(heap.heap));
     }
 
     /// Step 6, the heap's half: on a turn of an idle stretch past

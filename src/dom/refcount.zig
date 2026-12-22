@@ -1385,6 +1385,14 @@ pub fn copiesMade(counts: *DocumentCounts, copies: usize) void {
     addTo(&counts.referencing_nodes, @intCast(copies), "referencing_nodes");
 }
 
+/// A node just made as its document's others are (dom.prepared_elements), its own flags written: `copiesMade` and
+/// `copyStandsAlone` of one node its creator holds.
+pub inline fn detachedNodeMade(counts: *DocumentCounts) void {
+    counts.referencing_nodes += 1;
+    counts.foreign_holds += 1;
+    counts.foreign_roots += 1;
+}
+
 /// The copy `node`, just made, is not linked at once: the root of a detached tree of its document.
 pub fn copyStandsAlone(node: *NodeBase, counts: *DocumentCounts) void {
     node.rc_flags.foreign = true;

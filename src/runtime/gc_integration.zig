@@ -859,6 +859,19 @@ pub const DeferredTeardown = struct {
         }
     }
 
+    /// Whether script, where it is now, is where something owed runs: a
+    /// binding that returned to it would run it (`leaveAlgorithmToScript`,
+    /// which finds the depth as it is here).
+    pub inline fn owesHere(self: *const DeferredTeardown) bool {
+        return self.owed.any() and self.owesAtThisDepth();
+    }
+
+    /// `leaveOwing`'s two questions.
+    noinline fn owesAtThisDepth(self: *const DeferredTeardown) bool {
+        if (self.algorithm_depth == 0) return true;
+        return self.algorithm_depth == self.callback.depth and (self.owed.fresh or self.owed.relief or self.owed.report);
+    }
+
     /// A callback returns to the native algorithm that invoked it: nothing
     /// runs here, whatever is owed.
     pub fn leaveAlgorithmToNative(self: *DeferredTeardown) void {

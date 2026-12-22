@@ -78,6 +78,9 @@ pub const Bridge = struct {
     /// reissued it). Single-threaded the read answers null and is invisible,
     /// so tests count it (`deadSlotLookups`).
     dead_slot_lookups: std.atomic.Value(usize) = .init(0),
+    /// The documents that keep prepared elements, linked by them
+    /// (dom.prepared_elements): the window agent's thread's.
+    prepared: ?*@import("prepared_elements.zig").PreparedElements = null,
 
     pub fn init(allocator: std.mem.Allocator) Bridge {
         _ = allocator;

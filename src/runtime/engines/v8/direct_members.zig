@@ -39,6 +39,17 @@
 //! not seen, and a query run again to answer the same is the dearest read there is. Like a string's, that step is the last
 //! thing the call does.
 //!
+//! A member that MAKES a node (`document.createElement('div')`) is direct too, by its type:
+//!
+//!     fn (node: *const NodeBase, text: dom.CallText) AskGeneric!*NodeBase
+//!
+//! whose answer is no node's to be null: the node it made, whole, held by its creator's reference, or `error.AskGeneric`
+//! with nothing made. What can say no is asked before it is called (`tryAnswerMade`), and the wrapper is the last thing
+//! the call makes: one that has no memory takes the node with it, and the generic callback throws what it throws. The
+//! wrapper is a copy of its realm's prepared object (plain_node_wrap.zig), whose reference is the creator's, taken over.
+//! It runs outside the bracket too, but the bracket's end is where an agent frees what collections found dead and tells
+//! its engine what its nodes hold: so while anything is owed there the generic callback answers, and pays it.
+//!
 //! A string argument is what the argument table keeps of it (string_caches.zig), or is read into the table first; a
 //! longer one is the generic callback's. A string result is found among the kept Strings by its text, or made: the one
 //! thing on this path that allocates in V8's heap, and the last thing the call does. The text is the node's own, and
@@ -67,6 +78,8 @@ const wrapper_cache = @import("wrapper_cache.zig");
 const node_wrappers = @import("node_wrappers.zig");
 const string_caches = @import("string_caches.zig");
 const binding_plumbing = @import("binding_plumbing.zig");
+const plain_node_wrap = @import("plain_node_wrap.zig");
+const dom_algorithm = @import("dom_algorithm.zig");
 
 const NodeBase = dom.NodeBase;
 const checks = builtin.mode == .debug;
@@ -81,8 +94,41 @@ pub fn declarationName(comptime member: []const u8) []const u8 {
 
 /// Answer the call `info` is with `read`, `Interface`'s direct member. False with nothing done when it cannot.
 pub inline fn answer(comptime Interface: type, comptime read: anytype, info: *const ffi.FunctionCallbackInfo) bool {
-    tryAnswer(Interface, read, info) catch return false;
+    if (comptime makesNode(@TypeOf(read))) {
+        tryAnswerMade(Interface, read, info) catch return false;
+    } else tryAnswer(Interface, read, info) catch return false;
     return true;
+}
+
+/// Whether a direct member makes the node it answers: its result is a node it may write, and never null.
+fn makesNode(comptime Read: type) bool {
+    const Result = @typeInfo(Read).@"fn".return_type.?;
+    return @typeInfo(Result) == .error_union and @typeInfo(Result).error_union.payload == *NodeBase;
+}
+
+/// Answer the call `info` is, of an operation of `Interface` that makes a node from a name, with `make`.
+///
+/// The optional arguments are the generic callback's, whatever they are: their conversion can run script. So is a node of
+/// another realm than the function's, one of a realm that has ended or is detached (its table is closed), and a call
+/// with something owed at the agent's safe point. None of that is made any different by `make`, which runs no script and
+/// starts no collection; the wrapper's own allocation may, with the node whole and held.
+inline fn tryAnswerMade(comptime Interface: type, comptime make: anytype, info: *const ffi.FunctionCallbackInfo) AskGeneric!void {
+    const isolate = layout.isolateOf(info);
+    if (layout.argumentCount(info) != 1) return error.AskGeneric;
+    const receiver = try nodeReceiver(Interface, isolate, info);
+    const realm = receiver.instance().ctx;
+    if (!layout.runsInContext(info, @ptrCast(@alignCast(realm.engine_ctx orelse return error.AskGeneric)))) return error.AskGeneric;
+    const table = plain_node_wrap.openTable(isolate, realm) orelse return error.AskGeneric;
+    if (dom_algorithm.owesAtReturn(isolate)) return error.AskGeneric;
+    const node = try make(receiver, string_caches.textArgument(isolate, info, 0) orelse return error.AskGeneric);
+    // Its interface's first wrapper in this realm takes the long way, as the first of any node's does.
+    if (plain_node_wrap.wrapIn(table, isolate, node.instance()) != null) {
+        invariant.assert(layout.returnNodeWrapper(info, &node.wrapper), @src());
+    } else if (!binding_plumbing.returnNewWrapper(info, node.instance())) {
+        dom.node_creation.destroyUninserted(node.instance());
+        return error.AskGeneric;
+    }
+    protocol_agents.countReadPath(isolate, "direct_member_calls");
 }
 
 inline fn tryAnswer(comptime Interface: type, comptime read: anytype, info: *const ffi.FunctionCallbackInfo) AskGeneric!void {

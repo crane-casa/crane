@@ -149,6 +149,13 @@ pub const Table = struct {
     }
 };
 
+/// `realm`'s table while it is open: the realm is attached, in its agent's map
+/// and `isolate`'s, and some interface's wrapper is a copy in it.
+pub inline fn openTable(isolate: *ffi.Isolate, realm: runtime.Context) ?*Table {
+    const cache: *WrapperCache = @ptrCast(@alignCast(realm.getV8WrapperCacheStorage() orelse return null));
+    return if (cache.plain.isolate == isolate) &cache.plain else null;
+}
+
 /// `instance`'s new wrapper, BORROWED as every wrapper the binding answers is
 /// (node_wrappers.wrapperOf) - or null when it takes the long way, or has one
 /// already. For the main world; `isolate` is current.
@@ -156,15 +163,17 @@ pub const Table = struct {
 /// `instance` lives, as for every conversion. A node's teardown severs its
 /// wrapper first and says so in its own words, which are asked last.
 pub inline fn wrap(isolate: *ffi.Isolate, instance: *runtime.Instance) ?*ffi.Object {
-    const cache: *WrapperCache = @ptrCast(@alignCast(instance.ctx.getV8WrapperCacheStorage() orelse return null));
-    const table = &cache.plain;
-    if (table.isolate != isolate) return null;
+    return wrapIn(openTable(isolate, instance.ctx) orelse return null, isolate, instance);
+}
+
+/// `wrap` of an object of the realm whose open table `table` is.
+pub inline fn wrapIn(table: *Table, isolate: *ffi.Isolate, instance: *runtime.Instance) ?*ffi.Object {
     const prepared = table.find(instance.vtable) orelse return null;
     const registry = table.registry;
     if (registry.ended) return null;
     const node = dom.node_base.ofState(instance.state);
     if (!node.wrapsPlainly()) return null;
-    if (comptime builtin.mode == .debug) audit(isolate, cache, registry, instance, node);
+    if (comptime builtin.mode == .debug) audit(isolate, @fieldParentPtr("plain", table), registry, instance, node);
     // The wrapper's reference first, before anything can see the wrapper
     // (node_wrappers.adopt, design 4.2 step 1).
     dom.refcount.wrapperTakes(node);

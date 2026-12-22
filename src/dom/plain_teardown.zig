@@ -300,6 +300,29 @@ inline fn plainOf(node: *const NodeBase, instance: *const runtime.Instance, comp
     return plain;
 }
 
+/// Whether `node` is an element as its type's construction and "create an element" leave it: the root of a detached tree
+/// its creator alone holds, with no child, no attribute and no style, and nothing of it anywhere but in its State. A copy
+/// of that State is another one like it (dom.prepared_elements).
+pub fn isAsMade(node: *const NodeBase) bool {
+    const instance = node.registeredInstance() orelse return false;
+    const plain = Plain.of(instance) orelse return false;
+    const fields = switch (plain.content) {
+        .element => |fields| fields,
+        .text => return false,
+    };
+    const made: NodeBase.RcFlags = .{ .creator = true, .foreign = true };
+    const flags = flagsOf(node);
+    const own_flags: u64 = comptime @bitCast(Flags{ .rc_flags = 0xff });
+    if (flags & flags_mask & ~own_flags != plain.flags or @as(u8, @bitCast(node.rc_flags)) != @as(u8, @bitCast(made))) return false;
+    if (node.traces_held.values or node.traces_held.waits or node.is_connected or plain.keepsObject(node)) return false;
+    if (countsOf(node) != lone_counts or node.rare.block != null or node.firstChild() != null) return false;
+    if (SlabAllocator.lifecycleBitsOf(instance) != 0 or !node.wrapper.isEmpty()) return false;
+    const style: *const ?*ElementStyle = @ptrFromInt(@intFromPtr(node) + fields.style);
+    const data: *const ElementData = @ptrFromInt(@intFromPtr(node) + fields.data);
+    // An interned name counts its elements; a static one is every element's (dom.element_name).
+    return style.* == null and data.attrs == null and data.name.is_static;
+}
+
 /// Whether a node may be freed the plain way at all, now: an engine that marks every object it
 /// binds to an instance ([wrap_tracking]: without the mark, "nothing is bound" is not known); no
 /// realm's coordinated teardown under way, whose later phases still read the storage; and no audit

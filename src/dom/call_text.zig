@@ -4,7 +4,8 @@
 //! call (engines/v8/string_caches.zig). What a member then computes from the text alone - the hash its map is keyed by,
 //! whether it has an ASCII upper alpha to lowercase - is the same each time too, so it is kept beside the text, once
 //! asked. Blink's String is a StringImpl, which keeps its hash and its is-lower-ASCII flag in one word of its header
-//! (platform/wtf/text/string_impl.h, hash_and_flags_); this is the same knowledge for bytes with no header.
+//! (platform/wtf/text/string_impl.h, hash_and_flags_); this is the same knowledge for bytes with no header. So is the
+//! text's place among HTML's tag names, which Blink finds by the StringImpl's address.
 const std = @import("std");
 const SelectorQueryCache = @import("selector").SelectorQueryCache;
 
@@ -18,6 +19,8 @@ pub const CallText = struct {
         /// `std.hash_map.hashString(bytes)`; 0 while not asked (a text whose hash is 0 is hashed each time).
         hash: u64 = 0,
         case: Case = .unknown,
+        /// `bytes`' place among HTML's tag names (`htmlTag`), `no_tag` when it is none of them, `tag_unasked` until then.
+        html_tag: u8 = tag_unasked,
         /// `bytes` as a selector: the parse a document's cache keeps of it, and that cache's stamp when it was asked
         /// (selector.SelectorQueryCache.stamp). Read only by a cache whose stamp is still that one: any other may have
         /// freed the entry, or be a cache that never had it.
@@ -26,6 +29,11 @@ pub const CallText = struct {
     };
 
     pub const Case = enum(u8) { unknown, no_upper, has_upper };
+
+    const no_tag: u8 = 0xff;
+    const tag_unasked: u8 = 0xfe;
+    /// The most tag names there can be.
+    pub const max_tags = tag_unasked;
 
     /// The hash a std.StringHashMap has `bytes` under.
     pub inline fn hash(self: CallText) u64 {
@@ -37,6 +45,13 @@ pub const CallText = struct {
     pub inline fn isLowercase(self: CallText) bool {
         if (self.known.case == .unknown) self.known.case = caseOf(self.bytes);
         return self.known.case == .no_upper;
+    }
+
+    /// `bytes`' place among HTML's tag names, or null when it is none of them, exactly as written. `placeOf` is the
+    /// table's (html_core.tag_name_intern.htmlTagPlace), asked once a text.
+    pub inline fn htmlTag(self: CallText, comptime placeOf: fn (name: []const u8) ?u8) ?u8 {
+        if (self.known.html_tag == tag_unasked) self.known.html_tag = placeOf(self.bytes) orelse no_tag;
+        return if (self.known.html_tag == no_tag) null else self.known.html_tag;
     }
 
     noinline fn caseOf(bytes: []const u8) Case {
@@ -73,6 +88,20 @@ test "a text's hash is the one its map uses, and its case is read once" {
     var other: CallText.Known = .{};
     try testing.expect(!(CallText{ .bytes = "viewBox", .known = &other }).isLowercase());
     try testing.expectEqual(CallText.Case.has_upper, other.case);
+    // Its place among the tag names is asked of the table once too, and none is an answer: a second table is not asked.
+    const tables = struct {
+        fn first(name: []const u8) ?u8 {
+            return if (std.mem.eql(u8, name, "data-id")) 7 else null;
+        }
+        fn second(_: []const u8) ?u8 {
+            return 9;
+        }
+    };
+    const none: CallText = .{ .bytes = "viewBox", .known = &other };
+    try testing.expectEqual(@as(?u8, 7), text.htmlTag(tables.first));
+    try testing.expectEqual(@as(?u8, null), none.htmlTag(tables.first));
+    try testing.expectEqual(@as(?u8, 7), text.htmlTag(tables.second));
+    try testing.expectEqual(@as(?u8, null), none.htmlTag(tables.second));
     // ASCII lowercase leaves every other letter alone: E with an acute accent is its own.
     var accented: CallText.Known = .{};
     try testing.expect((CallText{ .bytes = "\xc3\x89", .known = &accented }).isLowercase());
