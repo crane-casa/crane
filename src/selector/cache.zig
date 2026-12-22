@@ -11,7 +11,7 @@
 //!
 //! ## Cache Types
 //!
-//! - `SelectorQueryCache` - a document's parsed selectors by their text (Blink's bound and eviction)
+//! - `SelectorQueryCache` - a document's parsed selectors by their text (WebKit's bound, Blink's eviction)
 //! - `NthIndexCache` - Cache for :nth-child() index calculations per element
 //! - `HasSelectorCache` - Cache for :has() match results per element+selector
 //!
@@ -43,7 +43,7 @@ const SelectorList = parser.SelectorList;
 ///   being an HTML document, its mode - is read at match time.
 /// - Only a valid selector is kept: an invalid one throws each time it is
 ///   asked for (Blink parses again and throws again).
-/// - At most `max_entries` (Blink's kMaximumSelectorQueryCacheSize, 256).
+/// - At most `max_entries`.
 ///   Full, it removes the entry whose hash is smallest before adding, not
 ///   the least recently used one, as Blink does (`entries_.erase(
 ///   entries_.begin())`, its HashMap's first bucket - the smallest hash
@@ -91,8 +91,16 @@ pub const SelectorQueryCache = struct {
     /// build.
     counts: if (debug_checks) Stats else void = if (debug_checks) .{} else {},
 
-    /// Blink's kMaximumSelectorQueryCacheSize.
-    pub const max_entries: usize = 256;
+    /// The selectors a document keeps parsed (GitHub #689). Blink keeps 256
+    /// a document (kMaximumSelectorQueryCacheSize), WebKit 512
+    /// (SelectorQuery.cpp, SelectorQueryCache::add), and Gecko has no
+    /// count: one cache a process, whose entries go after a few seconds
+    /// unused (nsINode.cpp, SelectorCache). 512 here: a page that asks 300
+    /// texts in turn parsed one ask in six again at 256, and each once at
+    /// 512; a count, unlike an age, makes the same page do the same work
+    /// every time. It costs memory, and only in a document that asks more
+    /// than 256 different selectors.
+    pub const max_entries: usize = 512;
     /// The most slots the table grows to: twice `max_entries`, so it is at
     /// most half full (lane match1, [ruling match1-5]). A crafted set of
     /// texts whose hashes share a slot costs at most one probe sequence
@@ -275,7 +283,7 @@ pub const SelectorQueryCache = struct {
     /// 300 texts asked in turn, where evicting the next slot from a cursor
     /// round the table kept 69% (and dom.query-selector read 17%
     /// more). Taking the LOWEST FULL SLOT instead - the same rank by home
-    /// slot - packed the table: its low end emptied, and its 256 entries
+    /// slot - packed the table: its low end emptied, and its then 256 entries
     /// formed one run every miss walked (an average probe of 45 slots for
     /// 1,700 texts asked in turn; query.agent-by-test-id-large about 4%
     /// more). Blink's table probes by double hashing, which does not
