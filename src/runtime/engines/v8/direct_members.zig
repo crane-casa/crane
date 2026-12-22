@@ -82,9 +82,9 @@ inline fn receiver(comptime Interface: type, isolate: *ffi.Isolate, info: *const
 ///
 /// [ruling lean1-5], [ruling bind621-2]: in every build, the one word a use after free would show in - the node's owner
 /// - is read and tested before anything else of the node is (NodeBase.ownerIsAddress). An anchor is severed before its
-/// node is freed, so it never fails; it is the net for the day that stops being the rule. Four instructions.
-inline fn nodeOfSlot(slot: *anyopaque) ?*const NodeBase {
-    const node: *const NodeBase = @ptrCast(@alignCast(dom.refcount.wrapperTargetOfSlot(@ptrCast(@alignCast(slot)))));
+/// node is freed, so it never fails; it is the net for the day that stops being the rule. Six instructions.
+inline fn nodeOfSlot(slot: *layout.NodeSlot) ?*const NodeBase {
+    const node: *const NodeBase = dom.refcount.nodeOfWrapperSlot(@ptrCast(slot));
     if (!node.ownerIsAddress()) return null;
     return node;
 }
@@ -107,7 +107,7 @@ inline fn setResult(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo
                 layout.returnNull(isolate, info);
                 return true;
             };
-            return layout.returnNodeWrapper(info, dom.refcount.wrapperSlotOf(@constCast(node)));
+            return layout.returnNodeWrapper(info, &node.wrapper);
         },
         else => |T| @compileError("a direct member cannot return " ++ @typeName(T)),
     }

@@ -63,6 +63,36 @@ fn echoNode(info: *const ffi.FunctionCallbackInfo) callconv(.c) void {
     }
 }
 
+/// What each moved constant's comparison said.
+// process-wide: a test's verdicts, set and read by one test at a time
+var noticed: [moved_constants.len]bool = @splat(false);
+
+/// The constants a reader can be given wrong and still read memory it owns. A wrong handle offset, or a wrong table,
+/// names memory nobody mapped: the read itself is the fault.
+const moved_constants = [_][]const u8{
+    "argc_index",              "isolate_index",                "return_value_index",   "receiver_index",
+    "first_argument_index",    "isolate_embedder_data_offset", "isolate_roots_offset", "map_instance_type_offset",
+    "node_anchor_slot_offset", "true_root_index",
+};
+
+/// Called as `movedReads.call(node, {}, 1)`: each reader on a layout with one constant a word out of place.
+fn movedReads(info: *const ffi.FunctionCallbackInfo) callconv(.c) void {
+    const isolate = layout.isolateOf(info);
+    const frame: [*]usize = @ptrCast(@alignCast(@constCast(info)));
+    inline for (moved_constants, 0..) |name, i| {
+        const Moved = layout.MovedReads(.{ .constant = name, .noticed = &noticed[i] });
+        _ = Moved.isolateOf(info);
+        _ = Moved.argumentCount(info);
+        inline for (0..4) |slot| _ = Moved.isolateData(isolate, slot);
+        _ = Moved.receiverNodeSlot(isolate, info);
+        _ = Moved.nodeArgument(isolate, info, 0);
+        // A result written a word out of place would be somebody else's word: put it back.
+        const kept = frame[0..11].*;
+        Moved.returnBool(isolate, info, true);
+        frame[0..11].* = kept;
+    }
+}
+
 /// The integer at the first argument's index, returned as its own Zig type.
 fn integerAt(info: *const ffi.FunctionCallbackInfo) callconv(.c) void {
     switch (layout.argumentCount(info)) {
@@ -84,7 +114,9 @@ const Install = struct {
 
     fn run(data: ?*anyopaque) void {
         const self: *Install = @ptrCast(@alignCast(data.?));
-        inline for (.{ .{ "receiverIsNode", receiverIsNode }, .{ "echoNode", echoNode }, .{ "integerAt", integerAt } }) |native| {
+        inline for (.{ .{ "receiverIsNode", receiverIsNode }, .{ "echoNode", echoNode }, .{ "integerAt", integerAt } } ++
+            if (layout.compared) .{.{ "movedReads", movedReads }} else .{}) |native|
+        {
             install(native[0], native[1]) catch |err| {
                 self.failed = err;
             };
@@ -176,6 +208,21 @@ test "the receiver of a call is read as the C++ API reads it: a node's own wrapp
         \\for (const r of [undefined, null, 1, "s", true, Symbol("y"), 10n]) if (receiverIsNode.call(r) !== false) wrong.push(String(r));
         \\wrong.length === 0 ? "ok" : wrong.join()
     );
+}
+
+test "a constant a word out of place is noticed by the comparison with the C++ API, whichever read has it" {
+    if (!layout.compared) return error.SkipZigTest;
+    const page = try Page.open();
+    defer page.close();
+    noticed = @splat(false);
+    try page.expectOk(objects ++
+        \\movedReads.call(div, {}, 1);
+        \\"ok"
+    );
+    for (noticed, moved_constants) |was, name| {
+        errdefer std.debug.print("not noticed: {s}\n", .{name});
+        try testing.expect(was);
+    }
 }
 
 test "a Node? argument is read as a node, null, or something the conversion answers" {
