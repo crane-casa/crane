@@ -61,6 +61,8 @@ pub const DeadStorage = struct {
     /// The draw is among this many, the newest that may go: enough that a page cannot say which, few enough to be near in
     /// the cache.
     const drawn_among = 1024;
+    /// How many that died one after another go one after another. (Stubbed: each is drawn by itself.)
+    pub const run_pairs = 16;
 
     pub fn init(allocator: std.mem.Allocator, slab: *SlabAllocator, vtable: *const VTable) DeadStorage {
         // The slab's generations start at the heap's random seed and are never shown to script.

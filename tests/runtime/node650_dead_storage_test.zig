@@ -6,7 +6,7 @@
 //!   heap that zeroes and in one that poisons; no walk and no count knows it;
 //! - a free of it is a double free and is named one; a write into it is found when it is issued;
 //! - it is not issued while it is young: the newest are never, however often one is asked for; past that a draw says
-//!   which goes;
+//!   which run of them goes, and its pairs go one after another;
 //! - never more stay than were made, none when all would be too young, and what is not taken goes at the next safe point.
 
 const std = @import("std");
@@ -158,7 +158,7 @@ test "node650: a write into storage that waits is found when it is issued, and t
     }
 }
 
-test "node650: the newest are never issued, and past their least age a draw says which goes" {
+test "node650: the newest are never issued, and past their least age a draw says which run of them goes" {
     var case: Case = undefined;
     try case.start(heap.Config.production);
     defer case.end();
@@ -173,22 +173,50 @@ test "node650: the newest are never issued, and past their least age a draw says
     for (made, 0..) |inst, i| try place.put(testing.allocator, @intFromPtr(inst), i);
 
     var more: [plenty + 100]*runtime.Instance = undefined;
-    try testing.expectEqual(@as(usize, plenty - young), try case.make(&more));
-    var falls: usize = 0;
+    const run = DeadStorage.run_pairs;
+    const runs = (plenty - young) / run;
+    const again = runs * run;
+    try testing.expectEqual(@as(usize, again), try case.make(&more));
     var seen: std.AutoHashMapUnmanaged(usize, void) = .empty;
     defer seen.deinit(testing.allocator);
-    for (more[0 .. plenty - young], 0..) |inst, i| {
+    var falls: usize = 0;
+    for (more[0..again], 0..) |inst, i| {
         // Each once, and none of the newest.
         try testing.expect(!(try seen.getOrPut(testing.allocator, @intFromPtr(inst))).found_existing);
         const at = place.get(@intFromPtr(inst)).?;
         try testing.expect(at < plenty - young);
-        if (i != 0 and place.get(@intFromPtr(more[i - 1])).? > at) falls += 1;
+        if (i == 0) continue;
+        const before = place.get(@intFromPtr(more[i - 1])).?;
+        // Those that died one after another, one after another.
+        if (i % run != 0) try testing.expectEqual(before - 1, at) else if (before > at) falls += 1;
     }
-    // In order of their deaths, or in the reverse of it, every step would go one way.
-    const steps = plenty - young - 1;
+    // In order of their deaths, or in the reverse of it, every step from a run to the next would go one way.
+    const steps = runs - 1;
     try testing.expect(falls > steps / 4 and falls < steps * 3 / 4);
     // Nor do the heap's own fresh blocks come from what waits.
-    for (more[plenty - young ..]) |inst| try testing.expect(!place.contains(@intFromPtr(inst)));
+    for (more[again..]) |inst| try testing.expect(!place.contains(@intFromPtr(inst)));
+}
+
+test "node650: what is left of each run when the storage goes, the one under way and the one drawn after it among them, goes once" {
+    // Up to a run and a half taken, with and without older runs a draw is not among yet.
+    for ([_]usize{ 0, 1, 15, 16, 17, 40 }) |taken| for ([_]usize{ 1000, 1100, plenty }) |many| {
+        var case: Case = undefined;
+        try case.start(heap.Config.debug_default);
+        defer case.end();
+        const before = case.live();
+        var made: [plenty]*runtime.Instance = undefined;
+        _ = try case.make(made[0..many]);
+        const waiting = case.free(made[0..many]);
+        try testing.expectEqual(if (many <= case.dead.leastAge()) 0 else many, waiting);
+        const again = try case.make(made[0..taken]);
+        try testing.expectEqual(waiting - again, case.dead.waiting());
+        case.dead.letGo();
+        try testing.expectEqual(@as(usize, 0), case.dead.waiting());
+        try testing.expectEqual(before + taken, case.live());
+        for (made[0..taken]) |inst| SlabAllocator.freeWithState(inst, @sizeOf(State), @alignOf(State));
+        try testing.expectEqual(before, case.live());
+        try testing.expectEqual(null, case.engine.takeViolation());
+    };
 }
 
 test "node650: no more stay than were made, none that would all be too young, and what nobody took goes at the next safe point" {
