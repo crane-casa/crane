@@ -82,7 +82,7 @@ test "node650: a dead object waits for the safe point with no memory of its own,
     try testing.expect(try counter("wrapper_cache_entries") <= records + 8);
 }
 
-test "node650: an event that holds nothing is freed without its destruction chain, and one that holds something runs it" {
+test "node650: an event or an observer that holds nothing is freed without its destruction chain, and one that holds something runs it" {
     var queue = DeferredTeardown.init(testing.allocator);
     defer queue.deinit();
     var page = try Page.makeWithQueue(.{}, &queue);
@@ -105,6 +105,13 @@ test "node650: an event that holds nothing is freed without its destruction chai
         .{ .what = "a custom one whose detail closes over it", .make = "(() => { const detail = {}; detail.of = new CustomEvent('x', { detail }); })()", .plain = true },
         .{ .what = "a custom one dispatched at an object", .make = "target.dispatchEvent(new CustomEvent('x', { detail: { n: i } }))", .plain = false },
         .{ .what = "a mouse's", .make = "new MouseEvent('x', { relatedTarget: node })", .plain = false },
+        .{ .what = "a mutation observer", .make = "new MutationObserver(() => i)", .plain = true },
+        .{ .what = "a mutation observer that closes over itself", .make = "(() => { const o = new MutationObserver(() => o); })()", .plain = true },
+        .{ .what = "a mutation observer that observed", .make = "(() => { const o = new MutationObserver(() => {}); o.observe(node, { attributes: true }); o.disconnect(); })()", .plain = true },
+        .{ .what = "a mutation observer that was told", .make = "(() => { const o = new MutationObserver(() => {}); o.observe(node, { attributes: true }); node.id = 'n' + i; o.takeRecords(); o.disconnect(); })()", .plain = false },
+        .{ .what = "a mutation observer of a node that goes with it", .make = "new MutationObserver(() => {}).observe(document.createElement('p'), { childList: true })", .plain = false },
+        .{ .what = "a resize observer", .make = "new ResizeObserver(() => i)", .plain = true },
+        .{ .what = "a resize observer that observed", .make = "(() => { const o = new ResizeObserver(() => {}); o.observe(node); o.disconnect(); })()", .plain = true },
     }) |case| {
         try young(&page);
         safePoint(&page);
