@@ -33,13 +33,14 @@ const testing = std.testing;
 const BrowserScope = runtime.BrowserScope;
 const heap = runtime.heap;
 
+/// A node's State, in a block of 112 bytes with the place of its Instance (heap.node_head_bytes).
 const ElementInternal = struct {
     pub const counted_node = true;
     pub const heap_kind: heap.NodeKind = .element;
-    words: [14]u64 = @splat(0),
+    words: [10]u64 = @splat(0),
 };
 const ElementState = struct { _embedded: ElementInternal };
-const block_bytes = @sizeOf(ElementState);
+const block_bytes = heap.node_head_bytes + @sizeOf(ElementState);
 
 fn cappedScope(scope: *BrowserScope, cap: usize) !*heap.Engine {
     const engine = try scope.heapEngine();

@@ -98,11 +98,15 @@ test "an unwrapped object or embed in a retired realm gives its slot back with i
     try testing.expect(runtime.SlabAllocator.generationOf(object) != object_generation);
     try testing.expect(runtime.SlabAllocator.generationOf(embed) != embed_generation);
 
-    var next = try @import("freed_slot.zig").next(scope, object);
+    var next = try @import("freed_slot.zig").nextNode(scope, object, ctx, struct {
+        fn make(realm: runtime.Context) !*runtime.Instance {
+            return interfaces.HTMLObjectElement.init(testing.allocator, realm);
+        }
+    }.make);
     defer next.release();
-    const embed_impostor = try interfaces.HTMLEmbedElement.init(allocator, ctx);
     const object_impostor = try interfaces.HTMLObjectElement.init(allocator, ctx);
-    try testing.expectEqual(object, embed_impostor);
+    const embed_impostor = try interfaces.HTMLEmbedElement.init(allocator, ctx);
+    try testing.expectEqual(object, object_impostor);
     try testing.expect(holdsState(interfaces.HTMLEmbedElement, embed_impostor));
     try testing.expect(holdsState(interfaces.HTMLObjectElement, object_impostor));
     @import("dom").node_creation.destroyUninserted(embed_impostor);

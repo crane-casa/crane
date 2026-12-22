@@ -200,6 +200,12 @@ pub const instance_slot_bytes: usize = 32;
 /// the stamp readable after free while filling and verifying the rest.
 pub const node_stamp_skip_bytes: usize = 0;
 
+/// The bytes before a node's State in its block: none yet (GitHub #680, part C).
+pub const node_head_bytes: usize = 0;
+
+/// Whether this build's readers of a stamp ask first whether its span is retired: none does yet.
+pub const stamps_ask_first = false;
+
 /// Fill `[skip..fill_len]` of a freed block with `fill_byte`, leaving any
 /// leading stamp bytes (`[0..skip]`) untouched (design §4.4, N11/H3).
 pub inline fn fillFreedBytes(block: [*]u8, fill_len: usize, comptime skip: usize, fill_byte: u8) void {

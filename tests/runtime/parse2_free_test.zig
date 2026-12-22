@@ -1,20 +1,22 @@
-//! A node's free (lane parse2, GitHub #735, part D's second step): its State
+//! An object's free (lane parse2, GitHub #735, part D's second step): its State
 //! block and its Instance slot, freed together inside a task, are held in their
 //! spans by one short path (heap.Engine.freeInstanceWith). It asks of each what
 //! the two frees apart ask, before it changes either, and leaves every free
-//! that is not valid to them.
+//! that is not valid to them. A node is one block since GitHub #680's part C
+//! (tests/runtime/parse2_one_block_test.zig), held by a path of its own
+//! (heap.Engine.NodeFrees): what is asked of the two is asked of it too.
 //!
 //! - F1: which block an offset is the start of, by one multiplication, for
 //!   every class and every offset of a span;
 //! - F2: a request's block, by the short way and by its class;
-//! - F3: both blocks are held, filled and counted as two frees hold them;
+//! - F3: both blocks are held, filled and counted as two frees hold them, and a
+//!   node's one as the free of a State holds it;
 //! - F4: a free that is not valid is named as before, frees what is valid of the
 //!   two, and holds nothing twice;
-//! - F5: what is held never passes the cap with nodes freed whole, and the pair
+//! - F5: what is held never passes the cap with objects freed whole, and what was
 //!   just freed is held;
 //! - F6: outside a task nothing is held;
-//! - F7: several nodes freed under one lock are held, filled and counted one by
-//!   one, and one that is not valid is named and leaves the rest.
+//! - F7: several nodes freed together are held, filled and counted one by one.
 
 const std = @import("std");
 const runtime = @import("runtime");
@@ -116,7 +118,9 @@ test "F2: a request's block by the short way is its class's, for every size and 
 }
 
 test "F3: a State block and its Instance freed together in a task are held, filled and counted as two frees hold them" {
-    inline for (.{ 1, 2, 3, 13, 14, 16, 17, 100, 512, 513, 1024 }) |words| {
+    // 1,020 words: with a node's head before them, the most a block of 8 KiB holds. Thirty of them are less than two passes
+    // of the quarantine, so none of them leaves it.
+    inline for (.{ 1, 2, 3, 13, 14, 16, 17, 100, 512, 513, 1020 }) |words| {
         inline for (.{ false, true }) |node| {
             const State = StateOf(words, node);
             errdefer std.debug.print("a State of {d} words, a node's: {}\n", .{ words, node });
@@ -137,8 +141,8 @@ test "F3: a State block and its Instance freed together in a task are held, fill
                     if (apart == 0) {
                         State.free(instance);
                     } else if (node) {
+                        // One block: the heap's free of a State is what it is compared with.
                         scope.arena.destroy(State, state);
-                        scope.slab.free(instance);
                     } else {
                         // The slab frees such an object whole: the heap's two frees are what it is compared with.
                         engine.free(State.blockOf(state), State.head + @sizeOf(State), @alignOf(State));
@@ -147,10 +151,10 @@ test "F3: a State block and its Instance freed together in a task are held, fill
                     try testing.expect(engine.isQuarantined(State.blockOf(state)) and engine.isQuarantined(instance));
                     try testing.expect(std.mem.allEqual(u8, std.mem.asBytes(state), 0));
                     try testing.expect(std.mem.allEqual(u8, std.mem.asBytes(instance)[0..heap.instance_fill_bytes], 0));
-                    if (apart == 0 or node) try testing.expectEqual(SlabAllocator.dead_generation, SlabAllocator.generationOf(instance));
+                    if (apart == 0) try testing.expectEqual(SlabAllocator.dead_generation, SlabAllocator.generationOf(instance));
                 }
                 after.* = engine.stats();
-                try testing.expectEqual(@as(usize, 60), after.quarantine_blocks);
+                try testing.expectEqual(@as(usize, if (node) 30 else 60), after.quarantine_blocks);
                 try testing.expectEqual(@as(usize, 10), scope.slab.stats().currently_allocated);
                 engine.endTask();
                 try testing.expectEqual(@as(usize, 0), engine.stats().quarantine_bytes);
@@ -168,21 +172,21 @@ test "F4: a free of the two that is not valid is named as before, and frees what
     const engine = try productionScope(&scope);
     var other_scope = BrowserScope.init(testing.allocator);
     defer other_scope.deinit();
-    _ = try productionScope(&other_scope);
-    // A State of 32 bytes has an Instance slot's class.
+    const other_engine = try productionScope(&other_scope);
+    // A State block of 32 bytes has an Instance slot's class.
     const Small = StateOf(4, false);
-    const Large = StateOf(16, true);
-    const elsewhere = try other_scope.arena.create(Element);
-    defer other_scope.arena.destroy(Element, elsewhere);
-    const satellite = try engine.allocSatellite(112, 8, 0);
-    defer engine.freeSatellite(satellite, 112, 8);
+    const Large = StateOf(16, false);
+    const size = Event.head + @sizeOf(Event);
+    const elsewhere = try Event.make(&other_scope);
+    defer Event.free(elsewhere);
+    const satellite = try engine.allocSatellite(size, 8, 0);
+    defer engine.freeSatellite(satellite, size, 8);
 
     engine.beginTask();
     defer engine.endTask();
     // Twice: whole, and through the call that is given the Instance alone.
-    const twice = try Element.make(&scope);
-    inline for (.{ Element, Event }, 0..) |State, i| {
-        const instance = if (i == 0) twice else try State.make(&scope);
+    inline for (.{ Element, Event }) |State| {
+        const instance = try State.make(&scope);
         const state = instance.state;
         State.free(instance);
         try testing.expectEqual(none, engine.takeViolation());
@@ -195,58 +199,60 @@ test "F4: a free of the two that is not valid is named as before, and frees what
         try testing.expectEqual(held, engine.stats().quarantine_blocks);
     }
 
-    const Case = struct { state: ?*anyopaque, size: usize, violation: heap.Violation };
+    const Case = struct { block: [*]u8, size: usize, violation: heap.Violation };
     const wrong = try Large.make(&scope);
-    const freed_before = try Element.make(&scope);
-    scope.arena.destroy(Element, @ptrCast(@alignCast(freed_before.state)));
+    const freed_before = try Event.make(&scope);
+    const freed_block = Event.blockOf(freed_before.state);
+    engine.free(freed_block, size, 8);
     const another = try Small.make(&scope);
-    const inside: *anyopaque = @ptrFromInt(@intFromPtr(wrong.state) + 16);
     for ([_]Case{
         // The class of another size: neither block of the pair is that State.
-        .{ .state = wrong.state, .size = @sizeOf(Element), .violation = .wrong_size },
+        .{ .block = Large.blockOf(wrong.state), .size = size, .violation = .wrong_size },
         // Freed already, alone.
-        .{ .state = freed_before.state, .size = @sizeOf(Element), .violation = .double_free },
+        .{ .block = freed_block, .size = size, .violation = .double_free },
         // Not a block's start.
-        .{ .state = inside, .size = @sizeOf(Large), .violation = .invalid_free },
-        // An Instance slot, whose class a 32-byte State has.
-        .{ .state = another, .size = @sizeOf(Small), .violation = .invalid_free },
+        .{ .block = Large.blockOf(wrong.state) + 16, .size = Large.head + @sizeOf(Large), .violation = .invalid_free },
+        // An Instance slot, whose class a 32-byte State block has.
+        .{ .block = @ptrCast(another), .size = Small.head + @sizeOf(Small), .violation = .invalid_free },
         // A satellite, of the State's class.
-        .{ .state = satellite, .size = @sizeOf(Element), .violation = .invalid_free },
+        .{ .block = satellite, .size = size, .violation = .invalid_free },
         // Another Browser's.
-        .{ .state = elsewhere, .size = @sizeOf(Element), .violation = .other_heap },
+        .{ .block = Event.blockOf(elsewhere.state), .size = size, .violation = .other_heap },
     }) |case| {
         errdefer std.debug.print("the case of {s}\n", .{@tagName(case.violation)});
-        const instance = try Element.make(&scope);
-        const state = instance.state;
+        const instance = try Event.make(&scope);
+        const own = Event.blockOf(instance.state);
         const before = engine.stats().quarantine_blocks;
-        instance.state = case.state.?;
-        freeWithState(instance, case.size, 8);
+        engine.freeInstanceWith(@ptrCast(instance), case.block, case.size, 8);
         try testing.expectEqual(@as(?heap.Violation, case.violation), engine.takeViolation());
         // The slot is a valid free of its own; nothing else was.
         try testing.expectEqual(before + 1, engine.stats().quarantine_blocks);
-        try testing.expect(engine.isQuarantined(instance) and !engine.isQuarantined(state));
-        scope.arena.destroy(Element, @ptrCast(@alignCast(state)));
+        try testing.expect(engine.isQuarantined(instance) and !engine.isQuarantined(own));
+        engine.free(own, size, 8);
         try testing.expectEqual(none, engine.takeViolation());
     }
+    try testing.expectEqual(none, other_engine.takeViolation());
     // What was named is still whole, and its own free is valid.
     for ([_]*runtime.Instance{ wrong, another }) |instance| try testing.expect(!engine.isQuarantined(instance));
-    try testing.expect(!engine.isQuarantined(wrong.state) and !engine.isQuarantined(Small.blockOf(another.state)));
+    try testing.expect(!engine.isQuarantined(Large.blockOf(wrong.state)) and !engine.isQuarantined(Small.blockOf(another.state)));
     Large.free(wrong);
     Small.free(another);
-    scope.slab.free(freed_before);
+    engine.freeInstance(@ptrCast(freed_before));
     try testing.expectEqual(none, engine.takeViolation());
 
     // The slot not valid, the State is: a slot that is not one.
-    const lone = try scope.arena.create(Element);
-    const no_slot: *[heap.instance_slot_bytes]u8 = @ptrFromInt(@intFromPtr(twice) + 8);
+    const lone = try scope.arena.create(Event);
+    const slot = try Event.make(&scope);
+    defer Event.free(slot);
+    const no_slot: *[heap.instance_slot_bytes]u8 = @ptrFromInt(@intFromPtr(slot) + 8);
     const before = engine.stats().quarantine_blocks;
-    engine.freeInstanceWith(no_slot, @ptrCast(lone), @sizeOf(Element), @alignOf(Element));
+    engine.freeInstanceWith(no_slot, @ptrCast(lone), @sizeOf(Event), @alignOf(Event));
     try testing.expectEqual(@as(?heap.Violation, .invalid_free), engine.takeViolation());
     try testing.expectEqual(before + 1, engine.stats().quarantine_blocks);
     try testing.expect(engine.isQuarantined(lone));
 }
 
-test "F5: with nodes freed whole, what is held never passes the cap and the node just freed is held" {
+test "F5: with objects freed whole, what is held never passes the cap and the one just freed is held" {
     var scope = BrowserScope.init(testing.allocator);
     defer scope.deinit();
     const engine = try productionScope(&scope);
@@ -288,11 +294,9 @@ test "F6: outside a task, and in one after its end, the two go back to their spa
     try testing.expectEqual(none, engine.takeViolation());
 }
 
-test "F7: Instances freed together, under one lock, are held, filled and counted as one by one, and one that is not valid leaves the rest" {
-    if (comptime !@hasDecl(heap.Engine, "beginInstanceFrees")) return error.OneLockEach;
-    // Of nodes alone, of two sizes: `freeTornDown` frees what dom.plain_teardown
-    // tears down, whose State is its block's start (an object that is no node
-    // has the engine's word before it).
+test "F7: nodes freed together are held, filled and counted as one by one" {
+    if (comptime !@hasDecl(heap.Engine, "nodeFrees")) return error.TaskAskedForEach;
+    // `freeTornDown` frees what dom.plain_teardown tears down: nodes, here of two sizes.
     // Together in the first heap; one by one in the second.
     var stats: [2]heap.Stats = undefined;
     for (&stats, 0..) |*after, apart| {
@@ -304,15 +308,15 @@ test "F7: Instances freed together, under one lock, are held, filled and counted
         for (&instances, &states, 0..) |*instance, *state, i| {
             instance.* = if (i % 3 == 0) try Text.make(&scope) else try Element.make(&scope);
             state.* = instance.*.state;
+            const size: usize = if (i % 3 == 0) @sizeOf(Text) else @sizeOf(Element);
+            @memset(@as([*]u8, @ptrCast(state.*))[0..size], 0x5a);
         }
         engine.beginTask();
-        // Of the twentieth its State is freed already: the rest are still freed.
-        scope.arena.destroy(Element, @ptrCast(@alignCast(states[19])));
         if (apart == 0) {
             for (&instances) |instance| SlabAllocator.markTornDown(instance);
             SlabAllocator.freeTornDown(&instances);
         } else for (&instances) |instance| SlabAllocator.freeWithState(instance, instance.vtable.state_size, instance.vtable.state_align);
-        try testing.expectEqual(@as(?heap.Violation, .double_free), engine.takeViolation());
+        try testing.expectEqual(none, engine.takeViolation());
         for (instances, states, 0..) |instance, state, i| {
             try testing.expect(engine.isQuarantined(state) and engine.isQuarantined(instance));
             const size: usize = if (i % 3 == 0) @sizeOf(Text) else @sizeOf(Element);
@@ -322,8 +326,8 @@ test "F7: Instances freed together, under one lock, are held, filled and counted
             try testing.expectEqual(apart == 0, runtime.instance_lifecycle.isCleanedUp(instance));
         }
         after.* = engine.stats();
-        try testing.expectEqual(@as(usize, 80), after.quarantine_blocks);
-        // The lock was let go: the objects partition serves the next.
+        try testing.expectEqual(@as(usize, 40), after.quarantine_blocks);
+        // No lock was left taken: the objects partition serves the next.
         const next = try Event.make(&scope);
         Event.free(next);
         engine.endTask();

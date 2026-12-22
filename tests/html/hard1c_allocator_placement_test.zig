@@ -165,6 +165,19 @@ fn memoryMapPerTypeAttribution() !void {
     try testing.expectEqual(div_row.count * runtime.SlabAllocator.slot_bytes, div_row.slot_bytes);
     try testing.expect(div_row.satellite_bytes > 0);
     try testing.expect(report.heap_stats != null);
+    // The map's totals are the heap's own figure: a node's one block, and the slot and the State of
+    // every object that is no node.
+    const Own = struct {
+        bytes: usize = 0,
+        fn visit(self: *@This(), class: runtime.heap.ClassStats) void {
+            if (!class.general) self.bytes += class.live_bytes;
+        }
+    };
+    var own: Own = .{};
+    const engine = page.browser.scope.existingHeapEngine() orelse return error.NoHeap;
+    engine.classStats(.node, &own, Own.visit);
+    engine.classStats(.objects, &own, Own.visit);
+    try testing.expectEqual(own.bytes, report.total_slot_bytes + report.total_state_bytes);
 
     var out: std.Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();

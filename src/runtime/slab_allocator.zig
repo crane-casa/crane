@@ -109,6 +109,16 @@ pub const SlabAllocator = struct {
         return if (vtable.counted != null) 0 else @max(@sizeOf(usize), alignment);
     }
 
+    /// What an Instance of `vtable` holds, the Instance included.
+    pub fn heldBytes(vtable: *const VTable) usize {
+        return slot_bytes + @import("arena_allocator.zig").ArenaAllocator.heldBytes(stateBlockBytes(vtable), vtable.state_align);
+    }
+
+    /// What a node whose State has this size and alignment holds.
+    pub inline fn nodeBytes(state_size: usize, state_align: usize) usize {
+        return slot_bytes + @import("arena_allocator.zig").ArenaAllocator.heldBytes(state_size, state_align);
+    }
+
     /// The bytes of an Instance's State block (`headOf` included), for what
     /// counts an object's memory; 0 for one with none.
     pub fn stateBlockBytes(vtable: *const VTable) usize {
