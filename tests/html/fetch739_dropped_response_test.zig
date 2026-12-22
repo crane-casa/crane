@@ -304,11 +304,14 @@ test "fetch739: a clone that cancels its body ends the transfer once the other R
 fn cancelCopy(fixture: *Fixture, where: Where, comptime read: bool, comptime keep: bool, want: []const u8) !void {
     try fixture.expect(where, "const read = " ++ (if (read) "true" else "false") ++ ", keep = " ++ (if (keep) "true" else "false") ++ ";" ++
         \\let ref, promise = 'pending';
-        \\self.kept = await fetch(base + 'drip?' + read + keep).then(r => {
+        \\// Kept to the test's end: a later case must not drop this one's.
+        \\self.keep = self.keep || [];
+        \\const copy = await fetch(base + 'drip?' + read + keep).then(r => {
         \\  if (read) r.body;
         \\  ref = new WeakRef(r);
-        \\  self.copy = r.clone();
-        \\  return keep ? r : null;
+        \\  const c = r.clone();
+        \\  self.keep.push(c, keep ? r : null);
+        \\  return c;
         \\});
         \\copy.body.cancel().then(() => { promise = 'settled'; }, e => { promise = 'rejected'; });
         \\await new Promise(r => setTimeout(r, 20));
