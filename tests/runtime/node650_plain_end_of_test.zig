@@ -33,6 +33,20 @@ const EmptyInternal = struct {
         return true;
     }
 };
+/// One that holds something, and says how it is let go of.
+const HoldingInternal = struct {
+    pub const embedded_in_state = true;
+    hold: ?*u32 = null,
+
+    pub fn endsPlainly(_: anytype) bool {
+        return true;
+    }
+
+    pub fn letGo(state: anytype) void {
+        if (state._embedded.hold) |ended| ended.* += 1;
+        state._embedded.hold = null;
+    }
+};
 const SilentInternal = struct {
     pub const embedded_in_state = true;
     kept: usize = 0,
@@ -64,7 +78,7 @@ fn vtableOf(comptime State: type) *const runtime.VTable {
 fn ends(comptime State: type, state: *State) !bool {
     const vtable = vtableOf(State);
     const answer = vtable.ends_plainly orelse return error.NoAnswer;
-    const instance: runtime.Instance = .{ .vtable = vtable, .state = @ptrCast(state), .ctx = undefined };
+    var instance: runtime.Instance = .{ .vtable = vtable, .state = @ptrCast(state), .ctx = undefined };
     return answer(&instance);
 }
 
@@ -87,6 +101,26 @@ test "node650: a type every level answers for has nothing to end when each of th
     try testing.expect(!try ends(LeafState, &leaf));
     leaf.base.base.own.name = 0;
     try testing.expect(try ends(LeafState, &leaf));
+}
+
+test "node650: what a level holds is let go of once every level has said yes, and stays with a no of any" {
+    const Holding = runtime.FlattenedState(RootState, &.{}, Own(HoldingInternal));
+    const Above = runtime.FlattenedState(Holding, &.{}, Own(DerivedInternal));
+    var ended: u32 = 0;
+    var state = std.mem.zeroes(Above);
+    state.base._embedded.hold = &ended;
+    // The no of the level above it, and of the one below.
+    state._embedded.kept = 1;
+    try testing.expect(!try ends(Above, &state));
+    state._embedded.kept = 0;
+    state.base.base.own.name = 1;
+    try testing.expect(!try ends(Above, &state));
+    try testing.expectEqual(@as(u32, 0), ended);
+    try testing.expect(state.base._embedded.hold != null);
+    state.base.base.own.name = 0;
+    try testing.expect(try ends(Above, &state));
+    try testing.expectEqual(@as(u32, 1), ended);
+    try testing.expectEqual(null, state.base._embedded.hold);
 }
 
 test "node650: the default is the destruction chain: one level that answers nothing, wherever it is, and the type has no answer" {
