@@ -108,8 +108,8 @@ fn contains(tree: *const Tree, box: *const Box, origin: platform.Point, point: p
 /// that is the viewport's (CSS Overflow 3 3.1.4) are visible, and clip
 /// nothing (GitHub #788).
 fn clipped(tree: *const Tree, at_origins: Origins, index: Index, point: platform.Point) bool {
-    var at = tree.get(index).parent;
-    while (at != box_tree.none) : (at = tree.get(at).parent) {
+    var at = tree.containingBlock(index);
+    while (at != box_tree.none) : (at = tree.containingBlock(at)) {
         const a = tree.get(at);
         if (a.parent == box_tree.none) break;
         const clips_x = a.style.overflow_x != .visible;

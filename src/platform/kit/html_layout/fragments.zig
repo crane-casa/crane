@@ -259,42 +259,98 @@ const nowhere: Reach = .{ nothing, nothing };
 /// (`extent_right`/`extent_bottom`) until a layout moves something in its
 /// subtree (Tree.invalidateOverflow), so a read after a change computes the
 /// boxes on the changed path only.
+///
+/// A box's contents are what has it in its containing block chain ("the
+/// border boxes of all boxes for which it is the containing block";
+/// Tree.containingBlock): not a fixed box, the viewport's, nor an absolutely
+/// positioned one whose containing block is further up. That one counts
+/// there (`escaped`; `flags.escapes` says that there is one). So every
+/// child's extent is asked, a scroll container's too, whose own overflow
+/// stops at its box.
 pub fn extent(tree: *Tree, index: Index) Reach {
     const box = tree.get(index);
     if (box.flags.overflow_valid) return .{ box.extent_right, box.extent_bottom };
     var max_right, var max_bottom = nowhere;
     const scrolls = isScrollContainer(tree, index);
+    // The root's is the initial containing block's.
+    const contains = box.style.position != .static or box.parent == box_tree.none;
+    var escapes = false;
     // Where the children's positions are from: this box's content box, or -
     // for inline flow content - the frame this box's position is from too.
     const border = box.border();
     const child_x, const child_y = if (box.isFrame()) .{ border[left] + box.padding[left], border[top] + box.padding[top] } else .{ -box.x, -box.y };
     var child = box.first_child;
     while (child != box_tree.none) {
-        const own_right, const own_bottom = reach(tree, child);
-        const flow_right, const flow_bottom = inFlowReach(tree, child, scrolls);
+        const contents = extent(tree, child);
         const c = tree.get(child);
+        const x = child_x + c.x;
+        const y = child_y + c.y;
         const moved = tree.offsetOf(child);
-        max_right = @max(max_right, child_x + c.x + @max(moved.x + own_right, flow_right));
-        max_bottom = @max(max_bottom, child_y + c.y + @max(moved.y + own_bottom, flow_bottom));
+        if (c.out_of_flow == .absolute and !contains) {
+            escapes = true;
+        } else if (c.out_of_flow != .fixed) {
+            const own_right, const own_bottom = reach(tree, child, contents);
+            const flow_right, const flow_bottom = inFlowReach(c, contents, scrolls);
+            max_right = @max(max_right, x + @max(moved.x + own_right, flow_right));
+            max_bottom = @max(max_bottom, y + @max(moved.y + own_bottom, flow_bottom));
+        }
+        if (c.flags.escapes) {
+            if (contains) {
+                const escaped_right, const escaped_bottom = escaped(tree, child);
+                max_right = @max(max_right, x + moved.x + escaped_right);
+                max_bottom = @max(max_bottom, y + moved.y + escaped_bottom);
+            } else escapes = true;
+        }
         child = c.next_sibling;
     }
     const kept = tree.get(index);
     kept.extent_right = max_right;
     kept.extent_bottom = max_bottom;
     kept.flags.overflow_valid = true;
+    kept.flags.escapes = escapes;
+    return .{ max_right, max_bottom };
+}
+
+/// How far right and down the absolutely positioned boxes of `index`'s
+/// subtree reach whose containing block is above it (`flags.escapes`), from
+/// its border box's origin. Asked by that containing block alone, once a
+/// computed extent of its own.
+fn escaped(tree: *Tree, index: Index) Reach {
+    var max_right, var max_bottom = nowhere;
+    const box = tree.get(index);
+    const border = box.border();
+    const child_x, const child_y = if (box.isFrame()) .{ border[left] + box.padding[left], border[top] + box.padding[top] } else .{ -box.x, -box.y };
+    var it = tree.children(index);
+    while (it.next()) |child| {
+        const c = tree.get(child);
+        const moved = tree.offsetOf(child);
+        const x = child_x + c.x + moved.x;
+        const y = child_y + c.y + moved.y;
+        if (c.out_of_flow == .absolute) {
+            const own_right, const own_bottom = reach(tree, child, extent(tree, child));
+            max_right = @max(max_right, x + own_right);
+            max_bottom = @max(max_bottom, y + own_bottom);
+        }
+        if (c.flags.escapes) {
+            const escaped_right, const escaped_bottom = escaped(tree, child);
+            max_right = @max(max_right, x + escaped_right);
+            max_bottom = @max(max_bottom, y + escaped_bottom);
+        }
+    }
     return .{ max_right, max_bottom };
 }
 
 /// What `index`'s box adds to its containing block's scrollable overflow
 /// where it is, from its border box's origin: its border box and its
-/// contents - a scroll container's stop at its own box. "Border boxes with
-/// zero area do not affect the scrollable overflow area", but the overflow
-/// of what is in them does, and the box's own edges with it, as in Chrome,
-/// Firefox and Safari. An inline box laid out as a block, for the block it
-/// holds, has no box there itself: the block is a sibling of the anonymous
-/// boxes around the inline box's pieces (CSS 2 9.2.1.1).
-inline fn reach(tree: *Tree, index: Index) Reach {
-    const in_right, const in_bottom = if (isScrollContainer(tree, index)) nowhere else extent(tree, index);
+/// `contents` (its `extent`) - a scroll container's stop at its own box.
+/// "Border boxes with zero area do not affect the scrollable overflow
+/// area", but the overflow of what is in them does, and the box's own edges
+/// with it, as in Chrome, Firefox and Safari. An inline box laid out as a
+/// block, for the block it holds, has no box there itself: the block is a
+/// sibling of the anonymous boxes around the inline box's pieces (CSS 2
+/// 9.2.1.1).
+inline fn reach(tree: *const Tree, index: Index, contents: Reach) Reach {
+    const in_right, const in_bottom = if (isScrollContainer(tree, index)) nowhere else contents;
     const box = tree.get(index);
     const holds = in_right != nothing and in_bottom != nothing;
     if (box.flags.promoted) return if (holds) .{ in_right, in_bottom } else nowhere;
@@ -302,8 +358,9 @@ inline fn reach(tree: *Tree, index: Index) Reach {
     return .{ @max(box.width, in_right), @max(box.height, in_bottom) };
 }
 
-/// What child `index` adds where the flow put it, from its border box's
-/// origin, wherever relative positioning moves it:
+/// What a child box adds where the flow put it, from its border box's
+/// origin, wherever relative positioning moves it (`contents`: its
+/// `extent`):
 /// - "All line boxes it directly contains": what stands on a line, as far
 ///   as it makes the line there (an inline box with nothing on it makes
 ///   none, CSS 2 9.4.2; a <br> makes one as high as its font), and what an
@@ -314,8 +371,7 @@ inline fn reach(tree: *Tree, index: Index) Reach {
 ///   count it for a scroll container alone; Firefox for every box, which the
 ///   text does not ask for. No ancestor reads it: a scroll container's
 ///   overflow stops at its own box.
-inline fn inFlowReach(tree: *Tree, index: Index, scrolls: bool) Reach {
-    const box = tree.get(index);
+inline fn inFlowReach(box: *const Box, contents: Reach, scrolls: bool) Reach {
     if (box.out_of_flow == .absolute or box.out_of_flow == .fixed) return nowhere;
     switch (box.kind) {
         .text => return if (hasArea(box)) .{ box.width, box.height } else nowhere,
@@ -323,7 +379,7 @@ inline fn inFlowReach(tree: *Tree, index: Index, scrolls: bool) Reach {
         .atomic_inline => return .{ if (box.margin[left] + box.width + box.margin[right] > 0) box.width else nothing, box.height },
         .inline_box, .block, .anonymous_block => {
             const on_line = box.kind == .inline_box;
-            const in_right, const in_bottom = if (on_line or box.flags.promoted) extent(tree, index) else nowhere;
+            const in_right, const in_bottom = if (on_line or box.flags.promoted) contents else nowhere;
             const own = if (on_line) hasArea(box) else scrolls;
             return if (own) .{ @max(box.width, in_right), @max(box.height, in_bottom) } else .{ in_right, in_bottom };
         },

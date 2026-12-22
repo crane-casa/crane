@@ -202,7 +202,10 @@ pub const Flags = packed struct(u16) {
     level_inline: bool = false,
     /// Relatively positioned, and moved: `Tree.offsets` holds by how much.
     offset: bool = false,
-    _: u1 = 0,
+    /// An absolutely positioned box of its subtree has its containing block
+    /// above it, so that box counts there (fragments.escaped). Known while
+    /// `overflow_valid`.
+    escapes: bool = false,
 };
 
 pub const Box = struct {
@@ -614,6 +617,26 @@ pub const Tree = struct {
             if (self.get(at).isFrame()) return at;
         }
         return none;
+    }
+
+    /// The box whose overflow and whose clipping `index` is subject to first
+    /// (CSS 2 10.1's containing block, CSS Overflow 3 2's "containing block
+    /// chain"): its parent, for a box in the flow and a float; for an
+    /// absolutely positioned one the nearest positioned ancestor; `none` for
+    /// a fixed one, the viewport's, and past the root. (For its geometry an
+    /// absolutely positioned box looks past inline boxes:
+    /// block.placePositioned.)
+    pub fn containingBlock(self: *const Tree, index: Index) Index {
+        const box = self.get(index);
+        switch (box.out_of_flow) {
+            .no, .float_left, .float_right => return box.parent,
+            .fixed => return none,
+            .absolute => {
+                var at = box.parent;
+                while (at != none and self.get(at).style.position == .static) at = self.get(at).parent;
+                return at;
+            },
+        }
     }
 
     /// The absolute position (the initial containing block's origin) of
