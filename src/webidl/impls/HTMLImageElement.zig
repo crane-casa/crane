@@ -138,6 +138,7 @@ pub const InternalState = struct {
         .insertion = &imgInsertionSteps,
         .removing = &imgRemovingSteps,
         .moving = &imgMovingSteps,
+        .attribute_changed = &attributeChangeSteps,
     };
 
     /// Generation counter for load cancellation

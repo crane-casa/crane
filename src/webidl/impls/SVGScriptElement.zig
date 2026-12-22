@@ -70,7 +70,7 @@ pub fn installHooks() void {
     // children changing: installed before any SVG script exists.
     dom_module.script_elements.installSvg(.{ .flags = &flagsOf });
     // HTML's third trigger, for its URL attribute: href or xlink:href.
-    dom_module.attribute_change_steps.installForAttribute(svg_namespace, "href", .{ .change = &hrefChangeSteps });
+    dom_module.attribute_change_steps.installForAttribute(svg_namespace, "href", .{ .change = &hrefChangeSteps, .namespaced = true });
     // Its states no exit reached - orphaned scripts' - at its Browser's end.
     dom_module.teardown_sweeps.install(.script_elements, &sweepRemaining);
 }

@@ -17,6 +17,7 @@ const enums = @import("enums");
 const dictionaries = @import("dictionaries");
 const callbacks = @import("callbacks");
 const infra = @import("infra");
+const invariant = @import("invariant");
 const CharacterData = interfaces.CharacterData;
 
 // Import parent class impl for initialization chain
@@ -336,7 +337,17 @@ pub fn installHooks() void {
     @import("dom").teardown_sweeps.install(.character_data, &sweepRemaining);
     // Its data, read in place by the tree's own algorithms (textContent,
     // nodeValue, isEqualNode, an option's text).
-    @import("dom").character_data.install(.{ .data_of = &dataOf });
+    // And written in place by the one that keeps a Text it could replace
+    // (dom.mutation.replaceOnlyText).
+    @import("dom").character_data.install(.{ .data_of = &dataOf, .set_data = &setDataAlone });
+}
+
+/// dom.character_data.setData: the data, and the memory it is counted by.
+fn setDataAlone(instance: *runtime.Instance, data: []const u8) error{OutOfMemory}!void {
+    const internal = getInternal(instance) orelse invariant.fail(@src(), "a CharacterData node has no state");
+    const held = internal.countedBytes();
+    try internal.setData(runtime.allocatorOf(instance), data);
+    recount(instance, held, internal);
 }
 
 /// dom.teardown_sweeps: at its Browser's end, every CharacterData state still in

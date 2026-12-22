@@ -28,6 +28,9 @@ pub const ImplError = error{
 /// The slot's DOM state: its name, assigned nodes and manually assigned
 /// nodes.
 pub const InternalState = struct {
+    /// The slot's own steps, dispatched by kind (dom.node_steps).
+    pub const node_steps: dom.node_steps.Steps = .{ .attribute_changed = &attributeChangeSteps };
+
     /// Kept by value in this interface's own State (runtime.OwnState, the
     /// State's `_embedded`; lane perf2 batch 5, Z7): a node is one block.
     pub const embedded_in_state = true;

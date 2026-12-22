@@ -200,18 +200,53 @@ test "a slot that ran out of memory is given the standard's steps when it next c
         c.* = try f.element("span");
         try append(f.host, c.*);
     }
-    const state = slots.slotState(nodeOf(s)).?;
-    try std.testing.expect(state.exact);
+    try std.testing.expect(slots.slotState(nodeOf(s)).?.exact);
 
-    // The whole list past its scratch buffer, with no memory: nothing changes, and the list is no
-    // longer known to be exact.
-    try std.testing.expectError(error.OutOfMemory, algorithms.assignSlottables(std.testing.failing_allocator, nodeOf(s)));
+    // Another slot with its name comes before it, with no memory for its list: that slot is given
+    // nothing, and its list is no longer known to be exact.
+    const first = try f.slot("");
+    const state = slots.slotState(nodeOf(first)).?;
+    const satellite = state.satellite;
+    state.satellite = std.testing.failing_allocator;
+    _ = try interfaces.Node.call_insertBefore(f.shadow, first, s);
+    state.satellite = satellite;
     try std.testing.expect(!state.exact);
-    try expectAsTheStandard(&f, &.{s}, &children);
+    try std.testing.expect(!state.hasAssignedNodes());
+    try std.testing.expectEqual(@as(?*runtime.Instance, null), algorithms.assignedSlotOf(children[0]));
 
     // The next change writes the whole list.
-    try remove(f.host, children[3]);
-    try std.testing.expect(state.exact);
-    try expectAsTheStandard(&f, &.{s}, &children);
     try append(f.body, children[3]);
+    try append(f.host, children[3]);
+    try std.testing.expect(state.exact);
+    try expectAsTheStandard(&f, &.{ first, s }, &children);
+    try append(f.body, children[3]);
+}
+
+test "a slot that leaves its shadow tree and comes back makes no list of the nodes it finds" {
+    var counting = std.testing.FailingAllocator.init(std.testing.allocator, .{});
+    var f: Fixture = undefined;
+    try f.init(counting.allocator());
+    defer f.deinit();
+    const names = [_][]const u8{ "", "a", "b" };
+    var all_slots: [3]*runtime.Instance = undefined;
+    for (&all_slots, names) |*s, name| {
+        s.* = try f.slot(name);
+        try append(f.shadow, s.*);
+    }
+    // More children than a scratch buffer held (16), most of them the default slot's.
+    var children: [40]*runtime.Instance = undefined;
+    for (&children, 0..) |*c, i| {
+        c.* = try f.element("p");
+        if (i % 8 == 7) try setAttribute(c.*, "slot", names[1 + i / 8 % 2]);
+        try append(f.host, c.*);
+    }
+    // The first pair makes what is made once.
+    try remove(f.shadow, all_slots[0]);
+    try append(f.shadow, all_slots[0]);
+
+    const before = counting.allocations;
+    try remove(f.shadow, all_slots[0]);
+    try append(f.shadow, all_slots[0]);
+    try std.testing.expectEqual(before, counting.allocations);
+    try expectAsTheStandard(&f, &all_slots, &children);
 }

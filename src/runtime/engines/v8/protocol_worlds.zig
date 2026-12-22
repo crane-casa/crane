@@ -502,7 +502,7 @@ fn makeWorldRealm(worlds: *AgentWorlds, main: Context, facts: protocol_realms.Wi
 
     // The main realm's window operations (timers, animation frames), as a
     // frame takes its parent's.
-    page_realm.defineOnFrame(isolate, context, realm, main);
+    page_realm.defineOnFrame(context, realm, main);
 
     const key = context_manager.keyOf(context) orelse return error.OperationFailed;
     state.* = .{ .allocator = world_alloc, .realm = realm, .main = main, .world = world, .context = context, .key = key, .window = facts.window };

@@ -238,6 +238,15 @@ pub const Field = enum(u6) {
     /// weak-pointer control block the listener map lives in
     /// (WeakPtrImplWithEventTargetData, dom/EventTarget.h).
     event_listeners,
+    /// DOM 4.2.1: the kept number of the node's children and the index of
+    /// its cursor (dom.child_index.Index): made when script counts or
+    /// indexes more than a few (Blink's CollectionIndexCache, in the list
+    /// Blink's NodeListsNodeData holds). Written only by dom.child_index.
+    child_index,
+    /// The child that cursor is at: a child of this node, moved or cleared
+    /// before the child is unlinked (NodeBase.unlinkChild), so never one
+    /// that left. Written only by dom.child_index.
+    child_cursor,
 };
 
 /// A node's name brand: borrowed bytes (a literal), or bytes the node owns.
@@ -254,6 +263,8 @@ pub fn Value(comptime field: Field) type {
         .class_list_generation, .style_generation, .named_node_map_generation, .shadow_root_generation => u64,
         .element_internals_generation, .dataset_generation, .part_generation => u64,
         .attribute_style_map_generation, .inline_style_generation, .svg_class_name_generation => u64,
+        .child_index => u64,
+        .child_cursor => *NodeBase,
         .attr_nodes => *element_data.AttrNodeList,
         .custom_element_definition => *custom_elements.Definition,
         .custom_element_registry => *custom_elements.RegistryAssociation,
@@ -449,6 +460,13 @@ pub fn get(holder: Holder, comptime field: Field) ?Value(field) {
     const b = holder.block orelse return null;
     if (b.head.present & bit(field) == 0) return null;
     return fromSlot(field, b.slots()[indexOf(b.head.present, field)]);
+}
+
+/// Whether the block has `field` - which stays once it was put, removed (null) or not: one bit of
+/// the block, no slot found (dom.node_steps asks it of every node a mutation reaches).
+pub inline fn has(holder: Holder, comptime field: Field) bool {
+    const b = holder.block orelse return false;
+    return b.head.present & bit(field) != 0;
 }
 
 /// A flag of a present field.
@@ -810,7 +828,7 @@ fn keptClear(holder: *Holder, comptime kept: Kept) void {
 /// block (`releaseElementFields`) for its NodeBase's (`destroy`).
 fn isNodeField(comptime field: Field) bool {
     return switch (field) {
-        .registered_observers, .node_name, .child_nodes, .event_listeners => true,
+        .registered_observers, .node_name, .child_nodes, .event_listeners, .child_index, .child_cursor => true,
         else => false,
     };
 }

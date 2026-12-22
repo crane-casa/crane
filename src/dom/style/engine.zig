@@ -874,6 +874,7 @@ pub const StyleEngine = struct {
         if (rare.resources) |resources| return resources;
         const resources = try resource_loading.State.create(self.allocator, document);
         rare.resources = resources;
+        if (instance_bridge.getNodeBase(document)) |base| base.noteInDocument("style_resources_seen");
         return resources;
     }
 

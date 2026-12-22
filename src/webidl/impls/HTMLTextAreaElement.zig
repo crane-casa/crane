@@ -303,9 +303,9 @@ fn childrenChangedSteps(parent: *dom.NodeBase, _: dom.mutation.ChildrenChange) b
 
 /// HTML 4.10.11: "The cloning steps for textarea elements given node, copy,
 /// and subtree are to propagate the raw value and dirty value flag from node
-/// to copy." They run for every clone (dom.cloning_steps): only a textarea
-/// has a state entry, and one with a clean value has nothing to propagate -
-/// the copy starts clean, tracking its own children.
+/// to copy." Only a textarea has them (dom.node_steps), and one with a clean
+/// value has nothing to propagate - the copy starts clean, tracking its own
+/// children.
 ///
 /// Beyond the spec's list, Crane's record that the value was last changed
 /// by a user edit (`last_user_edit`, read by tooLong and tooShort) travels

@@ -552,7 +552,7 @@ pub fn createWindowRealm(options: *const engine.WindowRealmOptions) Error!Contex
 
     // A frame's window gets the window operations its parent's has, and a
     // popup's those of its creator's.
-    if (options.parent) |parent| page_realm.defineOnFrame(isolate, context, realm, parent);
+    if (options.parent) |parent| page_realm.defineOnFrame(context, realm, parent);
     // The context leaves the stack: the realm is entered for each call that
     // runs in it, the host's page's as a frame's, a popup's and a host tab's
     // (lane bfh1, [ruling bfh1-2]). It was the agent's entered realm for its
@@ -829,8 +829,8 @@ pub fn bindWindowToGlobal(
     // inherits them, from EventTarget.prototype up the chain (global ->
     // Window.prototype -> WindowProperties -> EventTarget.prototype), so
     // `self.addEventListener === EventTarget.prototype.addEventListener`.
-    interface_bindings.Window.registerPropertiesAsOwnOnObject(isolate, context, global);
-    interface_bindings.Window.registerMethodsAsOwnOnObject(isolate, context, global);
+    interface_bindings.Window.registerPropertiesAsOwnOnObject(context, global);
+    interface_bindings.Window.registerMethodsAsOwnOnObject(context, global);
     // Its [SecureContext] ones, in a realm that is not a secure context
     // (WebIDL 3.3.13): cookieStore, caches, showOpenFilePicker...
     interface_bindings.Window.hideSecureContextMembers(isolate, context, global);
