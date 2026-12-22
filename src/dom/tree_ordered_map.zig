@@ -1550,10 +1550,21 @@ pub const QueryStats = struct {
     /// index's lists did (dom.query_index).
     visited: usize = 0,
     listed: usize = 0,
+    /// What the getElementsBy* lists compared by its bytes when they were
+    /// made: an element's name with the one a list wants (dom.descendant_
+    /// elements.Judged). Not an element's name attribute, nor its class, whose
+    /// numbers are compared.
+    list_names: usize = 0,
     /// The querySelector calls that walked a few elements before they looked
     /// for a list (selector.cache.QueryPlan.ends_early).
     walked_first: usize = 0,
 };
+
+/// Debug builds: a list of `document`'s asked its filter about `names` names (`QueryStats.list_names`).
+pub fn noteListNames(document: *runtime.Instance, names: usize) void {
+    if (builtin.mode != .debug) return;
+    if (queryCaches(document)) |caches| caches.stats.list_names += names;
+}
 
 /// Debug builds: `document`'s query counts so far (zeros otherwise).
 pub fn queryStats(document: *runtime.Instance) QueryStats {

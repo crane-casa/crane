@@ -307,6 +307,8 @@ pub const selector_matching = @import("selector_matching.zig");
 /// A document's class and attribute index for querySelector(All), valid at
 /// one tree version (lane qperf1).
 pub const query_index = @import("query_index.zig");
+/// The elements below a node, for a live collection's list (lane sel667).
+pub const descendant_elements = @import("descendant_elements.zig");
 /// A document's image maps: an <img>'s map, an <area>'s image (GitHub #624).
 pub const image_maps = @import("image_maps.zig");
 /// The elements a Document's :hover and :active rest on.

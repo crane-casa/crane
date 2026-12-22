@@ -136,42 +136,52 @@ fn makeDocumentElements(collection: *runtime.Instance, document: *runtime.Instan
 
 fn refillDocumentElements(collection: *runtime.Instance, document: *runtime.Instance) bool {
     const internal = getInternal(collection) orelse return false;
-    // By the tree's own links, each element's names read in place
-    // (dom.element_data), not copied out through Element's getters.
     const root_base = dom.instance_bridge.getNodeBase(@ptrCast(document)) orelse return false;
-    var current = root_base.firstChild();
-    while (current) |node| : (current = nextBaseInTreeOrder(node, root_base)) {
-        if (node.node_type != dom.NodeBase.ELEMENT_NODE) continue;
-        const element = instanceOfBase(node) orelse continue;
-        if (matchesDocumentFilter(element, internal.document_filter))
-            addElement(collection, element) catch return false;
-    }
-    return true;
+    const Listed = struct {
+        reader: dom.element_data.NodeReader,
+        judged: dom.descendant_elements.Judged(DocumentNames),
+        filter: live_collections.DocumentFilter,
+        taken: Taken,
+
+        pub inline fn visit(self: *@This(), node: *dom.NodeBase) bool {
+            const data = self.reader.viewOf(node);
+            if (!self.judged.passes(data.name)) return true;
+            // HTML's link and anchor filters ask for PRESENCE, including an empty
+            // value, and only a null-namespace href/name attribute counts.
+            const wanted = switch (self.filter) {
+                .links => dom.element_data.hasAttribute(data, "href"),
+                .anchors => dom.element_data.hasAttribute(data, "name"),
+                else => true,
+            };
+            return if (wanted) self.taken.take(node) else true;
+        }
+    };
+    var listed: Listed = .{
+        .reader = dom.element_data.NodeReader.of(runtime.BrowserScope.ofInstance(document)) orelse return true,
+        .judged = .{ .filter = &.{ .filter = internal.document_filter } },
+        .filter = internal.document_filter,
+        .taken = .{ .elements = &internal.elements },
+    };
+    dom.descendant_elements.forEach(root_base, &listed);
+    if (@import("builtin").mode == .debug) dom.tree_ordered_map.noteListNames(document, listed.judged.asked);
+    return listed.taken.end(collection);
 }
 
-fn matchesDocumentFilter(element: *runtime.Instance, filter: live_collections.DocumentFilter) bool {
-    const data = dom.element_data.of(element) orelse return false;
-    const namespace = data.namespaceSlice() orelse return false;
-    if (!std.mem.eql(u8, namespace, "http://www.w3.org/1999/xhtml")) return false;
-    const local = data.localName();
-    const matched = switch (filter) {
-        .images => std.mem.eql(u8, local, "img"),
-        .embeds => std.mem.eql(u8, local, "embed"),
-        .forms => std.mem.eql(u8, local, "form"),
-        .scripts => std.mem.eql(u8, local, "script"),
-        .links => std.mem.eql(u8, local, "a") or std.mem.eql(u8, local, "area"),
-        .anchors => std.mem.eql(u8, local, "a"),
-    };
-    if (!matched) return false;
-    // HTML's link and anchor filters ask for PRESENCE, including an empty
-    // value, and only a null-namespace href/name attribute counts.
-    const attribute: []const u8 = switch (filter) {
-        .links => "href",
-        .anchors => "name",
-        else => return true,
-    };
-    return dom.element_data.hasAttribute(data, attribute);
-}
+/// The names a document's own collection (HTML 3.1.5) can take.
+const DocumentNames = struct {
+    filter: live_collections.DocumentFilter,
+
+    pub fn matches(self: *const DocumentNames, name: *const dom.element_name.ElementName) bool {
+        return switch (self.filter) {
+            .images => name.is(.html, "img"),
+            .embeds => name.is(.html, "embed"),
+            .forms => name.is(.html, "form"),
+            .scripts => name.is(.html, "script"),
+            .links => name.is(.html, "a") or name.is(.html, "area"),
+            .anchors => name.is(.html, "a"),
+        };
+    }
+};
 
 /// domindex1: HTML 3.1.7 / 7.2.2.3 step 4's collection, "rooted at the
 /// Document node, whose filter matches only named elements [objects] with the
@@ -348,32 +358,19 @@ const NameFilter = struct {
         self.* = .{};
     }
 
-    fn matches(self: *const NameFilter, names: dom.node_creation.ElementNames) bool {
+    /// Whether an element named `name` is one of the list's.
+    pub fn matches(self: *const NameFilter, name: *const dom.element_name.ElementName) bool {
         return switch (self.mode) {
             .none => false,
             .any => true,
-            .qualified => qualifiedNameIs(names, self.name.?),
-            .html_qualified => if (sameOptional(names.namespace, html_namespace))
-                qualifiedNameIs(names, self.lower.?)
-            else
-                qualifiedNameIs(names, self.name.?),
-            .local => std.mem.eql(u8, names.local_name, self.name.?),
-            .namespace => sameOptional(names.namespace, self.namespace),
-            .both => sameOptional(names.namespace, self.namespace) and std.mem.eql(u8, names.local_name, self.name.?),
+            .qualified => std.mem.eql(u8, name.qualified_name, self.name.?),
+            .html_qualified => std.mem.eql(u8, name.qualified_name, if (name.isHtml()) self.lower.? else self.name.?),
+            .local => std.mem.eql(u8, name.local_name, self.name.?),
+            .namespace => sameOptional(name.namespace_uri, self.namespace),
+            .both => sameOptional(name.namespace_uri, self.namespace) and std.mem.eql(u8, name.local_name, self.name.?),
         };
     }
 };
-
-const html_namespace: []const u8 = "http://www.w3.org/1999/xhtml";
-
-/// Whether the element's qualified name - "prefix:local" with a prefix,
-/// else its local name - is `wanted`, compared without building it.
-fn qualifiedNameIs(names: dom.node_creation.ElementNames, wanted: []const u8) bool {
-    const prefix = names.prefix orelse return std.mem.eql(u8, names.local_name, wanted);
-    return wanted.len == prefix.len + 1 + names.local_name.len and
-        std.mem.startsWith(u8, wanted, prefix) and wanted[prefix.len] == ':' and
-        std.mem.endsWith(u8, wanted, names.local_name);
-}
 
 fn sameOptional(a: ?[]const u8, b: ?[]const u8) bool {
     if (a) |left| return if (b) |right| std.mem.eql(u8, left, right) else false;
@@ -447,33 +444,50 @@ fn inHtmlDocument(root: *runtime.Instance) bool {
     return dom.document_internals.getDocumentType(document) == .html;
 }
 
+/// The elements a refill takes, in tree order, and whether there was no memory for one.
+const Taken = struct {
+    elements: *infra.List(live_collections.Link),
+    failed: bool = false,
+
+    fn take(self: *Taken, node: *dom.NodeBase) bool {
+        self.elements.append(live_collections.Link.to(node.instance())) catch {
+            self.failed = true;
+            return false;
+        };
+        return true;
+    }
+
+    /// The refill's answer: `collection` has what was taken.
+    fn end(self: *const Taken, collection: *runtime.Instance) bool {
+        collection.getState(State).own.length = @intCast(self.elements.size());
+        return !self.failed;
+    }
+};
+
 /// `root`'s descendant elements, in tree order, that the name filter
-/// matches. The walk follows the tree's own links, and reads each element's
-/// names borrowed (dom.node_creation.elementNames), so a refill copies
-/// nothing per element.
+/// matches (dom.descendant_elements): each name is compared once, at the
+/// first element with it.
 fn refillNames(collection: *runtime.Instance, root: *runtime.Instance) bool {
     const internal = getInternal(collection) orelse return false;
     const root_base = dom.instance_bridge.getNodeBase(@ptrCast(root)) orelse return false;
-    var current = root_base.firstChild();
-    while (current) |node| : (current = nextBaseInTreeOrder(node, root_base)) {
-        if (node.node_type != dom.NodeBase.ELEMENT_NODE) continue;
-        const element: *runtime.Instance = @ptrCast(@alignCast(dom.instance_bridge.getInstance(node) orelse continue));
-        const names = dom.node_creation.elementNames(element) orelse continue;
-        if (!internal.name_filter.matches(names)) continue;
-        addElement(collection, element) catch return false;
-    }
-    return true;
-}
+    const Names = struct {
+        reader: dom.element_data.NodeReader,
+        judged: dom.descendant_elements.Judged(NameFilter),
+        taken: Taken,
 
-/// The tree node after `node` in tree order within `root`'s descendants.
-fn nextBaseInTreeOrder(node: *dom.NodeBase, root: *dom.NodeBase) ?*dom.NodeBase {
-    if (node.firstChild()) |child| return child;
-    var current = node;
-    while (current != root) {
-        if (current.next_sibling) |sibling| return sibling;
-        current = current.parent_node orelse return null;
-    }
-    return null;
+        pub inline fn visit(self: *@This(), node: *dom.NodeBase) bool {
+            return if (self.judged.passes(self.reader.viewOf(node).name)) self.taken.take(node) else true;
+        }
+    };
+    var names: Names = .{
+        // No Element installed its data: there is no element.
+        .reader = dom.element_data.NodeReader.of(runtime.BrowserScope.ofInstance(root)) orelse return true,
+        .judged = .{ .filter = &internal.name_filter },
+        .taken = .{ .elements = &internal.elements },
+    };
+    dom.descendant_elements.forEach(root_base, &names);
+    if (@import("builtin").mode == .debug) if (live_collections.nodeDocument(root)) |document| dom.tree_ordered_map.noteListNames(document, names.judged.asked);
+    return names.taken.end(collection);
 }
 
 /// `dom.live_collections`' class-names filter: DOM's "list of elements with
@@ -499,7 +513,7 @@ fn makeClassNames(collection: *runtime.Instance, root: *runtime.Instance, class_
 /// "quirks"; otherwise in an identical to manner" - read at each refill, as
 /// the comparison is made.
 ///
-/// The walk follows the tree's own links and reads each element's classes in
+/// The walk (dom.descendant_elements) reads each element's classes in
 /// place, as the class selector does: the wanted classes are ids of the
 /// Browser's attribute values, read once per refill, and each element's
 /// class value's token list - split once per distinct value - is compared by
@@ -510,19 +524,27 @@ fn makeClassNames(collection: *runtime.Instance, root: *runtime.Instance, class_
 fn refillClassNames(collection: *runtime.Instance, root: *runtime.Instance) bool {
     const internal = getInternal(collection) orelse return false;
     const class_names = if (internal.filter_class) |c| c.asSlice() else return false;
-    var wanted = dom.element_data.ClassSet.init(runtime.BrowserScope.ofInstance(root), class_names, isQuirksMode(root));
-
-    // Tree order over root's descendants (root itself is not one).
     const root_base = dom.instance_bridge.getNodeBase(@ptrCast(root)) orelse return false;
-    var current = root_base.firstChild();
-    while (current) |node| : (current = nextBaseInTreeOrder(node, root_base)) {
-        if (node.node_type != dom.NodeBase.ELEMENT_NODE) continue;
-        const element = instanceOfBase(node) orelse continue;
-        const data = dom.element_data.of(element) orelse continue;
-        if (!wanted.matches(data)) continue;
-        addElement(collection, element) catch return false;
-    }
-    return true;
+    const scope = runtime.BrowserScope.ofInstance(root);
+    const Classes = struct {
+        reader: dom.element_data.NodeReader,
+        wanted: dom.element_data.ClassSet,
+        taken: Taken,
+
+        pub inline fn visit(self: *@This(), node: *dom.NodeBase) bool {
+            // Most elements have no class, and are asked nothing more.
+            if (self.reader.classIdOf(node) == .empty) return true;
+            return if (self.wanted.matches(self.reader.viewOf(node))) self.taken.take(node) else true;
+        }
+    };
+    var classes: Classes = .{
+        .reader = dom.element_data.NodeReader.of(scope) orelse return true,
+        .wanted = .init(scope, class_names, isQuirksMode(root)),
+        .taken = .{ .elements = &internal.elements },
+    };
+    // Tree order over root's descendants (root itself is not one).
+    dom.descendant_elements.forEach(root_base, &classes);
+    return classes.taken.end(collection);
 }
 
 /// Whether `root`'s node document is in quirks mode: its compatMode is
