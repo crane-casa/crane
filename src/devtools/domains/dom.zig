@@ -227,6 +227,9 @@ fn discardBindings(session: *PageSession) void {
     s.pseudo_state.clearRetainingCapacity();
     s.pseudo_state_guard.reset();
     discardSearches(session);
+    // A forced pseudo-class is kept by node id: it ends with the ids
+    // (GitHub #765).
+    css_domain.endForcedStates(session);
     if (s.map) |map| map.clear();
     resetRevalidation(session);
 }
