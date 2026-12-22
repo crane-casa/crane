@@ -3877,13 +3877,20 @@ fn byobTeeError(ctx: *anyopaque, _: Realm, _: Value) void {
 
 pub const AsyncIterator = struct {
     allocator: std.mem.Allocator,
+    /// Kept by the iterator object - and, by the reader's edge, while it is
+    /// not released, the stream: script may hold nothing but the iterator. A
+    /// link between the two (engine.createAsyncIterator's `keeps`; Blink: the
+    /// IterationSource traces reader_), never a root: a loop that waits for a
+    /// chunk nobody can enqueue goes with its stream (lane str652).
     reader: *runtime.Instance,
-    /// The iterator keeps its reader - and through the reader's edge, while
-    /// it is not released, the stream - for as long as the iterator object
-    /// lives (Blink: the IterationSource traces reader_): script may hold
-    /// nothing but the iterator.
-    reader_hold: js.Hold,
+    /// The reader's slot when the iterator was made: its realm's end frees the
+    /// reader whoever keeps its wrapper.
+    generation: u64,
     prevent_cancel: bool,
+
+    fn readerAlive(self: *const AsyncIterator) bool {
+        return runtime.SlabAllocator.generationOf(self.reader) == self.generation;
+    }
 };
 
 const async_iterator_steps: engine.AsyncIteratorSteps = .{
@@ -3899,35 +3906,26 @@ pub fn values(realm: Realm, stream_instance: *runtime.Instance, prevent_cancel: 
     // Steps 1-2: Let reader be ? AcquireReadableStreamDefaultReader(stream).
     const reader = try acquireDefaultReader(stream_instance);
     const it = try allocator.create(AsyncIterator);
-    const reader_hold = js.Hold.take(reader) catch |err| {
-        allocator.destroy(it);
-        return err;
-    };
+    errdefer allocator.destroy(it);
     // Steps 3-4
-    it.* = .{ .allocator = allocator, .reader = reader, .reader_hold = reader_hold, .prevent_cancel = prevent_cancel };
-    const object = engine.createAsyncIterator(realm.ctx, &async_iterator_steps, it) catch |err| {
-        it.reader_hold.give();
-        allocator.destroy(it);
-        return js.fromEngineError(err);
-    };
+    it.* = .{ .allocator = allocator, .reader = reader, .generation = runtime.SlabAllocator.generationOf(reader), .prevent_cancel = prevent_cancel };
+    // The stream, whose method this is, keeps the reader until the iterator
+    // object does.
+    const object = engine.createAsyncIterator(realm.ctx, &async_iterator_steps, it, reader) catch |err| return js.fromEngineError(err);
     return .{ .value = object.take(), .realm = realm.ctx };
 }
 
-/// The iterator object was collected, or its realm ended: its hold on the
-/// reader goes (after the collection - the steps' `finalize` never runs
-/// inside it - so the release may touch the engine).
+/// The iterator object was collected, or its realm ended.
 fn iteratorFinalize(data: ?*anyopaque) void {
     const it: *AsyncIterator = @ptrCast(@alignCast(data.?));
-    const hold = it.reader_hold;
     it.allocator.destroy(it);
-    hold.give();
 }
 
 /// § 4.2.5 "get the next iteration result": a promise for `{ value, done }`.
 fn iteratorNextSteps(data: ?*anyopaque) engine.Error!engine.Owned {
     const it: *AsyncIterator = @ptrCast(@alignCast(data.?));
-    // The reader is the iterator's (held); its stream only while not released.
-    if (!it.reader_hold.alive()) return error.OperationFailed;
+    // The reader is the iterator's; its stream only while not released.
+    if (!it.readerAlive()) return error.OperationFailed;
     const realm = Realm.of(it.reader) catch return error.OperationFailed;
     // Step 1: Let reader be iterator's reader.
     const reader = readerOf(it.reader) orelse return error.OperationFailed;
@@ -3951,7 +3949,7 @@ fn iteratorNextSteps(data: ?*anyopaque) engine.Error!engine.Owned {
 /// WebIDL then fulfills with `{ value: arg, done: true }`.
 fn iteratorReturnSteps(data: ?*anyopaque, arg: runtime.JSValue) engine.Error!engine.Owned {
     const it: *AsyncIterator = @ptrCast(@alignCast(data.?));
-    if (!it.reader_hold.alive()) return error.OperationFailed;
+    if (!it.readerAlive()) return error.OperationFailed;
     const realm = Realm.of(it.reader) catch return error.OperationFailed;
     // Step 1: Let reader be iterator's reader.
     const reader_instance = it.reader;

@@ -4112,8 +4112,14 @@ pub inline fn createFrozenArray(realm: Context, values: []const JSValue) Error!O
 }
 
 /// A WebIDL asynchronous iterator object over `steps`. OWNED.
-pub inline fn createAsyncIterator(realm: Context, steps: *const AsyncIteratorSteps, data: ?*anyopaque) Error!Owned {
-    return impl.createAsyncIterator(realm, steps, data);
+///
+/// `keeps`, the platform object the steps work on (WebIDL's "target", or what
+/// they made of it), lives as long as the iterator object does: a link between
+/// two collected objects, as Blink's IterationSource traces its reader. A
+/// strong handle in `data` instead would be a root, and a loop that waits for
+/// what never comes would keep all of it for the realm's life.
+pub inline fn createAsyncIterator(realm: Context, steps: *const AsyncIteratorSteps, data: ?*anyopaque, keeps: ?*Instance) Error!Owned {
+    return impl.createAsyncIterator(realm, steps, data, keeps);
 }
 
 // ============================================================================

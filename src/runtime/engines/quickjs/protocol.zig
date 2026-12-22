@@ -692,7 +692,7 @@ pub fn replaceObservableArrayItems(_: JSValue, _: []const JSValue) Error!void {
 pub fn createFrozenArray(_: Context, _: []const JSValue) Error!Owned {
     return error.NotSupported;
 }
-pub fn createAsyncIterator(_: Context, _: *const engine.AsyncIteratorSteps, _: ?*anyopaque) Error!Owned {
+pub fn createAsyncIterator(_: Context, _: *const engine.AsyncIteratorSteps, _: ?*anyopaque, _: ?*Instance) Error!Owned {
     return error.NotSupported;
 }
 
