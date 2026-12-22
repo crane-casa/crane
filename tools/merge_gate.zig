@@ -14056,6 +14056,80 @@ test "train2: a train A/B refuses exactly as a train does - a member is not a me
     }
 }
 
+/// The train of `trainRepo` where lane2 changes lane1's src/dom/a.zig too (GitHub #794): its two merge
+/// commits (sha_j merges lane1 into main, sha_t lane2 into sha_j), and what git's own merge of each one's
+/// two sides gives. The second commit holds a lessons index line beside it.
+const sha_j = "7171717171717171717171717171717171717171";
+const share_tree1 = "7272727272727272727272727272727272727272";
+const share_tree2 = "7373737373737373737373737373737373737373";
+const share_list_key = "rev-list --first-parent --parents main.." ++ sha_t;
+const share_merge2_key = "merge-tree --write-tree --no-messages " ++ sha_j ++ " " ++ sha_c;
+const share_made2_key = "diff --name-only --no-renames -z " ++ share_tree2 ++ " " ++ sha_t;
+fn shareRepo(ar: Allocator, g: *FakeGit) !void {
+    try trainRepo(ar, g);
+    try train2Lane2(ar, g);
+    const lane2 = "src/css/c.zig\x00src/dom/a.zig\x00tests/css/c_test.zig\x00";
+    try g.put(ar, "diff --name-only --no-renames -z " ++ sha_n ++ " " ++ sha_c, lane2);
+    try g.put(ar, "diff --name-only --no-renames -z --diff-filter=AMR " ++ sha_n ++ " " ++ sha_c, lane2);
+    try g.put(ar, "diff --name-only --no-renames -z " ++ sha_b ++ " " ++ sha_t, lane2);
+    try g.put(ar, share_list_key, sha_t ++ " " ++ sha_j ++ " " ++ sha_c ++ "\n" ++ sha_j ++ " " ++ sha_n ++ " " ++ sha_b ++ "\n");
+    try g.put(ar, "merge-tree --write-tree --no-messages " ++ sha_n ++ " " ++ sha_b, share_tree1 ++ "\n");
+    try g.put(ar, share_merge2_key, share_tree2 ++ "\n");
+    try g.put(ar, "diff --name-only --no-renames -z " ++ share_tree1 ++ " " ++ sha_j, "");
+    try g.put(ar, share_made2_key, "docs/lessons/README.md\x00");
+}
+
+test "share1: a train's members may change one file, and main a member's, where its merge commits are git's own merges (GitHub #794)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    const files = try withOwnCost(ar, try trainShared(ar, "train-3333333333", sha_t, train2_tests, train_text, abCompareAt(sha_n, sha_t), bug_text));
+    // Both members change src/dom/a.zig.
+    var g: FakeGit = .{};
+    try shareRepo(ar, &g);
+    for ([_]Options{ train_opts, train2_lane2_opts }) |opts| {
+        const r = try check(ar, g.git(), opts, try readEvidence(ar, files), held_text, train_policy);
+        errdefer reportPrint(&r);
+        try testing.expect(reportHas(&r, "OK zig build test on linux", "the tree that merges"));
+        try testing.expect(reportHas(&r, "NOTE train 3333333333", "1 file(s) changed on two sides, each as git's own merge joins it: src/dom/a.zig (lane1, lane2)"));
+    }
+    // Main changes a file of lane1's after lane1 last merged it.
+    var g2: FakeGit = .{};
+    try shareRepo(ar, &g2);
+    try train2Lane2(ar, &g2);
+    try g2.put(ar, "diff --name-only --no-renames -z " ++ sha_n ++ " " ++ sha_c, "src/css/c.zig\x00tests/css/c_test.zig\x00");
+    const r2 = try check(ar, g2.git(), train_opts, try readEvidence(ar, files), held_text, train_policy);
+    errdefer reportPrint(&r2);
+    try testing.expect(reportHas(&r2, "OK zig build test on linux", "the tree that merges"));
+    try testing.expect(reportHas(&r2, "NOTE train 3333333333", "src/dom/a.zig (lane1, main)"));
+}
+
+test "share1: a merge with a conflict, one that holds anything but git's own merge, and a commit of code that is no merge refuse a train whose members share a file (GitHub #794)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    const files = try withOwnCost(ar, try trainShared(ar, "train-3333333333", sha_t, train2_tests, train_text, abCompareAt(sha_n, sha_t), bug_text));
+    const Case = struct { put: ?[2][]const u8 = null, drop: ?[]const u8 = null, needle: []const u8 };
+    for ([_]Case{
+        .{ .drop = share_merge2_key, .needle = "git's own merge of 7171717171 and cccccccccc has a conflict" },
+        .{ .put = .{ share_made2_key, "src/dom/a.zig\x00" }, .needle = "3333333333 holds src/dom/a.zig otherwise than git's own merge of its two sides" },
+        .{ .put = .{ share_list_key, sha_t ++ " " ++ sha_j ++ "\n" ++ sha_j ++ " " ++ sha_n ++ " " ++ sha_b ++ "\n" }, .needle = "3333333333 changes src/dom/a.zig and is no merge" },
+        .{ .drop = share_list_key, .needle = "git does not list the train's commits" },
+    }) |cs| {
+        var g: FakeGit = .{};
+        try shareRepo(ar, &g);
+        try g.put(ar, "diff --name-only --no-renames -z " ++ sha_j ++ " " ++ sha_t, "src/dom/a.zig\x00");
+        if (cs.put) |kv| try g.put(ar, kv[0], kv[1]);
+        if (cs.drop) |k| _ = g.answers.remove(k);
+        const r = try check(ar, g.git(), train_opts, try readEvidence(ar, files), held_text, train_policy);
+        if (!reportHas(&r, "MISSING zig build test on linux", cs.needle) or !reportHas(&r, "MISSING zig build test on linux", "src/dom/a.zig is changed by both lane1 and lane2")) {
+            reportPrint(&r);
+            std.debug.print("case: {s}\n", .{cs.needle});
+            return error.TestUnexpectedResult;
+        }
+    }
+}
+
 const train2_attrib_compare =
     "==== THE A/B 3:14 PM ET: base 2222222222 against tip 3333333333\n" ++
     "  files whose record changed: 3 (3 lost subtests, 0 newly blocking, 0 new crashes); tests and subtests that differ: 3; changed files: 3\n" ++
