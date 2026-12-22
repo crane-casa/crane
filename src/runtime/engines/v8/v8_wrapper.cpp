@@ -10086,17 +10086,6 @@ void* v8_Isolate_GetData(Isolate* isolate, int slot) {
     return isolate->GetData(slot);
 }
 
-/// Where an isolate's embedder data slots begin, from the isolate's address:
-/// V8's own constant (v8-internal.h, Internals::kIsolateEmbedderDataOffset),
-/// compiled into this adapter from the header of the V8 it links - the same
-/// constant V8's inline Isolate::GetData adds (v8-isolate.h). The Zig side
-/// reads a slot in place with it (ffi.isolateSlot): a dispatch asked for a
-/// slot 163 times through the call above (lane evt657 round 4, GitHub #657).
-/// Each agent's start checks that both reads agree (ffi.isolateSlotsAgree).
-extern const uint32_t crane_v8_isolate_data_offset;
-const uint32_t crane_v8_isolate_data_offset = static_cast<uint32_t>(v8::internal::Internals::kIsolateEmbedderDataOffset);
-static_assert(v8::internal::kApiSystemPointerSize == sizeof(void*), "an isolate's data slots are pointers, side by side");
-
 // ============================================================================
 // Context Management
 // ============================================================================
