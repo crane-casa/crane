@@ -190,7 +190,8 @@ test "a node's wrapper holds one reference, made with the wrapper" {
     again.release();
     try testing.expectEqual(@as(u32, 2), dom.refcount.count(nodeBase(nodes[2])));
     // Holds did not move: every node was held already (its born reference).
-    try testing.expectEqual(@as(u32, 3), nodeBase(nodes[0]).subtree_holds);
+    // The root's word: itself, and its one child's subtree.
+    try testing.expectEqual(@as(u32, 2), nodeBase(nodes[0]).subtree_holds);
 }
 
 test "a node's first wrapper adopts the reference its creator offers, and takes none of its own" {

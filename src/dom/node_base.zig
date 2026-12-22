@@ -239,10 +239,14 @@ pub const NodeBase = extern struct {
     /// Non-atomic: nodes belong to one agent's thread.
     rc: u32 = rc_one,
 
-    /// The number of held nodes - nodes whose count is not zero - in this
-    /// node's host-including subtree, itself included: decision D1 (a held node
-    /// keeps its whole tree) as arithmetic. A tree is garbage when its root's
-    /// total is 0. A node is born held (`rc_one`), so it starts at 1.
+    /// Whether this node's host-including subtree holds anything, as a number
+    /// that is zero when it does not: one for the node itself when it is held -
+    /// its count is not zero - and one for each child, shadow root and template
+    /// contents whose own word is not zero. Decision D1 (a held node keeps its
+    /// whole tree) as arithmetic: a tree is garbage when its root's word is 0.
+    /// It is NOT how many nodes below are held: a change below goes up only as
+    /// far as it takes a word from zero or back to it (dom.refcount). A node is
+    /// born held (`rc_one`), so it starts at 1.
     subtree_holds: u32 = 1,
 
     /// The slab generation of the node document's Instance when
@@ -569,21 +573,21 @@ pub const NodeBase = extern struct {
     };
 
     pub const RcFlags = packed struct(u8) {
-        /// The node is the root of a tree whose total reached zero and which
-        /// is queued for teardown: a `Ref` taken on it is a bug, and a
-        /// `WeakRef` reads it as gone.
+        /// The node is the root of a tree nothing holds any more, which is
+        /// queued for teardown: a `Ref` taken on it is a bug, and a `WeakRef`
+        /// reads it as gone.
         garbage: bool = false,
         /// The node is being torn down (WebKit
         /// `applyRefDuringDestructionCheck`): a `Ref` taken on it is a bug.
         destroying: bool = false,
         /// A parentless shadow root or template contents whose host is
-        /// alive: its holds count in its host's chain (design 1.4, the
-        /// host-including chain). Set and cleared only by refcount.zig.
+        /// alive: its host's word counts it as a child's does (design 1.4,
+        /// the host-including chain). Set and cleared only by refcount.zig.
         hosted: bool = false,
         /// A parentless, unhosted node that is not a Document and has a
-        /// node document: the root of a detached tree, whose
-        /// `subtree_holds` count in its document's `foreign_holds`
-        /// (decision D6). Set and cleared only by refcount.zig.
+        /// node document: the root of a detached tree, one of its document's
+        /// `foreign_holds` while its `subtree_holds` is not zero (decision
+        /// D6). Set and cleared only by refcount.zig.
         foreign: bool = false,
         /// The reference the node was born with (`rc_one`) is still its
         /// creator's, offered to whoever takes the node on first
