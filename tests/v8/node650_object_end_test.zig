@@ -1,0 +1,140 @@
+//! GitHub #650: what an object that is no node costs once its wrapper is dead.
+//!
+//! A young collection finds the wrapper dead; the object is freed at the agent's next safe point. Between the two its
+//! record waited in a callback record of its own - 40 bytes from malloc, a place in a list, a process-wide lock and a set
+//! looked in when it came off - and then the whole destruction chain ran for an Event that holds nothing: 2,900 of the
+//! 9,300 instructions of `new Event('x')` were spent after its last use.
+//!
+//! What this file pins:
+//! - a dead object waits in the agent's queue by its cache's record alone;
+//! - one that holds nothing is freed without the chain, and one that holds something runs it, whatever it is that is held;
+//! - the rules of the safe point are what they were: nothing is freed in the collection, and in a callback's script only
+//!   what no algorithm on the stack can hold;
+//! - every object goes, and what the engine is told goes with it.
+
+const std = @import("std");
+const testing = std.testing;
+const runtime = @import("runtime");
+const engine = @import("engine");
+const interfaces = @import("interfaces");
+const dom = @import("dom");
+const v8 = @import("v8");
+const ffi = v8.ffi;
+const page_mod = @import("evt657_page.zig");
+const Page = page_mod.Page;
+const ok = page_mod.ok;
+const DeferredTeardown = runtime.gc.DeferredTeardown;
+const SlabAllocator = runtime.SlabAllocator;
+
+fn isolateOf(page: *const Page) *ffi.Isolate {
+    return @ptrCast(@alignCast(page.agent));
+}
+
+fn counter(name: []const u8) !i64 {
+    const counters = try engine.diagnosticCounters(testing.allocator);
+    defer testing.allocator.free(counters);
+    for (counters) |c| if (std.mem.eql(u8, c.name, name)) return c.value;
+    std.debug.print("the adapter reports no counter named {s}\n", .{name});
+    return error.CounterMissing;
+}
+
+/// Young collections and no safe point after them.
+fn young(page: *const Page) !void {
+    const full = try counter("full_gc_count");
+    ffi.v8_test_Isolate_MinorGC(isolateOf(page), 2);
+    try testing.expectEqual(full, try counter("full_gc_count"));
+}
+
+fn safePoint(page: *const Page) void {
+    _ = ffi.v8_Isolate_RunQueuedFinalizers(isolateOf(page));
+}
+
+/// Makes and drops events of each kind an event can be made.
+const drop_events = "(() => { for (let i = 0; i < 1000; i++) new Event('x'); for (let i = 0; i < 1000; i++) document.createEvent('Event'); for (let i = 0; i < 1000; i++) new Event('y', { bubbles: true }); })(); 'ok'";
+
+test "node650: a dead object waits for the safe point with no memory of its own, and none is freed in the collection" {
+    var queue = DeferredTeardown.init(testing.allocator);
+    defer queue.deinit();
+    var page = try Page.makeWithQueue(.{}, &queue);
+    defer page.end();
+    try ok(page.realm, "new Event('x'); new Event('x'); document.createEvent('Event'); 'ok'");
+    try young(&page);
+    safePoint(&page);
+    const records = try counter("wrapper_cache_entries");
+    const waiting = try counter("live_weak_callback_data");
+
+    try ok(page.realm, drop_events);
+    try young(&page);
+    // Dead, and there: their records left their objects, which stand.
+    try testing.expect(ffi.v8_Debug_QueuedFinalizers(isolateOf(&page)) >= 2900);
+    try testing.expectEqual(waiting, try counter("live_weak_callback_data"));
+    safePoint(&page);
+    try testing.expectEqual(@as(usize, 0), ffi.v8_Debug_QueuedFinalizers(isolateOf(&page)));
+    // The last few a loop made may be named by a register still.
+    try testing.expect(try counter("wrapper_cache_entries") <= records + 8);
+}
+
+test "node650: an event that holds nothing is freed without its destruction chain, and one that holds something runs it" {
+    var queue = DeferredTeardown.init(testing.allocator);
+    defer queue.deinit();
+    var page = try Page.makeWithQueue(.{}, &queue);
+    defer page.end();
+    try ok(page.realm,
+        \\globalThis.target = new EventTarget(); globalThis.node = document.createElement('p');
+        \\new Event('x'); document.createEvent('Event'); 'ok'
+    );
+    const Case = struct { what: []const u8, make: []const u8, plain: bool };
+    for ([_]Case{
+        .{ .what = "a new one", .make = "new Event('x')", .plain = true },
+        .{ .what = "one with options", .make = "new Event('x', { bubbles: true, cancelable: true })", .plain = true },
+        .{ .what = "one named after", .make = "(() => { const e = document.createEvent('Event'); e.initEvent('named', true, true); return e; })()", .plain = true },
+        .{ .what = "one dispatched at an object", .make = "(() => { const e = new Event('x'); target.dispatchEvent(e); return e; })()", .plain = false },
+        .{ .what = "one dispatched at a node", .make = "(() => { const e = new Event('x'); node.dispatchEvent(e); return e; })()", .plain = false },
+        .{ .what = "one with a type of its own block", .make = "new Event('a type that is longer than the event has room for')", .plain = false },
+        .{ .what = "a custom one", .make = "new CustomEvent('x', { detail: 1 })", .plain = false },
+        .{ .what = "a mouse's", .make = "new MouseEvent('x', { relatedTarget: node })", .plain = false },
+    }) |case| {
+        try young(&page);
+        safePoint(&page);
+        const records = try counter("wrapper_cache_entries");
+        const bytes = try counter("wrapped_instance_bytes_live");
+        const before = try counter("plain_object_ends");
+        var source: [512]u8 = undefined;
+        try ok(page.realm, try std.fmt.bufPrint(&source, "(() => {{ for (let i = 0; i < 300; i++) {s}; }})(); 'ok'", .{case.make}));
+        try young(&page);
+        safePoint(&page);
+        const ended = try counter("plain_object_ends") - before;
+        errdefer std.debug.print("{s}: {d} of 300 ended plainly, {d} records left\n", .{ case.what, ended, (counter("wrapper_cache_entries") catch 0) - records });
+        if (case.plain) try testing.expect(ended >= 290) else try testing.expectEqual(@as(i64, 0), ended);
+        try testing.expect(try counter("wrapper_cache_entries") <= records + 8);
+        try testing.expect(try counter("wrapped_instance_bytes_live") <= bytes + 8 * 1024);
+    }
+    // The node a dead event was dispatched at is let go of with it.
+    const node = dom.instance_bridge.getNodeBase(try page_mod.platformObject(page.realm, "node")).?;
+    try testing.expectEqual(@as(u32, 1), dom.refcount.count(node));
+}
+
+test "node650: an event native code still works on outlives its wrapper, and is its maker's to free" {
+    var queue = DeferredTeardown.init(testing.allocator);
+    defer queue.deinit();
+    var page = try Page.makeWithQueue(.{}, &queue);
+    defer page.end();
+    // A listener is handed an event the user agent made, lets it go, and a collection takes the wrapper while the
+    // dispatch is on the stack: the dispatch goes on with the event, and the next listener is handed it again.
+    try ok(page.realm,
+        \\globalThis.heard = [];
+        \\document.body.addEventListener('fired', (e) => { heard.push(e.type + e.eventPhase); e = null; }, { capture: true });
+        \\document.body.addEventListener('fired', (e) => { TestUtils.gc(); for (let i = 0; i < 1000; i++) new Event('x'); heard.push(e.type + e.eventPhase); });
+        \\new Event('x'); 'ok'
+    );
+    const body = try interfaces.Document.get_body(try page_mod.platformObject(page.realm, "document")) orelse return error.NoBody;
+    const event = try interfaces.Event.call_constructor(page.realm, runtime.DOMString.initInterned("fired"), .{ .was_passed = false, .value = undefined });
+    const generation = SlabAllocator.generationOf(event);
+    _ = try dom.fire_event.dispatchTrusted(body, event);
+    try ok(page.realm, "heard.join() === 'fired2,fired2' ? 'ok' : heard.join()");
+    event.releaseIfUnwrapped(generation);
+    try young(&page);
+    safePoint(&page);
+    ffi.v8_Isolate_RequestGarbageCollection(isolateOf(&page));
+    try testing.expect(SlabAllocator.generationOf(event) != generation);
+}

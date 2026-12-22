@@ -1286,6 +1286,9 @@ pub const NodeAnchorStats = extern struct {
     /// and other platform objects' (v8_PlatformWrapper_MakePlain).
     plain_node_wraps: u64 = 0,
     plain_object_wraps: u64 = 0,
+    /// Those of them freed without their destruction chain
+    /// (wrapper_cache.zig `endsPlainly`).
+    plain_object_ends: u64 = 0,
     /// The anchors' weak processing (NodeWrapperRegistry::ProcessWeak): its
     /// walk over the slots, and the slots.
     weak_ns_max: u64 = 0,
