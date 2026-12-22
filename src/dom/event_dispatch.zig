@@ -454,10 +454,13 @@ pub const ActiveDispatch = struct {
     /// (engine.CallbackInterface.arguments_rooted). No trace of this root
     /// would do: an Event has an own property from birth (isTrusted), so its
     /// wrapper is held by a weak handle, which a young collection takes too.
-    /// False for an event the user agent fires, and for one that an isolated
+    /// `.no` for an event the user agent fires, and for one that an isolated
     /// world's script dispatches: the engine's own hold keeps those from the
-    /// first listener on (V8: dom_algorithm.keepHandedOff).
-    event_kept: bool = false,
+    /// first listener on (V8: dom_algorithm.keepHandedOff). Script's
+    /// dispatchEvent leaves it `.unasked`, for inner invoke to answer before
+    /// the dispatch's first listener: a dispatch no listener hears - most of a
+    /// component library's own events - asks nothing.
+    event_kept: enum { no, unasked, yes } = .no,
     /// The callback of the `once` listener being called (DOM inner invoke
     /// steps 2.5 to 2.15); empty for none. Step 2.5 took the listener out of
     /// its target's list, which is what names a callback to the collector,

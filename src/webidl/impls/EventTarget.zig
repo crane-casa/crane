@@ -1737,7 +1737,7 @@ pub fn call_removeEventListener(instance: *runtime.Instance, @"type": runtime.DO
 /// Operation: dispatchEvent
 /// Spec: https://dom.spec.whatwg.org/#dom-eventtarget-dispatchevent
 pub fn call_dispatchEvent(instance: *runtime.Instance, event: *runtime.Instance) anyerror!bool {
-    return dispatchEventWithTrust(instance, event, false, null, null, dom_module.event_dispatch.DispatchPath.any_world, callerKeepsEvent(instance, event));
+    return dispatchEventWithTrust(instance, event, false, null, null, dom_module.event_dispatch.DispatchPath.any_world, true);
 }
 
 /// Whether the script that calls dispatchEvent(`event`) keeps the event's
@@ -1746,6 +1746,8 @@ pub fn call_dispatchEvent(instance: *runtime.Instance, event: *runtime.Instance)
 /// event_kept). Not an event with no wrapper, which no script passed: native
 /// code dispatches one through this operation (HTMLElement's synthetic
 /// click). Nor an isolated world's script's, which passed its own world's.
+/// Asked before the dispatch's first listener, while the calling script's
+/// realm is still the current one.
 fn callerKeepsEvent(target: *runtime.Instance, event: *runtime.Instance) bool {
     dom_module.event_listener_list.DispatchCounts.count(target, .keeper_questions);
     if (!engine.hasWrapper(event)) return false;
@@ -1792,8 +1794,9 @@ fn dispatchTrustedWithThrows(target: *runtime.Instance, event: *runtime.Instance
 
 /// dispatchEvent()'s steps with isTrusted given: false for script (DOM 2.8
 /// step 2), true when the user agent fires the event.
-/// `event_kept`: ActiveDispatch.event_kept.
-fn dispatchEventWithTrust(instance: *runtime.Instance, event: *runtime.Instance, trusted: bool, did_throw: ?*bool, target_override: ?*runtime.Instance, only_world: u32, event_kept: bool) anyerror!bool {
+/// `by_script`: script asked for it, whose frame may keep the event's wrapper
+/// (ActiveDispatch.event_kept).
+fn dispatchEventWithTrust(instance: *runtime.Instance, event: *runtime.Instance, trusted: bool, did_throw: ?*bool, target_override: ?*runtime.Instance, only_world: u32, by_script: bool) anyerror!bool {
     // DOM "fire an event" (a trusted dispatch: the user agent fires the
     // event) step 1: "Let recordingTimingAsTask be the result of calling
     // start recording task time if needed given target's relevant settings
@@ -1824,7 +1827,7 @@ fn dispatchEventWithTrust(instance: *runtime.Instance, event: *runtime.Instance,
     state.is_trusted = trusted;
 
     // Step 3: Return the result of dispatching event to this
-    return dispatchWithThrowFlag(instance, event, state, did_throw, target_override, only_world, event_kept);
+    return dispatchWithThrowFlag(instance, event, state, did_throw, target_override, only_world, by_script);
 }
 
 // ============================================================================
@@ -1853,7 +1856,7 @@ const ListenerPhase = enum { capturing, bubbling };
 /// step 9, which every exit of `dispatchOnPath` runs; a nested dispatch -
 /// another event's, or this one's again from its activation behaviour - has
 /// a frame and a path of its own.
-fn dispatchWithThrowFlag(target: *runtime.Instance, event: *runtime.Instance, state: *EventState, did_throw: ?*bool, target_override: ?*runtime.Instance, only_world: u32, event_kept: bool) !bool {
+fn dispatchWithThrowFlag(target: *runtime.Instance, event: *runtime.Instance, state: *EventState, did_throw: ?*bool, target_override: ?*runtime.Instance, only_world: u32, by_script: bool) !bool {
     // Runtime safety off for the declaration only: ReleaseSafe would fill
     // the path's inline items with 0xaa on every dispatch, and `init` writes
     // every field that is read before it is written (the approved form:
@@ -1866,7 +1869,7 @@ fn dispatchWithThrowFlag(target: *runtime.Instance, event: *runtime.Instance, st
     // The path's nodes keep their wrappers - and with them the listeners
     // still to be called - while the dispatch runs (refcount step 8), and a
     // `once` listener's callback stays while it is called.
-    var active: ActiveDispatch = .{ .path = &path, .event_kept = event_kept };
+    var active: ActiveDispatch = .{ .path = &path, .event_kept = if (by_script) .unasked else .no };
     active.begin(target);
     defer active.end();
     // Whatever way the dispatch left, the event does not point at this
@@ -2124,6 +2127,9 @@ fn countTypeWordRejects(target: *runtime.Instance, list: ListenerList, key: Even
 /// this is the capturing pass.
 fn innerInvoke(active: *ActiveDispatch, item: *const dom_module.event_dispatch.PathItem, event: *runtime.Instance, state: *EventState, listeners: Listeners, first: Listener, place: listener_list.Cursor, capture: bool, did_throw: ?*bool, event_type: EventTypeKey) void {
     const current_target = item.invocation_target;
+    // The dispatch is about to run its first listener: before that no script
+    // ran, and nothing made the event a wrapper, since script asked for it.
+    if (active.event_kept == .unasked) active.event_kept = if (callerKeepsEvent(current_target, event)) .yes else .no;
     // Step 8 of "invoke": "Let listeners be a clone of event's currentTarget
     // attribute value's event listener list." The clone copies nothing: it
     // is the listeners in the list now, walked by id, and every step below
@@ -2351,7 +2357,7 @@ fn callListener(active: *const ActiveDispatch, item: *const dom_module.event_dis
         // Window's wrapper is its realm's global object: nothing more to keep
         // for the walk.
         .this_rooted = node != null or windowOfRealm(realm) == current_target,
-        .arguments_rooted = active.event_kept,
+        .arguments_rooted = active.event_kept == .yes,
     };
 
     // Step 2.11: call a user object's operation with the listener's callback,
