@@ -20,11 +20,17 @@
 //! quiet one returns at once - and a loop already idle runs one turn that
 //! waits for nothing (`runEventLoopBlocking`, the wait-for-work entry, slept
 //! up to the whole bound there: GH #630).
+//!
+//! A loop that still has work at the bound is an error (GH #782): whatever a
+//! test leaves running - a worker, an interval - keeps its loop from ever
+//! going idle, and the test waited the whole 120 seconds and passed. A test
+//! ends what it started, then settles.
 const browser_mod = @import("browser");
+const clock = @import("clock");
 
 /// The most a settle waits for the loop to go idle: a net for a loop that
-/// never does, far past any work a test queues even on a starved host (the
-/// launcher's per-test timeout is 300 s).
+/// never does (`error.LoopNeverIdle`), far past any work a test queues even
+/// on a starved host (the launcher's per-test timeout is 300 s).
 pub const bound_ms: u64 = 120_000;
 
 /// Turn `browser`'s event loop until it has no pending work - every task
@@ -34,6 +40,16 @@ pub fn settle(browser: *browser_mod.Browser) !void {
 }
 
 /// `settle` with a limit of its own.
+///
+/// A crashed Browser's loop runs nothing more, whatever waits in it: it is
+/// as settled as it will be. Work another thread posts between the loop's
+/// last look and this one's is run too, within the same limit.
 pub fn settleWithin(browser: *browser_mod.Browser, limit_ms: u64) !void {
-    _ = try browser.runEventLoopUntilIdle(limit_ms);
+    const start = clock.monotonicMillis();
+    while (true) {
+        _ = try browser.runEventLoopUntilIdle(limit_ms);
+        const loop = browser.event_loop orelse return;
+        if (browser.crashed() != null or !loop.hasPendingWork()) return;
+        if (clock.monotonicMillis() - start >= limit_ms) return error.LoopNeverIdle;
+    }
 }
