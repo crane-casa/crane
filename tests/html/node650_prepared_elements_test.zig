@@ -7,7 +7,8 @@
 //! - which elements are prepared: nothing done to an element after it was made can get into the next one, because an
 //!   element anything was done to is not taken (plain_teardown.isAsMade), whatever it was;
 //! - the document lets go of them with its registry's change and with itself, and every document of the Browser when its
-//!   event loop is idle and at a critical memory-pressure event.
+//!   idle event loop has the allocator's free memory released - then, and not while a release is held off - and at a
+//!   critical memory-pressure event.
 const h = @import("refcount_holders_helpers.zig");
 const std = h.std;
 const testing = h.testing;
@@ -256,4 +257,42 @@ fn goesWithTheMemory() !void {
 
 test "node650: every document's prepared elements go when the event loop is idle, and at a critical memory-pressure event" {
     try h.onFreshThread(goesWithTheMemory);
+}
+
+/// A gate's source that answers one time and starts nothing: how often the gate was asked.
+const Asked = struct {
+    times: u32 = 0,
+
+    fn now(context: ?*anyopaque) i64 {
+        const self: *Asked = @ptrCast(@alignCast(context.?));
+        self.times += 1;
+        return 1;
+    }
+
+    fn start(_: ?*anyopaque, _: *memory_release.HoldOff) bool {
+        return false;
+    }
+};
+
+fn staysWithoutARelease() !void {
+    const page = try h.Page.open();
+    defer page.close();
+    const loop = page.browser.event_loop orelse return error.NoEventLoop;
+    // The hold-off after an earlier release is in force: the idle loop asks, and is refused.
+    var hold: memory_release.HoldOff = .{};
+    hold.not_before_ns.store(std.time.ns_per_hour, .release);
+    var asked: Asked = .{};
+    loop.memory_gate = .{ .hold = &hold, .source = .{ .context = &asked, .now = Asked.now, .start = Asked.start } };
+    try page.run("globalThis.inert = document.implementation.createHTMLDocument('');");
+    try page.run("document.createElement('p'); inert.createElement('p');");
+    const deadline: give_up.Deadline = .default();
+    while (asked.times < 3) {
+        deadline.check("the idle loop to ask for a release") catch return error.NeverAsked;
+        _ = loop.runOnceBlocking(5);
+    }
+    try testing.expect(try bothPrepared(page));
+}
+
+test "node650: an idle loop whose release is held off lets nothing go: a page that works every second prepares each name once" {
+    try h.onFreshThread(staysWithoutARelease);
 }
