@@ -433,6 +433,13 @@ test "args: options, defaults, and errors" {
     try std.testing.expectError(error.UnexpectedArgument, Args.parse(arena, &.{ "x", "y" }));
 }
 
+test "args: --stripped, an executable built without debug information; a run knows none by itself (GitHub #817)" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    _ = try Args.parse(arena, &.{ "x", "--stripped" });
+}
+
 test "args: --child-env repeats, each NAME=VALUE split at its first '='; no '=' or no name is refused" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
