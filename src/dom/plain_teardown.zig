@@ -352,7 +352,7 @@ pub const Slice = struct {
         };
         if (builtin.mode == .debug) invariant.assert(refusedBy(node).count() == 0, @src());
         self.owe(node, plain);
-        dropLastChild(parent, node);
+        parent.unlinkChild(node);
         if (audits) refcount.unlinkForTeardown(node);
         releaseContent(node, plain, self.scope);
         self.freeNode(instance);
@@ -456,24 +456,6 @@ pub fn freeRoot(root: *NodeBase) bool {
     SlabAllocator.markTornDown(instance);
     SlabAllocator.freeTornDown(&.{instance});
     return true;
-}
-
-/// Take `child`, the last child of `parent`, out of its children: NodeBase.unlinkChild's part for
-/// the nodes that stay. The child's own links go with its storage.
-inline fn dropLastChild(parent: *NodeBase, child: *NodeBase) void {
-    // A parent with a rare block may keep an index of its children.
-    if (parent.rare.block != null) return parent.unlinkChild(child);
-    const first = parent.firstChild().?;
-    if (child == first) {
-        parent.child_or_leaf.first_child = null;
-    } else {
-        const previous = child.previous_or_last.?;
-        previous.next_sibling = null;
-        // The first child holds the last.
-        first.previous_or_last = previous;
-    }
-    // The audit runs the chain of a node in no tree.
-    if (audits) child.previous_or_last = null;
 }
 
 /// The counts of `node`'s node document, null when it names none or one freed under it.
