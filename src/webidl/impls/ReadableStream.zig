@@ -31,11 +31,9 @@ pub fn init(
 }
 
 pub fn deinit(instance: *runtime.Instance) void {
-    const state = instance.getState(State);
-    if (state.own._internal) |slots| {
-        state.own._internal = null;
-        slots.deinit();
-    }
+    const slots = srd.stream_slots.get(instance) orelse return;
+    srd.stream_slots.remove(instance);
+    slots.deinit();
 }
 
 /// `new ReadableStream(underlyingSource, strategy)` - § 4.2.4.
@@ -49,7 +47,6 @@ pub fn call_constructor(ctx: runtime.Context, underlyingSource: webidl.Opt(runti
     // Step 1: If underlyingSource is missing, set it to null. It is typed
     // `object`: undefined is "missing", any other non-object throws.
     var source_object: ?js.Value = null;
-    defer js.disposeOptional(&source_object);
     if (underlyingSource.was_passed) switch (underlyingSource.value) {
         .undefined => {},
         .handle => {
@@ -79,22 +76,19 @@ pub fn call_constructor(ctx: runtime.Context, underlyingSource: webidl.Opt(runti
         }
         // Step 3: Perform ! InitializeReadableStream(this).
         const instance = try srd.newStream(ctx);
+        const generation = runtime.SlabAllocator.generationOf(instance);
+        errdefer instance.releaseIfUnwrapped(generation);
+        try engine.bindConstructed(instance);
         // Step 4.3: SetUpReadableByteStreamControllerFromUnderlyingSource.
-        const controller = srd.newByteController(ctx, instance, source.?, hwm, dict.auto_allocate_chunk_size) catch |err| {
-            runtime.Instance.deinit(instance);
-            return err;
-        };
+        const controller = try srd.newByteController(ctx, instance, source.?, hwm, dict.auto_allocate_chunk_size);
         source = null;
         // A start() that throws leaves both to the wrapper cache: the setup
-        // traced the stream from its controller (which made the stream's
+        // traced the controller from its stream (which made the controller's
         // wrapper) before start ran. One the engine could not wrap is
         // nobody's, and freed here (the controller with its algorithms).
-        const generations = .{ runtime.SlabAllocator.generationOf(instance), runtime.SlabAllocator.generationOf(controller) };
-        srd.setUpByteController(realm, instance, controller) catch |err| {
-            controller.releaseIfUnwrapped(generations[1]);
-            instance.releaseIfUnwrapped(generations[0]);
-            return err;
-        };
+        const controller_generation = runtime.SlabAllocator.generationOf(controller);
+        errdefer controller.releaseIfUnwrapped(controller_generation);
+        try srd.setUpByteController(realm, instance, controller);
         return instance;
     }
 
@@ -106,23 +100,20 @@ pub fn call_constructor(ctx: runtime.Context, underlyingSource: webidl.Opt(runti
     const hwm = try sw.extractHighWaterMark(strat, 1);
     // Step 3: Perform ! InitializeReadableStream(this).
     const instance = try srd.newStream(ctx);
+    const generation = runtime.SlabAllocator.generationOf(instance);
+    errdefer instance.releaseIfUnwrapped(generation);
+    try engine.bindConstructed(instance);
     // Step 5.4: SetUpReadableStreamDefaultControllerFromUnderlyingSource.
-    const controller = srd.newDefaultController(ctx, instance, source.?, hwm, size) catch |err| {
-        runtime.Instance.deinit(instance);
-        return err;
-    };
+    const controller = try srd.newDefaultController(ctx, instance, source.?, hwm, size);
     source = null;
     size = .one;
     // start() may throw after the controller reached script: both are the
-    // wrapper cache's then - the setup traced the stream from its controller
-    // (which made the stream's wrapper) before start ran. One the engine
+    // wrapper cache's then - the setup traced the controller from its stream
+    // (which made the controller's wrapper) before start ran. One the engine
     // could not wrap is nobody's, and freed here.
-    const generations = .{ runtime.SlabAllocator.generationOf(instance), runtime.SlabAllocator.generationOf(controller) };
-    srd.setUpDefaultController(realm, instance, controller) catch |err| {
-        controller.releaseIfUnwrapped(generations[1]);
-        instance.releaseIfUnwrapped(generations[0]);
-        return err;
-    };
+    const controller_generation = runtime.SlabAllocator.generationOf(controller);
+    errdefer controller.releaseIfUnwrapped(controller_generation);
+    try srd.setUpDefaultController(realm, instance, controller);
     return instance;
 }
 

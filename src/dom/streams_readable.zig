@@ -40,6 +40,10 @@ pub const StreamState = enum { readable, closed, errored };
 
 /// § 4.2.2 ReadableStream internal slots.
 pub const Stream = struct {
+    /// Kept in the object's own State (runtime.OwnState).
+    pub const embedded_in_state = true;
+    pub const traced_fields = js.fieldsOf(&.{ js.slot.controller, js.slot.reader });
+
     allocator: std.mem.Allocator,
     /// The ReadableStream these are the slots of.
     instance: *runtime.Instance,
@@ -62,7 +66,6 @@ pub const Stream = struct {
 
     pub fn deinit(self: *Stream) void {
         if (self.has_stored_error) js.forgetTraced(self.instance, js.slot.stored_error);
-        self.allocator.destroy(self);
     }
 };
 
@@ -142,6 +145,10 @@ pub const ReaderKind = enum { default, byob };
 
 /// § 4.3.2 / 4.4.2 / 4.5.2 reader internal slots, for both reader classes.
 pub const Reader = struct {
+    /// Kept in the object's own State (runtime.OwnState).
+    pub const embedded_in_state = true;
+    pub const traced_fields = js.fieldsOf(&.{js.slot.stream});
+
     allocator: std.mem.Allocator,
     /// The reader these are the slots of.
     instance: *runtime.Instance,
@@ -157,7 +164,6 @@ pub const Reader = struct {
         for (self.read_into_requests.items()) |r| r.vtable.drop(r.ctx);
         self.read_into_requests.deinit(self.allocator);
         self.closed_promise.deinit();
-        self.allocator.destroy(self);
     }
 
     /// VTable.trace_held_nodes (runtime.lifetime.heldNodesOf): the pending
@@ -212,6 +218,10 @@ pub const QueueItem = struct { value: js.TracedValue, size: f64 };
 
 /// § 4.6.2 ReadableStreamDefaultController internal slots.
 pub const DefaultController = struct {
+    /// Kept in the object's own State (runtime.OwnState).
+    pub const embedded_in_state = true;
+    pub const traced_fields = js.fieldsOf(&.{ js.slot.stream, js.slot.source });
+
     allocator: std.mem.Allocator,
     /// The controller these are the slots of: the owner of its traced
     /// algorithms (ClearAlgorithms ends them).
@@ -246,7 +256,6 @@ pub const DefaultController = struct {
         defaultClearAlgorithms(self);
         defaultResetQueue(self);
         self.queue.deinit(self.allocator);
-        self.allocator.destroy(self);
     }
 
     /// VTable.trace_held_nodes (runtime.lifetime.heldNodesOf): the chunks in
@@ -385,6 +394,10 @@ pub const ByteEntry = struct {
 
 /// § 4.7.2 ReadableByteStreamController internal slots.
 pub const ByteController = struct {
+    /// Kept in the object's own State (runtime.OwnState).
+    pub const embedded_in_state = true;
+    pub const traced_fields = js.fieldsOf(&.{ js.slot.stream, js.slot.source, js.slot.byob_request });
+
     allocator: std.mem.Allocator,
     /// The controller these are the slots of (see DefaultController).
     instance: *runtime.Instance,
@@ -410,7 +423,6 @@ pub const ByteController = struct {
         self.queue.deinit(self.allocator);
         for (self.pending_pull_intos.items()) |p| p.buffer.release();
         self.pending_pull_intos.deinit(self.allocator);
-        self.allocator.destroy(self);
     }
 
     /// VTable.trace_held_nodes (runtime.lifetime.heldNodesOf): the buffers
@@ -446,6 +458,10 @@ pub const ByteController = struct {
 
 /// § 4.8.2 ReadableStreamBYOBRequest internal slots.
 pub const ByobRequest = struct {
+    /// Kept in the object's own State (runtime.OwnState).
+    pub const embedded_in_state = true;
+    pub const traced_fields = js.fieldsOf(&.{js.slot.controller});
+
     allocator: std.mem.Allocator,
     /// The ReadableStreamBYOBRequest these are the slots of.
     instance: *runtime.Instance,
@@ -459,7 +475,6 @@ pub const ByobRequest = struct {
 
     pub fn deinit(self: *ByobRequest) void {
         if (self.has_view) js.forgetTraced(self.instance, js.slot.view);
-        self.allocator.destroy(self);
     }
 };
 
@@ -474,30 +489,35 @@ pub fn viewOf(request: *const ByobRequest) ?Value {
 // Slot access (brand-checked)
 // ============================================================================
 
+/// Each object's internal slots are kept in its own State (runtime.OwnState,
+/// `embedded_in_state`), as Blink's are members of the object: a stream, its
+/// controller and its reader were three allocations more, made and ended with
+/// them (lane str652, GitHub #652).
+pub const stream_slots = runtime.OwnState(interfaces.ReadableStream.State, Stream);
+pub const default_reader_slots = runtime.OwnState(interfaces.ReadableStreamDefaultReader.State, Reader);
+pub const byob_reader_slots = runtime.OwnState(interfaces.ReadableStreamBYOBReader.State, Reader);
+pub const default_controller_slots = runtime.OwnState(interfaces.ReadableStreamDefaultController.State, DefaultController);
+pub const byte_controller_slots = runtime.OwnState(interfaces.ReadableByteStreamController.State, ByteController);
+pub const byob_request_slots = runtime.OwnState(interfaces.ReadableStreamBYOBRequest.State, ByobRequest);
+
 pub fn streamOf(instance: *runtime.Instance) ?*Stream {
-    const state = instance.stateAs(interfaces.ReadableStream.State) orelse return null;
-    return state.own._internal;
+    return stream_slots.get(instance);
 }
 
 pub fn readerOf(instance: *runtime.Instance) ?*Reader {
-    if (instance.stateAs(interfaces.ReadableStreamDefaultReader.State)) |st| return st.own._internal;
-    if (instance.stateAs(interfaces.ReadableStreamBYOBReader.State)) |st| return st.own._internal;
-    return null;
+    return default_reader_slots.get(instance) orelse byob_reader_slots.get(instance);
 }
 
 pub fn defaultControllerOf(instance: *runtime.Instance) ?*DefaultController {
-    const state = instance.stateAs(interfaces.ReadableStreamDefaultController.State) orelse return null;
-    return state.own._internal;
+    return default_controller_slots.get(instance);
 }
 
 pub fn byteControllerOf(instance: *runtime.Instance) ?*ByteController {
-    const state = instance.stateAs(interfaces.ReadableByteStreamController.State) orelse return null;
-    return state.own._internal;
+    return byte_controller_slots.get(instance);
 }
 
 pub fn byobRequestOf(instance: *runtime.Instance) ?*ByobRequest {
-    const state = instance.stateAs(interfaces.ReadableStreamBYOBRequest.State) orelse return null;
-    return state.own._internal;
+    return byob_request_slots.get(instance);
 }
 
 fn streamSlots(instance: *runtime.Instance) *Stream {
@@ -592,44 +612,31 @@ pub const UnderlyingSource = struct {
     };
 };
 
-/// Convert `underlyingSource` to the UnderlyingSource dictionary (WebIDL
-/// § 3.2.18: members in lexicographic order - autoAllocateChunkSize, cancel,
-/// pull, start, type - each read with Get, undefined meaning absent).
+/// § 4.2.4 constructor step 2: `underlyingSource` converted to an IDL value of
+/// type UnderlyingSource. TAKES `object`, which is the algorithms' callback
+/// this value; null converts as an object with no member.
 pub fn convertUnderlyingSource(realm: Realm, allocator: std.mem.Allocator, object: ?Value) js.Error!*UnderlyingSource {
-    const dict = try allocator.create(UnderlyingSource);
-    dict.* = .{};
+    const source = allocator.create(UnderlyingSource) catch |err| {
+        if (object) |given| js.dispose(given);
+        return err;
+    };
+    source.* = .{};
+    source.values.set(.this, object);
     errdefer {
-        dict.values.release();
-        allocator.destroy(dict);
+        source.values.release();
+        allocator.destroy(source);
     }
-    const obj = object orelse return dict;
-    dict.values.set(.this, try js.clone(obj));
-    if (!js.isObject(obj)) return dict;
-
-    // [EnforceRange] unsigned long long autoAllocateChunkSize
-    if (try js.getMember(realm, obj, "autoAllocateChunkSize")) |v| {
-        defer js.dispose(v);
-        // ToNumber: a throwing valueOf is the conversion's abrupt completion,
-        // pending for the binding.
-        const n = engine.convertToUnrestrictedDouble(realm.ctx, js.toReturn(v)) catch |err| return js.fromEngineError(err);
-        // [EnforceRange]: NaN and ±∞ throw; then truncate; out of range throws.
-        if (std.math.isNan(n) or std.math.isInf(n)) return throwTypeError(realm, "autoAllocateChunkSize is not a finite number");
-        const t = @trunc(n);
-        if (t < 0 or t > 9007199254740991) return throwTypeError(realm, "autoAllocateChunkSize is out of range");
-        dict.auto_allocate_chunk_size = @intFromFloat(t);
-    }
-    dict.values.set(.cancel, try js.getCallbackMember(realm, obj, "cancel"));
-    dict.values.set(.pull, try js.getCallbackMember(realm, obj, "pull"));
-    dict.values.set(.start, try js.getCallbackMember(realm, obj, "start"));
-    // ReadableStreamType type: an enum value, so ToString then match.
-    if (try js.getMember(realm, obj, "type")) |v| {
-        defer js.dispose(v);
-        const text = engine.convertToDOMString(realm.ctx, js.toReturn(v), allocator) catch |err| return js.fromEngineError(err);
-        defer allocator.free(text);
-        if (!std.mem.eql(u8, text, "bytes")) return throwTypeError(realm, "The type of an underlying source must be \"bytes\"");
-        dict.bytes = true;
-    }
-    return dict;
+    const given = object orelse return source;
+    var converted = engine.convertFromJS(dictionaries.UnderlyingSource, realm.ctx, given.value, allocator) catch |err| return js.fromEngineError(err);
+    defer converted.release(allocator);
+    const dict = &converted.value;
+    source.values.set(.start, js.takeCallbackMember(realm, &dict.start));
+    source.values.set(.pull, js.takeCallbackMember(realm, &dict.pull));
+    source.values.set(.cancel, js.takeCallbackMember(realm, &dict.cancel));
+    // ReadableStreamType's one value is "bytes".
+    source.bytes = dict.type != null;
+    source.auto_allocate_chunk_size = dict.autoAllocateChunkSize;
+    return source;
 }
 
 fn throwTypeError(realm: Realm, message: []const u8) js.Error {
@@ -666,10 +673,9 @@ fn byteResetQueue(c: *ByteController) void {
 pub fn newStream(ctx: runtime.Context) !*runtime.Instance {
     const instance = try interfaces.ReadableStream.init(ctx.allocator, ctx);
     errdefer runtime.Instance.deinit(instance);
-    const slots = try ctx.allocator.create(Stream);
+    const slots = try stream_slots.create(instance);
     // Steps 1-3: readable, no reader, no stored error, not disturbed.
     slots.* = .{ .allocator = ctx.allocator, .instance = instance };
-    instance.getState(interfaces.ReadableStream.State).own._internal = slots;
     return instance;
 }
 
@@ -715,12 +721,11 @@ pub fn newReader(ctx: runtime.Context, kind: ReaderKind) !*runtime.Instance {
         .byob => try interfaces.ReadableStreamBYOBReader.init(ctx.allocator, ctx),
     };
     errdefer runtime.Instance.deinit(instance);
-    const slots = try ctx.allocator.create(Reader);
+    const slots = switch (kind) {
+        .default => try default_reader_slots.create(instance),
+        .byob => try byob_reader_slots.create(instance),
+    };
     slots.* = .{ .allocator = ctx.allocator, .instance = instance, .kind = kind, .closed_promise = .init(instance) };
-    switch (kind) {
-        .default => instance.getState(interfaces.ReadableStreamDefaultReader.State).own._internal = slots,
-        .byob => instance.getState(interfaces.ReadableStreamBYOBReader.State).own._internal = slots,
-    }
     return instance;
 }
 
@@ -1105,22 +1110,27 @@ pub fn defaultReaderRelease(realm: Realm, reader_instance: *runtime.Instance) vo
     defaultReaderErrorReadRequests(realm, readerSlots(reader_instance), e);
 }
 
+/// Whether setting up a reader of `kind` on `stream` is a TypeError: the stream
+/// is locked (SetUpReadableStreamDefaultReader step 1, SetUpReadableStreamBYOBReader
+/// step 1), or a BYOB reader's is no byte stream (its step 2). A constructor
+/// asks before it makes the reader.
+pub fn refusesReader(stream: *const Stream, kind: ReaderKind) bool {
+    if (isLocked(stream)) return true;
+    return kind == .byob and byteControllerOf(stream.controller.?) == null;
+}
+
 /// SetUpReadableStreamBYOBReader(reader, stream)
 pub fn setUpByobReader(reader_instance: *runtime.Instance, stream_instance: *runtime.Instance) !void {
-    const stream = streamSlots(stream_instance);
-    // Step 1: A locked stream is a TypeError.
-    if (isLocked(stream)) return error.TypeError;
-    // Step 2: So is one that is not a byte stream.
-    if (byteControllerOf(stream.controller.?) == null) return error.TypeError;
+    // Steps 1-2
+    if (refusesReader(streamSlots(stream_instance), .byob)) return error.TypeError;
     // Steps 3-4
     try readerGenericInitialize(reader_instance, stream_instance);
 }
 
 /// SetUpReadableStreamDefaultReader(reader, stream)
 pub fn setUpDefaultReader(reader_instance: *runtime.Instance, stream_instance: *runtime.Instance) !void {
-    const stream = streamSlots(stream_instance);
-    // Step 1: A locked stream is a TypeError.
-    if (isLocked(stream)) return error.TypeError;
+    // Step 1
+    if (refusesReader(streamSlots(stream_instance), .default)) return error.TypeError;
     // Steps 2-3
     try readerGenericInitialize(reader_instance, stream_instance);
 }
@@ -1209,9 +1219,8 @@ fn defaultPullSteps(realm: Realm, controller_instance: *runtime.Instance, c: *De
 pub fn newDefaultController(ctx: runtime.Context, stream_instance: *runtime.Instance, source: Source, hwm: f64, size: sw.SizeAlgorithm) !*runtime.Instance {
     const instance = try interfaces.ReadableStreamDefaultController.init(ctx.allocator, ctx);
     errdefer runtime.Instance.deinit(instance);
-    const slots = try ctx.allocator.create(DefaultController);
+    const slots = try default_controller_slots.create(instance);
     slots.* = .{ .allocator = ctx.allocator, .instance = instance, .stream = stream_instance, .source = source, .size_algorithm = size, .strategy_hwm = hwm };
-    instance.getState(interfaces.ReadableStreamDefaultController.State).own._internal = slots;
     return instance;
 }
 
@@ -1510,7 +1519,7 @@ fn onDefaultStartRejected(controller_instance: *runtime.Instance, r: Value) void
 pub fn newByteController(ctx: runtime.Context, stream_instance: *runtime.Instance, source: Source, hwm: f64, auto_allocate_chunk_size: ?u64) !*runtime.Instance {
     const instance = try interfaces.ReadableByteStreamController.init(ctx.allocator, ctx);
     errdefer runtime.Instance.deinit(instance);
-    const slots = try ctx.allocator.create(ByteController);
+    const slots = try byte_controller_slots.create(instance);
     slots.* = .{
         .allocator = ctx.allocator,
         .instance = instance,
@@ -1519,7 +1528,6 @@ pub fn newByteController(ctx: runtime.Context, stream_instance: *runtime.Instanc
         .strategy_hwm = hwm,
         .auto_allocate_chunk_size = auto_allocate_chunk_size,
     };
-    instance.getState(interfaces.ReadableByteStreamController.State).own._internal = slots;
     return instance;
 }
 
@@ -1887,12 +1895,11 @@ pub fn byteGetByobRequest(realm: Realm, controller_instance: *runtime.Instance) 
         defer js.dispose(view);
         // 1.3-1.6
         const request = interfaces.ReadableStreamBYOBRequest.init(c.allocator, controller_instance.ctx) catch return null;
-        const slots = c.allocator.create(ByobRequest) catch {
+        const slots = byob_request_slots.create(request) catch {
             runtime.Instance.deinit(request);
             return null;
         };
         slots.* = .{ .allocator = c.allocator, .instance = request, .controller = controller_instance };
-        request.getState(interfaces.ReadableStreamBYOBRequest.State).own._internal = slots;
         // The controller and its request keep each other until it is
         // invalidated; the edge makes the request's wrapper, the cache's -
         // one the engine could not cache is nobody's, and freed here.
@@ -2270,32 +2277,24 @@ pub const PromiseReadRequest = struct {
         self.allocator.destroy(self);
     }
 
-    fn settle(self: *PromiseReadRequest, realm: Realm, value: Value, done: bool) void {
-        if (js.resultObject(realm, value, done, .dictionary)) |result| {
-            defer js.dispose(result);
-            self.deferred.resolve(realm, result);
-        } else |_| {}
+    fn settle(self: *PromiseReadRequest, value: Value, done: bool) void {
+        self.deferred.resolveResult(value, done, .dictionary);
         self.finish();
     }
 
-    fn chunk(ctx: *anyopaque, realm: Realm, value: Value) void {
+    fn chunk(ctx: *anyopaque, _: Realm, value: Value) void {
         const self: *PromiseReadRequest = @ptrCast(@alignCast(ctx));
-        self.settle(realm, value, false);
+        self.settle(value, false);
     }
 
     fn closeDefault(ctx: *anyopaque, realm: Realm) void {
         const self: *PromiseReadRequest = @ptrCast(@alignCast(ctx));
-        const undef = realm.undefinedValue() catch return self.finish();
-        defer js.dispose(undef);
-        self.settle(realm, undef, true);
+        self.settle(.{ .value = .undefined, .realm = realm.ctx }, true);
     }
 
     fn closeByob(ctx: *anyopaque, realm: Realm, value: ?Value) void {
         const self: *PromiseReadRequest = @ptrCast(@alignCast(ctx));
-        if (value) |v| return self.settle(realm, v, true);
-        const undef = realm.undefinedValue() catch return self.finish();
-        defer js.dispose(undef);
-        self.settle(realm, undef, true);
+        self.settle(value orelse .{ .value = .undefined, .realm = realm.ctx }, true);
     }
 
     fn err(ctx: *anyopaque, realm: Realm, e: Value) void {
@@ -2413,6 +2412,8 @@ const PipeState = struct {
     fn release(self: *PipeState) void {
         self.refs -= 1;
         if (self.refs > 0) return;
+        // Its signal would run an algorithm on freed memory (GitHub #819).
+        invariant.assert(!self.abort_registered, @src());
         js.disposeOptional(&self.pending_chunk);
         self.promise.deinit();
         const holds = self.holds;
@@ -2625,9 +2626,13 @@ fn pipeAbortDropped(ctx: *anyopaque) void {
 
 fn pipeAbortAlgorithmErased(ctx: *anyopaque) void {
     const state: *PipeState = @ptrCast(@alignCast(ctx));
-    // The signal ran and dropped the algorithm: its reference is ours to end.
+    // The signal runs it once: its reference is ours to end.
     state.abort_registered = false;
-    pipeAbortAlgorithm(state);
+    // A signal of another realm outlives this pipe's, and its streams with it.
+    const gone = for (state.holds) |hold| {
+        if (!hold.alive()) break true;
+    } else false;
+    if (!gone) pipeAbortAlgorithm(state);
     state.release();
 }
 
@@ -3916,17 +3921,10 @@ const IterStep = struct {
         self.allocator.destroy(self);
     }
 
-    fn resolveResult(self: *IterStep, realm: Realm, value: Value, done: bool) void {
-        if (js.resultObject(realm, value, done, .iterator)) |r| {
-            defer js.dispose(r);
-            self.deferred.resolve(realm, r);
-        } else |_| {}
-    }
-
     // chunk steps: resolve promise with chunk - { value: chunk, done: false }.
-    fn readChunk(ctx: *anyopaque, realm: Realm, chunk: Value) void {
+    fn readChunk(ctx: *anyopaque, _: Realm, chunk: Value) void {
         const self: *IterStep = @ptrCast(@alignCast(ctx));
-        self.resolveResult(realm, chunk, false);
+        self.deferred.resolveResult(chunk, false, .iterator);
         self.finish();
     }
 
@@ -3934,9 +3932,7 @@ const IterStep = struct {
     fn readClose(ctx: *anyopaque, realm: Realm) void {
         const self: *IterStep = @ptrCast(@alignCast(ctx));
         defaultReaderRelease(realm, self.reader);
-        if (realm.undefinedValue()) |undef| {
-            self.resolveResult(realm, undef, true);
-        } else |_| {}
+        self.deferred.resolveResult(.{ .value = .undefined, .realm = realm.ctx }, true, .iterator);
         self.finish();
     }
 

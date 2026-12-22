@@ -122,7 +122,15 @@ pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, compti
 /// made when script asks for it (Element's ensureAttrNode, which wraps it
 /// through the element's own edge to it); until its wrapper is made the edge
 /// waits, the element held strongly, and `deinit` lets it go.
-const element_slot: engine.TracedSlot = .{ .name = "ownerElement" };
+///
+/// An edge and not a count (GitHub #785, dom.node_holds): native code asks for
+/// Attr nodes of elements script never touched (an XPath attribute step), and
+/// the element's own edge to the Attr is a strong hold until the element has a
+/// wrapper or is torn down, which a count held here would put off for good
+/// (tests/html/evt657_r7_untouched_owner_test.zig). This edge gives the
+/// element its wrapper, and the two go together.
+// traced-edges: to-node: the element keeps its Attr nodes, by an edge that is a strong hold while it has no wrapper: a count back is a cycle
+const element_slot: engine.TracedSlot = .{ .name = "ownerElement", .to_node = .kept_by_the_node };
 
 /// Keep `element` as `instance`'s element (`element_slot`), or let the one it
 /// kept go.

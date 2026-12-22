@@ -105,15 +105,16 @@ test "the collector's side of the table is the Zig side's" {
     try testing.expectEqual(ffi.v8_ArgumentKeys_Size(), @sizeOf(ffi.ArgumentKeys));
 }
 
-test "the same String passed again is not read again, and a text answered twice has a String of its own" {
+test "a String passed twice is not read a third time, and a text answered twice has a String of its own" {
     if (!counts) return error.SkipZigTest;
     var page = try open();
     defer page.end();
     try page_mod.ok(page.realm, "el.setAttribute('data-one', 'the value'); 'ok'");
-    // One name, a String of its own, read a hundred times: once from V8, 99 times from the table. Its value: made twice,
-    // kept the second time.
-    try expectHits(&page, 99, 98, "{ const part = 'one', name = 'data-' + part; let k = 0; for (let i = 0; i < 100; i++) k += el.getAttribute(name).length; k === 900 ? 'ok' : 'k ' + k }");
-    // A setter's value: the same String each time.
+    // One name, a String of its own, passed a hundred times: read from V8 twice, since a String made for one call is never
+    // passed again and gets its place in the table the second time (string_caches.zig `Arguments.once`), and 98 times from
+    // there. Its value: made twice, kept the second time.
+    try expectHits(&page, 98, 98, "{ const part = 'one', name = 'data-' + part; let k = 0; for (let i = 0; i < 100; i++) k += el.getAttribute(name).length; k === 900 ? 'ok' : 'k ' + k }");
+    // A setter's value: the same String each time, kept the first (the generic callback's reading).
     try expectHits(&page, 99, 0, "{ const id = 'the-id'; for (let i = 0; i < 100; i++) el.id = id; 'ok' }");
     // A text of its own each time is never kept: nothing to hit, and nothing held.
     try expectHits(&page, 0, 0, "for (let i = 0; i < 50; i++) { el.className = 'only-once-' + i; el.className; } 'ok'");

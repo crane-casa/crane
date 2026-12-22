@@ -51,11 +51,16 @@ const other_url = "data:text/html,<title>other</title><p>other";
 const runaway_chain = "function step() { return Promise.resolve().then(step) } step(); 1";
 /// The runaway as a command in flight at the crash: its evaluation awaits a
 /// promise that never settles, so its answer is still owed when the heap
-/// runs out - in Chrome and here alike. (A plain evaluation of the runaway
-/// is answered before its microtasks run here, and never in Chrome, whose
-/// inspector runs them inside the evaluation: V8InspectorSession's
-/// MicrotasksScope under Blink's scoped microtask policy.)
+/// runs out - in Chrome and here alike.
 const runaway_params = "{\"expression\":\"" ++ runaway_chain ++ "; new Promise(() => {})\",\"awaitPromise\":true}";
+/// The same as plain evaluations. V8's inspector runs the microtasks of the
+/// first inside the evaluation (GitHub #803), and the second is the loop: it
+/// would answer either "Execution was terminated" when the heap runs out, and
+/// that answer goes nowhere - Chrome's renderer is gone by then.
+const plain_runaways = [_][]const u8{
+    "{\"expression\":\"" ++ runaway_chain ++ "\"}",
+    "{\"expression\":\"const keep = []; for (let i = 0; ; i++) keep.push({ i, s: 'x' + i });\"}",
+};
 
 /// `method`'s answer, OWNED; a CDP error fails the test, printed.
 fn send(client: *cdp.Client, method: []const u8, params: []const u8, session: []const u8) !Parsed {
@@ -268,7 +273,11 @@ const Fixture = struct {
     /// order: Inspector.targetCrashed on each of `told`, then the
     /// discoverers' Target.targetCrashed.
     fn crash(self: *Fixture, client: *cdp.Client, session: []const u8, target: []const u8, told: usize) !i64 {
-        const id = try sendOnly(client, "Runtime.evaluate", runaway_params, session);
+        return self.crashWith(runaway_params, client, session, target, told);
+    }
+
+    fn crashWith(self: *Fixture, params: []const u8, client: *cdp.Client, session: []const u8, target: []const u8, told: usize) !i64 {
+        const id = try sendOnly(client, "Runtime.evaluate", params, session);
         var heard: usize = 0;
         while (heard < told) : (heard += 1) (try client.waitEvent("Inspector.targetCrashed")).deinit();
         while (true) {
@@ -386,6 +395,34 @@ test "Page.reload brings back a crashed tab on flat sessions: what the browser a
     try rest.until(f.client, sentinel);
     try testing.expect(rest.indexOfAnswer(insert_text) == null);
     try testing.expect(rest.indexOfEvent("Inspector.targetReloadedAfterCrash", c, 0) == null);
+}
+
+test "a plain evaluation that fills the heap, by its microtasks or by its own loop, is not answered by the crash, and \"Target crashed\" at the reload" {
+    for (plain_runaways) |params| {
+        const f = try Fixture.start(testing.allocator, 2);
+        defer f.stop();
+        (try send(f.client, "Target.setDiscoverTargets", "{\"discover\":true}", "")).deinit();
+        const t = try f.newTarget(page_url, null);
+        defer testing.allocator.free(t);
+        const a = try attach(f.client, t);
+        defer testing.allocator.free(a);
+        try f.evaluateUntil(f.client, a, "document.title", "page");
+
+        const runaway = try f.crashWith(params, f.client, a, t, 1);
+        const info = try sendOnly(f.client, "Target.getTargetInfo", "{}", a);
+        {
+            var log: Log = .{};
+            defer log.deinit();
+            try log.until(f.client, info);
+            try expectAnsweredWith(&log, runaway, params, log.answer(runaway) == null);
+        }
+        const reload = try sendOnly(f.client, "Page.reload", "{}", a);
+        var log: Log = .{};
+        defer log.deinit();
+        try log.until(f.client, reload);
+        try expectAnsweredWith(&log, runaway, params, isTargetCrashed(log.answer(runaway) orelse return error.HeldUnanswered));
+        try f.evaluateUntil(f.client, a, "document.title", "page");
+    }
 }
 
 test "Page.reload brings back a crashed tab on its own page socket the same way" {

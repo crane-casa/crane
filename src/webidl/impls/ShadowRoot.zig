@@ -401,7 +401,8 @@ pub fn set_innerHTML(instance: *runtime.Instance, value: typedefs.TrustedHTMLOrD
     // tokenizer context, then replace all as a single DOM mutation.
     const dom = @import("dom");
     const fragment = try @import("html").html_insertion.legacyParse(instance, compliant.html, if (compliant.options) |*options| options else null);
-    defer dom.node_creation.destroyUninserted(fragment);
+    const fragment_generation = runtime.SlabAllocator.generationOf(fragment);
+    defer dom.node_creation.destroyUnlessInserted(fragment, fragment_generation);
     const fragment_base = dom.instance_bridge.getNodeBase(fragment) orelse return error.InvalidStateError;
     const shadow_base = dom.instance_bridge.getNodeBase(instance) orelse return error.InvalidStateError;
     try dom.mutation.replaceAll(@as(?*dom.NodeBase, fragment_base), shadow_base);

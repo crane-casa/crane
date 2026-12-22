@@ -1913,9 +1913,11 @@ pub const LayoutStyle = extern struct {
     /// margin, and the margins collapsed with them.
     margin_trim_block_start: bool = false,
     margin_trim_block_end: bool = false,
-    /// Size containment (CSS Contain 2 3.2, 3.3: `contain: size` or
-    /// `strict`, `inline-size`, or `content-visibility: hidden`): the box is
-    /// sized as if it had no contents, then by `contain-intrinsic-size`.
+    /// Size containment (CSS Contain 2 3.1, 3.2: `contain: size` or
+    /// `strict`, `inline-size`, `content-visibility: hidden`, or a size query
+    /// container's `container-type`), none on a box it has no effect on (a
+    /// table, an internal table box, an inline box): the box is sized as if
+    /// it had no contents, then by `contain-intrinsic-size`.
     size_containment: SizeContainment = .none,
     /// `contain-intrinsic-width` and `-height` (CSS Sizing 4 5.1) in px; a
     /// negative value is `none`. `auto <length>` gives its length (no
@@ -1932,6 +1934,11 @@ pub const LayoutStyle = extern struct {
     /// matches :open (its picker shows its options).
     base_select: bool = false,
     picker_open: bool = false,
+    /// Any containment is active on the box (CSS Contain 2 2: layout, paint,
+    /// style, size or inline-size - from `contain`, `content-visibility` or
+    /// `container-type`). An `html` or `body` box with one keeps the body's
+    /// overflow on the body: it does not propagate to the viewport.
+    contained: bool = false,
 
     pub const current_version: u32 = 1;
 

@@ -255,16 +255,32 @@ pub fn Reads(comptime moved: ?Moved) type {
         /// for a type below `kFirstNonstringType`.
         pub inline fn oneByteArgument(info: *const FunctionCallbackInfo, index: c_int) ?[]const u8 {
             const value = heapObjectArgument(info, index) orelse return null;
-            const kind = instanceType(value);
-            if (kind >= placed("first_nonstring_type") or kind & placed("string_representation_mask") != placed("string_sequential_one_byte")) return null;
-            const length = load(u32, value, placed("string_length_offset") - heap_object_tag);
-            const characters: [*]const u8 = @ptrFromInt(value + (placed("string_characters_offset") - heap_object_tag));
+            if (!isFlatOneByte(value)) return null;
+            const length = flatLength(value);
+            const characters = flatCharacters(value);
             if (comptime compared) {
                 const same = FunctionCallbackInfo.v8_FunctionCallbackInfo_ArgumentStringLength(info, index) == length and debugSameText(info, index, characters[0..length]);
                 agree(same, @src());
                 if (!same) return null;
             }
             return characters[0..length];
+        }
+
+        /// `oneByteArgument`'s test of the heap object `value`, for a caller that has it (`heapObjectArgument`), and the two
+        /// halves of its answer: of a String that passed, before anything that can collect.
+        pub inline fn isFlatOneByte(value: Tagged) bool {
+            // "Below kFirstNonstringType" and "of this representation" in one mask: the type is a power of two.
+            comptime std.debug.assert(std.math.isPowerOfTwo(constant("first_nonstring_type")));
+            const told_by: u16 = comptime ~@as(u16, constant("first_nonstring_type") - 1) | placed("string_representation_mask");
+            return instanceType(value) & told_by == placed("string_sequential_one_byte");
+        }
+
+        pub inline fn flatLength(value: Tagged) u32 {
+            return load(u32, value, placed("string_length_offset") - heap_object_tag);
+        }
+
+        pub inline fn flatCharacters(value: Tagged) [*]const u8 {
+            return @ptrFromInt(value + (placed("string_characters_offset") - heap_object_tag));
         }
 
         /// The String argument `index` starts with `text`, as far as the comparison's buffer reaches; its length is known to be

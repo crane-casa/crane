@@ -5,13 +5,15 @@
 //! 3.2.18 step 4 reads and converts one member before it reads the next, and
 //! a getter, a Proxy or a `valueOf` sees that order. But most conversions
 //! cannot be seen: an undefined member is not present, ToBoolean runs no
-//! script, and ToNumber's result is converted by arithmetic. Those members
-//! are read one after another by one call (`v8_Dictionary_Read`), which stops
-//! at the first member whose conversion can run script or fail - a value to
+//! script, ToNumber's result is converted by arithmetic, a callback function
+//! is one that is callable, and an `any` is what it is. Those members are
+//! read one after another by one call (`v8_Dictionary_Read`), which stops at
+//! the first member whose conversion can run script or fail - a value to
 //! convert here, an [EnforceRange] or restricted number - and is asked again
 //! for the members after it once that one has converted. An options object
 //! that names two of seven booleans takes one call, where each member took a
-//! call, a scope, two handles and a look-up of its key.
+//! call, a scope, two handles and a look-up of its key; an underlying source
+//! of three functions takes one too (lane str652).
 //!
 //! Blink reads a dictionary the same way in its generated FillMembers
 //! (bindings/core/v8/generated_dictionary_helper.h, GetDictionaryMemberFromV8Object):
@@ -32,6 +34,8 @@ pub const DictionaryReader = struct {
     /// `dictionary.count` of them, the caller's; those before `end` are read.
     reads: [*]v8.MemberRead,
     end: usize = 0,
+    /// Those before this one have been handed over (`member`).
+    handed: usize = 0,
     source: Source,
 
     /// Where the object is.
@@ -72,7 +76,22 @@ pub const DictionaryReader = struct {
             invariant.assert(end > @as(c_int, @intCast(index)), @src());
             self.end = @intCast(end);
         }
+        self.handed = index + 1;
         return self.reads[index];
+    }
+
+    /// The conversion ended early: the handles of the members read and not
+    /// handed over go. A member read on past is certain to convert, but the
+    /// memory for a copy of its text can run out.
+    pub fn release(self: *DictionaryReader) void {
+        for (self.reads[self.handed..self.end], self.dictionary.members[self.handed..self.end]) |read, asked| {
+            const has_handle = switch (read.state) {
+                .value => true,
+                .null => asked.kind == .value or asked.kind == .callback,
+                else => false,
+            };
+            if (has_handle) v8.v8_Value_Dispose(read.value.handle);
+        }
     }
 
     /// The context the members' values convert in: the caller's, or the

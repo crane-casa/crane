@@ -50,8 +50,7 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
     const state = instance.getState(State);
     const effect = state.own._internal orelse return;
     state.own._internal = null;
-    // The traced edge to its target goes with the effect (safe in teardown:
-    // a collected effect's went with its wrapper).
+    // Its count of its target goes with the effect.
     effect.setTarget(null);
     effect.deinit();
     effect.allocator.destroy(effect);

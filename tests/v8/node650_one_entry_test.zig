@@ -330,7 +330,9 @@ test "node650: an edge drawn from a node before script saw it is on its wrapper"
     defer letGo(owner);
     const child = try nativeDiv(&page);
     defer letGo(child);
-    try engine.traceChildChecked(owner, child, .{ .name = "node650_one_entry" });
+    // The child is a node, as the owner is, because nodes take the short way;
+    // the edge is drawn once and ends with the test.
+    try engine.traceChildChecked(owner, child, .{ .name = "node650_one_entry", .to_node = .written_once });
     const before = try entries();
     {
         const held = try engine.retainValue(page.realm, .{ .instance = owner });

@@ -100,7 +100,7 @@ const Page = struct {
 
     /// The stamp the last lone read saw.
     fn stamp(self: *Page) !ProofStamp {
-        return (try self.rare()).read_proof.stamp orelse error.NoStamp;
+        return ((try self.rare()).read_proof orelse return error.NoStamp).stamp orelse error.NoStamp;
     }
 
     /// Reads `id` until a read is proven - so the next read takes the cached

@@ -1,12 +1,16 @@
 //! What a pass of the quarantine costs (lane parse2, GitHub #735, part D). Past
-//! seven eighths of its cap the heap lets old held blocks go at every eighth of
-//! the cap freed (heap.Engine.pass), and a page that sets a list's HTML in a
-//! loop, in one task, makes a few passes for every set.
+//! three quarters of its cap the heap lets old held blocks go at every quarter
+//! of the cap freed (heap.Engine.pass), and a page that sets a list's HTML in a
+//! loop, in one task, makes a pass or two for every set. (Every eighth of it
+//! until GitHub #774's batch, [ruling parse2-50]: then 3 in 16 left, and the
+//! words of slots a pass had thinned had four free places of 32, where they
+//! have twelve now.)
 //!
 //! - P1: what a pass knows is in the slot maps: it writes no memory of its own;
-//! - P2: a pass makes one round, at the least odds that are enough - 1 in 8 or
-//!   3 in 16 for a task of small frees - and not a second of what is left;
-//! - P3: at 3 in 16 as at 1 in 8 each block leaves on its own draw;
+//! - P2: a pass makes one round, at the least odds that are enough - for a task
+//!   of small frees 1 in 8 the first time and 6 in 16 from then on - and not a
+//!   second of what is left;
+//! - P3: at 6 in 16 as at 1 in 8 each block leaves on its own draw;
 //! - P4: a word of draws has each bit set with its odds, whatever its
 //!   neighbours are;
 //! - P5: a round that by chance took too little is followed by another: the cap
@@ -21,7 +25,7 @@
 //! - P9: a write into it is caught when the block is issued again.
 //!
 //! What the quarantine promises of a block is pinned in
-//! parse2_held_spans_test.zig (G2, G2b, G8, G11, G12), and did not change.
+//! parse2_held_spans_test.zig (G2, G2b, G2c, G8, G11, G12).
 
 const std = @import("std");
 const runtime = @import("runtime");
@@ -70,10 +74,10 @@ fn roundsOf(engine: *heap.Engine) usize {
 const Passes = struct {
     /// Passes that let blocks go, by the odds they are nearest.
     eighths: usize = 0,
-    three_sixteenths: usize = 0,
+    six_sixteenths: usize = 0,
     /// Passes one round was not enough for.
     more: usize = 0,
-    /// Pairs of neighbours old at a pass of 3 in 16, and those both gone in it.
+    /// Pairs of neighbours old at a pass of 6 in 16, and those both gone in it.
     pairs: usize = 0,
     both: usize = 0,
 
@@ -81,7 +85,7 @@ const Passes = struct {
         var scope = BrowserScope.init(testing.allocator);
         defer scope.deinit();
         const cap = heap.Config.production_quarantine_cap;
-        const interval = cap / 8;
+        const interval = cap / 4;
         const engine = try cappedScope(&scope, cap);
         engine.prng = std.Random.DefaultPrng.init(seed);
         const blocks = try testing.allocator.alloc(*ElementState, 12 * cap / block_bytes);
@@ -113,23 +117,23 @@ const Passes = struct {
                 const n: f64 = @floatFromInt(old);
                 const left: f64 = @floatFromInt(gone);
                 const at_eighth = @abs(left - n / 8) < 5 * @sqrt(n * 7) / 8;
-                const at_three = @abs(left - n * 3 / 16) < 5 * @sqrt(n * 39) / 16;
-                if (made <= 1 and !at_eighth and !at_three) {
+                const at_six = @abs(left - n * 6 / 16) < 5 * @sqrt(n * 60) / 16;
+                if (made <= 1 and !at_eighth and !at_six) {
                     std.debug.print("a pass let {d} of {d} old blocks go\n", .{ gone, old });
                     return error.NotOneRound;
                 }
-                // The odds are ten deviations apart at 4,000 blocks.
-                const three = left / n > 5.0 / 32.0;
-                self.eighths += @intFromBool(!three);
-                self.three_sixteenths += @intFromBool(three and made <= 1);
-                if (three and made <= 1) {
+                // The odds are over twenty deviations apart at 3,000 blocks.
+                const six = left / n > 1.0 / 4.0;
+                self.eighths += @intFromBool(!six);
+                self.six_sixteenths += @intFromBool(six and made <= 1);
+                if (six and made <= 1) {
                     for (1..old_end) |i| {
                         if (!was_held[i] or !was_held[i - 1]) continue;
                         self.pairs += 1;
                         self.both += @intFromBool(!engine.isQuarantined(blocks[i]) and !engine.isQuarantined(blocks[i - 1]));
                     }
                 }
-            } else if (old_end != 0 or stats.quarantine_bytes <= 3 * cap / 4) continue;
+            } else if (old_end != 0 or stats.quarantine_bytes <= cap / 2) continue;
             // A pass ended here (the task's first lets nothing go).
             old_end = freed;
             old = stats.quarantine_blocks;
@@ -141,14 +145,16 @@ const Passes = struct {
 test "P2, P3: a pass makes one round at the least odds that are enough, each old block on its own draw" {
     var passes: Passes = .{};
     for (0..4) |seed| try passes.run(0xface + seed);
-    // Both come in turn, and one round is enough but for a few.
-    try testing.expect(passes.eighths >= 60 and passes.three_sixteenths >= 60);
-    try testing.expect(passes.more * 10 < passes.eighths + passes.three_sixteenths);
-    // Two neighbours both gone at 3 in 16 each: 9 in 256 of the pairs; were
-    // a block's leaving to take its neighbour with it, 48.
+    // The task's first that draws has little to let go; one round is enough for
+    // every later one but a few.
+    try testing.expectEqual(@as(usize, 4), passes.eighths);
+    try testing.expect(passes.six_sixteenths >= 150);
+    try testing.expect(passes.more * 10 < passes.six_sixteenths);
+    // Two neighbours both gone at 6 in 16 each: 36 in 256 of the pairs; were
+    // a block's leaving to take its neighbour with it, 96.
     try testing.expect(passes.pairs > 50_000);
     const both = passes.both * 2560 / passes.pairs;
-    try testing.expect(both > 80 and both < 100);
+    try testing.expect(both > 340 and both < 380);
 }
 
 test "P4: a word of draws has each bit set with its odds, whatever its neighbours are" {
@@ -183,8 +189,8 @@ test "P4: a word of draws has each bit set with its odds, whatever its neighbour
 test "P5: a round that by chance took too little is followed by another, and the cap is never passed" {
     var scope = BrowserScope.init(testing.allocator);
     defer scope.deinit();
-    // So few blocks that a round is short of what it aims at now and then: 128
-    // old ones at 1 in 8 are 16, standard deviation 4.
+    // So few blocks that a round is short of what it aims at now and then: 100
+    // old ones at 6 in 16 are 37, standard deviation 5, where 28 must go.
     const cap = 16 * 1024;
     const engine = try cappedScope(&scope, cap);
     if (comptime !@hasField(@TypeOf(engine.quarantine), "total_rounds")) return error.RoundsNotCounted;
@@ -202,7 +208,7 @@ test "P5: a round that by chance took too little is followed by another, and the
         const made = engine.quarantine.total_rounds - rounds;
         if (made == 0) continue;
         // However many rounds it took, the next interval fits under the cap.
-        try testing.expect(held <= cap - cap / 8);
+        try testing.expect(held <= cap - cap / 4);
         rounds += made;
         passes += 1;
         again += @intFromBool(made > 1);
@@ -210,7 +216,7 @@ test "P5: a round that by chance took too little is followed by another, and the
     engine.endTask();
     // Hundreds of passes; one round was enough for most, and this seed has
     // passes it was not enough for.
-    try testing.expect(passes > 500);
+    try testing.expect(passes > 300);
     try testing.expect(again > 0 and again < passes / 2);
 }
 
@@ -238,7 +244,7 @@ const Old = struct {
         const engine = try cappedScope(scope, cap);
         engine.checks = .report;
         if (comptime !@hasDecl(heap.Engine, "isHeldOld")) return error.NoOldState;
-        const filler = try testing.allocator.alloc(*ElementState, 3 * cap / 4 / block_bytes + 1);
+        const filler = try testing.allocator.alloc(*ElementState, cap / 2 / block_bytes + 1);
         errdefer testing.allocator.free(filler);
         var made: Old = .{ .scope = scope, .engine = engine, .blocks = undefined, .slot = undefined, .live = undefined, .filler = filler };
         for (&made.blocks) |*block| block.* = try scope.arena.create(ElementState);
@@ -249,7 +255,7 @@ const Old = struct {
         for (made.blocks) |block| scope.arena.destroy(ElementState, block);
         scope.slab.free(made.slot);
         try testing.expect(!isHeldOld(engine, made.blocks[0]) and !isHeldOld(engine, made.slot));
-        // Past three quarters of the cap: the first pass, which draws nothing.
+        // Past half the cap: the first pass, which draws nothing.
         for (filler) |block| scope.arena.destroy(ElementState, block);
         try testing.expectEqual(@as(usize, 0), engine.stats().quarantine_total_evicted);
         for (made.blocks) |block| try testing.expect(isHeldOld(engine, block) and engine.isQuarantined(block));

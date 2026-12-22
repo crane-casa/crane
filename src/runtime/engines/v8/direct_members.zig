@@ -8,7 +8,7 @@
 //!
 //!     fn (node: *const NodeBase) T            an attribute, an operation with no argument
 //!     fn (node: *const NodeBase, other: ?*const NodeBase) T     an operation with one `Node?` argument
-//!     fn (node: *const NodeBase, text: dom.CallText) T          an operation with one `DOMString` argument
+//!     fn (node: *const NodeBase, text: *dom.CallText) T         an operation with one `DOMString` argument
 //!     fn (node: *const NodeBase, index: u32) T                  an operation with one `unsigned long` argument
 //!
 //! or, for an interface whose objects are not nodes - a list, a signal, an event - of its generated State:
@@ -48,6 +48,12 @@
 //! A [SameObject] attribute whose object is made is one more read of that kind (`answerKept`): codegen writes its
 //! getter's first step - "the owner keeps this child" - as a function of its own, `kept_<attribute>`, and the child's
 //! wrapper is the call's result when it is tied to this owner already.
+//!
+//! What one step hands the next is one word: a node, a State, a text's address (dom.CallText), an index. A struct, an
+//! optional of a number or an error union with a value goes through memory where it is made on more than one path, and is
+//! read back wider than it was written, which costs the call a dozen cycles each time (lane sel667, GitHub #689;
+//! tests/dom/sel667_one_word_test.zig). So a member that can ask for the generic callback says it with a `return` of its
+//! own - `if (answer == .ask) return error.AskGeneric;` - and not as one arm of the value it returns.
 //!
 //! Worlds: the wrapper a call returns is the main world's, so its receiver must be. A node's anchor says so: only the
 //! main world's wrapper of a node has a NodeAnchor (platform_anchor.bindInWorld). Any other object's main-world wrapper
@@ -94,7 +100,7 @@ inline fn tryAnswer(comptime Interface: type, comptime read: anytype, info: *con
         try objectReceiver(Interface, isolate, info, returnsWrapper(function.return_type.?));
     const result = if (comptime function.param_types.len == 1)
         read(receiver)
-    else if (comptime function.param_types[1].? == dom.CallText)
+    else if (comptime function.param_types[1].? == *dom.CallText)
         read(receiver, string_caches.textArgument(isolate, info, 0) orelse return error.AskGeneric)
     else if (comptime function.param_types[1].? == u32)
         // WebIDL 3.2.4.6, an `unsigned long`: an integer modulo 2^32.

@@ -362,13 +362,15 @@ pub const PlatformEvents = struct {
         engine.notifyMemoryPressure(loop.agent, .critical);
     }
 
-    /// The second: give back what the collection freed. The heap first
+    /// The second: give back what the collection freed. The lists queries
+    /// keep of their documents go first ([ruling sel667-49]). The heap then
     /// (allocator-hardening design 5.4: PartitionAlloc's 90% rule,
     /// 04875c40bc09): its quarantine purged, every empty span decommitted -
     /// on this thread, the node partition's too. Then the allocator's free
     /// memory, through the gate.
     fn relieve(data: ?*anyopaque) void {
         const loop: *EventLoop = @ptrCast(@alignCast(data.?));
+        if (loop.scope) |scope| dom.query_index.releaseAll(scope);
         if (loop.heap) |heap| _ = heap.relievePressure();
         // Refused only while the last critical notice's release runs or holds
         // the next one off: an idle loop's release a moment ago returned

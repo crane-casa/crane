@@ -14,6 +14,7 @@ pub const cssom = @import("cssom.zig");
 pub const adopted = @import("adopted.zig");
 pub const element_style = @import("element_style.zig");
 pub const environment_variables = @import("environment_variables.zig");
+pub const read_environment = @import("read_environment.zig");
 pub const ua_sheet = @import("ua_sheet.zig");
 pub const engine = @import("engine.zig");
 pub const ancestor_filter = @import("ancestor_filter.zig");
@@ -26,6 +27,7 @@ pub const match_sharing = @import("match_sharing.zig");
 pub const highlights = @import("highlights.zig");
 pub const css_attributes = @import("css_attributes.zig");
 pub const inspect = @import("inspect.zig");
+pub const text_facts = @import("text_facts.zig");
 
 pub const StyleEngine = engine.StyleEngine;
 pub const SheetRecord = sheet.SheetRecord;
@@ -34,8 +36,11 @@ pub const MediaOf = sheet.MediaOf;
 pub const RulesOf = sheet.RulesOf;
 pub const ElementStyle = element_style.ElementStyle;
 pub const computedStyle = engine.computedStyle;
+pub const scriptStyle = engine.scriptStyle;
 /// What computedStyle answers: a computed style held until released.
 pub const HeldStyle = engine.HeldStyle;
+/// What rendered text asks of an element's style.
+pub const TextFacts = text_facts.TextFacts;
 pub const hasComputedStyle = engine.hasComputedStyle;
 pub const isBeingRendered = engine.isBeingRendered;
 pub const reportMediaQueryChanges = engine.reportMediaQueryChanges;

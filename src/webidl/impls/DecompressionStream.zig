@@ -14,6 +14,8 @@ pub const State = Interface.State;
 pub const ImplError = error{ TypeError, InvalidState, OutOfMemory };
 
 pub const InternalState = struct {
+    /// Its transform.
+    pub const traced_fields = js.fieldsOf(&.{js.slot.transform_stream});
     allocator: std.mem.Allocator,
     transform: ?*runtime.Instance = null,
 };

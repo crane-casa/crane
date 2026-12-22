@@ -668,6 +668,7 @@ pub const Node = struct {
     pub const direct_lastChild = NodeImpl.direct_lastChild;
     pub const direct_previousSibling = NodeImpl.direct_previousSibling;
     pub const direct_nextSibling = NodeImpl.direct_nextSibling;
+    pub const direct_textContent = NodeImpl.direct_textContent;
     pub const direct_hasChildNodes = NodeImpl.direct_hasChildNodes;
     pub const direct_isSameNode = NodeImpl.direct_isSameNode;
     pub const direct_contains = NodeImpl.direct_contains;

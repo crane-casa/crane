@@ -58,6 +58,18 @@
 #include <type_traits>
 #include <execinfo.h>  // For backtrace on macOS/Linux
 
+namespace v8::internal {
+/// V8's own microtask queue: of its class (src/execution/microtask-queue.h),
+/// only two of the constants the library exports for V8's builtins, which
+/// read a queue through them - where an instance keeps how many microtasks
+/// wait in it, and how many it has finished (microtasksEntered).
+class MicrotaskQueue {
+public:
+    static const size_t kSizeOffset;
+    static const size_t kFinishedMicrotaskCountOffset;
+};
+}  // namespace v8::internal
+
 using namespace v8;
 
 #if defined(CRANE_V8_WRAPPER_APART_FOR_TSAN) && defined(__linux__)
@@ -3962,6 +3974,7 @@ struct DictionaryMember {
 static constexpr uint8_t kDictionaryBoolean = 0;
 static constexpr uint8_t kDictionaryNumber = 1;
 static constexpr uint8_t kDictionaryValue = 2;
+static constexpr uint8_t kDictionaryCallback = 3;
 
 /// ffi.Dictionary, field for field: a dictionary type, by the address of the
 /// binding's constant for it.
@@ -5029,6 +5042,14 @@ struct IsolateData {
     /// holder's Persistent: the host's checkpoint gate asks them all in one
     /// call (v8_Isolate_HostCheckpointAllowed). Isolate's thread only.
     std::vector<MicrotaskQueue*> window_agent_queues;
+    /// The isolate's own queue, V8's default, which its API gives nobody:
+    /// read off the first context made with no other queue (noteOwnQueue),
+    /// null until then. V8 keeps it for the isolate's life. Isolate's thread
+    /// only.
+    MicrotaskQueue* own_queue = nullptr;
+    /// The policy those queues have now, and one made meanwhile gets: kAuto,
+    /// but for the length of an inspector's command (InspectorCommandScope).
+    MicrotasksPolicy window_agent_queue_policy = MicrotasksPolicy::kAuto;
     /// The realm scopes no entry is using, a list through RealmScope::next
     /// (v8_RealmScope_Enter takes one, v8_RealmScope_Leave gives it back):
     /// OWNED, freed with the record. As many exist as realms were ever
@@ -5978,23 +5999,22 @@ static bool dictionaryTemplateTakes(const CraneDictionaryName* names, size_t cou
 }
 
 /// WebIDL 3.2.17 for a dictionary whose present members are `names` with
-/// `values`, in `context`: a new object as a Global the caller owns, or null
-/// when this path does not take the list (dictionaryTemplateTakes) or the
-/// isolate's cache is full (kDictionaryTemplateCap shapes) - the caller then
-/// takes its generic path. The template for a name list is the isolate's,
-/// made at its first use and kept until v8_Isolate_Dispose; its key is the
-/// names, length-prefixed.
-extern "C" Global<Value>* v8_Object_NewDictionary(Global<Context>* context, const CraneDictionaryName* names, size_t count, const CraneDictionaryValue* values) {
-    if (!context || context->IsEmpty() || !dictionaryTemplateTakes(names, count)) return nullptr;
-    Isolate* isolate = Isolate::GetCurrent();
+/// `values`, in `ctx`, which is entered: a new object, or empty when this path
+/// does not take the list (dictionaryTemplateTakes) or the isolate's cache is
+/// full (kDictionaryTemplateCap shapes) - the caller then takes its generic
+/// path. The template for a name list is the isolate's, made at its first use
+/// and kept until v8_Isolate_Dispose; its key is the names, length-prefixed.
+/// `taken`, when given, is told whether the path took the list: an object that
+/// could not be made then is a failure, not another path's to make.
+static MaybeLocal<Object> newDictionaryObject(Isolate* isolate, Local<Context> ctx, const CraneDictionaryName* names, size_t count, const CraneDictionaryValue* values, bool* taken = nullptr) {
+    if (!dictionaryTemplateTakes(names, count)) return {};
     IsolateData* record = isolateData(isolate);
-    if (!record) return nullptr;
+    if (!record) return {};
     std::string key;
     for (size_t i = 0; i < count; i++) {
         key.push_back(static_cast<char>(names[i].len));
         key.append(names[i].ptr, names[i].len);
     }
-    HandleScope handle_scope(isolate);
     Local<DictionaryTemplate> templ;
     for (auto& entry : record->dictionary_templates) {
         if (entry.first == key) {
@@ -6003,14 +6023,12 @@ extern "C" Global<Value>* v8_Object_NewDictionary(Global<Context>* context, cons
         }
     }
     if (templ.IsEmpty()) {
-        if (record->dictionary_templates.size() >= kDictionaryTemplateCap) return nullptr;
+        if (record->dictionary_templates.size() >= kDictionaryTemplateCap) return {};
         std::string_view views[kDictionaryTemplateMembers];
         for (size_t i = 0; i < count; i++) views[i] = std::string_view(names[i].ptr, names[i].len);
         templ = DictionaryTemplate::New(isolate, std::span<const std::string_view>(views, count));
         record->dictionary_templates.emplace_back(std::move(key), Global<DictionaryTemplate>(isolate, templ));
     }
-    Local<Context> ctx = context->Get(isolate);
-    Context::Scope context_scope(ctx);
     MaybeLocal<Value> property_values[kDictionaryTemplateMembers];
     for (size_t i = 0; i < count; i++) {
         const CraneDictionaryValue& v = values[i];
@@ -6020,16 +6038,44 @@ extern "C" Global<Value>* v8_Object_NewDictionary(Global<Context>* context, cons
             case 2: property_values[i] = Boolean::New(isolate, v.boolean != 0); break;
             case 3: property_values[i] = Number::New(isolate, v.number); break;
             case 4:
-                if (!v.handle || v.handle->IsEmpty()) return nullptr;
+                if (!v.handle || v.handle->IsEmpty()) return {};
                 property_values[i] = v.handle->Get(isolate);
                 break;
-            default: return nullptr;
+            default: return {};
         }
     }
+    if (taken) *taken = true;
     Local<Object> object = templ->NewInstance(ctx, std::span<MaybeLocal<Value>>(property_values, count));
-    if (object.IsEmpty()) return nullptr;
-    record->dictionary_template_objects += 1;
+    if (!object.IsEmpty()) record->dictionary_template_objects += 1;
+    return object;
+}
+
+/// `newDictionaryObject` in `context`, as a Global the caller owns; null where
+/// it is empty.
+extern "C" Global<Value>* v8_Object_NewDictionary(Global<Context>* context, const CraneDictionaryName* names, size_t count, const CraneDictionaryValue* values) {
+    if (!context || context->IsEmpty()) return nullptr;
+    Isolate* isolate = Isolate::GetCurrent();
+    HandleScope handle_scope(isolate);
+    Local<Context> ctx = context->Get(isolate);
+    Context::Scope context_scope(ctx);
+    Local<Object> object;
+    if (!newDictionaryObject(isolate, ctx, names, count, values).ToLocal(&object)) return nullptr;
     return trackHandle(new Global<Value>(isolate, object));
+}
+
+/// engine.resolvePromiseWithDictionary: `resolver` resolved with a new
+/// dictionary object of `context`, the promise's. 0 resolved; 1 failed (V8 is
+/// terminating); 2 not taken, and nothing done.
+extern "C" uint8_t v8_PromiseResolver_ResolveWithDictionary(Global<Promise::Resolver>* resolver, Global<Context>* context, const CraneDictionaryName* names, size_t count, const CraneDictionaryValue* values) {
+    Isolate* isolate = Isolate::GetCurrent();
+    NativeStepScope native_step(isolate);  // not a script call: no kAuto checkpoint (NativeStepScope)
+    HandleScope handle_scope(isolate);
+    Local<Context> ctx = context->Get(isolate);
+    Context::Scope context_scope(ctx);
+    bool taken = false;
+    Local<Object> object;
+    if (!newDictionaryObject(isolate, ctx, names, count, values, &taken).ToLocal(&object)) return taken ? 1 : 2;
+    return resolver->Get(isolate)->Resolve(ctx, object).FromMaybe(false) ? 0 : 1;
 }
 
 // ============================================================================
@@ -6909,6 +6955,22 @@ static Local<Object> platformObjectHolderOf(Local<Object> object) {
     return target.As<Object>();
 }
 
+/// Whether `object` is a realm's global - its proxy, or the hidden global
+/// object behind it - whose internal field 0 is its instance (realm_global.zig):
+/// the one kind of wrapper whose instance is in a field. A count of fields does
+/// not say so: an interface's template may give its wrappers fields for their
+/// traced edges (engine.TracedSlot.field), and field 0 of a stream's wrapper is
+/// its controller. V8's instance type does. An API object is one of the types
+/// CanHaveInternalField lists (v8-internal.h: JSObject, the special API object,
+/// and the range every template's own types are given); a global has a type of
+/// its own (JSGlobalObject, JSGlobalProxy) outside them, and is an API wrapper
+/// (JSSpecialObject; objects/instance-type-inl.h IsJSApiWrapperObject).
+static bool isRealmGlobal(Local<Object> object) {
+    using Internals = v8::internal::Internals;
+    if (!object->IsApiWrapper() || object->InternalFieldCount() < 1) return false;
+    return !Internals::CanHaveInternalField(Internals::GetInstanceType(v8::internal::ValueHelper::ValueAsAddress(*object)));
+}
+
 /// The node anchor `object` - a wrapper - points at, or null: not an API wrapper (Object::Unwrap reads
 /// the CppHeap pointer field only API wrappers have), never wrapped, or
 /// wrapped under another tag. (No node's wrapper is behind a proxy.)
@@ -6935,10 +6997,8 @@ static PlatformAnchor* platformAnchorOf(Isolate* isolate, Local<Object> object) 
 /// 1. a non-node platform object's: its PlatformAnchor's instance (null once
 ///    severed);
 /// 2. a node's: its NodeAnchor's slot, the node, its instance (design 4.3);
-/// 3. a realm's global: internal field 0, which a [Global] interface's
-///    template alone still has (realm_global.zig; v8_GlobalAnchor_Attach) -
-///    and so any object made from a template with a field whose field 0 was
-///    given an instance (tests/v8's own mock platform objects).
+/// 3. a realm's global: internal field 0 (realm_global.zig;
+///    v8_GlobalAnchor_Attach; `isRealmGlobal`).
 /// Which interface the instance implements is the caller's brand check, the
 /// instance's state ancestry. `IsApiWrapper()` guards the Unwraps: only an
 /// API object has the CppHeap pointer field they read.
@@ -6957,7 +7017,7 @@ static void* instanceOfObject(Isolate* isolate, Local<Object> object) {
             return record->node_wrapper_instance(anchor->slot_);
         }
     }
-    if (object->InternalFieldCount() < 1) return nullptr;
+    if (!isRealmGlobal(object)) return nullptr;
     return object->GetAlignedPointerFromInternalField(isolate, 0, kCraneEmbedderDataTag);
 }
 
@@ -7744,8 +7804,8 @@ static Local<Object> anchorHolderOf(Local<Object> object) {
 /// object is Wrapped with it: a HolderAnchor when `holds_nodes` (its type has VTable.trace_held_nodes),
 /// from which a collection that marks the wrapper traces the nodes the
 /// instance holds once the realm's cache has taken the wrapper; a
-/// PlatformAnchor otherwise. A realm's global, whose template keeps internal
-/// field 0, has the instance written there (its GlobalAnchor is
+/// PlatformAnchor otherwise. A realm's global (`isRealmGlobal`), whose template
+/// keeps internal field 0, has the instance written there (its GlobalAnchor is
 /// v8_GlobalAnchor_Attach's).
 ///
 /// False - and nothing bound - for an object that is no API object
@@ -7757,7 +7817,7 @@ static Local<Object> anchorHolderOf(Local<Object> object) {
 extern "C" bool v8_PlatformObject_Bind(Isolate* isolate, Global<Object>* box, void* instance, bool holds_nodes) {
     HandleScope scope(isolate);
     Local<Object> wrappable = anchorHolderOf(box->Get(isolate));
-    if (wrappable->InternalFieldCount() >= 1) {
+    if (isRealmGlobal(wrappable)) {
         wrappable->SetAlignedPointerInInternalField(0, instance, kCraneEmbedderDataTag);
         return true;
     }
@@ -7796,7 +7856,7 @@ extern "C" void v8_PlatformObject_Sever(Global<Object>* box) {
     if (!isolate || !box || box->IsEmpty()) return;
     HandleScope scope(isolate);
     Local<Object> wrappable = anchorHolderOf(box->Get(isolate));
-    if (wrappable->InternalFieldCount() >= 1) {
+    if (isRealmGlobal(wrappable)) {
         wrappable->SetAlignedPointerInInternalField(0, nullptr, kCraneEmbedderDataTag);
         return;
     }
@@ -10539,6 +10599,15 @@ Global<Context>* v8_Context_New(Isolate* isolate) {
     return trackHandle(new Global<Context>(isolate, context));
 }
 
+/// `context` was just made for the host with `microtask_queue`: with none, V8
+/// gave it the isolate's own, and that is how the record comes to know it
+/// (IsolateData::own_queue).
+static void noteOwnQueue(Isolate* isolate, MicrotaskQueue* microtask_queue, Local<Context> context) {
+    if (microtask_queue || context.IsEmpty()) return;
+    IsolateData* record = isolateData(isolate);
+    if (record && !record->own_queue) record->own_queue = context->GetMicrotaskQueue();
+}
+
 /// `microtask_queue`: the queue the context's microtasks go to - its window
 /// agent's [window_agent_microtask_queues] - or null for the isolate's
 /// default.
@@ -10546,6 +10615,7 @@ Global<Context>* v8_Context_NewWithGlobalTemplate(Isolate* isolate, Global<Objec
     HandleScope handle_scope(isolate);
     Local<ObjectTemplate> local_template = global_template->Get(isolate);
     Local<Context> context = Context::New(isolate, nullptr, local_template, MaybeLocal<Value>(), DeserializeInternalFieldsCallback(), microtask_queue);
+    noteOwnQueue(isolate, microtask_queue, context);
     countContextGlobal();
     return trackHandle(new Global<Context>(isolate, context));
 }
@@ -10570,6 +10640,7 @@ Global<Context>* v8_Context_NewWithGlobalConstructor(Isolate* isolate, Global<Fu
     Local<FunctionTemplate> local_template = global_constructor->Get(isolate);
     Local<ObjectTemplate> instance_template = local_template->InstanceTemplate();
     Local<Context> context = Context::New(isolate, nullptr, instance_template);
+    noteOwnQueue(isolate, nullptr, context);
     countContextGlobal();
     return trackHandle(new Global<Context>(isolate, context));
 }
@@ -12266,7 +12337,8 @@ void v8_Dictionary_Layout(size_t* out) {
 /// a Symbol or a BigInt is refused before anything runs (the caller's
 /// TypeError); any other primitive's ToNumber runs no script; an object's runs
 /// its @@toPrimitive / valueOf / toString, and what they throw is left pending
-/// with its own throw site (no TryCatch here).
+/// with its own throw site (no TryCatch here) - or, for a callback function,
+/// IsCallable (3.2.19 step 1), which runs nothing.
 ///
 /// The next member's Get must not run before this one has converted, so the
 /// read goes on only past a member whose conversion is already certain, and
@@ -12308,10 +12380,16 @@ static int readDictionary(Isolate* isolate, Local<Context> context, Local<Value>
             read.state = is_null ? kMemberNull : got->BooleanValue(isolate) ? kMemberTrue : kMemberFalse;
             continue;
         }
-        if (member.kind == kDictionaryValue) {
+        if (member.kind == kDictionaryValue || member.kind == kDictionaryCallback) {
+            const bool is_callback = member.kind == kDictionaryCallback;
+            if (is_callback && !is_null && !got->IsFunction()) {
+                read.state = kMemberRefused;
+                return i + 1;
+            }
             read.handle = trackHandle(new Global<Value>(isolate, got));
             read.state = is_null ? kMemberNull : kMemberValue;
-            return i + 1;
+            if (member.last || (is_callback && is_null)) return i + 1;
+            continue;
         }
         if (is_null) {
             read.state = kMemberNull;
@@ -12524,6 +12602,12 @@ void v8_Object_SetAlignedPointerInInternalField(Global<Object>* obj, int index, 
     local_obj->SetAlignedPointerInInternalField(index, value, kCraneEmbedderDataTag);
 }
 
+bool v8_Object_IsRealmGlobal(Global<Object>* obj) {
+    Isolate* isolate = Isolate::GetCurrent();
+    HandleScope handle_scope(isolate);
+    return isRealmGlobal(obj->Get(isolate));
+}
+
 int v8_Object_InternalFieldCount(Global<Object>* obj) {
     Isolate* isolate = Isolate::GetCurrent();
     HandleScope handle_scope(isolate);
@@ -12558,6 +12642,45 @@ void* v8_Object_GetAlignedPointerFromInternalField(Global<Object>* obj, int inde
 
     void* result = local_obj->GetAlignedPointerFromInternalField(index, kCraneEmbedderDataTag);
     return result;
+}
+
+/// An edge of `owner`'s in one of the internal fields its interface's
+/// template gives its wrappers (engine.TracedSlot.field; ffi.zig says what the
+/// caller is promised). The field is a tagged slot of the object V8's marker
+/// and scavenger visit with it, and SetInternalField is its store and its
+/// barrier: no key, no lookup, and no change of map, so the wrapper stays an
+/// unmodified API object - its cache's traced reference is droppable still
+/// (JSObject::IsUnmodifiedApiObject reads the map, the elements and the hash).
+/// Blink writes a Member<> of the C++ object there.
+bool v8_Object_SetTracedField(Isolate* isolate, Global<Object>* owner, int field, Global<Value>* child) {
+    HandleScope scope(isolate);
+    Local<Object> object = owner->Get(isolate);
+    if (object->InternalFieldCount() <= field) return false;
+    if (child) {
+        object->SetInternalField(field, child->Get(isolate));
+    } else {
+        object->SetInternalField(field, Undefined(isolate));
+    }
+    return true;
+}
+
+Global<Value>* v8_test_Object_GetTracedField(Isolate* isolate, Global<Object>* owner, int field) {
+    HandleScope scope(isolate);
+    Local<Object> object = owner->Get(isolate);
+    if (object->InternalFieldCount() <= field) return nullptr;
+    Local<Value> value = object->GetInternalField(field).As<Value>();
+    if (value->IsUndefined()) return nullptr;
+    return trackHandle(new Global<Value>(isolate, value));
+}
+
+bool v8_Object_TraceEachOther(Isolate* isolate, Global<Object>* a, int a_field, Global<Object>* b, int b_field) {
+    HandleScope scope(isolate);
+    Local<Object> first = a->Get(isolate);
+    Local<Object> second = b->Get(isolate);
+    if (first->InternalFieldCount() <= a_field || second->InternalFieldCount() <= b_field) return false;
+    first->SetInternalField(a_field, second);
+    second->SetInternalField(b_field, first);
+    return true;
 }
 
 /// Record a strong edge from `holder` to `value` that script cannot see: a
@@ -16615,9 +16738,10 @@ struct WindowAgentQueueHolder {
 /// Null when V8 made none.
 WindowAgentQueueHolder* v8_WindowAgentQueue_New(Isolate* isolate) {
     if (!isolate) return nullptr;
-    MicrotaskQueue* queue = MicrotaskQueue::New(isolate, MicrotasksPolicy::kAuto);
+    IsolateData* record = isolateData(isolate);
+    MicrotaskQueue* queue = MicrotaskQueue::New(isolate, record ? record->window_agent_queue_policy : MicrotasksPolicy::kAuto);
     if (!queue) return nullptr;
-    if (IsolateData* record = isolateData(isolate)) record->window_agent_queues.push_back(queue);
+    if (record) record->window_agent_queues.push_back(queue);
     return new WindowAgentQueueHolder{cppgc::Persistent<MicrotaskQueue>(queue), isolate};
 }
 
@@ -16654,22 +16778,151 @@ bool v8_MicrotaskQueue_IsRunningMicrotasks(MicrotaskQueue* queue) {
     return queue && queue->IsRunningMicrotasks();
 }
 
-/// HTML "queue a microtask" on `queue`: callback(data) at its next
-/// checkpoint, as v8_Isolate_EnqueueMicrotask does on the default queue.
-void v8_MicrotaskQueue_EnqueueMicrotask(Isolate* isolate, MicrotaskQueue* queue, void (*callback)(void*), void* data) {
-    if (!isolate || !queue) return;
-    queue->EnqueueMicrotask(isolate, callback, data);
+// ----------------------------------------------------------------------------
+// A run of host microtasks is one microtask of V8's (protocol_agents.
+// MicrotaskQueueState; lane evt657 round 6, GitHub #658)
+// ----------------------------------------------------------------------------
+
+/// ffi.HostMicrotaskRun: the last microtask the adapter gave a queue of V8's
+/// for the host's.
+struct HostMicrotaskRun {
+    /// How many microtasks had entered the queue then, that one among them
+    /// (microtasksEntered); -1 when no host microtask may join it any more.
+    uintptr_t entered;
+    /// The queue's last checkpoint has run its microtasks: until its completed
+    /// callbacks return, V8 says that it still runs them.
+    bool drained;
+};
+
+/// ffi.HostMicrotaskQueued.
+enum HostMicrotaskQueued : int { kHostMicrotaskRefused = 0, kHostMicrotaskJoined = 1, kHostMicrotaskStarted = 2 };
+
+/// One of the two counts V8 keeps in `queue`, a word (intptr_t) at `offset`.
+static uintptr_t queueCount(const MicrotaskQueue* queue, size_t offset) {
+    uintptr_t count;
+    memcpy(&count, reinterpret_cast<const char*>(queue) + offset, sizeof(count));
+    return count;
 }
 
-/// v8_MicrotaskQueue_EnqueueMicrotask (`queue` null: the isolate's own) for a
-/// record whose `slot` takes `function` over (protocol_agents.
-/// enqueueFunctionMicrotask, GitHub #657, #665), when it is a function whose
-/// code is a script's (v8_Value_IsScriptFunction) and that was made in
-/// `realm`. False, and nothing done, when it is not. A Global with a weak arm
-/// (v8_Global_TakeOver) is nobody's to move.
-bool v8_MicrotaskQueue_EnqueueFunction(
+/// How many microtasks have entered `queue` since it was made, less the ones a
+/// termination deleted: those that wait in it, those it finished, and the one
+/// it runs now, which V8 takes off the first count before it runs and adds to
+/// the second after (builtins-microtask-queue-gen.cc, RunMicrotasks). Host code
+/// runs inside one of them whenever the queue runs, but for the completed
+/// callbacks at a checkpoint's end (MicrotaskQueue::OnCompleted): the
+/// adapter's own is the first of them, and sets `run->drained`.
+static uintptr_t microtasksEntered(MicrotaskQueue* queue, HostMicrotaskRun* run) {
+    uintptr_t entered = queueCount(queue, v8::internal::MicrotaskQueue::kSizeOffset) +
+                        queueCount(queue, v8::internal::MicrotaskQueue::kFinishedMicrotaskCountOffset);
+    if (!queue->IsRunningMicrotasks()) {
+        run->drained = false;
+    } else if (!run->drained) {
+        entered += 1;
+    }
+    return entered;
+}
+
+/// The isolate's continuation-preserved embedder data, in place
+/// (v8-internal.h): V8 keeps it with every microtask and has it back while
+/// that one runs.
+static v8::internal::Address continuationData(Isolate* isolate) {
+    using I = v8::internal::Internals;
+    return *reinterpret_cast<const v8::internal::Address*>(reinterpret_cast<v8::internal::Address>(isolate) +
+                                                           I::kContinuationPreservedEmbedderDataOffset);
+}
+
+static bool hasContinuationData(Isolate* isolate) {
+    using I = v8::internal::Internals;
+    return continuationData(isolate) != I::GetRoot(isolate, I::kUndefinedValueRootIndex);
+}
+
+/// HTML "queue a microtask" on `queue` - null for the isolate's own - for one
+/// of the host's. Joined: the queue's last microtask is the host's, `run`, and
+/// will run this one too. Started: that is not so, and V8 has one of its own
+/// for it, callback(data), which later ones may join.
+///
+/// Every microtask of a run has the continuation-preserved data V8 has for the
+/// run's, so only those queued with none share one: one queued with some is a
+/// run of its own, that nothing joins.
+///
+/// A run is open only while its own queueing raised the count by one: were
+/// `own_queue` another queue or the two offsets wrong, every host microtask
+/// would have one of V8's, as before.
+HostMicrotaskQueued v8_MicrotaskQueue_EnqueueHost(Isolate* isolate, MicrotaskQueue* queue, HostMicrotaskRun* run, void (*callback)(void*), void* data) {
+    MicrotaskQueue* counted = queue;
+    if (!counted) {
+        IsolateData* record = isolateData(isolate);
+        counted = record ? record->own_queue : nullptr;
+    }
+    constexpr uintptr_t none = static_cast<uintptr_t>(-1);
+    const bool alone = !counted || hasContinuationData(isolate);
+    const uintptr_t entered = alone ? none : microtasksEntered(counted, run);
+    if (!alone && entered == run->entered) return kHostMicrotaskJoined;
+    const size_t waits_at = v8::internal::MicrotaskQueue::kSizeOffset;
+    const uintptr_t waited = alone ? none : queueCount(counted, waits_at);
+    if (queue) queue->EnqueueMicrotask(isolate, callback, data);
+    else isolate->EnqueueMicrotask(callback, data);
+    // Queueing runs nothing, so only the number of those that wait has changed.
+    run->entered = !alone && queueCount(counted, waits_at) == waited + 1 ? entered + 1 : none;
+    return kHostMicrotaskStarted;
+}
+
+/// The isolate's continuation-preserved embedder data - for tests that every
+/// host microtask has what it was queued with, and no other's. Set: `value`,
+/// or undefined for null. Read: a Global the caller owns.
+void v8_Debug_SetContinuationData(Isolate* isolate, Global<Value>* value) {
+    HandleScope handle_scope(isolate);
+    isolate->SetContinuationPreservedEmbedderData(value ? value->Get(isolate) : Local<Value>());
+}
+
+/// Makes `count` handles in the scope that is open, as native steps with no
+/// scope of their own do, and answers how many the thread has open now: for
+/// tests that the handles of one microtask go before the next.
+int v8_Debug_LeaveHandles(Isolate* isolate, int count) {
+    for (int i = 0; i < count; i++) Local<Value> left = Number::New(isolate, 0.5 + i);
+    return HandleScope::NumberOfHandles(isolate);
+}
+
+/// Whether an exception waits on `isolate` for somebody to take it - for tests
+/// that one microtask leaves none to the next: script cannot tell, for V8 drops
+/// one as it enters JavaScript (src/execution/execution.cc Invoke).
+bool v8_Debug_HasPendingException(Isolate* isolate) { return isolate->HasPendingException(); }
+
+Global<Value>* v8_Debug_ContinuationData(Isolate* isolate) {
+    HandleScope handle_scope(isolate);
+    return trackHandle(new Global<Value>(isolate, isolate->GetContinuationPreservedEmbedderData().As<Value>()));
+}
+
+/// The host microtasks of a run after its first, below the microtask of V8's
+/// that the run is: `run_next(data)` runs one, and answers whether another is
+/// left. Between two of them, what V8 does between two of its own
+/// (Runtime_RunMicrotaskCallback, src/runtime/runtime-promise.cc; the builtin's
+/// RunSingleMicrotask): the handles of one go; a termination leaves the rest
+/// unrun; any other exception left pending is nobody's, and dropped; and the
+/// continuation-preserved data is undefined again.
+void v8_Isolate_RunHostMicrotasks(bool (*run_next)(void*), void* data) {
+    Isolate* isolate = Isolate::GetCurrent();
+    for (;;) {
+        if (isolate->HasPendingException()) {
+            if (isolate->IsExecutionTerminating()) return;
+            TryCatch try_catch(isolate);
+            try_catch.Reset();
+        }
+        if (hasContinuationData(isolate)) isolate->SetContinuationPreservedEmbedderData(Local<Data>());
+        HandleScope handle_scope(isolate);
+        if (!run_next(data)) return;
+    }
+}
+
+/// v8_MicrotaskQueue_EnqueueHost for a record whose `slot` takes `function`
+/// over (protocol_agents.enqueueFunctionMicrotask, GitHub #657, #665), when
+/// it is a function whose code is a script's (v8_Value_IsScriptFunction) and
+/// that was made in `realm`. Refused, and nothing done, when it is not. A
+/// Global with a weak arm (v8_Global_TakeOver) is nobody's to move.
+HostMicrotaskQueued v8_MicrotaskQueue_EnqueueFunction(
     Isolate* isolate,
     MicrotaskQueue* queue,
+    HostMicrotaskRun* run,
     Global<Value>* function,
     Global<Context>* realm,
     Global<Value>* slot,
@@ -16677,17 +16930,15 @@ bool v8_MicrotaskQueue_EnqueueFunction(
     void* data
 ) {
     static_assert(sizeof(Global<Value>) == sizeof(void*), "ffi.GlobalSlot is one word");
-    if (function->IsEmpty() || function->IsWeak()) return false;
+    if (function->IsEmpty() || function->IsWeak()) return kHostMicrotaskRefused;
     HandleScope handle_scope(isolate);
     Local<Value> held = function->Get(isolate);
-    if (!held->IsFunction()) return false;
-    if (held.As<Function>()->ScriptId() == UnboundScript::kNoScriptId) return false;
+    if (!held->IsFunction()) return kHostMicrotaskRefused;
+    if (held.As<Function>()->ScriptId() == UnboundScript::kNoScriptId) return kHostMicrotaskRefused;
     Local<Context> context;
-    if (!held.As<Function>()->GetCreationContext(isolate).ToLocal(&context) || context != realm->Get(isolate)) return false;
+    if (!held.As<Function>()->GetCreationContext(isolate).ToLocal(&context) || context != realm->Get(isolate)) return kHostMicrotaskRefused;
     *slot = std::move(*function);
-    if (queue) queue->EnqueueMicrotask(isolate, callback, data);
-    else isolate->EnqueueMicrotask(callback, data);
-    return true;
+    return v8_MicrotaskQueue_EnqueueHost(isolate, queue, run, callback, data);
 }
 
 /// Let go of what a record's own Global holds.
@@ -18635,6 +18886,7 @@ Global<Context>* v8_Context_NewFromSnapshot(Isolate* isolate, MicrotaskQueue* mi
     Local<Context> context;
     if (!maybe_context.ToLocal(&context)) return nullptr;
 
+    noteOwnQueue(isolate, microtask_queue, context);
     countContextGlobal();
     return trackHandle(new Global<Context>(isolate, context));
 }
@@ -18675,6 +18927,7 @@ Global<Context>* v8_Context_NewFromSnapshotWithGlobal(Isolate* isolate, Global<O
 
     Local<Context> context;
     if (!maybe_context.ToLocal(&context)) return nullptr;
+    noteOwnQueue(isolate, microtask_queue, context);
     // Counted, since v8_Context_Dispose uncounts it.
     g_live_context_globals.fetch_add(1, std::memory_order_relaxed);
     return trackHandle(new Global<Context>(isolate, context));
@@ -22013,6 +22266,7 @@ Global<Context>* v8_Context_NewWithGlobalTemplateAndProxy(Isolate* isolate, Glob
     HandleScope handle_scope(isolate);
     Local<Context> context = Context::New(isolate, nullptr, global_template->Get(isolate), global_proxy->Get(isolate), DeserializeInternalFieldsCallback(), microtask_queue);
     if (context.IsEmpty()) return nullptr;
+    noteOwnQueue(isolate, microtask_queue, context);
     g_live_context_globals.fetch_add(1, std::memory_order_relaxed);
     return trackHandle(new Global<Context>(isolate, context));
 }
@@ -22378,8 +22632,8 @@ static void ProtocolMessageListener(Local<Message> message, Local<Value> excepti
 }
 
 /// Hand `isolate`'s promise jobs' own exceptions to the process's
-/// dispatcher, for the isolate's life: once its agent has ended the
-/// dispatcher finds none, and V8, with a listener, prints nothing.
+/// dispatcher, until its agent's end takes the listener off
+/// (v8_Isolate_RemoveProtocolPromiseJobExceptionListener).
 ///
 /// With the isolate entered: V8 keeps the listeners in an array on its heap,
 /// and writes to a heap only on the thread's current isolate (Check failed:
@@ -22388,6 +22642,24 @@ static void ProtocolMessageListener(Local<Message> message, Local<Value> excepti
 void v8_Isolate_AddProtocolPromiseJobExceptionListener(Isolate* isolate) {
     Isolate::Scope isolate_scope(isolate);
     isolate->AddMessageListener(ProtocolMessageListener);
+}
+
+/// Take that listener off, with the isolate entered as above. What a promise
+/// job ends with from here on is dropped, and not printed either:
+/// Isolate::RemoveMessageListeners leaves the listener's place in V8's list,
+/// empty (15.7.112.43 src/api/api.cc:11172-11192), and V8 prints for a list
+/// with no place in it (src/execution/messages.cc MessageHandler::
+/// ReportMessageNoExceptions).
+///
+/// Not left for the isolate's end to drop: V8 keeps the listener's address in
+/// a Foreign, whose entry holds a segment of the isolate's external pointer
+/// table - 8,192 entries, about 120,000 instructions for every full
+/// collection to sweep - and an agent's end makes eight of those
+/// (protocol_agents.endAgent): 1.09 million of the 13.7 million instructions
+/// of a worker started and stopped.
+void v8_Isolate_RemoveProtocolPromiseJobExceptionListener(Isolate* isolate) {
+    Isolate::Scope isolate_scope(isolate);
+    isolate->RemoveMessageListeners(ProtocolMessageListener);
 }
 
 /// V8's IsJSApiWrapperNativeErrorCallback, asked by Error.isError for an API
@@ -23271,6 +23543,14 @@ struct CraneCallbackCall {
     /// and `receiver` is null (v8_Callback_Call only; lane evt657 round 5: a
     /// timer's handler).
     int32_t receiver_is_global;
+    /// The argument that is a sequence of platform objects - an observer's
+    /// records - or -1 for none: its Array is made in the call, of the
+    /// `sequence_len` wrappers at `sequence` (`argv` names nothing there).
+    /// OWNED: disposed as the Array is made (sequenceArgument), and
+    /// `sequence_len` is 0 from then on; still the caller's while it is not.
+    int32_t sequence_at;
+    int32_t sequence_len;
+    Global<Value>* const* sequence;
 };
 
 /// Enter `context` unless `skip` - it is the entered and the current context
@@ -23311,6 +23591,42 @@ static void promiseOfCompletion(CraneCallbackCall* call, Local<Context> context,
         return;
     }
     call->value = trackHandle(new Global<Value>(isolate, resolver->GetPromise()));
+}
+
+void v8_Global_Dispose(Global<Value>* global);
+
+/// The call's sequence argument (CraneCallbackCall::sequence_at): WebIDL
+/// 3.2.27, "a new Array object created as if by the expression []" in the
+/// callback's realm, which is entered, with each value an element of its own.
+/// V8 makes an Array of its elements at once: made empty and given each by
+/// CreateDataProperty, as it was before the call, one record's cost 1,900
+/// instructions, two entries into its realm among them (GitHub #662). Its
+/// elements' handles go here: what the callback takes out of the Array and
+/// drops may be collected before it returns.
+static Local<Value> sequenceArgument(CraneCallbackCall* call) {
+    Isolate* isolate = call->isolate;
+    EscapableHandleScope scope(isolate);
+    const int32_t count = call->sequence_len;
+    constexpr int32_t few = 4;
+    Local<Value> in_place[few];
+    std::vector<Local<Value>> many;
+    Local<Value>* elements = in_place;
+    if (count > few) {
+        many.resize(static_cast<size_t>(count));
+        elements = many.data();
+    }
+    for (int32_t i = 0; i < count; i++) {
+        elements[i] = call->sequence[i]->Get(isolate);
+        v8_Global_Dispose(call->sequence[i]);
+    }
+    call->sequence_len = 0;
+    return scope.Escape(Array::New(isolate, elements, static_cast<size_t>(count)).As<Value>());
+}
+
+/// Argument `i` of the call, the callback's realm entered.
+static inline Local<Value> callbackArgument(CraneCallbackCall* call, int32_t i) {
+    if (i == call->sequence_at) return sequenceArgument(call);
+    return call->argv[i] ? call->argv[i]->Get(call->isolate) : Undefined(call->isolate).As<Value>();
 }
 
 /// Steps 9-12 of the one call, in the callback's realm with the backup
@@ -23384,7 +23700,7 @@ static void callbackCallIn(CraneCallbackCall* call, Local<Context> context, Loca
     // every call.
     Local<Value> argv[8];
     for (int32_t i = 0; i < call->argc; i++) {
-        argv[i] = call->argv[i] ? call->argv[i]->Get(isolate) : Undefined(isolate).As<Value>();
+        argv[i] = callbackArgument(call, i);
     }
     // 12. Call(X, thisArg, jsArgs).
     Local<Value> completion;
@@ -23474,7 +23790,7 @@ static void scriptFunctionCallIn(CraneCallbackCall* call, Local<Context> context
     // 11. The arguments the caller converted (eight at most).
     Local<Value> argv[8];
     for (int32_t i = 0; i < call->argc; i++) {
-        argv[i] = call->argv[i] ? call->argv[i]->Get(isolate) : Undefined(isolate).As<Value>();
+        argv[i] = callbackArgument(call, i);
     }
     // 12. Call(X, thisArg, jsArgs), as callbackCallIn makes it.
     Local<Value> completion;
@@ -27327,6 +27643,56 @@ private:
     Global<Value> value_;
 };
 
+/// A command of the inspector, whose script's microtasks are part of it
+/// (GitHub #803): while it runs, the isolate's microtask queues have the policy
+/// that Chrome's always have, kScoped. V8's inspector opens a
+/// v8::MicrotasksScope around the script a command runs (Runtime.evaluate,
+/// callFunctionOn, runScript: src/inspector/v8-runtime-agent-impl.cc), and at
+/// that scope's end kScoped runs what the script queued - before the command's
+/// answer, which sees what they did, and while the command's `timeout` holds,
+/// which so ends a loop they come to. Under kAuto the scope's end runs nothing,
+/// and the microtasks would wait for the host's checkpoint after the command.
+///
+/// Nothing else runs one meanwhile, as inside a NativeStepScope: under kScoped
+/// no API call's end does, and the host performs no checkpoint of its own
+/// (countHostMicrotaskSuppression).
+///
+/// Only when `startsCheckpoint`: a command handled while the debugger is paused
+/// inside a script leaves its microtasks behind that script's, as in Chrome,
+/// where that script runs inside a MicrotasksScope itself.
+class InspectorCommandScope {
+    CPPGC_STACK_ALLOCATED();
+
+public:
+    static bool startsCheckpoint(Isolate* isolate) {
+        return v8_Isolate_HostCheckpointAllowed(isolate) && !v8_Isolate_HasJavaScriptOnStack(isolate);
+    }
+
+    explicit InspectorCommandScope(Isolate* isolate) : isolate_(isolate), policy_(isolate->GetMicrotasksPolicy()) {
+        countHostMicrotaskSuppression(isolate_, 1);
+        isolate_->SetMicrotasksPolicy(MicrotasksPolicy::kScoped);
+        setWindowAgentPolicy(MicrotasksPolicy::kScoped);
+    }
+    ~InspectorCommandScope() {
+        setWindowAgentPolicy(MicrotasksPolicy::kAuto);
+        isolate_->SetMicrotasksPolicy(policy_);
+        countHostMicrotaskSuppression(isolate_, -1);
+    }
+    InspectorCommandScope(const InspectorCommandScope&) = delete;
+    InspectorCommandScope& operator=(const InspectorCommandScope&) = delete;
+
+private:
+    void setWindowAgentPolicy(MicrotasksPolicy policy) {
+        IsolateData* record = isolateData(isolate_);
+        if (!record) return;
+        record->window_agent_queue_policy = policy;
+        for (MicrotaskQueue* queue : record->window_agent_queues) queue->SetMicrotasksPolicy(policy);
+    }
+
+    Isolate* const isolate_;
+    const MicrotasksPolicy policy_;
+};
+
 /// One host session of the agent's inspector (engine.inspectorConnect): a
 /// V8InspectorSession in the host's group, whose responses and events go to
 /// the host's channel as UTF-8 - CDP's Runtime, Debugger, Profiler and
@@ -27368,10 +27734,20 @@ public:
     bool ok() const { return session_ != nullptr; }
     int group() const { return group_; }
 
-    /// One CDP request from the host (UTF-8 JSON). Not a script call: no
-    /// automatic microtask checkpoint inside it (NativeStepScope), as for the
-    /// console's evaluations.
+    /// One CDP request from the host (UTF-8 JSON), with the microtasks of the
+    /// script it runs (InspectorCommandScope).
     void Dispatch(const uint8_t* utf8, size_t length) {
+        if (!session_) return;
+        Isolate* isolate = owner_->isolate();
+        if (!InspectorCommandScope::startsCheckpoint(isolate)) return DispatchAsStep(utf8, length);
+        std::vector<uint16_t> wide;
+        InspectorCommandScope command(isolate);
+        session_->dispatchProtocolMessage(CraneMessageView(utf8, length, wide));
+    }
+
+    /// A request that is a step of the host's own, or comes while script is on
+    /// the stack: no microtask runs inside it (NativeStepScope).
+    void DispatchAsStep(const uint8_t* utf8, size_t length) {
         if (!session_) return;
         std::vector<uint16_t> wide;
         NativeStepScope native_step(owner_->isolate());
@@ -27401,7 +27777,7 @@ public:
         capture_id_ = id;
         captured_.clear();
         captured_any_ = false;
-        Dispatch(reinterpret_cast<const uint8_t*>(request.data()), request.size());
+        DispatchAsStep(reinterpret_cast<const uint8_t*>(request.data()), request.size());
         capture_id_ = 0;
         if (!captured_any_) return false;
         sink(sink_host, reinterpret_cast<const uint8_t*>(captured_.data()), captured_.size());

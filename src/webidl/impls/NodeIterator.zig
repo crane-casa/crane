@@ -23,6 +23,7 @@ const InternalStateAccessor = @import("webidl").utils.InternalStateAccessor;
 
 // Import DOM module for tree navigation via NodeBase
 const dom_module = @import("dom");
+const NodeMemberHold = dom_module.node_holds.NodeMemberHold;
 const instance_bridge = dom_module.instance_bridge;
 const NodeBase = dom_module.tree_helpers.NodeBase;
 const document_internals = dom_module.document_internals;
@@ -88,7 +89,6 @@ pub const InternalState = struct {
     pointer_before_reference: bool,
     candidate: ?*runtime.Instance = null,
     pointer_before_candidate: bool = false,
-    traced_candidate: ?*runtime.Instance = null,
 
     /// Bitmask indicating which node types to show
     what_to_show: u32,
@@ -107,21 +107,22 @@ pub const InternalState = struct {
     document: ?*runtime.Instance = null,
     document_generation: u64 = 0,
 
-    /// Whether the root edge was drawn, and the reference node the reference
-    /// edge holds (null while the reference is the root, which the root's
-    /// edge keeps): see `keepRoot` and `setReference`.
-    root_traced: bool = false,
-    traced_reference: ?*runtime.Instance = null,
-
-    /// One counted reference each on the root, the reference and the
-    /// candidate (refcount step 5f): WebKit's NodeIteratorBase holds `const
-    /// Ref<Node> m_root` (Source/WebCore/dom/Traversal.h) and NodeIterator's
-    /// two NodePointers `RefPtr<Node> node` (dom/NodeIterator.h). Set with
-    /// the edges, in setUp, `setReference` and `setCandidate`. SHADOW MODE:
-    /// the edges keep the nodes until refcount step 9b.
-    root_hold: dom_module.node_holds.RefHold = .{},
-    reference_hold: dom_module.node_holds.RefHold = .{},
-    candidate_hold: dom_module.node_holds.RefHold = .{},
+    /// What keeps the root, the reference and the candidate, for the iterator
+    /// and for script (GitHub #785): one counted reference on each, named to
+    /// the collector (`traceHeldNodes`), so an iterator script holds keeps
+    /// them, and through them their tree and document. A step is a few
+    /// counts; nothing is written on the iterator's wrapper, and no wrapper
+    /// is made for a node. WebKit: NodeIteratorBase's `const Ref<Node>
+    /// m_root` (Source/WebCore/dom/Traversal.h), NodeIterator's two
+    /// NodePointers `RefPtr<Node> node` (dom/NodeIterator.h) and
+    /// JSNodeIterator::visitAdditionalChildrenInGCThread; Blink traces
+    /// `Member<Node>`s (NodeIterator::Trace: reference_node_ and
+    /// candidate_node_). They were bare pointers once, and `root` read a
+    /// freed node once its tree was collected (lane ownerdoc, crane/od-node-
+    /// iterator-keeps-its-nodes.html), then an edge from the wrapper each.
+    root_hold: NodeMemberHold = .{},
+    reference_hold: NodeMemberHold = .{},
+    candidate_hold: NodeMemberHold = .{},
 
     pub fn init(allocator: std.mem.Allocator) InternalState {
         return .{
@@ -140,12 +141,16 @@ pub const InternalState = struct {
         _ = self;
     }
 
-    /// VTable.trace_held_nodes (lane rc9, item 15): trace the iterator's
-    /// NodeFilter callback hold from the iterator's wrapper.
+    /// VTable.trace_held_nodes: what the iterator's wrapper keeps - its root,
+    /// its reference and candidate, and its NodeFilter callback (lane rc9,
+    /// item 15).
     pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
         const state = instance.stateAs(State) orelse return;
         const raw = state.own._internal orelse return;
         const internal: *const InternalState = @ptrCast(@alignCast(raw));
+        internal.root_hold.trace(tracer);
+        internal.reference_hold.trace(tracer);
+        internal.candidate_hold.trace(tracer);
         node_filter.trace(tracer, internal.filter);
     }
 };
@@ -158,49 +163,28 @@ fn getInternal(instance: *runtime.Instance) *InternalState {
     return Accessor.getCast(instance);
 }
 
-/// The members an iterator keeps its nodes in (engine.traceChild): its root,
-/// and its reference while that is another node. An iterator script holds
-/// keeps them - and through them their tree and document - for as long as it
-/// lives. Blink: NodeIteratorBase::Trace visits root_, NodeIterator::Trace
-/// visits reference_ (core/dom/node_iterator.cc). They were bare pointers,
-/// and `root` read a freed node once its tree was collected (lane ownerdoc,
-/// crane/od-node-iterator-keeps-its-nodes.html).
+/// The edges an engine that traces no held node keeps in the holds' place
+/// (`NodeMemberHold`).
 ///
 /// Reference and candidate are separate node pointers. The pre-removing
 /// steps adjust both, and leave both untouched when an inclusive ancestor
 /// of root is removed. A temporary Owned root keeps the original filtered
 /// node across script even when the candidate is adjusted to another node.
-///
-/// An iterator is made only by createNodeIterator(), which the binding wraps
-/// as it returns: until then traceChild holds the nodes strongly for the
-/// wrapper it waits for, and `deinit` lets that hold go if the iterator is
-/// freed unwrapped (an error inside createNodeIterator).
 const root_slot: engine.TracedSlot = .{ .name = "root" };
 const reference_slot: engine.TracedSlot = .{ .name = "reference" };
 const candidate_slot: engine.TracedSlot = .{ .name = "candidate" };
 
-/// Set `instance`'s reference to `node`, keeping it (`reference_slot`) when it
-/// is not the root.
+/// Set `instance`'s reference to `node`, and keep it.
 fn setReference(instance: *runtime.Instance, internal: *InternalState, node: ?*runtime.Instance) void {
     internal.reference = node;
-    internal.reference_hold.set(node);
-    const kept: ?*runtime.Instance = if (node == internal.root) null else node;
-    if (kept == internal.traced_reference) return;
-    internal.traced_reference = kept;
-    // traced-edges: leak-shape: the node is held natively by its counted hold (node_holds, refcount step 7: counts decide frees), so a lost edge only loses its wrapper's identity, never frees it
-    if (kept) |n| engine.traceChild(instance, n, reference_slot) else engine.forgetTracedChild(instance, reference_slot);
+    internal.reference_hold.set(instance, node, reference_slot);
 }
 
-/// The in-flight node pointer has the same traced ownership as reference.
-/// Removals may move it while a filter runs; clear it on every traverse exit.
+/// The in-flight node pointer is kept as the reference is. Removals may move
+/// it while a filter runs; clear it on every traverse exit.
 fn setCandidate(instance: *runtime.Instance, internal: *InternalState, node: ?*runtime.Instance) void {
     internal.candidate = node;
-    internal.candidate_hold.set(node);
-    const kept: ?*runtime.Instance = if (node == internal.root) null else node;
-    if (kept == internal.traced_candidate) return;
-    internal.traced_candidate = kept;
-    // traced-edges: leak-shape: the node is held natively by its counted hold (node_holds, refcount step 7: counts decide frees), so a lost edge only loses its wrapper's identity, never frees it
-    if (kept) |n| engine.traceChild(instance, n, candidate_slot) else engine.forgetTracedChild(instance, candidate_slot);
+    internal.candidate_hold.set(instance, node, candidate_slot);
 }
 
 /// The hooks this type owns (src/dom), installed once, at process start,
@@ -243,15 +227,12 @@ pub fn deinit(instance: *runtime.Instance) void {
                 document_internals.unregisterNodeIterator(doc, instance);
             }
         }
-        // An iterator its wrapper's collection frees has no edges left to
-        // end; one freed unwrapped lets go of what waits for its wrapper.
-        if (internal.root_traced) engine.forgetTracedChild(instance, root_slot);
-        if (internal.traced_reference != null) engine.forgetTracedChild(instance, reference_slot);
-        if (internal.traced_candidate != null) engine.forgetTracedChild(instance, candidate_slot);
+        // One freed unwrapped lets go of the filter that waits for its
+        // wrapper (node_filter.store).
         engine.forgetUnwrappedTracedOwner(instance);
-        internal.root_hold.release();
-        internal.reference_hold.release();
-        internal.candidate_hold.release();
+        internal.root_hold.release(instance, root_slot);
+        internal.reference_hold.release(instance, reference_slot);
+        internal.candidate_hold.release(instance, candidate_slot);
         node_filter.release(internal.filter);
         internal.filter = null;
         internal.deinit();
@@ -272,10 +253,8 @@ fn setUp(
     const internal = getInternal(instance);
     // Step 2: Set iterator's root and iterator's reference to root.
     internal.root = root;
-    internal.root_hold.set(root);
+    internal.root_hold.set(instance, root, root_slot);
     setReference(instance, internal, root);
-    try engine.traceChildChecked(instance, root, root_slot);
-    internal.root_traced = true;
     // Step 3: Set iterator's pointer before reference to true.
     internal.pointer_before_reference = true;
     // Step 4: Set iterator's whatToShow to whatToShow.
@@ -295,17 +274,36 @@ fn setUp(
 // ============================================================================
 
 /// DOM §6.2 - NodeIterator.root
-/// Returns the root node
+/// Returns the root node: the one the iterator holds, so the same object at
+/// every read ([SameObject]).
 pub fn get_root(instance: *runtime.Instance) anyerror!*runtime.Instance {
-    const internal = getInternal(instance);
-    return internal.root orelse return error.InvalidStateError;
+    // Null only once a realm's end freed the node: a teardown net.
+    return getInternal(instance).root_hold.get() orelse error.InvalidStateError;
 }
 
 /// DOM §6.2 - NodeIterator.referenceNode
 /// Returns the current reference node
 pub fn get_referenceNode(instance: *runtime.Instance) anyerror!*runtime.Instance {
-    const internal = getInternal(instance);
-    return internal.reference orelse return error.InvalidStateError;
+    // Null only once a realm's end freed the node: a teardown net.
+    return getInternal(instance).reference_hold.get() orelse error.InvalidStateError;
+}
+
+// What a page reads of an iterator, as direct members (codegen direct_members.zig): of the iterator's State alone.
+
+fn directState(state: *const State) error{AskGeneric}!*const InternalState {
+    return state.own._internal orelse error.AskGeneric;
+}
+
+pub fn direct_root(state: *const State) error{AskGeneric}!?*const runtime.Instance {
+    return (try directState(state)).root_hold.get() orelse error.AskGeneric;
+}
+
+pub fn direct_referenceNode(state: *const State) error{AskGeneric}!?*const runtime.Instance {
+    return (try directState(state)).reference_hold.get() orelse error.AskGeneric;
+}
+
+pub fn direct_pointerBeforeReferenceNode(state: *const State) error{AskGeneric}!bool {
+    return (try directState(state)).pointer_before_reference;
 }
 
 /// DOM §6.2 - NodeIterator.pointerBeforeReferenceNode

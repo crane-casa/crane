@@ -150,22 +150,13 @@ pub fn parseRepetition(text: []const u8) ?Repetition {
 /// context creation algorithm's step 1 (and the offscreen one's): "Let
 /// settings be the result of converting options to the dictionary type
 /// CanvasRenderingContext2DSettings. (This can throw an exception.)" - in
-/// `realm`, with what it throws rethrown there (error.ExceptionPending). A
+/// `realm`, where what it throws is left pending (error.ExceptionPending). A
 /// null options converts to every member's default.
 pub fn convertSettings(realm: runtime.Context, options: runtime.JSValue, allocator: Allocator) (engine.Error || error{ExceptionPending})!Settings {
     if (engine.typeOf(realm, options) != .object) return .{};
-    const result = try engine.convertFromJS(dictionaries.CanvasRenderingContext2DSettings, .{}, realm, options, allocator);
-    switch (result) {
-        .normal => |held| {
-            defer held.release(allocator);
-            return Settings.from(held.value);
-        },
-        .throw => |exception| {
-            defer exception.release();
-            try engine.throwValue(realm, exception.value);
-            return error.ExceptionPending;
-        },
-    }
+    const settings = try engine.convertFromJS(dictionaries.CanvasRenderingContext2DSettings, realm, options, allocator);
+    defer settings.release(allocator);
+    return Settings.from(settings.value);
 }
 
 /// The clipping region (4.12.5.1.13): "the largest infinite surface"

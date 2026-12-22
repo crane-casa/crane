@@ -546,22 +546,64 @@ pub const DocumentCounts = struct {
     /// html.layout_reads), every move from then on is reported to it as it
     /// happens - the node whose children, data or attributes moved it
     /// (dom.layout_source.changed; protocol 6.9 invalidateLayout; GitHub
-    /// #547) - so it lays out what changed, not the whole document.
+    /// #547) - so it lays out what changed, not the whole document. And the
+    /// QUERY WATCH: set while the document's query index holds something
+    /// (dom.query_index; GitHub #566), every move that can be one of its
+    /// lists' is reported to it, and it notes it on those.
     version: Version = .{},
 
     pub const Version = packed struct(u64) {
-        tree: u62 = 0,
         rendering_watch: bool = false,
         layout_watch: bool = false,
+        query_watch: bool = false,
+        /// With the query watch: the attribute names a list is of, `class` for
+        /// a class token's, each the bit its id chooses. A change of any other
+        /// attribute - most changes, on a page that sets styles and titles -
+        /// is no list's and is not reported: two loads and a test.
+        query_names: u16 = 0,
+        /// The word's last field, so one mutation more is one addition to the
+        /// word (`move`). It wraps after 2^45 mutations, months of nothing
+        /// else; a reader is wrong then only if it kept a number exactly so
+        /// many ago.
+        tree: u45 = 0,
+
+        inline fn move(self: *Version) void {
+            self.* = @bitCast(@as(u64, @bitCast(self.*)) +% (1 << @bitOffsetOf(Version, "tree")));
+        }
+
+        /// Nobody watches: one question at every mutation, whoever may.
+        inline fn unwatched(self: Version) bool {
+            return !(self.rendering_watch or self.layout_watch or self.query_watch);
+        }
+
+        inline fn nameBit(name: NameId) u16 {
+            return @as(u16, 1) << @truncate(@backingInt(name));
+        }
+
+        /// Whether a query's list can be of the attribute `name`.
+        inline fn mayList(self: Version, name: NameId) bool {
+            return self.query_watch and self.query_names & nameBit(name) != 0;
+        }
     };
+
+    /// The query index has a list of the attribute `name`: its changes are reported from here on.
+    pub fn listsName(self: *DocumentCounts, name: NameId) void {
+        self.version.query_names |= Version.nameBit(name);
+    }
 };
+
+const QueryChange = @import("query_index.zig").Change;
+const NameId = @import("attribute_names.zig").NameId;
+const ValueId = @import("attribute_values.zig").ValueId;
 
 /// What moved a document's tree version: the node, whose document a
 /// rendering watch asks a frame of.
 const Mutated = union(enum) { instance: *runtime.Instance, node: *NodeBase };
 
-fn bumpTreeVersion(counts: *DocumentCounts, mutated: Mutated, layout: LayoutChange) void {
-    counts.version.tree +%= 1;
+inline fn bumpTreeVersion(counts: *DocumentCounts, mutated: Mutated, layout: LayoutChange, query: QueryChange) void {
+    counts.version.move();
+    if (counts.version.unwatched()) return;
+    if (query != .none and counts.version.query_watch) queryChanged(counts, mutated, query);
     if (counts.version.layout_watch) layoutChanged(mutated, layout);
     if (!counts.version.rendering_watch) return;
     counts.version.rendering_watch = false;
@@ -572,11 +614,36 @@ fn bumpTreeVersion(counts: *DocumentCounts, mutated: Mutated, layout: LayoutChan
 /// (`.removed`) of `child` under `parent`: the layout is told both (GitHub
 /// #584: it attaches or detaches the child's boxes, not its parent's level).
 fn bumpTreeVersionChild(counts: *DocumentCounts, parent: *NodeBase, child: *NodeBase, layout: LayoutChange) void {
-    counts.version.tree +%= 1;
+    counts.version.move();
+    if (counts.version.unwatched()) return;
+    if (counts.version.query_watch and parent.isConnected()) queryChanged(counts, .{ .node = parent }, .{ .child = .{ .parent = parent, .node = child, .came = layout == .inserted } });
     if (counts.version.layout_watch) layoutChildChanged(parent, child, layout);
     if (!counts.version.rendering_watch) return;
     counts.version.rendering_watch = false;
     renderingWatchFired(.{ .node = parent });
+}
+
+/// A document whose query index holds something mutated. The watch ends when the index let go of all it had, and begins
+/// again with the next query that asks for a list (tree_ordered_map.queryIndex).
+noinline fn queryChanged(counts: *DocumentCounts, mutated: Mutated, change: QueryChange) void {
+    switch (change) {
+        .none => return,
+        .all => return stopQueryWatch(counts),
+        .child => {},
+        // The lists are of the document's own tree.
+        .attribute => |attribute| if (!attribute.element.isConnected()) return,
+    }
+    const instance: ?*runtime.Instance = switch (mutated) {
+        .instance => |node_instance| node_instance,
+        .node => |node| node.registeredInstance(),
+    };
+    const mutated_node = instance orelse return stopQueryWatch(counts);
+    const document = nodeDocument(mutated_node) orelse return stopQueryWatch(counts);
+    if (!@import("tree_ordered_map.zig").queryIndexFollows(document, change)) stopQueryWatch(counts);
+}
+
+fn stopQueryWatch(counts: *DocumentCounts) void {
+    counts.version.query_watch = false;
 }
 
 noinline fn layoutChildChanged(parent: *NodeBase, child: *NodeBase, reason: LayoutChange) void {
@@ -616,19 +683,26 @@ noinline fn renderingWatchFired(mutated: Mutated) void {
         .instance => |node_instance| node_instance,
         .node => |node| node.registeredInstance() orelse return,
     };
-    // A Document's ownerDocument is null: the node is its own document. Read from the node's own
-    // document word, not the ownerDocument getter through the generated interface (lane ins653 D7,
-    // [ruling ins653-8]); a document freed under the node reads as none, as the getter's
-    // InvalidStateError did.
+    @import("update_the_rendering.zig").requestFrame(nodeDocument(instance) orelse return);
+}
+
+/// The document of the node `instance`, itself for a Document. Read from the node's own document word, not the
+/// ownerDocument getter through the generated interface (lane ins653 D7, [ruling ins653-8]); null for a document freed
+/// under the node, as the getter's InvalidStateError said.
+fn nodeDocument(instance: *runtime.Instance) ?*runtime.Instance {
     const base = @import("node_base.zig").ofState(instance.state);
-    const document = if (base.node_type == NodeBase.DOCUMENT_NODE)
-        instance
-    else blk: {
-        const named = base.documentInstance() orelse break :blk instance;
-        if (!base.documentIsLive()) return;
-        break :blk named;
-    };
-    @import("update_the_rendering.zig").requestFrame(document);
+    if (base.node_type == NodeBase.DOCUMENT_NODE) return instance;
+    const named = base.documentInstance() orelse return instance;
+    return if (base.documentIsLive()) named else null;
+}
+
+/// Report `document`'s mutations to its query index from now on. Whether they were reported until now: if not, the index
+/// has no list, and says so of each it makes (`DocumentCounts.listsName`).
+pub inline fn watchQueries(counts: *DocumentCounts) bool {
+    if (counts.version.query_watch) return true;
+    counts.version.query_watch = true;
+    counts.version.query_names = 0;
+    return false;
 }
 
 /// Start (`on`) or stop watching `document`'s rendering
@@ -655,8 +729,12 @@ pub fn formsVersion(document: *runtime.Instance) ?u32 {
 /// An attribute of `element` was set, changed or removed (DOM "handle
 /// attribute changes"): its node document's tree version moves. `document`
 /// is that document's own node, null when it was freed under the element.
-pub fn attributeChanged(element: *runtime.Instance, document: ?*NodeBase) void {
-    if (countsOfDocumentNode(document orelse return)) |counts| bumpTreeVersion(counts, .{ .instance = element }, .attribute);
+/// `name` is the attribute's, and `old` the value it had, held by the caller;
+/// null when it had none.
+pub fn attributeChanged(element: *runtime.Instance, document: ?*NodeBase, name: NameId, old: ?ValueId) void {
+    const counts = countsOfDocumentNode(document orelse return) orelse return;
+    const change: QueryChange = if (counts.version.mayList(name)) .{ .attribute = .{ .element = @import("node_base.zig").ofState(element.state), .name = name, .old = old } } else .none;
+    bumpTreeVersion(counts, .{ .instance = element }, .attribute, change);
 }
 
 /// `node`'s data changed (DOM "replace data", steps 5-7): its node
@@ -665,7 +743,7 @@ pub fn attributeChanged(element: *runtime.Instance, document: ?*NodeBase) void {
 /// CharacterData::notifyParentAfterChange move theirs. A live collection of
 /// elements does not read data, but an XPath iterator's nodes may.
 pub fn characterDataChanged(node: *runtime.Instance) void {
-    if (countsOfNodeDocument(@import("node_base.zig").ofState(node.state))) |counts| bumpTreeVersion(counts, .{ .instance = node }, .text);
+    if (countsOfNodeDocument(@import("node_base.zig").ofState(node.state))) |counts| bumpTreeVersion(counts, .{ .instance = node }, .text, .none);
 }
 
 /// Which form owns `element`, or whether it is listed at all, changed without
@@ -678,7 +756,7 @@ pub fn characterDataChanged(node: *runtime.Instance) void {
 /// tree again. Blink's HTMLFormElement::Associate and Disassociate invalidate
 /// the form's listed elements and collections the same way.
 pub fn formAssociationChanged(element: *runtime.Instance) void {
-    if (countsOfNodeDocument(@import("node_base.zig").ofState(element.state))) |counts| bumpTreeVersion(counts, .{ .instance = element }, .attribute);
+    if (countsOfNodeDocument(@import("node_base.zig").ofState(element.state))) |counts| bumpTreeVersion(counts, .{ .instance = element }, .attribute, .none);
 }
 
 /// What the owners supply: the Document impl its counts, the Node impl the
@@ -907,12 +985,35 @@ pub fn wrapperDeref(node: *NodeBase) void {
 // ============================================================================
 
 /// A holder's reference on `node` (`ref` without a ledger).
-pub fn holderRef(node: *NodeBase) void {
+///
+/// An add in line where the node is held already and no teardown of it runs: a querySelectorAll() result takes one on each of
+/// its nodes, and most of them have one from the result before it. Out of line it was 17 instructions of each node (lane
+/// sel667, GitHub #689).
+pub inline fn holderRef(node: *NodeBase) void {
+    // From one reference to the last but one.
+    if (node.rc -% NodeBase.rc_one < std.math.maxInt(u32) - 2 * NodeBase.rc_one and !node.rc_flags.destroying) {
+        refcount_audit.checkRead(node, .reference, @returnAddress());
+        node.rc +%= NodeBase.rc_one;
+        return;
+    }
+    firstHolderRef(node);
+}
+
+noinline fn firstHolderRef(node: *NodeBase) void {
     unledgeredRef(node, "a holder");
 }
 
-/// A holder's reference on `node` ends (`deref` without a ledger).
-pub fn holderDeref(node: *NodeBase) void {
+/// A holder's reference on `node` ends (`deref` without a ledger): in line, as `holderRef`, where the node is held after it
+/// too. Of a Document each end is looked at (`unledgeredDeref`).
+pub inline fn holderDeref(node: *NodeBase) void {
+    if (node.rc >= 2 * NodeBase.rc_one and node.node_type != NodeBase.DOCUMENT_NODE) {
+        node.rc -%= NodeBase.rc_one;
+        return;
+    }
+    lastHolderDeref(node);
+}
+
+noinline fn lastHolderDeref(node: *NodeBase) void {
     unledgeredDeref(node, "a holder");
 }
 
@@ -1223,7 +1324,7 @@ const counts_from_node: usize = @offsetOf(interfaces.Document.State, "_embedded"
     @import("node_base.zig").offset_in_state;
 
 /// Document's bit of `NodeBase.live`: its state is made and not torn down.
-const document_level: u8 = 1 << 1;
+pub const document_level: u8 = 1 << 1;
 comptime {
     if (@FieldType(interfaces.Document.State, "base") != interfaces.Node.State) @compileError("Document is no longer one level above Node: its bit of NodeBase.live moved (runtime.OwnState)");
 }
@@ -1541,7 +1642,7 @@ pub fn moveChild(node: *NodeBase, new_parent: *NodeBase) void {
     const moves = node.subtree_holds != 0 and old_parent != new_parent;
     const now_held: ?*NodeBase = if (moves) raise(null, new_parent) else null;
     if (countsOfParent(new_parent)) |counts| {
-        bumpTreeVersion(counts, .{ .node = new_parent }, .tree);
+        bumpTreeVersion(counts, .{ .node = new_parent }, .tree, .all);
         // The old parent's children changed too (a move is one version move).
         if (counts.version.layout_watch and old_parent != new_parent) layoutChanged(.{ .node = old_parent }, .tree);
     }
@@ -1689,13 +1790,16 @@ pub fn hostGone(hosted_root: *NodeBase) void {
 /// while it lives, queued again if its free was waiting for that tree.
 pub fn nodeDocumentChanged(node: *NodeBase, old: ?*DocumentCounts, new: ?*DocumentCounts, old_document: ?*NodeBase) void {
     if (node.node_type == NodeBase.DOCUMENT_NODE) return;
+    // Adoption takes a node out of its tree first (DOM "adopt" step 2), so
+    // it is in none of a query's lists.
+    const lists: QueryChange = if (node.isConnected()) .all else .none;
     if (old) |counts| {
         addTo(&counts.referencing_nodes, -1, "referencing_nodes");
-        bumpTreeVersion(counts, .{ .node = node }, .tree);
+        bumpTreeVersion(counts, .{ .node = node }, .tree, lists);
     }
     if (new) |counts| {
         addTo(&counts.referencing_nodes, 1, "referencing_nodes");
-        if (old != null) bumpTreeVersion(counts, .{ .node = node }, .tree);
+        if (old != null) bumpTreeVersion(counts, .{ .node = node }, .tree, lists);
     }
     if (node.parent_node != null or node.rc_flags.hosted) return;
     const held: i64 = @intFromBool(node.subtree_holds != 0);

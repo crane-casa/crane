@@ -25,17 +25,15 @@ pub fn init(
 }
 
 pub fn deinit(instance: *runtime.Instance) void {
-    const state = instance.getState(State);
-    if (state.own._internal) |slots| {
-        state.own._internal = null;
-        slots.deinit();
-    }
+    const slots = sw.controller_slots.get(instance) orelse return;
+    sw.controller_slots.remove(instance);
+    slots.deinit();
 }
 
 /// `signal` - § 5.4.3: Return this.[[abortController]]'s signal.
 pub fn get_signal(instance: *runtime.Instance) anyerror!*runtime.Instance {
     const controller = sw.controllerOf(instance) orelse return error.TypeError;
-    const abort_controller = controller.abort_controller orelse return error.InvalidStateError;
+    const abort_controller = sw.abortController(controller) orelse return error.InvalidStateError;
     return interfaces.AbortController.get_signal(abort_controller);
 }
 

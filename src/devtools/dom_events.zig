@@ -118,6 +118,7 @@ const vtable: inspector_probes.VTable = .{
     .did_push_shadow_root = didPushShadowRoot,
     .top_layer_elements_changed = topLayerElementsChanged,
     .node_created = nodeCreated,
+    .records_new_nodes = recordsNewNodes,
     .slot_assignment_changed = slotAssignmentChanged,
     .flush_slot_distribution = flushSlotDistribution,
     .rendering_updated = renderingUpdated,
@@ -127,12 +128,20 @@ const vtable: inspector_probes.VTable = .{
     .control_value_changed = controlValueChanged,
     .style_element_created = styleElementCreated,
     .force_pseudo_state = forcePseudoState,
+    .force_starting_style = forceStartingStyle,
 };
 
 /// Whether a CSS agent of the Browser forces `which` on `element`.
 fn forcePseudoState(context: *anyopaque, element: *runtime.Instance, which: inspector_probes.ForcedPseudo) bool {
     var buffer: [max_agents]*PageSession = undefined;
     for (agentsOf(context, &buffer)) |session| if (css_domain.forcesPseudoState(session, element, which)) return true;
+    return false;
+}
+
+/// Whether a CSS agent of the Browser keeps `element` in its starting style.
+fn forceStartingStyle(context: *anyopaque, element: *runtime.Instance) bool {
+    var buffer: [max_agents]*PageSession = undefined;
+    for (agentsOf(context, &buffer)) |session| if (css_domain.forcesStartingStyle(session, element)) return true;
     return false;
 }
 
@@ -231,6 +240,13 @@ fn topLayerElementsChanged(context: *anyopaque, document: *runtime.Instance) voi
 fn nodeCreated(context: *anyopaque, node: *runtime.Instance) void {
     var buffer: [max_agents]*PageSession = undefined;
     for (agentsOf(context, &buffer)) |session| dom_domain.nodeCreated(session, node);
+}
+
+fn recordsNewNodes(context: *anyopaque) bool {
+    const side: *BrowserSide = @ptrCast(@alignCast(context));
+    if (side.snapshot_agents.sessions.items.len != 0) return true;
+    for (side.dom_agents.sessions.items) |session| if (session.states.DOM.capture_node_stack_traces) return true;
+    return false;
 }
 
 fn slotAssignmentChanged(context: *anyopaque, slot: *runtime.Instance) void {

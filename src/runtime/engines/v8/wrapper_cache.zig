@@ -2551,11 +2551,13 @@ pub const WrapperCache = struct {
     };
 
     /// A private key (owned) and the child's wrapper, a strong Global
-    /// (owned): what `v8_Object_SetPrivateRef` will set on the owner. No
+    /// (owned): what `v8_Object_SetPrivateRef` will set on the owner - or, for
+    /// a slot its wrapper has a `field` for, `v8_Object_SetTracedField`. No
     /// child is a reservation (`reserveDeferredEdge`): the edge's storage,
     /// made before the child's wrap, which every reader skips.
     pub const DeferredEdge = struct {
         key: []u8,
+        field: ?u8,
         child: ?*v8.Value,
 
         fn dispose(self: DeferredEdge, allocator: std.mem.Allocator) void {
@@ -2569,14 +2571,14 @@ pub const WrapperCache = struct {
     /// hold is strong. Replaces an edge in the same key.
     pub fn deferEdge(self: *Self, owner: *runtime.Instance, key: []const u8, child: *v8.Value) error{OutOfMemory}!void {
         errdefer v8.v8_Global_Dispose(child);
-        const edge = try self.edgeOf(owner, key);
+        const edge = try self.edgeOf(owner, key, null);
         if (edge.child) |previous| v8.v8_Global_Dispose(previous);
         edge.child = child;
     }
 
     /// `owner`'s deferred edge under `key`, made - with no child - when it
     /// has none; OutOfMemory with nothing made.
-    fn edgeOf(self: *Self, owner: *runtime.Instance, key: []const u8) error{OutOfMemory}!*DeferredEdge {
+    fn edgeOf(self: *Self, owner: *runtime.Instance, key: []const u8, field: ?u8) error{OutOfMemory}!*DeferredEdge {
         node_wrappers.noteWrapWaits(owner);
         const owners = self.edges_before_wrap.count();
         if (owners < small_deferred_map or owners >= self.prune_watermark) {
@@ -2600,7 +2602,7 @@ pub const WrapperCache = struct {
         // nothing at the wrap, and a dead owner's is pruned.
         const owned_key = try self.allocator.dupe(u8, key);
         errdefer self.allocator.free(owned_key);
-        try gop.value_ptr.edges.append(self.allocator, .{ .key = owned_key, .child = null });
+        try gop.value_ptr.edges.append(self.allocator, .{ .key = owned_key, .field = field, .child = null });
         return &gop.value_ptr.edges.items[gop.value_ptr.edges.items.len - 1];
     }
 
@@ -2611,8 +2613,8 @@ pub const WrapperCache = struct {
     /// that could not be kept - and a wrap that succeeds is always kept
     /// (`fillDeferredEdge`). An edge already in `key` is its own
     /// reservation, and keeps its child until the fill.
-    pub fn reserveDeferredEdge(self: *Self, owner: *runtime.Instance, key: []const u8) error{OutOfMemory}!void {
-        _ = try self.edgeOf(owner, key);
+    pub fn reserveDeferredEdge(self: *Self, owner: *runtime.Instance, key: []const u8, field: ?u8) error{OutOfMemory}!void {
+        _ = try self.edgeOf(owner, key, field);
     }
 
     /// Keep `child` - a Global the cache takes over, on failure too - in the
@@ -2690,6 +2692,10 @@ pub const WrapperCache = struct {
             // weak may be gone.
             const child = edge.child orelse continue;
             if (v8.v8_Global_IsEmpty(child)) continue;
+            if (edge.field) |field| {
+                invariant.assert(v8.v8_Object_SetTracedField(self.isolate.?, wrapper, field, child), @src());
+                continue;
+            }
             v8.v8_Object_SetPrivateRef(wrapper, edge.key.ptr, @intCast(edge.key.len), child);
         }
     }

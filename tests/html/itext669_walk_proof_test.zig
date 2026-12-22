@@ -1,5 +1,5 @@
 //! GitHub #669 B1: a walk's proof that its subtree's cached styles hold
-//! (dom.style.engine.WalkProof; [ruling itext669-4]).
+//! (a root of dom.style.engine.ReadProof; [ruling itext669-4]).
 //!
 //! A walk of an element's subtree whose every style read came from a cache
 //! that held leaves a proof on the document's style engine: the stamp of
@@ -237,7 +237,7 @@ test "a proof ends with its document: a navigation's document and a removed ifra
     if (builtin.mode == .debug) {
         const rare = try p.rare();
         try testing.expectEqual(@as(usize, 0), rare.proven_walks);
-        try testing.expect(rare.walk_proof == null);
+        try testing.expect(rare.read_proof == null);
     }
     try p.run("t.innerHTML = '<div>b</div>'");
     try p.expectText("[t.innerText, t.innerText, t.innerText].join('|')", "b|b|b");

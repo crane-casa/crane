@@ -78,6 +78,8 @@ pub fn relayout(doc: *root_mod.DocumentLayout, allocator: Allocator, src: platfo
         if (doc.reports_overflowed) return error.Whole;
         try pass.process(doc.reports.items[i], i);
     }
+    // The fragments of the boxes that went, before the new ones' are added.
+    try pass.tree.compactFragments(allocator);
     try pass.layOutRoots();
     try block.layoutPositioned(&pass.ctx);
     try pass.tree.compactFragments(allocator);
@@ -102,6 +104,10 @@ const Pass = struct {
     /// For each report there was when the pass began: whether it is an
     /// insertion or removal read one child at a time (`planChildChanges`).
     alone: []const bool = &.{},
+    /// The nodes whose level of boxes this pass has generated from the
+    /// source (`regenerateLevel`), for `regenerateOnce`. The pass's own: the
+    /// next one starts with none.
+    generated: std.AutoHashMapUnmanaged(u64, void) = .empty,
     /// The Browser's count of how reported styles were checked.
     rechecks: *root_mod.Rechecks,
 
@@ -171,9 +177,9 @@ const Pass = struct {
         const index = tree.of(node) orelse return self.unboxedChanged(node, .text);
         // Empty: it has no box now. Inside an anonymous block: its run may
         // be white space alone now, which has none.
-        if (self.reader.text(node).len == 0) return self.regenerateLevel(self.levelParent(index), none, true);
+        if (self.reader.text(node).len == 0) return self.regenerateOnce(self.levelParent(index));
         const parent = tree.get(index).parent;
-        if (parent != none and tree.get(parent).node.id == 0) return self.regenerateLevel(self.levelParent(index), none, true);
+        if (parent != none and tree.get(parent).node.id == 0) return self.regenerateOnce(self.levelParent(index));
         try self.markLayout(index);
     }
 
@@ -184,7 +190,7 @@ const Pass = struct {
         // A Text node has no children (a report of one moved between
         // documents names it): nothing of its own changed.
         if (self.tree.get(index).node_kind == .text) return;
-        try self.regenerateLevel(index, none, true);
+        try self.regenerateOnce(index);
     }
 
     /// One of an element's attributes changed, or what is read of it that
@@ -804,7 +810,7 @@ const Pass = struct {
                     if (!last) return;
                     // Its data: a box when it has any.
                     if (reason != .text and reason != .tree) return;
-                    return self.regenerateLevel(ancestor, none, true);
+                    return self.regenerateOnce(ancestor);
                 },
                 .element => {
                     var value: LayoutStyle = undefined;
@@ -829,6 +835,7 @@ const Pass = struct {
                             if (last) {
                                 // Its children are the ancestor's level: a
                                 // child list or a style its text inherits.
+                                if (reason == .tree) return self.regenerateOnce(ancestor);
                                 return self.regenerateLevel(ancestor, none, true);
                             }
                         },
@@ -953,6 +960,33 @@ const Pass = struct {
     // Generating boxes again
     // ------------------------------------------------------------------
 
+    /// Generate the level of `index`, the box its node has now, again for a
+    /// report of what the source lists there - a child list, a text's data -
+    /// unless this pass has generated it already, for another report (GitHub
+    /// #821).
+    ///
+    /// The source does not change while a pass runs, and each such report
+    /// reads it as it is now: the second one about a node would make the
+    /// level the first one made. What a pass finds out about a child after
+    /// that generates the level again by itself: a style report whose box is
+    /// another kind now (`regenerate`), a child whose own level moved its
+    /// kind (the end of `regenerateLevel`). And a node whose own box is made
+    /// again later takes its children from the source with it, so the level
+    /// of its new box is as new as the marked one was.
+    ///
+    /// A list of 1,000 rows cleared and filled again is 2,000 reports: its
+    /// level was generated 2,000 times, and the pass's arena held each,
+    /// 200 MB. The three engines mark at the change and read the mark once.
+    /// Blink: Element::RebuildChildrenLayoutTrees, one walk of a container's
+    /// children however many need a reattach. WebKit: RenderTreeUpdater,
+    /// one walk of a parent's children under an update root. Gecko: lazy
+    /// frame construction, NODE_DESCENDANTS_NEED_FRAMES on the parent, its
+    /// children walked once by the next restyle.
+    fn regenerateOnce(self: *Pass, index: Index) Error!void {
+        if (self.generated.contains(self.tree.get(index).node.id)) return;
+        try self.regenerateLevel(index, none, true);
+    }
+
     /// Generate `index`'s box again: its level, `index` not reused.
     fn regenerate(self: *Pass, index: Index) Error!void {
         if (index == self.tree.root) return error.Whole;
@@ -1002,7 +1036,7 @@ const Pass = struct {
         // Element boxes linked again where they are wanted, with their old
         // parents (a box whose parent changes lays out again).
         var reusable: std.AutoHashMapUnmanaged(u64, Index) = .empty;
-        var parents: std.AutoHashMapUnmanaged(Index, Index) = .empty;
+        var parents: std.AutoArrayHashMapUnmanaged(Index, Index) = .empty;
         const can_reuse = reuse and box.node_kind == .element and !style.base_select;
         if (can_reuse) for (old.items) |child| {
             const c = tree.get(child);
@@ -1017,6 +1051,8 @@ const Pass = struct {
             // that element - and the builder offers this level's boxes to
             // the new element's children too.
             if (self.stale(child)) continue;
+            // Nor one whose node is in no flat tree now: no level lists it.
+            if (self.reader.parent(c.node).id == 0) continue;
             try reusable.put(self.scratch, c.node.id, child);
             try parents.put(self.scratch, child, c.parent);
         };
@@ -1028,6 +1064,12 @@ const Pass = struct {
         for (wrappers.items) |wrapper| tree.freeSubtree(allocator, wrapper);
         tree.get(index).first_child = none;
         tree.get(index).last_child = none;
+        // What was not offered goes before the new boxes are made, which take
+        // its slots: a list filled anew would hold its old boxes and its new
+        // ones at once, in a box list that never shrinks (GitHub #821) - 1.4
+        // MB for good in a page of 1,000 rows. A whole layout clears first
+        // too.
+        for (old.items) |child| if (!parents.contains(child)) tree.freeSubtree(allocator, child);
         // The new level.
         var builder = self.builder;
         builder.reusable = if (can_reuse) &reusable else null;
@@ -1048,16 +1090,10 @@ const Pass = struct {
                 tree.link(index, text);
             }
         }
-        // The old boxes not linked again: freed with their subtrees.
-        for (old.items) |child| {
-            const kept = if (tree.get(child).node_kind == .element) blk: {
-                // Never offered (`exclude`, a box whose node has a newer
-                // one): freed.
-                if (!can_reuse or !parents.contains(child)) break :blk false;
-                break :blk !reusable.contains(tree.get(child).node.id);
-            } else false;
-            if (kept) continue;
-            tree.freeSubtree(allocator, child);
+        // The boxes offered and not linked again - their nodes have another
+        // place now - freed with their subtrees.
+        for (parents.keys()) |child| {
+            if (reusable.contains(tree.get(child).node.id)) tree.freeSubtree(allocator, child);
         }
         // The new boxes' own levels first, then this one's.
         {
@@ -1068,6 +1104,7 @@ const Pass = struct {
             }
         }
         const moved = try builder.fixupLevel(index);
+        try self.generated.put(self.scratch, node.id, {});
         // A linked box in another parent (a new anonymous block, or none
         // now) reads another parent: laid out again.
         var parent_it = parents.iterator();

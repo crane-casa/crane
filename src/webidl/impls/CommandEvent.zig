@@ -13,12 +13,17 @@ pub const ImplError = error{NotImplemented};
 pub const InternalState = struct {
     allocator: std.mem.Allocator,
     command: []u8 = &.{},
-    // The event traces its source, including while waiting for its wrapper.
-    // Generation and saved realm are the teardown net, as in ToggleEvent.
+    // The event keeps its source as a ToggleEvent does, including while it
+    // waits for its wrapper. Generation and saved realm are the teardown net.
     source: ?dom.custom_elements.KeptInstance = null,
-    /// One counted reference on the source (refcount step 5g), taken beside
-    /// the edge. SHADOW MODE: the edge keeps it until refcount step 9b.
-    source_hold: dom.node_holds.RefHold = .{},
+    source_hold: dom.node_holds.NodeMemberHold = .{},
+
+    /// VTable.trace_held_nodes.
+    pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
+        const state = instance.stateAs(State) orelse return;
+        const internal = state.own._internal orelse return;
+        internal.source_hold.trace(tracer);
+    }
 };
 const source_slot: engine.TracedSlot = .{ .name = "source" };
 
@@ -34,8 +39,7 @@ pub fn init(allocator: std.mem.Allocator, comptime StateType: type, vtable: *con
 pub fn deinit(instance: *runtime.Instance) void {
     const state = instance.getState(State);
     if (state.own._internal) |internal| {
-        if (internal.source != null) engine.forgetTracedChild(instance, source_slot);
-        internal.source_hold.release();
+        internal.source_hold.releaseNoted(instance, source_slot);
         internal.allocator.free(internal.command);
         internal.allocator.destroy(internal);
         state.own._internal = null;
@@ -53,9 +57,8 @@ pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString,
     const internal = instance.getState(State).own._internal.?;
     internal.command = try ctx.allocator.dupe(u8, if (dict.command) |command| command.asSlice() else "");
     if (dict.source) |source| {
-        try engine.traceChildChecked(instance, source, source_slot);
         internal.source = dom.custom_elements.KeptInstance.of(source);
-        internal.source_hold.set(source);
+        internal.source_hold.takeNoted(instance, source, source_slot);
     }
 }
 

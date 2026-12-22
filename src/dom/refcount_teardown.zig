@@ -319,15 +319,16 @@ fn runGarbageTree(item: *DeferredTeardown.Item, budget: usize) DeferredTeardown.
         root.rc_flags.garbage = false;
         runtime.gc.onObjectFreed(instance);
         if (books) |b| b.freed_trees += 1;
-        return .{ .freed = 1, .done = true };
+        return .{ .freed = 1, .done = true, .work = item.weight + DeferredTeardown.chain_cost };
     }
     const freed = tree_teardown.freeDescendants(root, &item.position, budget);
     if (books) |b| {
         b.freed_nodes += freed.nodes;
         b.freed_plain += freed.plain;
     }
+    const work = freed.plain + (freed.nodes - freed.plain) * DeferredTeardown.chain_cost;
     // Children left, or the budget spent on them: the root next slice.
-    if (root.firstChild() != null or freed.nodes >= budget) return .{ .freed = freed.nodes, .done = false };
+    if (root.firstChild() != null or freed.nodes >= budget) return .{ .freed = freed.nodes, .done = false, .work = work };
     root.rc_flags.garbage = false;
     const plain = @import("plain_teardown.zig").freeRoot(root);
     if (!plain) runtime.gc.onObjectFreed(instance);
@@ -336,7 +337,7 @@ fn runGarbageTree(item: *DeferredTeardown.Item, budget: usize) DeferredTeardown.
         b.freed_nodes += 1;
         b.freed_plain += @intFromBool(plain);
     }
-    return .{ .freed = freed.nodes + 1, .done = true };
+    return .{ .freed = freed.nodes + 1, .done = true, .work = work + if (plain) 1 else DeferredTeardown.chain_cost };
 }
 
 /// The references on `document` that are its own pending work: one per

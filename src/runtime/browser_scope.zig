@@ -263,8 +263,6 @@ pub const BrowserScope = struct {
         node_bases,
         /// EventTarget's state: listeners and event handlers.
         event_targets,
-        /// StaticRange's boundary points.
-        static_ranges,
         /// html.window.Navigables: every browsing context of the Browser,
         /// read by every navigable lookup (dom.browser_state).
         navigables,
@@ -344,6 +342,10 @@ pub const BrowserScope = struct {
         /// Window has Event Timing work pending, which "update the
         /// rendering" dispatches (dom.event_timing; lane bindfix2).
         event_timings,
+        /// dom.query_index.Kept: the query indexes of the Browser's
+        /// documents, which an idle loop and a system short of memory free
+        /// ([ruling sel667-49]).
+        query_indexes,
     };
     const table_count = @typeInfo(Table).@"enum".field_names.len;
 

@@ -1,7 +1,8 @@
 //! A function queueMicrotask() queued while the debugger has the page paused
 //! waits (lane evt657 round 5, GitHub #665): the pause is inside the script
 //! that queued it, so no checkpoint runs before the script goes on - and it
-//! runs once the script has ended.
+//! runs once the script has ended. So does what is queued in a pause inside
+//! a microtask (round 6, GitHub #658), after the ones that waited already.
 
 const std = @import("std");
 const give_up = @import("give_up");
@@ -60,4 +61,36 @@ test "evt657 r5: a function queued before a debugger pause runs after the script
     const after = try host.evaluate(allocator, tab, "log.join('; ')", .{}, give_up.hostCall(give_up.default_ms));
     defer after.deinit(allocator);
     try testing.expectEqualStrings("{\"type\":\"string\",\"value\":\"script; microtask; queued in the pause\"}", after.json);
+}
+
+test "evt657 r6: what a debugger's pause inside a microtask queues runs after the microtasks that waited, in the order queued" {
+    var gpa: LeakChecked = .init;
+    defer testing.expect(gpa.deinit() == .ok) catch @panic("leak");
+    const allocator = gpa.allocator();
+    const host = try BrowserHost.start(allocator, .{});
+    defer host.stop();
+    const tab = try host.createTab(.{});
+    const loaded = try host.navigate(allocator, tab, "data:text/html,<script>window.log=[]</script>", .{ .wait = .complete, .timeout_ms = give_up.hostCall(give_up.default_ms) });
+    allocator.free(loaded);
+    const server = try devtools.Server.start(allocator, .{ .port = 0, .default_host = host });
+    defer server.stop();
+    const page = try attachPage(allocator, server);
+    defer allocator.free(page.session);
+    defer page.client.close();
+    const enabled = try page.client.call("Debugger.enable", "{}", page.session);
+    enabled.deinit();
+    const queued = try page.client.call("Runtime.evaluate", "{\"expression\":\"setTimeout(() => { queueMicrotask(() => log.push('1')); queueMicrotask(() => { debugger; log.push('2'); }); queueMicrotask(() => log.push('3')); }, 10); 0\"}", page.session);
+    queued.deinit();
+    const paused = try page.client.waitEvent("Debugger.paused");
+    defer paused.deinit();
+    const frame = cdp.at(paused.value, "params.callFrames").?.array.items[0];
+    var params_buffer: [400]u8 = undefined;
+    const evaluated = try page.client.call("Debugger.evaluateOnCallFrame", try std.fmt.bufPrint(&params_buffer, "{{\"callFrameId\":\"{s}\",\"expression\":\"queueMicrotask(() => log.push('4')); Promise.resolve().then(() => log.push('5')); queueMicrotask(() => log.push('6')); log.join('; ')\",\"returnByValue\":true}}", .{cdp.stringAt(frame, "callFrameId").?}), page.session);
+    defer evaluated.deinit();
+    try testing.expectEqualStrings("1", cdp.stringAt(evaluated.value, "result.result.value").?);
+    const resumed = try page.client.call("Debugger.resume", "{}", page.session);
+    resumed.deinit();
+    const after = try host.evaluate(allocator, tab, "log.join('; ')", .{}, give_up.hostCall(give_up.default_ms));
+    defer after.deinit(allocator);
+    try testing.expectEqualStrings("{\"type\":\"string\",\"value\":\"1; 2; 3; 4; 5; 6\"}", after.json);
 }

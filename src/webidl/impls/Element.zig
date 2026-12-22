@@ -60,7 +60,8 @@ const html_core = @import("html_core");
 /// The slot an Attr node is kept in: one per node, named by its address - an
 /// element keeps a node for each attribute script asked one for.
 fn attrSlot(buffer: []u8, attr: *runtime.Instance) engine.TracedSlot {
-    return .{ .name = std.fmt.bufPrint(buffer, "attr:{x}", .{@intFromPtr(attr)}) catch "attr" };
+    // traced-edges: to-node: drawn once for each Attr node script asks an element for, which keeps the element by an edge of its own
+    return .{ .name = std.fmt.bufPrint(buffer, "attr:{x}", .{@intFromPtr(attr)}) catch "attr", .to_node = .written_once };
 }
 
 /// `element` keeps `attr`, its node for one of its attributes. Fails when
@@ -295,6 +296,7 @@ pub fn installHooks() void {
         .node_at = &attrNodeAtHook,
         .existing_node_at = &existingAttrNodeAtHook,
         .set_parsed = &setParsedAttributesHook,
+        .set_scanned = &setScannedAttributesHook,
         .clone_from = &cloneAttributesHook,
     });
     // The list, the ID and classes and the qualified name, read in place by
@@ -311,8 +313,13 @@ pub fn installHooks() void {
         .data_offset = @offsetOf(State, "_embedded") + @offsetOf(InternalState, "data"),
         .node_state_offset = @offsetOf(State, "base"),
     });
-    // The element's style state, which the style engine keeps in it.
-    dom.style.hooks.install(.{ .element_style_slot = &styleSlotOf });
+    // The element's style state, which the style engine keeps in it, and
+    // where, for a walk that reads many elements' (lane bst598, GitHub #598;
+    // data_offset above says why it is one distance for every element).
+    dom.style.hooks.install(.{
+        .element_style_slot = &styleSlotOf,
+        .element_style_offset = @as(usize, @offsetOf(State, "_embedded") + @offsetOf(InternalState, "style")) -% @offsetOf(State, "base"),
+    });
     // The parsers' "create an element" sets names through `dom.node_creation`.
     dom.node_creation.installElement(.{ .set_names = &setNamesHook, .is_value = &isValueHook, .names = &namesHook, .run_copied_attribute_steps = &runCopiedAttributeSteps });
     dom.shadow_hosts.install(.{ .root_for_host = &shadowRootOf });
@@ -499,6 +506,12 @@ fn setCustomElementDefinition(instance: *runtime.Instance, definition: ?*dom.cus
 /// own State field (`own._internal`, runtime.OwnState).
 pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, comptime StateType: type, args: anytype) !void {
     if (comptime @hasField(@TypeOf(args), "copied")) return initCopied(StateType, instance, args.copied);
+    if (comptime @hasField(@TypeOf(args), "scanned")) {
+        // An element of a parser's list (dom.node_copy.ScannedBirth): its name's static record, which
+        // counts nothing, and no attribute yet.
+        Registry.createFor(StateType, instance).* = .{ .data = .{ .name = args.scanned.name } };
+        return;
+    }
 
     // Everything the element allocates later, and every free, goes through
     // its Browser's allocator, runtime.allocatorOf, found from its address -
@@ -545,7 +558,12 @@ fn initCopied(comptime StateType: type, instance: *runtime.Instance, birth: dom.
 /// tree scope, no document holds a form owner of it, and no other element's style reads it. The
 /// document's tree version does not move for it either: it is in no tree a cache has walked.
 fn runCopiedAttributeSteps(element: *runtime.Instance, copies: *dom.attribute_change_steps.Copies) void {
-    const internal = getInternal(element) orelse return;
+    runNewAttributeSteps(element, getInternal(element) orelse return, copies, true);
+}
+
+/// The loop of runCopiedAttributeSteps, for a clone's copy or an element of a parser's list
+/// (setScannedIn): an element just made, whose list was given to it whole.
+fn runNewAttributeSteps(element: *runtime.Instance, internal: *InternalState, copies: *dom.attribute_change_steps.Copies, comptime by_cloning: bool) void {
     const scope = runtime.BrowserScope.ofInstance(element);
     const type_steps = if (dom.node_steps.ofInstance(element)) |steps| steps.attribute_changed != null else false;
     const tables = AttributeTables.of(scope);
@@ -556,9 +574,11 @@ fn runCopiedAttributeSteps(element: *runtime.Instance, copies: *dom.attribute_ch
         // Held: a step can change the list (handleSetAttributes).
         ElementData.retainEntry(scope, entry);
         defer ElementData.releaseEntry(scope, entry);
-        internal.bits().appending_clone = record.namespace_uri == null and std.mem.eql(u8, record.local_name, "style");
-        defer internal.bits().appending_clone = false;
-        handleAttributeChanges(element, internal, entry.name, record, null, tables.value(entry.value));
+        if (by_cloning) internal.bits().appending_clone = record.namespace_uri == null and std.mem.eql(u8, record.local_name, "style");
+        defer if (by_cloning) {
+            internal.bits().appending_clone = false;
+        };
+        handleAttributeChanges(element, internal, entry.name, record, null, null, tables.value(entry.value));
     }
 }
 
@@ -586,14 +606,8 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
         // a node its tree's teardown frees, or at the realm's end - and the
         // shadow root must go on working as a DocumentFragment. Its `host`
         // then answers InvalidStateError (ShadowRoot.get_host).
-        //
-        // Every hand-out's owner ends its edge (rare_data.keptEndHandOut,
-        // lane mem1). Today this finds nothing: attachShadow's second edge,
-        // the shadow root's to its host, wraps a host script never wrapped
-        // (a declarative shadow root's), which draws the waiting edge at
-        // once (tests/html/mem1_kept_edge_teardown_test.zig pins that the
-        // shadow root goes with such a host).
-        rare_data.keptEndHandOut(internal.rareHolder().*, .shadow_root, instance);
+        // (tests/html/mem1_kept_edge_teardown_test.zig pins that the shadow
+        // root goes with a host script never wrapped.)
         rare_data.keptRelease(internal.rareHolder(), .shadow_root, forgetHost);
         if (rare_data.get(internal.rareHolder().*, .references) != null) dom.element_references.State.releaseUnwrapped(instance);
         // The NamedNodeMap's edge (`get_attributes`), here and not in
@@ -765,34 +779,38 @@ pub fn direct_tagName(element: *const dom.NodeBase) error{AskGeneric}![]const u8
 
 /// DOM 4.9 getAttribute(qualifiedName). A name with an upper case letter is lowercased for some elements and not for
 /// others: call_getAttribute's.
-pub fn direct_getAttribute(element: *const dom.NodeBase, qualifiedName: dom.CallText) error{AskGeneric}!?[]const u8 {
+pub fn direct_getAttribute(element: *const dom.NodeBase, qualifiedName: *dom.CallText) error{AskGeneric}!?[]const u8 {
     if (!qualifiedName.isLowercase()) return error.AskGeneric;
     const attributes = dom.element_data.ofElement(element);
-    const index = attributes.indexOfQualifiedName(qualifiedName.bytes) orelse return null;
+    const index = attributes.indexOfQualifiedName(qualifiedName.bytes()) orelse return null;
     return attributes.valueAt(index).?;
 }
 
 /// DOM 4.9 hasAttribute(qualifiedName).
-pub fn direct_hasAttribute(element: *const dom.NodeBase, qualifiedName: dom.CallText) error{AskGeneric}!bool {
+pub fn direct_hasAttribute(element: *const dom.NodeBase, qualifiedName: *dom.CallText) error{AskGeneric}!bool {
     if (!qualifiedName.isLowercase()) return error.AskGeneric;
-    return dom.element_data.ofElement(element).indexOfQualifiedName(qualifiedName.bytes) != null;
+    return dom.element_data.ofElement(element).indexOfQualifiedName(qualifiedName.bytes()) != null;
 }
 
 /// `removeAttribute` of a name the element has no attribute of: step 2's "if attr is non-null" ends it. An attribute that
 /// is there is the generic call's to remove.
-pub fn direct_removeAttribute(element: *const dom.NodeBase, qualifiedName: dom.CallText) error{AskGeneric}!void {
+pub fn direct_removeAttribute(element: *const dom.NodeBase, qualifiedName: *dom.CallText) error{AskGeneric}!void {
     if (try direct_hasAttribute(element, qualifiedName)) return error.AskGeneric;
 }
 
 // Matching runs no script and makes no object: it reads the tree, and may keep a parse or an index with the document. A text
 // that is no selector is the generic call's to throw for.
 
-pub fn direct_matches(element: *const dom.NodeBase, selectors: dom.CallText) error{AskGeneric}!bool {
-    return dom.selector_matching.matchesText(element, selectors) catch error.AskGeneric;
+pub fn direct_matches(element: *const dom.NodeBase, selectors: *dom.CallText) error{AskGeneric}!bool {
+    const answer = dom.selector_matching.matchesText(element, selectors);
+    if (answer == .ask) return error.AskGeneric;
+    return answer == .yes;
 }
 
-pub fn direct_closest(element: *const dom.NodeBase, selectors: dom.CallText) error{AskGeneric}!?*const dom.NodeBase {
-    return dom.selector_matching.closestText(element, selectors) catch error.AskGeneric;
+pub fn direct_closest(element: *const dom.NodeBase, selectors: *dom.CallText) error{AskGeneric}!?*const dom.NodeBase {
+    const found = dom.selector_matching.closestText(element, selectors);
+    if (found == .ask) return error.AskGeneric;
+    return found.node();
 }
 
 /// Getter for classList
@@ -1161,7 +1179,8 @@ fn lookupName(instance: *runtime.Instance, internal: *const InternalState, name:
 }
 
 /// DOM "handle attribute changes" for the attribute whose name is `id` and
-/// whose name record is `name`, with this element, oldValue and newValue.
+/// whose name record is `name`, with this element, oldValue - its id
+/// `old_id` too, null with it - and newValue.
 ///
 /// Every attribute the parser, a clone or script gives an element comes
 /// through here, and most have no step but the first: so what the steps ask
@@ -1175,6 +1194,7 @@ fn handleAttributeChanges(
     internal: *InternalState,
     id: dom.element_data.NameId,
     name: *const dom.attribute_names.QualifiedName,
+    old_id: ?dom.attribute_values.ValueId,
     old_value: ?[]const u8,
     new_value: ?[]const u8,
 ) void {
@@ -1192,7 +1212,7 @@ fn handleAttributeChanges(
 
     // Collections filter on any attribute: the node document's DOM tree
     // version moves (Blink's InvalidateNodeListCaches on attribute change).
-    dom.refcount.attributeChanged(instance, document);
+    dom.refcount.attributeChanged(instance, document, id, old_id);
     // Used style resources are reconsidered at the next rendering turn.
     // Names are filtered before values; no style resolution occurs here.
     if (own.background) {
@@ -1211,12 +1231,12 @@ fn handleAttributeChanges(
 
     // Step 1: "Queue a mutation record of "attributes" for element with
     // attribute's local name, attribute's namespace, oldValue, « », « »,
-    // null, and null." The record copies what it keeps. A failure to queue
+    // null, and null." The record counts what it keeps. A failure to queue
     // one must not skip the change steps below - the attribute has already
     // changed, and its caches must follow. A document none of whose nodes
     // was ever observed queues none (mutation_observer_algorithms.
     // observersPossible).
-    if (if (seen) |bits| bits.mutation_observers_seen else true) dom.mutation_observer_algorithms.queueAttributeMutationRecord(instance, local_name, namespace, old_value) catch |err| {
+    if (if (seen) |bits| bits.mutation_observers_seen else true) dom.mutation_observer_algorithms.queueAttributeMutationRecord(node, id, name, old_id) catch |err| {
         std.log.scoped(.element).warn("attributes mutation record not queued: {}", .{err});
     };
 
@@ -1232,7 +1252,7 @@ fn handleAttributeChanges(
     // type's own come last of these and can run script (an image fires load
     // or error at once), so nothing read above is used below: the element
     // may be in another document, or in none.
-    attributeChangeSteps(instance, internal, node, key, own, local_name, old_value, new_value, namespace, &audit);
+    attributeChangeSteps(instance, internal, node, key, own, local_name, old_id orelse .empty, old_value, new_value, namespace, &audit);
     // SVG 2 5.5.1: "all mutations to the referenced document subtree are
     // reflected in the shadow tree" (Blink SVGElement::InvalidateInstances);
     // one bit of the document when it never had a use tree.
@@ -1292,12 +1312,13 @@ inline fn attributeChangeSteps(
     key: dom.attribute_change_steps.Key,
     own: dom.attribute_change_steps.OwnSteps,
     local_name: []const u8,
+    old_id: dom.attribute_values.ValueId,
     old_value: ?[]const u8,
     value: ?[]const u8,
     namespace: ?[]const u8,
     audit: *dom.attribute_change_steps.Audit,
 ) void {
-    if (own.any()) ownAttributeChangeSteps(instance, internal, node, own, local_name, old_value, value, audit);
+    if (own.any()) ownAttributeChangeSteps(instance, internal, node, own, local_name, old_id, old_value, value, audit);
 
     // The steps installed for the attribute, for every element of a
     // namespace: nonce, popover, an SVG href. One that takes the attribute
@@ -1329,6 +1350,7 @@ noinline fn ownAttributeChangeSteps(
     node: *dom.NodeBase,
     own: dom.attribute_change_steps.OwnSteps,
     local_name: []const u8,
+    old_id: dom.attribute_values.ValueId,
     old_value: ?[]const u8,
     value: ?[]const u8,
     audit: *dom.attribute_change_steps.Audit,
@@ -1353,7 +1375,7 @@ noinline fn ownAttributeChangeSteps(
         // under the old one, in under the new one (Blink Element::UpdateId,
         // WebKit Element::updateId). The old ID is the attribute's old value
         // (the list already reads the new one). An unchanged value changes
-        // nothing (and keeps a known order).
+        // nothing: `nameChanged` sees one number twice.
         //
         // From the list write to here - the refcount, resource-loading and
         // style steps, the mutation record, the custom element reaction and
@@ -1363,14 +1385,14 @@ noinline fn ownAttributeChangeSteps(
         // a step added there that asks getElementById must be given the old
         // ID, or it finds nothing where the maps expect the element and
         // degrades them.
-        if (!sameAttributeValue(old_value, value)) dom.tree_ordered_map.nameChanged(node, attrsOf(instance, internal), .{ .id_was = old_value orelse "" });
+        dom.tree_ordered_map.nameChanged(node, attrsOf(instance, internal), .{ .id_was = old_id });
     } else if (own.name) {
         audit.ran(.name, null);
         // domindex1: and its name attribute, which names embed, form,
         // iframe, img and object elements (Blink Element::UpdateName, WebKit
         // Element::updateName) - an img's ID too, while the name is
         // non-empty.
-        if (!sameAttributeValue(old_value, value)) dom.tree_ordered_map.nameChanged(node, attrsOf(instance, internal), .{ .was = old_value orelse "" });
+        dom.tree_ordered_map.nameChanged(node, attrsOf(instance, internal), .{ .was = old_id });
     } else if (own.slot) {
         audit.ran(.slot, null);
         // DOM 4.2.2.2: the slottable's name follows its slot attribute - it
@@ -1389,14 +1411,6 @@ noinline fn ownAttributeChangeSteps(
         audit.ran(.style, null);
         styleAttributeChangeSteps(instance, internal, value);
     }
-}
-
-/// Whether an attribute change left its value as it was (both absent, or
-/// equal strings).
-fn sameAttributeValue(old_value: ?[]const u8, value: ?[]const u8) bool {
-    const old = old_value orelse return value == null;
-    const new = value orelse return false;
-    return std.mem.eql(u8, old, new);
 }
 
 /// DOM "change an attribute" - the one at `index` - to `value`.
@@ -1427,7 +1441,7 @@ fn changeAttribute(instance: *runtime.Instance, internal: *InternalState, index:
 
     // Step 3: "Handle attribute changes for attribute with attribute's
     // element, oldValue, and value."
-    handleAttributeChanges(instance, internal, held.entry.name, name, tables.value(old_value), tables.value(new_value));
+    handleAttributeChanges(instance, internal, held.entry.name, name, old_value, tables.value(old_value), tables.value(new_value));
 }
 
 fn optionalEql(a: ?[]const u8, b: ?[]const u8) bool {
@@ -1477,7 +1491,7 @@ fn appendAttribute(
 
     // Step 4: "Handle attribute changes for attribute with element, null, and
     // attribute's value."
-    handleAttributeChanges(instance, internal, name, record, null, tables.value(id));
+    handleAttributeChanges(instance, internal, name, record, null, null, tables.value(id));
 }
 
 /// DOM "remove an attribute" - the one at `index`.
@@ -1502,7 +1516,7 @@ fn removeAttributeAt(instance: *runtime.Instance, internal: *InternalState, inde
 
     // Step 4: "Handle attribute changes for attribute with element,
     // attribute's value, and null."
-    handleAttributeChanges(instance, internal, entry.name, name, value, null);
+    handleAttributeChanges(instance, internal, entry.name, name, entry.value, value, null);
 }
 
 /// DOM "set an attribute value": the setter steps of every reflected string
@@ -1599,7 +1613,7 @@ fn handleSetAttributes(instance: *runtime.Instance, internal: *InternalState, sc
         // styleAttributeChangeSteps).
         internal.bits().appending_clone = by_cloning and record.namespace_uri == null and std.mem.eql(u8, record.local_name, "style");
         defer internal.bits().appending_clone = false;
-        handleAttributeChanges(instance, internal, entry.name, record, null, tables.value(entry.value));
+        handleAttributeChanges(instance, internal, entry.name, record, null, null, tables.value(entry.value));
     }
 }
 
@@ -1657,6 +1671,39 @@ fn setParsedAttributesHook(element: *runtime.Instance, attributes: []const dom.e
     try internal.data.adoptEntries(scope, entries, cache);
     made = 0;
     handleSetAttributes(element, internal, scope, entries, false);
+}
+
+/// `dom.element_attributes.setScanned`: HTML "create an element for the token" step 10, "append each
+/// attribute in the given token to element", for an element of a parser's list: the whole list
+/// first, as setParsedAttributesHook, then the change steps that can do anything for it.
+fn setScannedAttributesHook(element: *runtime.Instance, attributes: []const dom.element_attributes.ScannedAttribute, cache: ?*dom.element_attributes.SharingCache, copies: *dom.attribute_change_steps.Copies, ids: *dom.element_attributes.ScannedIds) dom.element_attributes.Error!void {
+    // The buffer without ReleaseSafe's 0xaa fill (the user's approval of 2026-11-06 for a buffer's
+    // declaration on a hot path): `setScannedIn`, which uses it, keeps every check.
+    @setRuntimeSafety(false);
+    var stack: [dom.element_attributes.max_scanned]AttributeEntryIds = undefined;
+    return setScannedIn(&stack, element, attributes, cache, copies, ids);
+}
+
+fn setScannedIn(stack: []AttributeEntryIds, element: *runtime.Instance, attributes: []const dom.element_attributes.ScannedAttribute, cache: ?*dom.element_attributes.SharingCache, copies: *dom.attribute_change_steps.Copies, ids: *dom.element_attributes.ScannedIds) dom.element_attributes.Error!void {
+    const internal = getInternal(element) orelse return error.InvalidStateError;
+    const scope = runtime.BrowserScope.ofInstance(element);
+    const entries = stack[0..attributes.len];
+    var made: usize = 0;
+    errdefer for (entries[0..made]) |entry| ElementData.releaseEntry(scope, entry);
+    var heading_offset = false;
+    for (attributes, entries) |attribute, *entry| {
+        const name = try ids.name(scope, attribute.name);
+        const value = ids.value(scope, attribute.value) catch |err| {
+            dom.attribute_names.release(scope, name);
+            return err;
+        };
+        entry.* = .{ .name = name, .value = value };
+        made += 1;
+        heading_offset = heading_offset or dom.heading_offsets.names(name);
+    }
+    if (heading_offset) noteHeadingOffset(element);
+    try internal.data.adoptEntries(scope, entries, cache);
+    runNewAttributeSteps(element, internal, copies, false);
 }
 
 /// `dom.element_attributes.cloneFrom`: DOM "clone a single node" step 3 -
@@ -1862,6 +1909,13 @@ pub fn set_innerHTML(instance: *runtime.Instance, value: typedefs.TrustedHTMLOrD
         return;
     }
 
+    // Steps 1-3 for a fragment that is one Text, given to an element whose one child is a Text nobody
+    // could tell from the new one: its data is written in place (mutation.replaceOnlyText says who
+    // could tell). WebKit's innerHTML does the same (canUseSetDataOptimization, markup.cpp).
+    if (compliant.options == null and element_base.firstChild() != null and @import("html").dom_parser.isOnlyText(instance, html_string)) {
+        if (try dom.mutation.replaceOnlyText(element_base, html_string)) return;
+    }
+
     // Step 1: "Let fragment be the result of invoking the fragment parsing
     // algorithm steps with context and compliantString."
     const fragment = @import("html").html_insertion.legacyParse(instance, html_string, if (compliant.options) |*options| options else null) catch |err| switch (err) {
@@ -1872,7 +1926,8 @@ pub fn set_innerHTML(instance: *runtime.Instance, value: typedefs.TrustedHTMLOrD
     };
 
     // The fragment is empty once its children have moved.
-    defer dom.node_creation.destroyUninserted(fragment);
+    const fragment_generation = runtime.SlabAllocator.generationOf(fragment);
+    defer dom.node_creation.destroyUnlessInserted(fragment, fragment_generation);
     const fragment_base = dom.instance_bridge.getNodeBase(@ptrCast(fragment)) orelse return error.InvalidStateError;
 
     // Step 2: "If context is a template element, then set context to the
@@ -1929,7 +1984,8 @@ pub fn set_outerHTML(instance: *runtime.Instance, value: typedefs.TrustedHTMLOrD
         error.SyntaxError => return error.SyntaxError,
         else => return error.NotSupportedError,
     };
-    defer dom.node_creation.destroyUninserted(fragment);
+    const fragment_generation = runtime.SlabAllocator.generationOf(fragment);
+    defer dom.node_creation.destroyUnlessInserted(fragment, fragment_generation);
 
     // Step 7: one replacement, including its single child-list mutation
     // record. Use this's actual parent after parsing, not the fictional body.
@@ -2391,7 +2447,7 @@ fn replaceAttributeAt(instance: *runtime.Instance, internal: *InternalState, ind
 
     // Step 6: "Handle attribute changes for oldAttribute with element,
     // oldAttribute's value, and newAttribute's value."
-    handleAttributeChanges(instance, internal, new_name, record, tables.value(old_value), tables.value(new_value));
+    handleAttributeChanges(instance, internal, new_name, record, old_value, tables.value(old_value), tables.value(new_value));
 }
 
 /// Operation: scrollTo(options) - "When the scrollTo() method is invoked,
@@ -2497,6 +2553,19 @@ pub fn call_getElementsByTagName(instance: *runtime.Instance, qualifiedName: run
     // The same collection for the same argument while it lives and this
     // element's node document's type is unchanged (collectionFor).
     return dom.live_collections.collectionFor(instance, .{ .qualified_name = qualifiedName.asSlice() });
+}
+
+/// `getElementsByTagName` as a direct member (codegen/direct_members.zig): the collection the same argument gave before,
+/// while it lives. A new one is call_getElementsByTagName's to make.
+pub fn direct_getElementsByTagName(element: *const dom.NodeBase, qualifiedName: *dom.CallText) error{AskGeneric}!?*const runtime.Instance {
+    const kept = dom.live_collections.knownCollection(element, .qualified_name, qualifiedName) orelse return error.AskGeneric;
+    return kept;
+}
+
+/// `getElementsByClassName`, likewise. No class at all has no kept collection.
+pub fn direct_getElementsByClassName(element: *const dom.NodeBase, classNames: *dom.CallText) error{AskGeneric}!?*const runtime.Instance {
+    const kept = dom.live_collections.knownCollection(element, .class_names, classNames) orelse return error.AskGeneric;
+    return kept;
 }
 
 /// Operation: closest
@@ -3244,7 +3313,8 @@ pub fn call_insertAdjacentHTML(instance: *runtime.Instance, position: runtime.DO
 
     // Step 5: the existing fragment parser owns parsing and upgrades.
     const fragment = try @import("html").html_insertion.legacyParse(context, compliant.html, if (compliant.options) |*options| options else null);
-    defer dom.node_creation.destroyUninserted(fragment);
+    const fragment_generation = runtime.SlabAllocator.generationOf(fragment);
+    defer dom.node_creation.destroyUnlessInserted(fragment, fragment_generation);
     const fragment_base = dom.instance_bridge.getNodeBase(@ptrCast(fragment)) orelse return error.InvalidStateError;
 
     // Step 6: insert the whole fragment within the calling IDL member's
@@ -3434,9 +3504,8 @@ fn attachShadowRootSteps(instance: *runtime.Instance, internal: *InternalState, 
     const shadow_root = try dom.custom_elements.createShadow(instance, init_data, registry);
 
     // Step 13: "Set element's shadow root to shadow." The element keeps it
-    // for its whole life - nothing else does - by an edge from its wrapper,
-    // which script holds: it is calling this. In place, through the holder
-    // read now (making the shadow root may have grown the block).
+    // for its whole life, natively. In place, through the holder read now
+    // (making the shadow root may have grown the block).
     rare_data.keptSet(internal.rareHolder(), .shadow_root, shadow_root);
     // The node's shadow host bit, the slot steps' fast-path guard
     // (NodeBase.is_shadow_host), and its document's, which every mutation in
@@ -3448,18 +3517,15 @@ fn attachShadowRootSteps(instance: *runtime.Instance, internal: *InternalState, 
     // Here, in the step itself, so every attach - scripted and declarative -
     // runs it.
     dom.shadow_hosts.attached(instance, shadow_root);
-    // Fails with the attach done (lane traceerr1): the shadow root is the
-    // element's, and the walk keeps its wrapper with its host's tree.
-    try rare_data.keptHandOut(internal.rareHolder(), .shadow_root, instance, shadow_root);
-    // And the shadow root keeps its host, whose `host` it answers for its
-    // whole life: script routinely holds only the shadow root
-    // (`document.createElement("div").attachShadow(...)`). Blink traces it
-    // (Node::Trace visits parent_or_shadow_host_node_), WebKit's shadow root
-    // keeps its host. An edge each way, so the pair keep each other while
-    // script holds either and go together once it holds neither. Drawn
-    // second: until the host's edge above, nothing kept the shadow root's
-    // new wrapper.
-    try engine.traceChildChecked(shadow_root, instance, .{ .name = "host" });
+    // The two keep each other from here on: script routinely holds only the
+    // shadow root (`document.createElement("div").attachShadow(...)`), whose
+    // `host` answers for its whole life. They are one host-including tree,
+    // which a hold on any node of it keeps (docs/refcount-design.md 1.4), and
+    // whose wrappers the collector's walk names from any of them
+    // (dom.wrapper_tracing) - Blink traces it (Node::Trace visits
+    // parent_or_shadow_host_node_), WebKit's shadow root keeps its host. An
+    // edge each way between their wrappers did it before the walk (GitHub
+    // #785), and wrapped both for a declarative shadow root nobody had seen.
 
     return shadow_root;
 }

@@ -28,12 +28,17 @@ pub const MediaStamp = struct {
     /// Field by field: an extern struct's padding is no input.
     pub fn eql(a: MediaStamp, b: MediaStamp) bool {
         if (a.layout_inputs != b.layout_inputs or a.scripting != b.scripting) return false;
-        const p = a.preferences;
-        const q = b.preferences;
-        if (p.color_scheme != q.color_scheme or p.reduced_motion != q.reduced_motion or p.contrast != q.contrast or
-            p.forced_colors != q.forced_colors or p.reduced_transparency != q.reduced_transparency) return false;
+        if (!samePreferences(a.preferences, b.preferences)) return false;
         const s = a.screen orelse return b.screen == null;
-        const t = b.screen orelse return false;
+        return sameScreen(s, b.screen orelse return false);
+    }
+
+    pub fn samePreferences(p: platform.UserPreferences, q: platform.UserPreferences) bool {
+        return p.color_scheme == q.color_scheme and p.reduced_motion == q.reduced_motion and p.contrast == q.contrast and
+            p.forced_colors == q.forced_colors and p.reduced_transparency == q.reduced_transparency;
+    }
+
+    pub fn sameScreen(s: platform.ScreenInfo, t: platform.ScreenInfo) bool {
         return s.width == t.width and s.height == t.height and s.avail_width == t.avail_width and s.avail_height == t.avail_height and
             s.color_depth == t.color_depth and s.pixel_depth == t.pixel_depth and s.device_pixel_ratio == t.device_pixel_ratio and
             s.orientation == t.orientation and s.orientation_angle == t.orientation_angle;

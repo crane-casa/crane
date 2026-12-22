@@ -335,8 +335,13 @@ fn sessionOf(session: *engine.InspectorSession) *Session {
 }
 
 /// A session's message out (CraneInspectorSession's channel): to the host.
+/// None once the agent is killed - its script reached its memory limit, or the
+/// host ended it: V8's inspector would answer the command that was running
+/// "Execution was terminated", where the renderer of a browser is gone and
+/// answers nothing. The host has the command still, for the tab's crash.
 fn onSend(host: ?*anyopaque, utf8: [*]const u8, length: usize) callconv(.c) void {
     const session: *Session = @ptrCast(@alignCast(host orelse return));
+    if (protocol_agents.memoryLimitExceeded(session.inspector.isolate)) return;
     session.channel.send(session.channel.context, utf8[0..length]);
 }
 
