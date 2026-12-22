@@ -18,11 +18,12 @@
 //!
 //! The order is forced: a hold (engine.holdTeardowns) keeps every collected
 //! entry waiting, and the test arranges the list its release pops - the
-//! controller first, then a mock whose teardown gives the slots the slab had
-//! claimed back to it, fills the free slots below the signal's and allocates
-//! an impostor AbortSignal, then the signal's own entry. The impostor takes
-//! the signal's slot AND its state block (each the lowest free one of its
-//! bucket by then), so the vtable and state comparisons see the object
+//! controller first, then a mock whose teardown takes every free slot before
+//! the signal's (freed_slot.zig) and allocates an impostor AbortSignal, then
+//! the signal's own entry. The impostor takes the signal's slot AND its state
+//! block (the lowest free one of its bucket: the scope is the test's own, so
+//! only what this test freed can be below it, the same in every run), so the
+//! vtable and state comparisons see the object
 //! the finalizer was made for, and only the slot's generation does not. It
 //! announces itself (docs/lessons/debugging-give-the-objects-that-reissue-a-
 //! freed-slot-a-voice.md): it holds an abort algorithm whose drop step
@@ -35,6 +36,7 @@
 
 const std = @import("std");
 const test_process = @import("test_process.zig");
+const freed_slot = @import("freed_slot.zig");
 const testing = std.testing;
 const runtime = @import("runtime");
 const engine = @import("engine");
@@ -138,9 +140,6 @@ const Impostors = struct {
     target: ?Made = null,
     target_state: ?*anyopaque = null,
     page: ?*Page = null,
-    /// Slots taken ahead of the impostor, so it lands in the signal's.
-    fillers: [8]*runtime.Instance = undefined,
-    filler_count: usize = 0,
     /// The impostor, if it took the signal's slot.
     impostor: ?Made = null,
     /// Whether it took the signal's state block too: then only the slot's
@@ -166,51 +165,23 @@ const Voice = struct {
 };
 var voice_ctx: u8 = 0;
 
-fn fillerDeinit(_: *runtime.Instance) void {}
-const filler_methods: u8 = 0;
-/// A slot with no state, to take the free slots below the signal's.
-const filler_vtable = runtime.VTable{
-    .name = "MockSlotFiller",
-    .deinit = fillerDeinit,
-    .methods_ptr = &filler_methods,
-};
-
 /// The mock's teardown: runs after the controller's and before the signal's
-/// finalizer. A bucket issues the lowest free slot of the word it claims, and
-/// slots freed since are in no claim (runtime/heap/root.zig `Claim`), so the
-/// claims are given back first: then stateless fillers take the free slots
-/// below the signal's, and a new AbortSignal - speaking - takes the signal's
-/// slot and its state block, each the first its bucket issues.
+/// finalizer. The signal's slot is made the next the slab issues
+/// (freed_slot.zig, which gives every claimed block back), and a new
+/// AbortSignal - speaking - takes it, and the signal's state block.
 fn impostorDeinit(_: *runtime.Instance) void {
     const target = seen.target.?;
     const page = seen.page.?;
     const scope = runtime.BrowserScope.standalone().?;
-    const slab = &scope.slab;
-    const heap = scope.heapEngine() catch {
-        seen.allocation_failed = true;
-        return;
-    };
     seen.slot_free_before_finalizer = runtime.SlabAllocator.generationOf(target.instance) == runtime.SlabAllocator.dead_generation;
     // The slot was never given back: no impostor can take it.
     if (!seen.slot_free_before_finalizer) return;
-    heap.returnClaims();
-    while (seen.filler_count < seen.fillers.len) {
-        const filler = slab.alloc(&filler_vtable) catch {
-            seen.allocation_failed = true;
-            return;
-        };
-        if (filler == target.instance) {
-            // The signal's slot is the lowest free one: give it back, and
-            // the slots claimed with it, so that the next is it again.
-            slab.free(filler);
-            heap.returnClaims();
-            break;
-        }
-        filler.state = @ptrCast(&mock_state);
-        filler.ctx = page.realm;
-        seen.fillers[seen.filler_count] = filler;
-        seen.filler_count += 1;
-    } else return;
+    var next = freed_slot.next(scope, target.instance) catch |err| {
+        // The case is not reached: `seen.impostor` says so.
+        if (err != error.SlotNotFree) seen.allocation_failed = true;
+        return;
+    };
+    defer next.release();
     const impostor = interfaces.AbortSignal.init(testing.allocator, page.realm) catch {
         seen.allocation_failed = true;
         return;
@@ -324,6 +295,5 @@ test "a signal its controller frees whole is left alone by its own pending final
     // allocator sees every block freed exactly once.
     runtime.Instance.deinit(impostor.instance);
     try testing.expectEqual(@as(usize, 1), seen.dropped);
-    for (seen.fillers[0..seen.filler_count]) |filler| runtime.Instance.deinit(filler);
     seen = .{};
 }

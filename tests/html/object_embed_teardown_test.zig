@@ -71,9 +71,8 @@ test "an unwrapped object or embed in a retired realm gives its slot back with i
     // children ([wrap_tracking]), so their teardown returns their slots at
     // once (Node.deinitNodeByType; lane pageretention1). Nothing here reads
     // them afterwards - only their slots' generations - and impostors of the
-    // same types, made next (once the slots claimed before the teardown are
-    // given back, the slab hands out its lowest free ones), are whole and are
-    // torn down exactly once.
+    // same types, made next, the first of them in the object's slot, are
+    // whole and are torn down exactly once.
     @import("interfaces").process_hooks.startHooksForTest();
     const allocator = testing.allocator;
 
@@ -93,17 +92,17 @@ test "an unwrapped object or embed in a retired realm gives its slot back with i
     _ = try interfaces.Node.call_appendChild(div, embed);
     const object_generation = runtime.SlabAllocator.generationOf(object);
     const embed_generation = runtime.SlabAllocator.generationOf(embed);
-    const heap = try runtime.BrowserScope.ofInstance(object).heapEngine();
+    const scope = runtime.BrowserScope.ofInstance(object);
 
     interfaces.HTMLDivElement.deinit(div);
     try testing.expect(runtime.SlabAllocator.generationOf(object) != object_generation);
     try testing.expect(runtime.SlabAllocator.generationOf(embed) != embed_generation);
 
-    heap.returnClaims();
+    var next = try @import("freed_slot.zig").next(scope, object);
+    defer next.release();
     const embed_impostor = try interfaces.HTMLEmbedElement.init(allocator, ctx);
     const object_impostor = try interfaces.HTMLObjectElement.init(allocator, ctx);
-    // At least one landed in a slot the teardown gave back.
-    try testing.expect(embed_impostor == embed or embed_impostor == object or object_impostor == embed or object_impostor == object);
+    try testing.expectEqual(object, embed_impostor);
     try testing.expect(holdsState(interfaces.HTMLEmbedElement, embed_impostor));
     try testing.expect(holdsState(interfaces.HTMLObjectElement, object_impostor));
     @import("dom").node_creation.destroyUninserted(embed_impostor);
