@@ -101,8 +101,9 @@ fn wasFreed(made: Made) bool {
     return false;
 }
 
+/// Whether `made`'s object, not freed, names a record of its wrapper.
 fn hasRecord(made: Made) bool {
-    return test_cache.?.cache.get(made.instance) != null;
+    return test_cache.?.recordOf(made.instance) != null;
 }
 
 /// The realm is detached onto a store the test holds - the detached global - then the parent lets it go

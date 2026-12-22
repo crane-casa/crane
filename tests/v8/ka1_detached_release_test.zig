@@ -124,7 +124,7 @@ fn wasFreed(made: Made) bool {
 }
 
 fn isStrong(made: Made) bool {
-    const entry = test_cache.?.cache.get(made.instance) orelse return false;
+    const entry = test_cache.?.recordOf(made.instance) orelse return false;
     return entry.bits.strong;
 }
 

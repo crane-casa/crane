@@ -124,15 +124,13 @@ fn wasFreed(made: Made) bool {
 }
 
 fn isStrong(made: Made) bool {
-    const entry = test_cache.?.cache.get(made.instance) orelse return false;
+    const entry = test_cache.?.recordOf(made.instance) orelse return false;
     return entry.bits.strong;
 }
 
-/// Whether the cache keeps a record for `made`'s address - asked of its map,
-/// never through the instance, which may be freed by now (the heap zeroes a
-/// freed slot's Instance words; `get` reads its vtable).
+/// Whether `made`'s object, not freed, names a record of its wrapper.
 fn isCached(made: Made) bool {
-    return test_cache.?.cache.get(made.instance) != null;
+    return test_cache.?.recordOf(made.instance) != null;
 }
 
 test "a wrapper nothing holds is weak, and a full GC frees its instance" {
@@ -339,7 +337,8 @@ test "a collected wrapper's instance is torn down after the collection, not insi
     try std.testing.expect(probes[0].ran);
     // The deinit ran outside V8's first pass, where engine calls are allowed.
     try std.testing.expect(!probes[0].in_first_pass);
-    try std.testing.expect(!isCached(made));
+    // Asked of the cache's count, not of the object, which is freed by now.
+    try std.testing.expectEqual(@as(usize, 0), test_cache.?.listed);
 }
 
 test "a teardown may read a handle whose object died in the same collection" {
