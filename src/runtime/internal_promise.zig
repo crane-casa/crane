@@ -16,10 +16,17 @@
 //! reader's `closed`, a write()'s result, cancel()'s - is the engine's
 //! (engine.createPromise), and one of these is never handed out as one.
 //!
-//! DIFFERENCE from the engine promise the specification writes: resolving one
-//! promise with another reads `then` of it (ECMA-262 27.2.1.3.2 step 9), so a
-//! page that replaces Promise.prototype.then sees that read even for a promise
-//! it never gets. Here it sees nothing (docs/deviations.md).
+//! DEVIATION (docs/deviations.md, [ruling str652-29]). Reacting to a promise
+//! never calls a page's `then` (WebIDL "react" is PerformPromiseThen), but
+//! resolving one promise with another does: ECMA-262 27.2.1.3.2 "Promise Resolve
+//! Functions" step 9 reads `then` of the inner promise, and the job of 27.2.2.2
+//! NewPromiseResolveThenableJob calls it. The specification does so to promises
+//! no page ever gets - Streams 6.4.3 step 3.3 returns the result of reacting to
+//! [[backpressureChangePromise]] with steps that themselves return a promise,
+//! and "a promise resolved with startResult" is one resolved with startPromise -
+//! so a page that replaced Promise.prototype.then sees calls for them. Here it
+//! sees none, as in Safari (private @then); Chrome shows it one for a write that
+//! waited for room, Firefox by its code both. The turns are the specification's.
 //!
 //! WHO KEEPS WHAT. While a reaction waits it keeps nothing: the promise and the
 //! reacting object are expected to reach each other by traced edges, as
