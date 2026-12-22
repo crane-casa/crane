@@ -52,6 +52,23 @@ pub const RunnerModes = struct {
     /// (kit_build.LibrariesRequest.as_shipped, kit_build.expectedSanitizer):
     /// a library whose shipped build has a C sanitizer of its own takes it.
     kit_as_shipped: bool = false,
+    /// The executable is optimized once more at link time, as one program
+    /// (`linkTimeOptimization`): the release builds, no other.
+    link_time_optimized: bool = false,
+    /// Whether the engine's own header code, compiled into the engine
+    /// adapter's C++, carries the C sanitizer's checks like the rest of that
+    /// C++ (engine_build_protocol.zig `LinkRequest.engine_headers_checked`).
+    /// The release builds leave them out, and nothing else does: the user's
+    /// decision of 2026-12-21 (GitHub #748), for the release crane - which the
+    /// performance suite times too - and the production WPT runner, and of
+    /// 2026-12-22 for the library that ships (`releaseLibrary`). It covers
+    /// the engine's header code alone. Crane's own C and C++ keeps every check
+    /// in every build, and any other library built without its checks is a new
+    /// decision for the user, as the one C library's was (`kit_as_shipped`). In a release
+    /// build an empty handle that the engine's header code reads is then a
+    /// fault at address 0, not a trap; the bug-finding build still names the
+    /// check.
+    engine_headers_checked: bool = true,
 
     /// Whether the runner needs C libraries of its own. The shared graph's
     /// are built in `optimize` (-Doptimize's mode) at Zig's default sanitizer
@@ -78,6 +95,26 @@ pub const RunnerModes = struct {
     /// crane's - does not.
     pub fn needsUbsanRuntime(self: RunnerModes) bool {
         return needsUbsanRuntimeFor(self.root, self.sanitize_c, self.c_libraries, self.sanitize_c);
+    }
+
+    /// How the linker optimizes a build's executable (its compile step's
+    /// `lto`): Crane's Zig and the engine adapter's C++ - the root compiles
+    /// both - as one program, so a call between them can be inlined (GitHub
+    /// #746: 4% fewer instructions over the performance suite). The static
+    /// libraries it links, the engine's and the kit's, are machine code
+    /// already and stay as they are.
+    ///
+    /// `for_target` is what the toolchain can do for the build's target
+    /// (kit_build.zig `linkTimeOptimization`, which says why where it is
+    /// nothing).
+    ///
+    /// The release crane and the production WPT runner both take their `lto`
+    /// from this, and build.zig holds them to it (`checkLinkTimeOptimization`):
+    /// the runner that counts and the crane that ships never differ in it. No
+    /// option of the build turns it off, so a crane's commit and target say
+    /// it, and `crane.modes` does not.
+    pub fn linkTimeOptimization(self: RunnerModes, for_target: ?std.zig.LtoMode) ?std.zig.LtoMode {
+        return if (self.link_time_optimized) for_target else null;
     }
 };
 
@@ -136,6 +173,60 @@ pub const LinkedUbsanRuntime = struct {
     links: bool,
     needs: bool,
 };
+
+/// How one build's executable is optimized at link time, as build.zig finds it
+/// (its compile step's `lto`; null: Zig's default, none), and what its modes
+/// say (`RunnerModes.linkTimeOptimization`).
+pub const LinkedExecutable = struct {
+    build: []const u8,
+    has: ?std.zig.LtoMode,
+    want: ?std.zig.LtoMode,
+};
+
+/// The executables whose link-time optimization is not their modes': one line
+/// each, naming the build. Returns how many.
+pub fn checkLinkTimeOptimization(w: *std.Io.Writer, executables: []const LinkedExecutable) std.Io.Writer.Error!usize {
+    var problems: usize = 0;
+    for (executables) |executable| {
+        const has = executable.has orelse .none;
+        const want = executable.want orelse .none;
+        if (has == want) continue;
+        try w.print("{s} is linked with link-time optimization {s}; its modes say {s}\n", .{ executable.build, @tagName(has), @tagName(want) });
+        problems += 1;
+    }
+    return problems;
+}
+
+/// Whether one build's engine header code is compiled with the C sanitizer's
+/// checks, as build.zig finds it (what the build asked when it linked the
+/// engine, `Engine.linkRequest`; null: it links none), and what its modes say
+/// (`RunnerModes.engine_headers_checked`).
+pub const LinkedEngineHeaders = struct {
+    build: []const u8,
+    checked: ?bool,
+    want_checked: bool,
+};
+
+/// The builds whose engine header code is not checked as their modes say: one
+/// line each, naming the build. Returns how many.
+pub fn checkEngineHeaders(w: *std.Io.Writer, builds: []const LinkedEngineHeaders) std.Io.Writer.Error!usize {
+    var problems: usize = 0;
+    for (builds) |linked| {
+        const checked = linked.checked orelse {
+            try w.print("{s} links no engine\n", .{linked.build});
+            problems += 1;
+            continue;
+        };
+        if (checked == linked.want_checked) continue;
+        try w.print("{s} compiles the engine's header code {s} the C sanitizer's checks; its modes say {s}\n", .{
+            linked.build,
+            if (checked) "with" else "without",
+            if (linked.want_checked) "with" else "without",
+        });
+        problems += 1;
+    }
+    return problems;
+}
 
 /// The check build.zig runs at the end of every configuration (lane
 /// buildfix1, 2026-11-10). Zig memoizes a dependency by its arguments, so the
@@ -230,6 +321,10 @@ pub const Release = enum { safe, fast };
 ///   stays the headline): only the mode differs - ReleaseFast throughout
 ///   (no runtime safety in Crane's modules), and no C sanitizer at all, named
 ///   `.off` rather than left to Zig's default so the build says what it is.
+///
+/// Both are optimized at link time (`RunnerModes.linkTimeOptimization`), and
+/// both leave the C sanitizer's checks out of the engine's own header code,
+/// and of nothing else (`RunnerModes.engine_headers_checked`).
 pub fn releaseRunner(release: Release) RunnerModes {
     const mode: Mode = switch (release) {
         .safe => .ReleaseSafe,
@@ -245,11 +340,26 @@ pub fn releaseRunner(release: Release) RunnerModes {
         },
         .allocator = .production,
         .kit_as_shipped = true,
+        .link_time_optimized = true,
+        // The user's decision of 2026-12-21; no wider without a new one
+        // (`RunnerModes.engine_headers_checked`).
+        .engine_headers_checked = false,
     };
 }
 
 /// `-Dwpt-runner-release`'s build.
 pub const release_runner: RunnerModes = releaseRunner(.safe);
+
+/// The library as it ships (`crane-lib-release`'s libcrane.a): the release
+/// crane's modes, `shipped`, the engine's own header code among them (the
+/// user, 2026-12-22) - but never optimized at link time. An archive is linked
+/// by the embedder's linker, which reads objects, not what a compiler leaves
+/// for a link-time optimizer of its own version.
+pub fn releaseLibrary(shipped: RunnerModes) RunnerModes {
+    var modes = shipped;
+    modes.link_time_optimized = false;
+    return modes;
+}
 
 /// `-Dwpt-runner-release` and `-Dwpt-runner-release-fast`: the release build
 /// they name, or none. Both at once name two builds, which build.zig refuses
@@ -682,6 +792,104 @@ test "the production runner, spelled out: ReleaseSafe throughout, ReleaseSafe's 
         "root ReleaseSafe, Crane modules ReleaseSafe, C libraries ReleaseSafe, sanitize_c trap, libc malloc",
         try describe(&buf, p.modes),
     );
+}
+
+test "the release crane and the production runner are optimized at link time, as one setting, where the toolchain's linker can; no other build is" {
+    // One setting (`releaseRunner`), read for both executables, so the runner
+    // that counts and the crane that ships cannot differ in it.
+    for ([_]?Release{ null, .safe, .fast }) |release| {
+        const runner = runnerBuild(.production, release, null, .Debug, false).modes;
+        const crane = releaseCrane(release orelse .safe).modes;
+        try testing.expectEqual(@as(?std.zig.LtoMode, .full), crane.linkTimeOptimization(.full));
+        try testing.expectEqual(@as(?std.zig.LtoMode, .full), runner.linkTimeOptimization(.full));
+        // A target the toolchain cannot do it for.
+        try testing.expectEqual(@as(?std.zig.LtoMode, null), crane.linkTimeOptimization(null));
+        try testing.expectEqual(@as(?std.zig.LtoMode, null), runner.linkTimeOptimization(null));
+    }
+    // The bug-finding runner is never timed, so it does not pay for the link.
+    for ([_]?Release{ null, .safe, .fast }) |release| {
+        try testing.expectEqual(@as(?std.zig.LtoMode, null), runnerBuild(.bug_finding, release, null, .Debug, false).modes.linkTimeOptimization(.full));
+    }
+    try testing.expectEqual(@as(?std.zig.LtoMode, null), runnerModes(.ReleaseFast, .ReleaseFast, true).linkTimeOptimization(.full));
+}
+
+test "the link-time check names each executable that is not linked as its modes say, in both directions" {
+    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    try testing.expectEqual(@as(usize, 0), try checkLinkTimeOptimization(&out.writer, &.{
+        .{ .build = "crane", .has = .full, .want = .full },
+        .{ .build = "wpt_runner_bug_finding", .has = null, .want = null },
+        // Zig's default, none, said and not said.
+        .{ .build = "gc_bench", .has = .none, .want = null },
+    }));
+    try testing.expectEqualStrings("", out.written());
+    try testing.expectEqual(@as(usize, 2), try checkLinkTimeOptimization(&out.writer, &.{
+        .{ .build = "crane", .has = .full, .want = .full },
+        .{ .build = "wpt_runner", .has = null, .want = .full },
+        .{ .build = "wpt_runner_bug_finding", .has = .thin, .want = null },
+    }));
+    try testing.expectEqualStrings(
+        \\wpt_runner is linked with link-time optimization none; its modes say full
+        \\wpt_runner_bug_finding is linked with link-time optimization thin; its modes say none
+        \\
+    , out.written());
+}
+
+test "the release crane and the production runner compile the engine's header code without the C sanitizer's checks, as one setting; no other build does" {
+    // The user's decision of 2026-12-21 (GitHub #748), one setting
+    // (`releaseRunner`) read for both executables.
+    for ([_]?Release{ null, .safe, .fast }) |release| {
+        try testing.expect(!releaseCrane(release orelse .safe).modes.engine_headers_checked);
+        try testing.expect(!runnerBuild(.production, release, null, .Debug, false).modes.engine_headers_checked);
+        try testing.expect(runnerBuild(.bug_finding, release, null, .Debug, false).modes.engine_headers_checked);
+    }
+    for ([_]Mode{ .Debug, .ReleaseSafe, .ReleaseFast, .ReleaseSmall }) |mode| {
+        try testing.expect(runnerModes(null, mode, true).engine_headers_checked);
+        try testing.expect(runnerModes(mode, .Debug, false).engine_headers_checked);
+    }
+    // What the setting is NOT: Crane's own C++ and the C libraries keep the
+    // sanitizer their mode has.
+    try testing.expectEqual(@as(?std.zig.SanitizeC, .trap), releaseCrane(.safe).modes.sanitize_c);
+}
+
+test "the library ships as the release crane does, the engine's header code without the C sanitizer's checks, but is never optimized at link time" {
+    // The user's decision of 2026-12-22 (GitHub #748): the embeddable library
+    // follows the release crane's one setting.
+    for ([_]Release{ .safe, .fast }) |release| {
+        const crane = releaseCrane(release).modes;
+        const library = releaseLibrary(crane);
+        try testing.expect(!library.engine_headers_checked);
+        try testing.expectEqual(crane.root, library.root);
+        try testing.expectEqual(crane.c_libraries, library.c_libraries);
+        try testing.expectEqual(crane.sanitize_c, library.sanitize_c);
+        // An archive is linked by the embedder's linker, which reads objects,
+        // not what the compiler leaves for a link-time optimizer.
+        try testing.expectEqual(@as(?std.zig.LtoMode, null), library.linkTimeOptimization(.full));
+    }
+    // A build that detects bugs keeps every check, the library's too.
+    try testing.expect(releaseLibrary(runnerBuild(.bug_finding, null, null, .Debug, false).modes).engine_headers_checked);
+}
+
+test "the engine-header check names each build whose engine header code is not checked as its modes say, in both directions" {
+    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    try testing.expectEqual(@as(usize, 0), try checkEngineHeaders(&out.writer, &.{
+        .{ .build = "crane", .checked = false, .want_checked = false },
+        .{ .build = "wpt_runner_bug_finding", .checked = true, .want_checked = true },
+    }));
+    try testing.expectEqualStrings("", out.written());
+    try testing.expectEqual(@as(usize, 3), try checkEngineHeaders(&out.writer, &.{
+        .{ .build = "crane", .checked = false, .want_checked = false },
+        .{ .build = "wpt_runner", .checked = true, .want_checked = false },
+        .{ .build = "wpt_runner_bug_finding", .checked = false, .want_checked = true },
+        .{ .build = "gc_bench", .checked = null, .want_checked = true },
+    }));
+    try testing.expectEqualStrings(
+        \\wpt_runner compiles the engine's header code with the C sanitizer's checks; its modes say without
+        \\wpt_runner_bug_finding compiles the engine's header code without the C sanitizer's checks; its modes say with
+        \\gc_bench links no engine
+        \\
+    , out.written());
 }
 
 test "the bug-finding runner differs from production only in detection: same platform graph, debug allocator, Debug checks, the full C sanitizer" {
