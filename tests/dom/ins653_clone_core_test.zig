@@ -411,25 +411,18 @@ test "a tree 100,000 deep is cloned" {
     var page: Page = undefined;
     try page.open(testing.allocator);
     defer page.close();
-    // Built from chains of 316, each from its bottom up, and each chain linked under the last one's
-    // bottom: an insertion walks up from its parent and down its node.
-    const links = 316;
-    const chains = 317;
+    // A chain, its copy linked under its bottom, and again: 2^17 = 131,072 deep in 17 clones and 17
+    // insertions, each of which walks what it links once.
     const root = try page.element("div");
     defer drop(root);
-    var bottom = root;
-    for (0..chains) |_| {
-        const chain_bottom = try page.element("div");
-        var top = chain_bottom;
-        for (1..links) |i| {
-            const above = try page.element(if (i % 2 == 0) "div" else "span");
-            _ = try interfaces.Node.call_appendChild(above, top);
-            top = above;
-        }
-        _ = try interfaces.Node.call_appendChild(bottom, top);
-        bottom = chain_bottom;
+    var bottom = base(root);
+    var depth: usize = 1;
+    while (depth < 100_000) : (depth *= 2) {
+        const copy = try clone(root);
+        _ = try interfaces.Node.call_appendChild(bottom.instance(), copy);
+        while (bottom.firstChild()) |child| bottom = child;
     }
-    try page.addText(bottom, "the bottom");
+    try page.addText(bottom.instance(), "the bottom");
     const copy = try clone(root);
     defer drop(copy);
     try expectSameTree(root, copy, page.document);
