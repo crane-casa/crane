@@ -1571,14 +1571,24 @@ fn isFailureLine(l: []const u8) bool {
     }
     return false;
 }
+/// The line a lint prints instead of "none above the baseline" when a count
+/// is BELOW it: it passed, and asks for the lower count to be recorded.
+fn paidDown(l: []const u8, comptime step: []const u8) bool {
+    return mem.indexOf(u8, l, " key(s) paid down") != null and mem.endsWith(u8, l, "; record it with `zig build " ++ step ++ " -- --update`.");
+}
+/// The global-state lint passed (tools/lint_global_state.zig prints one of
+/// these two lines, or exits 1).
 fn isGlobalStateLine(l: []const u8) bool {
-    return mem.startsWith(u8, l, "global state: ") and mem.indexOf(u8, l, " variables, none above the baseline (") != null;
+    if (!mem.startsWith(u8, l, "global state: ")) return false;
+    return mem.indexOf(u8, l, " variables, none above the baseline (") != null or paidDown(l, "lint-global-state");
 }
 fn isByRuleLine(l: []const u8) bool {
     return mem.startsWith(u8, mem.trimStart(u8, l, " "), "by rule: ");
 }
+/// The engine-boundary lint passed (tools/lint_engine_boundary.zig, as above).
 fn isEngineLine(l: []const u8) bool {
-    return mem.startsWith(u8, l, "engine boundary: ") and mem.endsWith(u8, l, ", none above the baseline.");
+    if (!mem.startsWith(u8, l, "engine boundary: ")) return false;
+    return mem.endsWith(u8, l, ", none above the baseline.") or paidDown(l, "lint-engine");
 }
 fn isVerifyFail(l: []const u8) bool {
     return mem.indexOf(u8, l, "VERIFY FAIL") != null;
@@ -2201,7 +2211,7 @@ pub fn nativeItems(arena: Allocator, file: []const u8, log: RemoteLog) ![]const 
                             const gs = findLine(sec.text, sec.first_line, isGlobalStateLine);
                             const br = findLine(sec.text, sec.first_line, isByRuleLine);
                             const eb = findLine(sec.text, sec.first_line, isEngineLine);
-                            if (gs == null) problem = "no `global state: N variables, none above the baseline (B).` line" else if (br == null) problem = "no global state `by rule:` line" else if (eb == null) problem = "no `engine boundary: ..., none above the baseline.` line" else {
+                            if (gs == null) problem = "no `global state: N variables, none above the baseline (B).` line (nor the one that says a count was paid down)" else if (br == null) problem = "no global state `by rule:` line" else if (eb == null) problem = "no `engine boundary: ..., none above the baseline.` line" else {
                                 try shown.append(arena, try shownLine(arena, file, gs.?));
                                 try shown.append(arena, try shownLine(arena, file, br.?));
                                 try shown.append(arena, try shownLine(arena, file, eb.?));
@@ -4524,29 +4534,59 @@ pub const Context = struct {
     standings: std.StringHashMapUnmanaged(Standing) = .empty,
     /// tree -> what its build reads of Markdown (cached; `mdReadsAt`).
     md_reads: std.StringHashMapUnmanaged(MdReads) = .empty,
+    /// commit -> its git tree (cached; `gitTree`).
+    git_trees: std.StringHashMapUnmanaged(?[]const u8) = .empty,
 
     /// The train whose tree is `tree` - one that stands, if any does - or
-    /// null. The tip itself is never a train's tree: evidence there is the
-    /// lane's own.
-    fn trainAt(c: *Context, tree: []const u8) ?*const TrainStanding {
-        if (mem.eql(u8, tree, c.tip)) return null;
+    /// null: the train's own commit, or one whose git tree is exactly the
+    /// train's (GitHub #745). Two such commits hold the same files byte for
+    /// byte, so a train rebuilt over a member's merge of main that changed
+    /// no file keeps the runs it had; `storeStanding` has always read a
+    /// store console so. The tip itself, and a commit with the tip's git
+    /// tree, is never a train's: evidence there is the lane's own.
+    fn trainAt(c: *Context, tree: []const u8) !?*const TrainStanding {
+        if (c.trains.len == 0 or mem.eql(u8, tree, c.tip)) return null;
         var found: ?*const TrainStanding = null;
         for (c.trains) |*t| if (mem.eql(u8, t.tree, tree)) {
             if (t.problem == null) return t;
             if (found == null) found = t;
         };
+        const id = (try c.gitTree(tree)) orelse return found;
+        if (try c.gitTree(c.tip)) |own| if (mem.eql(u8, own, id)) return found;
+        for (c.trains) |*t| {
+            const of = (try c.gitTree(t.tree)) orelse continue;
+            if (!mem.eql(u8, of, id)) continue;
+            if (t.problem == null) return t;
+            if (found == null) found = t;
+        }
         return found;
+    }
+
+    /// The git tree of the commit `rev`, or null when git has none (cached:
+    /// the evidence's runs name a few commits, many times each).
+    fn gitTree(c: *Context, rev: []const u8) !?[]const u8 {
+        if (c.git_trees.get(rev)) |t| return t;
+        const t = try c.git.treeOf(c.arena, rev);
+        try c.git_trees.put(c.arena, rev, t);
+        return t;
+    }
+
+    /// How a run at `tree` stands from the train `t`: a run at another commit
+    /// says which, and why it counts.
+    fn trainHow(c: *Context, t: *const TrainStanding, tree: []const u8) ![]const u8 {
+        if (mem.eql(u8, t.tree, tree)) return t.how;
+        return std.fmt.allocPrint(c.arena, "{s}; run at {s}, whose git tree is exactly the train's", .{ t.how, tree[0..@min(10, tree.len)] });
     }
 
     /// Whether run `it` stands for the tip: from a train when it ran at a
     /// train's tree (lane gate2), else by `standing`.
     fn standingOf(c: *Context, it: Item) !Standing {
         if (it.store) return c.storeStanding(it);
-        if (c.trainAt(it.tree)) |t| {
+        if (try c.trainAt(it.tree)) |t| {
             const short = t.tree[0..@min(10, t.tree.len)];
             if (!inTrainScope(it.kind, it.os)) return .{ .problem = try std.fmt.allocPrint(c.arena, "at the train tree {s}: {s} on an OS its log does not name stands for no OS", .{ short, kindName(it.kind) }), .how = "" };
             if (t.problem) |p| return .{ .problem = try std.fmt.allocPrint(c.arena, "at the train tree {s} ({s}): {s}", .{ short, t.file, p }), .how = "" };
-            return .{ .problem = null, .how = t.how };
+            return .{ .problem = null, .how = try c.trainHow(t, it.tree) };
         }
         return c.standing(it.tree, reachOf(it.kind), nativeEvidenceKinds(it.kind, it.os));
     }
@@ -4558,10 +4598,10 @@ pub const Context = struct {
     /// the train it stands from: its findings go to the member whose WPT
     /// area alone reaches them, or whose own tree reproduces them (`attributeTrainFinding`).
     fn abStanding(c: *Context, tip_text: []const u8) !struct { st: Standing, train: ?*const TrainStanding = null } {
-        if (try c.git.resolve(c.arena, tip_text)) |tree| if (c.trainAt(tree)) |t| {
+        if (try c.git.resolve(c.arena, tip_text)) |tree| if (try c.trainAt(tree)) |t| {
             const short = t.tree[0..@min(10, t.tree.len)];
             if (t.problem) |p| return .{ .st = .{ .problem = try std.fmt.allocPrint(c.arena, "at the train tree {s} ({s}): {s}", .{ short, t.file, p }), .how = "" } };
-            return .{ .st = .{ .problem = null, .how = t.how }, .train = t };
+            return .{ .st = .{ .problem = null, .how = try c.trainHow(t, tree) }, .train = t };
         };
         return .{ .st = try c.standing(tip_text, .runner, .initOne(.ab)) };
     }
@@ -4646,7 +4686,7 @@ pub const Context = struct {
             for (files) |p| if (c.lane_at_tip.contains(p))
                 return .{ .problem = try std.fmt.allocPrint(c.arena, "{s}: [ruling {s}]: the branch changes {s}, the test's file: the flake may be the branch's", .{ what, r.id, p }) };
             // A train's run: no member may change it either (lane gate2).
-            if (c.trainAt(it.tree)) |t| if (t.problem == null) for (files) |p| if (t.paths.contains(p))
+            if (try c.trainAt(it.tree)) |t| if (t.problem == null) for (files) |p| if (t.paths.contains(p))
                 return .{ .problem = try std.fmt.allocPrint(c.arena, "{s}: [ruling {s}]: the train changes {s} (a member's file), the test's file: the flake may be the train's", .{ what, r.id, p }) };
             const t = mem.trim(u8, src, " ");
             try lines.append(c.arena, try std.fmt.allocPrint(c.arena, "{s} {s} {s} cleared by [ruling {s}]: issue #{d} open; seen at main {s}; {s} unchanged by the branch; {s}; {s}", .{ f.kind.word(), f.suite, f.name, r.id, k.issue, commit[0..10], try mem.join(c.arena, ", ", files), f.shown, t[0..@min(t.len, 240)] }));
@@ -5952,6 +5992,9 @@ pub const TrainStanding = struct {
     /// areas reach, or none, is attributed by a targeted run at each one's
     /// own tip (`attributeTrainFinding`, [ruling train2-5]).
     members: []const TrainMember = &.{},
+    /// Of the Crane WPT tests its merge commits bring (`trainCrane`), those
+    /// its worklist lists: its A/B must have run each.
+    crane: []const []const u8 = &.{},
 };
 
 pub const MemberPlan = struct { lane: []const u8, plan: ab_dirs.Plan };
@@ -6078,18 +6121,30 @@ pub fn checkTrain(c: *Context, t: Train, file: []const u8, lane: []const u8, pol
             gop.value_ptr.* = m.lane;
         }
     }
-    // The train is main plus its members, and nothing else but docs.
+    // The train is main plus its members, and nothing else but docs and the
+    // members' own Crane WPT tests, which their merge commits bring
+    // (`trainCrane`).
     var docs_added: usize = 0;
+    var brought: std.ArrayList([]const u8) = .empty;
     for (try c.git.names(a, c.main_ref, tree, null)) |p| {
         if (isDocsPath(p)) {
             if (!out.paths.contains(p)) docs_added += 1;
             continue;
         }
-        if (!owner.contains(p)) {
-            out.problem = try std.fmt.allocPrint(a, "{s} differs between main and the train tree, and no member changes it: the train is not main plus its members", .{p});
-            return out;
+        if (owner.contains(p)) continue;
+        if (mem.eql(u8, p, ab_dirs.gitlink) or isWptList(p)) {
+            try brought.append(a, p);
+            continue;
         }
+        out.problem = try std.fmt.allocPrint(a, "{s} differs between main and the train tree, and no member changes it: the train is not main plus its members", .{p});
+        return out;
     }
+    const crane = try trainCrane(a, c.git, c.main_ref, tree, brought.items);
+    if (crane.problem) |p| {
+        out.problem = p;
+        return out;
+    }
+    out.crane = crane.listed;
     for (t.members, tips.items) |m, tip| {
         const set = try c.laneSet(tip);
         for (try c.git.names(a, tip, tree, null)) |p| if (set.contains(p) and !isDocsPath(p)) {
@@ -6136,8 +6191,87 @@ pub fn checkTrain(c: *Context, t: Train, file: []const u8, lane: []const u8, pol
     for (t.members, tips.items) |m, tip| try resolved.append(a, .{ .lane = m.lane, .tip = tip });
     out.members = resolved.items;
     out.how = try std.fmt.allocPrint(a, "the train {s} (members {s}): the tree that merges", .{ tree[0..10], members_text.items });
-    out.detail = try std.fmt.allocPrint(a, "{s} plus its members, their files disjoint (docs, which no gate reads, aside: {d} docs path(s) no member changes, as the lessons index lines the merge commits add); {s}", .{ c.main_ref, docs_added, areas });
+    out.detail = try std.fmt.allocPrint(a, "{s} plus its members, their files disjoint (docs, which no gate reads, aside: {d} docs path(s) no member changes, as the lessons index lines the merge commits add){s}; {s}", .{ c.main_ref, docs_added, try craneText(a, crane.files), areas });
     return out;
+}
+
+/// The worklist and its crashtest index, which tools/wpt_subset.py writes.
+fn isWptList(p: []const u8) bool {
+    return mem.eql(u8, p, "tests/wpt_0_1_worklist.txt") or mem.eql(u8, p, "tests/wpt_0_1_crashtests.txt");
+}
+
+/// The Crane WPT tests a train's merge commits bring (GitHub #745), or in
+/// `problem` why what they change is not only that.
+const TrainCrane = struct {
+    /// Every file under crane/ the gitlink's move adds or changes.
+    files: []const []const u8 = &.{},
+    /// Those the train tree's worklist lists.
+    listed: []const []const u8 = &.{},
+    problem: ?[]const u8 = null,
+};
+
+/// A lane's own tests under crane/ live in the WPT fork: no lane moves the
+/// tests/wpt gitlink, its merge commit does, with the lines
+/// tools/wpt_subset.py writes to the worklist and the crashtest index. In a
+/// train those commits are made before its jobs run, so the train tree
+/// differs from main there and no member changes it. `paths` are the ones of
+/// the three that do. The gitlink's move may add or change files under
+/// crane/, and the lists those files' lines; any other path, a removed test,
+/// or a move git cannot read here is somebody's own change, and a member has
+/// to make it so that its gate reads it.
+fn trainCrane(a: Allocator, git: Git, main_ref: []const u8, tree: []const u8, paths: []const []const u8) !TrainCrane {
+    var files: std.ArrayList([]const u8) = .empty;
+    var moved: PathSet = .empty;
+    for (paths) |p| {
+        if (!mem.eql(u8, p, ab_dirs.gitlink)) continue;
+        const unread = "the tests/wpt gitlink cannot be read at main or at the train tree, so whether its move brings only Crane's own tests cannot be told";
+        const from = (try gitlinkAt(a, git, main_ref)) orelse return .{ .problem = unread };
+        const to = (try gitlinkAt(a, git, tree)) orelse return .{ .problem = unread };
+        const out = (try git.run(a, &.{ "-C", ab_dirs.gitlink, "diff", "--name-status", "--no-renames", from, to })) orelse
+            return .{ .problem = try std.fmt.allocPrint(a, "the tests/wpt gitlink's move from {s} to {s} cannot be read here (fetch the fork's commit), so whether it brings only Crane's own tests cannot be told", .{ from[0..@min(10, from.len)], to[0..@min(10, to.len)] }) };
+        var lines = mem.tokenizeAny(u8, out, "\r\n");
+        while (lines.next()) |l| {
+            const tab = mem.indexOfScalar(u8, l, '\t') orelse return .{ .problem = try std.fmt.allocPrint(a, "the tests/wpt gitlink's move reads `{s}`, which names no file", .{l}) };
+            const file = l[tab + 1 ..];
+            if (!ab_dirs.under(file, "crane"))
+                return .{ .problem = try std.fmt.allocPrint(a, "the tests/wpt gitlink's move changes {s}, not one of Crane's own tests (crane/), and no member changes tests/wpt: the train is not main plus its members", .{file}) };
+            if (!mem.eql(u8, l[0..tab], "A") and !mem.eql(u8, l[0..tab], "M"))
+                return .{ .problem = try std.fmt.allocPrint(a, "the tests/wpt gitlink's move removes {s} (git says {s}), and no member changes tests/wpt: a member's own commit removes a Crane test, never a merge commit", .{ file, l[0..tab] }) };
+            try moved.put(a, file, {});
+            try files.append(a, file);
+        }
+    }
+    for (paths) |p| {
+        if (mem.eql(u8, p, ab_dirs.gitlink)) continue;
+        const old = try keyedLines(a, (try git.show(a, main_ref, p)) orelse "", 1);
+        const new = try keyedLines(a, (try git.show(a, tree, p)) orelse "", 1);
+        for ([_][2]*const std.StringArrayHashMapUnmanaged([]const u8){ .{ &new, &old }, .{ &old, &new } }) |w| for (w[0].keys(), w[0].values()) |file, line| {
+            if (w[1].get(file)) |other| if (mem.eql(u8, line, other)) continue;
+            if (moved.contains(file)) continue;
+            return .{ .problem = try std.fmt.allocPrint(a, "{s} differs between main and the train tree at {s}, a file the tests/wpt gitlink's move does not bring, and no member changes the list: the train is not main plus its members", .{ p, file }) };
+        };
+    }
+    var listed: std.ArrayList([]const u8) = .empty;
+    if (files.items.len > 0) for (try ab_dirs.worklistPaths(a, (try git.show(a, tree, "tests/wpt_0_1_worklist.txt")) orelse "")) |w|
+        if (moved.contains(w)) try listed.append(a, w);
+    return .{ .files = files.items, .listed = listed.items };
+}
+
+/// What the train's NOTE line says of `trainCrane`'s files: nothing when
+/// there are none.
+fn craneText(a: Allocator, files: []const []const u8) ![]const u8 {
+    if (files.len == 0) return "";
+    return std.fmt.allocPrint(a, "; the merge commits bring {d} file(s) of Crane's own WPT tests: {s}", .{ files.len, try mem.join(a, ", ", files) });
+}
+
+/// The first Crane test the train's merge commits bring that the A/B `run`
+/// did not run, or null.
+fn trainCraneLacks(t: *const TrainStanding, run: AbRun) ?[]const u8 {
+    files: for (t.crane) |file| {
+        for (run.list orelse &.{}) |x| if (mem.eql(u8, x, file)) continue :files;
+        return file;
+    }
+    return null;
 }
 
 /// One finding of a train's A/B: a file lost, newly blocking or crashing
@@ -6788,17 +6922,19 @@ pub fn check(arena: Allocator, asked: Git, opts: Options, ev: Evidence, held_md:
     // train2); then the lane's own.
     var ab_order: std.ArrayList(AbRun) = .empty;
     for ([_]bool{ true, false }) |want_train| for (ev.abs) |run| {
-        const at_train = if (try git.resolve(arena, run.compare.tip)) |t| if (ctx.trainAt(t)) |tr| tr.problem == null else false else false;
+        const at_train = if (try git.resolve(arena, run.compare.tip)) |t| if (try ctx.trainAt(t)) |tr| tr.problem == null else false else false;
         if (at_train == want_train) try ab_order.append(arena, run);
     };
     for (ab_order.items) |run| {
         const why: ?[]const u8 = blk: {
             if (try abRunProblem(arena, run)) |p| break :blk p;
-            const st = (try ctx.abStanding(run.compare.tip)).st;
-            if (st.problem) |p| break :blk p;
+            const at = try ctx.abStanding(run.compare.tip);
+            if (at.st.problem) |p| break :blk p;
             // An A/B made before the map is held to the rules it was made under.
             if (!try abPredatesMap(arena, git, run)) {
                 if (ab_need == .need) if (try abListProblem(arena, run, try abRunNeed(arena, git, ab_need.need, run), &ab_file_waivers, others)) |p| break :blk p;
+                if (at.train) |t| if (trainCraneLacks(t, run)) |f|
+                    break :blk try std.fmt.allocPrint(arena, "{s} lacks {s}, a Crane test the train's merge commits bring: its A/B runs every one of them (GitHub #745)", .{ run.list_file, f });
                 if ((try abBaseStanding(arena, git, run, opts.main_ref)).problem) |p| if (abBaseRuling(ev.rulings, held, run) == null) break :blk p;
             }
             break :blk null;
@@ -6993,7 +7129,7 @@ fn costRunProblem(arena: Allocator, ctx: *Context, git: Git, opts: Options, run:
     // Never a train's (the user's ruling of 2026-12-21, "share the
     // comparisons"; lane train2): a cost row must be attributable to one
     // lane's diff, and a train's tip holds several.
-    if (try git.resolve(arena, run.tip)) |t| if (ctx.trainAt(t)) |tr|
+    if (try git.resolve(arena, run.tip)) |t| if (try ctx.trainAt(t)) |tr|
         return try std.fmt.allocPrint(arena, "its tip {s} is the train {s}'s tree ({s}): a cost pair never stands from a train - a cost row must be attributable to one lane's diff (the user's ruling of 2026-12-21, \"share the comparisons\"); pair the lane's own tip", .{ run.tip, tr.tree[0..@min(10, tr.tree.len)], tr.file });
     const st = try ctx.standing(run.tip, .build, kinds);
     if (st.problem) |p| {
@@ -8617,6 +8753,41 @@ test "fixture, lane bindfix2's native gate as crane-remote prints it now: one co
     try testing.expect(mem.indexOf(u8, items[0].shown[1], "global state: 219 variables, none above the baseline (214).") != null);
     try testing.expectEqual(fixture_files.len, items[3].verify_files.len);
     for (fixture_files, items[3].verify_files) |want, got| try testing.expectEqualStrings(want, got);
+}
+
+// The two lints whose lines this gate reads print another line when a count
+// went DOWN and nobody recorded it: the lint passed, so the run is a pass. A
+// train cannot record it - a member that pays debt down in a tree already
+// gated would need every one of that tree's runs again (merge train 2 of
+// 2026-12-21: five hook variables fewer, GitHub #745).
+test "a `zig build test` whose lints counted below their baselines is a pass, and says what to record" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    const head = "test_launcher: tests-dom: seed 0x1, batch 10: PASS 984 SKIP 0 FAIL 0 ORDER-DEPENDENT 0 FLAKY 0 NOT-RUN 0 LAUNCHER-ERROR 0; wall 1.0 s\n";
+    const by_rule = "  by rule: H by type 164, process-wide 64, per-thread 6, unmarked 0, misplaced 0\n";
+    const tail = "Build Summary: 1056/1056 steps succeeded; 15311/15345 tests passed (34 skipped)\n";
+    const gs_down = "global state: 234 variables, 5 key(s) paid down (baseline 227); record it with `zig build lint-global-state -- --update`.";
+    const eb_down = "engine boundary: 2 key(s) paid down; record it with `zig build lint-engine -- --update`.";
+    const command = "zig build test -Dlaunch-seed=random -j2 --summary line";
+    const tree = "tree " ++ sha_a ++ " clean";
+    const paid = try nativeItems(ar, "gate.log", parseRemoteLog(comptime remoteLog(tree, "macos", command, head ++ gs_down ++ "\n" ++ by_rule ++ eb_down ++ "\n" ++ tail, "0")).?);
+    try testing.expectEqual(@as(usize, 1), paid.len);
+    if (paid[0].problem) |p| std.debug.print("problem: {s}\n", .{p});
+    try testing.expect(paid[0].problem == null);
+    try testing.expect(mem.indexOf(u8, paid[0].shown[1], gs_down) != null);
+    try testing.expect(mem.indexOf(u8, paid[0].shown[3], eb_down) != null);
+    // Only the lint's own passing lines: not a line that ends elsewhere, and
+    // not the line of another lint.
+    for ([_][]const u8{
+        "global state: 234 variables, 5 key(s) above the baseline (227).",
+        "global state: 234 variables, 5 key(s) paid down",
+        "tombstones: 1 map(s) paid down; record it with `zig build lint-tombstones -- --update`.",
+    }) |bad| {
+        const text = try std.fmt.allocPrint(ar, "crane-remote: " ++ tree ++ "\ncrane-remote: host h os macos mirror m job 1 at 7:40 PM ET 2026-11-28\ncrane-remote: command: " ++ command ++ "\n" ++ head ++ "{s}\n" ++ by_rule ++ eb_down ++ "\n" ++ tail ++ "crane-remote: exit 0 at 8:10 PM ET 2026-11-28\n", .{bad});
+        const items = try nativeItems(ar, "gate.log", parseRemoteLog(text).?);
+        try testing.expect(mem.indexOf(u8, items[0].problem.?, "global state") != null);
+    }
 }
 
 test "fixture, bindfix2's verify under ThreadSanitizer, one command per line" {
@@ -13807,6 +13978,178 @@ test "train2: a cost pair is never taken from a train, with a line that says so;
     reportPrint(&r2);
     try testing.expectEqual(@as(u32, 0), r2.problems);
     try testing.expect(reportHas(&r2, "OK cost pair", "src/dom/a.zig"));
+}
+
+// ---------------------------------------------------------------------------
+// Lane mg745 (GitHub #745): the Crane WPT tests a train's merge commits
+// bring, and a train rebuilt with no file changed.
+
+const pin_old = "4545454545454545454545454545454545454545";
+const pin_new = "4646464646464646464646464646464646464646";
+const mg745_list_old = "# 2 sources\ncrane/kept.html\ndom/a.html\n";
+const mg745_list_new = "# 3 sources\ncrane/kept.html\ncrane/new.html\ndom/a.html\n";
+const mg745_moved = "A\tcrane/new.html\nA\tcrane/resources/new.js\nM\tcrane/kept.html\n";
+const mg745_paths = train_paths ++ "tests/wpt\x00tests/wpt_0_1_worklist.txt\x00";
+
+/// trainRepo and train2Lane2, where a merge commit of the train also moved
+/// the tests/wpt gitlink from pin_old to pin_new and added crane/new.html's
+/// line to the worklist; no member's tip did.
+fn craneTrainRepo(ar: Allocator, g: *FakeGit) !void {
+    try trainRepo(ar, g);
+    try train2Lane2(ar, g);
+    try g.put(ar, "diff --name-only --no-renames -z main " ++ sha_t, mg745_paths);
+    try g.put(ar, "ls-tree main tests/wpt", "160000 commit " ++ pin_old ++ "\ttests/wpt\n");
+    try g.put(ar, "ls-tree " ++ sha_t ++ " tests/wpt", "160000 commit " ++ pin_new ++ "\ttests/wpt\n");
+    try g.put(ar, "-C tests/wpt diff --name-status --no-renames " ++ pin_old ++ " " ++ pin_new, mg745_moved);
+    try g.put(ar, "show main:tests/wpt_0_1_worklist.txt", mg745_list_old);
+    try g.put(ar, "show " ++ sha_t ++ ":tests/wpt_0_1_worklist.txt", mg745_list_new);
+}
+
+test "mg745: a train whose merge commits bring Crane WPT tests of its members stands for each of them, and the report names the files" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    var g: FakeGit = .{};
+    try craneTrainRepo(ar, &g);
+    const shared = try withOwnCost(ar, try trainShared(ar, "train-3333333333", sha_t, train2_tests, train_text, abCompareAt(sha_n, sha_t), bug_text));
+    const files = try withFile(ar, shared, "train-3333333333/ab/list.txt", "crane/kept.html\ncrane/new.html\n");
+    for ([_]Options{ train_opts, train2_lane2_opts }) |opts| {
+        const r = try check(ar, g.git(), opts, try readEvidence(ar, files), held_text, train_policy);
+        if (r.problems != 0 or !reportHas(&r, "NOTE train 3333333333", "the merge commits bring 3 file(s) of Crane's own WPT tests: crane/new.html, crane/resources/new.js, crane/kept.html")) {
+            reportPrint(&r);
+            std.debug.print("lane {s}\n", .{opts.lane});
+            return error.TestUnexpectedResult;
+        }
+        try testing.expect(reportHas(&r, "OK zig build test on macos: train-3333333333/gate-mac.log", train2_how));
+        try testing.expect(reportHas(&r, "OK A/B: train-3333333333/ab/ab.log, tip the train 3333333333", ""));
+    }
+}
+
+test "mg745: anything else the gitlink or the lists change is no member's, and the train counts for no gate" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    const Case = struct { put: []const [2][]const u8 = &.{}, drop: ?[]const u8 = null, needle: []const u8 };
+    const moved_key = "-C tests/wpt diff --name-status --no-renames " ++ pin_old ++ " " ++ pin_new;
+    const list_key = "show " ++ sha_t ++ ":tests/wpt_0_1_worklist.txt";
+    const cases = [_]Case{
+        // An upstream test: the pin's own move, which needs its own change.
+        .{ .put = &.{.{ moved_key, mg745_moved ++ "M\tdom/nodes/a.html\n" }}, .needle = "the tests/wpt gitlink's move changes dom/nodes/a.html, not one of Crane's own tests (crane/)" },
+        .{ .put = &.{.{ moved_key, "A\tcrane/new.html\nD\tcrane/gone.html\n" }}, .needle = "the tests/wpt gitlink's move removes crane/gone.html" },
+        // The move git cannot read here: a fork commit this checkout lacks.
+        .{ .drop = moved_key, .needle = "the tests/wpt gitlink's move from 4545454545 to 4646464646 cannot be read here" },
+        .{ .drop = "ls-tree main tests/wpt", .needle = "the tests/wpt gitlink cannot be read" },
+        // A list line of a file the move does not bring, added or lost.
+        .{ .put = &.{.{ list_key, mg745_list_new ++ "url/extra.html\n" }}, .needle = "tests/wpt_0_1_worklist.txt differs between main and the train tree at url/extra.html" },
+        .{ .put = &.{.{ list_key, "crane/kept.html\ncrane/new.html\n" }}, .needle = "tests/wpt_0_1_worklist.txt differs between main and the train tree at dom/a.html" },
+        // The list alone.
+        .{ .put = &.{.{ "diff --name-only --no-renames -z main " ++ sha_t, train_paths ++ "tests/wpt_0_1_worklist.txt\x00" }}, .needle = "tests/wpt_0_1_worklist.txt differs between main and the train tree at crane/new.html" },
+        .{ .put = &.{
+            .{ "diff --name-only --no-renames -z main " ++ sha_t, mg745_paths ++ "tests/wpt_0_1_crashtests.txt\x00" },
+            .{ "show main:tests/wpt_0_1_crashtests.txt", "" },
+            .{ "show " ++ sha_t ++ ":tests/wpt_0_1_crashtests.txt", "css/crash.html\n" },
+        }, .needle = "tests/wpt_0_1_crashtests.txt differs between main and the train tree at css/crash.html" },
+    };
+    for (cases) |cs| {
+        var g: FakeGit = .{};
+        try craneTrainRepo(ar, &g);
+        for (cs.put) |kv| try g.put(ar, kv[0], kv[1]);
+        if (cs.drop) |k| _ = g.answers.remove(k);
+        const r = try check(ar, g.git(), train_opts, try trainEvidence(ar, train_text, &.{}), held_text, train_policy);
+        if (!reportHas(&r, "MISSING zig build test on macos", cs.needle) or !reportHas(&r, "NOTE train 3333333333", "counts for no gate of lane1")) {
+            reportPrint(&r);
+            std.debug.print("case: {s}\n", .{cs.needle});
+            return error.TestUnexpectedResult;
+        }
+    }
+}
+
+test "mg745: the train's A/B must have run every Crane test its merge commits bring" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    var g: FakeGit = .{};
+    try craneTrainRepo(ar, &g);
+    var policy = train_policy;
+    policy.ab_dirs = train2_map;
+    const shared = try withOwnCost(ar, try trainShared(ar, "train-3333333333", sha_t, train2_tests, train_text, abCompareAt(sha_n, sha_t), bug_text));
+    // crane/new.html is the worklist's second file: no 1-in-4 sample file,
+    // in no member's area, so only this rule asks for it.
+    const all = try withFile(ar, shared, "train-3333333333/ab/list.txt", "crane/kept.html\ncrane/new.html\n");
+    const r = try check(ar, g.git(), train_opts, try readEvidence(ar, all), held_text, policy);
+    if (r.problems != 0) {
+        reportPrint(&r);
+        return error.TestUnexpectedResult;
+    }
+    const lacks = try withFile(ar, shared, "train-3333333333/ab/list.txt", "crane/kept.html\n");
+    const r2 = try check(ar, g.git(), train_opts, try readEvidence(ar, lacks), held_text, policy);
+    if (!reportHas(&r2, "MISSING A/B", "train-3333333333/ab/list.txt lacks crane/new.html, a Crane test the train's merge commits bring")) {
+        reportPrint(&r2);
+        return error.TestUnexpectedResult;
+    }
+}
+
+const sha_u = "9797979797979797979797979797979797979797";
+
+/// The runs of a train at sha_u, whose git tree is `tree`; the train now is
+/// sha_t, one more merge commit whose git tree is tree_t.
+fn rebuiltTrainRepo(ar: Allocator, g: *FakeGit, tree: []const u8) !void {
+    try trainRepo(ar, g);
+    try train2Lane2(ar, g);
+    for ([_][]const u8{ sha_u, sha_u[0..10] }) |s| try g.put(ar, try std.fmt.allocPrint(ar, "rev-parse --verify --quiet {s}^{{commit}}", .{s}), sha_u);
+    try g.put(ar, "rev-parse --verify --quiet " ++ sha_u ++ "^{tree}", tree);
+    try g.put(ar, "rev-parse --verify --quiet " ++ sha_t ++ "^{tree}", tree_t ++ "\n");
+    try g.put(ar, "rev-parse --verify --quiet " ++ sha_b ++ "^{tree}", tree_b ++ "\n");
+    try g.put(ar, "merge-base " ++ sha_u ++ " main", sha_n);
+    try g.put(ar, "merge-base --is-ancestor main " ++ sha_u, "");
+    try g.put(ar, "merge-base --is-ancestor " ++ sha_b ++ " " ++ sha_u, "");
+    try g.put(ar, "diff --name-only --no-renames -z " ++ sha_n ++ " " ++ sha_u, train_paths);
+    try g.put(ar, "diff --name-only --no-renames -z " ++ sha_u ++ " " ++ sha_b, "src/css/c.zig\x00tests/css/c_test.zig\x00");
+    try g.put(ar, "show " ++ sha_u ++ ":tools/merge_gate_ab_dirs.txt", "");
+    try g.put(ar, "show " ++ sha_u ++ ":tests/wpt_0_1_worklist.txt", "");
+}
+
+test "mg745: a run at a commit whose git tree is exactly the train's stands as a run at the train; at any other tree it does not" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    // The first train, sha_u, stood for nobody (a member had to merge main
+    // first): its train.txt is in the evidence too, and its runs are too.
+    const files = try withFile(ar, try withOwnCost(ar, try trainShared(ar, "train-9797979797", sha_u, train2_tests, "train " ++ sha_u ++ "\nmember lane1 " ++ sha_a ++ "\nmember lane2 " ++ sha_c ++ "\n", abCompareAt(sha_n, sha_u), bug_text)), "train-3333333333/train.txt", train_text);
+    var g: FakeGit = .{};
+    try rebuiltTrainRepo(ar, &g, tree_t ++ "\n");
+    const r = try check(ar, g.git(), train_opts, try readEvidence(ar, files), held_text, train_policy);
+    if (r.problems != 0) {
+        reportPrint(&r);
+        return error.TestUnexpectedResult;
+    }
+    for ([_][]const u8{
+        "OK zig build test on macos: train-9797979797/gate-mac.log",
+        "OK zig build test on linux: train-9797979797/gate-linux.log",
+        "OK test-verify (-Dsanitize-thread) on linux: train-9797979797/gate-linux.log",
+        "OK release smoke on macos: train-9797979797/smoke.log",
+        "OK A/B: train-9797979797/ab/ab.log, tip the train 3333333333",
+    }) |line| if (!reportHas(&r, line, "the tree that merges; run at 9797979797, whose git tree is exactly the train's")) {
+        reportPrint(&r);
+        std.debug.print("no line {s}\n", .{line});
+        return error.TestUnexpectedResult;
+    };
+
+    // One byte differs: another git tree, and the runs are the first
+    // train's, which stands for nobody.
+    var g2: FakeGit = .{};
+    try rebuiltTrainRepo(ar, &g2, tree_b[0..39] ++ "1\n");
+    const r2 = try check(ar, g2.git(), train_opts, try readEvidence(ar, files), held_text, train_policy);
+    try testing.expect(reportHas(&r2, "MISSING zig build test on macos", "names aaaaaaaaaa for lane1, not the tip bbbbbbbbbb"));
+    try testing.expect(reportHas(&r2, "MISSING A/B", "names aaaaaaaaaa for lane1, not the tip bbbbbbbbbb"));
+
+    // A cost pair there is the train's too, and never stands.
+    const cost = try withFile(ar, files, "cost/WINDOW", "tip=/w/tip " ++ sha_u[0..10] ++ "\nbase=/w/base 1111111111\nonly=\n");
+    const r3 = try check(ar, g.git(), train_opts, try readEvidence(ar, cost), held_text, train_policy);
+    if (!reportHas(&r3, "MISSING cost pair", "a cost pair never stands from a train")) {
+        reportPrint(&r3);
+        return error.TestUnexpectedResult;
+    }
 }
 
 // ---------------------------------------------------------------------------
