@@ -45,6 +45,7 @@ const window_properties = @import("window_properties.zig");
 const value_operations = @import("value_operations.zig");
 const binding_plumbing = @import("binding_plumbing.zig");
 const direct_members = @import("direct_members.zig");
+const string_caches = @import("string_caches.zig");
 const protocol_agents = @import("protocol_agents.zig");
 /// What the binding does with a fresh result whose wrap failed - for
 /// tests/v8/leak2_fresh_result_wrap_failure_test.zig to pin its guards.
@@ -1173,7 +1174,7 @@ pub fn convertArgAt(
         if (comptime argHandleIsCopied(T) and conv.argReadConverts(T, mode.interface)) {
             var read: ArgumentRead = undefined;
             var buffer: [conv.argument_buffer_len]u8 = undefined;
-            v8.FunctionCallbackInfo.v8_FunctionCallbackInfo_ReadArgument(info, index, &read, &buffer, buffer.len);
+            string_caches.readArgument(info, index, &read, &buffer);
             if (try conv.fromArgumentRead(T, mode.interface, mode.integer, null_to_empty, allocator, info, index, &read, &buffer)) |fast| break :converted fast;
         }
         const raw = info.get(index);
@@ -1212,7 +1213,7 @@ pub fn convertArgAtBorrowing(
     }
     invariant.assert(buffer.len == conv.argument_buffer_len, @src());
     var read: ArgumentRead = undefined;
-    v8.FunctionCallbackInfo.v8_FunctionCallbackInfo_ReadArgument(info, index, &read, buffer.ptr, @intCast(buffer.len));
+    string_caches.readArgument(info, index, &read, buffer);
     var value: T = converted: {
         if (conv.borrowedArgument(T, &read, buffer)) |borrowed| break :converted borrowed;
         if (try conv.fromArgumentRead(T, mode.interface, mode.integer, null_to_empty, allocator, info, index, &read, buffer)) |fast| break :converted fast;
@@ -9407,12 +9408,14 @@ pub fn V8Interface(comptime Interface: type) type {
                 return;
             };
             value_handed_over.* = true;
+            var buffer: [conv.argument_buffer_len]u8 = undefined;
             const converted_value: conv.ConversionError!runtime.DOMString = converted: {
                 // A String (or a primitive) read from `info` with no handle,
-                // as every copied attribute value is (makeSetterCallback).
+                // and lent from this frame when it fits, as every copied
+                // attribute value is (makeSetterCallback).
                 var read: ArgumentRead = undefined;
-                var buffer: [conv.argument_buffer_len]u8 = undefined;
-                v8.FunctionCallbackInfo.v8_FunctionCallbackInfo_ReadArgument(info, 0, &read, &buffer, buffer.len);
+                string_caches.readArgument(info, 0, &read, &buffer);
+                if (conv.borrowedArgument(runtime.DOMString, &read, &buffer)) |lent| break :converted lent;
                 if (read.kind != .missing) {
                     const fast = conv.fromArgumentRead(runtime.DOMString, null, .modulo, true, allocator, info, 0, &read, &buffer) catch |err| break :converted err;
                     if (fast) |done| break :converted done;
@@ -9697,6 +9700,14 @@ pub fn V8Interface(comptime Interface: type) type {
                         break :blk false;
                     };
                     const value_interface = comptime argumentInterface(Interface, setter_name_param, 0);
+                    // A String that fits is lent to the setter from this frame,
+                    // as an operation's argument is (`convertArgAtBorrowing`):
+                    // the value was always freed when the setter returned, so a
+                    // setter that keeps it copies it
+                    // (tests/html/bind621_setter_strings_test.zig).
+                    const reads_in_place = comptime value_is_copied and conv.argReadConverts(ValueType, value_interface);
+                    const borrows = comptime reads_in_place and byteStringMask(Interface, setter_name_param) & 1 == 0 and conv.argReadBorrows(ValueType);
+                    var buffer: [if (reads_in_place) conv.argument_buffer_len else 0]u8 = undefined;
                     const converted_value = converted: {
                         if (comptime legacy_callback) break :converted conv.fromV8LegacyCallbackAttribute(ValueType, value.get());
                         // A value whose type copies out of it and converts
@@ -9705,10 +9716,10 @@ pub fn V8Interface(comptime Interface: type) type {
                         // handle (perf3 phase 1b, `conv.fromArgumentRead`);
                         // any other takes its Global (`value.get`) and the
                         // current context, and converts as before.
-                        if (comptime value_is_copied and conv.argReadConverts(ValueType, value_interface)) {
+                        if (comptime reads_in_place) {
                             var read: ArgumentRead = undefined;
-                            var buffer: [conv.argument_buffer_len]u8 = undefined;
-                            v8.FunctionCallbackInfo.v8_FunctionCallbackInfo_ReadArgument(info, 0, &read, &buffer, buffer.len);
+                            string_caches.readArgument(info, 0, &read, &buffer);
+                            if (comptime borrows) if (conv.borrowedArgument(ValueType, &read, &buffer)) |lent| break :converted @as(conv.ConversionError!ValueType, lent);
                             if (read.kind != .missing) {
                                 const fast = conv.fromArgumentRead(ValueType, value_interface, setter_integer, comptime legacyNullToEmptyMask(Interface, setter_name_param) != 0, allocator, info, 0, &read, &buffer) catch |err| break :converted @as(conv.ConversionError!ValueType, err);
                                 if (fast) |done| break :converted @as(conv.ConversionError!ValueType, done);

@@ -1,0 +1,260 @@
+//! The strings a page passes to DOM members and is given back, kept for the next call
+//! (src/runtime/engines/v8/string_caches.zig; lane bind621, GitHub #621).
+//!
+//! Two tables an agent: a String argument's text by the String's ADDRESS, a result's String by its text. The first is
+//! right only while no collection has begun, so it is emptied as each begins, a young one too ([ruling bind621-2] c):
+//! "an address that names another String" makes young collections between calls and shows that the addresses did come
+//! back. The rest pin what is kept, what is not, and that a page cannot tell.
+
+const std = @import("std");
+const builtin = @import("builtin");
+const testing = std.testing;
+const engine = @import("engine");
+const runtime = @import("runtime");
+const page_mod = @import("evt657_page.zig");
+const Page = page_mod.Page;
+const v8 = @import("v8");
+const ffi = v8.ffi;
+
+/// The adapter's hit counters count in Debug alone.
+const counts = builtin.mode == .debug;
+
+/// Natives of the test: a young collection, a full one, and an argument's address.
+fn collectYoung(info: *const ffi.FunctionCallbackInfo) callconv(.c) void {
+    ffi.v8_test_Isolate_MinorGC(info.getIsolate(), 1);
+}
+
+fn collectAll(info: *const ffi.FunctionCallbackInfo) callconv(.c) void {
+    ffi.v8_Isolate_RequestGarbageCollectionOwing(info.getIsolate());
+}
+
+fn addressOf(info: *const ffi.FunctionCallbackInfo) callconv(.c) void {
+    const address = v8.v8_layout.heapObjectArgument(info, 0) orelse return;
+    v8.v8_layout.returnInteger(info, @as(u32, @truncate(address)));
+}
+
+const Install = struct {
+    failed: ?anyerror = null,
+
+    fn run(data: ?*anyopaque) void {
+        const self: *Install = @ptrCast(@alignCast(data.?));
+        inline for (.{ .{ "collectYoung", collectYoung }, .{ "collectAll", collectAll }, .{ "addressOf", addressOf } }) |native| {
+            install(native[0], native[1]) catch |err| {
+                self.failed = err;
+            };
+        }
+    }
+
+    fn install(name: []const u8, callback: ffi.FunctionCallback) !void {
+        const isolate = ffi.v8_Isolate_GetCurrent() orelse return error.NoIsolate;
+        const context = ffi.v8_Isolate_GetCurrentContext(isolate) orelse return error.NoContext;
+        defer ffi.v8_Context_Dispose(context);
+        const template = ffi.v8_FunctionTemplate_New(isolate, callback, null) orelse return error.TemplateFailed;
+        defer ffi.v8_FunctionTemplate_Dispose(template);
+        const function = ffi.v8_FunctionTemplate_GetFunction(template, context) orelse return error.FunctionFailed;
+        defer ffi.v8_Function_Dispose(function);
+        const global = ffi.v8_Context_Global(context) orelse return error.NoGlobal;
+        defer ffi.v8_Object_Dispose(global);
+        const key = ffi.v8_String_NewFromUtf8(isolate, name.ptr, @intCast(name.len)) orelse return error.StringFailed;
+        defer ffi.v8_String_Dispose(key);
+        if (!ffi.v8_Object_Set(global, context, @ptrCast(key), @ptrCast(function))) return error.SetFailed;
+    }
+};
+
+fn open() !Page {
+    var page = try Page.make();
+    errdefer page.end();
+    var install: Install = .{};
+    try engine.runInRealm(page.realm, Install.run, &install);
+    if (install.failed) |err| return err;
+    try page_mod.ok(page.realm, "globalThis.el = document.createElement('div'); 'ok'");
+    return page;
+}
+
+/// The adapter's diagnostics counter `name`.
+fn counter(page: *Page, comptime name: []const u8) !i64 {
+    const Read = struct {
+        value: i64 = -1,
+        fn steps(data: ?*anyopaque) void {
+            const read: *@This() = @ptrCast(@alignCast(data.?));
+            const counters = engine.diagnosticCounters(testing.allocator) catch return;
+            defer testing.allocator.free(counters);
+            for (counters) |c| if (std.mem.eql(u8, c.name, name)) {
+                read.value = c.value;
+            };
+        }
+    };
+    var read: Read = .{};
+    try engine.runInRealm(page.realm, Read.steps, &read);
+    if (read.value < 0) return error.NoSuchCounter;
+    return read.value;
+}
+
+fn expectHits(page: *Page, arguments: i64, results: i64, source: []const u8) !void {
+    const a = try counter(page, "argument_string_hits");
+    const r = try counter(page, "result_string_hits");
+    try page_mod.ok(page.realm, source);
+    const got = .{ try counter(page, "argument_string_hits") - a, try counter(page, "result_string_hits") - r };
+    testing.expectEqual(.{ arguments, results }, got) catch |err| {
+        std.debug.print("script: {s}\n", .{source});
+        return err;
+    };
+}
+
+test "the collector's side of the table is the Zig side's" {
+    try testing.expectEqual(ffi.v8_ArgumentKeys_Size(), @sizeOf(ffi.ArgumentKeys));
+}
+
+test "the same String passed again is not read again, and a text answered twice has a String of its own" {
+    if (!counts) return error.SkipZigTest;
+    var page = try open();
+    defer page.end();
+    try page_mod.ok(page.realm, "el.setAttribute('data-one', 'the value'); 'ok'");
+    // One name read a hundred times: once from V8, 99 times from the table. Its value: made twice, kept the second time.
+    try expectHits(&page, 99, 98, "{ const name = 'data-one'; let k = 0; for (let i = 0; i < 100; i++) k += el.getAttribute(name).length; k === 900 ? 'ok' : 'k ' + k }");
+    // A setter's value: the same String each time.
+    try expectHits(&page, 99, 0, "{ const id = 'the-id'; for (let i = 0; i < 100; i++) el.id = id; 'ok' }");
+    // A text of its own each time is never kept: nothing to hit, and nothing held.
+    try expectHits(&page, 0, 0, "for (let i = 0; i < 50; i++) { el.className = 'only-once-' + i; el.className; } 'ok'");
+}
+
+test "what is kept is at most 32 bytes of UTF-8, and every text is itself, kept or not" {
+    var page = try open();
+    defer page.end();
+    try page_mod.ok(page.realm,
+        \\const bad = [];
+        \\const texts = ['', 'a', 'ab', 'abc', 'abcd', 'abcdefg', 'abcdefgh', 'abcdefghijklmno', 'abcdefghijklmnop'];
+        \\for (const n of [30, 31, 32, 33, 34, 63, 64, 65, 127, 128, 129, 300]) texts.push('x'.repeat(n), 'x'.repeat(n - 1) + 'y');
+        \\// Two UTF-8 bytes a character (Latin-1), three, four, and lone surrogates, on both sides of 32 bytes.
+        \\for (const c of ['\u00e9', '\u4e2d', '\u{1f600}', '\ud800', '\udc00']) for (const n of [1, 5, 8, 10, 11, 15, 16, 17, 33]) texts.push(c.repeat(n), 'a' + c.repeat(n));
+        \\texts.push('nul\0in it', '\0', '\0\0');
+        \\for (let round = 0; round < 4; round++) for (const text of texts) {
+        \\  el.setAttribute('v', text);
+        \\  if (el.getAttribute('v') !== text) bad.push('round ' + round + ', ' + text.length + ' characters: ' + JSON.stringify(text));
+        \\  el.id = text;
+        \\  if (el.id !== text) bad.push('id, round ' + round + ': ' + JSON.stringify(text));
+        \\}
+        \\bad.length ? bad.slice(0, 5).join('; ') : 'ok'
+    );
+    if (!counts) return;
+    // 32 bytes hit; 33 do not, nor 17 characters that are 34 bytes.
+    try expectHits(&page, 2, 0, "{ const s = 'n'.repeat(32); el.hasAttribute(s); el.hasAttribute(s); el.hasAttribute(s); 'ok' }");
+    try expectHits(&page, 0, 0, "{ const s = 'n'.repeat(33); el.hasAttribute(s); el.hasAttribute(s); el.hasAttribute(s); 'ok' }");
+    try expectHits(&page, 0, 0, "{ const s = '\\u00e9'.repeat(17); el.hasAttribute(s); el.hasAttribute(s); 'ok' }");
+}
+
+test "an address that names another String after a young collection is not taken for the first" {
+    var page = try open();
+    defer page.end();
+    // Each round makes 64 Strings, passes them and drops them, then collects the young generation: the next ones are
+    // made where earlier ones were. `reused` counts the addresses that came back as another text while the table would
+    // still have had the first one's, had the collection not emptied it.
+    try page_mod.ok(page.realm,
+        \\for (let i = 0; i < 64; i++) el.setAttribute('n' + i, 'v' + i);
+        \\let wrong = 0, reused = 0;
+        \\const named = new Map();
+        \\for (let round = 0; round < 60; round++) {
+        \\  for (let i = 0; i < 64; i++) {
+        \\    const n = (i * 7 + round * 5) % 64;
+        \\    const name = 'n' + n;
+        \\    if (el.getAttribute(name) !== 'v' + n) wrong++;
+        \\    const address = addressOf(name);
+        \\    if (named.has(address) && named.get(address) !== n) reused++;
+        \\    named.set(address, n);
+        \\  }
+        \\  collectYoung();
+        \\}
+        \\wrong ? wrong + ' wrong' : reused < 64 ? 'only ' + reused + ' addresses came back' : 'ok'
+    );
+    // And after a full collection, which moves what survives.
+    try page_mod.ok(page.realm,
+        \\{
+        \\  const kept = []; let wrong = 0;
+        \\  for (let i = 0; i < 64; i++) kept.push('n' + i);
+        \\  for (let round = 0; round < 6; round++) {
+        \\    for (let i = 0; i < 64; i++) if (el.getAttribute(kept[i]) !== 'v' + i) wrong++;
+        \\    round % 2 ? collectAll() : collectYoung();
+        \\    for (let i = 63; i >= 0; i--) if (el.getAttribute(kept[i]) !== 'v' + i) wrong++;
+        \\    kept.reverse(); kept.forEach((name, i) => { if (el.getAttribute(name) !== 'v' + name.slice(1)) wrong++; }); kept.reverse();
+        \\  }
+        \\  wrong ? wrong + ' wrong' : 'ok'
+        \\}
+    );
+}
+
+test "a String made by concatenation is read once and found again, wherever the collector puts it" {
+    var page = try open();
+    defer page.end();
+    try page_mod.ok(page.realm,
+        \\{
+        \\  let wrong = 0;
+        \\  el.setAttribute('concatenated-attribute-name', 'yes');
+        \\  for (let i = 0; i < 40; i++) {
+        \\    // Longer than 12 characters: a tree of its two parts until something reads it.
+        \\    const name = 'concatenated-' + (i % 2 ? 'attribute' : 'ATTRIBUTE') + '-name';
+        \\    for (let k = 0; k < 4; k++) if (el.getAttribute(name) !== 'yes') wrong++;
+        \\    if (i % 5 === 0) collectYoung();
+        \\    if (el.getAttribute(name) !== 'yes') wrong++;
+        \\    // Made a property key, V8 puts an internalized String in its place.
+        \\    ({})[name];
+        \\    if (el.getAttribute(name) !== 'yes') wrong++;
+        \\  }
+        \\  wrong ? wrong + ' wrong' : 'ok'
+        \\}
+    );
+}
+
+test "more texts than slots: each text is its own, whichever had the slot before" {
+    var page = try open();
+    defer page.end();
+    try page_mod.ok(page.realm,
+        \\{
+        \\  let wrong = 0;
+        \\  const all = Array.from({ length: 1500 }, (_, i) => document.createElement('i'));
+        \\  all.forEach((e, i) => { e.id = 'text-' + i * 7919; });
+        \\  for (let round = 0; round < 4; round++) {
+        \\    all.forEach((e, i) => { if (e.id !== 'text-' + i * 7919) wrong++; });
+        \\    if (round === 1) collectYoung();
+        \\    if (round === 2) collectAll();
+        \\  }
+        \\  wrong ? wrong + ' wrong' : 'ok'
+        \\}
+    );
+}
+
+test "memory pressure lets the kept results go, and they are kept again" {
+    if (!counts) return error.SkipZigTest;
+    var page = try open();
+    defer page.end();
+    try page_mod.ok(page.realm, "el.id = 'kept-id'; el.id; el.id; 'ok'");
+    try expectHits(&page, 0, 1, "el.id === 'kept-id' ? 'ok' : 'no'");
+    engine.notifyMemoryPressure(page.agent, .critical);
+    try expectHits(&page, 0, 0, "el.id === 'kept-id' ? 'ok' : 'no'");
+    try expectHits(&page, 0, 1, "el.id; el.id === 'kept-id' ? 'ok' : 'no'");
+}
+
+test "a call whose steps make other calls keeps its own argument" {
+    var page = try open();
+    defer page.end();
+    // attributeChangedCallback runs inside setAttribute and passes Strings of its own, enough to take every slot; the
+    // attribute's name and value are still what the outer call was given.
+    try page_mod.ok(page.realm,
+        \\{
+        \\  const seen = [];
+        \\  class X extends HTMLElement {
+        \\    static observedAttributes = ['data-watched'];
+        \\    attributeChangedCallback(name, before, after) {
+        \\      for (let i = 0; i < 600; i++) this.hasAttribute('other-' + i);
+        \\      collectYoung();
+        \\      seen.push(name + '=' + after);
+        \\      if (seen.length < 3) this.setAttribute(name, after + '+');
+        \\    }
+        \\  }
+        \\  customElements.define('x-watched', X);
+        \\  const x = document.createElement('x-watched');
+        \\  x.setAttribute('data-watched', 'first');
+        \\  const got = seen.join() + ' ' + x.getAttribute('data-watched');
+        \\  got === 'data-watched=first,data-watched=first+,data-watched=first++ first++' ? 'ok' : got
+        \\}
+    );
+}

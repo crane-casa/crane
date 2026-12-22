@@ -3858,8 +3858,63 @@ bool v8_FunctionCallbackInfo_DebugReturnIs(const FunctionCallbackInfo<Value>* in
         case 2: return value->IsTrue();
         case 3: return value->IsFalse();
         case 4: return value->IsNumber() && value.As<Number>()->Value() == static_cast<double>(integer);
+        case 5: return value->IsString() && value.As<String>()->Length() == 0;
         default: return false;
     }
+}
+
+// string_caches.zig: the Strings an agent passes and is given back, kept for the next call.
+
+/// The first field of string_caches.zig's Arguments, which the collector's prologue empties (noteCollectionBegins):
+/// the compressed address of the String in each slot, 0 for none, and whether any was set since.
+struct CraneArgumentKeys {
+    uint32_t used;
+    uint32_t keys[256];
+};
+
+size_t v8_ArgumentKeys_Size() {
+    return sizeof(CraneArgumentKeys);
+}
+
+/// The Strings string_caches.zig's Results keeps. Not in the live-handle counters: a table of 256, its agent's.
+struct CraneResultStrings {
+    Global<String> strings[256];
+};
+static_assert(sizeof(Global<String>) == sizeof(void*), "v8_layout.zig returnKeptString reads a Global<String> as its handle's address");
+static_assert(offsetof(CraneResultStrings, strings) == 0, "v8_layout.zig returnKeptString reads the table as an array");
+
+CraneResultStrings* v8_ResultStrings_New() {
+    return new (std::nothrow) CraneResultStrings();
+}
+
+/// On the isolate's thread, before it is disposed: each Global is released.
+void v8_ResultStrings_Delete(CraneResultStrings* kept) {
+    delete kept;
+}
+
+void v8_ResultStrings_Clear(CraneResultStrings* kept) {
+    for (Global<String>& string : kept->strings) string.Reset();
+}
+
+/// Keep the String the call returns in `slot`, in place of the one there. False when it returns no String.
+bool v8_ResultStrings_Keep(CraneResultStrings* kept, int slot, const FunctionCallbackInfo<Value>* info) {
+    if (slot < 0 || slot >= 256) return false;
+    Local<Value> value = info->GetReturnValue().Get();
+    if (!value->IsString()) return false;
+    kept->strings[slot].Reset(info->GetIsolate(), value.As<String>());
+    return true;
+}
+
+/// Whether the call returns a String that is `length` bytes of WTF-8. Debug comparisons only.
+bool v8_FunctionCallbackInfo_DebugReturnIsText(const FunctionCallbackInfo<Value>* info, const char* bytes, int length) {
+    Local<Value> value = info->GetReturnValue().Get();
+    if (!value->IsString()) return false;
+    Isolate* isolate = info->GetIsolate();
+    Local<String> string = value.As<String>();
+    if (string->Utf8Length(isolate) != static_cast<size_t>(length)) return false;
+    std::vector<char> text(static_cast<size_t>(length) + 1);
+    string->WriteUtf8(isolate, text.data(), text.size(), String::WriteFlags::kNone, nullptr);
+    return memcmp(text.data(), bytes, static_cast<size_t>(length)) == 0;
 }
 
 /// The CppHeapPointerTags a non-node platform object's wrapper is Wrapped
@@ -4673,6 +4728,10 @@ struct IsolateData {
     /// `last_full_epoch` (an incremental one's runs twice: at its marking's
     /// start and before its atomic pause, where it queues).
     uint32_t collection_serial = 0;
+    /// The agent's cached argument Strings' addresses (string_caches.zig,
+    /// v8_Isolate_SetArgumentKeys), BORROWED: emptied as each collection
+    /// begins, a young one too.
+    CraneArgumentKeys* argument_keys = nullptr;
     uint32_t last_full_epoch = 0;
     /// The collection that queued the newest record: what a slice calls
     /// "the newest batch". Every record of an earlier collection runs at the
@@ -5200,7 +5259,21 @@ static void noteCollectionBegins(Isolate* isolate, bool full) {
     IsolateData* record = isolateData(isolate);
     if (!record) return;
     record->collection_serial += 1;
+    // A String may move or be freed from here, and its address name another.
+    if (CraneArgumentKeys* strings = record->argument_keys; strings && strings->used) {
+        memset(strings->keys, 0, sizeof strings->keys);
+        strings->used = 0;
+    }
     if (full) record->last_full_epoch = record->collection_serial;
+}
+
+/// Hand the isolate its agent's argument keys (string_caches.zig), or take them back with null. False for an isolate
+/// with no record, whose collections nobody would tell the table of.
+bool v8_Isolate_SetArgumentKeys(Isolate* isolate, CraneArgumentKeys* keys) {
+    IsolateData* record = isolateData(isolate);
+    if (!record) return false;
+    record->argument_keys = keys;
+    return true;
 }
 
 /// GCPauses' two callbacks, for mark-compacts only (kGCTypeMarkSweepCompact):

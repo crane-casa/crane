@@ -229,6 +229,10 @@ pub const ReadPathCounts = struct {
     /// GitHub #621: the Window members' receivers found in their own context
     /// (context_manager.currentGlobal), with no handle and no lookup.
     current_global_calls: u64 = 0,
+    /// GitHub #621: String arguments read from, and results answered with,
+    /// what an earlier call kept (string_caches.zig).
+    argument_string_hits: u64 = 0,
+    result_string_hits: u64 = 0,
 };
 
 /// Count one call on the current agent's `read_path_counts` - in Debug
@@ -2253,6 +2257,10 @@ pub fn notifyMemoryPressure(agent: *Agent, level: engine.MemoryPressure) void {
     defer entered.leave();
     switch (level) {
         .critical => {
+            // The host wants memory back: the kept result Strings go first.
+            if (@import("isolate_templates.zig").getTemplateStorage(entered.isolate)) |storage| {
+                if (storage.strings) |strings| strings.forgetResults();
+            }
             // This collection takes the page a navigation left, too: what
             // that navigation owed is paid (navigation_collection.zig).
             _ = ffi.v8_Isolate_TakeNavigationCollectionOwed(entered.isolate);

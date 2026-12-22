@@ -1767,6 +1767,14 @@ pub fn setReturnWtf8(info: *const v8.FunctionCallbackInfo, bytes: []const u8) vo
         conv.setReturnUndefined(info);
         return;
     }
+    if (bytes.len == 0) return v8.v8_layout.returnEmptyString(info.getIsolate(), info);
+    // A short text's String is kept for the next call that answers it.
+    if (string_caches.returnKept(info, bytes)) return;
+    makeReturnString(info, bytes);
+    string_caches.keepResult(info, bytes);
+}
+
+fn makeReturnString(info: *const v8.FunctionCallbackInfo, bytes: []const u8) void {
     if (allAscii(bytes)) {
         v8.FunctionCallbackInfo.v8_FunctionCallbackInfo_SetReturnString(info, bytes.ptr, @intCast(bytes.len), true);
         return;
@@ -2766,6 +2774,7 @@ pub fn registerMethod(
 
 const isolate_templates = @import("isolate_templates.zig");
 const node_wrappers = @import("node_wrappers.zig");
+const string_caches = @import("string_caches.zig");
 
 /// The lean path's receiver: `this`'s instance when it is a node's own
 /// wrapper and the node implements the interface (`implements`, the state

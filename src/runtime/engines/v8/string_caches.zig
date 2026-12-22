@@ -1,0 +1,277 @@
+//! The strings a page passes to DOM members, and the ones it is given back, kept for the next call (lane bind621,
+//! GitHub #621).
+//!
+//! `el.getAttribute('data-id')` in a loop passes the same String each time and is often answered with the same text. Each
+//! call read the argument's characters out of V8's heap - a representation test, a flattening view, a copy, an ASCII
+//! test, 300-350 instructions - and made a new String for its result, 245 and a string for the collector. The browsers
+//! keep both: Blink hands a string to script once, as an external String over the StringImpl, and finds it again by the
+//! StringImpl's address, and an argument that is such a String is its StringImpl (platform/bindings/string_resource.h,
+//! StringCache::SetReturnValueFromString; to_blink_string.cc). Gecko keeps the last external string per zone and reads a
+//! short argument into a stack buffer (dom/bindings/FakeString.h); WebKit's strings are JavaScript's own.
+//!
+//! Crane's strings are UTF-8 with no shared header, so an external String has nothing to be over, and its lifetime
+//! would tie a V8 finalizer to every DOM string. Two small tables of short strings do instead, one each way, each its
+//! agent's, made when the agent first passes or is given a short string:
+//!
+//! - `Arguments`: the address of a String argument, and its text. While no collection has begun, an address names one
+//!   String and a String's text never changes. So the table is emptied at the START of every collection, a young one's
+//!   too - v8_wrapper.cpp noteCollectionBegins, the collector's own prologue - before anything can move or be freed and
+//!   long before script runs again. Nothing here is a handle and nothing is kept alive. A hit copies the text to the
+//!   caller's buffer: no caller holds this table's bytes.
+//! - `Results`: a text, and the String made for it. Found by the TEXT, never an address, so whatever becomes of the DOM
+//!   string it was made from, an equal text is the same String - which script cannot tell from a new one, Strings having
+//!   no identity. It holds `entry_count` short Strings alive, no more, until its agent's end or memory pressure.
+//!
+//! Direct-mapped: a new String takes its slot. `longest` covers names, ids, tokens and enumeration values, not text.
+//! In a build with Debug modules each answer is compared with what the C++ API reads or made.
+
+const std = @import("std");
+const builtin = @import("builtin");
+const invariant = @import("invariant");
+const ffi = @import("ffi.zig");
+const layout = @import("v8_layout.zig");
+const isolate_templates = @import("isolate_templates.zig");
+const protocol_agents = @import("protocol_agents.zig");
+
+const FunctionCallbackInfo = ffi.FunctionCallbackInfo;
+const Isolate = ffi.Isolate;
+
+pub const entry_count = 256;
+/// The longest text kept, in bytes.
+pub const longest = 32;
+
+/// A slot's index.
+const Index = u8;
+
+comptime {
+    if (entry_count != std.math.maxInt(Index) + 1 or @typeInfo(@FieldType(ffi.ArgumentKeys, "keys")).array.len != entry_count) @compileError("the tables have one slot per Index");
+}
+
+/// An agent's two tables: about 24 KB, and `entry_count` Strings.
+pub const StringCaches = struct {
+    arguments: Arguments = .{},
+    results: Results,
+
+    fn create(isolate: *Isolate, allocator: std.mem.Allocator) ?*StringCaches {
+        const caches = allocator.create(StringCaches) catch return null;
+        const kept = ffi.v8_ResultStrings_New() orelse {
+            allocator.destroy(caches);
+            return null;
+        };
+        caches.* = .{ .results = .{ .strings = kept } };
+        if (ffi.v8_Isolate_SetArgumentKeys(isolate, &caches.arguments.keys)) return caches;
+        ffi.v8_ResultStrings_Delete(kept);
+        allocator.destroy(caches);
+        return null;
+    }
+
+    /// The agent's end, or its storage's: on the isolate's thread, before it is disposed.
+    pub fn destroy(self: *StringCaches, isolate: *Isolate, allocator: std.mem.Allocator) void {
+        _ = ffi.v8_Isolate_SetArgumentKeys(isolate, null);
+        ffi.v8_ResultStrings_Delete(self.results.strings);
+        allocator.destroy(self);
+    }
+
+    /// Memory pressure: let go of the Strings.
+    pub fn forgetResults(self: *StringCaches) void {
+        ffi.v8_ResultStrings_Clear(self.results.strings);
+        self.results.lengths = @splat(0);
+        self.results.seen = @splat(0);
+    }
+};
+
+/// The isolate's caches, or null when it has none yet.
+inline fn existing(isolate: *Isolate) ?*StringCaches {
+    const storage = isolate_templates.getTemplateStorage(isolate) orelse return null;
+    return storage.strings;
+}
+
+/// The isolate's caches, made on first use. Null when out of memory, and for an isolate that is no agent's: the snapshot
+/// generator's keeps no handle a snapshot would have to carry.
+noinline fn make(isolate: *Isolate) ?*StringCaches {
+    const storage = isolate_templates.getTemplateStorage(isolate) orelse return null;
+    if (storage.agent_record == null) return null;
+    storage.strings = StringCaches.create(isolate, storage.allocator);
+    return storage.strings;
+}
+
+// ============================================================================
+// Arguments
+// ============================================================================
+
+pub const Arguments = struct {
+    /// What the collector's prologue empties.
+    keys: ffi.ArgumentKeys = .{},
+    lengths: [entry_count]u8 = undefined,
+    texts: [entry_count][longest]u8 = undefined,
+
+    /// A String's slot: its address without the bits every address shares.
+    inline fn slotOf(key: u32) Index {
+        return @truncate((key >> 2) ^ (key >> 10));
+    }
+};
+
+/// Argument `index` of the call into `read` and `buffer`, as v8_FunctionCallbackInfo_ReadArgument reads it.
+pub inline fn readArgument(info: *const FunctionCallbackInfo, index: c_int, read: *ffi.ArgumentRead, buffer: []u8) void {
+    comptime std.debug.assert(@import("conversions.zig").argument_buffer_len >= longest);
+    invariant.assert(buffer.len >= longest, @src());
+    const isolate = layout.isolateOf(info);
+    if (layout.heapObjectArgument(info, index)) |object| {
+        if (existing(isolate)) |caches| {
+            const arguments = &caches.arguments;
+            const key: u32 = @truncate(object);
+            const slot = Arguments.slotOf(key);
+            if (arguments.keys.keys[slot] == key) {
+                const length = arguments.lengths[slot];
+                buffer[0..longest].* = arguments.texts[slot];
+                read.* = .{ .kind = .string, .length = length, .number = 0, .boolean = length != 0, .fits = true, .instance = null };
+                if (comptime layout.compared) compareArgument(info, index, buffer[0..length]);
+                protocol_agents.countReadPath(isolate, "argument_string_hits");
+                return;
+            }
+        }
+    }
+    readAndKeep(isolate, info, index, read, buffer);
+}
+
+noinline fn readAndKeep(isolate: *Isolate, info: *const FunctionCallbackInfo, index: c_int, read: *ffi.ArgumentRead, buffer: []u8) void {
+    FunctionCallbackInfo.v8_FunctionCallbackInfo_ReadArgument(info, index, read, buffer.ptr, @intCast(buffer.len));
+    if (read.kind != .string or !read.fits or read.length > longest) return;
+    const caches = existing(isolate) orelse make(isolate) orelse return;
+    const arguments = &caches.arguments;
+    // Read again: reading a concatenation flattens it, which allocates, and a collection moves the String. The frame's
+    // slot is what the collector updates.
+    const key: u32 = @truncate(layout.heapObjectArgument(info, index) orelse return);
+    const slot = Arguments.slotOf(key);
+    arguments.texts[slot] = buffer[0..longest].*;
+    arguments.lengths[slot] = @intCast(read.length);
+    arguments.keys.keys[slot] = key;
+    arguments.keys.used = 1;
+}
+
+fn compareArgument(info: *const FunctionCallbackInfo, index: c_int, text: []const u8) void {
+    var read: ffi.ArgumentRead = undefined;
+    var buffer: [longest]u8 = undefined;
+    FunctionCallbackInfo.v8_FunctionCallbackInfo_ReadArgument(info, index, &read, &buffer, buffer.len);
+    invariant.assert(read.kind == .string and read.fits and std.mem.eql(u8, buffer[0..@intCast(read.length)], text), @src());
+}
+
+// ============================================================================
+// Results
+// ============================================================================
+
+pub const Results = struct {
+    /// The Strings, the slot's or empty (v8_wrapper.cpp CraneResultStrings).
+    strings: *ffi.ResultStrings,
+    /// The text of a slot's String: its length, 0 for an empty slot, and its bytes (`Text`).
+    lengths: [entry_count]u8 = @splat(0),
+    texts: [entry_count]Text = undefined,
+    /// The hash of the last text a slot was asked for and did not have. A String is kept the second time its text is
+    /// asked for: one that never comes again - a generated id, a count - costs its slot's owner nothing.
+    seen: [entry_count]u32 = @splat(0),
+};
+
+/// A text of 1 to `longest` bytes as two words that, with its length, are equal for equal texts alone: the bytes at its
+/// start and the bytes at its end, which overlap when it is shorter than both.
+const Text = [2]u128;
+
+inline fn textOf(bytes: []const u8) Text {
+    const n = bytes.len;
+    if (n >= 16) return .{ word(u128, bytes, 0), word(u128, bytes, n - 16) };
+    if (n >= 8) return .{ word(u64, bytes, 0), word(u64, bytes, n - 8) };
+    if (n >= 4) return .{ word(u32, bytes, 0), word(u32, bytes, n - 4) };
+    return .{ @as(u128, bytes[0]) | @as(u128, bytes[n / 2]) << 8 | @as(u128, bytes[n - 1]) << 16, 0 };
+}
+
+inline fn word(comptime T: type, bytes: []const u8, at: usize) T {
+    return @bitCast(bytes[at..][0..@sizeOf(T)].*);
+}
+
+inline fn hashOf(text: Text, length: usize) u32 {
+    const head = @as(u64, @truncate(text[0])) ^ std.math.rotl(u64, @truncate(text[0] >> 64), 23);
+    const tail = @as(u64, @truncate(text[1])) ^ std.math.rotl(u64, @truncate(text[1] >> 64), 23);
+    const product = std.math.mulWide(u64, head ^ 0x9E37_79B9_7F4A_7C15, tail +% length ^ 0xD6E8_FEB8_6659_FD93);
+    return @truncate((product ^ (product >> 64)) ^ (product >> 32));
+}
+
+/// `bytes`, WTF-8, as the call's result, when the agent has a String for it. False, and nothing set, when it has none:
+/// the caller makes one (`keepResult`).
+pub inline fn returnKept(info: *const FunctionCallbackInfo, bytes: []const u8) bool {
+    if (bytes.len == 0 or bytes.len > longest) return false;
+    const isolate = layout.isolateOf(info);
+    const results = &(existing(isolate) orelse return false).results;
+    const text = textOf(bytes);
+    const slot: Index = @truncate(hashOf(text, bytes.len));
+    if (results.lengths[slot] != bytes.len) return false;
+    if (results.texts[slot][0] != text[0] or results.texts[slot][1] != text[1]) return false;
+    layout.returnKeptString(info, results.strings, slot);
+    if (comptime layout.compared) invariant.assert(ffi.v8_FunctionCallbackInfo_DebugReturnIsText(info, bytes.ptr, @intCast(bytes.len)), @src());
+    protocol_agents.countReadPath(isolate, "result_string_hits");
+    return true;
+}
+
+/// The call's result was just made from `bytes`: keep it, if `bytes` was asked for before.
+pub fn keepResult(info: *const FunctionCallbackInfo, bytes: []const u8) void {
+    if (bytes.len == 0 or bytes.len > longest) return;
+    const isolate = layout.isolateOf(info);
+    const results = &(existing(isolate) orelse make(isolate) orelse return).results;
+    const text = textOf(bytes);
+    const hash = hashOf(text, bytes.len);
+    const slot: Index = @truncate(hash);
+    if (results.seen[slot] != hash or hash == 0) {
+        results.seen[slot] = hash;
+        return;
+    }
+    // Emptied first: a slot that says it has a text has that text's String.
+    results.lengths[slot] = 0;
+    if (!ffi.v8_ResultStrings_Keep(results.strings, slot, info)) return;
+    results.texts[slot] = text;
+    results.lengths[slot] = @intCast(bytes.len);
+}
+
+// ============================================================================
+// Tests (the tables with an engine: tests/v8/bind621_string_caches_test.zig)
+// ============================================================================
+
+const testing = std.testing;
+
+test "two texts have equal words and lengths only when they are equal" {
+    // Every text over a two-letter alphabet up to nine bytes, and longer ones that differ in one byte at each place.
+    var made: std.AutoHashMapUnmanaged(struct { Text, usize }, void) = .empty;
+    defer made.deinit(testing.allocator);
+    var count: usize = 0;
+    var buffer: [longest]u8 = undefined;
+    for (1..10) |length| {
+        for (0..@as(usize, 1) << @intCast(length)) |bits| {
+            for (buffer[0..length], 0..) |*byte, i| byte.* = if (bits >> @intCast(i) & 1 != 0) 'a' else 'b';
+            try made.put(testing.allocator, .{ textOf(buffer[0..length]), length }, {});
+            count += 1;
+        }
+    }
+    for (10..longest + 1) |length| {
+        @memset(buffer[0..length], 'a');
+        try made.put(testing.allocator, .{ textOf(buffer[0..length]), length }, {});
+        count += 1;
+        for (0..length) |at| {
+            buffer[at] = 'z';
+            try made.put(testing.allocator, .{ textOf(buffer[0..length]), length }, {});
+            buffer[at] = 'a';
+            count += 1;
+        }
+    }
+    try testing.expectEqual(count, made.count());
+}
+
+test "the names of a page's attributes spread over the slots" {
+    var used: [entry_count]bool = @splat(false);
+    var buffer: [longest]u8 = undefined;
+    var slots: usize = 0;
+    for (0..entry_count) |i| {
+        const name = try std.fmt.bufPrint(&buffer, "data-item-{d}", .{i});
+        const slot: Index = @truncate(hashOf(textOf(name), name.len));
+        if (!used[slot]) slots += 1;
+        used[slot] = true;
+    }
+    // 256 names at random take about 162 of 256 slots (1 - 1/e).
+    try testing.expect(slots > 140);
+}

@@ -135,6 +135,23 @@ pub extern fn v8_FunctionCallbackInfo_DebugArgumentInt32(info: *const FunctionCa
 pub extern fn v8_FunctionCallbackInfo_DebugReturnValue(info: *const FunctionCallbackInfo) usize;
 pub extern fn v8_FunctionCallbackInfo_DebugReturnIs(info: *const FunctionCallbackInfo, kind: v8_layout.ReturnKind, integer: i64) bool;
 
+/// string_caches.zig: the Strings an agent passes to DOM members and is given
+/// back (v8_wrapper.cpp, "string_caches.zig").
+pub const ArgumentKeys = extern struct {
+    used: u32 = 0,
+    keys: [256]u32 = @splat(0),
+};
+pub const ResultStrings = opaque {};
+pub extern fn v8_ArgumentKeys_Size() usize;
+/// False for an isolate with no record: its collections would not empty them.
+pub extern fn v8_Isolate_SetArgumentKeys(isolate: *Isolate, keys: ?*ArgumentKeys) bool;
+/// OWNED: deleted on the isolate's thread before it is disposed.
+pub extern fn v8_ResultStrings_New() ?*ResultStrings;
+pub extern fn v8_ResultStrings_Delete(strings: *ResultStrings) void;
+pub extern fn v8_ResultStrings_Clear(strings: *ResultStrings) void;
+pub extern fn v8_ResultStrings_Keep(strings: *ResultStrings, slot: c_int, info: *const FunctionCallbackInfo) bool;
+pub extern fn v8_FunctionCallbackInfo_DebugReturnIsText(info: *const FunctionCallbackInfo, bytes: [*]const u8, length: c_int) bool;
+
 /// Record `entry` (context_manager.ContextEntry) as the context's realm, for
 /// v8_FunctionCallbackInfo_CurrentGlobalEntry. The registry keeps it alive for
 /// as long as the context can run script.

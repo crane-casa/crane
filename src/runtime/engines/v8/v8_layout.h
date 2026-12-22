@@ -30,6 +30,7 @@ CRANE_V8_LAYOUT(undefined_root_index, 0, internal::Internals::kUndefinedValueRoo
 CRANE_V8_LAYOUT(null_root_index, 2, internal::Internals::kNullValueRootIndex)
 CRANE_V8_LAYOUT(true_root_index, 3, internal::Internals::kTrueValueRootIndex)
 CRANE_V8_LAYOUT(false_root_index, 4, internal::Internals::kFalseValueRootIndex)
+CRANE_V8_LAYOUT(empty_string_root_index, 5, internal::Internals::kEmptyStringRootIndex)
 
 // v8-internal.h: tagged values. A heap object's address has the low bit set; a Smi is its value shifted.
 CRANE_V8_LAYOUT(heap_object_tag, 1, internal::kHeapObjectTag)

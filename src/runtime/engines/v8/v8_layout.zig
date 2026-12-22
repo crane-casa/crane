@@ -163,6 +163,15 @@ pub inline fn smiArgument(info: *const FunctionCallbackInfo, comptime index: c_i
     return integer;
 }
 
+/// Argument `index` when it is a heap object: its tagged address, compared by a caller and never kept past a collection
+/// (string_caches.zig). Null for a Smi and for a missing argument.
+pub inline fn heapObjectArgument(info: *const FunctionCallbackInfo, index: c_int) ?Tagged {
+    if (index < 0 or argumentCount(info) <= index) return null;
+    const value = frameOf(info)[first_argument_index + @as(usize, @intCast(index))];
+    if (comptime compared) invariant.assert(ffi.v8_FunctionCallbackInfo_DebugArgument(info, index) == value, @src());
+    return if (isHeapObject(value)) value else null;
+}
+
 /// What an argument of type `Node?` is, as far as this file can tell.
 pub const NodeArgument = union(enum) {
     /// null or undefined (WebIDL 3.2.19, a nullable type's conversion).
@@ -229,7 +238,7 @@ inline fn setReturn(info: *const FunctionCallbackInfo, value: Tagged) void {
 }
 
 /// What `v8_FunctionCallbackInfo_DebugReturnIs` compares the return slot with.
-pub const ReturnKind = enum(c_int) { undefined = 0, null = 1, true = 2, false = 3, integer = 4 };
+pub const ReturnKind = enum(c_int) { undefined = 0, null = 1, true = 2, false = 3, integer = 4, empty_string = 5 };
 
 inline fn compareReturn(info: *const FunctionCallbackInfo, kind: ReturnKind, integer: i64) void {
     if (comptime compared) invariant.assert(ffi.v8_FunctionCallbackInfo_DebugReturnIs(info, kind, integer), @src());
@@ -251,6 +260,19 @@ pub inline fn returnNull(isolate: *Isolate, info: *const FunctionCallbackInfo) v
 pub inline fn returnUndefined(isolate: *Isolate, info: *const FunctionCallbackInfo) void {
     setReturn(info, root(isolate, "undefined"));
     compareReturn(info, .undefined, 0);
+}
+
+/// `ReturnValue::SetEmptyString`.
+pub inline fn returnEmptyString(isolate: *Isolate, info: *const FunctionCallbackInfo) void {
+    setReturn(info, root(isolate, "empty_string"));
+    compareReturn(info, .empty_string, 0);
+}
+
+/// `ReturnValue::Set(const Global<S>&)` of the String `strings` keeps in `slot`, which it has (string_caches.zig
+/// Results; v8_wrapper.cpp CraneResultStrings, an array of Global<String>, each one word: its handle's address).
+pub inline fn returnKeptString(info: *const FunctionCallbackInfo, strings: *const ffi.ResultStrings, slot: usize) void {
+    const globals: [*]const *const Tagged = @ptrCast(@alignCast(strings));
+    setReturn(info, globals[slot].*);
 }
 
 /// `ReturnValue::Set` of an integer: a Smi where it fits (`Internals::IntegralToSmi`; every 8- and 16-bit value does,
