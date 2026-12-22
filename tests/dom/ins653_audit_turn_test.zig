@@ -19,12 +19,8 @@ const Fact = struct {
     var acted: usize = 0;
     var due = false;
 
-    fn ofDocument(node: *NodeBase) *bool {
-        return &node.getNodeDocument().?.documentBits().top_layer_seen;
-    }
-
     fn act(node: *NodeBase) bool {
-        if (!ofDocument(node).*) return false;
+        if (!node.getNodeDocument().?.documentBits().top_layer_seen) return false;
         acted += 1;
         return true;
     }
@@ -32,7 +28,7 @@ const Fact = struct {
     fn give(node: *NodeBase) bool {
         if (!due) return false;
         due = false;
-        ofDocument(node).* = true;
+        node.getNodeDocument().?.documentBits().top_layer_seen = true;
         return true;
     }
 
