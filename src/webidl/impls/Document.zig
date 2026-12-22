@@ -2408,9 +2408,8 @@ pub fn set_body(instance: *runtime.Instance, value: ?*runtime.Instance) anyerror
         // Use interface instead of impl (per Golden Rule #13)
         _ = try interfaces.Node.call_appendChild(doc_element, actual_value);
     }
-
-    // Set owner document
-    try node_document.set(actual_value, instance);
+    // The insertion adopted it. (It was named this document here once more: a reaction to the insertion that had moved it to
+    // another document since left it in that one's tree under this one's name.)
 }
 
 /// Setter for designMode
