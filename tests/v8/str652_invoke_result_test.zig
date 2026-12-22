@@ -141,10 +141,9 @@ test "this and the arguments are the caller's own: an object by its handle, a pr
         try fixture.ok(realm,
             \\'use strict';
             \\globalThis.source = {}; globalThis.chunk = {}; globalThis.log = [];
-            \\globalThis.f = function (...args) {
-            \\  'use strict';
+            \\globalThis.f = function () { 'use strict'; return function (...args) {
             \\  log.push([this === source ? 'source' : String(this), ...args.map((a) => a === chunk ? 'chunk' : a === document ? 'document' : typeof a + ' ' + a)].join(' '));
-            \\};
+            \\}; }();
             \\'ok'
         );
         const source = try fixture.global(realm, "source");
