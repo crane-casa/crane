@@ -165,7 +165,17 @@ const Voice = struct {
 };
 var voice_ctx: u8 = 0;
 
-const SignalState = interfaces.AbortSignal.State;
+/// The block an AbortSignal's State is in: the engine's word, then the State
+/// (`runtime.Instance.engineWord`).
+const SignalBlock = struct {
+    bytes: [runtime.SlabAllocator.stateBlockBytes(&interfaces.AbortSignal.vtable)]u8 align(@alignOf(interfaces.AbortSignal.State)),
+
+    const head = @sizeOf(SignalBlock) - @sizeOf(interfaces.AbortSignal.State);
+
+    fn of(state: *anyopaque) *SignalBlock {
+        return @ptrCast(@alignCast(@as([*]u8, @ptrCast(state)) - head));
+    }
+};
 
 /// The free blocks a signal's State would be given before the one the freed
 /// signal had, taken: the controller's own, which its teardown freed too and
@@ -173,23 +183,23 @@ const SignalState = interfaces.AbortSignal.State;
 /// generation, GitHub #771).
 const BlocksBefore = struct {
     arena: *runtime.ArenaAllocator,
-    taken: [8]*SignalState = undefined,
+    taken: [8]*SignalBlock = undefined,
     count: usize = 0,
 
-    /// Leaves the block at `wanted` the next issued. `error.BlockNotFree`
-    /// when it is none of the first few.
+    /// Leaves the block `wanted`, a State, was in the next issued.
+    /// `error.BlockNotFree` when it is none of the first few.
     fn take(scope: *runtime.BrowserScope, wanted: *anyopaque) !BlocksBefore {
         var self: BlocksBefore = .{ .arena = &scope.arena };
         errdefer self.release();
         while (true) {
-            const block = try self.arena.create(SignalState);
-            if (@as(*anyopaque, @ptrCast(block)) == wanted) {
-                self.arena.destroy(SignalState, block);
+            const block = try self.arena.create(SignalBlock);
+            if (block == SignalBlock.of(wanted)) {
+                self.arena.destroy(SignalBlock, block);
                 (try scope.heapEngine()).returnClaims();
                 return self;
             }
             if (self.count == self.taken.len) {
-                self.arena.destroy(SignalState, block);
+                self.arena.destroy(SignalBlock, block);
                 return error.BlockNotFree;
             }
             self.taken[self.count] = block;
@@ -198,7 +208,7 @@ const BlocksBefore = struct {
     }
 
     fn release(self: *BlocksBefore) void {
-        for (self.taken[0..self.count]) |block| self.arena.destroy(SignalState, block);
+        for (self.taken[0..self.count]) |block| self.arena.destroy(SignalBlock, block);
         self.count = 0;
     }
 };

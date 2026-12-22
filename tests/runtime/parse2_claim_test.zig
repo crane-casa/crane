@@ -392,7 +392,7 @@ test "C11: an Instance and its State made in one call are zeroed, whatever the S
         inline for (.{ false, true }) |node| {
             const State = Sized(words, node);
             comptime std.debug.assert(@sizeOf(State) == words * 8);
-            const vtable: runtime.VTable = .{ .name = "Parse2Sized", .deinit = null, .methods_ptr = &no_methods, .state_size = @sizeOf(State), .state_align = @alignOf(State), .counted = runtime.lifetime.countedOf(State) };
+            const vtable: runtime.VTable = .{ .name = "Parse2Sized", .deinit = null, .methods_ptr = &no_methods, .state_size = @sizeOf(State), .state_align = @alignOf(State), .counted = comptime runtime.lifetime.countedOf(State) };
             errdefer std.debug.print("a State of {d} words, a node's: {}\n", .{ words, node });
             const first = try scope.slab.allocWithState(&vtable, State);
             const second = try scope.slab.allocWithState(&vtable, State);
