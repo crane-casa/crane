@@ -458,9 +458,14 @@ pub fn collectionFor(root: *runtime.Instance, query: Query) !*runtime.Instance {
     return collection;
 }
 
-/// The collection `collectionFor` made for `root` and `query` before, while it lives: read, and nothing written.
-pub fn knownCollection(root: *runtime.Instance, query: Query) ?*runtime.Instance {
-    return tree_ordered_map.knownList(nodeDocument(root) orelse return null, keyOf(root, query));
+/// The collection `collectionFor` made before for the node `root` and the class names or the qualified name `text`, as `kind`
+/// says, while it lives: read, and nothing written.
+pub inline fn knownCollection(root: *const NodeBase, kind: tree_ordered_map.ListKind, text: *const @import("call_text.zig").CallText) ?*runtime.Instance {
+    const instance = root.instance();
+    if (root.node_type == NodeBase.DOCUMENT_NODE) return tree_ordered_map.knownList(instance, kind, instance, text);
+    const document = root.documentInstance() orelse return null;
+    if (!root.documentIsLive()) return null;
+    return tree_ordered_map.knownList(document, kind, instance, text);
 }
 
 inline fn keyOf(root: *runtime.Instance, query: Query) tree_ordered_map.ListKey {

@@ -22,7 +22,8 @@
 //!   string it was made from, an equal text is the same String - which script cannot tell from a new one, Strings having
 //!   no identity. It holds `entry_count` short Strings alive, no more, until its agent's end or memory pressure.
 //!
-//! Direct-mapped: a new String takes its slot. `longest` covers names, ids, tokens and enumeration values, not text.
+//! Direct-mapped: a new String takes its slot - for a direct member, the second time it is passed (`Arguments.once`).
+//! `longest` covers names, ids, tokens and enumeration values, not text.
 //!
 //! A selector is longer: `.card:not(.done) > .title, [role="heading"]`. So a direct member's longer String, up to
 //! `longest_long` bytes, has its text in a table of its own, `LongTexts`, which an agent makes at the first such text (lane
@@ -44,6 +45,7 @@ const layout = @import("v8_layout.zig");
 const isolate_templates = @import("isolate_templates.zig");
 const protocol_agents = @import("protocol_agents.zig");
 const CallText = @import("dom").CallText;
+const Short = CallText.Short;
 
 const FunctionCallbackInfo = ffi.FunctionCallbackInfo;
 const Isolate = ffi.Isolate;
@@ -63,7 +65,7 @@ comptime {
     if (entry_count != std.math.maxInt(Index) + 1 or @typeInfo(@FieldType(ffi.ArgumentKeys, "keys")).array.len != entry_count) @compileError("the tables have one slot per Index");
 }
 
-/// An agent's two tables: about 30 KB, and `entry_count` Strings; 9 KB more once it passed a long text.
+/// An agent's two tables: about 34 KB, and `entry_count` Strings; 9 KB more once it passed a long text.
 pub const StringCaches = struct {
     arguments: Arguments = .{},
     results: Results,
@@ -124,8 +126,16 @@ pub const Arguments = struct {
     short: [entry_count]ShortText = undefined,
     /// The texts longer than `longest`: none before the first.
     long: ?*LongTexts = null,
+    /// Where a short String's text is read the first time it is asked for, for each of a call's first two arguments. It gets a
+    /// place of its own the second time: a String made for one call - `getElementById('row-' + i)` - then takes no other's
+    /// place, and its text is written where the last one's was, in memory the processor has at hand, where the table's
+    /// 23 KB, a new place each time, pushed out what the call was to read. `Results.seen` is the same rule for a String made.
+    once: [2]ShortText = undefined,
 
     const ShortText = CallText.Kept(longest);
+
+    /// In a slot's key, that its String was asked for once and has no place yet. No heap object's address has the bit.
+    const asked_once = 2;
 
     /// A String's slot: its address without the bits every address shares.
     inline fn slotOf(key: u32) Index {
@@ -140,7 +150,7 @@ pub const Arguments = struct {
         const slot = slotOf(key);
         const kept = &self.short[slot];
         kept.room = text.*;
-        kept.text = .{ .len = @intCast(length) };
+        kept.text = .about(kept.room[0..length]);
         return self.name(slot, key, &kept.text);
     }
 
@@ -153,22 +163,32 @@ pub const Arguments = struct {
     }
 
     /// The text of the String argument `index` is, the heap object `object`, which its `slot` does not have: read where V8
-    /// keeps it and written where it is kept, with nothing between that could collect. Null, and nothing kept, for one that
-    /// is not flat, is longer than `longest` or is not ASCII: `readText`'s.
+    /// keeps it, with nothing between that could collect - into `once`, and the second time into the slot's own place. Null,
+    /// and nothing kept, for one that is not flat, is longer than `longest` or is not ASCII: `readText`'s.
     ///
     /// Out of line: a page that builds its strings pays for the call, one that has them does not.
     noinline fn newText(self: *Arguments, info: *const FunctionCallbackInfo, index: c_int, object: usize, slot: Index) ?*CallText {
         if (!layout.isFlatOneByte(object)) return null;
         const length = layout.flatLength(object);
         if (length > longest) return null;
-        self.keys.keys[slot] = 0;
-        const kept = &self.short[slot];
-        const case = copyAscii(&kept.room, layout.flatCharacters(object)[0..length]);
-        if (case == .unknown) return null;
-        kept.text = .{ .len = @intCast(length), .case = case };
-        const text = self.name(slot, @truncate(object), &kept.text);
-        if (comptime layout.compared) compareArgument(info, index, text.bytes());
-        return text;
+        const key: u32 = @truncate(object);
+        const again = self.keys.keys[slot] == key | asked_once;
+        const kept = if (again) &self.short[slot] else &self.once[@as(u32, @bitCast(index)) & 1];
+        const characters = layout.flatCharacters(object);
+        const words: Short = if (length <= Short.most) short: {
+            const words: Short = .copy(&kept.room, characters, length);
+            if (!words.isAscii()) return null;
+            break :short words;
+        } else long: {
+            if (!copyAscii(&kept.room, characters[0..length])) return null;
+            break :long .{};
+        };
+        kept.text = .{ .len = @intCast(length), .words = words };
+        if (again) self.texts[slot] = &kept.text;
+        self.keys.keys[slot] = if (again) key else key | asked_once;
+        self.keys.used = 1;
+        if (comptime layout.compared) compareArgument(info, index, kept.text.bytes());
+        return &kept.text;
     }
 };
 
@@ -243,60 +263,32 @@ noinline fn readAndKeep(isolate: *Isolate, info: *const FunctionCallbackInfo, in
 /// it, with no call. False for every other value, and `read` is not written.
 inline fn readInPlace(info: *const FunctionCallbackInfo, index: c_int, read: *ffi.ArgumentRead, buffer: []u8) bool {
     const characters = layout.oneByteArgument(info, index) orelse return false;
-    if (characters.len > buffer.len or copyAscii(buffer.ptr, characters) == .unknown) return false;
+    if (characters.len > buffer.len or !copyAscii(buffer.ptr, characters)) return false;
     read.* = .{ .kind = .string, .length = @intCast(characters.len), .number = 0, .boolean = characters.len != 0, .fits = true, .instance = null };
     if (comptime layout.compared) compareArgument(info, index, buffer[0..characters.len]);
     return true;
 }
 
-/// Copy `from`, Latin-1, to `to`, and say what it is: ASCII, and so its own UTF-8, with an upper-case letter or with none; or
-/// `.unknown`, not ASCII, and then the copy is not text and the caller's buffer is to be written again.
+/// Copy `from`, Latin-1, to `to`: true when every character is ASCII, and so its own UTF-8. When one is not, the copy is
+/// not text and the caller's buffer is to be written again.
 ///
 /// Names and ids are 4 to 32 characters: a pair of loads from the two ends, which overlap, has no loop and no tail. The
 /// bytes behind the last one are never touched: in V8's heap they are the next object's.
-inline fn copyAscii(noalias to: [*]u8, noalias from: []const u8) CallText.Case {
+inline fn copyAscii(noalias to: [*]u8, noalias from: []const u8) bool {
     const length = from.len;
-    const source = from.ptr;
-    if (length >= 16) {
-        const Block = @Vector(16, u8);
-        var seen: Block = @splat(0);
-        var upper: Block = @splat(0);
-        const last = length - 16;
-        var at: usize = 0;
-        while (true) : (at += 16) {
-            const start = @min(at, last);
-            const block: Block = source[start..][0..16].*;
-            to[start..][0..16].* = block;
-            seen |= block;
-            upper |= @select(u8, block -% @as(Block, @splat('A')) < @as(Block, @splat(26)), @as(Block, @splat(1)), @as(Block, @splat(0)));
-            if (at >= last) break;
-        }
-        return caseOf(@reduce(.Or, seen) >= 0x80, @reduce(.Or, upper) != 0);
+    if (length <= Short.most) return Short.copy(to, from.ptr, length).isAscii();
+    const Block = @Vector(16, u8);
+    var seen: Block = @splat(0);
+    const last = length - 16;
+    var at: usize = 0;
+    while (at < last) : (at += 16) {
+        const block: Block = from[at..][0..16].*;
+        to[at..][0..16].* = block;
+        seen |= block;
     }
-    if (length >= 8) return copyPair(u64, to, source, length);
-    if (length >= 4) return copyPair(u32, to, source, length);
-    if (length >= 2) return copyPair(u16, to, source, length);
-    if (length == 0) return .no_upper;
-    to[0] = source[0];
-    return caseOf(source[0] >= 0x80, std.ascii.isUpper(source[0]));
-}
-
-/// `copyAscii` of the size of one to two `Word`s.
-inline fn copyPair(comptime Word: type, noalias to: [*]u8, noalias source: [*]const u8, length: usize) CallText.Case {
-    const size = @sizeOf(Word);
-    const each = std.math.maxInt(Word) / 0xff;
-    const first: Word = @bitCast(source[0..size].*);
-    const last: Word = @bitCast(source[length - size ..][0..size].*);
-    to[0..size].* = @bitCast(first);
-    to[length - size ..][0..size].* = @bitCast(last);
-    // An ASCII character's byte plus 0x3f has its top bit from 'A' on, plus 0x25 from '[' on, and carries into no other.
-    const upper = ((first +% each * 0x3f) & ~(first +% each * 0x25)) | ((last +% each * 0x3f) & ~(last +% each * 0x25));
-    return caseOf((first | last) & each * 0x80 != 0, upper & each * 0x80 != 0);
-}
-
-inline fn caseOf(not_ascii: bool, upper: bool) CallText.Case {
-    if (not_ascii) return .unknown;
-    return if (upper) .has_upper else .no_upper;
+    const block: Block = from[last..][0..16].*;
+    to[last..][0..16].* = block;
+    return @reduce(.Or, seen | block) < 0x80;
 }
 
 /// Argument `index` as a direct member takes it (direct_members.zig): its text in the table, read into it first when it
@@ -359,7 +351,7 @@ noinline fn readLongText(isolate: *Isolate, info: *const FunctionCallbackInfo, i
     invariant.assert(read.length > longest, @src());
     // Its address now, as `Arguments.keep` reads it.
     const key: u32 = @truncate(layout.heapObjectArgument(info, index) orelse return null);
-    kept.text = .{ .len = @intCast(read.length) };
+    kept.text = .about(kept.room[0..@intCast(read.length)]);
     const slot = Arguments.slotOf(key);
     long.slots[place] = slot;
     long.next = (place + 1) % long_count;
@@ -484,35 +476,22 @@ pub fn keepResult(info: *const FunctionCallbackInfo, bytes: []const u8) void {
 
 const testing = std.testing;
 
-test "a text is copied whole and nothing past it, and a character past ASCII or an upper-case letter is seen wherever it is" {
+test "a text is copied whole and nothing past it, and a character past ASCII is seen wherever it is" {
     var from: [100]u8 = undefined;
-    // Every ASCII character but the upper-case letters, the ones beside them among them.
-    var next: u8 = 0;
-    for (&from) |*byte| {
-        while (std.ascii.isUpper(next)) next += 1;
-        byte.* = next;
-        next = (next + 1) % 0x80;
-    }
+    for (&from, 0..) |*byte, i| byte.* = @intCast(' ' + i % 95);
     for (0..from.len) |length| {
         var to: [101]u8 = @splat(0xaa);
-        try testing.expectEqual(.no_upper, copyAscii(&to, from[0..length]));
-        try testing.expectEqualSlices(u8, from[0..length], to[0..length]);
+        try testing.expect(copyAscii(&to, from[0..length]));
+        try testing.expectEqualStrings(from[0..length], to[0..length]);
         for (to[length..]) |byte| try testing.expectEqual(@as(u8, 0xaa), byte);
         for (0..length) |at| {
             const kept = from[at];
             defer from[at] = kept;
-            for ([_]u8{ 'A', 'M', 'Z' }) |letter| {
-                from[at] = letter;
-                try testing.expectEqual(.has_upper, copyAscii(&to, from[0..length]));
-                try testing.expectEqualSlices(u8, from[0..length], to[0..length]);
-            }
-            for ([_]u8{ 0x80, 0xc1, 0xff }) |byte| {
-                from[at] = byte;
-                try testing.expectEqual(.unknown, copyAscii(&to, from[0..length]));
-            }
+            from[at] = if (at % 2 == 0) 0x80 else 0xff;
+            try testing.expect(!copyAscii(&to, from[0..length]));
         }
         // One just behind the text is not the text's.
-        if (length > 0) try testing.expectEqual(.no_upper, copyAscii(&to, from[0 .. length - 1]));
+        if (length > 0) try testing.expect(copyAscii(&to, from[0 .. length - 1]));
     }
 }
 

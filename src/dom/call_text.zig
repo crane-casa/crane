@@ -9,6 +9,70 @@ const std = @import("std");
 const SelectorQueryCache = @import("selector").SelectorQueryCache;
 const ValueId = @import("attribute_values.zig").ValueId;
 
+/// A text of `most` bytes or fewer - a name, an id, a class, an enumerated state: most of what a page asks with - as two
+/// words: the bytes at its start and the bytes at its end, which overlap when it is shorter than both. Two texts of one
+/// length are the same exactly when their words are.
+///
+/// Read once where the text is, they are its hash, its compare and its case with no further load: `getElementById('row-' + i)`
+/// loaded the bytes for each of them in turn, and waited each time for the two stores that had just written them side by side
+/// (lane sel667, GitHub #595).
+pub const Words = extern struct {
+    first: u64 = 0,
+    last: u64 = 0,
+
+    pub const most = 16;
+    const each = 0x0101010101010101;
+
+    /// The words of the `length` bytes at `text`, `most` or fewer.
+    pub inline fn of(text: [*]const u8, length: usize) Words {
+        if (length >= 8) return .{ .first = @bitCast(text[0..8].*), .last = @bitCast(text[length - 8 ..][0..8].*) };
+        if (length >= 4) return .{ .first = @as(u32, @bitCast(text[0..4].*)), .last = @as(u32, @bitCast(text[length - 4 ..][0..4].*)) };
+        if (length == 0) return .{};
+        return .{ .first = @as(u64, text[0]) | @as(u64, text[length / 2]) << 8 | @as(u64, text[length - 1]) << 16 };
+    }
+
+    /// `of`, and the bytes copied to `to`. The bytes behind the last one are not touched, on either side.
+    pub inline fn copy(noalias to: [*]u8, noalias from: [*]const u8, length: usize) Words {
+        const words: Words = .of(from, length);
+        if (length >= 8) {
+            to[0..8].* = @bitCast(words.first);
+            to[length - 8 ..][0..8].* = @bitCast(words.last);
+        } else if (length >= 4) {
+            to[0..4].* = @bitCast(@as(u32, @truncate(words.first)));
+            to[length - 4 ..][0..4].* = @bitCast(@as(u32, @truncate(words.last)));
+        } else if (length != 0) {
+            to[0] = @truncate(words.first);
+            to[length / 2] = @truncate(words.first >> 8);
+            to[length - 1] = @truncate(words.first >> 16);
+        }
+        return words;
+    }
+
+    pub inline fn same(self: Words, other: Words) bool {
+        return (self.first ^ other.first) | (self.last ^ other.last) == 0;
+    }
+
+    pub inline fn isAscii(self: Words) bool {
+        return (self.first | self.last) & (each * 0x80) == 0;
+    }
+
+    /// Whether one of the bytes, all ASCII, is an upper alpha: a byte plus 0x3f has its top bit from 'A' on, plus 0x25 from
+    /// '[' on, and carries into no other.
+    fn hasUpper(self: Words) bool {
+        const first = (self.first +% each * 0x3f) & ~(self.first +% each * 0x25);
+        const last = (self.last +% each * 0x3f) & ~(self.last +% each * 0x25);
+        return (first | last) & (each * 0x80) != 0;
+    }
+
+    /// What dom.attribute_values.hashOf answers for the `length` bytes: one multiplication whose halves are mixed (Wyhash's
+    /// own step, `mum`, with its first two secrets). The length keeps "a" and "aa" apart, multiplied first so that it meets
+    /// every byte of the last word: as it was, it met the lowest one alone, and "baaa" and "baaaaaa" were one hash.
+    pub inline fn hash(self: Words, length: usize) u64 {
+        const product = @as(u128, self.first ^ 0xa0761d6478bd642f) *% (self.last ^ 0xe7037ed1a0b428db ^ length *% 0x9E3779B97F4A7C15);
+        return @as(u64, @truncate(product)) ^ @as(u64, @truncate(product >> 64));
+    }
+};
+
 /// What is known of one text; the bytes are right behind it (`Kept`).
 ///
 /// A member is given its address, one word, and nothing else: a slice and a pointer beside it were three, written one by one
@@ -26,8 +90,16 @@ pub const CallText = extern struct {
     /// How many bytes the text has.
     len: u16,
     case: Case = .unknown,
+    /// The bytes of a text of `Words.most` or fewer again; zero for a longer one.
+    words: Words = .{},
 
     pub const Case = enum(u8) { unknown, no_upper, has_upper };
+    pub const Short = Words;
+
+    /// `text` with nothing known of it but what its bytes are.
+    pub inline fn about(text: []const u8) CallText {
+        return .{ .len = @intCast(text.len), .words = if (text.len <= Words.most) .of(text.ptr, text.len) else .{} };
+    }
 
     /// A text with room for `capacity` bytes behind it.
     pub fn Kept(comptime capacity: usize) type {
@@ -41,7 +113,7 @@ pub const CallText = extern struct {
 
             /// `content` with nothing known of it (a test's; the adapter reads its Strings into `room`).
             pub fn of(content: []const u8) @This() {
-                var kept: @This() = .{ .text = .{ .len = @intCast(content.len) }, .room = undefined };
+                var kept: @This() = .{ .text = .about(content), .room = undefined };
                 @memcpy(kept.room[0..content.len], content);
                 return kept;
             }
@@ -55,13 +127,25 @@ pub const CallText = extern struct {
 
     /// The bytes in ASCII lowercase are the bytes.
     pub inline fn isLowercase(self: *CallText) bool {
-        if (self.case == .unknown) self.case = caseOf(self.bytes());
+        if (self.case == .unknown) self.case = caseOf(self);
         return self.case == .no_upper;
     }
 
-    noinline fn caseOf(text: []const u8) Case {
-        for (text) |byte| if (std.ascii.isUpper(byte)) return .has_upper;
+    noinline fn caseOf(self: *const CallText) Case {
+        if (self.len <= Words.most and self.words.isAscii()) return if (self.words.hasUpper()) .has_upper else .no_upper;
+        for (self.bytes()) |byte| if (std.ascii.isUpper(byte)) return .has_upper;
         return .no_upper;
+    }
+
+    /// dom.attribute_values.hashOf of the bytes.
+    pub inline fn hash(self: *const CallText) u64 {
+        return if (self.len <= Words.most) self.words.hash(self.len) else @import("attribute_values.zig").hashOf(self.bytes());
+    }
+
+    /// Whether the bytes are `text`'s.
+    pub inline fn is(self: *const CallText, text: []const u8) bool {
+        if (text.len != self.len) return false;
+        return if (text.len <= Words.most) self.words.same(.of(text.ptr, text.len)) else std.mem.eql(u8, self.bytes(), text);
     }
 };
 
@@ -82,5 +166,38 @@ test "a text's bytes are behind it, and its case is read once" {
     var empty: Kept = .of("");
     try testing.expectEqualStrings("", empty.text.bytes());
     // The adapter keeps one with each text it keeps.
-    try testing.expectEqual(24, @sizeOf(CallText));
+    try testing.expectEqual(40, @sizeOf(CallText));
+}
+
+test "a short text's words are its bytes, whatever its length" {
+    const testing = std.testing;
+    // The bytes on both sides of the upper alphas, and the first and the last of all.
+    const bytes = "aZ[@A`z{0~\x00\x7fMmQq-_";
+    comptime std.debug.assert(bytes.len > Words.most + 1);
+    for (0..Words.most + 1) |length| {
+        var text = bytes[0..bytes.len].*;
+        var to: [Words.most + 2]u8 = @splat(0xaa);
+        const words: Words = .copy(to[1..].ptr, &text, length);
+        try testing.expectEqualSlices(u8, text[0..length], to[1..][0..length]);
+        try testing.expectEqual(0xaa, to[0]);
+        for (to[1 + length ..]) |byte| try testing.expectEqual(0xaa, byte);
+        try testing.expect(words.isAscii() and words.same(.of(&text, length)));
+        const upper = for (text[0..length]) |byte| {
+            if (std.ascii.isUpper(byte)) break true;
+        } else false;
+        try testing.expectEqual(upper, words.hasUpper());
+        for (0..length) |at| {
+            defer text[at] = bytes[at];
+            text[at] = bytes[at] ^ 1;
+            try testing.expect(!words.same(.of(&text, length)));
+            // Every other a letter in lower case: one upper alpha is seen wherever it is.
+            var alone: [Words.most]u8 = @splat('x');
+            alone[at] = 'Q';
+            try testing.expect(Words.of(&alone, length).hasUpper());
+            alone[at] = '[';
+            try testing.expect(!Words.of(&alone, length).hasUpper());
+            alone[at] = 0x80;
+            try testing.expect(!Words.of(&alone, length).isAscii());
+        }
+    }
 }

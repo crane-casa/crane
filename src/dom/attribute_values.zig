@@ -70,6 +70,8 @@ const runtime = @import("runtime");
 const attribute_names = @import("attribute_names.zig");
 const element_name = @import("element_name.zig");
 const map_probe = @import("map_probe.zig");
+const CallText = @import("call_text.zig").CallText;
+const Words = @import("call_text.zig").Words;
 
 const debug_checks = builtin.mode == .debug;
 
@@ -281,48 +283,20 @@ pub const ClassNames = extern struct {
     }
 };
 
-/// The hash the table finds a value by. A value of 16 bytes or fewer - an id, a class token, an enumerated state: most of
-/// them - is two words, the bytes at its start and the bytes at its end, which overlap when it is shorter than both, and one
-/// multiplication whose halves are mixed (Wyhash's own step, `mum`); the general function, which reads through a length's
+/// The hash the table finds a value by. A value of `Words.most` bytes or fewer - an id, a class token, an enumerated state:
+/// most of them - is two words and one multiplication (`Words.hash`); the general function, which reads through a length's
 /// every case and mixes twice, was 140 instructions of each look-up (lane sel667 round 7). A longer value is Wyhash's.
 pub fn hashOf(bytes: []const u8) u64 {
-    const length = bytes.len;
-    if (length > 16) return std.hash.Wyhash.hash(0, bytes);
-    const at = bytes.ptr;
-    var first: u64 = 0;
-    var last: u64 = 0;
-    if (length >= 8) {
-        first = @bitCast(at[0..8].*);
-        last = @bitCast(at[length - 8 ..][0..8].*);
-    } else if (length >= 4) {
-        first = @as(u32, @bitCast(at[0..4].*));
-        last = @as(u32, @bitCast(at[length - 4 ..][0..4].*));
-    } else if (length > 0) {
-        first = @as(u64, at[0]) | @as(u64, at[length / 2]) << 8 | @as(u64, at[length - 1]) << 16;
-    }
-    // Wyhash's first two secrets. The length keeps "a" and "aa" apart, multiplied first so that it meets every byte of the
-    // last word: as it was, it met the lowest one alone, and "baaa" and "baaaaaa" were one hash.
-    const product = @as(u128, first ^ 0xa0761d6478bd642f) *% (last ^ 0xe7037ed1a0b428db ^ length *% 0x9E3779B97F4A7C15);
-    return @as(u64, @truncate(product)) ^ @as(u64, @truncate(product >> 64));
+    if (bytes.len > Words.most) return std.hash.Wyhash.hash(0, bytes);
+    return Words.of(bytes.ptr, bytes.len).hash(bytes.len);
 }
 
-/// Whether two texts are the same bytes: of 16 or fewer, the word at the start and the one at the end of each, as `hashOf`
-/// reads them. The general function is out of line and takes 45 instructions to compare two ids.
+/// Whether two texts are the same bytes: short ones by their words. The general function is out of line and takes 45
+/// instructions to compare two ids.
 pub inline fn sameText(a: []const u8, b: []const u8) bool {
-    const length = a.len;
-    if (length != b.len) return false;
-    if (length > 16) return std.mem.eql(u8, a, b);
-    if (length >= 8) return sameEnds(u64, a.ptr, b.ptr, length);
-    if (length >= 4) return sameEnds(u32, a.ptr, b.ptr, length);
-    if (length >= 2) return sameEnds(u16, a.ptr, b.ptr, length);
-    return length == 0 or a[0] == b[0];
-}
-
-inline fn sameEnds(comptime Word: type, a: [*]const u8, b: [*]const u8, length: usize) bool {
-    const size = @sizeOf(Word);
-    const first = @as(Word, @bitCast(a[0..size].*)) ^ @as(Word, @bitCast(b[0..size].*));
-    const last = @as(Word, @bitCast(a[length - size ..][0..size].*)) ^ @as(Word, @bitCast(b[length - size ..][0..size].*));
-    return first | last == 0;
+    if (a.len != b.len) return false;
+    if (a.len > Words.most) return std.mem.eql(u8, a, b);
+    return Words.of(a.ptr, a.len).same(.of(b.ptr, b.len));
 }
 
 /// The map's keys are slots (u32, 4 bytes a key); a slot's hash is its
@@ -365,15 +339,27 @@ const KeyAdapter = struct {
     }
 };
 
-/// What `Table.numberOf` asks of a slot in its probe (map_probe.zig).
-const HasBytes = struct {
-    table: *const Table,
-    bytes: []const u8,
+/// What a look-up asks of a slot in its probe (map_probe.zig): whether its record's text is the wanted one, `Words` for a
+/// short one or its bytes. The record it found and its slot are its answer: they are read once.
+fn Wanted(comptime Text: type) type {
+    return struct {
+        table: *const Table,
+        length: usize,
+        text: Text,
+        found: *Found,
 
-    pub inline fn is(self: HasBytes, slot: u32) bool {
-        return sameText(self.table.recordAt(slot).bytes(), self.bytes);
-    }
-};
+        pub inline fn is(self: @This(), slot: *const u32) bool {
+            const value = self.table.recordAt(slot.*);
+            if (value.len() != self.length) return false;
+            const bytes = value.bytes();
+            if (!(if (Text == Words) self.text.same(.of(bytes.ptr, self.length)) else std.mem.eql(u8, bytes, self.text))) return false;
+            self.found.* = .{ .slot = slot.*, .value = value };
+            return true;
+        }
+    };
+}
+
+const Found = struct { slot: u32, value: *const Value };
 
 /// A Browser's attribute values (its BrowserScope's `.attribute_values`
 /// table, made on first use): one COUNTED record per distinct non-empty
@@ -670,9 +656,15 @@ pub const Table = struct {
     pub noinline fn numberOf(self: *const Table, bytes: []const u8) ValueId {
         if (debug_checks) @constCast(self).finds += 1;
         if (bytes.len == 0) return .empty;
-        const place = map_probe.placeOf(&self.records, hashOf(bytes), HasBytes{ .table = self, .bytes = bytes }) orelse return .none;
-        const slot = map_probe.keyAt(&self.records, place);
-        return ValueId.of(slot, self.ids.generation(slot), self.ids.get(slot).flags());
+        if (bytes.len <= Words.most) return self.numberOfText(Words, .of(bytes.ptr, bytes.len), bytes.len, Words.of(bytes.ptr, bytes.len).hash(bytes.len));
+        return self.numberOfText([]const u8, bytes, bytes.len, hashOf(bytes));
+    }
+
+    /// `numberOf` in line, for the text `text` of `length` bytes whose hash is `hash`.
+    inline fn numberOfText(self: *const Table, comptime Text: type, text: Text, length: usize, hash: u64) ValueId {
+        var found: Found = undefined;
+        if (map_probe.placeOf(&self.records, hash, Wanted(Text){ .table = self, .length = length, .text = text, .found = &found }) == null) return .none;
+        return ValueId.of(found.slot, self.ids.generation(found.slot), found.value.flags());
     }
 
     /// `find` for a reader that asks for the same `bytes` again and again, and has in `kept` the id it was given last
@@ -690,6 +682,23 @@ pub const Table = struct {
         const id = self.numberOf(bytes);
         if (id == ValueId.none) return .empty;
         kept.* = id;
+        return id;
+    }
+
+    /// `recall` for a call's text, whose number is kept with it: in line for a short one, whose words the call has at hand.
+    pub inline fn recallText(self: *const Table, text: *CallText) ValueId {
+        if (text.len == 0 or text.len > Words.most) return self.recall(text.bytes(), &text.value);
+        if (text.value != .empty) {
+            const slot = text.value.slot();
+            if (self.ids.isLive(slot)) {
+                const value = self.recordAt(slot);
+                if (text.is(value.bytes())) return ValueId.of(slot, self.ids.generation(slot), value.flags());
+            }
+        }
+        if (debug_checks) @constCast(self).finds += 1;
+        const id = self.numberOfText(Words, text.words, text.len, text.words.hash(text.len));
+        if (id == ValueId.none) return .empty;
+        text.value = id;
         return id;
     }
 

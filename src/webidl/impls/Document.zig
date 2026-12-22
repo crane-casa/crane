@@ -3817,13 +3817,13 @@ pub fn call_getElementsByTagName(instance: *runtime.Instance, qualifiedName: run
 /// `getElementsByTagName` as a direct member (codegen/direct_members.zig): the collection the same argument gave before,
 /// while it lives. A new one is call_getElementsByTagName's to make.
 pub fn direct_getElementsByTagName(document: *const NodeBase, qualifiedName: *@import("dom").CallText) error{AskGeneric}!?*const runtime.Instance {
-    const kept = live_collections.knownCollection(document.instance(), .{ .qualified_name = qualifiedName.bytes() }) orelse return error.AskGeneric;
+    const kept = live_collections.knownCollection(document, .qualified_name, qualifiedName) orelse return error.AskGeneric;
     return kept;
 }
 
 /// `getElementsByClassName`, likewise. No class at all has no kept collection.
 pub fn direct_getElementsByClassName(document: *const NodeBase, classNames: *@import("dom").CallText) error{AskGeneric}!?*const runtime.Instance {
-    const kept = live_collections.knownCollection(document.instance(), .{ .class_names = classNames.bytes() }) orelse return error.AskGeneric;
+    const kept = live_collections.knownCollection(document, .class_names, classNames) orelse return error.AskGeneric;
     return kept;
 }
 
@@ -4098,7 +4098,7 @@ pub fn call_getElementsByName(instance: *runtime.Instance, elementName: runtime.
 /// `getElementsByName` as a direct member (codegen/direct_members.zig): the list the same argument gave before, while it
 /// lives. A new one is call_getElementsByName's to make.
 pub fn direct_getElementsByName(document: *const NodeBase, elementName: *@import("dom").CallText) error{AskGeneric}!?*const runtime.Instance {
-    const kept = @import("dom").node_lists.knownByName(document.instance(), elementName.bytes()) orelse return error.AskGeneric;
+    const kept = @import("dom").node_lists.knownByName(document.instance(), elementName) orelse return error.AskGeneric;
     return kept;
 }
 

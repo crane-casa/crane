@@ -71,8 +71,13 @@ const Page = struct {
 
     /// The names the lists compared by their bytes so far; null where nothing counts them.
     fn compared(self: *Page) ?usize {
-        if (!@hasField(dom.tree_ordered_map.QueryStats, "list_names")) return null;
-        return @field(dom.tree_ordered_map.queryStats(self.document), "list_names");
+        return self.counted("list_names");
+    }
+
+    /// The queries' counter `name` so far; null where there is no such counter.
+    fn counted(self: *Page, comptime name: []const u8) ?usize {
+        if (!@hasField(dom.tree_ordered_map.QueryStats, name)) return null;
+        return @field(dom.tree_ordered_map.queryStats(self.document), name);
     }
 };
 
@@ -205,4 +210,96 @@ test "a document's own collections are its HTML elements of those names" {
     try expectList(try page.keep(interfaces.Document.get_forms(page.document)), &.{form});
     try interfaces.Element.call_removeAttribute(link, str("href"));
     try expectList(try page.keep(interfaces.Document.get_links(page.document)), &.{area});
+}
+
+test "a list asked for again is the one of its kind, its root and its text, and one that is gone is none" {
+    var page: Page = undefined;
+    try page.init(true);
+    defer page.deinit();
+    const known = struct {
+        /// What the direct member answers for `text`, in other memory than the list's own, as a new String's is.
+        fn of(root: *runtime.Instance, comptime kind: dom.tree_ordered_map.ListKind, text: []const u8) ?*runtime.Instance {
+            var kept: dom.CallText.Kept(64) = .of(text);
+            defer kept = undefined;
+            if (kind == .elements_by_name) return dom.node_lists.knownByName(root, &kept.text);
+            return dom.live_collections.knownCollection(dom.instance_bridge.getNodeBase(root).?, kind, &kept.text);
+        }
+    }.of;
+    // Of each way a text's two words are read, and longer than the longest that has them.
+    inline for (.{ "n", "row-1", "exactly sixteen!", "seventeen letters", "a text of more than twice sixteen bytes in all" }) |text| {
+        const named = try page.keep(interfaces.Document.call_getElementsByName(page.document, str(text)));
+        const tagged = try page.keep(interfaces.Document.call_getElementsByTagName(page.document, str(text)));
+        const inside = try page.keep(interfaces.Element.call_getElementsByTagName(page.body, str(text)));
+        for (0..2) |_| {
+            try testing.expectEqual(named, known(page.document, .elements_by_name, text));
+            try testing.expectEqual(tagged, known(page.document, .qualified_name, text));
+            try testing.expectEqual(inside, known(page.body, .qualified_name, text));
+            // Another kind's, another root's, another text of the same length, a piece of it.
+            try testing.expectEqual(null, known(page.document, .class_names, text));
+            try testing.expectEqual(null, known(page.body, .class_names, text));
+            try testing.expectEqual(null, known(page.document, .elements_by_name, text[0 .. text.len - 1] ++ "?"));
+            try testing.expectEqual(null, known(page.document, .elements_by_name, text[0 .. text.len - 1]));
+        }
+    }
+
+    // The list's wrapper is collected: it is nobody's until the generic call makes another, which then is.
+    const named = page.lists[0];
+    page.lists[0] = page.lists[page.listed - 1];
+    page.listed -= 1;
+    runtime.gc.onObjectFreed(named);
+    try testing.expectEqual(null, known(page.document, .elements_by_name, "n"));
+    const again = try page.keep(interfaces.Document.call_getElementsByName(page.document, str("n")));
+    try testing.expectEqual(again, known(page.document, .elements_by_name, "n"));
+    try testing.expectEqual(1, try interfaces.NodeList.get_length(try nameOne(&page, again)));
+}
+
+/// `list` once the page has an element named "n".
+fn nameOne(page: *Page, list: *runtime.Instance) !*runtime.Instance {
+    _ = try page.add(page.body, html_ns, "p", &.{.{ "name", "n" }});
+    return list;
+}
+
+/// The elements below `node`, in tree order, child by child.
+fn elementsBelow(node: *runtime.Instance, out: *std.ArrayList(*runtime.Instance)) !void {
+    var child = try interfaces.Node.get_firstChild(node);
+    while (child) |it| : (child = try interfaces.Node.get_nextSibling(it)) {
+        if (try interfaces.Node.get_nodeType(it) == dom.NodeBase.ELEMENT_NODE) try out.append(testing.allocator, it);
+        try elementsBelow(it, out);
+    }
+}
+
+test "the walk from element to element meets every element below its root, whatever lies between them" {
+    var page: Page = undefined;
+    try page.init(true);
+    defer page.deinit();
+    var prng: std.Random.DefaultPrng = .init(667);
+    const random = prng.random();
+    const fragment = try interfaces.Document.call_createDocumentFragment(page.document);
+    defer dom.node_creation.destroyUninserted(fragment);
+    var parents: [60]*runtime.Instance = undefined;
+    parents[0] = page.body;
+    parents[1] = fragment;
+    for (parents[2..], 2..) |*made, i| {
+        const parent = parents[random.uintLessThan(usize, i)];
+        for (0..random.uintLessThan(usize, 3)) |_| _ = try interfaces.Node.call_appendChild(parent, if (random.boolean())
+            try interfaces.Document.call_createTextNode(page.document, str("text"))
+        else
+            try interfaces.Document.call_createComment(page.document, str("comment")));
+        made.* = try page.add(parent, html_ns, "i", &.{});
+    }
+    _ = try interfaces.Node.call_appendChild(parents[59], try interfaces.Document.call_createTextNode(page.document, str("the last")));
+    for (parents ++ .{page.document}) |root| {
+        var want: std.ArrayList(*runtime.Instance) = .empty;
+        defer want.deinit(testing.allocator);
+        try elementsBelow(root, &want);
+        const node = dom.instance_bridge.getNodeBase(root).?;
+        var met: usize = 0;
+        var at = dom.descendant_elements.elementAfter(node, node);
+        while (at) |element| : (at = dom.descendant_elements.elementAfter(element, node)) {
+            try testing.expect(met < want.items.len);
+            try testing.expectEqual(want.items[met], element.instance());
+            met += 1;
+        }
+        try testing.expectEqual(want.items.len, met);
+    }
 }

@@ -1189,7 +1189,7 @@ const counts_from_node: usize = @offsetOf(interfaces.Document.State, "_embedded"
     @import("node_base.zig").offset_in_state;
 
 /// Document's bit of `NodeBase.live`: its state is made and not torn down.
-const document_level: u8 = 1 << 1;
+pub const document_level: u8 = 1 << 1;
 comptime {
     if (@FieldType(interfaces.Document.State, "base") != interfaces.Node.State) @compileError("Document is no longer one level above Node: its bit of NodeBase.live moved (runtime.OwnState)");
 }

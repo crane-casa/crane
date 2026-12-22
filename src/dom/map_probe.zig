@@ -10,8 +10,8 @@
 //! a place is a byte that is 0 when free - is asserted here.
 const std = @import("std");
 
-/// The place in `map`, a pointer to a `std.HashMapUnmanaged`, of the key whose hash is `hash` and that `wanted.is(key)` says
-/// is the one. Null: the map has none.
+/// The place in `map`, a pointer to a `std.HashMapUnmanaged`, of the key whose hash is `hash` and that `wanted.is(&key)`
+/// says is the one. Null: the map has none.
 pub inline fn placeOf(map: anytype, hash: u64, wanted: anytype) ?usize {
     const Map = @typeInfo(@TypeOf(map)).pointer.child;
     const State = @typeInfo(@typeInfo(@FieldType(Map, "metadata")).optional.child).pointer.child;
@@ -20,22 +20,18 @@ pub inline fn placeOf(map: anytype, hash: u64, wanted: anytype) ?usize {
     const places = @call(.always_inline, Map.keyIterator, .{map.*});
     const states: [*]const u8 = @ptrCast(places.metadata);
     const used: u8 = @bitCast(State{ .fingerprint = State.takeFingerprint(hash), .used = 1 });
-    const mask = places.len - 1;
+    const mask = places.len -% 1;
     var at: usize = @as(usize, @truncate(hash)) & mask;
     // It ends at a free place; the count is for a table that has none.
-    for (0..places.len) |_| {
+    var left = places.len;
+    while (true) {
         const state = states[at];
-        if (state == used and wanted.is(places.items[at])) return at;
+        if (state == used and wanted.is(&places.items[at])) return at;
         if (state == 0) return null;
         at = (at + 1) & mask;
+        left -%= 1;
+        if (left == 0) return null;
     }
-    return null;
-}
-
-/// The key in the place `placeOf` found.
-pub inline fn keyAt(map: anytype, place: usize) @FieldType(@typeInfo(@TypeOf(map)).pointer.child.KV, "key") {
-    const Map = @typeInfo(@TypeOf(map)).pointer.child;
-    return @call(.always_inline, Map.keyIterator, .{map.*}).items[place];
 }
 
 /// Where the value is of the key in the place `placeOf` found.
@@ -58,8 +54,8 @@ test "a key is found where the map has it, and one it has not is not, while keys
     };
     const Is = struct {
         key: u32,
-        inline fn is(self: @This(), key: u32) bool {
-            return self.key == key;
+        inline fn is(self: @This(), key: *const u32) bool {
+            return self.key == key.*;
         }
     };
     var map: std.HashMapUnmanaged(u32, u64, Context, 80) = .empty;
@@ -73,9 +69,6 @@ test "a key is found where the map has it, and one it has not is not, while keys
         const place = placeOf(&map, Context.hash(.{}, asked), Is{ .key = asked });
         const known = map.getEntry(asked);
         try testing.expectEqual(known != null, place != null);
-        if (known) |entry| {
-            try testing.expectEqual(asked, keyAt(&map, place.?));
-            try testing.expectEqual(entry.value_ptr, valueAt(&map, place.?));
-        }
+        if (known) |entry| try testing.expectEqual(entry.value_ptr, valueAt(&map, place.?));
     }
 }

@@ -304,8 +304,8 @@ const KeyContext = struct {
 const IsKey = struct {
     key: ValueId,
 
-    pub inline fn is(self: IsKey, key: ValueId) bool {
-        return self.key == key;
+    pub inline fn is(self: IsKey, key: *const ValueId) bool {
+        return self.key == key.*;
     }
 };
 
@@ -631,6 +631,29 @@ pub fn installShadowRoot(of: *const fn (shadow_root: *runtime.Instance) ?*Maps) 
     implementation.installField("shadow_root", of);
 }
 
+/// The state of the Document `document` is, where it lies: in its State block, which every interface below Document starts
+/// with, and which its instance names. The caller knows it is a Document in a live slot - a call's receiver, a node's
+/// document whose generation stands. Null once its own teardown took it. One load and one test, in place of a search of the
+/// instance's types (`document_state.Registry`, 21 instructions of every matches(), querySelector() and getElementById(); lane
+/// sel667), as refcount.countsOfDocumentNode finds its counts.
+inline fn stateOfDocument(document: *const runtime.Instance) ?*document_state.InternalState {
+    const refcount = @import("refcount.zig");
+    const node = @import("node_base.zig").ofState(document.state);
+    const words: [*]usize = @ptrCast(@alignCast(document.state));
+    comptime std.debug.assert(state_in_block % @sizeOf(usize) == 0);
+    const state: ?*document_state.InternalState = if (node.live & refcount.document_level == 0) null else @ptrCast(words + state_in_block / @sizeOf(usize));
+    if (builtin.mode == .debug) invariant.assert(state == document_state.Registry.get(@constCast(document)), @src());
+    return state;
+}
+
+const state_in_block: usize = @offsetOf(@import("interfaces").Document.State, "_embedded");
+
+/// `documentMaps` for a direct member, by `stateOfDocument`.
+inline fn mapsOfDocument(document: *const runtime.Instance) ?*Maps {
+    const maps = &(stateOfDocument(document) orelse return null).tree_index;
+    return if (maps.ended) null else maps;
+}
+
 /// The maps of the tree scope whose root is `root`: a Document's or a
 /// ShadowRoot's, else null (a tree rooted at an element or a plain
 /// DocumentFragment is no tree scope's).
@@ -935,13 +958,11 @@ pub fn elementById(scope_root: *runtime.Instance, id: []const u8) ById {
 /// `elementById` for a direct member (codegen/direct_members.zig; lane bind621, GitHub #621): the answer the maps have
 /// now, read and nothing written. error.AskGeneric when giving it takes more: no maps for this root, maps to rebuild,
 /// an ID whose first element is not known yet, a kept link that is gone.
-pub fn knownElementById(root: *const NodeBase, id: *CallText) error{AskGeneric}!?*const NodeBase {
+///
+/// In line, as the member is: with what a call, its frame and an answer in memory cost, the look-up took half as long again.
+pub inline fn knownElementById(root: *const NodeBase, id: *CallText) error{AskGeneric}!?*const NodeBase {
     const maps = known: {
-        if (root.node_type == NodeBase.DOCUMENT_NODE) {
-            // The document's state as src/dom reads it (`queryContext`).
-            const internal = document_state.Registry.get(root.instance()) orelse return error.AskGeneric;
-            break :known &internal.tree_index;
-        }
+        if (root.node_type == NodeBase.DOCUMENT_NODE) break :known &(stateOfDocument(root.instance()) orelse return error.AskGeneric).tree_index;
         // Of the rest only a shadow root, a tree scope's root, has maps.
         if (root.parent_node != null) return error.AskGeneric;
         break :known mapsOfRoot(@constCast(root)) orelse return error.AskGeneric;
@@ -949,7 +970,7 @@ pub fn knownElementById(root: *const NodeBase, id: *CallText) error{AskGeneric}!
     if (maps.degraded or maps.ended) return error.AskGeneric;
     if (maps.totals.get(.id) == 0) return null;
     const values = valuesOf(@constCast(root)) orelse return null;
-    const key = values.recall(id.bytes(), &id.value);
+    const key = values.recallText(id);
     if (key == .empty) return null;
     const slot = maps.slotOf(key) orelse return null;
     const entry = slot.getPtr(.id);
@@ -1263,10 +1284,15 @@ const ListKeyContext = struct {
     /// string's hash takes its length and each fold multiplies, so ("ab",
     /// "c") and ("a", "bc") stay apart; `eql` decides.
     pub fn hash(_: ListKeyContext, key: ListKey) u64 {
-        const fixed: u64 = @intFromPtr(key.root) ^ (key.root_generation *% 0x9E3779B97F4A7C15) ^
-            (@as(u64, @backingInt(key.kind)) << 56) ^ (@as(u64, @intFromBool(key.has_namespace)) << 48);
-        const of_name = fold(fixed, attribute_values.hashOf(key.name));
+        const of_name = hashOf(key.kind, key.root, key.root_generation, key.has_namespace, attribute_values.hashOf(key.name));
         return if (key.namespace.len == 0) of_name else fold(of_name, attribute_values.hashOf(key.namespace));
+    }
+
+    /// The hash of a key with no namespace's text, whose name's hash is `of_name`.
+    inline fn hashOf(kind: ListKind, root: *const runtime.Instance, generation: u64, has_namespace: bool, of_name: u64) u64 {
+        const fixed: u64 = @intFromPtr(root) ^ (generation *% 0x9E3779B97F4A7C15) ^
+            (@as(u64, @backingInt(kind)) << 56) ^ (@as(u64, @intFromBool(has_namespace)) << 48);
+        return fold(fixed, of_name);
     }
 
     /// `a` and `b` in one word, every bit of both in its high and its low
@@ -1399,11 +1425,31 @@ pub fn cachedList(document: *runtime.Instance, key: ListKey) ?*runtime.Instance 
     return null;
 }
 
-/// `cachedList` for a direct member: a gone list's entry stays for the generic call to drop.
-pub fn knownList(document: *runtime.Instance, key: ListKey) ?*runtime.Instance {
-    const caches = (documentMaps(document) orelse return null).query_caches orelse return null;
-    return (caches.lists.getPtr(key) orelse return null).get();
+/// The list of `kind` that `document` keeps for `root` and `text`, for a direct member (`cachedList`): looked up in line, by
+/// the hash of the text's words. A gone list's entry stays for the generic call to drop.
+///
+/// `document.getElementsByName('row')` in a loop asks for the same few lists with a new String each time. A key of nine words
+/// was made for each ask, written and read back, and the map's own look-up was 230 instructions (lane sel667, GitHub #595).
+pub fn knownList(document: *runtime.Instance, kind: ListKind, root: *runtime.Instance, text: *const CallText) ?*runtime.Instance {
+    const caches = (mapsOfDocument(document) orelse return null).query_caches orelse return null;
+    const generation = runtime.SlabAllocator.generationOf(root);
+    const hash = ListKeyContext.hashOf(kind, root, generation, false, text.hash());
+    const place = map_probe.placeOf(&caches.lists, hash, IsList{ .kind = kind, .root = root, .generation = generation, .text = text }) orelse return null;
+    return map_probe.valueAt(&caches.lists, place).get();
 }
+
+/// What `knownList` asks of a key in its probe (map_probe.zig).
+const IsList = struct {
+    kind: ListKind,
+    root: *runtime.Instance,
+    generation: u64,
+    text: *const CallText,
+
+    pub inline fn is(self: IsList, key: *const ListKey) bool {
+        return key.root == self.root and key.kind == self.kind and key.root_generation == self.generation and !key.has_namespace and
+            self.text.is(key.name);
+    }
+};
 
 /// Keep `list` as `document`'s list for `key`. When the cache has grown to
 /// its sweep size, the gone lists (and those of gone roots) go first, and
@@ -1502,7 +1548,7 @@ pub const QueryContext = packed struct(u64) {
 pub inline fn queryContext(document: *runtime.Instance) QueryContext {
     // document_state is src/dom's: the state Document's own hooks read
     // (Document.treeIndexOf, document_internals) - no impl is named.
-    const internal = document_state.Registry.get(document) orelse return .{};
+    const internal = stateOfDocument(document) orelse return .{};
     const maps = &internal.tree_index;
     const caches: ?*QueryCaches = if (maps.ended) null else queryCachesIn(document, maps);
     if (builtin.mode == .debug) if (caches) |c| {

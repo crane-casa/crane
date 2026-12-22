@@ -89,8 +89,8 @@ fn byNameKey(document: *runtime.Instance, name: []const u8) tree_ordered_map.Lis
 }
 
 /// The list getElementsByName made for `document` and `name` before, while it lives: read, and nothing written.
-pub fn knownByName(document: *runtime.Instance, name: []const u8) ?*runtime.Instance {
-    return tree_ordered_map.knownList(document, byNameKey(document, name));
+pub inline fn knownByName(document: *runtime.Instance, name: *const @import("call_text.zig").CallText) ?*runtime.Instance {
+    return tree_ordered_map.knownList(document, .elements_by_name, document, name);
 }
 
 /// What getElementsByName returns (lane perf2): the live NodeList made for

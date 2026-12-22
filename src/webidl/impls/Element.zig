@@ -2453,13 +2453,13 @@ pub fn call_getElementsByTagName(instance: *runtime.Instance, qualifiedName: run
 /// `getElementsByTagName` as a direct member (codegen/direct_members.zig): the collection the same argument gave before,
 /// while it lives. A new one is call_getElementsByTagName's to make.
 pub fn direct_getElementsByTagName(element: *const dom.NodeBase, qualifiedName: *dom.CallText) error{AskGeneric}!?*const runtime.Instance {
-    const kept = dom.live_collections.knownCollection(element.instance(), .{ .qualified_name = qualifiedName.bytes() }) orelse return error.AskGeneric;
+    const kept = dom.live_collections.knownCollection(element, .qualified_name, qualifiedName) orelse return error.AskGeneric;
     return kept;
 }
 
 /// `getElementsByClassName`, likewise. No class at all has no kept collection.
 pub fn direct_getElementsByClassName(element: *const dom.NodeBase, classNames: *dom.CallText) error{AskGeneric}!?*const runtime.Instance {
-    const kept = dom.live_collections.knownCollection(element.instance(), .{ .class_names = classNames.bytes() }) orelse return error.AskGeneric;
+    const kept = dom.live_collections.knownCollection(element, .class_names, classNames) orelse return error.AskGeneric;
     return kept;
 }
 
