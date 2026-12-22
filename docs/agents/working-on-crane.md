@@ -165,10 +165,10 @@ Before 2026-12-21, each member's Linux gates, TSan verify, check-cross-links and
 - Their WPT areas may overlap, and WIDE members may train together ([ruling train2-5]). The train's A/B runs at the combined tree, so it measures how the members interact in a shared area. The areas only decide how its findings are attributed (above). Until 2026-12-21, disjoint areas were a qualification. On that day every in-flight lane that needed an A/B was WIDE, so under that rule no two of them could have shared one.
 - Main has changed none of a member's files since that member last merged main. If it has, that member merges main first.
 - A member that brings Crane's own WPT tests moves the `tests/wpt` gitlink in its merge commit and adds the tests to the worklist. The gate accepts that when the move only adds or changes files under `crane/`, the worklist and the crashtest list only gain those files' lines, and the train's A/B ran every one of them.
-- At most three members (`train_max_members`). Pairs came first, from 2026-12-14 to 2026-12-21. Every check is pairwise, so the bound is the only place the number appears. Raising it is main's ruling.
+- At most five members (`train_max_members`): pairs from 2026-12-14 to 2026-12-21, three until 2026-12-22, five since ([ruling train-14], GitHub #755). Every check is pairwise, so the bound is the only place the number appears. Raising it is main's ruling. A bigger train saves one train's jobs (about 70 minutes of macOS tests, 35 of Linux and an A/B), and one member's fault then costs every member a run: so a member has run ready-lints and the whole test directories that reach its files at its own tip first.
 
 **The integrator's procedure:**
-1. Pick two or three lanes that qualify, and note each tip.
+1. Pick two to five lanes that qualify, and note each tip.
 2. Build the train tree in the integrate worktree. Each member keeps its own merge commit and message, `Fixes #N` included, and its lessons index line goes into its merge commit as usual, BEFORE the train's jobs run. The jobs must run on the tree that merges, and merge_gate lets docs differ from main only in the train tree itself. The merges are clean because the code files are disjoint; a conflict outside docs means the train does not qualify.
    ```
    cd /Users/bcardarella/projects/crane/.claude/worktrees/integrate
@@ -221,6 +221,10 @@ Before 2026-12-21, each member's Linux gates, TSan verify, check-cross-links and
      - Red again: the two members interact. Merge one; the other merges main and gates again on its own.
      - Green: the first red was a flake. File it as a bug with an owner (flakes are bugs), and the train merges on its green run.
 4. A known flake in a train's run clears only when each member's rulings.txt has the `flaky` ruling, and only when no member changes the test's file.
+5. **Repair a staged train on its own history, never on a rebuilt branch** (train 3, 2026-12-21). The lanes that merged the train's tree then keep one history with main, and go on.
+   - A member that needs a fix: merge its new tip on top.
+   - A member that leaves: `git revert -m 1 <its merge>`. To come back later, that lane merges the train, reverts that revert first, and then adds its fix: a plain merge of its branch would bring only the commits after the old tip.
+   - The tree is a new one, so every shared job runs again on it.
 
 **Measure it.** Count gate jobs and A/B windows per merge, and red trains. If red trains pass 15%, go back to pairs and fix the flakes first (the research's rule).
 
