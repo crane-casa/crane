@@ -134,17 +134,21 @@ pub inline fn overlapsPoisonSuperPage(window_offset: usize, length: usize) bool 
     return window_offset < hi and window_offset +| length > lo;
 }
 
-/// The first span of every super page stays inaccessible (oss R19): its size
-/// is the largest span any build can have, max(16 KiB, the largest page this
-/// target may run with - 64 KiB on aarch64-linux, where the page size is a
-/// run-time value: the deep review's Z12). H2's spans are max(16 KiB, page).
-pub const super_page_guard_bytes: u64 = @max(16 * KiB, std.heap.page_size_max);
+/// The start of every super page stays inaccessible (oss R19), whole pages of
+/// it: the largest page this target may run with - 64 KiB on aarch64-linux,
+/// where the page size is a run-time value (the deep review's Z12). It is
+/// address space and no memory.
+pub const super_page_guard_bytes: u64 = @max(span_bytes, std.heap.page_size_max);
 
-/// The span engine's span (src/runtime/heap/): max(16 KiB, the largest
-/// page this target may run with), so a span is whole pages on every host
-/// and a super page's guard is exactly one span (allocator-hardening design
-/// 7, batch A item 1; [B1] F18).
-pub const span_bytes: u64 = super_page_guard_bytes;
+/// The span engine's span (src/runtime/heap/): 16 KiB on every target, whole
+/// pages wherever the system's page is not larger. It was the largest page the
+/// target may run with, 64 KiB on aarch64-linux, whose machines have pages of
+/// 4 KiB as a rule: there four times the memory waited, and one live block kept
+/// four times as much from going back. PartitionAlloc and mozjemalloc read the
+/// page size at run time there; here the hot paths divide by a constant, and
+/// the paths that ask the system for pages know that one may be larger than a
+/// span (`BrowserHeap.decommit`, `recommit`, Engine.giveBackSharedPages).
+pub const span_bytes: u64 = 16 * KiB;
 
 /// One span-table entry (heap.SpanEntry).
 pub const span_entry_bytes: u64 = 32;
@@ -796,28 +800,53 @@ pub const BrowserHeap = extern struct {
     /// MADV_FREE_REUSE, lesson architecture-macos-recommit-needs-madv-free-
     /// reuse) and `committed_bytes` does not count them twice - a retired
     /// part is counted again, a decommitted one never stopped counting.
+    ///
+    /// Spans, on a system whose page is larger: the pages they are part of,
+    /// which are committed for their other spans anyway.
     pub fn recommit(heap: *BrowserHeap, window_offset: usize, length: usize, was_retired: bool) PageError!void {
         if (overlapsPoisonSuperPage(window_offset, length))
             @panic("BrowserHeap.recommit: cannot commit the 0xDDDDDDDD poison guard super page (allocator-hardening design 4.4)");
-        try heap.platform.commit(heap.reserved, heap.rangeOffset(window_offset, length), length);
+        const page = heap.pageOver(window_offset, length);
+        const start = std.mem.alignBackward(usize, window_offset, page);
+        const whole = std.mem.alignForward(usize, window_offset + length, page) - start;
+        try heap.platform.commit(heap.reserved, heap.rangeOffset(start, whole), whole);
         if (was_retired) _ = @atomicRmw(usize, &heap.committed_bytes, .Add, length, .monotonic);
+    }
+
+    /// The system's page, where a range of whole spans may be less than one:
+    /// a production check that it is of whole spans at least.
+    fn pageOver(heap: *const BrowserHeap, window_offset: usize, length: usize) usize {
+        const page = heap.platform.page_size();
+        const least = @min(page, @as(usize, @intCast(span_bytes)));
+        if (window_offset % least != 0 or length % least != 0 or length == 0) @panic("BrowserHeap: a range of no whole spans");
+        return page;
     }
 
     /// Give a committed part's memory back, keeping it accessible
     /// (platform.decommitPages). Never across a super page: a decommit that
     /// reaches into a super page that is not committed fails as a whole on
     /// darwin and releases nothing (oss R3) - a production check.
+    ///
+    /// Of spans, on a system whose page is larger, the whole pages among them
+    /// go, and none may be (WebKit's vmDeallocatePhysicalPagesSloppy trims its
+    /// range the same way; Engine.giveBackSharedPages gives the others).
     pub fn decommit(heap: *BrowserHeap, window_offset: usize, length: usize) PageError!void {
-        const offset = heap.rangeOffset(window_offset, length);
         if (window_offset / super_page_bytes != (window_offset + length - 1) / super_page_bytes)
             @panic("BrowserHeap.decommit: the range crosses a super page");
-        try heap.platform.decommit(heap.reserved, offset, length);
+        const page = heap.pageOver(window_offset, length);
+        const start = std.mem.alignForward(usize, window_offset, page);
+        const end = std.mem.alignBackward(usize, window_offset + length, page);
+        if (start >= end) return;
+        try heap.platform.decommit(heap.reserved, heap.rangeOffset(start, end - start), end - start);
     }
 
     /// Release a committed part's memory and make it inaccessible, in the
     /// only order that releases it on darwin: discard, then protect (oss R3;
-    /// the bug-finding build's freed spans). Not across a super page.
+    /// the bug-finding build's freed spans). Not across a super page, and not
+    /// what is no whole pages: another span would be made inaccessible with it.
     pub fn retire(heap: *BrowserHeap, window_offset: usize, length: usize) PageError!void {
+        const page = heap.pageOver(window_offset, length);
+        if (window_offset % page != 0 or length % page != 0) return error.NotSupported;
         try heap.decommit(window_offset, length);
         try heap.platform.protect(heap.reserved, heap.rangeOffset(window_offset, length), length, .none);
         _ = @atomicRmw(usize, &heap.committed_bytes, .Sub, length, .monotonic);
