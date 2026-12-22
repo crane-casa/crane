@@ -60,7 +60,7 @@ fn evaluate(realm: runtime.Context, source: []const u8) !engine.Owned {
 fn number(realm: runtime.Context, source: []const u8) !f64 {
     const held = try evaluate(realm, source);
     defer held.release();
-    return held.value.number;
+    return engine.convertToUnrestrictedDouble(realm, held.value);
 }
 
 /// `body` in an agent with the hook, on a thread of its own.
