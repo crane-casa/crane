@@ -123,7 +123,7 @@ inline fn tryAnswerKept(comptime Interface: type, comptime node_interface: bool,
         break :child kept(owner.stateAs(Interface.State) orelse return error.AskGeneric);
     } orelse return error.AskGeneric;
     const record = wrapper_cache.mainRecordOf(child) orelse return error.AskGeneric;
-    if (record.bits.boxed or !layout.returnLinkedChild(isolate, info, &record.wrapper, owner)) return error.AskGeneric;
+    if (record.bits.boxed or !layout.returnLinkedChild(isolate, info, @ptrCast(&record.wrapper), owner)) return error.AskGeneric;
     protocol_agents.countReadPath(isolate, "direct_member_calls");
 }
 
@@ -208,11 +208,11 @@ inline fn setResult(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo
             const instance = value orelse return layout.returnNull(isolate, info);
             if (instance.vtable.counted != null) {
                 const slot = node_wrappers.slotOfInstance(@constCast(instance)) orelse return error.AskGeneric;
-                if (!layout.returnNodeWrapper(info, slot)) return error.AskGeneric;
+                if (!layout.returnNodeWrapper(info, @ptrCast(slot))) return error.AskGeneric;
                 return;
             }
             const record = wrapper_cache.mainRecordOf(instance) orelse return error.AskGeneric;
-            if (record.bits.boxed or !layout.returnNodeWrapper(info, &record.wrapper)) return error.AskGeneric;
+            if (record.bits.boxed or !layout.returnNodeWrapper(info, @ptrCast(&record.wrapper))) return error.AskGeneric;
         },
         []const u8 => binding_plumbing.setReturnWtf8(info, value),
         ?[]const u8 => if (value) |text| binding_plumbing.setReturnWtf8(info, text) else layout.returnNull(isolate, info),

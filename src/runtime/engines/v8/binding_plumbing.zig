@@ -2768,7 +2768,7 @@ pub inline fn leanNodeReceiver(
     implements: *const fn (instance: *const runtime.Instance) bool,
 ) ?*runtime.Instance {
     const slot = v8.v8_layout.receiverNodeSlot(isolate, info) orelse return null;
-    const instance = node_wrappers.instanceOfSlot(slot) orelse return null;
+    const instance = node_wrappers.instanceOfSlot(@ptrCast(slot)) orelse return null;
     // [ruling lean1-5]: the instance the brand check reads is checked for an
     // allocator's poison in every build - the net for the day a severed
     // anchor stops being the rule - and the rest in Debug.
