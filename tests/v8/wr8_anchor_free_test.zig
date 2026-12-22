@@ -339,9 +339,9 @@ test "#652: the list dropped wrappers' anchors wait in gives its buffer back whe
     const page = try Page.open(&queue);
     defer page.close();
     try page.run("globalThis.d = new Document();");
-    // Two lists: a node's anchor, and any other platform object's - whose wrapper V8 drops itself, or, with a property of the page's
-    // own on it, through the weak handle its cache holds it by.
-    for ([_][:0]const u8{ "d.createElement('div')", "new Headers()", "new Headers().mine = 1" }) |made| {
+    // Two lists: a node's anchor, and any other platform object's. (A wrapper with a property of the page's own on it is in neither: no
+    // scavenge drops it, and the full collection that does takes its anchor too.)
+    for ([_][:0]const u8{ "d.createElement('div')", "new Headers()" }) |made| {
         page.fullGC();
         try page.minorGC(1);
         const kept = try counter(page, "node_anchor_dropped_list_bytes");
