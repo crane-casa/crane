@@ -12,7 +12,7 @@
 //! while it waited is found when it is issued (wakePair). It is no live object to a walk, a count or a leak report.
 //!
 //! WHEN IT IS ISSUED AGAIN. Never while it is one of the newest: `least_age_bytes` of its type have to be freed after it, as
-//! the quarantine asks of every block (heap/root.zig), and no fewer than `least_age_pairs`. Past that a draw says which one goes,
+//! the quarantine asks of every block (heap/root.zig), and no fewer than `least_age_pairs`. Past that a draw says which goes,
 //! so what a page frees and makes does not say what it gets. And only as an object of the same type for the same maker: a
 //! stale pointer finds an object of its own type, never another's bytes under its fields. Reuse of an address by its own
 //! type alone is what makes a dangling pointer harmless in P. Akritidis, "Cling: A Memory Allocator to Mitigate Dangling
@@ -20,6 +20,13 @@
 //! WTF_MAKE_TZONE_OR_ISO_ALLOCATED); reuse of a counted cell in place, with no trip through the allocator, is S. Ullrich and
 //! L. de Moura, "Counting Immutable Beans" (IFL 2019), and A. Reinking and others, "Perceus: Garbage Free Reference Counting
 //! with Reuse" (PLDI 2021). Blink and Gecko give a dead object's block to their sweeper or allocator.
+//!
+//! A RUN AT A TIME. The draw is among runs of `run_pairs` that died one after another, and a run is issued from its last to
+//! its first. A page that makes a hundred thousand elements between two collections writes each into memory it last touched
+//! that long ago, and a pair drawn by itself was five reads of main memory that nothing could foresee: 1,400 cycles of an
+//! element whose instructions take 700. What the next run is is known a run ahead, so each pair is asked for while the one
+//! before it in its place is written (`take`); and objects that died together were mostly made together, side by side, as
+//! the next ones are again.
 //!
 //! WHEN IT GOES. What the maker did not take by its next such safe point goes back to the heap there (`open`), and all of
 //! it when the maker lets go (`letGo`).
@@ -37,11 +44,19 @@ pub const DeadStorage = struct {
     slab: *SlabAllocator,
     /// The one type of the objects whose storage this is.
     vtable: *const VTable,
-    /// OWNED. Those before `ready` may be issued, in the order they came but for the draws; those from `newest` on may not.
-    /// Between the two: issued already.
+    /// OWNED. Whole runs from the first on may be issued; those from `newest` on may not.
     pairs: std.ArrayListUnmanaged(Pair) = .empty,
-    ready: u32 = 0,
     newest: u32 = 0,
+    /// The run under way, `left` of its pairs still to be issued, and the one after it: the same one again when there is
+    /// none (`next_is_drawn`). Runs of `pairs`, or of nothing while `left` is 0 and none is drawn.
+    now: [*]const Pair = &nothing,
+    next: [*]const Pair = &nothing,
+    left: u32 = 0,
+    next_is_drawn: bool = false,
+    /// The runs a draw is among, by their place in `pairs`, `among` of them, and how many before them none is of yet.
+    window: [drawn_among]u32 = undefined,
+    among: u32 = 0,
+    undrawn: u32 = 0,
     /// How many more the safe point under way may leave here.
     room: u32 = 0,
     /// How many objects the maker made since the last one.
@@ -58,11 +73,12 @@ pub const DeadStorage = struct {
     /// No pair is issued before this much of its type was freed after it: the quarantine's least age, a quarter of its cap.
     pub const least_age_bytes = 128 * 1024;
     pub const least_age_pairs = 512;
-    /// The draw is among this many, the newest that may go: enough that a page cannot say which, few enough to be near in
+    /// The draw is among this many runs, the newest that may go: enough that a page cannot say which, few enough to be near in
     /// the cache.
-    const drawn_among = 1024;
-    /// How many that died one after another go one after another. (Stubbed: each is drawn by itself.)
+    const drawn_among = 64;
     pub const run_pairs = 16;
+
+    const nothing: [run_pairs]Pair = undefined;
 
     pub fn init(allocator: std.mem.Allocator, slab: *SlabAllocator, vtable: *const VTable) DeadStorage {
         // The slab's generations start at the heap's random seed and are never shown to script.
@@ -78,26 +94,53 @@ pub const DeadStorage = struct {
 
     /// Pairs waiting, for tests and reports.
     pub fn waiting(self: *const DeadStorage) usize {
-        return self.ready + (self.pairs.items.len - self.newest);
+        return (self.undrawn + self.among + @intFromBool(self.next_is_drawn)) * run_pairs + self.left + (self.pairs.items.len - self.newest);
     }
 
     /// Storage an object of the type is made in: `allocWithState`'s answer, its State zero, under a new generation. Null
     /// when there is none: the heap's is the caller's to ask for.
     pub inline fn take(self: *DeadStorage, comptime StateType: type) ?*Instance {
         self.made +|= 1;
-        if (self.ready == 0) return null;
+        if (self.left == 0 and !self.startNext()) return null;
+        self.left -= 1;
+        const pair = self.now[self.left];
+        // The pair issued a run from now: its slot, and the lines of its State.
+        const ahead = self.next[self.left];
+        @prefetch(ahead.instance, .{ .rw = .write });
+        inline for (0..(@sizeOf(StateType) - 1) / line + 1) |i| @prefetch(ahead.block + i * line, .{ .rw = .write });
+        @prefetch(ahead.block + @sizeOf(StateType) - 1, .{ .rw = .write });
+        self.slab.issueAgain(pair.instance, self.vtable, StateType, pair.block);
+        return pair.instance;
+    }
+
+    /// The least a cache line is on the processors Crane is built for.
+    const line = 64;
+
+    /// The run drawn before is the one under way, and another is drawn to follow it. False when there is none.
+    noinline fn startNext(self: *DeadStorage) bool {
+        if (!self.next_is_drawn) return false;
+        self.now = self.next;
+        self.left = run_pairs;
+        self.drawNext();
+        return true;
+    }
+
+    fn drawNext(self: *DeadStorage) void {
+        self.next_is_drawn = self.among != 0;
+        if (self.among == 0) return;
         self.draw ^= self.draw << 13;
         self.draw ^= self.draw >> 7;
         self.draw ^= self.draw << 17;
-        const among = @min(self.ready, drawn_among);
-        const last = self.ready - 1;
-        const drawn = last - @as(u32, @intCast((self.draw >> 32) * among >> 32));
-        const pairs = self.pairs.items.ptr;
-        const pair = pairs[drawn];
-        pairs[drawn] = pairs[last];
-        self.ready = last;
-        self.slab.issueAgain(pair.instance, self.vtable, StateType, pair.block);
-        return pair.instance;
+        const drawn = &self.window[@intCast((self.draw >> 32) * self.among >> 32)];
+        self.next = self.pairs.items.ptr + drawn.* * run_pairs;
+        // The next older one is in its place among those of the draw, while there is one.
+        if (self.undrawn != 0) {
+            self.undrawn -= 1;
+            drawn.* = self.undrawn;
+        } else {
+            self.among -= 1;
+            drawn.* = self.window[self.among];
+        }
     }
 
     /// `dead` objects are about to be freed, some of this type and this maker: what was not taken since the last time goes
@@ -124,9 +167,13 @@ pub const DeadStorage = struct {
     /// The objects are freed: all but the newest may be issued from here.
     pub fn close(self: *DeadStorage) void {
         self.room = 0;
-        const count: u32 = @intCast(self.pairs.items.len);
-        self.ready = count -| self.leastAge();
-        self.newest = self.ready;
+        const runs = (@as(u32, @intCast(self.pairs.items.len)) -| self.leastAge()) / run_pairs;
+        self.newest = runs * run_pairs;
+        self.among = @min(runs, drawn_among);
+        self.undrawn = runs - self.among;
+        for (self.window[0..self.among], self.undrawn..) |*place, run| place.* = @intCast(run);
+        self.left = 0;
+        self.drawNext();
     }
 
     /// Every pair goes back to the heap, and the list with them.
@@ -137,22 +184,31 @@ pub const DeadStorage = struct {
 
     fn giveBack(self: *DeadStorage) void {
         const pairs = self.pairs.items;
-        for ([_][]Pair{ pairs[0..self.ready], pairs[self.newest..] }) |waited| {
-            var at: usize = 0;
-            var some: [64]*Instance = undefined;
-            while (at < waited.len) {
-                const n = @min(some.len, waited.len - at);
-                for (waited[at..][0..n], some[0..n]) |pair, *inst| {
-                    SlabAllocator.endRest(pair.instance, self.vtable, pair.block);
-                    inst.* = pair.instance;
-                }
-                SlabAllocator.freeTornDown(some[0..n]);
-                at += n;
-            }
-        }
+        self.freeAll(pairs[self.newest..]);
+        self.freeAll(pairs[0 .. self.undrawn * run_pairs]);
+        for (self.window[0..self.among]) |run| self.freeAll(pairs[run * run_pairs ..][0..run_pairs]);
+        if (self.next_is_drawn) self.freeAll(self.next[0..run_pairs]);
+        self.freeAll(self.now[0..self.left]);
         self.pairs.clearRetainingCapacity();
-        self.ready = 0;
         self.newest = 0;
+        self.among = 0;
+        self.undrawn = 0;
+        self.next_is_drawn = false;
+        self.left = 0;
+    }
+
+    fn freeAll(self: *DeadStorage, waited: []const Pair) void {
+        var at: usize = 0;
+        var some: [64]*Instance = undefined;
+        while (at < waited.len) {
+            const n = @min(some.len, waited.len - at);
+            for (waited[at..][0..n], some[0..n]) |pair, *inst| {
+                SlabAllocator.endRest(pair.instance, self.vtable, pair.block);
+                inst.* = pair.instance;
+            }
+            SlabAllocator.freeTornDown(some[0..n]);
+            at += n;
+        }
     }
 };
 
