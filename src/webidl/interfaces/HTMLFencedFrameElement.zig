@@ -452,13 +452,16 @@ pub const HTMLFencedFrameElement = struct {
     }
 
     /// Extended attributes: [SameObject], [PutForwards=value]
+    pub inline fn kept_sandbox(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_sandbox orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_sandbox_generation)) cached else null;
+    }
+
     pub fn get_sandbox(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_sandbox) @compileError("HTMLFencedFrameElementImpl declares no get_sandbox: HTMLFencedFrameElement.sandbox is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_sandbox) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_sandbox_generation)) return cached;
-        }
+        if (kept_sandbox(state)) |cached| return cached;
         const value = try HTMLFencedFrameElementImpl.get_sandbox(instance);
         try @import("dom").same_object_cache.made(instance, value, "sandbox", .impl_keeps);
         state.own.cached_sandbox = value;

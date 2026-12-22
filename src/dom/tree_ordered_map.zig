@@ -112,6 +112,7 @@ pub const Scope = enum { document, shadow_root };
 
 /// An element of the scope, by its instance and slab generation.
 pub const Link = live_collections.Link;
+const CallText = @import("call_text.zig").CallText;
 
 /// An element's ID, its type for the named-element rules (an HTML element of
 /// one of the five types, or `other`), and its name attribute's value when
@@ -877,6 +878,23 @@ pub fn elementById(scope_root: *runtime.Instance, id: []const u8) ById {
     const readable = readableMaps(scope_root) orelse return .unindexed;
     const answer = answerFrom(readable.maps, readable.root, .id, id, true) orelse return .{ .found = walkAnswer(readable.root, .id, id).first };
     return .{ .found = answer.first };
+}
+
+/// `elementById` for a direct member (codegen/direct_members.zig; lane bind621, GitHub #621): the answer the maps have
+/// now, read and nothing written. error.AskGeneric when giving it takes more: no maps for this root, maps to rebuild,
+/// an ID whose first element is not known yet, a kept link that is gone.
+pub fn knownElementById(root: *const NodeBase, id: CallText) error{AskGeneric}!?*const NodeBase {
+    // Only a tree scope's root has maps: a document, a shadow root.
+    if (root.parent_node != null) return error.AskGeneric;
+    const maps = mapsOfRoot(@constCast(root)) orelse return error.AskGeneric;
+    if (maps.degraded) return error.AskGeneric;
+    if (maps.totals.get(.id) == 0) return null;
+    const slot = maps.map.getPtrAdapted(@as([]const u8, id.bytes), CallText.Lookup{ .hashed = id.hash() }) orelse return null;
+    const entry = slot.getPtr(.id);
+    if (entry.count == 0) return null;
+    const link = entry.first orelse return error.AskGeneric;
+    const element = link.get() orelse return error.AskGeneric;
+    return instance_bridge.getNodeBase(element) orelse error.AskGeneric;
 }
 
 /// What a selector query's ID path (dom.selector_matching `forEachById`, lane

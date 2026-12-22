@@ -389,13 +389,16 @@ pub const SVGRectElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_x(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_x orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_x_generation)) cached else null;
+    }
+
     pub fn get_x(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_x) @compileError("SVGRectElementImpl declares no get_x: SVGRectElement.x is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_x) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_x_generation)) return cached;
-        }
+        if (kept_x(state)) |cached| return cached;
         const value = try SVGRectElementImpl.get_x(instance);
         try @import("dom").same_object_cache.made(instance, value, "x", .per_miss);
         state.own.cached_x = value;
@@ -404,13 +407,16 @@ pub const SVGRectElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_y(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_y orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_y_generation)) cached else null;
+    }
+
     pub fn get_y(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_y) @compileError("SVGRectElementImpl declares no get_y: SVGRectElement.y is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_y) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_y_generation)) return cached;
-        }
+        if (kept_y(state)) |cached| return cached;
         const value = try SVGRectElementImpl.get_y(instance);
         try @import("dom").same_object_cache.made(instance, value, "y", .per_miss);
         state.own.cached_y = value;
@@ -419,13 +425,16 @@ pub const SVGRectElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_width(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_width orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_width_generation)) cached else null;
+    }
+
     pub fn get_width(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_width) @compileError("SVGRectElementImpl declares no get_width: SVGRectElement.width is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_width) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_width_generation)) return cached;
-        }
+        if (kept_width(state)) |cached| return cached;
         const value = try SVGRectElementImpl.get_width(instance);
         try @import("dom").same_object_cache.made(instance, value, "width", .per_miss);
         state.own.cached_width = value;
@@ -434,13 +443,16 @@ pub const SVGRectElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_height(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_height orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_height_generation)) cached else null;
+    }
+
     pub fn get_height(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_height) @compileError("SVGRectElementImpl declares no get_height: SVGRectElement.height is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_height) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_height_generation)) return cached;
-        }
+        if (kept_height(state)) |cached| return cached;
         const value = try SVGRectElementImpl.get_height(instance);
         try @import("dom").same_object_cache.made(instance, value, "height", .per_miss);
         state.own.cached_height = value;
@@ -449,13 +461,16 @@ pub const SVGRectElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_rx(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_rx orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_rx_generation)) cached else null;
+    }
+
     pub fn get_rx(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_rx) @compileError("SVGRectElementImpl declares no get_rx: SVGRectElement.rx is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_rx) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_rx_generation)) return cached;
-        }
+        if (kept_rx(state)) |cached| return cached;
         const value = try SVGRectElementImpl.get_rx(instance);
         try @import("dom").same_object_cache.made(instance, value, "rx", .per_miss);
         state.own.cached_rx = value;
@@ -464,13 +479,16 @@ pub const SVGRectElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_ry(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_ry orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_ry_generation)) cached else null;
+    }
+
     pub fn get_ry(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_ry) @compileError("SVGRectElementImpl declares no get_ry: SVGRectElement.ry is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_ry) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_ry_generation)) return cached;
-        }
+        if (kept_ry(state)) |cached| return cached;
         const value = try SVGRectElementImpl.get_ry(instance);
         try @import("dom").same_object_cache.made(instance, value, "ry", .per_miss);
         state.own.cached_ry = value;

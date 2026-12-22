@@ -69,13 +69,16 @@ pub const NavigatorNetworkInformation = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_connection(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_connection orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_connection_generation)) cached else null;
+    }
+
     pub fn get_connection(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_connection) @compileError("NavigatorNetworkInformationImpl declares no get_connection: NavigatorNetworkInformation.connection is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_connection) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_connection_generation)) return cached;
-        }
+        if (kept_connection(state)) |cached| return cached;
         const value = try NavigatorNetworkInformationImpl.get_connection(instance);
         try @import("dom").same_object_cache.made(instance, value, "connection", .impl_keeps);
         state.own.cached_connection = value;

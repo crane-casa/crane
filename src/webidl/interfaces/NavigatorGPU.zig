@@ -76,13 +76,16 @@ pub const NavigatorGPU = struct {
     }
 
     /// Extended attributes: [SameObject], [SecureContext]
+    pub inline fn kept_gpu(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_gpu orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_gpu_generation)) cached else null;
+    }
+
     pub fn get_gpu(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_gpu) @compileError("NavigatorGPUImpl declares no get_gpu: NavigatorGPU.gpu is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_gpu) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_gpu_generation)) return cached;
-        }
+        if (kept_gpu(state)) |cached| return cached;
         const value = try NavigatorGPUImpl.get_gpu(instance);
         try @import("dom").same_object_cache.made(instance, value, "gpu", .impl_keeps);
         state.own.cached_gpu = value;

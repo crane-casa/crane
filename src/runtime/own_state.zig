@@ -109,6 +109,14 @@ pub fn OwnState(comptime State: type, comptime T: type) type {
             return &state._embedded;
         }
 
+        /// `get` for a caller that has the State itself, of a live instance:
+        /// the binding's direct members (engines/v8 direct_members.zig, lane
+        /// bind621), whose receiver's wrapper is on the call's frame.
+        pub inline fn ofState(state: *const State) ?*const T {
+            if (liveOf(State, @constCast(state)).* & bit == 0) return null;
+            return &state._embedded;
+        }
+
         /// Whether `instance` has its internal state set.
         pub fn contains(instance: *const Instance) bool {
             return get(instance) != null;

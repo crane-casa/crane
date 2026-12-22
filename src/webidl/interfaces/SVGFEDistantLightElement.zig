@@ -350,13 +350,16 @@ pub const SVGFEDistantLightElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_azimuth(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_azimuth orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_azimuth_generation)) cached else null;
+    }
+
     pub fn get_azimuth(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_azimuth) @compileError("SVGFEDistantLightElementImpl declares no get_azimuth: SVGFEDistantLightElement.azimuth is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_azimuth) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_azimuth_generation)) return cached;
-        }
+        if (kept_azimuth(state)) |cached| return cached;
         const value = try SVGFEDistantLightElementImpl.get_azimuth(instance);
         try @import("dom").same_object_cache.made(instance, value, "azimuth", .per_miss);
         state.own.cached_azimuth = value;
@@ -365,13 +368,16 @@ pub const SVGFEDistantLightElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_elevation(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_elevation orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_elevation_generation)) cached else null;
+    }
+
     pub fn get_elevation(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_elevation) @compileError("SVGFEDistantLightElementImpl declares no get_elevation: SVGFEDistantLightElement.elevation is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_elevation) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_elevation_generation)) return cached;
-        }
+        if (kept_elevation(state)) |cached| return cached;
         const value = try SVGFEDistantLightElementImpl.get_elevation(instance);
         try @import("dom").same_object_cache.made(instance, value, "elevation", .per_miss);
         state.own.cached_elevation = value;

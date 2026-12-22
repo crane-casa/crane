@@ -128,7 +128,7 @@ fn exercise() !void {
     expectScriptBoolean(realm, outcome.value, "attribute/connection/adoption") catch {
         ordering_failed = true;
     };
-    try testing.expectEqual(@as(usize, 0), host.custom_elements.queues.depth);
+    try testing.expectEqual(@as(usize, 0), host.custom_elements.queues.scopes.depth);
 
     // An upgrade has queued its old attributes and connection before calling
     // the constructor. Reinserting `this` must enqueue the element even in
@@ -162,7 +162,7 @@ fn exercise() !void {
     const fragment = try html.custom_element_parser.Scope.begin(document, "ce-native-hooks", html.custom_element_creation.html_namespace, null, true);
     try testing.expect(!fragment.synchronous);
     fragment.end();
-    try testing.expectEqual(@as(usize, 0), host.custom_elements.queues.depth);
+    try testing.expectEqual(@as(usize, 0), host.custom_elements.queues.scopes.depth);
     const parser_scope = try html.custom_element_parser.Scope.begin(document, "ce-native-hooks", html.custom_element_creation.html_namespace, null, false);
     var parser_ended = false;
     defer if (!parser_ended) parser_scope.end();
@@ -194,7 +194,7 @@ fn exercise() !void {
     expectScriptBoolean(realm, after_end.value, "parser after pop") catch {
         ordering_failed = true;
     };
-    try testing.expectEqual(@as(usize, 0), host.custom_elements.queues.depth);
+    try testing.expectEqual(@as(usize, 0), host.custom_elements.queues.scopes.depth);
     if (ordering_failed) return error.TestUnexpectedResult;
 }
 

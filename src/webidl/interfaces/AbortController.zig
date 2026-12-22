@@ -192,13 +192,16 @@ pub const AbortController = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_signal(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_signal orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_signal_generation)) cached else null;
+    }
+
     pub fn get_signal(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_signal) @compileError("AbortControllerImpl declares no get_signal: AbortController.signal is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_signal) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_signal_generation)) return cached;
-        }
+        if (kept_signal(state)) |cached| return cached;
         const value = try AbortControllerImpl.get_signal(instance);
         try @import("dom").same_object_cache.made(instance, value, "signal", .impl_keeps);
         state.own.cached_signal = value;

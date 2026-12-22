@@ -15,11 +15,12 @@ const typedefs = @import("typedefs");
 const enums = @import("enums");
 const dictionaries = @import("dictionaries");
 const callbacks = @import("callbacks");
+const dom = @import("dom");
 // An element's ID, read in place (dom.element_data, which Element installs).
-const element_data = @import("dom").element_data;
+const element_data = dom.element_data;
 // A Document's and a ShadowRoot's ID map (dom.tree_ordered_map, which they
 // install).
-const tree_ordered_map = @import("dom").tree_ordered_map;
+const tree_ordered_map = dom.tree_ordered_map;
 
 pub const State = interfaces.NonElementParentNode.State;
 
@@ -79,6 +80,14 @@ pub fn call_getElementById(instance: *runtime.Instance, elementId: runtime.DOMSt
 
     // Traverse tree in tree order (preorder depth-first)
     return findElementById(instance, id_slice);
+}
+
+/// `getElementById` as a direct member (codegen/direct_members.zig; lane bind621, GitHub #621): what the tree scope's
+/// ID map answers. An ID it has not looked up yet, and a plain DocumentFragment, are call_getElementById's.
+pub fn direct_getElementById(root: *const dom.NodeBase, elementId: dom.CallText) error{AskGeneric}!?*const dom.NodeBase {
+    // "The empty string is no ID" (DOM 4.9: an element's ID is set only by a value that is not the empty string).
+    if (elementId.bytes.len == 0) return null;
+    return tree_ordered_map.knownElementById(root, elementId);
 }
 
 // =============================================================================

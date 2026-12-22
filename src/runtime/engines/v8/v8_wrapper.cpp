@@ -1711,15 +1711,17 @@ bool v8_RunCatching(Isolate* isolate, void (*body)(void*), void* data, Global<Va
 // is in the isolate's record in slot 2 (kIsolateDataSlot).
 static constexpr uint32_t kBindingCatchScopeSlot = 3;
 
-/// Run `body(data)` in a binding catch scope. A caught exception is rethrown
-/// when the scope ends (ReThrow keeps the throw's message).
-void v8_RunInBindingCatchScope(Isolate* isolate, void (*body)(void*), void* data) {
-    TryCatch try_catch(isolate);
-    void* outer = isolate->GetData(kBindingCatchScopeSlot);
-    isolate->SetData(kBindingCatchScopeSlot, &try_catch);
-    body(data);
-    isolate->SetData(kBindingCatchScopeSlot, outer);
-    if (try_catch.HasCaught()) try_catch.ReThrow();
+/// The scope itself is catch_scope.zig's: it keeps the TryCatch in the binding
+/// call's own frame and sets the slot. These two construct and end that
+/// TryCatch there; a caught exception is rethrown when it ends (ReThrow keeps
+/// the throw's message).
+void v8_TryCatch_Begin(void* storage, Isolate* isolate) {
+    ::new (storage) TryCatch(isolate);
+}
+void v8_TryCatch_End(void* storage) {
+    TryCatch* try_catch = static_cast<TryCatch*>(storage);
+    if (try_catch->HasCaught()) try_catch->ReThrow();
+    try_catch->~TryCatch();
 }
 
 /// engine.withPendingExceptionSetAside on V8: run `steps(data)` with what the
@@ -3869,90 +3871,6 @@ class NodeAnchor final : public CraneWrappable {
 static_assert(sizeof(NodeAnchor) == 3 * sizeof(void*), "a node anchor is the vptr, its slot, its registry index and its roots: 24 bytes");
 static_assert(sizeof(TracedReference<Object>) == sizeof(void*), "a node's wrapper slot holds exactly one TracedReference<Object>");
 
-// ----------------------------------------------------------------------------
-// v8_layout.h: what v8_layout.zig reads and writes of a binding call without
-// calling here (lane bind621, GitHub #621). This block is that file's C++
-// half: every constant it uses checked against V8's headers, the build
-// configuration its reads assume, and - for builds whose Zig is Debug - the
-// API's own answers, which each read is compared with.
-// ----------------------------------------------------------------------------
-
-#if !defined(V8_COMPRESS_POINTERS) || !defined(V8_COMPRESS_POINTERS_IN_SHARED_CAGE)
-#error "v8_layout.zig reads compressed tagged fields in one shared cage"
-#endif
-#if !defined(V8_ENABLE_SANDBOX)
-#error "v8_layout.zig reads an API object's CppHeap pointer through the sandbox's pointer table"
-#endif
-#if V8_STATIC_ROOTS_BOOL
-#error "v8_layout.zig reads undefined, null, true and false from the isolate's roots, and a return slot whole"
-#endif
-#if defined(V8_MAP_PACKING)
-#error "v8_layout.zig reads a map word as the map's address"
-#endif
-#if defined(V8_ENABLE_DIRECT_HANDLE)
-#error "v8_layout.zig reads a TracedReference as the address of its handle"
-#endif
-
-/// Where a NodeAnchor keeps its node's slot. The class is not standard-layout
-/// (it has a vptr), so the language only conditionally supports offsetof on
-/// it; clang does, for a class with no virtual base.
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Winvalid-offsetof"
-static constexpr size_t kNodeAnchorSlotOffset = offsetof(NodeAnchor, slot_);
-#pragma clang diagnostic pop
-
-/// FunctionCallbackInfo's frame indexes are a private enum. The names in an
-/// explicit instantiation's arguments are not access-checked ([temp.spec.general]),
-/// so each is checked by one: `Name` only keeps the instantiations apart.
-extern "C++" {
-template <typename Name, int kActual, int kExpected>
-struct V8FrameConstant {
-    static_assert(kActual == kExpected, "v8_layout.h: a FunctionCallbackInfo frame index moved; v8_layout.zig reads the call's frame with it");
-};
-#define CRANE_V8_FRAME(name, value, constant) \
-    template struct V8FrameConstant<struct v8_layout_##name, static_cast<int>(FunctionCallbackInfo<Value>::constant), value>;
-#define CRANE_V8_LAYOUT(name, value, expression) \
-    static_assert(static_cast<uint64_t>(expression) == static_cast<uint64_t>(value), \
-                  "v8_layout.h: " #name " is not what V8's headers say; v8_layout.zig reads with it");
-#include "v8_layout.h"
-#undef CRANE_V8_FRAME
-#undef CRANE_V8_LAYOUT
-}  // extern "C++"
-
-/// The tagged value of argument `index`, as `(*info)[index]` reads it. Debug
-/// comparisons only.
-uintptr_t v8_FunctionCallbackInfo_DebugArgument(const FunctionCallbackInfo<Value>* info, int index) {
-    return *reinterpret_cast<const uintptr_t*>(*(*info)[index]);
-}
-
-/// The tagged value in the call's return slot, as GetReturnValue reads it.
-/// Debug comparisons only.
-uintptr_t v8_FunctionCallbackInfo_DebugReturnValue(const FunctionCallbackInfo<Value>* info) {
-    return *reinterpret_cast<const uintptr_t*>(*info->GetReturnValue().Get());
-}
-
-/// Argument `index` when V8 calls it an Int32. Debug comparisons only.
-bool v8_FunctionCallbackInfo_DebugArgumentInt32(const FunctionCallbackInfo<Value>* info, int index, int32_t* out) {
-    Local<Value> value = (*info)[index];
-    if (!value->IsInt32()) return false;
-    *out = value.As<Int32>()->Value();
-    return true;
-}
-
-/// Whether the call's return value is what a v8_layout.zig setter just put
-/// there (its ReturnKind). Debug comparisons only.
-bool v8_FunctionCallbackInfo_DebugReturnIs(const FunctionCallbackInfo<Value>* info, int kind, int64_t integer) {
-    Local<Value> value = info->GetReturnValue().Get();
-    switch (kind) {
-        case 0: return value->IsUndefined();
-        case 1: return value->IsNull();
-        case 2: return value->IsTrue();
-        case 3: return value->IsFalse();
-        case 4: return value->IsNumber() && value.As<Number>()->Value() == static_cast<double>(integer);
-        default: return false;
-    }
-}
-
 /// The CppHeapPointerTags a non-node platform object's wrapper is Wrapped
 /// with: a holder of nodes' (crane_tags::kHolderAnchor) and every other's
 /// (crane_tags::kPlatformAnchor); the binding unwraps under both
@@ -4364,6 +4282,195 @@ class HolderAnchor final : public PlatformAnchor {
 };
 
 static_assert(sizeof(HolderAnchor) == sizeof(PlatformAnchor), "a holder anchor adds only its Trace");
+
+// ----------------------------------------------------------------------------
+// v8_layout.h: what v8_layout_reads.zig reads and writes of a binding call without
+// calling here (lane bind621, GitHub #621). This block is that file's C++
+// half: every constant it uses checked against V8's headers, the build
+// configuration its reads assume, and - for builds whose Zig is Debug - the
+// API's own answers, which each read is compared with.
+// ----------------------------------------------------------------------------
+
+#if !defined(V8_COMPRESS_POINTERS) || !defined(V8_COMPRESS_POINTERS_IN_SHARED_CAGE)
+#error "v8_layout.zig reads compressed tagged fields in one shared cage"
+#endif
+#if !defined(V8_ENABLE_SANDBOX)
+#error "v8_layout.zig reads an API object's CppHeap pointer through the sandbox's pointer table"
+#endif
+#if V8_STATIC_ROOTS_BOOL
+#error "v8_layout.zig reads undefined, null, true and false from the isolate's roots, and a return slot whole"
+#endif
+#if defined(V8_MAP_PACKING)
+#error "v8_layout.zig reads a map word as the map's address"
+#endif
+#if defined(V8_ENABLE_DIRECT_HANDLE)
+#error "v8_layout.zig reads a TracedReference as the address of its handle"
+#endif
+
+/// Where a NodeAnchor keeps its node's slot, and a PlatformAnchor its link and
+/// its [SameObject] owner. The classes are not standard-layout (they have a
+/// vptr), so the language only conditionally supports offsetof on them; clang
+/// does, for a class with no virtual base.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Winvalid-offsetof"
+static constexpr size_t kNodeAnchorSlotOffset = offsetof(NodeAnchor, slot_);
+static constexpr size_t kPlatformAnchorOwnerOffset = offsetof(PlatformAnchor, same_object_owner_);
+static constexpr size_t kPlatformAnchorLinkOffset = offsetof(PlatformAnchor, link_);
+#pragma clang diagnostic pop
+
+/// FunctionCallbackInfo's frame indexes are a private enum. The names in an
+/// explicit instantiation's arguments are not access-checked ([temp.spec.general]),
+/// so each is checked by one: `Name` only keeps the instantiations apart.
+extern "C++" {
+template <typename Name, int kActual, int kExpected>
+struct V8FrameConstant {
+    static_assert(kActual == kExpected, "v8_layout.h: a FunctionCallbackInfo or PropertyCallbackInfo index moved; v8_layout.zig reads the call's words with it");
+};
+#define CRANE_V8_FRAME(name, value, constant) \
+    template struct V8FrameConstant<struct v8_layout_##name, static_cast<int>(FunctionCallbackInfo<Value>::constant), value>;
+#define CRANE_V8_PROPERTY(name, value, constant) \
+    template struct V8FrameConstant<struct v8_layout_##name, static_cast<int>(PropertyCallbackInfo<Value>::constant), value>;
+#define CRANE_V8_LAYOUT(name, value, expression) \
+    static_assert(static_cast<uint64_t>(expression) == static_cast<uint64_t>(value), \
+                  "v8_layout.h: " #name " is not what V8's headers say; v8_layout.zig reads with it");
+#include "v8_layout.h"
+#undef CRANE_V8_FRAME
+#undef CRANE_V8_PROPERTY
+#undef CRANE_V8_LAYOUT
+}  // extern "C++"
+
+/// The tagged value of argument `index`, as `(*info)[index]` reads it. Debug
+/// comparisons only.
+uintptr_t v8_FunctionCallbackInfo_DebugArgument(const FunctionCallbackInfo<Value>* info, int index) {
+    return *reinterpret_cast<const uintptr_t*>(*(*info)[index]);
+}
+
+/// The tagged value in the call's return slot, as GetReturnValue reads it.
+/// Debug comparisons only.
+uintptr_t v8_FunctionCallbackInfo_DebugReturnValue(const FunctionCallbackInfo<Value>* info) {
+    return *reinterpret_cast<const uintptr_t*>(*info->GetReturnValue().Get());
+}
+
+/// A property callback's holder and the value in its return slot, tagged.
+/// Debug comparisons only.
+uintptr_t v8_PropertyCallbackInfo_DebugHolder(const PropertyCallbackInfo<Value>* info) {
+    return *reinterpret_cast<const uintptr_t*>(*info->Holder());
+}
+uintptr_t v8_PropertyCallbackInfo_DebugReturnValue(const PropertyCallbackInfo<Value>* info) {
+    return *reinterpret_cast<const uintptr_t*>(*info->GetReturnValue().Get());
+}
+
+/// Argument `index` when V8 calls it an Int32. Debug comparisons only.
+bool v8_FunctionCallbackInfo_DebugArgumentInt32(const FunctionCallbackInfo<Value>* info, int index, int32_t* out) {
+    Local<Value> value = (*info)[index];
+    if (!value->IsInt32()) return false;
+    *out = value.As<Int32>()->Value();
+    return true;
+}
+
+/// Argument `index` as v8_layout.zig's Nullish: 0 missing, 1 undefined,
+/// 2 null, 3 anything else - but a Boolean, 4 false and 5 true. Debug
+/// comparisons only.
+int v8_FunctionCallbackInfo_DebugArgumentKind(const FunctionCallbackInfo<Value>* info, int index) {
+    if (index < 0 || index >= info->Length()) return 0;
+    Local<Value> value = (*info)[index];
+    if (value->IsUndefined()) return 1;
+    if (value->IsNull()) return 2;
+    if (value->IsFalse()) return 4;
+    if (value->IsTrue()) return 5;
+    return 3;
+}
+
+/// Whether the call's return value is what a v8_layout.zig setter just put
+/// there (its ReturnKind). Debug comparisons only.
+bool v8_FunctionCallbackInfo_DebugReturnIs(const FunctionCallbackInfo<Value>* info, int kind, int64_t integer) {
+    Local<Value> value = info->GetReturnValue().Get();
+    switch (kind) {
+        case 0: return value->IsUndefined();
+        case 1: return value->IsNull();
+        case 2: return value->IsTrue();
+        case 3: return value->IsFalse();
+        case 4: return value->IsNumber() && value.As<Number>()->Value() == static_cast<double>(integer);
+        case 5: return value->IsString() && value.As<String>()->Length() == 0;
+        default: return false;
+    }
+}
+
+/// The anchor of the non-node platform object whose own wrapper `address` is
+/// - an object's tagged address - as Object::Unwrap reads it; null for any
+/// other object.
+static PlatformAnchor* platformAnchorAt(Isolate* isolate, uintptr_t address) {
+    // A handle is the address of a slot that holds the object: this one, for as long as nothing collects.
+    uintptr_t* slot = &address;
+    Local<Object> object = *reinterpret_cast<const Local<Object>*>(&slot);
+    if (!object->IsApiWrapper()) return nullptr;
+    return Object::Unwrap<PlatformAnchor>(isolate, object, crane_tags::kPlatformObjectAnchorRange);
+}
+
+/// Its link, and its [SameObject] owner; 0 for any other object. Debug
+/// comparisons only.
+uintptr_t v8_Debug_PlatformLink(Isolate* isolate, uintptr_t address) {
+    PlatformAnchor* anchor = platformAnchorAt(isolate, address);
+    return anchor ? anchor->link_ : 0;
+}
+uintptr_t v8_Debug_PlatformOwner(Isolate* isolate, uintptr_t address) {
+    PlatformAnchor* anchor = platformAnchorAt(isolate, address);
+    return anchor ? reinterpret_cast<uintptr_t>(anchor->same_object_owner_) : 0;
+}
+
+// string_caches.zig: the Strings an agent passes and is given back, kept for the next call.
+
+/// The first field of string_caches.zig's Arguments, which the collector's prologue empties (noteCollectionBegins):
+/// the compressed address of the String in each slot, 0 for none, and whether any was set since.
+struct CraneArgumentKeys {
+    uint32_t used;
+    uint32_t keys[256];
+};
+
+size_t v8_ArgumentKeys_Size() {
+    return sizeof(CraneArgumentKeys);
+}
+
+/// The Strings string_caches.zig's Results keeps. Not in the live-handle counters: a table of 256, its agent's.
+struct CraneResultStrings {
+    Global<String> strings[256];
+};
+static_assert(sizeof(Global<String>) == sizeof(void*), "v8_layout.zig returnKeptString reads a Global<String> as its handle's address");
+static_assert(offsetof(CraneResultStrings, strings) == 0, "v8_layout.zig returnKeptString reads the table as an array");
+
+CraneResultStrings* v8_ResultStrings_New() {
+    return new (std::nothrow) CraneResultStrings();
+}
+
+/// On the isolate's thread, before it is disposed: each Global is released.
+void v8_ResultStrings_Delete(CraneResultStrings* kept) {
+    delete kept;
+}
+
+void v8_ResultStrings_Clear(CraneResultStrings* kept) {
+    for (Global<String>& string : kept->strings) string.Reset();
+}
+
+/// Keep the String the call returns in `slot`, in place of the one there. False when it returns no String.
+bool v8_ResultStrings_Keep(CraneResultStrings* kept, int slot, const FunctionCallbackInfo<Value>* info) {
+    if (slot < 0 || slot >= 256) return false;
+    Local<Value> value = info->GetReturnValue().Get();
+    if (!value->IsString()) return false;
+    kept->strings[slot].Reset(info->GetIsolate(), value.As<String>());
+    return true;
+}
+
+/// Whether the call returns a String that is `length` bytes of WTF-8. Debug comparisons only.
+bool v8_FunctionCallbackInfo_DebugReturnIsText(const FunctionCallbackInfo<Value>* info, const char* bytes, int length) {
+    Local<Value> value = info->GetReturnValue().Get();
+    if (!value->IsString()) return false;
+    Isolate* isolate = info->GetIsolate();
+    Local<String> string = value.As<String>();
+    if (string->Utf8Length(isolate) != static_cast<size_t>(length)) return false;
+    std::vector<char> text(static_cast<size_t>(length) + 1);
+    string->WriteUtf8(isolate, text.data(), text.size(), String::WriteFlags::kNone, nullptr);
+    return memcmp(text.data(), bytes, static_cast<size_t>(length)) == 0;
+}
 
 /// The agent's node anchors, for weak processing (design 4.5): a cppgc
 /// object rooted by its record (IsolateData::node_anchors), whose Trace only
@@ -4972,6 +5079,10 @@ struct IsolateData {
     /// `last_full_epoch` (an incremental one's runs twice: at its marking's
     /// start and before its atomic pause, where it queues).
     uint32_t collection_serial = 0;
+    /// The agent's cached argument Strings' addresses (string_caches.zig,
+    /// v8_Isolate_SetArgumentKeys), BORROWED: emptied as each collection
+    /// begins, a young one too.
+    CraneArgumentKeys* argument_keys = nullptr;
     uint32_t last_full_epoch = 0;
     /// The collection that queued the newest record: what a slice calls
     /// "the newest batch". Every record of an earlier collection runs at the
@@ -5554,7 +5665,21 @@ static void noteCollectionBegins(Isolate* isolate, bool full) {
     IsolateData* record = isolateData(isolate);
     if (!record) return;
     record->collection_serial += 1;
+    // A String may move or be freed from here, and its address name another.
+    if (CraneArgumentKeys* strings = record->argument_keys; strings && strings->used) {
+        memset(strings->keys, 0, sizeof strings->keys);
+        strings->used = 0;
+    }
     if (full) record->last_full_epoch = record->collection_serial;
+}
+
+/// Hand the isolate its agent's argument keys (string_caches.zig), or take them back with null. False for an isolate
+/// with no record, whose collections nobody would tell the table of.
+bool v8_Isolate_SetArgumentKeys(Isolate* isolate, CraneArgumentKeys* keys) {
+    IsolateData* record = isolateData(isolate);
+    if (!record) return false;
+    record->argument_keys = keys;
+    return true;
 }
 
 /// GCPauses' two callbacks, for mark-compacts only (kGCTypeMarkSweepCompact):
@@ -13990,6 +14115,18 @@ void* v8_FunctionCallbackInfo_ThisNodeSlot(const FunctionCallbackInfo<Value>* in
     return anchor ? anchor->slot_ : nullptr;
 }
 
+/// The wrapper slot of the node whose own wrapper `address` is - an object's
+/// tagged address - as Object::Unwrap reads it; null for any other object, one
+/// of Crane's proxies too. Debug comparisons only (v8_layout.zig wrappedOf).
+void* v8_Debug_NodeSlot(Isolate* isolate, uintptr_t address) {
+    uintptr_t* slot = &address;
+    Local<Object> object = *reinterpret_cast<const Local<Object>*>(&slot);
+    if (!object->IsApiWrapper()) return nullptr;
+    NODE_ANCHOR_IN_FRAME(isolate);
+    NodeAnchor* anchor = Object::Unwrap<NodeAnchor>(isolate, object, kNodeAnchorTagRange);
+    return anchor ? anchor->slot_ : nullptr;
+}
+
 /// The lean member path's one adapter call (lane lean1, GitHub #621;
 /// binding_plumbing.leanNodeReceiver): the callback's isolate and its
 /// embedder data in slot `data_slot` (the adapter's IsolateTemplates, whose
@@ -14304,6 +14441,13 @@ void v8_FunctionCallbackInfo_ReadArgument(const FunctionCallbackInfo<Value>* inf
     } else {
         out->kind = 7;
     }
+}
+
+/// Argument `index`'s length in code units when it is a String, else -1.
+int v8_FunctionCallbackInfo_ArgumentStringLength(const FunctionCallbackInfo<Value>* info, int index) {
+    if (index < 0 || index >= info->Length()) return -1;
+    Local<Value> value = (*info)[index];
+    return value->IsString() ? value.As<String>()->Length() : -1;
 }
 
 /// The String arguments v8_FunctionCallbackInfo_ReadArgument read by UTF-8

@@ -248,6 +248,10 @@ pub const AbortSignal = struct {
         return try AbortSignalImpl.call_static_any(instance, signals);
     }
 
+    /// Direct members (codegen direct_members.zig): each reads its object and
+    /// nothing else, a function the binding answers with.
+    pub const direct_aborted = AbortSignalImpl.direct_aborted;
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{"set_onabort"};
 

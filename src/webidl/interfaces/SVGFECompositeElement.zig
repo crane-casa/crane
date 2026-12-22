@@ -479,13 +479,16 @@ pub const SVGFECompositeElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_in1(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_in1 orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_in1_generation)) cached else null;
+    }
+
     pub fn get_in1(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_in1) @compileError("SVGFECompositeElementImpl declares no get_in1: SVGFECompositeElement.in1 is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_in1) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_in1_generation)) return cached;
-        }
+        if (kept_in1(state)) |cached| return cached;
         const value = try SVGFECompositeElementImpl.get_in1(instance);
         try @import("dom").same_object_cache.made(instance, value, "in1", .per_miss);
         state.own.cached_in1 = value;
@@ -494,13 +497,16 @@ pub const SVGFECompositeElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_in2(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_in2 orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_in2_generation)) cached else null;
+    }
+
     pub fn get_in2(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_in2) @compileError("SVGFECompositeElementImpl declares no get_in2: SVGFECompositeElement.in2 is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_in2) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_in2_generation)) return cached;
-        }
+        if (kept_in2(state)) |cached| return cached;
         const value = try SVGFECompositeElementImpl.get_in2(instance);
         try @import("dom").same_object_cache.made(instance, value, "in2", .per_miss);
         state.own.cached_in2 = value;
@@ -509,13 +515,16 @@ pub const SVGFECompositeElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_operator(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_operator orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_operator_generation)) cached else null;
+    }
+
     pub fn get_operator(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_operator) @compileError("SVGFECompositeElementImpl declares no get_operator: SVGFECompositeElement.operator is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_operator) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_operator_generation)) return cached;
-        }
+        if (kept_operator(state)) |cached| return cached;
         const value = try SVGFECompositeElementImpl.get_operator(instance);
         try @import("dom").same_object_cache.made(instance, value, "operator", .per_miss);
         state.own.cached_operator = value;
@@ -524,13 +533,16 @@ pub const SVGFECompositeElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_k1(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_k1 orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_k1_generation)) cached else null;
+    }
+
     pub fn get_k1(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_k1) @compileError("SVGFECompositeElementImpl declares no get_k1: SVGFECompositeElement.k1 is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_k1) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_k1_generation)) return cached;
-        }
+        if (kept_k1(state)) |cached| return cached;
         const value = try SVGFECompositeElementImpl.get_k1(instance);
         try @import("dom").same_object_cache.made(instance, value, "k1", .per_miss);
         state.own.cached_k1 = value;
@@ -539,13 +551,16 @@ pub const SVGFECompositeElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_k2(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_k2 orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_k2_generation)) cached else null;
+    }
+
     pub fn get_k2(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_k2) @compileError("SVGFECompositeElementImpl declares no get_k2: SVGFECompositeElement.k2 is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_k2) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_k2_generation)) return cached;
-        }
+        if (kept_k2(state)) |cached| return cached;
         const value = try SVGFECompositeElementImpl.get_k2(instance);
         try @import("dom").same_object_cache.made(instance, value, "k2", .per_miss);
         state.own.cached_k2 = value;
@@ -554,13 +569,16 @@ pub const SVGFECompositeElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_k3(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_k3 orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_k3_generation)) cached else null;
+    }
+
     pub fn get_k3(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_k3) @compileError("SVGFECompositeElementImpl declares no get_k3: SVGFECompositeElement.k3 is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_k3) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_k3_generation)) return cached;
-        }
+        if (kept_k3(state)) |cached| return cached;
         const value = try SVGFECompositeElementImpl.get_k3(instance);
         try @import("dom").same_object_cache.made(instance, value, "k3", .per_miss);
         state.own.cached_k3 = value;
@@ -569,13 +587,16 @@ pub const SVGFECompositeElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_k4(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_k4 orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_k4_generation)) cached else null;
+    }
+
     pub fn get_k4(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_k4) @compileError("SVGFECompositeElementImpl declares no get_k4: SVGFECompositeElement.k4 is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_k4) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_k4_generation)) return cached;
-        }
+        if (kept_k4(state)) |cached| return cached;
         const value = try SVGFECompositeElementImpl.get_k4(instance);
         try @import("dom").same_object_cache.made(instance, value, "k4", .per_miss);
         state.own.cached_k4 = value;
@@ -584,12 +605,15 @@ pub const SVGFECompositeElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_x(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_x orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_x_generation)) cached else null;
+    }
+
     pub fn get_x(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_x) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_x_generation)) return cached;
-        }
+        if (kept_x(state)) |cached| return cached;
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_x(instance);
         try @import("dom").same_object_cache.made(instance, value, "x", .per_miss);
         state.own.cached_x = value;
@@ -598,12 +622,15 @@ pub const SVGFECompositeElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_y(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_y orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_y_generation)) cached else null;
+    }
+
     pub fn get_y(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_y) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_y_generation)) return cached;
-        }
+        if (kept_y(state)) |cached| return cached;
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_y(instance);
         try @import("dom").same_object_cache.made(instance, value, "y", .per_miss);
         state.own.cached_y = value;
@@ -612,12 +639,15 @@ pub const SVGFECompositeElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_width(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_width orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_width_generation)) cached else null;
+    }
+
     pub fn get_width(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_width) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_width_generation)) return cached;
-        }
+        if (kept_width(state)) |cached| return cached;
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_width(instance);
         try @import("dom").same_object_cache.made(instance, value, "width", .per_miss);
         state.own.cached_width = value;
@@ -626,12 +656,15 @@ pub const SVGFECompositeElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_height(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_height orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_height_generation)) cached else null;
+    }
+
     pub fn get_height(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_height) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_height_generation)) return cached;
-        }
+        if (kept_height(state)) |cached| return cached;
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_height(instance);
         try @import("dom").same_object_cache.made(instance, value, "height", .per_miss);
         state.own.cached_height = value;
@@ -640,12 +673,15 @@ pub const SVGFECompositeElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_result(state: *const State) ?*runtime.Instance {
+        const cached = state.own.cached_result orelse return null;
+        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_result_generation)) cached else null;
+    }
+
     pub fn get_result(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_result) |cached| {
-            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_result_generation)) return cached;
-        }
+        if (kept_result(state)) |cached| return cached;
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_result(instance);
         try @import("dom").same_object_cache.made(instance, value, "result", .per_miss);
         state.own.cached_result = value;
