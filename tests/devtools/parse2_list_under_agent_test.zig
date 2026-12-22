@@ -19,7 +19,8 @@ const harness = @import("cdpd1_harness.zig");
 const Harness = harness.Harness;
 
 /// Each sink, onto nodes the client has and onto ones it has not; then what the client hears of the
-/// new nodes afterwards.
+/// new nodes afterwards: of the list and the text it was given, and nothing of what is inside the
+/// list, which it knows by its number alone.
 const build =
     \\function build() {
     \\  const a = document.getElementById('a'), b = document.getElementById('b');
@@ -27,9 +28,12 @@ const build =
     \\  b.insertAdjacentHTML('beforeend', '<p>four <i>five</i></p>tail');
     \\  b.insertAdjacentHTML('afterbegin', '<em>six</em>');
     \\  b.firstChild.outerHTML = '<q>seven</q><q>eight</q>';
-    \\  const i1 = document.getElementById('i1');
+    \\  const i1 = document.getElementById('i1'), ul = b.querySelector('ul');
     \\  i1.setAttribute('title', 'u');
     \\  i1.firstChild.data = 'nine ';
+    \\  ul.setAttribute('class', 'm');
+    \\  ul.title = 'n';
+    \\  b.lastChild.data = 'tail of b';
     \\  i1.insertAdjacentHTML('afterend', '<li>ten<ol><li>eleven</li></ol></li>');
     \\  a.innerHTML = 'twelve';
     \\  a.innerHTML = 'thirteen';
