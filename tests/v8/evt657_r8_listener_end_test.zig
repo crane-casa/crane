@@ -1,12 +1,17 @@
 //! The end of an agent whose host hears its promise jobs' exceptions (GitHub
-//! #753) collects no more than the end of any other.
+//! #753) takes V8's message listener off before it collects.
 //!
 //! V8 keeps its message listener's address in a Foreign, whose entry holds a
 //! segment of the isolate's external pointer table: 8,192 entries, swept by
-//! every full collection. An agent's end makes eight of those, so a worker's
+//! every full collection. An agent's end makes four of those, so a worker's
 //! whole life cost 1.09 million instructions more - 7.7% of a worker started
 //! and stopped - for a listener that hears nothing any more by then. The
 //! agent's end takes the listener off first, with its other hooks.
+//!
+//! The first test asks V8 whether it still has the listener, and counts no
+//! instructions: a collection's work is shared with V8's helper threads, so
+//! what the ending thread does of it is whatever a busy host left it to do -
+//! 2.5 million one time, 6.8 million the next (GitHub #834).
 //!
 //! V8 prints an exception nobody hears to standard output, where a page's
 //! dump goes. It prints for a list of listeners with no place in it, and a
@@ -14,10 +19,8 @@
 //! that, with an agent that never had one as its control.
 
 const std = @import("std");
-const builtin = @import("builtin");
 const testing = std.testing;
 const test_process = @import("test_process.zig");
-const instruction_count = @import("instruction_count");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const interfaces = @import("interfaces");
@@ -88,39 +91,100 @@ fn onThread(comptime body: fn () anyerror!void) !void {
     try result;
 }
 
-/// The instructions an agent with `hooks` ends in.
-fn endOf(hooks: *const engine.HostHooks) !u64 {
-    var agent: Agent = undefined;
-    try agent.begin(hooks);
-    agent.endRealm();
-    var counter = instruction_count.Counter.start() catch |err| {
-        engine.destroyAgent(agent.agent);
-        return err;
-    };
-    defer counter.deinit();
-    engine.destroyAgent(agent.agent);
-    return counter.read();
-}
+/// Whether V8 tells the adapter's listener of a promise job's exception, asked
+/// in a checkpoint: `ask` is the first microtask it runs, and makes a context
+/// of its own, for a job of an ended realm is not run.
+///
+/// Script can see the listener called: it makes a string of the exception for
+/// the host (v8_wrapper.cpp errorInfoOf), so it calls the Error's own
+/// toString. V8 makes its message of an Error with no side effect
+/// (15.7.112.43 src/execution/messages.cc MessageHandler::ReportMessage,
+/// Object::NoSideEffectsToString).
+const Asked = struct {
+    isolate: *ffi.Isolate,
+    probe: *ffi.FullGCEpilogueProbe = undefined,
+    /// The isolate's full collections before the answer.
+    collections: usize = 0,
+    context: ?*ffi.Context = null,
+    /// How often script saw the listener called.
+    told: ?i32 = null,
 
-test "an agent whose host hears promise jobs' exceptions ends for what any other agent ends for" {
+    const job =
+        \\var told = 0;
+        \\{ const e = new Error('nobody hears');
+        \\  e.toString = () => { told += 1; return 'heard'; };
+        \\  const p = Promise.resolve(1);
+        \\  p.constructor = { [Symbol.species]: class { constructor(x) { x(() => {}, () => { throw e; }); } } };
+        \\  p.then(() => { throw 'the handler'; }); }
+    ;
+
+    /// Asks in the next checkpoint of `agent`'s own queue; `self` stays where
+    /// it is until then.
+    fn next(self: *Asked, agent: *engine.Agent) void {
+        self.* = .{ .isolate = @ptrCast(@alignCast(agent)) };
+        ffi.v8_Isolate_Enter(self.isolate);
+        defer ffi.v8_Isolate_Exit(self.isolate);
+        self.probe = ffi.v8_test_FullGCEpilogueProbe_New(self.isolate, &collected, self);
+        ffi.v8_Isolate_EnqueueMicrotask(self.isolate, @ptrCast(&ask), self);
+    }
+
+    fn of(data: ?*anyopaque) *Asked {
+        return @ptrCast(@alignCast(data.?));
+    }
+
+    fn collected(data: ?*anyopaque) callconv(.c) void {
+        of(data).collections += 1;
+    }
+
+    fn ask(data: ?*anyopaque) callconv(.c) void {
+        const self = of(data);
+        ffi.v8_test_FullGCEpilogueProbe_Delete(self.probe);
+        self.context = ffi.v8_Context_New(self.isolate);
+        _ = self.run(job);
+        // Queued after the job, so it runs after it.
+        ffi.v8_Isolate_EnqueueMicrotask(self.isolate, @ptrCast(&answer), self);
+    }
+
+    fn answer(data: ?*anyopaque) callconv(.c) void {
+        const self = of(data);
+        self.told = self.run("told");
+        if (self.context) |context| ffi.v8_Context_Dispose(context);
+        self.context = null;
+    }
+
+    fn run(self: *Asked, source: []const u8) ?i32 {
+        const context = self.context orelse return null;
+        const text = ffi.v8_String_NewFromUtf8(self.isolate, source.ptr, @intCast(source.len)) orelse return null;
+        defer ffi.v8_String_Dispose(text);
+        const script = ffi.v8_Script_Compile(context, text) orelse return null;
+        defer ffi.v8_Script_Dispose(script);
+        const result = ffi.v8_Script_Run(context, script) orelse return null;
+        defer ffi.v8_Global_Dispose(result);
+        return ffi.v8_Value_Int32Value(result, context);
+    }
+};
+
+test "an agent's end takes the listener of its promise jobs' exceptions off before it collects" {
     try onThread(struct {
         fn body() anyerror!void {
-            // The least of seven: what other threads of V8's do for a
-            // collection only adds to a count.
-            var with: u64 = std.math.maxInt(u64);
-            var without: u64 = std.math.maxInt(u64);
-            for (0..7) |_| {
-                with = @min(with, try endOf(&hearing));
-                without = @min(without, try endOf(&deaf));
+            var agent: Agent = undefined;
+            try agent.begin(&hearing);
+            var asked: Asked = undefined;
+            {
+                errdefer engine.destroyAgent(agent.agent);
+                defer agent.endRealm();
+                // While the agent lives V8 tells the listener, and script
+                // sees it.
+                asked.next(agent.agent);
+                try engine.performMicrotaskCheckpoint(agent.agent);
+                try testing.expectEqual(@as(?i32, 1), asked.told);
             }
-            // One sweep of the segment is about 120,000 instructions, and the
-            // end's first collection makes one to let it go: eight are
-            // 960,000.
-            const more = with -| without;
-            testing.expect(more < instruction_count.budget(480_000)) catch |err| {
-                std.debug.print("the end takes {d} instructions with the hook and {d} without: {d} more\n", .{ with, without, more });
-                return err;
-            };
+            // The end's own first checkpoint, right after the first two
+            // collections it asks for.
+            asked.next(agent.agent);
+            engine.destroyAgent(agent.agent);
+            try testing.expect(asked.collections >= 2);
+            try testing.expectEqual(@as(?i32, 0), asked.told);
         }
     }.body);
 }
