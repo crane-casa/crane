@@ -355,7 +355,7 @@ test "a [SameObject] attribute can be a direct member where its value is a node 
     try testing.expectError(error.DirectMember, check("Box", &attributes, &.{}, &.{.{ .definer = "Box", .member = "target" }}, node));
 }
 
-test "an operation can be a direct member with no argument or one required `Node?`, `DOMString` or `unsigned long`" {
+test "an operation can be a direct member with no argument, one required `Node`, `DOMString` or `unsigned long`, two texts, or a `Node` and a `Node?`" {
     var reactions = [_]types.ExtendedAttribute{.{ .name = "CEReactions" }};
     var node_or_null = [_]types.Argument{.{ .name = "other", .idlType = .{ .type = "Node", .nullable = true } }};
     var node = [_]types.Argument{.{ .name = "other", .idlType = .{ .type = "Node" } }};
@@ -370,8 +370,8 @@ test "an operation can be a direct member with no argument or one required `Node
     const boolean: types.IDLType = .{ .type = "boolean" };
     try testing.expectEqual(@as(?[]const u8, null), operationRefusal(.{ .name = "o", .idlType = boolean }, 1));
     try testing.expectEqual(@as(?[]const u8, null), operationRefusal(.{ .name = "o", .idlType = boolean, .arguments = &node_or_null }, 1));
-    // `Node` alone throws a TypeError for null: the conversion's.
-    try testing.expect(operationRefusal(.{ .name = "o", .idlType = boolean, .arguments = &node }, 1) != null);
+    // `Node` alone throws a TypeError for null: the generic callback's, which a direct member leaves every other value to.
+    try testing.expectEqual(@as(?[]const u8, null), operationRefusal(.{ .name = "o", .idlType = boolean, .arguments = &node }, 1));
     try testing.expectEqual(@as(?[]const u8, null), operationRefusal(.{ .name = "o", .idlType = boolean, .arguments = &string }, 1));
     try testing.expect(operationRefusal(.{ .name = "o", .idlType = boolean, .arguments = &scalar_string }, 1) != null);
     try testing.expectEqual(@as(?[]const u8, null), operationRefusal(.{ .name = "o", .idlType = boolean, .arguments = &index }, 1));
@@ -399,6 +399,11 @@ test "an operation can be a direct member with no argument or one required `Node
     try testing.expectEqual(@as(?[]const u8, null), operationRefusal(.{ .name = "o", .idlType = .{ .type = "undefined" }, .arguments = &two }, 1));
     var other_union = [_]types.Argument{.{ .name = "value", .idlType = .{ .type = "NodeOrString" } }};
     try testing.expect(operationRefusal(.{ .name = "o", .idlType = boolean, .arguments = &other_union }, 1) != null);
+    // A node and the child it goes before, which may be null: insertBefore. Two that may both be null are no member's.
+    var node_and_child = [_]types.Argument{ node[0], node_or_null[0] };
+    try testing.expectEqual(@as(?[]const u8, null), operationRefusal(.{ .name = "o", .idlType = .{ .type = "Node" }, .arguments = &node_and_child }, 1));
+    var two_or_null = [_]types.Argument{ node_or_null[0], node_or_null[0] };
+    try testing.expect(operationRefusal(.{ .name = "o", .idlType = .{ .type = "Node" }, .arguments = &two_or_null }, 1) != null);
     var node_and_text = [_]types.Argument{ node_or_null[0], string[0] };
     try testing.expect(operationRefusal(.{ .name = "o", .idlType = boolean, .arguments = &node_and_text }, 1) != null);
     var three = [_]types.Argument{ string[0], string[0], string[0] };
