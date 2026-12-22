@@ -28,6 +28,7 @@ const std = @import("std");
 const build_options = @import("build_options");
 const log = std.log.scoped(.v8_bindings);
 const v8 = @import("ffi.zig");
+const engine = @import("engine");
 const interface_mod = @import("interface.zig");
 const V8Interface = interface_mod.V8Interface;
 pub const V8Namespace = @import("namespace.zig").V8Namespace;
@@ -1484,23 +1485,128 @@ pub fn getOrCreateTemplateByName(
     return createTemplateOnDemandByName(interface_name, isolate);
 }
 
-/// One block of its own that a generated State names as an impl's internal
-/// state: where the State keeps the pointer to it, and its size.
+/// One internal state a generated State names whose bytes, or whose traced
+/// holds, the State block's own size does not say.
 pub const StateBlock = struct {
-    /// Byte offset, in the State, of the level's `own._internal` pointer.
+    /// Where the level keeps it: in a block of its own, whose pointer is at
+    /// `offset`, or by value, at `offset` itself (runtime.OwnState).
+    kept: enum { by_pointer, by_value } = .by_pointer,
+    /// Byte offset, in the State, of the level's `own._internal` pointer, or
+    /// of its `_embedded` value.
     offset: u32,
-    /// The size of the block it points at.
+    /// The size of the block the pointer names; 0 for a state kept by value,
+    /// whose bytes are the State block's.
     bytes: u32,
+    /// The traced holds a block of this type keeps NOW - its fields that are
+    /// an engine.TracedHold or an engine.TracedCallback, each counted while
+    /// it holds a value (`tracedHoldCounter`) - or null for a type with no
+    /// such field. Each is a cell of the agent's hold slab the block owns
+    /// (`tracedHoldBytes`; node650, GitHub #650).
+    traced_holds: ?*const fn (block: *const anyopaque) u32 = null,
+
+    /// The internal state in `state`, or null when there is none now: a
+    /// block's pointer that is not set. A state kept by value is made zeroed
+    /// with its State, so before it is made it reads as one that holds
+    /// nothing.
+    fn in(self: StateBlock, state: *const anyopaque) ?*const anyopaque {
+        const at = @as([*]const u8, @ptrCast(state)) + self.offset;
+        return switch (self.kept) {
+            .by_value => at,
+            .by_pointer => @as(*const ?*const anyopaque, @ptrCast(@alignCast(at))).*,
+        };
+    }
 };
+
+/// What one traced hold keeps outside the block that owns it: its cell in
+/// the agent's hold slab - a TracedReference and two stamps, two words
+/// (v8_wrapper.cpp `HoldCell`, whose static_assert pins the size). What V8
+/// keeps behind the reference is `traced_reference_bytes`.
+pub const traced_hold_cell_bytes: usize = 16;
+
+/// What V8 itself keeps for one traced reference - a record's to its wrapper,
+/// and each traced hold's to its value - in memory it counts in none of its
+/// own figures: a TracedNode of two words (15.7.112.43
+/// src/handles/traced-handles.h:111) in a block of 256 taken from the C
+/// library (TracedNodeBlock::Create). With 100,000 kept MutationObservers,
+/// two references each, the C library held 781 blocks of 4,176 bytes more
+/// (node650, GitHub #650, 2026-12-21). NOT counted: the block's header, 80
+/// bytes for 256 nodes, and its free nodes. A young reference adds nothing:
+/// V8 lists the BLOCKS that hold young ones, through the blocks themselves
+/// (TracedHandles::young_blocks_). A record that holds its wrapper by a weak
+/// Global (an Event's) has a node of V8's global handles in this one's place,
+/// which was not measured: it is told the same.
+pub const traced_reference_bytes: usize = 16;
+
+/// What V8 keeps for one wrapper of a C++ object: its entry in the isolate's
+/// CppHeapPointerTable (v8-internal.h `kCppHeapPointerTableEntrySize`; V8
+/// counts the table toward no limit, and only a full collection takes an
+/// entry back - v8_wrapper.cpp, "The pointer-table entries dropped wrappers
+/// leave", which is the same account for node wrappers). v8_wrapper.cpp pins
+/// it. NOT counted: the table's free entries.
+pub const pointer_table_entry_bytes: usize = 8;
+
+/// How a field of an internal state keeps a traced value, read from its type.
+const HoldField = enum { none, hold, optional_hold, callback, optional_callback };
+
+fn holdFieldOf(comptime T: type) HoldField {
+    if (T == engine.TracedHold) return .hold;
+    if (T == ?engine.TracedHold) return .optional_hold;
+    if (T == engine.TracedCallback) return .callback;
+    if (T == ?engine.TracedCallback) return .optional_callback;
+    return .none;
+}
+
+/// The count of `Target`'s traced holds that hold a value now, as a function
+/// of a block of that type, or null when `Target` has no field that can keep
+/// one. Read from `Target`'s own field types: no impl is named. A hold kept
+/// deeper (in a list the block points at) is not counted.
+fn tracedHoldCounter(comptime Target: type) ?*const fn (block: *const anyopaque) u32 {
+    comptime {
+        if (@typeInfo(Target) != .@"struct") return null;
+        const info = @typeInfo(Target).@"struct";
+        var any = false;
+        for (info.field_types) |FieldType| {
+            if (holdFieldOf(FieldType) != .none) any = true;
+        }
+        if (!any) return null;
+        const Counter = struct {
+            fn count(block: *const anyopaque) u32 {
+                const target: *const Target = @ptrCast(@alignCast(block));
+                const fields = @typeInfo(Target).@"struct";
+                var n: u32 = 0;
+                inline for (fields.field_names, fields.field_types) |name, FieldType| {
+                    switch (comptime holdFieldOf(FieldType)) {
+                        .none => {},
+                        .hold => {
+                            if (@field(target, name).handle != null) n += 1;
+                        },
+                        .optional_hold => if (@field(target, name)) |hold| {
+                            if (hold.handle != null) n += 1;
+                        },
+                        .callback => {
+                            if (@field(target, name).hold.handle != null) n += 1;
+                        },
+                        .optional_callback => if (@field(target, name)) |callback| {
+                            if (callback.hold.handle != null) n += 1;
+                        },
+                    }
+                }
+                return n;
+            }
+        };
+        return &Counter.count;
+    }
+}
 
 /// The internal state blocks `State` - an interface's generated State - can
 /// name: one for each level of its inheritance chain that keeps its impl's
 /// internal state in a block of its own (runtime `InternalKind.pointer`: an
-/// Event's dispatch state is one). A level that keeps the state by
-/// value (a node's: it is inside the State block already), or has none,
-/// names nothing. Read from the State's own types, so no impl is named and
-/// nobody keeps a list. A hand-written State (no `internal_kind`) ends the
-/// walk: it names no block the adapter can know.
+/// Event's dispatch state was one) - and each level that keeps it by value
+/// (it is inside the State block, whose size counts it) and can keep a
+/// traced hold, for the hold's sake: an observer's callback. A level with
+/// neither names nothing. Read from the State's own types, so no impl is
+/// named and nobody keeps a list. A hand-written State (no `internal_kind`)
+/// ends the walk: it names no block the adapter can know.
 pub fn stateBlocksOf(comptime State: type) []const StateBlock {
     comptime {
         var blocks: []const StateBlock = &.{};
@@ -1516,6 +1622,16 @@ pub fn stateBlocksOf(comptime State: type) []const StateBlock {
                     blocks = blocks ++ [_]StateBlock{.{
                         .offset = offset + @offsetOf(Level, "own") + @offsetOf(Own, "_internal"),
                         .bytes = @sizeOf(Target),
+                        .traced_holds = tracedHoldCounter(Target),
+                    }};
+                }
+            } else if (Level.internal_kind == .embedded) {
+                if (tracedHoldCounter(@FieldType(Level, "_embedded"))) |counter| {
+                    blocks = blocks ++ [_]StateBlock{.{
+                        .kept = .by_value,
+                        .offset = offset + @offsetOf(Level, "_embedded"),
+                        .bytes = 0,
+                        .traced_holds = counter,
                     }};
                 }
             }
@@ -1533,13 +1649,25 @@ pub fn stateBlocksOf(comptime State: type) []const StateBlock {
 /// `blocks` whose pointer is set. `state` is the State `blocks` was read
 /// from (an instance's `state`).
 pub fn stateBlockBytes(blocks: []const StateBlock, state: *const anyopaque) usize {
-    const base: [*]const u8 = @ptrCast(state);
     var total: usize = 0;
     for (blocks) |block| {
-        const pointer: *const ?*anyopaque = @ptrCast(@alignCast(base + block.offset));
-        if (pointer.* != null) total += block.bytes;
+        if (block.in(state) != null) total += block.bytes;
     }
     return total;
+}
+
+/// What the traced holds of `state`'s internal states keep NOW outside them:
+/// `traced_hold_cell_bytes` and V8's own `traced_reference_bytes` for each
+/// hold that holds a value, in each of `blocks` that is there (node650,
+/// GitHub #650: a MutationObserver's callback was 32 bytes the figure never
+/// had).
+pub fn tracedHoldBytes(blocks: []const StateBlock, state: *const anyopaque) usize {
+    var holds: usize = 0;
+    for (blocks) |block| {
+        const counter = block.traced_holds orelse continue;
+        if (block.in(state)) |target| holds += counter(target);
+    }
+    return holds * (traced_hold_cell_bytes + traced_reference_bytes);
 }
 
 /// What the wrapper cache needs to know of an interface when it takes a
@@ -1549,8 +1677,7 @@ pub const WrapperFacts = struct {
     /// The wrapper is not an unmodified API object from the moment it is
     /// made (`wrapperIsBornChanged`).
     born_changed: bool = false,
-    /// The internal state blocks an instance's State can name
-    /// (`stateBlocksOf`).
+    /// The internal states an instance's State can name (`stateBlocksOf`).
     state_blocks: []const StateBlock = &.{},
 };
 

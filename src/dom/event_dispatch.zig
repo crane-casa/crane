@@ -525,11 +525,33 @@ pub const RelatedKeep = struct {
     hold: node_holds.RefHold = .{},
 };
 
+/// The bytes of an event type kept in the event itself (`EventState.
+/// type_storage`): a type that is not a listed type and is at most this long
+/// takes no block of its own (dom.event_construction.ownedTypeIn).
+pub const inline_type_capacity = 23;
+
 /// An Event's internal state (DOM 2.2): every flag, the targets, the phase
 /// and isTrusted, and - while the event is dispatched - where its path is.
 /// Owned by the event (Event's impl creates and frees it); the dispatcher
 /// writes it through `of()`.
+///
+/// Kept by value in the event's own State (runtime.OwnState; node650,
+/// GitHub #650): an event is its slot and ONE State block. In a block of its
+/// own it cost about 0.9 k instructions per event in the hardened heap
+/// (allocate, zero on free, verify on reissue, the task quarantine). Blink
+/// and WebKit keep these flags in the Event object itself; Gecko's
+/// WidgetEvent is a second object.
 pub const EventState = struct {
+    /// runtime.FlattenedState's `_embedded`: the event's State holds it.
+    pub const embedded_in_state = true;
+
+    /// A type attribute value of up to `inline_type_capacity` bytes that is
+    /// not a listed type (dom.event_construction.ownedTypeIn): the event's
+    /// `type` is an interned DOMString over these bytes, which live and go
+    /// with the event. Blink and WebKit keep the type as an atom (Event's
+    /// type_, m_type); this keeps a short one with no allocation at all.
+    type_storage: [inline_type_capacity]u8 = undefined,
+
     // DOM 2.2 - the event's flags, initially unset.
     stop_propagation_flag: bool = false,
     stop_immediate_propagation_flag: bool = false,
@@ -592,9 +614,7 @@ pub const EventState = struct {
     /// 16 bytes in every Event): the one thing the state allocates, a
     /// TouchEvent's touch target list, takes the event's Browser's
     /// allocator (`runtime.allocatorOf(event)`) at each use, as a node's
-    /// state does (lane perf2 batch 5). The parameter stays until the
-    /// fourteen impls that reach here through webidl.utils' initEventBase
-    /// stop passing one.
+    /// state does (lane perf2 batch 5).
     pub fn init(_: std.mem.Allocator) EventState {
         return .{};
     }
