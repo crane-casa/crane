@@ -88,7 +88,7 @@ pub const InternalState = struct {
     /// the sequence holds them.
     delivering: []const *runtime.Instance = &.{},
 
-    fn deinit(self: *InternalState, allocator: std.mem.Allocator) void {
+    pub fn deinit(self: *InternalState, allocator: std.mem.Allocator) void {
         if (self.callback) |callback| callback.release();
         self.callback = null;
         self.observations.deinit(allocator);

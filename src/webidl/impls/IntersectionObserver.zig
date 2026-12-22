@@ -166,7 +166,7 @@ pub const InternalState = struct {
         return if (self.margins) |pair| pair.scroll else margin.zero;
     }
 
-    fn deinit(self: *InternalState, allocator: std.mem.Allocator) void {
+    pub fn deinit(self: *InternalState, allocator: std.mem.Allocator) void {
         if (self.callback) |callback| callback.release();
         self.callback = null;
 
