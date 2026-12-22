@@ -1715,30 +1715,85 @@ pub extern fn v8_Object_Set(object: *Object, context: *Context, key: *Value, val
 pub extern fn v8_Object_Delete(object: *Object, context: *Context, key: *Value) bool;
 pub extern fn v8_Object_CreateDataProperty(object: *Object, context: *Context, key: *String, value: *Value) bool;
 pub extern fn v8_Object_Get(object: *Object, context: *Context, key: *Value) ?*Value;
-/// WebIDL 3.2.18: `object`'s dictionary member `name` (`length` bytes of
-/// UTF-8), as v8_Object_Get answers - OWNED, or null when the Get threw
-/// (the exception pending). `name` is the member's comptime name: the key
-/// made for it is the isolate's (node650, GitHub #650).
-pub extern fn v8_Object_GetMember(isolate: *Isolate, object: *Object, context: *Context, name: [*]const u8, length: c_int) ?*Value;
-/// How v8_Object_GetMemberBoolean / v8_Object_GetMemberNumber read a member.
-pub const MemberRead = enum(c_int) {
-    /// The Get or the ToNumber threw: the exception is pending.
-    threw = -1,
-    /// The member is undefined (not present); `out` is not written.
-    undefined = 0,
-    /// A present value; `out` is its ToBoolean or ToNumber.
-    value = 1,
-    /// The member is null; `out` is ToBoolean(null) or ToNumber(null).
-    null = 2,
-    /// A Symbol or a BigInt where a number is read: nothing ran, nothing is
-    /// pending (the caller's TypeError, as `conversions.toNumber`'s).
-    refused = 3,
-    _,
+/// One member of a dictionary type, as `v8_Dictionary_Read` reads it: the
+/// C++ side's DictionaryMember, field for field.
+pub const DictionaryMember = extern struct {
+    /// Its identifier, `length` bytes of UTF-8 for the process's life.
+    name: [*]const u8,
+    length: i32,
+    kind: Kind,
+    /// The read stops after this member when it is present: its conversion
+    /// can still fail, and the next member's Get must then never run.
+    last: bool,
+    /// A required member: the read stops at it when it is undefined.
+    required: bool,
+
+    pub const Kind = enum(u8) {
+        /// ToBoolean of the value: MemberRead `.false`, `.true` or `.null`.
+        boolean = 0,
+        /// ToNumber of the value: `.number`, `.null` or `.refused`.
+        number = 1,
+        /// The value itself: `.value` or `.null` with an OWNED handle, at
+        /// which the read stops - its conversion may run script.
+        value = 2,
+    };
 };
-/// `object`'s dictionary member `name` and ToBoolean of it, with no handle.
-pub extern fn v8_Object_GetMemberBoolean(isolate: *Isolate, object: *Object, context: *Context, name: [*]const u8, length: c_int, out: *bool) MemberRead;
-/// `object`'s dictionary member `name` and ToNumber of it, with no handle.
-pub extern fn v8_Object_GetMemberNumber(isolate: *Isolate, object: *Object, context: *Context, name: [*]const u8, length: c_int, out: *f64) MemberRead;
+
+/// A dictionary type's members, its inherited dictionaries' first
+/// (`conversions.DictionaryTable`). Its address, constant for the process,
+/// names the type: the isolate keeps the member keys by it.
+pub const Dictionary = extern struct {
+    members: [*]const DictionaryMember,
+    count: i32,
+};
+
+/// What `v8_Dictionary_Read` read of one member: the C++ side's MemberRead.
+pub const MemberRead = extern struct {
+    value: extern union {
+        /// `.number`: ToNumber of the value.
+        number: f64,
+        /// `.value`, and a `.null` of a member of `Kind.value`: OWNED.
+        handle: *Value,
+    },
+    state: State,
+
+    pub const State = enum(i32) {
+        undefined = 0,
+        null = 1,
+        false = 2,
+        true = 3,
+        number = 4,
+        value = 5,
+        /// A Symbol or a BigInt where a number is read: nothing ran, nothing
+        /// is pending (the caller's TypeError, as `conversions.toNumber`'s).
+        refused = 6,
+        /// The Get or the ToNumber threw: the exception is pending.
+        threw = 7,
+    };
+};
+
+/// What `v8_Dictionary_Read` answers for a value that is no object.
+pub const dictionary_is_undefined: c_int = -1;
+pub const dictionary_is_null: c_int = -2;
+pub const dictionary_is_refused: c_int = -3;
+
+/// sizeof and field offsets of the C++ side's three structs, for the test
+/// that pins this file's against them.
+pub extern fn v8_Dictionary_Layout(out: *[8]usize) void;
+
+/// WebIDL 3.2.18 step 4 for `value`: members `first` on of `dictionary`, in
+/// order, each with one Get, into `reads` - up to the first member the
+/// caller has to convert before the next may be read (a value, a number
+/// marked `last`), or that ends the conversion (a Get that threw, a refused
+/// number, a required member that is undefined). Returns the index after the
+/// last member read, or one of the answers above, having read nothing.
+pub extern fn v8_Dictionary_Read(isolate: *Isolate, value: *Value, context: *Context, dictionary: *const Dictionary, first: c_int, reads: [*]MemberRead) c_int;
+/// `v8_Dictionary_Read` of argument `index` of the call `info`, in the
+/// current context: no handle of the argument is made.
+pub extern fn v8_FunctionCallbackInfo_ReadDictionary(info: *const FunctionCallbackInfo, index: c_int, dictionary: *const Dictionary, first: c_int, reads: [*]MemberRead) c_int;
+/// The reads `isolate` made (v8_Dictionary_Read and
+/// v8_FunctionCallbackInfo_ReadDictionary; tests: one for a whole dictionary).
+pub extern fn v8_Debug_DictionaryReads(isolate: *Isolate) u64;
 /// The dictionary member keys `isolate` made (tests: a key is made once).
 pub extern fn v8_Debug_DictionaryKeysMade(isolate: *Isolate) u64;
 pub extern fn v8_Object_HasOwnProperty(object: *Object, context: *Context, key: *Value) bool;

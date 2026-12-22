@@ -1176,6 +1176,10 @@ pub fn convertArgAt(
             v8.FunctionCallbackInfo.v8_FunctionCallbackInfo_ReadArgument(info, index, &read, &buffer, buffer.len);
             if (try conv.fromArgumentRead(T, mode.interface, mode.integer, null_to_empty, allocator, info, index, &read, &buffer)) |fast| break :converted fast;
         }
+        // A dictionary's members are read from the call's own object.
+        if (comptime conv.argumentIsDictionary(T)) {
+            break :converted try conv.dictionaryArgument(T, mode.interface, allocator, isolate, frame, info, index);
+        }
         const raw = info.get(index);
         const arg = if (null_to_empty) nullToEmptyString(isolate, raw) else raw;
         const context = frame.currentContext() orelse {
