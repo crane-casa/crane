@@ -32,6 +32,7 @@
 const std = @import("std");
 const testing = std.testing;
 const rounds_lib = @import("handle_rounds.zig");
+const collect = @import("collect_now.zig");
 const protocol = @import("engine");
 const ffi = @import("v8").ffi;
 
@@ -127,82 +128,34 @@ test "an absent or native pull(), write() or close() makes no reaction" {
     });
 }
 
-var live_before: usize = 0;
-var live_after: usize = 0;
-var watched: ?*rounds_lib.Page = null;
-
-/// collectNow(), called by script: a full collection and its finalizers inside
-/// the calling task - no microtask ran since it began.
-fn collectNow(info: *const ffi.FunctionCallbackInfo) callconv(.c) void {
-    const isolate = info.getIsolate();
-    const page = watched orelse return;
-    live_before = page.scope.slab.stats().currently_allocated;
-    for (0..2) |_| {
-        ffi.v8_Isolate_RequestGarbageCollection(isolate);
-        _ = ffi.v8_Isolate_RunQueuedFinalizers(isolate);
-    }
-    live_after = page.scope.slab.stats().currently_allocated;
-}
-
-fn installCollectNow(page: *rounds_lib.Page) !void {
-    const isolate = page.isolate();
-    const context: *ffi.Context = @ptrCast(@alignCast(page.realm.engine_ctx orelse return error.NoContext));
-    ffi.v8_Isolate_Enter(isolate);
-    defer ffi.v8_Isolate_Exit(isolate);
-    const scope = ffi.v8_HandleScope_New(isolate) orelse return error.NoScope;
-    defer ffi.v8_HandleScope_Dispose(scope);
-    const function = ffi.v8_Function_NewWithData(context, collectNow, null, 0) orelse return error.NoFunction;
-    defer ffi.v8_Value_Dispose(function);
-    const global = ffi.v8_Context_Global(context) orelse return error.NoGlobal;
-    defer ffi.v8_Object_Dispose(global);
-    const key = ffi.v8_String_NewFromUtf8(isolate, "collectNow", 10) orelse return error.NoString;
-    defer ffi.v8_String_Dispose(key);
-    try testing.expect(ffi.v8_Object_Set(global, context, @ptrCast(key), function));
-    watched = page;
-}
-
 test "a stream start() closed is collected inside the task that made and dropped it" {
     var page: rounds_lib.Page = undefined;
     try page.start("https://str652.test");
     defer page.end();
-    try installCollectNow(&page);
-    defer watched = null;
+    try collect.install(&page);
+    defer collect.watched = null;
     // One stream, its controller and its reader are three instances each.
     try rounds_lib.expectEval(page.realm,
         \\for (let i = 0; i < 500; i++) new ReadableStream({ start(c) { c.enqueue(1); c.close(); } }).getReader();
         \\collectNow(); 'ok'
     , "ok");
-    try testing.expect(live_before >= 1500);
-    if (live_after + 1400 > live_before) {
-        std.debug.print("{d} instances before the collection, {d} after it: the streams are held\n", .{ live_before, live_after });
+    try testing.expect(collect.live_before >= 1500);
+    if (collect.live_after + 1400 > collect.live_before) {
+        std.debug.print("{d} instances before the collection, {d} after it: the streams are held\n", .{ collect.live_before, collect.live_after });
         return error.StreamsHeld;
     }
-}
-
-/// Runs `source`, which makes at least `made` instances, ends its streams and
-/// calls collectNow(): all but a few of them went in that collection, or in
-/// one V8 made of its own accord in the same task. What earlier tasks left
-/// goes first.
-fn expectCollected(page: *rounds_lib.Page, name: []const u8, source: []const u8, made: usize) !bool {
-    for (0..4) |_| try protocol.performMicrotaskCheckpoint(page.agent);
-    try rounds_lib.expectEval(page.realm, "collectNow(); 'ok'", "ok");
-    const start = live_after;
-    try rounds_lib.expectEval(page.realm, source, "ok");
-    if (live_after <= start + made / 10) return true;
-    std.debug.print("{s}: {d} instances, {d} with {d} made, {d} after a collection: the streams are held\n", .{ name, start, live_before, made, live_after });
-    return false;
 }
 
 test "a stream closed, errored or cancelled after its constructor is collected inside the task that made it" {
     var page: rounds_lib.Page = undefined;
     try page.start("https://str652.test");
     defer page.end();
-    try installCollectNow(&page);
-    defer watched = null;
+    try collect.install(&page);
+    defer collect.watched = null;
     var held = false;
     // 20,000 streams, as streams.reader's rounds make them: a stream, its
     // controller and its reader each.
-    held = !try expectCollected(&page, "20,000 closed",
+    held = !try collect.expectCollected(&page, "20,000 closed",
         \\{ let c; for (let i = 0; i < 20000; i++) { new ReadableStream({ start(k) { c = k; } }).getReader(); c.close(); } }
         \\collectNow(); 'ok'
     , 60000) or held;
@@ -216,7 +169,7 @@ test "a stream closed, errored or cancelled after its constructor is collected i
         .{ .name = "a byte stream, closed", .source = "{ let c; for (let i = 0; i < 500; i++) { new ReadableStream({ type: 'bytes', start(k) { c = k; } }).getReader(); c.close(); } } collectNow(); 'ok'" },
         .{ .name = "a byte stream, closed, then cancelled", .source = "{ let c; for (let i = 0; i < 500; i++) { const r = new ReadableStream({ type: 'bytes', start(k) { c = k; } }).getReader(); c.close(); r.cancel(); } } collectNow(); 'ok'" },
     };
-    for (ends) |ended| held = !try expectCollected(&page, ended.name, ended.source, 1500) or held;
+    for (ends) |ended| held = !try collect.expectCollected(&page, ended.name, ended.source, 1500) or held;
     if (held) return error.StreamsHeld;
 }
 
@@ -224,10 +177,10 @@ test "a hold given back early is given once: a stream script still has works on,
     var page: rounds_lib.Page = undefined;
     try page.start("https://str652.test");
     defer page.end();
-    try installCollectNow(&page);
-    defer watched = null;
+    try collect.install(&page);
+    defer collect.watched = null;
     try rounds_lib.expectEval(page.realm, "collectNow(); 'ok'", "ok");
-    const before = live_after;
+    const before = collect.live_after;
     // A second give would end a keep that is not the start step's - the
     // reader's, the pending read's - and the collection would take a stream
     // script still reaches.
@@ -249,8 +202,8 @@ test "a hold given back early is given once: a stream script still has works on,
     try protocol.performMicrotaskCheckpoint(page.agent);
     try rounds_lib.expectEval(page.realm, "[log.length, log.filter((v) => v === true).length, log.filter((v) => v === undefined).length].join()", "400,200,200");
     try rounds_lib.expectEval(page.realm, "kept = null; collectNow(); 'ok'", "ok");
-    if (live_after > before + 50) {
-        std.debug.print("{d} instances before the streams, {d} after them\n", .{ before, live_after });
+    if (collect.live_after > before + 50) {
+        std.debug.print("{d} instances before the streams, {d} after them\n", .{ before, collect.live_after });
         return error.StreamsHeld;
     }
 }
@@ -259,10 +212,10 @@ test "an open stream script dropped is kept until its start step: pull() is call
     var page: rounds_lib.Page = undefined;
     try page.start("https://str652.test");
     defer page.end();
-    try installCollectNow(&page);
-    defer watched = null;
+    try collect.install(&page);
+    defer collect.watched = null;
     try rounds_lib.expectEval(page.realm, "collectNow(); 'ok'", "ok");
-    const before = live_after;
+    const before = collect.live_after;
     try rounds_lib.expectEval(page.realm,
         \\globalThis.pulls = 0; globalThis.settled = []; globalThis.writes = [];
         \\{
@@ -280,8 +233,8 @@ test "an open stream script dropped is kept until its start step: pull() is call
     try rounds_lib.expectEval(page.realm, "[pulls, settled.length, new Set(settled).size, writes.length].join()", "50050,50,1,50");
     // And no longer than that.
     try rounds_lib.expectEval(page.realm, "collectNow(); 'ok'", "ok");
-    if (live_after > before + 50) {
-        std.debug.print("{d} instances before the streams, {d} after them\n", .{ before, live_after });
+    if (collect.live_after > before + 50) {
+        std.debug.print("{d} instances before the streams, {d} after them\n", .{ before, collect.live_after });
         return error.StreamsHeld;
     }
 }
@@ -290,10 +243,10 @@ test "a stream its own pull() closes or errors and drops is whole until pull's s
     var page: rounds_lib.Page = undefined;
     try page.start("https://str652.test");
     defer page.end();
-    try installCollectNow(&page);
-    defer watched = null;
+    try collect.install(&page);
+    defer collect.watched = null;
     try rounds_lib.expectEval(page.realm, "collectNow(); 'ok'", "ok");
-    const before = live_after;
+    const before = collect.live_after;
     // The steps that called pull() - the start step's, then a pull reaction's -
     // go on with the controller when it returns, though nothing but their hold
     // reaches it by then.
@@ -308,8 +261,8 @@ test "a stream its own pull() closes or errors and drops is whole until pull's s
     , "ok");
     for (0..4) |_| try protocol.performMicrotaskCheckpoint(page.agent);
     try rounds_lib.expectEval(page.realm, "collectNow(); log.reduce((a, b) => a + b)", "200");
-    if (live_after > before + 50) {
-        std.debug.print("{d} instances before the streams, {d} after them\n", .{ before, live_after });
+    if (collect.live_after > before + 50) {
+        std.debug.print("{d} instances before the streams, {d} after them\n", .{ before, collect.live_after });
         return error.StreamsHeld;
     }
 }
@@ -318,8 +271,8 @@ test "a stream collected at the end of its start(), before its constructor retur
     var page: rounds_lib.Page = undefined;
     try page.start("https://str652.test");
     defer page.end();
-    try installCollectNow(&page);
-    defer watched = null;
+    try collect.install(&page);
+    defer collect.watched = null;
     try rounds_lib.expectEval(page.realm,
         \\globalThis.log = [];
         \\class Sub extends ReadableStream { get mine() { return 'sub'; } }
