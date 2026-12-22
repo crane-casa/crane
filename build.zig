@@ -52,6 +52,9 @@ const test_root_name = ".all_tests.zig";
 const TestSelection = struct {
     /// -Dtest-file: only this file, as its own executable.
     file: ?[]const u8 = null,
+    /// The step of the suite that holds `file`, recorded as the suite is
+    /// added; null while none does. `failUnheldTestFile` reads it.
+    file_holder: *?*std.Build.Step = undefined,
     /// How every test executable is run: tools/test_launcher (see
     /// `TestLaunch` and `addSuiteRun`). Set where the launcher is built,
     /// before the first test executable.
@@ -241,6 +244,38 @@ fn checkEveryTestDirectoryIsASuite(b: *std.Build, suite_dirs: []const []const u8
         "build.zig: {d} tests/ director{s} with test files never compiled (listed above): make each a suite with addTestFilesFromDir, or record its hand-made root with recordSuiteDir",
         .{ missing.len, if (missing.len == 1) "y" else "ies" },
     );
+}
+
+/// Make each of `steps`, the steps that run test suites, fail when
+/// -Dtest-file named a file whose tests it would not run: no suite holds it
+/// (a mistyped path, a bare test name, a directory -Dspec leaves out), or
+/// another step's suite does. Such a run used to pass, having run the steps
+/// the option does not select and no test of the file (GitHub #761). Run
+/// when the whole tree is configured. The decision and its text:
+/// tools/test_suites.zig `testFileProblem`.
+fn failUnheldTestFile(b: *std.Build, select: TestSelection, spec: ?[]const u8, steps: []const *std.Build.Step) void {
+    const file = select.file orelse return;
+    const holder = select.file_holder.*;
+    for (steps) |step| {
+        const held: ?test_suites.Holder = if (holder) |h| .{
+            .step = h.name,
+            // A step below the holder's fails nothing of its own: it would fail
+            // the holder's run (`test-browser` runs `test-c-abi`).
+            .runs = runsStep(step, h) or runsStep(h, step),
+        } else null;
+        const problem = test_suites.testFileProblem(b.allocator, file, spec, step.name, held) catch @panic("OOM");
+        if (problem) |text| step.dependOn(&b.addFail(text).step);
+    }
+}
+
+/// Whether `step`, a step the command line names, runs `other`, another such
+/// step: it is `other`, or depends on it through steps of that kind.
+fn runsStep(step: *std.Build.Step, other: *std.Build.Step) bool {
+    if (step == other) return true;
+    for (step.dependencies.items) |dependency| {
+        if (dependency.tag == .top_level and runsStep(dependency, other)) return true;
+    }
+    return false;
 }
 
 /// Every test executable runs through tools/test_launcher, in its server
@@ -1974,7 +2009,8 @@ fn addTestFilesFromDirCompile(
     recordSuiteDir(builder, select, dir_path);
 
     if (select.file) |file| {
-        if (!std.mem.startsWith(u8, file, dir_path) or file.len <= dir_path.len or file[dir_path.len] != '/') return null;
+        if (!test_suites.holdsFile(dir_path, file)) return null;
+        select.file_holder.* = step;
         var dir_name: std.ArrayList(u8) = .empty;
         for (dir_path) |c| try dir_name.append(allocator, if (c == '/') '-' else c);
         return addTestRoot(builder, step, file, builder.fmt("{s}", .{std.fs.path.stem(file)}), dir_name.items, target, modules, runs_engine, select.launch, select.engine_link);
@@ -2752,7 +2788,9 @@ pub fn build(b: *std.Build) void {
         "spec",
         "Run tests for a specific spec (infra, webidl, dom, encoding, url, console, streams, mimesniff, wpt_runner, or 'all')",
     );
+    var test_file_holder: ?*std.Build.Step = null;
     var test_selection: TestSelection = .{
+        .file_holder = &test_file_holder,
         .file = b.option(
             []const u8,
             "test-file",
@@ -8131,6 +8169,10 @@ pub fn build(b: *std.Build) void {
     if ((spec_filter == null or std.mem.eql(u8, spec_filter.?, "all")) and test_selection.file == null) {
         checkEveryTestDirectoryIsASuite(b, test_selection.suite_dirs.items, test_selection.inputs);
     }
+    failUnheldTestFile(b, test_selection, spec_filter, &.{ test_step, eventsource_test_step, test_browser_step, test_c_abi_step });
+    // test-launch and check-tests take the file's suite whatever step it
+    // belongs to, so only a file no suite holds leaves them with nothing.
+    if (test_file_holder == null) failUnheldTestFile(b, test_selection, spec_filter, &.{ launch.step, launch.check_tests });
     if (launch.sanitize_thread) instrumentForThreadSanitizer(b, launch);
     finishTestVerify(b, launch);
 

@@ -411,12 +411,21 @@ pub const Holder = struct {
 /// no suite of this configuration does; `spec` is -Dspec's value, which
 /// leaves suites out. The text is the caller's to free.
 pub fn testFileProblem(allocator: std.mem.Allocator, file: []const u8, spec: ?[]const u8, step: []const u8, holder: ?Holder) !?[]u8 {
-    _ = allocator;
-    _ = file;
-    _ = spec;
-    _ = step;
-    _ = holder;
-    return null;
+    if (holder) |h| {
+        if (h.runs) return null;
+        return try std.fmt.allocPrint(
+            allocator,
+            "-Dtest-file={s}: `zig build {s}` runs no test of it, its suite is run by `zig build {s}`",
+            .{ file, step, h.step },
+        );
+    }
+    const left_out = if (spec) |value| try std.fmt.allocPrint(allocator, " (with -Dspec={s}, which leaves the other suites out)", .{value}) else "";
+    defer if (spec != null) allocator.free(left_out);
+    return try std.fmt.allocPrint(
+        allocator,
+        "-Dtest-file={s}: no suite holds it{s}, so `zig build {s}` would run no test of it and pass; the value is the file's path from the repository's root: tests/<dir>/<name>_test.zig",
+        .{ file, left_out, step },
+    );
 }
 
 // ============================================================================
