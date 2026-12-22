@@ -978,13 +978,15 @@ pub fn runChildrenChanged(parent: *NodeBase, change: ChildrenChange) bool {
 /// `runChildrenChanged` for a parent whose document's bits are `seen`.
 pub inline fn runChildrenChangedIn(parent: *NodeBase, change: ChildrenChange, seen: Seen) bool {
     const lists = generic_children_changed.read();
-    const facts = Facts.ofSeen(parent, connectedNode(parent), false, &lists.asks, seen);
-    const generic = lists.steps(facts);
-    var acted = runPhase(&lists.before, generic.before, facts, .{ parent, change }, "generic children changed");
-    if (of(parent)) |steps| if (steps.children_changed) |run| {
-        if (run(parent, change)) acted = true;
+    var facts = Facts.ofSeen(parent, connectedNode(parent), false, &lists.asks, seen);
+    var acted = runPhase(&lists.before, lists.steps(facts).before, facts, .{ parent, change }, "generic children changed");
+    if (of(parent)) |steps| if (steps.children_changed) |run| if (run(parent, change)) {
+        acted = true;
+        // The kind's step may have given the document what a step after it is for: a script element's runs the page's
+        // script, a style element's brings its first resource.
+        facts = Facts.of(parent, connectedNode(parent), false, &lists.asks);
     };
-    if (runPhase(&lists.after, generic.after, facts, .{ parent, change }, "generic children changed")) acted = true;
+    if (runPhase(&lists.after, lists.steps(facts).after, facts, .{ parent, change }, "generic children changed")) acted = true;
     if (auditingNow()) auditChildrenChanged(parent, change);
     return acted;
 }
