@@ -44,39 +44,67 @@ fn sleepMs(ms: u64) void {
 
 /// Holds the Browser's thread until the test lets it go: spinning (`spin`:
 /// runnable, using CPU) or blocked in a futex wait (neither).
+///
+/// What the two threads share is the heap's, the last of them frees it: let
+/// go, the thread still has to leave its wait, and by then the frame that
+/// asked for the hold may be gone. It was in that frame, and a thread that a
+/// busy host woke late read a zero another call had put there, waited again,
+/// and never woke (GH #699).
 const Hold = struct {
-    spin: bool,
-    entered: std.atomic.Value(u32) = .init(0),
-    go: std.atomic.Value(u32) = .init(0),
+    shared: *Shared,
+
+    const Shared = struct {
+        spin: bool,
+        allocator: std.mem.Allocator,
+        refs: std.atomic.Value(u32) = .init(2),
+        entered: std.atomic.Value(u32) = .init(0),
+        go: std.atomic.Value(u32) = .init(0),
+
+        fn unref(self: *Shared) void {
+            if (self.refs.fetchSub(1, .acq_rel) == 1) self.allocator.destroy(self);
+        }
+    };
 
     /// Post it, and wait until it holds the thread.
-    fn hold(self: *Hold, host: *BrowserHost) !void {
-        if (!host.post(self, run, drop)) return error.BrowserGone;
+    fn start(host: *BrowserHost, spin: bool) !Hold {
+        const shared = try host.allocator.create(Shared);
+        shared.* = .{ .spin = spin, .allocator = host.allocator };
+        const self: Hold = .{ .shared = shared };
+        // A task that did not start in time leaves at once if it ever does.
+        errdefer self.release();
+        // Dropped, not run, when the Browser has gone (`drop`).
+        if (!host.post(shared, run, drop)) return error.BrowserGone;
         const deadline: give_up.Deadline = .default();
-        while (self.entered.load(.acquire) == 0) {
+        while (shared.entered.load(.acquire) == 0) {
             deadline.check("the holding task to start") catch return error.HoldNeverRan;
             sleepMs(1);
         }
+        return self;
     }
 
-    fn release(self: *Hold) void {
-        self.go.store(1, .release);
-        testing.io.futexWake(u32, &self.go.raw, 1);
+    /// Let the thread go. Once: the hold is not the caller's any more.
+    fn release(self: Hold) void {
+        const shared = self.shared;
+        shared.go.store(1, .release);
+        testing.io.futexWake(u32, &shared.go.raw, 1);
+        shared.unref();
     }
 
     fn run(context: ?*anyopaque, b: *Browser) void {
         _ = b;
-        const self: *Hold = @ptrCast(@alignCast(context.?));
-        self.entered.store(1, .release);
-        if (self.spin) {
-            while (self.go.load(.acquire) == 0) std.atomic.spinLoopHint();
+        const shared: *Shared = @ptrCast(@alignCast(context.?));
+        defer shared.unref();
+        shared.entered.store(1, .release);
+        if (shared.spin) {
+            while (shared.go.load(.acquire) == 0) std.atomic.spinLoopHint();
         } else {
-            while (self.go.load(.acquire) == 0) testing.io.futexWaitUncancelable(u32, &self.go.raw, 0);
+            while (shared.go.load(.acquire) == 0) testing.io.futexWaitUncancelable(u32, &shared.go.raw, 0);
         }
     }
 
     fn drop(context: ?*anyopaque) void {
-        _ = context;
+        const shared: *Shared = @ptrCast(@alignCast(context.?));
+        shared.unref();
     }
 };
 
@@ -114,7 +142,7 @@ const Caller = struct {
     /// Wait for the call to return while `hold` holds the Browser's thread,
     /// then let the thread go and join the caller. error.NeverGaveUp when it
     /// had not returned by the give-up: the call waited with no limit.
-    fn waitReturned(self: *Caller, thread: std.Thread, hold: *Hold) !void {
+    fn waitReturned(self: *Caller, thread: std.Thread, hold: Hold) !void {
         const deadline: give_up.Deadline = .start(give_up.floor_ms);
         while (!self.done.load(.acquire)) {
             if (deadline.expired()) {
@@ -149,14 +177,13 @@ fn fence(host: *BrowserHost) !void {
 /// Hold the thread (`spin` or blocked), make call `kind` from another
 /// thread, and see it return.
 fn heldCall(host: *BrowserHost, allocator: std.mem.Allocator, tab: Browser.TabId, kind: @FieldType(Caller, "kind"), spin: bool, probe: *Probe) !anyerror!void {
-    var hold: Hold = .{ .spin = spin };
-    try hold.hold(host);
+    const hold: Hold = try .start(host, spin);
     var caller: Caller = .{ .host = host, .allocator = allocator, .tab = tab, .kind = kind, .probe = probe };
     const thread = std.Thread.spawn(.{}, Caller.run, .{&caller}) catch |err| {
         hold.release();
         return err;
     };
-    try caller.waitReturned(thread, &hold);
+    try caller.waitReturned(thread, hold);
     return caller.result;
 }
 
@@ -247,16 +274,12 @@ test "a released hold's frame may be another call's at once: the Browser's threa
     defer host.stop();
     host.test_give_up = .{ .read = readThread, .quiet_ms = 100, .limit_ms = give_up.host_call_limit_ms };
     for (0..20) |_| {
-        var hold: Hold = .{ .spin = false };
-        try hold.hold(host);
+        var hold: Hold = try .start(host, false);
         hold.release();
-        // What a call after `heldCall` does to the frame its hold was in:
-        // the thread, still on its way out of its wait, reads a zero there
-        // and waits again, for good.
+        // What a call after `heldCall` does to the frame its hold was in,
+        // while the thread is still on its way out of its wait.
         @memset(std.mem.asBytes(&hold), 0);
-        const answered = fence(host);
-        hold.release();
-        try answered;
+        try fence(host);
     }
 }
 
@@ -267,8 +290,7 @@ test "a test's stop on a Browser whose thread stopped says so, by name, and wait
     const host = try BrowserHost.start(gpa.allocator(), .{});
     defer host.stop();
     const limits: BrowserHost.TestGiveUp = .{ .read = readThread, .quiet_ms = 100, .limit_ms = give_up.host_call_limit_ms };
-    var hold: Hold = .{ .spin = false };
-    try hold.hold(host);
+    const hold: Hold = try .start(host, false);
     const held = host.testWaitEnded(limits);
     hold.release();
     try testing.expectEqual(@as(?BrowserHost.TestGaveUp, .stopped), held);
