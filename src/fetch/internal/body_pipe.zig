@@ -11,7 +11,27 @@
 //! readers (`BodyPipe`s, one per body). Each reader has its own copy of what
 //! it has not taken yet. The transfer is cancelled when the last reader goes;
 //! a reader that goes early takes nothing with it. One exception: a reader
-//! that goes because its owner was garbage collected (`releaseCollected`).
+//! that goes because its owner was garbage collected (`releaseCollected`)
+//! stopped nothing, and the transfer goes on without it (GitHub #739). Fetch
+//! 5.7 "Garbage collection" lets a user agent terminate it there ("may ... if
+//! that termination is not observable through script", which leaves the server
+//! out). Crane does not use the permission: the connection would close, the
+//! HTTP cache lose the response and Resource Timing its entry whenever the
+//! collector happened to run. No browser uses it either:
+//! - Chromium: FetchManager::Fetch puts the FetchManager::Loader in
+//!   `loaders_`, and only OnLoaderFinished takes it out (core/fetch/
+//!   fetch_manager.cc);
+//! - Gecko: FetchDriver itself holds the InternalResponse, whose body is the
+//!   pipe it writes (HttpFetch's OnStartRequest and OnDataAvailable,
+//!   dom/fetch/FetchDriver.cpp), so the DOM Response's end closes nothing;
+//! - WebKit: FetchResponse::Loader holds a PendingActivity on its
+//!   FetchResponse until the load ends (Modules/fetch/FetchResponse.cpp).
+//! Crane's is Gecko's shape: the source needs no Response, so the Response
+//! is collected as any object is. Unlike Gecko it keeps none of the bytes,
+//! which nobody can read any more; it counts them, so that the producer
+//! pauses where it would for a reader that takes nothing. (Gecko never
+//! pauses; Chromium does for a no-store response alone, and reads any other
+//! into memory: Loader::DidStartLoadingResponseBody's BufferingBytesConsumer.)
 //!
 //! Blink's equivalent is the BytesConsumer a FetchDataLoader reads, and
 //! WebKit's is FetchBodyOwner's ReadableStreamSource: a native producer, a
@@ -95,6 +115,13 @@ pub const PipeSource = struct {
     failure: ?Failure = null,
     /// The producer is paused (`pause` ran, `unpause` has not).
     paused: bool = false,
+    /// A reader let the open body go: read enough of it, or cancelled it.
+    /// Once no reader is left the producer stops - and only then does it: if
+    /// every reader's owner was collected, nobody stopped the body.
+    let_go: bool = false,
+    /// With no reader left and the producer running: the bytes no reader took,
+    /// which backpressure counts as it would for a reader that takes nothing.
+    unread_by_none: usize = 0,
     /// Sees the body without reading it (`Observer`).
     observer: ?Observer = null,
     /// Deliveries under way (`push`, `finish`, `fail`), each of which holds
@@ -138,13 +165,14 @@ pub const PipeSource = struct {
             };
             pipe.received += bytes.len;
         }
+        if (self.branches.items.len == 0) self.unread_by_none +|= bytes.len;
         self.holdBackIfBehind();
         self.notifyAll();
     }
 
     /// The least any reader has not taken: what decides backpressure.
     fn leastUnread(self: *const PipeSource) usize {
-        if (self.branches.items.len == 0) return 0;
+        if (self.branches.items.len == 0) return self.unread_by_none;
         var least: usize = std.math.maxInt(usize);
         for (self.branches.items) |pipe| least = @min(least, pipe.buffered.items.len);
         return least;
@@ -245,6 +273,9 @@ pub const PipeSource = struct {
 
     fn stopIfUnread(self: *PipeSource) void {
         if (self.branches.items.len > 0) return;
+        // Every reader's owner was collected: the producer goes on, and has
+        // this source until the body ends (`finish`, `fail`).
+        if (self.state == .open and self.producer != null and !self.let_go) return;
         // Nobody is reading: the network can stop, and an observer has seen
         // all it will.
         if (self.producer) |p| {
@@ -307,15 +338,25 @@ pub const BodyPipe = struct {
         return other;
     }
 
-    /// The owner of this reader was garbage collected without anything having
-    /// read it, stopped it or cancelled it.
+    /// The owner of this reader was garbage collected, and nothing had read
+    /// it or cancelled it: the reader goes, and the body goes on arriving. The
+    /// last reader to go this way leaves the producer running, unless another
+    /// reader of the body let it go (`release`).
     pub fn releaseCollected(self: *BodyPipe) void {
-        self.release();
+        const source = self.source;
+        // What the producer is held to from here, if this is the last reader.
+        source.unread_by_none = self.buffered.items.len;
+        self.leave();
     }
 
     /// This reader is done - read to the end, cancelled, or its body freed.
     /// The last reader to go stops the network.
     pub fn release(self: *BodyPipe) void {
+        self.source.let_go = true;
+        self.leave();
+    }
+
+    fn leave(self: *BodyPipe) void {
         const source = self.source;
         self.consumer = null;
         source.detachBranch(self);
