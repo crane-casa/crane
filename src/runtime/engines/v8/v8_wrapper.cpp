@@ -18529,25 +18529,6 @@ bool v8_Value_IsProxy(Global<Value>* value) {
     return val->IsProxy();
 }
 
-/// Get the target of a Proxy
-///
-/// @param proxy - The Proxy object
-/// @return Global handle to the target, or nullptr if not a Proxy
-Global<Value>* v8_Proxy_GetTarget(Global<Object>* proxy) {
-    if (!proxy) return nullptr;
-    
-    Isolate* isolate = Isolate::GetCurrent();
-    HandleScope handle_scope(isolate);
-    Local<Object> obj = proxy->Get(isolate);
-    
-    if (!obj->IsProxy()) return nullptr;
-    
-    Local<Proxy> proxy_obj = obj.As<Proxy>();
-    Local<Value> target = proxy_obj->GetTarget();
-    
-    return trackHandle(new Global<Value>(isolate, target));
-}
-
 /// Get the handler of a Proxy
 ///
 /// @param proxy - The Proxy object
@@ -23846,7 +23827,7 @@ static void WasmExceptionStackGet(const FunctionCallbackInfo<Value>& info) {
 // ECMAScript GetFunctionRealm, following V8 13.1.203's iterative walk in
 // src/objects/js-objects.cc:647-685, through public APIs only. No Global is
 // acquired: these handles live only for the native construct trap.
-static MaybeLocal<Context> wasmConstructorRealm(Isolate* isolate, Local<Value> target) {
+static MaybeLocal<Context> constructorFunctionRealm(Isolate* isolate, Local<Value> target) {
     for (;;) {
         if (target->IsProxy()) {
             Local<Proxy> proxy = target.As<Proxy>();
@@ -23873,6 +23854,89 @@ static MaybeLocal<Context> wasmConstructorRealm(Isolate* isolate, Local<Value> t
     }
 }
 
+/// Whether `value` is what V8 put as a receiver's prototype because
+/// NewTarget's `prototype` was no object: %Object.prototype% of `realm`,
+/// GetFunctionRealm(NewTarget) (JSFunction::GetDerivedMap, for a constructor
+/// that names no intrinsic - every API function). An ordinary object made
+/// there has it.
+static bool isObjectPrototypeOf(Isolate* isolate, Local<Context> realm, Local<Value> value) {
+    Context::Scope in_realm(realm);
+    return Object::New(isolate)->GetPrototype()->StrictEquals(value);
+}
+
+/// NewTarget's `prototype`, when the receiver has %Object.prototype%
+/// (`stand_in`): kReceiverPrototypeFromNewTarget if it is that very object,
+/// kReceiverPrototypeNoObject if it is no object. Found without running script
+/// where it is a data property, or missing, on NewTarget and the ordinary
+/// objects above it. An accessor or a Proxy is asked again: V8 does not say
+/// which of the two its one Get answered, and the public API gives no other
+/// way to know. That second read is Crane's departure from 10.1.14 step 2
+/// (docs/deviations.md, GitHub #747); what it throws is not the
+/// construction's, whose own read ended well, so an answer other than
+/// `stand_in` is kReceiverPrototypeNoObject.
+enum : int { kReceiverPrototypeFromNewTarget = 0, kReceiverPrototypeNoObject = 1, kReceiverPrototypeThrew = 2 };
+static int newTargetPrototypeAgain(Isolate* isolate, Local<Context> context, Local<Object> new_target, Local<Value> stand_in) {
+    const Local<String> key = String::NewFromUtf8Literal(isolate, "prototype", NewStringType::kInternalized);
+    const Local<String> value_key = String::NewFromUtf8Literal(isolate, "value", NewStringType::kInternalized);
+    TryCatch try_catch(isolate);
+    Local<Value> at = new_target;
+    while (at->IsObject() && !at->IsProxy()) {
+        Local<Object> object = at.As<Object>();
+        Local<Value> descriptor;
+        if (!object->GetOwnPropertyDescriptor(context, key).ToLocal(&descriptor)) break;
+        if (!descriptor->IsObject()) {
+            at = object->GetPrototype();
+            if (at->IsNull()) return kReceiverPrototypeNoObject;
+            continue;
+        }
+        if (!descriptor.As<Object>()->HasOwnProperty(context, value_key).FromMaybe(false)) break;  // an accessor
+        Local<Value> value;
+        if (!descriptor.As<Object>()->Get(context, value_key).ToLocal(&value)) break;
+        return value->IsObject() ? kReceiverPrototypeFromNewTarget : kReceiverPrototypeNoObject;
+    }
+    Local<Value> answer;
+    if (!try_catch.HasCaught() && new_target->Get(context, key).ToLocal(&answer))
+        return answer->StrictEquals(stand_in) ? kReceiverPrototypeFromNewTarget : kReceiverPrototypeNoObject;
+    if (try_catch.HasTerminated()) {
+        try_catch.ReThrow();
+        return kReceiverPrototypeThrew;
+    }
+    return kReceiverPrototypeNoObject;
+}
+
+/// ECMA-262 10.1.14 GetPrototypeFromConstructor for the construct call
+/// `info`, after V8 made its receiver: whether the receiver has NewTarget's
+/// `prototype`, or V8's stand-in for one that was no object. V8 performed
+/// step 2's Get then; it is not performed again (but for
+/// newTargetPrototypeAgain's case). kReceiverPrototypeNoObject: the caller
+/// gives the receiver the interface prototype object of `*realm`, which is
+/// GetFunctionRealm(NewTarget) (WebIDL 3.8 "internally create a new object
+/// implementing the interface"), a Global it owns. Threw: an exception is
+/// pending (a revoked Proxy, a script being ended). Blink has no such step:
+/// V8's %Object.prototype% stays. Gecko (dom/bindings/BindingUtils.cpp
+/// GetDesiredProto) and WebKit (runtime/InternalFunction.cpp
+/// createSubclassStructure) make the one Get themselves and fall back to the
+/// interface prototype object kept in the realm.
+extern "C" int v8_FunctionCallbackInfo_ReceiverPrototype(const FunctionCallbackInfo<Value>* info, Global<Context>** realm) {
+    *realm = nullptr;
+    Isolate* isolate = info->GetIsolate();
+    HandleScope scope(isolate);
+    Local<Value> given = info->This()->GetPrototype();
+    // %Object.prototype% has no [[Prototype]]; what a NewTarget is given
+    // almost always has one.
+    if (!given->IsObject() || !given.As<Object>()->GetPrototype()->IsNull()) return kReceiverPrototypeFromNewTarget;
+    Local<Object> new_target = info->NewTarget().As<Object>();
+    Local<Context> target_realm;
+    if (!constructorFunctionRealm(isolate, new_target).ToLocal(&target_realm)) return kReceiverPrototypeThrew;
+    if (!isObjectPrototypeOf(isolate, target_realm, given)) return kReceiverPrototypeFromNewTarget;
+    const int answer = newTargetPrototypeAgain(isolate, isolate->GetCurrentContext(), new_target, given);
+    if (answer == kReceiverPrototypeNoObject) {
+        countContextGlobal();
+        *realm = trackHandle(new Global<Context>(isolate, target_realm));
+    }
+    return answer;
+}
+
 // WebIDL "internally create a new object" steps 3.2-3.3: exactly one
 // Get(NewTarget, "prototype"); a primitive value selects the original
 // interface prototype in GetFunctionRealm(NewTarget). `index` is the
@@ -23882,7 +23946,7 @@ static MaybeLocal<Value> wasmConstructorPrototype(Isolate* isolate, Local<Contex
     if (!new_target->Get(context, String::NewFromUtf8Literal(isolate, "prototype")).ToLocal(&prototype)) return {};
     if (prototype->IsObject()) return prototype;
     Local<Context> target_realm;
-    if (!wasmConstructorRealm(isolate, new_target).ToLocal(&target_realm)) return {};
+    if (!constructorFunctionRealm(isolate, new_target).ToLocal(&target_realm)) return {};
     if (!ensureWasmAdapters(target_realm)) return {};
     Local<Value> intrinsics;
     if (!target_realm->Global()->GetPrivate(target_realm, wasmIntrinsicPrototypesKey(isolate)).ToLocal(&intrinsics)) return {};

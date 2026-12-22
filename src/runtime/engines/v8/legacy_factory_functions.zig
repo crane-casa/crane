@@ -173,20 +173,19 @@ fn Callback(comptime factory: Factory) type {
             }
             const wrapper = v8.v8_Global_Clone(borrowed) orelse return;
             defer v8.v8_Global_Dispose(wrapper);
-            // A getter on NewTarget's "prototype" threw: that exception.
+            // NewTarget's realm could not be told (a revoked Proxy): that
+            // exception.
             if (!applyNewTargetPrototype(info, wrapper, isolate, context, factory.interface)) return;
             info.setReturnValue(wrapper);
         }
     };
 }
 
-/// WebIDL "internally create a new object implementing the interface" with
-/// NewTarget, steps 2-3, for the object a factory made: its prototype is
-/// ? Get(NewTarget, "prototype"), or - that not being an Object - the
-/// interface prototype object of `interface_name` in GetFunctionRealm(
-/// NewTarget). `new Image()` (NewTarget the factory, whose prototype IS the
-/// interface prototype object) changes nothing. False when the Get threw:
-/// its exception is pending.
+/// WebIDL 3.8 "internally create a new object implementing the interface"
+/// with NewTarget, steps 3.2-3.3, for the object a factory made: the prototype
+/// of the receiver V8 made for the call (interface.settleReceiverPrototype).
+/// `new Image()` (NewTarget the factory, whose prototype IS the interface
+/// prototype object) changes nothing. False: an exception is pending.
 fn applyNewTargetPrototype(
     info: *const v8.FunctionCallbackInfo,
     wrapper: *v8.Value,
@@ -195,33 +194,11 @@ fn applyNewTargetPrototype(
     comptime interface_name: []const u8,
 ) bool {
     if (!v8.v8_Value_IsObject(wrapper)) return true;
-    const new_target = info.getNewTarget() orelse return true;
-    defer v8.v8_Value_Dispose(new_target);
-    if (!v8.v8_Value_IsObject(new_target)) return true;
-    const prototype_key = v8.v8_String_NewFromUtf8(isolate, "prototype", 9) orelse return true;
-    defer v8.v8_String_Dispose(prototype_key);
-    const from_target = v8.v8_Object_Get(@ptrCast(new_target), context, @ptrCast(prototype_key)) orelse return false;
-    defer v8.v8_Value_Dispose(from_target);
-    const prototype: *v8.Value = if (v8.v8_Value_IsObject(from_target)) from_target else fallback: {
-        // Step 3: the interface prototype object of GetFunctionRealm(NewTarget).
-        const realm_owned = interface.getFunctionRealm(new_target, isolate);
-        defer if (realm_owned) |r| v8.v8_Context_Dispose(r);
-        const realm = realm_owned orelse context;
-        const global = v8.v8_Context_Global(realm) orelse return true;
-        defer v8.v8_Object_Dispose(global);
-        const name = v8.v8_String_NewFromUtf8(isolate, interface_name.ptr, @intCast(interface_name.len)) orelse return true;
-        defer v8.v8_String_Dispose(name);
-        const interface_object = v8.v8_Object_Get(global, realm, @ptrCast(name)) orelse return false;
-        defer v8.v8_Value_Dispose(interface_object);
-        if (!v8.v8_Value_IsObject(interface_object)) return true;
-        const interface_prototype = v8.v8_Object_Get(@ptrCast(interface_object), realm, @ptrCast(prototype_key)) orelse return false;
-        if (!v8.v8_Value_IsObject(interface_prototype)) {
-            v8.v8_Value_Dispose(interface_prototype);
-            return true;
-        }
-        break :fallback interface_prototype;
-    };
-    defer if (prototype != from_target) v8.v8_Value_Dispose(prototype);
+    const receiver = info.getThis();
+    defer v8.v8_Object_Dispose(receiver);
+    if (!interface.settleReceiverPrototype(info, receiver, isolate, context, interface_name)) return false;
+    const prototype = v8.v8_Object_GetPrototypeV2(receiver) orelse return true;
+    defer v8.v8_Value_Dispose(prototype);
     if (v8.v8_Object_GetPrototypeV2(@ptrCast(wrapper))) |current| {
         defer v8.v8_Value_Dispose(current);
         if (v8.v8_Value_StrictEquals(current, prototype)) return true;

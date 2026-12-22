@@ -10378,18 +10378,6 @@ pub fn setInstanceInWorld(isolate: *v8.Isolate, object: *v8.Object, instance: *r
 // Cross-Realm Constructor Support
 // ============================================================================
 
-/// Handle NewTarget.prototype fallback per WebIDL §3.7.2
-///
-/// When NewTarget.prototype is not an object (e.g., a primitive like 7),
-/// V8 falls back to Object.prototype. We must detect this and fix it
-/// by setting the prototype to the interface's prototype object from
-/// GetFunctionRealm(NewTarget).
-///
-/// Per WebIDL spec:
-/// "The prototype of the newly created object will be the value of the
-/// 'prototype' property of NewTarget. If the prototype is not an object,
-/// the prototype will be the interface prototype object of the associated
-/// global object's relevant Realm."
 /// A constructor's instance that already has a wrapper - its construction
 /// wrapped it: an edge traced to it, a host step that handed it to script -
 /// keeps that wrapper. It is given `receiver`'s prototype (NewTarget's, or
@@ -10426,128 +10414,47 @@ pub fn adoptExistingWrapperIn(info: *const v8.FunctionCallbackInfo, receiver: *v
     return true;
 }
 
-pub fn handleNewTargetPrototypeFallback(
+/// The prototype of `receiver`, the object V8 made for the construct call
+/// `info` of `interface_name`'s constructor, as WebIDL 3.8 "internally
+/// create a new object implementing the interface" steps 3.2-3.3 give it:
+/// NewTarget's `prototype`, which V8 read when it made the receiver and which
+/// is not read again; where that was no object, the interface prototype object
+/// of GetFunctionRealm(NewTarget), set here. It is found through that realm's
+/// interface object, never through the global's property of its name, which is
+/// the page's to replace. False: an exception is pending, and the construction
+/// ends (`ReceiverPrototype.threw`).
+pub fn settleReceiverPrototype(
     info: *const v8.FunctionCallbackInfo,
-    this_obj: *v8.Object,
+    receiver: *v8.Object,
     isolate: *v8.Isolate,
-    v8_context: *v8.Context,
+    context: *v8.Context,
     interface_name: []const u8,
-) void {
-    // Get NewTarget - returns null for non-construct calls (already checked)
-    // Every handle below is owned. NewTarget is usually the constructor
-    // itself, so leaking it kept one handle per `new X()` on the page's
-    // interface object - and with it the page.
-    const new_target_val = info.getNewTarget() orelse return;
-    defer v8.v8_Value_Dispose(new_target_val);
-
-    // Get the "prototype" property of NewTarget
-    const prototype_key = v8.v8_String_NewFromUtf8(
-        isolate,
-        "prototype",
-        9,
-    ) orelse return;
-    defer v8.v8_String_Dispose(prototype_key);
-
-    const new_target_obj: *v8.Object = @ptrCast(new_target_val);
-    const proto_val = v8.v8_Object_Get(new_target_obj, v8_context, @ptrCast(prototype_key));
-    defer if (proto_val) |pv| v8.v8_Value_Dispose(pv);
-
-    // Check if prototype is a valid object
-    // If it IS an object, V8 already set the prototype correctly - nothing to do
-    if (proto_val) |pv| {
-        if (v8.v8_Value_IsObject(pv)) {
-            // NewTarget.prototype is a valid object - V8 handled it correctly
-            return;
-        }
+) bool {
+    var target_realm: ?*v8.Context = null;
+    switch (info.v8_FunctionCallbackInfo_ReceiverPrototype(&target_realm)) {
+        .from_new_target => return true,
+        .no_object => {},
+        .threw, _ => return false,
     }
-
-    // NewTarget.prototype is NOT an object (e.g., primitive like 7)
-    // We need to fall back to the interface prototype from GetFunctionRealm(NewTarget)
-
-    // Get the realm of NewTarget using GetFunctionRealm algorithm
-    // For bound functions: recurse to [[BoundTargetFunction]]
-    // For proxies: recurse to [[ProxyTarget]]
-    // Otherwise: function's creation context
-    const target_realm_owned = getFunctionRealm(new_target_val, isolate);
-    defer if (target_realm_owned) |r| v8.v8_Context_Dispose(r);
-    const target_realm = target_realm_owned orelse v8_context;
-
-    // Get the interface constructor from the target realm
-    // The constructor is available as a property on the global object
-    const global = v8.v8_Context_Global(target_realm) orelse return;
-    defer v8.v8_Object_Dispose(global);
-
-    const ctor_name = v8.v8_String_NewFromUtf8(
-        isolate,
-        interface_name.ptr,
-        @intCast(interface_name.len),
-    ) orelse return;
-    defer v8.v8_String_Dispose(ctor_name);
-
-    const ctor_val = v8.v8_Object_Get(global, target_realm, @ptrCast(ctor_name)) orelse return;
-    defer v8.v8_Value_Dispose(ctor_val);
-
-    if (!v8.v8_Value_IsFunction(ctor_val)) return;
-
-    // Get the constructor's prototype property
-    const ctor_obj: *v8.Object = @ptrCast(ctor_val);
-    const interface_proto = v8.v8_Object_Get(ctor_obj, target_realm, @ptrCast(prototype_key)) orelse return;
-    defer v8.v8_Value_Dispose(interface_proto);
-
-    if (!v8.v8_Value_IsObject(interface_proto)) return;
-
-    // Set the prototype on 'this' to the interface prototype
-    _ = v8.v8_Object_SetPrototype(this_obj, v8_context, interface_proto);
+    const realm = target_realm orelse return true;
+    defer v8.v8_Context_Dispose(realm);
+    // Null only out of memory: the receiver keeps V8's %Object.prototype%.
+    const prototype = interfacePrototypeObject(interface_name, isolate, realm) orelse return true;
+    defer v8.v8_Value_Dispose(prototype);
+    _ = v8.v8_Object_SetPrototypeV2(receiver, context, prototype);
+    return true;
 }
 
-/// Implement GetFunctionRealm algorithm per ECMA-262 §7.3.22
-///
-/// 1. If func is a bound function, return GetFunctionRealm(func.[[BoundTargetFunction]])
-/// 2. If func is a Proxy, return GetFunctionRealm(func.[[ProxyTarget]])
-/// 3. Return func.[[Realm]]
-pub fn getFunctionRealm(func: *v8.Value, isolate: *v8.Isolate) ?*v8.Context {
-    return getFunctionRealmWithDepth(func, isolate, 0);
-}
-
-fn getFunctionRealmWithDepth(func: *v8.Value, isolate: *v8.Isolate, depth: u32) ?*v8.Context {
-    // Limit recursion depth to prevent infinite loops
-    // (in case proxy target returns something unexpected)
-    if (depth > 10) {
-        // Fall back to creation context
-        if (v8.v8_Value_IsFunction(func)) {
-            const fn_obj: *v8.Function = @ptrCast(func);
-            return v8.v8_Function_GetCreationContext(fn_obj);
-        }
-        return null;
-    }
-
-    // Step 2: If func is a Proxy, recurse on [[ProxyTarget]]
-    if (v8.v8_Value_IsProxy(func)) {
-        const proxy_obj: *v8.Object = @ptrCast(func);
-        if (v8.v8_Proxy_GetTarget(proxy_obj)) |target| {
-            // OWNED (a Global per call): released once the recursion has
-            // its answer, a Context of its own. Kept, it was one leaked
-            // handle per proxy NewTarget whose prototype fell back
-            // (`leaks --atExit`: ROOT LEAK <malloc in v8_Proxy_GetTarget>).
-            defer v8.v8_Value_Dispose(target);
-            return getFunctionRealmWithDepth(target, isolate, depth + 1);
-        }
-        // Revoked proxy or error - fall through to function check
-    }
-
-    // Step 1: If func is a bound function, recurse on [[BoundTargetFunction]]
-    // NOTE: V8's public API doesn't fully expose [[BoundTargetFunction]].
-    // Our v8_BoundFunction_GetBoundTargetFunction can't reliably get the
-    // original function, so we just use the bound function's creation context.
-    // This works because the bound function was created in the target's realm.
-
-    // Step 3: Return func.[[Realm]] (creation context)
-    if (v8.v8_Value_IsFunction(func)) {
-        const fn_obj: *v8.Function = @ptrCast(func);
-        return v8.v8_Function_GetCreationContext(fn_obj);
-    }
-
-    return null;
+/// `interface_name`'s interface prototype object in `realm`: the `prototype`
+/// of its interface object there, made now if nothing asked for it yet. That
+/// property is non-writable and non-configurable (WebIDL 3.7.1), so the read
+/// runs no script. OWNED.
+fn interfacePrototypeObject(interface_name: []const u8, isolate: *v8.Isolate, realm: *v8.Context) ?*v8.Value {
+    const constructor = @import("interface_bindings.zig").materializeInterfaceObjectByName(interface_name, isolate, realm) orelse return null;
+    defer v8.v8_Function_Dispose(constructor);
+    const key = v8.v8_String_NewFromUtf8(isolate, "prototype", 9) orelse return null;
+    defer v8.v8_String_Dispose(key);
+    return v8.v8_Object_Get(@ptrCast(constructor), realm, @ptrCast(key));
 }
 
 // ============================================================================

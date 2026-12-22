@@ -299,6 +299,23 @@ pub const FunctionCallbackInfo = opaque {
     pub inline fn getNewTarget(self: *const FunctionCallbackInfo) ?*Value {
         return v8_FunctionCallbackInfo_NewTarget(self);
     }
+
+    /// What the receiver V8 made for a construct call was given as its
+    /// prototype (v8_wrapper.cpp).
+    pub const ReceiverPrototype = enum(c_int) {
+        /// NewTarget's `prototype`.
+        from_new_target = 0,
+        /// %Object.prototype%, NewTarget's `prototype` being no object.
+        no_object = 1,
+        /// Unknown: an exception is pending.
+        threw = 2,
+        _,
+    };
+
+    /// `ReceiverPrototype` of this construct call. `realm`: with `no_object`,
+    /// GetFunctionRealm(NewTarget), OWNED (v8_Context_Dispose); null
+    /// otherwise.
+    pub extern fn v8_FunctionCallbackInfo_ReceiverPrototype(self: *const FunctionCallbackInfo, realm: *?*Context) ReceiverPrototype;
 };
 
 /// PropertyCallbackInfo - Encapsulates information about a property access from JavaScript
@@ -4263,12 +4280,6 @@ pub extern fn v8_Proxy_New(context: *Context, target: *Object, handler: *Object)
 /// @param value - The value to check
 /// @return true if the value is a Proxy, false otherwise
 pub extern fn v8_Value_IsProxy(value: *Value) bool;
-
-/// Get the target of a Proxy
-///
-/// @param proxy - The Proxy object
-/// @return Global handle to the target, or null if not a Proxy
-pub extern fn v8_Proxy_GetTarget(proxy: *Object) ?*Value;
 
 /// Get the handler of a Proxy
 ///
