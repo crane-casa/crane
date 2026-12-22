@@ -373,6 +373,7 @@ pub fn recordTimingInfoForTimerHandler(settings: runtime.Context, handler: ?runt
 /// listenerGlobal). DOM inner invoke step 12 calls it when listenerGlobal is
 /// a Window.
 pub fn recordTimingInfoForEventListener(settings: runtime.Context, event: *Instance, current_target: *Instance, callback: runtime.JSValue) ?Entered {
+    @import("event_listener_list.zig").DispatchCounts.countIn(settings, .listener_entry_points);
     const entered = createScriptEntryPoint(settings, .event_listener, .{ .event_listener = .{ .event = event, .target = current_target, .callback = callback, .realm = settings } }) orelse return null;
     // Step 6: if event is a UIEvent and frameTimingInfo's first ui event
     // timestamp is null, set it to event's relevant settings object's time

@@ -814,9 +814,13 @@ pub const DispatchCounts = struct {
         /// Reads of a target's list by a dispatch: at the visit, and after a
         /// callback.
         list_reads: std.atomic.Value(u64) = .init(0),
+        /// Listener calls that asked Long Animation Frames for an entry point
+        /// (dom.script_timing.recordTimingInfoForEventListener): none that
+        /// script of the listener's realm made.
+        listener_entry_points: std.atomic.Value(u64) = .init(0),
     };
 
-    pub const Counter = enum { listless_visits, listener_realm_lookups, type_word_rejects, list_reads };
+    pub const Counter = enum { listless_visits, listener_realm_lookups, type_word_rejects, list_reads, listener_entry_points };
 
     pub fn init(_: std.mem.Allocator) DispatchCounts {
         return .{};

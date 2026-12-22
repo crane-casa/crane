@@ -271,6 +271,10 @@ pub const ReadPathCounts = struct {
     /// receiver V8 made for the call left for the collector: two objects for
     /// one.
     receivers_set_aside: DebugCount = debug_zero,
+    /// Lane evt657 round 9: one-call invokes that passed their platform
+    /// object arguments as the wrappers they have too (engine.
+    /// CallbackInterface.arguments_rooted).
+    callback_arguments_lent: DebugCount = debug_zero,
     /// Lane evt657 round 5: the functions queueMicrotask() queued in the
     /// record of the microtask itself (enqueueFunctionMicrotask).
     function_microtasks: DebugCount = debug_zero,
