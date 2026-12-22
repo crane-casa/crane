@@ -71,8 +71,9 @@ test "an unwrapped object or embed in a retired realm gives its slot back with i
     // children ([wrap_tracking]), so their teardown returns their slots at
     // once (Node.deinitNodeByType; lane pageretention1). Nothing here reads
     // them afterwards - only their slots' generations - and impostors of the
-    // same types, made next (the slab hands out the last freed slot first),
-    // are whole and are torn down exactly once.
+    // same types, made next (once the slots claimed before the teardown are
+    // given back, the slab hands out its lowest free ones), are whole and are
+    // torn down exactly once.
     @import("interfaces").process_hooks.startHooksForTest();
     const allocator = testing.allocator;
 
@@ -92,11 +93,13 @@ test "an unwrapped object or embed in a retired realm gives its slot back with i
     _ = try interfaces.Node.call_appendChild(div, embed);
     const object_generation = runtime.SlabAllocator.generationOf(object);
     const embed_generation = runtime.SlabAllocator.generationOf(embed);
+    const heap = try runtime.BrowserScope.ofInstance(object).heapEngine();
 
     interfaces.HTMLDivElement.deinit(div);
     try testing.expect(runtime.SlabAllocator.generationOf(object) != object_generation);
     try testing.expect(runtime.SlabAllocator.generationOf(embed) != embed_generation);
 
+    heap.returnClaims();
     const embed_impostor = try interfaces.HTMLEmbedElement.init(allocator, ctx);
     const object_impostor = try interfaces.HTMLObjectElement.init(allocator, ctx);
     // At least one landed in a slot the teardown gave back.

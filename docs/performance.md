@@ -1198,6 +1198,24 @@ within the bar, 1 over it, 2 an input check, 3 a STOP file, 4 a pass incomplete,
 went quiet; `crane-pool.sh queue-wait` returns it. `--dry-run` makes every check, including the
 check launches, and keeps nothing.
 
+**The memory pass takes several pages at once** (GitHub #752, 2026-12-22): `--memory-at-once=<n>` on a window
+(`--at-once=<n>` on `perf_bench run`, up to 16) gives the memory and pressure passes n workers. Each has its own
+profile, page server and launches; the journal they write together is the one a single worker writes, launch for
+launch, so the count of records, `perf_bench cost` and merge_gate read it as before (WINDOW says `memory_at_once=`).
+It is for footprints alone: the default pass stays one page at a time, because a page beside it changes a time and a
+cycle count, and `run` refuses `--at-once` without `--collected` or `--pressure`.
+- **What it costs.** One pair's M and C on macos-2 (18 cores, 64 GB): 13 minutes at 8 pages at once, 91 one at a time.
+- **What it changes, measured there on 2026-12-22, each beside one release compile.** The base against a byte copy of
+  itself at 8: within the bar, mean |tip / base - 1| steady .0030, peak .0025, collected .0023 (medians .0011, .0011,
+  .0017); one page at a time, macos-1.local's reference for two files of one commit is .0043 and .0029. A pair already
+  known to be over (138572f0f against b4b45a4aa0) at 8: the same verdict, 31 figures above the bar against 30, 14 not
+  cleared against 16, and a row's ratio moved by .0014 (steady), .0012 (peak) and .0019 (collected) at the median. The
+  figures that changed sides are rows with several levels (`streams.*`, `query.agent-by-text-small`) or within .01 of
+  the bar; a single such row is read again alone (`--only=<page> --memory-runs=15`) before it decides anything.
+- **The quiet gate.** Eight pages are a load of 4 to 9 of their own, so the passes after the first wait for it to fall
+  under the default 3, and never start beside a build. `--load-max=14` lets the window run beside one or two compiles
+  on an 18-core host; leave cores and memory free for the pages themselves.
+
 **Lanes waiting with one base share one window** ([ruling tools3-1], lane tools3, 2026-11-30; queue
 102). macos-1.local runs one cost window at a time, and every pair window measures main's console again: on
 2026-11-30 flakes4, icon2 and netthread1 each measured main 0d3ce3b39 in a window of its own. A cost window
@@ -2026,6 +2044,15 @@ drained Mac: it runs as a `job` beside the builds.
   the same layout, and a count is what is judged;
 - **D and C only** (`--steps=D,C`): memory verdicts stay on the Macs until the Linux memory pass is
   calibrated; **seven launches a side** by default (`--launches=full`, as approved);
+- **`--instructions-at-once=16` runs the default pass sixteen pages at a time** (GitHub #756, lane mempar1,
+  2026-12-22): a console process still runs one page, so a count is still that page's own. Measured on a known
+  pair, 232 rows, against one page at a time: 6 minutes in place of 83; a row's two ratios differ by .0004 in
+  the median, .0174 in the mean and .0651 at the 95th percentile, and the rows that move are the ones with two
+  levels, which move between two ordinary runs too. A base against its own copy: 4 minutes, 231 rows, none
+  over (`dom.clone-node` 1.326, cleared by rule (a)), instructions 0.9979, the median spread .0001, cycles
+  1.0023. **Run it on the server with few builds.** Cycles share the caches with fifteen neighbours: on the
+  quiet server the speed tripwire named one page of that base-against-itself run, at load 40 to 90 it names 47,
+  and each named page needs its own confirm in a drained window;
 - `perf_bench cost --judge=instructions`: instructions are judged by the same rule as a Mac pair's - levels
   against levels (rule (a)) and the near-bar second read, which reads instruction rows alone; time rows above
   the bar are printed in `TIME ABOVE THE BAR, REPORTED - NOT JUDGED` and never fail the verdict; the

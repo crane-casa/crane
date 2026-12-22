@@ -7,10 +7,9 @@
 //! torn down LATER in the same teardown (after it in the sweep's hash order,
 //! or by a later phase), reading its node document as it goes. Returning the
 //! Document's slot in the sweep would let any allocation the rest of the
-//! teardown makes take it (the slab's free list is LIFO: the next object of
-//! any type lands exactly there), and the root's teardown would act on the
-//! impostor. So the sweep hands the slot to the coordinator, which returns it
-//! after the teardown's last phase.
+//! teardown makes take it (an object of any type may land there), and the
+//! root's teardown would act on the impostor. So the sweep hands the slot to
+//! the coordinator, which returns it after the teardown's last phase.
 //!
 //! The impostor announces itself (docs/lessons/debugging-give-the-objects-
 //! that-reissue-a-freed-slot-a-voice.md): a Document whose referencing-node
@@ -150,7 +149,9 @@ test "a torn-down Document's slot survives the sweep: an allocation after it nev
     realm.sweep();
     try testing.expectEqual(document_generation, runtime.SlabAllocator.generationOf(document));
 
-    // What the rest of the teardown allocates takes a slot of its own.
+    // What the rest of the teardown allocates takes a slot of its own. (The
+    // slots claimed before go back: one returned too early would be found.)
+    (try runtime.BrowserScope.ofInstance(document).heapEngine()).returnClaims();
     const impostor = try interfaces.Document.init(testing.allocator, realm.data);
     defer runtime.Instance.deinit(impostor);
     try testing.expect(impostor != document);
@@ -186,6 +187,7 @@ fn impostorDeinit(instance: *runtime.Instance) void {
         if (deferred.instance == document) roots_after_document += 1;
     }
     if (runtime.SlabAllocator.generationOf(document) != sweep_document_generation) document_slot_returned = true;
+    if (runtime.BrowserScope.ofInstance(instance).heapEngine()) |heap| heap.returnClaims() else |_| {}
     if (interfaces.Document.init(testing.allocator, instance.ctx)) |impostor| {
         if (impostor == document) document_slot_reused = true;
         impostors[impostor_count] = impostor;

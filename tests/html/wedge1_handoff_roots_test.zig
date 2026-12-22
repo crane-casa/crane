@@ -23,45 +23,20 @@
 //!
 //! Every case runs twice: FORCED - the error listener calls TestUtils.gc() -
 //! and NATURAL - it allocates until the engine has run two full collections of
-//! its own, counted by `fullCollections()` (a probe of the engine's diagnostic
-//! counters); the natural case checks that the collections happened.
+//! its own (natural_collection.zig); the natural case checks that they
+//! happened.
 //!
 //! tests/html is one executable: the engine may already be started.
 
 const std = @import("std");
 const testing = std.testing;
 const browser_mod = @import("browser");
-const runtime = @import("runtime");
-const engine = @import("engine");
 const loop_settle = @import("loop_settle.zig");
+const natural_collection = @import("natural_collection.zig");
 
 const page_url = "http://wedge1-handoff.test/page.html";
 
-/// The page's script: `collectByAllocating()` allocates until the engine has
-/// run two full collections by itself and leaves the number it saw in
-/// `collectedHere` (tests/html/seq1_converted_object_gc_test.zig's probe).
-const page_html =
-    \\<!doctype html><body><script>
-    \\globalThis.collectedHere = 0;
-    \\globalThis.collectByAllocating = function () {
-    \\  const start = fullCollections();
-    \\  let junk = null;
-    \\  for (let i = 0; i < 100000 && fullCollections() < start + 2; i++) junk = [new ArrayBuffer(1 << 20), { i }];
-    \\  junk = null;
-    \\  collectedHere = fullCollections() - start;
-    \\};
-    \\</script>
-;
-
-/// The engine's full collections so far, for the page (`fullCollections()`).
-fn fullCollections(_: ?*anyopaque, _: []const runtime.JSValue) runtime.EngineError!runtime.JSValue {
-    const counters = engine.diagnosticCounters(testing.allocator) catch return error.OutOfMemory;
-    defer testing.allocator.free(counters);
-    for (counters) |counter| {
-        if (std.mem.eql(u8, counter.name, "full_gc_count")) return runtime.JSValue.fromNumber(@floatFromInt(counter.value));
-    }
-    return error.OperationFailed;
-}
+const page_html = "<!doctype html><body><script>" ++ natural_collection.script ++ "</script>";
 
 /// What the error listener runs between the two listeners.
 const Collection = enum {
@@ -86,11 +61,11 @@ const Collection = enum {
     }
 };
 
-/// A page with the probe: `probe` is BORROWED by the realm until the Browser
+/// A page with the probes: they are BORROWED by the realm until the Browser
 /// ends, so the Page outlives `browser.deinit()`.
 const Page = struct {
     browser: *browser_mod.Browser,
-    probe: engine.BuiltinFunction = .{ .steps = fullCollections, .data = null },
+    probes: natural_collection.Probes = .{},
 
     fn open(self: *Page) !void {
         try self.browser.navigateWithOptions(page_url, .window, .{ .skip_load = true });
@@ -99,7 +74,7 @@ const Page = struct {
         try loop_settle.settle(self.browser);
         // After the load: it gave the page the realm script runs in.
         const realm = self.browser.getRealm() orelse return error.NoRealm;
-        try engine.defineBuiltinFunction(realm, "fullCollections", 0, &self.probe);
+        try self.probes.define(realm);
     }
 
     /// `text` with each `$GC` replaced by `collection`'s script and each
@@ -195,19 +170,16 @@ test "a formdata event a listener kept still has the FormData its listeners wrot
 /// Global of its own: every listener must see its own target as `this` (the
 /// expando its wrapper carries) and the event the first listener marked.
 /// Every seventh listener throws, and the window's error listener collects
-/// there, between two listeners: nothing is lost. The natural case counts
-/// the engine's full collections over all eleven reports, which run under
-/// the click's call: one report's allocation can end with fewer than two of
-/// its own (a flake of the first version, alone pass pass), and what the
-/// test needs is that collections ran between listeners at all.
+/// there, between two listeners: nothing is lost. Each of the eleven reports
+/// checks its own collections, which run under the click's call.
 fn longPathAcrossErrorReports(collection: Collection) !void {
     const browser = try browser_mod.Browser.init(testing.allocator, .{ .snapshot_path = "", .enable_test_utils = true });
     var page: Page = .{ .browser = browser };
     defer browser.deinit();
     try page.open();
     try page.expectAfterTasks(
-        \\globalThis.longPath = { calls: 0, bad: [], collections: 0 };
-        \\addEventListener('error', (e) => { e.preventDefault(); $GC longPath.collections += collectedHere; });
+        \\globalThis.longPath = { calls: 0, bad: [], collected: [] };
+        \\addEventListener('error', (e) => { e.preventDefault(); $GC longPath.collected.push($HAPPENED); });
         \\(() => {
         \\  let node = document.body.appendChild(document.createElement('section'));
         \\  for (let i = 0; i < 40; i++) {
@@ -227,7 +199,7 @@ fn longPathAcrossErrorReports(collection: Collection) !void {
         \\  node.id = 'deepest';
         \\})();
         \\document.getElementById('deepest').click();
-    , "longPath.calls + ':' + longPath.bad.length + ':' + longPath.bad.slice(0, 3).join('|') + ':' + (longPath.collections >= 2 || ($HAPPENED))", collection, "80:0::true");
+    , "longPath.calls + ':' + longPath.bad.length + ':' + longPath.bad.slice(0, 3).join('|') + ':' + longPath.collected.length + ':' + longPath.collected.every((c) => c)", collection, "80:0::11:true");
 }
 
 test "a dispatch through forty targets hands every listener its own target and the one event, past the hand-offs the call roots remember and across collections between listeners" {

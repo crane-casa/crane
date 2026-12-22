@@ -24,6 +24,8 @@ const Node = interfaces.Node;
 const dom_module = @import("dom");
 const instance_bridge = dom_module.instance_bridge;
 const NodeBase = dom_module.NodeBase;
+const builtin = @import("builtin");
+const invariant = @import("invariant");
 
 pub const State = Node.State;
 
@@ -525,7 +527,79 @@ fn deinitElement(instance: *runtime.Instance) void {
 /// Returns an integer corresponding to the type of the node
 pub fn get_nodeType(instance: *runtime.Instance) anyerror!u16 {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
-    return internal.base.node_type;
+    return direct_nodeType(&internal.base);
+}
+
+// ----------------------------------------------------------------------------
+// Direct members (src/webidl/codegen/direct_members.zig; lane bind621, GitHub
+// #621): what a member reads of its node, as a function of the node alone. The
+// binding answers script with it, outside the DOM-algorithm bracket; the
+// member's get_ or call_ function reads through it too.
+// ----------------------------------------------------------------------------
+
+pub fn direct_nodeType(node: *const NodeBase) u8 {
+    return node.node_type;
+}
+
+/// DOM 4.4 isConnected: "true if this is connected". `is_connected` is exact
+/// for every node but a document, which is its own root (dom.shadow_hosts.
+/// attached says how a shadow root's stays so).
+pub fn direct_isConnected(node: *const NodeBase) bool {
+    return node.is_connected or node.node_type == NodeType.DOCUMENT_NODE;
+}
+
+/// DOM 4.4 ownerDocument: "null if this is a document; otherwise this's node
+/// document". A node that names no live document is the getter's to answer.
+pub fn direct_ownerDocument(node: *const NodeBase) error{AskGeneric}!?*const NodeBase {
+    if (node.node_type == NodeType.DOCUMENT_NODE) return null;
+    return node.documentBase() orelse error.AskGeneric;
+}
+
+pub fn direct_parentNode(node: *const NodeBase) ?*const NodeBase {
+    return node.parent_node;
+}
+
+/// DOM 4.4 parentElement: the parent, if it is an element.
+pub fn direct_parentElement(node: *const NodeBase) ?*const NodeBase {
+    const parent = node.parent_node orelse return null;
+    return if (parent.node_type == NodeType.ELEMENT_NODE) parent else null;
+}
+
+pub fn direct_firstChild(node: *const NodeBase) ?*const NodeBase {
+    return node.firstChild();
+}
+
+pub fn direct_lastChild(node: *const NodeBase) ?*const NodeBase {
+    return node.lastChild();
+}
+
+pub fn direct_previousSibling(node: *const NodeBase) ?*const NodeBase {
+    return node.previousSibling();
+}
+
+pub fn direct_nextSibling(node: *const NodeBase) ?*const NodeBase {
+    return node.next_sibling;
+}
+
+pub fn direct_hasChildNodes(node: *const NodeBase) bool {
+    return node.firstChild() != null;
+}
+
+/// DOM 4.4 isSameNode(otherNode): "true if otherNode is this".
+pub fn direct_isSameNode(node: *const NodeBase, other: ?*const NodeBase) bool {
+    return node == other;
+}
+
+/// DOM 4.4 contains(other): "true if other is an inclusive descendant of
+/// this; otherwise false (including when other is null)".
+pub fn direct_contains(node: *const NodeBase, other: ?*const NodeBase) bool {
+    return node.contains(other);
+}
+
+/// The Instance a direct member's node is: null for none, and for one its
+/// teardown released.
+fn instanceOf(node: ?*const NodeBase) ?*runtime.Instance {
+    return (node orelse return null).registeredInstance();
 }
 
 /// Getter for nodeName
@@ -600,15 +674,11 @@ pub fn get_baseURI(instance: *runtime.Instance) anyerror!runtime.USVString {
 pub fn get_isConnected(instance: *runtime.Instance) anyerror!bool {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
     const node_base = &internal.base;
-
-    // Fast path: if cached value is true, we're connected
-    if (node_base.is_connected) {
-        return true;
-    }
-
-    // Slow path: compute dynamically for shadow DOM support
-    // Walk up to find the root and check shadow hosts
-    return isConnectedThroughShadow(instance, node_base);
+    const connected = direct_isConnected(node_base);
+    // The flag against the definition, in Debug: DOM's "connected", "its
+    // shadow-including root is a document", walked.
+    if (builtin.mode == .debug) invariant.assert(connected == isConnectedThroughShadow(instance, node_base), @src());
+    return connected;
 }
 
 /// Compute isConnected dynamically, following shadow hosts
@@ -685,10 +755,7 @@ fn liveOwnerDocument(internal: *const InternalState) error{InvalidStateError}!?*
 /// https://dom.spec.whatwg.org/#dom-node-parentnode
 pub fn get_parentNode(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
-    const node_base = &internal.base;
-    const parent_base = node_base.parent_node orelse return null;
-    const parent_opaque = instance_bridge.getInstance(parent_base) orelse return null;
-    return @ptrCast(@alignCast(parent_opaque));
+    return instanceOf(direct_parentNode(&internal.base));
 }
 
 /// Getter for parentElement
@@ -696,16 +763,7 @@ pub fn get_parentNode(instance: *runtime.Instance) anyerror!?*runtime.Instance {
 /// Returns parent if parent is an Element, otherwise null
 pub fn get_parentElement(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
-    const node_base = &internal.base;
-    const parent_base = node_base.parent_node orelse return null;
-
-    // Check if parent is an Element (node_type == ELEMENT_NODE)
-    if (parent_base.node_type == NodeType.ELEMENT_NODE) {
-        const parent_opaque = instance_bridge.getInstance(parent_base) orelse return null;
-        return @ptrCast(@alignCast(parent_opaque));
-    }
-
-    return null;
+    return instanceOf(direct_parentElement(&internal.base));
 }
 
 /// dom.refcount's hook: `list`, `node`'s childNodes list, is being freed.
@@ -740,40 +798,28 @@ pub fn get_childNodes(instance: *runtime.Instance) anyerror!*runtime.Instance {
 /// https://dom.spec.whatwg.org/#dom-node-firstchild
 pub fn get_firstChild(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
-    const node_base = &internal.base;
-    const first = node_base.firstChild() orelse return null;
-    const first_opaque = instance_bridge.getInstance(first) orelse return null;
-    return @ptrCast(@alignCast(first_opaque));
+    return instanceOf(direct_firstChild(&internal.base));
 }
 
 /// Getter for lastChild
 /// https://dom.spec.whatwg.org/#dom-node-lastchild
 pub fn get_lastChild(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
-    const node_base = &internal.base;
-    const last = node_base.lastChild() orelse return null;
-    const last_opaque = instance_bridge.getInstance(last) orelse return null;
-    return @ptrCast(@alignCast(last_opaque));
+    return instanceOf(direct_lastChild(&internal.base));
 }
 
 /// Getter for previousSibling
 /// https://dom.spec.whatwg.org/#dom-node-previoussibling
 pub fn get_previousSibling(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
-    const node_base = &internal.base;
-    const prev = node_base.previousSibling() orelse return null;
-    const prev_opaque = instance_bridge.getInstance(prev) orelse return null;
-    return @ptrCast(@alignCast(prev_opaque));
+    return instanceOf(direct_previousSibling(&internal.base));
 }
 
 /// Getter for nextSibling
 /// https://dom.spec.whatwg.org/#dom-node-nextsibling
 pub fn get_nextSibling(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
-    const node_base = &internal.base;
-    const next = node_base.next_sibling orelse return null;
-    const next_opaque = instance_bridge.getInstance(next) orelse return null;
-    return @ptrCast(@alignCast(next_opaque));
+    return instanceOf(direct_nextSibling(&internal.base));
 }
 
 /// Getter for nodeValue
@@ -982,8 +1028,7 @@ pub fn set_textContent(instance: *runtime.Instance, value: ?runtime.DOMString) a
 /// https://dom.spec.whatwg.org/#dom-node-haschildnodes
 pub fn call_hasChildNodes(instance: *runtime.Instance) anyerror!bool {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
-    const node_base = &internal.base;
-    return node_base.firstChild() != null;
+    return direct_hasChildNodes(&internal.base);
 }
 
 /// Operation: getRootNode
@@ -1027,16 +1072,7 @@ pub fn call_contains(instance: *runtime.Instance, other: ?*runtime.Instance) any
     const self_base = &internal.base;
 
     const other_internal = getInternal(other_instance) orelse return false;
-    const other_base = &other_internal.base;
-
-    // Walk up from other to see if we find self
-    var current: ?*NodeBase = other_base;
-    while (current) |curr| {
-        if (curr == self_base) return true;
-        current = curr.parent_node;
-    }
-
-    return false;
+    return direct_contains(self_base, &other_internal.base);
 }
 
 /// Operation: compareDocumentPosition

@@ -53,6 +53,7 @@ fn selectionOrder() !void {
     const previous = try audio(realm);
     const generation = runtime.SlabAllocator.generationOf(previous);
     try interfaces.HTMLMediaElement.call_load(previous);
+    const heap = try runtime.BrowserScope.ofInstance(previous).heapEngine();
     dom.node_creation.destroyUninserted(previous);
     try testing.expectEqual(@as(u64, 0), runtime.SlabAllocator.generationOf(previous));
 
@@ -62,6 +63,9 @@ fn selectionOrder() !void {
     // (HTMLMediaElement.zig awaitSelection); this test pins the fallback.
     try testing.expect(realm.getOptionalEventLoop() == null);
 
+    // The slots claimed before the first element went are given back, so that
+    // the next element takes the lowest free one: the first's.
+    heap.returnClaims();
     const next = try audio(realm);
     defer dom.node_creation.destroyUninserted(next);
     // The allocator reuses native slots; the pending operation must retain

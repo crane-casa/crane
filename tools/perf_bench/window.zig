@@ -127,6 +127,13 @@ pub const Options = struct {
     steps: []const Step = &.{ .D, .M, .C },
     runs: u32 = 7,
     memory_runs: u32 = 9,
+    /// `--memory-at-once`: how many pages the memory and pressure passes run
+    /// side by side (GitHub #752; runner.Config.at_once). The default pass
+    /// runs one wherever its time is read.
+    memory_at_once: u32 = 1,
+    /// `--instructions-at-once`: the same for the default pass of an
+    /// instruction verdict, whose time nobody judges (GitHub #756).
+    instructions_at_once: u32 = 1,
     round: u32 = 10,
     suite_path: []const u8 = "tests/perf/suite.json",
     root: []const u8 = "tests/perf",
@@ -1024,14 +1031,17 @@ const Window = struct {
             for (TimingOs.host().memoryEnv()) |kv| try m.put(kv[0], kv[1]);
             env = m;
         }
+        try args.appendSlice(arena, try atOnceArgs(arena, opts, kind));
         const label: []const u8 = switch (kind) {
             .default => "default",
             .memory => "memory",
             .pressure => "pressure",
         };
         const part = if (first_run > 0) try std.fmt.allocPrint(arena, " (runs {d}-{d})", .{ first_run + 1, end_run }) else "";
+        const pages = if (kind == .default) opts.instructions_at_once else opts.memory_at_once;
+        const at_once = if (pages > 1) try std.fmt.allocPrint(arena, ", {d} pages at once", .{pages}) else "";
         w.noteDefaultLoad(kind);
-        w.say("-- {t} {s} pass{s} START {s}: {d} runs x {d} workloads x {d} consoles{s}, load {s}", .{ step, label, part, w.when(false), runs, workloads.len, sides.len, switch (kind) {
+        w.say("-- {t} {s} pass{s} START {s}: {d} runs x {d} workloads x {d} consoles{s}{s}, load {s}", .{ step, label, part, w.when(false), runs, workloads.len, sides.len, at_once, switch (kind) {
             .default => "",
             .memory => try std.fmt.allocPrint(arena, ", {s} on every side, --collected", .{TimingOs.host().memoryEnvText()}),
             .pressure => try std.fmt.allocPrint(arena, ", {s} on every side, --pressure (Crane in its remote-debugging mode, the critical notice after each collection)", .{TimingOs.host().memoryEnvText()}),
@@ -1523,10 +1533,11 @@ pub const max_members = 4;
 pub const ParsedOptions = union(enum) { ok: Options, problem: []const u8 };
 
 const option_keys = [_][]const u8{
-    "tip",       "tip-commit",   "base",      "base-commit", "alone",        "out",          "out-exists",
-    "tree-head", "tree-differs", "steps",     "runs",        "memory-runs",  "round",        "suite",
-    "root",      "only",         "stop-file", "load-max",    "quiet-wait-s", "max-timeouts", "check-timeout-s",
-    "any-host",  "same-commit",  "dry-run",   "launches",    "verdict",      "tip-args",     "same-console",
+    "tip",            "tip-commit",           "base",      "base-commit", "alone",        "out",          "out-exists",
+    "tree-head",      "tree-differs",         "steps",     "runs",        "memory-runs",  "round",        "suite",
+    "root",           "only",                 "stop-file", "load-max",    "quiet-wait-s", "max-timeouts", "check-timeout-s",
+    "any-host",       "same-commit",          "dry-run",   "launches",    "verdict",      "tip-args",     "same-console",
+    "memory-at-once", "instructions-at-once",
 };
 
 pub fn parseOptions(arena: Allocator, words: []const []const u8, strict: bool) Allocator.Error!ParsedOptions {
@@ -1589,12 +1600,17 @@ pub fn parseOptions(arena: Allocator, words: []const []const u8, strict: bool) A
     };
     const runs = Num.of(u32, k, v, "runs", 7) orelse return bad(arena, "--runs is not a number", .{});
     const memory_runs = Num.of(u32, k, v, "memory-runs", 9) orelse return bad(arena, "--memory-runs is not a number", .{});
+    const memory_at_once = Num.of(u32, k, v, "memory-at-once", 1) orelse return bad(arena, "--memory-at-once is not a number", .{});
+    if (memory_at_once == 0 or memory_at_once > runner.max_at_once) return bad(arena, "--memory-at-once={d}: 1 to {d} pages", .{ memory_at_once, runner.max_at_once });
+    const instructions_at_once = Num.of(u32, k, v, "instructions-at-once", 1) orelse return bad(arena, "--instructions-at-once is not a number", .{});
+    if (instructions_at_once == 0 or instructions_at_once > runner.max_at_once) return bad(arena, "--instructions-at-once={d}: 1 to {d} pages", .{ instructions_at_once, runner.max_at_once });
     const round = Num.of(u32, k, v, "round", 10) orelse return bad(arena, "--round is not a number", .{});
     const quiet_wait_s = Num.of(u32, k, v, "quiet-wait-s", 3600) orelse return bad(arena, "--quiet-wait-s is not a number", .{});
     const max_timeouts = Num.of(u32, k, v, "max-timeouts", 3) orelse return bad(arena, "--max-timeouts is not a number", .{});
     const check_timeout_s = Num.of(u32, k, v, "check-timeout-s", runner.check_page.timeout_s) orelse return bad(arena, "--check-timeout-s is not a number", .{});
     const verdict_text = get(k, v, "verdict") orelse "full";
     const verdict = std.meta.stringToEnum(Verdict, verdict_text) orelse return bad(arena, "--verdict={s}: full, instructions or confirm", .{verdict_text});
+    if (instructions_at_once > 1 and verdict != .instructions) return bad(arena, "--instructions-at-once needs --verdict=instructions: every other verdict reads the default pass's time or cycles, one page at a time", .{});
     // An instruction verdict runs seven launches a side (the user's approval
     // of 2026-12-10), unless --launches says otherwise.
     const launches = get(k, v, "launches") orelse if (verdict.linux()) "full" else "adaptive";
@@ -1614,6 +1630,8 @@ pub fn parseOptions(arena: Allocator, words: []const []const u8, strict: bool) A
         .steps = steps,
         .runs = runs,
         .memory_runs = memory_runs,
+        .memory_at_once = memory_at_once,
+        .instructions_at_once = instructions_at_once,
         .round = round,
         .suite_path = get(k, v, "suite") orelse "tests/perf/suite.json",
         .root = get(k, v, "root") orelse "tests/perf",
@@ -1694,6 +1712,8 @@ pub fn optionsProblem(arena: Allocator, head: Options, m: Options) Allocator.Err
     if (!sameCommit(hb, mb)) return try std.fmt.allocPrint(arena, "its base is {s}, the head's {s}", .{ mb, hb });
     if (!std.mem.eql(Step, head.steps, m.steps)) return "its --steps differ from the head's";
     if (head.runs != m.runs or head.memory_runs != m.memory_runs) return try std.fmt.allocPrint(arena, "its runs ({d} + {d}) differ from the head's ({d} + {d})", .{ m.runs, m.memory_runs, head.runs, head.memory_runs });
+    if (head.memory_at_once != m.memory_at_once) return try std.fmt.allocPrint(arena, "its --memory-at-once ({d}) differs from the head's ({d})", .{ m.memory_at_once, head.memory_at_once });
+    if (head.instructions_at_once != m.instructions_at_once) return try std.fmt.allocPrint(arena, "its --instructions-at-once ({d}) differs from the head's ({d})", .{ m.instructions_at_once, head.instructions_at_once });
     if (head.round != m.round) return "its --round differs from the head's";
     if (!std.mem.eql(u8, head.suite_path, m.suite_path) or !std.mem.eql(u8, head.root, m.root)) return "its --suite or --root differs from the head's";
     if (head.same_console != m.same_console) return "--same-console on one side only";
@@ -1914,17 +1934,32 @@ pub fn tipArgsLine(arena: Allocator, args: ?[]const u8) Allocator.Error![]const 
     return std.fmt.allocPrint(arena, "tip_args={s}\nconfiguration=the tip run with tip_args: its rows are that configuration's cost against the base, not a change of the tip\n", .{flags});
 }
 
+/// `perf_bench run`'s words for the pages a pass takes side by side: none
+/// for one page at a time.
+pub fn atOnceArgs(arena: Allocator, opts: Options, kind: PassKind) Allocator.Error![]const []const u8 {
+    const n = if (kind == .default) opts.instructions_at_once else opts.memory_at_once;
+    if (n == 1) return &.{};
+    var out: std.ArrayList([]const u8) = .empty;
+    try out.append(arena, try std.fmt.allocPrint(arena, "--at-once={d}", .{n}));
+    if (kind == .default) try out.append(arena, "--instructions");
+    return out.items;
+}
+
 /// The WINDOW lines lane costfast1 added, which merge_gate reads: how the
 /// launches were counted, the workloads the window measured, and the OS
 /// that timed it, and that a verdict over a near-bar row is read a second time
 /// (lane nearbar1: a window without this line has no second read).
 pub fn windowTail(arena: Allocator, opts: Options, workloads: []const []const u8, os: TimingOs) Allocator.Error![]const u8 {
     const launches = if (opts.adaptive) try std.fmt.allocPrint(arena, "adaptive {d}", .{cost.start_launches}) else "full";
-    return std.fmt.allocPrint(arena, "launches={s}\nworkloads={s}\nos={t}\nsecond_read=near-bar, full launches\n{s}{s}", .{ launches, try std.mem.join(arena, ",", workloads), os, switch (opts.verdict) {
+    const at_once = try std.mem.concat(arena, u8, &.{
+        if (opts.memory_at_once > 1) try std.fmt.allocPrint(arena, "memory_at_once={d}\n", .{opts.memory_at_once}) else "",
+        if (opts.instructions_at_once > 1) try std.fmt.allocPrint(arena, "instructions_at_once={d}\n", .{opts.instructions_at_once}) else "",
+    });
+    return std.fmt.allocPrint(arena, "launches={s}\nworkloads={s}\nos={t}\nsecond_read=near-bar, full launches\n{s}{s}{s}", .{ launches, try std.mem.join(arena, ",", workloads), os, switch (opts.verdict) {
         .full => "",
         .instructions => "verdict=instructions\n",
         .confirm => "verdict=confirm\n",
-    }, if (opts.same_console) "same_console=1\n" else "" });
+    }, if (opts.same_console) "same_console=1\n" else "", at_once });
 }
 
 /// The rows a cost report puts over the bar and leaves uncleared, as
@@ -2782,6 +2817,48 @@ test "a member's command: a window's options, every one known; a pair window's c
     try testing.expect(std.mem.indexOf(u8, (try parseOptions(a, &(words ++ [_][]const u8{"--runs=x"}), true)).problem, "--runs") != null);
     try testing.expect(std.mem.indexOf(u8, (try parseOptions(a, &(words ++ [_][]const u8{"--alone"}), true)).problem, "--alone and --base") != null);
     try testing.expect(std.mem.indexOf(u8, (try parseOptions(a, &(words ++ [_][]const u8{"--steps=D,X"}), true)).problem, "--steps") != null);
+    // Pages side by side in the memory passes: one, unless asked (GitHub #752).
+    try testing.expectEqual(@as(u32, 1), o.memory_at_once);
+    try testing.expectEqual(@as(u32, 8), (try parseOptions(a, &(words ++ [_][]const u8{"--memory-at-once=8"}), true)).ok.memory_at_once);
+    for ([_][]const u8{ "--memory-at-once=0", "--memory-at-once=17", "--memory-at-once=x" }) |wrong| {
+        try testing.expect(std.mem.indexOf(u8, (try parseOptions(a, &(words ++ [_][]const u8{wrong}), true)).problem, "--memory-at-once") != null);
+    }
+}
+
+test "an instruction verdict's default pass takes several pages at once, and no other does (GitHub #756)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const words = [_][]const u8{ "--tip=/w/t", "--tip-commit=aa3c9ffd5", "--base=/w/b", "--base-commit=0d3ce3b39", "--out=/w/o", "--steps=D,C" };
+    const counts = words ++ [_][]const u8{ "--verdict=instructions", "--instructions-at-once=8" };
+    switch (try parseOptions(a, &counts, true)) {
+        .ok => |o| {
+            try testing.expectEqual(@as(u32, 8), o.instructions_at_once);
+            // Its WINDOW says so.
+            try testing.expect(std.mem.indexOf(u8, try windowTail(a, o, &.{}, .linux), "\ninstructions_at_once=8\n") != null);
+            // One shared window: every member's passes are the head's.
+            var other = o;
+            other.instructions_at_once = 1;
+            try testing.expect(std.mem.indexOf(u8, (try optionsProblem(a, o, other)) orelse "", "--instructions-at-once (1)") != null);
+        },
+        .problem => |p| {
+            std.debug.print("refused: {s}\n", .{p});
+            return error.TestUnexpectedResult;
+        },
+    }
+    // Where time or cycles are judged, a page runs alone.
+    for ([_][]const u8{ "--verdict=full", "--verdict=confirm" }) |v| {
+        const o = try parseOptions(a, &(words ++ [_][]const u8{ v, "--instructions-at-once=8" }), true);
+        try testing.expect(o == .problem and std.mem.indexOf(u8, o.problem, "--verdict=instructions") != null);
+    }
+    const wrong = try parseOptions(a, &(words ++ [_][]const u8{ "--verdict=instructions", "--instructions-at-once=17" }), true);
+    try testing.expect(wrong == .problem and std.mem.indexOf(u8, wrong.problem, "--instructions-at-once=17") != null);
+    // The option of each pass, and of no other.
+    const o: Options = .{ .tip = "/w/t", .tip_commit = "a", .out = "/w/o", .memory_at_once = 6, .instructions_at_once = 8, .verdict = .instructions };
+    try testing.expectEqualStrings("--at-once=8 --instructions", try std.mem.join(a, " ", try atOnceArgs(a, o, .default)));
+    try testing.expectEqualStrings("--at-once=6", try std.mem.join(a, " ", try atOnceArgs(a, o, .memory)));
+    try testing.expectEqualStrings("--at-once=6", try std.mem.join(a, " ", try atOnceArgs(a, o, .pressure)));
+    try testing.expectEqual(@as(usize, 0), (try atOnceArgs(a, .{ .tip = "/w/t", .tip_commit = "a", .out = "/w/o" }, .default)).len);
 }
 
 test "a member joins only with the head's base commit and the head's passes over the head's pages (v1: one --only)" {
@@ -2808,6 +2885,9 @@ test "a member joins only with the head's base commit and the head's passes over
     other = m;
     other.memory_runs = 15;
     try testing.expect(std.mem.indexOf(u8, (try optionsProblem(a, head, other)).?, "runs (7 + 15)") != null);
+    other = m;
+    other.memory_at_once = 8;
+    try testing.expect(std.mem.indexOf(u8, (try optionsProblem(a, head, other)).?, "--memory-at-once (8)") != null);
     other = m;
     other.same_commit = true;
     try testing.expect((try optionsProblem(a, head, other)) != null);
@@ -3350,6 +3430,9 @@ test "the WINDOW lines merge_gate reads since lane costfast1: launches, workload
     try testing.expectEqualStrings("launches=adaptive 3\nworkloads=fetch.loopback-small,load.news\nos=linux\nsecond_read=near-bar, full launches\n", try windowTail(a, o, &.{ "fetch.loopback-small", "load.news" }, .linux));
     o.adaptive = false;
     try testing.expectEqualStrings("launches=full\nworkloads=\nos=macos\nsecond_read=near-bar, full launches\n", try windowTail(a, o, &.{}, .macos));
+    // A window whose memory passes took several pages at once says how many.
+    o.memory_at_once = 8;
+    try testing.expectEqualStrings("launches=full\nworkloads=\nos=macos\nsecond_read=near-bar, full launches\nmemory_at_once=8\n", try windowTail(a, o, &.{}, .macos));
 }
 
 test "the near-bar second read: the window's plan is the rows cost reads again, its pages once each, and its cost command names the pass" {

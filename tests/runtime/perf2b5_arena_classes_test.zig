@@ -44,6 +44,8 @@ test "a freed block serves its own 16-byte class only: a smaller request in it, 
     // A div-sized state goes back...
     const block = try arena.createRaw(1_288, 8);
     arena.destroyRaw(block, 1_288, 8);
+    // The lowest free slot of its class again, before any request.
+    (try arena_scope.heapEngine()).returnClaims();
     // ...and a request 16 bytes smaller is another class: a new block.
     const smaller_class = try arena.createRaw(1_280, 8);
     try testing.expect(smaller_class != block);
@@ -105,6 +107,7 @@ test "a freed block is poisoned when its Browser asked for it, and zeroed by def
         const expected: u8 = if (poison) ArenaAllocator.poison_byte else 0;
         for (block[0..96]) |byte| try testing.expectEqual(expected, byte);
         // A reuse zeroes the request, poisoned or not.
+        (try arena_scope.heapEngine()).returnClaims();
         const again = try arena.createRaw(96, 8);
         try testing.expectEqual(block, again);
         for (again[0..96]) |byte| try testing.expectEqual(@as(u8, 0), byte);
