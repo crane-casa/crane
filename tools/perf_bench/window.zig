@@ -129,7 +129,7 @@ pub const Options = struct {
     memory_runs: u32 = 9,
     /// `--memory-at-once`: how many pages the memory and pressure passes run
     /// side by side (GitHub #752; runner.Config.at_once). The default pass
-    /// always runs one: it reads time.
+    /// runs one wherever its time is read.
     memory_at_once: u32 = 1,
     /// `--instructions-at-once`: the same for the default pass of an
     /// instruction verdict, whose time nobody judges (GitHub #756).
@@ -1025,20 +1025,21 @@ const Window = struct {
             // pass of its own, whose consoles get the critical notice
             // ([ruling mempress1-3]).
             try args.append(arena, if (kind == .memory) "--collected" else "--pressure");
-            if (opts.memory_at_once > 1) try args.append(arena, try std.fmt.allocPrint(arena, "--at-once={d}", .{opts.memory_at_once}));
             // The allocator's settings, on every side (AGENTS.md, "The 3%
             // memory bar reads what Crane holds"; TimingOs.memoryEnv).
             var m = try w.environ.clone(arena);
             for (TimingOs.host().memoryEnv()) |kv| try m.put(kv[0], kv[1]);
             env = m;
         }
+        try args.appendSlice(arena, try atOnceArgs(arena, opts, kind));
         const label: []const u8 = switch (kind) {
             .default => "default",
             .memory => "memory",
             .pressure => "pressure",
         };
         const part = if (first_run > 0) try std.fmt.allocPrint(arena, " (runs {d}-{d})", .{ first_run + 1, end_run }) else "";
-        const at_once = if (kind != .default and opts.memory_at_once > 1) try std.fmt.allocPrint(arena, ", {d} pages at once", .{opts.memory_at_once}) else "";
+        const pages = if (kind == .default) opts.instructions_at_once else opts.memory_at_once;
+        const at_once = if (pages > 1) try std.fmt.allocPrint(arena, ", {d} pages at once", .{pages}) else "";
         w.noteDefaultLoad(kind);
         w.say("-- {t} {s} pass{s} START {s}: {d} runs x {d} workloads x {d} consoles{s}{s}, load {s}", .{ step, label, part, w.when(false), runs, workloads.len, sides.len, at_once, switch (kind) {
             .default => "",
@@ -1532,11 +1533,11 @@ pub const max_members = 4;
 pub const ParsedOptions = union(enum) { ok: Options, problem: []const u8 };
 
 const option_keys = [_][]const u8{
-    "tip",            "tip-commit",   "base",      "base-commit", "alone",        "out",          "out-exists",
-    "tree-head",      "tree-differs", "steps",     "runs",        "memory-runs",  "round",        "suite",
-    "root",           "only",         "stop-file", "load-max",    "quiet-wait-s", "max-timeouts", "check-timeout-s",
-    "any-host",       "same-commit",  "dry-run",   "launches",    "verdict",      "tip-args",     "same-console",
-    "memory-at-once",
+    "tip",            "tip-commit",           "base",      "base-commit", "alone",        "out",          "out-exists",
+    "tree-head",      "tree-differs",         "steps",     "runs",        "memory-runs",  "round",        "suite",
+    "root",           "only",                 "stop-file", "load-max",    "quiet-wait-s", "max-timeouts", "check-timeout-s",
+    "any-host",       "same-commit",          "dry-run",   "launches",    "verdict",      "tip-args",     "same-console",
+    "memory-at-once", "instructions-at-once",
 };
 
 pub fn parseOptions(arena: Allocator, words: []const []const u8, strict: bool) Allocator.Error!ParsedOptions {
@@ -1601,12 +1602,15 @@ pub fn parseOptions(arena: Allocator, words: []const []const u8, strict: bool) A
     const memory_runs = Num.of(u32, k, v, "memory-runs", 9) orelse return bad(arena, "--memory-runs is not a number", .{});
     const memory_at_once = Num.of(u32, k, v, "memory-at-once", 1) orelse return bad(arena, "--memory-at-once is not a number", .{});
     if (memory_at_once == 0 or memory_at_once > runner.max_at_once) return bad(arena, "--memory-at-once={d}: 1 to {d} pages", .{ memory_at_once, runner.max_at_once });
+    const instructions_at_once = Num.of(u32, k, v, "instructions-at-once", 1) orelse return bad(arena, "--instructions-at-once is not a number", .{});
+    if (instructions_at_once == 0 or instructions_at_once > runner.max_at_once) return bad(arena, "--instructions-at-once={d}: 1 to {d} pages", .{ instructions_at_once, runner.max_at_once });
     const round = Num.of(u32, k, v, "round", 10) orelse return bad(arena, "--round is not a number", .{});
     const quiet_wait_s = Num.of(u32, k, v, "quiet-wait-s", 3600) orelse return bad(arena, "--quiet-wait-s is not a number", .{});
     const max_timeouts = Num.of(u32, k, v, "max-timeouts", 3) orelse return bad(arena, "--max-timeouts is not a number", .{});
     const check_timeout_s = Num.of(u32, k, v, "check-timeout-s", runner.check_page.timeout_s) orelse return bad(arena, "--check-timeout-s is not a number", .{});
     const verdict_text = get(k, v, "verdict") orelse "full";
     const verdict = std.meta.stringToEnum(Verdict, verdict_text) orelse return bad(arena, "--verdict={s}: full, instructions or confirm", .{verdict_text});
+    if (instructions_at_once > 1 and verdict != .instructions) return bad(arena, "--instructions-at-once needs --verdict=instructions: every other verdict reads the default pass's time or cycles, one page at a time", .{});
     // An instruction verdict runs seven launches a side (the user's approval
     // of 2026-12-10), unless --launches says otherwise.
     const launches = get(k, v, "launches") orelse if (verdict.linux()) "full" else "adaptive";
@@ -1627,6 +1631,7 @@ pub fn parseOptions(arena: Allocator, words: []const []const u8, strict: bool) A
         .runs = runs,
         .memory_runs = memory_runs,
         .memory_at_once = memory_at_once,
+        .instructions_at_once = instructions_at_once,
         .round = round,
         .suite_path = get(k, v, "suite") orelse "tests/perf/suite.json",
         .root = get(k, v, "root") orelse "tests/perf",
@@ -1708,6 +1713,7 @@ pub fn optionsProblem(arena: Allocator, head: Options, m: Options) Allocator.Err
     if (!std.mem.eql(Step, head.steps, m.steps)) return "its --steps differ from the head's";
     if (head.runs != m.runs or head.memory_runs != m.memory_runs) return try std.fmt.allocPrint(arena, "its runs ({d} + {d}) differ from the head's ({d} + {d})", .{ m.runs, m.memory_runs, head.runs, head.memory_runs });
     if (head.memory_at_once != m.memory_at_once) return try std.fmt.allocPrint(arena, "its --memory-at-once ({d}) differs from the head's ({d})", .{ m.memory_at_once, head.memory_at_once });
+    if (head.instructions_at_once != m.instructions_at_once) return try std.fmt.allocPrint(arena, "its --instructions-at-once ({d}) differs from the head's ({d})", .{ m.instructions_at_once, head.instructions_at_once });
     if (head.round != m.round) return "its --round differs from the head's";
     if (!std.mem.eql(u8, head.suite_path, m.suite_path) or !std.mem.eql(u8, head.root, m.root)) return "its --suite or --root differs from the head's";
     if (head.same_console != m.same_console) return "--same-console on one side only";
@@ -1931,8 +1937,12 @@ pub fn tipArgsLine(arena: Allocator, args: ?[]const u8) Allocator.Error![]const 
 /// `perf_bench run`'s words for the pages a pass takes side by side: none
 /// for one page at a time.
 pub fn atOnceArgs(arena: Allocator, opts: Options, kind: PassKind) Allocator.Error![]const []const u8 {
-    _ = .{ arena, opts, kind };
-    return &.{};
+    const n = if (kind == .default) opts.instructions_at_once else opts.memory_at_once;
+    if (n == 1) return &.{};
+    var out: std.ArrayList([]const u8) = .empty;
+    try out.append(arena, try std.fmt.allocPrint(arena, "--at-once={d}", .{n}));
+    if (kind == .default) try out.append(arena, "--instructions");
+    return out.items;
 }
 
 /// The WINDOW lines lane costfast1 added, which merge_gate reads: how the
@@ -1941,7 +1951,10 @@ pub fn atOnceArgs(arena: Allocator, opts: Options, kind: PassKind) Allocator.Err
 /// (lane nearbar1: a window without this line has no second read).
 pub fn windowTail(arena: Allocator, opts: Options, workloads: []const []const u8, os: TimingOs) Allocator.Error![]const u8 {
     const launches = if (opts.adaptive) try std.fmt.allocPrint(arena, "adaptive {d}", .{cost.start_launches}) else "full";
-    const at_once = if (opts.memory_at_once > 1) try std.fmt.allocPrint(arena, "memory_at_once={d}\n", .{opts.memory_at_once}) else "";
+    const at_once = try std.mem.concat(arena, u8, &.{
+        if (opts.memory_at_once > 1) try std.fmt.allocPrint(arena, "memory_at_once={d}\n", .{opts.memory_at_once}) else "",
+        if (opts.instructions_at_once > 1) try std.fmt.allocPrint(arena, "instructions_at_once={d}\n", .{opts.instructions_at_once}) else "",
+    });
     return std.fmt.allocPrint(arena, "launches={s}\nworkloads={s}\nos={t}\nsecond_read=near-bar, full launches\n{s}{s}{s}", .{ launches, try std.mem.join(arena, ",", workloads), os, switch (opts.verdict) {
         .full => "",
         .instructions => "verdict=instructions\n",

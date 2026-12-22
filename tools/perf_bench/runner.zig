@@ -141,9 +141,10 @@ pub const max_at_once = 16;
 pub fn atOnceProblem(config: Config) ?[]const u8 {
     if (config.at_once == 1) return null;
     if (config.at_once == 0 or config.at_once > max_at_once) return std.fmt.comptimePrint("--at-once: 1 to {d} pages", .{max_at_once});
-    // Consoles side by side share the CPU: what they take of it is not a
-    // row's. What a process holds is its own.
-    if (!config.collected) return "--at-once needs --collected or --pressure: a pass that reads time and instructions runs one page at a time";
+    // Consoles side by side share the CPU: the time and the cycles a page
+    // takes of it are not its own then. What a process holds is its own, and
+    // so are the instructions it retires.
+    if (!config.collected and !config.instructions_only) return "--at-once needs --collected, --pressure or --instructions: a pass whose time or cycles are read runs one page at a time";
     // Safari's and Firefox's helper processes are found by name (`Live.reading`).
     for (config.pins) |pin| if (!pin.name.isCrane()) return "--at-once takes Crane builds only: a browser's helper processes are found by name, and two launches would count each other's";
     return null;
