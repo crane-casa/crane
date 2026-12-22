@@ -31,8 +31,8 @@
 //! subtree it links or unlinks (`Subtree.joins`, `Subtree.leaves`, `moved`) -
 //! before any insertion, removing or moving step, form owner reset or slot assignment
 //! can read them (Blink and WebKit update theirs in InsertedInto/RemovedFrom,
-//! before IdTargetObserver notification) - and Element calls
-//! `beginChange`/`endChange` around its id and name attribute change steps.
+//! before IdTargetObserver notification) - and Element calls `nameChanged`
+//! in its id and name attribute change steps.
 //! Only the moved node's LIGHT subtree is theirs: a shadow tree inside it keeps
 //! its own tree scope. Adoption needs no step of its own (adopt step 2
 //! removes the node, the insertion that follows adds it). An entry holds
@@ -91,7 +91,7 @@ pub const NamedKind = enum {
     /// "all"-named element whose name attribute is the name, or any element
     /// whose ID is. WALKED on every read: no map keeps it - it has no `Kind`
     /// and no entry - so the mutation path (`Subtree`, `moved`,
-    /// `beginChange`/`endChange`), which updates only the map kinds of
+    /// `nameChanged`), which updates only the map kinds of
     /// `kindsOf`, never knows it exists, and a document no script asks
     /// `document.all` by name pays nothing for it.
     all,
@@ -479,6 +479,18 @@ pub const Maps = struct {
         self.degrade();
     }
 
+    /// The kinds an element's ID is a key of when no kind reads its name - nearly every element
+    /// (`keysOf`; lane ins653 D24): an ID of its tree scope, and in a document's one of the
+    /// Window's named objects. None of the document's named elements, so no engine is told.
+    inline fn kindsOfId(self: *const Maps) std.EnumSet(Kind) {
+        const kinds: std.EnumSet(Kind) = switch (self.scope) {
+            .document => comptime .initMany(&.{ .id, .window_named }),
+            .shadow_root => comptime .initOne(.id),
+        };
+        if (builtin.mode == .debug) invariant.assert(kinds.eql(self.kindsWithKey(.{ .named_type = .other, .id = "id", .name = "" }, "id")), @src());
+        return kinds;
+    }
+
     /// An element's distinct keys: its ID and its name (when its type reads
     /// it), each at most once.
     fn distinctKeys(facts: Facts) [2][]const u8 {
@@ -491,6 +503,10 @@ pub const Maps = struct {
     /// named-property names (`namedPropertyChanged`).
     fn register(self: *Maps, facts: Facts, member: Link, root: *NodeBase) void {
         if (self.degraded) return;
+        if (facts.named_type == .other) {
+            if (facts.id.len != 0) _ = self.add(self.kindsOfId(), facts.id, member) catch return self.degrade();
+            return;
+        }
         for (distinctKeys(facts)) |key| {
             if (key.len == 0) continue;
             const kinds = self.kindsWithKey(facts, key);
@@ -502,6 +518,10 @@ pub const Maps = struct {
 
     fn unregister(self: *Maps, facts: Facts, member: Link, root: *NodeBase) void {
         if (self.degraded) return;
+        if (facts.named_type == .other) {
+            if (facts.id.len != 0) _ = self.remove(self.kindsOfId(), facts.id, member);
+            return;
+        }
         for (distinctKeys(facts)) |key| {
             if (key.len == 0) continue;
             const kinds = self.kindsWithKey(facts, key);
@@ -706,15 +726,7 @@ pub fn moved(node: *NodeBase, old_parent: *NodeBase, new_parent: *NodeBase) void
 // The attribute change hooks (Element's attribute change steps)
 // =============================================================================
 
-/// An element's registration, between `beginChange` and `endChange`.
-pub const Change = struct {
-    maps: *Maps,
-    member: Link,
-    /// The tree scope's root.
-    root: *NodeBase,
-};
-
-/// What changed, for `beginChange`: the element's ID or its name attribute,
+/// What changed, for `nameChanged`: the element's ID or its name attribute,
 /// and the value it had.
 pub const OldName = union(enum) {
     /// Its ID changed from this value ("" for none); its name attribute
@@ -726,38 +738,30 @@ pub const OldName = union(enum) {
     was: []const u8,
 };
 
-/// Before `node`'s element's ID changes, or after its name attribute did:
-/// take it out of its tree scope's maps as they hold it - its current ID,
-/// and `old_name` or its current name. Null when it is in no tree scope.
-/// `data` is the element's own (Element passes it: no lookup).
-pub fn beginChange(node: *NodeBase, data: element_data.View, old_name: OldName) ?Change {
+/// `node`'s element's ID or its name attribute changed: it leaves its tree scope's maps as they
+/// hold it - its keys with `old` for the one that changed - and is put back as it is now. Nothing
+/// when it is in no tree scope. `data` is the element's own (Element passes it: no lookup), and
+/// its facts are read once for both (lane ins653 D24).
+pub fn nameChanged(node: *NodeBase, data: element_data.View, old: OldName) void {
     // A parentless element is its own tree's root, no tree scope: the
     // parser's and createElement's attributes, set before insertion. First:
     // it costs one load.
-    if (node.parent_node == null) return null;
-    var facts = factsOfData(data);
-    switch (old_name) {
-        .id_was => |value| facts.id = value,
+    if (node.parent_node == null) return;
+    const now = factsOfData(data);
+    var were = now;
+    switch (old) {
+        .id_was => |value| were.id = value,
         // No kind reads the name of an element of no named type.
         .was => |value| {
-            if (facts.named_type == .other) return null;
-            facts.name = value;
+            if (now.named_type == .other) return;
+            were.name = value;
         },
     }
     const root = rootOf(node);
-    const maps = mapsOfRoot(root) orelse return null;
-    if (maps.degraded) return null;
-    const member = Link.to(node.registeredInstance() orelse return null);
-    if (facts.hasKeys()) maps.unregister(facts, member, root);
-    return .{ .maps = maps, .member = member, .root = root };
-}
-
-/// After `element`'s ID or name changed: put it back as it is now.
-pub fn endChange(data: element_data.View, change: ?Change) void {
-    const taken = change orelse return;
-    if (taken.maps.degraded) return;
-    const facts = factsOfData(data);
-    if (facts.hasKeys()) taken.maps.register(facts, taken.member, taken.root);
+    const maps = mapsOfRoot(root) orelse return;
+    const member = Link.to(node.registeredInstance() orelse return);
+    maps.unregister(were, member, root);
+    maps.register(now, member, root);
 }
 
 // =============================================================================

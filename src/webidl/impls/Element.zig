@@ -1254,20 +1254,14 @@ noinline fn ownAttributeChangeSteps(
         // a step added there that asks getElementById must be given the old
         // ID, or it finds nothing where the maps expect the element and
         // degrades them.
-        if (!sameAttributeValue(old_value, value)) {
-            const change = dom.tree_ordered_map.beginChange(node, attrsOf(instance, internal), .{ .id_was = old_value orelse "" });
-            if (change != null) dom.tree_ordered_map.endChange(attrsOf(instance, internal), change);
-        }
+        if (!sameAttributeValue(old_value, value)) dom.tree_ordered_map.nameChanged(node, attrsOf(instance, internal), .{ .id_was = old_value orelse "" });
     } else if (own.name) {
         audit.ran(.name, null);
         // domindex1: and its name attribute, which names embed, form,
         // iframe, img and object elements (Blink Element::UpdateName, WebKit
         // Element::updateName) - an img's ID too, while the name is
         // non-empty.
-        if (!sameAttributeValue(old_value, value)) {
-            const change = dom.tree_ordered_map.beginChange(node, attrsOf(instance, internal), .{ .was = old_value orelse "" });
-            if (change != null) dom.tree_ordered_map.endChange(attrsOf(instance, internal), change);
-        }
+        if (!sameAttributeValue(old_value, value)) dom.tree_ordered_map.nameChanged(node, attrsOf(instance, internal), .{ .was = old_value orelse "" });
     } else if (own.slot) {
         audit.ran(.slot, null);
         // DOM 4.2.2.2: the slottable's name follows its slot attribute - it
