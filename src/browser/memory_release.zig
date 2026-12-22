@@ -442,7 +442,6 @@ test "Gate: starting does not wait for the release - while it runs none is start
     // another over the same record (another Browser's loop).
     fake.now_ns += 60 * std.time.ns_per_s;
     try testing.expect(!gate.release(.idle));
-    try testing.expect(!gate.release(.pressure));
     try testing.expect(!fake.gate().release(.idle));
     try testing.expectEqual(@as(u32, 1), fake.asked);
 
@@ -457,6 +456,70 @@ test "Gate: starting does not wait for the release - while it runs none is start
     fake.hold_open = false;
     try testing.expect(gate.release(.idle));
     try testing.expectEqual(@as(u32, 2), fake.asked);
+}
+
+test "Gate: a critical notice right after an idle release starts a release" {
+    const s = std.time.ns_per_s;
+    var fake: Fake = .{ .release_returns = 64 * 1024 * 1024 };
+    const gate = fake.gate();
+    try testing.expect(gate.release(.idle));
+    // A second later a page has let go of what it held, and the OS is short.
+    fake.now_ns += s;
+    try testing.expect(!gate.release(.idle));
+    try testing.expect(gate.release(.pressure));
+    try testing.expectEqual(platform.MemoryRelease.pressure, fake.last_level.?);
+    try testing.expectEqual(@as(u64, 2), gate.count());
+    // The idle loops wait from that one's end as from any other's.
+    fake.now_ns += 5 * s - 1;
+    try testing.expect(!gate.release(.idle));
+    fake.now_ns += 1;
+    try testing.expect(gate.release(.idle));
+}
+
+test "Gate: a repeated critical notice is held off by the last one's release, whatever idle loops released since" {
+    const ms = std.time.ns_per_ms;
+    const s = std.time.ns_per_s;
+    var fake: Fake = .{ .release_takes_ns = 300 * ms, .release_returns = 64 * 1024 * 1024 };
+    const gate = fake.gate();
+    try testing.expect(gate.release(.pressure));
+    const end = fake.now_ns;
+    // 20 x 300 ms, as after any release.
+    for (0..100) |_| try testing.expect(!gate.release(.pressure));
+    fake.now_ns = end + 6 * s - 1;
+    try testing.expect(!gate.release(.pressure));
+    try testing.expectEqual(@as(u32, 1), fake.asked);
+    fake.now_ns = end + 6 * s;
+    try testing.expect(gate.release(.idle));
+    try testing.expect(gate.release(.pressure));
+    try testing.expect(!gate.release(.pressure));
+    try testing.expectEqual(@as(u32, 3), fake.asked);
+}
+
+test "Gate: a critical notice while an idle release runs is answered when it ends; while a release at pressure runs, it is held off" {
+    const s = std.time.ns_per_s;
+    var fake: Fake = .{ .hold_open = true, .release_returns = 64 * 1024 * 1024 };
+    const gate = fake.gate();
+    // The idle release may have passed what the notice's collection freed.
+    try testing.expect(gate.release(.idle));
+    try testing.expect(gate.release(.pressure));
+    // However many notices come meanwhile, one release answers them.
+    try testing.expect(gate.release(.pressure));
+    try testing.expect(!gate.release(.idle));
+    try testing.expectEqual(@as(u32, 1), fake.asked);
+    fake.finish();
+    try testing.expect(!gate.isReleasing());
+    try testing.expectEqual(@as(u32, 2), fake.asked);
+    try testing.expectEqual(platform.MemoryRelease.pressure, fake.last_level.?);
+    try testing.expectEqual(@as(u64, 2), gate.count());
+    try testing.expect(!gate.release(.pressure));
+
+    fake.now_ns += 5 * s;
+    try testing.expect(gate.release(.pressure));
+    try testing.expect(gate.isReleasing());
+    try testing.expect(!gate.release(.pressure));
+    fake.finish();
+    try testing.expect(!gate.isReleasing());
+    try testing.expectEqual(@as(u32, 3), fake.asked);
 }
 
 test "Gate: when no thread can be started the gate asks again after 5 seconds, and nothing is counted" {

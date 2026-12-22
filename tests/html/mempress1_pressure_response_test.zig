@@ -183,6 +183,23 @@ fn notifyWarningAndNormalDoNothing() !void {
     try testing.expectEqual(@as(u32, 0), recorder.pressure);
 }
 
+fn criticalAfterAnIdleReleaseReleases() !void {
+    var recorder: Recorder = .{};
+    defer recorder.gate().settle();
+    const page = try openWith(&recorder);
+    defer page.close();
+    // An idle loop's release ended a moment ago: idle loops wait 5 seconds.
+    const wait = Recorder.now(null) + 5 * std.time.ns_per_s;
+    recorder.hold.not_before_ns.store(wait, .release);
+    try postPressure(page, .critical);
+    try page.turn();
+    try testing.expectEqual(@as(u32, 1), recorder.pressure);
+}
+
+test "a critical memory-pressure event releases the allocator's free memory though an idle release ended a moment ago" {
+    try helpers.onFreshThread(criticalAfterAnIdleReleaseReleases);
+}
+
 test "Browser.notifyMemoryPressure at warning or normal collects and releases nothing" {
     try helpers.onFreshThread(notifyWarningAndNormalDoNothing);
 }
