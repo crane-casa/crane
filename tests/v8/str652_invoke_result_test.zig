@@ -12,7 +12,6 @@ const builtin = @import("builtin");
 const testing = std.testing;
 const runtime = @import("runtime");
 const engine = @import("engine");
-const typedefs = @import("typedefs");
 const v8 = @import("v8");
 const ffi = v8.ffi;
 const fixture = @import("evt657_page.zig");
@@ -154,7 +153,9 @@ test "this and the arguments are the caller's own: an object by its handle, a pr
         defer ffi.v8_Global_Dispose(chunk);
         const document = try fixture.platformObject(realm, "document");
         const this_arg: engine.CallbackThis = .{ .value = owned(source).value };
-        const controller: typedefs.ReadableStreamController = .{ .readable_stream_default_controller = document };
+        // The shape of a stream's controller argument (typedefs.ReadableStreamController, no module of this test's).
+        const Controller = union(enum) { readable_stream_default_controller: *runtime.Instance, readable_byte_stream_controller: *runtime.Instance };
+        const controller: Controller = .{ .readable_stream_default_controller = document };
         const Any = @import("webidl").Opt(runtime.JSValue);
         const before = try p.oneCalls();
         try testing.expectEqual(null, try p.invoke(realm, "f", this_arg, .{ owned(chunk).value, document }));

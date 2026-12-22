@@ -96,7 +96,7 @@ const Job = struct {
 test "a promise job's scope is script running, and makes no handle of its context" {
     var page = try Page.make();
     defer page.end();
-    const promise = try engine.promiseResolvedWithUndefined(page.realm);
+    const promise = try engine.createResolvedPromise(page.realm, .undefined);
     defer promise.release();
     var job: Job = .{ .agent = page.agent };
     try engine.reactToPromise(page.realm, promise.value, &Job.steps, &job);
