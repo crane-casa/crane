@@ -379,6 +379,8 @@ test "G6: after a task's end the next blocks issued are the lowest free ones, in
         scope.arena.destroy(ElementState, blocks[i]);
     }
     engine.endTask();
+    // The slots after the 400th, claimed with it, would be issued first.
+    engine.returnClaims();
     for (blocks[50..400]) |expected| {
         const again = try scope.arena.create(ElementState);
         try testing.expectEqual(addressOf(expected), addressOf(again));

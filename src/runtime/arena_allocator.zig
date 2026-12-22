@@ -117,7 +117,14 @@ pub const ArenaAllocator = struct {
     pub fn create(self: *ArenaAllocator, comptime T: type) !*T {
         if (@sizeOf(T) == 0) return @ptrFromInt(@alignOf(T));
         const e = try self.engine();
-        const block = try e.alloc(comptime targetOf(T), @sizeOf(T), @alignOf(T), heap.Site.of(T), @returnAddress());
+        const target = comptime targetOf(T);
+        // Past the largest class, a run of spans, or aligned past what every
+        // class block is: the calls that take any size.
+        const typed = comptime heap.classes.classOf(@sizeOf(T), @alignOf(T)) != null and @alignOf(T) <= heap.classes.natural_alignment;
+        const block = if (typed)
+            e.allocTyped(target, @sizeOf(T), @alignOf(T), heap.Site.of(T)) orelse return error.OutOfMemory
+        else
+            try e.alloc(target, @sizeOf(T), @alignOf(T), heap.Site.of(T), @returnAddress());
         return @ptrCast(@alignCast(block));
     }
 

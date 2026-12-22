@@ -19,8 +19,9 @@
 //!   ever written into a freed block but its fill (libpas: "Libpas never
 //!   puts information about a free object inside that object");
 //! - LOWEST ADDRESS FIRST: the lowest span of the bucket with a free slot,
-//!   then its lowest free slot - never LIFO (Firefox ca3da38c7757: address
-//!   order won back 61-75% of a 10x DOM-mutation regression);
+//!   then its lowest free slots - never LIFO (Firefox ca3da38c7757: address
+//!   order won back 61-75% of a 10x DOM-mutation regression). A State or
+//!   satellite bucket takes them a word of the slot map at a time (`Claim`);
 //! - VALIDATED FREES, in every build: the block is this heap's, in a span of
 //!   its class, at a slot boundary, allocated (a double free is a panic,
 //!   quarantined slots included - PartitionAlloc catches only an immediate
@@ -241,8 +242,8 @@ pub const Config = struct {
     /// up to `retired_spans_max` at once (Linux's vm.max_map_count). Never
     /// an Instance-slot span: reading a freed slot's generation is a legal
     /// read (SlabAllocator.generationOf). Detection only: a freed block takes
-    /// production's path - the window cache's lock-free quarantine, the
-    /// magazine - and its span retires when it empties (audit report-B M3,
+    /// production's path - the window cache's lock-free quarantine, its
+    /// span's map - and its span retires when it empties (audit report-B M3,
     /// [ruling hardfix2-1]; tests/runtime/hardfix2_bug_finding_quarantine_test.zig).
     retire_freed_spans: bool,
     /// Keep an allocation site per block for the leak report.
@@ -409,9 +410,9 @@ pub const SpanEntry = extern struct {
     chunk: u32,
     /// Its place in that chunk.
     ordinal: u32,
-    /// The engine's clock at its last release of a slot - to its span or to
-    /// its bucket's magazine: once it is empty, when it emptied (what idle
-    /// decommit ages it from), however long a magazine held its last block.
+    /// The engine's clock at its last release of a slot: once it is empty,
+    /// when it emptied (what idle decommit ages it from), however long its
+    /// bucket's claim (`Claim`) kept it from counting as empty.
     empty_since: u32,
     /// Its sites array in the metadata pool (offset / 256 + 1), or 0.
     sites: u32,
@@ -428,10 +429,11 @@ comptime {
     if (map_words * 8 != browser_heap.slot_map_bytes) @compileError("a slot map is slot_map_bytes");
 }
 
-/// A slot's state, two bits in its span's slot map. `cached`: released (past
-/// the quarantine, if it went there) and held in its bucket's magazine for
-/// the next allocation - still free state, out of the block: a free of it is
-/// a double free (`Engine.freeIn`), and the span counts it as used.
+/// A slot's state, two bits in its span's slot map. `cached`: a general block
+/// an agent's cache holds for its next allocation (`AgentCache`) - still free
+/// state, out of the block: a free of it is a double free (`Engine.freeIn`),
+/// and the span counts it as used. A slot its bucket has claimed (`Claim`) is
+/// `free` here until it is issued, and counted as used too.
 const SlotState = enum(u2) { free = 0, allocated = 1, quarantined = 2, cached = 3 };
 
 /// The tiers a bucket's spans are found in, lowest address first.
@@ -484,32 +486,141 @@ const Bucket = struct {
     general: bool = false,
     /// Its spans in the empty tier now (committed, no block in use).
     empty_count: u32 = 0,
-    /// Blocks allocated (not quarantined) now, and issued over the heap's
-    /// life.
-    live: u32 = 0,
+    /// The slots its next blocks come from (State, Instance and satellite
+    /// blocks: `Claim`).
+    claim: Claim = .{},
+    /// Blocks issued over the heap's life, and those of them freed since
+    /// (held in the quarantine or let go): `live` is what is left.
     issued: usize = 0,
-    /// The most blocks live at once over the heap's life: `live`'s high-water
-    /// mark. Not the spans' slots: a slot the quarantine holds or the magazine
-    /// caches is no live block, yet keeps its span's slot taken.
-    live_peak: u32 = 0,
-    /// The live blocks' requests' bytes, and every request's over the
-    /// heap's life.
-    requested: usize = 0,
+    freed: usize = 0,
+    /// The bytes of every request over the heap's life, and of those the
+    /// freed blocks': `requested`.
     requested_total: usize = 0,
-    /// Of `issued`, the slots issued for the first time (the rest were
-    /// freed before: reissues).
+    requested_freed: usize = 0,
+    /// The most blocks live at once over the heap's life, up to the last
+    /// free: `peak`. Not the spans' slots: a slot the quarantine holds is no
+    /// live block, yet keeps its span's slot taken.
+    live_peak: u32 = 0,
+    /// Slots taken for the first time (the rest were freed before), those a
+    /// claim holds unissued among them: `reissued`.
     fresh: usize = 0,
-    /// The magazine: the blocks released last, reissued first (`Engine.
-    /// release`, `Engine.allocIn`) - a pool chunk of `magazine_depth` block
-    /// offsets (window offset / 16), `no_chunk` until the bucket first
-    /// releases one; how many it holds.
-    mag: u32 = no_chunk,
-    mag_count: u16 = 0,
+
     // The partition's figures (PartitionStats' live and total counts) are
     // these, summed when asked (`Engine.stats`): one bucket's line is what
     // an allocation and a free touch, never a second line of totals (lane
-    // hard1's P1: the totals' updates were 3.3 ns of a 36 ns pair).
+    // hard1's P1: the totals' updates were 3.3 ns of a 36 ns pair). And each
+    // side only counts up: an allocation what it issued, a free what it freed
+    // (lane parse2, GitHub #735) - the difference, the peak and what a claim
+    // holds are worked out by who asks.
+
+    /// Blocks allocated (not quarantined) now.
+    inline fn live(b: *const Bucket) usize {
+        return b.issued -% b.freed;
+    }
+
+    /// The most blocks live at once so far.
+    fn peak(b: *const Bucket) usize {
+        return @max(b.live_peak, b.live());
+    }
+
+    /// The live blocks' requests' bytes.
+    fn requested(b: *const Bucket) usize {
+        return b.requested_total -| b.requested_freed;
+    }
+
+    /// Of the blocks issued, those in a slot freed before.
+    fn reissued(b: *const Bucket) usize {
+        return b.issued - (b.fresh - if (b.claim.fresh) b.claim.count() else 0);
+    }
+
+    /// A block is no longer live. The peak is read here, before the count
+    /// drops: `live` rises only between two frees.
+    inline fn blockFreed(b: *Bucket) void {
+        const now = b.live();
+        if (now > b.live_peak) b.live_peak = @truncate(now);
+        b.freed +%= 1;
+    }
+
+    /// Its request's bytes. Never past those requested: a general block an
+    /// agent's cache issued is not counted there.
+    inline fn requestFreed(b: *Bucket, size: usize) void {
+        b.requested_freed = @min(b.requested_total, b.requested_freed +| size);
+    }
 };
+
+/// The slots a State, Instance or satellite bucket issues next: free slots of
+/// ONE word of one span's slot map, claimed together (`Engine.claimWord`) and
+/// issued one after another, lowest first (lane parse2, GitHub #735). The span
+/// search, the scan of the slot map, the span's counts and tiers and the
+/// question whether a slot was ever issued are then paid once a word, and an
+/// allocation is: take the lowest bit, write the slot's state, compute the
+/// address, check the block. They were paid for every block, 330 instructions
+/// of a State block's issue.
+///
+/// Go's allocator does this over a span's allocBits (runtime/mbitmap.go
+/// refillAllocCache and runtime/malloc.go nextFreeFast, go1.24.0: 64 slots, a
+/// count of trailing zeros, one multiply), and jemalloc fills a thread's cache
+/// from a slab's bitmap a word at a time (src/arena.c
+/// arena_slab_reg_alloc_batch, 5.3.0). PartitionAlloc and Oilpan are as short
+/// because their free list runs through the freed blocks themselves
+/// (partition_freelist_entry.h, free-list.h), which this heap does not do.
+///
+/// WHAT HOLDS OF A CLAIMED SLOT not issued yet:
+/// - its state in the slot map stays `free`, and every issue writes its own
+///   slot `allocated`: a free of it is a double free, and no walk, count or
+///   leak report sees a block there. No build skips a write;
+/// - its span counts it as used, so the span neither empties nor offers it;
+/// - it was free when it was claimed. A slot the quarantine holds is not, and
+///   one released afterwards waits for a later claim: no block comes back
+///   sooner than the quarantine promises, and one freed outside a task comes
+///   back later than it did from the stack of released blocks this replaced
+///   (the magazine, 32 deep, last released first: lane hard1's P1);
+/// - it is the bucket's, under the bucket's lock or on its thread: no thread or
+///   agent holds one, so none is lost when an agent ends;
+/// - the next idle turn gives it back (`Engine.returnClaims`).
+///
+/// WHERE THE RANDOM CHOICE IS. Not in the word: a claim takes the bucket's
+/// lowest span with room and its lowest word, in address order, as every
+/// allocation did before. It is in the BUCKET: a node's interface draws one of
+/// `random_buckets` for the Browser's life (`HalfDraw`), and each has its own
+/// spans and its own claim. And which freed slots are there to be claimed is
+/// the quarantine's draw, one a block (`Engine.pass`).
+const Claim = struct {
+    /// The slots not issued yet: the low bit of each one's pair, as `free` ^
+    /// `allocated` has it.
+    left: u64 = 0,
+    /// The word of the slot map they are in, and the block of its slot 0.
+    word: *u64 = undefined,
+    base: [*]align(16) Sixteen = undefined,
+    span: u32 = no_span,
+    /// What an issue does besides (`Check`).
+    check: Check = .zero,
+    /// None of its slots was issued since its span opened, or every one was.
+    fresh: bool = false,
+
+    /// Block addresses count in sixteens: every block is a multiple of 16
+    /// bytes, so the type keeps the alignment.
+    const Sixteen = [classes.natural_alignment]u8;
+
+    const Check = enum(u8) {
+        /// Every slot was freed before: the block still reads zero, or it was
+        /// written after its free.
+        zero,
+        /// Never issued (production): no free to have been written after, and
+        /// reading it would only fault its page in twice (lane hardfix3 D5).
+        none,
+        /// The poisoning heap's checks, and a site for each block:
+        /// `Engine.issueAny`.
+        any,
+    };
+
+    inline fn count(c: *const Claim) u16 {
+        return @popCount(c.left);
+    }
+};
+
+/// The slots a claim takes at most: a word of a slot map, two bits a slot.
+pub const claim_slots: usize = 32;
 
 /// The random buckets per (size class, node kind) (design 3.2 step 5,
 /// WebKit's TZone, f3f8a5374a00): each node interface goes to one of K, by a
@@ -521,25 +632,30 @@ const Bucket = struct {
 /// integrator's ruling 2026-11-24. A variant is this constant.
 pub const random_buckets: usize = 2;
 
-/// A bucket's magazine: the blocks it released last, reissued first, with no
-/// span search, tier flip or slot-map scan (lane hard1's P1: those were the
-/// core's 26 ns a pair against 8.5 for the old LIFO lists; lowest-address-
-/// first itself measured nothing). Chromium's ThreadCache has the same
-/// place - after the scheduler-loop quarantine, before the slot spans
-/// (partition_alloc/thread_cache.h, ThreadCache::MaybePutInCache, Chromium
-/// 461c62b66d7c) - so delayed reuse is the quarantine's as before; unlike
-/// it, the magazine keeps the free state out of the block (offsets in a side
-/// array, design 3.4). It relaxes lowest-address-first within its depth
-/// only, and takes a block only from a span at or below its bucket's lowest
-/// span with room (`release`); idle decommit and pressure drain it
-/// (`drainMagazines`). The bug-finding run uses it as production does (audit
-/// report-B M3): a span it keeps open is one that run would not have retired
-/// on that release. 0 turns it off.
-pub const magazine_depth: usize = 32;
+/// The Browser's draw of a random bucket for each node interface.
+///
+/// Multiply-shift with a random 64-bit factor and addend over 32-bit keys: for
+/// any two keys, the four ways they can fall into the two halves are equally
+/// likely (Dietzfelbinger 1996, "Universal hashing and k-wise independent
+/// random variables via integer arithmetic without primes", theorem 3: with a
+/// 32-bit key and one bit out, 64-bit arithmetic is enough). That is what is
+/// asked of it - two interfaces share a half with probability 1/2, and which
+/// they are does not follow from their addresses - at five instructions, where
+/// splitmix64's finaliser over a seed took thirty (lane parse2, GitHub #735).
+pub const HalfDraw = struct {
+    factor: u64 = 0,
+    addend: u64 = 0,
 
-comptime {
-    if (magazine_depth * @sizeOf(u32) > 256) @compileError("a magazine is one pool chunk");
-}
+    pub fn of(random: std.Random) HalfDraw {
+        return .{ .factor = random.int(u64), .addend = random.int(u64) };
+    }
+
+    pub inline fn half(draw: HalfDraw, key: u32) usize {
+        if (random_buckets == 1) return 0;
+        comptime std.debug.assert(std.math.isPowerOfTwo(random_buckets));
+        return @intCast((@as(u64, key) *% draw.factor +% draw.addend) >> (64 - @ctz(random_buckets)));
+    }
+};
 
 /// Buckets: node = 3 kinds x K x classes, then the large runs; satellite =
 /// exact 16-B classes (`Classes`), then the large runs; objects = the State
@@ -691,8 +807,9 @@ const Partition = struct {
     /// Metadata committed up to here: span table, slot maps.
     table_hi: usize,
     map_hi: usize,
-    /// The node partition's thread token: the first that made a block in it.
-    owner: ?usize = null,
+    /// The node partition's thread token: the first that made a block in it,
+    /// 0 until then (no thread's token is 0: `platform.currentThreadToken`).
+    owner: usize = 0,
     /// The objects and bytes partitions' lock (every agent's thread
     /// allocates there).
     mutex: std.Io.Mutex = .init,
@@ -1027,6 +1144,8 @@ const OldSlots = [map_words / 2]u64;
 
 /// The high bit of each slot's pair: set alone (`10`) in a held slot's.
 const pair_high: u64 = 0xaaaa_aaaa_aaaa_aaaa;
+/// The low bit: set alone (`01`) in an allocated slot's.
+const pair_low: u64 = pair_high >> 1;
 
 /// The spans whose `SpanFrees` are kept, each in the place its index names. A
 /// tree's teardown frees by turns into its elements' spans (each interface
@@ -1176,8 +1295,8 @@ pub const Engine = struct {
     bytes_buckets: [bytes_bucket_count]Bucket,
     quarantine: Quarantine = .{},
     prng: std.Random.DefaultPrng,
-    /// The Browser's seed for `randomBucket`.
-    bucket_seed: u64 = 0,
+    /// The Browser's draw for `randomBucket`.
+    halves: HalfDraw = .{},
     /// The engine's clock, ms: what the window agent's loop last read
     /// (`setNow`), so a free never reads a clock.
     now_ms: std.atomic.Value(u32) = .init(0),
@@ -1333,7 +1452,7 @@ pub const Engine = struct {
         engine.bytes = partitionAt(.bytes, bytes_lo, bytes_hi, page);
         engine.quarantine = .{};
         engine.prng = .init(seed);
-        engine.bucket_seed = 0;
+        engine.halves = .{};
         engine.now_ms = .init(0);
         engine.retired = .init(0);
         engine.pressure_hook = null;
@@ -1348,7 +1467,7 @@ pub const Engine = struct {
         engine.caches = null;
         engine.free_caches = null;
         engine.alloc_observer = null;
-        engine.bucket_seed = engine.prng.random().int(u64);
+        engine.halves = .of(engine.prng.random());
         if (!config.general_heap) {
             for (&engine.node_buckets, 0..) |*b, i| b.* = bucketShape(.node, i);
             for (&engine.satellite_buckets, 0..) |*b, i| b.* = bucketShape(.satellite, i);
@@ -1660,11 +1779,16 @@ pub const Engine = struct {
     /// first that made a node block (design 3.7). False, and recorded, off
     /// it.
     inline fn onNodeThread(self: *Engine, address: usize, now: usize) bool {
-        const owner = self.node.owner orelse {
+        if (self.node.owner == now) return true;
+        return self.takeNodeThread(address, now);
+    }
+
+    fn takeNodeThread(self: *Engine, address: usize, now: usize) bool {
+        @branchHint(.cold);
+        if (self.node.owner == 0) {
             self.node.owner = now;
             return true;
-        };
-        if (owner == now) return true;
+        }
         self.violation(.wrong_thread, address);
         return false;
     }
@@ -1915,7 +2039,7 @@ pub const Engine = struct {
         if (bytes > max_block_bytes) return error.OutOfMemory;
         switch (target) {
             .node => |kind| {
-                const k: usize = if (random_buckets == 1) 0 else self.randomBucket(site);
+                const k = self.randomBucket(site);
                 const bi: u16 = if (classes.classOf(size, alignment)) |class| nodeBucket(kind, k, class) else largeBucket(.node, runOf(bytes));
                 if (!self.onNodeThread(0, platform.currentThreadToken())) return error.OutOfMemory;
                 return self.allocIn(&self.node, bi, size, site, return_address);
@@ -1929,15 +2053,11 @@ pub const Engine = struct {
         }
     }
 
-    /// The random bucket of a node interface (its State type's site): a
-    /// hash of the type's identity and the Browser's seed.
-    fn randomBucket(self: *Engine, site: ?*const Site) usize {
-        const key = @as(u64, @intFromPtr(site orelse return 0)) ^ self.bucket_seed;
-        // splitmix64's finaliser.
-        var z = key +% 0x9e37_79b9_7f4a_7c15;
-        z = (z ^ (z >> 30)) *% 0xbf58_476d_1ce4_e5b9;
-        z = (z ^ (z >> 27)) *% 0x94d0_49bb_1331_11eb;
-        return @intCast((z ^ (z >> 31)) % random_buckets);
+    /// The random bucket of a node interface, by its State type's site: the
+    /// low 32 bits of its address, which no two sites of a binary under 4 GB
+    /// share.
+    inline fn randomBucket(self: *const Engine, site: ?*const Site) usize {
+        return self.halves.half(@truncate(@intFromPtr(site orelse return 0)));
     }
 
     /// An Instance slot (32 bytes), its Instance bytes zero; its stamp is
@@ -1950,8 +2070,8 @@ pub const Engine = struct {
     }
 
     pub const InstanceBlocks = struct {
-        slot: *[instance_slot_bytes]u8,
-        state: [*]u8,
+        slot: *align(classes.natural_alignment) [instance_slot_bytes]u8,
+        state: [*]align(classes.natural_alignment) u8,
     };
 
     /// An Instance slot and its State block in one call, the objects lock
@@ -1966,7 +2086,7 @@ pub const Engine = struct {
         if (bytes > max_block_bytes) return error.OutOfMemory;
         switch (target) {
             .node => |kind| {
-                const k: usize = if (random_buckets == 1) 0 else self.randomBucket(site);
+                const k = self.randomBucket(site);
                 const class = classes.classOf(size, alignment);
                 const bi: u16 = if (class) |c| nodeBucket(kind, k, c) else largeBucket(.node, runOf(bytes));
                 const thread = platform.currentThreadToken();
@@ -1980,7 +2100,7 @@ pub const Engine = struct {
                     self.freeIn(&self.node, @intFromPtr(state) - self.heap.window_base, want, false, size, thread);
                     return err;
                 };
-                return .{ .slot = @ptrCast(slot), .state = state };
+                return .{ .slot = @ptrCast(@alignCast(slot)), .state = @alignCast(state) };
             },
             .objects => {
                 const bi: u16 = if (classes.classOf(size, alignment)) |class| @intCast(class) else largeBucket(.objects, runOf(bytes));
@@ -1991,52 +2111,285 @@ pub const Engine = struct {
                     self.freeIn(&self.objects, @intFromPtr(slot) - self.heap.window_base, instance_bucket, true, instance_fill_bytes, null);
                     return err;
                 };
-                return .{ .slot = @ptrCast(slot), .state = state };
+                return .{ .slot = @ptrCast(@alignCast(slot)), .state = @alignCast(state) };
             },
         }
     }
 
+    /// `allocInstanceWith` for a State whose size, alignment and target the
+    /// caller knows at compile time - a platform object's: with its slots
+    /// claimed (`Claim`), each block is a bit taken, its state written, its
+    /// address computed and its bytes checked. Null: out of memory, or a node
+    /// made off the window agent's thread; nothing is kept then.
+    pub inline fn allocInstanceTyped(self: *Engine, comptime target: Target, comptime size: usize, comptime alignment: usize, site: *const Site) ?InstanceBlocks {
+        const class = comptime classes.classOf(size, alignment) orelse @compileError("a State past the largest class is a run of spans: allocInstanceWith");
+        const slots = &self.objects_buckets[instance_bucket];
+        switch (target) {
+            .node => |kind| {
+                if (!self.onNodeThread(0, platform.currentThreadToken())) return null;
+                const state = self.issue(&self.node, self.nodeBucketOf(kind, class, site), Classes.bytes(class), size, site) orelse return null;
+                std.Io.Threaded.mutexLockUncancelable(&self.objects.mutex);
+                const slot = self.issue(&self.objects, slots, instance_slot_bytes, instance_fill_bytes, null);
+                std.Io.Threaded.mutexUnlock(&self.objects.mutex);
+                if (slot) |at| return .{ .slot = @ptrCast(at), .state = state };
+                self.free(state, size, alignment);
+                return null;
+            },
+            .objects => {
+                std.Io.Threaded.mutexLockUncancelable(&self.objects.mutex);
+                defer std.Io.Threaded.mutexUnlock(&self.objects.mutex);
+                const slot = self.issue(&self.objects, slots, instance_slot_bytes, instance_fill_bytes, null) orelse return null;
+                if (self.issue(&self.objects, &self.objects_buckets[class], Classes.bytes(class), size, site)) |state|
+                    return .{ .slot = @ptrCast(slot), .state = state };
+                self.freeIn(&self.objects, @intFromPtr(slot) - self.heap.window_base, instance_bucket, true, instance_fill_bytes, null);
+                return null;
+            },
+        }
+    }
+
+    /// `alloc` for a type's block, all of it known at compile time but its
+    /// site. Null as `allocInstanceTyped` gives it.
+    pub inline fn allocTyped(self: *Engine, comptime target: Target, comptime size: usize, comptime alignment: usize, site: *const Site) ?[*]align(16) u8 {
+        const class = comptime classes.classOf(size, alignment) orelse @compileError("a block past the largest class is a run of spans: alloc");
+        switch (target) {
+            .node => |kind| {
+                if (!self.onNodeThread(0, platform.currentThreadToken())) return null;
+                return self.issue(&self.node, self.nodeBucketOf(kind, class, site), Classes.bytes(class), size, site);
+            },
+            .objects => {
+                std.Io.Threaded.mutexLockUncancelable(&self.objects.mutex);
+                defer std.Io.Threaded.mutexUnlock(&self.objects.mutex);
+                return self.issue(&self.objects, &self.objects_buckets[class], Classes.bytes(class), size, site);
+            },
+        }
+    }
+
+    /// The bucket of a node's State block: its kind's and class's, in the half
+    /// its interface drew.
+    inline fn nodeBucketOf(self: *Engine, comptime kind: NodeKind, comptime class: usize, site: ?*const Site) *Bucket {
+        const first = comptime nodeBucket(kind, 0, class);
+        return &self.node_buckets[first + self.randomBucket(site) * Classes.count];
+    }
+
+    /// The next block of bucket `b`, of a size known at compile time; null
+    /// out of memory. `issueAny` for everything but a slot already claimed.
+    inline fn issue(self: *Engine, p: *Partition, b: *Bucket, comptime block_bytes: usize, comptime size: usize, site: ?*const Site) ?[*]align(16) u8 {
+        const check = b.claim.check;
+        if (b.claim.left == 0 or check == .any) {
+            @branchHint(.unlikely);
+            return self.issueAny(p, b, size, site, 0) catch null;
+        }
+        const block = takeClaimed(b, block_bytes, size);
+        if (check == .zero and !zeroSized(size, block)) self.wroteAfterFree(block[0..size]);
+        self.noteAlloc(p.id, size, @intFromPtr(block));
+        return block;
+    }
+
+    /// The lowest slot the bucket has claimed and not issued is issued: its
+    /// state, its count, its request's bytes. Its block.
+    inline fn takeClaimed(b: *Bucket, block_bytes: usize, size: usize) [*]align(16) u8 {
+        comptime std.debug.assert(@backingInt(SlotState.free) == 0 and @backingInt(SlotState.allocated) == 1);
+        const claim = &b.claim;
+        const bit = claim.left & (0 -% claim.left);
+        claim.left ^= bit;
+        // One writer a word: the node partition's thread, or the holder of the
+        // objects lock (`slotSet`).
+        const word = @atomicLoad(u64, claim.word, .monotonic);
+        // Nothing changes a claimed slot but this: `free`, and a free of it is
+        // refused (`freeIn`, `freeHeld`).
+        if (builtin.mode == .debug) invariant.assert(word & (bit | bit << 1) == 0, @src());
+        @atomicStore(u64, claim.word, word | bit, .monotonic);
+        b.issued +%= 1;
+        b.requested_total +%= size;
+        const slot: usize = @ctz(bit) / 2;
+        return @ptrCast(claim.base + slot *% (block_bytes / @sizeOf(Claim.Sixteen)));
+    }
+
+    /// `issue` for any size, for a bucket with nothing claimed, and for a heap
+    /// that poisons or records sites.
+    fn issueAny(self: *Engine, p: *Partition, b: *Bucket, size: usize, site: ?*const Site, return_address: usize) Error![*]align(16) u8 {
+        if (b.claim.left == 0) try self.claimWord(p, b);
+        const claim = &b.claim;
+        const block = takeClaimed(b, b.block_bytes, size);
+        // Production skips the read of a slot never issued, as hardened_malloc's
+        // write_after_free_check runs only on a slab that was used before
+        // (h_malloc.c allocate_small); a poisoning heap reads every block.
+        if (claim.check != .none) self.verifyFreed(block[0..size], claim.fresh);
+        const e = self.entry(claim.span);
+        if (e.sites != 0) {
+            const at = @intFromPtr(block) - self.spanAddress(claim.span);
+            self.sitesOf(e)[at / b.block_bytes] = if (site) |s| @intFromPtr(s) else return_address | site_return_tag;
+        }
+        self.noteAlloc(p.id, size, @intFromPtr(block));
+        return block;
+    }
+
+    /// Claim free slots for the bucket's next blocks (`Claim`): those of the
+    /// lowest word with one, in its lowest span with room. All of them were
+    /// issued before or none was - the ones issued before first, they are the
+    /// lower ones - so that one question answers for the claim.
+    fn claimWord(self: *Engine, p: *Partition, b: *Bucket) Error!void {
+        invariant.assert(b.claim.left == 0 and !b.general and b.kind != .large, @src());
+        const index = try self.spanWithRoom(p, b);
+        const e = self.entry(index);
+        if (e.used == 0) self.leftEmpty(p, e);
+        const map = self.slotMap(index);
+        var w: usize = e.hint / claim_slots;
+        var open = freePairs(map, w) & ~pairsBelow(e.hint % claim_slots);
+        while (open == 0) {
+            w += 1;
+            invariant.assert(w * claim_slots < e.slots, @src());
+            open = freePairs(map, w);
+        }
+        const first = w * claim_slots;
+        open &= pairsBelow(@as(usize, e.slots) - first);
+        invariant.assert(open != 0, @src());
+        const issued_before = open & pairsBelow(@as(usize, e.issued_hi) -| first);
+        const fresh = issued_before == 0;
+        const take = if (fresh) open else issued_before;
+        const n: u16 = @popCount(take);
+        if (fresh) {
+            e.issued_hi = @intCast(first + (63 - @as(usize, @clz(take))) / 2 + 1);
+            b.fresh += n;
+        }
+        const left = open ^ take;
+        e.hint = @intCast(first + if (left == 0) claim_slots else @ctz(left) / 2);
+        self.slotsTaken(p, b, e, n);
+        b.claim = .{
+            .left = take,
+            .word = &map[w],
+            .base = @ptrFromInt(self.spanAddress(index) + first * b.block_bytes),
+            .span = index,
+            .check = if (self.config.fill == .poison or e.sites != 0) .any else if (fresh) .none else .zero,
+            .fresh = fresh,
+        };
+    }
+
+    /// The slots of word `w` of the map that are free (00), by the low bits of
+    /// their pairs.
+    inline fn freePairs(map: *const [map_words]u64, w: usize) u64 {
+        const word = @atomicLoad(u64, &map[w], .monotonic);
+        return ~(word | (word >> 1)) & pair_low;
+    }
+
+    /// The low bits of the pairs of a word's first `n` slots.
+    inline fn pairsBelow(n: usize) u64 {
+        return if (n >= claim_slots) pair_low else pair_low & ((@as(u64, 1) << @intCast(2 * n)) - 1);
+    }
+
+    /// What the bucket claimed and has not issued goes back to its span: the
+    /// span may be empty then, aged from its last release. A slot that was
+    /// never issued is that again.
+    fn returnClaim(self: *Engine, p: *Partition, b: *Bucket) void {
+        const claim = &b.claim;
+        if (claim.left == 0) return;
+        const n = claim.count();
+        const e = self.entry(claim.span);
+        const w = (@intFromPtr(claim.word) - @intFromPtr(self.slotMap(claim.span))) / 8;
+        const lowest_slot = w * claim_slots + @ctz(claim.left) / 2;
+        if (claim.fresh) {
+            // The claim ran to `issued_hi`, and issued its lowest ones.
+            e.issued_hi = @intCast(lowest_slot);
+            b.fresh -= n;
+        }
+        claim.left = 0;
+        self.slotsFreed(p, b, claim.span, lowest_slot, n, e.empty_since);
+    }
+
+    /// Every claim of the partition back to its span: what idle decommit and
+    /// pressure ask first, so no span is kept open by blocks nothing uses.
+    fn returnClaimsOf(self: *Engine, p: *Partition) void {
+        for (self.writtenBuckets(p.id).buckets) |*b| self.returnClaim(p, b);
+    }
+
+    /// Every bucket's claim back to its span, on the window agent's thread (a
+    /// test's step: the next block of a bucket is then its lowest free one).
+    pub fn returnClaims(self: *Engine) void {
+        self.returnClaimsOf(&self.node);
+        self.returnClaimsOf(&self.satellite);
+        std.Io.Threaded.mutexLockUncancelable(&self.objects.mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.objects.mutex);
+        self.returnClaimsOf(&self.objects);
+    }
+
+    /// Whether `ptr` is a slot its bucket has claimed for its next blocks and
+    /// not issued (a test's question).
+    pub fn isClaimed(self: *Engine, ptr: *const anyopaque) bool {
+        const offset = self.offsetOf(@intFromPtr(ptr)) orelse return false;
+        const pid = self.partitionOfOffset(offset) orelse return false;
+        if (offset >= self.partition(pid).frontier) return false;
+        const index: u32 = @intCast(offset / span_bytes);
+        const e = self.entry(index);
+        if (e.state != .active or e.bucket >= self.buckets(pid).len) return false;
+        const b = &self.buckets(pid)[e.bucket];
+        if (b.claim.left == 0 or b.claim.span != index) return false;
+        const slot = (offset % span_bytes) / b.block_bytes;
+        if (&self.slotMap(index)[slot / claim_slots] != b.claim.word) return false;
+        return b.claim.left >> @intCast(slot % claim_slots * 2) & 1 != 0;
+    }
+
+    /// The slots of span `index` its bucket has claimed and not issued: counted
+    /// in its `used`, no one's blocks.
+    fn claimedIn(b: *const Bucket, index: u32) u16 {
+        return if (b.claim.left != 0 and b.claim.span == index) b.claim.count() else 0;
+    }
+
+    /// The span the bucket's next slots come from: its current one, or the
+    /// lowest committed one with a free slot, or the lowest released one, or a
+    /// new one.
+    fn spanWithRoom(self: *Engine, p: *Partition, b: *Bucket) Error!u32 {
+        if (b.current != no_span and self.entry(b.current).used != self.entry(b.current).slots) return b.current;
+        const index = self.lowest(p, b, .room) orelse released: {
+            const bi: u16 = @intCast((@intFromPtr(b) - @intFromPtr(self.buckets(p.id).ptr)) / @sizeOf(Bucket));
+            const released = self.lowest(p, b, .released) orelse break :released try self.openSpan(p, bi);
+            try self.reuseReleased(p, b, released);
+            break :released released;
+        };
+        b.current = index;
+        return index;
+    }
+
+    /// `n` free slots of the span are free no more: its counts and tiers.
+    fn slotsTaken(self: *Engine, p: *Partition, b: *Bucket, e: *SpanEntry, n: u16) void {
+        if (e.used == 0) {
+            self.setTier(p, b, e, .empty, false);
+            p.stats.spans_empty -= 1;
+        }
+        e.used += n;
+        if (e.used == e.slots) {
+            self.setTier(p, b, e, .room, false);
+            b.current = no_span;
+        }
+    }
+
+    inline fn sitesOf(self: *Engine, e: *const SpanEntry) [*]usize {
+        return @ptrFromInt(self.heap.window_base + self.meta_pool_base + (@as(usize, e.sites) - 1) * @sizeOf(Chunk));
+    }
+
+    /// A block of bucket `bi`: a claimed slot (`issueAny`), or one slot taken
+    /// from its span - a general block past what the agents' caches serve, or
+    /// a large one.
     fn allocIn(self: *Engine, p: *Partition, bi: u16, size: usize, site: ?*const Site, return_address: usize) Error![*]u8 {
         const b = &self.buckets(p.id)[bi];
-        if (magazine_depth != 0 and b.mag_count != 0) return self.popMagazine(p, b, size, site, return_address);
-        var index = b.current;
-        if (index == no_span or self.entry(index).used == self.entry(index).slots) {
-            index = self.lowest(p, b, .room) orelse released: {
-                const released = self.lowest(p, b, .released) orelse break :released try self.openSpan(p, bi);
-                try self.reuseReleased(p, b, released);
-                break :released released;
-            };
-            b.current = index;
-        }
+        if (!b.general and b.kind != .large) return self.issueAny(p, b, size, site, return_address);
+        const index = try self.spanWithRoom(p, b);
         const e = self.entry(index);
         if (e.used == 0) self.leftEmpty(p, e);
         const map = self.slotMap(index);
         const slot = findFree(map, e.hint, e.slots) orelse invariant.fail(@src(), "the span taken has a free slot (its used count is below its slots)");
         slotSet(map, slot, .allocated, mapShared(p, b));
         e.hint = @intCast(slot + 1);
-        if (e.used == 0) {
-            self.setTier(p, b, e, .empty, false);
-            p.stats.spans_empty -= 1;
-        }
-        e.used += 1;
-        if (e.used == e.slots) {
-            self.setTier(p, b, e, .room, false);
-            b.current = no_span;
-        }
+        self.slotsTaken(p, b, e, 1);
         const fresh = slot >= e.issued_hi;
         if (fresh) {
             e.issued_hi = @intCast(slot + 1);
             b.fresh += 1;
         }
-        b.live += 1;
-        if (b.live > b.live_peak) b.live_peak = b.live;
         b.issued += 1;
-        b.requested += size;
         b.requested_total += size;
 
         const address = self.spanAddress(index) + slot * b.block_bytes;
         const block: [*]u8 = @ptrFromInt(address);
-        const checked = if (b.kind == .instance) instance_fill_bytes else size;
         // A slot never issued since its span opened (production keeps
         // `issued_hi` across a recommit: `reuseReleased`) was never freed:
         // no write after free can be in it, and it reads zero. Production
@@ -2049,19 +2402,16 @@ pub const Engine = struct {
             if (b.general and p.id == .objects and self.config.fill == .zero) {
                 // Design 3.4 (`production, objects`): verify the zeroed prefix
                 // (up to 1 KiB) and zero any remainder of the request on reissue.
-                const cap = @min(checked, general_objects_zero_cap);
+                const cap = @min(size, general_objects_zero_cap);
                 self.verifyZeroSlice(block[0..cap]);
-                if (!fresh and checked > general_objects_zero_cap) @memset(block[general_objects_zero_cap..checked], 0);
+                if (!fresh and size > general_objects_zero_cap) @memset(block[general_objects_zero_cap..size], 0);
             } else if (p.id == .node) {
-                self.verifyAndZeroBlock(block, checked, node_stamp_skip_bytes, fresh);
+                self.verifyAndZeroBlock(block, size, node_stamp_skip_bytes, fresh);
             } else {
-                self.verifyFreed(block[0..checked], fresh);
+                self.verifyFreed(block[0..size], fresh);
             }
         }
-        if (e.sites != 0) {
-            const sites: [*]usize = @ptrFromInt(self.heap.window_base + self.meta_pool_base + (@as(usize, e.sites) - 1) * @sizeOf(Chunk));
-            sites[slot] = if (site) |s| @intFromPtr(s) else return_address | site_return_tag;
-        }
+        if (e.sites != 0) self.sitesOf(e)[slot] = if (site) |s| @intFromPtr(s) else return_address | site_return_tag;
         self.noteAlloc(p.id, size, address);
         return block;
     }
@@ -2077,11 +2427,32 @@ pub const Engine = struct {
     /// Fast production zero-verification (M8-1): skips `^ pattern` XOR and
     /// unrolls 4x16B NEON vector `orr` across 64-byte cache lines.
     inline fn verifyZeroSlice(self: *Engine, block: []u8) void {
-        if (!isZero(block)) {
-            @branchHint(.cold);
-            self.violation(.write_after_free, @intFromPtr(block.ptr));
-            @memset(block, 0);
+        if (!isZero(block)) self.wroteAfterFree(block);
+    }
+
+    fn wroteAfterFree(self: *Engine, block: []u8) void {
+        @branchHint(.cold);
+        self.violation(.write_after_free, @intFromPtr(block.ptr));
+        @memset(block, 0);
+    }
+
+    /// Whether the `size` bytes at `block` are 0, for a size known at compile
+    /// time: one load and one OR a 16 bytes, one comparison (lane parse2,
+    /// GitHub #735: 13 instructions for 112 bytes, 5 for an Instance).
+    inline fn zeroSized(comptime size: usize, block: [*]align(16) const u8) bool {
+        if (size % 8 != 0 or size > 512) return isZero(block[0..size]);
+        const words: [*]const u64 = @ptrCast(block);
+        if (size <= 32) {
+            var any = words[0];
+            inline for (1..size / 8) |i| any |= words[i];
+            return any == 0;
         }
+        const V = @Vector(2, u64);
+        const pairs: [*]const V = @ptrCast(block);
+        var any = pairs[0];
+        inline for (1..size / 16) |i| any |= pairs[i];
+        if (size % 16 != 0) any |= V{ words[size / 8 - 1], 0 };
+        return @as(u128, @bitCast(any)) == 0;
     }
 
     /// Verify `[skip..checked]` of a block being issued against its expected
@@ -2362,7 +2733,7 @@ pub const Engine = struct {
             const index = offset / span_bytes;
             const e = self.entry(index);
             const b = &self.objects_buckets[generalBucket(.objects, class, 0)];
-            b.live -= 1;
+            b.blockFreed();
             e.quarantined += 1;
         }
         self.quarantine.window_cache.store(null, .monotonic);
@@ -2446,7 +2817,7 @@ pub const Engine = struct {
             const index = offset / span_bytes;
             const within = offset & (span_bytes - 1);
             const slot = ((within >> 4) * magic) >> 20;
-            b.live -= 1;
+            b.blockFreed();
             self.releaseSlot(p, b, index, slot, since);
         }
     }
@@ -2566,7 +2937,7 @@ pub const Engine = struct {
             @memset(ptr[0..fill_len], if (cache.poison) poison_byte else 0);
             // M8-1: lock-free per-agent quarantine branch: keep cached-class
             // general `.objects` blocks owned by window's `AgentCache`
-            // (`b.live`/`e.used` unchanged, counted in `held`). On random
+            // (its bucket's counts and `e.used` unchanged, counted in `held`). On random
             // eviction or `endTask` purge, a single arm64 `ldset` moves
             // `.quarantined -> .cached` straight into `cache.slots[0]`,
             // eliminating `objects.mutex` on the hot `.objects` alloc/free path.
@@ -2585,8 +2956,8 @@ pub const Engine = struct {
             std.Io.Threaded.mutexLockUncancelable(&self.objects.mutex);
             defer std.Io.Threaded.mutexUnlock(&self.objects.mutex);
             const b = &self.objects_buckets[want];
-            b.live -= 1;
-            b.requested -|= size;
+            b.blockFreed();
+            b.requestFreed(size);
             e.quarantined += 1;
             self.hold(address, div.block_bytes, true);
             self.noteFree(expected, address);
@@ -2662,18 +3033,10 @@ pub const Engine = struct {
         cache.seen_frontier[pi] = p.frontier;
     }
 
-    /// A block of bucket `b` from an ALREADY-COMMITTED span with room (or its
-    /// magazine, if any), without opening or recommitting a span. Null if none
-    /// has room. The partition's lock held.
+    /// A block of general bucket `b` from an ALREADY-COMMITTED span with room,
+    /// without opening or recommitting a span. Null if none has room. The
+    /// partition's lock held.
     fn takeSlotExisting(self: *Engine, p: *Partition, b: *Bucket) ?usize {
-        if (magazine_depth != 0 and b.mag_count != 0) {
-            b.mag_count -= 1;
-            const offset = @as(usize, self.magazineOf(p, b)[b.mag_count]) * 16;
-            b.live += 1;
-            if (b.live > b.live_peak) b.live_peak = b.live;
-            b.issued += 1;
-            return offset;
-        }
         var index = b.current;
         if (index == no_span or self.entry(index).used == self.entry(index).slots) {
             index = self.lowest(p, b, .room) orelse return null;
@@ -2703,23 +3066,13 @@ pub const Engine = struct {
         const slot = findFree(map, e.hint, e.slots) orelse invariant.fail(@src(), "the span taken has a free slot (its used count is below its slots)");
         slotSet(map, slot, .cached, true);
         e.hint = @intCast(slot + 1);
-        if (e.used == 0) {
-            self.setTier(p, b, e, .empty, false);
-            p.stats.spans_empty -= 1;
-        }
-        e.used += 1;
-        if (e.used == e.slots) {
-            self.setTier(p, b, e, .room, false);
-            b.current = no_span;
-        }
+        self.slotsTaken(p, b, e, 1);
         const offset = @as(usize, index) * span_bytes + slot * b.block_bytes;
         if (slot >= e.issued_hi) {
             e.issued_hi = @intCast(slot + 1);
             b.fresh += 1;
             if (self.config.fill == .poison) @memset(@as([*]u8, @ptrFromInt(self.heap.window_base + offset))[0..b.fill_bytes], poison_byte);
         }
-        b.live += 1;
-        if (b.live > b.live_peak) b.live_peak = b.live;
         b.issued += 1;
         return offset;
     }
@@ -3017,10 +3370,7 @@ pub const Engine = struct {
             .sites = 0,
         };
         const b = &self.bytes_buckets[bytes_large_bucket];
-        b.live += 1;
-        if (b.live > b.live_peak) b.live_peak = b.live;
         b.issued += 1;
-        b.requested += req_size;
         b.requested_total += req_size;
         p.bytes_large_live_bytes += run_bytes;
         const block: [*]u8 = @ptrFromInt(self.spanAddress(first));
@@ -3043,8 +3393,8 @@ pub const Engine = struct {
         const run_bytes = @as(usize, run) * span_bytes;
         if (self.config.fill == .poison) @memset(@as([*]u8, @ptrFromInt(address))[0..run_bytes], poison_byte);
         const b = &self.bytes_buckets[bytes_large_bucket];
-        b.live -= 1;
-        b.requested -|= req_size;
+        b.blockFreed();
+        b.requestFreed(req_size);
         p.bytes_large_live_bytes -|= run_bytes;
         const now_ms = self.now_ms.load(.monotonic);
         p.bytes_free_committed_bytes += run_bytes;
@@ -3084,7 +3434,7 @@ pub const Engine = struct {
             e.run = @intCast(new_run);
             e.slots = @intCast(new_run);
             p.bytes_large_live_bytes -|= drop_bytes;
-            b.requested = b.requested -| old_size + new_size;
+            b.requestFreed(old_size - new_size);
             const now_ms = self.now_ms.load(.monotonic);
             p.bytes_free_committed_bytes += drop_bytes;
             p.stats.spans_empty += drop;
@@ -3136,7 +3486,7 @@ pub const Engine = struct {
             e.run = @intCast(new_run);
             e.slots = @intCast(new_run);
             p.bytes_large_live_bytes += extra_bytes;
-            b.requested = b.requested -| old_size + new_size;
+            b.requested_total += new_size - old_size;
             if (self.config.fill == .poison) @memset(@as([*]u8, @ptrFromInt(self.spanAddress(tail_start)))[0..extra_bytes], 0);
             return true;
         }
@@ -3489,8 +3839,8 @@ pub const Engine = struct {
                 @memset(block[0..fill_len], self.config.fillByte());
             }
         }
-        b.live -= 1;
-        b.requested -|= size;
+        b.blockFreed();
+        b.requestFreed(size);
 
         // A State block or an Instance slot comes here past `freeHeld` only
         // when it is larger than the quarantine takes: free at once.
@@ -3500,7 +3850,7 @@ pub const Engine = struct {
             self.hold(address, b.block_bytes, p.id == .objects);
             return;
         }
-        self.release(p, b, index, slot);
+        self.releaseSlot(p, b, index, slot, self.now_ms.load(.monotonic));
     }
 
     /// Free the block at `offset` and hold it in its span: every check
@@ -3533,8 +3883,8 @@ pub const Engine = struct {
         @atomicStore(u64, word, old ^ (@as(u64, 3) << shift), .monotonic);
         if (alloc_log_compiled) self.noteFree(self.partitionOfOffset(offset).?, self.heap.window_base + offset);
         fillHeld(@ptrFromInt(self.heap.window_base + offset), g.fill_bytes, self.config.fillByte());
-        g.bucket.live -= 1;
-        g.bucket.requested -|= size;
+        g.bucket.blockFreed();
+        g.bucket.requested_freed +%= size;
         g.entry.quarantined += 1;
         q.total_held += 1;
         q.held_bytes += g.block_bytes;
@@ -3601,131 +3951,12 @@ pub const Engine = struct {
         return self.quarantine.thread.load(.monotonic) == (thread orelse platform.currentThreadToken());
     }
 
-    /// The slot is free again: into its bucket's magazine, or back to its
-    /// span (`releaseSlot`).
-    fn release(self: *Engine, p: *Partition, b: *Bucket, index: usize, slot: usize) void {
-        // Only a block at or below the bucket's lowest span with room (or any,
-        // when none is known to have room): one above it goes back to its
-        // span, which lowest-address-first then leaves to empty and age. A
-        // magazine that took every block spread a churning page's blocks over
-        // more spans than lowest-address-first keeps them in, spans last
-        // touched just before idle decommit looked: +0.7 to +1.2 MB steady and
-        // collected on the events and tree rows (lane hard1's chat2 runs).
-        //
-        // The bug-finding run uses the magazine too (audit report-B M3,
-        // [ruling hardfix2-1]): it is production's release past the
-        // quarantine, and its reissue's verify. The condition is the exact
-        // complement of the one `releaseSlot` retires an emptied span under
-        // (`b.current < index`), so no block the magazine takes would have
-        // retired its span on this release; a full or drained magazine gives
-        // its blocks to `releaseSlot`, which retires as before.
-        if (!b.general and magazine_depth != 0 and b.kind != .large and
-            (b.current == no_span or index <= b.current) and
-            self.pushMagazine(p, b, index, slot)) return;
-        self.releaseSlot(p, b, index, slot, self.now_ms.load(.monotonic));
-    }
-
-    inline fn magazineOf(self: *Engine, _: *const Partition, b: *const Bucket) [*]u32 {
-        return @ptrFromInt(self.heap.window_base + self.meta_pool_base + @as(usize, b.mag) * @sizeOf(Chunk));
-    }
-
-    /// Hold a released slot in its bucket's magazine, `cached`. False: the
-    /// magazine is full, or there is none (its chunk could not be had) - the
-    /// caller releases the slot to its span. A full magazine takes nothing
-    /// more rather than give its older half back (Chromium's ThreadCache
-    /// does that, ClearBucket): a burst of frees - a collection's finalizers,
-    /// a task's purge - then pays one span release per block, not a push and
-    /// a later release (lane hard1's P1: +7 ns a pair in the batch rows).
-    fn pushMagazine(self: *Engine, p: *Partition, b: *Bucket, index: usize, slot: usize) bool {
-        if (b.mag_count == magazine_depth) return false;
-        if (b.mag == no_chunk) b.mag = self.poolAlloc(p, @sizeOf(Chunk)) catch return false;
-        const mag = self.magazineOf(p, b);
-        slotSet(self.slotMap(index), slot, .cached, mapShared(p, b));
-        // The span's last release: a span only the magazine keeps is aged
-        // from it when the magazine gives the block back, as it would have
-        // been with no magazine (a bucket-wide time made idle decommit miss
-        // spans emptied long before: +1 MB steady and collected on the
-        // events rows, lane hard1's chat2 mechanism run).
-        self.entry(index).empty_since = self.now_ms.load(.monotonic);
-        mag[b.mag_count] = @intCast((index * span_bytes + slot * b.block_bytes) / 16);
-        b.mag_count += 1;
-        return true;
-    }
-
-    /// A cached block back to its span, which was last released at its
-    /// `empty_since`.
-    fn releaseCached(self: *Engine, p: *Partition, b: *Bucket, at: u32) void {
-        const offset = @as(usize, at) * 16;
-        const index = offset / span_bytes;
-        self.releaseSlot(p, b, index, (offset - index * span_bytes) / b.block_bytes, self.entry(index).empty_since);
-    }
-
-    /// The magazine's last block, issued as `allocIn` issues one: verified
-    /// against its free's fill, zeroed, counted.
-    fn popMagazine(self: *Engine, p: *Partition, b: *Bucket, size: usize, site: ?*const Site, return_address: usize) [*]u8 {
-        b.mag_count -= 1;
-        const offset = @as(usize, self.magazineOf(p, b)[b.mag_count]) * 16;
-        const index = offset / span_bytes;
-        const slot = (offset - index * span_bytes) / b.block_bytes;
-        const map = self.slotMap(index);
-        invariant.assert(slotGet(map, slot) == .cached, @src());
-        slotSet(map, slot, .allocated, mapShared(p, b));
-        b.live += 1;
-        if (b.live > b.live_peak) b.live_peak = b.live;
-        b.issued += 1;
-        b.requested += size;
-        b.requested_total += size;
-        const block: [*]u8 = @ptrFromInt(self.heap.window_base + offset);
-        const checked = if (b.kind == .instance) instance_fill_bytes else size;
-        if (self.fills(p)) {
-            if (p.id == .node)
-                self.verifyAndZeroBlock(block, checked, node_stamp_skip_bytes, false)
-            else
-                self.verifyFreed(block[0..checked], false);
-        }
-        const e = self.entry(index);
-        if (e.sites != 0) {
-            const sites: [*]usize = @ptrFromInt(self.heap.window_base + self.meta_pool_base + (@as(usize, e.sites) - 1) * @sizeOf(Chunk));
-            sites[slot] = if (site) |s| @intFromPtr(s) else return_address | site_return_tag;
-        }
-        self.noteAlloc(p.id, size, @intFromPtr(block));
-        return block;
-    }
-
-    /// Every magazine of the partition back to its spans: what idle
-    /// decommit and pressure ask first, so no span is kept open by blocks
-    /// nothing uses. Each span is aged from its bucket's last release.
-    fn drainMagazines(self: *Engine, p: *Partition) void {
-        if (magazine_depth == 0) return;
-        for (self.writtenBuckets(p.id).buckets) |*b| {
-            if (b.mag_count == 0) continue;
-            const mag = self.magazineOf(p, b);
-            for (mag[0..b.mag_count]) |at| self.releaseCached(p, b, at);
-            b.mag_count = 0;
-        }
-    }
-
-    /// Whether `ptr` is in its bucket's magazine (a test's question).
-    pub fn inMagazine(self: *Engine, ptr: *const anyopaque) bool {
-        const offset = (self.offsetOf(@intFromPtr(ptr)) orelse return false);
-        const pid = self.partitionOfOffset(offset) orelse return false;
-        const p = self.partition(pid);
-        const index = offset / span_bytes;
-        const e = self.entry(index);
-        if (e.state != .active) return false;
-        const b = &self.buckets(pid)[e.bucket];
-        const mag = if (b.mag == no_chunk) return false else self.magazineOf(p, b);
-        for (mag[0..b.mag_count]) |at| if (@as(usize, at) * 16 == offset) return true;
-        return false;
-    }
-
     /// Every held block of span `index` is free again, all at once: one write
     /// to each word of its slot map, one step of its counts. Returns their
     /// bytes.
     ///
-    /// They go to their span and not to the bucket's magazine: the span takes
-    /// them in one write, and the next blocks issued are then its lowest free
-    /// ones (design 3.2). The objects lock held for a span of that partition.
+    /// The span takes them in one write; a later claim issues them, lowest
+    /// first (`Claim`). The objects lock held for a span of that partition.
     fn releaseHeldSpan(self: *Engine, index: usize) usize {
         const e = self.entry(index);
         var n: u16 = 0;
@@ -4400,7 +4631,7 @@ pub const Engine = struct {
         } else within / b.block_bytes;
         invariant.assert(slotGet(self.slotMap(index), slot) == .quarantined, @src());
         e.quarantined -= 1;
-        self.release(p, b, index, slot);
+        self.releaseSlot(p, b, index, slot, self.now_ms.load(.monotonic));
         return b.block_bytes;
     }
 
@@ -4433,26 +4664,25 @@ pub const Engine = struct {
         // window already waited (`min_age_ms`) so idle-flushed spans
         // decommit on this pass instead of waiting another cycle (M7-3).
         self.flushCachesOfThisThread(now_ms -% min_age_ms);
-        const on_owner = if (self.node.owner) |owner| owner == platform.currentThreadToken() else true;
+        const on_owner = self.node.owner == 0 or self.node.owner == platform.currentThreadToken();
         if (on_owner) {
-            self.drainMagazines(&self.node);
+            self.returnClaimsOf(&self.node);
             self.decommitIn(&self.node, now_ms, min_age_ms, budget, &result);
             self.decommitBitmapPages(&self.node);
-            self.drainMagazines(&self.satellite);
+            self.returnClaimsOf(&self.satellite);
             self.decommitIn(&self.satellite, now_ms, min_age_ms, budget, &result);
             self.decommitBitmapPages(&self.satellite);
         }
         {
             std.Io.Threaded.mutexLockUncancelable(&self.objects.mutex);
             defer std.Io.Threaded.mutexUnlock(&self.objects.mutex);
-            self.drainMagazines(&self.objects);
+            self.returnClaimsOf(&self.objects);
             self.decommitIn(&self.objects, now_ms, min_age_ms, budget, &result);
             self.decommitBitmapPages(&self.objects);
         }
         if (self.bytes.lo != self.bytes.hi) {
             std.Io.Threaded.mutexLockUncancelable(&self.bytes.mutex);
             defer std.Io.Threaded.mutexUnlock(&self.bytes.mutex);
-            self.drainMagazines(&self.bytes);
             self.decommitIn(&self.bytes, now_ms, min_age_ms, budget, &result);
             self.decommitBytesRunsAged(&self.bytes, now_ms, min_age_ms, budget, &result);
             self.discardPendingHugeAged(&self.bytes, now_ms, min_age_ms, &result);
@@ -4637,12 +4867,12 @@ pub const Engine = struct {
 
     fn sumBuckets(self: *Engine, p: *const Partition, ps: *PartitionStats, bs: []const Bucket) void {
         for (bs) |*b| {
-            ps.live_blocks += b.live;
-            ps.live_bytes += @as(usize, b.live) * b.block_bytes;
-            ps.requested_bytes += b.requested;
+            ps.live_blocks += b.live();
+            ps.live_bytes += b.live() * b.block_bytes;
+            ps.requested_bytes += b.requested();
             ps.total_allocations += b.issued;
             ps.total_requested_bytes += b.requested_total;
-            ps.total_reissued += b.issued - b.fresh;
+            ps.total_reissued += b.reissued();
             if (b.spans != 0) ps.free_bytes_in_active_spans += self.bucketSlack(p, b);
         }
     }
@@ -4655,7 +4885,7 @@ pub const Engine = struct {
             for (c.spans[0..c.count]) |index| {
                 const e = self.entry(index);
                 if (e.state == .active and e.used > 0) {
-                    slack += (@as(usize, e.slots) - e.used) * b.block_bytes;
+                    slack += (@as(usize, e.slots) - e.used + claimedIn(b, index)) * b.block_bytes;
                 }
             }
         }
@@ -4672,13 +4902,13 @@ pub const Engine = struct {
         const written = self.writtenBuckets(pid);
         for (written.buckets, written.first..) |*b, bi| {
             if (pid == .bytes and bi == bytes_large_bucket) {
-                if (b.live == 0 and p.bytes_runs_len == 0) continue;
+                if (b.live() == 0 and p.bytes_runs_len == 0) continue;
                 var cs: ClassStats = .{
                     .partition = .bytes,
                     .bucket = @intCast(bi),
-                    .block_bytes = if (b.live > 0) p.bytes_large_live_bytes / b.live else 0,
+                    .block_bytes = if (b.live() > 0) p.bytes_large_live_bytes / b.live() else 0,
                     .general = true,
-                    .live_blocks = b.live,
+                    .live_blocks = b.live(),
                     .live_bytes = p.bytes_large_live_bytes,
                 };
                 const live_spans = p.bytes_large_live_bytes / span_bytes;
@@ -4705,8 +4935,8 @@ pub const Engine = struct {
                 .block_bytes = b.block_bytes,
                 .general = b.general,
                 .va_assigned = @as(usize, b.spans) * b.run * span_bytes,
-                .live_blocks = b.live,
-                .live_bytes = @as(usize, b.live) * b.block_bytes,
+                .live_blocks = b.live(),
+                .live_bytes = b.live() * b.block_bytes,
             };
             var id = b.first;
             while (id != no_chunk) : (id = self.chunk(p, id).next) {
@@ -4719,7 +4949,7 @@ pub const Engine = struct {
                             if (e.used == 0) {
                                 cs.spans_empty += 1;
                             } else {
-                                cs.free_bytes_in_active_spans += (@as(usize, e.slots) - e.used) * b.block_bytes;
+                                cs.free_bytes_in_active_spans += (@as(usize, e.slots) - e.used + claimedIn(b, index)) * b.block_bytes;
                             }
                             cs.quarantined_blocks += e.quarantined;
                             cs.quarantined_bytes += @as(usize, e.quarantined) * b.block_bytes;
@@ -4832,7 +5062,8 @@ pub const Engine = struct {
                         const index = c.spans[it.at];
                         it.at += 1;
                         const span = e.entry(index);
-                        if (span.state == .active and span.used != 0) {
+                        const used = span.used - claimedIn(b, index);
+                        if (span.state == .active and used != 0) {
                             const is_large = b.kind == .large;
                             const kind: ?NodeKind = if (is_large)
                                 null
@@ -4843,7 +5074,7 @@ pub const Engine = struct {
                                 .address = e.spanAddress(index),
                                 .block_bytes = b.block_bytes,
                                 .slots = span.slots,
-                                .used = span.used,
+                                .used = used,
                                 .kind = kind,
                                 .is_large = is_large,
                             };
@@ -4868,7 +5099,7 @@ pub const Engine = struct {
     }
 
     /// Visit every live (`.allocated`) node State block across all `.node`
-    /// partition spans, skipping `.free`, `.cached` (magazine), and
+    /// partition spans, skipping `.free` (claimed ones too), `.cached` and
     /// `.quarantined` slots (allocator-hardening design §4.4, N11/H3).
     /// Returns the number of live node blocks visited.
     pub fn forEachLiveNode(self: *Engine, context: anytype, comptime visit: fn (@TypeOf(context), LiveNode) void) usize {
@@ -4896,10 +5127,10 @@ pub const Engine = struct {
         inline for (.{ PartitionId.node, PartitionId.satellite, PartitionId.objects, PartitionId.bytes }) |pid| {
             const p = self.partition(pid);
             for (self.writtenBuckets(pid).buckets) |*b| {
-                if (b.live == 0 or b.kind == .instance) continue;
-                total += b.live;
+                if (b.live() == 0 or b.kind == .instance) continue;
+                total += b.live();
                 if (pid == .bytes and b.kind == .large) {
-                    report(context, .{ .partition = .bytes, .block_bytes = p.bytes_large_live_bytes / b.live, .count = b.live, .type_name = null, .return_address = 0, .general = true });
+                    report(context, .{ .partition = .bytes, .block_bytes = p.bytes_large_live_bytes / b.live(), .count = b.live(), .type_name = null, .return_address = 0, .general = true });
                 } else {
                     self.reportBucket(p, b, context, report);
                 }
@@ -4970,7 +5201,7 @@ pub const Engine = struct {
         defer std.Io.Threaded.mutexUnlock(&self.objects.mutex);
         if (!self.realms.load(.monotonic)) return .{ .issued = 0, .live = 0, .peak = 0, .capacity = 0 };
         const b = &self.objects_buckets[instance_bucket];
-        return .{ .issued = b.issued, .live = b.live, .peak = b.live_peak, .capacity = @as(usize, b.spans) * b.slots };
+        return .{ .issued = b.issued, .live = b.live(), .peak = b.peak(), .capacity = @as(usize, b.spans) * b.slots };
     }
 
     /// A test's choice of configuration, before the heap issues anything.

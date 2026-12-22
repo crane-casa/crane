@@ -212,6 +212,12 @@ test "C6: every issue writes its own slot's state: counts, walks and the leak re
             var lines: CountLines = .{};
             try testing.expectEqual(n, engine.leakReport(&lines, CountLines.line));
             try testing.expectEqual(n, lines.blocks);
+            // The word's slots past the last issued: claimed, every one.
+            const claimed = (n + word_slots - 1) / word_slots * word_slots - n;
+            for (0..claimed + 1) |k| {
+                const past = @intFromPtr(element.*) + (k + 1) * @sizeOf(ElementState);
+                try testing.expectEqual(k < claimed, engine.isClaimed(@ptrFromInt(past)));
+            }
         }
         for (elements, instances) |element, instance| {
             scope.arena.destroy(ElementState, element);
@@ -267,4 +273,158 @@ test "C7: blocks of every size, spans of them, are distinct, aligned, zeroed and
     }
     for (made.items) |block| engine.free(block.ptr, block.len, 8);
     try testing.expectEqual(@as(usize, 0), engine.stats().objects.live_blocks);
+}
+
+test "C8: a write through a pointer kept past the free, into a slot already claimed for its next issue, is caught when it is issued" {
+    for ([_]heap.Config{ heap.Config.production, heap.Config.bug_finding }) |config| {
+        var scope = BrowserScope.init(testing.allocator);
+        defer scope.deinit();
+        const engine = try scope.heapEngine();
+        engine.configureForTest(config);
+        engine.checks = .report;
+        const a = try scope.arena.create(EventState);
+        const b = try scope.arena.create(EventState);
+        const c = try scope.slab.alloc(&slot_vtable);
+        const d = try scope.slab.alloc(&slot_vtable);
+        scope.arena.destroy(EventState, a);
+        scope.arena.destroy(EventState, b);
+        scope.slab.free(c);
+        scope.slab.free(d);
+        engine.returnClaims();
+        // The two freed slots are the next claim, and nothing never issued is.
+        try testing.expectEqual(a, try scope.arena.create(EventState));
+        try testing.expectEqual(c, try scope.slab.alloc(&slot_vtable));
+        try testing.expect(engine.isClaimed(b) and engine.isClaimed(d));
+        try testing.expect(!engine.isClaimed(@ptrFromInt(@intFromPtr(b) + @sizeOf(EventState))));
+        try testing.expectEqual(@as(?heap.Violation, null), engine.takeViolation());
+        b.words[13] = 0xdead_beef;
+        try testing.expectEqual(b, try scope.arena.create(EventState));
+        try testing.expectEqual(@as(?heap.Violation, .write_after_free), engine.takeViolation());
+        for (b.words) |word| try testing.expectEqual(@as(u64, 0), word);
+        const words: *[3]usize = @ptrCast(d);
+        words[2] = 1;
+        try testing.expectEqual(d, try scope.slab.alloc(&slot_vtable));
+        try testing.expectEqual(@as(?heap.Violation, .write_after_free), engine.takeViolation());
+        for ([_]*EventState{ a, b }) |event| scope.arena.destroy(EventState, event);
+        for ([_]*runtime.Instance{ c, d }) |instance| scope.slab.free(instance);
+        try testing.expectEqual(@as(?heap.Violation, null), engine.takeViolation());
+    }
+}
+
+test "C9: a slot claimed, given back and never issued is no reissue later, and reads as a new one in a poisoning heap" {
+    for ([_]heap.Config{ heap.Config.production, heap.Config.bug_finding }) |config| {
+        var scope = BrowserScope.init(testing.allocator);
+        defer scope.deinit();
+        const engine = try scope.heapEngine();
+        engine.configureForTest(config);
+        engine.checks = .report;
+        var made: [word_slots + 4]*ElementState = undefined;
+        for (&made, 1..) |*element, n| {
+            element.* = try scope.arena.create(ElementState);
+            engine.returnClaims();
+            try testing.expectEqual(@as(usize, 0), engine.stats().node.total_reissued);
+            try testing.expectEqual(n, engine.stats().node.total_allocations);
+            // The span keeps no slot for a claim: what is free in it is all
+            // but the blocks issued.
+            const slots = heap.span_bytes / @sizeOf(ElementState);
+            try testing.expectEqual((slots - n) * @sizeOf(ElementState), engine.stats().node.free_bytes_in_active_spans);
+        }
+        // Side by side: giving the claim back lost no slot.
+        for (made[0 .. made.len - 1], made[1..]) |a, b|
+            try testing.expectEqual(@intFromPtr(a) + @sizeOf(ElementState), @intFromPtr(b));
+        try testing.expectEqual(@as(?heap.Violation, null), engine.takeViolation());
+        for (made) |element| scope.arena.destroy(ElementState, element);
+        engine.returnClaims();
+        const again = try scope.arena.create(ElementState);
+        try testing.expectEqual(made[0], again);
+        try testing.expectEqual(@as(usize, 1), engine.stats().node.total_reissued);
+        scope.arena.destroy(ElementState, again);
+    }
+}
+
+test "C10: any two node interfaces share a random half in half of the Browsers, whatever their sites' addresses" {
+    // Sites as a binary lays them out: 16 bytes apart. Every pair of 48, over
+    // 4,096 draws: a share outside 45..55% is 6.4 standard deviations off.
+    const sites = 48;
+    const draws = 4096;
+    const base: u32 = 0x0123_4560;
+    var random = std.Random.DefaultPrng.init(testing.random_seed);
+    var together: [sites][sites]u16 = @splat(@splat(0));
+    var first_half: [sites]u16 = @splat(0);
+    for (0..draws) |_| {
+        const draw: heap.HalfDraw = .of(random.random());
+        var halves: [sites]usize = undefined;
+        for (&halves, 0..) |*half, i| {
+            half.* = draw.half(base + @as(u32, @intCast(i)) * 16);
+            try testing.expect(half.* < heap.random_buckets);
+        }
+        for (0..sites) |i| {
+            first_half[i] += @intFromBool(halves[i] == 0);
+            for (0..i) |j| together[i][j] += @intFromBool(halves[i] == halves[j]);
+        }
+    }
+    for (0..sites) |i| {
+        try testing.expect(first_half[i] > draws * 45 / 100 and first_half[i] < draws * 55 / 100);
+        for (0..i) |j| {
+            errdefer std.debug.print("sites {d} and {d} share a half in {d} of {d} draws\n", .{ i, j, together[i][j], draws });
+            try testing.expect(together[i][j] > draws * 45 / 100 and together[i][j] < draws * 55 / 100);
+        }
+    }
+}
+
+fn Sized(comptime words: usize, comptime node: bool) type {
+    const Internal = struct {
+        pub const counted_node = node;
+        pub const heap_kind: heap.NodeKind = .element;
+        words: [words]u64 = @splat(0),
+    };
+    return if (node) struct { _embedded: Internal } else struct { _embedded: struct { words: [words]u64 = @splat(0) } };
+}
+
+test "C11: an Instance and its State made in one call are zeroed, whatever the State's size, new or reissued, and a write after either's free is caught" {
+    var scope = BrowserScope.init(testing.allocator);
+    defer scope.deinit();
+    const engine = try productionScope(&scope);
+    engine.checks = .report;
+    // Sizes that end in a pair of words and that do not, the longest the
+    // issue checks inline and past it, the largest class, and a run of spans.
+    inline for (.{ 1, 2, 3, 4, 5, 6, 7, 12, 13, 14, 25, 63, 64, 65, 300, 2048, 2049 }) |words| {
+        inline for (.{ false, true }) |node| {
+            const State = Sized(words, node);
+            comptime std.debug.assert(@sizeOf(State) == words * 8);
+            const vtable: runtime.VTable = .{ .name = "Parse2Sized", .deinit = null, .methods_ptr = &no_methods, .state_size = @sizeOf(State), .state_align = @alignOf(State) };
+            errdefer std.debug.print("a State of {d} words, a node's: {}\n", .{ words, node });
+            const first = try scope.slab.allocWithState(&vtable, State);
+            const second = try scope.slab.allocWithState(&vtable, State);
+            for ([_]*runtime.Instance{ first, second }) |instance| {
+                const state: *State = @ptrCast(@alignCast(instance.state));
+                try testing.expect(std.mem.allEqual(u8, std.mem.asBytes(state), 0));
+                try testing.expectEqual(&vtable, instance.vtable);
+                try testing.expectEqual(if (node) heap.PartitionId.node else .objects, engine.partitionOf(state).?);
+                @memset(std.mem.asBytes(state), 0x5a);
+            }
+            const first_state = first.state;
+            const second_state: *State = @ptrCast(@alignCast(second.state));
+            scope.slab.freeWithState(first, @sizeOf(State), @alignOf(State));
+            scope.slab.freeWithState(second, @sizeOf(State), @alignOf(State));
+            engine.returnClaims();
+            // Written after its free: its last word, which each check must reach.
+            second_state._embedded.words[words - 1] = 1;
+            const again = try scope.slab.allocWithState(&vtable, State);
+            try testing.expectEqual(first, again);
+            try testing.expectEqual(first_state, again.state);
+            try testing.expectEqual(@as(?heap.Violation, null), engine.takeViolation());
+            const last = try scope.slab.allocWithState(&vtable, State);
+            try testing.expectEqual(@as(*anyopaque, second_state), last.state);
+            try testing.expectEqual(@as(?heap.Violation, .write_after_free), engine.takeViolation());
+            for ([_]*runtime.Instance{ again, last }) |instance| {
+                const state: *State = @ptrCast(@alignCast(instance.state));
+                try testing.expect(std.mem.allEqual(u8, std.mem.asBytes(state), 0));
+                scope.slab.freeWithState(instance, @sizeOf(State), @alignOf(State));
+            }
+            try testing.expectEqual(@as(?heap.Violation, null), engine.takeViolation());
+        }
+    }
+    const s = engine.stats();
+    try testing.expectEqual(@as(usize, 0), s.node.live_blocks + s.objects.live_blocks);
 }

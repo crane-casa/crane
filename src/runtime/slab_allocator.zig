@@ -119,7 +119,7 @@ pub const SlabAllocator = struct {
 
     /// `alloc`, and its State - a `StateType`, ZEROED, made as
     /// ArenaAllocator.create makes one - in one heap call
-    /// (heap.Engine.allocInstanceWith: one lock, not two). What
+    /// (heap.Engine.allocInstanceTyped: one lock, not two). What
     /// Instance.init makes.
     pub fn allocWithState(self: *SlabAllocator, vtable: *const VTable, comptime StateType: type) !*Instance {
         if (@sizeOf(StateType) == 0) {
@@ -127,16 +127,34 @@ pub const SlabAllocator = struct {
             inst.state = @ptrFromInt(@alignOf(StateType));
             return inst;
         }
-        const e = try self.engine();
         const ArenaAllocator = @import("arena_allocator.zig").ArenaAllocator;
-        const blocks = try e.allocInstanceWith(comptime ArenaAllocator.targetOf(StateType), @sizeOf(StateType), @alignOf(StateType), heap.Site.of(StateType), @returnAddress());
-        const slot: *Slot = @ptrCast(@alignCast(blocks.slot));
+        const target = comptime ArenaAllocator.targetOf(StateType);
+        // Past the largest class, a run of spans, or aligned past what every
+        // class block is: the call that takes any size.
+        if (comptime heap.classes.classOf(@sizeOf(StateType), @alignOf(StateType)) == null or @alignOf(StateType) > heap.classes.natural_alignment) {
+            const e = try self.engine();
+            return self.stamped(vtable, try e.allocInstanceWith(target, @sizeOf(StateType), @alignOf(StateType), heap.Site.of(StateType), @returnAddress()));
+        }
+        return self.allocSized(target, @sizeOf(StateType), @alignOf(StateType), vtable, heap.Site.of(StateType)) orelse error.OutOfMemory;
+    }
+
+    /// `allocWithState` for one target, size and alignment: the interfaces
+    /// that share them share the code.
+    fn allocSized(self: *SlabAllocator, comptime target: heap.Target, comptime size: usize, comptime alignment: usize, vtable: *const VTable, site: *const heap.Site) ?*Instance {
+        const e = self.engine() catch return null;
+        return self.stamped(vtable, e.allocInstanceTyped(target, size, alignment, site) orelse return null);
+    }
+
+    /// The Instance of the blocks just issued, under a generation no earlier
+    /// occupant of its address carried.
+    inline fn stamped(self: *SlabAllocator, vtable: *const VTable, blocks: heap.Engine.InstanceBlocks) *Instance {
+        const slot: *Slot = @ptrCast(blocks.slot);
         const generation = @atomicRmw(u64, &self.next_generation, .Add, 1, .monotonic);
         slot.storeStamp(generation & generation_mask);
         const inst = slot.asInstance();
         inst.* = .{
             .vtable = vtable,
-            .state = @ptrCast(@alignCast(blocks.state)),
+            .state = @ptrCast(blocks.state),
             .ctx = undefined, // Caller will set this
         };
         return inst;
@@ -257,7 +275,7 @@ pub const SlabAllocator = struct {
         /// Slots in the spans the Browser's Instances have taken: they never
         /// leave the Instance bucket. Since lane hard1 not the high-water
         /// mark of live Instances (`peak_allocated` is): a slot the
-        /// quarantine holds through a task, or a bucket's magazine caches,
+        /// quarantine holds through a task, or a bucket has claimed,
         /// is no live Instance but keeps its span's slot taken.
         total_capacity: usize = 0,
     };
