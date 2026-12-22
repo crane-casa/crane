@@ -209,14 +209,14 @@ test "an element adopted into another document, or read after the document it ca
 test "with the proof's table full, a node removed and re-inserted or adopted never matches its old entry" {
     var p = try Page.open(page_markup);
     defer p.close();
-    // 40 elements read until proven: more than the table's 32, so entries
+    // 100 elements read until proven: more than the table's 64, so entries
     // are replaced while the test's elements are in it.
     try p.run(
         \\const box = document.body.appendChild(document.createElement('div'));
         \\box.innerHTML = '<style>.red > i { color: rgb(9, 0, 0) } .blue > i { color: rgb(0, 0, 9) }</style><section class=red></section><section class=blue></section>';
         \\window.red = box.children[1]; window.blue = box.children[2];
         \\window.items = [];
-        \\for (let i = 0; i < 40; i++) items.push(red.appendChild(document.createElement('i')));
+        \\for (let i = 0; i < 100; i++) items.push(red.appendChild(document.createElement('i')));
         \\window.readAll = () => items.map((e) => getComputedStyle(e).color).join(',');
         \\readAll(); readAll(); readAll();
         \\window.probe = () => getComputedStyle(items[39]).color;
@@ -235,7 +235,7 @@ test "with the proof's table full, a node removed and re-inserted or adopted nev
         \\const fd = frame.contentDocument;
         \\fd.head.innerHTML = '<style>i { color: rgb(0, 9, 0) }</style>';
         \\window.fitems = [];
-        \\for (let i = 0; i < 40; i++) fitems.push(fd.body.appendChild(fd.createElement('b')));
+        \\for (let i = 0; i < 100; i++) fitems.push(fd.body.appendChild(fd.createElement('b')));
         \\const fread = () => fitems.map((e) => frame.contentWindow.getComputedStyle(e).color).join(',');
         \\fread(); fread(); fread();
         \\fd.body.appendChild(items[39]);

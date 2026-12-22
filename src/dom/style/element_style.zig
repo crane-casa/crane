@@ -133,6 +133,10 @@ pub const Cached = struct {
     base_serial: u32 = 0,
     parent_serial: u32 = 0,
     parent_base_serial: u32 = 0,
+    /// What innerText asks of `style`, made by the first walk that reads it
+    /// with nothing prepared (engine.WalkedStyles; GitHub #598). The last
+    /// byte of the record's alignment padding.
+    text: @import("text_facts.zig").Code = .unknown,
 
     /// Whether this cached style's inputs still hold under `key` and
     /// `is_focused_now` (Blink's AffectedBy* selective invalidation):
@@ -140,7 +144,11 @@ pub const Cached = struct {
     /// invalidate only when this style depended on that singleton (or this
     /// element's own focus state flipped).
     pub fn validFor(self: *const Cached, key: Key, is_focused_now: bool) bool {
-        if (self.invalidated) return false;
+        return !self.invalidated and self.inputsHold(key, is_focused_now);
+    }
+
+    /// `validFor`, whether or not a change marked it since (`invalidated`).
+    pub fn inputsHold(self: *const Cached, key: Key, is_focused_now: bool) bool {
         if (self.key.tree_version != key.tree_version or
             self.key.generation != key.generation or
             self.key.slot_version != key.slot_version) return false;

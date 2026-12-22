@@ -194,6 +194,27 @@ fn mediaValuesStamp(instance: *runtime.Instance, bc: *const @import("html").Brow
     return stamp;
 }
 
+/// dom.style's `read_environment`: where a style read of this document
+/// finds what it reads outside it, for the active document of a navigable.
+/// A child navigable's container and viewport are its parent's to answer:
+/// the engine asks them at each read (`framed`).
+fn styleReadEnvironment(instance: *runtime.Instance) ?@import("dom").style.read_environment.ReadEnvironment {
+    const window = (get_defaultView(instance) catch null) orelse return null;
+    const bc = @import("dom").browser_state.browsingContextOf(window) orelse return null;
+    const navigables = bc.navigables orelse return null;
+    const platform_state = @import("html").platform_state;
+    return .{
+        .window = window,
+        .framed = bc.parent != null,
+        .layout_inputs = &navigables.layout_inputs,
+        .focus_visible_revision = &bc.getTop().focus_visible_revision,
+        .tab = instance.ctx.tab_scope orelse return null,
+        .registry = @import("dom").animations.registry.of(instance.ctx) orelse return null,
+        .browser = platform_state.of(instance.ctx),
+        .media = mediaValuesStamp(instance, bc, @import("dom").document_scripts.scriptingEnabled(instance)),
+    };
+}
+
 /// `styleMediaValues` built from its inputs.
 fn buildMediaValues(instance: *runtime.Instance, window: *runtime.Instance, scripting: bool) @import("css").media_queries.MediaValues {
     const platform = @import("platform");
@@ -341,7 +362,7 @@ pub fn installHooks() void {
     @import("dom").teardown_sweeps.install(.documents, &sweepRemaining);
     // The style engine this document keeps, and the media environment its
     // elements are styled in (lane style1).
-    @import("dom").style.hooks.install(.{ .engine_of = &styleEngineOf, .media_values = &styleMediaValues, .document_adopted_sheets = &adoptedSheetsOf, .environment_revision = &@import("dom").style.environment_variables.revision });
+    @import("dom").style.hooks.install(.{ .engine_of = &styleEngineOf, .media_values = &styleMediaValues, .read_environment = &styleReadEnvironment, .document_adopted_sheets = &adoptedSheetsOf, .environment_revision = &@import("dom").style.environment_variables.revision });
     @import("dom").template_contents.install(.{ .owner_document = &templateOwnerDocument, .existing_owner_document = &existingTemplateOwnerDocument });
     @import("dom").refcount.install(.{ .document_counts = &countsOf });
     // domindex1: its tree scope's ID and named-property maps.
@@ -511,16 +532,13 @@ fn templateOwnerDocument(document: *runtime.Instance) !*runtime.Instance {
     owner_internal.is_template_owner_document = true;
     try @import("dom").document_internals.setDocumentType(owner, internal.doc_type);
     owner_internal.scripting_enabled = false;
-    // The document keeps it from its wrapper - the edge first (lane
-    // traceerr1): a failed one is undone by the errdefer above, before the
-    // document names it.
-    try engine.traceChildChecked(document, owner, .{ .name = "template owner document" });
     rare.template_owner_document = owner;
     rare.template_owner_generation = runtime.SlabAllocator.generationOf(owner);
     // The document holds its template contents owner document counted
     // (refcount step 5i, H-RC8-DOC-TEMPLATE; WebKit's Document keeps
     // m_templateDocument as a RefPtr<Document>), taking its born reference
-    // over, until its own teardown (deinitOwn).
+    // over, until its own teardown (deinitOwn), and names it to the collector
+    // (dom.document_state InternalState.traceHeldNodes).
     if (@import("dom").instance_bridge.getNodeBase(@ptrCast(owner))) |base| {
         @import("dom").refcount.holderRef(base);
         @import("dom").refcount.takeOverCreatorReference(base);
@@ -952,7 +970,6 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
                 census.alone,
             });
         }
-        engine.forgetTracedChild(instance, .{ .name = "template owner document" });
         // The template contents owner document outlives this document's
         // counted reference on it only as long as something else holds it
         // or a node of it: the counts free it (refcount step 7). Its nodes
@@ -1892,11 +1909,13 @@ pub fn get_defaultView(instance: *runtime.Instance) anyerror!?typedefs.WindowPro
 /// this document the window's (Window.setDocument), which keeps a document it
 /// replaces.
 pub fn setDefaultView(instance: *runtime.Instance, window: *runtime.Instance) void {
+    // traced-edges: to-node: drawn once for each document a window shows, whose wrapper the window keeps by a counted keep beside it (`window_kept`)
+    const window_slot: engine.TracedSlot = .{ .name = "document", .to_node = .written_once };
     const internal = getInternal(instance) orelse return;
     internal.default_view = window;
     @import("dom").document_activity.changed(instance.ctx);
     // traced-edges: leak-shape: a document with a default view is never freed by its wrapper (wrapper_cache engineHoldsWrapper, document_internals.hasDefaultView), and the default-view rule holds the wrapper, so a lost edge frees nothing
-    engine.traceChild(window, instance, .{ .name = "document" });
+    engine.traceChild(window, instance, window_slot);
     // The window keeps the document's wrapper for as long as it is the
     // document's view (refcount step 5i: one counted keep, `window_kept`) -
     // on the wrapper the edge above made, whose cache entry counts the keep
@@ -2410,9 +2429,8 @@ pub fn set_body(instance: *runtime.Instance, value: ?*runtime.Instance) anyerror
         // Use interface instead of impl (per Golden Rule #13)
         _ = try interfaces.Node.call_appendChild(doc_element, actual_value);
     }
-
-    // Set owner document
-    try node_document.set(actual_value, instance);
+    // The insertion adopted it. (It was named this document here once more: a reaction to the insertion that had moved it to
+    // another document since left it in that one's tree under this one's name.)
 }
 
 /// Setter for designMode

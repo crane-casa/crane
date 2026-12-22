@@ -25,9 +25,12 @@
 //! grid containers stack their items as blocks; floats take their
 //! shrink-to-fit size at the current position and shorten no line;
 //! absolutely positioned boxes are placed by their insets against their
-//! containing block's padding box, else at their static position.
+//! containing block's padding box, else at their static position. A
+//! relatively positioned box is laid out in the flow, then moved
+//! (`relativeOffset`): its position stays the flow's (Tree.offsets).
 
 const std = @import("std");
+const sorting = @import("sorting");
 const platform = @import("platform");
 const box_tree = @import("box_tree.zig");
 const source_mod = @import("source.zig");
@@ -296,6 +299,11 @@ pub fn layoutRoot(ctx: *Context) Allocator.Error!void {
     // The root's margins do not collapse (8.3.1).
     box.x = box.margin[left];
     box.y = box.margin[top];
+    // Whether a body's overflow is the viewport's is read from the root and
+    // its children (fragments.propagatesToViewport), and a body's extent
+    // reads that: asked again after a layout of the root.
+    var it = tree.children(root);
+    while (it.next()) |child| tree.invalidateOverflow(child);
 }
 
 /// Whether box `index`, laid out before, may answer what it answered: its
@@ -342,10 +350,36 @@ fn optional(value: ?f64) f64 {
     return value orelse std.math.nan(f64);
 }
 
+/// How far relative positioning moves `index` (CSS Position 3 3.3, CSS 2
+/// 9.4.3): its insets against its containing block's `width` and `height`
+/// (null: auto, of which a percentage computes to auto). Over-constrained,
+/// the start side of the containing block wins and the top one: the other
+/// inset is its negative.
+pub fn relativeOffset(tree: *const Tree, index: Index, width: f64, height: ?f64) platform.Point {
+    const inset = tree.get(index).style.inset;
+    const from_left = style_mod.resolve(inset[left], width);
+    const from_right = style_mod.resolve(inset[right], width);
+    const from_top = style_mod.resolve(inset[top], height);
+    const from_bottom = style_mod.resolve(inset[bottom], height);
+    const frame = tree.frameOf(index);
+    const rtl = frame != box_tree.none and tree.get(frame).style.direction == .rtl;
+    const right_wins = from_right != null and (rtl or from_left == null);
+    return .{
+        .x = if (right_wins) -from_right.? else from_left orelse 0,
+        .y = from_top orelse if (from_bottom) |b| -b else 0,
+    };
+}
+
 /// Lay out block-level (or atomic) box `index` in `available`: its used
 /// width, margins, borders, paddings, its contents and its height.
 pub fn layoutBlockLevel(ctx: *Context, index: Index, available: Available, mode: WidthMode) Allocator.Error!Result {
     const tree = ctx.tree;
+    // A box that answers from its cache too: which of two opposite insets
+    // moves it is the direction's of the box that holds it to say
+    // (`relativeOffset`), and that may be another one now with nothing the
+    // cache compares changed - an inline-block in an inline box of an element
+    // whose direction changed, a float under an element that is a block now.
+    if (tree.get(index).style.position == .relative) try tree.setOffset(ctx.allocator, index, relativeOffset(tree, index, available.width, available.height));
     if (cacheHit(ctx, index, available, mode)) return tree.get(index).result();
     tree.layouts += 1;
     const box = tree.get(index);
@@ -905,7 +939,7 @@ pub fn layoutPositioned(ctx: *Context) Allocator.Error!void {
             try order.append(ctx.allocator, .{ .depth = depth, .box = box });
         };
         if (order.items.len == 0) return;
-        std.mem.sort(Order, order.items, {}, struct {
+        sorting.stable(Order, order.items, {}, struct {
             fn lessThan(_: void, a: Order, b: Order) bool {
                 if (a.depth != b.depth) return a.depth < b.depth;
                 return a.box < b.box;
@@ -962,12 +996,15 @@ fn placePositioned(ctx: *Context, index: Index) Allocator.Error!void {
     // The static position: where it was met in its parent's flow.
     const static = tree.positioned.get(index).?;
     const origin_x, const origin_y = tree.contentOrigin(static.origin_box);
-    const static_x = origin_x + static.x;
-    const static_y = origin_y + static.y;
+    // Moved with the relatively positioned inline boxes it was met in.
+    var moved_with: platform.Point = .{};
+    _ = tree.moveInFrame(index, &moved_with);
+    const static_x = origin_x + moved_with.x + static.x;
+    const static_y = origin_y + moved_with.y + static.y;
     const x = if (inset_left) |l| cb_x + l + box.margin[left] else if (inset_right) |r| cb_x + cb_w - r - box.width - box.margin[right] else static_x + box.margin[left];
     const y = if (inset_top) |t| cb_y + t + box.margin[top] else if (inset_bottom) |b| cb_y + cb_h - b - box.height - box.margin[bottom] else static_y + box.margin[top];
     // Kept relative to its frame, as every box.
-    const frame_x, const frame_y = tree.contentOrigin(tree.frameOf(index));
+    const frame_x, const frame_y = tree.flowOrigin(index);
     box.x = x - frame_x;
     box.y = y - frame_y;
     const moved = old[0] != box.x or old[1] != box.y or old[2] != box.width or old[3] != box.height;

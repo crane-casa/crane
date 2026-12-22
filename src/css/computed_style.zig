@@ -43,6 +43,7 @@
 //! Spec: https://drafts.csswg.org/cssom-1/#resolved-values
 
 const std = @import("std");
+const sorting = @import("sorting");
 const invariant = @import("invariant");
 const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
@@ -765,7 +766,7 @@ pub const ComputedStyle = struct {
             try out.appendSlice(allocator, listed);
         }
         for (snapshot.entries) |entry| if (entry.initial != null) try out.append(allocator, entry.name);
-        std.mem.sort([]const u8, out.items, {}, struct {
+        sorting.stable([]const u8, out.items, {}, struct {
             fn lessThan(_: void, a: []const u8, b: []const u8) bool {
                 return std.mem.order(u8, a, b) == .lt;
             }

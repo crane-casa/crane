@@ -28,11 +28,9 @@ pub fn init(
 }
 
 pub fn deinit(instance: *runtime.Instance) void {
-    const state = instance.getState(State);
-    if (state.own._internal) |slots| {
-        state.own._internal = null;
-        slots.deinit();
-    }
+    const slots = st.stream_slots.get(instance) orelse return;
+    st.stream_slots.remove(instance);
+    slots.deinit();
 }
 
 /// `new TransformStream(transformer, writableStrategy, readableStrategy)` - § 6.2.4.
@@ -48,7 +46,6 @@ pub fn call_constructor(ctx: runtime.Context, transformer: webidl.Opt(runtime.JS
     // Step 1: If transformer is missing, set it to null. It is typed
     // `object`: undefined is "missing", any other non-object throws.
     var transformer_object: ?js.Value = null;
-    defer js.disposeOptional(&transformer_object);
     if (transformer.was_passed) switch (transformer.value) {
         .undefined => {},
         .handle => {
@@ -75,8 +72,8 @@ pub fn call_constructor(ctx: runtime.Context, transformer: webidl.Opt(runtime.JS
     // "start" on the transformer object, CallOrNoop1(script_state,
     // transformer, "start", ...) (core/streams/transform_stream.cc,
     // InitInternal).
-    const start_callback = dict.takeStart();
-    defer if (start_callback) |f| js.dispose(f);
+    const start_callback = try dict.takeStart();
+    defer if (start_callback) |start| start.dispose();
 
     // Steps 5-8: the two strategies. ExtractSizeAlgorithm keeps its
     // callback, and releases it itself if it fails.
@@ -92,13 +89,13 @@ pub fn call_constructor(ctx: runtime.Context, transformer: webidl.Opt(runtime.JS
 
     // Step 10: Perform ! InitializeTransformStream(this, startPromise, ...).
     const instance = try st.newStream(ctx);
-    // Until it is returned, the construction is the stream's only owner: a
-    // failed step frees it whole when no wrapper took it. Once the sides'
-    // setup traced it (InitializeTransformStream), it is its wrapper's, and
-    // goes with everything it reaches when script lets go - a controller
-    // start() kept still works on it meanwhile (Instance.releaseIfUnwrapped).
+    // Until the object of the call is its wrapper, the construction is the
+    // stream's only owner. From then on it is its wrapper's, and goes with
+    // everything it reaches when script lets go - a controller start() kept
+    // still works on it meanwhile (Instance.releaseIfUnwrapped).
     const instance_generation = runtime.SlabAllocator.generationOf(instance);
     errdefer instance.releaseIfUnwrapped(instance_generation);
+    try engine.bindConstructed(instance);
     const sizes_taken = .{ writable_size, readable_size };
     writable_size = .one;
     readable_size = .one;
@@ -117,8 +114,8 @@ pub fn call_constructor(ctx: runtime.Context, transformer: webidl.Opt(runtime.JS
     // « this.[[controller]] » and callback this value transformer - the
     // constructor's own values; the dictionary is the controller's now.
     // Step 13: Otherwise, resolve startPromise with undefined.
-    if (start_callback) |start_fn| {
-        switch (try realm.invokeAny(callbacks.call.TransformerStartCallback, start_fn, transformer_object, .{ .controller = controller })) {
+    if (start_callback) |start| {
+        switch (try realm.invokeAny(callbacks.call.TransformerStartCallback, start.function, start.this, .{ .controller = controller })) {
             .normal => |v| {
                 defer js.dispose(v);
                 try st.resolveStartPromise(realm, instance, v);

@@ -33,14 +33,17 @@
 //!   CONFIG_WRITE_AFTER_FREE_CHECK, h_malloc.c:485-503);
 //! - THE TASK-SCOPED QUARANTINE: a block freed on the window agent's thread
 //!   while its event loop runs a task is held until the task ends, or, in a
-//!   task that frees more than the cap, for at least an eighth of the cap's
-//!   later frees (what it promises: `Quarantine`; Chrome's scheduler-loop
-//!   quarantine, scheduler_loop_quarantine.cc:462-518 @ Chromium
-//!   5ae98efaacaf; purged at each task's end, 541ac7163f78);
+//!   task that frees more than the cap, for at least a quarter of the cap's
+//!   later frees, a general block for an eighth (what it promises:
+//!   `Quarantine`; Chrome's scheduler-loop quarantine,
+//!   scheduler_loop_quarantine.cc:462-518 @ Chromium 5ae98efaacaf; purged at
+//!   each task's end, 541ac7163f78);
 //! - THE EMPTY-SPAN CACHE AND DECOMMIT: an emptied span stays committed, and
 //!   is reused first; one empty for `decommit_age_ms` is decommitted when the
 //!   loop is idle (libpas holds small pages 1.5 s on Mac, ad3ad2c6ea70;
-//!   PartitionAlloc's empty slot span ring, partition_page.cc:85-130 @ CR145).
+//!   PartitionAlloc's empty slot span ring, partition_page.cc:85-130 @ CR145),
+//!   and what a loop at work had no need of for half a second goes back at a
+//!   task's end (`empty_ring_len` says how; GitHub #774).
 //!
 //! The bug-finding run (`Config.bug_finding`) adds detection only: 0xdd, an
 //! 8 MiB quarantine, inaccessible (PROT_NONE) fully freed State spans, and
@@ -51,6 +54,7 @@
 //! the embedder's v8::PageAllocator.
 
 const std = @import("std");
+const sorting = @import("sorting");
 const invariant = @import("invariant");
 const builtin = @import("builtin");
 const runtime_options = @import("runtime_options");
@@ -850,16 +854,23 @@ const Partition = struct {
     empty_dirty: usize = 0,
     empty_ring: u32 = no_chunk,
     empty_ring_next: u16 = 0,
+    /// How many places of the ring behind `empty_ring_next` may name a span:
+    /// the first of them that does is the span that has waited longest.
+    empty_ring_held: u16 = 0,
+    /// What waits by need (`waitsByNeed`): the least of `empty_dirty` since the
+    /// partition last looked, which nothing needed in that time, and what of the
+    /// last look's still has to go back.
+    empty_low: usize = 0,
+    empty_unneeded: usize = 0,
     /// Bytes of freed huge regions made inaccessible at their free and
     /// discarded at idle or past the budget (lane hardfix3 D2).
     huge_pending_bytes: usize = 0,
-    /// Bytes added to the empty-span budget while the partition thrashes:
-    /// the bytes of each span the budget shed and a block wanted again
-    /// before an idle turn could age it out, up to `empty_boost_max`; 0 again
-    /// when an idle turn decommits an aged span (D1b, [ruling hardfix3-2],
-    /// `Engine.reuseReleased`). Read and written under the partition's
-    /// lock (objects, bytes) or on its owner thread (node, satellite), as
-    /// the budget is.
+    /// The bytes partition's alone: bytes added to its empty-span budget while
+    /// it thrashes, the bytes of each span the budget shed and a block wanted
+    /// again before an idle turn could age it out, up to `empty_boost_max`; 0
+    /// again when an idle turn decommits an aged span (D1b, [ruling
+    /// hardfix3-2], `Engine.reuseReleased`). Read and written under the
+    /// partition's lock, as the budget is.
     empty_boost: usize = 0,
     /// `bytes` coalescing large-run pool (M8-3): sorted by `first`, stored
     /// lazily in `Engine`'s shared metadata pool.
@@ -946,7 +957,33 @@ comptime {
 /// is a guess at how many kinds one operation empties (lesson architecture-
 /// a-cache-of-emptied-spans-bounded-by-count-thrashes-when-one-operation-
 /// empties-more-kinds-than-it-holds.md): the bound is bytes.
+///
+/// WHEN a waiting span goes back differs by partition (lane parse2, GitHub
+/// #774). The bytes partition keeps the cap above. A page that drops a tree
+/// and builds the next one passes any cap that is a share of a small heap,
+/// each time: DOMParser gave 1.7 MiB back inside its frees and took it again
+/// inside its allocations, 5% of its cycles. So a span of a node, a State or a
+/// general object waits by NEED (`waitsByNeed`):
+/// - Twice a second, at a task's end (`endTask`), the partition looks at the
+///   least that waited since it last looked: that much was not needed in all
+///   that time, and goes back, the oldest spans first, 64 a turn
+///   (`giveBackUnneeded`). Firefox's allocator purges so, what stayed dirty
+///   since its last purge (mozjemalloc.cpp arena_t::PurgeToTarget and
+///   mMinimumNumDirty); WebKit's gives back what was unused for 300 ms
+///   (libpas's scavenger).
+/// - An idle loop's turn gives back what waited `decommit_age_ms`, as before.
+/// - While more than the budget waits, a span that is committed is paid for with
+///   the oldest that waits (`payForCommit`): so what a partition has committed
+///   never grows past what the cap would have allowed, in a task that never
+///   ends too.
+/// - Never more than 16 MiB waits, the ring's length in spans: past that the
+///   oldest go back in the free (`empty_waiting_max`).
 pub const empty_ring_len: usize = 1 << 10;
+pub const empty_waiting_max: usize = empty_ring_len * span_bytes;
+/// How often a loop at work looks at what was not needed, in ms, and the most
+/// spans of a partition one of its turns gives back: 1 MiB.
+pub const need_look_ms: u32 = 500;
+pub const need_turn_spans: usize = 64;
 /// The budget's share of the partition's committed span bytes: >> 3, 1/8
 /// (PartitionAlloc's max_empty_slot_spans_dirty_bytes_shift = 3; 2 in the
 /// foreground). >> 2 measured no better where it mattered (lane hardfix3:
@@ -959,8 +996,9 @@ pub const empty_budget_shift: u6 = 3;
 /// 4 MiB its coalescing run pool was measured to need (M8-3: a streamed
 /// body's ArrayList growth reuses its freed runs with no recommit).
 pub const empty_budget_floor = [4]usize{ 1 * MiB, 1 * MiB, 1 * MiB, 4 * MiB };
-/// The most a thrashing partition's budget grows by (`Partition.empty_boost`,
-/// D1b): main a42968317's thrash cap, 512 spans (8 MiB) a partition, in bytes.
+/// The most the bytes partition's budget grows by while it thrashes
+/// (`Partition.empty_boost`, D1b): main a42968317's thrash cap, 512 spans
+/// (8 MiB) a partition, in bytes.
 /// Static floors of 8 MiB measured the same instructions but held 4 MB more
 /// at the peak of rows that never reuse it (dom.build-tree 1.148): the boost
 /// grows only where a shed span is wanted again ([ruling hardfix3-2]).
@@ -1201,17 +1239,16 @@ const quarantine_inline_spans: usize = 256;
 ///
 /// - IT IS HELD: zeroed (a general block's first 1 KiB), and issued to nobody,
 ///   so a stale pointer to it meets no other object. Until the task ends, if
-///   the task frees less than three quarters of the cap (`Config.
-///   quarantine_cap`).
-/// - FOR AT LEAST AN EIGHTH OF THE CAP'S LATER FREES in a task that frees
-///   more. A page that frees a block and allocates at once to get it back,
-///   with a stale pointer to it still in hand, does not, wherever it stands in
-///   the quarantine when it does this.
-/// - AFTER THAT IT LEAVES AT RANDOM, on its own draw, when what is held would
-///   pass seven eighths of the cap (`Engine.pass`): which block comes back,
-///   and when, does not follow from its neighbours or from the order of the
-///   frees.
-/// - WHAT LEAVES EARLY: a block larger than seven eighths of the cap is not
+///   the task frees less than half the cap (`Config.quarantine_cap`).
+/// - FOR AT LEAST A QUARTER OF THE CAP'S LATER FREES in a task that frees
+///   more, and a general block for an eighth. A page that frees a block and
+///   allocates at once to get it back, with a stale pointer to it still in
+///   hand, does not, wherever it stands in the quarantine when it does this.
+/// - AFTER THAT IT LEAVES AT RANDOM, on its own draw, when what is held passes
+///   the cap, down to three quarters of it (`Engine.pass`): which block comes
+///   back, and when, does not follow from its neighbours or from the order of
+///   the frees.
+/// - WHAT LEAVES EARLY: a block larger than three quarters of the cap is not
 ///   held at all (nor is one larger than the cap in Chromium's); and with no
 ///   memory left for the list, a block it has no room for. The cap holds in
 ///   each case.
@@ -1233,7 +1270,8 @@ const Quarantine = struct {
     /// concurrently with the window thread's lock-free `cacheFree`.
     window_cache: std.atomic.Value(?*AgentCache) = .init(null),
     /// What it holds, and past how many bytes the next pass (`Engine.pass`)
-    /// comes: read by every free that is held.
+    /// comes: read by every free that is held. Where more leaves between two
+    /// passes than came (`Engine.hold`), the next one comes sooner by as much.
     held_bytes: usize = 0,
     next_pass: usize = 0,
     /// Over the heap's life: blocks held, those of them let go before their
@@ -1268,8 +1306,6 @@ const Quarantine = struct {
     /// span is in one of them, and `old_span_bytes` is what those blocks take.
     old_spans: usize = 0,
     old_span_bytes: usize = 0,
-    /// Whether this task made a pass.
-    passed: bool = false,
     /// Entries committed for the spans' list at the end of `layout.quarantine`,
     /// from which it grows down; 0 while it fits in `inline_spans`.
     committed_spans: usize = 0,
@@ -1311,12 +1347,11 @@ const Quarantine = struct {
         q.spans = 0;
         q.old_spans = 0;
         q.old_span_bytes = 0;
-        q.passed = false;
         q.count = 0;
         q.block_bytes = 0;
         q.old_blocks = 0;
         q.waiting = 0;
-        q.next_mark = Engine.passInterval(cap);
+        q.next_mark = Engine.markInterval(cap);
         q.share = 0;
         q.owed = 0;
         q.settled = 0;
@@ -1405,6 +1440,9 @@ pub const Engine = struct {
     /// The engine's clock, ms: what the window agent's loop last read
     /// (`setNow`), so a free never reads a clock.
     now_ms: std.atomic.Value(u32) = .init(0),
+    /// The clock when the partitions that keep spans by need last looked
+    /// (`giveBackUnneeded`).
+    need_looked_ms: u32 = 0,
     /// The bug-finding run's retired spans now.
     retired: std.atomic.Value(usize) = .init(0),
     /// Called once a partition passes 90% of its address space, after the
@@ -1587,6 +1625,7 @@ pub const Engine = struct {
         engine.prng = .init(seed);
         engine.halves = .{};
         engine.now_ms = .init(0);
+        engine.need_looked_ms = 0;
         engine.retired = .init(0);
         engine.pressure_hook = null;
         engine.grow_hook = null;
@@ -1627,7 +1666,7 @@ pub const Engine = struct {
             interior(satellite_at, satellite_bucket_count * @sizeOf(Bucket), page),
             stateRange(page),
         };
-        std.mem.sort(StateRange, &ranges, {}, struct {
+        sorting.stable(StateRange, &ranges, {}, struct {
             fn lessThan(_: void, a: StateRange, b: StateRange) bool {
                 return a.start < b.start;
             }
@@ -2067,6 +2106,7 @@ pub const Engine = struct {
         self.setTier(p, b, self.entry(first), .room, true);
         self.setTier(p, b, self.entry(first), .empty, true);
         if (!p.stats.pressure_raised and (p.frontier - p.lo) * 10 >= (p.limit - p.lo) * 9) self.raisePressure(p);
+        self.payForCommit(p, run * span_bytes);
         return @intCast(first);
     }
 
@@ -2158,6 +2198,7 @@ pub const Engine = struct {
         self.setTier(p, b, e, .released, false);
         self.setTier(p, b, e, .room, true);
         self.setTier(p, b, e, .empty, true);
+        self.payForCommit(p, bytes);
     }
 
     // ------------------------------------------------------------------
@@ -4326,10 +4367,18 @@ pub const Engine = struct {
     // The empty-span cache (lane hardfix3 D1)
     // ------------------------------------------------------------------
 
+    /// Whether `p`'s emptied spans wait by need, and not under a cap alone
+    /// (`empty_ring_len` says how): every partition's but the bytes one's.
+    inline fn waitsByNeed(p: *const Partition) bool {
+        return p.id != .bytes;
+    }
+
     /// The dirty bytes `p`'s emptied spans and freed runs may hold while
     /// they wait for an idle turn: the committed span bytes >> shift, never
     /// under the partition's floor (`empty_budget_shift`, `empty_budget_floor`),
-    /// and its boost while it thrashes (`Partition.empty_boost`, D1b).
+    /// and the bytes partition's boost while it thrashes (`Partition.
+    /// empty_boost`, D1b). For spans that wait by need, what may wait when a
+    /// span is committed (`payForCommit`).
     fn emptyBudget(self: *const Engine, p: *const Partition) usize {
         _ = self;
         return @max(empty_budget_floor[@backingInt(p.id)], p.stats.committed_span_bytes >> empty_budget_shift) + p.empty_boost;
@@ -4357,11 +4406,12 @@ pub const Engine = struct {
     /// Span `index` of `p` has emptied (its last block went back): it waits,
     /// committed, counted in the partition's empty dirty bytes and named in
     /// its ring as the newest. The ring's oldest entry, overwritten, goes
-    /// back to the OS; and past the budget the oldest go back until what
-    /// waits is half the budget (PartitionAlloc's RegisterEmpty and
-    /// ShrinkEmptySlotSpansRing, partition_page.cc / partition_root.cc @
-    /// Chromium 461c62b66d7c, reproduced). Never this span first: a free
-    /// followed by an allocation of its class finds it committed.
+    /// back to the OS. In the bytes partition, past the budget the oldest go
+    /// back until what waits is half the budget (PartitionAlloc's RegisterEmpty
+    /// and ShrinkEmptySlotSpansRing, partition_page.cc / partition_root.cc @
+    /// Chromium 461c62b66d7c, reproduced); in the others past
+    /// `empty_waiting_max` alone. Never this span first: a free followed by an
+    /// allocation of its class finds it committed.
     fn emptied(self: *Engine, p: *Partition, index: u32) void {
         const e = self.entry(index);
         invariant.assert(e.used == 0 and e.state == .active and e.flags & (SpanEntry.flag_empty_dirty | SpanEntry.flag_in_ring) == 0, @src());
@@ -4378,6 +4428,12 @@ pub const Engine = struct {
         e.flags |= SpanEntry.flag_in_ring;
         e.hint = at;
         p.empty_ring_next = @intCast((@as(usize, at) + 1) % empty_ring_len);
+        p.empty_ring_held = @min(p.empty_ring_held + 1, empty_ring_len);
+        if (waitsByNeed(p)) {
+            // Runs of several spans: the ring's places are not what bounds them.
+            if (p.empty_dirty > empty_waiting_max) _ = self.giveBackOldest(p, p.empty_dirty - empty_waiting_max, empty_ring_len);
+            return;
+        }
         const budget = self.emptyBudget(p);
         if (emptyWaiting(p) > budget) self.shrinkEmpty(p, @min(emptyWaiting(p) / 2, budget));
     }
@@ -4388,6 +4444,7 @@ pub const Engine = struct {
     fn leftEmpty(self: *Engine, p: *Partition, e: *SpanEntry) void {
         if (e.flags & SpanEntry.flag_empty_dirty != 0) {
             p.empty_dirty -= @as(usize, e.run) * span_bytes;
+            p.empty_low = @min(p.empty_low, p.empty_dirty);
             e.flags &= ~SpanEntry.flag_empty_dirty;
         }
         if (e.flags & SpanEntry.flag_in_ring != 0) {
@@ -4399,15 +4456,78 @@ pub const Engine = struct {
         }
     }
 
-    /// Decommit span `index` if it still waits empty - the budget sheds it:
-    /// marked, with the time, so a block that wants it again before an idle
-    /// turn could have aged it out shows the partition thrashes (D1b,
-    /// `reuseReleased`).
+    /// The span that has waited longest in `p`'s ring, or null when none waits
+    /// there. The places passed on the way are of spans that left it.
+    fn oldestWaiting(self: *Engine, p: *Partition) ?u32 {
+        if (p.empty_ring_held == 0) return null;
+        const ring = self.emptyRing(p).?;
+        while (p.empty_ring_held != 0) : (p.empty_ring_held -= 1) {
+            const at = (@as(usize, p.empty_ring_next) + empty_ring_len - p.empty_ring_held) % empty_ring_len;
+            if (ring[at] != no_span) return ring[at];
+        }
+        return null;
+    }
+
+    /// Give back the spans that waited longest in `p`, until `bytes` went or
+    /// `spans` of them did. What of `bytes` is left: 0 when no span waits.
+    fn giveBackOldest(self: *Engine, p: *Partition, bytes: usize, spans: usize) usize {
+        var left = bytes;
+        for (0..spans) |_| {
+            if (left == 0) return 0;
+            const index = self.oldestWaiting(p) orelse return 0;
+            const e = self.entry(index);
+            self.releaseSpan(p, &self.buckets(p.id)[e.bucket], index, false);
+            // The OS kept it: it waits on, and is not asked for again now.
+            if (e.state == .active) return 0;
+            left -|= @as(usize, e.run) * span_bytes;
+        }
+        return left;
+    }
+
+    /// `bytes` of spans of `p` were committed, for a block that no span that
+    /// waits can serve: while more than the budget waits, as many bytes that
+    /// waited longest go back for them.
+    fn payForCommit(self: *Engine, p: *Partition, bytes: usize) void {
+        if (!waitsByNeed(p)) return;
+        const waiting = p.empty_dirty;
+        const budget = self.emptyBudget(p);
+        if (waiting > budget) _ = self.giveBackOldest(p, @min(bytes, waiting - budget), empty_ring_len);
+    }
+
+    /// A task ended while the loop has more to do: what the partitions had no
+    /// need of goes back (`empty_ring_len`). The window agent's turns ask, and
+    /// its thread owns the node and satellite partitions; the objects one is
+    /// every agent's, under its lock.
+    fn giveBackUnneeded(self: *Engine) void {
+        const now = self.now_ms.load(.monotonic);
+        const look = now -% self.need_looked_ms >= need_look_ms;
+        if (look) self.need_looked_ms = now;
+        self.giveBackUnneededOf(&self.node, look);
+        self.giveBackUnneededOf(&self.satellite, look);
+        // Written here alone, so read without the lock.
+        if (!look and self.objects.empty_unneeded == 0) return;
+        std.Io.Threaded.mutexLockUncancelable(&self.objects.mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.objects.mutex);
+        self.giveBackUnneededOf(&self.objects, look);
+    }
+
+    fn giveBackUnneededOf(self: *Engine, p: *Partition, look: bool) void {
+        if (look) {
+            p.empty_unneeded = p.empty_low;
+            p.empty_low = p.empty_dirty;
+        }
+        if (p.empty_unneeded != 0) p.empty_unneeded = self.giveBackOldest(p, p.empty_unneeded, need_turn_spans);
+    }
+
+    /// Decommit span `index` if it still waits empty: its ring's place is
+    /// needed, or the bytes partition's budget sheds it - then marked, with
+    /// the time, so a block that wants it again before an idle turn could have
+    /// aged it out shows the partition thrashes (D1b, `reuseReleased`).
     fn decommitEmpty(self: *Engine, p: *Partition, index: u32) void {
         const e = self.entry(index);
         if (e.state != .active or e.used != 0) return;
         self.releaseSpan(p, &self.buckets(p.id)[e.bucket], index, false);
-        if (e.state == .decommitted) {
+        if (e.state == .decommitted and !waitsByNeed(p)) {
             e.flags |= SpanEntry.flag_shed;
             e.empty_since = self.now_ms.load(.monotonic);
         }
@@ -4510,10 +4630,12 @@ pub const Engine = struct {
         q.empty(self.config.quarantine_cap);
     }
 
-    /// The turn ended: purge, and hold nothing until the next.
+    /// The turn ended: purge, hold nothing until the next, and give back the
+    /// emptied spans nothing needed for a while.
     pub fn endTask(self: *Engine) void {
         self.purge();
         self.quarantine.holder.store(0, .monotonic);
+        self.giveBackUnneeded();
     }
 
     /// The state of the span `ptr` is in (a test's question).
@@ -4593,8 +4715,12 @@ pub const Engine = struct {
     /// the stacks spilled them to their spans under the lock and fetched them
     /// again a refill at a time: 4 to 9 % of the style and event rows that
     /// allocate a few blocks a rule or a listener (lane parse2, GitHub #735).
-    /// No free lets more than twice its own bytes go; the rest waits for the
-    /// next one, or for the pass.
+    /// No free lets more than twice its own bytes go, and what the last block of
+    /// them is larger by; the rest waits for the next one, or for the pass.
+    ///
+    /// A LARGE BLOCK leaves so too, for a small one that is freed. Its room is
+    /// not the later frees' to fill before a pass comes: they would be most of
+    /// what is held, and too little of it old (`pass`, NEVER PAST THE CAP).
     fn hold(self: *Engine, entry_raw: usize, bytes: usize, objects_locked: bool) void {
         const q = &self.quarantine;
         const most = heldBlockMax(self.config.quarantine_cap);
@@ -4602,6 +4728,7 @@ pub const Engine = struct {
             _ = self.releaseHeldLocked(entry_raw, objects_locked);
             return;
         }
+        const before = q.held_bytes;
         q.held_bytes += bytes;
         q.block_bytes += bytes;
         q.total_held += 1;
@@ -4616,6 +4743,7 @@ pub const Engine = struct {
             q.settled = q.held_bytes;
             // What went past what was owed is room for both kinds now.
             if (q.held_bytes <= most) q.owed = @max(q.owed, 0);
+            if (q.held_bytes < before) q.next_pass -= before - q.held_bytes;
         }
         if (q.held_bytes > q.next_pass) self.pass(bytes, &.{}, objects_locked);
     }
@@ -4631,17 +4759,15 @@ pub const Engine = struct {
     /// An eighth of the cap was freed since the last mark, the last of it a
     /// general block of `bytes` that is the list's last: what was held at that
     /// mark is old, and what came since waits for the next. A block that is an
-    /// interval by itself makes every other old. True when a pass must come
-    /// now: for such a block, and when the spans hold an interval's worth that
-    /// is not old (`pass`, NEVER PAST THE CAP).
+    /// interval by itself makes every other old, and a pass must come now: true.
     fn markBlocks(self: *Engine, bytes: usize) bool {
         const q = &self.quarantine;
-        const interval = passInterval(self.config.quarantine_cap);
+        const interval = markInterval(self.config.quarantine_cap);
         q.old_blocks = if (bytes >= interval) q.count - 1 else q.waiting;
         q.waiting = q.count;
         q.next_mark = q.held_bytes + interval;
         q.share = (q.block_bytes << 8) / q.held_bytes;
-        return bytes >= interval or (q.passed and q.held_bytes - q.block_bytes - q.old_span_bytes >= interval);
+        return bytes >= interval;
     }
 
     /// One old general or large block, any of them as likely, is free again.
@@ -4725,62 +4851,81 @@ pub const Engine = struct {
         return true;
     }
 
-    /// The bytes freed between two passes: an eighth of the cap.
+    /// The bytes freed between two passes: a quarter of the cap.
+    ///
+    /// It was an eighth until GitHub #774's batch. Then a pass let 3 of 16 old
+    /// blocks go, and the words of slots it thinned had 4 free places of 32: a
+    /// bucket's claim of one (`Claim`) was used up after 4 blocks, and three
+    /// allocations in four of an insertAdjacentHTML looked for the next word. At
+    /// a quarter 6 of 16 leave, a claim serves about 12 blocks, and there are
+    /// half as many passes. A block is held twice as long at the least, and
+    /// outlives a cap's worth of later frees as often (`pass`, HOW MANY).
     inline fn passInterval(cap: usize) usize {
+        return cap / 4;
+    }
+
+    /// The bytes freed between two marks of the general blocks (`markBlocks`):
+    /// an eighth of the cap.
+    inline fn markInterval(cap: usize) usize {
         return cap / 8;
     }
 
-    /// The largest block held, and the most held when a pass ends: seven
-    /// eighths of the cap, so that the next interval fits under it.
+    /// The largest block held, and the most held when a pass ends: three
+    /// quarters of the cap, so that the next interval fits under it.
     inline fn heldBlockMax(cap: usize) usize {
         return cap - passInterval(cap);
     }
 
     /// The held bytes past which a task's first pass comes: it lets nothing
-    /// go, but gives the second one - the first past seven eighths of the cap -
+    /// go, but gives the second one - the first past three quarters of the cap -
     /// its old blocks. A task that frees less than this makes no pass.
     inline fn firstPass(cap: usize) usize {
         return cap - 2 * passInterval(cap);
     }
 
     /// A free took what is held past `next_pass`: old blocks leave at random
-    /// until it is within seven eighths of the cap again, and what is held
+    /// until it is within three quarters of the cap again, and what is held
     /// then is old for the next pass. `just_bytes` is what that free freed, and
     /// `just` its blocks' places, or none for a general block, the list's last.
     ///
     /// WHO MAY LEAVE ([ruling parse2-31]): only an OLD block, one held at the
     /// last pass, or one freed before a block that is an interval by itself.
-    /// (A general block: at the last but one `markBlocks`, an interval apart.)
-    /// So every block stays held until an eighth of the cap has been freed
-    /// after it, or its task ends. A page that frees a block and allocates at
-    /// once to get it back never does, wherever in the interval it frees it.
+    /// (A general block: at the last but one `markBlocks`, an eighth of the cap
+    /// apart.) So every block stays held until a quarter of the cap has been
+    /// freed after it, a general one until an eighth has, or its task ends. A
+    /// page that frees a block and allocates at once to get it back never does,
+    /// wherever in the interval it frees it.
     ///
     /// WHICH LEAVES: each old block on its own draw, at odds that are enough:
-    /// 1 in 8, or as many sixteenths as take a little more than what must go
-    /// (`thinOld`). So each is as likely to leave as any other, and that its
+    /// as many sixteenths as take a little more than what must go (`thinOld`),
+    /// 6 of 16 in a task that frees small blocks. So each is as likely to leave as any other, and that its
     /// neighbour left says nothing about it ([ruling parse2-28]).
     ///
     /// The spans' blocks do so here, and the general ones where one is freed
     /// (`hold`), but for what they still owe.
     ///
-    /// NEVER PAST THE CAP. With C the cap and I = C/8: a pass ends with at most
-    /// C - I held, and the free that takes it more than I further makes the next
-    /// pass before it returns, so a free of up to I bytes leaves at most C. A
-    /// pass always gets there, because what is not old is little. After a block
-    /// of I bytes or more that is this block alone, and none larger than C - I is
-    /// held. Else it is under 4I:
+    /// NEVER PAST THE CAP. With C the cap, I = C/4 the passes' interval and
+    /// M = C/8 the marks' (`markBlocks`): a pass ends with at most C - I held,
+    /// and the free that takes it more than I further makes the next pass before
+    /// it returns, so every free leaves at most C. A pass always gets there,
+    /// because what is not old is little. After a block of M bytes or more that
+    /// is this block alone, and none larger than C - I is held. Else it is under
+    /// 6M, which is C - I:
     ///
-    /// - the spans' blocks freed before the last mark (`markBlocks`): under I,
-    ///   or a pass had come at that mark;
-    /// - what was freed since that mark: under I, and the block just freed;
-    /// - the general blocks of the interval before it: under 2I, and old if the
-    ///   block just freed makes the next mark.
+    /// - the block just freed: under M;
+    /// - the spans' blocks freed since the last pass: under I = 2M. What the
+    ///   general blocks do in between only makes the pass come sooner: one that
+    ///   comes adds to what is held, and where more leaves than came the next
+    ///   pass moves down with what is held (`hold`);
+    /// - the general blocks freed since the last mark: under M;
+    /// - those of the interval before it: under 2M.
     ///
-    /// HOW MANY: to free I of at most C - I old bytes, 1 in 7 leaves on
-    /// average: a block outlives a cap's worth of later frees past its first
-    /// interval with probability (6/7)^7, about 1/3. One random
-    /// block a free, as Chromium's scheduler-loop quarantine does it
-    /// (scheduler_loop_quarantine.cc, SchedulerLoopQuarantineBranch::
+    /// HOW MANY: to free I of at most C - I old bytes, 1 in 3 leaves at the
+    /// least, and 6 of 16 as the draws are made: a block outlives a cap's worth
+    /// of later frees - the interval it is held in and three passes - with
+    /// probability (10/16)^3, about 1/4, as it did with twice the passes and 3 of
+    /// 16. One random block a free, as Chromium's scheduler-loop quarantine does
+    /// it (scheduler_loop_quarantine.cc, SchedulerLoopQuarantineBranch::
     /// QuarantineWithSize and PurgeInternal, Chromium 461c62b66d7c) and this
     /// heap did, gives 1/e - but lets the block just freed go at once now and
     /// then. Scudo empties its quarantine a batch at a time, to 90% of its
@@ -4802,12 +4947,11 @@ pub const Engine = struct {
     /// end takes one bit away from every young slot, a word of 32 at a time.
     /// The first version kept the old slots of each span apart, in the
     /// quarantine's own pages, and drew 1 in 8 until it was enough - mostly
-    /// twice. This one needs no memory of its own, and one round; both are a
-    /// twentieth of a page that sets a list's HTML in a loop (GitHub #735).
+    /// twice. This one needs no memory of its own, and one round (GitHub #735).
     fn pass(self: *Engine, just_bytes: usize, just: []const HeldSlot, objects_locked: bool) void {
         const q = &self.quarantine;
         const cap = self.config.quarantine_cap;
-        const interval = passInterval(cap);
+        const interval = markInterval(cap);
         const most = heldBlockMax(cap);
         if (!objects_locked) std.Io.Threaded.mutexLockUncancelable(&self.objects.mutex);
         defer if (!objects_locked) std.Io.Threaded.mutexUnlock(&self.objects.mutex);
@@ -4836,9 +4980,8 @@ pub const Engine = struct {
             q.owed = @intCast((most - q.held_bytes) * q.share >> 8);
         }
         self.markOld();
-        q.passed = true;
         q.settled = q.held_bytes;
-        q.next_pass = q.held_bytes + interval;
+        q.next_pass = q.held_bytes + passInterval(cap);
         q.share = (q.block_bytes << 8) / q.held_bytes;
     }
 
@@ -4864,21 +5007,23 @@ pub const Engine = struct {
         q.old_span_bytes = q.held_bytes - q.block_bytes;
     }
 
-    /// Each old block of a span leaves at odds that take what is held to seven
-    /// eighths of the cap: 1 in 8 at the least, or as many sixteenths of the old
+    /// Each old block of a span leaves at odds that take what is held to three
+    /// quarters of the cap: 1 in 8 at the least, or as many sixteenths of the old
     /// bytes as are too many by now and a sixteenth of that more, so that one
-    /// round is mostly enough (a round takes about 900 blocks of a page's nodes,
-    /// and their number's standard deviation is 3% of it).
+    /// round is mostly enough (a round takes about 1,800 blocks of a page's nodes,
+    /// and their number's standard deviation is 2% of it).
     fn thinOld(self: *Engine) void {
         const q = &self.quarantine;
         const over = q.held_bytes - heldBlockMax(self.config.quarantine_cap);
         const wanted = over + over / 16;
         const sixteenths: u5 = @intCast(@min(16, (wanted * 16 + q.old_span_bytes - 1) / q.old_span_bytes));
-        // The two of a task that frees small blocks have their draws' steps
-        // known where they are made.
+        // Those of a task that frees small blocks have their draws' steps known
+        // where they are made: 6 when every block held is a span's, fewer where
+        // general blocks left between two passes.
         switch (sixteenths) {
             0...2 => self.thin(2, 2),
             3 => self.thin(3, 3),
+            4...6 => self.thin(6, 6),
             else => self.thin(null, sixteenths),
         }
     }

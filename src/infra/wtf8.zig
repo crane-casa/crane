@@ -47,8 +47,25 @@ pub fn codeUnitLength(bytes: []const u8) usize {
     var count: usize = 0;
     var i: usize = 0;
     while (i + lanes <= bytes.len) : (i += lanes) count += blockUnits(bytes[i..][0..lanes].*);
-    for (bytes[i..]) |byte| count += byteUnits(byte);
+    // Most texts of a page are shorter than a block, and ASCII: two reads that overlap tell.
+    const rest = bytes[i..];
+    if (shortIsAscii(rest)) return count + rest.len;
+    for (rest) |byte| count += byteUnits(byte);
     return count;
+}
+
+/// Whether `bytes`, fewer than `lanes`, are all ASCII.
+inline fn shortIsAscii(bytes: []const u8) bool {
+    if (bytes.len >= 16) {
+        const Half = @Vector(16, u8);
+        const first: Half = bytes[0..16].*;
+        const last: Half = bytes[bytes.len - 16 ..][0..16].*;
+        return @reduce(.Max, first | last) < 0x80;
+    }
+    if (bytes.len >= 8) return (std.mem.readInt(u64, bytes[0..8], .little) | std.mem.readInt(u64, bytes[bytes.len - 8 ..][0..8], .little)) & 0x8080_8080_8080_8080 == 0;
+    if (bytes.len >= 4) return (std.mem.readInt(u32, bytes[0..4], .little) | std.mem.readInt(u32, bytes[bytes.len - 4 ..][0..4], .little)) & 0x8080_8080 == 0;
+    for (bytes) |byte| if (byte >= 0x80) return false;
+    return true;
 }
 
 /// Where a code-unit offset falls in the bytes.
@@ -337,6 +354,21 @@ test "codeUnitLength agrees with a sequence-by-sequence count across block bound
             }
             const bytes = buffer[0..len];
             try testing.expectEqual(referenceUnits(bytes, &units), codeUnitLength(bytes));
+        }
+    }
+}
+
+test "codeUnitLength finds one sequence anywhere in a text shorter than a block" {
+    var buffer: [40]u8 = undefined;
+    var units: [40]u16 = undefined;
+    for ([_][]const u8{ "\xC3\xA9", "\xE6\x97\xA5", grinning, hi_d83c }) |sample| {
+        for (sample.len..buffer.len + 1) |length| {
+            for (0..length - sample.len + 1) |at| {
+                const bytes = buffer[0..length];
+                @memset(bytes, 'x');
+                @memcpy(bytes[at..][0..sample.len], sample);
+                try testing.expectEqual(referenceUnits(bytes, &units), codeUnitLength(bytes));
+            }
         }
     }
 }

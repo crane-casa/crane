@@ -3,10 +3,11 @@
 //! user agent's for a touch point the input layer reports, html.user_input).
 //!
 //! Its target is kept the browsers' way: Blink's Touch holds
-//! `Member<EventTarget> target_` (traced), so it is an edge from the touch's
-//! wrapper (engine.traceChild, slot "target"), held strongly while the touch
-//! is unwrapped. The pointer beside it carries the target's generation and
-//! realm (KeptInstance): only the teardown net.
+//! `Member<EventTarget> target_` (traced), so an element is held by one
+//! counted reference the touch's wrapper names to the collector (GitHub
+//! #785), and any other target by an edge (node_holds.MemberHold). The
+//! pointer beside it carries the target's generation and realm
+//! (KeptInstance): only the teardown net.
 //!
 //! Retargeting (Touch Events, "Retargeting"; DOM 2.2 "touch target list"):
 //! a touch listed in a TouchEvent (dom.touch_points.adopt) reads its target
@@ -40,9 +41,9 @@ pub const ImplError = error{
 /// listed for retargeting.
 pub const InternalState = struct {
     identifier: i32 = 0,
-    /// The unadjusted target, kept by the edge in slot "target".
+    /// The unadjusted target, and what keeps it.
     target: ?KeptInstance = null,
-    target_drawn: bool = false,
+    target_hold: dom.node_holds.MemberHold = .{},
     screen_x: f64 = 0,
     screen_y: f64 = 0,
     client_x: f64 = 0,
@@ -60,6 +61,12 @@ pub const InternalState = struct {
     /// and at which index (dom.touch_points.adopt); never a hold.
     event: ?KeptInstance = null,
     index: u32 = 0,
+
+    /// VTable.trace_held_nodes.
+    pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
+        const internal = getInternal(instance) orelse return;
+        internal.target_hold.trace(tracer);
+    }
 };
 
 const target_slot: engine.TracedSlot = .{ .name = "target" };
@@ -85,14 +92,13 @@ pub fn init(
     return runtime.Instance.init(allocator, StateType, vtable, ctx);
 }
 
-/// Deinitialize instance: the touch's own storage, never its target. A
-/// touch freed without ever being wrapped lets the hold waiting for its
-/// wrapper go; a collected one's edge went with the wrapper.
+/// Deinitialize instance: the touch's own storage, never its target.
 pub fn deinit(instance: *runtime.Instance) void {
     const state = instance.stateAs(State) orelse return;
     const internal = state.own._internal orelse return;
     state.own._internal = null;
-    if (internal.target_drawn) engine.forgetTracedChild(instance, target_slot);
+    engine.forgetUnwrappedTracedOwner(instance);
+    internal.target_hold.release(instance, target_slot);
     instance.ctx.allocator.destroy(internal);
     // NOTE: Do NOT call runtime.Instance.deinit() - GC layer handles slab freeing
 }
@@ -124,8 +130,9 @@ pub fn call_constructor(instance: *runtime.Instance, touchInitDict: dictionaries
         .touch_type = d.touchType orelse ._direct_,
     };
     state.own._internal = internal;
-    try engine.traceChildChecked(instance, d.target, target_slot);
-    internal.target_drawn = true;
+    internal.target_hold.take(instance, d.target, target_slot);
+    // The user agent's touches have no wrapper yet (NodeMemberHold.takeNoted).
+    engine.noteUnwrappedTracedOwner(instance) catch {};
 }
 
 /// dom.touch_points.unadjustedTarget.

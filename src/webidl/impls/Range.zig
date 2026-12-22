@@ -24,6 +24,7 @@ const Range = interfaces.Range;
 const range_boundaries = @import("dom").range_boundaries;
 const boundary_points = @import("dom").boundary_points;
 const dom = @import("dom");
+const NodeMemberHold = dom.node_holds.NodeMemberHold;
 const Link = @import("dom").same_object.Link;
 const document_internals = @import("dom").document_internals;
 const invariant = @import("invariant");
@@ -70,19 +71,27 @@ pub const InternalState = struct {
     /// only if the document it joined is still the object at that address.
     owner_generation: u64 = 0,
 
-    /// The nodes the boundary edges hold (`keepContainers`): the start
-    /// container, and the end container while it is another node.
-    traced_start: ?*runtime.Instance = null,
-    traced_end: ?*runtime.Instance = null,
-
-    /// One counted reference on each boundary point's container (refcount
-    /// step 5f): WebKit's RangeBoundaryPoint holds `Ref<Node> m_container`
-    /// (Source/WebCore/dom/RangeBoundaryPoint.h), so a collapsed range
-    /// holds its node twice. Redrawn with the edges (`keepContainers`).
-    /// SHADOW MODE: the edges above are what keep the nodes until refcount
-    /// step 9b; these decide nothing yet.
-    start_hold: dom.node_holds.RefHold = .{},
-    end_hold: dom.node_holds.RefHold = .{},
+    /// What keeps the two boundary points' containers, for the range and for
+    /// script (GitHub #785): one counted reference on each, named to the
+    /// collector (`traceHeldNodes`), so a range script holds keeps its start
+    /// and end nodes, and through them their trees and their document. A
+    /// boundary that moves is two counts, whether the range's own methods or
+    /// the live-range steps of the mutation algorithms move it; nothing is
+    /// written on the range's wrapper, and no wrapper is made for a node.
+    /// WebKit: RangeBoundaryPoint's `Ref<Node> m_container` (Source/WebCore/
+    /// dom/RangeBoundaryPoint.h), so a collapsed range holds its node twice,
+    /// and JSRange::visitAdditionalChildrenInGCThread; Blink: Range::Trace
+    /// visits start_ and end_ (core/dom/range.cc). They were bare pointers
+    /// once, and a range whose nodes' tree was collected answered from freed
+    /// nodes, or crashed (lane ownerdoc, crane/od-range-keeps-its-
+    /// containers.html), then an edge from the range's wrapper each.
+    ///
+    /// A range native code makes for itself - Selection's - has a wrapper as
+    /// soon as something script can reach keeps it, which is before script
+    /// can ask for its nodes: only then can the page tell one wrapper of a
+    /// node from another.
+    start_hold: NodeMemberHold = .{},
+    end_hold: NodeMemberHold = .{},
 
     /// Deliberately weak: Selection already traces this Range, and an otherwise
     /// unreferenced Selection must not be rooted by a script-held Range. The
@@ -99,43 +108,25 @@ pub const InternalState = struct {
             .owner_document = null,
         };
     }
+
+    /// VTable.trace_held_nodes: what the range's wrapper keeps, its two
+    /// boundary points' containers.
+    pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
+        const internal = getInternal(instance) orelse return;
+        internal.start_hold.trace(tracer);
+        internal.end_hold.trace(tracer);
+    }
 };
 
-/// The members a live range keeps its boundary nodes in (engine.traceChild).
-/// A range script holds keeps its start and end nodes - and through them
-/// their trees and their document - for as long as it lives. Blink:
-/// Range::Trace visits start_ and end_, and RangeBoundaryPoint::Trace their
-/// containers (core/dom/range.cc); StaticRange here keeps its containers the
-/// same way. They were bare pointers, so a range whose nodes' tree was
-/// collected answered from freed nodes, or crashed (lane ownerdoc,
-/// crane/od-range-keeps-its-containers.html).
-///
-/// Redrawn whenever a boundary moves: by the range's own methods and by the
-/// live-range steps of the mutation algorithms (`setStartBoundary`,
-/// `setEndBoundary`, the replace-data steps through setStart/setEnd). A range
-/// made by native code - Selection's, cloneRange's, createRange's before the
-/// binding wraps it - holds its nodes strongly through traceChild until its
-/// wrapper is made, and `deinit` lets that hold go if it is freed unwrapped.
+/// The edges an engine that traces no held node keeps in the holds' place
+/// (`NodeMemberHold`).
 const start_slot: engine.TracedSlot = .{ .name = "startContainer" };
 const end_slot: engine.TracedSlot = .{ .name = "endContainer" };
 
-/// Make the boundary edges hold `range`'s current boundary nodes.
+/// Hold `range`'s current boundary nodes, after a boundary moved.
 fn keepContainers(range: *runtime.Instance, internal: *InternalState) void {
-    internal.start_hold.set(internal.start_container);
-    internal.end_hold.set(internal.end_container);
-    const start = internal.start_container;
-    if (start != internal.traced_start) {
-        internal.traced_start = start;
-        // traced-edges: leak-shape: the node is held natively by its counted hold (node_holds, refcount step 7: counts decide frees), so a lost edge only loses its wrapper's identity, never frees it
-        if (start) |node| engine.traceChild(range, node, start_slot) else engine.forgetTracedChild(range, start_slot);
-    }
-    // A collapsed range - the common case - keeps its one node once.
-    const end: ?*runtime.Instance = if (internal.end_container == start) null else internal.end_container;
-    if (end != internal.traced_end) {
-        internal.traced_end = end;
-        // traced-edges: leak-shape: the node is held natively by its counted hold (node_holds, refcount step 7: counts decide frees), so a lost edge only loses its wrapper's identity, never frees it
-        if (end) |node| engine.traceChild(range, node, end_slot) else engine.forgetTracedChild(range, end_slot);
-    }
+    internal.start_hold.set(range, internal.start_container, start_slot);
+    internal.end_hold.set(range, internal.end_container, end_slot);
 }
 
 /// This Range's state, or null when `instance` is not a Range: the brand check,
@@ -244,12 +235,8 @@ fn boundariesOf(range: *runtime.Instance) ?range_boundaries.Boundaries {
 pub fn deinit(instance: *runtime.Instance) void {
     const state = instance.getState(State);
     if (state.own._internal) |internal| {
-        // A range its wrapper's collection frees has no edges left to end;
-        // one freed unwrapped lets go of what waits for its wrapper.
-        if (internal.traced_start != null) engine.forgetTracedChild(instance, start_slot);
-        if (internal.traced_end != null) engine.forgetTracedChild(instance, end_slot);
-        internal.start_hold.release();
-        internal.end_hold.release();
+        internal.start_hold.release(instance, start_slot);
+        internal.end_hold.release(instance, end_slot);
         // Leave the document's live-range list, which mutation.zig walks on
         // every insert and remove. Blink holds that list weakly
         // (HeapHashSet<WeakMember<Range>>); here the range removes itself.

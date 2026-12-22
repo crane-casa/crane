@@ -204,10 +204,12 @@ fn documentOf(node: *Instance) ?*Instance {
     if (isDocumentNode(node)) return node;
     return interfaces.Node.get_ownerDocument(node) catch null;
 }
+fn documentElementOf(node: *Instance) ?*Instance {
+    const document = documentOf(node) orelse return null;
+    return interfaces.Document.get_documentElement(document) catch null;
+}
 fn isDocumentElement(node: *Instance) bool {
-    const document = documentOf(node) orelse return false;
-    if (document == node) return false;
-    return (interfaces.Document.get_documentElement(document) catch null) == node;
+    return documentElementOf(node) == node;
 }
 fn isBody(node: *Instance) bool {
     const document = documentOf(node) orelse return false;
@@ -2060,7 +2062,7 @@ fn unitsToWtf8(allocator: std.mem.Allocator, units: []const u16) ?[]const u8 {
 // Selection.modify (selection_modifier.cc)
 // ============================================================================
 
-pub const Granularity = enum { character, word, lineboundary };
+pub const Granularity = enum { character, word, lineboundary, documentboundary };
 
 /// How the Position a modify moved the focus to relates to the DOM boundary
 /// point the selection then holds - its parent-anchored equivalent. Blink's
@@ -2125,8 +2127,8 @@ fn formOf(p: Position, point: Position) FocusForm {
     return .point;
 }
 
-/// SelectionModifier::ComputeModifyPosition for the character and word
-/// granularities: the DOM boundary point the focus moves to (the caret,
+/// SelectionModifier::ComputeModifyPosition for the granularities that need no
+/// line boxes: the DOM boundary point the focus moves to (the caret,
 /// for "move"), or null where Blink's modify returns false and the
 /// selection stays. "forward" and "right" move forward, "backward" and
 /// "left" backward (an LTR block; see the file comment for bidi). `cache`
@@ -2177,6 +2179,18 @@ fn computeModifyPosition(ctx: *Context, selection: Selection, extend: bool, forw
             const target = logicalLineBoundary(ctx, from, forward);
             if (target.isNull()) return .none;
             return canonicalPosition(ctx, target);
+        },
+        .documentboundary => {
+            // ModifyMovingForward / Backward and ModifyExtendingForward /
+            // Backward: the edge of the text being edited for a focus in an
+            // editing host (StartOfEditableContent / EndOfEditableContent, of
+            // its highest editable root), else the document's
+            // (StartOfDocument / EndOfDocument). WebKit's FrameSelection has
+            // the same two; Gecko's Ctrl+Home and Ctrl+End stay in the host
+            // the selection is limited to (PresShell::CompleteMove).
+            if (focus.isNull()) return .none;
+            const root = (if (isEditablePosition(focus)) highestEditableRoot(focus) else documentElementOf(focus.anchor.?)) orelse return .none;
+            return canonicalPosition(ctx, if (forward) lastPositionInNode(root) else Position.at(root, 0));
         },
     }
 }

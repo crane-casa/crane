@@ -40,16 +40,16 @@ pub const ImplError = error{
 
 /// The objects this event's attributes name are kept alive for as long as
 /// the event's wrapper is: script can hold the event after its navigation
-/// has let them go. Edges, not roots (same_object.Traced).
+/// has let them go. Edges, not roots (same_object.Traced), and for its source
+/// element, a node, a counted hold.
 pub const InternalState = struct {
     allocator: Allocator,
     destination_edge: same_object.Traced = .{ .slot = .{ .name = "destination" } },
     signal_edge: same_object.Traced = .{ .slot = .{ .name = "signal" } },
     form_data_edge: same_object.Traced = .{ .slot = .{ .name = "formData" } },
-    source_element_edge: same_object.Traced = .{ .slot = .{ .name = "sourceElement" } },
-    /// One counted reference on sourceElement (refcount step 5g), taken beside
-    /// the edge. SHADOW MODE: the edge keeps it until refcount step 9b.
-    source_element_hold: dom.node_holds.RefHold = .{},
+    /// sourceElement, a node: held by one counted reference and named to the
+    /// collector (`traceHeldNodes`; GitHub #785).
+    source_element_hold: dom.node_holds.NodeMemberHold = .{},
     /// `info` is kept by an edge from the event's wrapper too (`info_slot`,
     /// engine.traceValue); undefined when there is none. Held as a root (an
     /// engine.Owned), an info that reached the event's realm kept it alive
@@ -60,12 +60,20 @@ pub const InternalState = struct {
         self.destination_edge.release(event);
         self.signal_edge.release(event);
         self.form_data_edge.release(event);
-        self.source_element_edge.release(event);
-        self.source_element_hold.release();
+        self.source_element_hold.releaseNoted(event, source_element_slot);
         if (self.has_info) engine.forgetTracedChild(event, info_slot);
         self.has_info = false;
     }
+
+    /// VTable.trace_held_nodes.
+    pub fn traceHeldNodes(event: *runtime.Instance, tracer: *engine.Tracer) void {
+        const internal = getInternal(event) orelse return;
+        internal.source_element_hold.trace(tracer);
+    }
 };
+
+/// The edge an engine that traces no held node keeps in the hold's place.
+const source_element_slot: engine.TracedSlot = .{ .name = "sourceElement" };
 
 /// Where the event keeps `info` (Blink: NavigateEvent::info_, a
 /// TraceWrapperV8Reference).
@@ -148,11 +156,7 @@ pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString,
     // undefined, are the same for `any`.
     if (init_dict.info) |value| try keepInfo(instance, internal, value);
     state.own.hasUAVisualTransition = init_dict.hasUAVisualTransition orelse false;
-    state.own.sourceElement = init_dict.sourceElement;
-    if (init_dict.sourceElement) |element| {
-        try internal.source_element_edge.hold(instance, element);
-        internal.source_element_hold.set(element);
-    }
+    if (init_dict.sourceElement) |element| internal.source_element_hold.takeNoted(instance, element, source_element_slot);
 
     // The inherited Event internal state and its initialized flag: without
     // them dispatchEvent throws InvalidStateError.
@@ -219,7 +223,8 @@ pub fn get_hasUAVisualTransition(instance: *runtime.Instance) anyerror!bool {
 }
 
 pub fn get_sourceElement(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-    return instance.getState(State).own.sourceElement;
+    const internal = getInternal(instance) orelse return null;
+    return internal.source_element_hold.get();
 }
 
 // ============================================================================

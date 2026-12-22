@@ -223,7 +223,25 @@ pub fn construct(info: *const v8.FunctionCallbackInfo, self: *const Constructor)
     if (self.traces_construction) {
         log.debug("[CTOR_CALLBACK] {s} calling callConstructorWithArgs\n", .{self.interface_name});
     }
-    const instance = self.construct(info, allocator, instance_realm, current_context, isolate) catch |err| {
+    // The steps may bind the receiver to their instance themselves
+    // (`Construction.bindOf`).
+    var construction: Construction = .{
+        .constructor = self,
+        .isolate = isolate,
+        .receiver = this_obj,
+        .receiver_taken = &receiver_taken,
+        .constructor_context = constructor_context,
+        .realm = ctx,
+        .instance_realm = instance_realm,
+        .in_world = in_world,
+        .queue = algorithm.queue,
+        .frame = if (algorithm.storage) |storage| storage.call_roots.frames else 0,
+    };
+    const outer = if (algorithm.storage) |storage| storage.construction else null;
+    if (algorithm.storage) |storage| storage.construction = &construction;
+    const made = self.construct(info, allocator, instance_realm, current_context, isolate);
+    if (algorithm.storage) |storage| storage.construction = outer;
+    const instance = made catch |err| {
         // ExceptionPending means an exception was already rethrown during conversion
         // (e.g., from toString() throwing) - don't throw a second error
         if (self.traces_construction) {
@@ -245,71 +263,30 @@ pub fn construct(info: *const v8.FunctionCallbackInfo, self: *const Constructor)
         return;
     };
 
-    // An instance its own construction already wrapped (a traced edge
-    // made its wrapper): that wrapper, given NewTarget's prototype, is
-    // the result - binding `this_obj` instead would replace it, and
-    // every edge drawn on it with it (WrapperCache.set refuses). The
-    // receiver is then bound to nothing, and released.
-    if (interface.adoptExistingWrapperIn(info, this_obj, instance, constructor_context, ctx)) return;
+    if (construction.bound) |bound| {
+        // The receiver is its wrapper already.
+        invariant.assert(bound == instance, @src());
+    } else {
+        // An instance its own construction already wrapped (a traced edge
+        // made its wrapper): that wrapper, given NewTarget's prototype, is
+        // the result - binding `this_obj` instead would replace it, and
+        // every edge drawn on it with it (WrapperCache.set refuses). The
+        // receiver is then bound to nothing, and released.
+        if (interface.adoptExistingWrapperIn(info, this_obj, instance, constructor_context, ctx)) return;
 
-    // The link: `this` reaches the instance through its anchor
-    // (platform_anchor.zig; a node's is made when the cache takes it). A
-    // receiver that cannot be bound - no API object, which V8 never makes
-    // for an interface's constructor - reaches nothing: the construction
-    // fails, the instance is freed, and the error is thrown.
-    const bound = if (in_world) interface.setInstanceInWorld(isolate, this_obj, instance) else interface.setInstance(isolate, this_obj, instance);
-    if (!bound) {
-        instance.releaseIfUnwrapped(runtime.SlabAllocator.generationOf(instance));
-        const function_ctx_owned = info.getFunctionCreationContext();
-        defer if (function_ctx_owned) |c| v8.v8_Context_Dispose(c);
-        conv.throwWebIDLErrorFromContext(isolate, function_ctx_owned orelse current_context, "TypeError");
-        return;
-    }
-
-    // ========================================
-    // CACHE THE WRAPPER: Store constructor-created wrapper for identity
-    // ========================================
-    if (self.install_conditional_unforgeables) |install| install(isolate, constructor_context, this_obj);
-    // The handle of the receiver from here: `this_obj` until the cache takes
-    // it.
-    var receiver: *v8.Object = this_obj;
-    if (ctx.getV8WrapperCacheStorage()) |cache_storage| {
-        const cache: *WrapperCache = @ptrCast(@alignCast(cache_storage));
-
-        // The cache owns the instance through `this` from here. When
-        // it cannot take it (OutOfMemory), the construction fails:
-        // returning `this` anyway left an instance nothing owned
-        // (Codex row 15 Q22). The receiver is unbound - nothing reaches
-        // the instance through it - and released by the deferred
-        // dispose above (a set that fails stored nothing); the
-        // instance, which nothing else ever wrapped, is freed, and the
-        // error is thrown.
-        // The receiver's box goes once the cache holds the wrapper - a
-        // node's moves into its slot, any other platform object's into the
-        // cache's record: what is read below is the handle the cache
-        // answers (`receiver`), which V8's own receiver keeps alive for
-        // the rest of this call.
-        // The instance was created by this call (WebIDL 3.7.2: the
-        // constructor steps make a new object) and is first wrapped here -
-        // one a traced edge wrapped while it was made returned above: inside
-        // a callback it is stamped with the agent's callback clock, so that
-        // its finalizer may run at a binding's return into that callback's
-        // script (finalizer_safe_point.zig, "Inside a callback"). Script
-        // the constructor itself ran - a dictionary getter, a callback - has
-        // returned; a callback it invoked has ended.
-        const stamp: u32 = if (algorithm.queue) |queue| queue.freshStamp() else 0;
-        receiver = cache.setConstructed(instance, this_obj, isolate, stamp) catch |err| {
-            unbindReceiver(this_obj);
-            // [wrap_tracking]: setInstance marked it wrapped; the receiver it
-            // bound reaches it no more (lane flakes4, queue 85).
-            cache.discardedBind(instance);
+        // A receiver that cannot be bound - no API object, which V8 never
+        // makes for an interface's constructor - or that the cache cannot
+        // take (OutOfMemory) reaches nothing: the construction fails, the
+        // instance, which nothing else ever wrapped, is freed, and the error
+        // is thrown. Returning `this` anyway left an instance nothing owned
+        // (Codex row 15 Q22).
+        construction.bind(instance) catch |err| {
             instance.releaseIfUnwrapped(runtime.SlabAllocator.generationOf(instance));
             const function_ctx_owned = info.getFunctionCreationContext();
             defer if (function_ctx_owned) |c| v8.v8_Context_Dispose(c);
             conv.throwWebIDLErrorFromContext(isolate, function_ctx_owned orelse current_context, @errorName(err));
             return;
         };
-        receiver_taken = true;
     }
 
     // ========================================
@@ -318,11 +295,89 @@ pub fn construct(info: *const v8.FunctionCallbackInfo, self: *const Constructor)
     // For DOMException: add stack property per WebIDL spec
     // If the implementation has a stack property on normal errors, DOMException must too
     if (self.dom_exception) {
-        interface.captureDOMExceptionStack(receiver, isolate, constructor_context);
+        interface.captureDOMExceptionStack(construction.receiver, isolate, constructor_context);
     }
 
     // Return 'this' (V8 does this automatically for constructors)
 }
+
+/// A construct call whose constructor steps are running: the receiver V8 made
+/// for it (WebIDL 3.7.2 [[Construct]]'s O), and the instance that is to be it.
+pub const Construction = struct {
+    constructor: *const Constructor,
+    isolate: *v8.Isolate,
+    /// The caller's Global until the wrapper cache takes it
+    /// (`receiver_taken`), and the handle the cache answers from then on.
+    receiver: *v8.Object,
+    receiver_taken: *bool,
+    constructor_context: *v8.Context,
+    /// The realm whose cache keeps the wrapper: the constructor's, an isolated
+    /// world's included (`in_world`).
+    realm: runtime.Context,
+    /// The realm the instance is made in.
+    instance_realm: runtime.Context,
+    in_world: bool,
+    queue: ?*runtime.gc.DeferredTeardown,
+    /// The agent's binding frames, this call's the innermost
+    /// (isolate_templates.CallRoots.frames): the steps run in it, and a call
+    /// their script makes is a frame above.
+    frame: u32,
+    /// Whose wrapper the receiver is.
+    bound: ?*runtime.Instance = null,
+
+    /// `instance`, made by the constructor steps of the innermost construct
+    /// call on the isolate's stack, is what the call returns: its receiver
+    /// becomes the instance's wrapper now, not once the steps have returned
+    /// (engine.bindConstructed). Nothing when `instance` is not that call's:
+    /// an algorithm made it with no construct call, or with another
+    /// interface's (a TransformStream's steps make its two streams).
+    pub fn bindOf(instance: *runtime.Instance) anyerror!void {
+        const isolate = v8.v8_Isolate_GetCurrent() orelse return;
+        const storage = isolate_templates.getTemplateStorage(isolate) orelse return;
+        const self = storage.construction orelse return;
+        if (self.bound != null or self.frame != storage.call_roots.frames) return;
+        if (instance.ctx != self.instance_realm) return;
+        if (!std.mem.eql(u8, instance.vtable.name, self.constructor.interface_name)) return;
+        try self.bind(instance);
+    }
+
+    /// The receiver as `instance`'s wrapper, from which the wrapper cache owns
+    /// the instance. On an error the receiver reaches nothing, and `instance`
+    /// is still its maker's to free.
+    fn bind(self: *Construction, instance: *runtime.Instance) anyerror!void {
+        // The link: `this` reaches the instance through its anchor
+        // (platform_anchor.zig; a node's is made when the cache takes it).
+        const receiver = self.receiver;
+        const linked = if (self.in_world) interface.setInstanceInWorld(self.isolate, receiver, instance) else interface.setInstance(self.isolate, receiver, instance);
+        if (!linked) return error.TypeError;
+        if (self.constructor.install_conditional_unforgeables) |install| install(self.isolate, self.constructor_context, receiver);
+        self.bound = instance;
+        const cache: *WrapperCache = @ptrCast(@alignCast(self.realm.getV8WrapperCacheStorage() orelse return));
+        // The instance was created by this call (WebIDL 3.7.2: the constructor
+        // steps make a new object) and is first wrapped here - one a traced
+        // edge wrapped while it was made never comes here: inside a callback
+        // it is stamped with the agent's callback clock, so that its finalizer
+        // may run at a binding's return into that callback's script
+        // (finalizer_safe_point.zig, "Inside a callback"). The clock is past
+        // the beginning of every callback on the stack and before that of any
+        // to come, one the steps still invoke included.
+        const stamp: u32 = if (self.queue) |queue| queue.freshStamp() else 0;
+        // The receiver's box goes once the cache holds the wrapper - a node's
+        // moves into its slot, any other platform object's into the cache's
+        // record: what is read from here is the handle the cache answers,
+        // which V8's own receiver keeps alive for the rest of this call. A set
+        // that fails stored nothing.
+        self.receiver = cache.setConstructed(instance, receiver, self.isolate, stamp) catch |err| {
+            self.bound = null;
+            unbindReceiver(receiver);
+            // [wrap_tracking]: setInstance marked it wrapped; the receiver it
+            // bound reaches it no more (lane flakes4, queue 85).
+            cache.discardedBind(instance);
+            return err;
+        };
+        self.receiver_taken.* = true;
+    }
+};
 
 /// HTML 3.2.3 "HTML element constructors", the overridden constructor
 /// steps of an [HTMLConstructor] interface, across the seam

@@ -199,8 +199,9 @@ fn nodeBaseOf(instance: *runtime.Instance) ?*NodeBase {
 }
 
 /// What every node type may be given at construction: the source it is a copy of
-/// (dom.node_copy.Birth; "clone a node").
-pub const construction_args = .{"copied"};
+/// (dom.node_copy.Birth; "clone a node"), or its place in a parser's list
+/// (dom.node_copy.ScannedBirth).
+pub const construction_args = .{ "copied", "scanned" };
 
 /// Node's own construction steps: the generated chain runs EventTarget's
 /// first.
@@ -227,9 +228,10 @@ pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, compti
     // below replaces whole: carried over (Node's own bit, just set).
     const live = internal.base.live;
     // A copy made from its source: DOM "clone a single node" gives it the source's node document,
-    // state and registry (dom.node_copy). Its Browser's allocator is asserted once per clone there.
-    if (comptime @hasField(@TypeOf(args), "copied")) {
-        const birth: dom_module.node_copy.Birth = args.copied;
+    // state and registry (dom.node_copy). A node of a parser's list has the list's. Its Browser's
+    // allocator is asserted once for all of them there.
+    if (comptime @hasField(@TypeOf(args), "copied") or @hasField(@TypeOf(args), "scanned")) {
+        const birth = if (comptime @hasField(@TypeOf(args), "copied")) args.copied else args.scanned;
         internal.* = .{ .base = birth.nodeBase(node_type, live) };
         instance_bridge.registerCopy(birth.destination.bridge, birth.destination.scope, instance, &internal.base, comptime instance_bridge.bytesOfState(@sizeOf(StateType), @alignOf(StateType)));
         birth.destination.count(comptime instance_bridge.bytesOfState(@sizeOf(StateType), @alignOf(StateType)));

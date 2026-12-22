@@ -265,7 +265,7 @@ fn replaceDataInternal(instance: *runtime.Instance, internal: Data, offset: u32,
     // Step 4: "Queue a mutation record of "characterData" for node with
     // null, null, node's data, « », « », null, and null." Before step 5
     // changes the data: the record copies it.
-    try dom.mutation_observer_algorithms.queueCharacterDataMutationRecord(instance, internal.getData());
+    if (dom.instance_bridge.getNodeBase(@ptrCast(instance))) |node| try dom.mutation_observer_algorithms.queueCharacterDataMutationRecord(node, internal.getData());
 
     // Steps 5-7: insert data after offset code units, then remove count
     // code units from offset + data's length - one splice into new storage

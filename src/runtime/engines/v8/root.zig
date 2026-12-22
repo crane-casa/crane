@@ -134,6 +134,8 @@ pub const NativeTimerManager = native_timer.NativeTimerManager;
 
 /// Template registry for wrapping Zig instances as V8 objects
 pub const template_registry = @import("template_registry.zig");
+/// THE Window-receiver rule, for tests/v8 to ask it of a wrapper.
+pub const realm_global = @import("realm_global.zig");
 
 /// Isolate-local template storage (per-isolate HashMap for templates)
 pub const isolate_templates = @import("isolate_templates.zig");
@@ -279,6 +281,7 @@ pub const serializable_objects = @import("serializable_objects.zig");
 /// Agents and their host hooks; the code generation checks' reading of
 /// V8's source (stringCompilationOf).
 pub const protocol_agents = @import("protocol_agents.zig");
+pub const record_pool = @import("record_pool.zig");
 pub const protocol_script_stream = @import("protocol_script_stream.zig");
 /// The agent's node wrappers (the wrapper redesign); tests/v8 runs a realm's
 /// end's first step through it (`releaseRealm`).

@@ -9,6 +9,7 @@
 //! See THIRD_PARTY_NOTICES.md.
 
 const std = @import("std");
+const sorting = @import("sorting");
 const Allocator = std.mem.Allocator;
 const text_util = @import("text.zig");
 const heap = @import("heap_snapshot.zig");
@@ -280,7 +281,7 @@ pub fn formatStaticDataJson(arena: Allocator, data: heap.StaticData) Allocator.E
 
 pub fn formatNativeContextSizes(arena: Allocator, sizes: heap.NativeContextSizes, max_len: usize) Allocator.Error![]const u8 {
     const sorted = try arena.dupe(heap.NativeContextInfo, sizes.native_contexts);
-    std.sort.block(heap.NativeContextInfo, sorted, {}, struct {
+    sorting.stable(heap.NativeContextInfo, sorted, {}, struct {
         fn lessThan(_: void, a: heap.NativeContextInfo, b: heap.NativeContextInfo) bool {
             return a.attributed_size > b.attributed_size;
         }
@@ -544,7 +545,7 @@ pub fn collectRankedContexts(
             try out.append(arena, .{ .scope = scope, .context = ctx });
         }
     }
-    std.sort.block(RankedContext, out.items, {}, struct {
+    sorting.stable(RankedContext, out.items, {}, struct {
         fn lessThan(_: void, left: RankedContext, right: RankedContext) bool {
             return left.context.dead_fields_retained_size_sum > right.context.dead_fields_retained_size_sum;
         }

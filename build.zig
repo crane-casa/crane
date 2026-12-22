@@ -327,6 +327,15 @@ const TestLaunch = struct {
     /// (tests/test_runner/neighbour.zig), so state two instances share shows
     /// up as a failure, or under -Dsanitize-thread as a race.
     many_browsers: bool,
+    /// -Dstrip-tests: every test executable `addSuiteRun` runs is built
+    /// without debug information, but for the few whose root another program
+    /// imports (stripTests). Two thirds of such an executable are debug
+    /// information (tests/html: 1,770 MB, 702 without), a passing
+    /// test prints no trace, and a whole run writes a hundred of them, so the
+    /// gates' whole runs pass it (GitHub #817). A run of one file does not:
+    /// there the trace is wanted. ThreadSanitizer builds keep theirs, because
+    /// a race report names lines.
+    strip_tests: bool,
     /// -Dtest-log-level: the test executables' log level (`useCraneTestRunner`).
     log_level: ?std.log.Level,
     /// The build's engine: asked whether a test executable links it
@@ -985,6 +994,37 @@ fn checkOneTargetPerCompile(b: *std.Build, check: *std.Build.Step) void {
             }
         };
         for (step.dependencies.items) |dependency| stack.append(b.allocator, dependency) catch @panic("OOM");
+    }
+}
+
+/// -Dstrip-tests: every test executable whose root module is its own is built
+/// without debug information, and its run is told so. A root that is also part
+/// of another program keeps its own: the graph's `interfaces` is
+/// interfaces-check's root and an import of the snapshot generator, its
+/// `platform` is src-platform's root and an import of the crash report's
+/// fixture, whose test reads symbols - and this compiler crashes in its LLVM
+/// backend on a program whose root keeps debug information that one of its
+/// modules lacks (GitHub #817). Called once every program exists.
+fn stripTests(b: *std.Build, launch: *const TestLaunch) void {
+    var imported: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty;
+    var pending: std.ArrayList(*std.Build.Module) = .empty;
+    for (launch.test_exes.items) |test_exe| pending.append(b.allocator, test_exe.root_module) catch @panic("OOM");
+    var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
+    var stack: std.ArrayList(*std.Build.Step) = .empty;
+    for (b.top_level_steps.values()) |top| stack.append(b.allocator, &top.step) catch @panic("OOM");
+    while (stack.pop()) |step| {
+        if ((seen.getOrPut(b.allocator, step) catch @panic("OOM")).found_existing) continue;
+        if (step.cast(std.Build.Step.Compile)) |compile| pending.append(b.allocator, compile.root_module) catch @panic("OOM");
+        stack.appendSlice(b.allocator, step.dependencies.items) catch @panic("OOM");
+    }
+    while (pending.pop()) |module| for (module.import_table.values()) |import| {
+        if ((imported.getOrPut(b.allocator, import) catch @panic("OOM")).found_existing) continue;
+        pending.append(b.allocator, import) catch @panic("OOM");
+    };
+    for (launch.test_exes.items, launch.test_runs.items) |test_exe, run| {
+        if (imported.contains(test_exe.root_module)) continue;
+        test_exe.root_module.strip = true;
+        run.addArg("--stripped");
     }
 }
 
@@ -2658,7 +2698,8 @@ fn graphModule(b: *std.Build, public: bool, name: []const u8, options: std.Build
 }
 
 /// Give every module reachable from `roots` through imports the import
-/// `name` of `module` (queue 273: every Crane module imports `invariant`).
+/// `name` of `module` (queue 273: every Crane module imports `invariant`, and
+/// `sorting` since GitHub #302).
 /// Only modules rooted at a file of this build under src/ - never an
 /// options module, a translate-c output, a dependency's module or `module`
 /// itself - and only those not already importing it, as the engine
@@ -3258,6 +3299,7 @@ pub fn build(b: *std.Build) void {
     // `test-launch` runs the test executables alone, without the lints and
     // checks `test` adds; -Dspec and -Dtest-file select them for both.
     const launch: *const TestLaunch = launch: {
+        const strip_tests = b.option(bool, "strip-tests", "Build every test executable without debug information: a third of the size and less memory to compile; a failure's trace has no line numbers (whole runs; not with -Dsanitize-thread)") orelse false;
         const many_browsers = b.option(bool, "many-browsers", "The many-Browsers variant: every test runs beside a second, busy Browser on another thread of its process (suites that link the engine)") orelse false;
         const test_log_level = b.option(std.log.Level, "test-log-level", "The test executables' log level: compiled and printed while a test runs (default: compiled at info, printed at warn; debug for a local diagnosis)");
         // The CRANE_POISON_FREES switch the launcher reads for libc's
@@ -3435,6 +3477,7 @@ pub fn build(b: *std.Build) void {
             .shuffle = b.option(bool, "launch-shuffle", "true: shuffle every suite's order and batches from the seed; false: index order everywhere (default: each suite's suite_configs row, mostly shuffled)"),
             .sanitize_thread = sanitize_thread_option,
             .many_browsers = many_browsers,
+            .strip_tests = strip_tests,
             .log_level = test_log_level,
             .engine = &engine,
             .browser_module = testing_graph.browser,
@@ -3683,6 +3726,7 @@ pub fn build(b: *std.Build) void {
         const infra_imports = [_]std.Build.Module.Import{
             .{ .name = "infra", .module = testing_graph.infra },
             .{ .name = "invariant", .module = testing_graph.invariant },
+            .{ .name = "sorting", .module = testing_graph.sorting },
             .{ .name = "invariant_fixtures", .module = invariant_fixtures.createModule() },
         };
         addTestFilesFromDir(b, test_step, "tests/infra", target, &infra_imports, false, test_selection) catch |err| {
@@ -4608,8 +4652,9 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "host", .module = testing_graph.host },
             },
         });
-        // Its files import `invariant` as the graph's do (#180): the testing
-        // graph's, which its clock and host already import.
+        // Its files import `invariant` and `sorting` as the graph's do (#180):
+        // the testing graph's, which its clock and host already import.
+        importInEveryModule(b, &.{old_platform}, "sorting", testing_graph.sorting);
         importInEveryModule(b, &.{old_platform}, "invariant", testing_graph.invariant);
         const retained_old_platform = b.addTest(.{
             .name = "retained_old_platform",
@@ -4638,11 +4683,15 @@ pub fn build(b: *std.Build) void {
                 .memory = testing_graph.memory,
                 .mimesniff = testing_graph.mimesniff,
             });
-            // Every module of this binding imports `invariant`, as the
-            // graph's do (queue 273): the testing graph's own, which its
-            // clock, host and mimesniff already import.
+            // Every module of this binding imports `invariant` and `sorting`,
+            // as the graph's do (queue 273, GitHub #302): the testing graph's
+            // own, which its clock, host and mimesniff already import.
+            importInEveryModule(b, &.{bound.facade}, "sorting", testing_graph.sorting);
             importInEveryModule(b, &.{bound.facade}, "invariant", testing_graph.invariant);
-            for (bound.kit_tested) |part| importInEveryModule(b, &.{part.module}, "invariant", testing_graph.invariant);
+            for (bound.kit_tested) |part| {
+                importInEveryModule(b, &.{part.module}, "sorting", testing_graph.sorting);
+                importInEveryModule(b, &.{part.module}, "invariant", testing_graph.invariant);
+            }
             const conformance = b.addTest(.{
                 .name = b.fmt("platform_protocol_{s}", .{binding.name}),
                 .root_module = b.createModule(.{
@@ -7306,6 +7355,31 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_css_module }), "tools-lint_css", null).step);
 
     // ========================================================================
+    // LINT: the standard library's sorts with a buffer stay out of src/
+    // ========================================================================
+    // std.mem.sort fills a 512-item buffer on every call of a safe build,
+    // whatever the list's length (GitHub #302). tools/lint_sorts.zig fails on
+    // any use of it, or of std.sort.pdq, in src/ outside src/base/sorting.zig,
+    // whose sorts answer the same. No baseline and no marker.
+    const lint_sorts_module = b.createModule(.{
+        .root_source_file = b.path("tools/lint_sorts.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    });
+    const lint_sorts_exe = b.addExecutable(.{
+        .name = "lint_sorts",
+        .root_module = lint_sorts_module,
+    });
+    const lint_sorts_step = b.step("lint-sorts", "Fail on a use in src/ of a standard library sort that fills a buffer on every call: use src/base/sorting.zig");
+    const lint_sorts = b.addRunArtifact(lint_sorts_exe);
+    // It reads src/, which the build graph does not track.
+    lint_sorts.has_side_effects = true;
+    lint_sorts.setCwd(b.path("."));
+    lint_sorts_step.dependOn(&lint_sorts.step);
+    test_step.dependOn(&lint_sorts.step);
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_sorts_module }), "tools-lint_sorts", null).step);
+
+    // ========================================================================
     // LINT: std.heap.page_allocator stays out of src/
     // ========================================================================
     // Zig's page allocator maps whole pages for every allocation: a small
@@ -8318,6 +8392,8 @@ pub fn build(b: *std.Build) void {
         if (&top.step != configure_environment_step) top.step.dependOn(&check.step);
     };
 
+    if (launch.strip_tests and !launch.sanitize_thread) stripTests(b, launch);
+
     // A cross build's graph, read here, once every step exists, and made
     // after the loop above so that it compiles nothing (checkCrossLinks).
     checkCrossLinks(b, b.step("check-cross-links", "Fail when a program the release steps reach links an artifact built for another CPU architecture or OS: configure a release target with -Dtarget, -Dcpu and the nightly's emulator flag (tools/release/targets.zig checkArgs; nothing is compiled)"), &.{ "crane-release", "crane-lib-release" });
@@ -8492,6 +8568,8 @@ const CraneModules = struct {
     process: *std.Build.Module,
     /// src/base/invariant.zig: the checks that name their own site.
     invariant: *std.Build.Module,
+    /// src/base/sorting.zig: Crane's own sorts (GitHub #302).
+    sorting: *std.Build.Module,
     infra: *std.Build.Module,
     webidl: *std.Build.Module,
     storage: *std.Build.Module,
@@ -8813,6 +8891,14 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     // module cannot form a cycle.
     const invariant_mod = graphModule(b, public, "invariant", .{
         .root_source_file = b.path("src/base/invariant.zig"),
+        .target = target,
+    });
+
+    // Crane's sorts (src/base/sorting.zig, GitHub #302): the standard
+    // library's answers, with no buffer filled for a short list. Every module
+    // of the graph imports it, as `invariant`, its one import.
+    const sorting_mod = graphModule(b, public, "sorting", .{
+        .root_source_file = b.path("src/base/sorting.zig"),
         .target = target,
     });
 
@@ -10269,9 +10355,10 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
         std.debug.panic("the engine adapter's module imports \"{s}\" (its build file's facts.imports), which is no module this graph offers an adapter: add it to addCraneModules' offered_to_engine", .{name});
     }
 
-    // Every Crane module imports `invariant` (queue 273). After the engine
-    // adapter's own list, which names it, and before the impls share their
-    // imports, so each impl has it too.
+    // Every Crane module imports `invariant` (queue 273) and `sorting` (GitHub
+    // #302). After the engine adapter's own list, which names the first, and
+    // before the impls share their imports, so each impl has them too.
+    importInEveryModule(b, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, "sorting", sorting_mod);
     importInEveryModule(b, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, "invariant", invariant_mod);
 
     // Last: every import the impls share is known, so each impl becomes a
@@ -10285,6 +10372,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
         .memory = memory_mod,
         .process = process_mod,
         .invariant = invariant_mod,
+        .sorting = sorting_mod,
         .infra = infra_mod,
         .webidl = webidl_mod,
         .storage = storage_mod,
@@ -10350,6 +10438,9 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     // And every other module of the graph (webdriver, devtools and the rest
     // no root above reaches), with each impl already given it through the
     // table the impls share.
-    inline for (@typeInfo(CraneModules).@"struct".field_names) |name| importInEveryModule(b, &.{@field(result, name)}, "invariant", invariant_mod);
+    inline for (@typeInfo(CraneModules).@"struct".field_names) |name| {
+        importInEveryModule(b, &.{@field(result, name)}, "sorting", sorting_mod);
+        importInEveryModule(b, &.{@field(result, name)}, "invariant", invariant_mod);
+    }
     return result;
 }

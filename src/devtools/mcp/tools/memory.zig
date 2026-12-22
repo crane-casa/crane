@@ -9,6 +9,7 @@
 //!   `get_heapsnapshot_dominators`, `close_heapsnapshot`.
 
 const std = @import("std");
+const sorting = @import("sorting");
 const registry = @import("../tools.zig");
 const Context = registry.Context;
 const Tool = registry.Tool;
@@ -575,7 +576,7 @@ fn queryHeapSnapshotObjects(ctx: *Context, args: std.json.ObjectMap, _: ?*Page, 
     }) catch |err| return mapQueryError(ctx, err, null, null);
 
     // McpResponse.ts:1419 stably re-sorts NodeLike items descending by retainedSize.
-    std.sort.block(heap.NodeItem, nodes, {}, struct {
+    sorting.stable(heap.NodeItem, nodes, {}, struct {
         fn lessThan(_: void, a: heap.NodeItem, b: heap.NodeItem) bool {
             return a.retained_size > b.retained_size;
         }

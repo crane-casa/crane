@@ -86,12 +86,13 @@ pub const InternalState = struct {
     /// `liveRange`'s teardown net.
     range_generation: u64 = 0,
 
-    /// The document this selection belongs to, retained by a traced edge.
-    /// Its generation is only the teardown safety net.
+    /// The document this selection belongs to. Its generation is only the
+    /// teardown safety net.
     document: ?Link = null,
-    /// One counted reference on that document (refcount step 5f), taken
-    /// beside the edge in `bindDocument`. SHADOW MODE: the edge keeps the
-    /// document until refcount step 9b; this decides nothing yet.
+    /// What keeps that document: one counted reference, taken in
+    /// `bindDocument` and named to the collector (`traceHeldNodes`; GitHub
+    /// #785). The document's wrapper keeps the selection's, so the two go
+    /// together.
     document_hold: dom.node_holds.RefHold = .{},
 
     /// The document's has-scheduled-selectionchange-event flag. Its unique
@@ -118,6 +119,13 @@ pub const InternalState = struct {
             .allocator = allocator,
             .visible_positions = .init(allocator),
         };
+    }
+
+    /// VTable.trace_held_nodes: what the selection's wrapper keeps, its
+    /// document. (Its range is kept by an edge: a range is no node.)
+    pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
+        const internal = getInternal(instance) orelse return;
+        internal.document_hold.trace(tracer);
     }
 
     pub fn deinit(self: *InternalState, selection: *runtime.Instance) void {
@@ -262,9 +270,6 @@ fn bindDocument(selection: *runtime.Instance, document: *runtime.Instance) void 
     const internal = getInternal(selection) orelse return;
     if (internal.document) |link| if (link.isLive() and link.instance == document) return;
     // Document has wrapped the Selection through KeptChild.handOut first.
-    // Two traced edges permit the document/selection cycle to collect.
-    // traced-edges: leak-shape: the document is held natively (document_hold, a counted hold) and named by a generation Link, so a lost edge never frees it
-    engine.traceChild(selection, document, .{ .name = "document" });
     internal.document = Link.to(document);
     internal.document_hold.set(document);
 }
@@ -556,7 +561,8 @@ pub fn call_selectAllChildren(instance: *runtime.Instance, node: *runtime.Instan
 ///
 /// "character" and "word" move over visible positions (Blink's
 /// SelectionModifier, src/html/execcommand/visible_position.zig),
-/// "documentboundary" to the document's edge, and "lineboundary" to a line's
+/// "documentboundary" to the first or last of them in the editing host the
+/// focus is in, or in the document outside one, and "lineboundary" to a line's
 /// end where no soft wrap can come first (a forced break, a block or host
 /// edge); the line and sentence granularities - and lineboundary elsewhere -
 /// are renderer reads (TODO(renderer)) and move nothing.
@@ -587,7 +593,8 @@ pub fn call_modify(instance: *runtime.Instance, alter: webidl.Opt(runtime.DOMStr
     // forced break, a block edge or its host's edge before any soft wrap
     // could (visible_position.zig logicalLineBoundary); elsewhere it stays.
     const is_lineboundary = std.ascii.eqlIgnoreCase(granularity_slice, "lineboundary");
-    if (is_character or is_word or is_lineboundary) {
+    const is_documentboundary = std.ascii.eqlIgnoreCase(granularity_slice, "documentboundary");
+    if (is_character or is_word or is_lineboundary or is_documentboundary) {
         // Blink's SelectionModifier (selection_modifier.cc) over visible
         // positions, as WebKit's FrameSelection::modify: the caret moves to
         // the next position a caret can be at, not the next DOM offset
@@ -608,7 +615,7 @@ pub fn call_modify(instance: *runtime.Instance, alter: webidl.Opt(runtime.DOMStr
                 .end = .{ .node = bounds.end_container, .offset = bounds.end_offset },
             };
         }
-        const vp_granularity: vp.Granularity = if (is_character) .character else if (is_word) .word else .lineboundary;
+        const vp_granularity: vp.Granularity = if (is_character) .character else if (is_word) .word else if (is_lineboundary) .lineboundary else .documentboundary;
         const modified = vp.modifyPosition(instance.ctx.allocator, &internal.visible_positions, selection, is_extend, is_forward, vp_granularity) orelse return;
         const target = modified.point;
         if (is_extend) {
@@ -618,15 +625,6 @@ pub fn call_modify(instance: *runtime.Instance, alter: webidl.Opt(runtime.DOMStr
         }
         internal.modify_focus = .{ .selection = snapshot(internal), .form = modified.form };
         return;
-    }
-
-    if (std.ascii.eqlIgnoreCase(granularity_slice, "documentboundary")) {
-        const result = try moveToDocumentBoundary(focus_node, is_forward);
-        if (is_extend) {
-            try call_extend(instance, result.node, .passed(result.offset));
-        } else {
-            try call_collapse(instance, result.node, .passed(result.offset));
-        }
     }
     // Layout-dependent granularities (sentence, line, paragraph,
     // lineboundary, ...): TODO(renderer): line and sentence boundaries are
@@ -639,36 +637,6 @@ const PositionResult = struct {
     offset: u32,
 };
 
-/// Move to document boundary
-fn moveToDocumentBoundary(node: *runtime.Instance, forward: bool) !PositionResult {
-    var current = node;
-
-    // Find the root (document or fragment)
-    while (interfaces.Node.get_parentNode(current) catch null) |parent| {
-        current = parent;
-    }
-
-    if (forward) {
-        // Move to end of document
-        // Find last descendant text node, position at end
-        if (try findLastTextNode(current)) |last_text| {
-            if (interfaces.CharacterData.get_length(last_text)) |length| {
-                return .{ .node = last_text, .offset = length };
-            } else |_| {}
-        }
-        // No text nodes, position at end of root's children
-        return .{ .node = current, .offset = countChildren(current) };
-    } else {
-        // Move to start of document
-        // Find first descendant text node, position at start
-        if (try findFirstTextNode(current)) |first_text| {
-            return .{ .node = first_text, .offset = 0 };
-        }
-        // No text nodes, position at start of root
-        return .{ .node = current, .offset = 0 };
-    }
-}
-
 /// Count children of a node
 fn countChildren(node: *runtime.Instance) u32 {
     var count: u32 = 0;
@@ -678,39 +646,6 @@ fn countChildren(node: *runtime.Instance) u32 {
         child = nextSibling(child.?);
     }
     return count;
-}
-
-/// Find first text node in subtree (depth-first)
-fn findFirstTextNode(root: *runtime.Instance) !?*runtime.Instance {
-    return findTextNode(root, true, false);
-}
-
-/// Find last text node in subtree (depth-first, rightmost)
-fn findLastTextNode(root: *runtime.Instance) !?*runtime.Instance {
-    return findTextNode(root, false, false);
-}
-
-/// Search siblings as well as descendants: an empty inline at a subtree's
-/// edge does not hide text before/after it. Character descent also skips
-/// empty Text nodes, which cannot consume the requested character.
-fn findTextNode(root: *runtime.Instance, forward: bool, comptime nonempty: bool) !?*runtime.Instance {
-    if (isTextNode(root)) {
-        if (nonempty and try nodeLength(root) == 0) return null;
-        return root;
-    }
-    var child = if (forward) firstChild(root) else try interfaces.Node.get_lastChild(root);
-    while (child) |current| : (child = if (forward) nextSibling(current) else previousSibling(current)) {
-        if (try findTextNode(current, forward, nonempty)) |text| return text;
-    }
-    return null;
-}
-
-/// Check if node is a text-type node
-fn isTextNode(node: *runtime.Instance) bool {
-    const node_type = interfaces.Node.get_nodeType(node) catch 0;
-    return node_type == interfaces.Node.get_TEXT_NODE() or
-        node_type == interfaces.Node.get_COMMENT_NODE() or
-        node_type == interfaces.Node.get_CDATA_SECTION_NODE();
 }
 
 /// Selection API - deleteFromDocument()
@@ -1018,9 +953,6 @@ fn firstChild(node: *runtime.Instance) ?*runtime.Instance {
 }
 fn nextSibling(node: *runtime.Instance) ?*runtime.Instance {
     return interfaces.Node.get_nextSibling(node) catch null;
-}
-fn previousSibling(node: *runtime.Instance) ?*runtime.Instance {
-    return interfaces.Node.get_previousSibling(node) catch null;
 }
 fn parentNode(node: *runtime.Instance) ?*runtime.Instance {
     return interfaces.Node.get_parentNode(node) catch null;

@@ -12,6 +12,7 @@
 //!
 //! Spec: https://drafts.csswg.org/web-animations-1/#processing-a-keyframes-argument
 const std = @import("std");
+const sorting = @import("sorting");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const dictionaries = @import("dictionaries");
@@ -394,7 +395,7 @@ const Builder = struct {
             computeMissingOffsets(processed.items[first..]);
         }
         // 3. Sort by computed offset (stable).
-        std.sort.block(Keyframe, processed.items, {}, struct {
+        sorting.stable(Keyframe, processed.items, {}, struct {
             fn lessThan(_: void, a: Keyframe, b: Keyframe) bool {
                 return a.computed_offset < b.computed_offset;
             }
@@ -437,18 +438,9 @@ const Builder = struct {
         merged = .empty;
     }
 
-    /// Convert `input` to WebIDL type `T` via `engine.convertFromJS`, rethrowing
-    /// any caught JS exception as `error.ExceptionPending`.
-    fn convert(self: *Builder, comptime T: type, input: JSValue) engine.Error!engine.Held(T) {
-        const result = try engine.convertFromJS(T, .{}, self.realm, input, self.allocator);
-        return switch (result) {
-            .normal => |held| held,
-            .throw => |exception| {
-                defer exception.release();
-                try engine.throwValue(self.realm, exception.value);
-                return error.ExceptionPending;
-            },
-        };
+    /// `input` converted to the IDL type `T`: what it throws is left pending.
+    fn convert(self: *Builder, comptime T: type, input: JSValue) engine.Error!engine.Converted(T) {
+        return engine.convertFromJS(T, self.realm, input, self.allocator);
     }
 
     /// 6.6.3 "process a keyframe-like object" steps 3-8, allow lists false:
@@ -520,7 +512,7 @@ const Builder = struct {
             errdefer self.allocator.free(css_name);
             try names.append(self.allocator, .{ .attribute = attribute, .property = css_name });
         }
-        std.mem.sort(Name, names.items, {}, struct {
+        sorting.stable(Name, names.items, {}, struct {
             fn lessThan(_: void, a: Name, b: Name) bool {
                 return std.mem.lessThan(u8, a.attribute, b.attribute);
             }
@@ -592,7 +584,7 @@ pub fn declarationBlock(allocator: Allocator, frame: *const Keyframe) Allocator.
     const order = try allocator.alloc(usize, frame.properties.items.len);
     defer allocator.free(order);
     for (order, 0..) |*slot, i| slot.* = i;
-    std.sort.block(usize, order, frame, conflictOrderLessThan);
+    sorting.stable(usize, order, frame, conflictOrderLessThan);
     for (order) |index| {
         const property = frame.properties.items[index];
         _ = try block.setProperty(.{ .allocator = allocator }, property.name, property.value, "");

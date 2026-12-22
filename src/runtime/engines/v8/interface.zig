@@ -63,9 +63,11 @@ const webidl = @import("webidl");
 /// [Global] interface (Window, the worker and worklet global scopes): one,
 /// the Zig instance (*runtime.Instance), which the global proxy and the
 /// hidden global object carry beside their GlobalAnchor (realm_global.zig,
-/// lane v8up). No other wrapper has an internal field: a platform object's
-/// instance is behind v8::Object::Wrap (platform_anchor.zig, lane wrap1 b2;
-/// a node's since the wrapper redesign's P4), as Blink's is - on V8 >= 15.7
+/// lane v8up). No other wrapper's instance is in an internal field: a platform
+/// object's is behind v8::Object::Wrap (platform_anchor.zig, lane wrap1 b2;
+/// a node's since the wrapper redesign's P4), as Blink's is, and what fields
+/// an interface's wrappers have hold their traced edges
+/// (runtime.lifetime.tracedFieldsOf) - on V8 >= 15.7
 /// every aligned pointer in a field is a cppgc EmbedderDataSlotWrapper of
 /// V8's own (d04704a20fc). The brand check is the instance's state ancestry
 /// (`conv.implements`), never a WrapperTypeInfo beside the instance (lane
@@ -3683,7 +3685,8 @@ pub fn V8Interface(comptime Interface: type) type {
             // that's a V8 limitation we cannot work around without V8 internal APIs.
             v8.v8_FunctionTemplate_ReadOnlyPrototype(template);
 
-            // The instance template has NO internal field: a wrapper points
+            // The instance template has no internal field but its traced
+            // edges' (runtime.lifetime.tracedFieldsOf): a wrapper points
             // at its anchor on the agent's C++ heap through Object::Wrap - a
             // node's at its NodeAnchor (the wrapper redesign's P4), every
             // other platform object's at its PlatformAnchor (lane wrap1 b2,
@@ -3696,7 +3699,7 @@ pub fn V8Interface(comptime Interface: type) type {
             // the templates, so it is regenerated with them (design 4.8).
             const instance_tmpl = v8.v8_FunctionTemplate_InstanceTemplate(template);
             defer v8.v8_ObjectTemplate_Dispose(instance_tmpl);
-            v8.v8_ObjectTemplate_SetInternalFieldCount(instance_tmpl, if (is_global_interface) GLOBAL_INTERNAL_FIELD_COUNT else 0);
+            v8.v8_ObjectTemplate_SetInternalFieldCount(instance_tmpl, if (is_global_interface) GLOBAL_INTERNAL_FIELD_COUNT else comptime runtime.lifetime.tracedFieldsOf(Interface.State));
 
             // Per WebIDL spec, platform objects of [Global] interfaces have immutable [[Prototype]].
             // Also some specific interfaces like Location.
@@ -10352,6 +10355,7 @@ pub fn adoptExistingWrapperIn(info: *const v8.FunctionCallbackInfo, receiver: *v
         defer v8.v8_Value_Dispose(prototype);
         _ = v8.v8_Object_SetPrototypeV2(@ptrCast(wrapper), function_context, prototype);
     }
+    protocol_agents.countReadPath(info.getIsolate(), "receivers_set_aside");
     info.setReturnValue(wrapper);
     return true;
 }

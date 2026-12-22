@@ -646,6 +646,10 @@ pub fn performMicrotaskCheckpoint(agent: *Agent) Error!void {
     protocol_agents.performMicrotaskCheckpoint(agent);
 }
 
+pub fn performingMicrotaskCheckpoint(agent: *Agent) bool {
+    return protocol_agents.inMicrotaskCheckpoint(@ptrCast(@alignCast(agent)));
+}
+
 pub fn queueMicrotask(agent: *Agent, steps: engine.RealmSteps, data: ?*anyopaque) Error!void {
     return protocol_agents.queueMicrotask(agent, steps, data);
 }
@@ -772,11 +776,11 @@ pub fn callUserObjectOperationAs(comptime R: type, comptime return_options: engi
     return protocol_callbacks.callUserObjectOperationAs(R, return_options, realm, callback, operation, this_arg, args, behavior, allocator, &deferred);
 }
 
-pub fn convertFromJS(comptime T: type, comptime options: engine.ReturnOptions, realm: Context, value: JSValue, allocator: std.mem.Allocator) Error!engine.Returned(T) {
+pub fn convertFromJS(comptime T: type, realm: Context, value: JSValue, allocator: std.mem.Allocator) Error!T {
     forbidScriptInHold(realm);
     const algorithm = dom_algorithm.enterCallback(realm);
     defer dom_algorithm.leaveCallback(algorithm);
-    return protocol_callbacks.convertFromJS(T, options, realm, value, allocator);
+    return protocol_values.convertFromJS(T, realm, value, allocator);
 }
 
 pub fn releaseReturned(comptime R: type, allocator: std.mem.Allocator, held: engine.Held(R)) void {
@@ -1146,6 +1150,35 @@ fn resolveWithConverted(state: *anyopaque, value: JSValue) EngineError!void {
     if (!ffi.v8_PromiseResolver_Resolve(handle.resolver, handle.context, converted.ptr)) return EngineError.PromiseError;
 }
 
+/// engine.resolvePromiseWithDictionary: the object from the isolate's
+/// template for its names and the resolution with it in one call, with no
+/// realm entered for either and no Global for an object nothing here holds
+/// (lane str652, GitHub #652: a read's result). Members that call does not
+/// take - a string, a platform object, more than eight - make their object
+/// first.
+pub fn resolvePromiseWithDictionary(realm: Context, capability: *engine.PromiseCapability, members: []const engine.DictionaryMember) Error!void {
+    const handle: *v8_engine.V8PromiseHandle = @ptrCast(@alignCast(capability.state));
+    if (v8_engine.promiseCollected(handle)) return;
+    var made: value_construction.TemplateMembers = undefined;
+    if (made.of(members) and ffi.v8_Isolate_GetCurrent() == handle.isolate) {
+        // LoAF 4.1, as resolvePromise.
+        recordPromiseResolver(capability, .resolve);
+        switch (ffi.v8_PromiseResolver_ResolveWithDictionary(handle.resolver, handle.context, &made.names, members.len, &made.values)) {
+            .resolved => return,
+            .failed => return error.OperationFailed,
+            // The isolate's templates are full.
+            .not_taken => {
+                const object = try createDictionaryObject(realm, members);
+                defer object.release();
+                return v8_engine.v8ResolvePromise(capability.state, capability.state, object.value.handle.ptr) catch |err| protocolError(err);
+            },
+        }
+    }
+    const object = try createDictionaryObject(realm, members);
+    defer object.release();
+    return resolvePromise(capability, object.value);
+}
+
 pub fn rejectPromise(capability: *engine.PromiseCapability, reason: JSValue) Error!void {
     const handle: *v8_engine.V8PromiseHandle = @ptrCast(@alignCast(capability.state));
     // A detached realm's promise the collector took: nothing to settle, and
@@ -1291,6 +1324,12 @@ pub fn queueRealmMicrotask(realm: Context, steps: *const engine.PromiseReactionS
         error.NotSupported => return queueRealmMicrotaskAsReaction(realm, steps, data),
         else => return err,
     };
+}
+
+/// engine.queueFunctionMicrotask: the function in the record of V8's native
+/// microtask (GitHub #657, #665).
+pub fn queueFunctionMicrotask(realm: Context, comptime host: engine.FunctionMicrotask, callback: engine.BorrowedCallbackFunction) Error!bool {
+    return protocol_agents.enqueueFunctionMicrotask(realm, host, callback);
 }
 
 fn queueRealmMicrotaskAsReaction(realm: Context, steps: *const engine.PromiseReactionSteps, data: ?*anyopaque) Error!void {
@@ -1468,6 +1507,15 @@ pub const abortWebAssemblyResponse = protocol_webassembly.abortWebAssemblyRespon
 // 4.12 Platform objects
 // ============================================================================
 
+/// engine.bindConstructed: the trampoline's receiver becomes `instance`'s
+/// wrapper (binding_plumbing.Construction).
+pub fn bindConstructed(instance: *Instance) Error!void {
+    @import("binding_plumbing.zig").Construction.bindOf(instance) catch |err| return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        else => error.OperationFailed,
+    };
+}
+
 /// engine.hasWrapper: a wrapper in ANY world - the wrapper cache of the
 /// realm it was created in, or a node's own slot, then (once its Browser made
 /// an isolated world: one load until then) each world realm's cache of its
@@ -1537,6 +1585,7 @@ pub fn endNativeFrame(agent: *Agent, mark: usize) void {
 
 const protocol_tracing = @import("protocol_tracing.zig");
 pub const traceChildChecked = protocol_tracing.traceChildChecked;
+pub const traceEachOther = protocol_tracing.traceEachOther;
 pub const traceChildFromWrappers = protocol_tracing.traceChildFromWrappers;
 pub const forgetTracedChild = protocol_tracing.forgetTracedChild;
 pub const traceValueChecked = protocol_tracing.traceValueChecked;
@@ -1770,6 +1819,13 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         .{ .name = "receiver_api_reads", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().receiver_api_reads) },
         .{ .name = "argument_api_reads", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().argument_api_reads) },
         .{ .name = "same_object_links", .value = @intCast(protocol_agents.readPathCountsOfCurrent().same_object_links) },
+        // Lane evt657 round 5: the callbacks called by one call into V8
+        // (protocol_callbacks.invokeDirect) and the native microtasks queued.
+        .{ .name = "callback_one_call_invokes", .value = @intCast(protocol_agents.readPathCountsOfCurrent().callback_one_call_invokes) },
+        .{ .name = "native_microtasks", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().native_microtasks) },
+        // Round 6: the host's microtasks of every kind, and those V8 was given.
+        .{ .name = "host_microtasks", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().host_microtasks) },
+        .{ .name = "host_microtask_runs", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().host_microtask_runs) },
         .{ .name = "cpp_heap_used_bytes", .value = if (ffi.v8_Isolate_GetCurrent()) |isolate| @intCast(ffi.v8_Isolate_CppHeapUsedBytes(isolate)) else 0 },
         .{ .name = "flag_writes", .value = ffi.v8_Platform_FlagWrites() },
         // [memory_limit] The process's cage budget (cage_budget.zig; GH

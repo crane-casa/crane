@@ -365,9 +365,10 @@ test "M1 (D1): freed general large runs wait committed within the empty-span bud
     for (blocks) |block| engine.freeGeneral(block, size, 8);
 }
 
-test "M8-4b (D1): objects large runs past the empty-span budget go back oldest first, and what waits stays within it" {
+test "M8-4b (D1): objects large runs past the empty-span budget wait, and a run committed meanwhile is paid for with the oldest" {
     // Lane hardfix3 D1: the 4-run / 256 KiB MRU ring became the partition's
-    // byte-bounded empty-span cache (PartitionAlloc's ring + dirty-bytes cap).
+    // empty-span cache; GitHub #774 ([ruling parse2-50]): past its budget none goes
+    // back in a free, which the next allocation took again.
     var scope = BrowserScope.init(testing.allocator);
     defer scope.deinit();
     const engine = try generalEngine(&scope);
@@ -379,9 +380,15 @@ test "M8-4b (D1): objects large runs past the empty-span budget go back oldest f
     defer testing.allocator.free(blocks);
     for (blocks) |*block| block.* = try engine.allocGeneral(.objects, size, 8, @returnAddress());
     for (blocks) |block| engine.freeGeneral(block, size, 8);
+    for (blocks) |block| try testing.expectEqual(@as(?heap.SpanState, .active), engine.spanStateOf(block));
+    const committed = engine.stats().objects.committed_span_bytes;
+    // A run of another length, which none of them can serve.
+    const other = try engine.allocGeneral(.objects, 2 * size, 8, @returnAddress());
+    defer engine.freeGeneral(other, 2 * size, 8);
     try testing.expectEqual(@as(?heap.SpanState, .decommitted), engine.spanStateOf(blocks[0]));
-    try testing.expectEqual(@as(?heap.SpanState, .active), engine.spanStateOf(blocks[count - 1]));
-    try testing.expect(engine.emptySpanDirtyBytes(.objects) <= engine.emptySpanBudget(.objects));
+    try testing.expectEqual(@as(?heap.SpanState, .decommitted), engine.spanStateOf(blocks[1]));
+    try testing.expectEqual(@as(?heap.SpanState, .active), engine.spanStateOf(blocks[2]));
+    try testing.expectEqual(committed, engine.stats().objects.committed_span_bytes);
 }
 
 test "M8-4b (D1): emptied general class spans of the bytes and objects partitions wait within the budget - no decommit, no recommit" {

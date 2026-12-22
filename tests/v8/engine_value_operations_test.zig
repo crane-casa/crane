@@ -213,19 +213,20 @@ const mock_vtable = runtime.VTable{
 
 var mock_instances: [2]runtime.Instance = undefined;
 
-/// Globals `a` and `b`: objects with internal fields whose field 0 is a mock
-/// Instance, as the bindings wrap platform objects.
+/// Globals `a` and `b`: objects bound to a mock Instance, as the bindings bind
+/// platform objects.
 fn installPlatformObjects() !void {
     const context = test_context.?;
     const template = ffi.v8_ObjectTemplate_New(test_isolate.?);
     defer ffi.v8_ObjectTemplate_Dispose(template);
-    ffi.v8_ObjectTemplate_SetInternalFieldCount(template, 2);
+    // A field gives the template a constructor, and its objects V8's API type,
+    // as an interface's objects have.
+    ffi.v8_ObjectTemplate_SetInternalFieldCount(template, 1);
     for (&mock_instances, [_][]const u8{ "a", "b" }) |*instance, name| {
         instance.* = .{ .vtable = &mock_vtable, .state = undefined, .ctx = test_data.? };
         const object = ffi.v8_ObjectTemplate_NewInstance(template, context) orelse return error.InstanceFailed;
         defer ffi.v8_Object_Dispose(object);
-        ffi.v8_Object_SetAlignedPointerInInternalField(object, 0, @ptrCast(instance));
-        ffi.v8_Object_SetAlignedPointerInInternalField(object, 1, null);
+        if (!ffi.v8_PlatformObject_Bind(test_isolate.?, object, @ptrCast(instance), false)) return error.NotBound;
         try setGlobal(name, @ptrCast(object));
     }
 }

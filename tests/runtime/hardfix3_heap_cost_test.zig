@@ -19,7 +19,10 @@
 //!   - C1-C3 (D1): an emptied span waits in a cache bounded by its dirty
 //!     bytes, the oldest decommitted first - never a count per bucket that
 //!     decommits and recommits inside a hot loop (madvise and mprotect were
-//!     0.7-1.9 points of the main thread on six rows, 0 with libc);
+//!     0.7-1.9 points of the main thread on six rows, 0 with libc).
+//!     C3 and C7 ask it of the bytes partition, which alone still sheds inside a
+//!     free: the others' spans wait by need since GitHub #774 ([ruling
+//!     parse2-50]; parse2_spans_by_need_test.zig);
 //!   - C4 (D1, queue 80): every emptied span ages the same 200 ms before an
 //!     idle turn decommits it;
 //!   - C5 (D2): a freed huge bytes block is inaccessible at once, and its
@@ -467,28 +470,28 @@ test "C2: objects large runs of six lengths emptied and taken again inside the b
     }
 }
 
-test "C3: past the empty-span budget the OLDEST emptied span is decommitted first, and the newest waits" {
+test "C3: past the bytes partition's empty-span budget the OLDEST emptied span is decommitted first, and the newest waits" {
     var scope = BrowserScope.init(testing.allocator);
     defer scope.deinit();
     const engine = try productionEngine(&scope);
     engine.setNow(1_000);
-    const budget = engine.emptySpanBudget(.objects);
+    const budget = engine.emptySpanBudget(.bytes);
     // Enough 64-byte blocks to fill spans past the budget by four spans.
     const block_bytes: usize = 64;
     const per_span = heap.span_bytes / block_bytes;
     const spans = budget / heap.span_bytes + 4;
     const blocks = try testing.allocator.alloc([*]u8, spans * per_span);
     defer testing.allocator.free(blocks);
-    for (blocks) |*slot| slot.* = try engine.allocGeneral(.objects, block_bytes, 8, @returnAddress());
+    for (blocks) |*slot| slot.* = try engine.allocGeneral(.bytes, block_bytes, 1, @returnAddress());
     // Empty them span by span, the lowest first: the first span emptied is the
     // oldest, the last the newest.
-    for (blocks) |slot| engine.freeGeneral(slot, block_bytes, 8);
+    for (blocks) |slot| engine.freeGeneral(slot, block_bytes, 1);
     const oldest = blocks[0];
     const newest = blocks[blocks.len - 1];
     try testing.expectEqual(@as(?heap.SpanState, .decommitted), engine.spanStateOf(oldest));
     try testing.expectEqual(@as(?heap.SpanState, .active), engine.spanStateOf(newest));
     // What waits is within the budget.
-    const s = engine.stats().objects;
+    const s = engine.stats().bytes;
     try testing.expect(s.spans_empty * heap.span_bytes <= budget);
 }
 
@@ -554,42 +557,42 @@ test "C6: the window agent's cache holds a burst of a small class - 64 freed 48-
 }
 
 // ============================================================================
-// D1b ([ruling hardfix3-2]): the budget grows only while a partition thrashes
+// D1b ([ruling hardfix3-2]): the bytes partition's budget grows only while it thrashes
 // ============================================================================
 
-/// D1b's stimulus: `blocks.len` general objects blocks of `block_bytes`
-/// made, then freed span by span, the lowest first - a collection's worth of
-/// State going back at once.
+/// D1b's stimulus: `blocks.len` bytes blocks of `block_bytes` made, then freed
+/// span by span, the lowest first - a collection's worth of text going back at
+/// once.
 fn burst(engine: *heap.Engine, blocks: [][*]u8, block_bytes: usize) !void {
-    for (blocks) |*slot| slot.* = try engine.allocGeneral(.objects, block_bytes, 8, @returnAddress());
-    for (blocks) |slot| engine.freeGeneral(slot, block_bytes, 8);
+    for (blocks) |*slot| slot.* = try engine.allocGeneral(.bytes, block_bytes, 1, @returnAddress());
+    for (blocks) |slot| engine.freeGeneral(slot, block_bytes, 1);
 }
 
 const d1b_block_bytes: usize = 2048;
 
-/// Blocks enough to fill the objects partition's budget and `extra` spans
+/// Blocks enough to fill the bytes partition's budget and `extra` spans
 /// more: freeing them all sheds the oldest (C3).
 fn pastTheBudget(engine: *heap.Engine, extra: usize) ![][*]u8 {
     const per_span = heap.span_bytes / d1b_block_bytes;
-    const spans = engine.emptySpanBudget(.objects) / heap.span_bytes + extra;
+    const spans = engine.emptySpanBudget(.bytes) / heap.span_bytes + extra;
     return testing.allocator.alloc([*]u8, spans * per_span);
 }
 
-/// Make the objects partition thrash: shed, then want every block again at
+/// Make the bytes partition thrash: shed, then want every block again at
 /// once, `now_ms` on (within the decommit age). Leaves every block allocated.
 fn thrash(engine: *heap.Engine, blocks: [][*]u8, now_ms: u32) !void {
     try burst(engine, blocks, d1b_block_bytes);
     engine.setNow(now_ms);
-    for (blocks) |*slot| slot.* = try engine.allocGeneral(.objects, d1b_block_bytes, 8, @returnAddress());
+    for (blocks) |*slot| slot.* = try engine.allocGeneral(.bytes, d1b_block_bytes, 1, @returnAddress());
 }
 
-test "C7: each span the budget shed that a block wants again within the decommit age adds its bytes to the partition's boost - the shortfall, up to 8 MiB - and one wanted again at the age adds nothing (D1b)" {
+test "C7: each span the budget shed that a block wants again within the decommit age adds its bytes to the bytes partition's boost - the shortfall, up to 8 MiB - and one wanted again at the age adds nothing (D1b)" {
     var scope = BrowserScope.init(testing.allocator);
     defer scope.deinit();
     const engine = try productionEngine(&scope);
     engine.setNow(1_000);
     _ = engine.decommitAged(1_000, 0, std.math.maxInt(usize));
-    const floor = heap.empty_budget_floor[@backingInt(heap.PartitionId.objects)];
+    const floor = heap.empty_budget_floor[@backingInt(heap.PartitionId.bytes)];
     // Past the budget by more than the cap: freeing them sheds over 8 MiB.
     const blocks = try pastTheBudget(engine, heap.empty_boost_max / heap.span_bytes + 64);
     defer testing.allocator.free(blocks);
@@ -599,9 +602,9 @@ test "C7: each span the budget shed that a block wants again within the decommit
     try burst(engine, blocks, d1b_block_bytes);
     try testing.expectEqual(@as(?heap.SpanState, .decommitted), engine.spanStateOf(blocks[0]));
     engine.setNow(1_000 + heap.decommit_age_ms);
-    for (blocks) |*slot| slot.* = try engine.allocGeneral(.objects, d1b_block_bytes, 8, @returnAddress());
-    try testing.expectEqual(@as(usize, 0), engine.emptySpanBoost(.objects));
-    for (blocks) |slot| engine.freeGeneral(slot, d1b_block_bytes, 8);
+    for (blocks) |*slot| slot.* = try engine.allocGeneral(.bytes, d1b_block_bytes, 1, @returnAddress());
+    try testing.expectEqual(@as(usize, 0), engine.emptySpanBoost(.bytes));
+    for (blocks) |slot| engine.freeGeneral(slot, d1b_block_bytes, 1);
     try testing.expectEqual(@as(?heap.SpanState, .decommitted), engine.spanStateOf(blocks[0]));
 
     // Wanted again 1 ms on: each shed span committed again adds its bytes,
@@ -612,8 +615,8 @@ test "C7: each span the budget shed that a block wants again within the decommit
     var steps: usize = 0;
     var even = true;
     for (blocks) |*slot| {
-        slot.* = try engine.allocGeneral(.objects, d1b_block_bytes, 8, @returnAddress());
-        const boost = engine.emptySpanBoost(.objects);
+        slot.* = try engine.allocGeneral(.bytes, d1b_block_bytes, 1, @returnAddress());
+        const boost = engine.emptySpanBoost(.bytes);
         if (boost == last) continue;
         if (step == 0) step = boost;
         if (boost < last or (boost != heap.empty_boost_max and boost - last != step)) even = false;
@@ -624,11 +627,11 @@ test "C7: each span the budget shed that a block wants again within the decommit
     try testing.expect(even);
     try testing.expect(steps >= heap.empty_boost_max / step);
     try testing.expectEqual(@as(usize, 8 * MiB), heap.empty_boost_max);
-    try testing.expectEqual(heap.empty_boost_max, engine.emptySpanBoost(.objects));
+    try testing.expectEqual(heap.empty_boost_max, engine.emptySpanBoost(.bytes));
     // The budget is the base and the boost.
-    const committed = engine.stats().objects.committed_span_bytes;
-    try testing.expectEqual(@max(floor, committed >> heap.empty_budget_shift) + heap.empty_boost_max, engine.emptySpanBudget(.objects));
-    for (blocks) |slot| engine.freeGeneral(slot, d1b_block_bytes, 8);
+    const committed = engine.stats().bytes.committed_span_bytes;
+    try testing.expectEqual(@max(floor, committed >> heap.empty_budget_shift) + heap.empty_boost_max, engine.emptySpanBudget(.bytes));
+    for (blocks) |slot| engine.freeGeneral(slot, d1b_block_bytes, 1);
 }
 
 test "C7: an idle turn that decommits an aged span sets the boost back to 0; one that decommits nothing leaves it (D1b)" {
@@ -640,37 +643,37 @@ test "C7: an idle turn that decommits an aged span sets the boost back to 0; one
     const blocks = try pastTheBudget(engine, 8);
     defer testing.allocator.free(blocks);
     try thrash(engine, blocks, 1_001);
-    try testing.expect(engine.emptySpanBoost(.objects) > 0);
-    const boosted = engine.emptySpanBoost(.objects);
-    for (blocks) |slot| engine.freeGeneral(slot, d1b_block_bytes, 8);
+    try testing.expect(engine.emptySpanBoost(.bytes) > 0);
+    const boosted = engine.emptySpanBoost(.bytes);
+    for (blocks) |slot| engine.freeGeneral(slot, d1b_block_bytes, 1);
     // 199 ms on: nothing is old enough, nothing goes, the boost stays.
     const early = engine.decommitAged(1_001 + heap.decommit_age_ms - 1, heap.decommit_age_ms, std.math.maxInt(usize));
     try testing.expectEqual(@as(usize, 0), early.decommitted);
-    try testing.expectEqual(boosted, engine.emptySpanBoost(.objects));
+    try testing.expectEqual(boosted, engine.emptySpanBoost(.bytes));
     // 200 ms on: the aged spans go, and so does the boost.
     const late = engine.decommitAged(1_001 + heap.decommit_age_ms, heap.decommit_age_ms, std.math.maxInt(usize));
     try testing.expect(late.decommitted > 0);
-    try testing.expectEqual(@as(usize, 0), engine.emptySpanBoost(.objects));
+    try testing.expectEqual(@as(usize, 0), engine.emptySpanBoost(.bytes));
 }
 
-test "C7: one burst of 6 MiB freed at once, then idle - what it leaves committed is within the floor's budget at once, and nothing at the idle turn (D1b's peak guard)" {
+test "C7: one burst of 10 MiB freed at once, then idle - what it leaves committed is within the floor's budget at once, and nothing at the idle turn (D1b's peak guard)" {
     var scope = BrowserScope.init(testing.allocator);
     defer scope.deinit();
     const engine = try productionEngine(&scope);
     engine.setNow(1_000);
     _ = engine.decommitAged(1_000, 0, std.math.maxInt(usize));
-    const base = engine.stats().objects.committed_span_bytes;
-    const blocks = try testing.allocator.alloc([*]u8, 6 * MiB / d1b_block_bytes);
+    const base = engine.stats().bytes.committed_span_bytes;
+    const blocks = try testing.allocator.alloc([*]u8, 10 * MiB / d1b_block_bytes);
     defer testing.allocator.free(blocks);
     try burst(engine, blocks, d1b_block_bytes);
     // Nothing was wanted again: no boost, and what waits is the floor's
-    // budget - 1 MiB or an eighth of what is committed - not 6 MiB.
-    try testing.expectEqual(@as(usize, 0), engine.emptySpanBoost(.objects));
-    const committed = engine.stats().objects.committed_span_bytes;
-    try testing.expect(engine.emptySpanDirtyBytes(.objects) <= @max(1 * MiB, committed >> 3));
-    try testing.expect(committed - base <= @max(1 * MiB, committed >> 3));
+    // budget - 4 MiB or an eighth of what is committed - not 10 MiB.
+    try testing.expectEqual(@as(usize, 0), engine.emptySpanBoost(.bytes));
+    const committed = engine.stats().bytes.committed_span_bytes;
+    try testing.expect(engine.emptySpanDirtyBytes(.bytes) <= @max(4 * MiB, committed >> 3));
+    try testing.expect(committed - base <= @max(4 * MiB, committed >> 3));
     // The idle turn gives the rest back.
     _ = engine.decommitAged(1_000 + heap.decommit_age_ms, heap.decommit_age_ms, std.math.maxInt(usize));
-    try testing.expectEqual(@as(usize, 0), engine.emptySpanDirtyBytes(.objects));
-    try testing.expect(engine.stats().objects.committed_span_bytes <= base);
+    try testing.expectEqual(@as(usize, 0), engine.emptySpanDirtyBytes(.bytes));
+    try testing.expect(engine.stats().bytes.committed_span_bytes <= base);
 }

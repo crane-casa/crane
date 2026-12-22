@@ -13,9 +13,17 @@
 //!   element is skipped when its computed `display` is `none`, its
 //!   `visibility` is `hidden` or `collapse` (#465 skips the subtree, where
 //!   CSS would still show a `visible` descendant), its contents when
-//!   `content-visibility` skips them; and, by attribute, `inert`, `hidden`
-//!   and `aria-hidden="true"`. Computed `white-space-collapse` decides
-//!   whether text collapses or is kept (markdown_writer.WhiteSpace).
+//!   `content-visibility` skips them. `hidden` is a style (the UA sheet's
+//!   `display: none`, or `content-visibility: hidden` for until-found), so a
+//!   page that shows such an element with its own CSS shows it here; `inert`
+//!   hides nothing from a reader, it only stops focus and clicks - the page
+//!   behind an open modal dialog is inert (GitHub #724).
+//! - `aria-hidden="true"` IS LEFT OUT, though it is shown: the author says
+//!   that the element is decoration or repeats other content (icon
+//!   ligatures, a heading's permalink sign, a carousel's cloned slides),
+//!   which reads as noise in text. A choice of the dump, not visibility.
+//! - Computed `white-space-collapse` decides whether text collapses or is
+//!   kept (markdown_writer.WhiteSpace).
 //! - URLS are the elements' own resolved URLs (the `href` getter, the image's
 //!   `currentSrc`), absolute, with tracking parameters stripped.
 //! - ITERATIVE: an explicit stack of frames, not recursion, so a deep tree
@@ -627,7 +635,7 @@ const Walker = struct {
         const tag = names.tag;
         if (alwaysDropped(tag)) return;
         if (tag == .dialog and !hasAttribute(element, "open")) return;
-        if (hasAttribute(element, "hidden") or hasAttribute(element, "inert")) return;
+        // The dump's own rule, no reader's: the head comment says why.
         if (std.ascii.eqlIgnoreCase(attribute(element, "aria-hidden"), "true")) return;
         if (tag == .label and parent_in.item == null) return;
         if (self.options.mode == .fit and !is_root and fitRemoves(element, tag, parent_in.article_or_main)) {

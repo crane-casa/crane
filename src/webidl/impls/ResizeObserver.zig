@@ -615,6 +615,7 @@ fn reportException(host: ?*anyopaque, info: *const engine.ErrorInfo) void {
         .lineno = info.lineno,
         .colno = info.colno,
         .error_value = if (info.error_value == .undefined) null else info.error_value,
+        .muted = info.muted,
     };
     _ = @import("html").report_exception.reportErrorInfo(global, &extracted, .{});
 }
@@ -632,6 +633,7 @@ fn deliverLoopError(document: *runtime.Instance) void {
         .lineno = 0,
         .colno = 0,
         .error_value = null,
+        .muted = false, // the user agent's own; no script threw
     };
     _ = @import("html").report_exception.reportErrorInfo(global, &info, .{});
 }

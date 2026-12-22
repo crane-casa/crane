@@ -14,6 +14,7 @@
 //!
 //! Spec: https://drafts.csswg.org/web-animations-1/#update-animations-and-send-events
 const std = @import("std");
+const sorting = @import("sorting");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const interfaces = @import("interfaces");
@@ -572,7 +573,7 @@ fn sendEvents(document: *runtime.Instance) void {
     }
     // 6. A stable sort: scheduled event time (unresolved first), then
     // composite order.
-    std.sort.block(QueuedEvent, events.items, {}, eventLessThan);
+    sorting.stable(QueuedEvent, events.items, {}, eventLessThan);
     // 7.
     while (next < events.items.len) {
         const queued = &events.items[next];
@@ -613,7 +614,7 @@ fn removeReplacedAnimations(registry: *Registry, document: *runtime.Instance) vo
         candidates.append(registry.allocator, animation) catch return;
     }
     if (candidates.items.len < 2) return;
-    std.mem.sort(*model.Animation, candidates.items, {}, compositeOrderLessThan);
+    sorting.stable(*model.Animation, candidates.items, {}, compositeOrderLessThan);
     // From the highest composite order down: an active animation is removed
     // when every one of its target properties is already covered by a
     // higher one on the same target.
@@ -783,7 +784,7 @@ pub fn relevantAnimations(realm: runtime.Context, context: anytype, comptime mat
             try found.append(allocator, animation);
         }
     }
-    std.mem.sort(*model.Animation, found.items, {}, compositeOrderLessThan);
+    sorting.stable(*model.Animation, found.items, {}, compositeOrderLessThan);
     const instances = try allocator.alloc(*runtime.Instance, found.items.len);
     defer allocator.free(instances);
     for (found.items, instances) |animation, *instance| instance.* = animation.instance;

@@ -200,7 +200,12 @@ pub const Flags = packed struct(u16) {
     /// none any more (a removal leaves it set): what reads it then takes the
     /// slow path, never a wrong one.
     level_inline: bool = false,
-    _: u2 = 0,
+    /// Relatively positioned, and moved: `Tree.offsets` holds by how much.
+    offset: bool = false,
+    /// An absolutely positioned box of its subtree has its containing block
+    /// above it, so that box counts there (fragments.escaped). Known while
+    /// `overflow_valid`.
+    escapes: bool = false,
 };
 
 pub const Box = struct {
@@ -223,7 +228,9 @@ pub const Box = struct {
     next_sibling: Index = none,
 
     // Layout results. Coordinates are the border box's, relative to the
-    // content box of the box's frame (`frameOf`); `absolute` resolves them.
+    // content box of the box's frame (`frameOf`), where the flow put it;
+    // `absolute` resolves them, with the offsets of relative positioning
+    // (`Tree.offsets`).
     x: f64 = 0,
     y: f64 = 0,
     width: f64 = 0,
@@ -239,6 +246,9 @@ pub const Box = struct {
     /// `flags.overflow_valid`.
     extent_right: f64 = 0,
     extent_bottom: f64 = 0,
+    /// Known with them: a child with no area, which they leave out, reaches
+    /// past them and the box itself (fragments.flatReach).
+    flat_reaches: bool = false,
     /// The first line's baseline, from the border box's top (atomic inline
     /// alignment); NaN when the box has no line box.
     baseline: f64 = std.math.nan(f64),
@@ -326,6 +336,12 @@ pub const Tree = struct {
     /// worth it for less. The incremental fuzz lowers it, so its short runs
     /// compact as a long-lived page does.
     compact_at: usize = 1024,
+    /// How far relative positioning (CSS Position 3 3.3) moves each box it
+    /// moves, from where the flow put it: a box's stored position stays the
+    /// flow's, which its siblings are laid out by, and a read adds the
+    /// offsets. Beside the boxes, as `naturals`: few boxes are moved. A box
+    /// that has one has `Flags.offset`.
+    offsets: std.AutoArrayHashMapUnmanaged(Index, platform.Point) = .empty,
     /// The root element's box; `none` when the document has no box at all.
     root: Index = none,
     /// Each node's box.
@@ -365,6 +381,7 @@ pub const Tree = struct {
     /// Frees the lists (`allocator` made them).
     pub fn deinit(self: *Tree, allocator: Allocator) void {
         self.naturals.deinit(allocator);
+        self.offsets.deinit(allocator);
         self.boxes.deinit(allocator);
         self.free.deinit(allocator);
         self.fragments.deinit(allocator);
@@ -384,6 +401,7 @@ pub const Tree = struct {
             self.styles.release(allocator, box.style);
         }
         self.naturals.clearRetainingCapacity();
+        self.offsets.clearRetainingCapacity();
         self.boxes.clearRetainingCapacity();
         self.free.clearRetainingCapacity();
         self.fragments.clearRetainingCapacity();
@@ -518,6 +536,7 @@ pub const Tree = struct {
         const box = self.get(index);
         if (box.flags.free) return;
         if (box.replaced != .no) _ = self.naturals.swapRemove(index);
+        if (box.flags.offset) _ = self.offsets.swapRemove(index);
         self.styles.release(allocator, box.style);
         if (box.node.id != 0) if (self.by_node.get(box.node.id)) |at| {
             if (at == index) _ = self.by_node.swapRemove(box.node.id);
@@ -603,28 +622,95 @@ pub const Tree = struct {
         return none;
     }
 
+    /// The box whose overflow and whose clipping `index` is subject to first
+    /// (CSS 2 10.1's containing block, CSS Overflow 3 2's "containing block
+    /// chain"): its parent, for a box in the flow and a float; for an
+    /// absolutely positioned one the nearest positioned ancestor; `none` for
+    /// a fixed one, the viewport's, and past the root. (For its geometry an
+    /// absolutely positioned box looks past inline boxes:
+    /// block.placePositioned.)
+    pub fn containingBlock(self: *const Tree, index: Index) Index {
+        const box = self.get(index);
+        switch (box.out_of_flow) {
+            .no, .float_left, .float_right => return box.parent,
+            .fixed => return none,
+            .absolute => {
+                var at = box.parent;
+                while (at != none and self.get(at).style.position == .static) at = self.get(at).parent;
+                return at;
+            },
+        }
+    }
+
     /// The absolute position (the initial containing block's origin) of
     /// `index`'s border box.
     pub fn absolute(self: *const Tree, index: Index) struct { f64, f64 } {
         const box = self.get(index);
-        const origin_x, const origin_y = self.contentOrigin(self.frameOf(index));
+        const origin_x, const origin_y = self.flowOrigin(index);
         return .{ origin_x + box.x, origin_y + box.y };
+    }
+
+    /// The absolute position `index`'s own position and fragments are from:
+    /// its frame's content box, moved as relative positioning moves the box
+    /// (`moveInFrame`).
+    pub fn flowOrigin(self: *const Tree, index: Index) struct { f64, f64 } {
+        var moved: platform.Point = .{};
+        const x, const y = self.contentOrigin(self.moveInFrame(index, &moved));
+        return .{ x + moved.x, y + moved.y };
+    }
+
+    /// Adds to `point` how far relative positioning moves `index` in its
+    /// frame - its own offset, and those of the inline boxes between it and
+    /// the frame, whose contents are laid out in the frame too - and answers
+    /// that frame (`frameOf`).
+    pub inline fn moveInFrame(self: *const Tree, index: Index, point: *platform.Point) Index {
+        var at = index;
+        while (true) {
+            const box = self.get(at);
+            if (box.flags.offset) {
+                const own = self.offsets.get(at).?;
+                point.x += own.x;
+                point.y += own.y;
+            }
+            at = box.parent;
+            if (at == none or self.get(at).isFrame()) return at;
+        }
+    }
+
+    /// `index`'s own relative offset; none for a box that is not moved.
+    pub fn offsetOf(self: *const Tree, index: Index) platform.Point {
+        if (!self.get(index).flags.offset) return .{};
+        return self.offsets.get(index).?;
+    }
+
+    /// Relatively positioned `index` is moved by `offset` from where the
+    /// flow put it: its ancestors' extents are stale when it was not.
+    pub fn setOffset(self: *Tree, allocator: Allocator, index: Index, offset: platform.Point) Allocator.Error!void {
+        const old = self.offsetOf(index);
+        if (old.x == offset.x and old.y == offset.y) return;
+        if (offset.x == 0 and offset.y == 0) {
+            _ = self.offsets.swapRemove(index);
+        } else {
+            try self.offsets.put(allocator, index, offset);
+        }
+        const box = self.get(index);
+        box.flags.offset = offset.x != 0 or offset.y != 0;
+        if (box.parent != none) self.invalidateOverflow(box.parent);
     }
 
     /// The absolute position of frame `frame`'s content box: (0, 0) for
     /// none, the initial containing block's.
     pub fn contentOrigin(self: *const Tree, frame: Index) struct { f64, f64 } {
-        var x: f64 = 0;
-        var y: f64 = 0;
+        var point: platform.Point = .{};
         var at = frame;
         while (at != none) {
             const f = self.get(at);
             const b = f.border();
-            x += f.x + b[left] + f.padding[left];
-            y += f.y + b[top] + f.padding[top];
-            at = self.frameOf(at);
+            point.x += f.x + b[left] + f.padding[left];
+            point.y += f.y + b[top] + f.padding[top];
+            at = self.moveInFrame(at, &point);
         }
-        return .{ x, y };
+        return .{ point.x, point.y };
     }
 
     /// Mark `index` and its ancestors' extents stale, up to the first one

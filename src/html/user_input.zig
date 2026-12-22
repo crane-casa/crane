@@ -2285,6 +2285,19 @@ fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifi
             return;
         }
     }
+    // Ctrl+Home and Ctrl+End in an editing host, Meta+ArrowUp and
+    // Meta+ArrowDown where navigator.platform names a Mac: the caret moves
+    // (Shift: the selection extends) to the start or end of the text being
+    // edited - Blink's key bindings MoveToBeginningOfDocument /
+    // MoveToEndOfDocument and their AndModifySelection forms, WebKit's the
+    // same, Gecko's cmd_moveTop / cmd_moveBottom: Selection.modify(...,
+    // "documentboundary").
+    if (documentBoundaryShortcut(target, key, modifiers)) |to_end| {
+        if (@import("execcommand/root.zig").isEditableTarget(target)) {
+            moveSelectionByKey(target, to_end, modifiers.shift, "documentboundary");
+            return;
+        }
+    }
     // ArrowLeft and ArrowRight in an editing host: the caret moves (Shift:
     // the selection extends) by a character, or by a word with the word
     // modifier - Blink's key bindings MoveLeft / MoveRight /
@@ -2561,6 +2574,51 @@ fn historyBinding(platform: []const u8, letter: u8, modifiers: Modifiers) ?bool 
     if (!modifiers.ctrl) return null;
     if (letter == 'y') return if (modifiers.shift) null else true;
     return modifiers.shift;
+}
+
+/// Whether `key` with `modifiers` is the platform's binding for the start
+/// (false) or the end (true) of the text being edited, or neither (null).
+fn documentBoundaryShortcut(target: *Instance, key: Key, modifiers: Modifiers) ?bool {
+    if (!modifiers.ctrl and !modifiers.meta) return null;
+    const window = viewOf(target) orelse return null;
+    const navigator = interfaces.Window.get_navigator(window) catch return null;
+    var platform = interfaces.Navigator.get_platform(navigator) catch return null;
+    defer platform.deinit(target.ctx.allocator);
+    return documentBoundaryBinding(platform.asSlice(), key, modifiers);
+}
+
+/// Blink's key table (editing_behavior.cc): Ctrl+Home "MoveToBeginningOf-
+/// Document" and Ctrl+End "MoveToEndOfDocument", with Shift their
+/// "AndModifySelection" forms, on every platform but macOS, where AppKit's
+/// standard bindings give Cmd+Up and Cmd+Down the same two commands.
+fn documentBoundaryBinding(platform: []const u8, key: Key, modifiers: Modifiers) ?bool {
+    if (modifiers.alt or (modifiers.ctrl and modifiers.meta)) return null;
+    const mac = std.mem.indexOf(u8, platform, "Mac") != null;
+    if (if (mac) !modifiers.meta else !modifiers.ctrl) return null;
+    if (if (mac) isKey(key, "ArrowUp") else isKey(key, "Home")) return false;
+    if (if (mac) isKey(key, "ArrowDown") else isKey(key, "End")) return true;
+    return null;
+}
+
+test "the start and end of the edited text have each platform's own keys" {
+    const home: Key = .{ .key = "Home" };
+    const end: Key = .{ .key = "End" };
+    const up: Key = .{ .key = "ArrowUp" };
+    const down: Key = .{ .key = "ArrowDown" };
+    for ([_][]const u8{ "Linux x86_64", "Win32" }) |platform| {
+        try std.testing.expectEqual(@as(?bool, false), documentBoundaryBinding(platform, home, .{ .ctrl = true }));
+        try std.testing.expectEqual(@as(?bool, true), documentBoundaryBinding(platform, end, .{ .ctrl = true, .shift = true }));
+        try std.testing.expectEqual(@as(?bool, null), documentBoundaryBinding(platform, end, .{}));
+        try std.testing.expectEqual(@as(?bool, null), documentBoundaryBinding(platform, end, .{ .ctrl = true, .alt = true }));
+        try std.testing.expectEqual(@as(?bool, null), documentBoundaryBinding(platform, end, .{ .ctrl = true, .meta = true }));
+        try std.testing.expectEqual(@as(?bool, null), documentBoundaryBinding(platform, down, .{ .ctrl = true }));
+        try std.testing.expectEqual(@as(?bool, null), documentBoundaryBinding(platform, down, .{ .meta = true }));
+    }
+    try std.testing.expectEqual(@as(?bool, false), documentBoundaryBinding("MacIntel", up, .{ .meta = true }));
+    try std.testing.expectEqual(@as(?bool, true), documentBoundaryBinding("MacIntel", down, .{ .meta = true, .shift = true }));
+    try std.testing.expectEqual(@as(?bool, null), documentBoundaryBinding("MacIntel", end, .{ .ctrl = true }));
+    try std.testing.expectEqual(@as(?bool, null), documentBoundaryBinding("MacIntel", end, .{ .meta = true }));
+    try std.testing.expectEqual(@as(?bool, null), documentBoundaryBinding("MacIntel", down, .{ .meta = true, .alt = true }));
 }
 
 test "undo and redo bindings follow navigator platform" {

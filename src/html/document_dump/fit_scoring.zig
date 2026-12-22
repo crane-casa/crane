@@ -173,9 +173,9 @@ fn isLink(element: *runtime.Instance) bool {
     return dom.element_data.hasAttribute(data, "href");
 }
 
-/// What counts no text: the elements every mode leaves out, `hidden`,
-/// `inert`, `aria-hidden`, and computed `display: none` or `visibility:
-/// hidden | collapse` (markdown.zig's own rules).
+/// What counts no text: the elements every mode leaves out, `aria-hidden`,
+/// and computed `display: none` or `visibility: hidden | collapse`
+/// (markdown.zig's own rules).
 fn invisible(styles: *dom.style.engine.TreeStyleReader, element: *runtime.Instance) bool {
     const names = dom.node_creation.elementNames(element) orelse return true;
     const ns = names.namespace orelse "";
@@ -184,7 +184,6 @@ fn invisible(styles: *dom.style.engine.TreeStyleReader, element: *runtime.Instan
         if (std.mem.eql(u8, names.local_name, n)) return true;
     }
     const data = dom.element_data.of(element) orelse return false;
-    if (dom.element_data.hasAttribute(data, "hidden") or dom.element_data.hasAttribute(data, "inert")) return true;
     if (std.ascii.eqlIgnoreCase(dom.element_data.getAttributeValue(data, "aria-hidden", null), "true")) return true;
     const held = (styles.computedStyle(element) catch return false) orelse return false;
     defer held.release();

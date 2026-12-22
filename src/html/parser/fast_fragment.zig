@@ -25,10 +25,12 @@
 //! - Content models instead of implied end tags: a phrasing element (and p, h1-h6) holds only
 //!   text and phrasing elements, so no start tag ever has to "close a p element" or pop a
 //!   heading; ul and ol hold only li and text, dl only dt, dd and text, so li, dt and dd never
-//!   close an open one; no `a` inside an open `a` (the adoption agency's "a" start tag step).
+//!   close an open one - nor do they as a whole fragment's own children, whose parent is the
+//!   parser's html element; no `a` inside an open `a` (the adoption agency's "a" start tag step).
 //! - Every end tag names the current node (no implied end tags, no adoption agency: a
 //!   formatting element is always on the stack while it is in the list of active formatting
-//!   elements, so nothing is ever reconstructed), and the input ends with nothing open.
+//!   elements, so nothing is ever reconstructed). What the input leaves open its end closes:
+//!   an end-of-file token pops the stack ("stop parsing") and changes no tree.
 //! - Tables ([ruling parse2-14]): a table holds tbody, thead, tfoot and tr - a tr directly in
 //!   it gets an implied tbody first ("in table", a "tr" start tag) - a section holds tr, a row
 //!   holds td and th, and a cell holds flow content (a table too). Text directly in a table,
@@ -50,8 +52,9 @@
 //!   CR) or unquoted from alphanumerics, "-", "_" and ".", whitespace between attributes.
 //! - No comment, DOCTYPE, CDATA, processing instruction or "</" of anything but an open tag;
 //!   at most `max_depth` open elements (the tree builder's bound is 512).
-//! The caller allows it only for a context element whose insertion mode resets to "in body"
-//! and whose tokenizer state is the data state (`allowedContext`).
+//! The caller allows it only for a context element whose tokenizer state is the data state and
+//! whose insertion mode resets to "in body", or to a table's, a section's or a row's own
+//! (`contextModel`): then the input's own nodes are in that model, as such an element's children.
 //!
 //! `Parser.run` (lane parse2 round 3) applies the same rules to a stretch of any input the
 //! tree builder is parsing: from a start tag to the first token the rules do not take. That
@@ -78,11 +81,10 @@ const TagId = tag_name_intern.TagId;
 pub const max_depth = 128;
 
 /// The bytes of scratch a caller lends the parser for a small fragment's lists (lane parse2,
-/// GitHub #651 B2): dom_parser.fastFragment gives the parser a std.heap.BufferFirstAllocator
-/// over this many bytes of its own stack, so that an insertAdjacentHTML-sized fragment - a
-/// few nodes and attributes - validates with no allocation (the three lists were 6.9 k of
-/// the 66 k an insertAdjacentHTML of one paragraph cost). Larger input falls back to the
-/// caller's allocator.
+/// GitHub #651 B2): dom_parser gives it this many bytes of its own stack (`Parser.initWith`),
+/// so that an insertAdjacentHTML-sized fragment - a few nodes and attributes - validates with
+/// no allocation (the three lists were 6.9 k of the 66 k an insertAdjacentHTML of one paragraph
+/// cost). A list that needs more takes the parser's allocator.
 pub const scratch_bytes = 4096;
 
 const a_tag = tag_name_intern.knownTagId("a");
@@ -99,11 +101,13 @@ const th_tag = tag_name_intern.knownTagId("th");
 fn isTableModel(model: Model) bool {
     return model == .table or model == .section or model == .row;
 }
-pub const max_attributes = 16;
+pub const max_attributes = @import("dom").element_attributes.max_scanned;
 
 /// A node of the validated fragment, in tree order: its parent is the node at `parent`
 /// (`top_level` for a child of the fragment).
 pub const Node = struct {
+    /// The node made of it, once there is one: who builds the fragment writes it, for its children.
+    base: *@import("dom").NodeBase = undefined,
     kind: enum(u8) { element, text },
     /// An element's name.
     tag: TagId = tag_name_intern.unknown_tag,
@@ -122,7 +126,7 @@ pub const Node = struct {
     }
 };
 
-pub const Attribute = struct { name: []const u8, value: []const u8 };
+pub const Attribute = @import("dom").element_attributes.ScannedAttribute;
 
 pub const Model = enum { flow, phrasing, list_items, dl_items, table, section, row };
 pub const Spec = struct {
@@ -222,15 +226,24 @@ pub fn specOf(tag: TagId) ?Spec {
     return if (tag < specs.len) specs[tag] else null;
 }
 
-/// Whether a fragment parse with an HTML context element of this tag may take the fast path:
-/// a supported, non-void element (its insertion mode resets to "in body" and its tokenizer
-/// starts in the data state), or body.
+/// What the children of a fragment parsed for an HTML context element of this tag start in, or null
+/// when the fast path does not take the context. In the fragment case "reset the insertion mode
+/// appropriately" (HTML 13.2.4.1) takes the context for its last node: a row, a section and a table
+/// give their own modes (steps 5, 6 and 9); a cell gives "in cell" only when it is not the last
+/// node (step 4), so it ends "in body" (step 15), as every other element the fast path makes, and
+/// body (step 12). The stack of open elements holds the parser's html element alone, which is
+/// special.
+pub fn contextModel(tag: TagId) ?Model {
+    if (tag == body_tag or tag == td_tag or tag == th_tag) return .flow;
+    const spec = specOf(tag) orelse return null;
+    if (spec.is_void) return null;
+    return if (isTableModel(spec.model)) spec.model else .flow;
+}
+
+/// Whether a fragment parse with an HTML context element of this tag starts "in body" and may take
+/// the fast path.
 pub fn allowedContext(tag: TagId) bool {
-    if (tag == body_tag) return true;
-    // A table part's insertion mode is one of the "in table" ones, a cell's "in cell".
-    if (tag == table_tag or tag == tbody_tag or tag == thead_tag or tag == tfoot_tag or tag == tr_tag or tag == td_tag or tag == th_tag) return false;
-    const spec = specOf(tag) orelse return false;
-    return !spec.is_void;
+    return (contextModel(tag) orelse return false) == .flow;
 }
 
 /// The nodes after which a content run ends (`Parser.run`), at the first start tag from there:
@@ -269,6 +282,10 @@ pub const Run = struct {
 /// The parser's lists, reused from one parse to the next.
 pub const Parser = struct {
     allocator: Allocator,
+    /// The caller's memory a list takes its first room from while there is some (`initWith`): never
+    /// given back. A small fragment's lists allocate nothing.
+    scratch: []align(16) u8 = &.{},
+    scratch_used: usize = 0,
     nodes: std.ArrayListUnmanaged(Node) = .empty,
     attributes: std.ArrayListUnmanaged(Attribute) = .empty,
     /// Decoded text and lower-cased names, reserved before a parse and never moved while the
@@ -279,18 +296,67 @@ pub const Parser = struct {
         return .{ .allocator = allocator };
     }
 
+    /// A parser whose lists start in `scratch`, which outlives it.
+    pub fn initWith(allocator: Allocator, scratch: []align(16) u8) Parser {
+        return .{ .allocator = allocator, .scratch = scratch };
+    }
+
     pub fn deinit(self: *Parser) void {
-        self.nodes.deinit(self.allocator);
-        self.attributes.deinit(self.allocator);
-        self.bytes.deinit(self.allocator);
+        self.letGo(Node, &self.nodes);
+        self.letGo(Attribute, &self.attributes);
+        self.letGo(u8, &self.bytes);
+    }
+
+    /// Room for `n` in all in a list, its memory as it comes: an ArrayList writes ReleaseSafe's 0xaa
+    /// over what it takes and over what it gives back, which cost a parse of two elements more than
+    /// its scan. The lists are read below their lengths alone.
+    inline fn makeRoom(self: *Parser, comptime T: type, list: *std.ArrayListUnmanaged(T), n: usize) Allocator.Error!void {
+        if (list.capacity >= n) return;
+        const at = std.mem.alignForward(usize, self.scratch_used, @alignOf(T));
+        const end = at + n * @sizeOf(T);
+        if (list.capacity != 0 or end > self.scratch.len) return self.move(T, list, n);
+        self.scratch_used = end;
+        list.items = @as([*]T, @ptrCast(@alignCast(self.scratch.ptr + at)))[0..0];
+        list.capacity = n;
+    }
+
+    /// The list goes on in memory of the allocator's, of room for `n`.
+    noinline fn move(self: *Parser, comptime T: type, list: *std.ArrayListUnmanaged(T), n: usize) Allocator.Error!void {
+        const memory = self.allocator.rawAlloc(n * @sizeOf(T), .of(T), @returnAddress()) orelse return error.OutOfMemory;
+        const items = @as([*]T, @ptrCast(@alignCast(memory)))[0..list.items.len];
+        @memcpy(items, list.items);
+        self.letGo(T, list);
+        list.items = items;
+        list.capacity = n;
+    }
+
+    inline fn letGo(self: *Parser, comptime T: type, list: *std.ArrayListUnmanaged(T)) void {
+        const held = @as([*]u8, @ptrCast(list.items.ptr))[0 .. list.capacity * @sizeOf(T)];
+        list.* = .empty;
+        if (held.len == 0 or @intFromPtr(held.ptr) -% @intFromPtr(self.scratch.ptr) < self.scratch.len) return;
+        self.allocator.rawFree(held, .of(T), @returnAddress());
+    }
+
+    /// `item` at the end of a list, which doubles when it is full.
+    inline fn add(self: *Parser, comptime T: type, list: *std.ArrayListUnmanaged(T), item: T) Allocator.Error!void {
+        if (list.items.len == list.capacity) {
+            @branchHint(.unlikely);
+            try self.move(T, list, 2 * list.capacity);
+        }
+        list.appendAssumeCapacity(item);
     }
 
     /// Validate `input` into `nodes` and `attributes`: true when the fast path takes it,
     /// false when the full parser must (nothing is to be built then). The nodes point into
     /// `input`.
     pub fn parse(self: *Parser, input: []const u8) Allocator.Error!bool {
+        return self.parseIn(input, .flow);
+    }
+
+    /// `parse` for a context element that starts in `model` (`contextModel`).
+    pub fn parseIn(self: *Parser, input: []const u8, model: Model) Allocator.Error!bool {
         try self.reserve(input.len, input.len);
-        return try self.scan(.whole, input, 0, .{ .model = .flow }) != null;
+        return try self.scan(.whole, input, 0, .{ .model = model }) != null;
     }
 
     /// Scan `input` from `start` - a token boundary, at a "<" - into `nodes` and `attributes`
@@ -309,20 +375,27 @@ pub const Parser = struct {
         self.nodes.clearRetainingCapacity();
         self.attributes.clearRetainingCapacity();
         self.bytes.clearRetainingCapacity();
-        try self.bytes.ensureTotalCapacity(self.allocator, @min(input_len, max_bytes));
-        // The lists sized once for a small input - one allocation each from the caller's
-        // scratch (scratch_bytes) instead of a growth step every few nodes; a large input
-        // grows them as it goes.
-        try self.nodes.ensureTotalCapacity(self.allocator, @min(input_len / 8 + 4, 512));
-        try self.attributes.ensureTotalCapacity(self.allocator, @min(input_len / 16 + 2, 256));
+        // The lists sized once for a small input, in the caller's scratch (scratch_bytes); a large
+        // input grows them as it goes.
+        try self.makeRoom(Node, &self.nodes, @min(input_len / 8 + 4, 512));
+        try self.makeRoom(Attribute, &self.attributes, @min(input_len / 16 + 2, 256));
+        try self.makeRoom(u8, &self.bytes, @max(@min(input_len, max_bytes), 1));
     }
 
-    /// `.whole`: all of the input with nothing left open, or null. `.run`: as many of its
-    /// tokens as the rules take.
+    /// `.whole`: all of the input, or null. `.run`: as many of its tokens as the rules take.
     const Extent = enum { whole, run };
 
+    const Open = struct { word: u64, node: u32, tag: TagId, spec: Spec };
+
     fn scan(self: *Parser, comptime extent: Extent, input: []const u8, start: usize, base: Base) Allocator.Error!?Run {
-        var stack: [max_depth]struct { word: u64, node: u32, tag: TagId, spec: Spec } = undefined;
+        // The stack without ReleaseSafe's fill (the user's approval of 2026-11-06 for hot-path
+        // buffer declarations): `scanWith`, which uses it, keeps every check.
+        @setRuntimeSafety(false);
+        var stack: [max_depth]Open = undefined;
+        return self.scanWith(&stack, extent, input, start, base);
+    }
+
+    fn scanWith(self: *Parser, stack: *[max_depth]Open, comptime extent: Extent, input: []const u8, start: usize, base: Base) Allocator.Error!?Run {
         var depth: usize = 0;
         var open_a: usize = @intFromBool(base.open_a);
         var open_formatting: usize = 0;
@@ -350,7 +423,7 @@ pub const Parser = struct {
                     if (!isWhitespaceOnly(text)) break :tokens false;
                     if (extent == .run and !endsText(input, at)) break :tokens false;
                 } else if (frameset_ok and !isWhitespaceOnly(text)) frameset_ok = false;
-                try self.nodes.append(self.allocator, .{ .kind = .text, .text = text, .parent = parent });
+                try self.add(Node, &self.nodes, .{ .kind = .text, .text = text, .parent = parent });
                 continue;
             }
             if (at + 1 >= input.len) break :tokens false;
@@ -383,7 +456,7 @@ pub const Parser = struct {
             if (parent_model == .table and tag == tr_tag) {
                 if (depth == max_depth) break :tokens false;
                 const implied: u32 = @intCast(self.nodes.items.len);
-                try self.nodes.append(self.allocator, .{
+                try self.add(Node, &self.nodes, .{
                     .kind = .element,
                     .tag = tbody_tag,
                     .first_attribute = @intCast(self.attributes.items.len),
@@ -395,7 +468,10 @@ pub const Parser = struct {
                 element_parent = implied;
                 parent_model = .section;
             }
-            if (!spec.parents.contains(parent_model)) break :tokens false;
+            // A whole fragment's own children stand under the parser's html element, which is
+            // special: li, dt and dd there close nothing, as in their lists ("in body").
+            if (!spec.parents.contains(parent_model) and
+                !(extent == .whole and depth == 0 and parent_model == .flow and (spec.parents.contains(.list_items) or spec.parents.contains(.dl_items)))) break :tokens false;
             const is_a = tag == a_tag;
             if (is_a and open_a != 0) break :tokens false;
             if (extent == .run and spec.formatting) {
@@ -437,7 +513,7 @@ pub const Parser = struct {
                 if (spec.formatting) open_formatting += 1;
             }
             if (spec.frameset_not_ok) frameset_ok = false;
-            try self.nodes.append(self.allocator, .{
+            try self.add(Node, &self.nodes, .{
                 .kind = .element,
                 .tag = tag,
                 .first_attribute = first_attribute,
@@ -445,7 +521,7 @@ pub const Parser = struct {
                 .parent = element_parent,
             });
         } else true;
-        if (extent == .whole) return if (complete and depth == 0) .{ .end = at } else null;
+        if (extent == .whole) return if (complete) .{ .end = at } else null;
         if (complete) return .{ .end = at, .open = if (depth == 0) Node.top_level else stack[depth - 1].node, .frameset_ok = frameset_ok };
         self.nodes.shrinkRetainingCapacity(taken_nodes);
         self.attributes.shrinkRetainingCapacity(taken_attributes);
@@ -545,7 +621,7 @@ pub const Parser = struct {
         } else if (at < input.len and !(isWhitespace(input[at]) or input[at] == '>' or input[at] == '/')) {
             return null;
         }
-        try self.attributes.append(self.allocator, .{ .name = name, .value = value });
+        try self.add(Attribute, &self.attributes, .{ .name = name, .value = value });
         return at;
     }
 
@@ -572,6 +648,11 @@ pub const Parser = struct {
         if (body.len == 0) return null;
         var code_point: u21 = undefined;
         if (body[0] != '#') {
+            if (entities.commonCodePoint(input[next .. semicolon + 1])) |cp| {
+                var buffer: [4]u8 = undefined;
+                const len = std.unicode.utf8Encode(cp, &buffer) catch return null;
+                return if (self.copy(buffer[0..len])) semicolon + 1 else null;
+            }
             // A named reference: exactly "name;" in the table (13.2.5.73 consumes the longest
             // match, and no name runs past a ";").
             const found = entities.lookup(input[next .. semicolon + 1]);
@@ -690,6 +771,11 @@ const TagName = struct {
 
 const table_word = TagName.wordOf("table");
 const tbody_word = TagName.wordOf("tbody");
+
+/// Whether all of `input` is one run of plain text (`plainTextEnd`), and there is some.
+pub fn isPlainText(input: []const u8) bool {
+    return input.len != 0 and plainTextEnd(.whole, input, 0) == input.len;
+}
 
 /// The first index at or after `start` whose byte ends a run of plain text: "<", "&", NUL or
 /// CR (or the input's end), sixteen bytes a step. A content run, whose input is the page's

@@ -225,13 +225,43 @@ test "markdown: quotes, definition lists, details, figures and text-only phrasin
     );
 }
 
-test "markdown: what no reader sees is left out - computed-hidden, hidden, inert, aria-hidden, controls, embeds" {
+test "markdown: what is shown is decided by computed style, not by the hidden and inert attributes; aria-hidden is left out by its own rule (GitHub #724)" {
+    var page = try Page.init();
+    defer page.deinit();
+    // `[hidden] { display: ... }` is common in sites' CSS; a page behind an
+    // open modal is inert and still read.
+    try page.expectMarkdown(
+        \\<!doctype html><head><style>[hidden]{display:block} .gone{display:none} .no{content-visibility:hidden}</style></head>
+        \\<body><p>First</p><p hidden>Shown by the page's CSS</p><ul hidden><li>An item</li></ul>
+        \\<main inert><h2>Behind a dialog</h2><p inert>Still readable</p></main>
+        \\<p hidden class="gone">hidden and not displayed</p><div hidden style="visibility:hidden">hidden and invisible</div>
+        \\<div class="no">skipped contents</div><p aria-hidden="true">Visible, and hidden from assistive technology</p>
+        \\<p aria-hidden="false">Not hidden</p><p>Last</p></body>
+    , .{},
+        \\First
+        \\
+        \\Shown by the page's CSS
+        \\
+        \\- An item
+        \\
+        \\## Behind a dialog
+        \\
+        \\Still readable
+        \\
+        \\Not hidden
+        \\
+        \\Last
+        \\
+    );
+}
+
+test "markdown: what no reader sees is left out - computed-hidden, hidden by the UA sheet, aria-hidden, controls, embeds" {
     var page = try Page.init();
     defer page.deinit();
     try page.expectMarkdown(
         \\<!doctype html><head><style>.gone{display:none}.inv{visibility:hidden}</style></head>
         \\<body><p>Visible</p><p class="gone">display none</p><p class="inv">invisible</p><p hidden>hidden attr</p>
-        \\<p aria-hidden="true">aria hidden</p><div inert>inert</div><p style="content-visibility:hidden">cv hidden</p>
+        \\<p aria-hidden="true">aria hidden</p><div hidden="until-found">until found</div><p style="content-visibility:hidden">cv hidden</p>
         \\<script>var s = "script text";</script><noscript>no script</noscript><template><p>tpl</p></template>
         \\<form><label for=n>Name</label><input id=n value="v"><select><option>Opt</option></select><textarea>ta</textarea><button>Go</button></form>
         \\<svg><text>svg text</text></svg><canvas>canvas</canvas><dialog>closed dialog</dialog><dialog open>open dialog</dialog>

@@ -1,7 +1,8 @@
 //! The [SameObject] children a generated cache is the ONE owner of - the
 //! impl makes the child on each cache miss and keeps nothing - and those of
 //! them that are LIVE COLLECTIONS of their owner (lane keptchild1, queue 116 /
-//! GitHub #77 and #83; rulings keptchild1-1, -5, -6).
+//! GitHub #77 and #83; rulings keptchild1-1, -5, -6). And the [SameObject]
+//! values that need no cache at all: a node its object holds (`held_nodes`).
 //!
 //! A generated [SameObject] getter draws the edge that keeps its child FIRST
 //! and names it in its cache only once it is drawn
@@ -356,6 +357,40 @@ pub const entries = [_]Entry{
     .{ .definer = "SVGSVGElement", .attribute = "currentTranslate", .made_by = "impls/SVGSVGElement.zig get_currentTranslate: a new SVGPoint representing the element's current translation (interfaces.SVGPoint.initWith); its deinit releases its own element hold" },
 };
 
+/// A [SameObject] attribute whose value is a NODE the object holds itself, by
+/// a counted hold its `traceHeldNodes` names to the collector
+/// (dom.node_holds; GitHub #785). The getter answers what the object holds,
+/// and nothing more is kept for it: no generated cache, no edge, no tie of the
+/// two wrappers. A node has one wrapper, which lasts for as long as anything
+/// holds the node for script, so every read answers the same object. Blink's
+/// MutationRecord::target() and NodeIteratorBase::root() answer their traced
+/// member the same way, and WebKit's their Ref.
+///
+/// It was cached and tied like any other child: a page's one read of
+/// `record.target` wrote a private property on each of the two wrappers, and
+/// the one on the node's kept the last record read, with every node that one
+/// had removed, for as long as the page kept the element (GitHub #804).
+pub const HeldNode = struct {
+    interface: []const u8,
+    attribute: []const u8,
+    /// Where the object holds the node: the evidence.
+    held_by: []const u8,
+};
+
+pub const held_nodes = [_]HeldNode{
+    .{ .interface = "MutationRecord", .attribute = "target", .held_by = "impls/MutationRecord.zig InternalState: the hold of its target" },
+    .{ .interface = "NodeIterator", .attribute = "root", .held_by = "impls/NodeIterator.zig InternalState.root_hold" },
+    .{ .interface = "TreeWalker", .attribute = "root", .held_by = "impls/TreeWalker.zig InternalState.root_hold" },
+};
+
+/// Whether `interface`'s `attribute` answers a node the object holds.
+pub fn isHeldNode(interface: []const u8, attribute: []const u8) bool {
+    for (held_nodes) |held| {
+        if (std.mem.eql(u8, held.interface, interface) and std.mem.eql(u8, held.attribute, attribute)) return true;
+    }
+    return false;
+}
+
 /// The entry for `definer`'s `attribute`, or null (the default: the impl
 /// may keep the child itself).
 pub fn lookup(definer: []const u8, attribute: []const u8) ?Entry {
@@ -397,6 +432,21 @@ pub fn check(definer: []const u8, own_attributes: []const types.Attribute, list:
     }
 }
 
+/// `check` for `held_nodes`: an entry naming one of `interface`'s own
+/// attributes names a regular [SameObject] one that returns a platform object.
+pub fn checkHeldNodes(interface: []const u8, own_attributes: []const types.Attribute, list: []const HeldNode, types_of: anytype) CheckError!void {
+    for (list) |held| {
+        if (!std.mem.eql(u8, held.interface, interface)) continue;
+        const attr = for (own_attributes) |a| {
+            if (std.mem.eql(u8, a.name, held.attribute)) break a;
+        } else continue;
+        if (refusal(attr, types_of.returnType(attr))) |why| {
+            std.debug.print("codegen: same_object_children.zig: {s}.{s} cannot be declared a held node: {s}\n", .{ held.interface, held.attribute, why });
+            return error.SameObjectChild;
+        }
+    }
+}
+
 const testing = std.testing;
 
 const AllTyped = struct {
@@ -424,6 +474,30 @@ test "an entry naming an attribute of its definer names a regular [SameObject] o
     try testing.expectError(error.SameObjectChild, check("Box", &attributes, &.{.{ .definer = "Box", .attribute = "plain", .made_by = "x" }}, instance_typed));
     try testing.expectError(error.SameObjectChild, check("Box", &attributes, &.{.{ .definer = "Box", .attribute = "shared", .made_by = "x" }}, instance_typed));
     try testing.expectError(error.SameObjectChild, check("Box", &attributes, &.{.{ .definer = "Box", .attribute = "kept", .made_by = "x" }}, AllTyped{ .answer = "runtime.DOMString" }));
+}
+
+test "a held node names a regular [SameObject] attribute that returns a platform object, once, and is no child made per miss" {
+    var same_object = [_]types.ExtendedAttribute{.{ .name = "SameObject" }};
+    const attributes = [_]types.Attribute{
+        .{ .name = "target", .idlType = .{ .type = "Node" }, .readonly = true, .extAttrs = &same_object },
+        .{ .name = "plain", .idlType = .{ .type = "Node" }, .readonly = true },
+    };
+    const instance_typed: AllTyped = .{ .answer = "*runtime.Instance" };
+    try checkHeldNodes("Box", &attributes, &.{.{ .interface = "Box", .attribute = "target", .held_by = "x" }}, instance_typed);
+    try checkHeldNodes("Box", &attributes, &.{.{ .interface = "Other", .attribute = "plain", .held_by = "x" }}, instance_typed);
+    try testing.expectError(error.SameObjectChild, checkHeldNodes("Box", &attributes, &.{.{ .interface = "Box", .attribute = "plain", .held_by = "x" }}, instance_typed));
+    try testing.expectError(error.SameObjectChild, checkHeldNodes("Box", &attributes, &.{.{ .interface = "Box", .attribute = "target", .held_by = "x" }}, AllTyped{ .answer = "runtime.DOMString" }));
+
+    try testing.expect(isHeldNode("MutationRecord", "target"));
+    try testing.expect(!isHeldNode("MutationRecord", "addedNodes"));
+    try testing.expect(!isHeldNode("Range", "root"));
+    for (held_nodes, 0..) |held, i| {
+        try testing.expect(held.held_by.len > 0);
+        try testing.expect(lookup(held.interface, held.attribute) == null);
+        for (held_nodes[i + 1 ..]) |other| {
+            try testing.expect(!(std.mem.eql(u8, held.interface, other.interface) and std.mem.eql(u8, held.attribute, other.attribute)));
+        }
+    }
 }
 
 test "every entry names its definer and attribute, says which impl makes it, and is listed once" {

@@ -5,6 +5,7 @@
 //! separate short-lived arena. No node or callback survives evaluation here.
 //! Results cross the generated XPathResult construction chain, never its impl.
 const std = @import("std");
+const sorting = @import("sorting");
 const invariant = @import("invariant");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
@@ -450,6 +451,7 @@ fn reportException(host: ?*anyopaque, info: *const engine.ErrorInfo) void {
         .lineno = info.lineno,
         .colno = info.colno,
         .error_value = if (info.error_value == .undefined) null else info.error_value,
+        .muted = info.muted,
     };
     _ = @import("html").report_exception.reportErrorInfo(global, &extracted, .{});
 }
@@ -831,7 +833,7 @@ const Evaluation = struct {
                 attribute = false;
             }
         }
-        std.mem.sort(*Node, roots.items, {}, addressLess);
+        sorting.stable(*Node, roots.items, {}, addressLess);
 
         var count: usize = 0;
         for (roots.items) |tree_root| {

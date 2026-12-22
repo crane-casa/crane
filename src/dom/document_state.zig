@@ -623,11 +623,16 @@ pub const InternalState = struct {
     /// head and form element pointers: HTMLConstructionSite::Trace, reached
     /// from Document::Trace's parser_), its top layer's and its autofocus
     /// candidates' (Blink's Document traces top_layer_elements_ and
-    /// autofocus_candidates_; Chromium 131.0.6778.0). Called where the walk
-    /// visits the Document (NodeBase.traces_held), in the collector's atomic
-    /// pause: reads only, creates no state.
+    /// autofocus_candidates_; Chromium 131.0.6778.0) - and the document that
+    /// owns its templates' contents (Blink: template_document_), which every
+    /// later template's contents answer as their ownerDocument. Called where
+    /// the walk visits the Document (NodeBase.traces_held), in the
+    /// collector's atomic pause: reads only, creates no state.
     pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *@import("engine").Tracer) void {
         const self = Registry.get(instance) orelse return;
+        if (self.rare) |rare| if (rare.template_owner_document) |owner| if (runtime.SlabAllocator.generationOf(owner) == rare.template_owner_generation) {
+            if (@import("instance_bridge.zig").getNodeBase(@ptrCast(owner))) |base| @import("wrapper_tracing.zig").traceHeld(base, tracer);
+        };
         // Its editing undo history's nodes (Blink's Editor traces its
         // UndoStack; dom.editor_states).
         if (self.editor_state) |editor_state| @import("editor_states.zig").trace(editor_state, tracer);

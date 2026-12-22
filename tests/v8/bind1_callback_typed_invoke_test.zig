@@ -617,29 +617,45 @@ test "convertFromJS: prose dictionary conversion (BaseKeyframe) and getter throw
 
     const good = try page.eval("({ offset: 0.25, easing: 'ease-out', composite: 'add' })");
     defer good.release();
-    const out = try protocol.convertFromJS(SampleDict, .{}, page.realm, good.borrow(), a);
-    switch (out) {
-        .normal => |held| {
-            defer held.release(a);
-            try testing.expectEqual(@as(?f64, 0.25), held.value.offset);
-            try testing.expectEqualStrings("ease-out", held.value.easing.?.asSlice());
+    const converted = try protocol.convertFromJS(SampleDict, page.realm, good.borrow(), a);
+    defer converted.release(a);
+    try testing.expectEqual(@as(?f64, 0.25), converted.value.offset);
+    try testing.expectEqualStrings("ease-out", converted.value.easing.?.asSlice());
+
+    const bad = try page.eval("({ get offset() { throw new RangeError('getter-boom'); } })");
+    defer bad.release();
+    const thrown = (try throwOf(SampleDict, page.realm, bad.borrow())) orelse return error.ExpectedThrow;
+    defer thrown.release();
+    const install = try Page.makeCallback(page.realm, "(e) => e instanceof RangeError && e.message === 'getter-boom'", page.realm);
+    defer install.release();
+    switch (try protocol.invokeCallbackFunctionAs(bool, .{}, page.realm, &install, .undefined, .{thrown.borrow()}, .rethrow, a)) {
+        .normal => |h| {
+            defer h.release(a);
+            try testing.expect(h.value);
         },
         .throw => |t| {
             t.release();
             return error.UnexpectedThrow;
         },
     }
+}
 
-    const bad = try page.eval("({ get offset() { throw new RangeError('getter-boom'); } })");
-    defer bad.release();
-    const out_bad = try protocol.convertFromJS(SampleDict, .{}, page.realm, bad.borrow(), a);
-    switch (out_bad) {
-        .normal => |held| {
-            held.release(a);
-            return error.ExpectedThrow;
-        },
-        .throw => |t| t.release(),
-    }
+/// What converting `value` to `T` in `realm` throws, OWNED: the conversion
+/// leaves it pending, and a completion catches it (engine.completionOf). Null
+/// when it converts.
+fn throwOf(comptime T: type, realm: runtime.Context, value: runtime.JSValue) !?protocol.Owned {
+    const Steps = struct {
+        realm: runtime.Context,
+        value: runtime.JSValue,
+
+        fn run(data: ?*anyopaque) protocol.Error!void {
+            const self: *@This() = @ptrCast(@alignCast(data.?));
+            const converted = try protocol.convertFromJS(T, self.realm, self.value, testing.allocator);
+            converted.release(testing.allocator);
+        }
+    };
+    var steps: Steps = .{ .realm = realm, .value = value };
+    return protocol.completionOf(realm, Steps.run, &steps);
 }
 
 test "handle counts over 64 calls: zero global handle bytes leaked across all B6 operations" {
@@ -657,6 +673,8 @@ test "handle counts over 64 calls: zero global handle bytes leaked across all B6
     defer iface_op.release();
     const obj = try page.eval("({ offset: 0.5, easing: 'linear' })");
     defer obj.release();
+    const obj_bad = try page.eval("({ easing: 'linear', get offset() { throw new RangeError('x'); } })");
+    defer obj_bad.release();
 
     const runBatch = struct {
         fn go(
@@ -667,6 +685,7 @@ test "handle counts over 64 calls: zero global handle bytes leaked across all B6
             c_ctor: *const protocol.CallbackFunction,
             i_op: *const protocol.CallbackInterface,
             o: runtime.JSValue,
+            o_bad: runtime.JSValue,
         ) !void {
             for (0..64) |_| {
                 switch (try protocol.invokeCallbackFunctionAs(?runtime.DOMString, .{}, r, c_str, .undefined, .{runtime.DOMString.initInterned("a")}, .rethrow, alloc)) {
@@ -691,18 +710,16 @@ test "handle counts over 64 calls: zero global handle bytes leaked across all B6
                     .normal => |h| h.release(alloc),
                     .throw => |t| t.release(),
                 }
-                switch (try protocol.convertFromJS(SampleDict, .{}, r, o, alloc)) {
-                    .normal => |h| h.release(alloc),
-                    .throw => |t| t.release(),
-                }
+                (try protocol.convertFromJS(SampleDict, r, o, alloc)).release(alloc);
+                if (try throwOf(SampleDict, r, o_bad)) |t| t.release();
             }
         }
     }.go;
 
-    try runBatch(page.realm, a, &cb_str, &cb_throw, &cb_ctor, &iface_op, obj.borrow());
+    try runBatch(page.realm, a, &cb_str, &cb_throw, &cb_ctor, &iface_op, obj.borrow(), obj_bad.borrow());
     try page.collect();
     const before: i64 = @intCast(ffi.v8_Isolate_GetGlobalHandleBytes(page.isolate()));
-    try runBatch(page.realm, a, &cb_str, &cb_throw, &cb_ctor, &iface_op, obj.borrow());
+    try runBatch(page.realm, a, &cb_str, &cb_throw, &cb_ctor, &iface_op, obj.borrow(), obj_bad.borrow());
     try page.collect();
     const after: i64 = @intCast(ffi.v8_Isolate_GetGlobalHandleBytes(page.isolate()));
     try testing.expectEqual(@as(i64, 0), after - before);

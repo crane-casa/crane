@@ -78,6 +78,7 @@
 //! One per Document's style engine, used on its Browser's window-agent thread
 //! only, as the records it holds are (custom_properties.zig).
 const std = @import("std");
+const sorting = @import("sorting");
 const Allocator = std.mem.Allocator;
 const cascade_mod = @import("cascade.zig");
 const custom_properties = @import("custom_properties.zig");
@@ -500,7 +501,7 @@ pub const StoreCache = struct {
                 }
             }
         };
-        std.mem.sortUnstable(*CustomProperties, self.count_records.items, {}, struct {
+        sorting.unstable(*CustomProperties, self.count_records.items, {}, struct {
             fn deeper(_: void, a: *CustomProperties, b: *CustomProperties) bool {
                 return a.ancestors > b.ancestors;
             }

@@ -72,10 +72,12 @@
             .lazy = true,
         },
         // libcurl - HTTP client library for Fetch network requests. Crane's
-        // fork, crane-casa/curl branch crane/8.18.0-boringssl1-net2-h2-spin1
-        // (its 56d43489 backports curl 8.21.0's fix for a paused transfer's
-        // busy loop, 5e4e62962c0f, curl#21671: GitHub #203; its e3e1c4a9
-        // drops the package's lazy brotli dependency, whose
+        // fork, crane-casa/curl branch
+        // crane/8.18.0-boringssl1-net2-h2-spin1-dns1 (its 033241cd takes a
+        // failed lookup in the DNS cache for the failure it is, as curl 8.20.0
+        // does: GitHub #479; its 56d43489 backports curl 8.21.0's fix for a
+        // paused transfer's busy loop, 5e4e62962c0f, curl#21671: GitHub #203;
+        // its e3e1c4a9 drops the package's lazy brotli dependency, whose
         // github.com/hexops/brotli is gone: GitHub #230): curl
         // 8.18.0 with the Zig packaging of allyourcodebase/curl 5184bb9
         // (building its own tree), CURLOPT_HTTP_LENIENT (HTTP/1 responses
@@ -90,8 +92,8 @@
         // CURLOPT_HTTP1_CONNECTION_IN_PLACE; queue 248-H2). Drafted for
         // upstream curl (THIRD_PARTY_NOTICES.md).
         .curl = .{
-            .url = "git+https://github.com/crane-casa/curl#56d4348939b9acb21e84a6885cf040e643e883c4",
-            .hash = "curl-8.18.0-mFDAWHVrYAC3eOC_ztd24RQqo45xP-bq-3OiB0vr360P",
+            .url = "git+https://github.com/crane-casa/curl#033241cd4c3a4a84ba0e9a36ef4d2ce4838ee951",
+            .hash = "curl-8.18.0-mFDAWINsYABOI0GO7tSZAOQ3nCUZNS1W_d2OkutMjSke",
             .lazy = true, // Only fetch when fetch module is used
         },
         // mbedTLS - TLS for libcurl, and WebCrypto's PSA/RSA/NIST-KW: the

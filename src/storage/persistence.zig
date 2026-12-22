@@ -29,6 +29,7 @@
 //! - Via quota exceeded errors on write operations
 
 const std = @import("std");
+const sorting = @import("sorting");
 const standard = @import("standard.zig");
 const clock = @import("clock");
 
@@ -254,7 +255,7 @@ pub const PersistenceManager = struct {
         // Sort by priority (highest priority for eviction first)
         const items = try eligible.toOwnedSlice();
 
-        std.mem.sort(EvictionCandidate, items, {}, struct {
+        sorting.stable(EvictionCandidate, items, {}, struct {
             fn lessThan(_: void, a: EvictionCandidate, b: EvictionCandidate) bool {
                 // Higher priority value = evict first
                 return @backingInt(a.priority) > @backingInt(b.priority);
