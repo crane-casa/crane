@@ -148,9 +148,10 @@ pub const Destination = struct {
     /// (attribute_change_steps.actsOnCopy).
     pub inline fn attributesAct(self: *Destination, source: *const NodeBase) bool {
         const view = self.reader.viewOf(source);
-        const list = view.data.attrs orelse return false;
+        const entries = view.data.stored();
+        if (entries.len == 0) return false;
         const tables: element_data.Tables = .of(self.scope);
-        for (list.items()) |entry| {
+        for (entries) |entry| {
             if (attribute_change_steps.actsOnCopy(&self.copies, view.name, tables, entry)) return true;
         }
         return false;
