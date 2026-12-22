@@ -239,6 +239,24 @@ pub const NodeMemberHold = struct {
         before.unlink();
     }
 
+    /// `take` for an owner native code may have made, which script has not
+    /// seen yet - an event it will fire: the collector asks an owner with no
+    /// wrapper too, until it has one (engine.noteUnwrappedTracedOwner), so
+    /// that what the page put on the member's wrapper is there when script
+    /// hears of it. Out of memory, the member is held all the same: only its
+    /// wrapper may be made anew. Ended by `releaseNoted`.
+    pub fn takeNoted(self: *NodeMemberHold, owner: *runtime.Instance, member: *runtime.Instance, slot: engine.TracedSlot) void {
+        self.take(owner, member, slot);
+        engine.noteUnwrappedTracedOwner(owner) catch {};
+    }
+
+    /// `release` at the owner's end, and the end of its note.
+    pub fn releaseNoted(self: *NodeMemberHold, owner: *runtime.Instance, slot: engine.TracedSlot) void {
+        if (self.hold.node == null) return;
+        engine.forgetUnwrappedTracedOwner(owner);
+        self.release(owner, slot);
+    }
+
     /// The member, or null once it was freed (a teardown net).
     pub fn get(self: *const NodeMemberHold) ?*runtime.Instance {
         return self.hold.get();
