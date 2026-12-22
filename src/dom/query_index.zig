@@ -73,6 +73,10 @@ pub const Stats = struct {
     lists: usize = 0,
     nodes: usize = 0,
     values: usize = 0,
+    /// Debug builds: the queries at this version that a tag name's list
+    /// answered, and those an ancestor compound's subtrees did.
+    tag_reads: usize = 0,
+    root_reads: usize = 0,
 };
 
 /// A requirement a list answers: a class token (its record id), or an

@@ -1420,6 +1420,18 @@ pub const QueryStats = struct {
     fast_all: usize = 0,
     fast_filtered: usize = 0,
     general: usize = 0,
+    /// querySelector and querySelectorAll candidates whose combinators the
+    /// query's chain walked (selector_matching.QueryChain), and those an
+    /// ancestor's remembered answer decided.
+    chained: usize = 0,
+    remembered: usize = 0,
+    /// The elements their walks visited, and those the making of the query
+    /// index's lists did (dom.query_index).
+    visited: usize = 0,
+    listed: usize = 0,
+    /// The querySelector calls that walked a few elements before they looked
+    /// for a list (selector.cache.QueryPlan.ends_early).
+    walked_first: usize = 0,
 };
 
 /// Debug builds: `document`'s query counts so far (zeros otherwise).
