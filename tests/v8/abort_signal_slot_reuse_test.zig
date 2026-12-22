@@ -168,19 +168,25 @@ var voice_ctx: u8 = 0;
 
 fn fillerDeinit(_: *runtime.Instance) void {}
 const filler_methods: u8 = 0;
-/// A slot with no state, to take the free slots below the signal's.
+const ControllerState = interfaces.AbortController.State;
+/// An object with a controller's State, to take the free slots and the free
+/// blocks of that size below the signal's.
 const filler_vtable = runtime.VTable{
     .name = "MockSlotFiller",
     .deinit = fillerDeinit,
     .methods_ptr = &filler_methods,
+    .state_size = @sizeOf(ControllerState),
+    .state_align = @alignOf(ControllerState),
 };
 
 /// The mock's teardown: runs after the controller's and before the signal's
 /// finalizer. A bucket issues the lowest free slot of the word it claims, and
 /// slots freed since are in no claim (runtime/heap/root.zig `Claim`), so the
-/// claims are given back first: then stateless fillers take the free slots
-/// below the signal's, and a new AbortSignal - speaking - takes the signal's
-/// slot and its state block, each the first its bucket issues.
+/// claims are given back first: then fillers of a controller's size take the
+/// free slots below the signal's - the controller's own, and with it the block
+/// its State had, of the signal's size class - and a new AbortSignal -
+/// speaking - takes the signal's slot and its State block, each the first its
+/// bucket issues.
 fn impostorDeinit(_: *runtime.Instance) void {
     const target = seen.target.?;
     const page = seen.page.?;
@@ -195,18 +201,18 @@ fn impostorDeinit(_: *runtime.Instance) void {
     if (!seen.slot_free_before_finalizer) return;
     heap.returnClaims();
     while (seen.filler_count < seen.fillers.len) {
-        const filler = slab.alloc(&filler_vtable) catch {
+        const filler = slab.allocWithState(&filler_vtable, ControllerState) catch {
             seen.allocation_failed = true;
             return;
         };
         if (filler == target.instance) {
-            // The signal's slot is the lowest free one: give it back, and
-            // the slots claimed with it, so that the next is it again.
-            slab.free(filler);
+            // The signal's slot is the lowest free one: give it back, with
+            // the block that came with it and what was claimed with either, so
+            // that the next of each is it again.
+            runtime.Instance.deinit(filler);
             heap.returnClaims();
             break;
         }
-        filler.state = @ptrCast(&mock_state);
         filler.ctx = page.realm;
         seen.fillers[seen.filler_count] = filler;
         seen.filler_count += 1;
