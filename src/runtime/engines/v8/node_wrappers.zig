@@ -802,7 +802,8 @@ pub fn traceVisitOnce(tracer: *Tracer, key: *const anyopaque) bool {
     if (registry.last_visited[0] == at or registry.last_visited[1] == at) return false;
     registry.visit_lookups += 1;
     const entry = registry.visited.getOrPut(registry.allocator, at) catch return true;
-    registry.last_visited = .{ at, registry.last_visited[0] };
+    registry.last_visited[1] = registry.last_visited[0];
+    registry.last_visited[0] = at;
     return !entry.found_existing;
 }
 
