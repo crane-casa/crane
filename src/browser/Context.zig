@@ -469,7 +469,7 @@ fn timerNestingLevel(realm: runtime.Context) ?*u32 {
 fn currentTimerNestingLevel(realm: runtime.Context) u32 {
     const agent = realm.agent orelse return 0;
     const host: *html_mod.agent_host.AgentHost = @import("dom").agent_hosts.ofOwnAgent(realm) orelse return 0;
-    return host.currentTimerNestingLevel(agent);
+    return host.currentTimerNestingLevel(engine, agent);
 }
 
 /// Give back a value the engine handed over (OWNED).

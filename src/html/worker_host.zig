@@ -2135,7 +2135,7 @@ pub const WorkerHost = struct {
 
         // Step 3: 0 for a timer that a microtask sets, whatever task its
         // checkpoint follows (GitHub #778).
-        const nesting = self.agent_host.currentTimerNestingLevel(self.agent);
+        const nesting = self.agent_host.currentTimerNestingLevel(engine, self.agent);
         const timer_ctx = try self.allocator.create(WorkerTimerContext);
         errdefer self.allocator.destroy(timer_ctx);
         timer_ctx.* = .{

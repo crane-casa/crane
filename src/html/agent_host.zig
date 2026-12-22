@@ -2,7 +2,6 @@
 const std = @import("std");
 const invariant = @import("invariant");
 const dom = @import("dom");
-const engine = @import("engine");
 
 pub const AgentHost = struct {
     indexeddb_cleanup: dom.indexeddb.CleanupList,
@@ -143,7 +142,8 @@ pub const AgentHost = struct {
     /// event loop's currently running task is a task that was created by this
     /// algorithm, then let nesting level be the task's timer nesting level.
     /// Otherwise, let nesting level be 0." A page's timers and a worker's
-    /// both read it here; `agent` is this host's.
+    /// both read it here; `agent` is this host's, and `engine` the engine
+    /// protocol, which this module is built without (html_core's tests).
     ///
     /// While the agent performs a microtask checkpoint its currently running
     /// task is the microtask ("perform a microtask checkpoint" step 3.2), so
@@ -161,7 +161,7 @@ pub const AgentHost = struct {
     /// a timer it sets nests (the spec's currently running task is null
     /// there, step 3.4). A handler that throws, and an error handler that
     /// arms the next one, are the runaway chain the clamp is for.
-    pub fn currentTimerNestingLevel(self: *const AgentHost, agent: *engine.Agent) u32 {
+    pub fn currentTimerNestingLevel(self: *const AgentHost, comptime engine: type, agent: *engine.Agent) u32 {
         if (self.timer_nesting_level == 0) return 0;
         return if (engine.performingMicrotaskCheckpoint(agent)) 0 else self.timer_nesting_level;
     }
