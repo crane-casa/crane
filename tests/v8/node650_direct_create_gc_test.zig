@@ -15,6 +15,7 @@ const ffi = v8.ffi;
 const page_mod = @import("evt657_page.zig");
 const Page = page_mod.Page;
 const ok = page_mod.ok;
+const DeferredTeardown = runtime.gc.DeferredTeardown;
 
 fn isolateOf(page: *const Page) *ffi.Isolate {
     return @ptrCast(@alignCast(page.agent));
@@ -29,9 +30,10 @@ fn direct() !i64 {
 }
 
 test "node650: what a young collection found dead is freed at the next createElement, which is not direct" {
-    var page = try Page.make();
+    var queue = DeferredTeardown.init(testing.allocator);
+    defer queue.deinit();
+    var page = try Page.makeWithQueue(.{}, &queue);
     defer page.end();
-    const queue = engine.deferredTeardownOf(page.agent) orelse return error.NoQueue;
     const made = 1000;
     var before = try direct();
     try ok(page.realm, std.fmt.comptimePrint("for (let i = 0; i < {d}; i++) document.createElement('p'); 'ok'", .{made}));
@@ -56,7 +58,9 @@ test "node650: what a young collection found dead is freed at the next createEle
 }
 
 test "node650: an element made directly lives as long as script holds it, and its wrapper with it" {
-    var page = try Page.make();
+    var queue = DeferredTeardown.init(testing.allocator);
+    defer queue.deinit();
+    var page = try Page.makeWithQueue(.{}, &queue);
     defer page.end();
     try ok(page.realm, "document.createElement('div'); globalThis.kept = Array.from({ length: 200 }, (_, i) => { const e = document.createElement('div'); if (i % 2) e.mark = i; return e; }); 'ok'");
     const live = dom.instance_bridge.entryCount(page.browser);
@@ -71,4 +75,37 @@ test "node650: an element made directly lives as long as script holds it, and it
     ffi.v8_test_Isolate_MinorGC(isolateOf(&page), 4);
     ffi.v8_Isolate_RequestGarbageCollection(isolateOf(&page));
     try ok(page.realm, "let n = 0, marked = 0; for (let e = document.body.firstChild; e; e = e.firstChild) { n++; if (e.mark) marked++; } n === 200 && marked === 100 ? 'ok' : n + ' ' + marked");
+}
+
+test "node650: what a young collection found dead is freed at the next read that makes a wrapper" {
+    var queue = DeferredTeardown.init(testing.allocator);
+    defer queue.deinit();
+    var page = try Page.makeWithQueue(.{}, &queue);
+    defer page.end();
+    const made = 1000;
+    try ok(page.realm, std.fmt.comptimePrint(
+        \\globalThis.box = document.createElement('div');
+        \\box.innerHTML = '<p></p>'.repeat(8);
+        \\for (let i = 0; i < {d}; i++) document.createElement('p');
+        \\globalThis.at = box.firstChild; 'ok'
+    , .{made}));
+    const live = dom.instance_bridge.entryCount(page.browser);
+
+    ffi.v8_test_Isolate_MinorGC(isolateOf(&page), 2);
+    try testing.expectEqual(live, dom.instance_bridge.entryCount(page.browser));
+    try testing.expect(queue.owed.any());
+
+    // A node with its wrapper is read, and nothing is paid; the next one is given its wrapper, and what is owed is.
+    const entries = queue.probe.binding_entries;
+    try ok(page.realm, "box.firstChild === at ? 'ok' : 'another object'");
+    try testing.expectEqual(entries, queue.probe.binding_entries);
+    try testing.expect(queue.owed.any());
+    try ok(page.realm, "at = at.nextSibling; at instanceof HTMLParagraphElement ? 'ok' : 'wrong'");
+    try testing.expectEqual(entries + 1, queue.probe.binding_entries);
+    try testing.expect(dom.instance_bridge.entryCount(page.browser) <= live - made + 20);
+    try testing.expect(!queue.owed.finalizers);
+
+    // Paid: with no bracket again.
+    try ok(page.realm, "at = at.nextSibling; at instanceof HTMLParagraphElement ? 'ok' : 'wrong'");
+    try testing.expectEqual(entries + 1, queue.probe.binding_entries);
 }
