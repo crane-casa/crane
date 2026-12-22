@@ -39,12 +39,12 @@ test "an algorithm's dictionary conversion leaves what a getter threw where it w
             const page = try helpers.Page.open();
             defer page.close();
             try page.run(setup);
-            try expectValue(page, "lineOf('alpha', 'document.createElement(\"canvas\").getContext(\"2d\", object)')", "Uncaught Error: alpha 2");
-            try expectValue(page, "lineOf('easing', 'document.body.animate(object, 1)')", "Uncaught Error: easing 2");
-            try expectValue(page, "lineOf('offset', 'document.body.animate([object], 1)')", "Uncaught Error: offset 2");
-            try expectValue(page, "lineOf('pull', 'new ReadableStream(object)')", "Uncaught Error: pull 2");
-            try expectValue(page, "lineOf('write', 'new WritableStream(object)')", "Uncaught Error: write 2");
-            try expectValue(page, "lineOf('flush', 'new TransformStream(object)')", "Uncaught Error: flush 2");
+            try expectValue(page, "lineOf('alpha', 'document.createElement(\"canvas\").getContext(\"2d\", object)')", "Error: alpha 2");
+            try expectValue(page, "lineOf('easing', 'document.body.animate(object, 1)')", "Error: easing 2");
+            try expectValue(page, "lineOf('offset', 'document.body.animate([object], 1)')", "Error: offset 2");
+            try expectValue(page, "lineOf('pull', 'new ReadableStream(object)')", "Error: pull 2");
+            try expectValue(page, "lineOf('write', 'new WritableStream(object)')", "Error: write 2");
+            try expectValue(page, "lineOf('flush', 'new TransformStream(object)')", "Error: flush 2");
         }
     }.run);
 }

@@ -673,7 +673,7 @@ pub const slot = struct {
 /// `slots`, in the order of their fields.
 pub fn fieldsOf(comptime slots: []const engine.TracedSlot) u8 {
     comptime {
-        for (slots, 0..) |at, place| if (at.field != place) @compileError(at.name ++ " is not in the field its place in the list says");
+        for (slots, 0..) |at, place| if ((at.field orelse 255) != place) @compileError(at.name ++ " is not in the field its place in the list says");
         return slots.len;
     }
 }
