@@ -708,6 +708,9 @@ pub fn createPromise(_: Context) Error!engine.PromiseCapability {
 pub fn resolvePromise(_: *engine.PromiseCapability, _: JSValue) Error!void {
     return error.NotSupported;
 }
+pub fn resolvePromiseWithDictionary(_: Context, _: *engine.PromiseCapability, _: []const engine.DictionaryMember) Error!void {
+    return error.NotSupported;
+}
 pub fn rejectPromise(_: *engine.PromiseCapability, _: JSValue) Error!void {
     return error.NotSupported;
 }

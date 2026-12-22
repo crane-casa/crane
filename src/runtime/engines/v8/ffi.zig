@@ -1156,6 +1156,12 @@ pub const DictionaryName = extern struct {
 /// index-like name) or the isolate keeps templates for 64 lists already -
 /// the caller's generic path then makes it.
 pub extern fn v8_Object_NewDictionary(context: *Context, names: [*]const DictionaryName, count: usize, values: [*]const DictionaryValue) ?*Value;
+/// `resolver`'s promise resolved with a new dictionary object of `context`,
+/// its realm: `v8_Object_NewDictionary` and `v8_PromiseResolver_Resolve` with
+/// no handle between them. `.not_taken`, with nothing done, where the first
+/// would answer null.
+pub extern fn v8_PromiseResolver_ResolveWithDictionary(resolver: *PromiseResolver, context: *Context, names: [*]const DictionaryName, count: usize, values: [*]const DictionaryValue) ResolvedWithDictionary;
+pub const ResolvedWithDictionary = enum(u8) { resolved = 0, failed = 1, not_taken = 2 };
 /// `isolate`'s node anchors and where its full collections' atomic pauses go
 /// (v8_wrapper.cpp GCPhaseStats); mirrors CraneNodeAnchorStats. Each `_max`
 /// is the largest of one full collection so far.

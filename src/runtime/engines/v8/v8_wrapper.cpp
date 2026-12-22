@@ -5739,23 +5739,22 @@ static bool dictionaryTemplateTakes(const CraneDictionaryName* names, size_t cou
 }
 
 /// WebIDL 3.2.17 for a dictionary whose present members are `names` with
-/// `values`, in `context`: a new object as a Global the caller owns, or null
-/// when this path does not take the list (dictionaryTemplateTakes) or the
-/// isolate's cache is full (kDictionaryTemplateCap shapes) - the caller then
-/// takes its generic path. The template for a name list is the isolate's,
-/// made at its first use and kept until v8_Isolate_Dispose; its key is the
-/// names, length-prefixed.
-extern "C" Global<Value>* v8_Object_NewDictionary(Global<Context>* context, const CraneDictionaryName* names, size_t count, const CraneDictionaryValue* values) {
-    if (!context || context->IsEmpty() || !dictionaryTemplateTakes(names, count)) return nullptr;
-    Isolate* isolate = Isolate::GetCurrent();
+/// `values`, in `ctx`, which is entered: a new object, or empty when this path
+/// does not take the list (dictionaryTemplateTakes) or the isolate's cache is
+/// full (kDictionaryTemplateCap shapes) - the caller then takes its generic
+/// path. The template for a name list is the isolate's, made at its first use
+/// and kept until v8_Isolate_Dispose; its key is the names, length-prefixed.
+/// `taken`, when given, is told whether the path took the list: an object that
+/// could not be made then is a failure, not another path's to make.
+static MaybeLocal<Object> newDictionaryObject(Isolate* isolate, Local<Context> ctx, const CraneDictionaryName* names, size_t count, const CraneDictionaryValue* values, bool* taken = nullptr) {
+    if (!dictionaryTemplateTakes(names, count)) return {};
     IsolateData* record = isolateData(isolate);
-    if (!record) return nullptr;
+    if (!record) return {};
     std::string key;
     for (size_t i = 0; i < count; i++) {
         key.push_back(static_cast<char>(names[i].len));
         key.append(names[i].ptr, names[i].len);
     }
-    HandleScope handle_scope(isolate);
     Local<DictionaryTemplate> templ;
     for (auto& entry : record->dictionary_templates) {
         if (entry.first == key) {
@@ -5764,14 +5763,12 @@ extern "C" Global<Value>* v8_Object_NewDictionary(Global<Context>* context, cons
         }
     }
     if (templ.IsEmpty()) {
-        if (record->dictionary_templates.size() >= kDictionaryTemplateCap) return nullptr;
+        if (record->dictionary_templates.size() >= kDictionaryTemplateCap) return {};
         std::string_view views[kDictionaryTemplateMembers];
         for (size_t i = 0; i < count; i++) views[i] = std::string_view(names[i].ptr, names[i].len);
         templ = DictionaryTemplate::New(isolate, std::span<const std::string_view>(views, count));
         record->dictionary_templates.emplace_back(std::move(key), Global<DictionaryTemplate>(isolate, templ));
     }
-    Local<Context> ctx = context->Get(isolate);
-    Context::Scope context_scope(ctx);
     MaybeLocal<Value> property_values[kDictionaryTemplateMembers];
     for (size_t i = 0; i < count; i++) {
         const CraneDictionaryValue& v = values[i];
@@ -5781,16 +5778,44 @@ extern "C" Global<Value>* v8_Object_NewDictionary(Global<Context>* context, cons
             case 2: property_values[i] = Boolean::New(isolate, v.boolean != 0); break;
             case 3: property_values[i] = Number::New(isolate, v.number); break;
             case 4:
-                if (!v.handle || v.handle->IsEmpty()) return nullptr;
+                if (!v.handle || v.handle->IsEmpty()) return {};
                 property_values[i] = v.handle->Get(isolate);
                 break;
-            default: return nullptr;
+            default: return {};
         }
     }
+    if (taken) *taken = true;
     Local<Object> object = templ->NewInstance(ctx, std::span<MaybeLocal<Value>>(property_values, count));
-    if (object.IsEmpty()) return nullptr;
-    record->dictionary_template_objects += 1;
+    if (!object.IsEmpty()) record->dictionary_template_objects += 1;
+    return object;
+}
+
+/// `newDictionaryObject` in `context`, as a Global the caller owns; null where
+/// it is empty.
+extern "C" Global<Value>* v8_Object_NewDictionary(Global<Context>* context, const CraneDictionaryName* names, size_t count, const CraneDictionaryValue* values) {
+    if (!context || context->IsEmpty()) return nullptr;
+    Isolate* isolate = Isolate::GetCurrent();
+    HandleScope handle_scope(isolate);
+    Local<Context> ctx = context->Get(isolate);
+    Context::Scope context_scope(ctx);
+    Local<Object> object;
+    if (!newDictionaryObject(isolate, ctx, names, count, values).ToLocal(&object)) return nullptr;
     return trackHandle(new Global<Value>(isolate, object));
+}
+
+/// engine.resolvePromiseWithDictionary: `resolver` resolved with a new
+/// dictionary object of `context`, the promise's. 0 resolved; 1 failed (V8 is
+/// terminating); 2 not taken, and nothing done.
+extern "C" uint8_t v8_PromiseResolver_ResolveWithDictionary(Global<Promise::Resolver>* resolver, Global<Context>* context, const CraneDictionaryName* names, size_t count, const CraneDictionaryValue* values) {
+    Isolate* isolate = Isolate::GetCurrent();
+    NativeStepScope native_step(isolate);  // not a script call: no kAuto checkpoint (NativeStepScope)
+    HandleScope handle_scope(isolate);
+    Local<Context> ctx = context->Get(isolate);
+    Context::Scope context_scope(ctx);
+    bool taken = false;
+    Local<Object> object;
+    if (!newDictionaryObject(isolate, ctx, names, count, values, &taken).ToLocal(&object)) return taken ? 1 : 2;
+    return resolver->Get(isolate)->Resolve(ctx, object).FromMaybe(false) ? 0 : 1;
 }
 
 // ============================================================================

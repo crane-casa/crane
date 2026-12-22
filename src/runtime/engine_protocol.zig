@@ -4006,6 +4006,14 @@ pub inline fn resolvePromise(capability: *PromiseCapability, value: JSValue) Err
     return impl.resolvePromise(capability, value);
 }
 
+/// WebIDL "resolve" with a dictionary value, given as its present members in
+/// their order: `resolvePromise` with `createDictionaryObject(realm, members)`,
+/// `realm` the promise's own - a reader's `{ done, value }`, whose object
+/// nothing but the promise ever holds. One call into the engine for both.
+pub inline fn resolvePromiseWithDictionary(realm: Context, capability: *PromiseCapability, members: []const DictionaryMember) Error!void {
+    return impl.resolvePromiseWithDictionary(realm, capability, members);
+}
+
 /// WebIDL "reject" with `reason` (BORROWED).
 pub inline fn rejectPromise(capability: *PromiseCapability, reason: JSValue) Error!void {
     return impl.rejectPromise(capability, reason);

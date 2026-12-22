@@ -904,18 +904,6 @@ pub const ResultOrder = enum {
     iterator,
 };
 
-/// `{ value, done }` in `order`. Owned.
-pub fn resultObject(realm: Realm, value: Value, done: bool, order: ResultOrder) Error!Value {
-    const done_member: engine.DictionaryMember = .{ .name = "done", .value = .{ .boolean = done } };
-    const value_member: engine.DictionaryMember = .{ .name = "value", .value = value.value };
-    const members: [2]engine.DictionaryMember = switch (order) {
-        .dictionary => .{ done_member, value_member },
-        .iterator => .{ value_member, done_member },
-    };
-    const object = engine.createDictionaryObject(realm.ctx, &members) catch |err| return fromEngineError(err);
-    return adopt(realm.ctx, object);
-}
-
 /// CreateArrayFromList(values). Owned.
 pub fn arrayFrom(realm: Realm, values: []const Value) Error!Value {
     var buffer: [8]runtime.JSValue = undefined;
@@ -1404,7 +1392,19 @@ pub const Deferred = struct {
     /// Settling an already-settled promise is a no-op, as in the spec.
     pub fn resolve(self: Deferred, realm: Realm, value: Value) void {
         _ = realm;
-        self.settle(.resolve, value);
+        self.settle(.{ .resolve = value });
+    }
+
+    /// Resolve with a read's result, `{ value, done }` in `order`: a new
+    /// ordinary object of the promise's realm - the reader's, whichever realm
+    /// the chunk came from.
+    pub fn resolveResult(self: Deferred, value: Value, done: bool, order: ResultOrder) void {
+        const done_member: engine.DictionaryMember = .{ .name = "done", .value = .{ .boolean = done } };
+        const value_member: engine.DictionaryMember = .{ .name = "value", .value = value.value };
+        self.settle(.{ .resolve_dictionary = &switch (order) {
+            .dictionary => [2]engine.DictionaryMember{ done_member, value_member },
+            .iterator => [2]engine.DictionaryMember{ value_member, done_member },
+        } });
     }
 
     pub fn resolveUndefined(self: Deferred, realm: Realm) void {
@@ -1413,7 +1413,7 @@ pub const Deferred = struct {
 
     pub fn reject(self: Deferred, realm: Realm, reason: Value) void {
         _ = realm;
-        self.settle(.reject, reason);
+        self.settle(.{ .reject = reason });
     }
 
     /// Resolve or reject the promise once, then release the capability.
@@ -1424,13 +1424,14 @@ pub const Deferred = struct {
     /// no-op - never a second settle of a promise already resolved with a
     /// thenable, nor a second release of the capability. An engine failure
     /// (a terminating agent) leaves the promise pending and settleable.
-    fn settle(self: Deferred, how: enum { resolve, reject }, value: Value) void {
+    fn settle(self: Deferred, how: union(enum) { resolve: Value, resolve_dictionary: []const engine.DictionaryMember, reject: Value }) void {
         if (self.settled.settled) return;
         self.settled.settled = true;
         var capability = self.capability;
         const done = switch (how) {
-            .resolve => engine.resolvePromise(&capability, value.value),
-            .reject => engine.rejectPromise(&capability, value.value),
+            .resolve => |value| engine.resolvePromise(&capability, value.value),
+            .resolve_dictionary => |members| engine.resolvePromiseWithDictionary(self.promise.realm, &capability, members),
+            .reject => |reason| engine.rejectPromise(&capability, reason.value),
         };
         done catch {
             self.settled.settled = false;

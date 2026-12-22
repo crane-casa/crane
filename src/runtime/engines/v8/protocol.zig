@@ -1146,6 +1146,35 @@ fn resolveWithConverted(state: *anyopaque, value: JSValue) EngineError!void {
     if (!ffi.v8_PromiseResolver_Resolve(handle.resolver, handle.context, converted.ptr)) return EngineError.PromiseError;
 }
 
+/// engine.resolvePromiseWithDictionary: the object from the isolate's
+/// template for its names and the resolution with it in one call, with no
+/// realm entered for either and no Global for an object nothing here holds
+/// (lane str652, GitHub #652: a read's result). Members that call does not
+/// take - a string, a platform object, more than eight - make their object
+/// first.
+pub fn resolvePromiseWithDictionary(realm: Context, capability: *engine.PromiseCapability, members: []const engine.DictionaryMember) Error!void {
+    const handle: *v8_engine.V8PromiseHandle = @ptrCast(@alignCast(capability.state));
+    if (v8_engine.promiseCollected(handle)) return;
+    var made: value_construction.TemplateMembers = undefined;
+    if (made.of(members) and ffi.v8_Isolate_GetCurrent() == handle.isolate) {
+        // LoAF 4.1, as resolvePromise.
+        recordPromiseResolver(capability, .resolve);
+        switch (ffi.v8_PromiseResolver_ResolveWithDictionary(handle.resolver, handle.context, &made.names, members.len, &made.values)) {
+            .resolved => return,
+            .failed => return error.OperationFailed,
+            // The isolate's templates are full.
+            .not_taken => {
+                const object = try createDictionaryObject(realm, members);
+                defer object.release();
+                return v8_engine.v8ResolvePromise(capability.state, capability.state, object.value.handle.ptr) catch |err| protocolError(err);
+            },
+        }
+    }
+    const object = try createDictionaryObject(realm, members);
+    defer object.release();
+    return resolvePromise(capability, object.value);
+}
+
 pub fn rejectPromise(capability: *engine.PromiseCapability, reason: JSValue) Error!void {
     const handle: *v8_engine.V8PromiseHandle = @ptrCast(@alignCast(capability.state));
     // A detached realm's promise the collector took: nothing to settle, and

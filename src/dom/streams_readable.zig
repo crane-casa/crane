@@ -2277,32 +2277,24 @@ pub const PromiseReadRequest = struct {
         self.allocator.destroy(self);
     }
 
-    fn settle(self: *PromiseReadRequest, realm: Realm, value: Value, done: bool) void {
-        if (js.resultObject(realm, value, done, .dictionary)) |result| {
-            defer js.dispose(result);
-            self.deferred.resolve(realm, result);
-        } else |_| {}
+    fn settle(self: *PromiseReadRequest, value: Value, done: bool) void {
+        self.deferred.resolveResult(value, done, .dictionary);
         self.finish();
     }
 
-    fn chunk(ctx: *anyopaque, realm: Realm, value: Value) void {
+    fn chunk(ctx: *anyopaque, _: Realm, value: Value) void {
         const self: *PromiseReadRequest = @ptrCast(@alignCast(ctx));
-        self.settle(realm, value, false);
+        self.settle(value, false);
     }
 
     fn closeDefault(ctx: *anyopaque, realm: Realm) void {
         const self: *PromiseReadRequest = @ptrCast(@alignCast(ctx));
-        const undef = realm.undefinedValue() catch return self.finish();
-        defer js.dispose(undef);
-        self.settle(realm, undef, true);
+        self.settle(.{ .value = .undefined, .realm = realm.ctx }, true);
     }
 
     fn closeByob(ctx: *anyopaque, realm: Realm, value: ?Value) void {
         const self: *PromiseReadRequest = @ptrCast(@alignCast(ctx));
-        if (value) |v| return self.settle(realm, v, true);
-        const undef = realm.undefinedValue() catch return self.finish();
-        defer js.dispose(undef);
-        self.settle(realm, undef, true);
+        self.settle(value orelse .{ .value = .undefined, .realm = realm.ctx }, true);
     }
 
     fn err(ctx: *anyopaque, realm: Realm, e: Value) void {
@@ -3923,17 +3915,10 @@ const IterStep = struct {
         self.allocator.destroy(self);
     }
 
-    fn resolveResult(self: *IterStep, realm: Realm, value: Value, done: bool) void {
-        if (js.resultObject(realm, value, done, .iterator)) |r| {
-            defer js.dispose(r);
-            self.deferred.resolve(realm, r);
-        } else |_| {}
-    }
-
     // chunk steps: resolve promise with chunk - { value: chunk, done: false }.
-    fn readChunk(ctx: *anyopaque, realm: Realm, chunk: Value) void {
+    fn readChunk(ctx: *anyopaque, _: Realm, chunk: Value) void {
         const self: *IterStep = @ptrCast(@alignCast(ctx));
-        self.resolveResult(realm, chunk, false);
+        self.deferred.resolveResult(chunk, false, .iterator);
         self.finish();
     }
 
@@ -3941,9 +3926,7 @@ const IterStep = struct {
     fn readClose(ctx: *anyopaque, realm: Realm) void {
         const self: *IterStep = @ptrCast(@alignCast(ctx));
         defaultReaderRelease(realm, self.reader);
-        if (realm.undefinedValue()) |undef| {
-            self.resolveResult(realm, undef, true);
-        } else |_| {}
+        self.deferred.resolveResult(.{ .value = .undefined, .realm = realm.ctx }, true, .iterator);
         self.finish();
     }
 
