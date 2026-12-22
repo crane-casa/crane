@@ -136,8 +136,7 @@ pub fn call_close(instance: *runtime.Instance) anyerror!runtime.JSValue {
 /// `getWriter()` - § 5.2.4: Return ? AcquireWritableStreamDefaultWriter(this).
 pub fn call_getWriter(instance: *runtime.Instance) anyerror!*runtime.Instance {
     _ = sw.streamOf(instance) orelse return error.TypeError;
-    const realm = try js.Realm.of(instance);
-    return sw.acquireWriter(realm, instance);
+    return sw.acquireWriter(instance);
 }
 
 /// Post-construction hook the V8 binding calls for every WritableStream.

@@ -2047,37 +2047,37 @@ fn disarmedSteps(_: ?*anyopaque) void {}
 /// RunSingleMicrotask, `is_callback`). A realm that cannot be entered any
 /// more runs the dropped step instead: exactly one end.
 fn runRealmMicrotask(owner: ?*AgentRecord, realm: Context, host: *const engine.PromiseReactionSteps, data: ?*anyopaque) void {
-    // The job's realm execution context, by a handle of this run's own: the
+    // The job's realm execution context is held by the call's own handle: the
     // steps may end the realm (a stable-state continuation retires its
-    // document's), and the realm's own handle of its context goes with it -
-    // a scope entered through that handle would exit through a freed one.
+    // document's), and the realm's handle of its context goes with it.
     // protocol_scripts.prepareToRunJob holds its own for the same reason.
-    var isolate: *ffi.Isolate = undefined;
-    const context: *ffi.Context = context: {
-        const entered = support.enter(realm) catch break :context null;
-        defer entered.leave();
-        isolate = entered.isolate;
-        break :context ffi.v8_Isolate_GetCurrentContext(entered.isolate);
-    } orelse {
-        if (host.dropped) |dropped| dropped(data);
-        return;
+    var run: RealmRun = .{ .owner = owner, .host = host, .data = data };
+    if (realm.engine_ctx) |engine_ctx| if (@import("realm_entry.zig").agentOf(realm)) |isolate| {
+        if (ffi.v8_Context_Run(isolate, @ptrCast(@alignCast(engine_ctx)), RealmRun.steps, &run)) return;
     };
-    defer ffi.v8_Context_Dispose(context);
-    const handle_scope = ffi.v8_HandleScope_New(isolate) orelse {
-        if (host.dropped) |dropped| dropped(data);
-        return;
-    };
-    defer ffi.v8_HandleScope_Dispose(handle_scope);
-    ffi.v8_Context_Enter(context);
-    defer ffi.v8_Context_Exit(context);
-    const prepared: ?*u32 = if (owner) |r| &r.prepared_scripts else null;
-    if (prepared) |count| count.* += 1;
-    defer if (prepared) |count| {
-        count.* -|= 1;
-    };
-    if (host.fulfilled) |fulfilled| return fulfilled(data, .undefined);
     if (host.dropped) |dropped| dropped(data);
 }
+
+const RealmRun = struct {
+    owner: ?*AgentRecord,
+    host: *const engine.PromiseReactionSteps,
+    data: ?*anyopaque,
+
+    fn steps(raw: ?*anyopaque) callconv(.c) void {
+        const self: *const RealmRun = @ptrCast(@alignCast(raw.?));
+        const prepared: ?*u32 = if (self.owner) |r| prepared: {
+            // As every entry into a realm does (realm_entry.enter).
+            if (r.stale_document_caches != 0) @import("protocol_realms.zig").refreshStaleDocuments(r);
+            break :prepared &r.prepared_scripts;
+        } else null;
+        if (prepared) |count| count.* += 1;
+        defer if (prepared) |count| {
+            count.* -|= 1;
+        };
+        if (self.host.fulfilled) |fulfilled| return fulfilled(self.data, .undefined);
+        if (self.host.dropped) |dropped| dropped(self.data);
+    }
+};
 
 /// The realm's end (its finalizer list's drain; the node already off it):
 /// the steps are disarmed and `dropped` runs. A record V8 still holds stays

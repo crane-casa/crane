@@ -425,7 +425,7 @@ fn algorithmsDeinit(ctx: ?*anyopaque, _: Allocator) void {
 }
 
 /// startAlgorithm (both sides): returns undefined.
-fn startAlgorithm(_: ?*anyopaque, realm: Realm, _: *runtime.Instance) js.Error!js.Completion {
+fn startAlgorithm(_: ?*anyopaque, realm: Realm, _: *runtime.Instance) js.Error!js.Started {
     return .{ .normal = try realm.undefinedValue() };
 }
 
@@ -540,12 +540,12 @@ const source_vtable = srd.Source.VTable{
 };
 
 /// 7. pullAlgorithm.
-fn sourcePull(ctx: ?*anyopaque, realm: Realm, _: *runtime.Instance) js.Error!Value {
+fn sourcePull(ctx: ?*anyopaque, realm: Realm, _: *runtime.Instance) js.Error!js.Promised {
     const self: *Endpoint = @ptrCast(@alignCast(ctx.?));
     // 7.1 Perform ! PackAndPostMessage(port, "pull", undefined).
     if (try self.packAndPostMessage(realm, "pull", .undefined)) |e| js.dispose(e);
     // 7.2 Return a promise resolved with undefined.
-    return realm.promiseResolvedWithUndefined();
+    return .resolved;
 }
 
 /// 8. cancelAlgorithm, given reason.
@@ -587,7 +587,7 @@ fn resolveBackpressure(self: *Endpoint, realm: Realm) void {
 }
 
 /// 8. writeAlgorithm, given chunk.
-fn sinkWrite(ctx: ?*anyopaque, realm: Realm, _: *runtime.Instance, _: Value) js.Error!Value {
+fn sinkWrite(ctx: ?*anyopaque, realm: Realm, _: *runtime.Instance, _: Value) js.Error!js.Promised {
     const self: *Endpoint = @ptrCast(@alignCast(ctx.?));
     // 8.1 If backpressurePromise is undefined, set it to a promise resolved
     // with undefined.
@@ -619,7 +619,7 @@ fn sinkWrite(ctx: ?*anyopaque, realm: Realm, _: *runtime.Instance, _: Value) js.
         task.finish();
         return err;
     };
-    return promise;
+    return .{ .promise = promise };
 }
 
 /// A write waiting for backpressurePromise (8.2), and the promise the write
@@ -680,14 +680,14 @@ const WriteTask = struct {
 };
 
 /// 9. closeAlgorithm.
-fn sinkClose(ctx: ?*anyopaque, realm: Realm, _: *runtime.Instance) js.Error!Value {
+fn sinkClose(ctx: ?*anyopaque, realm: Realm, _: *runtime.Instance) js.Error!js.Promised {
     const self: *Endpoint = @ptrCast(@alignCast(ctx.?));
     // 9.1 Perform ! PackAndPostMessage(port, "close", undefined).
     if (try self.packAndPostMessage(realm, "close", .undefined)) |e| js.dispose(e);
     // 9.2 Disentangle port.
     self.disentangle();
     // 9.3 Return a promise resolved with undefined.
-    return realm.promiseResolvedWithUndefined();
+    return .resolved;
 }
 
 /// 10. abortAlgorithm, given reason.

@@ -2943,6 +2943,38 @@ pub inline fn invokeCallbackFunctionToPromise(
     return impl.invokeCallbackFunctionToPromise(resolution, identifier, realm, callback, this_arg, args);
 }
 
+/// `invokeCallbackFunctionToPromise(.webidl, ...)` for a caller that only
+/// waits for the promise, and shows it to nobody.
+///
+/// Null: the promise is one resolved with a value that is no object -
+/// undefined, for a callback that is not callable (3.12 step 4) - and was
+/// NEVER MADE. Resolving with such a value runs no script and settles at once
+/// (ECMA-262 27.2.1.3.2 step 8), so what the caller would react to is a
+/// promise already fulfilled, in the callback's realm, that nothing else ever
+/// sees: it runs its steps in a microtask of its own, as that reaction would.
+///
+/// Otherwise the promise, OWNED: resolved with the object the callback
+/// returned - whose `then` is read once, in this call, as
+/// invokeCallbackFunctionToPromise reads it - or rejected with what it threw.
+/// Made in the callback's associated realm, which only the engine still knows
+/// after the call (WebIDL 3.2.24).
+///
+/// An error is neither: nothing was called (OperationFailed, a refused realm),
+/// or the host's abort ended the call (ScriptAborted). The callback has run
+/// once at most, whatever the answer. `callback`, `this_arg` and `args` are
+/// BORROWED, and read before any script runs, never after: the callback may
+/// end the holder of all three.
+pub inline fn invokeCallbackFunctionToResult(
+    comptime identifier: []const u8,
+    realm: Context,
+    callback: *const CallbackFunction,
+    this_arg: CallbackThis,
+    args: anytype,
+) Error!?Owned {
+    runtime.native_holds.assertNone(realm.agent, "invokeCallbackFunctionToResult");
+    return impl.invokeCallbackFunctionToResult(identifier, realm, callback, this_arg, args);
+}
+
 /// WebIDL "construct a callback function" (3.12) with typed arguments (step 9)
 /// and typed return conversion to `R` (step 12, inside the callback's prepared
 /// realm and incumbent scope before step 13 clean-up). Always returns `.throw`
