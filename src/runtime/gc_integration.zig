@@ -859,17 +859,36 @@ pub const DeferredTeardown = struct {
         }
     }
 
-    /// Whether script, where it is now, is where something owed runs: a
-    /// binding that returned to it would run it (`leaveAlgorithmToScript`,
-    /// which finds the depth as it is here).
-    pub inline fn owesHere(self: *const DeferredTeardown) bool {
-        return self.owed.any() and self.owesAtThisDepth();
+    /// Whether a binding that returned to script where it is now would run
+    /// something owed (`leaveAlgorithmToScript`, which finds the depth as it
+    /// is here): asked, once, by a call that is no bracket of its own, which
+    /// then either leaves the return to one that is, or is itself the return
+    /// this one passes.
+    ///
+    /// Never true for long: what is owed runs at the next bracketed return.
+    /// Finalizers alone stay owed while more wait than one slice runs, and
+    /// between two slices no return runs any (`finalizer_skip`): each lets
+    /// that many pass, and this counts as one of them.
+    pub inline fn owesHere(self: *DeferredTeardown) bool {
+        return self.owed.any() and self.runsHere();
     }
 
-    /// `leaveOwing`'s two questions.
-    noinline fn owesAtThisDepth(self: *const DeferredTeardown) bool {
-        if (self.algorithm_depth == 0) return true;
-        return self.algorithm_depth == self.callback.depth and (self.owed.fresh or self.owed.relief or self.owed.report);
+    /// What `leaveOwing` would do, asked.
+    noinline fn runsHere(self: *DeferredTeardown) bool {
+        const owed = self.owed;
+        if (self.algorithm_depth == 0) {
+            if (self.slicing) return false;
+            if (owed.relief or owed.drain or owed.report or owed.whole) return true;
+            if (!owed.finalizers) return false;
+        } else {
+            if (self.algorithm_depth != self.callback.depth) return false;
+            if (owed.relief or owed.report) return true;
+            if (!owed.fresh) return false;
+        }
+        // The pacing of `runFinalizers` and `runFresh`.
+        if (self.finalizer_skip == 0 or owed.batch) return true;
+        self.finalizer_skip -= 1;
+        return false;
     }
 
     /// A callback returns to the native algorithm that invoked it: nothing
