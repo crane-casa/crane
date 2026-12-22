@@ -48,7 +48,9 @@ These are the user's (2026-11-02 and 2026-11-04) and the runner enforces what it
   the C libraries, the root), the C code at ReleaseSafe's `.trap` sanitizer (zlib's excepted: none,
   the user's ruling 2026-12-20, curl_build.zig `shipped_zlib_sanitize_c`), libc's malloc, V8
   linked statically (the production graph, `tests/wpt_runner/build_mode.zig`; `crane.modes` beside
-  the binary names them). Never the correctness runner, whose Crane modules are Debug. Every
+  the binary names them), and Crane's own code optimized once more at link time as one program
+  (GitHub #746, build_mode.zig `linkTimeOptimization`) - on Linux only: the pinned toolchain has no
+  link-time optimization for macOS's Mach-O files and refuses the setting ("LTO requires using LLD"). Never the correctness runner, whose Crane modules are Debug. Every
   headline compares this build (journal engine `crane`). Until #549's batch 3b the suite timed
   the console (`repl <url>`, `zig build repl-exe -Dwpt-runner-release`), one source over the same
   graph: a change of instrument the published series marks ("The change of program").

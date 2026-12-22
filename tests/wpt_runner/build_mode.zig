@@ -52,6 +52,9 @@ pub const RunnerModes = struct {
     /// (kit_build.LibrariesRequest.as_shipped, kit_build.expectedSanitizer):
     /// a library whose shipped build has a C sanitizer of its own takes it.
     kit_as_shipped: bool = false,
+    /// The executable is optimized once more at link time, as one program
+    /// (`linkTimeOptimization`): the release builds, no other.
+    link_time_optimized: bool = false,
 
     /// Whether the runner needs C libraries of its own. The shared graph's
     /// are built in `optimize` (-Doptimize's mode) at Zig's default sanitizer
@@ -81,11 +84,28 @@ pub const RunnerModes = struct {
     }
 
     /// How the linker optimizes a build's executable for a target whose
-    /// object files are `format`.
+    /// object files are `format` (its compile step's `lto`): Crane's Zig and
+    /// the engine adapter's C++ - the root compiles both - as one program, so
+    /// a call between them can be inlined (GitHub #746: 4% fewer instructions
+    /// over the performance suite). The static libraries it links, the
+    /// engine's and the kit's, are machine code already and stay as they are.
+    ///
+    /// Null for Mach-O: the toolchain optimizes at link time only through
+    /// LLD ("LTO requires using LLD"), and does not link Mach-O with it
+    /// ("using LLD to link macho files is unsupported"). To look at again
+    /// when the pinned toolchain changes.
+    ///
+    /// The release crane and the production WPT runner both take their `lto`
+    /// from this, and build.zig holds them to it (`checkLinkTimeOptimization`):
+    /// the runner that counts and the crane that ships never differ in it. No
+    /// option of the build turns it off, so a crane's commit and target say
+    /// it, and `crane.modes` does not.
     pub fn linkTimeOptimization(self: RunnerModes, format: std.Target.ObjectFormat) ?std.zig.LtoMode {
-        _ = self;
-        _ = format;
-        return null;
+        if (!self.link_time_optimized) return null;
+        return switch (format) {
+            .elf => .full,
+            else => null,
+        };
     }
 };
 
@@ -157,9 +177,15 @@ pub const LinkedExecutable = struct {
 /// The executables whose link-time optimization is not their modes': one line
 /// each, naming the build. Returns how many.
 pub fn checkLinkTimeOptimization(w: *std.Io.Writer, executables: []const LinkedExecutable) std.Io.Writer.Error!usize {
-    _ = w;
-    _ = executables;
-    return 0;
+    var problems: usize = 0;
+    for (executables) |executable| {
+        const has = executable.has orelse .none;
+        const want = executable.want orelse .none;
+        if (has == want) continue;
+        try w.print("{s} is linked with link-time optimization {s}; its modes say {s}\n", .{ executable.build, @tagName(has), @tagName(want) });
+        problems += 1;
+    }
+    return problems;
 }
 
 /// The check build.zig runs at the end of every configuration (lane
@@ -255,6 +281,8 @@ pub const Release = enum { safe, fast };
 ///   stays the headline): only the mode differs - ReleaseFast throughout
 ///   (no runtime safety in Crane's modules), and no C sanitizer at all, named
 ///   `.off` rather than left to Zig's default so the build says what it is.
+///
+/// Both are optimized at link time (`RunnerModes.linkTimeOptimization`).
 pub fn releaseRunner(release: Release) RunnerModes {
     const mode: Mode = switch (release) {
         .safe => .ReleaseSafe,
@@ -270,6 +298,7 @@ pub fn releaseRunner(release: Release) RunnerModes {
         },
         .allocator = .production,
         .kit_as_shipped = true,
+        .link_time_optimized = true,
     };
 }
 

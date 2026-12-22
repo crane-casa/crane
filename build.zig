@@ -5456,6 +5456,10 @@ pub fn build(b: *std.Build) void {
     });
     if (crane_release_modes.sanitize_c) |sanitizer| crane_release_exe.root_module.sanitize_c = sanitizer;
     if (production_c.compilesFull()) crane_release_exe.bundle_ubsan_rt = true;
+    // Optimized at link time, as the production WPT runner is: one setting,
+    // build_mode.zig `linkTimeOptimization` (addWptRunner reads it too, and
+    // checkLinkedC holds both to it).
+    crane_release_exe.lto = crane_release_modes.linkTimeOptimization(target.result.ofmt);
     engine.link(b, crane_release_exe.root_module, .{});
     platform_build.linkArtifact(crane_release_exe.root_module, target);
 
@@ -5804,6 +5808,7 @@ pub fn build(b: *std.Build) void {
     // sanitizer (the shared graph's: -Doptimize's mode; see addWptRunner).
     if (gc_bench_modes.sanitize_c) |sanitizer| gc_bench_exe.root_module.sanitize_c = sanitizer;
     if (shared_c.compilesFull()) gc_bench_exe.bundle_ubsan_rt = true;
+    gc_bench_exe.lto = gc_bench_modes.linkTimeOptimization(target.result.ofmt);
 
     b.installArtifact(gc_bench_exe);
 
@@ -8150,12 +8155,12 @@ pub fn build(b: *std.Build) void {
     // bug-finding runner carries `.full` everywhere, every kit C library
     // included, and the runtime it calls.
     const checked_builds = [_]CheckedBuild{
-        .{ .exe = wpt_runner_exe.exe, .root = .root(production_build.modes), .c = production_c, .step = wpt_runner_step },
-        .{ .exe = bug_finding_runner.exe, .root = .root(bug_finding_build.modes), .c = bug_finding_c, .step = bug_finding_step },
+        .{ .exe = wpt_runner_exe.exe, .root = .root(production_build.modes), .c = production_c, .lto = production_build.modes.linkTimeOptimization(target.result.ofmt), .step = wpt_runner_step },
+        .{ .exe = bug_finding_runner.exe, .root = .root(bug_finding_build.modes), .c = bug_finding_c, .lto = bug_finding_build.modes.linkTimeOptimization(target.result.ofmt), .step = bug_finding_step },
         // The release crane, Crane as it ships, on the production graph in
         // its modes (lane norepl1: the binary the merge smoke proves).
-        .{ .exe = crane_release_exe, .root = .root(crane_release_modes), .c = production_c, .step = crane_release_step },
-        .{ .exe = gc_bench_exe, .root = .root(gc_bench_modes), .c = shared_c, .step = null },
+        .{ .exe = crane_release_exe, .root = .root(crane_release_modes), .c = production_c, .lto = crane_release_modes.linkTimeOptimization(target.result.ofmt), .step = crane_release_step },
+        .{ .exe = gc_bench_exe, .root = .root(gc_bench_modes), .c = shared_c, .lto = gc_bench_modes.linkTimeOptimization(target.result.ofmt), .step = null },
     };
     checkLinkedC(b, &checked_builds);
     // And once built, each of the three binaries is read back: its symbol
@@ -8285,14 +8290,15 @@ const CModes = struct {
     }
 };
 
-/// A build checkLinkedC checks: its executable, what its modes give its root
-/// and its C libraries, and the step that builds it alone, which also reads
-/// the built binary back (tools/ubsan_symbols.zig) - none for a build no
+/// A build checkLinkedC checks: its executable, what its modes give its root,
+/// its C libraries and its link, and the step that builds it alone, which also
+/// reads the built binary back (tools/ubsan_symbols.zig) - none for a build no
 /// step names.
 const CheckedBuild = struct {
     exe: *std.Build.Step.Compile,
     root: CModes,
     c: CModes,
+    lto: ?std.zig.LtoMode,
     step: ?*std.Build.Step,
 
     fn needsUbsanRuntime(self: CheckedBuild) bool {
@@ -8302,8 +8308,9 @@ const CheckedBuild = struct {
 
 /// Fails the configuration unless each of `builds` is what its modes say
 /// (build_mode.zig checkCLibraries): its root, and every C library it links,
-/// in its modes' mode and C sanitizer; and Zig's UBSan runtime linked exactly
-/// when they need it. What a build links is found from its executable: every
+/// in its modes' mode and C sanitizer; Zig's UBSan runtime linked exactly
+/// when they need it; and the executable optimized at link time as they say
+/// (checkLinkTimeOptimization). What a build links is found from its executable: every
 /// library artifact reachable through the link entries of the modules in its
 /// graph, and of those libraries in turn (what the kit's network library
 /// links). A kit library whose sanitizer is its own in every mode is held
@@ -8312,7 +8319,9 @@ fn checkLinkedC(b: *std.Build, builds: []const CheckedBuild) void {
     const gpa = b.allocator;
     var linked: std.ArrayList(runner_build_mode.LinkedCLibrary) = .empty;
     var runtimes: std.ArrayList(runner_build_mode.LinkedUbsanRuntime) = .empty;
+    var executables: std.ArrayList(runner_build_mode.LinkedExecutable) = .empty;
     for (builds) |checked| {
+        executables.append(gpa, .{ .build = checked.exe.name, .has = checked.exe.lto, .want = checked.lto }) catch @panic("OOM");
         const root = checked.exe.root_module;
         const root_optimize = root.optimize orelse .debug;
         linked.append(gpa, .{
@@ -8359,9 +8368,10 @@ fn checkLinkedC(b: *std.Build, builds: []const CheckedBuild) void {
         }
     }
     var report: std.Io.Writer.Allocating = .init(gpa);
-    const problems = runner_build_mode.checkCLibraries(&report.writer, linked.items, runtimes.items) catch @panic("OOM");
+    const problems = (runner_build_mode.checkCLibraries(&report.writer, linked.items, runtimes.items) catch @panic("OOM")) +
+        (runner_build_mode.checkLinkTimeOptimization(&report.writer, executables.items) catch @panic("OOM"));
     if (problems == 0) return;
-    std.debug.print("error: build.zig: {d} problem(s) with the C a build compiles and links (tests/wpt_runner/build_mode.zig checkCLibraries):\n{s}", .{ problems, report.written() });
+    std.debug.print("error: build.zig: {d} problem(s) with the C a build compiles and links, or with its link (tests/wpt_runner/build_mode.zig checkCLibraries, checkLinkTimeOptimization):\n{s}", .{ problems, report.written() });
     std.process.exit(1);
 }
 
@@ -8551,6 +8561,9 @@ fn addWptRunner(b: *std.Build, which: runner_build_mode.RunnerBuild, config: run
     // libraries are `.trap`, which calls no handler, so it links no runtime -
     // as the release console links none (build_mode.zig needsUbsanRuntimeFor).
     if (c_libraries.compilesFull()) exe.bundle_ubsan_rt = true;
+    // As the release crane's (build_mode.zig `linkTimeOptimization`): set for
+    // the production run, never for the bug-finding one.
+    exe.lto = config.modes.linkTimeOptimization(ctx.target.result.ofmt);
     const install = b.addInstallArtifact(exe, .{});
     b.getInstallStep().dependOn(&install.step);
 
