@@ -238,3 +238,44 @@ test "a critical memory-pressure notice brings down the map of every realm of it
     try testing.expect(cache.cache.count() < 64);
     try testing.expect(cache.cache.capacity() <= 1024);
 }
+
+/// A quiet realm's map: 60 Events alive at once have made it 128 slots, and once they are dropped it holds few enough
+/// wrappers to be sparse - at the smallest size a rebuild can give it.
+fn smallMap(page: Page) !*WrapperCache {
+    const cache = try page.cache();
+    try page.run("globalThis.keep = []; for (let i = 0; i < 60; i++) keep.push(new Event('x')); 0");
+    try page.run("globalThis.keep = null; 0");
+    // Three epochs: the burst's, and two quiet ones.
+    for (0..3) |_| {
+        page.fullGC();
+        try page.run("for (let i = 0; i < 4; i++) void new Event('y'); 0");
+    }
+    page.fullGC();
+    std.debug.print("a small realm: {d} slots, {d} entries, {d} rebuilds\n", .{ cache.cache.capacity(), cache.cache.count(), cache.map_shrinks });
+    try testing.expectEqual(@as(u32, 128), cache.cache.capacity());
+    try testing.expect(cache.cache.count() <= cache.cache.capacity() / 8);
+    return cache;
+}
+
+test "a realm with a handful of wrappers does not rebuild its map at each record freed: a rebuild that would not make it smaller is none" {
+    const page = try Page.open();
+    defer page.close();
+    const cache = try smallMap(page);
+    const shrinks = cache.map_shrinks;
+    for (0..20) |_| {
+        try page.run("for (let i = 0; i < 4; i++) void new Event('y'); 0");
+        page.fullGC();
+    }
+    try testing.expectEqual(shrinks, cache.map_shrinks);
+}
+
+test "a critical memory-pressure notice returns in a realm with a handful of wrappers, and a second one rebuilds nothing" {
+    const page = try Page.open();
+    defer page.close();
+    const cache = try smallMap(page);
+    protocol.notifyMemoryPressure(page.agent, .critical);
+    const shrinks = cache.map_shrinks;
+    protocol.notifyMemoryPressure(page.agent, .critical);
+    try testing.expectEqual(shrinks, cache.map_shrinks);
+    try testing.expectEqual(@as(u32, 128), cache.cache.capacity());
+}
