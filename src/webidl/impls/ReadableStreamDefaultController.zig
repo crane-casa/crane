@@ -24,11 +24,9 @@ pub fn init(
 }
 
 pub fn deinit(instance: *runtime.Instance) void {
-    const state = instance.getState(State);
-    if (state.own._internal) |slots| {
-        state.own._internal = null;
-        slots.deinit();
-    }
+    const slots = srd.default_controller_slots.get(instance) orelse return;
+    srd.default_controller_slots.remove(instance);
+    slots.deinit();
 }
 
 /// `desiredSize` - § 4.6.3.

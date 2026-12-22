@@ -26,13 +26,13 @@ test "a reader and a writer keep a hold for each of their promises script has re
     try rounds_lib.expectEval(page.realm, "globalThis.kept = []; 'ok'", "ok");
 
     // Counted in bytes of V8's handle tables: a v8::Global is 32 of them, a
-    // traced hold 16. The wrapper cache's reference to a wrapper is a Global
-    // for a reader and a writer: the binding draws their edges on the wrapper
-    // (the stream), V8 does not drop a changed wrapper in a young collection,
-    // and the cache holds such a wrapper by a weak Global made in its record
-    // (lane wrap1 b3; an unchanged wrapper's is a traced reference of 16).
-    const wrapper = try rounds_lib.handleBytes(page.realm, page.isolate());
+    // traced hold 16. The wrapper cache's reference to a reader's and a
+    // writer's wrapper is a traced one: their edge to the stream is a field of
+    // the wrapper (engine.TracedSlot.field), which leaves it unchanged to V8.
+    // An edge kept by name changed it, and the cache held it by a weak Global
+    // then (lane wrap1 b3).
     const hold: i64 = 16;
+    const wrapper = hold;
     const closed_stream = "new ReadableStream({ start(c) { c.close(); } })";
     const cases = [_]struct { name: []const u8, without: []const u8, with: []const u8, holds: i64 }{
         .{ .name = "a reader of a closed stream", .without = closed_stream, .with = closed_stream ++ ".getReader()", .holds = 0 },

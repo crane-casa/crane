@@ -24,11 +24,9 @@ pub fn init(
 }
 
 pub fn deinit(instance: *runtime.Instance) void {
-    const state = instance.getState(State);
-    if (state.own._internal) |slots| {
-        state.own._internal = null;
-        slots.deinit();
-    }
+    const slots = srd.byob_request_slots.get(instance) orelse return;
+    srd.byob_request_slots.remove(instance);
+    slots.deinit();
 }
 
 /// `view` - § 4.8.3: Return this.[[view]]. The IDL type is `Uint8Array?`

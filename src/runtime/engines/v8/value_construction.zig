@@ -134,28 +134,40 @@ pub fn createDictionaryObject(realm: runtime.Context, members: []const runtime.D
 }
 
 /// `members`' object from the isolate's cached template for their names, or
-/// null when that path does not take them: none, or more than eight; a name
-/// it does not take (v8_Object_NewDictionary); a value that is not
-/// undefined, null, a boolean, a number or an engine handle (a string is
-/// converted on the generic path).
+/// null when that path does not take them (`TemplateMembers.of`; a name it
+/// does not take: v8_Object_NewDictionary).
 fn fromTemplate(context: *ffi.Context, members: []const runtime.DictionaryMember) ?*ffi.Value {
-    const max = 8;
-    if (members.len == 0 or members.len > max) return null;
-    var names: [max]ffi.DictionaryName = undefined;
-    var values: [max]ffi.DictionaryValue = undefined;
-    for (members, 0..) |member, i| {
-        names[i] = .{ .ptr = member.name.ptr, .len = member.name.len };
-        values[i] = switch (member.value) {
-            .undefined => .{ .kind = 0 },
-            .null => .{ .kind = 1 },
-            .boolean => |b| .{ .kind = 2, .boolean = @intFromBool(b) },
-            .number => |n| .{ .kind = 3, .number = n },
-            .handle => |h| .{ .kind = 4, .handle = @ptrCast(@alignCast(h.ptr)) },
-            else => return null,
-        };
-    }
-    return ffi.v8_Object_NewDictionary(context, &names, members.len, &values);
+    var made: TemplateMembers = undefined;
+    if (!made.of(members)) return null;
+    return ffi.v8_Object_NewDictionary(context, &made.names, members.len, &made.values);
 }
+
+/// A dictionary's present members as the calls that make its object from the
+/// isolate's template take them. BORROWED from the members.
+pub const TemplateMembers = struct {
+    const max = 8;
+    names: [max]ffi.DictionaryName,
+    values: [max]ffi.DictionaryValue,
+
+    /// False when those calls do not take `members`: none, or more than eight;
+    /// a value that is not undefined, null, a boolean, a number or an engine
+    /// handle (a string is converted on the generic path).
+    pub fn of(self: *TemplateMembers, members: []const runtime.DictionaryMember) bool {
+        if (members.len == 0 or members.len > max) return false;
+        for (members, 0..) |member, i| {
+            self.names[i] = .{ .ptr = member.name.ptr, .len = member.name.len };
+            self.values[i] = switch (member.value) {
+                .undefined => .{ .kind = 0 },
+                .null => .{ .kind = 1 },
+                .boolean => |b| .{ .kind = 2, .boolean = @intFromBool(b) },
+                .number => |n| .{ .kind = 3, .number = n },
+                .handle => |h| .{ .kind = 4, .handle = @ptrCast(@alignCast(h.ptr)) },
+                else => return false,
+            };
+        }
+        return true;
+    }
+};
 
 // ============================================================================
 // Microtasks
