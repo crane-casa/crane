@@ -882,6 +882,7 @@ pub const layout_longhands = [_]Longhand{
     .writing_mode,             .baseline_shift,      .alignment_baseline, .list_style_position,
     .aspect_ratio,             .content_visibility,  .contain,            .contain_intrinsic_width,
     .contain_intrinsic_height, .margin_trim,         .appearance,         .content,
+    .container_type,
 };
 
 const Longhand = css.properties.Longhand;
@@ -1154,6 +1155,7 @@ pub fn fill(style_values: *const ComputedStyle, out: *LayoutStyle) void {
         .none => .none,
     };
     if (out.content_visibility_hidden) out.size_containment = .size;
+    out.contained = isContained(computed, out.display);
     out.contain_intrinsic_width = containIntrinsic(computed.get(.contain_intrinsic_width));
     out.contain_intrinsic_height = containIntrinsic(computed.get(.contain_intrinsic_height));
     // margin-trim computes to none, block (both sides), block-start or
@@ -1193,6 +1195,28 @@ fn px(value: Value) f64 {
 /// percentage, which LayoutLength carries; one that is not - min(), max()
 /// and clamp() of a percentage - is taken as its first argument's
 /// (APPROXIMATION)).
+/// Whether any containment is active on a box of `display` (CSS Contain 2
+/// 2): `contain`'s, what content-visibility turns on (layout, style and
+/// paint; section 4) and what a size query container has (style, and size or
+/// inline-size; CSS Conditional 5 5.1) - each where the box can have it, by
+/// the lists that end sections 3.1 to 3.5. Blink's
+/// ComputedStyle::ShouldApplyAnyContainment, which StyleResolver::
+/// ShouldStopBodyPropagation asks for the same purpose, has the same lists.
+fn isContained(computed: Read, display: platform.LayoutDisplay) bool {
+    // No principal box: no containment.
+    if (display.box == .none or display.box == .contents) return false;
+    const contain = computed.get(.contain).containment;
+    const is_inline = display.box == .normal and display.outer == .inline_ and display.inner == .flow;
+    // An internal table box (a caption is none) or an internal ruby box.
+    const is_internal = display.box == .internal and display.internal != .table_caption;
+    const is_table = display.box == .normal and display.inner == .table;
+    const can_have_size = !is_inline and !is_internal and !is_table;
+    if (contain.style or css.container_values.sizeType(computed.get(.container_type)) != null) return true;
+    // content-visibility applies to the elements size containment can.
+    if (can_have_size and (contain.size != .none or computed.keyword(.content_visibility) != .visible)) return true;
+    return (contain.layout or contain.paint) and !is_inline and (!is_internal or display.internal == .table_cell);
+}
+
 /// A computed `contain-intrinsic-width` or `-height` (CSS Sizing 4 5.1):
 /// none, a length, or `auto` and a length (or none): the length in px, -1
 /// for none.

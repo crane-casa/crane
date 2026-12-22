@@ -182,9 +182,10 @@ pub fn viewportScrollingArea(tree: *Tree, frame: Frame) struct { f64, f64 } {
 ///    element to the viewport."
 /// 3. "The element from which the value is propagated must then have a used
 ///    overflow value of visible": it is no scroll container.
-/// The note that containment on html or body disables step 2 is not applied:
-/// LayoutStyle carries size containment alone, not layout or paint (GitHub
-/// #648).
+/// Containment on the html or the body element ends step 2 (its note; CSS
+/// Contain 2 2: "when any containments are active on either ... propagation
+/// of properties from the body element to ... the viewport ... is disabled"):
+/// the body's overflow is then its own (GitHub #648).
 pub inline fn isScrollContainer(tree: *const Tree, index: Index) bool {
     // The common case, overflow visible, is one test where it is asked: a
     // read's metrics and every child of an extent walk [ruling lazy635-36].
@@ -199,10 +200,11 @@ fn propagatesToViewport(tree: *const Tree, index: Index) bool {
     // 1 and 3: the root's own propagates, whatever its namespace.
     if (index == tree.root) return true;
     // 2 and 3: the first body child of an HTML html root whose overflow is
-    // visible in both axes.
+    // visible in both axes, no containment on either.
     if (box.html_role != .body or box.parent == box_tree.none or box.parent != tree.root) return false;
     const root = tree.get(box.parent);
     if (root.html_role != .root or style_mod.isScrollContainer(root.style)) return false;
+    if (root.style.contained or box.style.contained) return false;
     var sibling = root.first_child;
     while (sibling != index and sibling != box_tree.none) : (sibling = tree.get(sibling).next_sibling) {
         if (tree.get(sibling).html_role == .body) return false;
