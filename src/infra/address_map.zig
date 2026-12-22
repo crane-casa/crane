@@ -156,6 +156,15 @@ pub fn AddressContext(comptime K: type) type {
     };
 }
 
+/// The slots std's table takes for `size` entries: the next power of two at
+/// which they fill no more than `max_load_percentage` of it (std's
+/// `HashMapUnmanaged.capacityForSize`, which is private) - 128 for 64
+/// entries. A test holds it against the table itself.
+fn capacityFor(size: u32) u32 {
+    const slots: u32 = @intCast((@as(u64, size) * 100) / max_load_percentage + 1);
+    return std.math.ceilPowerOfTwoAssert(u32, slots);
+}
+
 /// An unmanaged hash map keyed by an address, with a seed of its own: std's
 /// `HashMapUnmanaged` API (an allocator per allocating call).
 pub fn AddressHashMapUnmanaged(comptime K: type, comptime V: type) type {
@@ -219,6 +228,12 @@ pub fn AddressHashMapUnmanaged(comptime K: type, comptime V: type) type {
 
         pub fn capacity(self: Self) Size {
             return self.unmanaged.capacity();
+        }
+
+        /// The slots `ensureTotalCapacity(size)` gives a table that has none
+        /// (`capacityFor`).
+        pub fn capacityOf(size: Size) Size {
+            return capacityFor(size);
         }
 
         pub fn iterator(self: *const Self) Iterator {
@@ -376,6 +391,12 @@ pub fn AddressHashMap(comptime K: type, comptime V: type) type {
 
         pub fn capacity(self: Self) Size {
             return self.unmanaged.capacity();
+        }
+
+        /// The slots `ensureTotalCapacity(size)` gives a table that has none
+        /// (`capacityFor`).
+        pub fn capacityOf(size: Size) Size {
+            return capacityFor(size);
         }
 
         pub fn iterator(self: *const Self) Iterator {
@@ -555,6 +576,17 @@ test "every table draws its own seed when it is first laid out, and again when c
     for (2..1000) |k| try c.put(testing.allocator, k, {});
     try testing.expectEqual(grown, c.ctx.seed);
     for (1..1000) |k| try testing.expect(c.contains(k));
+}
+
+test "capacityOf says the slots a new table takes for so many entries" {
+    const Map = AddressHashMap(*u64, usize);
+    for ([_]u32{ 1, 2, 6, 7, 12, 13, 51, 52, 64, 102, 103, 1000, 16384, 52428, 52429 }) |size| {
+        var map: Map = .init(testing.allocator);
+        defer map.deinit();
+        try map.ensureTotalCapacity(size);
+        // std never makes a table of fewer than 8 slots.
+        try testing.expectEqual(map.capacity(), @max(Map.capacityOf(size), 8));
+    }
 }
 
 /// The calls whose signature differs between the managed and the unmanaged

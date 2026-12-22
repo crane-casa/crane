@@ -313,13 +313,16 @@ const Copy = enum { clone, original };
 fn cancelCopy(fixture: *Fixture, where: Where, comptime cancelled: Copy, comptime read: bool, comptime keep: bool, want: []const u8) !void {
     try fixture.expect(where, std.fmt.comptimePrint("const which = '{t}', read = {}, keep = {};", .{ cancelled, read, keep }) ++
         \\let ref, promise = 'pending';
-        \\self.kept = await fetch(base + 'drip?' + [which, read, keep]).then(r => {
+        \\// Kept to the test's end: a later case must not drop this one's.
+        \\self.keep = self.keep || [];
+        \\const cancelled = await fetch(base + 'drip?' + [which, read, keep]).then(r => {
         \\  if (read) r.body;
         \\  const c = r.clone();
         \\  const other = which === 'clone' ? r : c;
-        \\  self.cancelled = which === 'clone' ? c : r;
+        \\  const mine = which === 'clone' ? c : r;
         \\  ref = new WeakRef(other);
-        \\  return keep ? other : null;
+        \\  self.keep.push(mine, keep ? other : null);
+        \\  return mine;
         \\});
         \\cancelled.body.cancel().then(() => { promise = 'settled'; }, () => { promise = 'rejected'; });
         \\await new Promise(r => setTimeout(r, 20));

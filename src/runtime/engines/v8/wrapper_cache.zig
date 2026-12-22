@@ -1013,6 +1013,17 @@ fn currentCaches() ?*Caches {
     return @import("protocol_agents.zig").cachesOf(isolate);
 }
 
+/// The host asks `isolate`'s agent for its memory back
+/// (engine.notifyMemoryPressure at `.critical`, protocol_agents.zig), and the
+/// collection of that notice has returned: each of the agent's caches - every
+/// realm's, every isolated world's - forgets the bursts its map was kept
+/// large for (`WrapperCache.giveBackSlots`). On the agent's own thread,
+/// outside the collector.
+pub fn memoryPressure(isolate: *v8.Isolate) void {
+    const caches = @import("protocol_agents.zig").cachesOf(isolate) orelse return;
+    for (caches.items) |cache| cache.giveBackSlots();
+}
+
 /// The wrappers every live cache of the current agent holds - every realm's -
 /// for the diagnostics tier (protocol.zig diagnosticCounters,
 /// `wrapper_cache_entries`). A cache left registered at its agent's end is
@@ -1557,12 +1568,12 @@ pub const WrapperCache = struct {
     map_shrinks: u32 = 0,
 
     /// The most entries the map held in the collection epoch under way, and
-    /// in the one before it (`endEpoch`): what `shrinkMapIfSparse` asks
-    /// before it rebuilds a map at or below `map_shrink_floor`. An epoch
-    /// ends where the records one collection took have all been freed
-    /// (`pending` back to 0, in `freeCell`).
+    /// in the two before it, the newer first (`endEpoch`): what
+    /// `shrinkMapIfSparse` asks before it rebuilds a map at or below
+    /// `map_shrink_floor`. An epoch ends where the records one collection
+    /// took have all been freed (`pending` back to 0, in `freeCell`).
     epoch_peak: u32 = 0,
-    last_epoch_peak: u32 = 0,
+    ended_epoch_peaks: [2]u32 = .{ 0, 0 },
 
     /// Allocator for cache entries
     allocator: std.mem.Allocator,
@@ -2015,9 +2026,16 @@ pub const WrapperCache = struct {
     }
 
     /// A collection epoch is over (`freeCell`): the next begins with what
-    /// the map holds now.
+    /// the map holds now. Only a collection that TOOK records ends one, so a
+    /// page that goes quiet after a burst - it makes no wrapper and drops
+    /// none - ends no more of them: the burst stays among the last two until
+    /// two later collections take something, or the host's critical notice
+    /// (`giveBackSlots`).
     fn endEpoch(self: *Self) void {
-        self.last_epoch_peak = self.epoch_peak;
+        // One at a time: a literal of both is built in place, and its second
+        // value would read the first's new one.
+        self.ended_epoch_peaks[1] = self.ended_epoch_peaks[0];
+        self.ended_epoch_peaks[0] = self.epoch_peak;
         self.epoch_peak = self.cache.count();
     }
 
@@ -2035,18 +2053,33 @@ pub const WrapperCache = struct {
     ///   controller - kept a million slots, 17.8 MB, for the realm's life
     ///   once they were collected (lane wrap1 b3's reading of the perf
     ///   suite's streams page; tmp/plans/lane-wrap1-handoff.md).
-    /// - At or below it, only once the collection epoch under way and the
-    ///   one before it each held an eighth or less (`epoch_peak`,
-    ///   `last_epoch_peak`), to a map with room for twice the most of them,
-    ///   never under `map_min_slots`. A make-and-drop loop fills the map
-    ///   between two young collections and empties it at each: every epoch
-    ///   of the loop holds its burst, so the map keeps its size while the
-    ///   loop runs, and comes down at the end of the second epoch with no
-    ///   burst. Rebuilt at each young collection instead (a floor of 256
-    ///   slots), dom.event-ctor cost 2.1% more instructions, and with the
-    ///   floor alone the realm kept 65,536 slots - 1.1 MB, every page of it
-    ///   written - after one row of Events (lane retain1, 2026-12-01: 6-7%
-    ///   of the perf suite's attributes page, steady and collected).
+    /// - At or below it, once two whole collection epochs, and the one under
+    ///   way, each held an eighth or less (`ended_epoch_peaks`,
+    ///   `epoch_peak`) - or at once when the host's critical memory-pressure
+    ///   notice has made the cache forget them (`giveBackSlots`) - to a map
+    ///   with room for twice the most of them, never for fewer than
+    ///   `map_min_entries`.
+    ///   A make-and-drop loop fills the map between two young collections and
+    ///   empties it at each, so the map
+    ///   keeps its size while the loop runs, and comes down at the end of
+    ///   the second epoch with no burst. ONE quiet epoch says nothing: a
+    ///   full collection asked for by what the loop's instances hold comes
+    ///   when that account is due, and right after a young one it ends an
+    ///   epoch the loop had no time to fill (lane str652, GitHub #652:
+    ///   400,000 Events rebuilt the map 6 times in 13 young collections
+    ///   once V8 was told 256 bytes for each in place of 200 - the same
+    ///   loop, the two collections in another phase). Rebuilt at each young
+    ///   collection instead (a floor of 256 slots), dom.event-ctor cost 2.1%
+    ///   more instructions, and with the floor alone the realm kept 65,536
+    ///   slots - 1.1 MB, every page of it written - after one row of Events
+    ///   (lane retain1, 2026-12-01: 6-7% of the perf suite's attributes
+    ///   page, steady and collected).
+    ///   What two epochs cost: a page that goes quiet after a burst ends no
+    ///   second one (`endEpoch`), so it keeps the burst's map - up to those
+    ///   1.1 MB - until its third collection that takes a wrapper, or the
+    ///   notice. With the epochs alone, seven rows of the perf suite kept
+    ///   0.5 to 1.1 MB more after a full collection and the notice than with
+    ///   one (node650, 2026-12-21, GitHub #650).
     ///
     /// The tables the browsers keep come down as far: WTF::HashTable
     /// (Blink's platform/wtf/hash_table.h and WebKit's Source/WTF/wtf/
@@ -2064,18 +2097,22 @@ pub const WrapperCache = struct {
     /// share.
     fn shrinkMapIfSparse(self: *Self) void {
         const capacity = self.cache.capacity();
-        if (capacity <= map_min_slots) return;
         const count = self.cache.count();
         if (count > capacity / 8) return;
-        const busiest = @max(self.epoch_peak, self.last_epoch_peak);
+        const busiest = @max(self.epoch_peak, self.ended_epoch_peaks[0], self.ended_epoch_peaks[1]);
         if (capacity <= map_shrink_floor and busiest > capacity / 8) return;
         if (self.walks != 0 or self.is_tearing_down) return;
-        const slots = if (capacity > map_shrink_floor)
+        // Room for so many ENTRIES, which take more slots: 128 for
+        // `map_min_entries`. A rebuild that would not make the map smaller is
+        // none: a realm of sixteen wrappers or fewer has such a map, and was
+        // rebuilt at 128 slots for every record it freed.
+        const room = if (capacity > map_shrink_floor)
             @max(count * 2, map_shrink_floor / 4)
         else
-            @max(@max(count, busiest) * 2, map_min_slots);
+            @max(@max(count, busiest) * 2, map_min_entries);
+        if (@TypeOf(self.cache).capacityOf(room) >= capacity) return;
         var smaller = @TypeOf(self.cache).init(self.allocator);
-        smaller.ensureTotalCapacity(slots) catch return;
+        smaller.ensureTotalCapacity(room) catch return;
         var entries = self.cache.iterator();
         while (entries.next()) |kv| smaller.putAssumeCapacityNoClobber(kv.key_ptr.*, kv.value_ptr.*);
         self.cache.deinit();
@@ -2085,15 +2122,33 @@ pub const WrapperCache = struct {
         self.map_shrinks +%= 1;
     }
 
+    /// The host's critical memory-pressure notice (`memoryPressure`): the
+    /// bursts of the epochs so far are forgotten and the map comes down to
+    /// the wrappers it holds now, as the browsers give back the slack of
+    /// their tables and caches at one. A map past `map_shrink_floor` comes
+    /// down in two rebuilds, each at least halving it, so the loop ends.
+    /// While a walk reads the slots nothing is rebuilt here: the next record
+    /// freed does it, for the history is gone.
+    fn giveBackSlots(self: *Self) void {
+        self.ended_epoch_peaks = .{ 0, 0 };
+        self.epoch_peak = self.cache.count();
+        while (true) {
+            const rebuilds = self.map_shrinks;
+            self.shrinkMapIfSparse();
+            if (self.map_shrinks == rebuilds) return;
+        }
+    }
+
     /// Over this many slots a sparse map is rebuilt smaller at once; at or
-    /// below it only after a collection epoch with no burst
-    /// (`shrinkMapIfSparse`): 17 bytes a slot, 1.1 MB - what the perf suite's
+    /// below it only after two collection epochs with no burst, or at the
+    /// host's critical notice (`shrinkMapIfSparse`): 17 bytes a slot, 1.1 MB
+    /// - what the perf suite's
     /// Event rows fill between two young collections.
     pub const map_shrink_floor = 1 << 16;
 
-    /// The map is never rebuilt below this many slots (1 KiB): a realm's
-    /// own few wrappers.
-    pub const map_min_slots = 64;
+    /// The map is never rebuilt with room for fewer entries than this (128
+    /// slots, 2 KiB): a realm's own few wrappers.
+    pub const map_min_entries = 64;
 
     /// The pool's memory, at the cache's end: every record was freed.
     fn freeChunks(self: *Self) void {
