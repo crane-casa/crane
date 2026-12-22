@@ -68,7 +68,7 @@ engine pointer or a flag saying who frees it.
 | `CallbackFunction`, `CallbackInterface` | WebIDL's callback values: the function or object (OWNED) and the callback context (the incumbent realm when the value was converted). The invoke operations take them BORROWED. |
 | `BorrowedCallbackFunction`, `BorrowedCallbackInterface` | The same values as the binding hands them to an impl - an argument, a dictionary member, a union arm, a sequence element, an event handler's value: BORROWED for the call (the binding's own Global, which it releases when the call returns), so their type is not the owned one and storing one does not compile. `keep()` (`keepCallbackFunction`, `keepCallbackInterface`) gives the owned value, its callback context the incumbent realm then - the conversion's, since a borrowed value lives only for its call. Codegen's `callbacks/X.zig` is `runtime.BorrowedCallbackFunction`; a callback interface position is `runtime.BorrowedCallbackInterface` (lane bind1, 2026-11-23). |
 | `PromiseCapability` | WebIDL "a new promise": OWNED until `releasePromiseCapability`; its promise is read through `capabilityPromise` (`promiseValue()`), BORROWED, from the state every copy shares - no copied view (lane leak2, ruling leak2-3). |
-| `ErrorInfo` | HTML "extract error information": BORROWED for the call it is handed to. `parse_error` says the reported exception is the script's PARSE ERROR (HTML "create a classic script": the script's parse error and error to rethrow), not what its evaluation threw - set by the classic-script operations; "run a worker" onComplete step 1 reads it (a worker whose script does not parse fires a plain `error` at its Worker and runs nothing). |
+| `ErrorInfo` | HTML "extract error information": BORROWED for the call it is handed to. `parse_error` says the reported exception is the script's PARSE ERROR (HTML "create a classic script": the script's parse error and error to rethrow), not what its evaluation threw - set by the classic-script operations; "run a worker" onComplete step 1 reads it (a worker whose script does not parse fires a plain `error` at its Worker and runs nothing). `muted` says the script that threw has its muted errors flag set ("report an exception" steps 3-4): the other fields are the exception's own even then, for a developer console and the host's own evaluations, and the host's "report an exception" keeps them from the page. |
 | `Reporter` | HTML "report an exception", as the host supplies it to an operation that runs script. |
 | `SourcePosition` | Where a script's text starts in the resource it came from - an inline script's text in its document: the 1-based line and column after the element's start tag, as the HTML parser counts them (Blink's and WebKit's TextPosition, which their ScriptSourceCode keeps). Positions the engine reports from the script - what it throws, `runningScriptLocation` inside it - count from there: every line is offset by `line - 1`, the first line's columns by `column - 1`. The default `{1, 1}` is a resource of its own. A classic script carries it in `ScriptSource.embedded`, a module in `parseModule`'s `start`, an event handler in `EventHandlerSource.lineno`/`colno`. |
 | `ModuleRecord`, `IteratorRecord`, `ImportRequest` | Opaque, OWNED until their release or finish operation. |
@@ -816,6 +816,12 @@ from the integrator, who owns engine_protocol.zig. It lands in one change:
   compile-only `JS_Eval` (`JS_EVAL_FLAG_COMPILE_ONLY`) before running. The
   runtime tier's test adapter reports every non-empty script as its parse
   error (it parses nothing), so host code can be driven through the path.
+- `ErrorInfo.muted` - V8: the script V8's message for the exception names
+  was compiled opaque (Message::IsOpaque), read where it was thrown.
+  JSC/QuickJS run no classic script yet. When they do: the script of the
+  frame that threw, whose muted errors flag the adapter was given when it
+  compiled it - or, where the engine does not say which script that is, the
+  running script's flag, for all its run throws.
 
 - `SourcePosition` - V8: ScriptOrigin's resource_line_offset and
   resource_column_offset, for classic scripts, modules and event handlers.

@@ -2713,6 +2713,7 @@ fn reportException(host: ?*anyopaque, info: *const engine.ErrorInfo) void {
         .lineno = info.lineno,
         .colno = info.colno,
         .error_value = if (info.error_value == .undefined) null else info.error_value,
+        .muted = info.muted,
         // The callback's realm: an isolated world's error event is that
         // world's only (report_exception).
         .realm = realm,

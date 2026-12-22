@@ -141,6 +141,7 @@ pub fn call_reportError(instance: *runtime.Instance, e: runtime.JSValue) anyerro
         .lineno = i.lineno,
         .colno = i.colno,
         .error_value = i.error_value,
+        .muted = i.muted,
         .realm = reporting_realm,
     } else .{
         .message = "",
@@ -149,6 +150,7 @@ pub fn call_reportError(instance: *runtime.Instance, e: runtime.JSValue) anyerro
         .colno = 0,
         .realm = reporting_realm,
         .error_value = e,
+        .muted = false, // nothing extracted: no script known
     };
     // Steps 4–7: the host reporter applies the reporting-mode guard, fires
     // the ErrorEvent, and forwards unhandled worker errors to their owner.
@@ -482,6 +484,7 @@ fn reportException(host: ?*anyopaque, info: *const engine.ErrorInfo) void {
         .lineno = info.lineno,
         .colno = info.colno,
         .error_value = if (info.error_value == .undefined) null else info.error_value,
+        .muted = info.muted,
         // The callback's realm: an isolated world's error event is that
         // world's only (report_exception).
         .realm = realm,

@@ -591,24 +591,18 @@ pub const DeferredReport = struct {
         const value = self.value orelse return;
         const details = self.details;
         const reporter = self.reporter;
-        var info: engine.ErrorInfo = .{
+        var info: engine.ErrorInfo = if (details) |d| protocol_scripts.protocolErrorInfo(d, self.realm) else .{
             .message = "Uncaught exception",
             .filename = "",
             .lineno = 0,
             .colno = 0,
-            .error_value = support.borrowed(value),
+            .error_value = JSValue.jsUndefined,
             .realm = self.realm,
         };
+        info.error_value = support.borrowed(value);
         self.* = .{};
         defer ffi.v8_Global_Dispose(value);
         defer ffi.v8_FreeErrorInfo(details);
-        if (details) |d| {
-            if (d.getMessage()) |message| info.message = message;
-            if (d.getResourceName()) |resource| info.filename = resource;
-            if (d.line_number > 0) info.lineno = @intCast(d.line_number);
-            // V8 counts columns from 0; ErrorEvent.colno from 1.
-            if (d.column_number >= 0) info.colno = @intCast(d.column_number + 1);
-        }
         reporter.report(reporter.host, &info);
     }
 };

@@ -1185,6 +1185,10 @@ struct V8ErrorInfo {
     // module script keeps its parse error to rethrow - must copy it into a
     // Global of its own first.
     Global<Value>* exception;
+    // The script `message` names - the one that threw - was compiled with
+    // muted errors (ScriptOrigin's is_opaque): HTML "report an exception"
+    // steps 3-4. False when it names none.
+    bool muted;
 };
 
 /// Extract exception information from a TryCatch
@@ -1225,6 +1229,7 @@ static V8ErrorInfo* extractException(Isolate* isolate, TryCatch* try_catch) {
         
         // Line and column numbers
         info->line_number = message->GetLineNumber(ctx).FromMaybe(-1);
+        info->muted = message->IsOpaque();
         info->column_number = message->GetStartColumn();
         
         // Source line
@@ -1315,6 +1320,7 @@ V8ErrorInfo* v8_Exception_GetErrorInfo(Global<Context>* context, Global<Value>* 
 
     Local<Message> message = Exception::CreateMessage(isolate, value);
     if (!message.IsEmpty()) {
+        info->muted = message->IsOpaque();
         info->line_number = message->GetLineNumber(ctx).FromMaybe(-1);
         info->column_number = message->GetStartColumn();
         // A value made with no script on the stack has no script resource
@@ -22585,6 +22591,7 @@ static V8ErrorInfo* errorInfoOf(Isolate* isolate, Local<Context> ctx, Local<Mess
     info->source_line = nullptr;
     info->resource_name = nullptr;
     info->exception = nullptr;
+    info->muted = message->IsOpaque();
     info->line_number = message->GetLineNumber(ctx).FromMaybe(-1);
     // V8 answers 0 for both when it has no place: no line is line 0, and
     // column 0 is a line's first.

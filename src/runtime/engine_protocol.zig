@@ -223,6 +223,13 @@ pub const ErrorInfo = struct {
     /// cannot tell leaves it false (docs/engine-protocol.md: JavaScriptCore
     /// and QuickJS, for now).
     parse_error: bool = false,
+    /// The script that threw is a classic script whose muted errors flag is
+    /// set: "report an exception" steps 3-4 (runtime.ErrorInfo.muted). The
+    /// fields above stay the exception's own; the host's "report an
+    /// exception" keeps them from the page. An engine that cannot tell which
+    /// script threw sets it for all that a muted script's own run throws
+    /// (ClassicScriptOptions.muted_errors): the safe answer.
+    muted: bool = false,
 };
 
 /// A script's position: where `runningScriptLocation` finds the running

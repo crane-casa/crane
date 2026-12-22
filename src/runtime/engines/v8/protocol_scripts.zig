@@ -174,6 +174,7 @@ pub fn protocolErrorInfo(info: *const ffi.V8ErrorInfo, realm: ?Context) engine.E
         .colno = if (info.column_number >= 0) @intCast(info.column_number + 1) else 0,
         .error_value = if (info.exception) |exception| .{ .handle = .{ .ptr = exception } } else JSValue.jsUndefined,
         .realm = realm,
+        .muted = info.muted,
     };
 }
 
@@ -781,5 +782,6 @@ pub fn extractErrorInformation(realm: Context, value: JSValue, allocator: Alloca
         .colno = found.colno,
         .error_value = value,
         .realm = realm,
+        .muted = found.muted,
     };
 }

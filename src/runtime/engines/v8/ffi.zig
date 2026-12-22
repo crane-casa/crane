@@ -2058,6 +2058,9 @@ pub const V8ErrorInfo = extern struct {
     /// needs the value after freeing the info must copy it into its own Global
     /// first (`v8_Global_Get` + `v8_Value_ToGlobal`).
     exception: ?*Value,
+    /// The script that threw was compiled with muted errors (HTML "report an
+    /// exception" steps 3-4); false when V8 names no script.
+    muted: bool,
 
     /// Get the message as a Zig slice
     pub fn getMessage(self: *const V8ErrorInfo) ?[]const u8 {
