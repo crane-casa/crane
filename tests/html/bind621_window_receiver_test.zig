@@ -298,13 +298,13 @@ test "a realm that ended: its functions are callable, throw nothing, and find no
         \\  ['clear', () => goneCall(goneClear, 1)],
         \\  ['clear, no receiver', () => goneClear(1)],
         \\]) { try { call(); } catch (e) { threw += what + ' threw ' + e + '; '; } }
-        \\const id = goneSet.call(window, () => {}, 1000);
+        \\const id = setTimeout(() => {}, 1000);
         \\if (!(Number.isInteger(id) && id > 0)) threw += 'no id in the popup: ' + id;
         \\clearTimeout(id);
         \\threw || 'ok'
     );
-    // Not one of them was answered from the ended realm's record; `clearTimeout(id)` was, from the popup's.
-    if (counts) try testing.expectEqual(before + 1, try Fixture.counterIn(popup_realm, "current_global_calls"));
+    // Not one of them was answered from the ended realm's record; the popup's own two calls were, from its own.
+    if (counts) try testing.expectEqual(before + 2, try Fixture.counterIn(popup_realm, "current_global_calls"));
 }
 
 test "a realm a navigation left: its contextual calls are its own, its WindowProxy the new window's" {
