@@ -109,3 +109,28 @@ test "node650: what a young collection found dead is freed at the next read that
     try ok(page.realm, "at = at.nextSibling; at instanceof HTMLParagraphElement ? 'ok' : 'wrong'");
     try testing.expectEqual(entries + 1, queue.probe.binding_entries);
 }
+
+test "node650: in a Browser that made an isolated world the page's calls stay direct, and the world's are the generic callback's" {
+    var queue = DeferredTeardown.init(testing.allocator);
+    defer queue.deinit();
+    var page = try Page.makeWithQueue(.{}, &queue);
+    defer page.end();
+    try ok(page.realm, "document.createElement('p'); document.body.innerHTML = '<p></p>'.repeat(30); globalThis.at = document.body.firstChild; 'ok'");
+    // DevTools clients make a world on nearly every page they drive.
+    const world = try engine.createWorldRealm(page.realm, &.{ .world = 7, .name = "__node650_world__" });
+
+    var before = try direct();
+    const entries = queue.probe.binding_entries;
+    try ok(page.realm, "for (let i = 0; i < 20; i++) globalThis.made = document.createElement('p'); made instanceof HTMLParagraphElement ? 'ok' : 'wrong'");
+    try testing.expectEqual(before + 20, try direct());
+    try ok(page.realm, "for (let i = 0; i < 20; i++) at = at.nextSibling; at instanceof HTMLParagraphElement ? 'ok' : 'wrong'");
+    try testing.expectEqual(before + 40, try direct());
+    try testing.expectEqual(entries, queue.probe.binding_entries);
+
+    // The world's document is another object: what it makes and reads are its world's wrappers.
+    before = try direct();
+    try ok(world, "globalThis.made = document.createElement('p'); globalThis.first = document.body.firstChild; made instanceof HTMLParagraphElement && first instanceof HTMLParagraphElement ? 'ok' : 'wrong'");
+    try testing.expectEqual(before, try direct());
+    try ok(world, "made.mark = first.mark = 'world'; made.ownerDocument === document && document.body.firstChild === first ? 'ok' : 'not its own'");
+    try ok(page.realm, "'mark' in document.body.firstChild ? 'the world shows in the page' : 'ok'");
+}
