@@ -332,4 +332,6 @@ test {
     _ = @import("memory_limit.zig");
     // The string caches' keys and slots (GitHub #621): arithmetic only.
     _ = @import("string_caches.zig");
+    // Which named getters' answers are whole (GitHub #621): a rule.
+    _ = @import("named_members.zig");
 }

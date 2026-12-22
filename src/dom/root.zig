@@ -256,6 +256,8 @@ pub const svg_animation_values = @import("svg_animation_values.zig");
 /// place by the tree's own algorithms (WebKit's ElementData).
 pub const element_data = @import("element_data.zig");
 pub const CallText = @import("call_text.zig").CallText;
+pub const name_answers = @import("name_answers.zig");
+pub const form_watch = @import("form_watch.zig");
 /// An element's qualified name as one shared record: static for known
 /// names, else its Browser's interned one (lane nd2 N2; Blink's QualifiedName).
 pub const element_name = @import("element_name.zig");

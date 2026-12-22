@@ -110,6 +110,38 @@ pub fn call_item(instance: *runtime.Instance, index: u32) anyerror!?*runtime.Ins
     return dom.element_attributes.nodeAt(owner, index);
 }
 
+// ----------------------------------------------------------------------------
+// Direct members (src/webidl/codegen/direct_members.zig; lane bind621, GitHub
+// #621): the attribute list's size, and the Attr script was handed before, by
+// its place or its name. An Attr not made yet is the generic callback's to make.
+// ----------------------------------------------------------------------------
+
+pub inline fn direct_length(state: *const State) error{AskGeneric}!u32 {
+    const internal = state.own._internal orelse return error.AskGeneric;
+    const owner = internal.owner_element orelse return error.AskGeneric;
+    return @intCast(dom.element_attributes.count(owner));
+}
+
+pub inline fn direct_item(state: *const State, index: u32) error{AskGeneric}!?*const runtime.Instance {
+    const internal = state.own._internal orelse return error.AskGeneric;
+    const owner = internal.owner_element orelse return error.AskGeneric;
+    if (dom.element_attributes.existingNodeAt(owner, index)) |made| return made;
+    return if (index >= dom.element_attributes.count(owner)) null else error.AskGeneric;
+}
+
+/// getNamedItem(qualifiedName), and `map[qualifiedName]`: the supported property names are the attributes' qualified names.
+/// A name with an upper case letter is another question for each of the two - getNamedItem lowercases it for an HTML element
+/// of an HTML document (DOM 4.9 "get an attribute by name" step 1), which has no such property (`getSupportedPropertyNames`
+/// step 2) - and is the generic callbacks'.
+pub fn direct_getNamedItem(state: *const State, qualifiedName: *dom.CallText) error{AskGeneric}!?*const runtime.Instance {
+    if (!qualifiedName.isLowercase()) return error.AskGeneric;
+    const internal = state.own._internal orelse return error.AskGeneric;
+    const owner = internal.owner_element orelse return error.AskGeneric;
+    const attributes = dom.element_data.of(owner) orelse return error.AskGeneric;
+    const index = attributes.indexOfQualifiedName(qualifiedName.bytes()) orelse return null;
+    return dom.element_attributes.existingNodeAt(owner, index) orelse error.AskGeneric;
+}
+
 /// Operation: getNamedItem(qualifiedName) - "getting an attribute given
 /// qualifiedName and element".
 /// Spec: https://dom.spec.whatwg.org/#dom-namednodemap-getnameditem

@@ -14,11 +14,14 @@ const enums = @import("enums");
 const dictionaries = @import("dictionaries");
 const callbacks = @import("callbacks");
 const infra = @import("infra");
+const invariant = @import("invariant");
 const HTMLCollection = interfaces.HTMLCollection;
 const engine = @import("engine");
 const dom = @import("dom");
 const live_collections = dom.live_collections;
+const name_answers = dom.name_answers;
 const node_holds = dom.node_holds;
+const debug_checks = @import("builtin").mode == .debug;
 
 pub const State = HTMLCollection.State;
 
@@ -36,6 +39,10 @@ pub const InternalState = struct {
     /// Materialized entries carry generations because a valid cache spans reads.
     elements: infra.List(live_collections.Link),
     cache: live_collections.IndexCache = .{},
+    /// Where script's names were found among `elements`.
+    answers: name_answers.NameAnswers = .{},
+    /// Debug: the tree version a list of controls was last compared at (`checkControls`).
+    checked_at: if (debug_checks) ?u64 else void = if (debug_checks) null else {},
     cacheable: bool = true,
 
     /// Root node for live collection updates
@@ -89,6 +96,7 @@ pub const InternalState = struct {
 
     pub fn deinit(self: *InternalState) void {
         self.elements.deinit();
+        self.answers.deinit(self.allocator);
         self.name_filter.deinit(self.allocator);
         if (self.named_items_name) |*name| name.deinit(self.allocator);
         if (self.filter_tag) |*tag| {
@@ -124,6 +132,8 @@ fn makeLive(collection: *runtime.Instance, root: *runtime.Instance, refill: Refi
 /// ParentNode) is "an HTMLCollection collection rooted at this matching only
 /// element children".
 fn makeElementChildren(collection: *runtime.Instance, root: *runtime.Instance) void {
+    // What an earlier collection of this node knew is not this one's.
+    if (dom.instance_bridge.getNodeBase(@ptrCast(root))) |node| node.child_facts.elements_known = false;
     makeLive(collection, root, &refillElementChildren);
 }
 
@@ -210,11 +220,12 @@ fn makeFormControls(collection: *runtime.Instance, root: *runtime.Instance, fiel
     internal.fieldset_controls = fieldset;
     // Which elements are listed and which form owns each is read from the
     // tree (form_associated.formOwner: ancestors, the form attribute and
-    // the IDs it names, input types), all of which move the tree version,
-    // and from the two association changes that are not mutations - a
-    // parser association recorded, a form-associated custom element's
-    // upgrade - which move it too (dom.refcount.formAssociationChanged).
-    // So the version keys these collections like any other (formnamed;
+    // the IDs it names, input types), and from the two association changes
+    // that are not mutations - a parser association recorded, a
+    // form-associated custom element's upgrade (dom.refcount.
+    // formAssociationChanged). A document has a number that moves with a
+    // change of any of those, and with no other (dom.form_watch): it keys
+    // these collections as the tree version keys the rest (formnamed;
     // form.elements.namedItem refilled once per item before).
     internal.cacheable = true;
     makeLive(collection, root, &refillFormControls);
@@ -287,19 +298,70 @@ fn refillSelectOptions(collection: *runtime.Instance, select: *runtime.Instance)
 
 fn refillFormControls(collection: *runtime.Instance, owner: *runtime.Instance) bool {
     const internal = getInternal(collection) orelse return false;
+    var controls: Controls = undefined;
+    controls.find(owner, internal.fieldset_controls, &internal.elements);
+    if (controls.by_id) if (live_collections.nodeDocument(owner)) |document| {
+        _ = live_collections.watchForms(document, dom.instance_bridge.getNodeBase(@ptrCast(owner)), true);
+    };
+    return controls.taken.end(collection);
+}
+
+/// The walk that finds the controls of a form or of a fieldset. Of most elements it reads a word, the address of their name.
+const Controls = struct {
     const forms = @import("html").form_associated;
-    const root = if (internal.fieldset_controls) owner else forms.rootOf(owner);
-    var node: ?*runtime.Instance = if (internal.fieldset_controls) forms.nextInTree(owner, owner, false) else root;
-    while (node) |element| : (node = forms.nextInTree(element, root, false)) {
-        if (!forms.isListed(element)) continue;
-        if (!internal.fieldset_controls and forms.formOwner(element) != owner) continue;
-        if (!internal.fieldset_controls and forms.isInput(element)) {
-            var buffer: [16]u8 = undefined;
-            if (std.mem.eql(u8, forms.inputType(element, &buffer), "image")) continue;
-        }
-        addElement(collection, element) catch return false;
+
+    reader: dom.element_data.NodeReader,
+    /// The form whose controls they are; null for the listed elements below a fieldset, whoever owns them.
+    form: ?*runtime.Instance,
+    taken: Taken,
+    /// Some control has a form attribute: its owner is found by an ID.
+    by_id: bool = false,
+
+    pub inline fn visit(self: *@This(), node: *dom.NodeBase) bool {
+        return if (dom.form_watch.nameMatters(self.reader.viewOf(node).name)) self.take(node) else true;
     }
-    return true;
+
+    noinline fn take(self: *@This(), node: *dom.NodeBase) bool {
+        const element = node.instance();
+        if (!forms.isListed(element)) return true;
+        if (self.form) |form| {
+            if (dom.element_data.hasAttribute(self.reader.viewOf(node), "form")) self.by_id = true;
+            if (forms.formOwner(element) != form) return true;
+            if (forms.isInput(element)) {
+                var buffer: [16]u8 = undefined;
+                if (std.mem.eql(u8, forms.inputType(element, &buffer), "image")) return true;
+            }
+        }
+        return self.taken.take(node);
+    }
+
+    fn find(self: *Controls, owner: *runtime.Instance, of_fieldset: bool, elements: *infra.List(live_collections.Link)) void {
+        self.* = .{ .reader = undefined, .form = if (of_fieldset) null else owner, .taken = .{ .elements = elements } };
+        // No Element installed its data: there is no element.
+        self.reader = dom.element_data.NodeReader.of(runtime.BrowserScope.ofInstance(owner)) orelse return;
+        // The root of the form's tree is no control of it: its owner would be an ancestor, or a form named by its ID in a
+        // document.
+        const root = if (of_fieldset) owner else forms.rootOf(owner);
+        dom.descendant_elements.forEach(dom.instance_bridge.getNodeBase(@ptrCast(root)) orelse return, self);
+    }
+};
+
+/// Debug: a list of controls that says it is unchanged is what a walk finds now, asked again whenever the page changed since
+/// (HTMLFormElement's `checkNamed`).
+fn checkControls(internal: *InternalState) void {
+    const owner = internal.root_hold.get() orelse return;
+    const version = live_collections.treeVersion(live_collections.nodeDocument(owner) orelse return) orelse return;
+    if (internal.checked_at == version) return;
+    internal.checked_at = version;
+    var elements = infra.List(live_collections.Link).init(internal.allocator);
+    defer elements.deinit();
+    var controls: Controls = undefined;
+    controls.find(owner, internal.fieldset_controls, &elements);
+    if (controls.taken.failed or !controls.taken.flush()) return;
+    const now = elements.toSlice();
+    const kept = internal.elements.toSlice();
+    invariant.assert(now.len == kept.len, @src());
+    for (now, kept) |a, b| invariant.assert(a.instance == b.instance, @src());
 }
 
 /// The element children of `root`, in tree order - by the tree's own links
@@ -581,16 +643,23 @@ fn refresh(instance: *runtime.Instance, internal: *InternalState) bool {
     const root = internal.root orelse return false;
     // Nothing changed since the last full check: one registry read.
     const root_base = internal.root_hold.liveBase();
-    if (internal.cacheable) if (root_base) |base| if (internal.cache.fresh(base)) return true;
+    if (root_base) |base| if (isUnchanged(internal, base)) return true;
     const link = live_collections.Link{ .instance = root, .generation = internal.root_generation };
     if (link.get() == null) {
         internal.cache = .{};
         clear(instance);
         return false;
     }
+    if (isChildren(internal)) if (root_base) |base| {
+        clear(instance);
+        // A failed refill must never become a kept partial result.
+        base.child_facts.elements_known = refill(instance, root);
+        return base.child_facts.elements_known;
+    };
     if (internal.cacheable) {
         const document = live_collections.nodeDocument(root);
-        const version = if (document) |doc| live_collections.treeVersion(doc) else null;
+        // A form's controls stand until a change that can touch them: the refill below reads under the number watched from now.
+        const version = if (document) |doc| (if (isControls(internal)) live_collections.watchForms(doc, root_base, false) else live_collections.treeVersion(doc)) else null;
         const valid = internal.cache.begin(link, document, version);
         if (root_base) |base| internal.cache.keyDocument(base);
         if (valid) return true;
@@ -612,13 +681,56 @@ fn refresh(instance: *runtime.Instance, internal: *InternalState) bool {
     return internal.cache.version != null;
 }
 
+/// Whether this collection is its root's `children`.
+inline fn isChildren(internal: *const InternalState) bool {
+    return internal.refill == @as(?Refill, &refillElementChildren);
+}
+
+/// Whether `elements` is what the collection's root, whose node is `root`, has now. A `children` collection's is until a
+/// child is linked or unlinked, which the node says (NodeBase.ChildFacts.elements_known; a node has one such collection
+/// at a time: [SameObject]); a form's controls until a change that can touch them; any other's until the document's tree
+/// version moves.
+inline fn isUnchanged(internal: *const InternalState, root: *const dom.NodeBase) bool {
+    if (isChildren(internal)) {
+        if (comptime debug_checks) if (root.child_facts.elements_known) checkChildren(internal, root);
+        return root.child_facts.elements_known;
+    }
+    if (isControls(internal)) {
+        const same = internal.cache.freshForms(root);
+        if (comptime debug_checks) if (same) checkControls(@constCast(internal));
+        return same;
+    }
+    return internal.cacheable and internal.cache.fresh(root);
+}
+
+/// Whether this collection is a form's or a fieldset's `elements`.
+inline fn isControls(internal: *const InternalState) bool {
+    return internal.refill == @as(?Refill, &refillFormControls);
+}
+
+/// Debug: a `children` collection that says it is unchanged is the tree's - its first elements, so that a test's loop over
+/// a long one stays one walk.
+fn checkChildren(internal: *const InternalState, root: *const dom.NodeBase) void {
+    const bound = 64;
+    const elements = internal.elements.toSlice();
+    var at: usize = 0;
+    var child = root.firstChild();
+    while (child) |node| : (child = node.next_sibling) {
+        if (node.node_type != dom.NodeBase.ELEMENT_NODE) continue;
+        if (at == bound) return;
+        invariant.assert(at < elements.len and elements[at].instance == node.registeredInstance(), @src());
+        at += 1;
+    }
+    invariant.assert(at == elements.len, @src());
+}
+
 /// Named reads already inspect the whole buffer. Validate it before exposing
 /// any element; item() checks just its own entry to keep indexed loops linear.
 fn refreshNamed(instance: *runtime.Instance, internal: *InternalState) void {
     if (refresh(instance, internal)) return;
     for (internal.elements.toSlice()) |link| {
         if (link.get() == null) {
-            internal.cache = .{};
+            forget(internal);
             _ = refresh(instance, internal);
             return;
         }
@@ -712,7 +824,7 @@ pub fn call_item(instance: *runtime.Instance, index: u32) anyerror!?*runtime.Ins
         internal.cache.remember(index, element);
         return element;
     }
-    internal.cache = .{};
+    forget(internal);
     _ = refresh(instance, internal);
     const replacement = internal.elements.get(index) orelse return null;
     const element = replacement.get() orelse return null;
@@ -740,19 +852,171 @@ pub fn call_namedItem(instance: *runtime.Instance, name: runtime.DOMString) anye
     for (internal.elements.toSlice()) |link| {
         const element = link.get() orelse continue;
         const names = namesOf(element) orelse continue;
-        if (std.mem.eql(u8, names.id, name_slice)) return element;
-        if (names.name) |value| if (std.mem.eql(u8, value, name_slice)) return element;
+        if (names.has(name_slice)) return element;
     }
 
     return null;
 }
 
+/// The next read fills the collection again.
+fn forget(internal: *InternalState) void {
+    internal.cache = .{};
+    if (isChildren(internal)) if (internal.root_hold.liveBase()) |root| {
+        root.child_facts.elements_known = false;
+    };
+}
+
+// ----------------------------------------------------------------------------
+// Direct members (src/webidl/codegen/direct_members.zig; lane bind621, GitHub
+// #621): the answers of a collection whose tree has not changed since it was
+// last filled. Another's is filled by the generic callback, which may allocate.
+// `inline`: "an item, no item, or ask the generic callback" is three answers,
+// which a function returns through memory, and the caller read it back wider
+// than it was written: one stalled load a call.
+// ----------------------------------------------------------------------------
+
+inline fn unchangedElements(state: *const State) error{AskGeneric}![]const live_collections.Link {
+    const internal = state.own._internal orelse return error.AskGeneric;
+    if (internal.refill != null) {
+        const root = internal.root_hold.liveBase() orelse return error.AskGeneric;
+        if (!isUnchanged(internal, root)) return error.AskGeneric;
+    }
+    return internal.elements.toSlice();
+}
+
+pub inline fn direct_length(state: *const State) error{AskGeneric}!u32 {
+    return @intCast((try unchangedElements(state)).len);
+}
+
+pub inline fn direct_item(state: *const State, index: u32) error{AskGeneric}!?*const runtime.Instance {
+    const elements = try unchangedElements(state);
+    if (index >= elements.len) return null;
+    return elements[index].get() orelse error.AskGeneric;
+}
+
+/// `namedItem(name)`, and `collection[name]`. Of the controls of a form more than one may have the name, and then
+/// HTMLFormControlsCollection's answer is a list of them and HTMLCollection's the first: the generic callback's.
+pub inline fn direct_namedItem(state: *const State, name: *dom.CallText) error{AskGeneric}!?*const runtime.Instance {
+    const elements = try unchangedElements(state);
+    const internal = state.own._internal.?;
+    const place = if (internal.answers.has(name) and namesKnown(internal)) name_answers.NameAnswers.placeOf(name) else try findPlace(internal, name);
+    if (comptime debug_checks) checkPlace(internal, name, place);
+    if (place < elements.len) return elements[place].get() orelse return error.AskGeneric;
+    if (place == name_answers.several) return error.AskGeneric;
+    return null;
+}
+
+/// Whether no element of the list has another ID or name since the answers were given. The document's version says so of most
+/// lists, and `unchangedElements` asked it; a node says it of its `children` (NodeBase.ChildFacts.names_known).
+inline fn namesKnown(internal: *const InternalState) bool {
+    if (!isChildren(internal)) return true;
+    return (internal.root_hold.liveBase() orelse return false).child_facts.names_known;
+}
+
+/// Where `name` is among the elements, looked for and kept.
+noinline fn findPlace(internal: *InternalState, name: *dom.CallText) error{AskGeneric}!name_answers.Place {
+    const elements = internal.elements.toSlice();
+    if (elements.len == 0 or name.len == 0) return name_answers.nobody;
+    const first = elements[0].get() orelse return error.AskGeneric;
+    const scope = runtime.BrowserScope.ofInstance(first);
+    const stamps = dom.agent_hosts.stampsOf(first.ctx);
+    // A list with no root is as it was filled, and nothing says when a name in it changes.
+    const kept = internal.refill != null;
+    if (kept) {
+        if (isChildren(internal)) if (internal.root_hold.liveBase()) |root| if (!root.child_facts.names_known) {
+            internal.answers.end();
+            root.child_facts.names_known = true;
+        };
+        internal.answers.begin(stamps);
+    }
+    // The name as an attribute value's number: with none, no attribute of the Browser has the value.
+    const values = dom.attribute_values.tableOf(scope) orelse return name_answers.nobody;
+    const wanted = values.recall(name.bytes(), &name.value);
+    const place = if (wanted == .empty) name_answers.nobody else try placeOf(internal, scope, wanted);
+    if (kept) internal.answers.keep(stamps, name, place);
+    return place;
+}
+
+/// Where the element named `wanted` is: the first of them, or `several` when more than one of a form's controls is.
+fn placeOf(internal: *InternalState, scope: *runtime.BrowserScope, wanted: dom.attribute_values.ValueId) error{AskGeneric}!name_answers.Place {
+    const elements = internal.elements.toSlice();
+    const reader = dom.element_data.NodeReader.of(scope) orelse return error.AskGeneric;
+    const unique = namesAreLists(internal);
+    var makes_table = false;
+    if (internal.answers.tableNow(elements.len, &makes_table)) |table| return table.places.get(wanted) orelse name_answers.nobody;
+    if (makes_table) if (try tableOfNames(internal, reader)) |table| return table.places.get(wanted) orelse name_answers.nobody;
+    var found = name_answers.nobody;
+    for (elements, 0..) |link, place| {
+        const element = link.get() orelse return error.AskGeneric;
+        if (!isNamed(reader.viewOf(dom.node_base.ofState(element.state)), wanted)) continue;
+        if (!unique) return @intCast(place);
+        if (found != name_answers.nobody) return name_answers.several;
+        found = @intCast(place);
+    }
+    return found;
+}
+
+/// Every name of the list. Null when there is no memory: the list is walked.
+noinline fn tableOfNames(internal: *InternalState, reader: dom.element_data.NodeReader) error{AskGeneric}!?*name_answers.NameAnswers.Table {
+    const unique = namesAreLists(internal);
+    const table = internal.answers.newTable(internal.allocator) catch return null;
+    for (internal.elements.toSlice(), 0..) |link, place| {
+        const element = link.get() orelse return error.AskGeneric;
+        const data = reader.viewOf(dom.node_base.ofState(element.state));
+        for (data.data.stored()) |entry| {
+            if (entry.name != id_attribute and !(entry.name == name_attribute and data.name.isHtml())) continue;
+            table.add(internal.allocator, entry.value, @intCast(place), unique) catch return null;
+        }
+    }
+    table.stamp = internal.answers.stamp;
+    return table;
+}
+
+/// Whether a name more than one element has is another answer than the first of them: of `form.elements`
+/// (HTMLFormControlsCollection.namedItem).
+inline fn namesAreLists(internal: *const InternalState) bool {
+    return isControls(internal) and !internal.fieldset_controls;
+}
+
+const id_attribute = dom.attribute_names.comptimeLocalId("id");
+const name_attribute = dom.attribute_names.comptimeLocalId("name");
+
+/// DOM 4.2.10.2: "it has an ID which is key; it is in the HTML namespace and has a name attribute whose value is key" - both
+/// attributes in no namespace, as Element.id and the browsers' name reads.
+inline fn isNamed(data: dom.element_data.View, wanted: dom.attribute_values.ValueId) bool {
+    for (data.data.stored()) |entry| {
+        if (entry.value != wanted) continue;
+        if (entry.name == id_attribute or (entry.name == name_attribute and data.name.isHtml())) return true;
+    }
+    return false;
+}
+
+/// Debug: what a direct read answers is what a walk along the list finds, by the names' own bytes.
+fn checkPlace(internal: *const InternalState, name: *const dom.CallText, place: name_answers.Place) void {
+    var found = name_answers.nobody;
+    for (internal.elements.toSlice(), 0..) |link, at| {
+        const names = namesOf(link.get() orelse return) orelse continue;
+        if (name.len == 0 or !names.has(name.bytes())) continue;
+        found = if (found != name_answers.nobody) name_answers.several else @intCast(at);
+        if (found == name_answers.several or !namesAreLists(internal)) break;
+    }
+    invariant.assert(found == place, @src());
+}
+
 /// The two strings an element of the collection is named by, read in place:
-/// its ID (Element.id) and its `name` attribute as getAttribute("name")
-/// finds it. namedItem and the supported property names read both here, so
+/// its ID (Element.id) and its `name` attribute, in no namespace as the ID
+/// is. namedItem and the supported property names read both here, so
 /// they cannot disagree, and neither copies a string per element (a named
 /// read of form.elements made four copies per control).
-const ElementNames = struct { id: []const u8, name: ?[]const u8 };
+const ElementNames = struct {
+    id: []const u8,
+    name: ?[]const u8,
+
+    /// Whether it is named `name`, which is not empty.
+    fn has(self: ElementNames, name: []const u8) bool {
+        return std.mem.eql(u8, self.id, name) or if (self.name) |own| std.mem.eql(u8, own, name) else false;
+    }
+};
 
 fn namesOf(element: *runtime.Instance) ?ElementNames {
     const data = dom.element_data.of(element) orelse return null;
@@ -763,11 +1027,12 @@ fn namesOf(element: *runtime.Instance) ?ElementNames {
     // Object.getOwnPropertyNames and `in` (dom/nodes/Element-children.html,
     // Element- and Document-getElementsByTagName.html,
     // dom/collections/HTMLCollection-supported-property-names.html; Chrome
-    // 157, Firefox 160 and Safari 27.2 pass).
-    const name: ?[]const u8 = if (data.indexOfQualifiedName("name")) |index|
-        (if (data.attributeAt(index)) |entry| (if (data.name.isHtml()) entry.value else null) else null)
-    else
-        null;
+    // 157, Firefox 160 and Safari 27.2 pass). The name attribute is the one in
+    // no namespace, as every attribute HTML and DOM name is and as the three
+    // read it (Blink Element::GetNameAttribute, WebKit getNameAttribute, Gecko
+    // nsGkAtoms::name in kNameSpaceID_None): `setAttributeNS('urn:x', 'name',
+    // 'a')` names nothing.
+    const name: ?[]const u8 = if (data.name.isHtml()) data.findValue(null, "name") else null;
     return .{ .id = data.idValue(), .name = name };
 }
 
@@ -801,6 +1066,7 @@ pub fn addElement(instance: *runtime.Instance, element: *runtime.Instance) !void
 pub fn clear(instance: *runtime.Instance) void {
     const internal = getInternal(instance) orelse return;
     internal.elements.clear();
+    internal.answers.end();
 
     // Update length in state
     const state = instance.getState(State);

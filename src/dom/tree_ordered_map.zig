@@ -1384,7 +1384,7 @@ inline fn queryCachesIn(document: *runtime.Instance, maps: *Maps) ?*QueryCaches 
 }
 
 noinline fn makeQueryCaches(document: *runtime.Instance, maps: *Maps) ?*QueryCaches {
-    const stamps = runtime.BrowserScope.ofInstance(document).of(SelectorQueryCache.Stamps) catch return null;
+    const stamps = @import("agent_hosts.zig").stampsOf(document.ctx);
     const caches = maps.allocator.create(QueryCaches) catch return null;
     caches.* = .{ .selectors = .initStamped(maps.allocator, stamps) };
     maps.query_caches = caches;

@@ -202,9 +202,11 @@ pub const ReadPathCounts = struct {
     /// #621; binding_plumbing.leanNodeReceiver): a simple member of a node
     /// interface called on a node's own wrapper that implements it.
     lean_member_calls: u64 = 0,
-    /// The [SameObject] links the binding ran (binding_plumbing.
-    /// linkSameObject): each a full check of both edges, drawing what is
-    /// missing - a read whose child is tied to its owner already runs none.
+    /// The [SameObject] links run, by a script's read (binding_plumbing.
+    /// linkSameObject) or by the owner that keeps the child it just made
+    /// (dom.same_object_cache.made; protocol_tracing): each a full check of
+    /// both edges, drawing what is missing - a read whose child is tied to its
+    /// owner already runs none, and a first read one (GitHub #767).
     same_object_links: u64 = 0,
     /// GitHub #657, #665: the agent's record found on its isolate's own
     /// storage by `ownRecordOf` (windowRealmsOf) on the thread that has the
@@ -923,6 +925,17 @@ pub fn cachesOf(isolate: *ffi.Isolate) ?*@import("wrapper_cache.zig").Caches {
 /// (`ownRecordOf`; lane bind621).
 pub fn realmsOf(isolate: *ffi.Isolate) ?*context_manager.Realms {
     const record = ownRecordOf(isolate) orelse return null;
+    return &record.realms;
+}
+
+/// `realmsOf` for a caller that has `isolate` current - every reader of a
+/// context has - from the isolate's own storage, as `fastRecordOf` reads it:
+/// null before the agent's record is on it and once it has left (forgetAgent),
+/// when `realmsOf` answers, through the agent's end.
+pub inline fn enteredRealmsOf(isolate: *ffi.Isolate) ?*context_manager.Realms {
+    if (comptime @import("builtin").mode == .debug) invariant.assert(ffi.v8_Isolate_GetCurrent() == isolate, @src());
+    const storage = isolate_templates.getTemplateStorage(isolate) orelse return null;
+    const record: *AgentRecord = @ptrCast(@alignCast(storage.agent_record orelse return null));
     return &record.realms;
 }
 

@@ -52,7 +52,7 @@ const Callback = runtime.BorrowedCallbackFunction;
 
 /// A borrowed callback over the Global `global`, as the binding makes one.
 fn borrowedOver(global: *anyopaque) Callback {
-    return .{ .function = .{ .handle = .{ .ptr = global } } };
+    return .{ .function = .{ .handle = .{ .ptr = global } }, .owner = .binding };
 }
 
 // ============================================================================

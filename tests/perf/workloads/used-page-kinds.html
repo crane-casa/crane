@@ -1,0 +1,120 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Reads over many kinds of elements in a page somebody has used</title>
+<!-- What a script does as it walks a page: one statement meets elements of many kinds, where dom.node-type, dom.first-child
+     and their like go round sixteen <div>s. To an engine each kind of element is an object of another shape, and a read is
+     compiled for a few shapes only (V8 stops at four unless it is told otherwise, and Chrome tells it ten), so a walk and a
+     loop over <div>s cost differently, and only the second had a row. The last row reads a form's controls by their names
+     while the page changes elsewhere. All in a page that has what a page gets as a person or an agent uses it, away from the
+     nodes the rows read, and a form that script gave a property of its own with a control elsewhere that names the form. The
+     bar is the one-kind rows': at or below the browsers (lane bind621, GitHub #621). -->
+<style>
+  .row { color: rgb(20, 20, 20); }
+</style>
+<script src="../harness.js"></script>
+<body>
+<button id="menu">Menu</button>
+<div id="tip" popover>Tip</div>
+<dialog id="question"><button>Close</button></dialog>
+<ul id="feed"><li class="row">News</li></ul>
+<form id="signup"><input name="who"><input name="email"><input name="phone"><select name="country"><option>A</option></select></form>
+<input name="outside" form="signup">
+<div id="host"></div>
+<script>
+let used = null;
+// What using the page leaves in it, once.
+function usePage() {
+  if (used) return;
+  if (typeof HTMLElement.prototype.showPopover !== 'function' || typeof HTMLDialogElement !== 'function') throw new perf.Unsupported('popovers and dialogs');
+  const $ = (id) => document.getElementById(id);
+  $('menu').focus();
+  $('tip').showPopover();
+  $('tip').hidePopover();
+  $('question').showModal();
+  $('question').close();
+  $('signup').scriptsOwn = { controls: $('signup').elements.length };
+  const read = getComputedStyle($('feed').firstChild).color;
+  const observer = new MutationObserver((records) => { used.records += records.length; });
+  observer.observe($('feed'), { childList: true, subtree: true, attributes: true, characterData: true });
+  used = { read, observer, records: 0 };
+}
+// Sixteen elements of eight kinds, one kind after the other.
+const kinds = ['div', 'span', 'p', 'a', 'ul', 'li', 'h1', 'button'];
+function sixteenOfEight(init) {
+  usePage();
+  const all = [];
+  for (let i = 0; i < 16; i++) {
+    const el = document.createElement(kinds[i & 7]);
+    init(el, i);
+    all.push(el);
+  }
+  return all;
+}
+perf.add('dom.node-type-kinds-used', {
+  ops: 200000,
+  setup() { this.els = sixteenOfEight(() => {}); },
+  run(n) { const els = this.els; let k = 0; for (let i = 0; i < n; i++) k += els[i & 15].nodeType; this.sink = k; },
+});
+perf.add('dom.first-child-kinds-used', {
+  ops: 200000,
+  setup() { this.els = sixteenOfEight((el) => { el.appendChild(document.createElement('b')); }); },
+  run(n) { const els = this.els; let k = 0; for (let i = 0; i < n; i++) if (els[i & 15].firstChild !== null) k++; this.sink = k; },
+});
+perf.add('dom.get-attribute-kinds-used', {
+  ops: 200000,
+  setup() { this.els = sixteenOfEight((el, i) => { el.setAttribute('role', i & 1 ? 'listitem' : 'link'); }); },
+  run(n) { const els = this.els; let k = 0; for (let i = 0; i < n; i++) k += els[i & 15].getAttribute('role').length; this.sink = k; },
+});
+// A walk of a page's part, as an agent's script makes it: every node by firstChild and nextSibling, an element's name and two of
+// its attributes, a text's length. One op is one node.
+perf.add('dom.walk-kinds-used', {
+  ops: 20000,
+  setup() {
+    usePage();
+    const card = '<article class="card"><header><h2>Title</h2><a href="/a">Link</a></header><p>Some <em>text</em> and <code>code</code></p>' +
+      '<ul><li>One</li><li role="listitem">Two</li></ul><table><tbody><tr><td>1</td><td>2</td></tr></tbody></table>' +
+      '<label>Name <input name="n"></label><button aria-label="Close">x</button><img alt="A picture"><span>end</span></article>';
+    this.root = document.getElementById('host').appendChild(document.createElement('section'));
+    this.root.innerHTML = card.repeat(16);
+  },
+  run(n) {
+    const root = this.root;
+    let k = 0;
+    let node = root;
+    for (let i = 0; i < n; i++) {
+      if (node.nodeType === 1) {
+        k += node.tagName.length;
+        if (node.getAttribute('role') !== null) k++;
+        if (node.getAttribute('aria-label') !== null) k++;
+      } else {
+        k += node.data.length;
+      }
+      let next = node.firstChild;
+      while (next === null) {
+        if (node === root) { next = root; break; }
+        next = node.nextSibling;
+        if (next === null) node = node.parentNode;
+      }
+      node = next;
+    }
+    this.sink = k;
+  },
+  teardown() { this.root.remove(); },
+});
+// A form's controls by their names, while something else in the page changes once in sixteen reads.
+perf.add('dom.form-named-used', {
+  ops: 200000,
+  setup() { usePage(); this.form = document.getElementById('signup'); this.row = document.getElementById('host').appendChild(document.createElement('p')); },
+  run(n) {
+    const form = this.form, row = this.row;
+    let k = 0;
+    for (let i = 0; i < n; i += 2) {
+      if (form.email.name === 'email') k++;
+      if (form.phone !== null) k++;
+      if ((i & 15) === 0) row.className = i & 16 ? 'row on' : 'row';
+    }
+    this.sink = k;
+  },
+  teardown() { this.row.remove(); },
+});
+</script>

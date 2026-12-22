@@ -24,7 +24,7 @@ const Owning = struct {
 };
 
 /// Any tag: each test's scopes are its own, and only this type uses it there.
-const Registry = runtime.InstanceRegistry(.dom_string_map, Owning);
+const Registry = runtime.InstanceRegistry(.css_style_declaration, Owning);
 
 fn register(scope: *BrowserScope, text: []const u8) !*runtime.Instance {
     const instance = try scope.slab.alloc(&vtable);

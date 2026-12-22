@@ -275,8 +275,10 @@ pub const CallbackThis = runtime.CallbackThis;
 
 /// WebIDL: a callback function type's value (3.2.19) - "a reference to the
 /// function object, and a callback context": the incumbent realm when the
-/// value was converted (null when there was none). OWNED: a hold of its
-/// holder's own, released exactly once - `release` gives the function back.
+/// value was converted (null when there was none), or a script function's own
+/// realm, where nothing can tell the two apart (`keepCallbackFunction`).
+/// OWNED: a hold of its holder's own, released exactly once - `release` gives
+/// the function back.
 pub const CallbackFunction = struct {
     function: Owned,
     context: ?Context,
@@ -329,6 +331,9 @@ pub const CallbackInterface = struct {
     /// only when the hint was confirmed: an entry point of another realm is
     /// still recorded.
     timing_recorded: bool = false,
+    /// From `keepCallbackInterface`: the object is a function whose code is a
+    /// script's, made in `context` (an engine that cannot tell says false).
+    ///
     /// For one call, with `realm`: the caller knows the object to be a
     /// function whose code is a script's, made in `realm` (`isScriptFunction`
     /// and `functionRealm` said so once, and neither can change for a
@@ -3138,18 +3143,24 @@ pub inline fn isConstructor(realm: Context, value: JSValue) bool {
 /// Keep a callback function value past the call it was converted for: a
 /// CallbackFunction of the caller's own (OWNED: released exactly once) whose
 /// callback context is the incumbent realm now - the conversion's, since a
-/// borrowed value lives only for its call (WebIDL 3.2.19 step 2). Keep at most
-/// once, and only during the call: an adapter may MOVE the binding's hold into
-/// the result (V8 does: no new handle is made), after which `callback` refers
-/// to nothing and a second keep gives an undefined function. The binding
-/// still releases its own (then empty) hold when the call returns.
+/// borrowed value lives only for its call (WebIDL 3.2.19 step 2) - or, for a
+/// function whose code is a script's (`isScriptFunction`), its own realm: such
+/// a function is its own incumbent for the whole of its call, so an engine
+/// need not ask who the incumbent is (V8: protocol_callbacks.zig
+/// callbackContext says why nothing can tell).
+///
+/// Keep at most once, and only during the call: an adapter may MOVE the
+/// binding's hold into the result (V8 does where the binding made one), after
+/// which `callback` refers to nothing and a second keep gives an undefined
+/// function. The binding still releases its own (then empty) hold when the call
+/// returns.
 pub inline fn keepCallbackFunction(callback: BorrowedCallbackFunction) CallbackFunction {
     return impl.keepCallbackFunction(callback);
 }
 
 /// Keep a callback interface value past its call: a CallbackInterface of the
-/// caller's own (OWNED), its callback context the incumbent realm now (WebIDL
-/// 3.2.16 step 2). At most once, during the call, as keepCallbackFunction.
+/// caller's own (OWNED), with its callback context (WebIDL 3.2.16 step 2), as
+/// keepCallbackFunction. At most once, during the call.
 pub inline fn keepCallbackInterface(callback: BorrowedCallbackInterface) CallbackInterface {
     return impl.keepCallbackInterface(callback);
 }
@@ -3225,12 +3236,24 @@ pub const TracedCallback = struct {
     }
 };
 
+/// What `keepCallbackInterfaceTraced` gives: the hold, and what the engine saw
+/// of the value while it made it. An owner stores the hold, and a bit for the
+/// rest where it calls the value often enough to keep one - so a hold is not
+/// a word larger for each owner that never asks (an idle MutationObserver's
+/// whole State is one 48-byte block: node650).
+pub const KeptCallbackInterface = struct {
+    callback: TracedCallback,
+    /// As CallbackInterface's: the value is a script function made in the
+    /// hold's `context`.
+    script_function: bool = false,
+};
+
 /// Keep a callback interface value past its call as a TracedHold its owner
-/// traces (refcount step 8): the incumbent realm now its callback context.
+/// traces (refcount step 8), with its callback context as keepCallbackFunction.
 /// The binding's own hold is left to the binding; no realm tag - a traced
 /// value roots nothing, so a detached realm needs no weakening of it. During
 /// the call.
-pub inline fn keepCallbackInterfaceTraced(callback: BorrowedCallbackInterface) TracedCallback {
+pub inline fn keepCallbackInterfaceTraced(callback: BorrowedCallbackInterface) KeptCallbackInterface {
     return impl.keepCallbackInterfaceTraced(callback);
 }
 
@@ -3536,6 +3559,16 @@ pub inline fn createDate(realm: Context, time_value: f64) Error!Owned {
 /// SameValue(x, y).
 pub inline fn sameValue(realm: Context, a: JSValue, b: JSValue) bool {
     return impl.sameValue(realm, a, b);
+}
+
+/// Whether `a` and `b` are the same object - SameValue for two objects, which
+/// are the same value only as one (ECMA-262 SameValueNonNumber): what "whose
+/// callback is callback" asks of an event listener list, whose callbacks and
+/// argument are objects by their conversion (WebIDL 3.2.16). Two loads each and
+/// a compare: no realm, no handle. Both BORROWED, and both objects - a number,
+/// a string or a BigInt is one value in many places, `sameValue`'s to compare.
+pub inline fn sameObject(a: JSValue, b: JSValue) bool {
+    return impl.sameObject(a, b);
 }
 
 /// An object's identity hash: the same for the object's whole life, whether
@@ -4776,6 +4809,11 @@ pub fn enterNativeFrame(agent: ?*Agent) NativeFrame {
 /// interface, not across interfaces.
 pub const TracedSlot = struct {
     name: []const u8,
+    /// The child is the value of the owner's [SameObject] attribute `name`:
+    /// its edge is the one the engine's binding ties a script's read of the
+    /// attribute with, child to owner too, so the read that made the child
+    /// finds it tied (GitHub #767).
+    same_object: bool = false,
     /// The place of the edge in its owner's wrapper itself, for an interface
     /// whose every object has it - a stream's controller, a reader's stream -
     /// and whose impl says how many such edges its objects have
@@ -4831,7 +4869,8 @@ pub const TracedSlot = struct {
 
 // What a slot says of a node costs the shipped build nothing.
 comptime {
-    if (@import("builtin").mode != .debug and @sizeOf(TracedSlot) != @sizeOf(struct { name: []const u8, field: ?u8 })) @compileError("a TracedSlot is its name and its field alone outside Debug");
+    const Shipped = struct { name: []const u8, same_object: bool, field: ?u8 };
+    if (@import("builtin").mode != .debug and @sizeOf(TracedSlot) != @sizeOf(Shipped)) @compileError("a TracedSlot says why its edge keeps a node in Debug alone");
 }
 
 /// `owner` keeps `child` alive: `child`'s wrapper lives for exactly as long as

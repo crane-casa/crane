@@ -839,6 +839,7 @@ pub const collectionEntries = protocol_values.collectionEntries;
 pub const createDate = protocol_values.createDate;
 pub const typeOf = protocol_values.typeOf;
 pub const sameValue = protocol_values.sameValue;
+pub const sameObject = protocol_values.sameObject;
 pub const identityHash = protocol_weak_holds.identityHash;
 pub const toBoolean = protocol_values.toBoolean;
 

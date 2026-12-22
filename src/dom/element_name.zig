@@ -185,6 +185,13 @@ pub const ElementName = struct {
     namespace: Namespace,
     /// One of html_core's static records rather than a Browser's.
     is_static: bool,
+    /// Whether an element of this name can be one a form holds, or a form
+    /// (dom.form_watch, which asks it of every element that comes to a
+    /// watched page or leaves it): a listed element (HTML 4.10.2), an image,
+    /// the form itself - and any name in the HTML namespace that is not
+    /// static: a custom element may be a control (HTML 4.13.3), and a prefix
+    /// gives a control's name a record of its own.
+    of_forms: bool,
 
     /// Whether this is an element in the HTML namespace.
     pub fn isHtml(self: *const ElementName) bool {
@@ -237,7 +244,15 @@ pub const ElementName = struct {
             .qualified_name_upper = comptime upperComptime(local_name),
             .namespace = comptime namespaceOf(namespace_uri),
             .is_static = true,
+            .of_forms = comptime namespaceOf(namespace_uri) == .html and isFormName(local_name),
         };
+    }
+
+    fn isFormName(comptime local_name: []const u8) bool {
+        for ([_][]const u8{ "button", "fieldset", "form", "img", "input", "object", "output", "select", "textarea" }) |name| {
+            if (std.mem.eql(u8, name, local_name)) return true;
+        }
+        return false;
     }
 
     fn upperComptime(comptime bytes: []const u8) []const u8 {
@@ -259,6 +274,7 @@ pub const unnamed: ElementName = .{
     .qualified_name_upper = "",
     .namespace = .none,
     .is_static = true,
+    .of_forms = false,
 };
 
 fn eqlBytes(a: []const u8, b: []const u8) bool {
@@ -505,6 +521,7 @@ fn create(allocator: std.mem.Allocator, namespace_uri: ?[]const u8, prefix: ?[]c
         .references = 1,
         .namespace = namespaceOf(own_namespace),
         .is_static = false,
+        .of_forms = namespaceOf(own_namespace) == .html,
     };
     if (debug_checks and stringBytes(record) != string_bytes) @panic("an element name record's string bytes do not follow from its names");
     return record;
@@ -615,6 +632,26 @@ test "a name is interned once per table, exact in every part, its strings in one
     try std.testing.expect(other_ns.matches(try intern(&scope, "urn:x", "q", "x-foo")));
     try std.testing.expect(!other_ns.matches(try intern(&scope, "urn:y", null, "x-foo")));
     try std.testing.expect(a.is(.html, "x-foo") and prefixed.is(.html, "x-foo") and !a.is(.svg, "x-foo"));
+}
+
+test "a name says whether a form can hold its element: a listed element, an image, a form, and any HTML name of the page's own" {
+    var scope = runtime.BrowserScope.init(std.testing.allocator);
+    defer scope.deinit();
+    const html = infra.namespaces.HTML_NAMESPACE;
+    const svg = infra.namespaces.SVG_NAMESPACE;
+    inline for (.{ "button", "fieldset", "form", "img", "input", "object", "output", "select", "textarea" }) |name| {
+        try std.testing.expect(ElementName.initStatic(html, name).of_forms);
+        try std.testing.expect(!ElementName.initStatic(svg, name).of_forms);
+    }
+    inline for (.{ "div", "label", "option", "legend", "p", "image" }) |name| try std.testing.expect(!ElementName.initStatic(html, name).of_forms);
+    try std.testing.expect(!unnamed.of_forms);
+    for ([_]struct { ?[]const u8, ?[]const u8, []const u8, bool }{
+        .{ html, null, "x-control", true }, .{ html, "h", "input", true }, .{ svg, null, "x-control", false }, .{ "urn:x", null, "input", false }, .{ null, null, "input", false },
+    }) |case| {
+        const name = try intern(&scope, case[0], case[1], case[2]);
+        defer release(&scope, name);
+        try std.testing.expectEqual(case[3], name.of_forms);
+    }
 }
 
 test "tagName uppercases only an HTML element of an HTML document" {

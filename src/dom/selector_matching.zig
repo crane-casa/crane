@@ -1570,20 +1570,19 @@ const Selectors = struct {
     /// which parses for the one call, or throws.
     inline fn kept(caches: ?*tree_ordered_map.QueryCaches, text: *CallText) ?*SelectorQueryCache.Entry {
         const kept_by = caches orelse return null;
-        if (text.selector) |entry| if (text.selector_stamp == kept_by.selectors.stamp) {
-            if (debug_checks) kept_by.selectors.checkKept(entry, text.bytes());
-            return entry;
-        };
-        return keep(kept_by, text);
+        if (text.found_stamp != kept_by.selectors.stamp) return keep(kept_by, text);
+        const entry = text.found.selector;
+        if (debug_checks) kept_by.selectors.checkKept(entry, text.bytes());
+        return entry;
     }
 
     noinline fn keep(kept_by: *tree_ordered_map.QueryCaches, text: *CallText) ?*SelectorQueryCache.Entry {
         const entry = kept_by.selectors.getOrParseEntry(text.bytes()) catch return null;
         // The stamp after the parse: making room for it may have freed one.
         const stamp = kept_by.selectors.stamp;
-        if (stamp != 0) {
-            text.selector = entry;
-            text.selector_stamp = stamp;
+        if (stamp != SelectorQueryCache.no_stamp) {
+            text.found = .{ .selector = entry };
+            text.found_stamp = stamp;
         }
         return entry;
     }

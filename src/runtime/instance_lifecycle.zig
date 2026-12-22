@@ -264,6 +264,17 @@ pub fn isCleanedUpOrCollected(instance: *const Instance) bool {
     return flags.cleanup_complete or flags.wrapper_collected;
 }
 
+/// `generationOf(instance) == generation` and not `isCleanupStarted`, in one read of the slot's stamp: a node its holder
+/// took at `generation` is there and its teardown has not begun.
+pub inline fn isStillLive(instance: *const Instance, generation: u64) bool {
+    return SlabAllocator.isStill(instance, generation, comptime @bitCast(LifecycleFlags{ .cleanup_started = true }));
+}
+
+/// `generationOf(instance) == generation` and not `isCleanedUpOrCollected`, in one read of the slot's stamp.
+pub inline fn isStillOffered(instance: *const Instance, generation: u64) bool {
+    return SlabAllocator.isStill(instance, generation, comptime @bitCast(LifecycleFlags{ .cleanup_complete = true, .wrapper_collected = true }));
+}
+
 /// The adapter finalized the last engine object bound to `instance`, which
 /// the host keeps (see `LifecycleFlags.wrapper_gone`). Only an adapter with
 /// `wrap_tracking` calls it, and only when no other realm's wrapper and no

@@ -30,6 +30,15 @@ pub fn treeVersion(document: *runtime.Instance) ?u64 {
     return @import("refcount.zig").treeVersion(document);
 }
 
+/// The document's number of what its forms hold (refcount.DocumentCounts.forms), and the same for something found now, of the
+/// form or the fieldset `of`, and kept: `by_id` when one of the controls asked has a form attribute.
+pub fn formsVersion(document: *runtime.Instance) ?u64 {
+    return @import("refcount.zig").formsVersion(document) orelse return null;
+}
+pub fn watchForms(document: *runtime.Instance, of: ?*const NodeBase, by_id: bool) ?u64 {
+    return @import("refcount.zig").watchForms(document, of, by_id) orelse return null;
+}
+
 /// The traced slot a live collection's wrapper keeps its root's opaque root
 /// in (dom.node_holds.MemberHold; refcount design 5h). One slot for every kind
 /// of collection, HTMLCollection's and NodeList's.
@@ -63,9 +72,7 @@ pub const Link = struct {
     /// none of what its old wrapper carried (lane nl687, GitHub #687). A
     /// node is never marked so (its wrapper's end is `wrapper_gone`'s).
     pub fn get(self: Link) ?*runtime.Instance {
-        if (runtime.SlabAllocator.generationOf(self.instance) != self.generation or
-            runtime.instance_lifecycle.isCleanedUpOrCollected(self.instance)) return null;
-        return self.instance;
+        return if (runtime.instance_lifecycle.isStillOffered(self.instance, self.generation)) self.instance else null;
     }
 
     /// `get` for a registry's weak link that hands its node out (refcount
@@ -160,6 +167,19 @@ pub const IndexCache = struct {
     /// on. Each cached entry is still read through `Link.get`, which sees
     /// a teardown that has finished.
     pub inline fn fresh(self: *const IndexCache, root_base: *const NodeBase) bool {
+        return self.freshBy(.tree, root_base);
+    }
+
+    /// `fresh` for what was found of a form, by its controls, which a mutation that can touch no form leaves as it is: the
+    /// cache's version is the document's number of that (`watchForms`). The same words hold of it: a control or an image
+    /// enters or leaves the tree only by a mutation that moves the number.
+    pub inline fn freshForms(self: *const IndexCache, root_base: *const NodeBase) bool {
+        return self.freshBy(.forms, root_base);
+    }
+
+    const Number = enum { tree, forms };
+
+    inline fn freshBy(self: *const IndexCache, comptime number: Number, root_base: *const NodeBase) bool {
         const is_document = root_base.node_type == NodeBase.DOCUMENT_NODE;
         const key = if (is_document) root_base.keyAsDocument() else root_base.documentKey();
         if (self.document_key == 0 or key != self.document_key) return false;
@@ -168,21 +188,28 @@ pub const IndexCache = struct {
         const document = if (is_document) @constCast(root_base) else named: {
             const link = self.document orelse return false;
             if (runtime.SlabAllocator.generationOf(link.instance) != link.generation) return false;
-            break :named root_base.documentBase() orelse return self.freshByRegistry();
+            break :named root_base.documentBase() orelse return self.freshByRegistry(number);
         };
         const counts = @import("refcount.zig").countsOfDocumentNode(document) orelse return false;
-        const same = if (self.version) |version| counts.version.tree == version else false;
-        if (builtin.mode == .debug) invariant.assert(same == self.freshByRegistry(), @src());
+        const now: u64 = switch (number) {
+            .tree => counts.version.tree,
+            .forms => counts.forms,
+        };
+        const same = if (self.version) |version| now == version else false;
+        if (builtin.mode == .debug) invariant.assert(same == self.freshByRegistry(number), @src());
         return same;
     }
 
     /// `fresh` for a document that has no node of its own, once the keys
     /// agree.
-    noinline fn freshByRegistry(self: *const IndexCache) bool {
+    noinline fn freshByRegistry(self: *const IndexCache, comptime number: Number) bool {
         const version = self.version orelse return false;
         const document = self.document orelse return false;
         if (runtime.SlabAllocator.generationOf(document.instance) != document.generation) return false;
-        return treeVersion(document.instance) == version;
+        return switch (number) {
+            .tree => treeVersion(document.instance),
+            .forms => formsVersion(document.instance),
+        } == version;
     }
 
     /// After `begin`: remember the document key of the root whose document

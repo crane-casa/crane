@@ -340,10 +340,11 @@ pub fn get_length(instance: *runtime.Instance) anyerror!u32 {
 
 // The lists the direct members answer (codegen direct_members.zig): a static one, whose nodes it holds; a node's
 // childNodes, whose parent keeps the count and a place (dom.child_index); and getElementsByName's, while nothing has
-// changed since its items were counted. The other live lists walk or allocate: the generic callback's.
+// changed since its items were counted. The other live lists walk or allocate: the generic callback's. `inline`: "an
+// item, no item, or ask the generic callback" is three answers, which a function returns through memory.
 
 /// `get_length`, a direct member.
-pub fn direct_length(state: *const State) error{AskGeneric}!u32 {
+pub inline fn direct_length(state: *const State) error{AskGeneric}!u32 {
     const internal = state.own._internal orelse return error.AskGeneric;
     if (!internal.is_live) return @intCast(internal.held.holds.len);
     if (internal.live_type == .children) return dom.child_index.length(internal.root_hold.liveBase() orelse return 0);
@@ -352,7 +353,7 @@ pub fn direct_length(state: *const State) error{AskGeneric}!u32 {
 }
 
 /// `call_item`, a direct member.
-pub fn direct_item(state: *const State, index: u32) error{AskGeneric}!?*const runtime.Instance {
+pub inline fn direct_item(state: *const State, index: u32) error{AskGeneric}!?*const runtime.Instance {
     const internal = state.own._internal orelse return error.AskGeneric;
     if (!internal.is_live) return internal.held.get(index);
     if (internal.live_type == .children) {

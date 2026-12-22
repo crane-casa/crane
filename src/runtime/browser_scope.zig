@@ -297,7 +297,6 @@ pub const BrowserScope = struct {
         html_video_element,
         canvas_rendering_context_2d,
         css_style_declaration,
-        dom_string_map,
         svg_image_element,
         svg_use_element,
         // dom.smil.document_animations (lane dnd1): an animation element's
