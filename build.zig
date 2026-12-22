@@ -1000,6 +1000,49 @@ fn checkOneTargetPerCompile(b: *std.Build, check: *std.Build.Step) void {
     }
 }
 
+/// -Dstrip-tests: a program that imports a module without debug information
+/// has none itself. One module can be a test executable's root and part of
+/// another program - the graph's `interfaces` is interfaces-check's root and
+/// an import of the snapshot generator - and this compiler crashes in its LLVM
+/// backend on a program whose root keeps debug information that one of its
+/// modules lacks (GitHub #817). Walks what the top-level steps reach, again
+/// until nothing changes: a root that loses its own here may be an import of
+/// another program.
+fn stripWholePrograms(b: *std.Build) void {
+    var compiles: std.ArrayList(*std.Build.Step.Compile) = .empty;
+    var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
+    var stack: std.ArrayList(*std.Build.Step) = .empty;
+    for (b.top_level_steps.values()) |top| stack.append(b.allocator, &top.step) catch @panic("OOM");
+    while (stack.pop()) |step| {
+        if ((seen.getOrPut(b.allocator, step) catch @panic("OOM")).found_existing) continue;
+        if (step.cast(std.Build.Step.Compile)) |compile| compiles.append(b.allocator, compile) catch @panic("OOM");
+        stack.appendSlice(b.allocator, step.dependencies.items) catch @panic("OOM");
+    }
+    var changed = true;
+    while (changed) {
+        changed = false;
+        for (compiles.items) |compile| {
+            if (compile.root_module.strip == true or !importsStripped(b, compile.root_module)) continue;
+            compile.root_module.strip = true;
+            changed = true;
+        }
+    }
+}
+
+/// Whether a module `root` reaches through imports is built without debug
+/// information.
+fn importsStripped(b: *std.Build, root: *std.Build.Module) bool {
+    var seen: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty;
+    var pending: std.ArrayList(*std.Build.Module) = .empty;
+    pending.appendSlice(b.allocator, root.import_table.values()) catch @panic("OOM");
+    while (pending.pop()) |module| {
+        if ((seen.getOrPut(b.allocator, module) catch @panic("OOM")).found_existing) continue;
+        if (module.strip == true) return true;
+        pending.appendSlice(b.allocator, module.import_table.values()) catch @panic("OOM");
+    }
+    return false;
+}
+
 /// `module` as a program built for the host imports it (GitHub #458): the
 /// module itself when it is built for the host already or names no target
 /// (then it takes its importer's), else a copy built for the host whose
@@ -8362,6 +8405,10 @@ pub fn build(b: *std.Build) void {
     if (system_library_check) |check| for (b.top_level_steps.values()) |top| {
         if (&top.step != configure_environment_step) top.step.dependOn(&check.step);
     };
+
+    // Once every program exists: one that imports a stripped test
+    // executable's root is stripped whole.
+    if (launch.strip_tests and !launch.sanitize_thread) stripWholePrograms(b);
 
     // A cross build's graph, read here, once every step exists, and made
     // after the loop above so that it compiles nothing (checkCrossLinks).
