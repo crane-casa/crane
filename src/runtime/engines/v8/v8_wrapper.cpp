@@ -4369,6 +4369,24 @@ class HolderAnchor final : public PlatformAnchor {
 
 static_assert(sizeof(HolderAnchor) == sizeof(PlatformAnchor), "a holder anchor adds only its Trace");
 
+/// The capacity a list of anchors keeps however few it holds.
+static constexpr size_t kAnchorListFloor = 1024;
+
+extern "C++" {
+/// A list of anchors - the registry's, or a record's of dropped ones - follows
+/// what it holds down: with less than a quarter of its buffer in use it moves
+/// to one of twice its size, and gives the old one back. Never below the
+/// floor.
+template <typename Anchor>
+static void followDown(std::vector<Anchor*>& list) {
+    if (list.capacity() <= kAnchorListFloor || list.size() * 4 >= list.capacity()) return;
+    std::vector<Anchor*> smaller;
+    smaller.reserve(std::max(list.size() * 2, kAnchorListFloor));
+    smaller.insert(smaller.end(), list.begin(), list.end());
+    list.swap(smaller);
+}
+}  // extern "C++"
+
 /// The agent's node anchors, for weak processing (design 4.5): a cppgc
 /// object rooted by its record (IsolateData::node_anchors), whose Trace only
 /// registers ProcessWeak - Blink's ActiveScriptWrappableManager pattern
@@ -4393,22 +4411,6 @@ class NodeWrapperRegistry final : public cppgc::GarbageCollected<NodeWrapperRegi
     /// generation, --cppgc-young-generation is off). Each anchor's `index_`
     /// is its place here.
     std::vector<NodeAnchor*> anchors;
-
-    /// The capacity kept after a collection empties most of `anchors`.
-    static constexpr size_t kShrinkFloor = 1024;
-
-    /// A list of anchors - this one, or a record's list of dropped ones -
-    /// follows what it holds down: with less than a quarter of its buffer in
-    /// use it moves to one of twice its size, and gives the old one back.
-    /// Never below the floor.
-    template <typename Anchor>
-    static void followDown(std::vector<Anchor*>& list) {
-        if (list.capacity() <= kShrinkFloor || list.size() * 4 >= list.capacity()) return;
-        std::vector<Anchor*> smaller;
-        smaller.reserve(std::max(list.size() * 2, kShrinkFloor));
-        smaller.insert(smaller.end(), list.begin(), list.end());
-        list.swap(smaller);
-    }
 
     /// `anchor` joins the registry (its wrap, v8_NodeWrapper_Attach); room
     /// for it was reserved before it was made.
@@ -7185,8 +7187,8 @@ static void freeDroppedAnchors(IsolateData* record) {
     dropped.clear();
     dropped_platform.clear();
     // The lists follow the drops down, as the registry does.
-    NodeWrapperRegistry::followDown(dropped);
-    NodeWrapperRegistry::followDown(dropped_platform);
+    followDown(dropped);
+    followDown(dropped_platform);
 }
 
 // ---- The pointer-table entries dropped wrappers leave (lane wr1 b11) ----
@@ -8454,7 +8456,7 @@ extern "C" void v8_NodeWrapper_Attach(Isolate* isolate, Global<Object>* box, voi
     // anchors (the perf pair's dom.create-element ran 9.6x, gc_bench's
     // wrapper-churn-nogc 4.7x, 83f1e0e187b).
     if (registry->anchors.size() == registry->anchors.capacity()) {
-        registry->anchors.reserve(std::max<size_t>(NodeWrapperRegistry::kShrinkFloor, registry->anchors.capacity() * 2));
+        registry->anchors.reserve(std::max<size_t>(kAnchorListFloor, registry->anchors.capacity() * 2));
     }
     // 3. The anchor. A collection this allocation starts runs before it
     //    exists.
