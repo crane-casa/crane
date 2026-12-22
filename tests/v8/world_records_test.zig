@@ -152,6 +152,47 @@ test "a make-and-drop loop does not rebuild its table at each collection" {
     try testing.expectEqual(shrinks, maker.records.shrinks);
 }
 
+test "the host's critical notice brings the table down at once: a world that goes quiet after a burst never ends two quiet epochs" {
+    var maker: Maker = .{};
+    defer maker.end();
+    const cells = try testing.allocator.alloc(Cell, 60_000);
+    defer testing.allocator.free(cells);
+    var stays: [5]Cell = undefined;
+    for (&stays) |*entry| {
+        entry.* = maker.cell();
+        try maker.put(entry);
+    }
+    // At the floor, and past it (60,000 fill over 65,536 slots' load): one collection takes the burst, and nothing after it.
+    for ([_]usize{ 30_000, 60_000 }) |size| {
+        for (cells[0..size]) |*entry| {
+            entry.* = maker.cell();
+            try maker.put(entry);
+        }
+        for (cells[0..size]) |*entry| maker.records.remove(entry);
+        maker.records.endEpoch();
+        try testing.expect(maker.records.map.capacity() >= WorldRecords.shrink_floor);
+        maker.records.giveBackSlots(testing.allocator);
+        try testing.expect(maker.records.map.capacity() <= 1024);
+        for (&stays) |*entry| try testing.expectEqual(@as(?*Cell, entry), maker.records.get(entry.instance));
+    }
+}
+
+test "a table of a handful of records is not rebuilt at its own size: not at each record freed, not at a notice, which returns" {
+    var maker: Maker = .{};
+    defer maker.end();
+    var cells: [60]Cell = undefined;
+    // Three epochs: the burst's, and two quiet ones.
+    try maker.burst(&cells);
+    for (0..3) |_| try maker.burst(cells[0..4]);
+    try testing.expectEqual(@as(u32, 128), maker.records.map.capacity());
+    const shrinks = maker.records.shrinks;
+    for (0..20) |_| try maker.burst(cells[0..4]);
+    maker.records.giveBackSlots(testing.allocator);
+    maker.records.giveBackSlots(testing.allocator);
+    try testing.expectEqual(shrinks, maker.records.shrinks);
+    try testing.expectEqual(@as(u32, 128), maker.records.map.capacity());
+}
+
 test "meanMissProbe: an empty table costs nothing per miss, a loaded one some slots but fewer than its capacity" {
     var map: std.AutoHashMap(usize, void) = .init(testing.allocator);
     defer map.deinit();

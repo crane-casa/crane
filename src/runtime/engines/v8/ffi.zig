@@ -1134,6 +1134,14 @@ pub extern fn v8_Debug_ReactionCallables(isolate: ?*Isolate) u64;
 /// (v8_Object_NewDictionary, lane str652): the tests' engaged count. 0 for a
 /// null isolate or one the adapter did not make.
 pub extern fn v8_Debug_DictionaryTemplateObjects(isolate: ?*Isolate) u64;
+/// B1b's engaged counts (lane str652): the reaction functions `isolate` made,
+/// the reactions that re-armed a pooled one, the pooled holders let go.
+pub extern fn v8_Debug_ReactionFunctionsMade(isolate: ?*Isolate) u64;
+pub extern fn v8_Debug_ReactionsRearmed(isolate: ?*Isolate) u64;
+pub extern fn v8_Debug_ReactionPoolReleased(isolate: ?*Isolate) u64;
+/// The pooled holders `isolate`'s realms keep now (B1b): at most
+/// realm_finalizers.ReactionPool.cap a live realm, none of an ended realm's.
+pub extern fn v8_Debug_ReactionPoolLive(isolate: ?*Isolate) u64;
 
 /// One member's value for v8_Object_NewDictionary (v8_wrapper.cpp
 /// CraneDictionaryValue): `kind` 0 undefined, 1 null, 2 boolean, 3 number, 4
@@ -2414,6 +2422,27 @@ pub extern fn v8_Promise_React(
 /// ended - does nothing. An empty handle is left alone. No script, no
 /// checkpoint.
 pub extern fn v8_Reaction_Disarm(holder: *Value) void;
+
+/// `v8_Promise_React` with a function its realm's pool kept (batch B1b):
+/// `holder` (BORROWED) - a reaction holder of `context`'s realm whose
+/// reaction ended by its own settlement - re-armed with `callback(data)`,
+/// its function reacting to `promise`. False - `callback` never runs - when
+/// the holder is empty, still armed or no holder, or the reaction could not
+/// be attached: the caller makes a new function.
+pub extern fn v8_Promise_ReactAgain(
+    context: *Context,
+    promise: *Value,
+    holder: *Value,
+    callback: ZigReactionCallback,
+    data: ?*anyopaque,
+) bool;
+
+/// A settled reaction's holder made ready for its realm's pool: weak with no
+/// finalizer.
+pub extern fn v8_Reaction_Pool(holder: *Value) void;
+
+/// A pooled holder let go (disposed and counted).
+pub extern fn v8_Reaction_PoolRelease(holder: *Value) void;
 
 /// `array[index] = undefined` in the array's own creation context: how a
 /// reaction's holder or an asynchronous iterator's state is disarmed. `array`

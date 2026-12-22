@@ -1023,6 +1023,19 @@ fn currentCaches() ?*Caches {
     return @import("protocol_agents.zig").cachesOf(isolate);
 }
 
+/// The host asks `isolate`'s agent for its memory back
+/// (engine.notifyMemoryPressure at `.critical`, protocol_agents.zig), and the
+/// collection of that notice has returned: each of the agent's caches - every
+/// realm's, every isolated world's - forgets the bursts its map was kept
+/// large for (`WorldRecords.giveBackSlots`). On the agent's own thread,
+/// outside the collector.
+pub fn memoryPressure(isolate: *v8.Isolate) void {
+    const caches = @import("protocol_agents.zig").cachesOf(isolate) orelse return;
+    // The main world's records are words of their objects: only an isolated
+    // world's cache has a map.
+    for (caches.items) |cache| if (cache.world and !cache.is_tearing_down) cache.world_records.giveBackSlots(cache.allocator);
+}
+
 /// The wrappers every live cache of the current agent holds - every realm's -
 /// for the diagnostics tier (protocol.zig diagnosticCounters,
 /// `wrapper_cache_entries`). A cache left registered at its agent's end is

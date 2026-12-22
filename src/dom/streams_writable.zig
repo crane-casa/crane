@@ -16,6 +16,8 @@ const dictionaries = @import("dictionaries");
 const callbacks = @import("callbacks");
 const webidl = @import("webidl");
 const js = @import("streams_js.zig");
+/// The queues' first-in, first-out list (lane str652, GitHub #652).
+const streams_queue = @import("streams_queue.zig");
 const engine = @import("engine");
 
 const Value = js.Value;
@@ -63,7 +65,7 @@ pub const Stream = struct {
     close_request: ?Deferred = null,
     in_flight_close_request: ?Deferred = null,
     pending_abort_request: ?PendingAbortRequest = null,
-    write_requests: std.ArrayList(Deferred) = .empty,
+    write_requests: streams_queue.Fifo(Deferred) = .empty,
     backpressure: bool = false,
     /// HTML [[Detached]] (a transferable object's): set once the stream is
     /// transferred (StructuredSerializeWithTransfer step 5.6); its transfer
@@ -78,7 +80,7 @@ pub const Stream = struct {
             r.promise.deinit();
             if (r.has_reason) js.forgetTraced(self.instance, js.slot.pending_abort_reason);
         }
-        for (self.write_requests.items) |d| d.deinit();
+        for (self.write_requests.items()) |d| d.deinit();
         self.write_requests.deinit(self.allocator);
         self.allocator.destroy(self);
     }
@@ -94,7 +96,7 @@ pub const Stream = struct {
     /// first.
     pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
         const self = streamOf(instance) orelse return;
-        for (self.write_requests.items) |*request| request.traceCapability(tracer);
+        for (self.write_requests.items()) |*request| request.traceCapability(tracer);
         if (self.in_flight_write_request) |*request| request.traceCapability(tracer);
         if (self.close_request) |*request| request.traceCapability(tracer);
         if (self.in_flight_close_request) |*request| request.traceCapability(tracer);
@@ -276,7 +278,7 @@ pub const Controller = struct {
     sink: ?Sink,
     size_algorithm: SizeAlgorithm = .one,
     strategy_hwm: f64,
-    queue: std.ArrayList(QueueEntry) = .empty,
+    queue: streams_queue.Fifo(QueueEntry) = .empty,
     queue_total_size: f64 = 0,
     started: bool = false,
     /// [[abortController]], kept by a traced edge (js.slot.abort_controller);
@@ -302,7 +304,7 @@ pub const Controller = struct {
     /// its realm (lane leak2).
     pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
         const self = controllerOf(instance) orelse return;
-        for (self.queue.items) |entry| switch (entry) {
+        for (self.queue.items()) |entry| switch (entry) {
             .chunk => |c| c.value.trace(tracer),
             .close_sentinel => {},
         };
@@ -567,7 +569,7 @@ fn isNonNegativeNumber(v: f64) bool {
 }
 
 fn resetQueue(controller: *Controller) void {
-    for (controller.queue.items) |entry| switch (entry) {
+    for (controller.queue.items()) |entry| switch (entry) {
         .chunk => |c| c.value.release(),
         .close_sentinel => {},
     };
@@ -578,7 +580,7 @@ fn resetQueue(controller: *Controller) void {
 /// DequeueValue(container)
 fn dequeueValue(controller: *Controller) QueueEntry {
     // Steps 1-3: remove the first value-with-size.
-    const entry = controller.queue.orderedRemove(0);
+    const entry = controller.queue.popFront();
     // Step 4: subtract its size.
     const size = switch (entry) {
         .chunk => |c| c.size,
@@ -773,7 +775,7 @@ fn addWriteRequest(realm: Realm, stream: *Stream) js.Error!Value {
     // Step 4: Append promise to stream.[[writeRequests]] - its pending
     // capability traced from the stream from here on (lane leak2).
     try stream.write_requests.append(stream.allocator, promise);
-    stream.write_requests.items[stream.write_requests.items.len - 1].keepCapabilityTraced(stream.instance);
+    stream.write_requests.items()[stream.write_requests.len() - 1].keepCapabilityTraced(stream.instance);
     // Step 5: Return promise.
     return result;
 }
@@ -786,8 +788,8 @@ fn addWriteRequest(realm: Realm, stream: *Stream) js.Error!Value {
 /// been written": the pipe holds the stream's writer, so every write request
 /// is the pipe's own.
 pub fn lastPendingWritePromise(stream: *const Stream) error{OutOfMemory}!?Value {
-    const last = if (stream.write_requests.items.len > 0)
-        stream.write_requests.items[stream.write_requests.items.len - 1]
+    const last = if (stream.write_requests.len() > 0)
+        stream.write_requests.items()[stream.write_requests.len() - 1]
     else
         stream.in_flight_write_request orelse return null;
     return last.pendingPromise() orelse error.OutOfMemory;
@@ -825,11 +827,11 @@ fn finishErroring(realm: Realm, stream_instance: *runtime.Instance) void {
     // Step 6: Reject every write request with storedError - each in the
     // list, which the stream's trace reads, and each ended only once the list
     // is empty (lane leak2).
-    for (stream.write_requests.items) |request| request.reject(realm, stored_error);
+    for (stream.write_requests.items()) |request| request.reject(realm, stored_error);
     // Step 7: Set stream.[[writeRequests]] to an empty list.
     var rejected = stream.write_requests;
     stream.write_requests = .empty;
-    for (rejected.items) |request| request.deinit();
+    for (rejected.items()) |request| request.deinit();
     rejected.clearRetainingCapacity();
     stream.write_requests = rejected;
     // Step 8: If there is no pending abort request, reject the close and
@@ -1003,7 +1005,7 @@ fn markCloseRequestInFlight(stream: *Stream) void {
 
 /// WritableStreamMarkFirstWriteRequestInFlight(stream)
 fn markFirstWriteRequestInFlight(stream: *Stream) void {
-    stream.in_flight_write_request = stream.write_requests.orderedRemove(0);
+    stream.in_flight_write_request = stream.write_requests.popFront();
 }
 
 /// WritableStreamRejectCloseAndClosedPromiseIfNeeded(stream)
@@ -1305,11 +1307,11 @@ fn advanceQueueIfNeeded(realm: Realm, controller_instance: *runtime.Instance) vo
         return;
     }
     // Step 7: If controller.[[queue]] is empty, return.
-    if (controller.queue.items.len == 0) return;
+    if (controller.queue.len() == 0) return;
     // Steps 8-10: process the value at the head of the queue.
     // Step 8: PeekQueueValue - the chunk stays at the head of [[queue]],
     // traced, until its write settles (ProcessWrite 4.4); BORROWED from it.
-    switch (controller.queue.items[0]) {
+    switch (controller.queue.items()[0]) {
         .close_sentinel => processClose(realm, controller_instance),
         .chunk => |c| processWrite(realm, controller_instance, c.value.get()),
     }
@@ -1330,8 +1332,8 @@ fn advanceQueueIfNeeded(realm: Realm, controller_instance: *runtime.Instance) vo
 /// memory.
 pub fn inFlightChunk(controller_instance: *runtime.Instance) ?Value {
     const controller = controllerOf(controller_instance) orelse return null;
-    if (controller.queue.items.len == 0) return null;
-    return switch (controller.queue.items[0]) {
+    if (controller.queue.len() == 0) return null;
+    return switch (controller.queue.items()[0]) {
         .chunk => |c| c.value.holdStrongly() catch null,
         .close_sentinel => null,
     };

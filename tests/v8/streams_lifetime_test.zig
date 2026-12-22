@@ -169,8 +169,11 @@ test "a pipe read to its end keeps nothing once script drops it" {
 /// 16 B traced hold of its controller's instead of a 32 B Global, and a
 /// pending capability its owner keeps - the transform's
 /// [[backpressureChangePromise]], the writer's and reader's promises, the
-/// write requests - is one 16 B traced hold instead of two Globals.
-const unread_pipe_through_hold = 704;
+/// write requests - is one 16 B traced hold instead of two Globals. It is
+/// 640 B since lane str652 (GitHub #652): a pending capability nothing
+/// traces - the pipe's promise, the transform's backpressure wait - is one
+/// Global to its JSPromise instead of two (the resolver is the promise).
+const unread_pipe_through_hold = 640;
 
 test "DECLARED: an unread pipeThrough is held by its pending pipe until its realm ends" {
     var page: rounds_lib.Page = undefined;
