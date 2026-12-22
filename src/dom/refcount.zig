@@ -1209,6 +1209,37 @@ pub fn linkChild(node: *NodeBase, parent: *NodeBase) void {
     adjustForeign(tree_root, delta);
 }
 
+/// A copy a clone made from its source (dom.node_copy) names its node document, whose counts are
+/// `counts`: `nodeDocumentChanged` for a node's first document, without its place among the
+/// document's detached trees - which the copy's link takes at once (`linkCopy`), or
+/// `copyStandsAlone` gives it.
+pub inline fn copyMade(counts: *DocumentCounts) void {
+    addTo(&counts.referencing_nodes, 1, "referencing_nodes");
+}
+
+/// The copy `node`, just made (`copyMade`), is not linked at once: the root of a detached tree of
+/// its document.
+pub fn copyStandsAlone(node: *NodeBase, counts: *DocumentCounts) void {
+    node.rc_flags.foreign = true;
+    addTo(&counts.foreign_holds, node.subtree_holds, "foreign_holds");
+    foreignRootJoined(counts);
+}
+
+/// `linkChild` for a copy and its parent's copy, in one document whose counts are `counts`. A
+/// copy as it was made - one reference, its creator's, and no hold but that - is taken over with
+/// one write: nothing of it is counted in its document's detached trees (`copyMade`), and what
+/// its creator's reference held never reaches the parent's chain. Any other takes the full link.
+pub inline fn linkCopy(node: *NodeBase, parent: *NodeBase, counts: *DocumentCounts) void {
+    const made: NodeBase.RcFlags = .{ .creator = true };
+    if (@as(u8, @bitCast(node.rc_flags)) != @as(u8, @bitCast(made)) or node.rc != NodeBase.rc_one or node.subtree_holds != 1) return linkChild(node, parent);
+    if (builtin.mode == .debug) invariant.assert(node.parent_node == null and countsOfParent(parent) == counts, @src());
+    node.rc_flags = .{ .creator = false };
+    node.rc = 0;
+    node.subtree_holds = 0;
+    node.setParent(parent);
+    bumpTreeVersionChild(counts, parent, node, .inserted);
+}
+
 /// Removal (DOM remove 7): `node` leaves its parent and is the root of a
 /// detached tree of its document from here on. Its holds leave the old
 /// parent's chain and count in its document's foreign holds.

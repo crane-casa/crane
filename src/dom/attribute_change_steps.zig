@@ -237,6 +237,9 @@ const Tables = struct {
     by_name: [attribute_names.names.len]EntryMask = @splat(0),
     /// The entries that take an attribute in a namespace.
     namespaced: EntryMask = 0,
+    /// For each static name, whether a change of it can act on a copy (`actsOnCopy`). Rebuilt with
+    /// `by_name`.
+    on_copy: [attribute_names.names.len]bool = own_on_copy,
     /// Debug: every element type's steps by its local name, for the search
     /// `Audit` makes.
     searched: if (audits) Searched else void = if (audits) .{} else {},
@@ -251,6 +254,7 @@ const Tables = struct {
             self.by_name[@backingInt(id)] |= bit;
             if (entry.steps.namespaced) self.namespaced |= bit;
         }
+        for (&self.on_copy, own_on_copy, self.by_name) |*acts, own, installed| acts.* = own or installed != 0;
     }
 
     inline fn entriesOf(self: *const Tables, key: Key) EntryMask {
@@ -261,6 +265,44 @@ const Tables = struct {
 };
 /// Process-wide, written once at start-up (hook.zig).
 var entries: hook.Hook(Tables) = .init(.{});
+
+/// The static names whose own steps (`OwnSteps`) can act on a copy (`actsOnCopy`): an event handler
+/// attribute and the inline style are kept beside the attribute, and a background may be a style
+/// resource of an element in no tree.
+const own_on_copy: [attribute_names.names.len]bool = blk: {
+    @setEvalBranchQuota(1_000_000);
+    var table: [attribute_names.names.len]bool = @splat(false);
+    for (&table, own_by_name) |*acts, own| acts.* = own.event_handler or own.style or own.background;
+    break :blk table;
+};
+
+/// Whether "handle attribute changes" for the attribute `id`, whose
+/// record is `name`, with a null old value, can do anything
+/// for a copy "clone a node" has just made from its source (dom.node_copy) - an element with no
+/// parent and no rare data, that nothing observes, whose type declares no steps of its own. The
+/// other steps ask for what such an element has not: a tree scope's maps (id, name), a slot (slot),
+/// element references kept beside it (references), a connected tree (resource), a kept form owner
+/// or a form's past names (the three form steps). A Debug build holds each skip to that
+/// (`auditCopySkips`).
+pub inline fn actsOnCopy(id: NameId, name: *const attribute_names.QualifiedName) bool {
+    // A name of this Browser's own table has a step only in a namespace (`Key.ofDynamic`).
+    if (!id.isStatic()) return name.namespace_uri != null or name.prefix != null;
+    const index: u32 = @backingInt(id);
+    // An attribute in a namespace, by its own steps' word.
+    if (index >= attribute_names.names.len) return true;
+    return entries.read().on_copy[index];
+}
+
+/// Debug: every step the search by strings finds for the attribute `name` of `element`, whose
+/// change a copy skipped (`actsOnCopy`), is one that has nothing to do there.
+pub inline fn auditCopySkips(element: *const element_name.ElementName, name: *const attribute_names.QualifiedName) void {
+    if (!audits) return;
+    const audit = Audit.begin(element, name.namespace_uri, name.local_name);
+    for (audit.expected.slice()) |step| switch (step.kind) {
+        .resource, .references, .id, .name, .slot, .form_association, .form_past_names, .form_owner => {},
+        .background, .event_handler, .style, .installed, .element_type => std.debug.panic("a clone skipped the attribute change steps of \"{s}\", which has one that can act on a copy: {s}", .{ name.local_name, @tagName(step.kind) }),
+    };
+}
 
 /// A test's swap of the steps tables for empty ones, whose own steps it may
 /// install until the returned guard's `restore()` (Hook.overrideForTest;

@@ -194,6 +194,10 @@ fn nodeBaseOf(instance: *runtime.Instance) ?*NodeBase {
     return &internal.base;
 }
 
+/// What every node type may be given at construction: the source it is a copy of
+/// (dom.node_copy.Birth; "clone a node").
+pub const construction_args = .{"copied"};
+
 /// Node's own construction steps: the generated chain runs EventTarget's
 /// first.
 ///
@@ -206,7 +210,6 @@ fn nodeBaseOf(instance: *runtime.Instance) ?*NodeBase {
 /// Its internal state - the NodeBase in it - is kept by value in this level's
 /// own State (`_embedded`, runtime.OwnState): the node is one block.
 pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, comptime StateType: type, args: anytype) !void {
-    _ = args;
     const node_type = comptime nodeTypeOf(StateType);
 
     // Node's internal state, by value in its own State (runtime.OwnState),
@@ -219,6 +222,15 @@ pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, compti
     // The chain's live bits are a byte of the NodeBase, which the write
     // below replaces whole: carried over (Node's own bit, just set).
     const live = internal.base.live;
+    // A copy made from its source: DOM "clone a single node" gives it the source's node document,
+    // state and registry (dom.node_copy). Its Browser's allocator is asserted once per clone there.
+    if (comptime @hasField(@TypeOf(args), "copied")) {
+        const birth: dom_module.node_copy.Birth = args.copied;
+        internal.* = .{ .base = birth.nodeBase(node_type, live) };
+        instance_bridge.registerCopy(birth.destination.bridge, birth.destination.scope, instance, &internal.base, comptime instance_bridge.bytesOfState(@sizeOf(StateType), @alignOf(StateType)));
+        dom_module.refcount.copyMade(birth.destination.counts);
+        return;
+    }
     // Everything the node allocates later, and every free, goes through its
     // Browser's allocator, runtime.allocatorOf (its NodeBase's `allocator()`),
     // found from its address: so the allocator it is made with must BE that
@@ -1305,8 +1317,16 @@ pub fn cloneANode(
 ) !*runtime.Instance {
     const node_base = &(getInternal(node) orelse return error.InvalidStateError).base;
     const given: ?*NodeBase = if (parent) |p| (if (getInternal(p)) |internal| &internal.base else null) else null;
-    var scope: CloneScope = .{ .direct = dom_module.mutation.clonedChildrenAppendDirectly(given) };
-    return cloneInto(&scope, node, node_base, document, subtree, if (parent) |p| .{ .given = p } else .none, fallback_registry);
+    var clone: Clone = .{
+        .scope = .{
+            .direct = dom_module.mutation.clonedChildrenAppendDirectly(given),
+            // A document freed under its node (NodeBase.document_generation) is none.
+            .destination = if (document orelse if (node_base.documentIsLive()) node_base.documentInstance() else null) |owner| .of(owner) else null,
+        },
+        .document = document,
+        .fallback_registry = fallback_registry,
+    };
+    return clone.run(node_base, subtree, parent);
 }
 
 /// What one "clone a node" works out once for all its copies ([ruling ins653-7]): nothing it
@@ -1323,6 +1343,9 @@ const CloneScope = struct {
     /// each cloned element that names its document's (`registryOfElement`).
     own_for: ?*runtime.Instance = null,
     own: ?*runtime.Instance = null,
+    /// The document the copies are made in, with what a copy made from its source takes of it, or
+    /// null when none is (dom.node_copy).
+    destination: ?dom_module.node_copy.Destination = null,
 
     fn globalRegistryOf(self: *CloneScope, document: *runtime.Instance) !?*runtime.Instance {
         if (self.global_for != document) {
@@ -1352,115 +1375,212 @@ const CloneScope = struct {
     }
 };
 
-/// Where "clone a node" step 4 appends a copy.
-const CloneParent = union(enum) {
-    /// None: the clone's root, given no parent.
-    none,
-    /// The parent the clone's caller gave (a template copy's contents, a selectedcontent's
-    /// fragment): the full append.
-    given: *runtime.Instance,
-    /// A copy this clone made - of the node's parent (step 5), of a clonable shadow root (step
-    /// 6): mutation.appendClonedChild while the scope allows it.
-    made: *runtime.Instance,
-};
-
-/// `node_base` is `node`'s NodeBase: the clone's root's found once through
-/// Node's state, every other node's - a child or shadow child of a node of
-/// this clone, a copy this clone made - read from its tree links or its
-/// State's fixed offset (dom.node_base.ofLiveNode), with no brand check per
-/// node (lane ins653 D4).
-fn cloneInto(
-    scope: *CloneScope,
-    node: *runtime.Instance,
-    node_base: *NodeBase,
+/// One "clone a node" with the copies it makes of its node's descendants: DOM's algorithm calls
+/// itself for each child (step 5) and each clonable shadow root's child (step 6), which here is a
+/// walk of the source with its copy beside it, in the same order - so a tree of any depth is
+/// cloned in the same stack ([ruling ins653-35]). Blink's CloneChildNodesFrom, WebKit's
+/// cloneChildNodesImpl and Gecko's CloneAndAdopt recurse, and their parsers' depth limit does not
+/// bound what script builds.
+///
+/// The order script can tell, custom element upgrades enqueued as each copy is created, is the
+/// recursion's: a node's copy, then its children's, then its shadow tree's, then its next
+/// sibling's.
+const Clone = struct {
+    scope: CloneScope,
+    /// "document" for the copies below the root: the root's own, or, when the root is a document,
+    /// its copy (step 5's "document").
     document: ?*runtime.Instance,
-    subtree: bool,
-    parent: CloneParent,
+    /// "fallbackRegistry", for the light tree; a shadow tree's is null.
     fallback_registry: ?*runtime.Instance,
-) !*runtime.Instance {
-    // Step 2: "Let copy be the result of cloning a single node given node,
-    // document, and fallbackRegistry."
-    const copy = try cloneSingleNode(scope, node, node_base, document, fallback_registry);
-    // Until step 4 hands the copy to its parent, nothing else holds it.
-    var attached = false;
-    errdefer if (!attached) runtime.Instance.deinit(copy);
+    /// How the light tree's copies are linked when no document or tree scope holds the root's copy
+    /// (dom.mutation.DetachedCopies); null: with every step of "insert" that can act.
+    detached: ?dom_module.mutation.DetachedCopies = null,
+    /// How many shadow roots, one inside the other, the walk is in.
+    shadows: usize = 0,
 
-    // Step 3: "Run any cloning steps defined for node in other applicable
-    // specifications and pass node, copy, and subtree as parameters." A
-    // script's copy inherits "already started" here, so a clone of a script
-    // that has run does not run again when it is inserted.
-    try dom_module.node_steps.runCloning(node, copy, subtree);
-
-    // Step 4: "If parent is non-null, then append copy to parent." A copy of
-    // this clone's appends with every step of "append" that can act on two
-    // nodes no script has seen (mutation.appendClonedChild).
-    switch (parent) {
-        .none => {},
-        .given => |p| {
-            _ = try call_appendChild(p, copy);
+    fn run(self: *Clone, node: *NodeBase, subtree: bool, parent: ?*runtime.Instance) !*runtime.Instance {
+        // Steps 2-3 for node.
+        const root_base = try self.copyOf(node, subtree, false);
+        const root = root_base.instance();
+        // Until step 4 hands the copy to its parent, nothing else holds it, or what is under it.
+        var attached = false;
+        errdefer if (!attached) runtime.Instance.deinit(root);
+        // Step 4: "If parent is non-null, then append copy to parent": the caller's parent (a
+        // template copy's contents, a selectedcontent's fragment), with the full append.
+        if (parent) |p| {
+            _ = try call_appendChild(p, root);
             attached = true;
-        },
-        .made => |p| {
-            const copy_base = dom_module.node_base.ofLiveNode(copy) orelse return error.InvalidStateError;
-            const parent_base = dom_module.node_base.ofLiveNode(p) orelse return error.InvalidStateError;
-            dom_module.mutation.appendClonedChild(copy_base, parent_base) catch |err| return switch (err) {
-                error.HierarchyRequestError => error.HierarchyRequestError,
-                error.NotFoundError => error.NotFoundError,
-                else => error.InvalidStateError,
-            };
-            attached = true;
-        },
-    }
-    // The copies below are appended to copies: directly, unless the given
-    // parent is observed (CloneScope.direct).
-    const children_parent: CloneParent = if (scope.direct) .{ .made = copy } else .{ .given = copy };
-
-    // Step 5: "If subtree is true, then for each child of node's children, in
-    // tree order: clone a node given child with document set to document,
-    // subtree set to subtree, parent set to copy".
-    //
-    // A document's children are made in the COPY: "clone a single node" step
-    // 5 sets document to copy when node is a document, and Blink creates each
-    // child in the clone's own document (ContainerNode::CloneChildNodesFrom).
-    if (subtree) {
-        const children_document = if (node_base.node_type == NodeType.DOCUMENT_NODE) copy else document;
-        var child_base = node_base.firstChild();
-        while (child_base) |c| : (child_base = c.next_sibling) {
-            const child_opaque = instance_bridge.getInstance(c) orelse continue;
-            const child_instance: *runtime.Instance = @ptrCast(@alignCast(child_opaque));
-            _ = try cloneInto(scope, child_instance, c, children_document, subtree, children_parent, fallback_registry);
         }
+        if (!subtree and !node.is_shadow_host) return root;
+        // Step 5's children of a document are made in its COPY: "clone a single node" step 5 sets
+        // document to copy when node is a document, and Blink creates each child in the clone's own
+        // document (ContainerNode::CloneChildNodesFrom).
+        if (node.node_type == NodeType.DOCUMENT_NODE) {
+            self.document = root;
+            self.scope.destination = null;
+        }
+        if (self.scope.direct) if (self.document orelse node.documentInstance()) |owner| {
+            self.detached = .of(root_base, owner);
+        };
+        try self.descendants(node, root_base, subtree);
+        if (builtin.mode == .debug) self.checkCopy(node, root_base, subtree);
+        return root;
     }
 
-    // Step 6 clones a clonable shadow tree even for a shallow host clone (a
-    // node with none answers at its own flag).
-    if (node_base.is_shadow_host) if (dom_module.custom_elements.shadowRootOf(node)) |shadow| {
-        if (try interfaces.ShadowRoot.get_clonable(shadow)) {
-            var registry = try interfaces.ShadowRoot.get_customElementRegistry(shadow);
-            if (registry) |value| if (!dom_module.custom_elements.isScoped(value)) {
-                const target = document orelse node_base.documentInstance() orelse return error.InvalidStateError;
-                registry = try scope.globalRegistryOf(target);
-            };
-            const shadow_copy = try dom_module.custom_elements.attachShadow(copy, .{
-                .mode = try interfaces.ShadowRoot.get_mode(shadow),
-                .delegatesFocus = try interfaces.ShadowRoot.get_delegatesFocus(shadow),
-                .serializable = try interfaces.ShadowRoot.get_serializable(shadow),
-                .slotAssignment = try interfaces.ShadowRoot.get_slotAssignment(shadow),
-                .clonable = true,
-            }, registry);
-            dom_module.custom_elements.cloneShadowFlags(shadow, shadow_copy);
-            const shadow_parent: CloneParent = if (scope.direct) .{ .made = shadow_copy } else .{ .given = shadow_copy };
-            const shadow_base = dom_module.node_base.ofLiveNode(shadow) orelse return error.InvalidStateError;
-            var child_base = shadow_base.firstChild();
-            while (child_base) |c| : (child_base = c.next_sibling) {
-                const child_opaque = instance_bridge.getInstance(c) orelse continue;
-                const child_instance: *runtime.Instance = @ptrCast(@alignCast(child_opaque));
-                _ = try cloneInto(scope, child_instance, c, document, true, shadow_parent, null);
-            }
+    /// Steps 5 and 6 for `node` and for every copy they make, without recursion.
+    fn descendants(self: *Clone, node: *NodeBase, root: *NodeBase, subtree: bool) !void {
+        // The node the walk is at and its copy, and what is left to do for it.
+        var from = node;
+        var to = root;
+        var next: enum { children, shadow, sibling } = if (subtree) .children else .shadow;
+        while (true) switch (next) {
+            // Step 5: "If subtree is true, then for each child of node's children, in tree order:
+            // clone a node given child with document set to document, subtree set to subtree, and
+            // parent set to copy."
+            .children => if (firstRegistered(from.firstChild())) |child| {
+                to = try self.childOf(child, to);
+                from = child;
+            } else {
+                next = .shadow;
+            },
+            // Step 6 clones a clonable shadow tree, even for a shallow host clone (a node with
+            // none answers at its own flag).
+            .shadow => {
+                next = .sibling;
+                if (!from.is_shadow_host) continue;
+                const shadow = (try self.shadowOf(from, to)) orelse continue;
+                if (firstRegistered(shadow.source.firstChild()) == null) continue;
+                from = shadow.source;
+                to = shadow.copy;
+                self.shadows += 1;
+                next = .children;
+            },
+            .sibling => {
+                if (from == node) return;
+                if (firstRegistered(from.next_sibling)) |sibling| {
+                    to = try self.childOf(sibling, to.parent_node orelse return error.InvalidStateError);
+                    from = sibling;
+                    next = .children;
+                    continue;
+                }
+                // The last child: its parent has all of its own.
+                from = from.parent_node orelse return error.InvalidStateError;
+                to = to.parent_node orelse return error.InvalidStateError;
+                if (self.linksDetached()) dom_module.mutation.childrenCopied(to);
+                next = .shadow;
+                if (self.shadows == 0 or from.node_type != NodeType.DOCUMENT_FRAGMENT_NODE) continue;
+                // A shadow root: step 6 was the last of its host's.
+                from = hostOf(from) orelse return error.InvalidStateError;
+                to = hostOf(to) orelse return error.InvalidStateError;
+                self.shadows -= 1;
+                next = .sibling;
+            },
+        };
+    }
+
+    fn hostOf(shadow_root: *NodeBase) ?*NodeBase {
+        const host = interfaces.ShadowRoot.get_host(shadow_root.instance()) catch return null;
+        return dom_module.node_base.ofLiveNode(host);
+    }
+
+    /// `node`, or the first of its later siblings, that has an Instance: a node being released has
+    /// none, and is no node to copy.
+    inline fn firstRegistered(node: ?*NodeBase) ?*NodeBase {
+        var at = node;
+        while (at) |current| : (at = current.next_sibling) {
+            if (current.registeredInstance() != null) return current;
         }
-    };
-    return copy;
-}
+        return null;
+    }
+
+    /// Whether the copies are linked by the clone's own append for a detached tree.
+    inline fn linksDetached(self: *const Clone) bool {
+        return self.detached != null and self.shadows == 0;
+    }
+
+    /// Steps 2-4 for a child, whose parent's copy is `parent`.
+    fn childOf(self: *Clone, child: *NodeBase, parent: *NodeBase) !*NodeBase {
+        const linked_at_once = self.linksDetached();
+        const copy = try self.copyOf(child, true, linked_at_once);
+        errdefer runtime.Instance.deinit(copy.instance());
+        if (linked_at_once) {
+            try domError(dom_module.mutation.appendDetachedCopy(&self.detached.?, copy, parent));
+        } else if (self.scope.direct) {
+            try domError(dom_module.mutation.appendClonedChild(copy, parent));
+        } else {
+            _ = try call_appendChild(parent.instance(), copy.instance());
+        }
+        return copy;
+    }
+
+    fn domError(result: anytype) !void {
+        return result catch |err| switch (err) {
+            error.HierarchyRequestError => error.HierarchyRequestError,
+            error.NotFoundError => error.NotFoundError,
+            error.OutOfMemory => error.OutOfMemory,
+            else => error.InvalidStateError,
+        };
+    }
+
+    /// Step 2: "Let copy be the result of cloning a single node given node, document, and
+    /// fallbackRegistry." And step 3: "Run any cloning steps defined for node in other applicable
+    /// specifications and pass node, copy, and subtree as parameters" - a script's copy inherits
+    /// "already started" here, so a clone of a script that has run does not run again when it is
+    /// inserted. The copy is linked by the caller, or - `linked_at_once` false - may never be.
+    fn copyOf(self: *Clone, node: *NodeBase, subtree: bool, linked_at_once: bool) !*NodeBase {
+        const fallback = if (self.shadows == 0) self.fallback_registry else null;
+        if (self.scope.destination) |*destination| if (destination.maker(node, fallback)) |make| {
+            const copy = try make(.{ .destination = destination, .source = node });
+            const base = dom_module.node_base.ofState(copy.state);
+            if (!linked_at_once) dom_module.refcount.copyStandsAlone(base, destination.counts);
+            errdefer runtime.Instance.deinit(copy);
+            if (node.node_type == NodeType.ELEMENT_NODE and destination.hasAttributes(node)) dom_module.node_creation.runCopiedAttributeSteps(copy);
+            // Its kind declares none; the ones every element shares read its rare data (its nonce).
+            if (node.rare.block != null or destination.plain_cloning_steps or dom_module.node_steps.auditingNow()) try dom_module.node_steps.runCloning(node.instance(), copy, subtree);
+            return base;
+        };
+        const source = node.instance();
+        const copy = try cloneSingleNode(&self.scope, source, node, self.document, fallback);
+        errdefer runtime.Instance.deinit(copy);
+        try dom_module.node_steps.runCloning(source, copy, subtree);
+        return dom_module.node_base.ofLiveNode(copy) orelse error.InvalidStateError;
+    }
+
+    const Shadow = struct { source: *NodeBase, copy: *NodeBase };
+
+    /// Step 6: "If node is a shadow host whose shadow root's clonable is true": attach a shadow root
+    /// to `copy` as `host`'s is; its children are the walk's.
+    fn shadowOf(self: *Clone, host: *NodeBase, copy: *NodeBase) !?Shadow {
+        const shadow = dom_module.custom_elements.shadowRootOf(host.instance()) orelse return null;
+        if (!try interfaces.ShadowRoot.get_clonable(shadow)) return null;
+        var registry = try interfaces.ShadowRoot.get_customElementRegistry(shadow);
+        if (registry) |value| if (!dom_module.custom_elements.isScoped(value)) {
+            const target = self.document orelse host.documentInstance() orelse return error.InvalidStateError;
+            registry = try self.scope.globalRegistryOf(target);
+        };
+        const shadow_copy = try dom_module.custom_elements.attachShadow(copy.instance(), .{
+            .mode = try interfaces.ShadowRoot.get_mode(shadow),
+            .delegatesFocus = try interfaces.ShadowRoot.get_delegatesFocus(shadow),
+            .serializable = try interfaces.ShadowRoot.get_serializable(shadow),
+            .slotAssignment = try interfaces.ShadowRoot.get_slotAssignment(shadow),
+            .clonable = true,
+        }, registry);
+        dom_module.custom_elements.cloneShadowFlags(shadow, shadow_copy);
+        return .{
+            .source = dom_module.node_base.ofLiveNode(shadow) orelse return error.InvalidStateError,
+            .copy = dom_module.node_base.ofLiveNode(shadow_copy) orelse return error.InvalidStateError,
+        };
+    }
+
+    /// Debug: the links and the holds of the whole copy, read back once - what "insert" checks
+    /// after each append. The links against the source's only where no step ran that could have
+    /// given the copy another child (dom.node_copy.linksAgree).
+    fn checkCopy(self: *const Clone, node: *NodeBase, root: *NodeBase, subtree: bool) void {
+        const detached = self.detached orelse return;
+        if (subtree and !detached.steps_ran) invariant.assert(dom_module.node_copy.linksAgree(node, root), @src());
+        if (dom_module.refcount.treeChecksOn()) dom_module.refcount.checkAround(root);
+    }
+};
 
 /// Clone a single node without children
 /// Creates a new node with the same type and properties

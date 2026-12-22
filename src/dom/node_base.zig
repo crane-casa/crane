@@ -648,6 +648,11 @@ pub const NodeBase = extern struct {
         return ofState(document.state);
     }
 
+    /// Whether `other` names the node document this node names (neither is a Document).
+    pub inline fn documentWordEquals(self: *const NodeBase, other: *const NodeBase) bool {
+        return self.document_word == other.document_word and self.document_generation == other.document_generation;
+    }
+
     /// The node document's identity, for `==`, `!= 0` and cache keys: equal
     /// for two nodes exactly when `documentBase` named one document for both,
     /// and 0 where it was null. Reads nothing through the word and never

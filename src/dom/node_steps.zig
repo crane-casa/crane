@@ -946,6 +946,14 @@ pub fn runCloning(node: *runtime.Instance, copy: *runtime.Instance, subtree: boo
     if (auditingNow()) try auditCloning(node, copy, subtree, base, lists, facts);
 }
 
+/// Whether a generic cloning step may be for some element or Text with no rare data in the document
+/// `node` is, or is in: what a clone asks once, to run step 3 for its other sources alone
+/// (dom.node_copy).
+pub fn cloningMayActOnPlain(node: *const NodeBase) bool {
+    const most = ofDocument(node) | Facts.element | Facts.connected | Facts.attributes | Facts.named;
+    return !generic_cloning.read().steps(most).none();
+}
+
 // ============================================================================
 // The Debug audit ([ruling ins653-2]): every step the dispatch skipped is called, and none may act
 // ============================================================================

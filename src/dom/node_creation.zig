@@ -49,6 +49,8 @@ pub const ElementSteps = struct {
     /// filter reads them for every element it visits, so not through the
     /// IDL getters, which copy each one).
     names: ?*const fn (*runtime.Instance) ?ElementNames = null,
+    /// Run the change steps of the attributes `element`, a copy made from its source, was born with.
+    run_copied_attribute_steps: ?*const fn (element: *runtime.Instance) void = null,
 };
 
 /// What DocumentType supplies.
@@ -115,6 +117,13 @@ pub fn elementNames(element: *runtime.Instance) ?ElementNames {
     const steps = node_steps.read().element orelse return null;
     const read = steps.names orelse return null;
     return read(element);
+}
+
+/// DOM "clone a single node" step 3 for `element`, a copy born with its source's attribute list
+/// (dom.node_copy): the attribute change steps that can act on it. Element's.
+pub fn runCopiedAttributeSteps(element: *runtime.Instance) void {
+    const steps = node_steps.read().element orelse return;
+    if (steps.run_copied_attribute_steps) |run| run(element);
 }
 
 pub fn elementIsValue(element: *runtime.Instance) ?[]const u8 {

@@ -80,7 +80,12 @@ pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, compti
     const head = try Registry.create(instance);
     // The node is a leaf from here: its first-child word is its data's.
     const internal = Data.claim(head);
-    if (@hasField(@TypeOf(args), "data")) {
+    if (comptime @hasField(@TypeOf(args), "copied")) {
+        // "Clone a single node" step 4: the source's data (dom.node_copy).
+        errdefer deinitOwn(instance);
+        try internal.copyFrom(args.copied.destination.scope.allocator, Data.ofLeaf(args.copied.source));
+        recount(instance, 0, internal);
+    } else if (@hasField(@TypeOf(args), "data")) {
         errdefer deinitOwn(instance);
         try internal.setData(runtime.allocatorOf(instance), args.data);
         recount(instance, 0, internal);

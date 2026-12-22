@@ -190,6 +190,21 @@ pub fn register(instance: *anyopaque, node_base: *NodeBase) !void {
     scope.dom_memory.add(storageBytes(@ptrCast(@alignCast(instance))));
 }
 
+/// `register` for the copy a clone makes from its source (dom.node_copy), whose clone has found
+/// the Browser and its bridge already: the same counts, `bytes` what `storageBytes` answers for
+/// the copy's type. No DOM agent is told: a clone makes no copy so while one listens.
+pub inline fn registerCopy(bridge: *Bridge, scope: *runtime.BrowserScope, instance: *runtime.Instance, node_base: *NodeBase, comptime bytes: usize) void {
+    if (@import("builtin").mode == .debug) {
+        const invariant = @import("invariant");
+        invariant.assert(scopeOf(instance) == scope and bridgeOf(instance) == bridge, @src());
+        invariant.assert(storageBytes(instance) == bytes and !inspector_probes.active(), @src());
+    }
+    node_base.setOwnerInstance(instance);
+    node_base.traces_held.by_type = instance.vtable.trace_held_nodes != null;
+    _ = bridge.live.fetchAdd(1, .monotonic);
+    scope.dom_memory.add(bytes);
+}
+
 /// The native storage a registered node holds for as long as it lives, as
 /// its Browser's DOM memory counts it (runtime.BrowserScope.dom_memory),
 /// added here at its registration and subtracted at its teardown: its slab
@@ -204,8 +219,12 @@ pub fn register(instance: *anyopaque, node_base: *NodeBase) !void {
 /// What hangs off them (attribute values, text data, lists) is not counted.
 /// Exact sizes, read from the allocators and the node's type.
 pub fn storageBytes(instance: *const runtime.Instance) usize {
-    return runtime.SlabAllocator.slot_bytes +
-        runtime.ArenaAllocator.heldBytes(instance.vtable.state_size, instance.vtable.state_align);
+    return bytesOfState(instance.vtable.state_size, instance.vtable.state_align);
+}
+
+/// `storageBytes` of a node whose State has this size and alignment.
+pub fn bytesOfState(state_size: usize, state_align: usize) usize {
+    return runtime.SlabAllocator.slot_bytes + runtime.ArenaAllocator.heldBytes(state_size, state_align);
 }
 
 /// Unregister a node being torn down: what `register` counted goes back, and

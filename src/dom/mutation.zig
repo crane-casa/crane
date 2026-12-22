@@ -973,10 +973,18 @@ const InsertSteps = enum {
     /// step but adopt (7.1) and the tree mutation record (8), which do nothing there - see
     /// appendClonedChild.
     cloned_child,
+    /// `cloned_child` in a tree no document holds, whose clone runs the parent's children changed
+    /// steps itself, once for all the children it gives the parent - see appendDetachedCopy.
+    cloned_detached,
     /// The fast fragment parser's build of a tree no document holds ([rulings parse1-8,
     /// parse1-9]): every step but 7.7's custom element and insertion steps, which do nothing
     /// for the nodes it makes there - see appendParserBuilt.
     parser_detached,
+
+    /// "Clone a node" step 4 for a copy and a parent the clone made.
+    inline fn cloned(comptime self: InsertSteps) bool {
+        return self == .cloned_child or self == .cloned_detached;
+    }
 };
 
 /// DOM "append" (pre-insert before null, which cannot throw here) of `node` - an HTML
@@ -1068,6 +1076,82 @@ pub fn appendClonedChild(copy: *NodeBase, parent: *NodeBase) DOMException!void {
     if (builtin.is_test) cloned_appends.ran();
     var nodes_buf: [1]*NodeBase = undefined;
     return insertWithBuffer(&nodes_buf, copy, parent, null, false, .cloned_child);
+}
+
+/// What a clone's appends to detached copies read, once for the whole clone.
+pub const DetachedCopies = struct {
+    counts: *refcount.DocumentCounts,
+    /// The document's bits, none of which a clone sets.
+    seen: NodeBase.DocumentBits,
+    /// Whether a copy was linked with steps, which may have changed the copied tree.
+    steps_ran: bool = false,
+
+    /// For the copies of the descendants of `root`'s source, made in `document`, whose copy is
+    /// `root`; or null where appendClonedChild links them: a copy with a place in a document or in
+    /// a tree scope (a document's own copy, a root given a connected parent), a DOM agent that
+    /// is told of each node, an insertion step that may be for any detached node.
+    pub fn of(root: *NodeBase, document: *runtime.Instance) ?DetachedCopies {
+        if (root.is_connected or root.node_type == DOCUMENT_NODE or inspector_probes.active()) return null;
+        const named = root.documentBase() orelse return null;
+        if (named.registeredInstance() != document or tree_ordered_map.inScope(root)) return null;
+        const due: node_steps.Due(.insertion) = .init(root, false, false, null);
+        if (due.generic) return null;
+        return .{ .counts = refcount.documentCounts(document) orelse return null, .seen = named.documentBits().* };
+    }
+};
+
+/// `appendClonedChild` in a tree no document holds and no tree scope's maps cover: what is left of
+/// "insert" is the link, the tree version's move, and the steps `copy`'s kind declares for its
+/// insertion or `parent`'s for a child's. Every other step of 7.4-7.7 and 10-12 is for a node in a
+/// document or a shadow tree. Step 9 is the clone's own, after the parent's last child
+/// (childrenCopied) - unless the parent's kind runs it after each. Blink's
+/// ContainerNode::CloneChildNodesFrom appends each copy with the whole of AppendChild; WebKit's
+/// ContainerNode::cloneChildNodesImpl links it and runs notifyChildNodeInserted, whose work is for
+/// a connected parent too.
+///
+/// A Debug build runs the insertion steps' dispatch for a copy that skips them, and fails if one
+/// acts; the links are checked once, after the clone (dom.node_copy.linksAgree).
+pub fn appendDetachedCopy(to: *DetachedCopies, copy: *NodeBase, parent: *NodeBase) DOMException!void {
+    const parent_steps = node_steps.of(parent);
+    const own_steps = node_steps.of(copy);
+    if (parent.is_shadow_host or
+        (if (own_steps) |steps| steps.insertion != null else false) or
+        (if (parent_steps) |steps| steps.child_insertion != null or steps.children_changed_in_clone == .each_insertion else false))
+    {
+        to.steps_ran = true;
+        return appendCopyWithSteps(copy, parent, parent_steps);
+    }
+    if (builtin.is_test) cloned_appends.ran();
+    parent.linkChildBefore(copy, null);
+    refcount.linkCopy(copy, parent, to.counts);
+    // A document whose styles were read counts the version moves that cannot reach them.
+    if (to.seen.styles_read) style_engine.childListChanged(parent, copy, copy.previousSibling(), null, true);
+    joinedTree(copy, parent);
+    if (node_steps.auditingNow()) {
+        invariant.assert(!parent.is_connected and copy.documentWordEquals(parent), @src());
+        insertionSlotSteps(parent.allocator(), copy, parent);
+        // It answers for a post-connection step too, which runs for a connected node alone.
+        const post = if (own_steps) |steps| steps.post_connection != null else false;
+        invariant.assert(!node_steps.runInsertion(copy) or post, @src());
+    }
+    if (to.seen.form_owners_seen or node_steps.auditingNow()) formSubtreeMoved(copy, null, parent);
+}
+
+/// appendDetachedCopy for a copy that a step of its kind, or of its parent's, is for.
+noinline fn appendCopyWithSteps(copy: *NodeBase, parent: *NodeBase, parent_steps: ?*const node_steps.Steps) DOMException!void {
+    const each = if (parent_steps) |steps| steps.children_changed_in_clone == .each_insertion else false;
+    if (builtin.is_test) cloned_appends.ran();
+    var nodes_buf: [1]*NodeBase = undefined;
+    if (each) return insertWithBuffer(&nodes_buf, copy, parent, null, false, .cloned_child);
+    return insertWithBuffer(&nodes_buf, copy, parent, null, false, .cloned_detached);
+}
+
+/// DOM "insert" step 9 for `parent`, a copy that a clone has given its last child with
+/// appendDetachedCopy: the children changed steps, once for all of them (node_steps.InClone says
+/// why that is the same). Nothing where they ran after each child.
+pub fn childrenCopied(parent: *NodeBase) void {
+    if (node_steps.of(parent)) |steps| if (steps.children_changed_in_clone == .each_insertion) return;
+    _ = node_steps.runChildrenChanged(parent, .inserted);
 }
 
 /// Whether "clone a node" may append the copies of `root`'s descendants with appendClonedChild:
@@ -1232,7 +1316,7 @@ fn insertWithBuffer(
         //
         // A clone's copy appended to its parent's copy has no parent and is in that document
         // already (appendClonedChild): adopt does nothing.
-        if (steps != .cloned_child) {
+        if (!steps.cloned()) {
             const parent_base: *NodeBase = @ptrCast(parent);
             if (parent_base.getNodeDocument()) |doc| {
                 try adoptHeld(n, doc);
@@ -1275,7 +1359,7 @@ fn insertWithBuffer(
 
     // Step 8: If suppress observers flag is unset, queue a tree mutation record - one no observer
     // takes for a clone's copy in its parent's copy (appendClonedChild).
-    if (!suppress_observers and steps != .cloned_child) {
+    if (!suppress_observers and !steps.cloned()) {
         queueTreeMutationRecord(
             allocator,
             parent,
@@ -1290,8 +1374,9 @@ fn insertWithBuffer(
     // inserted nodes carry in (CE2-S1: their subtrees, not the whole tree).
     for (nodes[0..nodes_count]) |n| formSubtreeMoved(n, null, @ptrCast(parent));
 
-    // Step 9: Run the children changed steps for parent
-    if (node_steps.runChildrenChanged(@ptrCast(parent), .inserted)) post_connection_due = true;
+    // Step 9: Run the children changed steps for parent - for a clone's detached copies the clone's
+    // own, after the parent's last child (childrenCopied).
+    if (steps != .cloned_detached and node_steps.runChildrenChanged(@ptrCast(parent), .inserted)) post_connection_due = true;
 
     // Steps 10-12: Post-connection steps
     // Spec: The post-connection steps are run after a batch of nodes is inserted

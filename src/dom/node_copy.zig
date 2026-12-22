@@ -16,9 +16,9 @@
 //! Text or a Comment, or an element that is "uncustomized" - so no definition matched when it was
 //! made, and none can: DOM "create an element" step 6 gives an HTML element with a valid custom
 //! element name or an is value the state "undefined" - whose registry is its document's or none,
-//! whose name is static, and whose kind has no cloning steps. Every other copy (another document,
-//! importNode's and a template's among them, a scoped registry, a custom or unknown name, a
-//! template, an input) goes through "create an element" as before.
+//! and whose kind has no cloning steps. Every other copy (another document, importNode's and a
+//! template's among them, a scoped registry, a custom element name, a template, an input) goes
+//! through "create an element" as before.
 const std = @import("std");
 const builtin = @import("builtin");
 const runtime = @import("runtime");
@@ -27,6 +27,7 @@ const custom_elements = @import("custom_elements.zig");
 const element_data = @import("element_data.zig");
 const inspector_probes = @import("inspector_probes.zig");
 const instance_bridge = @import("instance_bridge.zig");
+const interfaces = @import("interfaces");
 const node_base = @import("node_base.zig");
 const node_steps = @import("node_steps.zig");
 const refcount = @import("refcount.zig");
@@ -93,7 +94,7 @@ pub const Destination = struct {
         // Node's own construction step asserts this of each node it makes: once for all, here.
         if (!runtime.isScopeAllocator(document, ctx.allocator)) return null;
         const scope = runtime.BrowserScope.ofInstance(document);
-        const registry = custom_elements.documentRegistry(document);
+        const registry = interfaces.Document.get_customElementRegistry(document) catch null;
         return .{
             .ctx = ctx,
             .scope = scope,
@@ -112,6 +113,11 @@ pub const Destination = struct {
         return @constCast(self.reader.viewOf(node).data);
     }
 
+    /// Whether the element `node`, in the document's tree or a detached one, has an attribute list.
+    pub inline fn hasAttributes(self: *const Destination, node: *const NodeBase) bool {
+        return self.dataOf(node).attrs != null;
+    }
+
     /// What makes the copy of `source` from it, or null when "create an element", or the type's own
     /// construction, does. `fallback_registry` is "clone a node"'s, for an element with none.
     pub inline fn maker(self: *const Destination, source: *const NodeBase, fallback_registry: ?*runtime.Instance) ?Maker {
@@ -126,8 +132,6 @@ pub const Destination = struct {
                     .node_document => if (!self.has_registry) return null,
                     .rare => return null,
                 }
-                // A name its Browser interned counts its elements (dom.element_name).
-                if (!self.dataOf(source).name.is_static) return null;
                 if (node_steps.ofInstance(source.instance())) |steps| if (steps.cloning != null) return null;
             },
             NodeBase.TEXT_NODE, NodeBase.COMMENT_NODE => {},
