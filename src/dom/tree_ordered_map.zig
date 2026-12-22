@@ -27,13 +27,13 @@
 //!   The document-tree child navigables named by their target name are the
 //!   Window's to find, not this map's.
 //!
-//! The maps are EXACT, by construction: mutation.zig calls `inserted`,
-//! `removed` and `moved` where it links and unlinks a node - before any
-//! insertion, removing or moving step, form owner reset or slot assignment
+//! The maps are EXACT, by construction: mutation.zig hands them each node of a
+//! subtree it links or unlinks (`Subtree.joins`, `Subtree.leaves`, `moved`) -
+//! before any insertion, removing or moving step, form owner reset or slot assignment
 //! can read them (Blink and WebKit update theirs in InsertedInto/RemovedFrom,
 //! before IdTargetObserver notification) - and Element calls
 //! `beginChange`/`endChange` around its id and name attribute change steps.
-//! Each walks the moved node's LIGHT subtree: a shadow tree inside it keeps
+//! Only the moved node's LIGHT subtree is theirs: a shadow tree inside it keeps
 //! its own tree scope. Adoption needs no step of its own (adopt step 2
 //! removes the node, the insertion that follows adds it). An entry holds
 //! links (instance and slab generation), never a bare pointer a reader would
@@ -90,7 +90,7 @@ pub const NamedKind = enum {
     /// HTMLAllCollection's "all"-named element(s) (HTML 2.6.4.1): an
     /// "all"-named element whose name attribute is the name, or any element
     /// whose ID is. WALKED on every read: no map keeps it - it has no `Kind`
-    /// and no entry - so the mutation path (`inserted`, `removed`, `moved`,
+    /// and no entry - so the mutation path (`Subtree`, `moved`,
     /// `beginChange`/`endChange`), which updates only the map kinds of
     /// `kindsOf`, never knows it exists, and a document no script asks
     /// `document.all` by name pays nothing for it.
@@ -157,9 +157,10 @@ fn instanceOf(node: *NodeBase) ?*runtime.Instance {
     return node.registeredInstance();
 }
 
+/// The facts of a node reached through its tree (`element_data.ofNode`: the mutation hooks and
+/// this file's own walks).
 fn factsOf(node: *NodeBase) ?Facts {
-    if (node.node_type != NodeBase.ELEMENT_NODE) return null;
-    const data = element_data.of(instanceOf(node) orelse return null) orelse return null;
+    const data = element_data.ofNode(node) orelse return null;
     // No attribute, no key: most nodes an insertion or a removal walks (lane ins653).
     if (data.data.attrs == null) return .{ .named_type = .other, .id = "", .name = "" };
     return factsOfData(data);
@@ -581,18 +582,6 @@ fn mapsOfRoot(root: *NodeBase) ?*Maps {
     return if (maps.ended) null else maps;
 }
 
-/// Whether `parent`'s tree surely has no maps: it is not connected (a connected tree's root is a
-/// document) and its root is an element - a detached tree's root that is no document and no
-/// fragment, which `mapsOfRoot` answers null for. Asked once per mutation, before the subtree
-/// walk reads each element's facts (its local-name compares in `namedTypeOf`): a detached build
-/// - the fragment parser's, cloneNode's, a script's tree before it is attached - read the facts of
-/// every node it inserted, for no map (lane ins653, GitHub #653). A fragment root (a shadow root,
-/// or one that is not) keeps the lazy check: only a shadow root has maps.
-fn cannotHaveMaps(parent: *NodeBase) bool {
-    if (parent.is_connected or parent.node_type == NodeBase.DOCUMENT_NODE) return false;
-    return rootOf(parent).node_type == NodeBase.ELEMENT_NODE;
-}
-
 fn rootOf(node: *NodeBase) *NodeBase {
     var at = node;
     while (at.parent_node) |parent| at = parent;
@@ -635,39 +624,59 @@ const LazyScope = struct {
 // The mutation hooks (src/dom/mutation.zig)
 // =============================================================================
 
-/// DOM insert step 7, at the link: `node` was just linked under `parent`.
-/// Its light subtree's elements join `parent`'s tree scope.
-pub fn inserted(node: *NodeBase, parent: *NodeBase) void {
-    if (cannotHaveMaps(parent)) return;
-    var scope: LazyScope = .{ .parent = parent };
-    var at: ?*NodeBase = node;
-    while (at) |current| : (at = nextInTree(current, node)) {
-        const facts = factsOf(current) orelse continue;
-        if (!facts.hasKeys()) continue;
-        const maps = scope.get() orelse return;
-        maps.register(facts, Link.to(current.instance()), scope.root);
-    }
-}
+/// The light nodes of one subtree that joins a tree scope (DOM insert step 7, at the link) or
+/// leaves one (remove step 7, at the unlink), handed over one by one by the walk that connects or
+/// disconnects them (dom.mutation insertedSubtree, removedSubtree): the maps take no walk of their
+/// own (lane ins653 D18; Blink and WebKit update theirs in the same InsertedInto / RemovedFrom
+/// walk that sets the node's connected flag). A node of a shadow tree under the subtree is not
+/// one of these: its scope is its shadow root's, which it neither joins nor leaves.
+///
+/// Nearly every node has no key, and an element with no attribute at all is told by one load
+/// (`element_data.mayHaveAttributes`), so nothing is asked of the tree scope until the first
+/// element that has one. The scope is then found once, before its first element's facts where
+/// the tree is not connected: a detached tree's root is mostly an element or a plain
+/// DocumentFragment, which has no maps, and a connected tree's is a document, which has.
+pub const Subtree = struct {
+    scope: LazyScope,
 
-/// DOM remove step 7, at the unlink: `node` was just unlinked from
-/// `old_parent`. Its light subtree's elements leave `old_parent`'s scope.
-pub fn removed(node: *NodeBase, old_parent: *NodeBase) void {
-    if (cannotHaveMaps(old_parent)) return;
-    var scope: LazyScope = .{ .parent = old_parent };
-    var at: ?*NodeBase = node;
-    while (at) |current| : (at = nextInTree(current, node)) {
-        const facts = factsOf(current) orelse continue;
-        if (!facts.hasKeys()) continue;
-        const maps = scope.get() orelse return;
-        maps.unregister(facts, Link.to(current.instance()), scope.root);
+    /// The subtree just linked under `parent`, or just unlinked from it.
+    pub inline fn of(parent: *NodeBase) Subtree {
+        return .{ .scope = .{ .parent = parent } };
     }
+
+    pub inline fn joins(self: *Subtree, node: *NodeBase) void {
+        if (element_data.mayHaveAttributes(node)) self.change(node, .joins);
+    }
+
+    pub inline fn leaves(self: *Subtree, node: *NodeBase) void {
+        if (element_data.mayHaveAttributes(node)) self.change(node, .leaves);
+    }
+
+    fn change(self: *Subtree, node: *NodeBase, comptime way: enum { joins, leaves }) void {
+        const parent = self.scope.parent;
+        if (!parent.is_connected and parent.node_type != NodeBase.DOCUMENT_NODE and self.scope.get() == null) return;
+        const facts = factsOf(node) orelse return;
+        if (!facts.hasKeys()) return;
+        const maps = self.scope.get() orelse return;
+        const member = Link.to(node.instance());
+        switch (way) {
+            .joins => maps.register(facts, member, self.scope.root),
+            .leaves => maps.unregister(facts, member, self.scope.root),
+        }
+    }
+};
+
+/// Whether `node`'s tree is a tree scope with maps of its own: what a caller that joins no scope
+/// checks in a Debug build.
+pub fn inScope(node: *NodeBase) bool {
+    return mapsOfRoot(rootOf(node)) != null;
 }
 
 /// DOM move steps 13-20, once `node` is linked under `new_parent`: its light
 /// subtree's elements leave `old_parent`'s scope and join `new_parent`'s -
 /// the same one, often, and the move still forgets their order. Not yet
 /// reached: nothing calls mutation.move (moveBefore removes and inserts, so
-/// it reaches `removed` and `inserted`), and mutation.move has never
+/// it reaches a `Subtree`'s `leaves` and `joins`), and mutation.move has never
 /// compiled (docs/lessons/testing-a-hook-in-a-function-nothing-calls-has-never-compiled.md).
 pub fn moved(node: *NodeBase, old_parent: *NodeBase, new_parent: *NodeBase) void {
     var old_scope: LazyScope = .{ .parent = old_parent };

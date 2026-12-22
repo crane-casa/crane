@@ -287,6 +287,10 @@ const Facts = struct {
         inline fn attributesOf(self: Asks, facts: Set) bool {
             return facts & self.attributes_with == self.attributes_with;
         }
+
+        inline fn none(self: Asks) bool {
+            return !self.document and self.attributes_with == never;
+        }
     };
 
     /// `node`'s facts; its document's only when `asks.document`, so a kind whose steps name none
@@ -531,11 +535,14 @@ inline fn connectedNode(node: *const NodeBase) bool {
 // ============================================================================
 
 /// Run the steps of `list` the tables named (`steps`), in registration order: no test per step.
-inline fn runPhase(list: anytype, steps: Mask, args: anytype) void {
+/// Whether any acted.
+inline fn runPhase(list: anytype, steps: Mask, args: anytype) bool {
+    var acted = false;
     var bits = steps;
     while (bits != 0) : (bits &= bits - 1) {
-        _ = @call(.auto, list.entries[@ctz(bits)].run, args);
+        if (@call(.auto, list.entries[@ctz(bits)].run, args)) acted = true;
     }
+    return acted;
 }
 
 /// `runPhase` for steps that can fail (cloning).
@@ -552,34 +559,62 @@ inline fn runPhaseTry(list: anytype, steps: Mask, args: anytype) !void {
 /// A step can give the element its first attribute, and a step after it may be one for elements
 /// with an attribute (`Filter.attributes`): once a step has acted on an element that had none, its
 /// attributes are asked for again (`askAgain`). Nothing is asked again where no step acted.
-pub fn runInsertion(node: *NodeBase) void {
+///
+/// Returns whether insert steps 10-12 have something to look for because of `node`: it has
+/// post-connection steps now (its kind declares some, or a generic one's filter takes the facts
+/// just read), or a step acted, which may have changed what it or any node of the tree has. An
+/// insertion whose nodes all answer false has no static node list to make (lane ins653 D18), as
+/// Blink keeps the nodes whose InsertedInto returned kInsertionShouldCallDidNotifySubtreeInsertions.
+pub fn runInsertion(node: *NodeBase) bool {
     const lists = generic_insertion.read();
     var facts = Facts.of(node, node.is_connected, false, lists.asks);
-    runInsertionPhase(lists, .before_kind, node, &facts);
-    if (of(node)) |steps| if (steps.insertion) |run| {
-        askAgain(node, &facts, lists.asks, insertionStep(node, run, .{node}));
-    };
+    var acted = runInsertionPhase(lists, .before_kind, node, &facts);
+    const own = of(node);
+    var due = false;
+    if (own) |steps| {
+        due = steps.post_connection != null;
+        if (steps.insertion) |run| {
+            const did = insertionStep(node, run, .{node});
+            askAgain(node, &facts, lists.asks, did);
+            acted = acted or did;
+        }
+    }
     const parent = node.parent_node;
     const parent_steps = if (parent) |p| of(p) else null;
     if (parent_steps) |steps| if (steps.child_insertion) |run| {
-        askAgain(node, &facts, lists.asks, insertionStep(node, run, .{ node, parent.? }));
+        const did = insertionStep(node, run, .{ node, parent.? });
+        askAgain(node, &facts, lists.asks, did);
+        acted = acted or did;
     };
-    runInsertionPhase(lists, .after_kind, node, &facts);
+    if (runInsertionPhase(lists, .after_kind, node, &facts)) acted = true;
     if (auditingNow()) auditInsertion(node, lists, facts);
+    return acted or due or genericPostConnection(node, facts);
+}
+
+/// Whether a generic post-connection step takes `node`, whose `facts` its insertion read: enough
+/// where the post-connection steps ask for no fact that costs a load, and read again otherwise.
+inline fn genericPostConnection(node: *const NodeBase, facts: Facts.Set) bool {
+    const lists = generic_post_connection.read();
+    if (lists.asks.none()) return !lists.steps(facts).none();
+    return !lists.steps(Facts.of(node, node.is_connected, false, lists.asks)).none();
 }
 
 /// `runPhase` for the insertion steps, whose facts a step can change (`askAgain`): the steps after
-/// it that the new facts let through run too, in registration order.
-inline fn runInsertionPhase(lists: *const Lists(Insertion), comptime phase: Phase, node: *NodeBase, facts: *Facts.Set) void {
+/// it that the new facts let through run too, in registration order. Whether any acted.
+inline fn runInsertionPhase(lists: *const Lists(Insertion), comptime phase: Phase, node: *NodeBase, facts: *Facts.Set) bool {
+    var acted = false;
     const list = if (phase == .before_kind) &lists.before else &lists.after;
     var bits = phaseOf(lists.steps(facts.*), phase);
     while (bits != 0) {
         const i = @ctz(bits);
         bits &= bits - 1;
         const before = facts.*;
-        askAgain(node, facts, lists.asks, insertionStep(node, list.entries[i].run, .{node}));
+        const did = insertionStep(node, list.entries[i].run, .{node});
+        askAgain(node, facts, lists.asks, did);
+        acted = acted or did;
         if (facts.* != before) bits |= phaseOf(lists.steps(facts.*), phase) & (@as(Mask, max_mask - 1) << @intCast(i));
     }
+    return acted;
 }
 
 inline fn phaseOf(passed: Passed, comptime phase: Phase) Mask {
@@ -607,47 +642,49 @@ inline fn insertionStep(node: *NodeBase, run: anytype, args: anytype) bool {
 }
 
 /// DOM removing steps for `node`, removed from `old_parent` (the subtree root's parent, for every
-/// descendant too; remove steps 13-14).
-pub fn runRemoving(node: *NodeBase, old_parent: ?*NodeBase) void {
+/// descendant too; remove steps 13-14). Whether any acted: one that did may have changed the
+/// tree, so a list of the subtree's descendants taken before is taken again.
+pub fn runRemoving(node: *NodeBase, old_parent: ?*NodeBase) bool {
     const root = node.parent_node == null;
     const lists = generic_removing.read();
     const facts = Facts.of(node, if (old_parent) |p| connectedNode(p) else false, root, lists.asks);
     const generic = lists.steps(facts);
-    runPhase(&lists.before, generic.before, .{ node, old_parent });
+    var acted = runPhase(&lists.before, generic.before, .{ node, old_parent });
     if (of(node)) |steps| if (steps.removing) |run| {
-        _ = run(node, old_parent);
+        if (run(node, old_parent)) acted = true;
     };
     // A child step's removal is the subtree root's alone: a descendant kept its parent.
     const parent_steps = if (root) (if (old_parent) |p| of(p) else null) else null;
     if (parent_steps) |steps| if (steps.child_removing) |run| {
-        _ = run(node, old_parent.?);
+        if (run(node, old_parent.?)) acted = true;
     };
-    runPhase(&lists.after, generic.after, .{ node, old_parent });
+    if (runPhase(&lists.after, generic.after, .{ node, old_parent })) acted = true;
     if (auditingNow()) auditRemoving(node, old_parent, lists, facts, root);
+    return acted;
 }
 
-/// DOM children changed steps for `parent`.
-pub fn runChildrenChanged(parent: *NodeBase, change: ChildrenChange) void {
+/// DOM children changed steps for `parent`. Whether any acted.
+pub fn runChildrenChanged(parent: *NodeBase, change: ChildrenChange) bool {
     const lists = generic_children_changed.read();
     const facts = Facts.of(parent, connectedNode(parent), false, lists.asks);
     const generic = lists.steps(facts);
-    runPhase(&lists.before, generic.before, .{ parent, change });
+    var acted = runPhase(&lists.before, generic.before, .{ parent, change });
     if (of(parent)) |steps| if (steps.children_changed) |run| {
-        _ = run(parent, change);
+        if (run(parent, change)) acted = true;
     };
-    runPhase(&lists.after, generic.after, .{ parent, change });
+    if (runPhase(&lists.after, generic.after, .{ parent, change })) acted = true;
     if (auditingNow()) auditChildrenChanged(parent, change, lists, facts);
+    return acted;
 }
 
 /// Whether `node` has post-connection steps to run: its kind declares some, or the table names a
-/// generic step for its facts. Insert steps 10-12 snapshot only such nodes.
-pub fn needsPostConnection(node: *const NodeBase) bool {
+/// generic step for its facts. Insert steps 10-12 snapshot only such nodes - and in a Debug build
+/// every node, whose skipped steps runPostConnection audits.
+pub fn hasPostConnection(node: *const NodeBase) bool {
     if (of(node)) |steps| if (steps.post_connection != null) return true;
     const lists = generic_post_connection.read();
     const facts = Facts.of(node, connectedNode(node), false, lists.asks);
-    if (!lists.steps(facts).none()) return true;
-    // A Debug build snapshots every node, and runPostConnection audits the skipped steps.
-    return auditingNow();
+    return !lists.steps(facts).none();
 }
 
 /// DOM post-connection steps for `node`.
@@ -655,11 +692,11 @@ pub fn runPostConnection(node: *NodeBase) void {
     const lists = generic_post_connection.read();
     const facts = Facts.of(node, connectedNode(node), false, lists.asks);
     const generic = lists.steps(facts);
-    runPhase(&lists.before, generic.before, .{node});
+    _ = runPhase(&lists.before, generic.before, .{node});
     if (of(node)) |steps| if (steps.post_connection) |run| {
         _ = run(node);
     };
-    runPhase(&lists.after, generic.after, .{node});
+    _ = runPhase(&lists.after, generic.after, .{node});
     if (auditingNow()) auditPostConnection(node, lists, facts);
 }
 
@@ -669,7 +706,7 @@ pub fn runMoving(node: *NodeBase, old_parent: ?*NodeBase) void {
     const lists = generic_moving.read();
     const facts = Facts.of(node, node.is_connected, root, lists.asks);
     const generic = lists.steps(facts);
-    runPhase(&lists.before, generic.before, .{ node, old_parent });
+    _ = runPhase(&lists.before, generic.before, .{ node, old_parent });
     if (of(node)) |steps| if (steps.moving) |run| {
         _ = run(node, old_parent);
     };
@@ -681,7 +718,7 @@ pub fn runMoving(node: *NodeBase, old_parent: ?*NodeBase) void {
     if (old_steps) |steps| if (steps.child_moving) |run| {
         if (new_run == null or new_run.? != run) _ = run(node, old_parent);
     };
-    runPhase(&lists.after, generic.after, .{ node, old_parent });
+    _ = runPhase(&lists.after, generic.after, .{ node, old_parent });
     if (auditingNow()) auditMoving(node, old_parent, lists, facts);
 }
 

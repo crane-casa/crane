@@ -616,6 +616,11 @@ fn collectShadowIncludingDescendants(result: *infra.List(*NodeBase), node: *cons
 pub const ShadowIncludingWalk = struct {
     root: *NodeBase,
     upcoming: ?*NodeBase,
+    /// How many shadow roots of the walk's own `upcoming` is under.
+    shadows: u32 = 0,
+    /// Whether the node `next` last handed out is in a shadow tree the walk entered: its tree
+    /// scope is that shadow root's, whatever tree `root` is in.
+    in_shadow: bool = false,
 
     pub fn init(root: *NodeBase) ShadowIncludingWalk {
         return .{ .root = root, .upcoming = root };
@@ -626,14 +631,18 @@ pub const ShadowIncludingWalk = struct {
         if (builtin.is_test) if (walked_for_test.get()) |count| {
             count.* += 1;
         };
+        self.in_shadow = self.shadows != 0;
         self.upcoming = self.after(node);
         return node;
     }
 
-    fn after(self: *const ShadowIncludingWalk, node: *NodeBase) ?*NodeBase {
+    fn after(self: *ShadowIncludingWalk, node: *NodeBase) ?*NodeBase {
         // A host's shadow tree comes just after it, before its children.
         if (node.is_shadow_host) {
-            if (shadowRootForHost(node)) |shadow| return shadow;
+            if (shadowRootForHost(node)) |shadow| {
+                self.shadows += 1;
+                return shadow;
+            }
         }
         if (node.firstChild()) |child| return child;
         var at = node;
@@ -646,6 +655,7 @@ pub const ShadowIncludingWalk = struct {
             // `at` is a shadow root the walk entered from its host: the
             // host's light children follow its shadow tree.
             const host = hostOfShadowRoot(at) orelse return null;
+            self.shadows -= 1;
             if (host.firstChild()) |child| return child;
             at = host;
         }
@@ -703,6 +713,12 @@ pub const DescendantSnapshot = struct {
 
     pub const Which = enum { inclusive, exclusive };
 
+    /// An empty snapshot a walk of the caller's own fills (`append`): the mutation algorithms
+    /// take the nodes in the walk that connects them (dom.mutation insertedSubtree).
+    pub fn init(inline_nodes: *[snapshot_inline_capacity]*NodeBase) DescendantSnapshot {
+        return .{ .inline_nodes = inline_nodes };
+    }
+
     /// The snapshot of `root`'s descendants (`which`: with `root` first, or without it),
     /// in `inline_nodes` while they fit. The caller deinits it.
     pub fn take(
@@ -711,7 +727,7 @@ pub const DescendantSnapshot = struct {
         root: *NodeBase,
         which: Which,
     ) Allocator.Error!DescendantSnapshot {
-        var snapshot: DescendantSnapshot = .{ .inline_nodes = inline_nodes };
+        var snapshot: DescendantSnapshot = .init(inline_nodes);
         errdefer snapshot.deinit(allocator);
         var walk = ShadowIncludingWalk.init(root);
         if (which == .exclusive) _ = walk.next();
@@ -719,18 +735,28 @@ pub const DescendantSnapshot = struct {
         return snapshot;
     }
 
-    fn append(self: *DescendantSnapshot, allocator: Allocator, node: *NodeBase) Allocator.Error!void {
-        if (self.len < snapshot_inline_capacity) {
-            self.inline_nodes[self.len] = node;
-            self.len += 1;
-            return;
-        }
+    pub inline fn append(self: *DescendantSnapshot, allocator: Allocator, node: *NodeBase) Allocator.Error!void {
+        if (self.len >= snapshot_inline_capacity) return self.appendToHeap(allocator, node);
+        self.inline_nodes[self.len] = node;
+        self.len += 1;
+    }
+
+    fn appendToHeap(self: *DescendantSnapshot, allocator: Allocator, node: *NodeBase) Allocator.Error!void {
         if (self.len == snapshot_inline_capacity and self.heap.items.len == 0) {
             try self.heap.ensureTotalCapacity(allocator, snapshot_first_heap_capacity);
             self.heap.appendSliceAssumeCapacity(self.inline_nodes);
         }
         try self.heap.append(allocator, node);
         self.len += 1;
+    }
+
+    /// Whether the snapshot is still `root`'s descendants (`which`), in order: what a caller that
+    /// took it before other steps ran asserts in a Debug build.
+    pub fn stands(self: *const DescendantSnapshot, root: *NodeBase, which: Which) bool {
+        var walk = ShadowIncludingWalk.init(root);
+        if (which == .exclusive) _ = walk.next();
+        for (self.nodes()) |node| if (walk.next() != node) return false;
+        return walk.next() == null;
     }
 
     /// The nodes, in shadow-including tree order.
