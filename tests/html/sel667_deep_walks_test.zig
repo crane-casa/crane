@@ -341,3 +341,46 @@ test "a line's text and breaks are found in 64 inline elements in one another" {
         }
     }.exercise);
 }
+
+test "a walk that passes over a node leaves out what is under it, its shadow tree too, and nothing else" {
+    try native(
+        \\const grow = (parent, depth) => {
+        \\  for (let i = 0; i < 3; i++) {
+        \\    const child = parent.appendChild(document.createElement('div'));
+        \\    if (depth === 0) continue;
+        \\    if (i !== 1) grow(child.attachShadow({ mode: 'open' }), depth - 1);
+        \\    if (i !== 0) grow(child, depth - 1);
+        \\  }
+        \\};
+        \\grow(document.body, 3);
+    , struct {
+        const Seen = struct { node: *dom.NodeBase, in_shadow: bool };
+
+        fn walkBut(from: *dom.NodeBase, over: ?*dom.NodeBase, out: *std.ArrayList(Seen)) !void {
+            var walk = dom.tree_helpers.ShadowIncludingWalk.init(from);
+            while (walk.next()) |node| {
+                try out.append(testing.allocator, .{ .node = node, .in_shadow = walk.in_shadow });
+                if (node == over) walk.passOver(node);
+            }
+            try testing.expectEqual(0, walk.shadows);
+        }
+
+        fn exercise(document: *Instance) anyerror!void {
+            const body = dom.instance_bridge.getNodeBase(try bodyOf(document)).?;
+            var all: std.ArrayList(Seen) = .empty;
+            defer all.deinit(testing.allocator);
+            try walkBut(body, null, &all);
+            try testing.expect(all.items.len > 200);
+            for (all.items, 0..) |seen, i| {
+                var under: std.ArrayList(Seen) = .empty;
+                defer under.deinit(testing.allocator);
+                try walkBut(seen.node, null, &under);
+                var left: std.ArrayList(Seen) = .empty;
+                defer left.deinit(testing.allocator);
+                try walkBut(body, seen.node, &left);
+                try testing.expectEqualSlices(Seen, all.items[0 .. i + 1], left.items[0 .. i + 1]);
+                try testing.expectEqualSlices(Seen, all.items[i + under.items.len ..], left.items[i + 1 ..]);
+            }
+        }
+    }.exercise);
+}

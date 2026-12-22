@@ -669,9 +669,14 @@ pub const ShadowIncludingWalk = struct {
     /// Leaves out what is under `node`, the node `next` last handed out: its
     /// shadow tree and its children.
     pub fn passOver(self: *ShadowIncludingWalk, node: *NodeBase) void {
-        // `next` has read the first node under it already: the shadow root,
-        // for a host.
-        if (node.is_shadow_host and shadowRootForHost(node) != null) self.shadows -= 1;
+        // `next` has gone on from it already: into its shadow tree, for a host,
+        // or to its first child.
+        if (node.is_shadow_host and shadowRootForHost(node) != null) {
+            self.shadows -= 1;
+        } else if (node.firstChild() == null) {
+            // Or past it, out of the shadow trees it is the last node of.
+            return;
+        }
         self.upcoming = self.afterChildren(node);
     }
 };
