@@ -8745,6 +8745,41 @@ test "fixture, lane bindfix2's native gate as crane-remote prints it now: one co
     for (fixture_files, items[3].verify_files) |want, got| try testing.expectEqualStrings(want, got);
 }
 
+// The two lints whose lines this gate reads print another line when a count
+// went DOWN and nobody recorded it: the lint passed, so the run is a pass. A
+// train cannot record it - a member that pays debt down in a tree already
+// gated would need every one of that tree's runs again (merge train 2 of
+// 2026-12-21: five hook variables fewer, GitHub #745).
+test "a `zig build test` whose lints counted below their baselines is a pass, and says what to record" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    const head = "test_launcher: tests-dom: seed 0x1, batch 10: PASS 984 SKIP 0 FAIL 0 ORDER-DEPENDENT 0 FLAKY 0 NOT-RUN 0 LAUNCHER-ERROR 0; wall 1.0 s\n";
+    const by_rule = "  by rule: H by type 164, process-wide 64, per-thread 6, unmarked 0, misplaced 0\n";
+    const tail = "Build Summary: 1056/1056 steps succeeded; 15311/15345 tests passed (34 skipped)\n";
+    const gs_down = "global state: 234 variables, 5 key(s) paid down (baseline 227); record it with `zig build lint-global-state -- --update`.";
+    const eb_down = "engine boundary: 2 key(s) paid down; record it with `zig build lint-engine -- --update`.";
+    const command = "zig build test -Dlaunch-seed=random -j2 --summary line";
+    const tree = "tree " ++ sha_a ++ " clean";
+    const paid = try nativeItems(ar, "gate.log", parseRemoteLog(comptime remoteLog(tree, "macos", command, head ++ gs_down ++ "\n" ++ by_rule ++ eb_down ++ "\n" ++ tail, "0")).?);
+    try testing.expectEqual(@as(usize, 1), paid.len);
+    if (paid[0].problem) |p| std.debug.print("problem: {s}\n", .{p});
+    try testing.expect(paid[0].problem == null);
+    try testing.expect(mem.indexOf(u8, paid[0].shown[1], gs_down) != null);
+    try testing.expect(mem.indexOf(u8, paid[0].shown[3], eb_down) != null);
+    // Only the lint's own passing lines: not a line that ends elsewhere, and
+    // not the line of another lint.
+    for ([_][]const u8{
+        "global state: 234 variables, 5 key(s) above the baseline (227).",
+        "global state: 234 variables, 5 key(s) paid down",
+        "tombstones: 1 map(s) paid down; record it with `zig build lint-tombstones -- --update`.",
+    }) |bad| {
+        const text = try std.fmt.allocPrint(ar, "crane-remote: " ++ tree ++ "\ncrane-remote: host h os macos mirror m job 1 at 7:40 PM ET 2026-11-28\ncrane-remote: command: " ++ command ++ "\n" ++ head ++ "{s}\n" ++ by_rule ++ eb_down ++ "\n" ++ tail ++ "crane-remote: exit 0 at 8:10 PM ET 2026-11-28\n", .{bad});
+        const items = try nativeItems(ar, "gate.log", parseRemoteLog(text).?);
+        try testing.expect(mem.indexOf(u8, items[0].problem.?, "global state") != null);
+    }
+}
+
 test "fixture, bindfix2's verify under ThreadSanitizer, one command per line" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
