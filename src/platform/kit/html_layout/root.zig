@@ -704,6 +704,7 @@ test {
     _ = replaced;
     _ = @import("layout_test.zig");
     _ = @import("incremental_test.zig");
+    _ = @import("depth_test.zig");
     _ = @import("inv1_pass_hooks_test.zig");
     _ = @import("lazy635_oom_pass_test.zig");
 }
