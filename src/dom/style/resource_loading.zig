@@ -18,6 +18,7 @@ const window_documents = @import("../window_documents.zig");
 const document_activity = @import("../document_activity.zig");
 const instance_bridge = @import("../instance_bridge.zig");
 const element_data = @import("../element_data.zig");
+const attribute_names = @import("../attribute_names.zig");
 const NodeBase = @import("../node_base.zig").NodeBase;
 pub const font_loading = @import("font_loading.zig");
 pub const svg_resources = @import("svg_resources.zig");
@@ -524,6 +525,10 @@ pub const resource_attributes = [_][]const u8{
     "marker-mid", "marker-end", "clip-path", "mask",   "filter", "cursor",
 };
 
+/// `resource_attributes` as a set of name ids: what the insertion step's filter names and its loop
+/// asks of each attribute.
+pub const resource_names: attribute_names.NameSet = .of(&resource_attributes);
+
 /// `node`'s node document (a Document is its own), read from the node's own
 /// document word - not the ownerDocument getter through the generated
 /// interface, which the children changed step paid on every mutation of a
@@ -567,19 +572,21 @@ pub fn attributeChanged(element: *runtime.Instance, document_node: *NodeBase, lo
 
 /// An inserted subtree can bring resource-bearing inline/presentation
 /// attributes that were set while detached: called once per inserted
-/// connected element that has an attribute (dom.node_steps
-/// `Filter.attributes`, set by Element's installHooks). It acts on the
-/// attributes `canCarryResource` names and reads nothing else of the
-/// element, so one without an attribute has nothing here: what a sheet's
+/// connected element that has one of them, or the attribute another
+/// insertion step reads (dom.node_steps `Filter.named`, set by Element's
+/// installHooks). It acts on the attributes `canCarryResource` names and
+/// reads nothing else of the element, so one without has nothing here: what a sheet's
 /// rule names for it is noted when the sheet comes (`sheetChanged`) and
 /// looked for again after the insertion (`childrenChanged`).
 pub fn insertionSteps(node: *NodeBase) bool {
     if (node.node_type != NodeBase.ELEMENT_NODE or !node.is_connected) return false;
     const element: *runtime.Instance = @ptrCast(@alignCast(instance_bridge.getInstance(node) orelse return false));
     const data = element_data.of(element) orelse return false;
-    var attributes = data.attributeIterator();
-    while (attributes.next()) |attribute| {
-        if (attribute.namespace_uri != null) continue;
+    for (0..data.getAttributeCount()) |index| {
+        // A name in no namespace, by its id: nothing decoded for the others.
+        const entry = data.data.storedAt(index) orelse break;
+        if (!resource_names.has(entry.name)) continue;
+        const attribute = data.attributeAt(index) orelse break;
         if (!attributeMayIntroduce(attribute.local_name, attribute.value)) continue;
         if (std.mem.eql(u8, attribute.local_name, "background") and !isBackgroundHintElement(element)) continue;
         if (std.mem.eql(u8, attribute.local_name, "background")) backgroundChanged(element);

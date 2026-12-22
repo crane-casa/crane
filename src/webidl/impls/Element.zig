@@ -263,12 +263,12 @@ pub fn getInternal(instance: *runtime.Instance) ?*InternalState {
 /// by crane.Process through the generated interface (docs/instances.md).
 pub fn installHooks() void {
     dom.style.engine.resource_loading.installHooks();
-    // The insertion steps every element shares that read its attributes, and do nothing for one
-    // that has none (lane ins653 D14, [ruling ins653-20]): style resources act on a `style` or
-    // `background` attribute or an SVG presentation attribute (resource_loading.canCarryResource),
-    // autofocus on an `autofocus` attribute.
-    dom.node_steps.registerInsertion(.{ .run = &dom.style.engine.resource_loading.insertionSteps, .filter = .{ .elements = true, .connected = true, .attributes = true }, .phase = .before_kind });
-    dom.node_steps.registerInsertion(.{ .run = &autofocusInsertionSteps, .filter = .{ .elements = true, .connected = true, .attributes = true }, .phase = .before_kind });
+    // The insertion steps every element shares that read its attributes, each asked for by the
+    // names it reads (lane ins653 D14 and D19, [ruling ins653-20]): style resources act on a
+    // `style` or `background` attribute or an SVG presentation attribute
+    // (resource_loading.resource_names), autofocus on an `autofocus` attribute.
+    dom.node_steps.registerInsertion(.{ .run = &dom.style.engine.resource_loading.insertionSteps, .filter = .{ .elements = true, .connected = true, .named = dom.style.engine.resource_loading.resource_names }, .phase = .before_kind });
+    dom.node_steps.registerInsertion(.{ .run = &autofocusInsertionSteps, .filter = .{ .elements = true, .connected = true, .named = .of(&.{"autofocus"}) }, .phase = .before_kind });
     dom.node_steps.registerChildrenChanged(.{ .run = &dom.style.engine.resource_loading.childrenChanged, .filter = .{ .connected = true, .style_resources_seen = true }, .phase = .before_kind });
     // A moved style sheet owner takes its new place in the sheets' tree order.
     dom.node_steps.registerMoving(.{ .run = &dom.style.engine.movingSteps, .phase = .before_kind });
@@ -324,13 +324,13 @@ pub fn installHooks() void {
 }
 
 /// HTML 6.6.6 "autofocus": "When an element with the autofocus attribute specified is inserted
-/// into a document". Every connected element with an attribute comes here (dom.node_steps
-/// `Filter.attributes`); nothing is allocated or wrapped unless it has that one.
+/// into a document". Only a connected element that has it, or an attribute a style resource can be
+/// in, comes here (dom.node_steps `Filter.named`).
 fn autofocusInsertionSteps(node: *dom.NodeBase) bool {
     if (node.node_type != 1 or !node.is_connected) return false;
-    const element: *runtime.Instance = @ptrCast(@alignCast(dom.instance_bridge.getInstance(node) orelse return false));
-    const internal = getInternal(element) orelse return false;
-    if (!dom.element_data.hasAttribute(attrsOf(element, internal), "autofocus")) return false;
+    const element = node.registeredInstance() orelse return false;
+    const data = dom.element_data.of(element) orelse return false;
+    if (data.indexOfLocal("autofocus") == null) return false;
     @import("html").autofocus.inserted(element);
     return true;
 }
