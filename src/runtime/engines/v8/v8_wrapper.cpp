@@ -4025,15 +4025,18 @@ static constexpr size_t kPlatformAnchorLinkOffset = offsetof(PlatformAnchor, lin
 extern "C++" {
 template <typename Name, int kActual, int kExpected>
 struct V8FrameConstant {
-    static_assert(kActual == kExpected, "v8_layout.h: a FunctionCallbackInfo frame index moved; v8_layout.zig reads the call's frame with it");
+    static_assert(kActual == kExpected, "v8_layout.h: a FunctionCallbackInfo or PropertyCallbackInfo index moved; v8_layout.zig reads the call's words with it");
 };
 #define CRANE_V8_FRAME(name, value, constant) \
     template struct V8FrameConstant<struct v8_layout_##name, static_cast<int>(FunctionCallbackInfo<Value>::constant), value>;
+#define CRANE_V8_PROPERTY(name, value, constant) \
+    template struct V8FrameConstant<struct v8_layout_##name, static_cast<int>(PropertyCallbackInfo<Value>::constant), value>;
 #define CRANE_V8_LAYOUT(name, value, expression) \
     static_assert(static_cast<uint64_t>(expression) == static_cast<uint64_t>(value), \
                   "v8_layout.h: " #name " is not what V8's headers say; v8_layout.zig reads with it");
 #include "v8_layout.h"
 #undef CRANE_V8_FRAME
+#undef CRANE_V8_PROPERTY
 #undef CRANE_V8_LAYOUT
 }  // extern "C++"
 
@@ -4046,6 +4049,15 @@ uintptr_t v8_FunctionCallbackInfo_DebugArgument(const FunctionCallbackInfo<Value
 /// The tagged value in the call's return slot, as GetReturnValue reads it.
 /// Debug comparisons only.
 uintptr_t v8_FunctionCallbackInfo_DebugReturnValue(const FunctionCallbackInfo<Value>* info) {
+    return *reinterpret_cast<const uintptr_t*>(*info->GetReturnValue().Get());
+}
+
+/// A property callback's holder and the value in its return slot, tagged.
+/// Debug comparisons only.
+uintptr_t v8_PropertyCallbackInfo_DebugHolder(const PropertyCallbackInfo<Value>* info) {
+    return *reinterpret_cast<const uintptr_t*>(*info->Holder());
+}
+uintptr_t v8_PropertyCallbackInfo_DebugReturnValue(const PropertyCallbackInfo<Value>* info) {
     return *reinterpret_cast<const uintptr_t*>(*info->GetReturnValue().Get());
 }
 

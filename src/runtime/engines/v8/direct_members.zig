@@ -127,6 +127,30 @@ inline fn tryAnswerKept(comptime Interface: type, comptime node_interface: bool,
     protocol_agents.countReadPath(isolate, "direct_member_calls");
 }
 
+/// What an indexed read of a list came to.
+pub const Indexed = enum { answered, no_such_index, ask_generic };
+
+/// Answer the indexed interceptor's read `info` is - WebIDL 3.9.1 [[GetOwnProperty]], for an index - with `read`, the
+/// direct member of `Interface`'s indexed getter (`item`): the item's own wrapper, or no such index. `list[i]` is the read
+/// `list.item(i)` is but for its null, so the one function answers both.
+pub inline fn answerIndexed(comptime Interface: type, comptime read: anytype, index: u32, info: *const ffi.PropertyCallbackInfo) Indexed {
+    const isolate = layout.isolateOfProperty(info);
+    const link = switch (layout.holderWrapped(isolate, info)) {
+        .object => |link| link,
+        .none, .node => return .ask_generic,
+    };
+    const list = mainWorldObjectOf(link) catch return .ask_generic;
+    const state = list.stateAs(Interface.State) orelse return .ask_generic;
+    const item = (read(state, index) catch return .ask_generic) orelse return .no_such_index;
+    // A node, by its own slot; no other list's getter is a direct member's.
+    comptime std.debug.assert(@TypeOf(item) == *const runtime.Instance);
+    if (item.vtable.counted == null) return .ask_generic;
+    const slot = node_wrappers.slotOfInstance(@constCast(item)) orelse return .ask_generic;
+    if (!layout.returnPropertyWrapper(info, @ptrCast(slot))) return .ask_generic;
+    protocol_agents.countReadPath(isolate, "direct_member_calls");
+    return .answered;
+}
+
 /// The node `this` is, when it is a node's own wrapper and the node implements `Interface`.
 inline fn nodeReceiver(comptime Interface: type, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo) AskGeneric!*const NodeBase {
     const node = try nodeOfSlot(layout.receiverNodeSlot(isolate, info) orelse return error.AskGeneric);
@@ -147,7 +171,11 @@ inline fn objectReceiver(comptime Interface: type, isolate: *ffi.Isolate, info: 
 
 /// The object `this` is, when it is its own main-world wrapper.
 inline fn mainWorldObject(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo) AskGeneric!*const runtime.Instance {
-    const link = layout.receiverPlatformLink(isolate, info);
+    return mainWorldObjectOf(layout.receiverPlatformLink(isolate, info));
+}
+
+/// The object whose main-world wrapper names `link`.
+inline fn mainWorldObjectOf(link: layout.PlatformLink) AskGeneric!*const runtime.Instance {
     const instance = try instanceOfLink(link);
     if (!link.isRecord(wrapper_cache.mainRecordOf(instance) orelse return error.AskGeneric)) return error.AskGeneric;
     return instance;

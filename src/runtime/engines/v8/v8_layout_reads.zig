@@ -30,6 +30,7 @@ const invariant = @import("invariant");
 const ffi = @import("ffi.zig");
 
 const FunctionCallbackInfo = ffi.FunctionCallbackInfo;
+const PropertyCallbackInfo = ffi.PropertyCallbackInfo;
 const Isolate = ffi.Isolate;
 
 /// A tagged value as V8's handles and frame slots hold it - `internal::Address`: a Smi, or a heap object's full
@@ -411,6 +412,40 @@ pub fn Reads(comptime moved: ?Moved) type {
             if (comptime compared) agree(ffi.v8_Debug_PlatformOwner(isolate, object) == child_owner, @src());
             if (child_owner != @intFromPtr(owner)) return false;
             setReturn(info, object);
+            return true;
+        }
+
+        // ============================================================================
+        // An interceptor's call: v8-function-callback.h, PropertyCallbackInfo
+        // ============================================================================
+
+        /// `info`'s words: PropertyCallbackInfo's `args_`, slots a collection rewrites as a call's frame's are.
+        inline fn propertyArgumentsOf(info: *const PropertyCallbackInfo) [*]align(1) Tagged {
+            return @ptrCast(@constCast(info));
+        }
+
+        /// `PropertyCallbackInfo::GetIsolate`.
+        pub inline fn isolateOfProperty(info: *const PropertyCallbackInfo) *Isolate {
+            const isolate = load(*Isolate, @intFromPtr(info), placed("property_isolate_index") * @sizeOf(Tagged));
+            if (comptime compared) agree(PropertyCallbackInfo.v8_PropertyCallbackInfo_GetIsolate(info) == isolate, @src());
+            return isolate;
+        }
+
+        /// What the holder - the object that has the interceptor: the list, for `heir[i]` too - is the own wrapper of
+        /// (`PropertyCallbackInfo::Holder`).
+        pub inline fn holderWrapped(isolate: *Isolate, info: *const PropertyCallbackInfo) Wrapped {
+            const holder = propertyArgumentsOf(info)[placed("property_holder_index")];
+            if (comptime compared) agree(ffi.v8_PropertyCallbackInfo_DebugHolder(info) == holder, @src());
+            return wrappedOf(isolate, holder);
+        }
+
+        /// `returnNodeWrapper` of an interceptor's call: `ReturnValue::Set(BasicTracedReference)`.
+        pub inline fn returnPropertyWrapper(info: *const PropertyCallbackInfo, slot: *const anyopaque) bool {
+            const location = load(usize, @intFromPtr(slot), 0);
+            if (location == 0) return false;
+            const value = load(Tagged, location, 0);
+            propertyArgumentsOf(info)[placed("property_return_value_index")] = value;
+            if (comptime compared) agree(ffi.v8_PropertyCallbackInfo_DebugReturnValue(info) == value, @src());
             return true;
         }
 

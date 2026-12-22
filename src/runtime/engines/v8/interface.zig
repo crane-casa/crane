@@ -5828,6 +5828,15 @@ pub fn V8Interface(comptime Interface: type) type {
             return .kYes;
         }
 
+        /// The direct member (codegen's direct_members.zig) of the operation
+        /// that is this interface's indexed getter, if it has one.
+        const direct_item_name: ?[]const u8 = direct: {
+            const getter = indexed_getter_name orelse break :direct null;
+            if (!std.mem.startsWith(u8, getter, "call_")) break :direct null;
+            const name = direct_members.declarationName(getter["call_".len..]);
+            break :direct if (@hasDecl(Interface, name)) name else null;
+        };
+
         /// Indexed property getter for array-like access (obj[0], obj[1], etc.)
         /// Called when JavaScript accesses an indexed property on objects with WebIDL "getter" operations.
         /// For example, NodeList has "getter Node? item(unsigned long index)" which enables list[0] syntax.
@@ -5841,6 +5850,13 @@ pub fn V8Interface(comptime Interface: type) type {
                 return .kNo;
             }
             const indexed_getter = @field(Interface, indexed_getter_name.?);
+            // The getter's own direct member answers for a list and an item
+            // whose main-world wrappers stand (direct_members.answerIndexed).
+            if (comptime direct_item_name) |name| switch (direct_members.answerIndexed(Interface, @field(Interface, name), index, info)) {
+                .answered => return .kYes,
+                .no_such_index => return .kNo,
+                .ask_generic => {},
+            };
 
             const isolate = info.getIsolate();
             // The current context, taken where a path uses it - wrapping or
