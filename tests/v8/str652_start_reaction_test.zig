@@ -1,26 +1,33 @@
-//! A ReadableStream whose start() closed or errored it needs no start reaction
-//! (lane str652, GitHub #652, round 3).
+//! What the setup of a stream does once start() has returned (lane str652,
+//! GitHub #652, round 3).
 //!
-//! Streams 4.9.4 SetUpReadableStreamDefaultController steps 10-12 (and 4.9.5's
-//! steps 15-17 for a byte stream) resolve a promise with start()'s result and
-//! react to it: once it is fulfilled, [[started]] becomes true and
-//! CallPullIfNeeded runs. When start() already closed or errored the stream
-//! and returned no object, nothing can see those steps: a primitive resolves a
-//! promise with no lookup of `then`, [[started]] is read by ShouldCallPull
-//! alone - after CanCloseOrEnqueue, which stays false for good - and so the
-//! pull they might make never comes. Crane leaves them out. Until then every
-//! such stream was held, with its controller, its reader and a promise, by the
-//! microtask queue until the task that made it ended, though script had
-//! dropped it: 200,000 of them in the suite's streams.reader row.
+//! Streams 4.9.4 SetUpReadableStreamDefaultController steps 10-12 (4.9.5's
+//! steps 15-17 for a byte stream, 5.5.4's steps 16-18 for a writable one)
+//! resolve a promise with start()'s result and react to it: once it is
+//! fulfilled, [[started]] becomes true and the stream pulls, or writes what is
+//! queued. A result that is no object resolves that promise with no lookup of
+//! `then` and never rejects it, so nothing tells the promise from the microtask
+//! its reaction takes:
+//! - when start() already closed or errored a readable stream, nothing can see
+//!   the microtask either - [[started]] is read by ShouldCallPull alone, after
+//!   CanCloseOrEnqueue, which stays false for good - and Crane leaves it out;
+//! - otherwise the steps are one realm microtask, with no promise and no
+//!   reaction function, in the place the reaction's job would have had.
 //!
-//! What must hold, pinned here: no reaction for such a stream, and its objects
-//! collectable inside the task that made it; the reaction kept for a stream
-//! left open, for a start() that returned an object (a promise, a thenable, a
-//! function: `then` is looked up, and a rejection errors a stream whose chunks
-//! are not read yet); and what script sees - the order of its own reactions,
-//! desiredSize, pull, a throw after close(), a patched or subclassed Promise -
-//! as the spec's steps say. The behaviour tests pass with and without the
-//! change.
+//! Who keeps the stream meanwhile. The microtask holds the controller: a stream
+//! script dropped at once must still get its pull(), and a writable's `closed`
+//! must still settle, whenever the collector runs. A readable stream gives that
+//! hold back as soon as it is closed, errored or cancelled (ClearAlgorithms),
+//! when the steps can no longer do anything; a writable can neither close nor
+//! error before its start step has run. Until then every stream was held, with
+//! its controller, its reader and a promise, by the task that made it, though
+//! script had dropped it: 200,000 of them in the suite's streams.reader row.
+//!
+//! Pinned here: which streams make a reaction; a finished stream collectable
+//! inside the task that made it, an open one kept; and what script sees - the
+//! order of its own reactions, desiredSize, pull, a throw after close(), a
+//! patched or subclassed Promise - as the spec's steps say. The behaviour tests
+//! pass with and without the change.
 
 const std = @import("std");
 const testing = std.testing;
@@ -73,16 +80,30 @@ test "a stream start() closed or errored, returning no object, makes no reaction
     });
 }
 
-test "a stream left open, or whose start() returned an object, keeps its reaction" {
+test "a stream left open, whose start() returned no object, makes no reaction" {
     try expectReactions(&.{
-        .{ .name = "left open", .stream = "new ReadableStream({ start(c) { } }, { highWaterMark: 0 })", .reactions = 1 },
-        .{ .name = "a chunk, left open", .stream = "new ReadableStream({ start(c) { c.enqueue(1); } })", .reactions = 1 },
-        .{ .name = "no start()", .stream = "new ReadableStream({ }, { highWaterMark: 0 })", .reactions = 1 },
+        .{ .name = "left open", .stream = "new ReadableStream({ start(c) { } }, { highWaterMark: 0 })", .reactions = 0 },
+        .{ .name = "a chunk, left open", .stream = "new ReadableStream({ start(c) { c.enqueue(1); } }, { highWaterMark: 0 })", .reactions = 0 },
+        .{ .name = "no start()", .stream = "new ReadableStream({ }, { highWaterMark: 0 })", .reactions = 0 },
+        .{ .name = "left open, a string returned", .stream = "new ReadableStream({ start: () => 'x' }, { highWaterMark: 0 })", .reactions = 0 },
+        .{ .name = "a byte stream left open", .stream = "new ReadableStream({ type: 'bytes', start(c) { } })", .reactions = 0 },
+        .{ .name = "a body's stream", .stream = "new Response('abc').body", .reactions = 0 },
+        .{ .name = "a writable stream", .stream = "new WritableStream()", .reactions = 0 },
+        .{ .name = "a writable stream, null returned", .stream = "new WritableStream({ start: () => null })", .reactions = 0 },
+        .{ .name = "a writable stream, errored", .stream = "new WritableStream({ start(c) { c.error(1); } })", .reactions = 0 },
+    });
+}
+
+test "a stream whose start() returned an object keeps its reaction" {
+    try expectReactions(&.{
+        .{ .name = "open, a promise returned", .stream = "new ReadableStream({ start: () => Promise.resolve() }, { highWaterMark: 0 })", .reactions = 1 },
         .{ .name = "closed, a promise returned", .stream = "new ReadableStream({ start(c) { c.close(); return Promise.resolve(); } })", .reactions = 1 },
         .{ .name = "closed, an object returned", .stream = "new ReadableStream({ start(c) { c.close(); return {}; } })", .reactions = 1 },
         .{ .name = "closed, a function returned", .stream = "new ReadableStream({ start(c) { c.close(); return () => {}; } })", .reactions = 1 },
-        .{ .name = "a byte stream left open", .stream = "new ReadableStream({ type: 'bytes', start(c) { } })", .reactions = 1 },
+        .{ .name = "a byte stream, open, an object returned", .stream = "new ReadableStream({ type: 'bytes', start: () => ({}) })", .reactions = 1 },
         .{ .name = "a byte stream, closed, a promise returned", .stream = "new ReadableStream({ type: 'bytes', start(c) { c.close(); return Promise.resolve(); } })", .reactions = 1 },
+        .{ .name = "a writable stream, a promise returned", .stream = "new WritableStream({ start: () => Promise.resolve() })", .reactions = 1 },
+        .{ .name = "a writable stream, a function returned", .stream = "new WritableStream({ start: () => () => {} })", .reactions = 1 },
     });
 }
 
@@ -134,6 +155,140 @@ test "a stream start() closed is collected inside the task that made and dropped
     try testing.expect(live_before >= 1500);
     if (live_after + 1400 > live_before) {
         std.debug.print("{d} instances before the collection, {d} after it: the streams are held\n", .{ live_before, live_after });
+        return error.StreamsHeld;
+    }
+}
+
+/// Runs `source`, which makes at least `made` instances, ends its streams and
+/// calls collectNow(): all but a few of them went in that collection. What
+/// earlier tasks left goes first.
+fn expectCollected(page: *rounds_lib.Page, name: []const u8, source: []const u8, made: usize) !bool {
+    for (0..4) |_| try protocol.performMicrotaskCheckpoint(page.agent);
+    try rounds_lib.expectEval(page.realm, "collectNow(); 'ok'", "ok");
+    const start = live_after;
+    try rounds_lib.expectEval(page.realm, source, "ok");
+    if (live_before >= start + made and live_after <= start + made / 10) return true;
+    std.debug.print("{s}: {d} instances, {d} with {d} made, {d} after a collection: the streams are held\n", .{ name, start, live_before, made, live_after });
+    return false;
+}
+
+test "a stream closed, errored or cancelled after its constructor is collected inside the task that made it" {
+    var page: rounds_lib.Page = undefined;
+    try page.start("https://str652.test");
+    defer page.end();
+    try installCollectNow(&page);
+    defer watched = null;
+    var held = false;
+    // 20,000 streams, as streams.reader's rounds make them: a stream, its
+    // controller and its reader each.
+    held = !try expectCollected(&page, "20,000 closed",
+        \\{ let c; for (let i = 0; i < 20000; i++) { new ReadableStream({ start(k) { c = k; } }).getReader(); c.close(); } }
+        \\collectNow(); 'ok'
+    , 60000) or held;
+    const Ended = struct { name: []const u8, source: []const u8 };
+    const ends = [_]Ended{
+        .{ .name = "errored", .source = "{ let c; for (let i = 0; i < 500; i++) { new ReadableStream({ start(k) { c = k; } }).getReader(); c.error(1); } } collectNow(); 'ok'" },
+        .{ .name = "cancelled", .source = "for (let i = 0; i < 500; i++) new ReadableStream().getReader().cancel(); collectNow(); 'ok'" },
+        // The hold goes back once: what ends the stream a second time, in the
+        // same task, finds nothing to give.
+        .{ .name = "closed, then cancelled and errored", .source = "{ let c; for (let i = 0; i < 500; i++) { const r = new ReadableStream({ start(k) { c = k; } }).getReader(); c.close(); r.cancel(); c.error(1); } } collectNow(); 'ok'" },
+        .{ .name = "a byte stream, closed", .source = "{ let c; for (let i = 0; i < 500; i++) { new ReadableStream({ type: 'bytes', start(k) { c = k; } }).getReader(); c.close(); } } collectNow(); 'ok'" },
+        .{ .name = "a byte stream, closed, then cancelled", .source = "{ let c; for (let i = 0; i < 500; i++) { const r = new ReadableStream({ type: 'bytes', start(k) { c = k; } }).getReader(); c.close(); r.cancel(); } } collectNow(); 'ok'" },
+    };
+    for (ends) |ended| held = !try expectCollected(&page, ended.name, ended.source, 1500) or held;
+    if (held) return error.StreamsHeld;
+}
+
+test "a hold given back early is given once: a stream script still has works on, and all go in the end" {
+    var page: rounds_lib.Page = undefined;
+    try page.start("https://str652.test");
+    defer page.end();
+    try installCollectNow(&page);
+    defer watched = null;
+    try rounds_lib.expectEval(page.realm, "collectNow(); 'ok'", "ok");
+    const before = live_after;
+    // A second give would end a keep that is not the start step's - the
+    // reader's, the pending read's - and the collection would take a stream
+    // script still reaches.
+    try rounds_lib.expectEval(page.realm,
+        \\globalThis.log = []; globalThis.kept = [];
+        \\for (const type of [undefined, 'bytes']) for (let i = 0; i < 100; i++) {
+        \\  let c; const s = new ReadableStream({ type, start(k) { c = k; } });
+        \\  c.close(); const cancelled = s.cancel(); c = null;
+        \\  kept.push({ s, cancelled });
+        \\}
+        \\collectNow(); 'ok'
+    , "ok");
+    try protocol.performMicrotaskCheckpoint(page.agent);
+    try rounds_lib.expectEval(page.realm,
+        \\collectNow();
+        \\for (const { s, cancelled } of kept) { cancelled.then((v) => log.push(v)); s.getReader().read().then(({ done }) => log.push(done)); }
+        \\'ok'
+    , "ok");
+    try protocol.performMicrotaskCheckpoint(page.agent);
+    try rounds_lib.expectEval(page.realm, "[log.length, log.filter((v) => v === true).length, log.filter((v) => v === undefined).length].join()", "400,200,200");
+    try rounds_lib.expectEval(page.realm, "kept = null; collectNow(); 'ok'", "ok");
+    if (live_after > before + 50) {
+        std.debug.print("{d} instances before the streams, {d} after them\n", .{ before, live_after });
+        return error.StreamsHeld;
+    }
+}
+
+test "an open stream script dropped is kept until its start step: pull() is called, a writable's promises settle" {
+    var page: rounds_lib.Page = undefined;
+    try page.start("https://str652.test");
+    defer page.end();
+    try installCollectNow(&page);
+    defer watched = null;
+    try rounds_lib.expectEval(page.realm, "collectNow(); 'ok'", "ok");
+    const before = live_after;
+    try rounds_lib.expectEval(page.realm,
+        \\globalThis.pulls = 0; globalThis.settled = []; globalThis.writes = [];
+        \\{
+        \\  for (let i = 0; i < 50; i++) {
+        \\    new ReadableStream({ pull(c) { pulls++; c.close(); } });
+        \\    new ReadableStream({ type: 'bytes', pull(c) { pulls += 1000; c.close(); } }, { highWaterMark: 1 });
+        \\    new WritableStream({ start(c) { c.error(new RangeError('x')); } }).getWriter().closed.catch((e) => settled.push(e.name));
+        \\    new WritableStream({ write(c) { writes.push(c); } }).getWriter().write(i);
+        \\  }
+        \\}
+        \\collectNow(); collectNow();
+        \\[pulls, settled.length, writes.length].join()
+    , "0,0,0");
+    for (0..4) |_| try protocol.performMicrotaskCheckpoint(page.agent);
+    try rounds_lib.expectEval(page.realm, "[pulls, settled.length, new Set(settled).size, writes.length].join()", "50050,50,1,50");
+    // And no longer than that.
+    try rounds_lib.expectEval(page.realm, "collectNow(); 'ok'", "ok");
+    if (live_after > before + 50) {
+        std.debug.print("{d} instances before the streams, {d} after them\n", .{ before, live_after });
+        return error.StreamsHeld;
+    }
+}
+
+test "a stream its own pull() closes or errors and drops is whole until pull's steps end" {
+    var page: rounds_lib.Page = undefined;
+    try page.start("https://str652.test");
+    defer page.end();
+    try installCollectNow(&page);
+    defer watched = null;
+    try rounds_lib.expectEval(page.realm, "collectNow(); 'ok'", "ok");
+    const before = live_after;
+    // The steps that called pull() - the start step's, then a pull reaction's -
+    // go on with the controller when it returns, though nothing but their hold
+    // reaches it by then.
+    try rounds_lib.expectEval(page.realm,
+        \\globalThis.log = [];
+        \\for (const type of [undefined, 'bytes']) for (let i = 0; i < 20; i++) {
+        \\  new ReadableStream({ type, pull(c) { log.push(1); c.close(); c = null; collectNow(); } }, { highWaterMark: 1 });
+        \\  let first = true;
+        \\  new ReadableStream({ type, pull(c) { log.push(2); if (first) { first = false; c.enqueue(new Uint8Array(1)); } else { c.error(1); c = null; collectNow(); } } }, { highWaterMark: 5 });
+        \\}
+        \\'ok'
+    , "ok");
+    for (0..4) |_| try protocol.performMicrotaskCheckpoint(page.agent);
+    try rounds_lib.expectEval(page.realm, "collectNow(); log.reduce((a, b) => a + b)", "200");
+    if (live_after > before + 50) {
+        std.debug.print("{d} instances before the streams, {d} after them\n", .{ before, live_after });
         return error.StreamsHeld;
     }
 }
@@ -286,6 +441,122 @@ test "what script sees of a stream start() closed is what the spec's steps show"
             \\log.push('made');
             ,
             .expected = "made,P.then",
+        },
+    });
+}
+
+test "the start step runs where the reaction to a resolved promise would" {
+    try expectLogs(&.{
+        .{
+            .name = "a readable stream left open",
+            .source =
+            \\Promise.resolve().then(() => log.push('before'));
+            \\new ReadableStream({ pull() { log.push('pull'); } });
+            \\Promise.resolve().then(() => log.push('after'));
+            ,
+            .expected = "before,pull,after",
+        },
+        .{
+            .name = "a byte stream left open, start() returning each kind of primitive",
+            .source =
+            \\for (const value of [undefined, null, 1, 'x', true]) {
+            \\  Promise.resolve().then(() => log.push('before'));
+            \\  new ReadableStream({ type: 'bytes', start: () => value, pull() { log.push('pull'); } }, { highWaterMark: 1 });
+            \\  Promise.resolve().then(() => log.push('after'));
+            \\}
+            ,
+            .expected = "before,pull,after,before,pull,after,before,pull,after,before,pull,after,before,pull,after",
+        },
+        .{
+            .name = "streams made one after another start in that order, whatever their kind",
+            .source =
+            \\new WritableStream({ write(c) { log.push(c); } }).getWriter().write('writable');
+            \\new ReadableStream({ pull() { log.push('readable'); } });
+            \\queueMicrotask(() => log.push('queued'));
+            \\new ReadableStream({ type: 'bytes', pull() { log.push('bytes'); } }, { highWaterMark: 1 });
+            \\new WritableStream({ close() { log.push('closed'); } }).getWriter().close();
+            ,
+            .expected = "writable,readable,queued,bytes,closed",
+        },
+        .{
+            .name = "a promise start() returned is adopted: two turns later",
+            .source =
+            \\const turn = (n, k) => k && Promise.resolve().then(() => { log.push(n + k); turn(n, k - 1); });
+            \\turn('a', 4);
+            \\new ReadableStream({ start: () => Promise.resolve(), pull() { log.push('pull'); } });
+            \\turn('b', 4);
+            ,
+            .expected = "a4,b4,a3,b3,a2,pull,b2,a1,b1",
+        },
+        .{
+            .name = "a writable stream: the write queued before it started",
+            .source =
+            \\Promise.resolve().then(() => log.push('before'));
+            \\const w = new WritableStream({ write(c) { log.push('write ' + c); } }).getWriter();
+            \\w.write(1);
+            \\Promise.resolve().then(() => log.push('after'));
+            ,
+            .expected = "before,write 1,after",
+        },
+        .{
+            .name = "a writable stream errored in start(): closed rejects after the start step, not in it",
+            .source =
+            \\Promise.resolve().then(() => log.push('before'));
+            \\const w = new WritableStream({ start(c) { c.error(new RangeError('x')); } }).getWriter();
+            \\w.closed.catch((e) => log.push('closed ' + e.name));
+            \\w.ready.catch((e) => log.push('ready ' + e.name));
+            \\Promise.resolve().then(() => log.push('after'));
+            ,
+            .expected = "before,ready RangeError,after,closed RangeError",
+        },
+        .{
+            .name = "a transform stream's sides start after two turns more: startPromise is a promise",
+            .source =
+            \\const turn = (n, k) => k && Promise.resolve().then(() => { log.push(n + k); turn(n, k - 1); });
+            \\turn('a', 5);
+            \\const t = new TransformStream({ transform(c, k) { log.push('transform ' + c); k.enqueue(c); } });
+            \\t.writable.getWriter().write(1);
+            \\t.readable.getReader().read().then(({ value }) => log.push('read ' + value));
+            \\turn('b', 5);
+            ,
+            .expected = "a5,b5,a4,b4,a3,b3,a2,transform 1,b2,a1,read 1,b1",
+        },
+        .{
+            .name = "closed in the task that made it: script's own reactions only",
+            .source =
+            \\Promise.resolve().then(() => log.push('before'));
+            \\let c; const r = new ReadableStream({ start(k) { c = k; }, pull() { log.push('pull'); } }).getReader();
+            \\r.closed.then(() => log.push('closed'));
+            \\c.close();
+            \\Promise.resolve().then(() => log.push('after'));
+            ,
+            .expected = "before,closed,after",
+        },
+        .{
+            .name = "a chunk enqueued and close() asked before the start step",
+            .source =
+            \\let c; const r = new ReadableStream({ start(k) { c = k; }, pull() { log.push('pull'); } }, { highWaterMark: 9 }).getReader();
+            \\c.enqueue('x'); c.close();
+            \\(async () => { for (;;) { const { value, done } = await r.read(); log.push(value, done); if (done) break; } })();
+            ,
+            .expected = "x,false,undefined,true",
+        },
+        .{
+            .name = "a patched Promise, and a then on every prototype a primitive has, are not asked",
+            .source =
+            \\const saved = [Promise.prototype.then, Promise.resolve, Promise.prototype.constructor];
+            \\const protos = [Object.prototype, Number.prototype, String.prototype, Symbol.prototype];
+            \\Promise.prototype.then = function (...a) { log.push('then'); return saved[0].apply(this, a); };
+            \\Promise.resolve = function (...a) { log.push('resolve'); return saved[1].apply(this, a); };
+            \\Object.defineProperty(Promise.prototype, 'constructor', { configurable: true, get() { log.push('constructor'); return saved[2]; } });
+            \\for (const p of protos) Object.defineProperty(p, 'then', { configurable: true, get() { log.push('get then'); } });
+            \\for (const value of [undefined, null, 1, 'x', Symbol()]) { new ReadableStream({ start: () => value }); new ReadableStream({ type: 'bytes', start: () => value }); new WritableStream({ start: () => value }); }
+            \\for (const p of protos) delete p.then;
+            \\Promise.prototype.then = saved[0]; Promise.resolve = saved[1];
+            \\Object.defineProperty(Promise.prototype, 'constructor', { configurable: true, writable: true, value: saved[2] });
+            \\log.push('made');
+            ,
+            .expected = "made",
         },
     });
 }
