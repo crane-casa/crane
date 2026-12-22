@@ -83,6 +83,7 @@ pub const XRPlane = struct {
         Meta.MixinTypes,
         struct {
             cached_planeSpace: ?*runtime.Instance = null,
+            cached_planeSpace_generation: u64 = 0,
             _internal: ?*XRPlaneImpl.InternalState = null,
         },
     );
@@ -189,11 +190,12 @@ pub const XRPlane = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_planeSpace) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_planeSpace_generation)) return cached;
         }
         const value = try XRPlaneImpl.get_planeSpace(instance);
         try @import("dom").same_object_cache.made(instance, value, "planeSpace", .impl_keeps);
         state.own.cached_planeSpace = value;
+        state.own.cached_planeSpace_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

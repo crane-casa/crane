@@ -165,6 +165,7 @@ pub const BaseAudioContext = struct {
         Meta.MixinTypes,
         struct {
             cached_audioWorklet: ?*runtime.Instance = null,
+            cached_audioWorklet_generation: u64 = 0,
             _internal: ?*BaseAudioContextImpl.InternalState = null,
         },
     );
@@ -328,11 +329,12 @@ pub const BaseAudioContext = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_audioWorklet) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_audioWorklet_generation)) return cached;
         }
         const value = try BaseAudioContextImpl.get_audioWorklet(instance);
         try @import("dom").same_object_cache.made(instance, value, "audioWorklet", .per_miss);
         state.own.cached_audioWorklet = value;
+        state.own.cached_audioWorklet_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

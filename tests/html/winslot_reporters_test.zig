@@ -95,10 +95,10 @@ test "a kept page holds its Window and Document only while their slots are still
     try testing.expect(kept.has(document));
 
     // The page's Window goes - its realm ended with its opener's - and a new
-    // Window is made in its slot (the slots claimed before go back first): it
-    // is no page of the cache.
+    // Window is made in its slot: it is no page of the cache.
     slab.free(window);
-    (try slab_scope.heapEngine()).returnClaims();
+    var next = try @import("freed_slot.zig").next(&slab_scope, window);
+    defer next.release();
     const newcomer = try slab.alloc(&window_vtable);
     try testing.expectEqual(@intFromPtr(window), @intFromPtr(newcomer));
     try testing.expect(!kept.has(newcomer));

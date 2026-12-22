@@ -1967,8 +1967,7 @@ test "frame document identities reject replacement and slab reuse of the same ad
             defer realm.clearRealm();
             const navigable = try html_mod.window.BrowsingContext.init(allocator, try scope.table(.navigables, html_mod.Navigables));
             defer navigable.deinit();
-            navigable.active_window = window;
-            navigable.active_document = original;
+            navigable.setActiveDocument(original, window);
             const document: FrameDocument = .{
                 .navigable_id = navigable.id,
                 .window = window,
@@ -1986,10 +1985,10 @@ test "frame document identities reject replacement and slab reuse of the same ad
             };
             try std.testing.expect(document.current());
             try std.testing.expect(!targetReplaced(callback));
-            navigable.active_document = replacement;
+            navigable.setActiveDocument(replacement, window);
             try std.testing.expect(!document.current());
             try std.testing.expect(targetReplaced(callback));
-            navigable.active_document = original;
+            navigable.setActiveDocument(original, window);
             slab.free(original);
             original_alive = false;
             // The claimed slots go back first, so that the freed one is next.
@@ -2226,15 +2225,16 @@ test "reactivation restores pending native autofocus rendering without an idle t
             const window = Context.realmWindow(realm).?;
             const navigable = Context.realmNavigable(realm, window).?;
             const saved = navigable.active_document;
-            defer navigable.active_document = saved;
+            defer navigable.setActiveDocument(saved.?, window);
             // A cached Document is retained but not the active document of
             // its navigable. Keep its native owner while simulating that gap.
             navigable.active_document = null;
+            dom_mod.document_activity.changed(realm);
             _ = try browser.runEventLoopBlocking(50);
             try std.testing.expectEqual(@as(usize, 0), frames.requests.items.len);
             try std.testing.expect(frames.timer_id == null);
 
-            navigable.active_document = saved;
+            navigable.setActiveDocument(saved.?, window);
             windowResumed(realm);
             try std.testing.expectEqual(@as(usize, 1), frames.requests.items.len);
             try std.testing.expect(frames.timer_id != null);

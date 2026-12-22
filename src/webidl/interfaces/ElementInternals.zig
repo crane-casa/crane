@@ -259,6 +259,7 @@ pub const ElementInternals = struct {
             ariaValueNow: ?runtime.DOMString = null,
             ariaValueText: ?runtime.DOMString = null,
             cached_states: ?*runtime.Instance = null,
+            cached_states_generation: u64 = 0,
             _internal: ?*ElementInternalsImpl.InternalState = null,
         },
     );
@@ -507,11 +508,12 @@ pub const ElementInternals = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_states) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_states_generation)) return cached;
         }
         const value = try ElementInternalsImpl.get_states(instance);
         try @import("dom").same_object_cache.made(instance, value, "states", .impl_keeps);
         state.own.cached_states = value;
+        state.own.cached_states_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

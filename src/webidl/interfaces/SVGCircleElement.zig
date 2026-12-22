@@ -265,8 +265,11 @@ pub const SVGCircleElement = struct {
         Meta.MixinTypes,
         struct {
             cached_cx: ?*runtime.Instance = null,
+            cached_cx_generation: u64 = 0,
             cached_cy: ?*runtime.Instance = null,
+            cached_cy_generation: u64 = 0,
             cached_r: ?*runtime.Instance = null,
+            cached_r_generation: u64 = 0,
             _internal: ?*SVGCircleElementImpl.InternalState = null,
         },
     );
@@ -373,11 +376,12 @@ pub const SVGCircleElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_cx) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_cx_generation)) return cached;
         }
         const value = try SVGCircleElementImpl.get_cx(instance);
         try @import("dom").same_object_cache.made(instance, value, "cx", .per_miss);
         state.own.cached_cx = value;
+        state.own.cached_cx_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -387,11 +391,12 @@ pub const SVGCircleElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_cy) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_cy_generation)) return cached;
         }
         const value = try SVGCircleElementImpl.get_cy(instance);
         try @import("dom").same_object_cache.made(instance, value, "cy", .per_miss);
         state.own.cached_cy = value;
+        state.own.cached_cy_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -401,11 +406,12 @@ pub const SVGCircleElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_r) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_r_generation)) return cached;
         }
         const value = try SVGCircleElementImpl.get_r(instance);
         try @import("dom").same_object_cache.made(instance, value, "r", .per_miss);
         state.own.cached_r = value;
+        state.own.cached_r_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

@@ -1127,15 +1127,14 @@ pub fn whiteSpaceStylesAround(node: *Instance) !?WhiteSpaceStyles {
     return whiteSpaceStylesOf(p);
 }
 
-/// Set one property in `element`'s inline style through its CSSOM
-/// declaration (HTMLElement.style, CSSStyleDeclaration.setProperty), so the
+/// Set one property in `element`'s inline declaration block (CSSOM's
+/// setProperty, with no CSSOM object made: dom.style.inline_style), so the
 /// other declarations stay. HTML elements only; false for any other.
 pub fn setInlineStyleProperty(element: *Instance, name: []const u8, value: []const u8) !bool {
     if (!try isHtmlElement(element)) return false;
     var write = try undo.AttributeWrite.begin(element, "style");
     errdefer write.abandon();
-    const declaration = try interfaces.HTMLElement.get_style(element);
-    try interfaces.CSSStyleDeclaration.call_setProperty(declaration, DOMString.initInterned(name), DOMString.initInterned(value), webidl.Opt(DOMString).notPassed());
+    try dom.style.inline_style.setProperty(element, name, value, "");
     try write.end();
     return true;
 }

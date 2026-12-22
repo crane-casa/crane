@@ -87,6 +87,11 @@ fn expectPair(style: *runtime.Instance, canonical: []const u8, alias: []const u8
 // The native Window/document and its cascade remain outside this allocator.
 // Only a temporary computed declaration's owned serialization path can fail.
 fn readWithFailures(failing: std.mem.Allocator, page: *Page, canonical: []const u8, alias: []const u8, expected: []const u8, alias_expected: []const u8) !void {
+    // The realm's allocator is the declaration's: failing while it is made,
+    // read and freed.
+    const realm_allocator = page.context.allocator;
+    page.context.allocator = failing;
+    defer page.context.allocator = realm_allocator;
     const style = try interfaces.CSSStyleProperties.initWith(failing, &page.context, .{
         .computed_for = dom.style.ComputedFor{ .element = page.target },
     });

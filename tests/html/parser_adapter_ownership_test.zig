@@ -145,11 +145,10 @@ test "DomTreeAdapter.deinit - does not follow a slab slot the GC recycled" {
 
     // V8 collects the detached child: the finalizer hands its Instance handle back
     // to the slab and the adapter's map is left holding the address.
-    const heap = try runtime.BrowserScope.ofInstance(child).heapEngine();
+    const scope = runtime.BrowserScope.ofInstance(child);
     runtime.gc.onObjectFreed(child);
-    // The slots the bucket had claimed before go back: its lowest free slot,
-    // the child's, is the next it issues.
-    heap.returnClaims();
+    var next = try @import("freed_slot.zig").next(scope, child);
+    defer next.release();
 
     // The next Instance lands on that slot. Give it a context whose wrapper-cache
     // slot reads 0xAA.. - the shape freed or never-initialised memory has, and the

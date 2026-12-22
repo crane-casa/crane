@@ -161,7 +161,7 @@ pub const SelectorQueryCache = struct {
     }
 
     /// `getOrParse`, with the entry's plan: borrowed as long as its list.
-    pub inline fn getOrParseEntry(self: *SelectorQueryCache, source: []const u8) parser.ParserError!*const Entry {
+    pub inline fn getOrParseEntry(self: *SelectorQueryCache, source: []const u8) parser.ParserError!*Entry {
         // The text the last call asked: its length, then its bytes - inline
         // in the caller, the rest out of line.
         if (self.recent) |entry| if (entry.source.len == source.len and sameBytes(entry.source, source)) {
@@ -172,7 +172,7 @@ pub const SelectorQueryCache = struct {
     }
 
     /// `getOrParseEntry` past the recent entry: the table, or a parse.
-    fn lookupOrParse(self: *SelectorQueryCache, source: []const u8) parser.ParserError!*const Entry {
+    fn lookupOrParse(self: *SelectorQueryCache, source: []const u8) parser.ParserError!*Entry {
         // One hash, which a miss's insert reuses.
         const hash = hashOf(source);
         self.tally("hashes");
@@ -476,13 +476,146 @@ pub const QueryPlan = struct {
     /// attribute selector is written with a `[` (Selectors 4 6.1), so a text
     /// without one has none, and a query skips them.
     attribute_operands: bool,
+    /// What narrows its candidates outside quirks mode (a query of a quirks
+    /// mode document asks `Narrowing.of` itself).
+    narrowing: Narrowing,
+    /// A querySelector of this text last walked no more than a few elements
+    /// (dom.selector_matching `Asked.cheap`): the next one walks as many
+    /// before it looks for a list. Never part of an answer. A wrong guess
+    /// costs that walk of a few elements, once: it is unset, and set again
+    /// only by another such query.
+    ends_early: bool = false,
+
+    /// What narrows a query of `list`, this plan's: kept, or worked out into
+    /// `in_quirks` for a quirks mode document.
+    pub inline fn narrowingIn(self: *const QueryPlan, quirks: bool, list: *const SelectorList, in_quirks: *Narrowing) *const Narrowing {
+        if (!quirks) return &self.narrowing;
+        in_quirks.* = .of(list, self.fast, true);
+        return in_quirks;
+    }
 
     pub fn of(list: *const SelectorList, source: []const u8) QueryPlan {
+        const fast = FastPath.of(list);
         return .{
-            .fast = FastPath.of(list),
+            .fast = fast,
             .keeps_has = list.keepsHasResults(),
             .attribute_operands = std.mem.indexOfScalar(u8, source, '[') != null,
+            .narrowing = .of(list, fast, false),
         };
+    }
+};
+
+/// Where a DOM query of a parsed list can find its candidates without
+/// walking its scope (dom.selector_matching: `forEachById`,
+/// `forEachByIndex`, `forEachByTagOrRoots`): what its compounds name, read
+/// once per parse (lane sel667 round 5, GitHub #743). Read at every call it
+/// was about 120 instructions of a querySelector that ends at the first
+/// elements it meets.
+pub const Narrowing = struct {
+    /// The ID of the compound nearest the subject that has one, null in
+    /// quirks mode (IDs match ASCII case-insensitively there).
+    id: ?[]const u8 = null,
+    /// `id` is the subject compound's own.
+    id_subject: bool = false,
+    /// The combinator right of `id`'s compound is a sibling combinator.
+    id_sibling: bool = false,
+    /// The subject compound has a requirement a document's query index lists
+    /// (`listed`).
+    subject: bool = false,
+    /// The subject is a type selector in any namespace, written in
+    /// lowercase, and the index lists nothing else of it: its candidates are
+    /// the elements of `fast`'s name. With upper case an HTML element
+    /// compares another name than the rest.
+    tag: bool = false,
+    /// The compound nearest the subject, left of a descendant or child
+    /// combinator with no sibling combinator between it and the subject,
+    /// that has such a requirement: an ancestor of every match has it. A
+    /// compound left of a sibling combinator matches an element beside the
+    /// match's ancestor, not above it.
+    root: ?*const parser.CompoundSelector = null,
+
+    /// The name of the elements that are a query's candidates (`tag`).
+    pub inline fn tagOf(self: *const Narrowing, fast: FastPath) ?[]const u8 {
+        if (!self.tag) return null;
+        return switch (fast) {
+            .tag => |tag| tag.name,
+            .filtered => |filter| switch (filter) {
+                .tag => |tag| tag.name,
+                .class, .id => null,
+            },
+            else => null,
+        };
+    }
+
+    pub fn of(list: *const SelectorList, fast: FastPath, quirks: bool) Narrowing {
+        var out: Narrowing = .{};
+        if (list.selectors.len != 1) return out;
+        const complex = &list.selectors[0];
+        if (complex.is_relative) return out;
+        out.subject = listed(&complex.compound, quirks);
+        out.tag = !out.subject and switch (fast) {
+            .tag => |tag| tag.name.ptr == tag.lower_name.ptr,
+            .filtered => |filter| switch (filter) {
+                .tag => |tag| tag.name.ptr == tag.lower_name.ptr,
+                .class, .id => false,
+            },
+            else => false,
+        };
+        // Each pair's combinator is the one right of its compound.
+        for (complex.combinators) |*pair| {
+            switch (pair.combinator) {
+                .Descendant, .Child => {},
+                .NextSibling, .SubsequentSibling => break,
+            }
+            if (!listed(&pair.compound, quirks)) continue;
+            out.root = &pair.compound;
+            break;
+        }
+        if (quirks) return out;
+        out.id = idIn(&complex.compound);
+        out.id_subject = out.id != null;
+        if (!out.id_subject) for (complex.combinators) |*pair| {
+            out.id = idIn(&pair.compound) orelse continue;
+            out.id_sibling = pair.combinator == .NextSibling or pair.combinator == .SubsequentSibling;
+            break;
+        };
+        return out;
+    }
+
+    /// Whether the compound has a requirement a query index lists: a class
+    /// (outside quirks mode), an attribute in no namespace, or one of those
+    /// in the S of an `:nth-child(An+B of S)`.
+    pub fn listed(compound: *const parser.CompoundSelector, quirks: bool) bool {
+        for (compound.simple_selectors) |*simple| switch (simple.*) {
+            .Class => if (!quirks) return true,
+            .Attribute => |*attribute| if (attribute.namespace == .none) return true,
+            .PseudoClass => |*pseudo| if (nthOf(pseudo)) |s| if (listed(s, quirks)) return true,
+            else => {},
+        };
+        return false;
+    }
+
+    /// The compound S of an `:nth-child(An+B of S)` or its `last` form,
+    /// which every element the pseudo-class matches matches too; null for
+    /// anything else, and for a list or a selector with a combinator.
+    pub fn nthOf(pseudo: *const parser.PseudoClassSelector) ?*const parser.CompoundSelector {
+        const s = switch (pseudo.kind) {
+            .NthChild, .NthLastChild => |pattern| pattern.of orelse return null,
+            else => return null,
+        };
+        if (s.selectors.len != 1) return null;
+        const complex = &s.selectors[0];
+        return if (complex.is_relative or complex.combinators.len != 0) null else &complex.compound;
+    }
+
+    /// The compound's own ID selector (not one inside a pseudo-class's
+    /// argument): every element the compound matches has that ID.
+    fn idIn(compound: *const parser.CompoundSelector) ?[]const u8 {
+        for (compound.simple_selectors) |*simple| switch (simple.*) {
+            .Id => |id| return id.id,
+            else => {},
+        };
+        return null;
     }
 };
 
@@ -769,6 +902,71 @@ test "SelectorQueryCache parses a text once and keeps only valid selectors" {
         if (cache.getOrParse("a[")) |_| return error.TestUnexpectedResult else |_| {}
     }
     try testing.expectEqual(@as(usize, 1), cache.count());
+}
+
+test "Narrowing reads what a query's candidates can be found by, as its document's mode allows" {
+    const Wanted = struct {
+        id: ?[]const u8 = null,
+        id_subject: bool = false,
+        id_sibling: bool = false,
+        subject: bool = false,
+        /// The name of `tagOf`.
+        tag: ?[]const u8 = null,
+        /// The place of `root` among the combinators.
+        root: ?usize = null,
+    };
+    const cases = [_]struct { text: []const u8, standards: Wanted, quirks: ?Wanted = null }{
+        .{ .text = "*", .standards = .{} },
+        .{ .text = "li", .standards = .{ .tag = "li" } },
+        .{ .text = "li:first-child", .standards = .{ .tag = "li" } },
+        // An HTML element compares the lowercase name, any other this one.
+        .{ .text = "LI", .standards = .{} },
+        .{ .text = "Li:not(.a)", .standards = .{} },
+        // A list's selectors share no candidates.
+        .{ .text = "li, .a", .standards = .{} },
+        .{ .text = ".a", .standards = .{ .subject = true }, .quirks = .{} },
+        .{ .text = "li.a", .standards = .{ .subject = true }, .quirks = .{ .tag = "li" } },
+        .{ .text = "[k]", .standards = .{ .subject = true } },
+        .{ .text = "li[k='v']", .standards = .{ .subject = true } },
+        .{ .text = "li:nth-child(2 of .a)", .standards = .{ .subject = true }, .quirks = .{ .tag = "li" } },
+        .{ .text = "li:nth-last-child(odd of [k])", .standards = .{ .subject = true } },
+        .{ .text = "li:nth-child(2 of .a, .b)", .standards = .{ .tag = "li" } },
+        .{ .text = "li:nth-child(2 of .a > .b)", .standards = .{ .tag = "li" } },
+        // `:is()` and `:not()` may match by another branch.
+        .{ .text = "li:is(.a)", .standards = .{ .tag = "li" } },
+        .{ .text = ".a li", .standards = .{ .tag = "li", .root = 0 }, .quirks = .{ .tag = "li" } },
+        .{ .text = "[k] > ul li", .standards = .{ .tag = "li", .root = 1 } },
+        .{ .text = ".a .b", .standards = .{ .subject = true, .root = 0 }, .quirks = .{} },
+        .{ .text = ".a > ul > li", .standards = .{ .tag = "li", .root = 1 }, .quirks = .{ .tag = "li" } },
+        .{ .text = "[k] .a li", .standards = .{ .tag = "li", .root = 0 }, .quirks = .{ .tag = "li", .root = 1 } },
+        // Left of a sibling combinator: beside an ancestor, not above.
+        .{ .text = ".a + li", .standards = .{ .tag = "li" } },
+        .{ .text = ".a ~ ul li", .standards = .{ .tag = "li" } },
+        .{ .text = ".a ul ~ .b li", .standards = .{ .tag = "li", .root = 0 }, .quirks = .{ .tag = "li" } },
+        .{ .text = "#x", .standards = .{ .id = "x", .id_subject = true }, .quirks = .{} },
+        .{ .text = "li#x.a", .standards = .{ .id = "x", .id_subject = true, .subject = true }, .quirks = .{ .tag = "li" } },
+        .{ .text = "#x li", .standards = .{ .id = "x", .tag = "li" }, .quirks = .{ .tag = "li" } },
+        .{ .text = "#y .a + #x ~ li", .standards = .{ .id = "x", .id_sibling = true, .tag = "li" }, .quirks = .{ .tag = "li" } },
+        .{ .text = "#y #x > li", .standards = .{ .id = "x", .tag = "li" }, .quirks = .{ .tag = "li" } },
+        .{ .text = "li:not(#x)", .standards = .{ .tag = "li" } },
+    };
+    for (cases) |case| {
+        errdefer std.log.err("{s}", .{case.text});
+        var list = try parser.parseSelectorList(testing.allocator, case.text);
+        defer list.deinit();
+        const fast = FastPath.of(&list);
+        for ([_]bool{ false, true }) |quirks| {
+            const wanted = if (quirks) case.quirks orelse case.standards else case.standards;
+            const got = Narrowing.of(&list, fast, quirks);
+            try testing.expectEqualDeep(wanted.id, got.id);
+            try testing.expectEqual(wanted.id_subject, got.id_subject);
+            try testing.expectEqual(wanted.id_sibling, got.id_sibling);
+            try testing.expectEqual(wanted.subject, got.subject);
+            try testing.expectEqualDeep(wanted.tag, got.tagOf(fast));
+            const root: ?*const parser.CompoundSelector = if (wanted.root) |i| &list.selectors[0].combinators[i].compound else null;
+            try testing.expectEqual(root, got.root);
+        }
+    }
 }
 
 test "SelectorQueryCache keeps its own copy of the text it parsed" {

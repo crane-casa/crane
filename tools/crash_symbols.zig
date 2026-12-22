@@ -1,0 +1,437 @@
+//! A stack trace's names and lines in a program its linker optimized as one
+//! (link-time optimization, GitHub #746).
+//!
+//! Zig std reads the trace's symbols from the program's own DWARF
+//! (std/debug/SelfInfo/Elf.zig, std/debug/Dwarf.zig). To name an inlined
+//! function it follows the entry's `DW_AT_abstract_origin`, and it reads the
+//! entry found there with the abbreviation table of the unit it came FROM
+//! ("wrong abbrev table for different cu", Dwarf.zig `scanAllFunctions`, Zig
+//! 0.17.1-dev+77c319a0f0). Without link-time optimization that is always the
+//! right table, because nothing is inlined across units. With it the origin is
+//! often in another unit, the read fails, and std then refuses the whole
+//! program's debug information: every frame of every trace came out as
+//! "???:?:?" with the symbol table's name, no file, no line and no inlined
+//! function (measured on the release crane, 2026-12-22).
+//!
+//! `SelfInfo` is std's, asked first. Where it answers "invalid debug
+//! information", `scan` reads the functions and the units itself, each
+//! reference with the table of the unit it leads to, puts them where std
+//! keeps its own, and std answers everything else as before. A program without
+//! link-time optimization never gets here.
+//!
+//! A root installs it beside its handler:
+//!
+//!     pub const debug = struct {
+//!         pub const SelfInfo = crash_handler.SelfInfo;
+//!     };
+//!
+//! The day std follows such a reference itself, the first test of
+//! tests/cli/crash_symbols_test.zig says so, and this file goes.
+
+const std = @import("std");
+const builtin = @import("builtin");
+const Allocator = std.mem.Allocator;
+const Dwarf = std.debug.Dwarf;
+const Reader = std.Io.Reader;
+const DW = std.dwarf;
+const AT = DW.AT;
+const FORM = DW.FORM;
+
+const StdSelfInfo = std.debug.TargetInfo(builtin.os.tag, builtin.cpu.arch);
+
+/// std's own reader, except where this file's comment says.
+pub const SelfInfo = if (StdSelfInfo != void and builtin.object_format == .elf) Elf else StdSelfInfo;
+
+const Elf = struct {
+    std_info: StdSelfInfo,
+    /// A program whose debug information this file could not read either is
+    /// not read again for each frame.
+    given_up: bool,
+
+    pub const init: Elf = .{ .std_info = .init, .given_up = false };
+    pub const can_unwind = StdSelfInfo.can_unwind;
+    pub const UnwindContext = StdSelfInfo.UnwindContext;
+
+    pub fn deinit(self: *Elf, io: std.Io) void {
+        self.std_info.deinit(io);
+    }
+    pub fn unwindFrame(self: *Elf, io: std.Io, context: *UnwindContext) std.debug.SelfInfoError!usize {
+        return self.std_info.unwindFrame(io, context);
+    }
+    pub fn getModuleName(self: *Elf, io: std.Io, address: usize) std.debug.SelfInfoError![]const u8 {
+        return self.std_info.getModuleName(io, address);
+    }
+    pub fn getModuleSlide(self: *Elf, io: std.Io, address: usize) std.debug.SelfInfoError!usize {
+        return self.std_info.getModuleSlide(io, address);
+    }
+
+    pub fn getSymbols(
+        self: *Elf,
+        io: std.Io,
+        symbol_allocator: Allocator,
+        text_arena: Allocator,
+        address: usize,
+        resolve_inline_callers: bool,
+        symbols: *std.ArrayList(std.debug.Symbol),
+    ) std.debug.SelfInfoError!void {
+        const before = symbols.items.len;
+        self.std_info.getSymbols(io, symbol_allocator, text_arena, address, resolve_inline_callers, symbols) catch |err| {
+            if (err != error.InvalidDebugInfo or !self.readAgain(io, address)) return err;
+            // std has already answered from the symbol table; now it can do better.
+            symbols.shrinkRetainingCapacity(before);
+            return self.std_info.getSymbols(io, symbol_allocator, text_arena, address, resolve_inline_callers, symbols);
+        };
+    }
+
+    /// Reads the debug information of `address`'s module, which std refused.
+    /// Whether std can answer from it now.
+    fn readAgain(self: *Elf, io: std.Io, address: usize) bool {
+        if (self.given_up) return false;
+        self.std_info.rwlock.lockUncancelable(io);
+        defer self.std_info.rwlock.unlock(io);
+        const module = for (self.std_info.ranges.items) |range| {
+            if (address >= range.start and address < range.start + range.len) break &self.std_info.modules.items[range.module_index];
+        } else return false;
+        const loaded = if (module.loaded_elf) |*result| (if (result.*) |*elf| elf else |_| return false) else return false;
+        if (loaded.dwarf != .invalid) return false;
+        const dwarf = if (loaded.file.dwarf) |*d| d else return false;
+        scan(dwarf, std.debug.getDebugInfoAllocator(), builtin.target.cpu.arch.endian()) catch {
+            self.given_up = true;
+            return false;
+        };
+        loaded.dwarf = .ok;
+        return true;
+    }
+};
+
+pub const ScanError = error{ InvalidDebugInfo, MissingDebugInfo, UnsupportedDebugInfo } || Reader.DelimiterError || Allocator.Error || error{Overflow};
+
+/// Fills `dwarf`'s functions and compile units, as `Dwarf.open` does, for
+/// units that refer to each other. What an `open` that failed left behind is
+/// dropped first. DWARF 2 to 4, which the pinned toolchain writes; a version 5
+/// unit is `UnsupportedDebugInfo`.
+pub fn scan(dwarf: *Dwarf, gpa: Allocator, endian: std.builtin.Endian) ScanError!void {
+    dwarf.func_list.clearRetainingCapacity();
+    for (dwarf.compile_unit_list.items) |*unit| gpa.free(unit.die.attrs);
+    dwarf.compile_unit_list.clearRetainingCapacity();
+
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var scanner: Scanner = .{
+        .dwarf = dwarf,
+        .gpa = gpa,
+        .arena = arena.allocator(),
+        .endian = endian,
+        .info = dwarf.section(.debug_info) orelse return error.MissingDebugInfo,
+        .abbrevs = dwarf.section(.debug_abbrev) orelse return error.MissingDebugInfo,
+    };
+    try scanner.findUnits();
+    for (scanner.units.items) |*unit| try scanner.readUnit(unit);
+}
+
+const Scanner = struct {
+    dwarf: *Dwarf,
+    gpa: Allocator,
+    /// The units and their abbreviation tables, for the scan only.
+    arena: Allocator,
+    endian: std.builtin.Endian,
+    info: []const u8,
+    abbrevs: []const u8,
+    /// In the section's order, so by offset.
+    units: std.ArrayList(Unit) = .empty,
+    tables: std.AutoHashMapUnmanaged(u64, []const Abbrev) = .empty,
+    attrs: std.ArrayList(Attr) = .empty,
+
+    const Unit = struct {
+        start: u64,
+        first_entry: u64,
+        end: u64,
+        version: u16,
+        format: DW.Format,
+        address_size: u8,
+        abbrev_offset: u64,
+        table: []const Abbrev,
+    };
+    const Abbrev = struct {
+        tag: u64,
+        has_children: bool,
+        attrs: []const struct { id: u64, form: u64, implicit: i64 },
+        used: bool,
+    };
+    const Attr = std.meta.Elem(@FieldType(Dwarf.Die, "attrs"));
+    const Value = Dwarf.FormValue;
+    /// An entry's attributes, valid until the next entry is read.
+    const Entry = struct {
+        tag: u64,
+        has_children: bool,
+        attrs: []const Attr,
+
+        fn get(entry: Entry, id: u64) ?Value {
+            for (entry.attrs) |attr| if (attr.id == id) return attr.value;
+            return null;
+        }
+    };
+
+    fn findUnits(self: *Scanner) ScanError!void {
+        var r: Reader = .fixed(self.info);
+        while (r.seek < self.info.len) {
+            const start = r.seek;
+            const length32 = try r.takeInt(u32, self.endian);
+            if (length32 == 0) return;
+            const format: DW.Format = if (length32 == 0xffff_ffff) .@"64" else .@"32";
+            const length: u64 = if (format == .@"64") try r.takeInt(u64, self.endian) else length32;
+            const end = r.seek + length;
+            if (end > self.info.len) return error.InvalidDebugInfo;
+            const version = try r.takeInt(u16, self.endian);
+            if (version < 2 or version > 4) return error.UnsupportedDebugInfo;
+            const abbrev_offset = try self.takeOffset(&r, format);
+            const address_size = try r.takeByte();
+            try self.units.append(self.arena, .{
+                .start = start,
+                .first_entry = r.seek,
+                .end = end,
+                .version = version,
+                .format = format,
+                .address_size = address_size,
+                .abbrev_offset = abbrev_offset,
+                .table = try self.tableAt(abbrev_offset),
+            });
+            r.seek = @intCast(end);
+        }
+    }
+
+    /// The unit `offset` of the section is in.
+    fn unitAt(self: *const Scanner, offset: u64) ?*const Unit {
+        const after = std.sort.upperBound(Unit, self.units.items, offset, struct {
+            fn order(wanted: u64, unit: Unit) std.math.Order {
+                return std.math.order(wanted, unit.start);
+            }
+        }.order);
+        if (after == 0) return null;
+        const unit = &self.units.items[after - 1];
+        return if (offset >= unit.first_entry and offset < unit.end) unit else null;
+    }
+
+    /// The abbreviation table at `offset`, indexed by code: a compiler numbers
+    /// them from 1 without gaps, or nearly.
+    fn tableAt(self: *Scanner, offset: u64) ScanError![]const Abbrev {
+        const found = try self.tables.getOrPut(self.arena, offset);
+        if (found.found_existing) return found.value_ptr.*;
+        found.value_ptr.* = &.{};
+        if (offset > self.abbrevs.len) return error.InvalidDebugInfo;
+        var table: std.ArrayList(Abbrev) = .empty;
+        var r: Reader = .fixed(self.abbrevs);
+        r.seek = @intCast(offset);
+        while (true) {
+            const code = try r.takeLeb128(u64);
+            if (code == 0) break;
+            if (code > 1 << 20) return error.InvalidDebugInfo;
+            const tag = try r.takeLeb128(u64);
+            const has_children = try r.takeByte() == DW.CHILDREN.yes;
+            var attrs: std.ArrayList(std.meta.Elem(@FieldType(Abbrev, "attrs"))) = .empty;
+            while (true) {
+                const id = try r.takeLeb128(u64);
+                const form = try r.takeLeb128(u64);
+                if (id == 0 and form == 0) break;
+                try attrs.append(self.arena, .{ .id = id, .form = form, .implicit = if (form == FORM.implicit_const) try r.takeLeb128(i64) else 0 });
+            }
+            while (table.items.len <= code) try table.append(self.arena, .{ .tag = 0, .has_children = false, .attrs = &.{}, .used = false });
+            table.items[@intCast(code)] = .{ .tag = tag, .has_children = has_children, .attrs = attrs.items, .used = true };
+        }
+        // Not found.value_ptr: the reads above may have moved it.
+        try self.tables.put(self.arena, offset, table.items);
+        return table.items;
+    }
+
+    fn readUnit(self: *Scanner, unit: *const Unit) ScanError!void {
+        var r: Reader = .fixed(self.info);
+        r.seek = @intCast(unit.first_entry);
+        const head = try self.takeEntry(&r, unit) orelse return error.InvalidDebugInfo;
+        if (head.tag != DW.TAG.compile_unit) return error.InvalidDebugInfo;
+        const low_pc = addressOf(head.get(AT.low_pc));
+        try self.dwarf.compile_unit_list.ensureUnusedCapacity(self.gpa, 1);
+        const compile_unit = self.dwarf.compile_unit_list.addOneAssumeCapacity();
+        errdefer self.dwarf.compile_unit_list.items.len -= 1;
+        compile_unit.* = .{
+            .offset = unit.start,
+            .size = unit.end - unit.start,
+            .version = unit.version,
+            .format = unit.format,
+            .addr_size_bytes = unit.address_size,
+            .abbrev_offset = unit.abbrev_offset,
+            .die = .{ .tag_id = head.tag, .has_children = head.has_children, .attrs = try self.gpa.dupe(Attr, head.attrs) },
+            .pc_range = if (low_pc != null and head.get(AT.high_pc) != null) .{ .start = low_pc.?, .end = try endOf(low_pc.?, head.get(AT.high_pc).?) } else null,
+            // Version 5's.
+            .str_offsets_base = 0,
+            .addr_base = 0,
+            .rnglists_base = 0,
+            .loclists_base = 0,
+            .frame_base = null,
+            .src_loc_cache = null,
+        };
+        while (r.seek < unit.end) {
+            const entry = try self.takeEntry(&r, unit) orelse continue;
+            switch (entry.tag) {
+                DW.TAG.subprogram, DW.TAG.inlined_subroutine, DW.TAG.subroutine, DW.TAG.entry_point => {},
+                else => continue,
+            }
+            const start = addressOf(entry.get(AT.low_pc));
+            const end = entry.get(AT.high_pc);
+            const ranges = entry.get(AT.ranges);
+            if (ranges == null and (start == null or end == null)) continue;
+            // Reads other entries over this one's attributes, so last.
+            const name = try self.nameOf(unit, entry);
+            if (ranges) |value| {
+                try self.addRanges(unit, low_pc orelse 0, try offsetOf(value), name);
+            } else {
+                try self.addFunction(name, start.?, try endOf(start.?, end.?));
+            }
+        }
+    }
+
+    fn addFunction(self: *Scanner, name: ?[]const u8, start: u64, end: u64) Allocator.Error!void {
+        try self.dwarf.func_list.append(self.gpa, .{ .name = name, .pc_range = .{ .start = start, .end = end } });
+    }
+
+    /// DWARF 4 2.17.3: pairs of addresses from the unit's base, a pair of
+    /// zeros last; the largest address first in a pair gives a new base.
+    fn addRanges(self: *Scanner, unit: *const Unit, unit_base: u64, offset: u64, name: ?[]const u8) ScanError!void {
+        const section = self.dwarf.section(.debug_ranges) orelse return error.MissingDebugInfo;
+        if (offset > section.len) return error.InvalidDebugInfo;
+        var r: Reader = .fixed(section);
+        r.seek = @intCast(offset);
+        var base = unit_base;
+        const largest: u64 = if (unit.address_size == 4) std.math.maxInt(u32) else std.math.maxInt(u64);
+        while (true) {
+            const start = try self.takeAddress(&r, unit);
+            const end = try self.takeAddress(&r, unit);
+            if (start == 0 and end == 0) return;
+            if (start == largest) {
+                base = end;
+            } else if (start != end) {
+                try self.addFunction(name, base +% start, base +% end);
+            }
+        }
+    }
+
+    /// The function's name: its own, or the one of the entry it is an instance
+    /// of (`DW_AT_abstract_origin`) or completes (`DW_AT_specification`), in
+    /// whichever unit that is. A few steps at most: an instance, its abstract
+    /// function, that one's declaration.
+    fn nameOf(self: *Scanner, first_unit: *const Unit, first: Entry) ScanError!?[]const u8 {
+        var unit = first_unit;
+        var entry = first;
+        for (0..4) |_| {
+            if (entry.get(AT.name)) |name| return try self.stringOf(name);
+            const reference = entry.get(AT.abstract_origin) orelse entry.get(AT.specification) orelse return null;
+            const offset = switch (reference) {
+                .ref => |in_unit| unit.start + in_unit,
+                .ref_addr => |in_section| in_section,
+                else => return error.InvalidDebugInfo,
+            };
+            unit = self.unitAt(offset) orelse return error.InvalidDebugInfo;
+            var r: Reader = .fixed(self.info);
+            r.seek = @intCast(offset);
+            entry = try self.takeEntry(&r, unit) orelse return error.InvalidDebugInfo;
+        }
+        return null;
+    }
+
+    fn stringOf(self: *const Scanner, value: Value) ScanError![]const u8 {
+        switch (value) {
+            .string => |text| return text,
+            .strp => |offset| {
+                const section = self.dwarf.section(.debug_str) orelse return error.MissingDebugInfo;
+                if (offset >= section.len) return error.InvalidDebugInfo;
+                const rest = section[@intCast(offset)..];
+                return rest[0 .. std.mem.indexOfScalar(u8, rest, 0) orelse return error.InvalidDebugInfo];
+            },
+            else => return error.UnsupportedDebugInfo,
+        }
+    }
+
+    fn addressOf(value: ?Value) ?u64 {
+        return switch (value orelse return null) {
+            .addr => |address| address,
+            else => null,
+        };
+    }
+
+    /// `DW_AT_high_pc` is an address, or a length from the start (DWARF 4).
+    fn endOf(start: u64, value: Value) ScanError!u64 {
+        return switch (value) {
+            .addr => |address| address,
+            .udata => |length| start +% length,
+            else => error.InvalidDebugInfo,
+        };
+    }
+
+    fn offsetOf(value: Value) ScanError!u64 {
+        return switch (value) {
+            .sec_offset, .udata => |offset| offset,
+            else => error.InvalidDebugInfo,
+        };
+    }
+
+    /// The entry at the reader, whose attributes stay valid until the next
+    /// call; null for the end of a list of children.
+    fn takeEntry(self: *Scanner, r: *Reader, unit: *const Unit) ScanError!?Entry {
+        const code = try r.takeLeb128(u64);
+        if (code == 0) return null;
+        if (code >= unit.table.len or !unit.table[@intCast(code)].used) return error.InvalidDebugInfo;
+        const abbrev = unit.table[@intCast(code)];
+        self.attrs.clearRetainingCapacity();
+        try self.attrs.ensureTotalCapacity(self.arena, abbrev.attrs.len);
+        for (abbrev.attrs) |attr| {
+            self.attrs.appendAssumeCapacity(.{ .id = attr.id, .value = try self.takeValue(r, unit, attr.form, attr.implicit) });
+        }
+        return .{ .tag = abbrev.tag, .has_children = abbrev.has_children, .attrs = self.attrs.items };
+    }
+
+    /// One attribute's value (DWARF 4 7.5.4), as std keeps it.
+    fn takeValue(self: *const Scanner, r: *Reader, unit: *const Unit, form: u64, implicit: i64) ScanError!Value {
+        return switch (form) {
+            FORM.addr => .{ .addr = try self.takeAddress(r, unit) },
+            FORM.block1 => .{ .block = try r.take(try r.takeByte()) },
+            FORM.block2 => .{ .block = try r.take(try r.takeInt(u16, self.endian)) },
+            FORM.block4 => .{ .block = try r.take(try r.takeInt(u32, self.endian)) },
+            FORM.block => .{ .block = try r.take(try r.takeLeb128(usize)) },
+            FORM.data1 => .{ .udata = try r.takeByte() },
+            FORM.data2 => .{ .udata = try r.takeInt(u16, self.endian) },
+            FORM.data4 => .{ .udata = try r.takeInt(u32, self.endian) },
+            FORM.data8 => .{ .udata = try r.takeInt(u64, self.endian) },
+            FORM.udata => .{ .udata = try r.takeLeb128(u64) },
+            FORM.sdata => .{ .sdata = try r.takeLeb128(i64) },
+            FORM.implicit_const => .{ .sdata = implicit },
+            FORM.exprloc => .{ .exprloc = try r.take(try r.takeLeb128(usize)) },
+            FORM.flag => .{ .flag = try r.takeByte() != 0 },
+            FORM.flag_present => .{ .flag = true },
+            FORM.sec_offset => .{ .sec_offset = try self.takeOffset(r, unit.format) },
+            FORM.ref1 => .{ .ref = try r.takeByte() },
+            FORM.ref2 => .{ .ref = try r.takeInt(u16, self.endian) },
+            FORM.ref4 => .{ .ref = try r.takeInt(u32, self.endian) },
+            FORM.ref8, FORM.ref_sig8 => .{ .ref = try r.takeInt(u64, self.endian) },
+            FORM.ref_udata => .{ .ref = try r.takeLeb128(u64) },
+            // Version 2 gave it the size of an address.
+            FORM.ref_addr => .{ .ref_addr = if (unit.version == 2) try self.takeAddress(r, unit) else try self.takeOffset(r, unit.format) },
+            FORM.string => .{ .string = try r.takeSentinel(0) },
+            FORM.strp => .{ .strp = try self.takeOffset(r, unit.format) },
+            else => error.UnsupportedDebugInfo,
+        };
+    }
+
+    fn takeOffset(self: *const Scanner, r: *Reader, format: DW.Format) ScanError!u64 {
+        return switch (format) {
+            .@"32" => try r.takeInt(u32, self.endian),
+            .@"64" => try r.takeInt(u64, self.endian),
+        };
+    }
+
+    fn takeAddress(self: *const Scanner, r: *Reader, unit: *const Unit) ScanError!u64 {
+        return switch (unit.address_size) {
+            4 => try r.takeInt(u32, self.endian),
+            8 => try r.takeInt(u64, self.endian),
+            else => error.UnsupportedDebugInfo,
+        };
+    }
+};

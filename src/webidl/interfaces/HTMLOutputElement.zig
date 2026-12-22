@@ -290,6 +290,7 @@ pub const HTMLOutputElement = struct {
         Meta.MixinTypes,
         struct {
             cached_htmlFor: ?*runtime.Instance = null,
+            cached_htmlFor_generation: u64 = 0,
             _internal: ?*HTMLOutputElementImpl.InternalState = null,
         },
     );
@@ -436,11 +437,12 @@ pub const HTMLOutputElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_htmlFor) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_htmlFor_generation)) return cached;
         }
         const value = if (comptime @hasDecl(HTMLOutputElementImpl, "get_htmlFor")) try HTMLOutputElementImpl.get_htmlFor(instance) else try reflection.get(*runtime.Instance, instance, .{ .name = "for" });
         try @import("dom").same_object_cache.made(instance, value, "htmlFor", @as(@import("dom").same_object_cache.Made, if (comptime @hasDecl(HTMLOutputElementImpl, "get_htmlFor")) .impl_keeps else .per_miss));
         state.own.cached_htmlFor = value;
+        state.own.cached_htmlFor_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

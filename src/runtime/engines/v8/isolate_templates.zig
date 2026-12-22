@@ -250,8 +250,12 @@ pub const CallRoots = struct {
     /// a call that converts in the main world (no isolated world active):
     /// the Global is the relevant realm's wrapper.
     pub fn handedOff(self: *const CallRoots, instance: *const anyopaque) ?*v8.Value {
-        for (self.recent[0..self.recent_count]) |entry| {
-            if (entry.instance == instance) return self.handles.items[entry.index];
+        // The newest first: a dispatch asks for its event before each
+        // listener, and what its caller handed out before it is older.
+        var i: usize = self.recent_count;
+        while (i > 0) {
+            i -= 1;
+            if (self.recent[i].instance == instance) return self.handles.items[self.recent[i].index];
         }
         return null;
     }

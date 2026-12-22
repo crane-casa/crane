@@ -83,8 +83,11 @@ pub const GPUAdapter = struct {
         Meta.MixinTypes,
         struct {
             cached_features: ?*runtime.Instance = null,
+            cached_features_generation: u64 = 0,
             cached_limits: ?*runtime.Instance = null,
+            cached_limits_generation: u64 = 0,
             cached_info: ?*runtime.Instance = null,
+            cached_info_generation: u64 = 0,
             _internal: ?*GPUAdapterImpl.InternalState = null,
         },
     );
@@ -191,11 +194,12 @@ pub const GPUAdapter = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_features) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_features_generation)) return cached;
         }
         const value = try GPUAdapterImpl.get_features(instance);
         try @import("dom").same_object_cache.made(instance, value, "features", .impl_keeps);
         state.own.cached_features = value;
+        state.own.cached_features_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -205,11 +209,12 @@ pub const GPUAdapter = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_limits) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_limits_generation)) return cached;
         }
         const value = try GPUAdapterImpl.get_limits(instance);
         try @import("dom").same_object_cache.made(instance, value, "limits", .impl_keeps);
         state.own.cached_limits = value;
+        state.own.cached_limits_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -219,11 +224,12 @@ pub const GPUAdapter = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_info) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_info_generation)) return cached;
         }
         const value = try GPUAdapterImpl.get_info(instance);
         try @import("dom").same_object_cache.made(instance, value, "info", .impl_keeps);
         state.own.cached_info = value;
+        state.own.cached_info_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

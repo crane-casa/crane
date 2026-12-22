@@ -90,6 +90,8 @@ pub const Page = struct {
     realm: runtime.Context,
     context: *dom.browser_state.BrowsingContext,
     frame: ?runtime.Context = null,
+    /// The realm that replaced the page's (`replace`).
+    next: ?runtime.Context = null,
 
     /// What a realm of the page's agent is made with, beside the page's own
     /// options.
@@ -97,6 +99,8 @@ pub const Page = struct {
         /// The WindowProxy of a realm this one replaces (a navigation), or a
         /// new one.
         global_this: engine.GlobalThis = .new_window_proxy,
+        /// The realm this one ends with, as an iframe's ends with its page's.
+        parent: ?runtime.Context = null,
         secure_context: bool = true,
     };
 
@@ -142,6 +146,7 @@ pub const Page = struct {
             .timer = null,
             .origin = "https://evt657.test",
             .browser_scope = browser,
+            .parent = options.parent,
             .create_global_object = Host.window,
             .global_this = options.global_this,
             .secure_context = options.secure_context,
@@ -153,6 +158,7 @@ pub const Page = struct {
         self.frame = null;
         self.context.releaseByOwner();
         engine.destroyWindowRealm(self.realm, .global_detached);
+        if (self.next) |next| engine.destroyWindowRealm(next, .global_detached);
         engine.destroyAgent(self.agent);
         self.browser.deinit();
         testing.allocator.destroy(self.browser);
@@ -178,6 +184,20 @@ pub const Page = struct {
     /// end (engine.destroyWindowRealm) before the page.
     pub fn realmWith(self: *Page, options: RealmOptions) !runtime.Context {
         return windowRealm(self.agent, self.browser, options);
+    }
+
+    /// A child realm of the page's, as an iframe's is: it ends with the page
+    /// if it has not ended before.
+    pub fn childRealm(self: *Page) !runtime.Context {
+        return windowRealm(self.agent, self.browser, .{ .parent = self.realm });
+    }
+
+    /// The realm a navigation of the page's navigable makes: its WindowProxy
+    /// is the page's, and the page's realm is its child from now on.
+    pub fn replace(self: *Page) !runtime.Context {
+        const next = try windowRealm(self.agent, self.browser, .{ .global_this = .{ .window_proxy_of = self.realm } });
+        self.next = next;
+        return next;
     }
 
     /// The agent's record (its read-path counts and locked answers).

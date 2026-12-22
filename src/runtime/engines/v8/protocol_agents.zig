@@ -241,8 +241,24 @@ pub const ReadPathCounts = struct {
     /// Lane evt657 round 3: one-call invokes made with the callback's context
     /// already the entered and current one - no Context::Scope of their own.
     callback_context_reentries_skipped: DebugCount = debug_zero,
+    /// Lane evt657 round 4: callbacks whose realm was known to be able to run
+    /// one (runtime.ActivityMemo.callbacks_run), with neither the realm's
+    /// state nor its document's activity looked up.
+    callback_runnable_kept: DebugCount = debug_zero,
+    /// Lane evt657 round 4: one-call invokes of a function the caller knew to
+    /// be a script function of its realm (engine.CallbackInterface.
+    /// script_function): nothing about it asked, and no backup incumbent
+    /// pushed in a nested call.
+    callback_script_functions: DebugCount = debug_zero,
+    /// Lane evt657 round 4: one-call invokes made below other script, whose
+    /// clean up after running script was left out.
+    callback_clean_ups_skipped: DebugCount = debug_zero,
+    /// Lane evt657 round 4: one-call invokes that passed `this` as the
+    /// wrapper its node has, with no hold of the call's (engine.
+    /// CallbackInterface.this_rooted).
+    callback_receivers_lent: DebugCount = debug_zero,
 
-    /// Round 3's counters are nothing outside Debug ([ruling evt657-11]):
+    /// Round 3's and 4's counters are nothing outside Debug ([ruling evt657-11]):
     /// every count of them is under a comptime `builtin.mode == .debug`.
     pub const DebugCount = if (builtin.mode == .debug) u64 else void;
     const debug_zero: DebugCount = if (builtin.mode == .debug) 0 else {};
@@ -1271,6 +1287,15 @@ pub fn createAgentWithYoungGeneration(options: engine.AgentOptions, young_genera
             // One restored from a snapshot may have it already.
             if (err != error.AllocatorAlreadyInitialized) log.warn("the isolate's allocator was not made: {}", .{err});
         };
+        // The slots just set are read in place from here on
+        // (v8_layout.isolateData, at the offset V8's header names): checked
+        // against V8's own read once per agent, in a release build too, so a
+        // V8 library that is not its header's ends the process here and not
+        // at a wild pointer later.
+        inline for (0..4) |slot| {
+            if (ffi.v8_layout.isolateData(isolate, slot) != ffi.v8_Isolate_GetData(isolate, slot))
+                @panic("an isolate's data slots are not where the V8 header this adapter was compiled with puts them");
+        }
         record.shadow_realms = shadow_realm.initializeShadowRealmSupport(isolate, options.allocator) catch |err| blk: {
             log.warn("ShadowRealm support was not installed: {}", .{err});
             break :blk null;
