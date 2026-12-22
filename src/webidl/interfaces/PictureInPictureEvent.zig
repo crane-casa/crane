@@ -200,13 +200,15 @@ pub const PictureInPictureEvent = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_pictureInPictureWindow(state: *const State) ?*runtime.Instance {
+        return state.own.cached_pictureInPictureWindow;
+    }
+
     pub fn get_pictureInPictureWindow(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_pictureInPictureWindow) @compileError("PictureInPictureEventImpl declares no get_pictureInPictureWindow: PictureInPictureEvent.pictureInPictureWindow is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_pictureInPictureWindow) |cached| {
-            return cached;
-        }
+        if (kept_pictureInPictureWindow(state)) |cached| return cached;
         const value = try PictureInPictureEventImpl.get_pictureInPictureWindow(instance);
         try @import("dom").same_object_cache.made(instance, value, "pictureInPictureWindow", .impl_keeps);
         state.own.cached_pictureInPictureWindow = value;

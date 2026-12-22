@@ -201,13 +201,15 @@ pub const XRLayerEvent = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_layer(state: *const State) ?*runtime.Instance {
+        return state.own.cached_layer;
+    }
+
     pub fn get_layer(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_layer) @compileError("XRLayerEventImpl declares no get_layer: XRLayerEvent.layer is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_layer) |cached| {
-            return cached;
-        }
+        if (kept_layer(state)) |cached| return cached;
         const value = try XRLayerEventImpl.get_layer(instance);
         try @import("dom").same_object_cache.made(instance, value, "layer", .impl_keeps);
         state.own.cached_layer = value;

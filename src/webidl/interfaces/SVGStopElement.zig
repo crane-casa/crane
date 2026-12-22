@@ -343,13 +343,15 @@ pub const SVGStopElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_offset(state: *const State) ?*runtime.Instance {
+        return state.own.cached_offset;
+    }
+
     pub fn get_offset(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_offset) @compileError("SVGStopElementImpl declares no get_offset: SVGStopElement.offset is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_offset) |cached| {
-            return cached;
-        }
+        if (kept_offset(state)) |cached| return cached;
         const value = try SVGStopElementImpl.get_offset(instance);
         try @import("dom").same_object_cache.made(instance, value, "offset", .per_miss);
         state.own.cached_offset = value;

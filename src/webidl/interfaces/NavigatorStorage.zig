@@ -70,13 +70,15 @@ pub const NavigatorStorage = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_storage(state: *const State) ?*runtime.Instance {
+        return state.own.cached_storage;
+    }
+
     pub fn get_storage(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_storage) @compileError("NavigatorStorageImpl declares no get_storage: NavigatorStorage.storage is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_storage) |cached| {
-            return cached;
-        }
+        if (kept_storage(state)) |cached| return cached;
         const value = try NavigatorStorageImpl.get_storage(instance);
         try @import("dom").same_object_cache.made(instance, value, "storage", .per_miss);
         state.own.cached_storage = value;

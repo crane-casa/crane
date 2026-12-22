@@ -82,13 +82,15 @@ pub const HTMLOrSVGOrMathMLElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_dataset(state: *const State) ?*runtime.Instance {
+        return state.own.cached_dataset;
+    }
+
     pub fn get_dataset(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_dataset) @compileError("HTMLOrSVGOrMathMLElementImpl declares no get_dataset: HTMLOrSVGOrMathMLElement.dataset is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_dataset) |cached| {
-            return cached;
-        }
+        if (kept_dataset(state)) |cached| return cached;
         const value = try HTMLOrSVGOrMathMLElementImpl.get_dataset(instance);
         try @import("dom").same_object_cache.made(instance, value, "dataset", .per_miss);
         state.own.cached_dataset = value;

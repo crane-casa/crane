@@ -348,13 +348,15 @@ pub const SVGFEDistantLightElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_azimuth(state: *const State) ?*runtime.Instance {
+        return state.own.cached_azimuth;
+    }
+
     pub fn get_azimuth(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_azimuth) @compileError("SVGFEDistantLightElementImpl declares no get_azimuth: SVGFEDistantLightElement.azimuth is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_azimuth) |cached| {
-            return cached;
-        }
+        if (kept_azimuth(state)) |cached| return cached;
         const value = try SVGFEDistantLightElementImpl.get_azimuth(instance);
         try @import("dom").same_object_cache.made(instance, value, "azimuth", .per_miss);
         state.own.cached_azimuth = value;
@@ -362,13 +364,15 @@ pub const SVGFEDistantLightElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_elevation(state: *const State) ?*runtime.Instance {
+        return state.own.cached_elevation;
+    }
+
     pub fn get_elevation(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_elevation) @compileError("SVGFEDistantLightElementImpl declares no get_elevation: SVGFEDistantLightElement.elevation is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_elevation) |cached| {
-            return cached;
-        }
+        if (kept_elevation(state)) |cached| return cached;
         const value = try SVGFEDistantLightElementImpl.get_elevation(instance);
         try @import("dom").same_object_cache.made(instance, value, "elevation", .per_miss);
         state.own.cached_elevation = value;

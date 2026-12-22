@@ -200,13 +200,15 @@ pub const GamepadEvent = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_gamepad(state: *const State) ?*runtime.Instance {
+        return state.own.cached_gamepad;
+    }
+
     pub fn get_gamepad(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_gamepad) @compileError("GamepadEventImpl declares no get_gamepad: GamepadEvent.gamepad is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_gamepad) |cached| {
-            return cached;
-        }
+        if (kept_gamepad(state)) |cached| return cached;
         const value = try GamepadEventImpl.get_gamepad(instance);
         try @import("dom").same_object_cache.made(instance, value, "gamepad", .impl_keeps);
         state.own.cached_gamepad = value;

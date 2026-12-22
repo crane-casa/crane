@@ -71,13 +71,15 @@ pub const SVGAnimatedPoints = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_points(state: *const State) ?*runtime.Instance {
+        return state.own.cached_points;
+    }
+
     pub fn get_points(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_points) @compileError("SVGAnimatedPointsImpl declares no get_points: SVGAnimatedPoints.points is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_points) |cached| {
-            return cached;
-        }
+        if (kept_points(state)) |cached| return cached;
         const value = try SVGAnimatedPointsImpl.get_points(instance);
         try @import("dom").same_object_cache.made(instance, value, "points", .per_miss);
         state.own.cached_points = value;
@@ -85,13 +87,15 @@ pub const SVGAnimatedPoints = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_animatedPoints(state: *const State) ?*runtime.Instance {
+        return state.own.cached_animatedPoints;
+    }
+
     pub fn get_animatedPoints(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_animatedPoints) @compileError("SVGAnimatedPointsImpl declares no get_animatedPoints: SVGAnimatedPoints.animatedPoints is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_animatedPoints) |cached| {
-            return cached;
-        }
+        if (kept_animatedPoints(state)) |cached| return cached;
         const value = try SVGAnimatedPointsImpl.get_animatedPoints(instance);
         try @import("dom").same_object_cache.made(instance, value, "animatedPoints", .per_miss);
         state.own.cached_animatedPoints = value;

@@ -368,13 +368,15 @@ pub const SVGCircleElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_cx(state: *const State) ?*runtime.Instance {
+        return state.own.cached_cx;
+    }
+
     pub fn get_cx(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_cx) @compileError("SVGCircleElementImpl declares no get_cx: SVGCircleElement.cx is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_cx) |cached| {
-            return cached;
-        }
+        if (kept_cx(state)) |cached| return cached;
         const value = try SVGCircleElementImpl.get_cx(instance);
         try @import("dom").same_object_cache.made(instance, value, "cx", .per_miss);
         state.own.cached_cx = value;
@@ -382,13 +384,15 @@ pub const SVGCircleElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_cy(state: *const State) ?*runtime.Instance {
+        return state.own.cached_cy;
+    }
+
     pub fn get_cy(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_cy) @compileError("SVGCircleElementImpl declares no get_cy: SVGCircleElement.cy is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_cy) |cached| {
-            return cached;
-        }
+        if (kept_cy(state)) |cached| return cached;
         const value = try SVGCircleElementImpl.get_cy(instance);
         try @import("dom").same_object_cache.made(instance, value, "cy", .per_miss);
         state.own.cached_cy = value;
@@ -396,13 +400,15 @@ pub const SVGCircleElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_r(state: *const State) ?*runtime.Instance {
+        return state.own.cached_r;
+    }
+
     pub fn get_r(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_r) @compileError("SVGCircleElementImpl declares no get_r: SVGCircleElement.r is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_r) |cached| {
-            return cached;
-        }
+        if (kept_r(state)) |cached| return cached;
         const value = try SVGCircleElementImpl.get_r(instance);
         try @import("dom").same_object_cache.made(instance, value, "r", .per_miss);
         state.own.cached_r = value;

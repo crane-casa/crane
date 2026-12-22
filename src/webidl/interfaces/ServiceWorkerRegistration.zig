@@ -287,13 +287,15 @@ pub const ServiceWorkerRegistration = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_navigationPreload(state: *const State) ?*runtime.Instance {
+        return state.own.cached_navigationPreload;
+    }
+
     pub fn get_navigationPreload(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_navigationPreload) @compileError("ServiceWorkerRegistrationImpl declares no get_navigationPreload: ServiceWorkerRegistration.navigationPreload is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_navigationPreload) |cached| {
-            return cached;
-        }
+        if (kept_navigationPreload(state)) |cached| return cached;
         const value = try ServiceWorkerRegistrationImpl.get_navigationPreload(instance);
         try @import("dom").same_object_cache.made(instance, value, "navigationPreload", .per_miss);
         state.own.cached_navigationPreload = value;
@@ -333,13 +335,15 @@ pub const ServiceWorkerRegistration = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_index(state: *const State) ?*runtime.Instance {
+        return state.own.cached_index;
+    }
+
     pub fn get_index(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_index) @compileError("ServiceWorkerRegistrationImpl declares no get_index: ServiceWorkerRegistration.index is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_index) |cached| {
-            return cached;
-        }
+        if (kept_index(state)) |cached| return cached;
         const value = try ServiceWorkerRegistrationImpl.get_index(instance);
         try @import("dom").same_object_cache.made(instance, value, "index", .impl_keeps);
         state.own.cached_index = value;
@@ -347,13 +351,15 @@ pub const ServiceWorkerRegistration = struct {
     }
 
     /// Extended attributes: [SameObject], [Exposed=(ServiceWorker,Window)]
+    pub inline fn kept_cookies(state: *const State) ?*runtime.Instance {
+        return state.own.cached_cookies;
+    }
+
     pub fn get_cookies(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_cookies) @compileError("ServiceWorkerRegistrationImpl declares no get_cookies: ServiceWorkerRegistration.cookies is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_cookies) |cached| {
-            return cached;
-        }
+        if (kept_cookies(state)) |cached| return cached;
         const value = try ServiceWorkerRegistrationImpl.get_cookies(instance);
         try @import("dom").same_object_cache.made(instance, value, "cookies", .per_miss);
         state.own.cached_cookies = value;
@@ -367,13 +373,15 @@ pub const ServiceWorkerRegistration = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_paymentManager(state: *const State) ?*runtime.Instance {
+        return state.own.cached_paymentManager;
+    }
+
     pub fn get_paymentManager(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_paymentManager) @compileError("ServiceWorkerRegistrationImpl declares no get_paymentManager: ServiceWorkerRegistration.paymentManager is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_paymentManager) |cached| {
-            return cached;
-        }
+        if (kept_paymentManager(state)) |cached| return cached;
         const value = try ServiceWorkerRegistrationImpl.get_paymentManager(instance);
         try @import("dom").same_object_cache.made(instance, value, "paymentManager", .impl_keeps);
         state.own.cached_paymentManager = value;

@@ -225,13 +225,15 @@ pub const XRRay = struct {
     };
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_origin(state: *const State) ?*runtime.Instance {
+        return state.own.cached_origin;
+    }
+
     pub fn get_origin(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_origin) @compileError("XRRayImpl declares no get_origin: XRRay.origin is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_origin) |cached| {
-            return cached;
-        }
+        if (kept_origin(state)) |cached| return cached;
         const value = try XRRayImpl.get_origin(instance);
         try @import("dom").same_object_cache.made(instance, value, "origin", .impl_keeps);
         state.own.cached_origin = value;
@@ -239,13 +241,15 @@ pub const XRRay = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_direction(state: *const State) ?*runtime.Instance {
+        return state.own.cached_direction;
+    }
+
     pub fn get_direction(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_direction) @compileError("XRRayImpl declares no get_direction: XRRay.direction is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_direction) |cached| {
-            return cached;
-        }
+        if (kept_direction(state)) |cached| return cached;
         const value = try XRRayImpl.get_direction(instance);
         try @import("dom").same_object_cache.made(instance, value, "direction", .impl_keeps);
         state.own.cached_direction = value;

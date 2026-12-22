@@ -230,13 +230,15 @@ pub const CSSStyleSheet = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_cssRules(state: *const State) ?*runtime.Instance {
+        return state.own.cached_cssRules;
+    }
+
     pub fn get_cssRules(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_cssRules) @compileError("CSSStyleSheetImpl declares no get_cssRules: CSSStyleSheet.cssRules is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_cssRules) |cached| {
-            return cached;
-        }
+        if (kept_cssRules(state)) |cached| return cached;
         const value = try CSSStyleSheetImpl.get_cssRules(instance);
         try @import("dom").same_object_cache.made(instance, value, "cssRules", .per_miss);
         state.own.cached_cssRules = value;
@@ -244,13 +246,15 @@ pub const CSSStyleSheet = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_rules(state: *const State) ?*runtime.Instance {
+        return state.own.cached_rules;
+    }
+
     pub fn get_rules(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_rules) @compileError("CSSStyleSheetImpl declares no get_rules: CSSStyleSheet.rules is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_rules) |cached| {
-            return cached;
-        }
+        if (kept_rules(state)) |cached| return cached;
         const value = try CSSStyleSheetImpl.get_rules(instance);
         try @import("dom").same_object_cache.made(instance, value, "rules", .per_miss);
         state.own.cached_rules = value;

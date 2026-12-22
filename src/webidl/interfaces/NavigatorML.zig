@@ -75,13 +75,15 @@ pub const NavigatorML = struct {
     }
 
     /// Extended attributes: [SecureContext], [SameObject]
+    pub inline fn kept_ml(state: *const State) ?*runtime.Instance {
+        return state.own.cached_ml;
+    }
+
     pub fn get_ml(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_ml) @compileError("NavigatorMLImpl declares no get_ml: NavigatorML.ml is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_ml) |cached| {
-            return cached;
-        }
+        if (kept_ml(state)) |cached| return cached;
         const value = try NavigatorMLImpl.get_ml(instance);
         try @import("dom").same_object_cache.made(instance, value, "ml", .impl_keeps);
         state.own.cached_ml = value;

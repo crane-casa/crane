@@ -252,13 +252,15 @@ pub const SVGTransform = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_matrix(state: *const State) ?*runtime.Instance {
+        return state.own.cached_matrix;
+    }
+
     pub fn get_matrix(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_matrix) @compileError("SVGTransformImpl declares no get_matrix: SVGTransform.matrix is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_matrix) |cached| {
-            return cached;
-        }
+        if (kept_matrix(state)) |cached| return cached;
         const value = try SVGTransformImpl.get_matrix(instance);
         try @import("dom").same_object_cache.made(instance, value, "matrix", .per_miss);
         state.own.cached_matrix = value;

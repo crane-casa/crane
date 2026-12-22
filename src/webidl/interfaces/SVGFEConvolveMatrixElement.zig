@@ -467,13 +467,15 @@ pub const SVGFEConvolveMatrixElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_in1(state: *const State) ?*runtime.Instance {
+        return state.own.cached_in1;
+    }
+
     pub fn get_in1(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_in1) @compileError("SVGFEConvolveMatrixElementImpl declares no get_in1: SVGFEConvolveMatrixElement.in1 is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_in1) |cached| {
-            return cached;
-        }
+        if (kept_in1(state)) |cached| return cached;
         const value = try SVGFEConvolveMatrixElementImpl.get_in1(instance);
         try @import("dom").same_object_cache.made(instance, value, "in1", .per_miss);
         state.own.cached_in1 = value;
@@ -481,13 +483,15 @@ pub const SVGFEConvolveMatrixElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_orderX(state: *const State) ?*runtime.Instance {
+        return state.own.cached_orderX;
+    }
+
     pub fn get_orderX(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_orderX) @compileError("SVGFEConvolveMatrixElementImpl declares no get_orderX: SVGFEConvolveMatrixElement.orderX is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_orderX) |cached| {
-            return cached;
-        }
+        if (kept_orderX(state)) |cached| return cached;
         const value = try SVGFEConvolveMatrixElementImpl.get_orderX(instance);
         try @import("dom").same_object_cache.made(instance, value, "orderX", .per_miss);
         state.own.cached_orderX = value;
@@ -495,13 +499,15 @@ pub const SVGFEConvolveMatrixElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_orderY(state: *const State) ?*runtime.Instance {
+        return state.own.cached_orderY;
+    }
+
     pub fn get_orderY(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_orderY) @compileError("SVGFEConvolveMatrixElementImpl declares no get_orderY: SVGFEConvolveMatrixElement.orderY is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_orderY) |cached| {
-            return cached;
-        }
+        if (kept_orderY(state)) |cached| return cached;
         const value = try SVGFEConvolveMatrixElementImpl.get_orderY(instance);
         try @import("dom").same_object_cache.made(instance, value, "orderY", .per_miss);
         state.own.cached_orderY = value;
@@ -509,13 +515,15 @@ pub const SVGFEConvolveMatrixElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_kernelMatrix(state: *const State) ?*runtime.Instance {
+        return state.own.cached_kernelMatrix;
+    }
+
     pub fn get_kernelMatrix(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_kernelMatrix) @compileError("SVGFEConvolveMatrixElementImpl declares no get_kernelMatrix: SVGFEConvolveMatrixElement.kernelMatrix is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_kernelMatrix) |cached| {
-            return cached;
-        }
+        if (kept_kernelMatrix(state)) |cached| return cached;
         const value = try SVGFEConvolveMatrixElementImpl.get_kernelMatrix(instance);
         try @import("dom").same_object_cache.made(instance, value, "kernelMatrix", .per_miss);
         state.own.cached_kernelMatrix = value;
@@ -523,13 +531,15 @@ pub const SVGFEConvolveMatrixElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_divisor(state: *const State) ?*runtime.Instance {
+        return state.own.cached_divisor;
+    }
+
     pub fn get_divisor(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_divisor) @compileError("SVGFEConvolveMatrixElementImpl declares no get_divisor: SVGFEConvolveMatrixElement.divisor is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_divisor) |cached| {
-            return cached;
-        }
+        if (kept_divisor(state)) |cached| return cached;
         const value = try SVGFEConvolveMatrixElementImpl.get_divisor(instance);
         try @import("dom").same_object_cache.made(instance, value, "divisor", .per_miss);
         state.own.cached_divisor = value;
@@ -537,13 +547,15 @@ pub const SVGFEConvolveMatrixElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_bias(state: *const State) ?*runtime.Instance {
+        return state.own.cached_bias;
+    }
+
     pub fn get_bias(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_bias) @compileError("SVGFEConvolveMatrixElementImpl declares no get_bias: SVGFEConvolveMatrixElement.bias is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_bias) |cached| {
-            return cached;
-        }
+        if (kept_bias(state)) |cached| return cached;
         const value = try SVGFEConvolveMatrixElementImpl.get_bias(instance);
         try @import("dom").same_object_cache.made(instance, value, "bias", .per_miss);
         state.own.cached_bias = value;
@@ -551,13 +563,15 @@ pub const SVGFEConvolveMatrixElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_targetX(state: *const State) ?*runtime.Instance {
+        return state.own.cached_targetX;
+    }
+
     pub fn get_targetX(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_targetX) @compileError("SVGFEConvolveMatrixElementImpl declares no get_targetX: SVGFEConvolveMatrixElement.targetX is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_targetX) |cached| {
-            return cached;
-        }
+        if (kept_targetX(state)) |cached| return cached;
         const value = try SVGFEConvolveMatrixElementImpl.get_targetX(instance);
         try @import("dom").same_object_cache.made(instance, value, "targetX", .per_miss);
         state.own.cached_targetX = value;
@@ -565,13 +579,15 @@ pub const SVGFEConvolveMatrixElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_targetY(state: *const State) ?*runtime.Instance {
+        return state.own.cached_targetY;
+    }
+
     pub fn get_targetY(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_targetY) @compileError("SVGFEConvolveMatrixElementImpl declares no get_targetY: SVGFEConvolveMatrixElement.targetY is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_targetY) |cached| {
-            return cached;
-        }
+        if (kept_targetY(state)) |cached| return cached;
         const value = try SVGFEConvolveMatrixElementImpl.get_targetY(instance);
         try @import("dom").same_object_cache.made(instance, value, "targetY", .per_miss);
         state.own.cached_targetY = value;
@@ -579,13 +595,15 @@ pub const SVGFEConvolveMatrixElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_edgeMode(state: *const State) ?*runtime.Instance {
+        return state.own.cached_edgeMode;
+    }
+
     pub fn get_edgeMode(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_edgeMode) @compileError("SVGFEConvolveMatrixElementImpl declares no get_edgeMode: SVGFEConvolveMatrixElement.edgeMode is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_edgeMode) |cached| {
-            return cached;
-        }
+        if (kept_edgeMode(state)) |cached| return cached;
         const value = try SVGFEConvolveMatrixElementImpl.get_edgeMode(instance);
         try @import("dom").same_object_cache.made(instance, value, "edgeMode", .per_miss);
         state.own.cached_edgeMode = value;
@@ -593,13 +611,15 @@ pub const SVGFEConvolveMatrixElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_kernelUnitLengthX(state: *const State) ?*runtime.Instance {
+        return state.own.cached_kernelUnitLengthX;
+    }
+
     pub fn get_kernelUnitLengthX(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_kernelUnitLengthX) @compileError("SVGFEConvolveMatrixElementImpl declares no get_kernelUnitLengthX: SVGFEConvolveMatrixElement.kernelUnitLengthX is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_kernelUnitLengthX) |cached| {
-            return cached;
-        }
+        if (kept_kernelUnitLengthX(state)) |cached| return cached;
         const value = try SVGFEConvolveMatrixElementImpl.get_kernelUnitLengthX(instance);
         try @import("dom").same_object_cache.made(instance, value, "kernelUnitLengthX", .per_miss);
         state.own.cached_kernelUnitLengthX = value;
@@ -607,13 +627,15 @@ pub const SVGFEConvolveMatrixElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_kernelUnitLengthY(state: *const State) ?*runtime.Instance {
+        return state.own.cached_kernelUnitLengthY;
+    }
+
     pub fn get_kernelUnitLengthY(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_kernelUnitLengthY) @compileError("SVGFEConvolveMatrixElementImpl declares no get_kernelUnitLengthY: SVGFEConvolveMatrixElement.kernelUnitLengthY is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_kernelUnitLengthY) |cached| {
-            return cached;
-        }
+        if (kept_kernelUnitLengthY(state)) |cached| return cached;
         const value = try SVGFEConvolveMatrixElementImpl.get_kernelUnitLengthY(instance);
         try @import("dom").same_object_cache.made(instance, value, "kernelUnitLengthY", .per_miss);
         state.own.cached_kernelUnitLengthY = value;
@@ -621,13 +643,15 @@ pub const SVGFEConvolveMatrixElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_preserveAlpha(state: *const State) ?*runtime.Instance {
+        return state.own.cached_preserveAlpha;
+    }
+
     pub fn get_preserveAlpha(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_preserveAlpha) @compileError("SVGFEConvolveMatrixElementImpl declares no get_preserveAlpha: SVGFEConvolveMatrixElement.preserveAlpha is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_preserveAlpha) |cached| {
-            return cached;
-        }
+        if (kept_preserveAlpha(state)) |cached| return cached;
         const value = try SVGFEConvolveMatrixElementImpl.get_preserveAlpha(instance);
         try @import("dom").same_object_cache.made(instance, value, "preserveAlpha", .per_miss);
         state.own.cached_preserveAlpha = value;
@@ -635,12 +659,14 @@ pub const SVGFEConvolveMatrixElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_x(state: *const State) ?*runtime.Instance {
+        return state.own.cached_x;
+    }
+
     pub fn get_x(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_x) |cached| {
-            return cached;
-        }
+        if (kept_x(state)) |cached| return cached;
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_x(instance);
         try @import("dom").same_object_cache.made(instance, value, "x", .per_miss);
         state.own.cached_x = value;
@@ -648,12 +674,14 @@ pub const SVGFEConvolveMatrixElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_y(state: *const State) ?*runtime.Instance {
+        return state.own.cached_y;
+    }
+
     pub fn get_y(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_y) |cached| {
-            return cached;
-        }
+        if (kept_y(state)) |cached| return cached;
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_y(instance);
         try @import("dom").same_object_cache.made(instance, value, "y", .per_miss);
         state.own.cached_y = value;
@@ -661,12 +689,14 @@ pub const SVGFEConvolveMatrixElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_width(state: *const State) ?*runtime.Instance {
+        return state.own.cached_width;
+    }
+
     pub fn get_width(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_width) |cached| {
-            return cached;
-        }
+        if (kept_width(state)) |cached| return cached;
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_width(instance);
         try @import("dom").same_object_cache.made(instance, value, "width", .per_miss);
         state.own.cached_width = value;
@@ -674,12 +704,14 @@ pub const SVGFEConvolveMatrixElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_height(state: *const State) ?*runtime.Instance {
+        return state.own.cached_height;
+    }
+
     pub fn get_height(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_height) |cached| {
-            return cached;
-        }
+        if (kept_height(state)) |cached| return cached;
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_height(instance);
         try @import("dom").same_object_cache.made(instance, value, "height", .per_miss);
         state.own.cached_height = value;
@@ -687,12 +719,14 @@ pub const SVGFEConvolveMatrixElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_result(state: *const State) ?*runtime.Instance {
+        return state.own.cached_result;
+    }
+
     pub fn get_result(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_result) |cached| {
-            return cached;
-        }
+        if (kept_result(state)) |cached| return cached;
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_result(instance);
         try @import("dom").same_object_cache.made(instance, value, "result", .per_miss);
         state.own.cached_result = value;

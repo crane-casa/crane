@@ -449,13 +449,15 @@ pub const SVGFETurbulenceElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_baseFrequencyX(state: *const State) ?*runtime.Instance {
+        return state.own.cached_baseFrequencyX;
+    }
+
     pub fn get_baseFrequencyX(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_baseFrequencyX) @compileError("SVGFETurbulenceElementImpl declares no get_baseFrequencyX: SVGFETurbulenceElement.baseFrequencyX is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_baseFrequencyX) |cached| {
-            return cached;
-        }
+        if (kept_baseFrequencyX(state)) |cached| return cached;
         const value = try SVGFETurbulenceElementImpl.get_baseFrequencyX(instance);
         try @import("dom").same_object_cache.made(instance, value, "baseFrequencyX", .per_miss);
         state.own.cached_baseFrequencyX = value;
@@ -463,13 +465,15 @@ pub const SVGFETurbulenceElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_baseFrequencyY(state: *const State) ?*runtime.Instance {
+        return state.own.cached_baseFrequencyY;
+    }
+
     pub fn get_baseFrequencyY(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_baseFrequencyY) @compileError("SVGFETurbulenceElementImpl declares no get_baseFrequencyY: SVGFETurbulenceElement.baseFrequencyY is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_baseFrequencyY) |cached| {
-            return cached;
-        }
+        if (kept_baseFrequencyY(state)) |cached| return cached;
         const value = try SVGFETurbulenceElementImpl.get_baseFrequencyY(instance);
         try @import("dom").same_object_cache.made(instance, value, "baseFrequencyY", .per_miss);
         state.own.cached_baseFrequencyY = value;
@@ -477,13 +481,15 @@ pub const SVGFETurbulenceElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_numOctaves(state: *const State) ?*runtime.Instance {
+        return state.own.cached_numOctaves;
+    }
+
     pub fn get_numOctaves(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_numOctaves) @compileError("SVGFETurbulenceElementImpl declares no get_numOctaves: SVGFETurbulenceElement.numOctaves is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_numOctaves) |cached| {
-            return cached;
-        }
+        if (kept_numOctaves(state)) |cached| return cached;
         const value = try SVGFETurbulenceElementImpl.get_numOctaves(instance);
         try @import("dom").same_object_cache.made(instance, value, "numOctaves", .per_miss);
         state.own.cached_numOctaves = value;
@@ -491,13 +497,15 @@ pub const SVGFETurbulenceElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_seed(state: *const State) ?*runtime.Instance {
+        return state.own.cached_seed;
+    }
+
     pub fn get_seed(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_seed) @compileError("SVGFETurbulenceElementImpl declares no get_seed: SVGFETurbulenceElement.seed is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_seed) |cached| {
-            return cached;
-        }
+        if (kept_seed(state)) |cached| return cached;
         const value = try SVGFETurbulenceElementImpl.get_seed(instance);
         try @import("dom").same_object_cache.made(instance, value, "seed", .per_miss);
         state.own.cached_seed = value;
@@ -505,13 +513,15 @@ pub const SVGFETurbulenceElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_stitchTiles(state: *const State) ?*runtime.Instance {
+        return state.own.cached_stitchTiles;
+    }
+
     pub fn get_stitchTiles(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_stitchTiles) @compileError("SVGFETurbulenceElementImpl declares no get_stitchTiles: SVGFETurbulenceElement.stitchTiles is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_stitchTiles) |cached| {
-            return cached;
-        }
+        if (kept_stitchTiles(state)) |cached| return cached;
         const value = try SVGFETurbulenceElementImpl.get_stitchTiles(instance);
         try @import("dom").same_object_cache.made(instance, value, "stitchTiles", .per_miss);
         state.own.cached_stitchTiles = value;
@@ -519,13 +529,15 @@ pub const SVGFETurbulenceElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_type(state: *const State) ?*runtime.Instance {
+        return state.own.cached_type;
+    }
+
     pub fn get_type(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_type) @compileError("SVGFETurbulenceElementImpl declares no get_type: SVGFETurbulenceElement.type is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_type) |cached| {
-            return cached;
-        }
+        if (kept_type(state)) |cached| return cached;
         const value = try SVGFETurbulenceElementImpl.get_type(instance);
         try @import("dom").same_object_cache.made(instance, value, "type", .per_miss);
         state.own.cached_type = value;
@@ -533,12 +545,14 @@ pub const SVGFETurbulenceElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_x(state: *const State) ?*runtime.Instance {
+        return state.own.cached_x;
+    }
+
     pub fn get_x(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_x) |cached| {
-            return cached;
-        }
+        if (kept_x(state)) |cached| return cached;
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_x(instance);
         try @import("dom").same_object_cache.made(instance, value, "x", .per_miss);
         state.own.cached_x = value;
@@ -546,12 +560,14 @@ pub const SVGFETurbulenceElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_y(state: *const State) ?*runtime.Instance {
+        return state.own.cached_y;
+    }
+
     pub fn get_y(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_y) |cached| {
-            return cached;
-        }
+        if (kept_y(state)) |cached| return cached;
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_y(instance);
         try @import("dom").same_object_cache.made(instance, value, "y", .per_miss);
         state.own.cached_y = value;
@@ -559,12 +575,14 @@ pub const SVGFETurbulenceElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_width(state: *const State) ?*runtime.Instance {
+        return state.own.cached_width;
+    }
+
     pub fn get_width(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_width) |cached| {
-            return cached;
-        }
+        if (kept_width(state)) |cached| return cached;
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_width(instance);
         try @import("dom").same_object_cache.made(instance, value, "width", .per_miss);
         state.own.cached_width = value;
@@ -572,12 +590,14 @@ pub const SVGFETurbulenceElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_height(state: *const State) ?*runtime.Instance {
+        return state.own.cached_height;
+    }
+
     pub fn get_height(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_height) |cached| {
-            return cached;
-        }
+        if (kept_height(state)) |cached| return cached;
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_height(instance);
         try @import("dom").same_object_cache.made(instance, value, "height", .per_miss);
         state.own.cached_height = value;
@@ -585,12 +605,14 @@ pub const SVGFETurbulenceElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_result(state: *const State) ?*runtime.Instance {
+        return state.own.cached_result;
+    }
+
     pub fn get_result(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_result) |cached| {
-            return cached;
-        }
+        if (kept_result(state)) |cached| return cached;
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_result(instance);
         try @import("dom").same_object_cache.made(instance, value, "result", .per_miss);
         state.own.cached_result = value;

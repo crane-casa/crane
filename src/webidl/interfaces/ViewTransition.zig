@@ -199,13 +199,15 @@ pub const ViewTransition = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_types(state: *const State) ?*runtime.Instance {
+        return state.own.cached_types;
+    }
+
     pub fn get_types(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_types) @compileError("ViewTransitionImpl declares no get_types: ViewTransition.types is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_types) |cached| {
-            return cached;
-        }
+        if (kept_types(state)) |cached| return cached;
         const value = try ViewTransitionImpl.get_types(instance);
         try @import("dom").same_object_cache.made(instance, value, "types", .per_miss);
         state.own.cached_types = value;

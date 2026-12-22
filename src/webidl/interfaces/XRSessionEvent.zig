@@ -201,13 +201,15 @@ pub const XRSessionEvent = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_session(state: *const State) ?*runtime.Instance {
+        return state.own.cached_session;
+    }
+
     pub fn get_session(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_session) @compileError("XRSessionEventImpl declares no get_session: XRSessionEvent.session is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_session) |cached| {
-            return cached;
-        }
+        if (kept_session(state)) |cached| return cached;
         const value = try XRSessionEventImpl.get_session(instance);
         try @import("dom").same_object_cache.made(instance, value, "session", .impl_keeps);
         state.own.cached_session = value;

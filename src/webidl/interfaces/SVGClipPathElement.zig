@@ -349,13 +349,15 @@ pub const SVGClipPathElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_clipPathUnits(state: *const State) ?*runtime.Instance {
+        return state.own.cached_clipPathUnits;
+    }
+
     pub fn get_clipPathUnits(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_clipPathUnits) @compileError("SVGClipPathElementImpl declares no get_clipPathUnits: SVGClipPathElement.clipPathUnits is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_clipPathUnits) |cached| {
-            return cached;
-        }
+        if (kept_clipPathUnits(state)) |cached| return cached;
         const value = try SVGClipPathElementImpl.get_clipPathUnits(instance);
         try @import("dom").same_object_cache.made(instance, value, "clipPathUnits", .per_miss);
         state.own.cached_clipPathUnits = value;
@@ -363,13 +365,15 @@ pub const SVGClipPathElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_transform(state: *const State) ?*runtime.Instance {
+        return state.own.cached_transform;
+    }
+
     pub fn get_transform(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_transform) @compileError("SVGClipPathElementImpl declares no get_transform: SVGClipPathElement.transform is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_transform) |cached| {
-            return cached;
-        }
+        if (kept_transform(state)) |cached| return cached;
         const value = try SVGClipPathElementImpl.get_transform(instance);
         try @import("dom").same_object_cache.made(instance, value, "transform", .per_miss);
         state.own.cached_transform = value;

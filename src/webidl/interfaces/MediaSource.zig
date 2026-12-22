@@ -268,13 +268,15 @@ pub const MediaSource = struct {
     }
 
     /// Extended attributes: [SameObject], [Exposed=DedicatedWorker]
+    pub inline fn kept_handle(state: *const State) ?*runtime.Instance {
+        return state.own.cached_handle;
+    }
+
     pub fn get_handle(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_handle) @compileError("MediaSourceImpl declares no get_handle: MediaSource.handle is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_handle) |cached| {
-            return cached;
-        }
+        if (kept_handle(state)) |cached| return cached;
         const value = try MediaSourceImpl.get_handle(instance);
         try @import("dom").same_object_cache.made(instance, value, "handle", .impl_keeps);
         state.own.cached_handle = value;

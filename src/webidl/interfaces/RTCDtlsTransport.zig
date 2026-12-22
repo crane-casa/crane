@@ -198,13 +198,15 @@ pub const RTCDtlsTransport = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_iceTransport(state: *const State) ?*runtime.Instance {
+        return state.own.cached_iceTransport;
+    }
+
     pub fn get_iceTransport(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_iceTransport) @compileError("RTCDtlsTransportImpl declares no get_iceTransport: RTCDtlsTransport.iceTransport is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_iceTransport) |cached| {
-            return cached;
-        }
+        if (kept_iceTransport(state)) |cached| return cached;
         const value = try RTCDtlsTransportImpl.get_iceTransport(instance);
         try @import("dom").same_object_cache.made(instance, value, "iceTransport", .impl_keeps);
         state.own.cached_iceTransport = value;

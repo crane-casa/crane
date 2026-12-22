@@ -239,13 +239,15 @@ pub const IDBTransaction = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_db(state: *const State) ?*runtime.Instance {
+        return state.own.cached_db;
+    }
+
     pub fn get_db(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_db) @compileError("IDBTransactionImpl declares no get_db: IDBTransaction.db is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_db) |cached| {
-            return cached;
-        }
+        if (kept_db(state)) |cached| return cached;
         const value = try IDBTransactionImpl.get_db(instance);
         try @import("dom").same_object_cache.made(instance, value, "db", .impl_keeps);
         state.own.cached_db = value;

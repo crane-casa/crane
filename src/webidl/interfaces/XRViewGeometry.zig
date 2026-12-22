@@ -81,13 +81,15 @@ pub const XRViewGeometry = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_transform(state: *const State) ?*runtime.Instance {
+        return state.own.cached_transform;
+    }
+
     pub fn get_transform(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_transform) @compileError("XRViewGeometryImpl declares no get_transform: XRViewGeometry.transform is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_transform) |cached| {
-            return cached;
-        }
+        if (kept_transform(state)) |cached| return cached;
         const value = try XRViewGeometryImpl.get_transform(instance);
         try @import("dom").same_object_cache.made(instance, value, "transform", .impl_keeps);
         state.own.cached_transform = value;

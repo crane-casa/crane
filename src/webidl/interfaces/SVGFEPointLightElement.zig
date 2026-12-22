@@ -353,13 +353,15 @@ pub const SVGFEPointLightElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_x(state: *const State) ?*runtime.Instance {
+        return state.own.cached_x;
+    }
+
     pub fn get_x(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_x) @compileError("SVGFEPointLightElementImpl declares no get_x: SVGFEPointLightElement.x is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_x) |cached| {
-            return cached;
-        }
+        if (kept_x(state)) |cached| return cached;
         const value = try SVGFEPointLightElementImpl.get_x(instance);
         try @import("dom").same_object_cache.made(instance, value, "x", .per_miss);
         state.own.cached_x = value;
@@ -367,13 +369,15 @@ pub const SVGFEPointLightElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_y(state: *const State) ?*runtime.Instance {
+        return state.own.cached_y;
+    }
+
     pub fn get_y(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_y) @compileError("SVGFEPointLightElementImpl declares no get_y: SVGFEPointLightElement.y is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_y) |cached| {
-            return cached;
-        }
+        if (kept_y(state)) |cached| return cached;
         const value = try SVGFEPointLightElementImpl.get_y(instance);
         try @import("dom").same_object_cache.made(instance, value, "y", .per_miss);
         state.own.cached_y = value;
@@ -381,13 +385,15 @@ pub const SVGFEPointLightElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_z(state: *const State) ?*runtime.Instance {
+        return state.own.cached_z;
+    }
+
     pub fn get_z(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_z) @compileError("SVGFEPointLightElementImpl declares no get_z: SVGFEPointLightElement.z is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_z) |cached| {
-            return cached;
-        }
+        if (kept_z(state)) |cached| return cached;
         const value = try SVGFEPointLightElementImpl.get_z(instance);
         try @import("dom").same_object_cache.made(instance, value, "z", .per_miss);
         state.own.cached_z = value;

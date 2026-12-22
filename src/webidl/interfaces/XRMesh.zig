@@ -176,13 +176,15 @@ pub const XRMesh = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_meshSpace(state: *const State) ?*runtime.Instance {
+        return state.own.cached_meshSpace;
+    }
+
     pub fn get_meshSpace(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_meshSpace) @compileError("XRMeshImpl declares no get_meshSpace: XRMesh.meshSpace is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_meshSpace) |cached| {
-            return cached;
-        }
+        if (kept_meshSpace(state)) |cached| return cached;
         const value = try XRMeshImpl.get_meshSpace(instance);
         try @import("dom").same_object_cache.made(instance, value, "meshSpace", .impl_keeps);
         state.own.cached_meshSpace = value;

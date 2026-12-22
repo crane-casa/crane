@@ -209,13 +209,15 @@ pub const NDEFReadingEvent = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_message(state: *const State) ?*runtime.Instance {
+        return state.own.cached_message;
+    }
+
     pub fn get_message(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_message) @compileError("NDEFReadingEventImpl declares no get_message: NDEFReadingEvent.message is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_message) |cached| {
-            return cached;
-        }
+        if (kept_message(state)) |cached| return cached;
         const value = try NDEFReadingEventImpl.get_message(instance);
         try @import("dom").same_object_cache.made(instance, value, "message", .impl_keeps);
         state.own.cached_message = value;

@@ -204,13 +204,15 @@ pub const GPUUncapturedErrorEvent = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_error(state: *const State) ?*runtime.Instance {
+        return state.own.cached_error;
+    }
+
     pub fn get_error(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_error) @compileError("GPUUncapturedErrorEventImpl declares no get_error: GPUUncapturedErrorEvent.error is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_error) |cached| {
-            return cached;
-        }
+        if (kept_error(state)) |cached| return cached;
         const value = try GPUUncapturedErrorEventImpl.get_error(instance);
         try @import("dom").same_object_cache.made(instance, value, "error", .impl_keeps);
         state.own.cached_error = value;

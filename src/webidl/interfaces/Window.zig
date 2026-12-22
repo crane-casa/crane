@@ -1529,13 +1529,15 @@ pub const Window = struct {
     }
 
     /// Extended attributes: [SameObject], [SecureContext]
+    pub inline fn kept_cookieStore(state: *const State) ?*runtime.Instance {
+        return state.own.cached_cookieStore;
+    }
+
     pub fn get_cookieStore(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_cookieStore) @compileError("WindowImpl declares no get_cookieStore: Window.cookieStore is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_cookieStore) |cached| {
-            return cached;
-        }
+        if (kept_cookieStore(state)) |cached| return cached;
         const value = try WindowImpl.get_cookieStore(instance);
         try @import("dom").same_object_cache.made(instance, value, "cookieStore", .per_miss);
         state.own.cached_cookieStore = value;
@@ -1548,13 +1550,15 @@ pub const Window = struct {
     }
 
     /// Extended attributes: [SameObject], [Replaceable]
+    pub inline fn kept_viewport(state: *const State) ?*runtime.Instance {
+        return state.own.cached_viewport;
+    }
+
     pub fn get_viewport(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_viewport) @compileError("WindowImpl declares no get_viewport: Window.viewport is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_viewport) |cached| {
-            return cached;
-        }
+        if (kept_viewport(state)) |cached| return cached;
         const value = try WindowImpl.get_viewport(instance);
         try @import("dom").same_object_cache.made(instance, value, "viewport", .impl_keeps);
         state.own.cached_viewport = value;
@@ -1570,13 +1574,15 @@ pub const Window = struct {
     }
 
     /// Extended attributes: [SameObject], [Replaceable]
+    pub inline fn kept_screen(state: *const State) ?*runtime.Instance {
+        return state.own.cached_screen;
+    }
+
     pub fn get_screen(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_screen) @compileError("WindowImpl declares no get_screen: Window.screen is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_screen) |cached| {
-            return cached;
-        }
+        if (kept_screen(state)) |cached| return cached;
         const value = try WindowImpl.get_screen(instance);
         try @import("dom").same_object_cache.made(instance, value, "screen", .per_miss);
         state.own.cached_screen = value;
@@ -1796,13 +1802,15 @@ pub const Window = struct {
     }
 
     /// Extended attributes: [SameObject], [SecureContext], [Exposed=Window]
+    pub inline fn kept_documentPictureInPicture(state: *const State) ?*runtime.Instance {
+        return state.own.cached_documentPictureInPicture;
+    }
+
     pub fn get_documentPictureInPicture(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_documentPictureInPicture) @compileError("WindowImpl declares no get_documentPictureInPicture: Window.documentPictureInPicture is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_documentPictureInPicture) |cached| {
-            return cached;
-        }
+        if (kept_documentPictureInPicture(state)) |cached| return cached;
         const value = try WindowImpl.get_documentPictureInPicture(instance);
         try @import("dom").same_object_cache.made(instance, value, "documentPictureInPicture", .impl_keeps);
         state.own.cached_documentPictureInPicture = value;
@@ -1829,13 +1837,15 @@ pub const Window = struct {
     }
 
     /// Extended attributes: [Replaceable], [SameObject]
+    pub inline fn kept_external(state: *const State) ?*runtime.Instance {
+        return state.own.cached_external;
+    }
+
     pub fn get_external(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_external) @compileError("WindowImpl declares no get_external: Window.external is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_external) |cached| {
-            return cached;
-        }
+        if (kept_external(state)) |cached| return cached;
         const value = try WindowImpl.get_external(instance);
         try @import("dom").same_object_cache.made(instance, value, "external", .per_miss);
         state.own.cached_external = value;
@@ -1912,13 +1922,15 @@ pub const Window = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_speechSynthesis(state: *const State) ?*runtime.Instance {
+        return state.own.cached_speechSynthesis;
+    }
+
     pub fn get_speechSynthesis(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_speechSynthesis) @compileError("WindowImpl declares no get_speechSynthesis: Window.speechSynthesis is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_speechSynthesis) |cached| {
-            return cached;
-        }
+        if (kept_speechSynthesis(state)) |cached| return cached;
         const value = try WindowImpl.get_speechSynthesis(instance);
         try @import("dom").same_object_cache.made(instance, value, "speechSynthesis", .impl_keeps);
         state.own.cached_speechSynthesis = value;
@@ -2323,12 +2335,14 @@ pub const Window = struct {
     pub const get_crossOriginIsolated = mixins.WindowOrWorkerGlobalScope.get_crossOriginIsolated;
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_indexedDB(state: *const State) ?*runtime.Instance {
+        return state.own.cached_indexedDB;
+    }
+
     pub fn get_indexedDB(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_indexedDB) |cached| {
-            return cached;
-        }
+        if (kept_indexedDB(state)) |cached| return cached;
         const value = try mixins.WindowOrWorkerGlobalScope.get_indexedDB(instance);
         try @import("dom").same_object_cache.made(instance, value, "indexedDB", .impl_keeps);
         state.own.cached_indexedDB = value;
@@ -2344,12 +2358,14 @@ pub const Window = struct {
     pub const set_scheduler = mixins.WindowOrWorkerGlobalScope.set_scheduler;
 
     /// Extended attributes: [SecureContext], [SameObject]
+    pub inline fn kept_caches(state: *const State) ?*runtime.Instance {
+        return state.own.cached_caches;
+    }
+
     pub fn get_caches(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_caches) |cached| {
-            return cached;
-        }
+        if (kept_caches(state)) |cached| return cached;
         const value = try mixins.WindowOrWorkerGlobalScope.get_caches(instance);
         try @import("dom").same_object_cache.made(instance, value, "caches", .impl_keeps);
         state.own.cached_caches = value;
@@ -2359,12 +2375,14 @@ pub const Window = struct {
     pub const get_trustedTypes = mixins.WindowOrWorkerGlobalScope.get_trustedTypes;
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_crypto(state: *const State) ?*runtime.Instance {
+        return state.own.cached_crypto;
+    }
+
     pub fn get_crypto(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_crypto) |cached| {
-            return cached;
-        }
+        if (kept_crypto(state)) |cached| return cached;
         const value = try mixins.WindowOrWorkerGlobalScope.get_crypto(instance);
         try @import("dom").same_object_cache.made(instance, value, "crypto", .impl_keeps);
         state.own.cached_crypto = value;

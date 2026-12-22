@@ -173,13 +173,15 @@ pub const XRTransientInputHitTestResult = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_inputSource(state: *const State) ?*runtime.Instance {
+        return state.own.cached_inputSource;
+    }
+
     pub fn get_inputSource(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_inputSource) @compileError("XRTransientInputHitTestResultImpl declares no get_inputSource: XRTransientInputHitTestResult.inputSource is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_inputSource) |cached| {
-            return cached;
-        }
+        if (kept_inputSource(state)) |cached| return cached;
         const value = try XRTransientInputHitTestResultImpl.get_inputSource(instance);
         try @import("dom").same_object_cache.made(instance, value, "inputSource", .impl_keeps);
         state.own.cached_inputSource = value;

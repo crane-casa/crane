@@ -323,13 +323,15 @@ pub const BaseAudioContext = struct {
     }
 
     /// Extended attributes: [SameObject], [SecureContext]
+    pub inline fn kept_audioWorklet(state: *const State) ?*runtime.Instance {
+        return state.own.cached_audioWorklet;
+    }
+
     pub fn get_audioWorklet(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_audioWorklet) @compileError("BaseAudioContextImpl declares no get_audioWorklet: BaseAudioContext.audioWorklet is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_audioWorklet) |cached| {
-            return cached;
-        }
+        if (kept_audioWorklet(state)) |cached| return cached;
         const value = try BaseAudioContextImpl.get_audioWorklet(instance);
         try @import("dom").same_object_cache.made(instance, value, "audioWorklet", .per_miss);
         state.own.cached_audioWorklet = value;

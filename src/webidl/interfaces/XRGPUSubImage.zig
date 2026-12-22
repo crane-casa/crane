@@ -187,13 +187,15 @@ pub const XRGPUSubImage = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_colorTexture(state: *const State) ?*runtime.Instance {
+        return state.own.cached_colorTexture;
+    }
+
     pub fn get_colorTexture(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_colorTexture) @compileError("XRGPUSubImageImpl declares no get_colorTexture: XRGPUSubImage.colorTexture is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_colorTexture) |cached| {
-            return cached;
-        }
+        if (kept_colorTexture(state)) |cached| return cached;
         const value = try XRGPUSubImageImpl.get_colorTexture(instance);
         try @import("dom").same_object_cache.made(instance, value, "colorTexture", .impl_keeps);
         state.own.cached_colorTexture = value;

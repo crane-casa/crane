@@ -433,12 +433,14 @@ pub const HTMLStyleElement = struct {
     }
 
     /// Extended attributes: [SameObject], [PutForwards=value], [Reflect]
+    pub inline fn kept_blocking(state: *const State) ?*runtime.Instance {
+        return state.own.cached_blocking;
+    }
+
     pub fn get_blocking(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_blocking) |cached| {
-            return cached;
-        }
+        if (kept_blocking(state)) |cached| return cached;
         const value = if (comptime @hasDecl(HTMLStyleElementImpl, "get_blocking")) try HTMLStyleElementImpl.get_blocking(instance) else try reflection.get(*runtime.Instance, instance, .{ .name = "blocking" });
         try @import("dom").same_object_cache.made(instance, value, "blocking", @as(@import("dom").same_object_cache.Made, if (comptime @hasDecl(HTMLStyleElementImpl, "get_blocking")) .impl_keeps else .per_miss));
         state.own.cached_blocking = value;

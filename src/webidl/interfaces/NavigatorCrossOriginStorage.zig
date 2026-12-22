@@ -75,13 +75,15 @@ pub const NavigatorCrossOriginStorage = struct {
     }
 
     /// Extended attributes: [SameObject], [SecureContext]
+    pub inline fn kept_crossOriginStorage(state: *const State) ?*runtime.Instance {
+        return state.own.cached_crossOriginStorage;
+    }
+
     pub fn get_crossOriginStorage(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_crossOriginStorage) @compileError("NavigatorCrossOriginStorageImpl declares no get_crossOriginStorage: NavigatorCrossOriginStorage.crossOriginStorage is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_crossOriginStorage) |cached| {
-            return cached;
-        }
+        if (kept_crossOriginStorage(state)) |cached| return cached;
         const value = try NavigatorCrossOriginStorageImpl.get_crossOriginStorage(instance);
         try @import("dom").same_object_cache.made(instance, value, "crossOriginStorage", .impl_keeps);
         state.own.cached_crossOriginStorage = value;

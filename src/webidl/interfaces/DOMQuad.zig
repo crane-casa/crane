@@ -274,13 +274,15 @@ pub const DOMQuad = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_p1(state: *const State) ?*runtime.Instance {
+        return state.own.cached_p1;
+    }
+
     pub fn get_p1(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_p1) @compileError("DOMQuadImpl declares no get_p1: DOMQuad.p1 is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_p1) |cached| {
-            return cached;
-        }
+        if (kept_p1(state)) |cached| return cached;
         const value = try DOMQuadImpl.get_p1(instance);
         try @import("dom").same_object_cache.made(instance, value, "p1", .impl_keeps);
         state.own.cached_p1 = value;
@@ -288,13 +290,15 @@ pub const DOMQuad = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_p2(state: *const State) ?*runtime.Instance {
+        return state.own.cached_p2;
+    }
+
     pub fn get_p2(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_p2) @compileError("DOMQuadImpl declares no get_p2: DOMQuad.p2 is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_p2) |cached| {
-            return cached;
-        }
+        if (kept_p2(state)) |cached| return cached;
         const value = try DOMQuadImpl.get_p2(instance);
         try @import("dom").same_object_cache.made(instance, value, "p2", .impl_keeps);
         state.own.cached_p2 = value;
@@ -302,13 +306,15 @@ pub const DOMQuad = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_p3(state: *const State) ?*runtime.Instance {
+        return state.own.cached_p3;
+    }
+
     pub fn get_p3(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_p3) @compileError("DOMQuadImpl declares no get_p3: DOMQuad.p3 is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_p3) |cached| {
-            return cached;
-        }
+        if (kept_p3(state)) |cached| return cached;
         const value = try DOMQuadImpl.get_p3(instance);
         try @import("dom").same_object_cache.made(instance, value, "p3", .impl_keeps);
         state.own.cached_p3 = value;
@@ -316,13 +322,15 @@ pub const DOMQuad = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_p4(state: *const State) ?*runtime.Instance {
+        return state.own.cached_p4;
+    }
+
     pub fn get_p4(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_p4) @compileError("DOMQuadImpl declares no get_p4: DOMQuad.p4 is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_p4) |cached| {
-            return cached;
-        }
+        if (kept_p4(state)) |cached| return cached;
         const value = try DOMQuadImpl.get_p4(instance);
         try @import("dom").same_object_cache.made(instance, value, "p4", .impl_keeps);
         state.own.cached_p4 = value;

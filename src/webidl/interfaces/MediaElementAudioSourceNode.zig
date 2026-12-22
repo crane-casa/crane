@@ -223,13 +223,15 @@ pub const MediaElementAudioSourceNode = struct {
     };
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_mediaElement(state: *const State) ?*runtime.Instance {
+        return state.own.cached_mediaElement;
+    }
+
     pub fn get_mediaElement(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_mediaElement) @compileError("MediaElementAudioSourceNodeImpl declares no get_mediaElement: MediaElementAudioSourceNode.mediaElement is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_mediaElement) |cached| {
-            return cached;
-        }
+        if (kept_mediaElement(state)) |cached| return cached;
         const value = try MediaElementAudioSourceNodeImpl.get_mediaElement(instance);
         try @import("dom").same_object_cache.made(instance, value, "mediaElement", .impl_keeps);
         state.own.cached_mediaElement = value;

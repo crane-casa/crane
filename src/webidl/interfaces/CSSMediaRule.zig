@@ -184,13 +184,15 @@ pub const CSSMediaRule = struct {
     }
 
     /// Extended attributes: [SameObject], [PutForwards=mediaText]
+    pub inline fn kept_media(state: *const State) ?*runtime.Instance {
+        return state.own.cached_media;
+    }
+
     pub fn get_media(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_media) @compileError("CSSMediaRuleImpl declares no get_media: CSSMediaRule.media is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_media) |cached| {
-            return cached;
-        }
+        if (kept_media(state)) |cached| return cached;
         const value = try CSSMediaRuleImpl.get_media(instance);
         try @import("dom").same_object_cache.made(instance, value, "media", .per_miss);
         state.own.cached_media = value;

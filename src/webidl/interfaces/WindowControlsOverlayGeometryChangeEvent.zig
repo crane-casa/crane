@@ -203,13 +203,15 @@ pub const WindowControlsOverlayGeometryChangeEvent = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_titlebarAreaRect(state: *const State) ?*runtime.Instance {
+        return state.own.cached_titlebarAreaRect;
+    }
+
     pub fn get_titlebarAreaRect(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_titlebarAreaRect) @compileError("WindowControlsOverlayGeometryChangeEventImpl declares no get_titlebarAreaRect: WindowControlsOverlayGeometryChangeEvent.titlebarAreaRect is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_titlebarAreaRect) |cached| {
-            return cached;
-        }
+        if (kept_titlebarAreaRect(state)) |cached| return cached;
         const value = try WindowControlsOverlayGeometryChangeEventImpl.get_titlebarAreaRect(instance);
         try @import("dom").same_object_cache.made(instance, value, "titlebarAreaRect", .impl_keeps);
         state.own.cached_titlebarAreaRect = value;

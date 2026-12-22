@@ -932,6 +932,10 @@ pub const Element = struct {
     }
 
     /// Extended attributes: [SameObject], [PutForwards=value]
+    pub inline fn kept_classList(node: *const @import("dom").NodeBase) ?*runtime.Instance {
+        return @import("dom").same_object_cache.keptByNode(node, .class_list);
+    }
+
     pub fn get_classList(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_classList) @compileError("ElementImpl declares no get_classList: Element.classList is not implemented");
         // [SameObject] - Return the instance the element's rare data keeps
@@ -988,6 +992,10 @@ pub const Element = struct {
     }
 
     /// Extended attributes: [SameObject], [PutForwards=value]
+    pub inline fn kept_part(node: *const @import("dom").NodeBase) ?*runtime.Instance {
+        return @import("dom").same_object_cache.keptByNode(node, .part);
+    }
+
     pub fn get_part(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_part) @compileError("ElementImpl declares no get_part: Element.part is not implemented");
         // [SameObject] - Return the instance the element's rare data keeps
@@ -1146,6 +1154,10 @@ pub const Element = struct {
     pub const get_regionOverset = mixins.Region.get_regionOverset;
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_children(node: *const @import("dom").NodeBase) ?*runtime.Instance {
+        return @import("dom").same_object_cache.keptByNode(node, .children);
+    }
+
     pub fn get_children(instance: *runtime.Instance) anyerror!*runtime.Instance {
         // [SameObject] - Return the instance the element's rare data keeps
         if (@import("dom").same_object_cache.elementGet(instance, .children)) |cached| {
@@ -1943,13 +1955,22 @@ pub const Element = struct {
         } },
     };
 
-    /// Direct members (codegen direct_members.zig): each reads its node and
-    /// nothing else, as a function of the node, which the binding answers with.
+    /// Direct members (codegen direct_members.zig): each reads its object and
+    /// nothing else, a function the binding answers with.
+    pub const direct_localName = ElementImpl.direct_localName;
+    pub const direct_tagName = ElementImpl.direct_tagName;
+    pub const direct_id = ElementImpl.direct_id;
+    pub const direct_className = ElementImpl.direct_className;
     pub const direct_firstElementChild = mixins.ParentNode.direct_firstElementChild;
     pub const direct_lastElementChild = mixins.ParentNode.direct_lastElementChild;
     pub const direct_childElementCount = mixins.ParentNode.direct_childElementCount;
     pub const direct_previousElementSibling = mixins.NonDocumentTypeChildNode.direct_previousElementSibling;
     pub const direct_nextElementSibling = mixins.NonDocumentTypeChildNode.direct_nextElementSibling;
+    pub const direct_getAttribute = ElementImpl.direct_getAttribute;
+    pub const direct_removeAttribute = ElementImpl.direct_removeAttribute;
+    pub const direct_hasAttribute = ElementImpl.direct_hasAttribute;
+    pub const direct_closest = ElementImpl.direct_closest;
+    pub const direct_matches = ElementImpl.direct_matches;
 
     /// WebIDL [LegacyNullToEmptyString]: the values null converts to "" for
     /// (bit i = argument i; an attribute setter's value is bit 0).

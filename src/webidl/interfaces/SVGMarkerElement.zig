@@ -462,13 +462,15 @@ pub const SVGMarkerElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_refX(state: *const State) ?*runtime.Instance {
+        return state.own.cached_refX;
+    }
+
     pub fn get_refX(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_refX) @compileError("SVGMarkerElementImpl declares no get_refX: SVGMarkerElement.refX is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_refX) |cached| {
-            return cached;
-        }
+        if (kept_refX(state)) |cached| return cached;
         const value = try SVGMarkerElementImpl.get_refX(instance);
         try @import("dom").same_object_cache.made(instance, value, "refX", .per_miss);
         state.own.cached_refX = value;
@@ -476,13 +478,15 @@ pub const SVGMarkerElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_refY(state: *const State) ?*runtime.Instance {
+        return state.own.cached_refY;
+    }
+
     pub fn get_refY(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_refY) @compileError("SVGMarkerElementImpl declares no get_refY: SVGMarkerElement.refY is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_refY) |cached| {
-            return cached;
-        }
+        if (kept_refY(state)) |cached| return cached;
         const value = try SVGMarkerElementImpl.get_refY(instance);
         try @import("dom").same_object_cache.made(instance, value, "refY", .per_miss);
         state.own.cached_refY = value;
@@ -490,13 +494,15 @@ pub const SVGMarkerElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_markerUnits(state: *const State) ?*runtime.Instance {
+        return state.own.cached_markerUnits;
+    }
+
     pub fn get_markerUnits(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_markerUnits) @compileError("SVGMarkerElementImpl declares no get_markerUnits: SVGMarkerElement.markerUnits is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_markerUnits) |cached| {
-            return cached;
-        }
+        if (kept_markerUnits(state)) |cached| return cached;
         const value = try SVGMarkerElementImpl.get_markerUnits(instance);
         try @import("dom").same_object_cache.made(instance, value, "markerUnits", .per_miss);
         state.own.cached_markerUnits = value;
@@ -504,13 +510,15 @@ pub const SVGMarkerElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_markerWidth(state: *const State) ?*runtime.Instance {
+        return state.own.cached_markerWidth;
+    }
+
     pub fn get_markerWidth(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_markerWidth) @compileError("SVGMarkerElementImpl declares no get_markerWidth: SVGMarkerElement.markerWidth is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_markerWidth) |cached| {
-            return cached;
-        }
+        if (kept_markerWidth(state)) |cached| return cached;
         const value = try SVGMarkerElementImpl.get_markerWidth(instance);
         try @import("dom").same_object_cache.made(instance, value, "markerWidth", .per_miss);
         state.own.cached_markerWidth = value;
@@ -518,13 +526,15 @@ pub const SVGMarkerElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_markerHeight(state: *const State) ?*runtime.Instance {
+        return state.own.cached_markerHeight;
+    }
+
     pub fn get_markerHeight(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_markerHeight) @compileError("SVGMarkerElementImpl declares no get_markerHeight: SVGMarkerElement.markerHeight is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_markerHeight) |cached| {
-            return cached;
-        }
+        if (kept_markerHeight(state)) |cached| return cached;
         const value = try SVGMarkerElementImpl.get_markerHeight(instance);
         try @import("dom").same_object_cache.made(instance, value, "markerHeight", .per_miss);
         state.own.cached_markerHeight = value;
@@ -532,13 +542,15 @@ pub const SVGMarkerElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_orientType(state: *const State) ?*runtime.Instance {
+        return state.own.cached_orientType;
+    }
+
     pub fn get_orientType(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_orientType) @compileError("SVGMarkerElementImpl declares no get_orientType: SVGMarkerElement.orientType is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_orientType) |cached| {
-            return cached;
-        }
+        if (kept_orientType(state)) |cached| return cached;
         const value = try SVGMarkerElementImpl.get_orientType(instance);
         try @import("dom").same_object_cache.made(instance, value, "orientType", .per_miss);
         state.own.cached_orientType = value;
@@ -546,13 +558,15 @@ pub const SVGMarkerElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_orientAngle(state: *const State) ?*runtime.Instance {
+        return state.own.cached_orientAngle;
+    }
+
     pub fn get_orientAngle(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_orientAngle) @compileError("SVGMarkerElementImpl declares no get_orientAngle: SVGMarkerElement.orientAngle is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_orientAngle) |cached| {
-            return cached;
-        }
+        if (kept_orientAngle(state)) |cached| return cached;
         const value = try SVGMarkerElementImpl.get_orientAngle(instance);
         try @import("dom").same_object_cache.made(instance, value, "orientAngle", .per_miss);
         state.own.cached_orientAngle = value;
@@ -570,12 +584,14 @@ pub const SVGMarkerElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_viewBox(state: *const State) ?*runtime.Instance {
+        return state.own.cached_viewBox;
+    }
+
     pub fn get_viewBox(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_viewBox) |cached| {
-            return cached;
-        }
+        if (kept_viewBox(state)) |cached| return cached;
         const value = try mixins.SVGFitToViewBox.get_viewBox(instance);
         try @import("dom").same_object_cache.made(instance, value, "viewBox", .per_miss);
         state.own.cached_viewBox = value;
@@ -583,12 +599,14 @@ pub const SVGMarkerElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_preserveAspectRatio(state: *const State) ?*runtime.Instance {
+        return state.own.cached_preserveAspectRatio;
+    }
+
     pub fn get_preserveAspectRatio(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_preserveAspectRatio) |cached| {
-            return cached;
-        }
+        if (kept_preserveAspectRatio(state)) |cached| return cached;
         const value = try mixins.SVGFitToViewBox.get_preserveAspectRatio(instance);
         try @import("dom").same_object_cache.made(instance, value, "preserveAspectRatio", .per_miss);
         state.own.cached_preserveAspectRatio = value;

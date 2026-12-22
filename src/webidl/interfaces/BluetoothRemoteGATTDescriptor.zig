@@ -180,13 +180,15 @@ pub const BluetoothRemoteGATTDescriptor = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_characteristic(state: *const State) ?*runtime.Instance {
+        return state.own.cached_characteristic;
+    }
+
     pub fn get_characteristic(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_characteristic) @compileError("BluetoothRemoteGATTDescriptorImpl declares no get_characteristic: BluetoothRemoteGATTDescriptor.characteristic is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_characteristic) |cached| {
-            return cached;
-        }
+        if (kept_characteristic(state)) |cached| return cached;
         const value = try BluetoothRemoteGATTDescriptorImpl.get_characteristic(instance);
         try @import("dom").same_object_cache.made(instance, value, "characteristic", .impl_keeps);
         state.own.cached_characteristic = value;

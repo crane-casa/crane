@@ -200,13 +200,15 @@ pub const XRRigidTransform = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_position(state: *const State) ?*runtime.Instance {
+        return state.own.cached_position;
+    }
+
     pub fn get_position(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_position) @compileError("XRRigidTransformImpl declares no get_position: XRRigidTransform.position is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_position) |cached| {
-            return cached;
-        }
+        if (kept_position(state)) |cached| return cached;
         const value = try XRRigidTransformImpl.get_position(instance);
         try @import("dom").same_object_cache.made(instance, value, "position", .impl_keeps);
         state.own.cached_position = value;
@@ -214,13 +216,15 @@ pub const XRRigidTransform = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_orientation(state: *const State) ?*runtime.Instance {
+        return state.own.cached_orientation;
+    }
+
     pub fn get_orientation(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_orientation) @compileError("XRRigidTransformImpl declares no get_orientation: XRRigidTransform.orientation is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_orientation) |cached| {
-            return cached;
-        }
+        if (kept_orientation(state)) |cached| return cached;
         const value = try XRRigidTransformImpl.get_orientation(instance);
         try @import("dom").same_object_cache.made(instance, value, "orientation", .impl_keeps);
         state.own.cached_orientation = value;
@@ -233,13 +237,15 @@ pub const XRRigidTransform = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_inverse(state: *const State) ?*runtime.Instance {
+        return state.own.cached_inverse;
+    }
+
     pub fn get_inverse(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_inverse) @compileError("XRRigidTransformImpl declares no get_inverse: XRRigidTransform.inverse is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_inverse) |cached| {
-            return cached;
-        }
+        if (kept_inverse(state)) |cached| return cached;
         const value = try XRRigidTransformImpl.get_inverse(instance);
         try @import("dom").same_object_cache.made(instance, value, "inverse", .impl_keeps);
         state.own.cached_inverse = value;

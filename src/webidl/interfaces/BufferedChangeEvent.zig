@@ -208,13 +208,15 @@ pub const BufferedChangeEvent = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_addedRanges(state: *const State) ?*runtime.Instance {
+        return state.own.cached_addedRanges;
+    }
+
     pub fn get_addedRanges(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_addedRanges) @compileError("BufferedChangeEventImpl declares no get_addedRanges: BufferedChangeEvent.addedRanges is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_addedRanges) |cached| {
-            return cached;
-        }
+        if (kept_addedRanges(state)) |cached| return cached;
         const value = try BufferedChangeEventImpl.get_addedRanges(instance);
         try @import("dom").same_object_cache.made(instance, value, "addedRanges", .impl_keeps);
         state.own.cached_addedRanges = value;
@@ -222,13 +224,15 @@ pub const BufferedChangeEvent = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_removedRanges(state: *const State) ?*runtime.Instance {
+        return state.own.cached_removedRanges;
+    }
+
     pub fn get_removedRanges(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_removedRanges) @compileError("BufferedChangeEventImpl declares no get_removedRanges: BufferedChangeEvent.removedRanges is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_removedRanges) |cached| {
-            return cached;
-        }
+        if (kept_removedRanges(state)) |cached| return cached;
         const value = try BufferedChangeEventImpl.get_removedRanges(instance);
         try @import("dom").same_object_cache.made(instance, value, "removedRanges", .impl_keeps);
         state.own.cached_removedRanges = value;

@@ -580,12 +580,14 @@ pub const HTMLAreaElement = struct {
     }
 
     /// Extended attributes: [SameObject], [PutForwards=value], [Reflect="rel"]
+    pub inline fn kept_relList(state: *const State) ?*runtime.Instance {
+        return state.own.cached_relList;
+    }
+
     pub fn get_relList(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_relList) |cached| {
-            return cached;
-        }
+        if (kept_relList(state)) |cached| return cached;
         const value = if (comptime @hasDecl(HTMLAreaElementImpl, "get_relList")) try HTMLAreaElementImpl.get_relList(instance) else try reflection.get(*runtime.Instance, instance, .{ .name = "rel" });
         try @import("dom").same_object_cache.made(instance, value, "relList", .per_miss);
         state.own.cached_relList = value;

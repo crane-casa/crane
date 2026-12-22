@@ -651,13 +651,15 @@ pub const Navigator = struct {
     }
 
     /// Extended attributes: [SecureContext], [SameObject]
+    pub inline fn kept_attribution(state: *const State) ?*runtime.Instance {
+        return state.own.cached_attribution;
+    }
+
     pub fn get_attribution(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_attribution) @compileError("NavigatorImpl declares no get_attribution: Navigator.attribution is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_attribution) |cached| {
-            return cached;
-        }
+        if (kept_attribution(state)) |cached| return cached;
         const value = try NavigatorImpl.get_attribution(instance);
         try @import("dom").same_object_cache.made(instance, value, "attribution", .impl_keeps);
         state.own.cached_attribution = value;
@@ -671,13 +673,15 @@ pub const Navigator = struct {
     }
 
     /// Extended attributes: [SameObject], [SecureContext]
+    pub inline fn kept_bluetooth(state: *const State) ?*runtime.Instance {
+        return state.own.cached_bluetooth;
+    }
+
     pub fn get_bluetooth(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_bluetooth) @compileError("NavigatorImpl declares no get_bluetooth: Navigator.bluetooth is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_bluetooth) |cached| {
-            return cached;
-        }
+        if (kept_bluetooth(state)) |cached| return cached;
         const value = try NavigatorImpl.get_bluetooth(instance);
         try @import("dom").same_object_cache.made(instance, value, "bluetooth", .impl_keeps);
         state.own.cached_bluetooth = value;
@@ -685,13 +689,15 @@ pub const Navigator = struct {
     }
 
     /// Extended attributes: [SecureContext], [SameObject]
+    pub inline fn kept_clipboard(state: *const State) ?*runtime.Instance {
+        return state.own.cached_clipboard;
+    }
+
     pub fn get_clipboard(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_clipboard) @compileError("NavigatorImpl declares no get_clipboard: Navigator.clipboard is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_clipboard) |cached| {
-            return cached;
-        }
+        if (kept_clipboard(state)) |cached| return cached;
         const value = try NavigatorImpl.get_clipboard(instance);
         try @import("dom").same_object_cache.made(instance, value, "clipboard", .impl_keeps);
         state.own.cached_clipboard = value;
@@ -699,13 +705,15 @@ pub const Navigator = struct {
     }
 
     /// Extended attributes: [SecureContext], [SameObject], [Exposed=Window]
+    pub inline fn kept_contacts(state: *const State) ?*runtime.Instance {
+        return state.own.cached_contacts;
+    }
+
     pub fn get_contacts(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_contacts) @compileError("NavigatorImpl declares no get_contacts: Navigator.contacts is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_contacts) |cached| {
-            return cached;
-        }
+        if (kept_contacts(state)) |cached| return cached;
         const value = try NavigatorImpl.get_contacts(instance);
         try @import("dom").same_object_cache.made(instance, value, "contacts", .impl_keeps);
         state.own.cached_contacts = value;
@@ -719,13 +727,15 @@ pub const Navigator = struct {
     }
 
     /// Extended attributes: [SecureContext], [SameObject]
+    pub inline fn kept_credentials(state: *const State) ?*runtime.Instance {
+        return state.own.cached_credentials;
+    }
+
     pub fn get_credentials(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_credentials) @compileError("NavigatorImpl declares no get_credentials: Navigator.credentials is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_credentials) |cached| {
-            return cached;
-        }
+        if (kept_credentials(state)) |cached| return cached;
         const value = try NavigatorImpl.get_credentials(instance);
         try @import("dom").same_object_cache.made(instance, value, "credentials", .per_miss);
         state.own.cached_credentials = value;
@@ -733,13 +743,15 @@ pub const Navigator = struct {
     }
 
     /// Extended attributes: [SameObject], [SecureContext], [Exposed=(Window)]
+    pub inline fn kept_devicePosture(state: *const State) ?*runtime.Instance {
+        return state.own.cached_devicePosture;
+    }
+
     pub fn get_devicePosture(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_devicePosture) @compileError("NavigatorImpl declares no get_devicePosture: Navigator.devicePosture is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_devicePosture) |cached| {
-            return cached;
-        }
+        if (kept_devicePosture(state)) |cached| return cached;
         const value = try NavigatorImpl.get_devicePosture(instance);
         try @import("dom").same_object_cache.made(instance, value, "devicePosture", .impl_keeps);
         state.own.cached_devicePosture = value;
@@ -747,13 +759,15 @@ pub const Navigator = struct {
     }
 
     /// Extended attributes: [LegacyUnforgeable], [SameObject]
+    pub inline fn kept_epubReadingSystem(state: *const State) ?*runtime.Instance {
+        return state.own.cached_epubReadingSystem;
+    }
+
     pub fn get_epubReadingSystem(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_epubReadingSystem) @compileError("NavigatorImpl declares no get_epubReadingSystem: Navigator.epubReadingSystem is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_epubReadingSystem) |cached| {
-            return cached;
-        }
+        if (kept_epubReadingSystem(state)) |cached| return cached;
         const value = try NavigatorImpl.get_epubReadingSystem(instance);
         try @import("dom").same_object_cache.made(instance, value, "epubReadingSystem", .impl_keeps);
         state.own.cached_epubReadingSystem = value;
@@ -761,13 +775,15 @@ pub const Navigator = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_geolocation(state: *const State) ?*runtime.Instance {
+        return state.own.cached_geolocation;
+    }
+
     pub fn get_geolocation(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_geolocation) @compileError("NavigatorImpl declares no get_geolocation: Navigator.geolocation is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_geolocation) |cached| {
-            return cached;
-        }
+        if (kept_geolocation(state)) |cached| return cached;
         const value = try NavigatorImpl.get_geolocation(instance);
         try @import("dom").same_object_cache.made(instance, value, "geolocation", .per_miss);
         state.own.cached_geolocation = value;
@@ -775,13 +791,15 @@ pub const Navigator = struct {
     }
 
     /// Extended attributes: [SameObject], [SecureContext]
+    pub inline fn kept_hid(state: *const State) ?*runtime.Instance {
+        return state.own.cached_hid;
+    }
+
     pub fn get_hid(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_hid) @compileError("NavigatorImpl declares no get_hid: Navigator.hid is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_hid) |cached| {
-            return cached;
-        }
+        if (kept_hid(state)) |cached| return cached;
         const value = try NavigatorImpl.get_hid(instance);
         try @import("dom").same_object_cache.made(instance, value, "hid", .impl_keeps);
         state.own.cached_hid = value;
@@ -789,13 +807,15 @@ pub const Navigator = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_userActivation(state: *const State) ?*runtime.Instance {
+        return state.own.cached_userActivation;
+    }
+
     pub fn get_userActivation(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_userActivation) @compileError("NavigatorImpl declares no get_userActivation: Navigator.userActivation is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_userActivation) |cached| {
-            return cached;
-        }
+        if (kept_userActivation(state)) |cached| return cached;
         const value = try NavigatorImpl.get_userActivation(instance);
         try @import("dom").same_object_cache.made(instance, value, "userActivation", .per_miss);
         state.own.cached_userActivation = value;
@@ -803,13 +823,15 @@ pub const Navigator = struct {
     }
 
     /// Extended attributes: [SameObject], [Exposed=Window]
+    pub inline fn kept_ink(state: *const State) ?*runtime.Instance {
+        return state.own.cached_ink;
+    }
+
     pub fn get_ink(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_ink) @compileError("NavigatorImpl declares no get_ink: Navigator.ink is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_ink) |cached| {
-            return cached;
-        }
+        if (kept_ink(state)) |cached| return cached;
         const value = try NavigatorImpl.get_ink(instance);
         try @import("dom").same_object_cache.made(instance, value, "ink", .impl_keeps);
         state.own.cached_ink = value;
@@ -822,13 +844,15 @@ pub const Navigator = struct {
     }
 
     /// Extended attributes: [SecureContext], [SameObject]
+    pub inline fn kept_keyboard(state: *const State) ?*runtime.Instance {
+        return state.own.cached_keyboard;
+    }
+
     pub fn get_keyboard(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_keyboard) @compileError("NavigatorImpl declares no get_keyboard: Navigator.keyboard is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_keyboard) |cached| {
-            return cached;
-        }
+        if (kept_keyboard(state)) |cached| return cached;
         const value = try NavigatorImpl.get_keyboard(instance);
         try @import("dom").same_object_cache.made(instance, value, "keyboard", .per_miss);
         state.own.cached_keyboard = value;
@@ -842,13 +866,15 @@ pub const Navigator = struct {
     }
 
     /// Extended attributes: [SecureContext], [SameObject]
+    pub inline fn kept_managed(state: *const State) ?*runtime.Instance {
+        return state.own.cached_managed;
+    }
+
     pub fn get_managed(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_managed) @compileError("NavigatorImpl declares no get_managed: Navigator.managed is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_managed) |cached| {
-            return cached;
-        }
+        if (kept_managed(state)) |cached| return cached;
         const value = try NavigatorImpl.get_managed(instance);
         try @import("dom").same_object_cache.made(instance, value, "managed", .impl_keeps);
         state.own.cached_managed = value;
@@ -856,13 +882,15 @@ pub const Navigator = struct {
     }
 
     /// Extended attributes: [SameObject], [Exposed=Window]
+    pub inline fn kept_mediaCapabilities(state: *const State) ?*runtime.Instance {
+        return state.own.cached_mediaCapabilities;
+    }
+
     pub fn get_mediaCapabilities(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_mediaCapabilities) @compileError("NavigatorImpl declares no get_mediaCapabilities: Navigator.mediaCapabilities is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_mediaCapabilities) |cached| {
-            return cached;
-        }
+        if (kept_mediaCapabilities(state)) |cached| return cached;
         const value = try NavigatorImpl.get_mediaCapabilities(instance);
         try @import("dom").same_object_cache.made(instance, value, "mediaCapabilities", .impl_keeps);
         state.own.cached_mediaCapabilities = value;
@@ -870,13 +898,15 @@ pub const Navigator = struct {
     }
 
     /// Extended attributes: [SameObject], [SecureContext]
+    pub inline fn kept_mediaDevices(state: *const State) ?*runtime.Instance {
+        return state.own.cached_mediaDevices;
+    }
+
     pub fn get_mediaDevices(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_mediaDevices) @compileError("NavigatorImpl declares no get_mediaDevices: Navigator.mediaDevices is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_mediaDevices) |cached| {
-            return cached;
-        }
+        if (kept_mediaDevices(state)) |cached| return cached;
         const value = try NavigatorImpl.get_mediaDevices(instance);
         try @import("dom").same_object_cache.made(instance, value, "mediaDevices", .impl_keeps);
         state.own.cached_mediaDevices = value;
@@ -884,13 +914,15 @@ pub const Navigator = struct {
     }
 
     /// Extended attributes: [SameObject], [Exposed=Window], [SecureContext]
+    pub inline fn kept_preferences(state: *const State) ?*runtime.Instance {
+        return state.own.cached_preferences;
+    }
+
     pub fn get_preferences(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_preferences) @compileError("NavigatorImpl declares no get_preferences: Navigator.preferences is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_preferences) |cached| {
-            return cached;
-        }
+        if (kept_preferences(state)) |cached| return cached;
         const value = try NavigatorImpl.get_preferences(instance);
         try @import("dom").same_object_cache.made(instance, value, "preferences", .impl_keeps);
         state.own.cached_preferences = value;
@@ -898,13 +930,15 @@ pub const Navigator = struct {
     }
 
     /// Extended attributes: [SameObject], [Exposed=Window]
+    pub inline fn kept_mediaSession(state: *const State) ?*runtime.Instance {
+        return state.own.cached_mediaSession;
+    }
+
     pub fn get_mediaSession(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_mediaSession) @compileError("NavigatorImpl declares no get_mediaSession: Navigator.mediaSession is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_mediaSession) |cached| {
-            return cached;
-        }
+        if (kept_mediaSession(state)) |cached| return cached;
         const value = try NavigatorImpl.get_mediaSession(instance);
         try @import("dom").same_object_cache.made(instance, value, "mediaSession", .impl_keeps);
         state.own.cached_mediaSession = value;
@@ -912,13 +946,15 @@ pub const Navigator = struct {
     }
 
     /// Extended attributes: [SameObject], [Exposed=(Window)]
+    pub inline fn kept_permissions(state: *const State) ?*runtime.Instance {
+        return state.own.cached_permissions;
+    }
+
     pub fn get_permissions(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_permissions) @compileError("NavigatorImpl declares no get_permissions: Navigator.permissions is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_permissions) |cached| {
-            return cached;
-        }
+        if (kept_permissions(state)) |cached| return cached;
         const value = try NavigatorImpl.get_permissions(instance);
         try @import("dom").same_object_cache.made(instance, value, "permissions", .per_miss);
         state.own.cached_permissions = value;
@@ -931,13 +967,15 @@ pub const Navigator = struct {
     }
 
     /// Extended attributes: [SecureContext], [SameObject]
+    pub inline fn kept_presentation(state: *const State) ?*runtime.Instance {
+        return state.own.cached_presentation;
+    }
+
     pub fn get_presentation(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_presentation) @compileError("NavigatorImpl declares no get_presentation: Navigator.presentation is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_presentation) |cached| {
-            return cached;
-        }
+        if (kept_presentation(state)) |cached| return cached;
         const value = try NavigatorImpl.get_presentation(instance);
         try @import("dom").same_object_cache.made(instance, value, "presentation", .impl_keeps);
         state.own.cached_presentation = value;
@@ -945,13 +983,15 @@ pub const Navigator = struct {
     }
 
     /// Extended attributes: [SameObject], [SecureContext]
+    pub inline fn kept_wakeLock(state: *const State) ?*runtime.Instance {
+        return state.own.cached_wakeLock;
+    }
+
     pub fn get_wakeLock(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_wakeLock) @compileError("NavigatorImpl declares no get_wakeLock: Navigator.wakeLock is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_wakeLock) |cached| {
-            return cached;
-        }
+        if (kept_wakeLock(state)) |cached| return cached;
         const value = try NavigatorImpl.get_wakeLock(instance);
         try @import("dom").same_object_cache.made(instance, value, "wakeLock", .impl_keeps);
         state.own.cached_wakeLock = value;
@@ -959,13 +999,15 @@ pub const Navigator = struct {
     }
 
     /// Extended attributes: [SameObject], [Exposed=Window], [SecureContext]
+    pub inline fn kept_serial(state: *const State) ?*runtime.Instance {
+        return state.own.cached_serial;
+    }
+
     pub fn get_serial(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_serial) @compileError("NavigatorImpl declares no get_serial: Navigator.serial is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_serial) |cached| {
-            return cached;
-        }
+        if (kept_serial(state)) |cached| return cached;
         const value = try NavigatorImpl.get_serial(instance);
         try @import("dom").same_object_cache.made(instance, value, "serial", .impl_keeps);
         state.own.cached_serial = value;
@@ -973,13 +1015,15 @@ pub const Navigator = struct {
     }
 
     /// Extended attributes: [SecureContext], [SameObject]
+    pub inline fn kept_serviceWorker(state: *const State) ?*runtime.Instance {
+        return state.own.cached_serviceWorker;
+    }
+
     pub fn get_serviceWorker(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_serviceWorker) @compileError("NavigatorImpl declares no get_serviceWorker: Navigator.serviceWorker is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_serviceWorker) |cached| {
-            return cached;
-        }
+        if (kept_serviceWorker(state)) |cached| return cached;
         const value = try NavigatorImpl.get_serviceWorker(instance);
         try @import("dom").same_object_cache.made(instance, value, "serviceWorker", .per_miss);
         state.own.cached_serviceWorker = value;
@@ -987,13 +1031,15 @@ pub const Navigator = struct {
     }
 
     /// Extended attributes: [SameObject], [Exposed=Window], [SecureContext]
+    pub inline fn kept_usb(state: *const State) ?*runtime.Instance {
+        return state.own.cached_usb;
+    }
+
     pub fn get_usb(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_usb) @compileError("NavigatorImpl declares no get_usb: Navigator.usb is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_usb) |cached| {
-            return cached;
-        }
+        if (kept_usb(state)) |cached| return cached;
         const value = try NavigatorImpl.get_usb(instance);
         try @import("dom").same_object_cache.made(instance, value, "usb", .impl_keeps);
         state.own.cached_usb = value;
@@ -1001,13 +1047,15 @@ pub const Navigator = struct {
     }
 
     /// Extended attributes: [SecureContext], [SameObject]
+    pub inline fn kept_virtualKeyboard(state: *const State) ?*runtime.Instance {
+        return state.own.cached_virtualKeyboard;
+    }
+
     pub fn get_virtualKeyboard(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_virtualKeyboard) @compileError("NavigatorImpl declares no get_virtualKeyboard: Navigator.virtualKeyboard is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_virtualKeyboard) |cached| {
-            return cached;
-        }
+        if (kept_virtualKeyboard(state)) |cached| return cached;
         const value = try NavigatorImpl.get_virtualKeyboard(instance);
         try @import("dom").same_object_cache.made(instance, value, "virtualKeyboard", .impl_keeps);
         state.own.cached_virtualKeyboard = value;
@@ -1015,13 +1063,15 @@ pub const Navigator = struct {
     }
 
     /// Extended attributes: [SecureContext], [SameObject]
+    pub inline fn kept_xr(state: *const State) ?*runtime.Instance {
+        return state.own.cached_xr;
+    }
+
     pub fn get_xr(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_xr) @compileError("NavigatorImpl declares no get_xr: Navigator.xr is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_xr) |cached| {
-            return cached;
-        }
+        if (kept_xr(state)) |cached| return cached;
         const value = try NavigatorImpl.get_xr(instance);
         try @import("dom").same_object_cache.made(instance, value, "xr", .impl_keeps);
         state.own.cached_xr = value;
@@ -1029,13 +1079,15 @@ pub const Navigator = struct {
     }
 
     /// Extended attributes: [SameObject], [SecureContext], [Exposed=(Window)]
+    pub inline fn kept_windowControlsOverlay(state: *const State) ?*runtime.Instance {
+        return state.own.cached_windowControlsOverlay;
+    }
+
     pub fn get_windowControlsOverlay(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_windowControlsOverlay) @compileError("NavigatorImpl declares no get_windowControlsOverlay: Navigator.windowControlsOverlay is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_windowControlsOverlay) |cached| {
-            return cached;
-        }
+        if (kept_windowControlsOverlay(state)) |cached| return cached;
         const value = try NavigatorImpl.get_windowControlsOverlay(instance);
         try @import("dom").same_object_cache.made(instance, value, "windowControlsOverlay", .impl_keeps);
         state.own.cached_windowControlsOverlay = value;
@@ -1043,12 +1095,14 @@ pub const Navigator = struct {
     }
 
     /// Extended attributes: [SameObject], [SecureContext]
+    pub inline fn kept_crossOriginStorage(state: *const State) ?*runtime.Instance {
+        return state.own.cached_crossOriginStorage;
+    }
+
     pub fn get_crossOriginStorage(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_crossOriginStorage) |cached| {
-            return cached;
-        }
+        if (kept_crossOriginStorage(state)) |cached| return cached;
         const value = try mixins.NavigatorCrossOriginStorage.get_crossOriginStorage(instance);
         try @import("dom").same_object_cache.made(instance, value, "crossOriginStorage", .impl_keeps);
         state.own.cached_crossOriginStorage = value;
@@ -1093,12 +1147,14 @@ pub const Navigator = struct {
     pub const get_cookieEnabled = mixins.NavigatorCookies.get_cookieEnabled;
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_plugins(state: *const State) ?*runtime.Instance {
+        return state.own.cached_plugins;
+    }
+
     pub fn get_plugins(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_plugins) |cached| {
-            return cached;
-        }
+        if (kept_plugins(state)) |cached| return cached;
         const value = try mixins.NavigatorPlugins.get_plugins(instance);
         try @import("dom").same_object_cache.made(instance, value, "plugins", .per_miss);
         state.own.cached_plugins = value;
@@ -1106,12 +1162,14 @@ pub const Navigator = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_mimeTypes(state: *const State) ?*runtime.Instance {
+        return state.own.cached_mimeTypes;
+    }
+
     pub fn get_mimeTypes(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_mimeTypes) |cached| {
-            return cached;
-        }
+        if (kept_mimeTypes(state)) |cached| return cached;
         const value = try mixins.NavigatorPlugins.get_mimeTypes(instance);
         try @import("dom").same_object_cache.made(instance, value, "mimeTypes", .per_miss);
         state.own.cached_mimeTypes = value;
@@ -1123,12 +1181,14 @@ pub const Navigator = struct {
     pub const get_hardwareConcurrency = mixins.NavigatorConcurrentHardware.get_hardwareConcurrency;
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_connection(state: *const State) ?*runtime.Instance {
+        return state.own.cached_connection;
+    }
+
     pub fn get_connection(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_connection) |cached| {
-            return cached;
-        }
+        if (kept_connection(state)) |cached| return cached;
         const value = try mixins.NavigatorNetworkInformation.get_connection(instance);
         try @import("dom").same_object_cache.made(instance, value, "connection", .impl_keeps);
         state.own.cached_connection = value;
@@ -1136,12 +1196,14 @@ pub const Navigator = struct {
     }
 
     /// Extended attributes: [SameObject], [SecureContext]
+    pub inline fn kept_storageBuckets(state: *const State) ?*runtime.Instance {
+        return state.own.cached_storageBuckets;
+    }
+
     pub fn get_storageBuckets(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_storageBuckets) |cached| {
-            return cached;
-        }
+        if (kept_storageBuckets(state)) |cached| return cached;
         const value = try mixins.NavigatorStorageBuckets.get_storageBuckets(instance);
         try @import("dom").same_object_cache.made(instance, value, "storageBuckets", .impl_keeps);
         state.own.cached_storageBuckets = value;
@@ -1149,12 +1211,14 @@ pub const Navigator = struct {
     }
 
     /// Extended attributes: [SameObject], [SecureContext]
+    pub inline fn kept_storage(state: *const State) ?*runtime.Instance {
+        return state.own.cached_storage;
+    }
+
     pub fn get_storage(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_storage) |cached| {
-            return cached;
-        }
+        if (kept_storage(state)) |cached| return cached;
         const value = try mixins.NavigatorStorage.get_storage(instance);
         try @import("dom").same_object_cache.made(instance, value, "storage", .per_miss);
         state.own.cached_storage = value;
@@ -1170,12 +1234,14 @@ pub const Navigator = struct {
     pub const get_webdriver = mixins.NavigatorAutomationInformation.get_webdriver;
 
     /// Extended attributes: [SameObject], [SecureContext]
+    pub inline fn kept_gpu(state: *const State) ?*runtime.Instance {
+        return state.own.cached_gpu;
+    }
+
     pub fn get_gpu(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_gpu) |cached| {
-            return cached;
-        }
+        if (kept_gpu(state)) |cached| return cached;
         const value = try mixins.NavigatorGPU.get_gpu(instance);
         try @import("dom").same_object_cache.made(instance, value, "gpu", .impl_keeps);
         state.own.cached_gpu = value;
@@ -1183,12 +1249,14 @@ pub const Navigator = struct {
     }
 
     /// Extended attributes: [SecureContext], [SameObject]
+    pub inline fn kept_ml(state: *const State) ?*runtime.Instance {
+        return state.own.cached_ml;
+    }
+
     pub fn get_ml(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_ml) |cached| {
-            return cached;
-        }
+        if (kept_ml(state)) |cached| return cached;
         const value = try mixins.NavigatorML.get_ml(instance);
         try @import("dom").same_object_cache.made(instance, value, "ml", .impl_keeps);
         state.own.cached_ml = value;

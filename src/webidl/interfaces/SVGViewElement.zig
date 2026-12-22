@@ -352,12 +352,14 @@ pub const SVGViewElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_viewBox(state: *const State) ?*runtime.Instance {
+        return state.own.cached_viewBox;
+    }
+
     pub fn get_viewBox(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_viewBox) |cached| {
-            return cached;
-        }
+        if (kept_viewBox(state)) |cached| return cached;
         const value = try mixins.SVGFitToViewBox.get_viewBox(instance);
         try @import("dom").same_object_cache.made(instance, value, "viewBox", .per_miss);
         state.own.cached_viewBox = value;
@@ -365,12 +367,14 @@ pub const SVGViewElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_preserveAspectRatio(state: *const State) ?*runtime.Instance {
+        return state.own.cached_preserveAspectRatio;
+    }
+
     pub fn get_preserveAspectRatio(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_preserveAspectRatio) |cached| {
-            return cached;
-        }
+        if (kept_preserveAspectRatio(state)) |cached| return cached;
         const value = try mixins.SVGFitToViewBox.get_preserveAspectRatio(instance);
         try @import("dom").same_object_cache.made(instance, value, "preserveAspectRatio", .per_miss);
         state.own.cached_preserveAspectRatio = value;

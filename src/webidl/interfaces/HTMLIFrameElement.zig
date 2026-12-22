@@ -538,12 +538,14 @@ pub const HTMLIFrameElement = struct {
     }
 
     /// Extended attributes: [SameObject], [PutForwards=value], [Reflect]
+    pub inline fn kept_sandbox(state: *const State) ?*runtime.Instance {
+        return state.own.cached_sandbox;
+    }
+
     pub fn get_sandbox(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_sandbox) |cached| {
-            return cached;
-        }
+        if (kept_sandbox(state)) |cached| return cached;
         const value = if (comptime @hasDecl(HTMLIFrameElementImpl, "get_sandbox")) try HTMLIFrameElementImpl.get_sandbox(instance) else try reflection.get(*runtime.Instance, instance, .{ .name = "sandbox" });
         try @import("dom").same_object_cache.made(instance, value, "sandbox", .per_miss);
         state.own.cached_sandbox = value;
@@ -806,13 +808,15 @@ pub const HTMLIFrameElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_permissionsPolicy(state: *const State) ?*runtime.Instance {
+        return state.own.cached_permissionsPolicy;
+    }
+
     pub fn get_permissionsPolicy(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_permissionsPolicy) @compileError("HTMLIFrameElementImpl declares no get_permissionsPolicy: HTMLIFrameElement.permissionsPolicy is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_permissionsPolicy) |cached| {
-            return cached;
-        }
+        if (kept_permissionsPolicy(state)) |cached| return cached;
         const value = try HTMLIFrameElementImpl.get_permissionsPolicy(instance);
         try @import("dom").same_object_cache.made(instance, value, "permissionsPolicy", .impl_keeps);
         state.own.cached_permissionsPolicy = value;

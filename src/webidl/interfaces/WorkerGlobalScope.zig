@@ -406,12 +406,14 @@ pub const WorkerGlobalScope = struct {
     pub const get_crossOriginIsolated = mixins.WindowOrWorkerGlobalScope.get_crossOriginIsolated;
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_indexedDB(state: *const State) ?*runtime.Instance {
+        return state.own.cached_indexedDB;
+    }
+
     pub fn get_indexedDB(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_indexedDB) |cached| {
-            return cached;
-        }
+        if (kept_indexedDB(state)) |cached| return cached;
         const value = try mixins.WindowOrWorkerGlobalScope.get_indexedDB(instance);
         try @import("dom").same_object_cache.made(instance, value, "indexedDB", .impl_keeps);
         state.own.cached_indexedDB = value;
@@ -427,12 +429,14 @@ pub const WorkerGlobalScope = struct {
     pub const set_scheduler = mixins.WindowOrWorkerGlobalScope.set_scheduler;
 
     /// Extended attributes: [SecureContext], [SameObject]
+    pub inline fn kept_caches(state: *const State) ?*runtime.Instance {
+        return state.own.cached_caches;
+    }
+
     pub fn get_caches(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_caches) |cached| {
-            return cached;
-        }
+        if (kept_caches(state)) |cached| return cached;
         const value = try mixins.WindowOrWorkerGlobalScope.get_caches(instance);
         try @import("dom").same_object_cache.made(instance, value, "caches", .impl_keeps);
         state.own.cached_caches = value;
@@ -442,12 +446,14 @@ pub const WorkerGlobalScope = struct {
     pub const get_trustedTypes = mixins.WindowOrWorkerGlobalScope.get_trustedTypes;
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_crypto(state: *const State) ?*runtime.Instance {
+        return state.own.cached_crypto;
+    }
+
     pub fn get_crypto(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_crypto) |cached| {
-            return cached;
-        }
+        if (kept_crypto(state)) |cached| return cached;
         const value = try mixins.WindowOrWorkerGlobalScope.get_crypto(instance);
         try @import("dom").same_object_cache.made(instance, value, "crypto", .impl_keeps);
         state.own.cached_crypto = value;

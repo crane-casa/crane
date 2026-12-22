@@ -425,13 +425,15 @@ pub const SVGComponentTransferFunctionElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_type(state: *const State) ?*runtime.Instance {
+        return state.own.cached_type;
+    }
+
     pub fn get_type(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_type) @compileError("SVGComponentTransferFunctionElementImpl declares no get_type: SVGComponentTransferFunctionElement.type is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_type) |cached| {
-            return cached;
-        }
+        if (kept_type(state)) |cached| return cached;
         const value = try SVGComponentTransferFunctionElementImpl.get_type(instance);
         try @import("dom").same_object_cache.made(instance, value, "type", .per_miss);
         state.own.cached_type = value;
@@ -439,13 +441,15 @@ pub const SVGComponentTransferFunctionElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_tableValues(state: *const State) ?*runtime.Instance {
+        return state.own.cached_tableValues;
+    }
+
     pub fn get_tableValues(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_tableValues) @compileError("SVGComponentTransferFunctionElementImpl declares no get_tableValues: SVGComponentTransferFunctionElement.tableValues is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_tableValues) |cached| {
-            return cached;
-        }
+        if (kept_tableValues(state)) |cached| return cached;
         const value = try SVGComponentTransferFunctionElementImpl.get_tableValues(instance);
         try @import("dom").same_object_cache.made(instance, value, "tableValues", .per_miss);
         state.own.cached_tableValues = value;
@@ -453,13 +457,15 @@ pub const SVGComponentTransferFunctionElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_slope(state: *const State) ?*runtime.Instance {
+        return state.own.cached_slope;
+    }
+
     pub fn get_slope(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_slope) @compileError("SVGComponentTransferFunctionElementImpl declares no get_slope: SVGComponentTransferFunctionElement.slope is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_slope) |cached| {
-            return cached;
-        }
+        if (kept_slope(state)) |cached| return cached;
         const value = try SVGComponentTransferFunctionElementImpl.get_slope(instance);
         try @import("dom").same_object_cache.made(instance, value, "slope", .per_miss);
         state.own.cached_slope = value;
@@ -467,13 +473,15 @@ pub const SVGComponentTransferFunctionElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_intercept(state: *const State) ?*runtime.Instance {
+        return state.own.cached_intercept;
+    }
+
     pub fn get_intercept(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_intercept) @compileError("SVGComponentTransferFunctionElementImpl declares no get_intercept: SVGComponentTransferFunctionElement.intercept is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_intercept) |cached| {
-            return cached;
-        }
+        if (kept_intercept(state)) |cached| return cached;
         const value = try SVGComponentTransferFunctionElementImpl.get_intercept(instance);
         try @import("dom").same_object_cache.made(instance, value, "intercept", .per_miss);
         state.own.cached_intercept = value;
@@ -481,13 +489,15 @@ pub const SVGComponentTransferFunctionElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_amplitude(state: *const State) ?*runtime.Instance {
+        return state.own.cached_amplitude;
+    }
+
     pub fn get_amplitude(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_amplitude) @compileError("SVGComponentTransferFunctionElementImpl declares no get_amplitude: SVGComponentTransferFunctionElement.amplitude is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_amplitude) |cached| {
-            return cached;
-        }
+        if (kept_amplitude(state)) |cached| return cached;
         const value = try SVGComponentTransferFunctionElementImpl.get_amplitude(instance);
         try @import("dom").same_object_cache.made(instance, value, "amplitude", .per_miss);
         state.own.cached_amplitude = value;
@@ -495,13 +505,15 @@ pub const SVGComponentTransferFunctionElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_exponent(state: *const State) ?*runtime.Instance {
+        return state.own.cached_exponent;
+    }
+
     pub fn get_exponent(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_exponent) @compileError("SVGComponentTransferFunctionElementImpl declares no get_exponent: SVGComponentTransferFunctionElement.exponent is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_exponent) |cached| {
-            return cached;
-        }
+        if (kept_exponent(state)) |cached| return cached;
         const value = try SVGComponentTransferFunctionElementImpl.get_exponent(instance);
         try @import("dom").same_object_cache.made(instance, value, "exponent", .per_miss);
         state.own.cached_exponent = value;
@@ -509,13 +521,15 @@ pub const SVGComponentTransferFunctionElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_offset(state: *const State) ?*runtime.Instance {
+        return state.own.cached_offset;
+    }
+
     pub fn get_offset(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_offset) @compileError("SVGComponentTransferFunctionElementImpl declares no get_offset: SVGComponentTransferFunctionElement.offset is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_offset) |cached| {
-            return cached;
-        }
+        if (kept_offset(state)) |cached| return cached;
         const value = try SVGComponentTransferFunctionElementImpl.get_offset(instance);
         try @import("dom").same_object_cache.made(instance, value, "offset", .per_miss);
         state.own.cached_offset = value;

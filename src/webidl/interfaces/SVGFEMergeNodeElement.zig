@@ -342,13 +342,15 @@ pub const SVGFEMergeNodeElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_in1(state: *const State) ?*runtime.Instance {
+        return state.own.cached_in1;
+    }
+
     pub fn get_in1(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_in1) @compileError("SVGFEMergeNodeElementImpl declares no get_in1: SVGFEMergeNodeElement.in1 is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_in1) |cached| {
-            return cached;
-        }
+        if (kept_in1(state)) |cached| return cached;
         const value = try SVGFEMergeNodeElementImpl.get_in1(instance);
         try @import("dom").same_object_cache.made(instance, value, "in1", .per_miss);
         state.own.cached_in1 = value;

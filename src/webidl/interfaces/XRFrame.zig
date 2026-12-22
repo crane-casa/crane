@@ -236,13 +236,15 @@ pub const XRFrame = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_session(state: *const State) ?*runtime.Instance {
+        return state.own.cached_session;
+    }
+
     pub fn get_session(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_session) @compileError("XRFrameImpl declares no get_session: XRFrame.session is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_session) |cached| {
-            return cached;
-        }
+        if (kept_session(state)) |cached| return cached;
         const value = try XRFrameImpl.get_session(instance);
         try @import("dom").same_object_cache.made(instance, value, "session", .impl_keeps);
         state.own.cached_session = value;
@@ -255,13 +257,15 @@ pub const XRFrame = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_trackedAnchors(state: *const State) ?*runtime.Instance {
+        return state.own.cached_trackedAnchors;
+    }
+
     pub fn get_trackedAnchors(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_trackedAnchors) @compileError("XRFrameImpl declares no get_trackedAnchors: XRFrame.trackedAnchors is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_trackedAnchors) |cached| {
-            return cached;
-        }
+        if (kept_trackedAnchors(state)) |cached| return cached;
         const value = try XRFrameImpl.get_trackedAnchors(instance);
         try @import("dom").same_object_cache.made(instance, value, "trackedAnchors", .impl_keeps);
         state.own.cached_trackedAnchors = value;

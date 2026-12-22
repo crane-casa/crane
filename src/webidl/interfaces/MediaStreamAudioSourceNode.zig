@@ -223,13 +223,15 @@ pub const MediaStreamAudioSourceNode = struct {
     };
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_mediaStream(state: *const State) ?*runtime.Instance {
+        return state.own.cached_mediaStream;
+    }
+
     pub fn get_mediaStream(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_mediaStream) @compileError("MediaStreamAudioSourceNodeImpl declares no get_mediaStream: MediaStreamAudioSourceNode.mediaStream is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_mediaStream) |cached| {
-            return cached;
-        }
+        if (kept_mediaStream(state)) |cached| return cached;
         const value = try MediaStreamAudioSourceNodeImpl.get_mediaStream(instance);
         try @import("dom").same_object_cache.made(instance, value, "mediaStream", .impl_keeps);
         state.own.cached_mediaStream = value;

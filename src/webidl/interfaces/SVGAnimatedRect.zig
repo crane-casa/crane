@@ -167,13 +167,15 @@ pub const SVGAnimatedRect = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_baseVal(state: *const State) ?*runtime.Instance {
+        return state.own.cached_baseVal;
+    }
+
     pub fn get_baseVal(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_baseVal) @compileError("SVGAnimatedRectImpl declares no get_baseVal: SVGAnimatedRect.baseVal is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_baseVal) |cached| {
-            return cached;
-        }
+        if (kept_baseVal(state)) |cached| return cached;
         const value = try SVGAnimatedRectImpl.get_baseVal(instance);
         try @import("dom").same_object_cache.made(instance, value, "baseVal", .per_miss);
         state.own.cached_baseVal = value;
@@ -181,13 +183,15 @@ pub const SVGAnimatedRect = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_animVal(state: *const State) ?*runtime.Instance {
+        return state.own.cached_animVal;
+    }
+
     pub fn get_animVal(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_animVal) @compileError("SVGAnimatedRectImpl declares no get_animVal: SVGAnimatedRect.animVal is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_animVal) |cached| {
-            return cached;
-        }
+        if (kept_animVal(state)) |cached| return cached;
         const value = try SVGAnimatedRectImpl.get_animVal(instance);
         try @import("dom").same_object_cache.made(instance, value, "animVal", .per_miss);
         state.own.cached_animVal = value;

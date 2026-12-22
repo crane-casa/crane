@@ -469,13 +469,15 @@ pub const SVGSVGElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_x(state: *const State) ?*runtime.Instance {
+        return state.own.cached_x;
+    }
+
     pub fn get_x(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_x) @compileError("SVGSVGElementImpl declares no get_x: SVGSVGElement.x is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_x) |cached| {
-            return cached;
-        }
+        if (kept_x(state)) |cached| return cached;
         const value = try SVGSVGElementImpl.get_x(instance);
         try @import("dom").same_object_cache.made(instance, value, "x", .per_miss);
         state.own.cached_x = value;
@@ -483,13 +485,15 @@ pub const SVGSVGElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_y(state: *const State) ?*runtime.Instance {
+        return state.own.cached_y;
+    }
+
     pub fn get_y(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_y) @compileError("SVGSVGElementImpl declares no get_y: SVGSVGElement.y is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_y) |cached| {
-            return cached;
-        }
+        if (kept_y(state)) |cached| return cached;
         const value = try SVGSVGElementImpl.get_y(instance);
         try @import("dom").same_object_cache.made(instance, value, "y", .per_miss);
         state.own.cached_y = value;
@@ -497,13 +501,15 @@ pub const SVGSVGElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_width(state: *const State) ?*runtime.Instance {
+        return state.own.cached_width;
+    }
+
     pub fn get_width(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_width) @compileError("SVGSVGElementImpl declares no get_width: SVGSVGElement.width is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_width) |cached| {
-            return cached;
-        }
+        if (kept_width(state)) |cached| return cached;
         const value = try SVGSVGElementImpl.get_width(instance);
         try @import("dom").same_object_cache.made(instance, value, "width", .per_miss);
         state.own.cached_width = value;
@@ -511,13 +517,15 @@ pub const SVGSVGElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_height(state: *const State) ?*runtime.Instance {
+        return state.own.cached_height;
+    }
+
     pub fn get_height(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_height) @compileError("SVGSVGElementImpl declares no get_height: SVGSVGElement.height is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_height) |cached| {
-            return cached;
-        }
+        if (kept_height(state)) |cached| return cached;
         const value = try SVGSVGElementImpl.get_height(instance);
         try @import("dom").same_object_cache.made(instance, value, "height", .per_miss);
         state.own.cached_height = value;
@@ -535,13 +543,15 @@ pub const SVGSVGElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_currentTranslate(state: *const State) ?*runtime.Instance {
+        return state.own.cached_currentTranslate;
+    }
+
     pub fn get_currentTranslate(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_currentTranslate) @compileError("SVGSVGElementImpl declares no get_currentTranslate: SVGSVGElement.currentTranslate is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_currentTranslate) |cached| {
-            return cached;
-        }
+        if (kept_currentTranslate(state)) |cached| return cached;
         const value = try SVGSVGElementImpl.get_currentTranslate(instance);
         try @import("dom").same_object_cache.made(instance, value, "currentTranslate", .per_miss);
         state.own.cached_currentTranslate = value;
@@ -549,12 +559,14 @@ pub const SVGSVGElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_viewBox(state: *const State) ?*runtime.Instance {
+        return state.own.cached_viewBox;
+    }
+
     pub fn get_viewBox(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_viewBox) |cached| {
-            return cached;
-        }
+        if (kept_viewBox(state)) |cached| return cached;
         const value = try mixins.SVGFitToViewBox.get_viewBox(instance);
         try @import("dom").same_object_cache.made(instance, value, "viewBox", .per_miss);
         state.own.cached_viewBox = value;
@@ -562,12 +574,14 @@ pub const SVGSVGElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_preserveAspectRatio(state: *const State) ?*runtime.Instance {
+        return state.own.cached_preserveAspectRatio;
+    }
+
     pub fn get_preserveAspectRatio(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_preserveAspectRatio) |cached| {
-            return cached;
-        }
+        if (kept_preserveAspectRatio(state)) |cached| return cached;
         const value = try mixins.SVGFitToViewBox.get_preserveAspectRatio(instance);
         try @import("dom").same_object_cache.made(instance, value, "preserveAspectRatio", .per_miss);
         state.own.cached_preserveAspectRatio = value;

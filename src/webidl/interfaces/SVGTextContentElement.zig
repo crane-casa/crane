@@ -418,13 +418,15 @@ pub const SVGTextContentElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_textLength(state: *const State) ?*runtime.Instance {
+        return state.own.cached_textLength;
+    }
+
     pub fn get_textLength(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_textLength) @compileError("SVGTextContentElementImpl declares no get_textLength: SVGTextContentElement.textLength is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_textLength) |cached| {
-            return cached;
-        }
+        if (kept_textLength(state)) |cached| return cached;
         const value = try SVGTextContentElementImpl.get_textLength(instance);
         try @import("dom").same_object_cache.made(instance, value, "textLength", .per_miss);
         state.own.cached_textLength = value;
@@ -432,13 +434,15 @@ pub const SVGTextContentElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_lengthAdjust(state: *const State) ?*runtime.Instance {
+        return state.own.cached_lengthAdjust;
+    }
+
     pub fn get_lengthAdjust(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_lengthAdjust) @compileError("SVGTextContentElementImpl declares no get_lengthAdjust: SVGTextContentElement.lengthAdjust is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_lengthAdjust) |cached| {
-            return cached;
-        }
+        if (kept_lengthAdjust(state)) |cached| return cached;
         const value = try SVGTextContentElementImpl.get_lengthAdjust(instance);
         try @import("dom").same_object_cache.made(instance, value, "lengthAdjust", .per_miss);
         state.own.cached_lengthAdjust = value;

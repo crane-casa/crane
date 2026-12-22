@@ -369,13 +369,15 @@ pub const SVGFilterElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_filterUnits(state: *const State) ?*runtime.Instance {
+        return state.own.cached_filterUnits;
+    }
+
     pub fn get_filterUnits(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_filterUnits) @compileError("SVGFilterElementImpl declares no get_filterUnits: SVGFilterElement.filterUnits is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_filterUnits) |cached| {
-            return cached;
-        }
+        if (kept_filterUnits(state)) |cached| return cached;
         const value = try SVGFilterElementImpl.get_filterUnits(instance);
         try @import("dom").same_object_cache.made(instance, value, "filterUnits", .per_miss);
         state.own.cached_filterUnits = value;
@@ -383,13 +385,15 @@ pub const SVGFilterElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_primitiveUnits(state: *const State) ?*runtime.Instance {
+        return state.own.cached_primitiveUnits;
+    }
+
     pub fn get_primitiveUnits(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_primitiveUnits) @compileError("SVGFilterElementImpl declares no get_primitiveUnits: SVGFilterElement.primitiveUnits is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_primitiveUnits) |cached| {
-            return cached;
-        }
+        if (kept_primitiveUnits(state)) |cached| return cached;
         const value = try SVGFilterElementImpl.get_primitiveUnits(instance);
         try @import("dom").same_object_cache.made(instance, value, "primitiveUnits", .per_miss);
         state.own.cached_primitiveUnits = value;
@@ -397,13 +401,15 @@ pub const SVGFilterElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_x(state: *const State) ?*runtime.Instance {
+        return state.own.cached_x;
+    }
+
     pub fn get_x(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_x) @compileError("SVGFilterElementImpl declares no get_x: SVGFilterElement.x is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_x) |cached| {
-            return cached;
-        }
+        if (kept_x(state)) |cached| return cached;
         const value = try SVGFilterElementImpl.get_x(instance);
         try @import("dom").same_object_cache.made(instance, value, "x", .per_miss);
         state.own.cached_x = value;
@@ -411,13 +417,15 @@ pub const SVGFilterElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_y(state: *const State) ?*runtime.Instance {
+        return state.own.cached_y;
+    }
+
     pub fn get_y(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_y) @compileError("SVGFilterElementImpl declares no get_y: SVGFilterElement.y is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_y) |cached| {
-            return cached;
-        }
+        if (kept_y(state)) |cached| return cached;
         const value = try SVGFilterElementImpl.get_y(instance);
         try @import("dom").same_object_cache.made(instance, value, "y", .per_miss);
         state.own.cached_y = value;
@@ -425,13 +433,15 @@ pub const SVGFilterElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_width(state: *const State) ?*runtime.Instance {
+        return state.own.cached_width;
+    }
+
     pub fn get_width(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_width) @compileError("SVGFilterElementImpl declares no get_width: SVGFilterElement.width is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_width) |cached| {
-            return cached;
-        }
+        if (kept_width(state)) |cached| return cached;
         const value = try SVGFilterElementImpl.get_width(instance);
         try @import("dom").same_object_cache.made(instance, value, "width", .per_miss);
         state.own.cached_width = value;
@@ -439,13 +449,15 @@ pub const SVGFilterElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_height(state: *const State) ?*runtime.Instance {
+        return state.own.cached_height;
+    }
+
     pub fn get_height(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_height) @compileError("SVGFilterElementImpl declares no get_height: SVGFilterElement.height is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_height) |cached| {
-            return cached;
-        }
+        if (kept_height(state)) |cached| return cached;
         const value = try SVGFilterElementImpl.get_height(instance);
         try @import("dom").same_object_cache.made(instance, value, "height", .per_miss);
         state.own.cached_height = value;

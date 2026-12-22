@@ -368,13 +368,15 @@ pub const SVGGeometryElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_pathLength(state: *const State) ?*runtime.Instance {
+        return state.own.cached_pathLength;
+    }
+
     pub fn get_pathLength(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_pathLength) @compileError("SVGGeometryElementImpl declares no get_pathLength: SVGGeometryElement.pathLength is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_pathLength) |cached| {
-            return cached;
-        }
+        if (kept_pathLength(state)) |cached| return cached;
         const value = try SVGGeometryElementImpl.get_pathLength(instance);
         try @import("dom").same_object_cache.made(instance, value, "pathLength", .per_miss);
         state.own.cached_pathLength = value;

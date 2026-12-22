@@ -177,13 +177,15 @@ pub const CSSGroupingRule = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_cssRules(state: *const State) ?*runtime.Instance {
+        return state.own.cached_cssRules;
+    }
+
     pub fn get_cssRules(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_cssRules) @compileError("CSSGroupingRuleImpl declares no get_cssRules: CSSGroupingRule.cssRules is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_cssRules) |cached| {
-            return cached;
-        }
+        if (kept_cssRules(state)) |cached| return cached;
         const value = try CSSGroupingRuleImpl.get_cssRules(instance);
         try @import("dom").same_object_cache.made(instance, value, "cssRules", .per_miss);
         state.own.cached_cssRules = value;

@@ -432,12 +432,14 @@ pub const HTMLOutputElement = struct {
     const reflection = @import("dom").reflection;
 
     /// Extended attributes: [SameObject], [PutForwards=value], [Reflect="for"]
+    pub inline fn kept_htmlFor(state: *const State) ?*runtime.Instance {
+        return state.own.cached_htmlFor;
+    }
+
     pub fn get_htmlFor(instance: *runtime.Instance) anyerror!*runtime.Instance {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_htmlFor) |cached| {
-            return cached;
-        }
+        if (kept_htmlFor(state)) |cached| return cached;
         const value = if (comptime @hasDecl(HTMLOutputElementImpl, "get_htmlFor")) try HTMLOutputElementImpl.get_htmlFor(instance) else try reflection.get(*runtime.Instance, instance, .{ .name = "for" });
         try @import("dom").same_object_cache.made(instance, value, "htmlFor", @as(@import("dom").same_object_cache.Made, if (comptime @hasDecl(HTMLOutputElementImpl, "get_htmlFor")) .impl_keeps else .per_miss));
         state.own.cached_htmlFor = value;

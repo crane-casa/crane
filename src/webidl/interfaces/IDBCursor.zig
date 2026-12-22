@@ -218,13 +218,15 @@ pub const IDBCursor = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_request(state: *const State) ?*runtime.Instance {
+        return state.own.cached_request;
+    }
+
     pub fn get_request(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_request) @compileError("IDBCursorImpl declares no get_request: IDBCursor.request is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_request) |cached| {
-            return cached;
-        }
+        if (kept_request(state)) |cached| return cached;
         const value = try IDBCursorImpl.get_request(instance);
         try @import("dom").same_object_cache.made(instance, value, "request", .impl_keeps);
         state.own.cached_request = value;

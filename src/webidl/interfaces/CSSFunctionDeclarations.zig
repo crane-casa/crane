@@ -176,13 +176,15 @@ pub const CSSFunctionDeclarations = struct {
     }
 
     /// Extended attributes: [SameObject], [PutForwards=cssText]
+    pub inline fn kept_style(state: *const State) ?*runtime.Instance {
+        return state.own.cached_style;
+    }
+
     pub fn get_style(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_style) @compileError("CSSFunctionDeclarationsImpl declares no get_style: CSSFunctionDeclarations.style is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_style) |cached| {
-            return cached;
-        }
+        if (kept_style(state)) |cached| return cached;
         const value = try CSSFunctionDeclarationsImpl.get_style(instance);
         try @import("dom").same_object_cache.made(instance, value, "style", .impl_keeps);
         state.own.cached_style = value;

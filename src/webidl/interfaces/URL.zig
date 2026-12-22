@@ -355,13 +355,15 @@ pub const URL = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_searchParams(state: *const State) ?*runtime.Instance {
+        return state.own.cached_searchParams;
+    }
+
     pub fn get_searchParams(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_searchParams) @compileError("URLImpl declares no get_searchParams: URL.searchParams is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_searchParams) |cached| {
-            return cached;
-        }
+        if (kept_searchParams(state)) |cached| return cached;
         const value = try URLImpl.get_searchParams(instance);
         try @import("dom").same_object_cache.made(instance, value, "searchParams", .impl_keeps);
         state.own.cached_searchParams = value;

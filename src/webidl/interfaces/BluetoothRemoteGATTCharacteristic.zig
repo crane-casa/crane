@@ -236,13 +236,15 @@ pub const BluetoothRemoteGATTCharacteristic = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_service(state: *const State) ?*runtime.Instance {
+        return state.own.cached_service;
+    }
+
     pub fn get_service(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_service) @compileError("BluetoothRemoteGATTCharacteristicImpl declares no get_service: BluetoothRemoteGATTCharacteristic.service is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_service) |cached| {
-            return cached;
-        }
+        if (kept_service(state)) |cached| return cached;
         const value = try BluetoothRemoteGATTCharacteristicImpl.get_service(instance);
         try @import("dom").same_object_cache.made(instance, value, "service", .impl_keeps);
         state.own.cached_service = value;

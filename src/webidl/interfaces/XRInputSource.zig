@@ -212,13 +212,15 @@ pub const XRInputSource = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_targetRaySpace(state: *const State) ?*runtime.Instance {
+        return state.own.cached_targetRaySpace;
+    }
+
     pub fn get_targetRaySpace(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_targetRaySpace) @compileError("XRInputSourceImpl declares no get_targetRaySpace: XRInputSource.targetRaySpace is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_targetRaySpace) |cached| {
-            return cached;
-        }
+        if (kept_targetRaySpace(state)) |cached| return cached;
         const value = try XRInputSourceImpl.get_targetRaySpace(instance);
         try @import("dom").same_object_cache.made(instance, value, "targetRaySpace", .impl_keeps);
         state.own.cached_targetRaySpace = value;

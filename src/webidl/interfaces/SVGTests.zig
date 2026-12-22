@@ -71,13 +71,15 @@ pub const SVGTests = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_requiredExtensions(state: *const State) ?*runtime.Instance {
+        return state.own.cached_requiredExtensions;
+    }
+
     pub fn get_requiredExtensions(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_requiredExtensions) @compileError("SVGTestsImpl declares no get_requiredExtensions: SVGTests.requiredExtensions is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_requiredExtensions) |cached| {
-            return cached;
-        }
+        if (kept_requiredExtensions(state)) |cached| return cached;
         const value = try SVGTestsImpl.get_requiredExtensions(instance);
         try @import("dom").same_object_cache.made(instance, value, "requiredExtensions", .per_miss);
         state.own.cached_requiredExtensions = value;
@@ -85,13 +87,15 @@ pub const SVGTests = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub inline fn kept_systemLanguage(state: *const State) ?*runtime.Instance {
+        return state.own.cached_systemLanguage;
+    }
+
     pub fn get_systemLanguage(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_systemLanguage) @compileError("SVGTestsImpl declares no get_systemLanguage: SVGTests.systemLanguage is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
-        if (state.own.cached_systemLanguage) |cached| {
-            return cached;
-        }
+        if (kept_systemLanguage(state)) |cached| return cached;
         const value = try SVGTestsImpl.get_systemLanguage(instance);
         try @import("dom").same_object_cache.made(instance, value, "systemLanguage", .per_miss);
         state.own.cached_systemLanguage = value;
