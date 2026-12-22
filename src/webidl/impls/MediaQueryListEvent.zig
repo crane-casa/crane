@@ -11,7 +11,6 @@ const interfaces = @import("interfaces");
 const typedefs = @import("typedefs");
 const dictionaries = @import("dictionaries");
 const webidl = @import("webidl");
-const performance_timeline = @import("dom").performance_timeline;
 const MediaQueryListEvent = interfaces.MediaQueryListEvent;
 
 pub const State = MediaQueryListEvent.State;
@@ -54,8 +53,6 @@ pub fn call_constructor(instance: *runtime.Instance, @"type": typedefs.CSSOMStri
     // What deinit reads, should anything below fail.
     state.base.own.type = runtime.DOMString.initEmpty();
     state.base.own.type = try @"type".clone(ctx.allocator);
-    // DOM inner event creation step 3: relative to the relevant global.
-    state.base.own.timeStamp = performance_timeline.now(instance.ctx) orelse 0;
     state.base.own.bubbles = init_dict.base.bubbles orelse false;
     state.base.own.cancelable = init_dict.base.cancelable orelse false;
     state.base.own.composed = init_dict.base.composed orelse false;

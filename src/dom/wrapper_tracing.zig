@@ -35,7 +35,7 @@
 //! visits only the held part of the tree: a wrapped node is held - its
 //! wrapper owns a counted reference - so every subtree holding a wrapper has
 //! `subtree_holds > 0` at its own root, and the walk tests each child's OWN
-//! total, never its parent's. A tree is walked once per collection however
+//! word, never its parent's. A tree is walked once per collection however
 //! many of its wrappers the collector reaches (engine.traceVisitOnce on its
 //! root). Blink traces every node of every live tree, so this is never more
 //! work than Blink's.
@@ -95,9 +95,9 @@ const refcount = @import("refcount.zig");
 /// kept one's rooted anchor): a lone `target` names nothing again.
 pub fn traceTree(target: *anyopaque, tracer: *engine.Tracer) void {
     const node: *NodeBase = @ptrCast(@alignCast(target));
-    const roots = treeRoots(node);
-    walkTree(roots[0], node, node, tracer);
-    if (roots[1]) |document| walkTree(document, node, null, tracer);
+    const tree_root = refcount.root(null, node);
+    walkTree(tree_root, node, node, tracer);
+    walkDocument(node, tree_root, tracer);
 }
 
 /// A node a holder holds for script (design 3.2 (d)): its own wrapper, and
@@ -107,9 +107,9 @@ pub fn traceTree(target: *anyopaque, tracer: *engine.Tracer) void {
 /// pause; reads only.
 pub fn traceHeld(node: *NodeBase, tracer: *engine.Tracer) void {
     if (connectedDocument(node)) |document| return walkTree(document, null, node, tracer);
-    const roots = treeRoots(node);
-    walkTree(roots[0], null, node, tracer);
-    if (roots[1]) |document| walkTree(document, null, null, tracer);
+    const tree_root = refcount.root(null, node);
+    walkTree(tree_root, null, node, tracer);
+    walkDocument(node, tree_root, tracer);
 }
 
 /// The Document a connected `node` is in - its host-including root and its
@@ -157,6 +157,15 @@ pub fn noteNodeHoldsValues(node: *runtime.Instance, base: *NodeBase) void {
     if (base.traces_held.values) return;
     base.traces_held.values = true;
     engine.keepWrapperInYoungCollections(node, true);
+}
+
+/// Something waits for the wrapper of the node whose NodeBase is `base`: the
+/// engine's wrap has more to do than make the object
+/// (`NodeBase.TracesHeld.waits`). THE one place the bit is set, whatever
+/// waits: a Debug build of an engine that wraps by the bit looks for a source
+/// with a clear one (engines/v8 plain_node_wrap.zig `audit`).
+pub fn noteWrapWaits(base: *NodeBase) void {
+    base.traces_held.waits = true;
 }
 
 /// Refcount step 8 (decision D7; the trace-time design of 2026-11-23): what
@@ -212,6 +221,33 @@ fn walkTree(maybe_root: ?*NodeBase, target: ?*NodeBase, path_to: ?*NodeBase, tra
         return;
     }
     if (!engine.traceVisitOnce(tracer, tree_root)) return;
+    walkOver(tree_root, path_to, tracer);
+}
+
+/// `node` keeps its node document's tree too, `tree_root` its own. Asked for
+/// every wrapper the collector reaches, and answered for all but the first of
+/// a document by the first question: so that comes before what only the first
+/// needs to know. A lone document is asked for once as well - a thousand
+/// elements of a document nothing else of which is held name its wrapper
+/// once.
+fn walkDocument(node: *NodeBase, tree_root: *NodeBase, tracer: *engine.Tracer) void {
+    // Null for a document, and for a node whose document's storage is another
+    // object's now: so `document` is a live block, whose address is no other
+    // tree's root while this pause lasts.
+    const document = node.documentBase() orelse return;
+    if (document == tree_root) return;
+    if (!engine.traceVisitOnce(tracer, document)) return;
+    // A document that lost its counts is being torn down.
+    if (refcount.documentForeignHolds(document) == null or document.rc_flags.garbage) return;
+    if (!isLone(document)) return walkOver(document, null, tracer);
+    engine.traceNodeWrapper(tracer, &document.wrapper);
+    if (document.traces_held.any()) traceHolderNode(document, tracer);
+}
+
+/// `tree_root`'s held part, not walked yet in this collection. Apart from the
+/// questions above, which most callers end at: the walk's frames are 3 KB of
+/// stack to probe.
+noinline fn walkOver(tree_root: *NodeBase, path_to: ?*NodeBase, tracer: *engine.Tracer) void {
     var path: Path = .{};
     if (path_to) |node| path.climb(node, tree_root);
     _ = walkHeld(tree_root, &path, Pruned{ .tracer = tracer });
@@ -225,21 +261,21 @@ fn walkTree(maybe_root: ?*NodeBase, target: ?*NodeBase, path_to: ?*NodeBase, tra
 // cost 50,000 tests a major collection (gc_bench `wide`: p95 1.79x P2's at
 // P6, against decision 7's 1.5x). Two exact cuts remove only tests that
 // cannot find a wrapper:
-// - a node's children are tested only until the ones found hold all of the
-//   node's remaining holds: `subtree_holds` is the node's own hold plus its
-//   hosted roots' and its children's totals (refcount's invariant, checked
-//   by refcount.verifyTree; a collection starts only at an allocation, and
-//   no tree mutation allocates between its link writes and its count
-//   updates - this module's header). A total that does not add up (found
-//   more than the parent says) turns the cut off for that node: the scan
-//   then runs to the end, as before;
+// - a node's children are tested only until as many held ones are found as
+//   the node counts: `subtree_holds` is one for the node's own hold and one
+//   for each hosted root and child whose own word is not zero (refcount's
+//   invariant, checked by refcount.verifyTree; a collection starts only at an
+//   allocation, and no tree mutation allocates between its link writes and
+//   its count updates - this module's header). A word that does not add up
+//   (fewer than were found already) turns the cut off for that node: the
+//   scan then runs to the end, as before;
 // - the path from the tree's root to the node whose wrapper (or hold)
 //   brought the walk to the tree is known from that node's own climb to its
 //   root, so the walk enters each node's child on it directly - Blink's
 //   marking reaches a parent's last child as directly as its first
 //   (ContainerNode::Trace visits first_child_ and last_child_, Chromium
-//   131.0.6778.0, core/dom/container_node.cc) - and counts its holds as
-//   found before scanning for the others.
+//   131.0.6778.0, core/dom/container_node.cc) - and counts it as found
+//   before scanning for the others.
 // With both, `wide`'s held last child costs no test at all. The frames live
 // on a bounded stack in this function's frame (allocation-free, as the walk
 // must be); a subtree deeper than the stack is walked by the stackless walk
@@ -297,14 +333,15 @@ const Frame = struct {
     path_index: usize,
     /// The next child the scan tests.
     cursor: ?*NodeBase,
-    /// Holds of its children not found yet; `unknown` runs the scan to the
-    /// end.
+    /// Its children that hold something and are not found yet; `unknown`
+    /// runs the scan to the end.
     remaining: u64,
 
     const unknown = std.math.maxInt(u64);
 
     fn enter(node: *NodeBase, path: *const Path, path_index: usize) Frame {
         var frame: Frame = .{ .node = node, .hosted = .{ null, null }, .path_index = path_index, .cursor = node.firstChild(), .remaining = undefined };
+        // Each of its host-including children that holds something, once.
         var left: i64 = @as(i64, node.subtree_holds) - @intFromBool(refcount.isHeld(node));
         if (node.node_type == NodeBase.ELEMENT_NODE) {
             var hosted: [2]?*NodeBase = undefined;
@@ -312,7 +349,7 @@ const Frame = struct {
             if (roots.len == 2) {
                 frame.hosted = .{ roots[0], roots[1] };
                 for (frame.hosted) |maybe| if (maybe) |root| {
-                    left -= root.subtree_holds;
+                    left -= @intFromBool(root.subtree_holds != 0);
                 };
             }
         }
@@ -321,7 +358,7 @@ const Frame = struct {
             if (on_path.parent_node == node and on_path.subtree_holds != 0) {
                 frame.path_child = on_path;
                 frame.skip = on_path;
-                left -= on_path.subtree_holds;
+                left -= 1;
             }
         }
         frame.remaining = if (left < 0) unknown else @intCast(left);
@@ -347,9 +384,9 @@ const Frame = struct {
             self.cursor = child.next_sibling;
             if (child == self.skip) continue;
             if (stats) |s| s.tested += 1;
-            const holds = child.subtree_holds;
-            if (holds == 0) continue;
-            if (self.remaining != unknown) self.remaining = if (holds > self.remaining) unknown else self.remaining - holds;
+            if (child.subtree_holds == 0) continue;
+            // From `unknown` too: no node has that many children.
+            self.remaining -= 1;
             return child;
         }
         return null;
@@ -358,8 +395,8 @@ const Frame = struct {
 
 /// The held part of `top`'s host-including subtree, each node `walker.visit`ed
 /// - depth first on a bounded stack of frames, the path entered directly and
-/// each child scan cut once its node's holds are found (see above). What it
-/// tested, when `stats` counts.
+/// each child scan cut once its node's held children are found (see above).
+/// What it tested, when `stats` counts.
 fn walkHeld(top: *NodeBase, path: *const Path, walker: anytype) void {
     walkHeldCounting(top, path, walker, null);
 }
@@ -388,8 +425,8 @@ fn walkHeldCounting(top: *NodeBase, path: *const Path, walker: anytype, stats: ?
     }
 }
 
-/// Whether no node below `tree_root` is held: its own hold, if any, is its
-/// whole total.
+/// Whether no node below `tree_root` is held: its own hold, if any, is all
+/// its word says.
 pub fn isLone(tree_root: *const NodeBase) bool {
     return tree_root.subtree_holds == @intFromBool(refcount.isHeld(tree_root));
 }

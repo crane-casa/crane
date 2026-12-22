@@ -18,6 +18,7 @@
 //!     expansion `{x}` -> `{x: gen}`)
 
 const std = @import("std");
+const sorting = @import("sorting");
 const Allocator = std.mem.Allocator;
 const source_map = @import("source_map.zig");
 const SourceMap = source_map.SourceMap;
@@ -2007,7 +2008,7 @@ pub fn substituteExpression(
     }
     if (edits.items.len == 0) return expression;
 
-    std.sort.block(Replacement, edits.items, {}, struct {
+    sorting.stable(Replacement, edits.items, {}, struct {
         fn lessThan(_: void, a: Replacement, b: Replacement) bool {
             return a.start < b.start;
         }

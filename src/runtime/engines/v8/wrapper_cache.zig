@@ -144,7 +144,7 @@ pub const Cell = extern struct {
         generation: u56,
         /// What this record added to the figure of the instances behind its
         /// agent's live wrappers when its cache took the wrapper
-        /// (`noteWrapped`), in units of `held_unit` bytes; 0 for a record
+        /// (`noteWrapped`), as `heldCode` writes it; 0 for a record
         /// that added nothing, and from the moment its share left the figure
         /// (`takeHeld`: its wrapper found dead, or the record freed). The
         /// record keeps the number because what it takes out must be what it
@@ -495,7 +495,9 @@ fn slotReissued(entry: *const Cell) bool {
 /// anchor (interface_bindings `traced_reference_bytes`,
 /// `pointer_table_entry_bytes`), each internal state block of its own that
 /// its impl keeps when its State names one now (interface_bindings
-/// `stateBlocksOf`, read from the generated State's types), and the hold
+/// `stateBlocksOf`, read from the generated State's types) with what that
+/// block's own fields say they keep beside it (`StateBlock.outside`: the
+/// nodes of a static NodeList, GitHub #784), and the hold
 /// slab's cell and V8's reference of each traced value an internal state
 /// keeps now (interface_bindings `tracedHoldBytes`: a MutationObserver's
 /// callback). The holds and what V8 keeps came with node650
@@ -519,8 +521,10 @@ fn slotReissued(entry: *const Cell) bool {
 /// 2026-11-15, tmp/plans/wrap1-evidence/b3-meas8-*.out). In Blink the whole
 /// object is on the C++ heap, whose growth V8 counts.
 ///
-/// It is still a FLOOR: what a state allocates beyond its block after the
-/// wrap (a list's spilled storage, a body, a queue) is not known here - so a
+/// It is still a FLOOR: what a state allocates beyond its block and no field
+/// type says, or allocates after the wrap and does not tell
+/// (`storageChanged`; a live collection's array is told: GitHub #321) - a
+/// body, a queue - is not known here, so a
 /// state frees the storage of what it empties, as MutationObserver's
 /// disconnect() frees its node list's since node650.
 pub fn instanceHeldBytes(instance: *const runtime.Instance) usize {
@@ -536,33 +540,92 @@ fn heldBytes(instance: *const runtime.Instance, facts: WrapperFacts) usize {
 }
 
 /// The unit of `Cell.Stamp.held`: a record keeps what it put into the figure
-/// in one byte, so in steps of 8 bytes (every part of `heldBytes` is a
-/// multiple of a pointer's alignment) up to 2,040. An instance that holds
-/// more is counted as 2,040: the figure is a floor (`instanceHeldBytes`).
+/// in one byte, in steps of 8 bytes (every part of `heldBytes` is a multiple
+/// of a pointer's alignment). A share up to `exact_units` is kept exactly - a
+/// share of 1,016 bytes, more than any state block's - and a larger one as a
+/// number of three binary digits after its first and a power of two, rounded
+/// DOWN: short of the share by less than an eighth, up to 60 MB. What
+/// overflows its block is what a page asked for - the nodes of a
+/// querySelectorAll result (GitHub #784) - so it may be any size. The figure
+/// is a floor (`instanceHeldBytes`), and what leaves it is what entered it:
+/// both are read from the byte.
 pub const held_unit = 8;
 
+const exact_units = 127;
+const held_digits = 3;
+/// The power of two of the first inexact step: 128 units, `1000` in binary
+/// and four places.
+const held_shift = 4;
+
 /// What a record whose instance holds `bytes` puts into the figure
-/// (`Cell.Stamp.held`): `bytes` to the next `held_unit`, at most 255 units.
-fn heldUnits(bytes: usize) u8 {
-    return @intCast(@min((bytes + held_unit - 1) / held_unit, std.math.maxInt(u8)));
+/// (`Cell.Stamp.held`), encoded: `bytes` to the next `held_unit` when that is
+/// at most `exact_units` units, else `held_digits` digits and a power of two.
+fn heldCode(bytes: usize) u8 {
+    const units = bytes / held_unit + @intFromBool(bytes % held_unit != 0);
+    if (units <= exact_units) return @intCast(units);
+    const top = std.math.log2_int(usize, units);
+    const power: usize = top - (held_digits + held_shift);
+    if (power > 15) return std.math.maxInt(u8);
+    const digits = (units >> @intCast(top - held_digits)) & ((1 << held_digits) - 1);
+    return @intCast(128 | (power << held_digits) | digits);
+}
+
+/// The bytes `code` stands for (`heldCode`).
+fn heldOf(code: u8) usize {
+    if (code <= exact_units) return @as(usize, code) * held_unit;
+    const digits: usize = (1 << held_digits) | (code & ((1 << held_digits) - 1));
+    const power: std.math.Log2Int(usize) = @intCast((code & 127) >> held_digits);
+    return (digits << held_shift << power) * held_unit;
 }
 
 /// What `instanceHeldBytes` becomes in the figure: itself for every instance
-/// that holds a multiple of 8 bytes up to 2,040 (tests).
+/// that holds a multiple of 8 bytes up to 1,016 (tests).
 pub fn countedBytes(bytes: usize) usize {
-    return @as(usize, heldUnits(bytes)) * held_unit;
+    return heldOf(heldCode(bytes));
 }
 
 /// `entry`'s realm's cache took its wrapper: what its instance holds joins
 /// its agent's figure of the instances behind LIVE non-node wrappers
 /// (v8_wrapper.cpp, "What the instances behind non-node wrappers hold"), and
-/// the record keeps the amount (`Cell.Stamp.held`). The one place the figure
-/// grows; `takeHeld` is the one place it falls.
+/// the record keeps the amount (`Cell.Stamp.held`). A record joins the figure
+/// here and leaves it in `takeHeld`; in between its share moves only where
+/// its instance says that its storage did (`storageChanged`).
 fn noteWrapped(isolate: *v8.Isolate, entry: *Cell, facts: WrapperFacts) void {
     invariant.assert(entry.stamp.held == 0, @src());
-    const units = heldUnits(heldBytes(entry.instance, facts));
-    entry.stamp.held = units;
-    v8.v8_Isolate_NoteWrappedInstance(isolate, @as(usize, units) * held_unit);
+    const code = heldCode(heldBytes(entry.instance, facts));
+    entry.stamp.held = code;
+    v8.v8_Isolate_NoteWrappedInstance(isolate, heldOf(code));
+}
+
+/// `instance` keeps more, or less, in storage of its own than it did when the
+/// cache took its wrapper (engine.instanceStorageChanged): its record's share
+/// of the agent's figure becomes what it holds NOW, and the DIFFERENCE joins
+/// or leaves the figure. Told of the same storage twice, the second finds the
+/// share as it is and adds nothing.
+///
+/// It only adds and stores: V8 is told by the agent's next safe point, once a
+/// step's worth waits (v8_wrapper.cpp, "What the instances behind non-node
+/// wrappers hold", WHEN V8 is told), so no collection and no script runs
+/// inside the call.
+///
+/// Nothing for an instance with no wrapper in the main world - one read: its
+/// wrap counts what it holds then - and nothing for one whose wrapper a
+/// collection found dead, whose share has left the figure (`takeHeld`: 0; a
+/// live record's is never 0). Another world's record has no share
+/// (`WrapperCache.set`). On the agent's thread, outside the collector.
+pub fn storageChanged(instance: *const runtime.Instance) void {
+    const entry = mainRecordOf(instance) orelse return;
+    const had = entry.stamp.held;
+    if (had == 0) return;
+    const has = heldCode(instanceHeldBytes(instance));
+    if (has == had) return;
+    const cache = entry.cache();
+    const isolate = cache.isolate orelse return;
+    entry.stamp.held = has;
+    cache.told_again += 1;
+    const before = heldOf(had);
+    const now = heldOf(has);
+    if (now > before) v8.v8_Isolate_NoteWrappedInstance(isolate, now - before) else v8.v8_Isolate_NoteInstanceGone(isolate, before - now);
 }
 
 /// How a record's share leaves its agent's figure (`takeHeld`).
@@ -585,11 +648,11 @@ const Gone = enum {
 /// agent's next safe point. Nothing of the instance is read - it may be
 /// freed, or another object.
 fn takeHeld(isolate: ?*v8.Isolate, entry: *Cell, how: Gone) void {
-    const units = entry.stamp.held;
-    if (units == 0) return;
+    const code = entry.stamp.held;
+    if (code == 0) return;
     entry.stamp.held = 0;
     const i = isolate orelse return;
-    const bytes = @as(usize, units) * held_unit;
+    const bytes = heldOf(code);
     switch (how) {
         .dead => v8.v8_Isolate_NoteWrapperDead(i, bytes),
         .freed => v8.v8_Isolate_NoteInstanceGone(i, bytes),
@@ -1071,6 +1134,17 @@ pub fn liveMispredictionCount() usize {
     return total;
 }
 
+/// How many times an instance of the current agent's live caches told the
+/// figure that its storage had changed and it had (`storageChanged`), for
+/// tests: a list that is asked again and again and does not change tells
+/// nothing (GitHub #321).
+pub fn liveToldAgainCount() usize {
+    const caches = currentCaches() orelse return 0;
+    var total: usize = 0;
+    for (caches.items) |cache| total += cache.told_again;
+    return total;
+}
+
 /// The bytes of the record pools of the current agent's caches (diagnostics:
 /// `wrapper_cache_pool_bytes`): every chunk a cache holds, in use or not.
 pub fn livePoolBytes() usize {
@@ -1208,6 +1282,7 @@ pub fn noteUnwrappedTracedOwner(owner: *runtime.Instance) error{OutOfMemory}!voi
         if (v8.v8_Isolate_GetCurrent()) |isolate| cache.register(isolate);
         if (!cache.registered) return error.OutOfMemory;
     }
+    node_wrappers.noteWrapWaits(owner);
     cache.pruneDeadUnwrappedTracedOwners();
     if (cache.walks == 0) cache.unwrapped_guard.beforeInsert(&cache.unwrapped_traced_owners);
     const generation = runtime.SlabAllocator.generationOf(owner);
@@ -1607,6 +1682,10 @@ pub const WrapperCache = struct {
     /// object's realm (`in_realm_map`), for the test that the path engaged
     /// (tests/v8/gebn1_wrap_realm_test.zig). No byte of a release build.
     direct_reads_for_test: if (builtin.is_test) u64 else void = if (builtin.is_test) 0 else {},
+    /// The realm's node interfaces whose next wrapper is one entry into the
+    /// engine (plain_node_wrap.zig): open from the first one wrapped here
+    /// until the realm leaves its agent's map or is detached.
+    plain: @import("plain_node_wrap.zig").Table = .{},
     /// Its agent's live caches (`Caches`, on the agent's record), which it
     /// joined at its first `set`; null until then, and once its agent ended.
     peers: ?*Caches = null,
@@ -1736,6 +1815,9 @@ pub const WrapperCache = struct {
     /// (`liveMispredictionCount`).
     mispredicted: usize = 0,
     deaths_taken: usize = 0,
+    /// Shares of the figure that moved after the wrap (`storageChanged`,
+    /// `liveToldAgainCount`).
+    told_again: usize = 0,
 
     /// The realm's isolate, from the first `set`; null before.
     isolate: ?*v8.Isolate = null,
@@ -2428,6 +2510,9 @@ pub const WrapperCache = struct {
     /// later.
     pub fn detach(self: *Self, global: *v8.Value) void {
         if (self.detached_holder != null) return;
+        // From here the collector may take the realm, its prepared objects
+        // with it.
+        self.plain.close(self.allocator);
         const holder = v8.v8_Global_Clone(global) orelse return;
         v8.v8_Global_SetWeak(@ptrCast(holder), null, detachedHolderCollected);
         self.detached_holder = holder;
@@ -2494,6 +2579,7 @@ pub const WrapperCache = struct {
     /// `owner`'s deferred edge under `key`, made - with no child - when it
     /// has none; OutOfMemory with nothing made.
     fn edgeOf(self: *Self, owner: *runtime.Instance, key: []const u8, field: ?u8) error{OutOfMemory}!*DeferredEdge {
+        node_wrappers.noteWrapWaits(owner);
         const owners = self.edges_before_wrap.count();
         if (owners < small_deferred_map or owners >= self.prune_watermark) {
             self.pruneDeferredEdges();
@@ -2864,6 +2950,7 @@ pub const WrapperCache = struct {
         if (self.document_cache_stale) |count| count.* -|= 1;
         self.document_cache_stale = null;
         self.unregister();
+        self.plain.close(self.allocator);
         invariant.assert(self.listed == 0, @src());
         self.world_records.deinit(self.allocator);
         self.pending_before_wrap.deinit(self.allocator);

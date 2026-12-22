@@ -651,6 +651,7 @@ test "B2: each session keeps its state across the crash, as Chrome's session sta
         .{ "Page.addScriptToEvaluateOnNewDocument", "{\"source\":\"window.__before = 1\"}" },
         .{ "Runtime.addBinding", "{\"name\":\"probeBinding\"}" },
         .{ "Network.setExtraHTTPHeaders", "{\"headers\":{\"x-probe\":\"before\"}}" },
+        .{ "Network.setBlockedURLs", "{\"urls\":[\"kept-out\"],\"urlPatterns\":[{\"urlPattern\":\"*://*:*/*shut-out*\",\"block\":true}]}" },
     }) |c| (try send(f.client, c[0], c[1], a)).deinit();
 
     std.debug.print("B2: enabled; crashing\n", .{});
@@ -686,6 +687,11 @@ test "B2: each session keeps its state across the crash, as Chrome's session sta
     std.debug.print("B2: reload answered; evaluating\n", .{});
     try testing.expect(isTargetCrashed(log.answer(enable_b).?));
     try evaluateOn(f.client, a, "[navigator.userAgent, matchMedia('print').matches, innerWidth, typeof probeBinding, window.__before, document.cookie].join('|')", "before-ua|true|777|function|1|during=crash");
+    // The blocked URLs too (GitHub #706), texts and patterns.
+    for ([_][2][]const u8{ .{ "kept-out", "refused" }, .{ "shut-out", "refused" }, .{ "one", "came" } }) |c| {
+        var source: [224]u8 = undefined;
+        try evaluateOn(f.client, a, try std.fmt.bufPrint(&source, "(() => {{ const x = new XMLHttpRequest(); x.open('GET', '{s}.html', false); try {{ x.send(); return 'came'; }} catch (e) {{ return 'refused'; }} }})()", .{c[0]}), c[1]);
+    }
     const end = try sendOnly(f.client, "Target.getTargetInfo", "{}", b);
     try log.until(f.client, end);
     // A's domains went on: its new document's context, frame and load.

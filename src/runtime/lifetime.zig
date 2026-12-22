@@ -89,6 +89,10 @@ pub const Hooks = struct {
     /// `tracer`, whose set is the one the walk (`trace_tree`) filled in this
     /// collection.
     dying_with: ?*const fn (memory: *gc.ExternalMemory, dead: []const DeadWrapper, tracer: *engine.Tracer) usize = null,
+    /// The wrappers of `dead`, which collections took, let their references
+    /// go, last first, at the agent's safe point; the answer is how many did
+    /// (`releaseDead`; dom.refcount_teardown).
+    release_dead: ?*const fn (dead: []const DeadWrapper, queue: ?*gc.DeferredTeardown) usize = null,
 };
 
 /// A wrapper the engine's collector found dead, whose counted reference the
@@ -130,6 +134,7 @@ fn merged(current: Hooks, owned: Hooks) ?Hooks {
     if (owned.trace_tree) |f| next.trace_tree = f;
     if (owned.keeps_values) |f| next.keeps_values = f;
     if (owned.dying_with) |f| next.dying_with = f;
+    if (owned.release_dead) |f| next.release_dead = f;
     return if (std.meta.eql(next, current)) null else next;
 }
 
@@ -189,6 +194,20 @@ pub fn wrapperAcquired(instance: *Instance) ?*anyopaque {
 pub fn wrapperReleased(target: *anyopaque) void {
     const release = hooks.read().release orelse return;
     release(target);
+}
+
+/// The wrappers of `dead`, each found dead by a collection of this agent's
+/// engine, let their references go, as `wrapperReleased` for each - from the
+/// last to the first, and only as many as the answer says: the owner of the
+/// counts stops before one whose release may run more than counting (a
+/// document's), which the caller lets go by itself. It does each without a
+/// call back here, and an object that nothing else holds it may free at once
+/// where `queue`, the agent's, would free it at this same safe point; a caller
+/// that is at none gives no queue. 0 with no owner installed. Never inside a
+/// collection; on the agent's thread.
+pub fn releaseDead(dead: []const DeadWrapper, queue: ?*gc.DeferredTeardown) usize {
+    const release_dead = hooks.read().release_dead orelse return 0;
+    return release_dead(dead, queue);
 }
 
 /// The engine's inline wrapper slot of `target` - a counted object, as

@@ -8,9 +8,9 @@
 //! - the walk enters the child on the path to the node whose wrapper (or
 //!   hold) brought it to the tree - known from that node's climb to its root
 //!   - without scanning for it;
-//! - a node's children are scanned only until the ones found hold all of the
-//!   node's remaining holds (`subtree_holds` = its own hold + its hosted
-//!   roots' + its children's, refcount's invariant).
+//! - a node's children are scanned only until as many held ones are found as
+//!   the node counts (`subtree_holds` = one for its own hold and one for each
+//!   hosted root and child that holds something, refcount's invariant).
 //! Blink's marking reaches a parent's last child as directly as its first
 //! (ContainerNode::Trace visits first_child_ and last_child_), and it never
 //! visits nodes that are not on the way to a held one in a tree the walk
@@ -103,7 +103,7 @@ test "wr7 decision 7: a held child reached from another node's path is found by 
     refcount.holderRef(early);
     defer refcount.holderDeref(early);
     // No path into the tree (the walk came from its node document, say):
-    // the scan stops at the 100th child, where the root's holds are all
+    // the scan stops at the 100th child, where all the root counts is
     // found.
     const stats = dom.wrapper_tracing.measureWalk(base(root), null);
     std.debug.print("wr7 fact: child 100 held, no path: visited {d}, tested {d} of {d} children\n", .{ stats.visited, stats.tested, children });
@@ -118,7 +118,7 @@ test "wr7 decision 7: exact - every held node of a tree is visited whichever pat
     const root = try f.flat(64);
     defer dom.node_creation.destroyUninserted(root);
     // Held: children 3, 40 and 63, and a grandchild under child 10 (its
-    // parent unheld, so only the subtree total leads there).
+    // parent unheld, so only its parent's word leads there).
     const grandchild = try f.element("b");
     _ = try interfaces.Node.call_appendChild(@ptrCast(@alignCast(dom.instance_bridge.getInstance(childAt(root, 10)).?)), grandchild);
     const held = [_]*NodeBase{ childAt(root, 3), childAt(root, 40), childAt(root, 63), base(grandchild) };

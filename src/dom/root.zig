@@ -272,6 +272,8 @@ pub const attribute_block_cache = @import("attribute_block_cache.zig");
 /// reached through the hook Element installs.
 pub const node_rare_data = @import("node_rare_data.zig");
 pub const child_index = @import("child_index.zig");
+/// What "clone a node" gives a copy made from its source (#758).
+pub const node_copy = @import("node_copy.zig");
 /// HTML's algorithms for reflecting content attributes in IDL attributes.
 pub const reflection = @import("reflection.zig");
 /// The generated [SameObject] caches' edges: an owner keeps the child it

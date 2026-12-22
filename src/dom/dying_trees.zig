@@ -275,7 +275,8 @@ const WaitingDocuments = struct {
 
     const Entry = struct {
         document: *NodeBase,
-        /// Held nodes of its dying detached trees (their roots' totals).
+        /// Its detached trees that die here, each held until now by the dead
+        /// wrappers' references: what its foreign holds count.
         tally: u64 = 0,
         /// Its own wrapper is among the dead.
         own: bool = false,
@@ -320,6 +321,6 @@ const WaitingDocuments = struct {
             return;
         }
         const entry = self.entryOf(document) orelse return;
-        entry.tally += root.subtree_holds;
+        entry.tally += 1;
     }
 };

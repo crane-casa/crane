@@ -21,6 +21,7 @@
 //! align as baseline (APPROXIMATION). Text is measured by text_metrics (T1).
 
 const std = @import("std");
+const sorting = @import("sorting");
 const platform = @import("platform");
 const box_tree = @import("box_tree.zig");
 const block = @import("block.zig");
@@ -662,7 +663,7 @@ fn collectFragments(ctx: *block.Context, scratch: Allocator, index: Index, piece
     }
     // Fragments in box order: each box's spans, in the order they were
     // met (line by line), become its rects - the spans sorted by box, stably.
-    std.mem.sort(Span, spans.items, {}, struct {
+    sorting.stable(Span, spans.items, {}, struct {
         fn lessThan(_: void, a: Span, b: Span) bool {
             return a.box < b.box;
         }

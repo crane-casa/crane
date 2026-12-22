@@ -21,6 +21,7 @@
 //! https://w3c.github.io/IndexedDB/#idbdatabase
 
 const std = @import("std");
+const sorting = @import("sorting");
 const invariant = @import("invariant");
 const IDBTransaction = @import("transaction.zig").IDBTransaction;
 const IDBTransactionMode = @import("transaction.zig").IDBTransactionMode;
@@ -415,7 +416,7 @@ pub const IDBDatabase = struct {
         }
 
         // Sort in ascending order per spec
-        std.mem.sort([]const u8, names, {}, struct {
+        sorting.stable([]const u8, names, {}, struct {
             fn lessThan(_: void, a: []const u8, b: []const u8) bool {
                 return @import("key.zig").compareStrings(a, b) < 0;
             }

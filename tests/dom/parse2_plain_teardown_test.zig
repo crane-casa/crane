@@ -248,12 +248,12 @@ test "one word that is not blank sends its node through its chain, and no other"
     // TYPE: an input's own level owns its value.
     const input = try page.element(root, "input");
     try expectWords(only(.type), baseOf(input));
-    // SLOT: an engine object was bound to it, and is gone since.
+    // SLOT: an engine object is bound to it. Once that is gone nothing of it is left.
     const wrapped = try page.element(root, "p");
     runtime.instance_lifecycle.markWrapped(wrapped);
     try expectWords(only(.slot), baseOf(wrapped));
     runtime.instance_lifecycle.markWrapperGone(wrapped);
-    try expectWords(only(.slot), baseOf(wrapped));
+    try expectWords(.empty, baseOf(wrapped));
     // RARE: a rare block, whatever is in it.
     const rare = try page.element(root, "p");
     try baseOf(rare).setOwnedNodeName(try baseOf(rare).allocator().dupe(u8, "owned-name"));
@@ -280,6 +280,12 @@ test "one word that is not blank sends its node through its chain, and no other"
     baseOf(host).is_shadow_host = true;
     try expectWords(only(.flags), baseOf(host));
     baseOf(host).is_shadow_host = false;
+    // An observer's target, and what the walk and the wrap ask a node, which says nothing here.
+    const observed = try page.element(root, "p");
+    baseOf(observed).traces_held.waits = true;
+    try expectWords(.empty, baseOf(observed));
+    dom.intersection_targets.noteObserved(observed);
+    try expectWords(only(.flags), baseOf(observed));
     // Which of the two unremarkable places an element's registry is in says nothing.
     const place = baseOf(host).element.registry_place;
     baseOf(host).element.registry_place = .none;

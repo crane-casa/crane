@@ -10,12 +10,10 @@
 const std = @import("std");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
-const typedefs = @import("typedefs");
 const enums = @import("enums");
 const dictionaries = @import("dictionaries");
 const callbacks = @import("callbacks");
 const webidl = @import("webidl");
-const clock = @import("clock");
 const BeforeUnloadEvent = interfaces.BeforeUnloadEvent;
 
 pub const State = BeforeUnloadEvent.State;
@@ -43,7 +41,6 @@ pub fn init(
     // What deinit reads, should anything below fail.
     state.own.returnValue = runtime.DOMString.initEmpty();
     state.base.own.type = runtime.DOMString.initEmpty();
-    state.base.own.timeStamp = @as(typedefs.DOMHighResTimeStamp, @floatFromInt(clock.monotonicMillis()));
     state.base.own.bubbles = false;
     state.base.own.cancelable = false;
     state.base.own.composed = false;

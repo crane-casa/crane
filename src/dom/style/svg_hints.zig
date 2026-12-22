@@ -37,6 +37,7 @@
 //! Spec: https://svgwg.org/svg2-draft/styling.html#PresentationAttributes
 
 const std = @import("std");
+const sorting = @import("sorting");
 const runtime = @import("runtime");
 const css = @import("css");
 const interfaces = @import("interfaces");
@@ -245,7 +246,7 @@ pub fn svgHint(element: *runtime.Instance, state: *ElementStyle, data: element_d
         return null;
     }
     const inputs: []Key.BorrowedInput = if (more.items.len != 0) more.items else stack_inputs[0..n];
-    std.mem.sort(Key.BorrowedInput, inputs, {}, struct {
+    sorting.stable(Key.BorrowedInput, inputs, {}, struct {
         fn less(_: void, a: Key.BorrowedInput, b: Key.BorrowedInput) bool {
             return std.mem.lessThan(u8, a.name, b.name);
         }

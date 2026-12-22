@@ -27,6 +27,10 @@ pub const State = struct {
     enabled: bool = false,
     /// Network.setCacheDisabled: the tab's requests go past the HTTP cache.
     cache_disabled: bool = false,
+    /// Network.setBlockedURLs: the requests of the tab's documents that are
+    /// refused, kept while Network is disabled too and in force while it is
+    /// enabled (fetch_observer.zig refusesRequest). OWNED (session.allocator).
+    blocked: rules_mod.BlockedUrls = .{},
     /// Network.enable's maxPostDataSize: requestWillBeSent's postData only
     /// for a body no longer than it (0: any - Blink's max_post_data_size_
     /// default).
@@ -58,6 +62,7 @@ fn clear(session: *PageSession) void {
     dropNetworkEmulation(session);
     freeHeaders(session);
     state.rules.freeNetworkConditions(session.allocator);
+    state.blocked.deinit(session.allocator);
     state.* = .{};
 }
 
@@ -142,6 +147,23 @@ pub fn sessionEnded(session: *PageSession) void {
 
 pub fn setCacheDisabled(session: *PageSession, params: N.setCacheDisabled.Params) !N.setCacheDisabled.Result {
     session.states.Network.cache_disabled = params.cacheDisabled;
+    return .{};
+}
+
+/// Blink's InspectorNetworkAgent::setBlockedURLs (network_rules.zig
+/// BlockedUrls): the session's list replaced - emptied when neither is given
+/// - or, for a pattern that is no URLPattern, kept as it was. Network.disable
+/// forgets it whole; Chrome 160 keeps the compiled patterns there, because
+/// its disable() clears only the state it would restore them from.
+pub fn setBlockedURLs(session: *PageSession, params: N.setBlockedURLs.Params) !N.setBlockedURLs.Result {
+    switch (try rules_mod.BlockedUrls.read(session.allocator, params)) {
+        .bad_pattern => |p| return session.failWithCode(.invalid_params, try rules_mod.badPattern(session.arena.?, p)),
+        .list => |list| {
+            const state = &session.states.Network;
+            state.blocked.deinit(session.allocator);
+            state.blocked = list;
+        },
+    }
     return .{};
 }
 
@@ -245,7 +267,7 @@ pub fn emulateNetworkConditionsByRule(session: *PageSession, params: N.emulateNe
     const compiled = try rules_mod.compileRules(session.allocator, params);
     const rules = switch (compiled) {
         .rules => |r| r,
-        .bad_pattern => |p| return session.failWithCode(.invalid_params, try std.fmt.allocPrint(arena, "Pattern \"{s}\" failed to parse as a URLPattern.", .{p})),
+        .bad_pattern => |p| return session.failWithCode(.invalid_params, try rules_mod.badPattern(arena, p)),
     };
     // The compiled patterns go when the call ends: the session's record
     // keeps copies of them.
@@ -582,9 +604,9 @@ const SessionLink = @import("../outbound.zig").SessionLink;
 // ============================================================================
 
 /// NetworkHandler's and InspectorNetworkAgent's state a crashed tab's reload
-/// restores: enabled with its limits, the cache bypass, the extra headers
-/// and conditions rules (the browser's), and the tab's offline state when
-/// this session set it. Kept bodies are the crashed renderer's: gone.
+/// restores: enabled with its limits, the cache bypass, the blocked URLs, the
+/// extra headers and conditions rules (the browser's), and the tab's offline
+/// state when this session set it. Kept bodies are the crashed renderer's: gone.
 pub const Carry = struct {
     enabled: bool = false,
     cache_disabled: bool = false,
@@ -594,6 +616,7 @@ pub const Carry = struct {
     /// OWNED: moved from the state.
     extra_headers: []host_overrides.ExtraHeader = &.{},
     rules: host_overrides.HostOverrides = .{},
+    blocked: rules_mod.BlockedUrls = .{},
     offline: bool = false,
 };
 
@@ -605,6 +628,7 @@ pub fn carryOut(session: *PageSession, carry: *Carry) void {
         .max_post_data_size = s.max_post_data_size,
         .extra_headers = s.extra_headers,
         .rules = s.rules,
+        .blocked = s.blocked,
     };
     if (s.resources) |r| {
         carry.max_total = r.max_total;
@@ -612,6 +636,7 @@ pub fn carryOut(session: *PageSession, carry: *Carry) void {
     }
     s.extra_headers = &.{};
     s.rules = .{};
+    s.blocked = .{};
     if (frames.navigable(session, session.tab)) |bc| {
         carry.offline = bc.host_overrides.network_state_owner == @intFromPtr(session) and bc.host_overrides.network_state_offline;
     }
@@ -627,6 +652,9 @@ pub fn carryIn(session: *PageSession, carry: *Carry) void {
     s.rules.freeNetworkConditions(session.allocator);
     s.rules = carry.rules;
     carry.rules = .{};
+    s.blocked.deinit(session.allocator);
+    s.blocked = carry.blocked;
+    carry.blocked = .{};
     if (carry.enabled) {
         if (s.resources == null) s.resources = NetworkResources.init(session.allocator);
         s.resources.?.setLimits(carry.max_total, carry.max_resource);
@@ -646,5 +674,6 @@ pub fn freeCarry(allocator: Allocator, carry: *Carry) void {
     }
     if (carry.extra_headers.len > 0) allocator.free(carry.extra_headers);
     carry.rules.freeNetworkConditions(allocator);
+    carry.blocked.deinit(allocator);
     carry.* = .{};
 }

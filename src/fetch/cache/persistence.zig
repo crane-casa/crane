@@ -53,6 +53,7 @@
 //! and waits for the sequence (nothing here waits for it).
 
 const std = @import("std");
+const sorting = @import("sorting");
 const Allocator = std.mem.Allocator;
 const platform = @import("platform");
 const storage = @import("storage");
@@ -360,7 +361,7 @@ pub const Persistence = struct {
             const age: u64 = now -| entry.value_ptr.last_used;
             candidates.appendAssumeCapacity(.{ .key = entry.key_ptr.*, .score = age *| (entry.value_ptr.size + estimated_entry_overhead) });
         }
-        std.mem.sort(Candidate, candidates.items, {}, struct {
+        sorting.stable(Candidate, candidates.items, {}, struct {
             fn moreEvictable(_: void, a: Candidate, b: Candidate) bool {
                 return a.score > b.score;
             }

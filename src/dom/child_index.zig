@@ -107,6 +107,43 @@ pub fn item(parent: *NodeBase, index: u32) ?*NodeBase {
     return node;
 }
 
+/// DOM 4.2.1: the index of `child` among `parent`'s children - its number of
+/// preceding siblings - for the steps that move a live range's boundary
+/// (dom.mutation). Looked for on both sides of `child` at once, a sibling a
+/// step, until one says it: the first child, the cursor, or in a parent that
+/// was counted the last child. The child is where the cursor is then, so the
+/// next one asked for beside it is found at once; and the index of a last
+/// child is the count, which its parent keeps from here on.
+pub fn indexOf(parent: *NodeBase, child: *NodeBase) u32 {
+    if (builtin.mode == .debug) invariant.assert(child.parent_node == parent, @src());
+    var kept: Index = .{};
+    var cursor: ?*NodeBase = null;
+    const known = read(parent);
+    if (known) |k| {
+        check(parent, k);
+        kept = k;
+        cursor = cursorOf(parent);
+    }
+    var before = child;
+    var after: ?*NodeBase = child;
+    var steps: u32 = 0;
+    const index: u32 = while (true) : (steps += 1) {
+        if (before == cursor) break kept.cursor + steps;
+        if (after) |node| {
+            if (node == cursor) break kept.cursor - steps;
+            if (node.next_sibling == null and kept.counted) break kept.length - 1 - steps;
+            after = node.next_sibling;
+        }
+        before = before.previousSibling() orelse break steps;
+    };
+    if (!kept.counted and child.next_sibling == null) {
+        kept.length = index + 1;
+        kept.counted = true;
+    }
+    if (index > keep_above or known != null) moveCursor(parent, kept, child, index);
+    return index;
+}
+
 /// `child` was just linked into `parent`'s children before `before` (null:
 /// after the last). NodeBase.linkChildBefore's, for a parent with a rare
 /// block.

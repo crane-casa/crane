@@ -2,6 +2,7 @@
 //! (`media_decoding`, html.media_runtime.decoding); without it support is
 //! empty. Every asynchronous continuation is fenced by its load ID.
 const std = @import("std");
+const sorting = @import("sorting");
 const invariant = @import("invariant");
 const runtime = @import("runtime");
 const engine = @import("engine");
@@ -834,7 +835,7 @@ pub const InternalState = struct {
             if (!hooks.cueActive(tracked.cue)) try events.append(allocator, .{ .time = tracked.start, .cue = tracked, .exit = false });
         }
         // Step 13.
-        std.mem.sort(CueEvent, events.items, {}, CueEvent.lessThan);
+        sorting.stable(CueEvent, events.items, {}, CueEvent.lessThan);
         // Step 14: a media element task per event, in order. An event at a
         // cue hands it to script: its list keeps it by an edge from now on.
         for (events.items) |prepared| {
@@ -852,7 +853,7 @@ pub const InternalState = struct {
             };
             if (!seen) try affected.append(allocator, prepared.cue);
         }
-        std.mem.sort(TrackedCue, affected.items, {}, struct {
+        sorting.stable(TrackedCue, affected.items, {}, struct {
             fn lessThan(_: void, a: TrackedCue, b: TrackedCue) bool {
                 return a.track_index < b.track_index;
             }

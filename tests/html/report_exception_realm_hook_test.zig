@@ -20,6 +20,7 @@ const Seen = struct {
     var lineno: u32 = 0;
     var colno: u32 = 0;
     var had_value: bool = false;
+    var muted: bool = false;
 
     fn report(realm: *runtime.ContextData, info: *const runtime.ErrorInfo) void {
         count += 1;
@@ -31,6 +32,7 @@ const Seen = struct {
         lineno = info.lineno;
         colno = info.colno;
         had_value = info.error_value != null;
+        muted = info.muted;
     }
 };
 
@@ -46,7 +48,7 @@ test "a realm whose host owns reporting is handed the error information" {
 
     Seen.count = 0;
     const thrown = runtime.JSValue{ .number = 7 };
-    const info = runtime.ErrorInfo{ .message = "Uncaught 7", .filename = "https://example.test/w.js", .lineno = 3, .colno = 4, .error_value = thrown };
+    const info = runtime.ErrorInfo{ .message = "Uncaught 7", .filename = "https://example.test/w.js", .lineno = 3, .colno = 4, .error_value = thrown, .muted = false };
     _ = report_exception.reportErrorInfo(&global, &info, .{});
     try testing.expectEqual(@as(usize, 1), Seen.count);
     try testing.expectEqual(&realm, Seen.reported_to.?);
@@ -55,15 +57,26 @@ test "a realm whose host owns reporting is handed the error information" {
     try testing.expectEqual(@as(u32, 3), Seen.lineno);
     try testing.expectEqual(@as(u32, 4), Seen.colno);
     try testing.expect(Seen.had_value);
+    try testing.expect(!Seen.muted);
 
-    // Step 4, muted errors: "Script error." and nothing about the exception.
-    _ = report_exception.reportErrorInfo(&global, &info, .{ .muted = true });
+    // Step 4, muted errors, is the host's to do, for what script sees: its
+    // developer console hears the original (step 7), so it is handed that,
+    // and that the script's errors are muted.
+    var muted_info = info;
+    muted_info.muted = true;
+    _ = report_exception.reportErrorInfo(&global, &muted_info, .{});
     try testing.expectEqual(@as(usize, 2), Seen.count);
-    try testing.expectEqualStrings("Script error.", Seen.message[0..Seen.message_len]);
-    try testing.expectEqualStrings("", Seen.filename[0..Seen.filename_len]);
-    try testing.expectEqual(@as(u32, 0), Seen.lineno);
-    try testing.expectEqual(@as(u32, 0), Seen.colno);
-    try testing.expect(!Seen.had_value);
+    try testing.expect(Seen.muted);
+    try testing.expectEqualStrings("Uncaught 7", Seen.message[0..Seen.message_len]);
+    try testing.expectEqualStrings("https://example.test/w.js", Seen.filename[0..Seen.filename_len]);
+    try testing.expect(Seen.had_value);
+    // "Script error." and nothing about the exception.
+    const shown = report_exception.shownToScript(&muted_info);
+    try testing.expectEqualStrings("Script error.", shown.message);
+    try testing.expectEqualStrings("", shown.filename);
+    try testing.expectEqual(@as(u32, 0), shown.lineno);
+    try testing.expectEqual(@as(u32, 0), shown.colno);
+    try testing.expect(shown.error_value == null);
 
     // Step 5, omitError: everything but the value.
     _ = report_exception.reportErrorInfo(&global, &info, .{ .omit_error = true });

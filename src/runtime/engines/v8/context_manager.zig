@@ -764,6 +764,7 @@ fn markInRealmMap(ctx_data: runtime.Context, in_map: bool) void {
     const storage = ctx_data.getV8WrapperCacheStorage() orelse return;
     const cache: *@import("wrapper_cache.zig").WrapperCache = @ptrCast(@alignCast(storage));
     cache.in_realm_map = in_map;
+    if (!in_map) cache.plain.close(cache.allocator);
 }
 
 /// `removeContext` by the context's key (`keyOf`): the realm's Window, its
