@@ -16,6 +16,7 @@
 #include <cstdlib>
 #include <mutex>
 #include <new>
+#include <optional>
 #include <v8.h>
 #include <v8-snapshot.h>
 #include <libplatform/libplatform.h>
@@ -10058,6 +10059,22 @@ void v8_Context_Exit(Global<Context>* context) {
     HandleScope handle_scope(isolate);
     Local<Context> local_context = context->Get(isolate);
     local_context->Exit();
+}
+
+/// `steps(data)` with `context` entered, in a handle scope of its own. One call
+/// where a scope entered piece by piece takes eight: both scopes are on this
+/// stack, and the handle keeps the context though `steps` end its realm and
+/// dispose `context`. False: nothing ran, `context` holds none. Lane str652
+/// (GitHub #652): what every realm microtask runs in.
+bool v8_Context_Run(Isolate* isolate, Global<Context>* context, void (*steps)(void*), void* data) {
+    std::optional<Isolate::Scope> isolate_scope;
+    if (Isolate::TryGetCurrent() != isolate) isolate_scope.emplace(isolate);
+    HandleScope handle_scope(isolate);
+    Local<Context> local_context = context->Get(isolate);
+    if (local_context.IsEmpty()) return false;
+    Context::Scope context_scope(local_context);
+    steps(data);
+    return true;
 }
 
 // ============================================================================

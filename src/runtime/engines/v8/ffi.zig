@@ -1275,6 +1275,8 @@ pub extern fn v8_Context_NewWithGlobalConstructor(isolate: *Isolate, global_cons
 pub extern fn v8_Context_Dispose(context: *Context) void;
 pub extern fn v8_Context_Enter(context: *Context) void;
 pub extern fn v8_Context_Exit(context: *Context) void;
+/// `steps(data)` with `context` entered in a handle scope, both on the call's own stack; false when nothing ran (lane str652).
+pub extern fn v8_Context_Run(isolate: *Isolate, context: *Context, steps: *const fn (?*anyopaque) callconv(.c) void, data: ?*anyopaque) bool;
 
 // Context disposal functions (Chrome-style lifecycle management)
 /// Detach the global object from the context.
