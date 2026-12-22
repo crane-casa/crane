@@ -381,6 +381,12 @@ pub const NodeBase = extern struct {
         /// adopt): until one has, a removed element has no before-change
         /// style and no transition or CSS animation to end ([ruling ins653-30]).
         element_styles_seen: bool = false,
+        /// Whether an expect link ever blocked the document's rendering
+        /// (dom.document_rendering.blockExpectLink, the one place one joins the
+        /// render-blocking set): until one has, no insertion, ID change or name
+        /// change has an internal resource link to process (HTML 4.6.8.6). About the
+        /// document's own set, so not carried on adopt (lane ins653 D19).
+        expect_links_seen: bool = false,
 
         /// Whether the document ever had an element with a headingoffset or
         /// headingreset attribute (dom.heading_offsets; carried on adopt): until it
@@ -423,10 +429,10 @@ pub const NodeBase = extern struct {
         /// form owner ([ruling ins653-30]).
         form_owners_seen: bool = false,
 
-        _unused: u52 = 0,
+        _unused: u51 = 0,
 
-        /// The generic steps' five facts, as one number (dom.node_steps' `Facts`).
-        pub const StepFacts = u5;
+        /// The generic steps' six facts, as one number (dom.node_steps' `Facts`).
+        pub const StepFacts = u6;
 
         pub inline fn stepFacts(self: DocumentBits) StepFacts {
             return @truncate(@as(u64, @bitCast(self)));
@@ -434,7 +440,8 @@ pub const NodeBase = extern struct {
 
         /// What adoption carries from the old document to the new one: every fact about the nodes
         /// themselves, which move. `styles_read` and `style_resources_seen` are about the
-        /// document's own style engine, which does not.
+        /// document's own style engine and `expect_links_seen` about its own render-blocking set,
+        /// which do not.
         pub const carried_by_adoption: DocumentBits = .{
             .top_layer_seen = true,
             .designations_seen = true,
@@ -454,9 +461,9 @@ pub const NodeBase = extern struct {
         }
 
         comptime {
-            const step_facts = [_][]const u8{ "top_layer_seen", "designations_seen", "use_trees_seen", "style_resources_seen", "element_styles_seen" };
+            const step_facts = [_][]const u8{ "top_layer_seen", "designations_seen", "use_trees_seen", "style_resources_seen", "element_styles_seen", "expect_links_seen" };
             for (step_facts, 0..) |name, bit| {
-                if (@bitOffsetOf(DocumentBits, name) != bit) @compileError("NodeBase.DocumentBits: " ++ name ++ " is one of the five bits `stepFacts` takes together");
+                if (@bitOffsetOf(DocumentBits, name) != bit) @compileError("NodeBase.DocumentBits: " ++ name ++ " is one of the six bits `stepFacts` takes together");
             }
         }
     };

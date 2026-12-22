@@ -436,19 +436,69 @@ test "an inserted element with no content attribute calls no generic insertion s
     const text = try page.text("t");
     try testing.expectEqual(@as(usize, 0), node_steps.genericSteps(.insertion, base(text).?, true, true));
 
-    // With an attribute: autofocus, the style resources and the internal resource links.
+    // With an attribute no step reads, none either (lane ins653 D19: three until then, autofocus,
+    // the style resources and the internal resource links, about 430 instructions an insertion).
     const named = try page.element("div");
     try interfaces.Element.call_setAttribute(named, str("id"), .{ .domstring = str("a") });
-    try testing.expectEqual(@as(usize, 3), node_steps.genericSteps(.insertion, base(named).?, true, true));
+    try interfaces.Element.call_setAttribute(named, str("class"), .{ .domstring = str("b") });
+    try interfaces.Element.call_setAttribute(named, str("data-x"), .{ .domstring = str("c") });
+    try testing.expectEqual(@as(usize, 0), node_steps.genericSteps(.insertion, base(named).?, true, true));
+    // An ID or a name is an expect link's to read, once the document has had one.
+    base(page.document).?.documentBits().expect_links_seen = true;
+    try testing.expectEqual(@as(usize, 1), node_steps.genericSteps(.insertion, base(named).?, true, true));
+    base(page.document).?.documentBits().expect_links_seen = false;
+    // With one that a step reads: autofocus and the style resources are asked together.
+    const styled = try page.element("div");
+    try interfaces.Element.call_setAttribute(styled, str("style"), .{ .domstring = str("color: red") });
+    try testing.expectEqual(@as(usize, 2), node_steps.genericSteps(.insertion, base(styled).?, true, true));
     // Detached, none of them can act.
-    try testing.expectEqual(@as(usize, 0), node_steps.genericSteps(.insertion, base(named).?, false, true));
+    try testing.expectEqual(@as(usize, 0), node_steps.genericSteps(.insertion, base(styled).?, false, true));
 
     // A nonce lives in the element's rare data: hidden at insertion for an SVG or MathML element,
     // whose step waits for that.
     const guarded = try page.element("div");
     try interfaces.Element.call_setAttribute(guarded, str("nonce"), .{ .domstring = str("abc") });
     try testing.expect(base(guarded).?.rare.block != null);
-    try testing.expectEqual(@as(usize, 4), node_steps.genericSteps(.insertion, base(guarded).?, true, true));
+    try testing.expectEqual(@as(usize, 1), node_steps.genericSteps(.insertion, base(guarded).?, true, true));
+}
+
+test "a step for elements with a named attribute runs for those that have one in no namespace, and no other" {
+    var page: Page = undefined;
+    try page.open(testing.allocator);
+    defer page.close();
+    const registries = dom.mutation.overrideRegistriesForTest();
+    defer registries.restore();
+    const no_audit = node_steps.overrideAuditForTest(false);
+    defer no_audit.restore();
+    node_steps.registerInsertion(.{ .run = &Count.connectedInsertion, .filter = .{ .elements = true, .connected = true, .named = .of(&.{ "title", "onclick" }) } });
+
+    const Case = struct { namespace: ?[]const u8 = null, name: []const u8, runs: usize };
+    for ([_]Case{
+        .{ .name = "title", .runs = 1 },
+        .{ .name = "onclick", .runs = 1 },
+        .{ .name = "class", .runs = 0 },
+        .{ .name = "data-title", .runs = 0 },
+        // A static name, in a namespace: another attribute.
+        .{ .namespace = "http://www.w3.org/1999/xlink", .name = "xlink:title", .runs = 0 },
+        .{ .namespace = "urn:x", .name = "title", .runs = 0 },
+    }) |case| {
+        const span = try page.element("span");
+        try interfaces.Element.call_setAttributeNS(span, if (case.namespace) |namespace| str(namespace) else null, str(case.name), .{ .domstring = str("x") });
+        Count.reset();
+        _ = try interfaces.Node.call_appendChild(page.html, span);
+        try testing.expectEqual(case.runs, Count.connected_insertion);
+        // One an earlier step looked past, then one it is for.
+        try interfaces.Element.call_setAttribute(span, str("title"), .{ .domstring = str("y") });
+        _ = try interfaces.Node.call_removeChild(page.html, span);
+        Count.reset();
+        _ = try interfaces.Node.call_appendChild(page.html, span);
+        try testing.expectEqual(@as(usize, 1), Count.connected_insertion);
+    }
+    // No attribute at all, and no element at all.
+    Count.reset();
+    const div = try page.add(page.html, "div");
+    _ = try interfaces.Node.call_appendChild(div, try page.text("t"));
+    try testing.expectEqual(@as(usize, 0), Count.connected_insertion);
 }
 
 test "a step for elements with a content attribute runs for no other node" {
@@ -483,7 +533,7 @@ const Late = struct {
     fn name(node: *NodeBase) bool {
         const element = node.registeredInstance() orelse return false;
         if (dom.element_data.of(element).?.getAttributeCount() != 0) return false;
-        dom.element_attributes.set(element, "data-late", "", .{}) catch return false;
+        dom.element_attributes.set(element, "title", "", .{}) catch return false;
         return true;
     }
 };
@@ -492,9 +542,11 @@ test "an attribute an earlier step of the same insertion added lets the steps af
     const filter: node_steps.Filter = .{ .elements = true, .connected = true };
     var for_attributes = filter;
     for_attributes.attributes = true;
+    var for_named = filter;
+    for_named.named = .of(&.{"title"});
     // The step that adds the attribute runs in the phase before the one that reads it, then in the
-    // same phase.
-    for ([_]node_steps.Phase{ .before_kind, .after_kind }) |phase| {
+    // same phase; the one that reads it is for any attribute, then for that one alone.
+    for ([_]node_steps.Phase{ .before_kind, .after_kind }) |phase| for ([_]node_steps.Filter{ for_attributes, for_named }) |reads| {
         var page: Page = undefined;
         try page.open(testing.allocator);
         defer page.close();
@@ -503,7 +555,7 @@ test "an attribute an earlier step of the same insertion added lets the steps af
         const no_audit = node_steps.overrideAuditForTest(false);
         defer no_audit.restore();
         node_steps.registerInsertion(.{ .run = &Late.name, .filter = filter, .phase = phase });
-        node_steps.registerInsertion(.{ .run = &Count.connectedInsertion, .filter = for_attributes, .phase = .after_kind });
+        node_steps.registerInsertion(.{ .run = &Count.connectedInsertion, .filter = reads, .phase = .after_kind });
         Count.reset();
         _ = try page.add(page.html, "div");
         try testing.expectEqual(@as(usize, 1), Count.connected_insertion);
@@ -511,7 +563,7 @@ test "an attribute an earlier step of the same insertion added lets the steps af
         const div = try page.element("div");
         _ = try page.add(div, "p");
         try testing.expectEqual(@as(usize, 1), Count.connected_insertion);
-    }
+    };
 }
 
 test "a step registered after others have dispatched runs from the next dispatch on: each registration enters its phase's table" {

@@ -8,6 +8,9 @@
 //! - `form_owners_seen`: a parser form association, a form with past names, a form-associated
 //!   custom element's definition; the form owner reset of a mutation and of an attribute change.
 //!
+//! - `expect_links_seen` (D19): document_rendering.blockExpectLink; the internal resource links' step
+//!   of an insertion and of an ID or name change.
+//!
 //! For each: with the bit clear in a new document the fact is unset, making the thing sets it, and
 //! the step it gates then RUNS - tested by what the step does, with the Debug audit off, so a
 //! missing bit fails here by the step it lost and not by the audit. Adoption carries every fact
@@ -338,4 +341,49 @@ test "a cloned document, a template's contents owner and an XML document start w
         try testing.expectEqual(@as(u64, @bitCast(Bits{ .element_styles_seen = true })), @as(u64, @bitCast(bits(document))));
         dom.node_creation.destroyUninserted(element);
     }
+}
+
+test "an expect link that blocks rendering marks the document, and an inserted element and an ID change process it" {
+    var world: World = undefined;
+    try world.open();
+    defer world.close();
+    const page = try world.page();
+    defer page.close();
+    const no_audit = dom.node_steps.overrideAuditForTest(false);
+    defer no_audit.restore();
+    const rendering = dom.document_rendering;
+    try testing.expect(!bits(page.document).expect_links_seen);
+
+    const link = try page.child("link");
+    try interfaces.Element.call_setAttribute(link, str("rel"), .{ .domstring = str("expect") });
+    try interfaces.Element.call_setAttribute(link, str("href"), .{ .domstring = str("#there") });
+    try rendering.blockExpectLink(link);
+    try testing.expect(rendering.isExpectLink(page.document, link));
+    try testing.expect(bits(page.document).expect_links_seen);
+
+    // HTML insertion steps, step 3: an element that is none of its business leaves it, the one it
+    // names ends it (here because the document is not loading: process internal resource link 5).
+    _ = try page.child("div");
+    const other = try page.element("div");
+    try interfaces.Element.set_id(other, str("elsewhere"));
+    try append(page.html, other);
+    try testing.expect(rendering.isExpectLink(page.document, link));
+    const target = try page.element("div");
+    try interfaces.Element.set_id(target, str("there"));
+    try append(page.html, target);
+    try testing.expect(!rendering.isExpectLink(page.document, link));
+
+    // The attribute change steps 4.6.8.6 gives every element: an ID given in place.
+    try remove(page.html, target);
+    try rendering.blockExpectLink(link);
+    const later = try page.child("div");
+    try testing.expect(rendering.isExpectLink(page.document, link));
+    try interfaces.Element.set_id(later, str("there"));
+    try testing.expect(!rendering.isExpectLink(page.document, link));
+
+    // The set is the document's own: one that adopts from it starts with none.
+    const second = try world.page();
+    defer second.close();
+    _ = try interfaces.Document.call_adoptNode(second.document, target);
+    try testing.expect(!bits(second.document).expect_links_seen);
 }

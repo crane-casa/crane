@@ -1514,6 +1514,35 @@ pub inline fn mayHaveAttributes(node: *const NodeBase) bool {
     return data.attrs != null;
 }
 
+/// Whether `node` is an element that may have an attribute in no namespace whose name is one of
+/// `names`: `mayHaveAttributes`'s read and its answers for a node whose data cannot be read, then
+/// one bit an attribute (attribute_names.NameSet). A Debug build checks the answer against the
+/// attributes' own names.
+pub fn mayHaveNamed(node: *const NodeBase, names: *const attribute_names.NameSet) bool {
+    if (node.node_type != NodeBase.ELEMENT_NODE) return false;
+    const instance = node.registeredInstance() orelse return true;
+    const layout = implementation.get() orelse return true;
+    const data: *const ElementData = @ptrFromInt(@intFromPtr(node) + layout.data_offset - layout.node_state_offset - instance_bridge.nodeBaseOffset());
+    const list = data.attrs orelse return false;
+    const found = for (list.items()) |entry| {
+        if (names.has(entry.name)) break true;
+    } else false;
+    if (debug_checks) checkNamed(instance, names, found);
+    return found;
+}
+
+/// Debug builds: `mayHaveNamed`'s answer is what the names spell.
+fn checkNamed(instance: *runtime.Instance, names: *const attribute_names.NameSet, found: bool) void {
+    const view = of(instance) orelse invariant.fail(@src(), "mayHaveNamed read an element whose checked data is gone: it is only for a node reached through the tree");
+    var attributes = view.attributeIterator();
+    const spelled = while (attributes.next()) |attribute| {
+        if (attribute.namespace_uri != null) continue;
+        const id = attribute_names.staticLocalId(attribute.local_name) orelse continue;
+        if (names.has(id)) break true;
+    } else false;
+    if (spelled != found) invariant.fail(@src(), "an attribute's name spells a static name and has another id: mayHaveNamed missed it");
+}
+
 const NodeBase = @import("node_base.zig").NodeBase;
 const instance_bridge = @import("instance_bridge.zig");
 

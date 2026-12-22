@@ -49,6 +49,7 @@ const hook = @import("hook.zig");
 const element_data = @import("element_data.zig");
 const node_base = @import("node_base.zig");
 const NodeBase = node_base.NodeBase;
+const NameSet = @import("attribute_names.zig").NameSet;
 
 const ELEMENT_NODE = NodeBase.ELEMENT_NODE;
 const DOCUMENT_NODE = NodeBase.DOCUMENT_NODE;
@@ -198,9 +199,12 @@ pub const Filter = struct {
     subtree_root: bool = false,
     /// Only a node with rare data (where a nonce slot lives).
     rare_data: bool = false,
-    /// Only an element that has a content attribute: a step that reads its attributes (autofocus,
-    /// style and presentation attributes, an id or a name) has nothing to read of any other.
+    /// Only an element that has a content attribute: a step that reads whatever attributes it has.
     attributes: bool = false,
+    /// Only an element that has an attribute, in no namespace, one of these static names or one
+    /// another step of the same kind names: the dispatch asks once for all of them
+    /// (`Facts.named`), so a step may still run for an element with none of its own. Empty: any.
+    named: NameSet = .{},
     /// Only a node of this node type (for children changed, the parent): DOCUMENT_NODE, the one a
     /// filter names - a Document is any node of that type, whatever its interface.
     node_type: ?u8 = null,
@@ -211,6 +215,7 @@ pub const Filter = struct {
     use_trees_seen: bool = false,
     style_resources_seen: bool = false,
     element_styles_seen: bool = false,
+    expect_links_seen: bool = false,
 
     /// The facts this filter requires (`Facts`): its tests as one mask.
     fn requires(self: Filter) Facts.Set {
@@ -220,6 +225,7 @@ pub const Filter = struct {
         if (self.subtree_root) mask |= Facts.subtree_root;
         if (self.rare_data) mask |= Facts.rare_data;
         if (self.attributes) mask |= Facts.element | Facts.attributes;
+        if (!self.named.isEmpty()) mask |= Facts.element | Facts.named;
         if (self.node_type) |node_type| {
             if (node_type != DOCUMENT_NODE) std.debug.panic("node_steps: a generic step's node_type filter names DOCUMENT_NODE or nothing, not {d}", .{node_type});
             mask |= Facts.document;
@@ -230,13 +236,16 @@ pub const Filter = struct {
             .use_trees_seen = self.use_trees_seen,
             .style_resources_seen = self.style_resources_seen,
             .element_styles_seen = self.element_styles_seen,
+            .expect_links_seen = self.expect_links_seen,
         });
     }
 
     /// Whether `subject` passes - for tests; the dispatch reads its phase list's table.
     pub fn accepts(self: Filter, subject: *const NodeBase, connected: bool, subtree_root: bool) bool {
         const required = self.requires();
-        return Facts.of(subject, connected, subtree_root, .all) & required == required;
+        var asks: Facts.Asks = .all;
+        asks.names = self.named;
+        return Facts.of(subject, connected, subtree_root, &asks) & required == required;
     }
 };
 
@@ -245,7 +254,7 @@ pub const Filter = struct {
 /// the steps it passes (`Lists`).
 const Facts = struct {
     /// A node's facts, as a set of the bits below.
-    const Set = u11;
+    const Set = u13;
     const element: Set = 1;
     const connected: Set = 2;
     const subtree_root: Set = 4;
@@ -253,9 +262,12 @@ const Facts = struct {
     const document: Set = 16;
     /// The element has a content attribute (element_data.mayHaveAttributes).
     const attributes: Set = 32;
+    /// The element has an attribute some step of the kind being dispatched names (`Filter.named`;
+    /// element_data.mayHaveNamed).
+    const named: Set = 64;
     /// The node's own facts take the bits below this one, and the node document's sticky bits a
     /// filter can name (NodeBase.DocumentBits.StepFacts) the bits from it.
-    const node_bits = 6;
+    const node_bits = 7;
     const node_mask: Set = (1 << node_bits) - 1;
     const document_mask: Set = ~node_mask;
     /// How many values each half takes: its table has one entry each.
@@ -279,24 +291,24 @@ const Facts = struct {
         /// with these facts is asked for its attributes - with today's steps a connected element,
         /// so a detached insertion loads nothing. `never` while no step reads them.
         attributes_with: Set = never,
+        /// The names the steps' filters name, all of them, and what every step that names one
+        /// requires beside it, as `attributes_with`.
+        names: NameSet = .{},
+        names_with: Set = never,
 
         /// More than any node has (none is an element and a document).
         const never: Set = std.math.maxInt(Set);
-        const all: Asks = .{ .document = true, .attributes_with = element };
+        const all: Asks = .{ .document = true, .attributes_with = element, .names_with = element };
 
-        inline fn attributesOf(self: Asks, facts: Set) bool {
-            return facts & self.attributes_with == self.attributes_with;
-        }
-
-        inline fn none(self: Asks) bool {
-            return !self.document and self.attributes_with == never;
+        inline fn none(self: *const Asks) bool {
+            return !self.document and self.attributes_with == never and self.names_with == never;
         }
     };
 
     /// `node`'s facts; its document's only when `asks.document`, so a kind whose steps name none
     /// never reads the document. A node that names no live document has them all: the step's own
     /// guard then decides.
-    inline fn of(node: *const NodeBase, is_connected: bool, is_root: bool, asks: Asks) Set {
+    inline fn of(node: *const NodeBase, is_connected: bool, is_root: bool, asks: *const Asks) Set {
         var bits: Set = 0;
         if (node.node_type == ELEMENT_NODE) bits |= element;
         if (node.node_type == DOCUMENT_NODE) bits |= document;
@@ -304,7 +316,15 @@ const Facts = struct {
         if (is_root) bits |= subtree_root;
         if (node.rare.block != null) bits |= rare_data;
         if (asks.document) bits |= ofDocument(node);
-        if (asks.attributesOf(bits) and element_data.mayHaveAttributes(node)) bits |= attributes;
+        return bits | ofAttributes(node, bits, asks);
+    }
+
+    /// What `node`'s attributes add to `facts`, its other facts: `attributes` and `named`, each
+    /// only where some step asks for it of a node with these facts and it is not among them yet.
+    inline fn ofAttributes(node: *const NodeBase, facts: Set, asks: *const Asks) Set {
+        var bits: Set = 0;
+        if (facts & (asks.attributes_with | attributes) == asks.attributes_with and element_data.mayHaveAttributes(node)) bits |= attributes;
+        if (facts & (asks.names_with | named) == asks.names_with and element_data.mayHaveAttributes(node) and element_data.mayHaveNamed(node, &asks.names)) bits |= named;
         return bits;
     }
 };
@@ -445,7 +465,11 @@ fn register(comptime F: type, slot: anytype, step: Generic(F)) void {
     const lists = slot.installing();
     const entry: Entry(F) = .{ .run = step.run, .requires = step.filter.requires() };
     if (entry.requires & Facts.document_mask != 0) lists.asks.document = true;
-    if (entry.requires & Facts.attributes != 0) lists.asks.attributes_with &= entry.requires & ~Facts.attributes;
+    if (entry.requires & Facts.attributes != 0) lists.asks.attributes_with &= entry.requires & ~(Facts.attributes | Facts.named);
+    if (entry.requires & Facts.named != 0) {
+        lists.asks.names = lists.asks.names.with(step.filter.named);
+        lists.asks.names_with &= entry.requires & ~(Facts.attributes | Facts.named);
+    }
     lists.add(step.phase, entry);
 }
 
@@ -484,16 +508,17 @@ pub fn genericMayActDetached(comptime which: DetachedStep, node: *const NodeBase
 /// How many generic steps of `which` the dispatch calls for `node` - for children changed, the
 /// parent - given whether its tree is connected and whether it is the subtree root.
 pub fn genericSteps(comptime which: DetachedStep, node: *const NodeBase, is_connected: bool, is_root: bool) usize {
-    const facts = Facts.of(node, is_connected, is_root, .all);
     return switch (which) {
-        .insertion => countOf(Insertion, generic_insertion.read(), facts),
-        .removing => countOf(Removing, generic_removing.read(), facts),
-        .children_changed => countOf(ChildrenChanged, generic_children_changed.read(), facts),
+        .insertion => countOf(generic_insertion.read(), node, is_connected, is_root),
+        .removing => countOf(generic_removing.read(), node, is_connected, is_root),
+        .children_changed => countOf(generic_children_changed.read(), node, is_connected, is_root),
     };
 }
 
-fn countOf(comptime F: type, lists: *const Lists(F), facts: Facts.Set) usize {
-    return @popCount(@as(u32, @bitCast(lists.steps(facts))));
+fn countOf(lists: anytype, node: *const NodeBase, is_connected: bool, is_root: bool) usize {
+    var asks: Facts.Asks = .all;
+    asks.names = lists.asks.names;
+    return @popCount(@as(u32, @bitCast(lists.steps(Facts.of(node, is_connected, is_root, &asks)))));
 }
 
 /// A test's own copies of the generic registries, until `restore()`.
@@ -567,23 +592,23 @@ inline fn runPhaseTry(list: anytype, steps: Mask, args: anytype) !void {
 /// Blink keeps the nodes whose InsertedInto returned kInsertionShouldCallDidNotifySubtreeInsertions.
 pub fn runInsertion(node: *NodeBase) bool {
     const lists = generic_insertion.read();
-    var facts = Facts.of(node, node.is_connected, false, lists.asks);
+    var facts = Facts.of(node, node.is_connected, false, &lists.asks);
     var acted = runInsertionPhase(lists, .before_kind, node, &facts);
     const own = of(node);
     var due = false;
     if (own) |steps| {
         due = steps.post_connection != null;
         if (steps.insertion) |run| {
-            const did = insertionStep(node, run, .{node});
-            askAgain(node, &facts, lists.asks, did);
+            const did = insertionStep(node, facts, &lists.asks, run, .{node});
+            askAgain(node, &facts, &lists.asks, did);
             acted = acted or did;
         }
     }
     const parent = node.parent_node;
     const parent_steps = if (parent) |p| of(p) else null;
     if (parent_steps) |steps| if (steps.child_insertion) |run| {
-        const did = insertionStep(node, run, .{ node, parent.? });
-        askAgain(node, &facts, lists.asks, did);
+        const did = insertionStep(node, facts, &lists.asks, run, .{ node, parent.? });
+        askAgain(node, &facts, &lists.asks, did);
         acted = acted or did;
     };
     if (runInsertionPhase(lists, .after_kind, node, &facts)) acted = true;
@@ -596,7 +621,7 @@ pub fn runInsertion(node: *NodeBase) bool {
 inline fn genericPostConnection(node: *const NodeBase, facts: Facts.Set) bool {
     const lists = generic_post_connection.read();
     if (lists.asks.none()) return !lists.steps(facts).none();
-    return !lists.steps(Facts.of(node, node.is_connected, false, lists.asks)).none();
+    return !lists.steps(Facts.of(node, node.is_connected, false, &lists.asks)).none();
 }
 
 /// `runPhase` for the insertion steps, whose facts a step can change (`askAgain`): the steps after
@@ -609,8 +634,8 @@ inline fn runInsertionPhase(lists: *const Lists(Insertion), comptime phase: Phas
         const i = @ctz(bits);
         bits &= bits - 1;
         const before = facts.*;
-        const did = insertionStep(node, list.entries[i].run, .{node});
-        askAgain(node, facts, lists.asks, did);
+        const did = insertionStep(node, facts.*, &lists.asks, list.entries[i].run, .{node});
+        askAgain(node, facts, &lists.asks, did);
         acted = acted or did;
         if (facts.* != before) bits |= phaseOf(lists.steps(facts.*), phase) & (@as(Mask, max_mask - 1) << @intCast(i));
     }
@@ -624,20 +649,19 @@ inline fn phaseOf(passed: Passed, comptime phase: Phase) Mask {
 /// Every step of a phase list.
 const max_mask: Mask = std.math.maxInt(Mask);
 
-/// Ask again for the attributes of an element that had none, once a step `acted` on it.
-inline fn askAgain(node: *const NodeBase, facts: *Facts.Set, asks: Facts.Asks, acted: bool) void {
-    if (!acted or facts.* & Facts.attributes != 0 or !asks.attributesOf(facts.*)) return;
-    if (element_data.mayHaveAttributes(node)) facts.* |= Facts.attributes;
+/// Ask again for the attributes a step may have given an element, once one `acted` on it.
+inline fn askAgain(node: *const NodeBase, facts: *Facts.Set, asks: *const Facts.Asks, acted: bool) void {
+    if (acted) facts.* |= Facts.ofAttributes(node, facts.*, asks);
 }
 
-/// Run one insertion step and return whether it acted. A step that gives an element its first
-/// attribute must say it acted, or the steps after it would not be asked for it: a Debug build
-/// fails the ones that do not ([ruling ins653-21]).
-inline fn insertionStep(node: *NodeBase, run: anytype, args: anytype) bool {
-    const had = if (auditingNow()) element_data.mayHaveAttributes(node) else true;
+/// Run one insertion step and return whether it acted. A step that gives an element an attribute
+/// that `facts` says it has not - its first, or its first of the names the steps' filters name -
+/// must say it acted, or the steps after it would not be asked for it: a Debug build fails the
+/// ones that do not ([ruling ins653-21]).
+inline fn insertionStep(node: *NodeBase, facts: Facts.Set, asks: *const Facts.Asks, run: anytype, args: anytype) bool {
     const acted = @call(.auto, run, args);
-    if (auditingNow() and !acted and !had and element_data.mayHaveAttributes(node))
-        invariant.fail(@src(), "an insertion step gave an element its first attribute and returned that it did not act: the steps after it for elements with an attribute never run");
+    if (auditingNow() and !acted and Facts.ofAttributes(node, facts, asks) != 0)
+        invariant.fail(@src(), "an insertion step gave an element an attribute the steps after it are for and returned that it did not act: they never run");
     return acted;
 }
 
@@ -647,7 +671,7 @@ inline fn insertionStep(node: *NodeBase, run: anytype, args: anytype) bool {
 pub fn runRemoving(node: *NodeBase, old_parent: ?*NodeBase) bool {
     const root = node.parent_node == null;
     const lists = generic_removing.read();
-    const facts = Facts.of(node, if (old_parent) |p| connectedNode(p) else false, root, lists.asks);
+    const facts = Facts.of(node, if (old_parent) |p| connectedNode(p) else false, root, &lists.asks);
     const generic = lists.steps(facts);
     var acted = runPhase(&lists.before, generic.before, .{ node, old_parent });
     if (of(node)) |steps| if (steps.removing) |run| {
@@ -666,7 +690,7 @@ pub fn runRemoving(node: *NodeBase, old_parent: ?*NodeBase) bool {
 /// DOM children changed steps for `parent`. Whether any acted.
 pub fn runChildrenChanged(parent: *NodeBase, change: ChildrenChange) bool {
     const lists = generic_children_changed.read();
-    const facts = Facts.of(parent, connectedNode(parent), false, lists.asks);
+    const facts = Facts.of(parent, connectedNode(parent), false, &lists.asks);
     const generic = lists.steps(facts);
     var acted = runPhase(&lists.before, generic.before, .{ parent, change });
     if (of(parent)) |steps| if (steps.children_changed) |run| {
@@ -683,14 +707,14 @@ pub fn runChildrenChanged(parent: *NodeBase, change: ChildrenChange) bool {
 pub fn hasPostConnection(node: *const NodeBase) bool {
     if (of(node)) |steps| if (steps.post_connection != null) return true;
     const lists = generic_post_connection.read();
-    const facts = Facts.of(node, connectedNode(node), false, lists.asks);
+    const facts = Facts.of(node, connectedNode(node), false, &lists.asks);
     return !lists.steps(facts).none();
 }
 
 /// DOM post-connection steps for `node`.
 pub fn runPostConnection(node: *NodeBase) void {
     const lists = generic_post_connection.read();
-    const facts = Facts.of(node, connectedNode(node), false, lists.asks);
+    const facts = Facts.of(node, connectedNode(node), false, &lists.asks);
     const generic = lists.steps(facts);
     _ = runPhase(&lists.before, generic.before, .{node});
     if (of(node)) |steps| if (steps.post_connection) |run| {
@@ -704,7 +728,7 @@ pub fn runPostConnection(node: *NodeBase) void {
 pub fn runMoving(node: *NodeBase, old_parent: ?*NodeBase) void {
     const root = old_parent != null;
     const lists = generic_moving.read();
-    const facts = Facts.of(node, node.is_connected, root, lists.asks);
+    const facts = Facts.of(node, node.is_connected, root, &lists.asks);
     const generic = lists.steps(facts);
     _ = runPhase(&lists.before, generic.before, .{ node, old_parent });
     if (of(node)) |steps| if (steps.moving) |run| {
@@ -729,7 +753,7 @@ pub fn runCloning(node: *runtime.Instance, copy: *runtime.Instance, subtree: boo
     const base = node_base.ofLiveNode(node) orelse return;
     const copy_base = node_base.ofLiveNode(copy) orelse return;
     const lists = generic_cloning.read();
-    var facts = Facts.of(base, connectedNode(base), false, lists.asks);
+    var facts = Facts.of(base, connectedNode(base), false, &lists.asks);
     if (copy_base.rare.block != null) facts |= Facts.rare_data;
     const generic = lists.steps(facts);
     try runPhaseTry(&lists.before, generic.before, .{ node, copy, subtree });

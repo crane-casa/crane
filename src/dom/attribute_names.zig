@@ -586,6 +586,48 @@ pub inline fn staticRecord(id: NameId) *const QualifiedName {
     return &static_records[@backingInt(id)];
 }
 
+/// A set of static names, one bit a name: whether an attribute's name is one of a few is one load
+/// and one shift, with no name decoded (lane ins653 D19). Only static ids are in one: a name made
+/// at run time that spells a static one carries the static id ([ruling ins653-27]), so a name with
+/// a dynamic id is none of them.
+pub const NameSet = struct {
+    words: [word_count]u64 = @splat(0),
+
+    const word_count = (static_records.len + 63) / 64;
+
+    /// The attributes in no namespace of these local names, each one of `names`.
+    pub fn of(comptime local_names: []const []const u8) NameSet {
+        comptime {
+            var set: NameSet = .{};
+            for (local_names) |name| {
+                const index = @backingInt(comptimeLocalId(name));
+                set.words[index / 64] |= @as(u64, 1) << @intCast(index % 64);
+            }
+            return set;
+        }
+    }
+
+    /// This set and `other`'s names.
+    pub fn with(self: NameSet, other: NameSet) NameSet {
+        var both: NameSet = undefined;
+        for (&both.words, self.words, other.words) |*word, a, b| word.* = a | b;
+        return both;
+    }
+
+    pub fn isEmpty(self: *const NameSet) bool {
+        for (self.words) |word| if (word != 0) return false;
+        return true;
+    }
+
+    pub inline fn has(self: *const NameSet, id: NameId) bool {
+        const index = @backingInt(id);
+        const word = index / 64;
+        // A dynamic id has the top bit: past every word.
+        if (word >= word_count) return false;
+        return self.words[word] >> @intCast(index % 64) & 1 != 0;
+    }
+};
+
 /// The record `id` names: a static one, or one of `table`'s (which a dynamic
 /// id needs: its element's Browser's, `tableOf`).
 pub inline fn record(table: ?*const Table, id: NameId) *const QualifiedName {

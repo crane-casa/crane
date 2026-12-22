@@ -35,18 +35,44 @@ const Attributed = struct {
     }
 };
 
-const Route = struct { name: []const u8, make: []const u8 };
+/// A step behind a filter that names its attributes (`Filter.named`, lane ins653 D19), which acts on
+/// a connected element with one of them as the checked reader spells it: a name an attribute has by
+/// a route that gave it another id would be missed by the filter and found by the audit.
+const Named = struct {
+    var seen: usize = 0;
+
+    fn step(node: *dom.NodeBase) bool {
+        if (!node.is_connected) return false;
+        const instance = node.registeredInstance() orelse return false;
+        const data = dom.element_data.of(instance) orelse return false;
+        var attributes = data.attributeIterator();
+        while (attributes.next()) |attribute| {
+            if (attribute.namespace_uri != null) continue;
+            const id = dom.attribute_names.staticLocalId(attribute.local_name) orelse continue;
+            if (!route_names.has(id)) continue;
+            seen += 1;
+            return true;
+        }
+        return false;
+    }
+};
+
+/// `named`: the attribute's name is one of `route_names`, in no namespace.
+const Route = struct { name: []const u8, make: []const u8, named: bool = true };
+
+/// The names a second step's filter names: what `routes` give an element, by any of them.
+const route_names: dom.attribute_names.NameSet = .of(&.{ "title", "hidden", "class", "id", "autofocus", "style", "lang" });
 
 /// Each `make` gives ONE detached element with an attribute, by its own route.
 const routes = [_]Route{
     .{ .name = "setAttribute", .make = "(() => { const e = document.createElement('div'); e.setAttribute('title', 'x'); return e; })()" },
     .{ .name = "toggleAttribute", .make = "(() => { const e = document.createElement('div'); e.toggleAttribute('hidden'); return e; })()" },
-    .{ .name = "setAttributeNS", .make = "(() => { const e = document.createElement('div'); e.setAttributeNS('http://www.w3.org/1999/xlink', 'xlink:href', 'x'); return e; })()" },
-    .{ .name = "setAttributeNode", .make = "(() => { const e = document.createElement('div'); const a = document.createAttribute('data-a'); a.value = '1'; e.setAttributeNode(a); return e; })()" },
+    .{ .name = "setAttributeNS", .make = "(() => { const e = document.createElement('div'); e.setAttributeNS('http://www.w3.org/1999/xlink', 'xlink:href', 'x'); return e; })()", .named = false },
+    .{ .name = "setAttributeNode", .make = "(() => { const e = document.createElement('div'); const a = document.createAttribute('data-a'); a.value = '1'; e.setAttributeNode(a); return e; })()", .named = false },
     .{ .name = "className", .make = "(() => { const e = document.createElement('div'); e.className = 'a'; return e; })()" },
     .{ .name = "classList", .make = "(() => { const e = document.createElement('div'); e.classList.add('a'); return e; })()" },
     .{ .name = "id", .make = "(() => { const e = document.createElement('div'); e.id = 'a'; return e; })()" },
-    .{ .name = "dataset", .make = "(() => { const e = document.createElement('div'); e.dataset.a = '1'; return e; })()" },
+    .{ .name = "dataset", .make = "(() => { const e = document.createElement('div'); e.dataset.a = '1'; return e; })()", .named = false },
     .{ .name = "a reflected boolean", .make = "(() => { const e = document.createElement('input'); e.autofocus = true; return e; })()" },
     .{ .name = "element.style's property", .make = "(() => { const e = document.createElement('div'); e.style.color = 'red'; return e; })()" },
     .{ .name = "element.style's cssText", .make = "(() => { const e = document.createElement('div'); e.style.cssText = 'color: red'; return e; })()" },
@@ -56,7 +82,7 @@ const routes = [_]Route{
     .{ .name = "innerHTML's id", .make = "(() => { const e = document.createElement('div'); e.innerHTML = '<p id=a>text</p>'; return e.firstChild; })()" },
     .{ .name = "innerHTML the fast parser refuses", .make = "(() => { const e = document.createElement('div'); e.innerHTML = '<svg><path class=a></path></svg>'; return e.firstChild.firstChild; })()" },
     .{ .name = "DOMParser", .make = "new DOMParser().parseFromString('<p class=a></p>', 'text/html').body.firstChild" },
-    .{ .name = "XML", .make = "new DOMParser().parseFromString('<r a=\"1\"/>', 'text/xml').documentElement" },
+    .{ .name = "XML", .make = "new DOMParser().parseFromString('<r a=\"1\"/>', 'text/xml').documentElement", .named = false },
     .{ .name = "a template's content", .make = "(() => { const t = document.createElement('template'); t.innerHTML = '<p id=a></p>'; return t.content.firstChild; })()" },
     .{ .name = "cloneNode", .make = "(() => { const e = document.createElement('div'); e.className = 'a'; return e.cloneNode(true); })()" },
     .{ .name = "importNode", .make = "(() => { const t = document.createElement('template'); t.innerHTML = '<p class=a></p>'; return document.importNode(t.content.firstChild, true); })()" },
@@ -70,6 +96,7 @@ fn everyRoute() !void {
     const registries = dom.mutation.overrideRegistriesForTest();
     defer registries.restore();
     dom.node_steps.registerInsertion(.{ .run = &Attributed.step, .filter = .{ .elements = true, .connected = true, .attributes = true } });
+    dom.node_steps.registerInsertion(.{ .run = &Named.step, .filter = .{ .elements = true, .connected = true, .named = route_names } });
 
     // An element with none: the step is not for it, and the audit finds nothing it missed.
     Attributed.seen = 0;
@@ -83,7 +110,12 @@ fn everyRoute() !void {
         // The insertion alone: DOMParser's parser has inserted the element in its own document, which is a
         // connected tree too.
         Attributed.seen = 0;
+        Named.seen = 0;
         try page.run("document.body.append(made)");
+        testing.expectEqual(@as(usize, if (route.named) 1 else 0), Named.seen) catch |err| {
+            std.debug.print("an attribute from {s}: the step that names it ran {d} times\n", .{ route.name, Named.seen });
+            return err;
+        };
         testing.expectEqual(@as(usize, 1), Attributed.seen) catch |err| {
             std.debug.print("an attribute from {s}: the step ran {d} times\n", .{ route.name, Attributed.seen });
             return err;
@@ -93,9 +125,11 @@ fn everyRoute() !void {
 
     // The document parser's own insertions, into a connected tree: the body and the p have one.
     Attributed.seen = 0;
+    Named.seen = 0;
     const context = page.browser.current_context orelse return error.NoPage;
     try context.loadHTML("<!doctype html><body class=a><p id=b>text</p><div>text</div></body>", .{ .base_url = "about:blank" });
     try testing.expectEqual(@as(usize, 2), Attributed.seen);
+    try testing.expectEqual(@as(usize, 2), Named.seen);
 }
 
 test "an insertion step for elements with an attribute misses none, whatever route the attribute took" {
