@@ -58,7 +58,16 @@ static int is_test_name(const char *name) {
   return length == 4 || name[length - 5] == '.';
 }
 
-__attribute__((weak)) int getaddrinfo(const char *restrict name, const char *restrict service, const struct addrinfo *restrict hints, struct addrinfo **restrict result) {
+/* On Darwin hidden too: dyld settles an executable's exported weak definition
+ * against every loaded library's, and libSystem's getaddrinfo is not weak, so
+ * it won and this one was never called. Hidden, only the static link chooses. */
+#ifdef __APPLE__
+#define CRANE_LOOKUP __attribute__((weak, visibility("hidden")))
+#else
+#define CRANE_LOOKUP __attribute__((weak))
+#endif
+
+CRANE_LOOKUP int getaddrinfo(const char *restrict name, const char *restrict service, const struct addrinfo *restrict hints, struct addrinfo **restrict result) {
   if (name != NULL && is_test_name(name)) {
     atomic_fetch_add(&asked, 1);
     return EAI_NONAME; /* no such host: what the root's NXDOMAIN reads as */
