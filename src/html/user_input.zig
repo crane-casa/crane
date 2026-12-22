@@ -2595,8 +2595,8 @@ fn documentBoundaryBinding(platform: []const u8, key: Key, modifiers: Modifiers)
     if (modifiers.alt or (modifiers.ctrl and modifiers.meta)) return null;
     const mac = std.mem.indexOf(u8, platform, "Mac") != null;
     if (if (mac) !modifiers.meta else !modifiers.ctrl) return null;
-    if (isKey(key, if (mac) "ArrowUp" else "Home")) return false;
-    if (isKey(key, if (mac) "ArrowDown" else "End")) return true;
+    if (if (mac) isKey(key, "ArrowUp") else isKey(key, "Home")) return false;
+    if (if (mac) isKey(key, "ArrowDown") else isKey(key, "End")) return true;
     return null;
 }
 
