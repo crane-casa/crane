@@ -13,8 +13,8 @@
 //! - F5: what is held never passes the cap with nodes freed whole, and the pair
 //!   just freed is held;
 //! - F6: outside a task nothing is held;
-//! - F7: several freed under one lock are held, filled and counted one by one,
-//!   and one that is not valid is named and leaves the rest.
+//! - F7: several nodes freed under one lock are held, filled and counted one by
+//!   one, and one that is not valid is named and leaves the rest.
 
 const std = @import("std");
 const runtime = @import("runtime");
@@ -65,6 +65,7 @@ fn StateOf(comptime words: usize, comptime node: bool) type {
 }
 
 const Element = StateOf(14, true);
+const Text = StateOf(9, true);
 const Event = StateOf(14, false);
 
 fn productionScope(scope: *BrowserScope) !*heap.Engine {
@@ -289,6 +290,9 @@ test "F6: outside a task, and in one after its end, the two go back to their spa
 
 test "F7: Instances freed together, under one lock, are held, filled and counted as one by one, and one that is not valid leaves the rest" {
     if (comptime !@hasDecl(heap.Engine, "beginInstanceFrees")) return error.OneLockEach;
+    // Of nodes alone, of two sizes: `freeTornDown` frees what dom.plain_teardown
+    // tears down, whose State is its block's start (an object that is no node
+    // has the engine's word before it).
     // Together in the first heap; one by one in the second.
     var stats: [2]heap.Stats = undefined;
     for (&stats, 0..) |*after, apart| {
@@ -298,7 +302,7 @@ test "F7: Instances freed together, under one lock, are held, filled and counted
         var instances: [40]*runtime.Instance = undefined;
         var states: [40]*anyopaque = undefined;
         for (&instances, &states, 0..) |*instance, *state, i| {
-            instance.* = if (i % 3 == 0) try Event.make(&scope) else try Element.make(&scope);
+            instance.* = if (i % 3 == 0) try Text.make(&scope) else try Element.make(&scope);
             state.* = instance.*.state;
         }
         engine.beginTask();
@@ -309,9 +313,10 @@ test "F7: Instances freed together, under one lock, are held, filled and counted
             SlabAllocator.freeTornDown(&instances);
         } else for (&instances) |instance| SlabAllocator.freeWithState(instance, instance.vtable.state_size, instance.vtable.state_align);
         try testing.expectEqual(@as(?heap.Violation, .double_free), engine.takeViolation());
-        for (instances, states) |instance, state| {
+        for (instances, states, 0..) |instance, state, i| {
             try testing.expect(engine.isQuarantined(state) and engine.isQuarantined(instance));
-            try testing.expect(std.mem.allEqual(u8, @as([*]const u8, @ptrCast(state))[0..@sizeOf(Element)], 0));
+            const size: usize = if (i % 3 == 0) @sizeOf(Text) else @sizeOf(Element);
+            try testing.expect(std.mem.allEqual(u8, @as([*]const u8, @ptrCast(state))[0..size], 0));
             try testing.expectEqual(SlabAllocator.dead_generation, SlabAllocator.generationOf(instance));
             // Marked before the heap had it: torn down, as after its chain.
             try testing.expectEqual(apart == 0, runtime.instance_lifecycle.isCleanedUp(instance));
@@ -324,7 +329,7 @@ test "F7: Instances freed together, under one lock, are held, filled and counted
         engine.endTask();
         SlabAllocator.freeTornDown(&.{});
         // And outside a task each goes back at once.
-        const last = [2]*runtime.Instance{ try Element.make(&scope), try Event.make(&scope) };
+        const last = [2]*runtime.Instance{ try Element.make(&scope), try Text.make(&scope) };
         SlabAllocator.freeTornDown(&last);
         for (last) |instance| try testing.expect(!engine.isQuarantined(instance));
         try testing.expectEqual(@as(usize, 0), scope.slab.stats().currently_allocated);
