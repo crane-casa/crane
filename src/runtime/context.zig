@@ -175,12 +175,9 @@ pub const ActivityMemo = struct {
     /// The Document of this realm that was fully active then, and its slab
     /// generation; null when that is not known.
     ///
-    /// Why the address of a Document freed since is never believed when a
-    /// new one takes it: a Document leaves its window, is destroyed or loses
-    /// its place as a navigable's active document before it can be freed,
-    /// and each of those moves the epoch first, so `epoch` is over by the
-    /// time the slot is given out again. The generation is the second
-    /// answer: the slab gives a slot a new one with each object.
+    /// The generation is why the address of a Document freed since is never
+    /// believed when a new one takes it: the slab gives a slot a new one with
+    /// each object.
     document: ?*anyopaque = null,
     document_generation: u64 = 0,
     /// Whether a callback of this realm might run then: its realm was not

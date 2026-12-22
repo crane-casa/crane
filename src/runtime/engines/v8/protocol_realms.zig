@@ -169,10 +169,11 @@ pub fn isDetached(realm: Context) bool {
     return state.detached != null;
 }
 
-/// A realm's parent, its detached record or its engine context changed, which
-/// says whether it may run a callback (`frameRunState`) and whether its
-/// document can be fully active: its Browser's activity epoch moves
-/// (runtime.BrowserScope.activity_epoch, the duty of every such write).
+/// A realm got a parent or a detached record, or lost its engine context to
+/// the collector: it may no longer run a callback (`frameRunState`), or its
+/// document is no longer fully active, so its Browser's activity epoch moves
+/// (runtime.BrowserScope.activity_epoch, the duty of every such write). A
+/// child that passes from one parent to another keeps its answer.
 fn activityChanged(realm: Context) void {
     if (realm.browser_scope) |scope| scope.activityChanged();
 }
@@ -1277,7 +1278,6 @@ fn passChildrenToParent(realm: Context) void {
         parent_state.children.appendAssumeCapacity(child);
         if (realms.get(child)) |child_state| child_state.parent = parent;
     }
-    activityChanged(realm);
     state.children.clearRetainingCapacity();
 }
 

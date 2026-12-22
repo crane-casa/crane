@@ -345,10 +345,12 @@ pub const Navigables = struct {
         self.activity_epoch = epoch;
     }
 
-    /// Which Windows and documents these browsing contexts make fully active
-    /// changed - an active window or document, a closed or orphaned flag, or
-    /// the list of the live ones: the Browser's activity epoch moves
-    /// (runtime.BrowserScope.activity_epoch, the duty of every such write).
+    /// A Window or a document these browsing contexts made fully active may
+    /// not be any more - another active window or document, or a closed
+    /// context: the Browser's activity epoch moves (runtime.BrowserScope.
+    /// activity_epoch, the duty of every such write). An orphaned context is
+    /// closed first, and one that leaves the list of the live ones has no
+    /// active window left, so neither of those writes owes it again.
     pub fn activityChanged(self: *Navigables) void {
         if (self.activity_epoch) |epoch| _ = epoch.fetchAdd(1, .monotonic);
     }
@@ -421,7 +423,6 @@ pub const Navigables = struct {
         for (self.live.items, 0..) |c, i| {
             if (c == ctx) {
                 _ = self.live.swapRemove(i);
-                self.activityChanged();
                 return;
             }
         }
@@ -922,7 +923,6 @@ pub const BrowsingContext = struct {
         self.releaseChildren();
         if (self.window_holds == 0) return true;
         self.orphaned = true;
-        self.activityChanged();
         self.owner_released = true;
         return false;
     }

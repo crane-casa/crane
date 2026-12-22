@@ -876,9 +876,6 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
     @import("html").script_execution.discardDocumentScripts(instance);
     // Clean up internal state from registry
     if (Registry.get(instance)) |internal| {
-        // A document that goes while a window still names it (its realm's
-        // end frees both) is fully active no more.
-        if (internal.default_view != null) @import("dom").document_activity.changed(instance.ctx);
         // Shadow mode (refcount step 3): what the counts would have said.
         // Nodes outside this document's own tree that still name it are
         // the ones step 7 makes its storage wait for.

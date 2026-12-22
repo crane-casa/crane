@@ -274,7 +274,9 @@ pub const BackForwardCache = struct {
             defer self.unlockList();
             self.entries.appendAssumeCapacity(.{ .page = page, .stored_at_ms = platform.monotonicMillis() });
         }
-        // The page and its frames are inactive while it is held (`holds`).
+        // The page and its frames are inactive while it is held (`holds`): a
+        // frame's navigable still shows it, so nothing else would say so. A
+        // page taken or evicted was inactive, and no such answer is kept.
         dom.document_activity.changed(page.realm);
         // Oldest first: the ones beyond the size go - "masked", as Chrome
         // reports kCacheLimit (back_forward_cache_can_store_document_result.cc
@@ -330,7 +332,6 @@ pub const BackForwardCache = struct {
             self.queueEviction(entry);
             return null;
         };
-        dom.document_activity.changed(page.realm);
         self.armTtl();
         return page;
     }
@@ -566,7 +567,6 @@ pub const BackForwardCache = struct {
             defer self.unlockList();
             break :blk self.entries.orderedRemove(index);
         };
-        dom.document_activity.changed(entry.page.realm);
         self.forgetQueued(entry.page.document);
         self.runEviction(entry.page);
     }

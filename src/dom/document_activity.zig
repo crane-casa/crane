@@ -28,7 +28,7 @@
 //! a dispatch). So a realm keeps the last "fully active" with the Browser's
 //! activity epoch (runtime.ActivityMemo, BrowserScope.activity_epoch), and
 //! asking again is one compare until something moves the epoch - `changed`,
-//! which every write of what the answer is read from calls. Blink asks a flag
+//! which every write that can end a "fully active" calls. Blink asks a flag
 //! of the listener's execution context (ExecutionContext::
 //! IsContextDestroyed, set as a frame detaches); Gecko and WebKit walk the
 //! container chain (nsPIDOMWindowInner::IsFullyActive,
@@ -149,8 +149,8 @@ inline fn stillSo(realm: runtime.Context, instance: *runtime.Instance) void {
 /// "inner invoke" steps 2.6-2.8 ask it of two globals before every listener.
 ///
 /// It needs no generation, where a task's document does: the epoch moved
-/// before the Window could be freed (Navigables.forgetWindow, and its
-/// realm's end).
+/// before the Window could be freed (Navigables.forgetWindow, which its
+/// teardown calls).
 pub inline fn knownActiveWindow(realm: runtime.Context) ?*runtime.Instance {
     const scope = realm.browser_scope orelse return null;
     if (realm.activity.epoch != scope.activityEpoch()) return null;
@@ -172,9 +172,9 @@ pub fn keepWindow(realm: runtime.Context, window: *runtime.Instance) void {
     realm.activity.at(scope.activityEpoch()).window = window;
 }
 
-/// Something `activity` is read from changed for a document of `realm`'s
-/// Browser: every kept answer is over (BrowserScope.activity_epoch says what
-/// must call it).
+/// A document of `realm`'s Browser that was fully active may not be any more:
+/// every kept answer is over (BrowserScope.activity_epoch says what must call
+/// it).
 pub fn changed(realm: runtime.Context) void {
     if (realm.browser_scope) |scope| scope.activityChanged();
 }

@@ -145,19 +145,24 @@ pub const BrowserScope = struct {
     /// (ContextData.activity) and a dispatch asks with one compare
     /// (dom.document_activity).
     ///
-    /// THE DUTY: whatever writes something those answers read calls
-    /// `activityChanged` right after the write. The answers read, and so the
-    /// writers are: a browsing context's active window and active document,
-    /// its closed and orphaned flags and the list of the live ones
-    /// (html.window.browsing_context); a document's window and its destroyed
-    /// flag (Document's impl); the pages the back/forward cache holds
-    /// (browser.BackForwardCache); a Window realm's parent and its detached
-    /// record (v8 protocol_realms) and a realm's engine context (there and
-    /// context_manager). A setting that stops a Browser's scripts, when
-    /// there is one, joins this list. Every Debug build finds each answer
-    /// again at every use and fails an assertion on a stale one, so a missed
-    /// write is a crash of the bug-finding run and the unit tests, not a
-    /// wrong answer in production.
+    /// THE DUTY: a write that can end a "yes" calls `activityChanged` right
+    /// after it. Only "yes" is kept, so a write that can only turn a "no"
+    /// into one owes nothing (a page the back/forward cache gives back, a
+    /// first window for a document), and neither does one that comes after
+    /// the write that ended it (a closed context's orphaned flag, a realm
+    /// retired after its Window's teardown). The writers: a browsing
+    /// context's active window and active document, their end and its closed
+    /// flag (html.window.browsing_context); a document's window and its
+    /// destroyed flag (Document's impl); a page the back/forward cache takes
+    /// (browser.BackForwardCache); a Window realm's parent, its detached
+    /// record and its engine context when the collector takes it (v8
+    /// protocol_realms). Each has a test that fails without it
+    /// (tests/v8/evt657_r4_activity_test.zig, tests/html/
+    /// nav4_bfcache_frames_test.zig); a new one - a setting that stops a
+    /// Browser's scripts, when there is one - brings its own. Every Debug
+    /// build finds each answer again at every use and fails an assertion on
+    /// a stale one, so a missed write is a crash of the bug-finding run and
+    /// the unit tests, not a wrong answer in production.
     ///
     /// Threads: a realm's answers are read from state of its own thread
     /// only, and each writer above writes on that thread - the window
