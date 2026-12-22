@@ -626,7 +626,8 @@ pub const ShadowIncludingWalk = struct {
         return .{ .root = root, .upcoming = root };
     }
 
-    pub fn next(self: *ShadowIncludingWalk) ?*NodeBase {
+    /// Inline, with `after`: a mutation's walk keeps its state in registers (lane ins653 D23).
+    pub inline fn next(self: *ShadowIncludingWalk) ?*NodeBase {
         const node = self.upcoming orelse return null;
         if (builtin.is_test) if (walked_for_test.get()) |count| {
             count.* += 1;
@@ -636,7 +637,7 @@ pub const ShadowIncludingWalk = struct {
         return node;
     }
 
-    fn after(self: *ShadowIncludingWalk, node: *NodeBase) ?*NodeBase {
+    inline fn after(self: *ShadowIncludingWalk, node: *NodeBase) ?*NodeBase {
         // A host's shadow tree comes just after it, before its children.
         if (node.is_shadow_host) {
             if (shadowRootForHost(node)) |shadow| {
@@ -697,9 +698,9 @@ pub fn shadowRootForHost(node: *const NodeBase) ?*NodeBase {
 /// leaf, a paragraph, a list item or a table row of a few cells fits (GitHub #674).
 pub const snapshot_inline_capacity = 32;
 
-/// The heap capacity a DescendantSnapshot starts at once its buffer is full: four times
-/// the buffer, so a large subtree's list grows a few times fewer than from eight.
-const snapshot_first_heap_capacity = snapshot_inline_capacity * 4;
+/// How much larger each block of a DescendantSnapshot is than the one it replaces, so a large
+/// subtree's list moves a few times only: 128 nodes, 512, 2,048.
+const growth = 4;
 
 /// `root`'s shadow-including descendants - inclusive or not - in shadow-including tree
 /// order (ShadowIncludingWalk), taken before any step over them runs: what DOM insert step
@@ -707,16 +708,18 @@ const snapshot_first_heap_capacity = snapshot_inline_capacity * 4;
 /// `snapshot_inline_capacity` nodes go to a buffer the caller declares, and past it all of
 /// them to the heap (GitHub #674; the infra.List it replaced allocated from the fifth node).
 pub const DescendantSnapshot = struct {
-    inline_nodes: *[snapshot_inline_capacity]*NodeBase,
-    heap: std.ArrayList(*NodeBase) = .empty,
+    /// Where the nodes are: the caller's buffer, or a block from the heap once they outgrew it.
+    slots: []*NodeBase,
     len: usize = 0,
+    /// Whether `slots` is the heap's.
+    on_heap: bool = false,
 
     pub const Which = enum { inclusive, exclusive };
 
     /// An empty snapshot a walk of the caller's own fills (`append`): the mutation algorithms
     /// take the nodes in the walk that connects them (dom.mutation insertedSubtree).
     pub fn init(inline_nodes: *[snapshot_inline_capacity]*NodeBase) DescendantSnapshot {
-        return .{ .inline_nodes = inline_nodes };
+        return .{ .slots = inline_nodes };
     }
 
     /// The snapshot of `root`'s descendants (`which`: with `root` first, or without it),
@@ -736,18 +739,19 @@ pub const DescendantSnapshot = struct {
     }
 
     pub inline fn append(self: *DescendantSnapshot, allocator: Allocator, node: *NodeBase) Allocator.Error!void {
-        if (self.len >= snapshot_inline_capacity) return self.appendToHeap(allocator, node);
-        self.inline_nodes[self.len] = node;
+        if (self.len == self.slots.len) try self.grow(allocator);
+        self.slots[self.len] = node;
         self.len += 1;
     }
 
-    fn appendToHeap(self: *DescendantSnapshot, allocator: Allocator, node: *NodeBase) Allocator.Error!void {
-        if (self.len == snapshot_inline_capacity and self.heap.items.len == 0) {
-            try self.heap.ensureTotalCapacity(allocator, snapshot_first_heap_capacity);
-            self.heap.appendSliceAssumeCapacity(self.inline_nodes);
-        }
-        try self.heap.append(allocator, node);
-        self.len += 1;
+    /// A block `growth` times as large, with the nodes so far.
+    fn grow(self: *DescendantSnapshot, allocator: Allocator) Allocator.Error!void {
+        @branchHint(.unlikely);
+        const larger = try allocator.alloc(*NodeBase, self.slots.len * growth);
+        @memcpy(larger[0..self.len], self.slots[0..self.len]);
+        self.deinit(allocator);
+        self.slots = larger;
+        self.on_heap = true;
     }
 
     /// Whether the snapshot is still `root`'s descendants (`which`), in order: what a caller that
@@ -761,16 +765,16 @@ pub const DescendantSnapshot = struct {
 
     /// The nodes, in shadow-including tree order.
     pub fn nodes(self: *const DescendantSnapshot) []const *NodeBase {
-        return if (self.len <= snapshot_inline_capacity) self.inline_nodes[0..self.len] else self.heap.items;
+        return self.slots[0..self.len];
     }
 
     /// Whether the nodes outgrew the caller's buffer.
     pub fn onHeap(self: *const DescendantSnapshot) bool {
-        return self.len > snapshot_inline_capacity;
+        return self.on_heap;
     }
 
     pub fn deinit(self: *DescendantSnapshot, allocator: Allocator) void {
-        self.heap.deinit(allocator);
+        if (self.on_heap) allocator.free(self.slots);
     }
 };
 

@@ -340,3 +340,194 @@ test "a subtree whose list cannot be allocated is connected and disconnected who
     counting.fail_index = std.math.maxInt(usize);
     for (nodes) |node| try testing.expect(!node.is_connected);
 }
+
+// ---------------------------------------------------------------------------------------------
+// D23: the walk lists the nodes from the first that a step is for, so a subtree with none is
+// listed nowhere
+// ---------------------------------------------------------------------------------------------
+
+test "a subtree no step is for is inserted and removed with no allocation, whatever its size" {
+    var counting = testing.FailingAllocator.init(testing.allocator, .{});
+    var page: Page = undefined;
+    try page.open(counting.allocator());
+    defer page.close();
+    // The audit lists every node.
+    const no_audit = dom.node_steps.overrideAuditForTest(false);
+    defer no_audit.restore();
+    const detached = try page.element("section");
+    defer dom.node_creation.destroyUninserted(detached);
+
+    // 101 nodes, past the walk's buffer (32) and its first heap block: elements with a class or
+    // no attribute at all, each with a Text.
+    const root = try page.element("ul");
+    for (0..50) |i| {
+        const item = try page.element("li");
+        if (i % 2 == 0) try interfaces.Element.call_setAttribute(item, str("class"), .{ .domstring = str("item") });
+        try append(item, try interfaces.Document.call_createTextNode(page.document, str("text")));
+        try append(root, item);
+    }
+
+    for ([_]Node{ detached, page.html }) |parent| {
+        // What the first insertion and removal under this parent make once.
+        try append(parent, root);
+        try remove(parent, root);
+        const leaf = try page.element("li");
+        var before = counting.allocations;
+        try append(parent, leaf);
+        const leaf_insert = counting.allocations - before;
+        before = counting.allocations;
+        try remove(parent, leaf);
+        const leaf_remove = counting.allocations - before;
+
+        before = counting.allocations;
+        try append(parent, root);
+        try testing.expectEqual(leaf_insert, counting.allocations - before);
+        before = counting.allocations;
+        try remove(parent, root);
+        try testing.expectEqual(leaf_remove, counting.allocations - before);
+    }
+}
+
+/// Insertion and removing steps for elements with a `title`, which `node_steps` cannot know
+/// from the node's kind: the filter names the attribute.
+const Titled = struct {
+    var inserted: [8]*NodeBase = undefined;
+    var inserted_count: usize = 0;
+    var removed: [8]*NodeBase = undefined;
+    var removed_count: usize = 0;
+    /// The node that the step for the first titled one gives a title.
+    var give: ?*NodeBase = null;
+
+    fn reset() void {
+        inserted_count = 0;
+        removed_count = 0;
+        give = null;
+    }
+
+    fn insertion(node: *NodeBase) bool {
+        inserted[inserted_count] = node;
+        inserted_count += 1;
+        const other = give orelse return false;
+        give = null;
+        Late.setTitle(other);
+        return true;
+    }
+
+    fn removing(node: *NodeBase, old_parent: ?*NodeBase) bool {
+        _ = old_parent;
+        removed[removed_count] = node;
+        removed_count += 1;
+        const other = give orelse return false;
+        give = null;
+        Late.setTitle(other);
+        return true;
+    }
+
+    fn register() void {
+        const filter: dom.node_steps.Filter = .{ .elements = true, .named = .of(&.{"title"}) };
+        dom.node_steps.registerInsertion(.{ .run = &insertion, .filter = filter });
+        dom.node_steps.registerRemoving(.{ .run = &removing, .filter = filter });
+    }
+
+    fn expect(ran: []const *NodeBase, expected: []const Node) !void {
+        try testing.expectEqual(expected.len, ran.len);
+        for (expected, ran) |node, got| try testing.expectEqual(base(node), got);
+    }
+};
+
+test "the steps run from the first node one is for, and a step that acts brings in the nodes after its own" {
+    var page: Page = undefined;
+    try page.open(testing.allocator);
+    defer page.close();
+    const registries = dom.mutation.overrideRegistriesForTest();
+    defer registries.restore();
+    Titled.register();
+    // Without the audit, which calls the steps the dispatch skipped too.
+    const no_audit = dom.node_steps.overrideAuditForTest(false);
+    defer no_audit.restore();
+
+    for (0..2) |round| {
+        const root = try page.element("div");
+        const before = try page.add(root, "p");
+        const titled = try page.add(before, "b");
+        const between = try page.add(root, "p");
+        const last = try page.add(root, "p");
+        const parent = if (round == 0) page.html else try page.element("section");
+        defer if (round == 1) dom.node_creation.destroyUninserted(parent);
+        Late.setTitle(base(titled));
+        Late.setTitle(base(last));
+
+        // Two of the five have one.
+        Titled.reset();
+        try append(parent, root);
+        try Titled.expect(Titled.inserted[0..Titled.inserted_count], &.{ titled, last });
+        try remove(parent, root);
+        try Titled.expect(Titled.removed[0..Titled.removed_count], &.{ titled, last });
+
+        // The first one's insertion step gives one to a node after it, and its removing step then
+        // to one that the walk passed over, which is before it: no step runs for that one.
+        Titled.reset();
+        Titled.give = base(between);
+        try append(parent, root);
+        try Titled.expect(Titled.inserted[0..Titled.inserted_count], &.{ titled, between, last });
+        Titled.reset();
+        Titled.give = base(before);
+        try remove(parent, root);
+        try Titled.expect(Titled.removed[0..Titled.removed_count], &.{ titled, between, last });
+        // The next insertion finds it.
+        Titled.reset();
+        try append(parent, root);
+        try Titled.expect(Titled.inserted[0..Titled.inserted_count], &.{ before, titled, between, last });
+        try remove(parent, root);
+    }
+}
+
+test "which nodes of a subtree a step is for: their kind's, their parent's kind's, a generic one's" {
+    var page: Page = undefined;
+    try page.open(testing.allocator);
+    defer page.close();
+    const Attributes = dom.element_data.Attributes;
+
+    const Case = struct { name: []const u8, inserted: bool, removed: bool };
+    // Kinds by hand: a details element has insertion steps and no removing ones, an embed
+    // post-connection and removing steps.
+    for ([_]Case{
+        .{ .name = "div", .inserted = false, .removed = false },
+        .{ .name = "a", .inserted = false, .removed = false },
+        .{ .name = "details", .inserted = true, .removed = false },
+        .{ .name = "embed", .inserted = true, .removed = true },
+        .{ .name = "script", .inserted = true, .removed = true },
+    }) |case| {
+        const node = base(try page.element(case.name));
+        defer dom.node_creation.destroyUninserted(node.instance());
+        for ([_]bool{ false, true }) |connected| {
+            var inserting: dom.node_steps.Due(.insertion) = .init(node, connected, false, null);
+            try testing.expectEqual(case.inserted, inserting.hasStepFor(node, Attributes.of(node)));
+            var removing: dom.node_steps.Due(.removing) = .init(node, connected, false, null);
+            try testing.expectEqual(case.removed, removing.hasStepFor(node, Attributes.of(node)));
+        }
+    }
+
+    // A generic step's: autofocus, in a connected tree alone.
+    const plain = try page.element("div");
+    defer dom.node_creation.destroyUninserted(plain);
+    try interfaces.Element.call_setAttribute(plain, str("autofocus"), .{ .domstring = str("") });
+    for ([_]bool{ false, true }) |connected| {
+        var due: dom.node_steps.Due(.insertion) = .init(base(plain), connected, false, null);
+        try testing.expectEqual(connected, due.hasStepFor(base(plain), Attributes.of(base(plain))));
+    }
+
+    // A media element's children: the parent's kind has a step for each, so every node after one is
+    // asked in full - and the root of a removal, whose old parent is one.
+    const video = try page.element("video");
+    defer dom.node_creation.destroyUninserted(video);
+    const child = try page.add(video, "p");
+    var due: dom.node_steps.Due(.insertion) = .init(base(video), false, false, null);
+    try testing.expect(!due.hasStepFor(base(child), Attributes.of(base(child))));
+    try testing.expect(due.hasStepFor(base(video), Attributes.of(base(video))));
+    try testing.expect(due.hasStepFor(base(child), Attributes.of(base(child))));
+    var into: dom.node_steps.Due(.insertion) = .init(base(child), false, false, base(video));
+    try testing.expect(into.hasStepFor(base(child), Attributes.of(base(child))));
+    var out: dom.node_steps.Due(.removing) = .init(base(child), false, true, base(video));
+    try testing.expect(out.hasStepFor(base(child), Attributes.of(base(child))));
+}

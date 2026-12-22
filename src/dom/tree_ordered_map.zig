@@ -631,8 +631,9 @@ const LazyScope = struct {
 /// walk that sets the node's connected flag). A node of a shadow tree under the subtree is not
 /// one of these: its scope is its shadow root's, which it neither joins nor leaves.
 ///
-/// Nearly every node has no key, and an element with no attribute at all is told by one load
-/// (`element_data.mayHaveAttributes`), so nothing is asked of the tree scope until the first
+/// Nearly every node has no key, and its attributes, which the walk reads once for everything that
+/// asks of them, say so: it has none, or none of them is an `id` or a `name`
+/// (`element_data.Attributes.mayHaveKey`). So nothing is asked of the tree scope until the first
 /// element that has one. The scope is then found once, before its first element's facts where
 /// the tree is not connected: a detached tree's root is mostly an element or a plain
 /// DocumentFragment, which has no maps, and a connected tree's is a document, which has.
@@ -644,12 +645,22 @@ pub const Subtree = struct {
         return .{ .scope = .{ .parent = parent } };
     }
 
-    pub inline fn joins(self: *Subtree, node: *NodeBase) void {
-        if (element_data.mayHaveAttributes(node)) self.change(node, .joins);
+    /// `attributes` are `node`'s.
+    pub inline fn joins(self: *Subtree, node: *NodeBase, attributes: element_data.Attributes) void {
+        if (mayHaveKey(node, attributes)) self.change(node, .joins);
     }
 
-    pub inline fn leaves(self: *Subtree, node: *NodeBase) void {
-        if (element_data.mayHaveAttributes(node)) self.change(node, .leaves);
+    pub inline fn leaves(self: *Subtree, node: *NodeBase, attributes: element_data.Attributes) void {
+        if (mayHaveKey(node, attributes)) self.change(node, .leaves);
+    }
+
+    inline fn mayHaveKey(node: *NodeBase, attributes: element_data.Attributes) bool {
+        const may = attributes.mayHaveKey();
+        if (builtin.mode == .debug and !may) {
+            const facts = factsOf(node) orelse return false;
+            invariant.assert(!facts.hasKeys(), @src());
+        }
+        return may;
     }
 
     fn change(self: *Subtree, node: *NodeBase, comptime way: enum { joins, leaves }) void {

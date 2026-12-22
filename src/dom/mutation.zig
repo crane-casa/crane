@@ -48,6 +48,7 @@ const heading_offsets = @import("heading_offsets.zig");
 const inspector_probes = @import("inspector_probes.zig");
 const slot_helpers = @import("slot_helpers.zig");
 const character_data = @import("character_data.zig");
+const element_data = @import("element_data.zig");
 const node_steps = @import("node_steps.zig");
 
 // Interface types needed for mutation observer integration
@@ -228,11 +229,20 @@ fn runRemovingStepsForSnapshot(
 /// insertion/removing/moving steps") - a form-associated custom element's form owner reset, part
 /// of its HTML element removing steps, first (resetRemovedFormControl). Whether a step acted.
 fn runRemovingStepsOn(node: *NodeBase, old_parent: *NodeBase, parent_connected: bool) bool {
-    if (node.node_type == ELEMENT_NODE and node.element.customElementState() == .custom) {
+    return runRemovingStepsFor(node, element_data.Attributes.of(node), old_parent, parent_connected);
+}
+
+/// `runRemovingStepsOn` for `node`, whose attributes the caller has read (`attributes`).
+inline fn runRemovingStepsFor(node: *NodeBase, attributes: element_data.Attributes, old_parent: *NodeBase, parent_connected: bool) bool {
+    if (isCustom(node)) {
         if (parent_connected) enqueueCustomElementCallback(node, .disconnected, .none);
         resetRemovedFormControl(node);
     }
-    return node_steps.runRemoving(node, old_parent);
+    return node_steps.runRemovingFor(node, old_parent, attributes);
+}
+
+inline fn isCustom(node: *const NodeBase) bool {
+    return node.node_type == ELEMENT_NODE and node.element.customElementState() == .custom;
 }
 
 /// "Insert" step 7 for `node`, just linked under `parent`, from the link to step 7.7: `node` and
@@ -252,7 +262,7 @@ fn runRemovingStepsOn(node: *NodeBase, old_parent: *NodeBase, parent_connected: 
 /// node_steps.runInsertion).
 ///
 /// ONE walk of the subtree (lane ins653 D18, GitHub #653): it sets the flags, hands the light
-/// nodes to the maps and lists the nodes the steps run over. Each was a walk of its own, and steps
+/// nodes to the maps and finds the nodes the steps are for. Each was a walk of its own, and steps
 /// 10-12 a fourth. Blink does the same work in one walk too
 /// (ContainerNode::NotifyNodeInsertedInternal: each node's InsertedInto sets its flags, updates
 /// the TreeScope's maps and says whether it has post-insertion steps), WebKit in
@@ -260,12 +270,25 @@ fn runRemovingStepsOn(node: *NodeBase, old_parent: *NodeBase, parent_connected: 
 /// maps, before any insertion step, slot step or form owner reset; the flags - is there before the
 /// first step runs, as before.
 ///
-/// The list is taken before any step runs, since a step can change the tree: in a stack buffer
-/// (insertedSubtree) up to tree_helpers.snapshot_inline_capacity nodes, so a paragraph or a list
-/// item allocates nothing (GitHub #674).
+/// A step can change the tree, so the steps run over a list taken before any of them: in a stack
+/// buffer (insertedSubtree) up to tree_helpers.snapshot_inline_capacity nodes, so a paragraph or a
+/// list item allocates nothing (GitHub #674). And no step runs before the first node that one is
+/// for, so the list starts there (lane ins653 D23; node_steps.Due): a subtree of plain elements and
+/// text, of any size, is walked once and listed nowhere. A Debug build lists every node, and fails
+/// where a step had something to do for one that the walk passed over.
+///
+/// The fast fragment parser's build (`.parser_detached`, appendParserBuilt) walks nothing: no
+/// document holds the tree, so no node is connected, no tree scope's maps take one - its
+/// DocumentFragment is no shadow root - and no step of 7.7 runs.
 fn insertedInto(allocator: std.mem.Allocator, node: *NodeBase, parent: *NodeBase, connected: bool, comptime steps: InsertSteps) bool {
-    if (isShadowIncludingLeaf(node)) return insertedLeaf(allocator, node, parent, connected, steps);
-    return insertedSubtree(allocator, node, parent, connected, steps);
+    if (steps == .parser_detached) {
+        invariant.assert(!connected, @src());
+        if (node_steps.auditingNow()) invariant.assert(!tree_ordered_map.inScope(parent), @src());
+        stepsBeforeInsertion(allocator, node, parent);
+        return false;
+    }
+    if (isShadowIncludingLeaf(node)) return insertedLeaf(allocator, node, parent, connected);
+    return insertedSubtree(allocator, node, parent, connected);
 }
 
 /// `insertedInto` for a node with a subtree. This function declares the list's buffer and nothing
@@ -274,22 +297,23 @@ fn insertedInto(allocator: std.mem.Allocator, node: *NodeBase, parent: *NodeBase
 /// UTC: "ok to turn off ReleaseSafe's safety around the buffer"). insertedSubtreeWith, which uses
 /// it, keeps every check. No byte is read before it is written: DescendantSnapshot reads its first
 /// `len` entries alone, and `append` writes an entry before it counts it.
-fn insertedSubtree(allocator: std.mem.Allocator, node: *NodeBase, parent: *NodeBase, connected: bool, comptime steps: InsertSteps) bool {
+fn insertedSubtree(allocator: std.mem.Allocator, node: *NodeBase, parent: *NodeBase, connected: bool) bool {
     @setRuntimeSafety(false);
     var inline_nodes: [tree_helpers.snapshot_inline_capacity]*NodeBase = undefined;
-    return insertedSubtreeWith(allocator, node, parent, connected, &inline_nodes, steps);
+    return insertedSubtreeWith(allocator, node, parent, connected, &inline_nodes);
 }
 
 /// `insertedInto` for a node with no child and no shadow root - its own only shadow-including
 /// inclusive descendant, and most of what is inserted: no walk and no list.
-inline fn insertedLeaf(allocator: std.mem.Allocator, node: *NodeBase, parent: *NodeBase, connected: bool, comptime steps: InsertSteps) bool {
+inline fn insertedLeaf(allocator: std.mem.Allocator, node: *NodeBase, parent: *NodeBase, connected: bool) bool {
     var maps: tree_ordered_map.Subtree = .of(parent);
     if (connected) node.is_connected = true;
-    if (joinsScope(parent, steps)) maps.joins(node);
+    const attributes: element_data.Attributes = .of(node);
+    maps.joins(node, attributes);
+    // They change no tree and no attribute.
     stepsBeforeInsertion(allocator, node, parent);
-    if (steps == .parser_detached) return false;
     runCustomElementInsertionSteps(node);
-    return node_steps.runInsertion(node);
+    return node_steps.runInsertionFor(node, attributes);
 }
 
 fn insertedSubtreeWith(
@@ -298,44 +322,44 @@ fn insertedSubtreeWith(
     parent: *NodeBase,
     connected: bool,
     inline_nodes: *[tree_helpers.snapshot_inline_capacity]*NodeBase,
-    comptime steps: InsertSteps,
 ) bool {
     var maps: tree_ordered_map.Subtree = .of(parent);
     var descendants: tree_helpers.DescendantSnapshot = .init(inline_nodes);
     defer descendants.deinit(allocator);
     // A list that cannot be made leaves the flags and the maps as whole as one that can.
-    var listed = steps != .parser_detached;
-    const in_scope = joinsScope(parent, steps);
+    var listed = true;
+    const audit = node_steps.auditingNow();
+    // The nodes before the first that a step is for, which only a Debug build lists.
+    var passed_over: usize = 0;
+    var due: node_steps.Due(.insertion) = .init(node, connected, false, parent);
     var walk = tree_helpers.ShadowIncludingWalk.init(node);
     while (walk.next()) |descendant| {
         if (connected) descendant.is_connected = true;
-        if (in_scope and !walk.in_shadow) maps.joins(descendant);
+        const attributes: element_data.Attributes = .of(descendant);
+        if (!walk.in_shadow) maps.joins(descendant, attributes);
+        if (descendants.len == passed_over and !customElementStepsDue(descendant) and !due.hasStepFor(descendant, attributes)) {
+            if (!audit) continue;
+            passed_over += 1;
+        }
         if (listed) descendants.append(allocator, descendant) catch {
             listed = false;
         };
     }
     stepsBeforeInsertion(allocator, node, parent);
-    if (steps == .parser_detached) return false;
     if (!listed) {
         // No list past the buffer: the insertion steps over the light tree, in tree order.
         runInsertionStepsRecursive(node);
         return true;
     }
-    if (node_steps.auditingNow()) invariant.assert(descendants.stands(node, .inclusive), @src());
+    if (audit) invariant.assert(descendants.stands(node, .inclusive), @src());
     var post_connection_due = false;
-    for (descendants.nodes()) |descendant| {
+    for (descendants.nodes(), 0..) |descendant, i| {
         runCustomElementInsertionSteps(descendant);
-        if (node_steps.runInsertion(descendant)) post_connection_due = true;
+        if (!node_steps.runInsertion(descendant)) continue;
+        if (audit and i < passed_over) invariant.fail(@src(), "an insertion step was for a node that the walk of the subtree passed over: a release build runs none for it");
+        post_connection_due = true;
     }
     return post_connection_due;
-}
-
-/// Whether a node inserted under `parent` can join a tree scope's maps: not in the fast fragment
-/// parser's detached build, whose DocumentFragment is no shadow root (appendParserBuilt).
-inline fn joinsScope(parent: *NodeBase, comptime steps: InsertSteps) bool {
-    if (steps != .parser_detached) return true;
-    if (node_steps.auditingNow()) invariant.assert(!tree_ordered_map.inScope(parent), @src());
-    return false;
 }
 
 /// What "insert" does between a node's place in its new tree and step 7.7: it changes no tree.
@@ -359,17 +383,19 @@ inline fn stepsBeforeInsertion(allocator: std.mem.Allocator, node: *NodeBase, pa
 /// `parent_connected` is step 11's isParentConnected.
 ///
 /// One walk of the subtree, as an insertion's (insertedInto): it lists the descendants that step 14
-/// runs over. The spec reads them after step 13, `node`'s
+/// runs over, from the first that a step is for. The spec reads them after step 13, `node`'s
 /// own steps, so when one of those acted - a removing step that changes the tree says it did - the
 /// list is taken again.
 fn removedFrom(allocator: std.mem.Allocator, node: *NodeBase, parent: *NodeBase, parent_connected: bool) void {
     if (isShadowIncludingLeaf(node)) {
         var maps: tree_ordered_map.Subtree = .of(parent);
         node.is_connected = false;
-        maps.leaves(node);
+        const attributes: element_data.Attributes = .of(node);
+        maps.leaves(node, attributes);
+        // They change no tree and no attribute.
         stepsBeforeRemoving(allocator, node, parent);
         // Its own steps acted: they may have given it a child.
-        if (runRemovingStepsOn(node, parent, parent_connected)) runRemovingStepsForDescendants(allocator, node, parent, parent_connected);
+        if (runRemovingStepsFor(node, attributes, parent, parent_connected)) runRemovingStepsForDescendants(allocator, node, parent, parent_connected);
         return;
     }
     removedSubtree(allocator, node, parent, parent_connected);
@@ -397,20 +423,33 @@ fn removedSubtreeWith(
     // The node is already detached: a list that cannot be made must not skip a flag, a map or a
     // shadow descendant's cleanup.
     var listed = true;
+    const audit = node_steps.auditingNow();
+    // As insertedSubtreeWith's.
+    var passed_over: usize = 0;
+    var due: node_steps.Due(.removing) = .init(node, parent.is_connected or parent.node_type == DOCUMENT_NODE, false, null);
     var walk = tree_helpers.ShadowIncludingWalk.init(node);
     while (walk.next()) |descendant| {
         descendant.is_connected = false;
-        if (!walk.in_shadow) maps.leaves(descendant);
-        if (descendant != node and listed) descendants.append(allocator, descendant) catch {
+        const attributes: element_data.Attributes = .of(descendant);
+        if (!walk.in_shadow) maps.leaves(descendant, attributes);
+        if (descendant == node) continue;
+        if (descendants.len == passed_over and !isCustom(descendant) and !due.hasStepFor(descendant, attributes)) {
+            if (!audit) continue;
+            passed_over += 1;
+        }
+        if (listed) descendants.append(allocator, descendant) catch {
             listed = false;
         };
     }
     stepsBeforeRemoving(allocator, node, parent);
     if (runRemovingStepsOn(node, parent, parent_connected)) return runRemovingStepsForDescendants(allocator, node, parent, parent_connected);
     if (!listed) return runRemovingStepsUnlisted(node, parent, parent_connected);
-    if (node_steps.auditingNow() and !descendants.stands(node, .exclusive))
+    if (audit and !descendants.stands(node, .exclusive))
         invariant.fail(@src(), "a removing step changed the subtree of the node it ran for and returned that it did not act: remove step 14 would run over nodes that left it");
-    for (descendants.nodes()) |descendant| _ = runRemovingStepsOn(descendant, parent, parent_connected);
+    for (descendants.nodes(), 0..) |descendant, i| {
+        if (runRemovingStepsOn(descendant, parent, parent_connected) and audit and i < passed_over)
+            invariant.fail(@src(), "a removing step was for a node that the walk of the subtree passed over: a release build runs none for it");
+    }
 }
 
 /// What "remove" does between a node's leaving its old tree and its removing steps: it changes no
@@ -2785,7 +2824,11 @@ fn formSubtreeMoved(node: *NodeBase, old_parent: ?*NodeBase, new_parent: ?*NodeB
 
 /// Insert steps 7.7.1-7.7.2 for `node`: nearly every node answers from its own flags.
 inline fn runCustomElementInsertionSteps(node: *NodeBase) void {
-    if (!node.is_connected) return;
+    if (customElementStepsDue(node)) connectCustomElement(node);
+}
+
+inline fn customElementStepsDue(node: *const NodeBase) bool {
+    if (!node.is_connected) return false;
     switch (node.node_type) {
         // The element's own flags answer for nearly every element (lane ins653 D8): one in the
         // "uncustomized" state was made with neither a valid custom element name nor an is value
@@ -2794,12 +2837,11 @@ inline fn runCustomElementInsertionSteps(node: *NodeBase) void {
         // remember the document. Blink (Element::InsertedInto), Gecko
         // (Element::BindToTree) and WebKit (Element::insertedIntoAncestor) test the element's
         // own custom element state here too.
-        ELEMENT_NODE => if (node.element.registry_place != .rare and node.element.customElementState() == .uncustomized) return,
+        ELEMENT_NODE => return node.element.registry_place == .rare or node.element.customElementState() != .uncustomized,
         // A shadow root, below.
-        DOCUMENT_FRAGMENT_NODE => {},
-        else => return,
+        DOCUMENT_FRAGMENT_NODE => return true,
+        else => return false,
     }
-    connectCustomElement(node);
 }
 
 fn connectCustomElement(node: *NodeBase) void {
