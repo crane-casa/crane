@@ -5,7 +5,7 @@
 //! each was a walk of its own. One walk answers the first three before any step runs; a node's
 //! insertion steps answer the last as they run.
 //!
-//! The walks are counted by tree_helpers.ShadowIncludingWalk itself (`overrideWalkedForTest`),
+//! The walks are counted by tree_helpers.ShadowIncludingWalk itself (`walk_count`, in test builds only),
 //! with the Debug audit off, which walks again to check each answer. The rest of this file is what
 //! the one walk must not lose: a list taken again when a step changed the tree under it, a shadow
 //! tree's IDs in its own maps only, and every node's flag when no list can be allocated.
@@ -93,7 +93,7 @@ test "an insertion walks a connected subtree once, a removal once, and a leaf's 
     const leaf = try page.element("div");
 
     var walked: u64 = 0;
-    const counting = dom.tree_helpers.overrideWalkedForTest(&walked);
+    const counting = dom.tree_helpers.walk_count.overrideForTest(&walked);
     defer counting.restore();
 
     try append(page.html, list);
@@ -120,7 +120,7 @@ test "a detached insertion walks the subtree once" {
     for (0..3) |_| _ = try page.add(try page.add(list, "li"), "b");
 
     var walked: u64 = 0;
-    const counting = dom.tree_helpers.overrideWalkedForTest(&walked);
+    const counting = dom.tree_helpers.walk_count.overrideForTest(&walked);
     defer counting.restore();
     try append(parent, list);
     try testing.expectEqual(@as(u64, 7), walked);

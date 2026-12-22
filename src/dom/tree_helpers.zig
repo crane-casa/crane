@@ -629,9 +629,7 @@ pub const ShadowIncludingWalk = struct {
     /// Inline, with `after`: a mutation's walk keeps its state in registers (lane ins653 D23).
     pub inline fn next(self: *ShadowIncludingWalk) ?*NodeBase {
         const node = self.upcoming orelse return null;
-        if (builtin.is_test) if (walked_for_test.get()) |count| {
-            count.* += 1;
-        };
+        if (builtin.is_test) walk_count.handedOut();
         self.in_shadow = self.shadows != 0;
         self.upcoming = self.after(node);
         return node;
@@ -664,14 +662,21 @@ pub const ShadowIncludingWalk = struct {
     }
 };
 
-/// A test's count of the nodes every ShadowIncludingWalk handed out: how often a mutation walks
-/// the subtree it moves (lane ins653 D18). Null but in the test that counts, and read in test
-/// builds only. Process-wide, written once at start-up (hook.zig).
-var walked_for_test: hook.Hook(?*u64) = .init(null);
+/// A test's count of the nodes every ShadowIncludingWalk hands out: how often a mutation walks the
+/// subtree it moves (lane ins653 D18). It exists in test builds only: a build that is not a test has
+/// neither the variable nor the add.
+pub const walk_count = if (builtin.is_test) struct {
+    // process-wide: a test build's pointer to the count its test owns, null but while that test's override lives (hook.zig restores it); no other build has it
+    var counter: hook.Hook(?*u64) = .init(null);
 
-pub fn overrideWalkedForTest(count: *u64) @TypeOf(walked_for_test).Override {
-    return walked_for_test.overrideForTest(count);
-}
+    pub fn overrideForTest(count: *u64) @TypeOf(counter).Override {
+        return counter.overrideForTest(count);
+    }
+
+    inline fn handedOut() void {
+        if (counter.get()) |count| count.* += 1;
+    }
+} else struct {};
 
 /// The host of the shadow root `node`, or null for any other node.
 fn hostOfShadowRoot(node: *const NodeBase) ?*NodeBase {

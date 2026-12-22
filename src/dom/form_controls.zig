@@ -96,7 +96,7 @@ pub fn install(control: Control) void {
 /// is the options' state.
 pub const SelectionAttributeSteps = struct { select: AttributeSteps, optgroup: AttributeSteps };
 const AttributeSteps = @import("attribute_change_steps.zig").Steps;
-/// Process-wide, written once at start-up (hook.zig).
+// process-wide: the option impl's selectedness steps - the same two functions for every Browser, installed once at process start (hook.zig)
 var selection_attribute_steps: hook.Hook(?SelectionAttributeSteps) = .init(null);
 
 pub fn installSelectionAttributeSteps(steps: SelectionAttributeSteps) void {
