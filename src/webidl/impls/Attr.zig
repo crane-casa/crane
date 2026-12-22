@@ -52,19 +52,8 @@ pub const InternalState = struct {
     /// from a freed slot in a teardown sweep.
     owner_element: ?*runtime.Instance,
     owner_generation: u64 = 0,
-    /// What keeps `owner_element` for the attribute and for script: an Attr
-    /// script holds keeps its element, and through it the element's tree and
-    /// document, for as long as it is the element's. One counted reference,
-    /// named to the collector (`traceHeldNodes`; GitHub #785). Blink:
-    /// Attr::Trace visits element_ (core/dom/attr.cc); WebKit's Attr holds a
-    /// WeakPtr and keeps the element through its wrapper's opaque root. It
-    /// was a generation-checked pointer, so `attr.ownerElement` read null
-    /// once script let the element go (lane ownerdoc,
-    /// crane/od-attr-keeps-element-and-document.html), then an edge from the
-    /// Attr's wrapper. An Attr is made when script asks for it, and wrapped
-    /// at once (Element's ensureAttrNode); its element keeps it by an edge
-    /// from its own wrapper, so the two go together.
-    element_hold: dom.node_holds.NodeMemberHold = .{},
+    /// Whether `element_slot`'s edge holds `owner_element`.
+    element_traced: bool = false,
 
     pub fn init(allocator: std.mem.Allocator) InternalState {
         return .{
@@ -88,13 +77,6 @@ pub const InternalState = struct {
         self.prefix = null;
         self.local_name = "";
         self.value = &[_]u8{};
-    }
-
-    /// VTable.trace_held_nodes: an Attr is a node, which the collector's walk
-    /// asks where it visits it.
-    pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
-        const internal = getInternal(instance) orelse return;
-        internal.element_hold.trace(tracer);
     }
 };
 
@@ -130,9 +112,37 @@ pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, compti
     state.own._internal = try States.create(instance, InternalState.init(allocator));
 }
 
-/// The edge an engine that traces no held node keeps in the hold's place
-/// (node_holds.NodeMemberHold).
+/// The member an attribute keeps its element in (engine.traceChild): an Attr
+/// script holds keeps its element, and through it the element's tree and
+/// document, for as long as it is the element's. Blink: Attr::Trace visits
+/// element_ (core/dom/attr.cc); WebKit's Attr holds a WeakPtr and keeps the
+/// element through its wrapper's opaque root. It was a generation-checked
+/// pointer, so `attr.ownerElement` read null once script let the element go
+/// (lane ownerdoc, crane/od-attr-keeps-element-and-document.html). An Attr is
+/// made when script asks for it (Element's ensureAttrNode, which wraps it
+/// through the element's own edge to it); until its wrapper is made the edge
+/// waits, the element held strongly, and `deinit` lets it go.
+///
+/// An edge and not a count (GitHub #785, dom.node_holds): native code asks for
+/// Attr nodes of elements script never touched (an XPath attribute step), and
+/// the element's own edge to the Attr is a strong hold until the element has a
+/// wrapper or is torn down, which a count held here would put off for good
+/// (tests/html/evt657_r7_untouched_owner_test.zig). This edge gives the
+/// element its wrapper, and the two go together.
 const element_slot: engine.TracedSlot = .{ .name = "ownerElement" };
+
+/// Keep `element` as `instance`'s element (`element_slot`), or let the one it
+/// kept go.
+fn keepElement(instance: *runtime.Instance, internal: *InternalState, element: ?*runtime.Instance) void {
+    if (element) |el| {
+        // traced-edges: leak-shape: the element is read only through liveElement, which checks its slab generation, so a lost edge reads as no element, never a freed one
+        engine.traceChild(instance, el, element_slot);
+        internal.element_traced = true;
+    } else if (internal.element_traced) {
+        internal.element_traced = false;
+        engine.forgetTracedChild(instance, element_slot);
+    }
+}
 
 /// This attribute's element, if it has one that is still alive.
 fn liveElement(internal: *const InternalState) ?*runtime.Instance {
@@ -174,14 +184,16 @@ fn detachHook(instance: *runtime.Instance, value: []const u8) dom.attr_nodes.Err
     internal.value = copy;
     internal.owner_element = null;
     internal.owner_generation = 0;
-    internal.element_hold.release(instance, element_slot);
+    keepElement(instance, internal, null);
 }
 
 /// Attr's own teardown: the generated chain runs Node's after it.
 pub fn deinitOwn(instance: *runtime.Instance) void {
     const state = instance.getState(State);
     if (state.own._internal) |internal| {
-        internal.element_hold.release(instance, element_slot);
+        // An Attr its wrapper's collection frees has no edge left to end; one
+        // freed unwrapped lets go of the element waiting for its wrapper.
+        if (internal.element_traced) engine.forgetTracedChild(instance, element_slot);
         // What the state owns, then the block itself, back to the arena -
         // not just what it points to: without the block the state struct
         // stayed allocated for the life of the process (208 bytes per
@@ -327,7 +339,7 @@ pub fn setOwnerElement(instance: *runtime.Instance, element: ?*runtime.Instance)
     const internal = getInternal(instance) orelse return error.InvalidStateError;
     internal.owner_element = element;
     internal.owner_generation = if (element) |el| runtime.SlabAllocator.generationOf(el) else 0;
-    internal.element_hold.set(instance, element, element_slot);
+    keepElement(instance, internal, element);
     if (element) |el| {
         if (interfaces.Node.get_ownerDocument(el) catch null) |document| {
             try dom.node_document.set(instance, document);

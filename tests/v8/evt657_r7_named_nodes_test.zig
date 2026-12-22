@@ -1,9 +1,10 @@
 //! An object that names one node for its life - the submitter of a
 //! SubmitEvent, the source of a CommandEvent and a ToggleEvent, the target of
-//! a Touch, the element of an Attr, of its ElementInternals, its custom states
-//! and its validity, the document of a Selection - holds it by a counted hold,
-//! and writes nothing on its wrapper for it (GitHub #785, after
-//! evt657_r7_held_nodes_test.zig).
+//! a Touch, the element of its ElementInternals and its custom states, the
+//! document of a Selection - holds it by a counted hold, and writes nothing on
+//! its wrapper for it (GitHub #785, after evt657_r7_held_nodes_test.zig). An
+//! Attr and a control's validity keep their element by an edge still: the
+//! element keeps them (tests/html/evt657_r7_untouched_owner_test.zig).
 //!
 //! Where script can read the node back, the object names it to the collector
 //! too: it comes back with its own wrapper and the page's property on it.
@@ -45,7 +46,7 @@ const setup =
     \\'ok'
 ;
 
-test "evt657 r7: an event that names an element, a touch and an Attr keep it, its wrapper and the page's property on it, and draw no edge" {
+test "evt657 r7: an event that names an element and a touch keep it, its wrapper and the page's property on it, and draw no edge" {
     var page = try fixture.Page.make();
     defer page.end();
     try fixture.ok(page.realm, setup);
@@ -54,7 +55,6 @@ test "evt657 r7: an event that names an element, a touch and an Attr keep it, it
         .{ "new CommandEvent('x', { source: made('source') })", "source" },
         .{ "new ToggleEvent('x', { source: made('source') })", "source" },
         .{ "new Touch({ identifier: 1, target: made('target') })", "target" },
-        .{ "(made('ownerElement').setAttribute('title', 'x'), weak.node.deref().getAttributeNode('title'))", "ownerElement" },
     }) |case| {
         errdefer std.debug.print("of {s}\n", .{case[0]});
         try fixture.ok(page.realm, "globalThis.holder = " ++ case[0] ++ "; 'ok'");
@@ -81,7 +81,6 @@ test "evt657 r7: an Attr taken off its element lets it go, and a selection draws
         \\selection.collapse(document.body, 0);
         \\'ok'
     );
-    try expectNoEdge(&page, "attribute", .{ .name = "ownerElement" });
     try expectNoEdge(&page, "selection", .{ .name = "document" });
     collect(&page);
     try fixture.expect(page.realm, "[attribute.value, String(attribute.ownerElement), String(weak.node.deref()), selection.anchorNode === document.body].join(' ')", "x null undefined true");
@@ -104,7 +103,7 @@ test "evt657 r7: an event the user agent makes keeps the element's wrapper befor
     try fixture.expect(page.realm, "[kept.submitter.page, kept.submitter === weak.node.deref()].join(' ')", "submitter true");
 }
 
-test "evt657 r7: a control's validity answers after the control is gone from script, and draws no edge to it" {
+test "evt657 r7: a control's validity answers after the control is gone from script, and the two go together" {
     var page = try fixture.Page.make();
     defer page.end();
     try fixture.ok(page.realm, setup);
@@ -117,7 +116,6 @@ test "evt657 r7: a control's validity answers after the control is gone from scr
         \\}
         \\'ok'
     );
-    try expectNoEdge(&page, "validity", .{ .name = "control" });
     collect(&page);
     try fixture.expect(page.realm, "[validity.valueMissing, validity.valid].join(' ')", "true false");
     try fixture.ok(page.realm, "globalThis.validity = null; 'ok'");

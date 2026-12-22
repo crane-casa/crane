@@ -49,10 +49,11 @@ docs/refcount-decisions.md. An object that keeps a node for script holds it thro
 `src/dom/node_holds.zig`, a counted hold that its state's `traceHeldNodes` names to the collector,
 never a bare pointer; a generation check is only a teardown net. A traced edge (`engine.traceChild`)
 is for what is no node: to a node it makes a wrapper script never asked for and writes a property
-each time, 4,500 instructions (GitHub #785). A few holders of a node still keep it by an edge,
-those the node's own tree keeps natively, where a counted hold would be a cycle: a media element's
-source children, a text track's element, a keyframe effect's target. Collected trees are freed in
-slices from the event loop (`runtime.gc.DeferredTeardown`), never inside the collector.
+each time, 4,500 instructions (GitHub #785). A holder that the node itself keeps - natively, or by
+its own edge, which is a strong hold while the node has no wrapper - keeps the node by an edge
+still: a counted hold back is a cycle. Those are an Attr, a control's ValidityState, a text track, a
+keyframe effect and a media element's source children. Collected trees are freed in slices from the
+event loop (`runtime.gc.DeferredTeardown`), never inside the collector.
 
 - **Checked by `zig build lint-refcount`** (part of `zig build test`; tools/lint_refcount.zig):
   no direct `.parent_node =` writes outside NodeBase's setter, and no counted reference stored in
