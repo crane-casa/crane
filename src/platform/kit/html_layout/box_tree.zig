@@ -243,6 +243,9 @@ pub const Box = struct {
     /// `flags.overflow_valid`.
     extent_right: f64 = 0,
     extent_bottom: f64 = 0,
+    /// Known with them: a child with no area, which they leave out, reaches
+    /// past them and the box itself (fragments.flatReach).
+    flat_reaches: bool = false,
     /// The first line's baseline, from the border box's top (atomic inline
     /// alignment); NaN when the box has no line box.
     baseline: f64 = std.math.nan(f64),
