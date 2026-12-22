@@ -226,6 +226,12 @@ fn ArgumentsWith(comptime capacity: usize) type {
         /// detail a world's script stored, handed to a page listener. Off - the
         /// fast path, every Browser with no world - nothing is compared.
         across_worlds: bool = false,
+        /// The caller keeps the main-world wrapper of every platform object
+        /// among the arguments (engine.CallbackInterface.arguments_rooted),
+        /// for a callback of the main world: a wrapper made here is the call's
+        /// own until it returns, and the call roots - which may keep another
+        /// world's - are neither asked nor given one.
+        rooted: bool = false,
 
         fn convert(self: *Self, isolate: *ffi.Isolate, context: *ffi.Context, args: []const JSValue) Error!void {
             if (args.len > capacity) return error.OperationFailed;
@@ -308,6 +314,21 @@ fn ArgumentsWith(comptime capacity: usize) type {
             for (self.values[0..self.count]) |value| value.release();
         }
 
+        /// Take each platform object of `args` as the main-world wrapper it
+        /// has, BORROWED (`support.lentWrapper`: good until something
+        /// allocates on V8's heap). False, with nothing taken, when one has
+        /// none.
+        fn lend(self: *Self, args: anytype) bool {
+            const names = @typeInfo(@TypeOf(args)).@"struct".field_names;
+            inline for (names, 0..) |name, i| {
+                const wrapper = support.lentWrapper(@field(args, name)) orelse return false;
+                self.values[i] = .{ .ptr = wrapper, .made = false };
+                self.pointers[i] = wrapper;
+            }
+            self.count = names.len;
+            return true;
+        }
+
         const Handed = struct { instance: *runtime.Instance, index: usize };
 
         /// WebIDL "convert a Web IDL arguments list to a JavaScript arguments list"
@@ -372,6 +393,13 @@ fn ArgumentsWith(comptime capacity: usize) type {
             if (comptime T == JSValue) return self.convert(isolate, context, &.{val});
             if (self.count >= capacity) return error.OperationFailed;
             if (comptime T == *runtime.Instance) {
+                if (self.rooted) {
+                    const wrapper = try support.relevantWrapperIn(isolate, val, engine.main_world);
+                    self.values[self.count] = .{ .ptr = wrapper, .made = true };
+                    self.pointers[self.count] = wrapper;
+                    self.count += 1;
+                    return;
+                }
                 if (self.keptHandOff(isolate, val)) |kept| {
                     self.values[self.count] = .{ .ptr = kept, .made = false };
                     self.pointers[self.count] = kept;
@@ -1822,7 +1850,7 @@ pub fn callUserObjectOperationAs(
 ) Error!engine.Returned(R) {
     // The callback by one call into V8, where it covers the call (lane evt657).
     if (support.handleOf(callback.object.value)) |handle| {
-        if (invokeDirect(R, return_options.identifier, realm, handle, callback.context, .{ .realm = callback.realm, .timing_recorded = callback.timing_recorded, .script_function = callback.script_function, .this_rooted = callback.this_rooted }, operation, this_arg, args, behavior, deferred)) |answer| return answer;
+        if (invokeDirect(R, return_options.identifier, realm, handle, callback.context, .{ .realm = callback.realm, .timing_recorded = callback.timing_recorded, .script_function = callback.script_function, .this_rooted = callback.this_rooted, .arguments_rooted = callback.arguments_rooted }, operation, this_arg, args, behavior, deferred)) |answer| return answer;
     }
     const entered = try support.enter(realm);
     defer entered.leave();
@@ -2132,6 +2160,9 @@ const DirectHint = struct {
     /// Not a hint: the caller keeps the wrapper of `this`
     /// (engine.CallbackInterface.this_rooted).
     this_rooted: bool = false,
+    /// Not a hint: and of every platform object among the arguments
+    /// (engine.CallbackInterface.arguments_rooted).
+    arguments_rooted: bool = false,
 };
 
 /// WebIDL "call a user object's operation" (3.11, `op` its name) or "invoke
@@ -2160,10 +2191,12 @@ const DirectHint = struct {
 /// return to convert (`directResult`), an argument that needs the callback's
 /// realm entered (`directArgs`, `directValues`), a `this` that is a primitive,
 /// or the global of a realm the callback is not known to be of, another
-/// thread, a realm the
-/// context manager does not host, a Browser that made an isolated world
-/// (whose conversions read the converting world from the entered context),
-/// an agent with a stale cached `document` (realm_entry.enter points it
+/// thread, a realm the context manager does not host, a callback of an
+/// isolated world (which is handed that world's wrappers: the generic path
+/// reads the converting world from the realm it enters) and, in a Browser
+/// that made one, a call whose platform objects the caller does not keep
+/// itself (what the call roots keep of an object may then be any world's
+/// wrapper), an agent with a stale cached `document` (realm_entry.enter points it
 /// again before script runs), a callback that is not callable for 3.12
 /// (step 4's undefined is the generic path's).
 fn invokeDirect(
@@ -2194,8 +2227,14 @@ fn invokeDirect(
     const record = protocol_agents.fastRecordOf(isolate) orelse return null;
     if (record.stale_document_caches != 0) return null;
     const caller_context: *ffi.Context = @ptrCast(@alignCast(realm.engine_ctx orelse return null));
-    if (this.instance) |instance| if (protocol_worlds.realmMayHaveWorlds(instance.ctx)) return null;
-    if (protocol_worlds.realmMayHaveWorlds(realm)) return null;
+    // Every platform object this call hands over is one the caller keeps: it
+    // goes to a callback of the main world as the wrapper its own record
+    // names, whatever other worlds there are.
+    const rooted = (comptime platformObjects(@TypeOf(args))) and hint.this_rooted and hint.arguments_rooted;
+    if (!rooted) {
+        if (protocol_worlds.realmMayHaveWorlds(realm)) return null;
+        if (this.instance) |instance| if (instance.ctx != realm and protocol_worlds.realmMayHaveWorlds(instance.ctx)) return null;
+    }
     // 3-5 by the caller's hint (lane evt657 round 3, [ruling evt657-10]):
     // the realm DOM inner invoke found for the listener, with no realm id
     // read and no context looked up here. The call confirms it is the
@@ -2203,9 +2242,14 @@ fn invokeDirect(
     // status 3); a hint it is not, and one this agent does not host, refused
     // or of a realm with isolated worlds, are decided below as with none.
     if (hint.realm) |hinted| hinted: {
-        if (realm_entry.agentOf(hinted) != isolate) break :hinted;
+        // Its own world, which a realm keeps for good (ContextData.world).
+        if (hinted.world != engine.main_world) return null;
+        // The same realm as the caller's is known already.
+        if (hinted != realm) {
+            if (realm_entry.agentOf(hinted) != isolate) break :hinted;
+            if (!rooted and protocol_worlds.realmMayHaveWorlds(hinted)) break :hinted;
+        }
         const hinted_context: *ffi.Context = @ptrCast(@alignCast(hinted.engine_ctx orelse break :hinted));
-        if (protocol_worlds.realmMayHaveWorlds(hinted)) break :hinted;
         if (refusalOf(record, hinted) != null) break :hinted;
         // `this` is `realm`'s global, which the call takes from the context it
         // confirmed: a timer's window's WindowProxy (lane evt657 round 5).
@@ -2213,7 +2257,7 @@ fn invokeDirect(
         if (comptime directResult(R) and directArgs(@TypeOf(args))) {
             const recorded = hint.timing_recorded;
             const how: DirectRealm = if (hint.script_function and !this.global) .{ .script_function = .{ .timing_recorded = recorded, .this_rooted = hint.this_rooted } } else .{ .confirm = .{ .timing_recorded = recorded } };
-            const confirmed = invokeDirectIn(R, identifier, isolate, record, caller_context, callable, how, hinted, hinted_context, callback_context, op, this, args, behavior, deferred) catch |err| return err;
+            const confirmed = invokeDirectIn(R, identifier, isolate, record, caller_context, callable, how, rooted, hinted, hinted_context, callback_context, op, this, args, behavior, deferred) catch |err| return err;
             // An outcome that is itself null (`PromiseResult`) is an answer.
             if (confirmed) |answer| return @as(Error!DirectOutcome(R), answer);
         }
@@ -2230,14 +2274,15 @@ fn invokeDirect(
     const entry = record.realms.contexts.get(id) orelse return null;
     const callback_realm: Context = &entry.runtime_ctx;
     const context: *ffi.Context = @ptrCast(@alignCast(callback_realm.engine_ctx orelse return null));
-    if (protocol_worlds.realmMayHaveWorlds(callback_realm)) return null;
+    if (callback_realm.world != engine.main_world) return null;
+    if (!rooted and callback_realm != realm and protocol_worlds.realmMayHaveWorlds(callback_realm)) return null;
     // Nothing is called, thrown or reported for a refused callback.
     if (refusalOf(record, callback_realm)) |refused| return refused;
     // Instantiated for what the one call covers only (checked above, at
     // comptime): the generic path's types never reach invokeDirectIn.
     if (comptime directResult(R) and directArgs(@TypeOf(args))) {
         // With no hint to confirm, v8_Callback_Call never answers status 3.
-        const found = invokeDirectIn(R, identifier, isolate, record, caller_context, callable, .{ .is_function = is_function }, callback_realm, context, callback_context, op, this, args, behavior, deferred) catch |err| return err;
+        const found = invokeDirectIn(R, identifier, isolate, record, caller_context, callable, .{ .is_function = is_function }, rooted, callback_realm, context, callback_context, op, this, args, behavior, deferred) catch |err| return err;
         if (found) |answer| return @as(Error!DirectOutcome(R), answer);
         return error.OperationFailed;
     }
@@ -2259,18 +2304,41 @@ const DirectRealm = union(enum) {
     },
 };
 
+/// Whether `Args` is a tuple of platform objects and nothing else.
+fn platformObjects(comptime Args: type) bool {
+    const info = @typeInfo(Args);
+    if (info != .@"struct") return false;
+    for (info.@"struct".field_types) |T| if (T != *runtime.Instance) return false;
+    return true;
+}
+
 /// A direct call's `this`, a platform object: its wrapper, from the call
 /// roots when a recent hand-off kept it (Receiver.of's), else held for the
-/// call and then kept there for the algorithm that made the call.
-fn directReceiver(isolate: *ffi.Isolate, instance: *runtime.Instance) Error!Receiver {
+/// call and then kept there for the algorithm that made the call. `rooted`:
+/// its caller keeps the object's main-world wrapper, so one made here is the
+/// call's alone and the call roots are left out of it (`ArgumentsWith.rooted`).
+fn directReceiver(isolate: *ffi.Isolate, instance: *runtime.Instance, rooted: bool) Error!Receiver {
+    if (rooted) {
+        const own = try support.relevantWrapperIn(isolate, instance, engine.main_world);
+        return .{ .value = own, .made = own };
+    }
     if (dom_algorithm.handedOffHandle(isolate, instance)) |kept| return .{ .value = kept };
     const held = try support.relevantWrapper(isolate, instance);
     return .{ .value = held, .made = held, .handed = instance, .isolate = isolate };
 }
 
+/// Debug builds: `lent`, passed as the wrapper `instance` has, is what the
+/// generic path would have handed a callback of the main world.
+fn checkLent(isolate: *ffi.Isolate, instance: *runtime.Instance, lent: *ffi.Value) void {
+    const found = support.relevantWrapperIn(isolate, instance, engine.main_world) catch return;
+    defer ffi.v8_Global_Dispose(found);
+    invariant.assert(ffi.v8_Value_StrictEquals(lent, found), @src());
+}
+
 /// The one call in `callback_realm` (its context `context`), known as `how`
-/// says. Null - nothing ran - when `how` is a hint the call did not confirm,
-/// and for nothing else (`DirectAnswer`).
+/// says; `rooted`, its caller keeps the wrapper of every platform object it
+/// hands over. Null - nothing ran - when `how` is a hint the call did not
+/// confirm, and for nothing else (`DirectAnswer`).
 fn invokeDirectIn(
     comptime R: type,
     comptime identifier: []const u8,
@@ -2279,6 +2347,7 @@ fn invokeDirectIn(
     caller_context: *ffi.Context,
     callable: *ffi.Value,
     how: DirectRealm,
+    rooted: bool,
     callback_realm: Context,
     context: *ffi.Context,
     callback_context: ?Context,
@@ -2304,16 +2373,35 @@ fn invokeDirectIn(
     };
     var receiver: Receiver = .{ .value = this.lent };
     defer receiver.release();
-    if (!lend_this) if (this.instance) |instance| {
-        receiver = try directReceiver(isolate, instance);
-    };
     // 11 (3.11) / 10 (3.12). The arguments (`directArgs`).
     var js_args: DirectArguments(@TypeOf(args)) = .{};
     defer js_args.release();
-    try js_args.convertTuple(isolate, context, args);
-    if (lend_this) if (this.instance) |instance| {
-        receiver = if (support.lentWrapper(instance)) |wrapper| .{ .value = wrapper } else try directReceiver(isolate, instance);
+    // And the arguments with it, when the caller keeps theirs too and each
+    // object has its wrapper: two reads, and nothing made. An object that has
+    // none is given one, which allocates: then every wrapper is the call's
+    // own.
+    const lend_all = (comptime platformObjects(@TypeOf(args))) and lend_this and rooted and lent: {
+        const wrapper = support.lentWrapper(this.instance orelse break :lent false) orelse break :lent false;
+        if (!js_args.lend(args)) break :lent false;
+        receiver.value = wrapper;
+        break :lent true;
     };
+    if (!lend_all) {
+        if (!lend_this) if (this.instance) |instance| {
+            receiver = try directReceiver(isolate, instance, rooted);
+        };
+        if (comptime platformObjects(@TypeOf(args))) js_args.rooted = rooted;
+        try js_args.convertTuple(isolate, context, args);
+        if (lend_this) if (this.instance) |instance| {
+            receiver = if (support.lentWrapper(instance)) |wrapper| .{ .value = wrapper } else try directReceiver(isolate, instance, rooted);
+        };
+    }
+    if (comptime builtin.mode == .debug) {
+        if (lend_this and receiver.made == null) if (this.instance) |instance| checkLent(isolate, instance, receiver.value.?);
+        if (comptime platformObjects(@TypeOf(args))) if (lend_all) {
+            inline for (@typeInfo(@TypeOf(args)).@"struct".field_names, 0..) |name, i| checkLent(isolate, @field(args, name), js_args.pointers[i]);
+        };
+    }
     var recording: DirectRecord = .{
         .clean_up = .{ .isolate = isolate, .context = context },
         .isolate = isolate,
@@ -2379,6 +2467,7 @@ fn invokeDirectIn(
         if (how == .script_function) record.read_path_counts.callback_script_functions += 1;
         if (nested) record.read_path_counts.callback_clean_ups_skipped += 1;
         if (lend_this and receiver.value != null and receiver.made == null) record.read_path_counts.callback_receivers_lent += 1;
+        if (lend_all) record.read_path_counts.callback_arguments_lent += 1;
         if (timing_recorded) record.read_path_counts.callback_timing_skips += 1;
         if (call.context_was_entered != 0) record.read_path_counts.callback_context_reentries_skipped += 1;
     }

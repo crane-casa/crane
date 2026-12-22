@@ -95,7 +95,12 @@ pub fn ownGlobal(at: anytype, value: engine.JSValue) Error!*ffi.Value {
 /// world's.
 pub fn relevantWrapper(isolate: *ffi.Isolate, instance: *engine.Instance) Error!*ffi.Value {
     const protocol_worlds = @import("protocol_worlds.zig");
-    const world: u32 = if (protocol_worlds.mayConvertInWorld(instance)) protocol_worlds.convertingWorld(isolate) else 0;
+    return relevantWrapperIn(isolate, instance, if (protocol_worlds.mayConvertInWorld(instance)) protocol_worlds.convertingWorld(isolate) else engine.main_world);
+}
+
+/// `relevantWrapper` for `world`, whatever realm is current: what a callback
+/// of that world is handed by a caller that has not entered its realm.
+pub fn relevantWrapperIn(isolate: *ffi.Isolate, instance: *engine.Instance, world: u32) Error!*ffi.Value {
     const relevant = instance.ctx;
     // A realm whose wrapper cache is being torn down wraps nothing more
     // (WrapperCache.set refuses, and its sweep would not meet the entry):
@@ -132,18 +137,25 @@ pub fn relevantWrapper(isolate: *ffi.Isolate, instance: *engine.Instance) Error!
 
 /// The main-world wrapper `instance` has now, where the instance itself keeps
 /// it: a node's wrapper slot (node_wrappers.wrapperOf), a Window's realm's
-/// global object. BORROWED, with no hold made and nothing asked of V8 - Blink
+/// global object, any other object's record (wrapper_cache.mainRecordOf).
+/// BORROWED, with no hold made and nothing asked of V8 - Blink
 /// reads a ScriptWrappable's own field the same way (DOMDataStore::
 /// GetWrapper) - so it is good only until something allocates on V8's heap
 /// or runs script: a young collection may drop a wrapper script never
-/// changed. Null: it has none now, or is an object whose wrapper its realm's
-/// cache holds.
+/// changed, and any collection one held by a weak handle - every Event's
+/// (wrapper_cache.heldByWeakHandle) - that no script holds. Null: it has none
+/// now, or its record keeps it in a box (`Cell.Bits.boxed`: no platform
+/// object's in a realm the adapter made).
 pub fn lentWrapper(instance: *engine.Instance) ?*ffi.Value {
-    if (@import("node_wrappers.zig").wrapperOfInstance(instance)) |wrapper| return @ptrCast(wrapper);
+    if (instance.vtable.counted != null) return @ptrCast(@import("node_wrappers.zig").wrapperOfInstance(instance) orelse return null);
     // The length first, as conversions.instanceToV8InWorld compares it.
     const name = @import("template_registry.zig").getInstanceInterfaceName(instance);
-    if (name.len != "Window".len or !std.mem.eql(u8, name, "Window")) return null;
-    return @ptrCast(@alignCast(@import("dom").window_globals.boundGlobal(instance) orelse return null));
+    if (name.len == "Window".len and std.mem.eql(u8, name, "Window")) {
+        return @ptrCast(@alignCast(@import("dom").window_globals.boundGlobal(instance) orelse return null));
+    }
+    const record = @import("wrapper_cache.zig").mainRecordOf(instance) orelse return null;
+    if (record.bits.boxed or record.wrapper == null) return null;
+    return @ptrCast(record.handle());
 }
 
 /// `value` with a platform object replaced by its wrapper in its relevant

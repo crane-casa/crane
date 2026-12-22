@@ -1737,7 +1737,20 @@ pub fn call_removeEventListener(instance: *runtime.Instance, @"type": runtime.DO
 /// Operation: dispatchEvent
 /// Spec: https://dom.spec.whatwg.org/#dom-eventtarget-dispatchevent
 pub fn call_dispatchEvent(instance: *runtime.Instance, event: *runtime.Instance) anyerror!bool {
-    return dispatchEventWithTrust(instance, event, false, null, null, dom_module.event_dispatch.DispatchPath.any_world);
+    return dispatchEventWithTrust(instance, event, false, null, null, dom_module.event_dispatch.DispatchPath.any_world, callerKeepsEvent(instance, event));
+}
+
+/// Whether the script that calls dispatchEvent(`event`) keeps the event's
+/// main-world wrapper until the call returns: it passed that wrapper, and an
+/// argument stays in the calling frame (dom.event_dispatch.ActiveDispatch.
+/// event_kept). Not an event with no wrapper, which no script passed: native
+/// code dispatches one through this operation (HTMLElement's synthetic
+/// click). Nor an isolated world's script's, which passed its own world's.
+fn callerKeepsEvent(target: *runtime.Instance, event: *runtime.Instance) bool {
+    if (!engine.hasWrapper(event)) return false;
+    if (!worldsActive(target)) return true;
+    const caller = engine.currentRealm() orelse return false;
+    return caller.world == engine.main_world;
 }
 
 /// DOM 2.10 "fire an event", for an event the user agent has already created
@@ -1745,14 +1758,14 @@ pub fn call_dispatchEvent(instance: *runtime.Instance, event: *runtime.Instance)
 /// is the only thing that makes an event untrusted. Everything reaches it
 /// through `dom.fire_event`, which this installs.
 fn dispatchTrusted(target: *runtime.Instance, event: *runtime.Instance) anyerror!bool {
-    return dispatchEventWithTrust(target, event, true, null, null, dom_module.event_dispatch.DispatchPath.any_world);
+    return dispatchEventWithTrust(target, event, true, null, null, dom_module.event_dispatch.DispatchPath.any_world, false);
 }
 
 /// dom.fire_event.dispatchTrustedInWorld: a trusted dispatch whose listeners
 /// are isolated world `world`'s only - an error report's (Blink's
 /// ErrorEvent::CanBeDispatchedInWorld).
 fn dispatchTrustedInWorld(target: *runtime.Instance, event: *runtime.Instance, world: u32) anyerror!bool {
-    return dispatchEventWithTrust(target, event, true, null, null, world);
+    return dispatchEventWithTrust(target, event, true, null, null, world, false);
 }
 
 /// "Fire an event" at the Window `window` "with legacy target override flag
@@ -1769,16 +1782,17 @@ fn dispatchTrustedLegacyTargetOverride(window: *runtime.Instance, event: *runtim
     var document_hold: dom_module.node_holds.RefHold = .{};
     defer document_hold.release();
     document_hold.set(document);
-    return dispatchEventWithTrust(window, event, true, null, document, dom_module.event_dispatch.DispatchPath.any_world);
+    return dispatchEventWithTrust(window, event, true, null, document, dom_module.event_dispatch.DispatchPath.any_world, false);
 }
 
 fn dispatchTrustedWithThrows(target: *runtime.Instance, event: *runtime.Instance, did_throw: *bool) anyerror!bool {
-    return dispatchEventWithTrust(target, event, true, did_throw, null, dom_module.event_dispatch.DispatchPath.any_world);
+    return dispatchEventWithTrust(target, event, true, did_throw, null, dom_module.event_dispatch.DispatchPath.any_world, false);
 }
 
 /// dispatchEvent()'s steps with isTrusted given: false for script (DOM 2.8
 /// step 2), true when the user agent fires the event.
-fn dispatchEventWithTrust(instance: *runtime.Instance, event: *runtime.Instance, trusted: bool, did_throw: ?*bool, target_override: ?*runtime.Instance, only_world: u32) anyerror!bool {
+/// `event_kept`: ActiveDispatch.event_kept.
+fn dispatchEventWithTrust(instance: *runtime.Instance, event: *runtime.Instance, trusted: bool, did_throw: ?*bool, target_override: ?*runtime.Instance, only_world: u32, event_kept: bool) anyerror!bool {
     // DOM "fire an event" (a trusted dispatch: the user agent fires the
     // event) step 1: "Let recordingTimingAsTask be the result of calling
     // start recording task time if needed given target's relevant settings
@@ -1809,7 +1823,7 @@ fn dispatchEventWithTrust(instance: *runtime.Instance, event: *runtime.Instance,
     state.is_trusted = trusted;
 
     // Step 3: Return the result of dispatching event to this
-    return dispatchWithThrowFlag(instance, event, state, did_throw, target_override, only_world);
+    return dispatchWithThrowFlag(instance, event, state, did_throw, target_override, only_world, event_kept);
 }
 
 // ============================================================================
@@ -1838,7 +1852,7 @@ const ListenerPhase = enum { capturing, bubbling };
 /// step 9, which every exit of `dispatchOnPath` runs; a nested dispatch -
 /// another event's, or this one's again from its activation behaviour - has
 /// a frame and a path of its own.
-fn dispatchWithThrowFlag(target: *runtime.Instance, event: *runtime.Instance, state: *EventState, did_throw: ?*bool, target_override: ?*runtime.Instance, only_world: u32) !bool {
+fn dispatchWithThrowFlag(target: *runtime.Instance, event: *runtime.Instance, state: *EventState, did_throw: ?*bool, target_override: ?*runtime.Instance, only_world: u32, event_kept: bool) !bool {
     // Runtime safety off for the declaration only: ReleaseSafe would fill
     // the path's inline items with 0xaa on every dispatch, and `init` writes
     // every field that is read before it is written (the approved form:
@@ -1851,7 +1865,7 @@ fn dispatchWithThrowFlag(target: *runtime.Instance, event: *runtime.Instance, st
     // The path's nodes keep their wrappers - and with them the listeners
     // still to be called - while the dispatch runs (refcount step 8), and a
     // `once` listener's callback stays while it is called.
-    var active: ActiveDispatch = .{ .path = &path };
+    var active: ActiveDispatch = .{ .path = &path, .event_kept = event_kept };
     active.begin(target);
     defer active.end();
     // Whatever way the dispatch left, the event does not point at this
@@ -2109,7 +2123,6 @@ fn countTypeWordRejects(target: *runtime.Instance, list: ListenerList, key: Even
 /// this is the capturing pass.
 fn innerInvoke(active: *ActiveDispatch, item: *const dom_module.event_dispatch.PathItem, event: *runtime.Instance, state: *EventState, listeners: Listeners, first: Listener, place: listener_list.Cursor, capture: bool, did_throw: ?*bool, event_type: EventTypeKey) void {
     const current_target = item.invocation_target;
-    const in_shadow_tree = item.invocation_target_in_shadow_tree;
     // Step 8 of "invoke": "Let listeners be a clone of event's currentTarget
     // attribute value's event listener list." The clone copies nothing: it
     // is the listeners in the list now, walked by id, and every step below
@@ -2122,10 +2135,6 @@ fn innerInvoke(active: *ActiveDispatch, item: *const dom_module.event_dispatch.P
     var cursor = place;
     // Out of the list from here on: the list can change.
     var listener = first;
-
-    // The world an error report is for (`skippedForWorld`), read once for
-    // the walk: `any_world` for every other dispatch.
-    const only_world = active.path.only_world;
 
     // A host's performance monitor (dom.performance_monitor: handler and
     // blockedEvent violations): one load and a branch while none listens,
@@ -2170,8 +2179,8 @@ fn innerInvoke(active: *ActiveDispatch, item: *const dom_module.event_dispatch.P
             .listener => {
                 // A once listener has left the list: nothing to record there.
                 if (expired) |gone| {
-                    callListener(gone, null, listeners, event, current_target, in_shadow_tree, did_throw, only_world);
-                } else callListener(listener, cursor, listeners, event, current_target, in_shadow_tree, did_throw, only_world);
+                    callListener(active, item, gone, null, listeners, event, did_throw);
+                } else callListener(active, item, listener, cursor, listeners, event, did_throw);
             },
             // Whether event handlers are per world here (`HandlerWorld`): one
             // load for a Browser with no isolated world. A world made while a
@@ -2179,7 +2188,7 @@ fn innerInvoke(active: *ActiveDispatch, item: *const dom_module.event_dispatch.P
             // changes nothing for this walk: its handlers are appended, so
             // the clone holds none of them, and the page's handler is the
             // first of its name with or without the worlds told apart.
-            .handler => invokeIdlEventHandler(current_target, event, in_shadow_tree, did_throw, only_world, if (worldsActive(current_target)) handlerListenerWorld(listener) else null),
+            .handler => invokeIdlEventHandler(current_target, event, item.invocation_target_in_shadow_tree, did_throw, active.path.only_world, if (worldsActive(current_target)) handlerListenerWorld(listener) else null),
         }
         if (monitor) |m| reportListenerViolations(m, event, current_target, listener.bits.id, listener.bits.passive, started, blocked_delay);
 
@@ -2261,9 +2270,11 @@ fn detachListener(listeners: Listeners, target: *runtime.Instance, id: ListenerI
 /// call). Only what reads it after the call holds a value of its own: Long
 /// Animation Frames' entry point, whose attribution is taken at its end.
 ///
-/// `place` is where the walk of `listeners` read `listener`, with nothing run
-/// since; null for a listener that is in no list any more (`listenerRealm`).
-fn callListener(listener: Listener, place: ?listener_list.Cursor, listeners: Listeners, event: *runtime.Instance, current_target: *runtime.Instance, in_shadow_tree: bool, did_throw: ?*bool, only_world: u32) void {
+/// `item` is the path item being invoked, whose target's list `listeners` is.
+/// `place` is where the walk of it read `listener`, with nothing run since;
+/// null for a listener that is in no list any more (`listenerRealm`).
+fn callListener(active: *const ActiveDispatch, item: *const dom_module.event_dispatch.PathItem, listener: Listener, place: ?listener_list.Cursor, listeners: Listeners, event: *runtime.Instance, did_throw: ?*bool) void {
+    const current_target = item.invocation_target;
     const realm = current_target.ctx;
     // The callback's object, read once: undefined when the collector took it
     // (`valueOf`), whose realm nothing names.
@@ -2279,7 +2290,8 @@ fn callListener(listener: Listener, place: ?listener_list.Cursor, listeners: Lis
     const listener_realm = found_realm.realm orelse listener.context orelse realm;
 
     // An error report reaches the listeners of its throwing script's world
-    // only (`skippedForWorld`).
+    // only (`skippedForWorld`); every other dispatch is for `any_world`.
+    const only_world = active.path.only_world;
     if (only_world != dom_module.event_dispatch.DispatchPath.any_world) {
         if (skippedForWorld(only_world, listener_realm)) return;
     }
@@ -2300,7 +2312,7 @@ fn callListener(listener: Listener, place: ?listener_list.Cursor, listeners: Lis
     // The Window keeps its current event (dom.window_globals; DOM 2.3 "Each
     // Window object has an associated current event"), looked up on each
     // swap: a listener can end the window it runs in.
-    const current_event_window = if (in_shadow_tree) null else listener_window;
+    const current_event_window = if (item.invocation_target_in_shadow_tree) null else listener_window;
     const previous_event = if (current_event_window) |w| dom_module.window_globals.swapCurrentEvent(w, event) else null;
     defer if (current_event_window) |w| {
         _ = dom_module.window_globals.swapCurrentEvent(w, previous_event);
@@ -2338,6 +2350,7 @@ fn callListener(listener: Listener, place: ?listener_list.Cursor, listeners: Lis
         // Window's wrapper is its realm's global object: nothing more to keep
         // for the walk.
         .this_rooted = node != null or windowOfRealm(realm) == current_target,
+        .arguments_rooted = active.event_kept,
     };
 
     // Step 2.11: call a user object's operation with the listener's callback,
