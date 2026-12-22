@@ -1554,31 +1554,37 @@ pub const Engine = struct {
         return null;
     }
 
-    // A slot map's words are read atomically everywhere: the general
-    // partitions' agent caches (batch B) move their own blocks' states
-    // (allocated <-> cached) without the partition's lock while a holder of
-    // it changes another slot of the same word. The node partition is one
-    // thread's, and writes its words plainly.
+    // A slot map's words are read and written atomically everywhere: the
+    // general partitions' agent caches (batch B) move their own blocks'
+    // states (allocated <-> cached) without the partition's lock while a
+    // holder of it changes another slot of the same word (`mapShared`). Every
+    // other word has one writer at a time - the node partition's thread, or
+    // the holder of the objects lock - and changes with a load and a store.
 
     inline fn slotGet(map: *const [map_words]u64, slot: usize) SlotState {
         const word = @atomicLoad(u64, &map[slot / 32], .monotonic);
         return @fromBackingInt(@intCast(@as(u2, @truncate(word >> @intCast((slot % 32) * 2)))));
     }
 
-    /// Set `slot`'s state; `shared` (a general or objects partition's map):
-    /// one atomic step, so a cache's lock-free move of another slot of the
-    /// word is never lost and no reader sees an intermediate state.
+    /// Set `slot`'s state; `shared` (`mapShared`): one atomic step, so a
+    /// cache's lock-free move of another slot of the word is never lost.
+    /// Otherwise a load and a store, for the word's one writer: the node
+    /// partition's thread, or the holder of the objects lock.
     inline fn slotSet(map: *[map_words]u64, slot: usize, state: SlotState, shared: bool) void {
         const shift: u6 = @intCast((slot % 32) * 2);
         const mask = @as(u64, 3) << shift;
         const bits = @as(u64, @backingInt(state)) << shift;
         const word = &map[slot / 32];
-        if (!shared) {
-            word.* = (word.* & ~mask) | bits;
-            return;
-        }
         var old = @atomicLoad(u64, word, .monotonic);
+        if (!shared) return @atomicStore(u64, word, (old & ~mask) | bits, .monotonic);
         while (@cmpxchgWeak(u64, word, old, (old & ~mask) | bits, .monotonic, .monotonic)) |actual| old = actual;
+    }
+
+    /// Whether an agent's cache may move a slot of one of `b`'s spans without
+    /// the partition's lock: a general block's, never a State block's or an
+    /// Instance slot's.
+    inline fn mapShared(p: *const Partition, b: *const Bucket) bool {
+        return p.id == .bytes or (p.id == .objects and (b.general or b.kind == .large));
     }
 
     /// Move `slot` from `.cached` (11) to `.allocated` (01) in one atomic
@@ -2006,7 +2012,7 @@ pub const Engine = struct {
         if (e.used == 0) self.leftEmpty(p, e);
         const map = self.slotMap(index);
         const slot = findFree(map, e.hint, e.slots) orelse invariant.fail(@src(), "the span taken has a free slot (its used count is below its slots)");
-        slotSet(map, slot, .allocated, isSharedPartition(p.id));
+        slotSet(map, slot, .allocated, mapShared(p, b));
         e.hint = @intCast(slot + 1);
         if (e.used == 0) {
             self.setTier(p, b, e, .empty, false);
@@ -2071,7 +2077,7 @@ pub const Engine = struct {
     /// Fast production zero-verification (M8-1): skips `^ pattern` XOR and
     /// unrolls 4x16B NEON vector `orr` across 64-byte cache lines.
     inline fn verifyZeroSlice(self: *Engine, block: []u8) void {
-        if (!allZero(block)) {
+        if (!isZero(block)) {
             @branchHint(.cold);
             self.violation(.write_after_free, @intFromPtr(block.ptr));
             @memset(block, 0);
@@ -2099,6 +2105,16 @@ pub const Engine = struct {
             return;
         }
         @memset(block, 0);
+    }
+
+    /// `allZero` for a block of any length, whole for the lengths nearly every
+    /// block has (`fillHeld`'s).
+    fn isZero(block: []const u8) bool {
+        if (block.len % 8 == 0) switch (block.len / 8) {
+            inline 1...16 => |words| return allZero(block[0 .. words * 8]),
+            else => {},
+        };
+        return allZero(block);
     }
 
     /// Whether every byte of `block` is 0: 4x16B SIMD `orr` unroll with zero
@@ -3479,7 +3495,7 @@ pub const Engine = struct {
         // A State block or an Instance slot comes here past `freeHeld` only
         // when it is larger than the quarantine takes: free at once.
         if (p.id != .bytes and self.holds(thread) and (b.general or b.kind == .large)) {
-            slotSet(map, slot, .quarantined, isSharedPartition(p.id));
+            slotSet(map, slot, .quarantined, mapShared(p, b));
             e.quarantined += 1;
             self.hold(address, b.block_bytes, p.id == .objects);
             return;
@@ -3624,7 +3640,7 @@ pub const Engine = struct {
         if (b.mag_count == magazine_depth) return false;
         if (b.mag == no_chunk) b.mag = self.poolAlloc(p, @sizeOf(Chunk)) catch return false;
         const mag = self.magazineOf(p, b);
-        slotSet(self.slotMap(index), slot, .cached, isSharedPartition(p.id));
+        slotSet(self.slotMap(index), slot, .cached, mapShared(p, b));
         // The span's last release: a span only the magazine keeps is aged
         // from it when the magazine gives the block back, as it would have
         // been with no magazine (a bucket-wide time made idle decommit miss
@@ -3653,7 +3669,7 @@ pub const Engine = struct {
         const slot = (offset - index * span_bytes) / b.block_bytes;
         const map = self.slotMap(index);
         invariant.assert(slotGet(map, slot) == .cached, @src());
-        slotSet(map, slot, .allocated, isSharedPartition(p.id));
+        slotSet(map, slot, .allocated, mapShared(p, b));
         b.live += 1;
         if (b.live > b.live_peak) b.live_peak = b.live;
         b.issued += 1;
@@ -3750,7 +3766,7 @@ pub const Engine = struct {
     /// The slot is free in its span again: the span may have room, or be
     /// empty (aged from `since`, its last release).
     fn releaseSlot(self: *Engine, p: *Partition, b: *Bucket, index: usize, slot: usize, since: u32) void {
-        slotSet(self.slotMap(index), slot, .free, isSharedPartition(p.id));
+        slotSet(self.slotMap(index), slot, .free, mapShared(p, b));
         self.slotsFreed(p, b, index, slot, 1, since);
     }
 
@@ -4152,18 +4168,44 @@ pub const Engine = struct {
 
     const HeldSlot = struct { span: u32, slot: usize };
 
+    /// What a pass reads of every span it comes to, found once: a pass goes
+    /// over a hundred spans and more, and has a few dozen instructions for
+    /// each.
+    const SpanTables = struct {
+        entries: [*]SpanEntry,
+        maps: [*][map_words]u64,
+        first_old: [*]OldSlots,
+
+        fn of(self: *Engine) SpanTables {
+            return .{ .entries = @ptrCast(self.entry(0)), .maps = @ptrCast(self.slotMap(0)), .first_old = @ptrCast(self.oldSlots(0)) };
+        }
+
+        inline fn oldSlots(t: SpanTables, at: usize) *OldSlots {
+            return @ptrCast(t.first_old - at);
+        }
+
+        /// The words of the span's `OldSlots` with a slot ever issued.
+        inline fn oldWords(t: SpanTables, index: usize) usize {
+            return (@as(usize, t.entries[index].issued_hi) + 63) / 64;
+        }
+    };
+
     /// What is held now is old from here on.
     fn markOld(self: *Engine) void {
         const q = &self.quarantine;
+        const tables: SpanTables = .of(self);
         var spans: usize = 0;
         for (self.quarantineEntries()[0..q.count]) |raw| {
             const index = heldSpan(raw) orelse continue;
             if ((spans + 1) * @sizeOf(OldSlots) > q.old_committed and !self.growOldSlots(spans + 1)) break;
-            const old = self.oldSlots(spans);
-            const words = self.slotMap(index)[0..issuedWords(self.entry(index))];
-            for (old, 0..) |*o, w| {
-                const even = if (2 * w < words.len) heldPairs(@atomicLoad(u64, &words[2 * w], .monotonic)) else 0;
-                const odd = if (2 * w + 1 < words.len) heldPairs(@atomicLoad(u64, &words[2 * w + 1], .monotonic)) else 0;
+            const map = &tables.maps[index];
+            const old = tables.oldSlots(spans);
+            // A slot first issued after this pass is not old: its word is
+            // written too.
+            old.* = @splat(0);
+            for (old[0..tables.oldWords(index)], 0..) |*o, w| {
+                const even = heldPairs(@atomicLoad(u64, &map[2 * w], .monotonic));
+                const odd = heldPairs(@atomicLoad(u64, &map[2 * w + 1], .monotonic));
                 o.* = even | odd >> 1;
             }
             spans += 1;
@@ -4195,6 +4237,10 @@ pub const Engine = struct {
     fn thinOld(self: *Engine) void {
         const q = &self.quarantine;
         const entries = self.quarantineEntries();
+        const tables: SpanTables = .of(self);
+        // Nothing a release calls draws from the heap's generator.
+        var prng = self.prng;
+        defer self.prng = prng;
         var bits: u64 = 0;
         var draws: usize = 0;
         var kept: usize = 0;
@@ -4202,13 +4248,13 @@ pub const Engine = struct {
         var spans_kept: usize = 0;
         for (entries[0..q.old_count]) |raw| {
             if (heldSpan(raw)) |index| {
-                const e = self.entry(index);
+                const e = &tables.entries[index];
                 const before = e.quarantined;
                 if (spans < q.old_spans) {
-                    const old = self.oldSlots(spans);
-                    q.held_bytes -= self.thinSpan(index, old);
+                    const old = tables.oldSlots(spans);
+                    q.held_bytes -= self.thinSpan(index, &tables.maps[index], old[0..tables.oldWords(index)], &prng);
                     if (e.quarantined != 0) {
-                        if (spans_kept != spans) self.oldSlots(spans_kept).* = old.*;
+                        if (spans_kept != spans) tables.oldSlots(spans_kept).* = old.*;
                         spans_kept += 1;
                     }
                 } else {
@@ -4221,7 +4267,7 @@ pub const Engine = struct {
                 if (e.quarantined == 0) continue;
             } else {
                 if (draws == 0) {
-                    bits = self.oneInEight();
+                    bits = oneInEight(&prng);
                     draws = 64;
                 }
                 const leaves = bits & 1 != 0;
@@ -4250,30 +4296,32 @@ pub const Engine = struct {
 
     /// Each old slot of the span is free again with probability 1/8. Returns
     /// their bytes.
-    fn thinSpan(self: *Engine, index: usize, old: *OldSlots) usize {
-        const map = self.slotMap(index);
+    inline fn thinSpan(self: *Engine, index: usize, map: *[map_words]u64, old: []u64, prng: *std.Random.DefaultPrng) usize {
         var n: u16 = 0;
         var lowest_slot: usize = 0;
         for (old, 0..) |*o, w| {
             if (o.* == 0) continue;
-            const leaving = o.* & self.oneInEight();
+            const leaving = o.* & oneInEight(prng);
             if (leaving == 0) continue;
             o.* ^= leaving;
-            for ([2]u64{ leaving & pair_high, (leaving << 1) & pair_high }, 2 * w..) |pairs, m| {
-                if (pairs == 0) continue;
-                const word = @atomicLoad(u64, &map[m], .monotonic);
-                invariant.assert(heldPairs(word) & pairs == pairs, @src());
-                @atomicStore(u64, &map[m], word ^ pairs, .monotonic);
-                if (n == 0) lowest_slot = m * 32 + @ctz(pairs) / 2;
-                n += @popCount(pairs);
+            const even = leaving & pair_high;
+            const odd = (leaving << 1) & pair_high;
+            if (n == 0) lowest_slot = w * 64 + (if (even != 0) @ctz(even) else 64 + @as(usize, @ctz(odd))) / 2;
+            n += @popCount(leaving);
+            // Both, whether or not one has a slot leaving: no other thread
+            // writes a word of State blocks or Instance slots (`freeHeld`).
+            for ([2]u64{ even, odd }, map[2 * w ..][0..2]) |pairs, *word| {
+                const held = @atomicLoad(u64, word, .monotonic);
+                invariant.assert(heldPairs(held) & pairs == pairs, @src());
+                @atomicStore(u64, word, held ^ pairs, .monotonic);
             }
         }
         return self.heldFreed(index, lowest_slot, n);
     }
 
     /// 64 bits, each set with probability 1/8 on its own: three draws.
-    inline fn oneInEight(self: *Engine) u64 {
-        return self.prng.next() & self.prng.next() & self.prng.next();
+    inline fn oneInEight(prng: *std.Random.DefaultPrng) u64 {
+        return prng.next() & prng.next() & prng.next();
     }
 
     inline fn oldSlots(self: *Engine, at: usize) *OldSlots {
