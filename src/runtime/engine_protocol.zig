@@ -4156,11 +4156,13 @@ pub inline fn reactToPromise(realm: Context, promise: JSValue, steps: *const Pro
 ///   ends, or else at the realm's end - never during the checkpoint, never
 ///   after the realm's end.
 /// `dropped` never runs script. On error (an ended realm, no memory) neither
-/// step runs and `data` stays the caller's. V8 implements it as one native
-/// microtask (a CallbackTask) on the realm's queue, whose record is on the
-/// realm's finalizer list (protocol_agents.zig enqueueRealmMicrotask; GitHub
-/// #658) - Gecko's MicroTaskRunnable shape; a realm with no finalizer list
-/// takes a reaction to an already-fulfilled promise instead (protocol.zig).
+/// step runs and `data` stays the caller's. V8 implements it as a native
+/// microtask of the realm's queue - its own CallbackTask, or a part of the
+/// one the host microtask queued just before it has (protocol_agents.zig
+/// MicrotaskQueueState) - whose record is on the realm's finalizer list
+/// (enqueueRealmMicrotask; GitHub #658): Gecko's MicroTaskRunnable shape. A
+/// realm with no finalizer list takes a reaction to an already-fulfilled
+/// promise instead (protocol.zig).
 /// tests/v8/realm_microtask_test.zig pins the contract.
 pub inline fn queueRealmMicrotask(realm: Context, steps: *const PromiseReactionSteps, data: ?*anyopaque) Error!void {
     return impl.queueRealmMicrotask(realm, steps, data);
