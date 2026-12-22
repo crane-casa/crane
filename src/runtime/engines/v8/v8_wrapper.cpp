@@ -483,6 +483,18 @@ extern "C" int64_t v8_Debug_CreatedGlobals() {
 #define CRANE_TRACK_GLOBALS 0
 #endif
 
+// The counts of live Global<Object> and Global<Context> handles, and of what
+// made an object's: OFF unless -DCRANE_COUNT_LIVE_HANDLES=1, which the builds
+// that read them have: the test executables (their runner compares the first
+// two before and after every test), the bug-finding WPT runner (its handle gate,
+// after every file) and gc_bench. A browser reads none of them, and paid for
+// each with a locked instruction at every handle, on one variable that every
+// browser of the process writes (GitHub #775). V8's own count of an isolate's
+// handles (`global_handle_bytes`) is in every build.
+#ifndef CRANE_COUNT_LIVE_HANDLES
+#define CRANE_COUNT_LIVE_HANDLES CRANE_TRACK_GLOBALS
+#endif
+
 // Live Global<String> handles (`live_string_globals`): gc_bench's build only,
 // 0 in every other, as `globals_created` is.
 //
@@ -516,8 +528,8 @@ static void rememberStringHandle(Global<String>* handle) {
 #endif
 }
 
-// Live Global<Object> handles (`live_object_globals`), in every build, and
-// counted by HANDLE as the strings are. It used to be counted at six entry
+// Live Global<Object> handles (`live_object_globals`), where they are counted
+// (CRANE_COUNT_LIVE_HANDLES), by HANDLE as the strings are. It used to be counted at six entry
 // points (`This`, `Context::Global`, the prototype getters, NewInstance) and
 // uncounted in v8_Object_Dispose, so it drifted both ways: NEGATIVE by one
 // for every handle an uncounted entry point made (v8_Object_New and its
@@ -536,19 +548,27 @@ static std::atomic<int64_t> g_live_object_globals{0};
 static constexpr uint16_t kCountedObjectClassId = 0x004F;  // 'O'
 
 static void rememberObjectHandle(Global<Object>* handle) {
+#if CRANE_COUNT_LIVE_HANDLES
     handle->SetWrapperClassId(kCountedObjectClassId);
     g_live_object_globals.fetch_add(1, std::memory_order_relaxed);
+#else
+    handle->SetWrapperClassId(0);
+#endif
 }
 
 /// Take a counted handle out of its count, before its node is reset. An
 /// empty handle answers class id 0: it was counted out when it was reset.
 template <typename T>
 static void forgetCountedHandle(Global<T>* handle) {
+#if CRANE_COUNT_LIVE_HANDLES
     const uint16_t class_id = handle->WrapperClassId() & kHandleKindMask;
     if (class_id == kCountedObjectClassId) {
         g_live_object_globals.fetch_sub(1, std::memory_order_relaxed);
         return;
     }
+#else
+    (void)handle;
+#endif
 #if CRANE_TRACK_GLOBALS
     if (class_id == kCountedStringClassId) {
         g_live_string_globals.fetch_sub(1, std::memory_order_relaxed);
@@ -10341,6 +10361,14 @@ extern "C" int64_t v8_Debug_LiveObjectGlobals() {
 // process-wide: a diagnostic count over every isolate of the process (std::atomic, relaxed), read by gc_bench, the WPT runner's per-file deltas and tests that hold the process to themselves (lesson testing-a-test-that-measures-a-process-wide-counter-assumes-it-is-alone); it carries no state any instance reads.
 static std::atomic<int64_t> g_obj_src[6];
 
+static inline void countObjectSource(int source) {
+#if CRANE_COUNT_LIVE_HANDLES
+    g_obj_src[source].fetch_add(1, std::memory_order_relaxed);
+#else
+    (void)source;
+#endif
+}
+
 extern "C" int64_t v8_Debug_ObjSrc(int i) {
     return (i >= 0 && i < 6) ? g_obj_src[i].load(std::memory_order_relaxed) : -1;
 }
@@ -10355,7 +10383,9 @@ extern "C" int64_t v8_Debug_LiveContextGlobals() {
 // getter and method call, among them - made live_context_globals fall by one
 // per call, and by one per worker realm (NewWithGlobalConstructor).
 static inline void countContextGlobal() {
+#if CRANE_COUNT_LIVE_HANDLES
     g_live_context_globals.fetch_add(1, std::memory_order_relaxed);
+#endif
 }
 
 Global<Context>* v8_Isolate_GetCurrentContext(Isolate* isolate) {
@@ -10369,7 +10399,7 @@ Global<Context>* v8_Isolate_GetCurrentContext(Isolate* isolate) {
     if (ctx.IsEmpty()) {
         return nullptr;
     }
-    g_live_context_globals.fetch_add(1, std::memory_order_relaxed);
+    countContextGlobal();
     return trackHandle(new Global<Context>(isolate, ctx));
 }
 
@@ -10385,7 +10415,7 @@ Global<Context>* v8_Isolate_GetEnteredOrMicrotaskContext(Isolate* isolate) {
     }
     // Counted like v8_Isolate_GetCurrentContext's, because v8_Context_Dispose
     // uncounts whichever it is handed.
-    g_live_context_globals.fetch_add(1, std::memory_order_relaxed);
+    countContextGlobal();
     return trackHandle(new Global<Context>(isolate, ctx));
 }
 
@@ -10772,7 +10802,9 @@ void v8_Context_Dispose(Global<Context>* context) {
     // Snapshot-mode guarded like the other disposals: trackHandle registers these
     // for bulk cleanup while the snapshot is built.
     if (g_snapshot_mode) return;
+#if CRANE_COUNT_LIVE_HANDLES
     g_live_context_globals.fetch_sub(1, std::memory_order_relaxed);
+#endif
     releaseWeakArm(context);
     context->Reset();
     delete context;
@@ -11108,7 +11140,7 @@ Global<Value>* v8_Context_IteratorPrototype(Isolate* isolate, Global<Context>* c
 }
 
 Global<Object>* v8_Context_Global(Global<Context>* context) {
-    g_obj_src[2].fetch_add(1, std::memory_order_relaxed);
+    countObjectSource(2);
     Isolate* isolate = Isolate::GetCurrent();
     HandleScope handle_scope(isolate);
     Local<Context> local_context = context->Get(isolate);
@@ -14516,7 +14548,7 @@ static Local<Object> preparedObject(Isolate* isolate, IsolateData* record, Local
 Global<Object>* v8_FunctionTemplate_NewWrapper(Global<FunctionTemplate>* tpl, Global<Context>* context, uint16_t interface_index) {
     // The wrapper's Global is this entry point's now: gc_bench's "wrappers
     // made per cycle" reads this count.
-    g_obj_src[5].fetch_add(1, std::memory_order_relaxed);
+    countObjectSource(5);
     Isolate* isolate = Isolate::GetCurrent();
     HandleScope handle_scope(isolate);
     Local<Context> ctx = context->Get(isolate);
@@ -15141,7 +15173,7 @@ void v8_Function_SetName(Global<Function>* func, Global<String>* name) {
 
 // FunctionCallbackInfo - get 'this' object
 Global<Object>* v8_FunctionCallbackInfo_This(const FunctionCallbackInfo<Value>* info) {
-    g_obj_src[0].fetch_add(1, std::memory_order_relaxed);
+    countObjectSource(0);
     Isolate* isolate = info->GetIsolate();
     HandleScope handle_scope(isolate);
     Local<Object> self = info->This();
@@ -15925,7 +15957,7 @@ void v8_ObjectTemplate_SetIndexedPropertyHandlerWithDefiner(
 
 // ObjectTemplate - create instance from template
 Global<Object>* v8_ObjectTemplate_NewInstance(Global<ObjectTemplate>* tpl, Global<Context>* context) {
-    g_obj_src[5].fetch_add(1, std::memory_order_relaxed);
+    countObjectSource(5);
     Isolate* isolate = Isolate::GetCurrent();
     HandleScope handle_scope(isolate);
     Local<ObjectTemplate> local_tpl = tpl->Get(isolate);
@@ -16039,7 +16071,7 @@ void v8_PropertyCallbackInfo_SetReturnValueInt32(const PropertyCallbackInfo<Inte
 // WindowProxy (v8-function-callback.h). Blink reads info.Holder() the same way.
 // Returns nullptr if not available (e.g., accessing property on prototype).
 Global<Object>* v8_PropertyCallbackInfo_Holder(const PropertyCallbackInfo<Value>* info) {
-    g_obj_src[1].fetch_add(1, std::memory_order_relaxed);
+    countObjectSource(1);
     Isolate* isolate = info->GetIsolate();
     HandleScope handle_scope(isolate);
     Local<Object> holder = info->Holder();
@@ -16050,7 +16082,7 @@ Global<Object>* v8_PropertyCallbackInfo_Holder(const PropertyCallbackInfo<Value>
 // A setter, definer or deleter's info (PropertyCallbackInfo<Boolean> in V8 >= 14)
 // - get holder (v8_PropertyCallbackInfo_Holder says why the holder)
 Global<Object>* v8_PropertyCallbackInfo_Boolean_Holder(const PropertyCallbackInfo<Boolean>* info) {
-    g_obj_src[1].fetch_add(1, std::memory_order_relaxed);
+    countObjectSource(1);
     Isolate* isolate = info->GetIsolate();
     HandleScope handle_scope(isolate);
     Local<Object> holder = info->Holder();
@@ -19090,7 +19122,7 @@ Global<Context>* v8_Context_NewFromSnapshotWithGlobal(Isolate* isolate, Global<O
     if (!maybe_context.ToLocal(&context)) return nullptr;
     noteOwnQueue(isolate, microtask_queue, context);
     // Counted, since v8_Context_Dispose uncounts it.
-    g_live_context_globals.fetch_add(1, std::memory_order_relaxed);
+    countContextGlobal();
     return trackHandle(new Global<Context>(isolate, context));
 }
 
@@ -22414,7 +22446,7 @@ Global<Context>* v8_Value_GetFunctionRealm(Global<Value>* value, bool* revoked_p
         // object's creation context, as its own walk does.
         Local<Context> ctx;
         if (!current.As<Object>()->GetCreationContext(isolate).ToLocal(&ctx)) return nullptr;
-        g_live_context_globals.fetch_add(1, std::memory_order_relaxed);
+        countContextGlobal();
         return trackHandle(new Global<Context>(isolate, ctx));
     }
 }
@@ -22428,7 +22460,7 @@ Global<Context>* v8_Context_NewWithGlobalTemplateAndProxy(Isolate* isolate, Glob
     Local<Context> context = Context::New(isolate, nullptr, global_template->Get(isolate), global_proxy->Get(isolate), DeserializeInternalFieldsCallback(), microtask_queue);
     if (context.IsEmpty()) return nullptr;
     noteOwnQueue(isolate, microtask_queue, context);
-    g_live_context_globals.fetch_add(1, std::memory_order_relaxed);
+    countContextGlobal();
     return trackHandle(new Global<Context>(isolate, context));
 }
 
@@ -23394,7 +23426,7 @@ Global<Context>* v8_Isolate_GetIncumbentContext(Isolate* isolate) {
     HandleScope handle_scope(isolate);
     Local<Context> context = isolate->GetIncumbentContext();
     if (context.IsEmpty()) return nullptr;
-    g_live_context_globals.fetch_add(1, std::memory_order_relaxed);
+    countContextGlobal();
     return trackHandle(new Global<Context>(isolate, context));
 }
 

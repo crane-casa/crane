@@ -2818,7 +2818,7 @@ pub fn build(b: *std.Build) void {
     // configuration, whose engine sources are compiled once (GitHub #445).
     // Never the production artifacts' way (wpt_runner, the release crane,
     // gc_bench: checkLinkedC holds every C library they link to their modes).
-    const tests_engine_link: engine_build.Link = .{ .engine = &engine, .request = .{ .thread_sanitized = sanitize_thread_option, .one_of_many = true } };
+    const tests_engine_link: engine_build.Link = .{ .engine = &engine, .request = .{ .thread_sanitized = sanitize_thread_option, .one_of_many = true, .live_handle_counts = true } };
 
     // ========================================================================
     // BUILD OPTIONS
@@ -8714,7 +8714,9 @@ fn addWptRunner(b: *std.Build, which: runner_build_mode.RunnerBuild, config: run
             .imports = imports,
         }),
     });
-    ctx.engine.link(b, exe.root_module, .{ .engine_headers_checked = config.modes.engine_headers_checked });
+    // The bug-finding run's handle gate reads the counts of live handles
+    // (tests/wpt_runner/handle_gate.zig); the production run has none, as the console.
+    ctx.engine.link(b, exe.root_module, .{ .engine_headers_checked = config.modes.engine_headers_checked, .live_handle_counts = which == .bug_finding });
     // The sanitizer of the engine adapter's C++ (build_mode.zig, RunnerModes.sanitize_c):
     // the production run's is its release mode's own (.trap), as the
     // console's; the bug-finding run's is `.full`, so a failed check names

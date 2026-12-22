@@ -1705,11 +1705,13 @@ pub fn writeHeapSnapshot(agent: *Agent, path: [:0]const u8) bool {
 }
 
 /// The adapter's counters, every one cumulative or live as its comment says:
-/// - live handles by kind: Globals created minus disposed - counted where
-///   each kind is made and released, so a handle made or released past
-///   those points drifts them (the object count reads below zero);
-///   `live_string_globals` is counted per handle instead, exact, and only in
-///   gc_bench's build (-DCRANE_TRACK_GLOBALS=1; 0 in every other);
+/// - live handles by kind: Globals created minus disposed, of the whole
+///   process. `live_object_globals` is counted per handle and
+///   `live_context_globals` where one is made and released, both in the test
+///   executables, the bug-finding WPT runner and gc_bench alone
+///   (-DCRANE_COUNT_LIVE_HANDLES=1);
+///   `live_string_globals`, per handle, in gc_bench's build alone
+///   (-DCRANE_TRACK_GLOBALS=1). 0 in every other build: a browser reads none;
 /// - `global_handle_bytes`: V8's used global handle bytes for the current
 ///   isolate (0 with none), which counts every Global whoever made it;
 /// - `global_handle_capacity_bytes`: the bytes of every block V8's global
