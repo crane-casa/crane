@@ -66,9 +66,8 @@ fn collect(tree: *const Tree, arena: Allocator, index: Index, is_root: bool, flo
     while (it.next()) |child| try collect(tree, arena, child, false, flow, layers);
 }
 
-/// Each box's frame's content box origin (box_tree.Tree.contentOrigin),
-/// absolute, by box: what its position and fragments are from. One walk
-/// for a whole hit test.
+/// What each box's position and fragments are from (box_tree.Tree.
+/// flowOrigin), absolute, by box. One walk for a whole hit test.
 const Origins = []platform.Point;
 
 fn origins(tree: *const Tree, allocator: Allocator) Allocator.Error!Origins {
@@ -77,7 +76,9 @@ fn origins(tree: *const Tree, allocator: Allocator) Allocator.Error!Origins {
     return out;
 }
 
-fn visit(tree: *const Tree, out: Origins, index: Index, origin: platform.Point) void {
+fn visit(tree: *const Tree, out: Origins, index: Index, flow: platform.Point) void {
+    const moved = tree.offsetOf(index);
+    const origin: platform.Point = .{ .x = flow.x + moved.x, .y = flow.y + moved.y };
     out[index] = origin;
     const box = tree.get(index);
     const child_origin: platform.Point = if (box.isFrame()) blk: {
@@ -104,7 +105,9 @@ fn contains(tree: *const Tree, box: *const Box, origin: platform.Point, point: p
 }
 
 /// Whether an ancestor scroll container (or overflow: clip) of `index`
-/// clips `point` away.
+/// clips `point` away. Its used overflow decides: the root's and a body's
+/// that is the viewport's (CSS Overflow 3 3.1.4) are visible, and clip
+/// nothing (GitHub #788).
 fn clipped(tree: *const Tree, at_origins: Origins, index: Index, point: platform.Point) bool {
     var at = tree.get(index).parent;
     while (at != box_tree.none) : (at = tree.get(at).parent) {
@@ -113,6 +116,7 @@ fn clipped(tree: *const Tree, at_origins: Origins, index: Index, point: platform
         const clips_x = a.style.overflow_x != .visible;
         const clips_y = a.style.overflow_y != .visible;
         if (!clips_x and !clips_y) continue;
+        if (fragments.propagatesToViewport(tree, at)) continue;
         const border = a.border();
         const ax = at_origins[at].x + a.x;
         const ay = at_origins[at].y + a.y;
