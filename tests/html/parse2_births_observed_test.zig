@@ -293,8 +293,8 @@ fn mutationRecords(page: Page) !void {
         \\globalThis.heard = [];
         \\globalThis.observer = new MutationObserver((records) => heard.push(...records));
         \\observer.observe(document, { childList: true, subtree: true, characterData: true });
-        \\globalThis.name = (n) => !n ? '-' : n.nodeName + (n.nodeType === 3 ? ':' + n.data : '');
-        \\globalThis.records = () => [...heard.splice(0), ...observer.takeRecords()].map((r) => [name(r.target), '+' + [...r.addedNodes].map(name), '-' + [...r.removedNodes].map(name), name(r.previousSibling), name(r.nextSibling)].join(' ')).join('; ');
+        \\globalThis.named = (n) => !n ? '-' : n.nodeName + (n.nodeType === 3 ? ':' + n.data : '');
+        \\globalThis.records = () => [...heard.splice(0), ...observer.takeRecords()].map((r) => [named(r.target), '+' + [...r.addedNodes].map(named), '-' + [...r.removedNodes].map(named), named(r.previousSibling), named(r.nextSibling)].join(' ')).join('; ');
     );
     // One record a call, with the fragment's own children and nothing of what is below them.
     try testing.expect(0 < try linksOf(page, "box.innerHTML = '<ul><li>a</li><li>b</li></ul>';"));

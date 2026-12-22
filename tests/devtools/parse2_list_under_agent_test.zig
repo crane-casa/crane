@@ -15,6 +15,7 @@
 const std = @import("std");
 const testing = std.testing;
 const dom = @import("dom");
+const devtools = @import("devtools");
 const harness = @import("cdpd1_harness.zig");
 const Harness = harness.Harness;
 
@@ -77,7 +78,10 @@ fn told(also: []const []const u8, out: *Told) !void {
         if (!std.mem.startsWith(u8, method.string, "DOM.") and !std.mem.startsWith(u8, method.string, "CSS.")) continue;
         try out.messages.print(testing.allocator, "{f}\n", .{std.json.fmt(parsed.value, .{})});
     }
-    try out.messages.print(testing.allocator, "{f}\n", .{std.json.fmt(tree, .{})});
+    // Its frame is named after the tab, which is another one in every Browser of the process.
+    const text = try std.fmt.allocPrint(h.arena(), "{f}\n", .{std.json.fmt(tree, .{})});
+    const frame = devtools.ids.frameId(0xC0FFEE, h.tab);
+    try out.messages.appendSlice(testing.allocator, try std.mem.replaceOwned(u8, h.arena(), text, frame.slice(), "the frame"));
 }
 
 test "a list stays one with DOM.enable and CSS.enable on, and the client is sent byte for byte what one node at a time sends" {
