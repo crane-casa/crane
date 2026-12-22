@@ -17,7 +17,6 @@ const dictionaries = @import("dictionaries");
 const callbacks = @import("callbacks");
 const DocumentFragment = interfaces.DocumentFragment;
 const dom = @import("dom");
-const engine = @import("engine");
 
 // Import mixins for shared interface methods
 const mixins = @import("mixins");
@@ -109,7 +108,6 @@ pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, compti
 pub fn deinitOwn(instance: *runtime.Instance) void {
     // Get internal state from registry (where it was stored in init)
     if (Registry.get(instance)) |internal| {
-        engine.forgetTracedChild(instance, .{ .name = "template owner document" });
         internal.deinit();
         // Remove from registry to prevent double-free
         Registry.remove(instance);

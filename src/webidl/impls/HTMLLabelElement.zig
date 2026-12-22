@@ -32,7 +32,10 @@ pub const ImplError = error{
 };
 
 /// HTMLLabelElement keeps nothing beyond its attributes.
-pub const InternalState = struct {};
+pub const InternalState = struct {
+    /// Nothing to end (dom.plain_teardown).
+    pub const plain_teardown: @import("dom").plain_teardown.Level = .nothing;
+};
 
 /// The hooks this type owns (src/dom), installed once, at process start,
 /// by crane.Process through the generated interface (docs/instances.md).

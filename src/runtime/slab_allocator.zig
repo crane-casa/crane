@@ -171,6 +171,26 @@ pub const SlabAllocator = struct {
         heap.Engine.of(browser_heap.heapOf(inst)).freeInstanceWith(@ptrCast(slot), state, size, alignment);
     }
 
+    /// `inst` was torn down without its destruction chain
+    /// (dom.plain_teardown): its slot reads dead from here, its lifecycle flags
+    /// saying, as after the chain, that its teardown ran
+    /// (runtime.instance_lifecycle). `freeTornDown` gives its storage back.
+    pub inline fn markTornDown(inst: *Instance) void {
+        const slot: *Slot = @ptrCast(inst);
+        slot.storeStamp((@as(u64, torn_down) << generation_bits) | dead_generation);
+    }
+
+    /// `freeWithState` of Instances of one Browser marked torn down, together:
+    /// one heap lock for all of them.
+    pub fn freeTornDown(instances: []const *Instance) void {
+        if (instances.len == 0) return;
+        var frees = heap.Engine.of(browser_heap.heapOf(instances[0])).beginInstanceFrees();
+        defer frees.end();
+        for (instances) |inst| frees.free(@ptrCast(inst), @ptrCast(inst.state), inst.vtable.state_size, inst.vtable.state_align);
+    }
+
+    const torn_down: u8 = @bitCast(@import("instance_lifecycle.zig").LifecycleFlags{ .cleanup_started = true, .cleanup_complete = true });
+
     /// Raise the generation counter to at least `seed` (never back).
     pub fn seedGenerations(self: *SlabAllocator, seed: u64) void {
         _ = @atomicRmw(u64, &self.next_generation, .Max, seed, .monotonic);
