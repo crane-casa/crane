@@ -176,7 +176,8 @@ test "#706: a redirect to a listed URL is followed no further, and fails once" {
     var fx = try open(gpa.allocator(), null);
     defer fx.close();
     try fx.ok("Network.enable", "{}", fx.page_session);
-    try block(&fx, fx.page_session, "{\"urls\":[\"/blocked.json\"]}");
+    // By its path: the redirecting URL holds the listed one's text itself.
+    try block(&fx, fx.page_session, "{\"urlPatterns\":[{\"urlPattern\":\"*://*:*/blocked.json\",\"block\":true}]}");
     try expectFetch(&fx, "/redirect?/data.json", true);
     try expectText(&fx, "get('/redirect?/blocked' + '.json')", "TypeError: Failed to fetch");
     try expectAsked(&fx, "/redirect?/blocked.json", 1);
