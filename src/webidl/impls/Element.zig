@@ -313,8 +313,13 @@ pub fn installHooks() void {
         .data_offset = @offsetOf(State, "_embedded") + @offsetOf(InternalState, "data"),
         .node_state_offset = @offsetOf(State, "base"),
     });
-    // The element's style state, which the style engine keeps in it.
-    dom.style.hooks.install(.{ .element_style_slot = &styleSlotOf });
+    // The element's style state, which the style engine keeps in it, and
+    // where, for a walk that reads many elements' (lane bst598, GitHub #598;
+    // data_offset above says why it is one distance for every element).
+    dom.style.hooks.install(.{
+        .element_style_slot = &styleSlotOf,
+        .element_style_offset = @as(usize, @offsetOf(State, "_embedded") + @offsetOf(InternalState, "style")) -% @offsetOf(State, "base"),
+    });
     // The parsers' "create an element" sets names through `dom.node_creation`.
     dom.node_creation.installElement(.{ .set_names = &setNamesHook, .is_value = &isValueHook, .names = &namesHook, .run_copied_attribute_steps = &runCopiedAttributeSteps });
     dom.shadow_hosts.install(.{ .root_for_host = &shadowRootOf });

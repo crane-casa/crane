@@ -42,6 +42,10 @@ pub const Hooks = struct {
     layout_changed: ?*const fn (document: *runtime.Instance, node: *runtime.Instance, reason: @import("platform").InvalidationReason, child: ?*runtime.Instance) void = null,
     /// Element: the slot its style state lives in (its state holds it).
     element_style_slot: ?*const fn (element: *runtime.Instance) ?*?*element_style.ElementStyle = null,
+    /// Element: how far that slot is from the Node.State nested in the same
+    /// State, wrapping - the same in every element type
+    /// (dom.element_data.Implementation.node_state_offset says why).
+    element_style_offset: ?usize = null,
     /// Control owners remember their first style state without a lookup on
     /// each later value write. Each callback rejects other receiver types.
     input_style_state_created: ?*const fn (element: *runtime.Instance) void = null,
@@ -155,6 +159,12 @@ pub fn layoutChanged() ?*const fn (document: *runtime.Instance, node: *runtime.I
 pub fn elementStyleSlot(element: *runtime.Instance) ?*?*element_style.ElementStyle {
     const f = hooks.read().element_style_slot orelse return null;
     return f(element);
+}
+
+/// How far an element's style slot is from its NodeBase, wrapping; null
+/// before Element installed it.
+pub fn elementStyleOffset() ?usize {
+    return (hooks.read().element_style_offset orelse return null) -% @import("../instance_bridge.zig").nodeBaseOffset();
 }
 
 /// Called only after the first successful ElementStyle allocation.
