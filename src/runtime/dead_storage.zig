@@ -36,7 +36,8 @@
 //! bit for each (Chromium's partition_page.cc, SlotSpanMetadata::SortFreelist).
 //!
 //! WHEN IT GOES. What the maker did not take by its next such safe point goes back to the heap there (`open`), and all of
-//! it when the maker lets go (`letGo`).
+//! it when the maker lets go (`letGo`). A safe point that frees what one collection found dead in slices, with script
+//! between them, is one: each slice's join the first's (`openMore`).
 //!
 //! OBJECTS THAT ARE NO NODES leave theirs so too (`DeadObjectStorage`; dead_objects.zig): an Instance slot and a block of the
 //! engine's word and the State (SlabAllocator), kept side by side here, and each in the order of its own addresses when they
@@ -144,25 +145,27 @@ fn StorageOf(comptime Kind: type) type {
         slab: *SlabAllocator,
         /// The one type of the objects whose storage this is.
         vtable: *const VTable,
-        /// OWNED. Whole runs from the first on may be issued; those from `newest` on may not.
+        /// OWNED. Whole runs up to `newest`; those from there on may not be issued yet. It does not grow while any of them is
+        /// to be issued: `open` makes its room.
         dead: std.ArrayListUnmanaged(Stored) = .empty,
         newest: u32 = 0,
+        /// OWNED. The runs to be issued, by their place in `dead`: neither the one under way nor the one drawn after it. The
+        /// newer ones are at the end, where the draw is.
+        runs: std.ArrayListUnmanaged(u32) = .empty,
         /// The run under way, `left` of its objects still to be issued, and the one after it: the same one again when there is
         /// none (`next_is_drawn`). Runs of `dead`, or of nothing while `left` is 0 and none is drawn.
         now: [*]const Stored = &nothing,
         next: [*]const Stored = &nothing,
         left: u32 = 0,
         next_is_drawn: bool = false,
-        /// The runs a draw is among, by their place in `dead`, `among` of them, and how many before them none is of yet.
-        window: [drawn_among]u32 = undefined,
-        among: u32 = 0,
-        undrawn: u32 = 0,
-        /// How many more the safe point under way may leave here.
+        /// How many more the slice under way may leave here, and those after it.
         room: u32 = 0,
+        room_after: u32 = 0,
         /// How many objects the maker made since the last one.
         made: u32 = 0,
-        /// How many safe points since one put them in order.
+        /// How many safe points since one put them in order, and whether the one under way may.
         since_ordered: u8 = order_every,
+        may_order: bool = false,
         /// xorshift64's state; never 0.
         draw: u64,
         /// The list it is on while a safe point has something to do with it, and its place there. BORROWED: it outlives this one.
@@ -240,7 +243,7 @@ fn StorageOf(comptime Kind: type) type {
 
         /// How many wait, for tests and reports.
         pub fn waiting(self: *const Self) usize {
-            return (self.undrawn + self.among + @intFromBool(self.next_is_drawn)) * run_length + self.left + (self.dead.items.len - self.newest);
+            return (self.runs.items.len + @intFromBool(self.next_is_drawn)) * run_length + self.left + (self.dead.items.len - self.newest);
         }
 
         /// Storage an object of the type is made in: `allocWithState`'s answer, its State zero, under a new generation. Null
@@ -267,39 +270,37 @@ fn StorageOf(comptime Kind: type) type {
         }
 
         fn drawNext(self: *Self) void {
-            self.next_is_drawn = self.among != 0;
-            if (self.among == 0) return;
+            const there = self.runs.items.len;
+            self.next_is_drawn = there != 0;
+            if (there == 0) return;
             self.draw ^= self.draw << 13;
             self.draw ^= self.draw >> 7;
             self.draw ^= self.draw << 17;
-            const drawn = &self.window[@intCast((self.draw >> 32) * self.among >> 32)];
-            self.next = self.dead.items.ptr + drawn.* * run_length;
-            // The next older one is in its place among those of the draw, while there is one.
-            if (self.undrawn != 0) {
-                self.undrawn -= 1;
-                drawn.* = self.undrawn;
-            } else {
-                self.among -= 1;
-                drawn.* = self.window[self.among];
-            }
+            const among: u64 = @min(there, drawn_among);
+            // The last one takes its place, and the next older one is among them from here.
+            const run = self.runs.swapRemove(there - @as(usize, @intCast((self.draw >> 32) * among >> 32)) - 1);
+            self.next = self.dead.items.ptr + run * run_length;
         }
 
         /// `count` objects are about to be freed, some of this type and this maker: what was not taken since the last time goes
         /// back to the heap, and up to as many as the maker made since then may stay (`keep`), until `close`.
         pub fn open(self: *Self, count: usize) void {
             self.giveBack();
+            self.since_ordered +|= 1;
+            self.may_order = self.since_ordered >= order_every;
             const room: u32 = @intCast(@min(self.made, count));
             self.made = 0;
             // All of so few would be too young to issue before the next time.
             if (room <= self.leastAge()) return;
             self.dead.ensureTotalCapacity(self.allocator, room) catch return;
             self.room = room;
+            self.room_after = 0;
         }
 
         /// Another slice of the safe point `open` began is about to free objects its collection found dead: they join the
-        /// others. (Stubbed: begun anew.)
+        /// others, as far as that one's room goes.
         pub fn openMore(self: *Self) void {
-            self.open(self.room);
+            self.room = self.room_after;
         }
 
         /// `inst`, of this type and torn down, stays here; false when its storage has to go back to the heap.
@@ -352,24 +353,26 @@ fn StorageOf(comptime Kind: type) type {
             self.room = by.room;
         }
 
-        /// The objects are freed: all but the newest may be issued from here.
+        /// The slice's objects are freed: all but the newest may be issued from here.
         pub fn close(self: *Self) void {
+            self.room_after = self.room;
             self.room = 0;
-            const runs = (@as(u32, @intCast(self.dead.items.len)) -| self.leastAge()) / run_length;
-            self.newest = runs * run_length;
-            self.putInOrder(self.dead.items[0..self.newest]);
-            self.among = @min(runs, drawn_among);
-            self.undrawn = runs - self.among;
-            for (self.window[0..self.among], self.undrawn..) |*place, run| place.* = @intCast(run);
-            self.left = 0;
-            self.drawNext();
+            const whole = (@as(u32, @intCast(self.dead.items.len)) -| self.leastAge()) / run_length;
+            const before = self.newest / run_length;
+            if (whole > before) {
+                // Without memory for their places they wait with the newest, and go back with them.
+                const places = self.runs.addManyAsSlice(self.allocator, whole - before) catch return;
+                for (places, before..) |*place, run| place.* = @intCast(run);
+                self.newest = whole * run_length;
+                self.putInOrder(self.dead.items[before * run_length .. self.newest]);
+            }
+            if (!self.next_is_drawn) self.drawNext();
         }
 
         /// `waits`, which may be issued from here, in the order of their addresses, when most of them are not and it is time.
         fn putInOrder(self: *Self, waits: []Stored) void {
-            self.since_ordered +|= 1;
-            if (self.since_ordered <= order_every or waits.len < 2 * looked_at or mostlySideBySide(waits)) return;
-            self.since_ordered = 1;
+            if (!self.may_order or waits.len < 2 * looked_at or mostlySideBySide(waits)) return;
+            self.since_ordered = 0;
             inline for (0..Kind.columns) |column| self.order(waits, column);
         }
 
@@ -423,21 +426,21 @@ fn StorageOf(comptime Kind: type) type {
             self.dead.clearAndFree(self.allocator);
             self.room = 0;
             if (self.is_busy) self.busy.?.leave(self);
+            self.runs.clearAndFree(self.allocator);
         }
 
         fn giveBack(self: *Self) void {
             const dead = self.dead.items;
             self.freeAll(dead[self.newest..]);
-            self.freeAll(dead[0 .. self.undrawn * run_length]);
-            for (self.window[0..self.among]) |run| self.freeAll(dead[run * run_length ..][0..run_length]);
+            for (self.runs.items) |run| self.freeAll(dead[run * run_length ..][0..run_length]);
             if (self.next_is_drawn) self.freeAll(self.next[0..run_length]);
             self.freeAll(self.now[0..self.left]);
             self.dead.clearRetainingCapacity();
+            self.runs.clearRetainingCapacity();
             self.newest = 0;
-            self.among = 0;
-            self.undrawn = 0;
             self.next_is_drawn = false;
             self.left = 0;
+            self.room_after = 0;
         }
 
         fn freeAll(self: *Self, waited: []const Stored) void {
