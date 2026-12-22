@@ -183,16 +183,24 @@ pub inline fn openTable(isolate: *ffi.Isolate, realm: runtime.Context) ?*Table {
     return if (cache.plain.isolate == isolate) &cache.plain else null;
 }
 
-/// `instance`'s new wrapper, BORROWED as every wrapper the binding answers is
-/// (node_wrappers.wrapperOf) - or null when it takes the long way, or has one
-/// already. For the main world; `isolate` is current.
+/// The wrapper of `instance`, BORROWED as every wrapper the binding answers is
+/// (node_wrappers.wrapperOf): the one it has, or a new one - or null when it is
+/// no node, or takes the long way. For the main world; `isolate` is current.
 ///
 /// `instance` lives, as for every conversion. A node's teardown severs its
-/// wrapper first and says so in its own words, which are asked last.
+/// wrapper first, and says so in its own words, which a new one asks last.
 pub inline fn wrap(isolate: *ffi.Isolate, instance: *runtime.Instance, comptime where: Where) ?*ffi.Object {
+    if (instance.vtable.counted == null) return null;
     const table = openTable(isolate, instance.ctx) orelse return null;
+    const node = dom.node_base.ofState(instance.state);
+    // Its slot holds it, and the slot's address is the handle: what the long way answers for a node of an attached realm
+    // after two hundred instructions of look-ups (template_registry.wrapInstanceAsV8Object).
+    if (!node.wrapper.isEmpty()) {
+        if (comptime builtin.mode == .debug) invariant.assert(node_wrappers.wrapperOfInstance(instance) == @as(*ffi.Object, @ptrCast(&node.wrapper)), @src());
+        return @ptrCast(&node.wrapper);
+    }
     const prepared = table.find(instance.vtable) orelse return null;
-    return wrapWith(table, isolate, prepared, dom.node_base.ofState(instance.state), instance, where);
+    return wrapWith(table, isolate, prepared, node, instance, where);
 }
 
 /// Whether V8 has a handle scope open for what is done here and closes it after: a binding's callback has one of its own
