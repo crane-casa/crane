@@ -134,6 +134,8 @@ pub const NativeTimerManager = native_timer.NativeTimerManager;
 
 /// Template registry for wrapping Zig instances as V8 objects
 pub const template_registry = @import("template_registry.zig");
+/// THE Window-receiver rule, for tests/v8 to ask it of a wrapper.
+pub const realm_global = @import("realm_global.zig");
 
 /// Isolate-local template storage (per-isolate HashMap for templates)
 pub const isolate_templates = @import("isolate_templates.zig");

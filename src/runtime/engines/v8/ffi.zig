@@ -1863,8 +1863,10 @@ pub extern fn v8_Object_GetOwnPropertyNamesAsStrings(context: *Context, obj: *Ob
 pub extern fn v8_Object_GetOwnPropertySymbols(context: *Context, obj: *Object) ?*Array;
 pub extern fn v8_Object_GetPropertyNames(context: *Context, obj: *Object) ?*Array;
 /// Internal fields: a realm's global keeps one, field 0, its instance
-/// (realm_global.zig); no other wrapper has any since lane wrap1 b2 - a
-/// platform object's instance is its anchor's (v8_Object_Instance).
+/// (realm_global.zig); no other wrapper's instance is in one since lane wrap1
+/// b2 - a platform object's is its anchor's (v8_Object_Instance), and the
+/// fields its interface's template may give it hold its traced edges
+/// (v8_Object_SetTracedField).
 /// `value` may be null: clearing field 0 is how a discarded Window is severed
 /// from its global proxy (realm_global.clearInstance).
 pub extern fn v8_Object_SetAlignedPointerInInternalField(object: *Object, index: c_int, value: ?*anyopaque) void;
@@ -4522,6 +4524,17 @@ pub extern fn v8_Value_ObjectKind(value: *Value) c_int;
 /// A strong edge, invisible to script, from `holder` to `value` (a private
 /// property keyed `key`): `value` lives as long as `holder`. Neither handle is
 /// taken over.
+/// `owner`'s internal field `field` - a place its interface's template gives
+/// for a traced edge (engine.TracedSlot.field) - holds `child`'s object from
+/// here, or nothing (undefined) for null. No context, no allocation, and the
+/// wrapper stays the unmodified API object V8 may drop. False, and nothing
+/// written, for an object with no such field.
+pub extern fn v8_Object_SetTracedField(isolate: *Isolate, owner: *Object, field: c_int, child: ?*Value) bool;
+/// What `v8_Object_SetTracedField` keeps there, a Global the caller owns; null
+/// for nothing, or no such field. For tests.
+pub extern fn v8_test_Object_GetTracedField(isolate: *Isolate, owner: *Object, field: c_int) ?*Value;
+/// `v8_Object_SetTracedField` both ways between two wrappers, in one call.
+pub extern fn v8_Object_TraceEachOther(isolate: *Isolate, a: *Object, a_field: c_int, b: *Object, b_field: c_int) bool;
 pub extern fn v8_Object_SetPrivateRef(holder: *Object, key: [*]const u8, key_len: c_int, value: *Value) void;
 /// Tie a [SameObject] child to its owner, both ways
 /// (binding_plumbing.recordSameObjectEdge): `owner`'s private edge to

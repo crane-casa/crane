@@ -12410,6 +12410,45 @@ void* v8_Object_GetAlignedPointerFromInternalField(Global<Object>* obj, int inde
 /// its Private would take it and empty the handle under us - the window
 /// template_registry's cache-hit prototype reset had (docs/lessons/
 /// architecture-a-weakly-held-wrapper-dies-at-the-next-allocation.md).
+/// An edge of `owner`'s in one of the internal fields its interface's
+/// template gives its wrappers (engine.TracedSlot.field; ffi.zig says what the
+/// caller is promised). The field is a tagged slot of the object V8's marker
+/// and scavenger visit with it, and SetInternalField is its store and its
+/// barrier: no key, no lookup, and no change of map, so the wrapper stays an
+/// unmodified API object - its cache's traced reference is droppable still
+/// (JSObject::IsUnmodifiedApiObject reads the map, the elements and the hash).
+/// Blink writes a Member<> of the C++ object there.
+bool v8_Object_SetTracedField(Isolate* isolate, Global<Object>* owner, int field, Global<Value>* child) {
+    HandleScope scope(isolate);
+    Local<Object> object = owner->Get(isolate);
+    if (object->InternalFieldCount() <= field) return false;
+    if (child) {
+        object->SetInternalField(field, child->Get(isolate));
+    } else {
+        object->SetInternalField(field, Undefined(isolate));
+    }
+    return true;
+}
+
+Global<Value>* v8_test_Object_GetTracedField(Isolate* isolate, Global<Object>* owner, int field) {
+    HandleScope scope(isolate);
+    Local<Object> object = owner->Get(isolate);
+    if (object->InternalFieldCount() <= field) return nullptr;
+    Local<Value> value = object->GetInternalField(field).As<Value>();
+    if (value->IsUndefined()) return nullptr;
+    return trackHandle(new Global<Value>(isolate, value));
+}
+
+bool v8_Object_TraceEachOther(Isolate* isolate, Global<Object>* a, int a_field, Global<Object>* b, int b_field) {
+    HandleScope scope(isolate);
+    Local<Object> first = a->Get(isolate);
+    Local<Object> second = b->Get(isolate);
+    if (first->InternalFieldCount() <= a_field || second->InternalFieldCount() <= b_field) return false;
+    first->SetInternalField(a_field, second);
+    second->SetInternalField(b_field, first);
+    return true;
+}
+
 void v8_Object_SetPrivateRef(Global<Object>* holder, const char* key, int key_len, Global<Value>* value) {
     if (!holder || !value) return;
     Isolate* isolate = Isolate::GetCurrent();
