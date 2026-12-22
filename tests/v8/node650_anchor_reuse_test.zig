@@ -15,9 +15,9 @@
 //!   weak handle (an Event) and for a holder of nodes (a NodeList);
 //! - a full collection takes what no wrap took, from the list too;
 //! - an anchor taken again answers for its new object only;
-//! - V8 marking incrementally: the list is empty from the start of a full
-//!   collection, and an anchor dropped and taken again while it marks lives
-//!   through its end, with its new object.
+//! - V8 marking incrementally: an anchor taken while it marks - one that
+//!   waited since before, or one dropped meanwhile - lives through the
+//!   collection's end, with its new object, and what still waits then goes.
 
 const std = @import("std");
 const test_process = @import("test_process.zig");
@@ -201,33 +201,34 @@ const reused_name = "node_anchors_reused";
 const made_name = "node_anchors_made";
 const waiting_name = "node_anchors_dropped_waiting";
 
-/// `rounds` times: `source` run, then its wrappers dropped by young
-/// collections alone. The anchors made meanwhile.
-fn madeBy(page: Page, source: []const u8, rounds: usize) !i64 {
-    const fulls = try counter(page, "full_gc_count");
-    const before = try counter(page, made_name);
-    for (0..rounds) |_| {
-        try page.run(source);
-        try page.minorGC(4);
-    }
-    try testing.expectEqual(fulls, try counter(page, "full_gc_count"));
-    return try counter(page, made_name) - before;
-}
-
+/// Five times: `churn` run, which makes `at_once` wrappers and drops them,
+/// then young collections. A wrapper takes an anchor that waits, or makes one.
 fn expectOneRoundsAnchors(setup: []const u8, churn: []const u8, at_once: i64) !void {
+    const rounds = 5;
     var queue = DeferredTeardown.init(testing.allocator);
     defer queue.deinit();
     const page = try Page.open(&queue);
     defer page.close();
     try page.run(setup);
     page.fullGC();
+    const fulls_before = try counter(page, "full_gc_count");
     const reused_before = try counter(page, reused_name);
-    const made = try madeBy(page, churn, 5);
+    const made_before = try counter(page, made_name);
+    for (0..rounds) |_| {
+        try page.run(churn);
+        try page.minorGC(4);
+    }
+    // A full collection takes what waits: the round after it makes its own
+    // anchors, as the first one does. V8 chooses one or two here, for what it
+    // is told the dropped objects hold.
+    const fulls = try counter(page, "full_gc_count") - fulls_before;
+    const made = try counter(page, made_name) - made_before;
     const reused = try counter(page, reused_name) - reused_before;
-    std.debug.print("node650 fact: {d} wrappers in 5 rounds: {d} anchors made, {d} taken again\n", .{ 5 * at_once, made, reused });
+    std.debug.print("node650 fact: {d} wrappers in {d} rounds, {d} full collection(s): {d} anchors made, {d} taken again\n", .{ rounds * at_once, rounds, fulls, made, reused });
+    try testing.expect(fulls <= 2);
     // No more anchors than wrappers there can be at once: a round's.
-    try testing.expect(made <= at_once + 100);
-    try testing.expect(reused >= 4 * at_once - 100);
+    try testing.expect(made <= (1 + fulls) * at_once + 100);
+    try testing.expect(reused >= (rounds - 1 - fulls) * at_once - 100);
 }
 
 test "node650: a loop that makes and drops nodes makes one round's anchors, not every round's" {
@@ -325,33 +326,35 @@ fn reuseWhileMarking() !bool {
         defer page.leave(entered);
         try testing.expect(ffi.v8_test_Isolate_StartIncrementalMarking(page.isolate()));
     }
-    // The list is empty from the start of the collection: what waited is for
-    // it to take.
-    try testing.expectEqual(@as(i64, 0), try counter(page, waiting_name));
-    const made = try counter(page, made_name);
+    // Nodes made while V8 marks take anchors that waited since before it did:
+    // none of those is marked, and nothing reaches one but its new wrapper.
+    const before_nodes = try counter(page, reused_name);
     try page.run("globalThis.nodes = Array.from({ length: 500 }, (_, i) => { const e = root.appendChild(d.createElement('p')); e.id = 'n' + i; return e; });");
-    try testing.expect(try counter(page, made_name) - made >= 500);
+    const waited = try counter(page, reused_name) - before_nodes;
 
     // Events dropped while V8 marks (a node's wrapper is a root then), and
-    // their anchors taken again.
+    // their anchors - the newest that wait - taken again.
     try page.run("for (let i = 0; i < 3000; i++) new Event('y');");
     try page.scavenge(2);
     page.pump();
-    const reused = try counter(page, reused_name);
+    const before_events = try counter(page, reused_name);
     try page.run("globalThis.events = Array.from({ length: 500 }, (_, i) => new Event('e' + i));");
-    const taken = try counter(page, reused_name) - reused;
+    const dropped_meanwhile = try counter(page, reused_name) - before_events;
     {
         const entered = page.enter();
         defer page.leave(entered);
         if (!ffi.v8_test_Isolate_CppHeapIsMarking(page.isolate())) return false;
     }
-    std.debug.print("node650 fact: {d} anchors taken again while V8 marked\n", .{taken});
-    try testing.expect(taken >= 400);
+    std.debug.print("node650 fact: while V8 marked, {d} wraps took an anchor that waited before it began, {d} one dropped meanwhile\n", .{ waited, dropped_meanwhile });
+    try testing.expect(waited >= 500);
+    try testing.expect(dropped_meanwhile >= 500);
+    try testing.expect(try counter(page, waiting_name) >= 2000);
 
     // The collection ends, and one more: every object made meanwhile is
-    // whole, and answers for itself.
+    // whole, and answers for itself. What still waited is the collection's.
     for (0..2) |_| {
         page.fullGC();
+        try testing.expectEqual(@as(i64, 0), try counter(page, waiting_name));
         try page.expectHolds("events.length === 500 && events.every((e, i) => e.type === 'e' + i && e instanceof Event)");
         try page.expectHolds("nodes.length === 500 && nodes.every((e, i) => e.id === 'n' + i && e === root.childNodes[i])");
         // The anchors of this round's garbage are taken by the next wraps.
@@ -391,11 +394,11 @@ const Bare = struct {
     const methods: u8 = 0;
     const vtable: runtime.VTable = .{ .name = "Bare", .deinit = null, .methods_ptr = &methods };
 
-    /// An API object of a template with no field, bound as a wrapper is, that
-    /// nothing keeps from here on; a watch on its anchor.
-    fn bound(page: Page, template: *ffi.ObjectTemplate) !*ffi.PlatformAnchorWatch {
+    /// An object made as a wrapper is, bound to the instance, that nothing
+    /// keeps from here on; a watch on its anchor.
+    fn bound(page: Page) !*ffi.PlatformAnchorWatch {
         const context: *ffi.Context = @ptrCast(@alignCast(page.realm.engine_ctx orelse return error.NoContext));
-        const object = ffi.v8_ObjectTemplate_NewInstance(template, context) orelse return error.InstanceFailed;
+        const object = test_process.nodeWrapperObject(page.isolate(), context) orelse return error.InstanceFailed;
         defer ffi.v8_Object_Dispose(object);
         try testing.expect(ffi.v8_PlatformObject_Bind(page.isolate(), object, &instance, false));
         return ffi.v8_test_PlatformAnchorWatch_New(page.isolate(), object) orelse error.NoAnchor;
@@ -413,17 +416,15 @@ fn barrierMarksATakenAnchor() !bool {
     page.fullGC();
     const entered = page.enter();
     defer page.leave(entered);
-    const template = ffi.v8_ObjectTemplate_New(page.isolate());
-    defer ffi.v8_ObjectTemplate_Dispose(template);
 
     // The control: wrapped with no collection marking, then dead.
-    const control = try Bare.bound(page, template);
+    const control = try Bare.bound(page);
     defer ffi.v8_test_PlatformAnchorWatch_Delete(control);
     try testing.expect(ffi.v8_test_Isolate_StartIncrementalMarking(page.isolate()));
     try page.run("for (let i = 0; i < 100; i++) new Event('y');");
     try page.scavenge(2);
     const reused = try counter(page, reused_name);
-    const taken = try Bare.bound(page, template);
+    const taken = try Bare.bound(page);
     defer ffi.v8_test_PlatformAnchorWatch_Delete(taken);
     if (!ffi.v8_test_Isolate_CppHeapIsMarking(page.isolate())) return false;
     try testing.expectEqual(@as(i64, 1), try counter(page, reused_name) - reused);

@@ -4395,20 +4395,23 @@ static_assert(sizeof(HolderAnchor) == sizeof(PlatformAnchor), "a holder anchor a
 /// The list and full collections:
 /// - one takes what is on it. The list holds no reference the collector sees,
 ///   so it is emptied - the heads alone, no anchor is touched - before the
-///   collection can sweep an anchor it names: in the prologue of every full
-///   collection, which an incremental one runs when its marking starts and
-///   again before its atomic pause (`droppedWrappersPrologue`), and once more in
-///   that pause's weak processing (NodeWrapperRegistry::ProcessWeak), for a
+///   collection can sweep an anchor it names: in its prologue, right before
+///   its atomic pause (`droppedWrappersPrologue`), and once more in that
+///   pause's weak processing (NodeWrapperRegistry::ProcessWeak), for a
 ///   collection nested in another's callbacks, whose prologue V8 skips.
-/// - an anchor dropped while V8 marks incrementally may be marked already (V8
-///   marks it when it visits its wrapper: CppMarkingState::MarkAndPush, the
-///   header's bit and a place on the C++ heap's worklist, no Trace). Taken
-///   again, it is traced from that worklist in the atomic pause, with its new
-///   object: the agents' C++ heap traces nothing before (kAtomic marking,
-///   `collectingRecord`). An unmarked one is marked as a new one is, through
-///   its new wrapper, or by the Wrap's write barrier, which marks whatever
-///   is wrapped while V8 marks (src/heap/heap-write-barrier.cc:469-494
-///   WriteBarrier::ForCppHeapPointer).
+/// - while V8 marks incrementally the list goes on, for the wraps made
+///   meanwhile: V8 calls no prologue of this type when a marking starts
+///   (src/heap/heap.cc:3814 InvokeIncrementalMarkingPrologueCallbacks:
+///   kGCTypeIncrementalMarking, a type of its own), and none is needed. An
+///   anchor taken then is not marked, whether it waited since before the
+///   marking or was dropped in it: the Wrap's write barrier marks it, its
+///   wrapper reached or not (src/heap/heap-write-barrier.cc:469-494
+///   WriteBarrier::ForCppHeapPointer), as it marks a new one. Or V8 has
+///   marked it already, with the wrapper it had (CppMarkingState::
+///   MarkAndPush: the header's bit and a place on the C++ heap's worklist, no
+///   Trace): it is traced from that worklist in the atomic pause, with its
+///   new object - the agents' C++ heap traces nothing before (kAtomic
+///   marking, `collectingRecord`).
 /// - one dropped while the C++ heap sweeps - the free cppgc refused, and the
 ///   anchor waited for a later try - outlived the marking before that sweep,
 ///   or was made after it: the sweep keeps it.
@@ -5039,8 +5042,8 @@ struct IsolateData {
     /// The isolate's collections so far, counted at each GC prologue
     /// (gcPausePrologue, gcMinorPrologue): the epoch a first pass stamps on
     /// what it queues. A full collection's prologue also sets
-    /// `last_full_epoch` (an incremental one's runs twice: at its marking's
-    /// start and before its atomic pause, where it queues).
+    /// `last_full_epoch`: before its atomic pause, where it queues (the start
+    /// of an incremental one's marking is another type of callback's).
     uint32_t collection_serial = 0;
     uint32_t last_full_epoch = 0;
     /// The collection that queued the newest record: what a slice calls
@@ -7199,10 +7202,10 @@ static void takeBackTableEntries(IsolateData* record, Isolate* isolate) {
     if (back) record->table_accounter.Decrease(isolate, back);
 }
 
-/// Before every full collection (kGCTypeMarkSweepCompact; an incremental
-/// one calls it when its marking starts and again before its atomic pause):
-/// the table is about to be swept, and the spare anchors with the C++ heap
-/// (SpareAnchors).
+/// Before every full collection's atomic pause (kGCTypeMarkSweepCompact; the
+/// start of an incremental one's marking is kGCTypeIncrementalMarking, which
+/// this is not registered for: src/heap/heap.cc:3814): the table is about to
+/// be swept, and the spare anchors with the C++ heap (SpareAnchors).
 static void droppedWrappersPrologue(Isolate* isolate, GCType, GCCallbackFlags, void* data) {
     IsolateData* record = static_cast<IsolateData*>(data);
     record->spare_anchors.letGo();
@@ -7317,8 +7320,7 @@ static void droppedWrappersPrologue(Isolate* isolate, GCType, GCCallbackFlags, v
 // back whole in that collection's prologue. That was an account of
 // allocation: it told V8 nothing of what survived a collection (a page that
 // keeps 100,000 Events read as keeping none), and it left V8's count when
-// the prologue callbacks ran - for an incremental collection that is when
-// its marking starts, and again before its atomic pause - not where the dead
+// the prologue callbacks ran, before the atomic pause, not where the dead
 // are known. What it had right is kept: a wrapper a young collection dropped
 // stays counted until the next full collection.
 
