@@ -3974,6 +3974,7 @@ struct DictionaryMember {
 static constexpr uint8_t kDictionaryBoolean = 0;
 static constexpr uint8_t kDictionaryNumber = 1;
 static constexpr uint8_t kDictionaryValue = 2;
+static constexpr uint8_t kDictionaryCallback = 3;
 
 /// ffi.Dictionary, field for field: a dictionary type, by the address of the
 /// binding's constant for it.
@@ -5046,6 +5047,9 @@ struct IsolateData {
     /// null until then. V8 keeps it for the isolate's life. Isolate's thread
     /// only.
     MicrotaskQueue* own_queue = nullptr;
+    /// The policy those queues have now, and one made meanwhile gets: kAuto,
+    /// but for the length of an inspector's command (InspectorCommandScope).
+    MicrotasksPolicy window_agent_queue_policy = MicrotasksPolicy::kAuto;
     /// The realm scopes no entry is using, a list through RealmScope::next
     /// (v8_RealmScope_Enter takes one, v8_RealmScope_Leave gives it back):
     /// OWNED, freed with the record. As many exist as realms were ever
@@ -5995,23 +5999,22 @@ static bool dictionaryTemplateTakes(const CraneDictionaryName* names, size_t cou
 }
 
 /// WebIDL 3.2.17 for a dictionary whose present members are `names` with
-/// `values`, in `context`: a new object as a Global the caller owns, or null
-/// when this path does not take the list (dictionaryTemplateTakes) or the
-/// isolate's cache is full (kDictionaryTemplateCap shapes) - the caller then
-/// takes its generic path. The template for a name list is the isolate's,
-/// made at its first use and kept until v8_Isolate_Dispose; its key is the
-/// names, length-prefixed.
-extern "C" Global<Value>* v8_Object_NewDictionary(Global<Context>* context, const CraneDictionaryName* names, size_t count, const CraneDictionaryValue* values) {
-    if (!context || context->IsEmpty() || !dictionaryTemplateTakes(names, count)) return nullptr;
-    Isolate* isolate = Isolate::GetCurrent();
+/// `values`, in `ctx`, which is entered: a new object, or empty when this path
+/// does not take the list (dictionaryTemplateTakes) or the isolate's cache is
+/// full (kDictionaryTemplateCap shapes) - the caller then takes its generic
+/// path. The template for a name list is the isolate's, made at its first use
+/// and kept until v8_Isolate_Dispose; its key is the names, length-prefixed.
+/// `taken`, when given, is told whether the path took the list: an object that
+/// could not be made then is a failure, not another path's to make.
+static MaybeLocal<Object> newDictionaryObject(Isolate* isolate, Local<Context> ctx, const CraneDictionaryName* names, size_t count, const CraneDictionaryValue* values, bool* taken = nullptr) {
+    if (!dictionaryTemplateTakes(names, count)) return {};
     IsolateData* record = isolateData(isolate);
-    if (!record) return nullptr;
+    if (!record) return {};
     std::string key;
     for (size_t i = 0; i < count; i++) {
         key.push_back(static_cast<char>(names[i].len));
         key.append(names[i].ptr, names[i].len);
     }
-    HandleScope handle_scope(isolate);
     Local<DictionaryTemplate> templ;
     for (auto& entry : record->dictionary_templates) {
         if (entry.first == key) {
@@ -6020,14 +6023,12 @@ extern "C" Global<Value>* v8_Object_NewDictionary(Global<Context>* context, cons
         }
     }
     if (templ.IsEmpty()) {
-        if (record->dictionary_templates.size() >= kDictionaryTemplateCap) return nullptr;
+        if (record->dictionary_templates.size() >= kDictionaryTemplateCap) return {};
         std::string_view views[kDictionaryTemplateMembers];
         for (size_t i = 0; i < count; i++) views[i] = std::string_view(names[i].ptr, names[i].len);
         templ = DictionaryTemplate::New(isolate, std::span<const std::string_view>(views, count));
         record->dictionary_templates.emplace_back(std::move(key), Global<DictionaryTemplate>(isolate, templ));
     }
-    Local<Context> ctx = context->Get(isolate);
-    Context::Scope context_scope(ctx);
     MaybeLocal<Value> property_values[kDictionaryTemplateMembers];
     for (size_t i = 0; i < count; i++) {
         const CraneDictionaryValue& v = values[i];
@@ -6037,16 +6038,44 @@ extern "C" Global<Value>* v8_Object_NewDictionary(Global<Context>* context, cons
             case 2: property_values[i] = Boolean::New(isolate, v.boolean != 0); break;
             case 3: property_values[i] = Number::New(isolate, v.number); break;
             case 4:
-                if (!v.handle || v.handle->IsEmpty()) return nullptr;
+                if (!v.handle || v.handle->IsEmpty()) return {};
                 property_values[i] = v.handle->Get(isolate);
                 break;
-            default: return nullptr;
+            default: return {};
         }
     }
+    if (taken) *taken = true;
     Local<Object> object = templ->NewInstance(ctx, std::span<MaybeLocal<Value>>(property_values, count));
-    if (object.IsEmpty()) return nullptr;
-    record->dictionary_template_objects += 1;
+    if (!object.IsEmpty()) record->dictionary_template_objects += 1;
+    return object;
+}
+
+/// `newDictionaryObject` in `context`, as a Global the caller owns; null where
+/// it is empty.
+extern "C" Global<Value>* v8_Object_NewDictionary(Global<Context>* context, const CraneDictionaryName* names, size_t count, const CraneDictionaryValue* values) {
+    if (!context || context->IsEmpty()) return nullptr;
+    Isolate* isolate = Isolate::GetCurrent();
+    HandleScope handle_scope(isolate);
+    Local<Context> ctx = context->Get(isolate);
+    Context::Scope context_scope(ctx);
+    Local<Object> object;
+    if (!newDictionaryObject(isolate, ctx, names, count, values).ToLocal(&object)) return nullptr;
     return trackHandle(new Global<Value>(isolate, object));
+}
+
+/// engine.resolvePromiseWithDictionary: `resolver` resolved with a new
+/// dictionary object of `context`, the promise's. 0 resolved; 1 failed (V8 is
+/// terminating); 2 not taken, and nothing done.
+extern "C" uint8_t v8_PromiseResolver_ResolveWithDictionary(Global<Promise::Resolver>* resolver, Global<Context>* context, const CraneDictionaryName* names, size_t count, const CraneDictionaryValue* values) {
+    Isolate* isolate = Isolate::GetCurrent();
+    NativeStepScope native_step(isolate);  // not a script call: no kAuto checkpoint (NativeStepScope)
+    HandleScope handle_scope(isolate);
+    Local<Context> ctx = context->Get(isolate);
+    Context::Scope context_scope(ctx);
+    bool taken = false;
+    Local<Object> object;
+    if (!newDictionaryObject(isolate, ctx, names, count, values, &taken).ToLocal(&object)) return taken ? 1 : 2;
+    return resolver->Get(isolate)->Resolve(ctx, object).FromMaybe(false) ? 0 : 1;
 }
 
 // ============================================================================
@@ -6926,6 +6955,22 @@ static Local<Object> platformObjectHolderOf(Local<Object> object) {
     return target.As<Object>();
 }
 
+/// Whether `object` is a realm's global - its proxy, or the hidden global
+/// object behind it - whose internal field 0 is its instance (realm_global.zig):
+/// the one kind of wrapper whose instance is in a field. A count of fields does
+/// not say so: an interface's template may give its wrappers fields for their
+/// traced edges (engine.TracedSlot.field), and field 0 of a stream's wrapper is
+/// its controller. V8's instance type does. An API object is one of the types
+/// CanHaveInternalField lists (v8-internal.h: JSObject, the special API object,
+/// and the range every template's own types are given); a global has a type of
+/// its own (JSGlobalObject, JSGlobalProxy) outside them, and is an API wrapper
+/// (JSSpecialObject; objects/instance-type-inl.h IsJSApiWrapperObject).
+static bool isRealmGlobal(Local<Object> object) {
+    using Internals = v8::internal::Internals;
+    if (!object->IsApiWrapper() || object->InternalFieldCount() < 1) return false;
+    return !Internals::CanHaveInternalField(Internals::GetInstanceType(v8::internal::ValueHelper::ValueAsAddress(*object)));
+}
+
 /// The node anchor `object` - a wrapper - points at, or null: not an API wrapper (Object::Unwrap reads
 /// the CppHeap pointer field only API wrappers have), never wrapped, or
 /// wrapped under another tag. (No node's wrapper is behind a proxy.)
@@ -6952,10 +6997,8 @@ static PlatformAnchor* platformAnchorOf(Isolate* isolate, Local<Object> object) 
 /// 1. a non-node platform object's: its PlatformAnchor's instance (null once
 ///    severed);
 /// 2. a node's: its NodeAnchor's slot, the node, its instance (design 4.3);
-/// 3. a realm's global: internal field 0, which a [Global] interface's
-///    template alone still has (realm_global.zig; v8_GlobalAnchor_Attach) -
-///    and so any object made from a template with a field whose field 0 was
-///    given an instance (tests/v8's own mock platform objects).
+/// 3. a realm's global: internal field 0 (realm_global.zig;
+///    v8_GlobalAnchor_Attach; `isRealmGlobal`).
 /// Which interface the instance implements is the caller's brand check, the
 /// instance's state ancestry. `IsApiWrapper()` guards the Unwraps: only an
 /// API object has the CppHeap pointer field they read.
@@ -6974,7 +7017,7 @@ static void* instanceOfObject(Isolate* isolate, Local<Object> object) {
             return record->node_wrapper_instance(anchor->slot_);
         }
     }
-    if (object->InternalFieldCount() < 1) return nullptr;
+    if (!isRealmGlobal(object)) return nullptr;
     return object->GetAlignedPointerFromInternalField(isolate, 0, kCraneEmbedderDataTag);
 }
 
@@ -7761,8 +7804,8 @@ static Local<Object> anchorHolderOf(Local<Object> object) {
 /// object is Wrapped with it: a HolderAnchor when `holds_nodes` (its type has VTable.trace_held_nodes),
 /// from which a collection that marks the wrapper traces the nodes the
 /// instance holds once the realm's cache has taken the wrapper; a
-/// PlatformAnchor otherwise. A realm's global, whose template keeps internal
-/// field 0, has the instance written there (its GlobalAnchor is
+/// PlatformAnchor otherwise. A realm's global (`isRealmGlobal`), whose template
+/// keeps internal field 0, has the instance written there (its GlobalAnchor is
 /// v8_GlobalAnchor_Attach's).
 ///
 /// False - and nothing bound - for an object that is no API object
@@ -7774,7 +7817,7 @@ static Local<Object> anchorHolderOf(Local<Object> object) {
 extern "C" bool v8_PlatformObject_Bind(Isolate* isolate, Global<Object>* box, void* instance, bool holds_nodes) {
     HandleScope scope(isolate);
     Local<Object> wrappable = anchorHolderOf(box->Get(isolate));
-    if (wrappable->InternalFieldCount() >= 1) {
+    if (isRealmGlobal(wrappable)) {
         wrappable->SetAlignedPointerInInternalField(0, instance, kCraneEmbedderDataTag);
         return true;
     }
@@ -7813,7 +7856,7 @@ extern "C" void v8_PlatformObject_Sever(Global<Object>* box) {
     if (!isolate || !box || box->IsEmpty()) return;
     HandleScope scope(isolate);
     Local<Object> wrappable = anchorHolderOf(box->Get(isolate));
-    if (wrappable->InternalFieldCount() >= 1) {
+    if (isRealmGlobal(wrappable)) {
         wrappable->SetAlignedPointerInInternalField(0, nullptr, kCraneEmbedderDataTag);
         return;
     }
@@ -12294,7 +12337,8 @@ void v8_Dictionary_Layout(size_t* out) {
 /// a Symbol or a BigInt is refused before anything runs (the caller's
 /// TypeError); any other primitive's ToNumber runs no script; an object's runs
 /// its @@toPrimitive / valueOf / toString, and what they throw is left pending
-/// with its own throw site (no TryCatch here).
+/// with its own throw site (no TryCatch here) - or, for a callback function,
+/// IsCallable (3.2.19 step 1), which runs nothing.
 ///
 /// The next member's Get must not run before this one has converted, so the
 /// read goes on only past a member whose conversion is already certain, and
@@ -12336,10 +12380,16 @@ static int readDictionary(Isolate* isolate, Local<Context> context, Local<Value>
             read.state = is_null ? kMemberNull : got->BooleanValue(isolate) ? kMemberTrue : kMemberFalse;
             continue;
         }
-        if (member.kind == kDictionaryValue) {
+        if (member.kind == kDictionaryValue || member.kind == kDictionaryCallback) {
+            const bool is_callback = member.kind == kDictionaryCallback;
+            if (is_callback && !is_null && !got->IsFunction()) {
+                read.state = kMemberRefused;
+                return i + 1;
+            }
             read.handle = trackHandle(new Global<Value>(isolate, got));
             read.state = is_null ? kMemberNull : kMemberValue;
-            return i + 1;
+            if (member.last || (is_callback && is_null)) return i + 1;
+            continue;
         }
         if (is_null) {
             read.state = kMemberNull;
@@ -12552,6 +12602,12 @@ void v8_Object_SetAlignedPointerInInternalField(Global<Object>* obj, int index, 
     local_obj->SetAlignedPointerInInternalField(index, value, kCraneEmbedderDataTag);
 }
 
+bool v8_Object_IsRealmGlobal(Global<Object>* obj) {
+    Isolate* isolate = Isolate::GetCurrent();
+    HandleScope handle_scope(isolate);
+    return isRealmGlobal(obj->Get(isolate));
+}
+
 int v8_Object_InternalFieldCount(Global<Object>* obj) {
     Isolate* isolate = Isolate::GetCurrent();
     HandleScope handle_scope(isolate);
@@ -12586,6 +12642,45 @@ void* v8_Object_GetAlignedPointerFromInternalField(Global<Object>* obj, int inde
 
     void* result = local_obj->GetAlignedPointerFromInternalField(index, kCraneEmbedderDataTag);
     return result;
+}
+
+/// An edge of `owner`'s in one of the internal fields its interface's
+/// template gives its wrappers (engine.TracedSlot.field; ffi.zig says what the
+/// caller is promised). The field is a tagged slot of the object V8's marker
+/// and scavenger visit with it, and SetInternalField is its store and its
+/// barrier: no key, no lookup, and no change of map, so the wrapper stays an
+/// unmodified API object - its cache's traced reference is droppable still
+/// (JSObject::IsUnmodifiedApiObject reads the map, the elements and the hash).
+/// Blink writes a Member<> of the C++ object there.
+bool v8_Object_SetTracedField(Isolate* isolate, Global<Object>* owner, int field, Global<Value>* child) {
+    HandleScope scope(isolate);
+    Local<Object> object = owner->Get(isolate);
+    if (object->InternalFieldCount() <= field) return false;
+    if (child) {
+        object->SetInternalField(field, child->Get(isolate));
+    } else {
+        object->SetInternalField(field, Undefined(isolate));
+    }
+    return true;
+}
+
+Global<Value>* v8_test_Object_GetTracedField(Isolate* isolate, Global<Object>* owner, int field) {
+    HandleScope scope(isolate);
+    Local<Object> object = owner->Get(isolate);
+    if (object->InternalFieldCount() <= field) return nullptr;
+    Local<Value> value = object->GetInternalField(field).As<Value>();
+    if (value->IsUndefined()) return nullptr;
+    return trackHandle(new Global<Value>(isolate, value));
+}
+
+bool v8_Object_TraceEachOther(Isolate* isolate, Global<Object>* a, int a_field, Global<Object>* b, int b_field) {
+    HandleScope scope(isolate);
+    Local<Object> first = a->Get(isolate);
+    Local<Object> second = b->Get(isolate);
+    if (first->InternalFieldCount() <= a_field || second->InternalFieldCount() <= b_field) return false;
+    first->SetInternalField(a_field, second);
+    second->SetInternalField(b_field, first);
+    return true;
 }
 
 /// Record a strong edge from `holder` to `value` that script cannot see: a
@@ -16643,9 +16738,10 @@ struct WindowAgentQueueHolder {
 /// Null when V8 made none.
 WindowAgentQueueHolder* v8_WindowAgentQueue_New(Isolate* isolate) {
     if (!isolate) return nullptr;
-    MicrotaskQueue* queue = MicrotaskQueue::New(isolate, MicrotasksPolicy::kAuto);
+    IsolateData* record = isolateData(isolate);
+    MicrotaskQueue* queue = MicrotaskQueue::New(isolate, record ? record->window_agent_queue_policy : MicrotasksPolicy::kAuto);
     if (!queue) return nullptr;
-    if (IsolateData* record = isolateData(isolate)) record->window_agent_queues.push_back(queue);
+    if (record) record->window_agent_queues.push_back(queue);
     return new WindowAgentQueueHolder{cppgc::Persistent<MicrotaskQueue>(queue), isolate};
 }
 
@@ -27547,6 +27643,56 @@ private:
     Global<Value> value_;
 };
 
+/// A command of the inspector, whose script's microtasks are part of it
+/// (GitHub #803): while it runs, the isolate's microtask queues have the policy
+/// that Chrome's always have, kScoped. V8's inspector opens a
+/// v8::MicrotasksScope around the script a command runs (Runtime.evaluate,
+/// callFunctionOn, runScript: src/inspector/v8-runtime-agent-impl.cc), and at
+/// that scope's end kScoped runs what the script queued - before the command's
+/// answer, which sees what they did, and while the command's `timeout` holds,
+/// which so ends a loop they come to. Under kAuto the scope's end runs nothing,
+/// and the microtasks would wait for the host's checkpoint after the command.
+///
+/// Nothing else runs one meanwhile, as inside a NativeStepScope: under kScoped
+/// no API call's end does, and the host performs no checkpoint of its own
+/// (countHostMicrotaskSuppression).
+///
+/// Only when `startsCheckpoint`: a command handled while the debugger is paused
+/// inside a script leaves its microtasks behind that script's, as in Chrome,
+/// where that script runs inside a MicrotasksScope itself.
+class InspectorCommandScope {
+    CPPGC_STACK_ALLOCATED();
+
+public:
+    static bool startsCheckpoint(Isolate* isolate) {
+        return v8_Isolate_HostCheckpointAllowed(isolate) && !v8_Isolate_HasJavaScriptOnStack(isolate);
+    }
+
+    explicit InspectorCommandScope(Isolate* isolate) : isolate_(isolate), policy_(isolate->GetMicrotasksPolicy()) {
+        countHostMicrotaskSuppression(isolate_, 1);
+        isolate_->SetMicrotasksPolicy(MicrotasksPolicy::kScoped);
+        setWindowAgentPolicy(MicrotasksPolicy::kScoped);
+    }
+    ~InspectorCommandScope() {
+        setWindowAgentPolicy(MicrotasksPolicy::kAuto);
+        isolate_->SetMicrotasksPolicy(policy_);
+        countHostMicrotaskSuppression(isolate_, -1);
+    }
+    InspectorCommandScope(const InspectorCommandScope&) = delete;
+    InspectorCommandScope& operator=(const InspectorCommandScope&) = delete;
+
+private:
+    void setWindowAgentPolicy(MicrotasksPolicy policy) {
+        IsolateData* record = isolateData(isolate_);
+        if (!record) return;
+        record->window_agent_queue_policy = policy;
+        for (MicrotaskQueue* queue : record->window_agent_queues) queue->SetMicrotasksPolicy(policy);
+    }
+
+    Isolate* const isolate_;
+    const MicrotasksPolicy policy_;
+};
+
 /// One host session of the agent's inspector (engine.inspectorConnect): a
 /// V8InspectorSession in the host's group, whose responses and events go to
 /// the host's channel as UTF-8 - CDP's Runtime, Debugger, Profiler and
@@ -27588,10 +27734,20 @@ public:
     bool ok() const { return session_ != nullptr; }
     int group() const { return group_; }
 
-    /// One CDP request from the host (UTF-8 JSON). Not a script call: no
-    /// automatic microtask checkpoint inside it (NativeStepScope), as for the
-    /// console's evaluations.
+    /// One CDP request from the host (UTF-8 JSON), with the microtasks of the
+    /// script it runs (InspectorCommandScope).
     void Dispatch(const uint8_t* utf8, size_t length) {
+        if (!session_) return;
+        Isolate* isolate = owner_->isolate();
+        if (!InspectorCommandScope::startsCheckpoint(isolate)) return DispatchAsStep(utf8, length);
+        std::vector<uint16_t> wide;
+        InspectorCommandScope command(isolate);
+        session_->dispatchProtocolMessage(CraneMessageView(utf8, length, wide));
+    }
+
+    /// A request that is a step of the host's own, or comes while script is on
+    /// the stack: no microtask runs inside it (NativeStepScope).
+    void DispatchAsStep(const uint8_t* utf8, size_t length) {
         if (!session_) return;
         std::vector<uint16_t> wide;
         NativeStepScope native_step(owner_->isolate());
@@ -27621,7 +27777,7 @@ public:
         capture_id_ = id;
         captured_.clear();
         captured_any_ = false;
-        Dispatch(reinterpret_cast<const uint8_t*>(request.data()), request.size());
+        DispatchAsStep(reinterpret_cast<const uint8_t*>(request.data()), request.size());
         capture_id_ = 0;
         if (!captured_any_) return false;
         sink(sink_host, reinterpret_cast<const uint8_t*>(captured_.data()), captured_.size());

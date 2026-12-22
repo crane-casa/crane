@@ -1186,6 +1186,12 @@ pub const DictionaryName = extern struct {
 /// index-like name) or the isolate keeps templates for 64 lists already -
 /// the caller's generic path then makes it.
 pub extern fn v8_Object_NewDictionary(context: *Context, names: [*]const DictionaryName, count: usize, values: [*]const DictionaryValue) ?*Value;
+/// `resolver`'s promise resolved with a new dictionary object of `context`,
+/// its realm: `v8_Object_NewDictionary` and `v8_PromiseResolver_Resolve` with
+/// no handle between them. `.not_taken`, with nothing done, where the first
+/// would answer null.
+pub extern fn v8_PromiseResolver_ResolveWithDictionary(resolver: *PromiseResolver, context: *Context, names: [*]const DictionaryName, count: usize, values: [*]const DictionaryValue) ResolvedWithDictionary;
+pub const ResolvedWithDictionary = enum(u8) { resolved = 0, failed = 1, not_taken = 2 };
 /// `isolate`'s node anchors and where its full collections' atomic pauses go
 /// (v8_wrapper.cpp GCPhaseStats); mirrors CraneNodeAnchorStats. Each `_max`
 /// is the largest of one full collection so far.
@@ -1794,7 +1800,9 @@ pub const DictionaryMember = extern struct {
     length: i32,
     kind: Kind,
     /// The read stops after this member when it is present: its conversion
-    /// can still fail, and the next member's Get must then never run.
+    /// can run script or still fail, and the next member's Get must not run
+    /// before it, or then never. Any other member present is certain to
+    /// convert, so the read goes on past it.
     last: bool,
     /// A required member: the read stops at it when it is undefined.
     required: bool,
@@ -1804,9 +1812,13 @@ pub const DictionaryMember = extern struct {
         boolean = 0,
         /// ToNumber of the value: `.number`, `.null` or `.refused`.
         number = 1,
-        /// The value itself: `.value` or `.null` with an OWNED handle, at
-        /// which the read stops - its conversion may run script.
+        /// The value itself: `.value` or `.null` with an OWNED handle.
         value = 2,
+        /// A callback function type's (WebIDL 3.2.19 step 1): the value
+        /// itself when IsCallable says yes - `.value`, OWNED - and `.refused`
+        /// when it says no, at which the read stops. A null stops it too,
+        /// `.null` with an OWNED handle: the member's type decides it.
+        callback = 3,
     };
 };
 
@@ -1823,7 +1835,8 @@ pub const MemberRead = extern struct {
     value: extern union {
         /// `.number`: ToNumber of the value.
         number: f64,
-        /// `.value`, and a `.null` of a member of `Kind.value`: OWNED.
+        /// `.value`, and a `.null` of a member of `Kind.value` or
+        /// `Kind.callback`: OWNED.
         handle: *Value,
     },
     state: State,
@@ -1835,8 +1848,9 @@ pub const MemberRead = extern struct {
         true = 3,
         number = 4,
         value = 5,
-        /// A Symbol or a BigInt where a number is read: nothing ran, nothing
-        /// is pending (the caller's TypeError, as `conversions.toNumber`'s).
+        /// A Symbol or a BigInt where a number is read, a value that is not
+        /// callable where a function is: nothing ran, nothing is pending (the
+        /// caller's TypeError, as `conversions.toNumber`'s).
         refused = 6,
         /// The Get or the ToNumber threw: the exception is pending.
         threw = 7,
@@ -1854,10 +1868,10 @@ pub extern fn v8_Dictionary_Layout(out: *[8]usize) void;
 
 /// WebIDL 3.2.18 step 4 for `value`: members `first` on of `dictionary`, in
 /// order, each with one Get, into `reads` - up to the first member the
-/// caller has to convert before the next may be read (a value, a number
-/// marked `last`), or that ends the conversion (a Get that threw, a refused
-/// number, a required member that is undefined). Returns the index after the
-/// last member read, or one of the answers above, having read nothing.
+/// caller has to convert before the next may be read (one marked `last`), or
+/// that ends the conversion (a Get that threw, a refused number or function,
+/// a required member that is undefined). Returns the index after the last
+/// member read, or one of the answers above, having read nothing.
 pub extern fn v8_Dictionary_Read(isolate: *Isolate, value: *Value, context: *Context, dictionary: *const Dictionary, first: c_int, reads: [*]MemberRead) c_int;
 /// `v8_Dictionary_Read` of argument `index` of the call `info`, in the
 /// current context: no handle of the argument is made.
@@ -1887,11 +1901,18 @@ pub extern fn v8_Object_GetOwnPropertyNamesAsStrings(context: *Context, obj: *Ob
 pub extern fn v8_Object_GetOwnPropertySymbols(context: *Context, obj: *Object) ?*Array;
 pub extern fn v8_Object_GetPropertyNames(context: *Context, obj: *Object) ?*Array;
 /// Internal fields: a realm's global keeps one, field 0, its instance
-/// (realm_global.zig); no other wrapper has any since lane wrap1 b2 - a
-/// platform object's instance is its anchor's (v8_Object_Instance).
+/// (realm_global.zig); no other wrapper's instance is in one since lane wrap1
+/// b2 - a platform object's is its anchor's (v8_Object_Instance), and the
+/// fields its interface's template may give it hold its traced edges
+/// (v8_Object_SetTracedField).
 /// `value` may be null: clearing field 0 is how a discarded Window is severed
 /// from its global proxy (realm_global.clearInstance).
 pub extern fn v8_Object_SetAlignedPointerInInternalField(object: *Object, index: c_int, value: ?*anyopaque) void;
+/// Whether the object is a realm's global - its proxy, or the hidden global
+/// object behind it, or V8's copy of a navigated-away one's - whose internal
+/// field 0 is its instance: V8's instance type says it, never a count of
+/// fields (v8_wrapper.cpp isRealmGlobal).
+pub extern fn v8_Object_IsRealmGlobal(object: *Object) bool;
 /// The object's internal field count - of the Location proxy,
 /// its target's.
 pub extern fn v8_Object_InternalFieldCount(object: *Object) c_int;
@@ -4642,6 +4663,17 @@ pub extern fn v8_Value_ObjectKind(value: *Value) c_int;
 /// A strong edge, invisible to script, from `holder` to `value` (a private
 /// property keyed `key`): `value` lives as long as `holder`. Neither handle is
 /// taken over.
+/// `owner`'s internal field `field` - a place its interface's template gives
+/// for a traced edge (engine.TracedSlot.field) - holds `child`'s object from
+/// here, or nothing (undefined) for null. No context, no allocation, and the
+/// wrapper stays the unmodified API object V8 may drop. False, and nothing
+/// written, for an object with no such field.
+pub extern fn v8_Object_SetTracedField(isolate: *Isolate, owner: *Object, field: c_int, child: ?*Value) bool;
+/// What `v8_Object_SetTracedField` keeps there, a Global the caller owns; null
+/// for nothing, or no such field. For tests.
+pub extern fn v8_test_Object_GetTracedField(isolate: *Isolate, owner: *Object, field: c_int) ?*Value;
+/// `v8_Object_SetTracedField` both ways between two wrappers, in one call.
+pub extern fn v8_Object_TraceEachOther(isolate: *Isolate, a: *Object, a_field: c_int, b: *Object, b_field: c_int) bool;
 pub extern fn v8_Object_SetPrivateRef(holder: *Object, key: [*]const u8, key_len: c_int, value: *Value) void;
 /// Tie a [SameObject] child to its owner, both ways
 /// (binding_plumbing.recordSameObjectEdge): `owner`'s private edge to

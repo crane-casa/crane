@@ -387,6 +387,10 @@ pub const IsolateTemplates = struct {
     /// they return. Read at every binding entry and exit, beside
     /// `deferred_teardown`.
     call_roots: CallRoots = .{},
+    /// The innermost construct call whose constructor steps are running
+    /// (binding_plumbing.Construction), on that call's own stack; null with
+    /// none.
+    construction: ?*@import("binding_plumbing.zig").Construction = null,
     /// The short Strings the agent passes to DOM members and is given back
     /// (string_caches.zig): made at the first.
     strings: ?*@import("string_caches.zig").StringCaches = null,

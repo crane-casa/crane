@@ -592,34 +592,38 @@ pub const ReactionHold = struct {
 /// owner_readable_stream_, a controller its stream and its algorithms
 /// (core/streams). Names are per owner; the namespace is streams code's alone
 /// (no streams interface has a [SameObject] attribute).
+///
+/// An edge every object of its interface has is a field of the wrapper
+/// (engine.TracedSlot.field): its interface's InternalState names them
+/// (`fieldsOf`).
 pub const slot = struct {
     /// A stream's [[controller]]; a TransformStream's [[controller]]; a BYOB
     /// request's [[controller]].
-    pub const controller: engine.TracedSlot = .{ .name = "streams:controller" };
+    pub const controller: engine.TracedSlot = .{ .name = "streams:controller", .field = 0 };
     /// A ReadableStream's [[reader]].
-    pub const reader: engine.TracedSlot = .{ .name = "streams:reader" };
+    pub const reader: engine.TracedSlot = .{ .name = "streams:reader", .field = 1 };
     /// A WritableStream's [[writer]].
-    pub const writer: engine.TracedSlot = .{ .name = "streams:writer" };
+    pub const writer: engine.TracedSlot = .{ .name = "streams:writer", .field = 1 };
     /// A controller's, a reader's or a writer's [[stream]].
-    pub const stream: engine.TracedSlot = .{ .name = "streams:stream" };
+    pub const stream: engine.TracedSlot = .{ .name = "streams:stream", .field = 0 };
     /// A byte controller's [[byobRequest]].
-    pub const byob_request: engine.TracedSlot = .{ .name = "streams:byobRequest" };
+    pub const byob_request: engine.TracedSlot = .{ .name = "streams:byobRequest", .field = 2 };
     /// The platform object a controller's algorithms close over: a
     /// TransformStream (both its sides), a tee's source stream (both
     /// branches), a Blob (its stream()).
-    pub const source: engine.TracedSlot = .{ .name = "streams:source" };
+    pub const source: engine.TracedSlot = .{ .name = "streams:source", .field = 1 };
     /// The TransformStream of a TextDecoderStream, TextEncoderStream,
     /// CompressionStream or DecompressionStream (their [[transform]]).
-    pub const transform_stream: engine.TracedSlot = .{ .name = "streams:transformStream" };
+    pub const transform_stream: engine.TracedSlot = .{ .name = "streams:transformStream", .field = 0 };
     /// A TransformStream's [[readable]] and [[writable]].
-    pub const readable: engine.TracedSlot = .{ .name = "streams:readable" };
-    pub const writable: engine.TracedSlot = .{ .name = "streams:writable" };
+    pub const readable: engine.TracedSlot = .{ .name = "streams:readable", .field = 1 };
+    pub const writable: engine.TracedSlot = .{ .name = "streams:writable", .field = 2 };
     /// A tee's branches, kept by its source stream (Blink's TeeEngine traces
     /// both; an unread branch lives as long as its source, as in Chrome).
     pub const tee_branch1: engine.TracedSlot = .{ .name = "streams:teeBranch1" };
     pub const tee_branch2: engine.TracedSlot = .{ .name = "streams:teeBranch2" };
     /// A writable controller's [[abortController]].
-    pub const abort_controller: engine.TracedSlot = .{ .name = "streams:abortController" };
+    pub const abort_controller: engine.TracedSlot = .{ .name = "streams:abortController", .field = 2 };
     /// A cross-realm transform's (Streams 8.2): its controller keeps the
     /// MessagePort its algorithms post to, and the port keeps the controller
     /// its message handler runs - Blink's CrossRealmTransformReadable and
@@ -664,6 +668,16 @@ pub const slot = struct {
     pub const pipe_error: engine.TracedSlot = .{ .name = "streams:pipe:error" };
 };
 
+/// An InternalState's `traced_fields`: how many places its interface's wrappers
+/// have for traced edges (runtime.lifetime.tracedFieldsOf) - one for each of
+/// `slots`, in the order of their fields.
+pub fn fieldsOf(comptime slots: []const engine.TracedSlot) u8 {
+    comptime {
+        for (slots, 0..) |at, place| if ((at.field orelse 255) != place) @compileError(at.name ++ " is not in the field its place in the list says");
+        return slots.len;
+    }
+}
+
 /// `owner` and `member` keep each other: two traced edges, `member` in
 /// `owner`'s `to_member` and `owner` in `member`'s `to_owner` - a stream and
 /// its controller, its reader. They are kept whole while anything reaches
@@ -676,11 +690,7 @@ pub const slot = struct {
 /// as a failed `wrap` once made it (tests/v8/sa_transform_setup_oom_test.zig
 /// fails each allocation of a setup in turn).
 pub fn traceBoth(owner: *runtime.Instance, to_member: engine.TracedSlot, member: *runtime.Instance, to_owner: engine.TracedSlot) error{OutOfMemory}!void {
-    // An edge that could not be drawn is reported (lane traceerr1), as an
-    // unwrapped object is: the edge's own failure was silent.
-    engine.traceChildChecked(owner, member, to_member) catch return error.OutOfMemory;
-    engine.traceChildChecked(member, owner, to_owner) catch return error.OutOfMemory;
-    if (!engine.hasWrapper(owner) or !engine.hasWrapper(member)) return error.OutOfMemory;
+    engine.traceEachOther(owner, to_member, member, to_owner) catch return error.OutOfMemory;
 }
 
 /// End both edges `traceBoth` drew (a reader released, a BYOB request
@@ -893,18 +903,6 @@ pub const ResultOrder = enum {
     /// ECMAScript CreateIterResultObject(value, done).
     iterator,
 };
-
-/// `{ value, done }` in `order`. Owned.
-pub fn resultObject(realm: Realm, value: Value, done: bool, order: ResultOrder) Error!Value {
-    const done_member: engine.DictionaryMember = .{ .name = "done", .value = .{ .boolean = done } };
-    const value_member: engine.DictionaryMember = .{ .name = "value", .value = value.value };
-    const members: [2]engine.DictionaryMember = switch (order) {
-        .dictionary => .{ done_member, value_member },
-        .iterator => .{ value_member, done_member },
-    };
-    const object = engine.createDictionaryObject(realm.ctx, &members) catch |err| return fromEngineError(err);
-    return adopt(realm.ctx, object);
-}
 
 /// CreateArrayFromList(values). Owned.
 pub fn arrayFrom(realm: Realm, values: []const Value) Error!Value {
@@ -1394,7 +1392,19 @@ pub const Deferred = struct {
     /// Settling an already-settled promise is a no-op, as in the spec.
     pub fn resolve(self: Deferred, realm: Realm, value: Value) void {
         _ = realm;
-        self.settle(.resolve, value);
+        self.settle(.{ .resolve = value });
+    }
+
+    /// Resolve with a read's result, `{ value, done }` in `order`: a new
+    /// ordinary object of the promise's realm - the reader's, whichever realm
+    /// the chunk came from.
+    pub fn resolveResult(self: Deferred, value: Value, done: bool, order: ResultOrder) void {
+        const done_member: engine.DictionaryMember = .{ .name = "done", .value = .{ .boolean = done } };
+        const value_member: engine.DictionaryMember = .{ .name = "value", .value = value.value };
+        self.settle(.{ .resolve_dictionary = &switch (order) {
+            .dictionary => [2]engine.DictionaryMember{ done_member, value_member },
+            .iterator => [2]engine.DictionaryMember{ value_member, done_member },
+        } });
     }
 
     pub fn resolveUndefined(self: Deferred, realm: Realm) void {
@@ -1403,7 +1413,7 @@ pub const Deferred = struct {
 
     pub fn reject(self: Deferred, realm: Realm, reason: Value) void {
         _ = realm;
-        self.settle(.reject, reason);
+        self.settle(.{ .reject = reason });
     }
 
     /// Resolve or reject the promise once, then release the capability.
@@ -1414,13 +1424,14 @@ pub const Deferred = struct {
     /// no-op - never a second settle of a promise already resolved with a
     /// thenable, nor a second release of the capability. An engine failure
     /// (a terminating agent) leaves the promise pending and settleable.
-    fn settle(self: Deferred, how: enum { resolve, reject }, value: Value) void {
+    fn settle(self: Deferred, how: union(enum) { resolve: Value, resolve_dictionary: []const engine.DictionaryMember, reject: Value }) void {
         if (self.settled.settled) return;
         self.settled.settled = true;
         var capability = self.capability;
         const done = switch (how) {
-            .resolve => engine.resolvePromise(&capability, value.value),
-            .reject => engine.rejectPromise(&capability, value.value),
+            .resolve => |value| engine.resolvePromise(&capability, value.value),
+            .resolve_dictionary => |members| engine.resolvePromiseWithDictionary(self.promise.realm, &capability, members),
+            .reject => |reason| engine.rejectPromise(&capability, reason.value),
         };
         done catch {
             self.settled.settled = false;
@@ -1669,29 +1680,11 @@ pub fn isObject(value: Value) bool {
     };
 }
 
-/// Read one member of a dictionary being converted from `object` (WebIDL
-/// §3.2.18 step "Let jsMemberValue be ? Get(jsDict, key)"). Owned, and null
-/// when the member is undefined - i.e. not present. A throwing getter leaves
-/// its exception pending and returns error.ExceptionPending.
-pub fn getMember(realm: Realm, object: Value, key: []const u8) Error!?Value {
-    const member = engine.getProperty(realm.ctx, object.value, key) catch |err| return fromEngineError(err);
-    const value = adopt(realm.ctx, member);
-    if (isUndefined(value)) {
-        dispose(value);
-        return null;
-    }
-    return value;
-}
-
-/// A dictionary member whose type is a callback function: undefined means
-/// absent, anything not callable is a TypeError (WebIDL §3.2.20). Owned.
-pub fn getCallbackMember(realm: Realm, object: Value, key: []const u8) Error!?Value {
-    const value = (try getMember(realm, object, key)) orelse return null;
-    if (!isFunction(value)) {
-        dispose(value);
-        const err = try realm.typeError("dictionary member is not a function");
-        defer dispose(err);
-        return realm.throwValue(err);
-    }
-    return value;
+/// Callback function member `member` of a dictionary engine.convertFromJS
+/// made, taken out of it: the function, OWNED, or null when it was not
+/// present.
+pub fn takeCallbackMember(realm: Realm, member: *?runtime.BorrowedCallbackFunction) ?Value {
+    const callback = member.* orelse return null;
+    member.* = null;
+    return .{ .value = callback.function, .realm = realm.ctx };
 }

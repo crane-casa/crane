@@ -10,6 +10,7 @@
 const std = @import("std");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
+const dictionaries = @import("dictionaries");
 const callbacks = @import("callbacks");
 const js = @import("streams_js.zig");
 const sw = @import("streams_writable.zig");
@@ -32,6 +33,10 @@ const InternalPromise = runtime.InternalPromise;
 /// stream back: a script that keeps only `readable` keeps the transform it
 /// pulls through.
 pub const Stream = struct {
+    /// Kept in the object's own State (runtime.OwnState).
+    pub const embedded_in_state = true;
+    pub const traced_fields = js.fieldsOf(&.{ js.slot.controller, js.slot.readable, js.slot.writable });
+
     allocator: std.mem.Allocator,
     /// [[backpressure]]; null is the spec's initial undefined.
     backpressure: ?bool = null,
@@ -76,7 +81,6 @@ pub const Stream = struct {
         self.start_promise.deinit();
         self.write_promise.deinit();
         self.transform_promise.deinit();
-        self.allocator.destroy(self);
     }
 };
 
@@ -106,6 +110,10 @@ pub const Transformer = struct {
 
 /// § 6.3.2 TransformStreamDefaultController internal slots.
 pub const Controller = struct {
+    /// Kept in the object's own State (runtime.OwnState).
+    pub const embedded_in_state = true;
+    pub const traced_fields = js.fieldsOf(&.{js.slot.stream});
+
     allocator: std.mem.Allocator,
     /// The controller these are the slots of: the owner of [[finishPromise]]
     /// and of the reason its steps carry (js.slot.finish_promise,
@@ -122,7 +130,6 @@ pub const Controller = struct {
     pub fn deinit(self: *Controller) void {
         clearAlgorithms(self);
         if (self.finish_promise) |d| d.deinit();
-        self.allocator.destroy(self);
     }
 
     /// VTable.trace_held_nodes (runtime.lifetime.heldNodesOf): a pending
@@ -135,14 +142,17 @@ pub const Controller = struct {
     }
 };
 
+/// Each object's internal slots, kept in its own State (`streams_readable.
+/// stream_slots`).
+pub const stream_slots = runtime.OwnState(interfaces.TransformStream.State, Stream);
+pub const controller_slots = runtime.OwnState(interfaces.TransformStreamDefaultController.State, Controller);
+
 pub fn streamOf(instance: *runtime.Instance) ?*Stream {
-    const state = instance.stateAs(interfaces.TransformStream.State) orelse return null;
-    return state.own._internal;
+    return stream_slots.get(instance);
 }
 
 pub fn controllerOf(instance: *runtime.Instance) ?*Controller {
-    const state = instance.stateAs(interfaces.TransformStreamDefaultController.State) orelse return null;
-    return state.own._internal;
+    return controller_slots.get(instance);
 }
 
 fn streamSlots(instance: *runtime.Instance) *Stream {
@@ -193,6 +203,18 @@ pub const JsTransformer = struct {
         allocator.destroy(self);
     }
 
+    /// What the constructor invokes start() with: the function, and a hold of
+    /// the transformer of the call's own. OWNED (`dispose`).
+    pub const Start = struct {
+        function: Value,
+        this: Value,
+
+        pub fn dispose(self: Start) void {
+            js.dispose(self.function);
+            js.dispose(self.this);
+        }
+    };
+
     /// transformerDict["start"], owned by the caller from here (dispose it):
     /// the constructor's, for steps 12-13. Taken before the controller takes
     /// the algorithms over (SetUpTransformStreamDefaultControllerFromTransformer,
@@ -204,8 +226,11 @@ pub const JsTransformer = struct {
     /// "start", ...) (core/streams/transform_stream.cc,
     /// TransformStream::InitInternal) - neither through the controller's
     /// algorithms.
-    pub fn takeStart(self: *JsTransformer) ?Value {
-        return self.values.take(.start);
+    pub fn takeStart(self: *JsTransformer) js.Error!?Start {
+        const this = self.values.get(.this) orelse return null;
+        if (!self.values.has(.start)) return null;
+        const own_this = try js.clone(this);
+        return .{ .function = self.values.take(.start).?, .this = own_this };
     }
 
     fn transformErased(ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance, chunk: Value) js.Error!js.Promised {
@@ -251,37 +276,35 @@ fn defaultTransform(realm: Realm, controller: *runtime.Instance, chunk: Value) j
     return .resolved;
 }
 
-/// Convert `transformer` to the Transformer dictionary (members in
-/// lexicographic order: cancel, flush, readableType, start, transform,
-/// writableType). Steps 3-4 of the constructor: a present readableType or
-/// writableType is a RangeError.
+/// § 6.2.4 constructor steps 2-4: `transformer` converted to an IDL value of
+/// type Transformer. TAKES `object`, which is the algorithms' callback this
+/// value; null (step 1) converts as an object with no member.
 pub fn convertTransformer(realm: Realm, allocator: std.mem.Allocator, object: ?Value) js.Error!*JsTransformer {
-    const dict = try allocator.create(JsTransformer);
-    dict.* = .{};
+    const transformer = allocator.create(JsTransformer) catch |err| {
+        if (object) |given| js.dispose(given);
+        return err;
+    };
+    transformer.* = .{};
+    transformer.values.set(.this, object);
     errdefer {
-        dict.values.release();
-        allocator.destroy(dict);
+        transformer.values.release();
+        allocator.destroy(transformer);
     }
-    const obj = object orelse return dict;
-    dict.values.set(.this, try js.clone(obj));
-    if (!js.isObject(obj)) return dict;
-    dict.values.set(.cancel, try js.getCallbackMember(realm, obj, "cancel"));
-    dict.values.set(.flush, try js.getCallbackMember(realm, obj, "flush"));
-    if (try js.getMember(realm, obj, "readableType")) |v| {
-        js.dispose(v);
-        const e = try realm.rangeError("Invalid readableType specified");
-        defer js.dispose(e);
-        return realm.throwValue(e);
-    }
-    dict.values.set(.start, try js.getCallbackMember(realm, obj, "start"));
-    dict.values.set(.transform, try js.getCallbackMember(realm, obj, "transform"));
-    if (try js.getMember(realm, obj, "writableType")) |v| {
-        js.dispose(v);
-        const e = try realm.rangeError("Invalid writableType specified");
-        defer js.dispose(e);
-        return realm.throwValue(e);
-    }
-    return dict;
+    const given = object orelse return transformer;
+    // Step 2.
+    var converted = engine.convertFromJS(dictionaries.Transformer, realm.ctx, given.value, allocator) catch |err| return js.fromEngineError(err);
+    defer converted.release(allocator);
+    const dict = &converted.value;
+    // Steps 3-4: "If transformerDict["readableType"] exists, throw a
+    // RangeError", and writableType - once every member has been read and
+    // converted (GitHub #777).
+    if (dict.readableType != null) return sw.throwRangeError(realm, "Invalid readableType specified");
+    if (dict.writableType != null) return sw.throwRangeError(realm, "Invalid writableType specified");
+    transformer.values.set(.start, js.takeCallbackMember(realm, &dict.start));
+    transformer.values.set(.transform, js.takeCallbackMember(realm, &dict.transform));
+    transformer.values.set(.flush, js.takeCallbackMember(realm, &dict.flush));
+    transformer.values.set(.cancel, js.takeCallbackMember(realm, &dict.cancel));
+    return transformer;
 }
 
 // ============================================================================
@@ -291,7 +314,7 @@ pub fn convertTransformer(realm: Realm, allocator: std.mem.Allocator, object: ?V
 pub fn newStream(ctx: runtime.Context) !*runtime.Instance {
     const instance = try interfaces.TransformStream.init(ctx.allocator, ctx);
     errdefer runtime.Instance.deinit(instance);
-    const slots = try ctx.allocator.create(Stream);
+    const slots = try stream_slots.create(instance);
     slots.* = .{
         .allocator = ctx.allocator,
         .backpressure_change_promise = .init(instance),
@@ -299,7 +322,6 @@ pub fn newStream(ctx: runtime.Context) !*runtime.Instance {
         .write_promise = .init(instance),
         .transform_promise = .init(instance),
     };
-    instance.getState(interfaces.TransformStream.State).own._internal = slots;
     return instance;
 }
 
@@ -392,9 +414,8 @@ fn unblockWrite(stream: *Stream) void {
 pub fn newController(ctx: runtime.Context, stream_instance: *runtime.Instance, transformer: Transformer) !*runtime.Instance {
     const instance = try interfaces.TransformStreamDefaultController.init(ctx.allocator, ctx);
     errdefer runtime.Instance.deinit(instance);
-    const slots = try ctx.allocator.create(Controller);
+    const slots = try controller_slots.create(instance);
     slots.* = .{ .allocator = ctx.allocator, .instance = instance, .stream = stream_instance, .transformer = transformer };
-    instance.getState(interfaces.TransformStreamDefaultController.State).own._internal = slots;
     return instance;
 }
 
