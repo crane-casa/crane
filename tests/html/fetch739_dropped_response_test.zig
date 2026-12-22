@@ -298,6 +298,46 @@ test "fetch739: a clone that cancels its body ends the transfer once the other R
     }.check);
 }
 
+/// Clone a Response, cancel the copy, then keep the original or drop it:
+/// the cancel's promise a moment later, what became of the original, and the
+/// promise after that. `read`: script asked for `body` before clone().
+fn cancelCopy(fixture: *Fixture, where: Where, comptime read: bool, comptime keep: bool, want: []const u8) !void {
+    try fixture.expect(where, "const read = " ++ (if (read) "true" else "false") ++ ", keep = " ++ (if (keep) "true" else "false") ++ ";" ++
+        \\let ref, promise = 'pending';
+        \\self.kept = await fetch(base + 'drip?' + read + keep).then(r => {
+        \\  if (read) r.body;
+        \\  ref = new WeakRef(r);
+        \\  self.copy = r.clone();
+        \\  return keep ? r : null;
+        \\});
+        \\copy.body.cancel().then(() => { promise = 'settled'; }, e => { promise = 'rejected'; });
+        \\await new Promise(r => setTimeout(r, 20));
+        \\const before = promise;
+        \\const original = keep ? 'kept' : await collected(ref);
+        \\await new Promise(r => setTimeout(r, 20));
+        \\return [before, original, promise].join();
+    , want);
+}
+
+test "fetch739: a cancelled copy's promise reads the same whether the other copy is kept or collected" {
+    try eachPlace(struct {
+        fn check(fixture: *Fixture, where: Where) !void {
+            // One stream, teed: the promise waits for a cancel of both copies
+            // (Streams ReadableStreamDefaultTee), and a collection is none.
+            try cancelCopy(fixture, where, true, true, "pending,kept,pending");
+            try cancelCopy(fixture, where, true, false, "pending,collected,pending");
+            // clone() before any stream: each copy has its own, and the
+            // cancel settles by itself (fetch_body.PipeStream.cancel).
+            try cancelCopy(fixture, where, false, true, "settled,kept,settled");
+            try fixture.expectStillOpen();
+            try cancelCopy(fixture, where, false, false, "settled,collected,settled");
+            // Only there does the collection leave a body nobody reads and
+            // somebody cancelled: it ends (body_pipe.zig, `let_go`).
+            try fixture.awaitClosed(1);
+        }
+    }.check);
+}
+
 test "fetch739: the end of a document, and of a worker, ends the transfer of its collected Response" {
     const fixture = try Fixture.start();
     defer fixture.stop();

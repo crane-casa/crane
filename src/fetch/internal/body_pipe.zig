@@ -33,6 +33,19 @@
 //! pauses; Chromium does for a no-store response alone, and reads any other
 //! into memory: Loader::DidStartLoadingResponseBody's BufferingBytesConsumer.)
 //!
+//! A cancel is another matter: once some reader let the body go (`release`),
+//! the transfer ends when no reader is left, also when the others were only
+//! collected ([ruling bst598-33]; docs/deviations.md). In Streams' tee the
+//! source is cancelled only when both branches are, and Chrome 159, Firefox
+//! 161 and Safari 27.3 all keep the connection when script cancels one copy
+//! of a Response and drops the other (Blink's TeeHelper::Cancel, core/fetch/
+//! bytes_consumer_tee.cc, asks both destinations; probed 2026-12-22). Here
+//! nobody can read the rest and the page asked for it to stop; and an opaque
+//! response a service worker passed on, which is teed, must be stoppable.
+//! What script sees does not hang on the collector: the cancelled copy's
+//! promise is settled by a cancel or by the body's end, never by a
+//! collection.
+//!
 //! Blink's equivalent is the BytesConsumer a FetchDataLoader reads, and
 //! WebKit's is FetchBodyOwner's ReadableStreamSource: a native producer, a
 //! stream-shaped consumer, and cancellation that runs from the consumer back
