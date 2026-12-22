@@ -83,6 +83,15 @@ pub fn setGlobal(realm: runtime.Context, name: []const u8, value: *ffi.Value) !v
     if (!ffi.v8_Object_Set(object, context, @ptrCast(key), value)) return error.NotSet;
 }
 
+/// `globalThis[name] = undefined` in `realm`, from native code: no script, so
+/// no microtask checkpoint.
+pub fn dropGlobal(realm: runtime.Context, name: []const u8) !void {
+    const isolate = ffi.v8_Isolate_GetCurrent() orelse return error.NoIsolate;
+    const nothing = ffi.v8_Undefined(isolate) orelse return error.NoValue;
+    defer ffi.v8_Global_Dispose(nothing);
+    return setGlobal(realm, name, nothing);
+}
+
 pub const Page = struct {
     own_runtime: test_process.OwnRuntime,
     browser: *runtime.BrowserScope,

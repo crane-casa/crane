@@ -259,6 +259,9 @@ pub const ReadPathCounts = struct {
     /// wrapper its node has, with no hold of the call's (engine.
     /// CallbackInterface.this_rooted).
     callback_receivers_lent: DebugCount = debug_zero,
+    /// Lane evt657 round 5: the functions queueMicrotask() queued in the
+    /// record of the microtask itself (enqueueFunctionMicrotask).
+    function_microtasks: DebugCount = debug_zero,
 
     /// Round 3's and 4's counters are nothing outside Debug ([ruling evt657-11]):
     /// every count of them is under a comptime `builtin.mode == .debug`.
