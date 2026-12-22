@@ -1870,6 +1870,11 @@ pub extern fn v8_Object_GetPropertyNames(context: *Context, obj: *Object) ?*Arra
 /// `value` may be null: clearing field 0 is how a discarded Window is severed
 /// from its global proxy (realm_global.clearInstance).
 pub extern fn v8_Object_SetAlignedPointerInInternalField(object: *Object, index: c_int, value: ?*anyopaque) void;
+/// Whether the object is a realm's global - its proxy, or the hidden global
+/// object behind it, or V8's copy of a navigated-away one's - whose internal
+/// field 0 is its instance: V8's instance type says it, never a count of
+/// fields (v8_wrapper.cpp isRealmGlobal).
+pub extern fn v8_Object_IsRealmGlobal(object: *Object) bool;
 /// The object's internal field count - of a legacy platform object's proxy,
 /// its target's.
 pub extern fn v8_Object_InternalFieldCount(object: *Object) c_int;

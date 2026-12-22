@@ -6676,6 +6676,22 @@ static Local<Object> platformObjectHolderOf(Local<Object> object) {
     return target.As<Object>();
 }
 
+/// Whether `object` is a realm's global - its proxy, or the hidden global
+/// object behind it - whose internal field 0 is its instance (realm_global.zig):
+/// the one kind of wrapper whose instance is in a field. A count of fields does
+/// not say so: an interface's template may give its wrappers fields for their
+/// traced edges (engine.TracedSlot.field), and field 0 of a stream's wrapper is
+/// its controller. V8's instance type does. An API object is one of the types
+/// CanHaveInternalField lists (v8-internal.h: JSObject, the special API object,
+/// and the range every template's own types are given); a global has a type of
+/// its own (JSGlobalObject, JSGlobalProxy) outside them, and is an API wrapper
+/// (JSSpecialObject; objects/instance-type-inl.h IsJSApiWrapperObject).
+static bool isRealmGlobal(Local<Object> object) {
+    using Internals = v8::internal::Internals;
+    if (!object->IsApiWrapper() || object->InternalFieldCount() < 1) return false;
+    return !Internals::CanHaveInternalField(Internals::GetInstanceType(v8::internal::ValueHelper::ValueAsAddress(*object)));
+}
+
 /// The node anchor `object` - a wrapper, or a legacy platform object's proxy
 /// around one - points at, or null: not an API wrapper (Object::Unwrap reads
 /// the CppHeap pointer field only API wrappers have), never wrapped, or
@@ -6711,10 +6727,8 @@ static PlatformAnchor* platformAnchorOf(Isolate* isolate, Local<Object> object) 
 /// 1. a non-node platform object's: its PlatformAnchor's instance (null once
 ///    severed);
 /// 2. a node's: its NodeAnchor's slot, the node, its instance (design 4.3);
-/// 3. a realm's global: internal field 0, which a [Global] interface's
-///    template alone still has (realm_global.zig; v8_GlobalAnchor_Attach) -
-///    and so any object made from a template with a field whose field 0 was
-///    given an instance (tests/v8's own mock platform objects).
+/// 3. a realm's global: internal field 0 (realm_global.zig;
+///    v8_GlobalAnchor_Attach; `isRealmGlobal`).
 /// Which interface the instance implements is the caller's brand check, the
 /// instance's state ancestry. `IsApiWrapper()` guards the Unwraps: only an
 /// API object has the CppHeap pointer field they read.
@@ -6733,7 +6747,7 @@ static void* instanceOfObject(Isolate* isolate, Local<Object> object) {
             return record->node_wrapper_instance(anchor->slot_);
         }
     }
-    if (object->InternalFieldCount() < 1) return nullptr;
+    if (!isRealmGlobal(object)) return nullptr;
     return object->GetAlignedPointerFromInternalField(isolate, 0, kCraneEmbedderDataTag);
 }
 
@@ -7633,8 +7647,8 @@ static Local<Object> anchorHolderOf(Local<Object> object) {
 /// HolderAnchor when `holds_nodes` (its type has VTable.trace_held_nodes),
 /// from which a collection that marks the wrapper traces the nodes the
 /// instance holds once the realm's cache has taken the wrapper; a
-/// PlatformAnchor otherwise. A realm's global, whose template keeps internal
-/// field 0, has the instance written there (its GlobalAnchor is
+/// PlatformAnchor otherwise. A realm's global (`isRealmGlobal`), whose template
+/// keeps internal field 0, has the instance written there (its GlobalAnchor is
 /// v8_GlobalAnchor_Attach's).
 ///
 /// False - and nothing bound - for an object that is no API object
@@ -7646,7 +7660,7 @@ static Local<Object> anchorHolderOf(Local<Object> object) {
 extern "C" bool v8_PlatformObject_Bind(Isolate* isolate, Global<Object>* box, void* instance, bool holds_nodes) {
     HandleScope scope(isolate);
     Local<Object> wrappable = anchorHolderOf(box->Get(isolate));
-    if (wrappable->InternalFieldCount() >= 1) {
+    if (isRealmGlobal(wrappable)) {
         wrappable->SetAlignedPointerInInternalField(0, instance, kCraneEmbedderDataTag);
         return true;
     }
@@ -7675,7 +7689,7 @@ extern "C" void v8_PlatformObject_Sever(Global<Object>* box) {
     if (!isolate || !box || box->IsEmpty()) return;
     HandleScope scope(isolate);
     Local<Object> wrappable = anchorHolderOf(box->Get(isolate));
-    if (wrappable->InternalFieldCount() >= 1) {
+    if (isRealmGlobal(wrappable)) {
         wrappable->SetAlignedPointerInInternalField(0, nullptr, kCraneEmbedderDataTag);
         return;
     }
@@ -12358,6 +12372,12 @@ void v8_Object_SetAlignedPointerInInternalField(Global<Object>* obj, int index, 
     }
     
     local_obj->SetAlignedPointerInInternalField(index, value, kCraneEmbedderDataTag);
+}
+
+bool v8_Object_IsRealmGlobal(Global<Object>* obj) {
+    Isolate* isolate = Isolate::GetCurrent();
+    HandleScope handle_scope(isolate);
+    return isRealmGlobal(obj->Get(isolate));
 }
 
 int v8_Object_InternalFieldCount(Global<Object>* obj) {

@@ -432,12 +432,10 @@ test "a platform object converts to its Instance; nothing else does" {
     const ctx = try realm();
     const template = ffi.v8_ObjectTemplate_New(test_isolate.?);
     defer ffi.v8_ObjectTemplate_Dispose(template);
-    ffi.v8_ObjectTemplate_SetInternalFieldCount(template, 2);
     mock_blob = .{ .vtable = &mock_vtable, .state = undefined, .ctx = ctx };
     const object = ffi.v8_ObjectTemplate_NewInstance(template, test_context.?) orelse return error.InstanceFailed;
     defer ffi.v8_Object_Dispose(object);
-    ffi.v8_Object_SetAlignedPointerInInternalField(object, 0, @ptrCast(&mock_blob));
-    ffi.v8_Object_SetAlignedPointerInInternalField(object, 1, null);
+    if (!ffi.v8_PlatformObject_Bind(test_isolate.?, object, @ptrCast(&mock_blob), false)) return error.NotBound;
 
     try std.testing.expectEqual(@as(?*runtime.Instance, &mock_blob), v8.webidl_conversions.convertToPlatformObject(ctx, asValue(@ptrCast(object))));
     const plain = try Made.of("({})");

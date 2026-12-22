@@ -82,8 +82,8 @@ fn asValue(handle: *ffi.Value) runtime.JSValue {
     return .{ .handle = .{ .ptr = @ptrCast(handle) } };
 }
 
-// Platform objects: objects with internal fields whose field 0 is a mock
-// Instance, as the bindings wrap them.
+// Platform objects: objects bound to a mock Instance, as the bindings bind
+// them.
 const mock_methods: u8 = 0;
 const mock_vtable = runtime.VTable{ .name = "MockPort", .deinit = null, .methods_ptr = &mock_methods };
 var mock_ports: [2]runtime.Instance = undefined;
@@ -92,13 +92,11 @@ fn installPorts() !void {
     const context = contexts[0];
     const template = ffi.v8_ObjectTemplate_New(test_isolate.?);
     defer ffi.v8_ObjectTemplate_Dispose(template);
-    ffi.v8_ObjectTemplate_SetInternalFieldCount(template, 2);
     for (&mock_ports, [_][]const u8{ "p", "q" }) |*instance, name| {
         instance.* = .{ .vtable = &mock_vtable, .state = undefined, .ctx = realms[0] };
         const object = ffi.v8_ObjectTemplate_NewInstance(template, context) orelse return error.InstanceFailed;
         defer ffi.v8_Object_Dispose(object);
-        ffi.v8_Object_SetAlignedPointerInInternalField(object, 0, @ptrCast(instance));
-        ffi.v8_Object_SetAlignedPointerInInternalField(object, 1, null);
+        if (!ffi.v8_PlatformObject_Bind(test_isolate.?, object, @ptrCast(instance), false)) return error.NotBound;
         try setGlobal(0, name, @ptrCast(object));
     }
 }

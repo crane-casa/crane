@@ -264,7 +264,8 @@ fn isGlobalOf(context: *ffi.Context, object: *ffi.Object) bool {
 /// Whether `object` is the copy of `current`'s global proxy V8 makes at DetachGlobal and hands a detached
 /// context's native accessors and interceptors as Holder() (Isolate::DetachGlobal, src/execution/isolate.cc
 /// 8010-8038 at 15.7.112.43; JSGlobalObject::global_proxy_for_api, i::GetHolderForApi): the proxy's map, so
-/// its internal field count, with every field empty, and as creation context either none or `current`.
+/// its instance type (v8_Object_IsRealmGlobal: a stream's wrapper has fields too, and an empty first one
+/// once its controller is gone), with every field empty, and as creation context either none or `current`.
 /// Which of the two depends on the map the copy kept: DetachGlobal copies the proxy, then
 /// JSObject::ForceSetPrototype(proxy, null) gives the PROXY a new map and only that one is made contextless
 /// (meta map, null constructor) - so the copy keeps the old map, whose meta map names the old native context
@@ -276,7 +277,7 @@ fn isGlobalOf(context: *ffi.Context, object: *ffi.Object) bool {
 /// its Window in field 0; a proxy whose Window was freed (a removed frame's, severed) is never `current`'s
 /// copy unless its own realm is current, where step 1 already answered.
 fn isDetachedGlobalCopy(current: *ffi.Context, object: *ffi.Object) bool {
-    if (ffi.v8_Object_InternalFieldCount(object) < 1) return false;
+    if (!ffi.v8_Object_IsRealmGlobal(object)) return false;
     if (ffi.v8_Object_GetAlignedPointerFromInternalField(object, 0) != null) return false;
     const context = ffi.v8_Object_GetCreationContext(object) orelse return true;
     defer ffi.v8_Context_Dispose(context);

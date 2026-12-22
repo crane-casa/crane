@@ -1559,9 +1559,8 @@ pub fn interfaceNamed(comptime name: []const u8) type {
 ///
 /// A wrapper reaches its Instance through its anchor (platform_anchor.zig:
 /// v8::Object::Wrap, under a tag only the adapter's anchors carry), a realm's
-/// global through internal field 0, which nothing else ever sets: every
-/// `v8_Object_SetAlignedPointerInInternalField(_, 0, _)` in the adapter
-/// stores an Instance or null.
+/// global through internal field 0, which a global alone keeps an Instance
+/// (or null) in: another wrapper's fields hold its traced edges.
 // ============================================================================
 // An argument read with no handle (perf3 phase 1b)
 // ============================================================================
