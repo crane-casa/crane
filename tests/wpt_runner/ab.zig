@@ -302,6 +302,27 @@ pub fn countSide(arena: Allocator, records: []const journal.Record, list: []cons
     return .{ .count = c, .side = s };
 }
 
+/// A file that took this long in the run read before a sweep is one of the sweep's first (`slowFirst`).
+pub const slow_file_ms: u64 = 20_000;
+
+/// `list` as a sweep of many runners should take it: the files `records` (an earlier run of the list) says took
+/// `slow_file_ms` or more first, the longest first; every other file in its own order. The runners claim from the front, so
+/// a file of six minutes claimed among the last is six minutes one runner works alone: 4 of the 11 minutes of a bug-finding
+/// run were crane/fm4-radio-arrow-cost.html and websockets/send-many-64K-messages-with-backpressure.any.js (GitHub #807).
+pub fn slowFirst(arena: Allocator, records: []const journal.Record, list: []const []const u8) ![]const []const u8 {
+    var took: std.StringHashMapUnmanaged(u64) = .empty;
+    for (records) |r| if (r.wall_ms >= slow_file_ms) try took.put(arena, r.path, r.wall_ms);
+    var order: std.ArrayList([]const u8) = try .initCapacity(arena, list.len);
+    for (list) |p| if (took.contains(p)) order.appendAssumeCapacity(p);
+    std.sort.insertion([]const u8, order.items, &took, struct {
+        fn longer(t: *std.StringHashMapUnmanaged(u64), x: []const u8, y: []const u8) bool {
+            return t.get(x).? > t.get(y).?;
+        }
+    }.longer);
+    for (list) |p| if (!took.contains(p)) order.appendAssumeCapacity(p);
+    return order.items;
+}
+
 // ---------------------------------------------------------------------------
 // The comparison.
 
@@ -396,6 +417,38 @@ pub fn subtestChanges(arena: Allocator, base: *const build_compare.Run, tip: *co
             if (!std.mem.eql(u8, a, b)) try out.append(arena, .{ .source = source, .test_id = id, .subtest = n, .base = a, .tip = b });
         }
     }
+    return out.items;
+}
+
+/// A change on its line of the report: a break in the subtest's name is written `\n`, `\r` or `\t`, because merge_gate
+/// reads the report line by line and counts them (GitHub #809).
+pub fn writeSubtestChange(w: *Io.Writer, s: SubtestChange) !void {
+    try w.print("    {s} :: ", .{s.test_id});
+    const name = if (s.subtest.len > 0) s.subtest[0..@min(s.subtest.len, 160)] else "<test>";
+    for (name) |c| switch (c) {
+        '\n' => try w.writeAll("\\n"),
+        '\r' => try w.writeAll("\\r"),
+        '\t' => try w.writeAll("\\t"),
+        else => try w.writeByte(c),
+    };
+    try w.print("  {s} -> {s}\n", .{ s.base, s.tip });
+}
+
+/// The listed files with a result that the production run passed and the bug-finding run did not, in list order. They are
+/// run again on the bug-finding build in the same window, so that a timeout by chance is told from a bug (GitHub #810).
+pub fn bugOnlyFiles(arena: Allocator, production: *const build_compare.Run, bug_finding: *const build_compare.Run, list: []const []const u8) ![]const []const u8 {
+    const passed = struct {
+        fn f(status: []const u8) bool {
+            return std.mem.eql(u8, status, "PASS") or std.mem.eql(u8, status, "OK");
+        }
+    }.f;
+    var failed: std.StringHashMapUnmanaged(void) = .empty;
+    for (try build_compare.compare(arena, production, bug_finding)) |d| {
+        if (!passed(d.production) or passed(d.bug_finding)) continue;
+        try failed.put(arena, if (std.mem.eql(u8, d.subtest, build_compare.file_status)) d.test_id else try sourceOf(arena, d.test_id), {});
+    }
+    var out: std.ArrayList([]const u8) = .empty;
+    for (list) |p| if (failed.contains(p)) try out.append(arena, p);
     return out.items;
 }
 
@@ -1435,7 +1488,7 @@ pub fn run(arena: Allocator, io: Io, opts: Options) !Exit {
                 // Against a generation, the tip retries its failures as the
                 // generation's sweep did (gen-sweep.sh; hard1's abfull.sh).
                 const extra_args: []const []const u8 = if (generation) |g| try arena.dupe([]const u8, &.{try std.fmt.allocPrint(arena, "--retry-failures={s}/journal.jsonl", .{g})}) else &.{};
-                const r = try w.sweep("ab-tip", tip.runner, list, opts.runners, extra_args);
+                const r = try w.sweep("ab-tip", tip.runner, try slowFirst(arena, base_records, list), opts.runners, extra_args);
                 const tip_records = try w.readRecords(r.dir);
                 const e = try w.endLine("ab-tip", r.rc, tip_records, list);
                 if (!e.complete) return ended(&w, .incomplete);
@@ -1493,7 +1546,7 @@ pub fn run(arena: Allocator, io: Io, opts: Options) !Exit {
                 try writeSides(&report.writer, base_side, tip_side);
                 try report.writer.print("  files whose record changed: {d} ({d} lost subtests, {d} newly blocking, {d} new crashes); tests and subtests that differ: {d}; changed files: {d}; subtests that lost their PASS: {d}\n", .{ files.len, findings.lost_files, findings.newly_blocking, findings.new_crashes, subs.len, changed.len, findings.lost_subtests });
                 for (files) |f| try report.writer.print("  {s}{s} {s}: {s} {d} -> {s} {d}\n", .{ if (f.lost()) "LOST " else if (f.tip_passed > f.base_passed) "GAINED " else "", if (f.newlyBlocking()) "NEWLY-BLOCKING" else "", f.path, f.base_status, f.base_passed, f.tip_status, f.tip_passed });
-                for (subs) |s| try report.writer.print("    {s} :: {s}  {s} -> {s}\n", .{ s.test_id, if (s.subtest.len > 0) s.subtest[0..@min(s.subtest.len, 160)] else "<test>", s.base, s.tip });
+                for (subs) |s| try writeSubtestChange(&report.writer, s);
                 if (added.len > 0) {
                     const base_name = if (base) |b| b.commit else std.fs.path.basename(opts.base_generation.?);
                     const added_crashes = try writeAdded(arena, &report.writer, added, tip_records, base_name);
@@ -1523,7 +1576,7 @@ pub fn run(arena: Allocator, io: Io, opts: Options) !Exit {
                     w.say("== bug: no tip A/B run in this window to compare with: not run", .{});
                     return ended(&w, .incomplete);
                 };
-                const r = try w.sweep("bug-tip", tip.bug_runner, list, opts.runners, &.{try std.fmt.allocPrint(arena, "--handle-baseline={s}", .{tip.handle_baseline})});
+                const r = try w.sweep("bug-tip", tip.bug_runner, try slowFirst(arena, try w.readRecords(tip_dir), list), opts.runners, &.{try std.fmt.allocPrint(arena, "--handle-baseline={s}", .{tip.handle_baseline})});
                 const records = try w.readRecords(r.dir);
                 const e = try w.endLine("bug-tip", r.rc, records, list);
                 if (!e.complete) return ended(&w, .incomplete);
@@ -1531,6 +1584,20 @@ pub fn run(arena: Allocator, io: Io, opts: Options) !Exit {
                 const text = Io.Dir.cwd().readFileAlloc(io, try w.path("bug-compare.txt"), arena, .limited(64 << 20)) catch "";
                 w.say("==== the bug-finding gate (wpt_build_compare) rc={d}:\n{s}", .{ rc, lastLines(text, 30) });
                 if (rc != 0) w.findings = true;
+                var production: build_compare.Run = .{};
+                var bug_finding: build_compare.Run = .{};
+                try build_compare.loadRun(arena, &production, tip_dir);
+                try build_compare.loadRun(arena, &bug_finding, r.dir);
+                const again = try bugOnlyFiles(arena, &production, &bug_finding, list);
+                if (again.len > 0) {
+                    var i: u32 = 1;
+                    while (i <= opts.reruns) : (i += 1) {
+                        const name = try std.fmt.allocPrint(arena, "bug-rerun{d}-tip", .{i});
+                        const rr = try w.sweep(name, tip.bug_runner, again, opts.runners, &.{});
+                        const ee = try w.endLine(name, rr.rc, try w.readRecords(rr.dir), again);
+                        if (!ee.complete) return ended(&w, .incomplete);
+                    }
+                }
             },
             .rerun => {
                 if (shared) |sh| if (sh.reruns_done) {
@@ -1822,6 +1889,25 @@ test "a run's records against its list: complete, or INCOMPLETE with what is mis
     try testing.expect(g.count.complete());
 }
 
+test "a sweep takes the files that ran longest before first, the longest first; every other file keeps its place" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const list = [_][]const u8{ "dom/a.html", "crane/six-minutes.html", "dom/b.html", "dom/unrecorded.html", "websockets/five-minutes.any.js", "dom/c.html" };
+    const took = struct {
+        fn f(path: []const u8, ms: u64) journal.Record {
+            var r = rec(path, .ok, 1, 0);
+            r.wall_ms = ms;
+            return r;
+        }
+    }.f;
+    const records = [_]journal.Record{ took("dom/a.html", 40), took("dom/b.html", slow_file_ms - 1), took("dom/c.html", slow_file_ms), took("websockets/five-minutes.any.js", 282_000), took("crane/six-minutes.html", 370_000), took("dom/not-listed.html", 900_000) };
+    const order = try slowFirst(a, &records, &list);
+    for ([_][]const u8{ "crane/six-minutes.html", "websockets/five-minutes.any.js", "dom/c.html", "dom/a.html", "dom/b.html", "dom/unrecorded.html" }, order) |want, got| try testing.expectEqualStrings(want, got);
+    // A run with no records keeps its list.
+    for (list, try slowFirst(a, &.{}, &list)) |want, got| try testing.expectEqualStrings(want, got);
+}
+
 test "the comparison: files that lost subtests, newly blocking or crashing, and each test and subtest that changed, named by its source file" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
@@ -1860,6 +1946,46 @@ test "the comparison: files that lost subtests, newly blocking or crashing, and 
     try testing.expectEqualStrings("url/a.any.js", changed[0]);
     // y went PASS -> FAIL: one subtest lost, counted with the files.
     try testing.expectEqual(@as(u32, 1), Findings.of(files, subs).lost_subtests);
+}
+
+test "a subtest whose name has line breaks is one line of the report (GitHub #809)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var text: Io.Writer.Allocating = .init(arena.allocator());
+    const change: SubtestChange = .{ .source = "html/a.html", .test_id = "/html/a.html", .subtest = "\n  popups escape the sandbox if\r\n\tallow-popups is used", .base = "PASS", .tip = "MISSING" };
+    try writeSubtestChange(&text.writer, change);
+    try testing.expectEqualStrings("    /html/a.html :: \\n  popups escape the sandbox if\\r\\n\\tallow-popups is used  PASS -> MISSING\n", text.written());
+    text.clearRetainingCapacity();
+    try writeSubtestChange(&text.writer, .{ .source = "html/a.html", .test_id = "/html/a.html", .subtest = "", .base = "OK", .tip = "TIMEOUT" });
+    try testing.expectEqualStrings("    /html/a.html :: <test>  OK -> TIMEOUT\n", text.written());
+}
+
+test "what the production run passed and the bug-finding run did not is run again on that build: the listed files, once each (GitHub #810)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const list = [_][]const u8{ "dom/both.html", "dom/file.html", "url/sub.any.js", "dom/other-way.html" };
+    var production: build_compare.Run = .{};
+    var bug: build_compare.Run = .{};
+    for ([_]struct { run: *build_compare.Run, records: [5]journal.Record }{
+        .{ .run = &production, .records = .{ rec("dom/both.html", .timeout, 0, 0), rec("dom/file.html", .ok, 1, 0), rec("url/sub.any.js", .ok, 2, 0), rec("dom/other-way.html", .ok, 0, 1), rec("dom/not-listed.html", .ok, 1, 0) } },
+        .{ .run = &bug, .records = .{ rec("dom/both.html", .timeout, 0, 0), rec("dom/file.html", .timeout, 0, 0), rec("url/sub.any.js", .ok, 1, 1), rec("dom/other-way.html", .ok, 1, 0), rec("dom/not-listed.html", .crash, 0, 0) } },
+    }) |side| for (side.records) |r| try side.run.files.put(a, r.path, r.status);
+    try production.addStream(a,
+        \\{"test":"/url/sub.any.html","status":"OK","subtests":[{"name":"x","status":"PASS"}]}
+        \\{"test":"/url/sub.any.worker.html","status":"OK","subtests":[{"name":"x","status":"PASS"}]}
+        \\{"test":"/dom/other-way.html","status":"OK","subtests":[{"name":"y","status":"FAIL"}]}
+    );
+    try bug.addStream(a,
+        \\{"test":"/url/sub.any.html","status":"OK","subtests":[{"name":"x","status":"TIMEOUT"}]}
+        \\{"test":"/url/sub.any.worker.html","status":"OK","subtests":[{"name":"x","status":"FAIL"}]}
+        \\{"test":"/dom/other-way.html","status":"OK","subtests":[{"name":"y","status":"PASS"}]}
+    );
+    const again = try bugOnlyFiles(a, &production, &bug, &list);
+    try testing.expectEqual(@as(usize, 2), again.len);
+    try testing.expectEqualStrings("dom/file.html", again[0]);
+    try testing.expectEqualStrings("url/sub.any.js", again[1]);
+    try testing.expectEqual(@as(usize, 0), (try bugOnlyFiles(a, &production, &production, &list)).len);
 }
 
 test "a subtest that loses its PASS is a finding even when its file's passed count rises (lesson workflow-a-per-file-ab-hides-subtest-losses)" {

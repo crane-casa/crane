@@ -15,6 +15,7 @@ const dictionaries = @import("dictionaries");
 const callbacks = @import("callbacks");
 const infra = @import("infra");
 const HTMLCollection = interfaces.HTMLCollection;
+const engine = @import("engine");
 const dom = @import("dom");
 const live_collections = dom.live_collections;
 const node_holds = dom.node_holds;
@@ -75,7 +76,7 @@ pub const InternalState = struct {
     /// 4.4 "Holders"): the root, in the collector's atomic pause (Blink's
     /// LiveNodeListBase traces owner_node_). Its members are found again in
     /// the root's tree on every read: not held, not traced.
-    pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *@import("engine").Tracer) void {
+    pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
         const self = getInternal(instance) orelse return;
         self.root_hold.trace(tracer);
     }
@@ -595,8 +596,13 @@ fn refresh(instance: *runtime.Instance, internal: *InternalState) bool {
         if (valid) return true;
     }
     clear(instance);
+    const kept = internal.elements.outsideBytes();
+    const filled = refill(instance, root);
+    // The array the elements are kept in grew (`clear` keeps it): the engine
+    // counts what this list's wrapper keeps alive again (GitHub #321).
+    if (internal.elements.outsideBytes() != kept) engine.instanceStorageChanged(instance);
     // A failed refill must never become a cached partial result.
-    if (!refill(instance, root)) {
+    if (!filled) {
         internal.cache = .{};
         internal.cache.length = @intCast(internal.elements.size());
         return false;

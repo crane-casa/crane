@@ -194,6 +194,27 @@ fn mediaValuesStamp(instance: *runtime.Instance, bc: *const @import("html").Brow
     return stamp;
 }
 
+/// dom.style's `read_environment`: where a style read of this document
+/// finds what it reads outside it, for the active document of a navigable.
+/// A child navigable's container and viewport are its parent's to answer:
+/// the engine asks them at each read (`framed`).
+fn styleReadEnvironment(instance: *runtime.Instance) ?@import("dom").style.read_environment.ReadEnvironment {
+    const window = (get_defaultView(instance) catch null) orelse return null;
+    const bc = @import("dom").browser_state.browsingContextOf(window) orelse return null;
+    const navigables = bc.navigables orelse return null;
+    const platform_state = @import("html").platform_state;
+    return .{
+        .window = window,
+        .framed = bc.parent != null,
+        .layout_inputs = &navigables.layout_inputs,
+        .focus_visible_revision = &bc.getTop().focus_visible_revision,
+        .tab = instance.ctx.tab_scope orelse return null,
+        .registry = @import("dom").animations.registry.of(instance.ctx) orelse return null,
+        .browser = platform_state.of(instance.ctx),
+        .media = mediaValuesStamp(instance, bc, @import("dom").document_scripts.scriptingEnabled(instance)),
+    };
+}
+
 /// `styleMediaValues` built from its inputs.
 fn buildMediaValues(instance: *runtime.Instance, window: *runtime.Instance, scripting: bool) @import("css").media_queries.MediaValues {
     const platform = @import("platform");
@@ -341,7 +362,7 @@ pub fn installHooks() void {
     @import("dom").teardown_sweeps.install(.documents, &sweepRemaining);
     // The style engine this document keeps, and the media environment its
     // elements are styled in (lane style1).
-    @import("dom").style.hooks.install(.{ .engine_of = &styleEngineOf, .media_values = &styleMediaValues, .document_adopted_sheets = &adoptedSheetsOf, .environment_revision = &@import("dom").style.environment_variables.revision });
+    @import("dom").style.hooks.install(.{ .engine_of = &styleEngineOf, .media_values = &styleMediaValues, .read_environment = &styleReadEnvironment, .document_adopted_sheets = &adoptedSheetsOf, .environment_revision = &@import("dom").style.environment_variables.revision });
     @import("dom").template_contents.install(.{ .owner_document = &templateOwnerDocument, .existing_owner_document = &existingTemplateOwnerDocument });
     @import("dom").refcount.install(.{ .document_counts = &countsOf });
     // domindex1: its tree scope's ID and named-property maps.
@@ -511,16 +532,13 @@ fn templateOwnerDocument(document: *runtime.Instance) !*runtime.Instance {
     owner_internal.is_template_owner_document = true;
     try @import("dom").document_internals.setDocumentType(owner, internal.doc_type);
     owner_internal.scripting_enabled = false;
-    // The document keeps it from its wrapper - the edge first (lane
-    // traceerr1): a failed one is undone by the errdefer above, before the
-    // document names it.
-    try engine.traceChildChecked(document, owner, .{ .name = "template owner document" });
     rare.template_owner_document = owner;
     rare.template_owner_generation = runtime.SlabAllocator.generationOf(owner);
     // The document holds its template contents owner document counted
     // (refcount step 5i, H-RC8-DOC-TEMPLATE; WebKit's Document keeps
     // m_templateDocument as a RefPtr<Document>), taking its born reference
-    // over, until its own teardown (deinitOwn).
+    // over, until its own teardown (deinitOwn), and names it to the collector
+    // (dom.document_state InternalState.traceHeldNodes).
     if (@import("dom").instance_bridge.getNodeBase(@ptrCast(owner))) |base| {
         @import("dom").refcount.holderRef(base);
         @import("dom").refcount.takeOverCreatorReference(base);
@@ -952,7 +970,6 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
                 census.alone,
             });
         }
-        engine.forgetTracedChild(instance, .{ .name = "template owner document" });
         // The template contents owner document outlives this document's
         // counted reference on it only as long as something else holds it
         // or a node of it: the counts free it (refcount step 7). Its nodes
@@ -1620,8 +1637,9 @@ fn firstChildNamed(parent: *runtime.Instance, namespace: []const u8, local_name:
 
 /// The document element, if it is an SVG `svg` element.
 fn svgDocumentElement(document: *runtime.Instance) ?*runtime.Instance {
-    const element = documentElementOf(document) orelse return null;
-    return if (isElementNamed(element, svg_namespace, "svg")) element else null;
+    const root = direct_documentElement(nodeOf(document) orelse return null) orelse return null;
+    const element = @import("dom").element_data.ofNode(root) orelse return null;
+    return if (element.name.is(.svg, "svg")) root.registeredInstance() else null;
 }
 
 /// HTML "the html element": the document element, if it is an html
@@ -1638,18 +1656,24 @@ fn headElementOf(document: *runtime.Instance) ?*runtime.Instance {
 }
 
 /// HTML "the title element": the first title element in the document, in
-/// tree order, if there is one, or null otherwise.
+/// tree order, if there is one, or null otherwise. One loop over the tree's
+/// links, with no frame a level: a tree is as deep as a page's script makes
+/// it (lane ins653). A page's title is in its head, a few nodes on; Blink
+/// keeps the element with its document (Document::title_element_) and looks
+/// for it in the same way when one comes or goes.
 fn titleElementOf(document: *runtime.Instance) ?*runtime.Instance {
-    return firstDescendantNamed(document, html_namespace, "title");
-}
-
-/// The first inclusive descendant of `root`'s children, in tree order, that
-/// is an element in `namespace` named `local_name`.
-fn firstDescendantNamed(root: *runtime.Instance, namespace: []const u8, local_name: []const u8) ?*runtime.Instance {
-    var child = interfaces.Node.get_firstChild(root) catch null;
-    while (child) |c| : (child = interfaces.Node.get_nextSibling(c) catch null) {
-        if (isElementNamed(c, namespace, local_name)) return c;
-        if (firstDescendantNamed(c, namespace, local_name)) |found| return found;
+    const root = nodeOf(document) orelse return null;
+    var at = root.firstChild();
+    while (at) |node| {
+        if (isHtmlElement(node, "title")) return node.registeredInstance();
+        at = node.firstChild() orelse after: {
+            var up: *const NodeBase = node;
+            while (up.next_sibling == null) {
+                up = up.parent_node orelse break :after null;
+                if (up == root) break :after null;
+            }
+            break :after up.next_sibling;
+        };
     }
     return null;
 }
@@ -1885,11 +1909,13 @@ pub fn get_defaultView(instance: *runtime.Instance) anyerror!?typedefs.WindowPro
 /// this document the window's (Window.setDocument), which keeps a document it
 /// replaces.
 pub fn setDefaultView(instance: *runtime.Instance, window: *runtime.Instance) void {
+    // traced-edges: to-node: drawn once for each document a window shows, whose wrapper the window keeps by a counted keep beside it (`window_kept`)
+    const window_slot: engine.TracedSlot = .{ .name = "document", .to_node = .written_once };
     const internal = getInternal(instance) orelse return;
     internal.default_view = window;
     @import("dom").document_activity.changed(instance.ctx);
     // traced-edges: leak-shape: a document with a default view is never freed by its wrapper (wrapper_cache engineHoldsWrapper, document_internals.hasDefaultView), and the default-view rule holds the wrapper, so a lost edge frees nothing
-    engine.traceChild(window, instance, .{ .name = "document" });
+    engine.traceChild(window, instance, window_slot);
     // The window keeps the document's wrapper for as long as it is the
     // document's view (refcount step 5i: one counted keep, `window_kept`) -
     // on the wrapper the edge above made, whose cache entry counts the keep
@@ -2307,18 +2333,21 @@ pub fn set_title(instance: *runtime.Instance, value: runtime.DOMString) anyerror
     };
 
     // "String replace all with the given value within element" - the
-    // textContent setter's steps for an element.
+    // textContent setter's steps for an element: into the Text it has where
+    // nobody can tell (dom.mutation.replaceOnlyText), which is every title
+    // but the first.
+    const dom = @import("dom");
+    if (value.asSlice().len > 0) if (dom.instance_bridge.getNodeBase(element)) |node| {
+        if (try dom.mutation.replaceOnlyText(node, value.asSlice())) return;
+    };
     try interfaces.Node.set_textContent(element, value);
 }
 
 /// Whether the document element is in the HTML namespace.
 fn documentElementInHtmlNamespace(document: *runtime.Instance) bool {
-    const element = documentElementOf(document) orelse return false;
-    if ((interfaces.Node.get_nodeType(element) catch 0) != interfaces.Node.get_ELEMENT_NODE()) return false;
-    const allocator = element.ctx.allocator;
-    var namespace = (interfaces.Element.get_namespaceURI(element) catch return false) orelse return false;
-    defer namespace.deinit(allocator);
-    return std.mem.eql(u8, namespace.asSlice(), html_namespace);
+    const root = direct_documentElement(nodeOf(document) orelse return false) orelse return false;
+    const element = @import("dom").element_data.ofNode(root) orelse return false;
+    return element.name.isHtml();
 }
 
 /// "Create an element" given `document` (the document element's node
@@ -2398,9 +2427,8 @@ pub fn set_body(instance: *runtime.Instance, value: ?*runtime.Instance) anyerror
         // Use interface instead of impl (per Golden Rule #13)
         _ = try interfaces.Node.call_appendChild(doc_element, actual_value);
     }
-
-    // Set owner document
-    try node_document.set(actual_value, instance);
+    // The insertion adopted it. (It was named this document here once more: a reaction to the insertion that had moved it to
+    // another document since left it in that one's tree under this one's name.)
 }
 
 /// Setter for designMode
@@ -3683,13 +3711,21 @@ pub fn call_createEvent(instance: *runtime.Instance, interface: runtime.DOMStrin
     // Steps 6-8 fall out of that: type is "", timeStamp is the current high
     // resolution time, isTrusted is false.
     const event = try createLegacyEvent(instance.ctx, constructor);
+    errdefer runtime.gc.releaseFailedConstruction(event);
+
+    // Step 7, "Initialize event's timeStamp attribute to the result of calling
+    // current high resolution time with this's relevant global object", for an
+    // interface with no constructor whose steps did it (TextEvent), or none
+    // that is written yet: with the Event part of its state.
+    const event_dispatch = @import("dom").event_dispatch;
+    if (event_dispatch.of(event) == null) try @import("dom").event_construction.initializeEventState(event);
 
     // Step 9: "Unset event's initialized flag." Creating it SETS it, so
     // without this the event is indistinguishable from `new Event("")` and
     // dispatchEvent never throws - which is exactly what "If the event's
     // initialized flag is not set, an InvalidStateError must be thrown"
     // checks. initEvent() sets it again.
-    if (@import("dom").event_dispatch.of(event)) |state| state.initialized_flag = false;
+    if (event_dispatch.of(event)) |state| state.initialized_flag = false;
 
     // Step 10.
     return event;

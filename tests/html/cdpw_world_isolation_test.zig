@@ -287,3 +287,39 @@ test "a dictionary an operation returns crosses worlds member by member: navigat
     try pumpUntil(browser, world, "settled !== ''", 200);
     try expect(world, "String(settled === 'fulfilled' || settled === 'rejected:true')", "true");
 }
+
+// ---------------------------------------------------------------------------
+// 6. A property a world gives its window
+// ---------------------------------------------------------------------------
+
+test "an attribute that script may replace is replaced in the window of its own world, and no value of a world reaches the page" {
+    const browser = try makeBrowser(testing.allocator);
+    defer browser.deinit();
+    const page = try loadPage(browser, "<!doctype html><body><iframe></iframe></body>");
+    const world = try isolated_worlds.createIsolatedWorld(page, navigable, "__replace__", false);
+    // WebIDL 3.7.6, the attribute setter of a [Replaceable] attribute: CreateDataPropertyOrThrow(jsValue, id, V), where jsValue is
+    // the window this world's script has. HTML 7.2.2.1's `opener` defines one too.
+    const windows =
+        \\globalThis.windows = [globalThis, document.querySelector('iframe').contentWindow];
+        \\globalThis.names = ['self', 'frames', 'parent', 'length', 'event', 'external', 'navigation', 'screen', 'visualViewport', 'clientInformation', 'origin',
+        \\  'performance', 'scheduler', 'innerWidth', 'innerHeight', 'outerWidth', 'outerHeight', 'scrollX', 'scrollY', 'pageXOffset', 'pageYOffset', 'screenX', 'screenY',
+        \\  'screenLeft', 'screenTop', 'devicePixelRatio', 'locationbar', 'menubar', 'personalbar', 'scrollbars', 'statusbar', 'toolbar', 'opener'].filter((name) => name in globalThis);
+        \\globalThis.dataOf = (w, name) => { const own = Object.getOwnPropertyDescriptor(w, name); return own !== undefined && 'value' in own ? own : undefined; };
+    ;
+    try expect(page, windows ++
+        \\globalThis.before = windows.map((w) => names.map((name) => w[name]));
+        \\globalThis.changed = () => windows.flatMap((w, i) => names.filter((name, at) => !Object.is(w[name], before[i][at]) || dataOf(w, name) !== undefined)).join();
+        \\names.length > 25 ? changed() : 'names: ' + names.length;
+    , "");
+    try expect(world, windows ++
+        \\globalThis.mine = { secret: 1 };
+        \\globalThis.wrong = () => windows.flatMap((w) => names.filter((name) => { const own = dataOf(w, name); return w[name] !== mine || own?.value !== mine || !own.writable || !own.enumerable || !own.configurable; })).join();
+        \\for (const w of windows) for (const name of names) w[name] = mine;
+        \\wrong();
+    , "");
+    // The page reads what it read, and has no property the world made.
+    try expect(page, "changed()", "");
+    // The page's own is the page's: the world keeps what it has.
+    try expect(page, "for (const w of windows) for (const name of names) w[name] = 5; windows.flatMap((w) => names.filter((name) => w[name] !== 5)).join()", "");
+    try expect(world, "wrong()", "");
+}

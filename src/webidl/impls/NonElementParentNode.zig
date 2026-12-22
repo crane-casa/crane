@@ -94,30 +94,16 @@ pub inline fn direct_getElementById(root: *const dom.NodeBase, elementId: *dom.C
 // Helper Functions
 // =============================================================================
 
-/// Recursively search for element by ID in tree order
-fn findElementById(node: *runtime.Instance, target_id: []const u8) ?*runtime.Instance {
-    // Check children in tree order
-    var child = interfaces.Node.get_firstChild(node) catch null;
-    while (child) |c| {
-        // Check if this child is an element with matching ID
-        const node_type = interfaces.Node.get_nodeType(c) catch 0;
-        if (node_type == interfaces.Node.get_ELEMENT_NODE()) {
-            // Get element's id
-            if (element_data.of(c)) |data| {
-                const elem_id = data.idValue();
-                if (std.mem.eql(u8, elem_id, target_id)) {
-                    return c;
-                }
-            }
-        }
-
-        // Recursively search descendants (depth-first, tree order)
-        if (findElementById(c, target_id)) |found| {
-            return found;
-        }
-
-        child = interfaces.Node.get_nextSibling(c) catch null;
+/// The first element in tree order under `root` whose ID is `id`, which is not
+/// empty. One loop over the tree's links, with no frame a level: a fragment is
+/// as deep as a page's script makes it (GitHub #795).
+fn findElementById(root: *runtime.Instance, id: []const u8) ?*runtime.Instance {
+    const top = dom.instance_bridge.getNodeBase(root) orelse return null;
+    const reader = element_data.NodeReader.of(runtime.BrowserScope.ofInstance(root)) orelse return null;
+    var at = dom.refcount.nextInTree(top, top);
+    while (at) |node| : (at = dom.refcount.nextInTree(top, node)) {
+        if (node.node_type != dom.NodeBase.ELEMENT_NODE) continue;
+        if (std.mem.eql(u8, reader.viewOf(node).idValue(), id)) return node.registeredInstance();
     }
-
     return null;
 }

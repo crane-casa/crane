@@ -72,7 +72,7 @@ pub fn signalAbort(signal: *runtime.Instance, reason: runtime.JSValue) !void {
 }
 
 /// "Remove an algorithm from an AbortSignal": every algorithm whose `ctx`
-/// is `ctx`.
+/// is `ctx`. One the abort steps have not come to is not run any more.
 pub fn remove(signal: *runtime.Instance, ctx: *anyopaque) void {
     const impl = implementation.get() orelse return;
     impl.remove(signal, ctx);
@@ -80,11 +80,11 @@ pub fn remove(signal: *runtime.Instance, ctx: *anyopaque) void {
 
 /// "Remove an algorithm from an AbortSignal" for an owner that frees `ctx`
 /// once it is off the signal: removes the algorithm whose `ctx` is `ctx`,
-/// and says whether the signal still listed it. False once its abort steps
-/// began - they take the whole list before they walk it ("run the abort
-/// steps" steps 1-2), so an algorithm not yet reached is the walk's, which
-/// will run it - and for one it never held or already dropped. The owner
-/// frees `ctx` only on true; on false the walk's `run` (or no one) holds it.
+/// and says whether the signal still listed it. True means it never runs, also
+/// while the signal's abort steps go over the list ("run the abort steps" step
+/// 1) and have yet to come to it. False for one that runs or has run, one the
+/// signal never held and one it dropped. The owner frees `ctx` only on true; on
+/// false the algorithm's `run` (or no one) holds it.
 pub fn removeListed(signal: *runtime.Instance, ctx: *anyopaque) bool {
     const impl = implementation.get() orelse return false;
     return impl.remove_listed(signal, ctx);

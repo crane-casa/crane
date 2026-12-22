@@ -24,6 +24,7 @@
 //! JSON pointer.
 
 const std = @import("std");
+const sorting = @import("sorting");
 const Allocator = std.mem.Allocator;
 const Value = std.json.Value;
 
@@ -570,7 +571,7 @@ fn orderedKeys(arena: Allocator, object: std.json.ObjectMap) ![]const []const u8
         const key = entry.key_ptr.*;
         if (arrayIndex(key)) |n| try indices.append(arena, .{ .n = n, .key = key }) else try others.append(arena, key);
     }
-    std.mem.sort(IndexKey, indices.items, {}, IndexKey.lessThan);
+    sorting.stable(IndexKey, indices.items, {}, IndexKey.lessThan);
     const out = try arena.alloc([]const u8, indices.items.len + others.items.len);
     for (indices.items, 0..) |e, i| out[i] = e.key;
     @memcpy(out[indices.items.len..], others.items);

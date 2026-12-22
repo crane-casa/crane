@@ -124,6 +124,10 @@ pub const Hold = struct {
     }
 };
 
+/// Whether the engine keeps node tracing's edges, so that a holder draws one
+/// beside its hold (`keepMemberOf`).
+const keeps_node_edges = engine.capabilities.wrapper_tracing == .emulated;
+
 /// `owner`'s wrapper keeps `member` while the engine keeps node tracing's
 /// edges (`.emulated` wrapper tracing: V8 until the redesign's P7; the
 /// JavaScriptCore public-API path, design 5.2): engine.keepOpaqueRoot, an
@@ -134,7 +138,7 @@ pub const Hold = struct {
 /// taken (the slot may hold an edge to forget).
 fn keepMemberOf(owner: *runtime.Instance, member: *runtime.Instance, is_node: bool, slot: engine.TracedSlot) bool {
     if (!owner.ctx.hasEngine() or !member.ctx.hasEngine()) return false;
-    if (is_node and engine.capabilities.wrapper_tracing != .emulated) return false;
+    if (is_node and !keeps_node_edges) return false;
     // traced-edges: leak-shape: a member that is not a node is named with its slab generation (MemberHold.get answers null once it is freed), and a node member is held and walked, so a lost edge never reads a freed member
     engine.keepOpaqueRoot(owner, member, slot);
     return true;
@@ -203,15 +207,15 @@ pub const MemberHold = struct {
 /// traces held nodes itself, half a MemberHold, for a holder script makes in
 /// numbers - every getComputedStyle's declaration names its element with one
 /// (GitHub #598), as Blink's CSSComputedStyleDeclaration does with its
-/// `Member<Element> element_`. The same counted reference, the same trace,
-/// and - while the engine keeps node edges - the same keep.
+/// `Member<Element> element_` - and for a member that changes often: a
+/// TreeWalker's current node, a NodeIterator's reference (GitHub #785).
+/// The same counted reference, the same trace, and - while the engine keeps
+/// node edges - the same keep.
 pub const NodeMemberHold = struct {
     hold: Hold = .{},
     /// Whether a keep was taken (`keepMemberOf`): never on an engine that
     /// traces held nodes itself.
     kept: if (keeps_node_edges) bool else void = if (keeps_node_edges) false else {},
-
-    const keeps_node_edges = engine.capabilities.wrapper_tracing == .emulated;
 
     /// Hold `member`, a node, from `owner`, and keep its opaque root in
     /// `slot`. Holds nothing yet.
@@ -219,8 +223,38 @@ pub const NodeMemberHold = struct {
         invariant.assert(self.hold.node == null, @src());
         const base = instance_bridge.getNodeBase(@ptrCast(member)) orelse invariant.fail(@src(), "a NodeMemberHold's member is a node");
         self.hold.link(member, base);
-        const kept = keepMemberOf(owner, member, true, slot);
-        if (keeps_node_edges) self.kept = kept;
+        if (keeps_node_edges) self.kept = keepMemberOf(owner, member, true, slot);
+    }
+
+    /// Hold `member`, a node, from now on - or nothing, for null - and let go
+    /// of what this held. The new one first: the two may be in one tree that
+    /// nothing else holds, and a tree with no hold at all is garbage. Holding
+    /// the node it holds already changes nothing.
+    pub fn set(self: *NodeMemberHold, owner: *runtime.Instance, member: ?*runtime.Instance, slot: engine.TracedSlot) void {
+        const node = member orelse return self.release(owner, slot);
+        if (self.hold.node == node and Hold.stillHeld(node, self.hold.generation)) return;
+        var before = self.hold;
+        self.hold = .{};
+        self.take(owner, node, slot);
+        before.unlink();
+    }
+
+    /// `take` for an owner native code may have made, which script has not
+    /// seen yet - an event it will fire: the collector asks an owner with no
+    /// wrapper too, until it has one (engine.noteUnwrappedTracedOwner), so
+    /// that what the page put on the member's wrapper is there when script
+    /// hears of it. Out of memory, the member is held all the same: only its
+    /// wrapper may be made anew. Ended by `releaseNoted`.
+    pub fn takeNoted(self: *NodeMemberHold, owner: *runtime.Instance, member: *runtime.Instance, slot: engine.TracedSlot) void {
+        self.take(owner, member, slot);
+        engine.noteUnwrappedTracedOwner(owner) catch {};
+    }
+
+    /// `release` at the owner's end, and the end of its note.
+    pub fn releaseNoted(self: *NodeMemberHold, owner: *runtime.Instance, slot: engine.TracedSlot) void {
+        if (self.hold.node == null) return;
+        engine.forgetUnwrappedTracedOwner(owner);
+        self.release(owner, slot);
     }
 
     /// The member, or null once it was freed (a teardown net).
@@ -248,11 +282,13 @@ pub const NodeMemberHold = struct {
 // ============================================================================
 
 /// One node a holder names, held by one counted reference and nothing more:
-/// the refcount design's `Ref(T)` / `?Ref(T)` (section 1.6) in shadow mode,
-/// for a holder that already keeps the node for script some other way - an
-/// edge from its wrapper (engine.traceChild), a pin - and keeps that way
-/// until refcount step 9b deletes it. WebKit's holders keep these as plain
-/// members: RangeBoundaryPoint `Ref<Node> m_container`
+/// the refcount design's `Ref(T)` / `?Ref(T)` (section 1.6). A holder whose
+/// member may be no node (an event's target) keeps such a member some other
+/// way, an edge from its wrapper (engine.traceChild), and a node for script
+/// by its `traceHeldNodes` (`trace`; `keepsForScript` says which). A holder
+/// the node itself keeps draws an edge still (GitHub #785, src/AGENTS.md "DOM
+/// lifetime"). WebKit's holders keep these as plain members:
+/// RangeBoundaryPoint `Ref<Node> m_container`
 /// (Source/WebCore/dom/RangeBoundaryPoint.h), NodeIteratorBase `const
 /// Ref<Node> m_root` (dom/Traversal.h), TreeWalker `Ref<Node> m_current`
 /// (dom/TreeWalker.h), Event `RefPtr<EventTarget> m_target` (dom/Event.h),
@@ -288,10 +324,35 @@ pub const RefHold = struct {
         self.hold.link(member, base orelse return);
     }
 
+    /// Hold the node `base` is the tree node of, from holding nothing. A node
+    /// with no platform object - built below the WebIDL layer - is one script
+    /// cannot see: nothing is held for it.
+    pub fn takeNode(self: *RefHold, base: *NodeBase) void {
+        invariant.assert(self.hold.node == null, @src());
+        self.hold.link(base.registeredInstance() orelse return, base);
+    }
+
+    /// The node, or null when this holds none or it was freed (`Hold.get`).
+    pub fn get(self: *const RefHold) ?*runtime.Instance {
+        return self.hold.get();
+    }
+
     /// Whether this holds `member` now: taken on it, at the slab generation
     /// it was held at.
     pub fn holds(self: *const RefHold, member: *runtime.Instance) bool {
         return self.hold.node == member and Hold.stillHeld(member, self.hold.generation);
+    }
+
+    /// Whether the node this holds is kept for script by the holder's
+    /// `traceHeldNodes` alone (`trace`): false while it holds none - a member
+    /// that is no node - and on an engine whose holders draw an edge.
+    pub fn keepsForScript(self: *const RefHold) bool {
+        return !keeps_node_edges and self.hold.node != null;
+    }
+
+    /// The collector's pause (a holder's `traceHeldNodes`): `Hold.trace`.
+    pub fn trace(self: *const RefHold, tracer: *engine.Tracer) void {
+        self.hold.trace(tracer);
     }
 
     /// Let the node go. Safe on a hold never taken, and to repeat.
@@ -458,13 +519,13 @@ pub const TaskHold = struct {
 };
 
 /// One node a holder will hand to script later, kept for it: refcount design
-/// 2.4's `GCReachableRef` in shadow mode, for a holder whose node something
-/// else keeps from the collector meanwhile - so, unlike `TaskHold`, it never
-/// wraps. A MutationObserver's pending targets are the case (lane refcount5,
-/// step 5c): the queued record that names a target holds it, and its
-/// observer traces it (the redesign's P6), and wrapping every record's
-/// target is the cost lane edges measured (2.55x on an observed parse;
-/// docs/lessons/architecture-tracing-a-holders-nodes-makes-a-wrapper-per-node.md).
+/// 2.4's `GCReachableRef`, for a holder no collector asks - a script element
+/// whose script waits (html/script_execution.zig). Unlike `TaskHold`, it never
+/// wraps: wrapping a node for a holder is the cost lane edges measured (2.55x
+/// on an observed parse; docs/lessons/architecture-tracing-a-holders-nodes-
+/// makes-a-wrapper-per-node.md). A holder the collector does ask names its
+/// nodes in `traceHeldNodes` instead: a MutationObserver's pending targets were
+/// held so until its waiting records named them (GitHub #662).
 ///
 /// WebKit's GCReachableRef (Source/WebCore/dom/GCReachableRef.h) is a RefPtr
 /// plus an entry in GCReachableRefMap, a HashCountedSet that
@@ -790,10 +851,10 @@ pub fn ElementTask(comptime Payload: type) type {
     };
 }
 
-/// A holder of many nodes, embedded in its owner's state: a MutationRecord's
-/// target, siblings and added and removed nodes, a static NodeList's nodes,
-/// an XPathResult's snapshot. One counted hold per node, in the holder's own
-/// order; its owner's `traceHeldNodes` calls `trace`.
+/// A holder of many nodes, embedded in its owner's state: a static
+/// NodeList's nodes, an XPathResult's snapshot, the nodes a MutationRecord
+/// adds and removes past the first. One counted hold per node, in the
+/// holder's own order; its owner's `traceHeldNodes` calls `trace`.
 pub const Holder = struct {
     /// What the holds are allocated with.
     allocator: Allocator,
@@ -820,6 +881,22 @@ pub const Holder = struct {
         self.holds = holds;
     }
 
+    /// `hold` for the tree nodes of `first` and then of `second`, one list of
+    /// holds: a MutationRecord's added and removed nodes.
+    pub fn holdBoth(self: *Holder, first: []const *NodeBase, second: []const *NodeBase) Allocator.Error!void {
+        invariant.assert(self.holds.len == 0, @src());
+        const count = first.len + second.len;
+        if (count == 0) return;
+        const holds = try self.allocator.alloc(Hold, count);
+        for ([_][]const *NodeBase{ first, second }, [_][]Hold{ holds[0..first.len], holds[first.len..] }) |nodes, slots| {
+            for (nodes, slots) |base, *slot| {
+                slot.* = .{};
+                if (base.registeredInstance()) |node| slot.link(node, base);
+            }
+        }
+        self.holds = holds;
+    }
+
     const Resolved = struct { node: *runtime.Instance, base: *NodeBase };
 
     /// A node to hold, as both its platform object and its tree node.
@@ -838,6 +915,13 @@ pub const Holder = struct {
         }
     }
 
+    /// The bytes of the holds' own storage, beside the state that keeps this
+    /// (the engine adapter's `outsideCounter` reads it for every state with a
+    /// field of this type, and tells the collector; GitHub #784).
+    pub fn outsideBytes(self: *const Holder) usize {
+        return self.holds.len * @sizeOf(Hold);
+    }
+
     /// The node of hold `index` (see `Hold.get`).
     pub fn get(self: *const Holder, index: usize) ?*runtime.Instance {
         if (index >= self.holds.len) return null;
@@ -852,35 +936,41 @@ pub const Holder = struct {
         self.holds = &.{};
     }
 
-    /// The collector's pause: every held node's wrappers (`Hold.trace`). A
-    /// connected node's tree is its document's, named once per holder; a
-    /// node whose parent is the previous held node's parent, or the previous
-    /// held node itself, is in a tree already named - querySelectorAll's
-    /// tree order makes that the common case - so its trees are not looked
-    /// up again; its own wrapper, if it has one, was named with that tree
-    /// (a wrapped node is held, so the walk enters it).
+    /// The collector's pause: every held node's wrappers (`TreesNamed`).
     pub fn trace(self: *const Holder, tracer: *engine.Tracer) void {
-        var last: ?*NodeBase = null;
-        var last_document: ?*NodeBase = null;
-        for (self.holds) |*held| {
-            _ = held.get() orelse continue;
-            const base = held.base;
-            // Connected: its tree is its document's, named once.
-            if (wrapper_tracing.connectedDocument(base)) |document| {
-                if (document != last_document) wrapper_tracing.traceHeld(document, tracer);
-                last_document = document;
-                continue;
-            }
-            const parent = base.parent_node;
-            if (last) |previous| {
-                if (parent != null and (parent == previous.parent_node or parent == previous)) {
-                    last = base;
-                    continue;
-                }
-            }
-            last = base;
-            wrapper_tracing.traceHeld(base, tracer);
+        var named: TreesNamed = .{};
+        for (self.holds) |*held| named.trace(held, tracer);
+    }
+};
+
+/// The trees one holder has named to the collector so far, over its holds in
+/// its own order, so that the nodes of one tree name it once. A connected
+/// node's tree is its document's, named once per holder; a node whose parent
+/// is the previous held node's parent, or the previous held node itself, is
+/// in a tree already named - querySelectorAll's tree order makes that the
+/// common case - so its trees are not looked up again; its own wrapper, if it
+/// has one, was named with that tree (a wrapped node is held, so the walk
+/// enters it).
+pub const TreesNamed = struct {
+    last: ?*NodeBase = null,
+    last_document: ?*NodeBase = null,
+
+    /// In the collector's pause: the wrappers of `held`'s node and of its
+    /// trees (`Hold.trace`), unless a hold before it named them.
+    pub fn trace(self: *TreesNamed, held: *const Hold, tracer: *engine.Tracer) void {
+        _ = held.get() orelse return;
+        const base = held.base;
+        // Connected: its tree is its document's, named once.
+        if (wrapper_tracing.connectedDocument(base)) |document| {
+            if (document != self.last_document) wrapper_tracing.traceHeld(document, tracer);
+            self.last_document = document;
+            return;
         }
+        const previous = self.last;
+        self.last = base;
+        const parent = base.parent_node orelse return wrapper_tracing.traceHeld(base, tracer);
+        if (previous) |before| if (parent == before.parent_node or parent == before) return;
+        wrapper_tracing.traceHeld(base, tracer);
     }
 };
 

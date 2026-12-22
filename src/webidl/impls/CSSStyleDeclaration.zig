@@ -337,14 +337,13 @@ fn changed(internal: *InternalState) !void {
 fn heldStyleOf(internal: *InternalState) !?dom.style.HeldStyle {
     if (internal.kind != .computed) return null;
     const computed = &internal.kind.computed;
-    const element = (try styledElementOf(computed)) orelse {
-        // No style (the element left the document, or never had one): the
-        // kept custom names go, with the references on a style it no
-        // longer has.
-        if (computed.rare) |rare| rare.custom_names.clear(rare.allocator);
-        return null;
-    };
-    return dom.style.computedStyle(element, computed.pseudo());
+    const no_object = if (computed.rare) |rare| rare.no_object else false;
+    if (!no_object) if (computed.element.get()) |element|
+        if (try dom.style.scriptStyle(element, computed.pseudo())) |held| return held;
+    // No style (the element left the document, or never had one): the kept
+    // custom names go, with the references on a style it no longer has.
+    if (computed.rare) |rare| rare.custom_names.clear(rare.allocator);
+    return null;
 }
 
 /// A computed declaration's element, when it has a computed style.

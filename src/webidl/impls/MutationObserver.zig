@@ -112,7 +112,7 @@ pub const InternalState = struct {
         // The callback (refcount step 8).
         engine.traceHeld(tracer, self.callback.hold);
         if (self.observing) |observing| {
-            for (observing.record_queue.records.items) |record| traceRecord(record, tracer);
+            for (observing.record_queue.records.constItems()) |record| traceRecord(record, tracer);
         }
         if (self.delivering) |records| {
             for (records.*) |record| traceRecord(record, tracer);
@@ -238,7 +238,7 @@ const Observing = struct {
     /// Whether everything in it is empty but the filters, which only a
     /// registration uses.
     fn isIdle(self: *const Observing) bool {
-        return self.isUnlisted() and self.record_queue.records.items.len == 0 and self.record_queue.pending_targets.count == 0;
+        return self.isUnlisted() and self.record_queue.records.len == 0;
     }
 
     /// An owned copy of an `attributeFilter` sequence, kept until released.
@@ -751,15 +751,13 @@ pub fn call_takeRecords(instance: *runtime.Instance) anyerror!runtime.JSValue {
 
     // Step 1: Let records be a clone of this's record queue.
     // Step 2: Empty this's record queue.
-    // Together a move. The pending targets go with the records, and are let
-    // go once the records are the script's - after the sequence is made, as
-    // WebKit's takeRecords hands its `m_pendingTargets` out with the records
-    // (TakenRecords) until the binding has converted them.
-    var taken: RecordQueue.Taken = if (internal.observing) |observing| observing.record_queue.take() else .{ .allocator = runtime.allocatorOf(instance) };
-    defer taken.deinit();
+    // Together a move.
+    var taken: RecordQueue = if (internal.observing) |observing| observing.record_queue.take() else .{ .allocator = runtime.allocatorOf(instance) };
+    // The list's memory alone: the records are the script's.
+    defer taken.records.deinit(taken.allocator);
     // An observer no node lists needs its block no more.
     endObservingIfIdle(instance, internal);
-    const records = taken.records.items;
+    const records: []const *runtime.Instance = taken.records.items();
     // Traced from the observer until the sequence holds them (P6).
     internal.delivering = &records;
     defer internal.delivering = null;
@@ -819,7 +817,10 @@ fn invokeCallback(instance: *runtime.Instance, records: []const *runtime.Instanc
     }
     // BORROWED from the hold, which outlives the call (the observer is
     // pending, and the call retains what it invokes).
-    const callback = traced.asFunction();
+    var callback = traced.asFunction();
+    // Most often a function of the observer's own realm: a hint, which the
+    // engine confirms (engine.CallbackFunction.realm).
+    callback.realm = realm;
 
     // The records are handed to the generated invoker, which makes them a
     // sequence<MutationRecord> in the callback's realm and world (WebIDL
@@ -879,6 +880,7 @@ fn reportException(host: ?*anyopaque, info: *const engine.ErrorInfo) void {
         .lineno = info.lineno,
         .colno = info.colno,
         .error_value = if (info.error_value == .undefined) null else info.error_value,
+        .muted = info.muted,
     };
     _ = @import("html").report_exception.reportErrorInfo(global, &extracted, .{});
 }

@@ -790,6 +790,7 @@ fn reportException(host: ?*anyopaque, info: *const engine.ErrorInfo) void {
         .lineno = info.lineno,
         .colno = info.colno,
         .error_value = if (info.error_value == .undefined) null else info.error_value,
+        .muted = info.muted,
     };
     _ = html_module.report_exception.reportErrorInfo(global, &extracted, .{});
 }
@@ -9246,6 +9247,7 @@ fn attachRealm(
         // HTML IsPlatformObjectSameOrigin [cross_origin_objects]; it reads no
         // host (this one lives only while the realm is made).
         .is_platform_object_same_origin = if (engine.capabilities.cross_origin_objects != .unsupported) dom_module.cross_origin.isPlatformObjectSameOrigin else null,
+        .ended_origin = if (engine.capabilities.cross_origin_objects != .unsupported) &dom_module.cross_origin.ended_origin else null,
         .report_window_access = if (engine.capabilities.window_access_reporting != .unsupported) dom_module.coop_reporting.checkAccess else null,
         .host = &frame_window,
         // HTML 8.1.3.5, for [SecureContext] exposure (WebIDL 3.3.13): the

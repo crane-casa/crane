@@ -24,6 +24,10 @@ pub const Hooks = struct {
     /// Document: the media environment its elements are styled in (the
     /// viewport its window reports, the platform's preferences, scripting).
     media_values: ?*const fn (document: *runtime.Instance) css.media_queries.MediaValues = null,
+    /// Document: where a style read finds what it reads outside its engine
+    /// and its document, and those values now - for the active document of
+    /// a navigable; null for every other.
+    read_environment: ?*const fn (document: *runtime.Instance) ?@import("read_environment.zig").ReadEnvironment = null,
     /// CSS Environment Variables 1: the revision of the document's
     /// environment variables, which moves whenever one changes (Codex row
     /// 121's environment_variables.revision). Unset: 0, which never
@@ -38,6 +42,10 @@ pub const Hooks = struct {
     layout_changed: ?*const fn (document: *runtime.Instance, node: *runtime.Instance, reason: @import("platform").InvalidationReason, child: ?*runtime.Instance) void = null,
     /// Element: the slot its style state lives in (its state holds it).
     element_style_slot: ?*const fn (element: *runtime.Instance) ?*?*element_style.ElementStyle = null,
+    /// Element: how far that slot is from the Node.State nested in the same
+    /// State, wrapping - the same in every element type
+    /// (dom.element_data.Implementation.node_state_offset says why).
+    element_style_offset: ?usize = null,
     /// Control owners remember their first style state without a lookup on
     /// each later value write. Each callback rejects other receiver types.
     input_style_state_created: ?*const fn (element: *runtime.Instance) void = null,
@@ -128,6 +136,11 @@ pub fn mediaValues(document: *runtime.Instance) css.media_queries.MediaValues {
     return f(document);
 }
 
+pub fn readEnvironment(document: *runtime.Instance) ?@import("read_environment.zig").ReadEnvironment {
+    const f = hooks.read().read_environment orelse return null;
+    return f(document);
+}
+
 /// The document's environment revision (0: no provider).
 pub fn environmentRevision(document: *runtime.Instance) u64 {
     const f = hooks.read().environment_revision orelse return 0;
@@ -146,6 +159,12 @@ pub fn layoutChanged() ?*const fn (document: *runtime.Instance, node: *runtime.I
 pub fn elementStyleSlot(element: *runtime.Instance) ?*?*element_style.ElementStyle {
     const f = hooks.read().element_style_slot orelse return null;
     return f(element);
+}
+
+/// How far an element's style slot is from its NodeBase, wrapping; null
+/// before Element installed it.
+pub fn elementStyleOffset() ?usize {
+    return (hooks.read().element_style_offset orelse return null) -% @import("../instance_bridge.zig").nodeBaseOffset();
 }
 
 /// Called only after the first successful ElementStyle allocation.

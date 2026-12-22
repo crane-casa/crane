@@ -39,6 +39,9 @@ pub const InternalState = struct {
     /// State's `_embedded`; lane perf2 batch 5, Z7): a node is one block.
     pub const embedded_in_state = true;
 
+    /// Nothing to end (dom.plain_teardown).
+    pub const plain_teardown: @import("dom").plain_teardown.Level = .nothing;
+
     // No allocator copy (lane perf2 batch 5): nothing here owns memory.
     // No slottable state (lane perf3 E1): a Text node's assigned slot and
     // manual slot assignment are a field of its NodeBase's rare data
@@ -73,10 +76,9 @@ pub fn getInternal(instance: *runtime.Instance) ?*InternalState {
 /// (`_embedded`, runtime.OwnState).
 pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, comptime StateType: type, args: anytype) !void {
     _ = allocator;
-    _ = StateType;
     _ = args;
     // Text's internal state, by value in its own State (runtime.OwnState).
-    const internal = try Registry.create(instance);
+    const internal = Registry.createFor(StateType, instance);
     internal.* = .{};
 }
 

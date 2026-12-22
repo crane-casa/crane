@@ -89,6 +89,9 @@ pub const Steps = struct {
     insertion: ?Insertion = null,
     removing: ?Removing = null,
     children_changed: ?ChildrenChanged = null,
+    /// How often `children_changed` runs for a parent "clone a node" gives its children: said by
+    /// every level that declares those steps, or it does not compile.
+    children_changed_in_clone: ?InClone = null,
     post_connection: ?PostConnection = null,
     moving: ?Moving = null,
     cloning: ?Cloning = null,
@@ -105,7 +108,15 @@ pub const Steps = struct {
     pub fn compose(comptime levels: []const Steps) Steps {
         comptime {
             var out: Steps = .{};
+            for (levels) |level| {
+                if ((level.children_changed == null) != (level.children_changed_in_clone == null))
+                    @compileError("node_steps: a kind that declares children_changed says how often a clone runs it (children_changed_in_clone), and only such a kind does");
+                if (level.children_changed_in_clone) |often| {
+                    if (out.children_changed_in_clone != .each_insertion) out.children_changed_in_clone = often;
+                }
+            }
             for (@typeInfo(Steps).@"struct".field_names) |name| {
+                if (std.mem.eql(u8, name, "children_changed_in_clone")) continue;
                 var list: []const @typeInfo(@FieldType(Steps, name)).optional.child = &.{};
                 for (levels) |level| {
                     if (@field(level, name)) |f| list = list ++ .{f};
@@ -118,6 +129,51 @@ pub const Steps = struct {
             }
             return out;
         }
+    }
+};
+
+/// How often a kind's children changed steps run for a parent whose children "clone a node" copies
+/// ([ruling ins653-35], item 3). DOM "clone a node" step 5 appends each child's copy, and each
+/// append runs them (DOM "insert" step 9). Every kind there is runs them on a copy no document
+/// holds and no script has seen, which is to say: they find nothing to do, or the last run finds
+/// what all of them together would have left.
+pub const InClone = enum {
+    /// Once, after the last child: the result is what one run per child leaves. WebKit does this
+    /// for every parent (ContainerNode::cloneChildNodesImpl: one childrenChanged with
+    /// makeChildChangeForCloneInsertion, after all the children are linked). It is no departure
+    /// from the DOM Standard, since nothing can tell: the kind's own test holds it to that
+    /// (tests/dom/ins653_clone_core_test.zig).
+    once,
+    /// After each child, as the standard has it: a kind whose result would differ.
+    each_insertion,
+};
+
+/// What "clone a node" asks of a copy's kind and of its parent's (dom.node_copy, dom.mutation
+/// DetachedCopies): which of its declared steps can have something to do for a copy no document
+/// holds. Known at compile time for a copy made from its source (`InterfaceKind.traits`).
+pub const CopyTraits = packed struct(u8) {
+    /// The kind has cloning steps: "create an element" makes its copies.
+    cloning: bool = false,
+    /// It has insertion steps: its copies are appended with them.
+    insertion: bool = false,
+    /// It has steps for a child's insertion, or children changed steps for each one: its
+    /// children's copies are appended with them.
+    child_insertion: bool = false,
+    /// It has children changed steps that a clone runs once (`InClone.once`).
+    children_changed: bool = false,
+    /// It has attribute change steps.
+    attribute_changed: bool = false,
+    _: u3 = 0,
+
+    pub fn of(steps: ?*const Steps) CopyTraits {
+        const own = steps orelse return .{};
+        return .{
+            .cloning = own.cloning != null,
+            .insertion = own.insertion != null,
+            .child_insertion = own.child_insertion != null or own.children_changed_in_clone == .each_insertion,
+            .children_changed = own.children_changed_in_clone == .once,
+            .attribute_changed = own.attribute_changed != null,
+        };
     }
 };
 
@@ -311,13 +367,18 @@ const Facts = struct {
     /// never reads the document. A node that names no live document has them all: the step's own
     /// guard then decides.
     inline fn of(node: *const NodeBase, is_connected: bool, is_root: bool, asks: *const Asks) Set {
+        return ofSeen(node, is_connected, is_root, asks, null);
+    }
+
+    /// `of`, for a node whose document's bits are `seen`.
+    inline fn ofSeen(node: *const NodeBase, is_connected: bool, is_root: bool, asks: *const Asks, seen: Seen) Set {
         var bits: Set = 0;
         if (node.node_type == ELEMENT_NODE) bits |= element;
         if (node.node_type == DOCUMENT_NODE) bits |= document;
         if (is_connected) bits |= connected;
         if (is_root) bits |= subtree_root;
         if (node_rare_data.has(node.rare, .nonce)) bits |= nonce;
-        if (asks.document) bits |= ofDocument(node);
+        if (asks.document) bits |= ofDocumentSeen(node, seen);
         return bits | ofAttributes(node, bits, asks);
     }
 
@@ -335,6 +396,15 @@ const Facts = struct {
 inline fn ofDocument(node: *const NodeBase) Facts.Set {
     const document = node.getNodeDocumentConst() orelse return Facts.document_mask;
     return Facts.fromDocument(document.documentBitsConst());
+}
+
+/// The bits of the node document of the nodes a mutation is about, where it has read them (dom.
+/// mutation Around); null where each node is asked for its own.
+pub const Seen = ?NodeBase.DocumentBits;
+
+/// `ofDocument`, of `seen` when it is known.
+inline fn ofDocumentSeen(node: *const NodeBase, seen: Seen) Facts.Set {
+    return if (seen) |bits| Facts.fromDocument(bits) else ofDocument(node);
 }
 
 /// Before or after the node's kind steps.
@@ -618,11 +688,11 @@ pub fn Due(comptime which: SubtreeStep) type {
         /// For the subtree of `node`, which is connected - for a removal, was, by its old parent -
         /// when `connected`. `parent` is the node its kind's child steps would be `parent`'s for:
         /// null where the caller asks for `node`'s descendants alone. `root`: for a removal,
-        /// whether the nodes asked for are the subtree's root.
-        pub inline fn init(node: *const NodeBase, connected: bool, root: bool, parent: ?*const NodeBase) Self {
+        /// whether the nodes asked for are the subtree's root. `seen`: their document's bits.
+        pub inline fn init(node: *const NodeBase, connected: bool, root: bool, parent: ?*const NodeBase, seen: Seen) Self {
             const lists = if (inserting) generic_insertion.read() else generic_removing.read();
             const post = if (inserting) generic_post_connection.read() else {};
-            var shared: Facts.Set = ofDocument(node);
+            var shared: Facts.Set = ofDocumentSeen(node, seen);
             if (connected) shared |= Facts.connected;
             if (root) shared |= Facts.subtree_root;
             // A filter's tests must all pass, so a node with fewer facts passes no other step.
@@ -683,13 +753,69 @@ pub fn Due(comptime which: SubtreeStep) type {
     };
 }
 
+/// `Due.hasStepFor` for one node that is asked for alone: what the nodes of a subtree share is not
+/// worked out, only this node's own facts and the steps they pass. A Debug build asks `Due` too.
+inline fn hasStepAlone(
+    comptime which: SubtreeStep,
+    node: *const NodeBase,
+    connected: bool,
+    root: bool,
+    parent: ?*const NodeBase,
+    attributes: element_data.Attributes,
+    seen: Seen,
+) bool {
+    const answer = stepAlone(which, node, connected, root, parent, attributes, seen);
+    if (auditingNow()) {
+        var due: Due(which) = .init(node, connected, root, parent, seen);
+        invariant.assert(answer == due.hasStepFor(node, attributes), @src());
+    }
+    return answer;
+}
+
+inline fn stepAlone(
+    comptime which: SubtreeStep,
+    node: *const NodeBase,
+    connected: bool,
+    root: bool,
+    parent: ?*const NodeBase,
+    attributes: element_data.Attributes,
+    seen: Seen,
+) bool {
+    const inserting = which == .insertion;
+    if (parent) |p| if (of(p)) |steps| if (Due(which).childStep(steps)) return true;
+    const instance = node.registeredInstance() orelse return true;
+    if (ofInstance(instance)) |steps| {
+        if (if (inserting) steps.insertion != null or steps.post_connection != null else steps.removing != null) return true;
+    }
+    const lists = if (inserting) generic_insertion.read() else generic_removing.read();
+    var facts: Facts.Set = ofDocumentSeen(node, seen);
+    if (connected) facts |= Facts.connected;
+    if (root) facts |= Facts.subtree_root;
+    if (node.node_type == ELEMENT_NODE) facts |= Facts.element;
+    if (node.node_type == DOCUMENT_NODE) facts |= Facts.document;
+    if (node_rare_data.has(node.rare, .nonce)) facts |= Facts.nonce;
+    if (attributes != .none) {
+        facts |= Facts.attributes;
+        const asks = &lists.asks;
+        if (facts & (asks.names_with | Facts.named) == asks.names_with and attributes.mayHaveNamed(node, &asks.names)) facts |= Facts.named;
+    }
+    if (!lists.steps(facts).none()) return true;
+    if (!inserting) return false;
+    // No post-connection step names an attribute today; one that did would take every element
+    // that has any (`Due.genericFor`).
+    if (attributes != .none) facts |= Facts.named;
+    return !generic_post_connection.read().steps(facts).none();
+}
+
 // ============================================================================
 // The dispatch
 // ============================================================================
 
-/// Run the steps of `list` the tables named (`steps`), in registration order: no test per step.
-/// Whether any acted.
-inline fn runPhase(list: anytype, steps: Mask, args: anytype) bool {
+/// Run the steps of `list` the tables named (`steps`, for `facts`), in registration order: no test
+/// per step. Whether any acted. A Debug build audits the others (`auditedPhase`; `what` is the
+/// list's name there).
+inline fn runPhase(list: anytype, steps: Mask, facts: Facts.Set, args: anytype, comptime what: []const u8) bool {
+    if (auditingNow()) return auditedPhase(list, steps, facts, args, what);
     var acted = false;
     var bits = steps;
     while (bits != 0) : (bits &= bits - 1) {
@@ -699,7 +825,8 @@ inline fn runPhase(list: anytype, steps: Mask, args: anytype) bool {
 }
 
 /// `runPhase` for steps that can fail (cloning).
-inline fn runPhaseTry(list: anytype, steps: Mask, args: anytype) !void {
+inline fn runPhaseTry(list: anytype, steps: Mask, facts: Facts.Set, args: anytype, comptime what: []const u8) !void {
+    if (auditingNow()) return auditedPhaseTry(list, steps, facts, args, what);
     var bits = steps;
     while (bits != 0) : (bits &= bits - 1) {
         _ = try @call(.auto, list.entries[@ctz(bits)].run, args);
@@ -719,14 +846,14 @@ inline fn runPhaseTry(list: anytype, steps: Mask, args: anytype) !void {
 /// insertion whose nodes all answer false has no static node list to make (lane ins653 D18), as
 /// Blink keeps the nodes whose InsertedInto returned kInsertionShouldCallDidNotifySubtreeInsertions.
 pub fn runInsertion(node: *NodeBase) bool {
-    return runInsertionFor(node, element_data.Attributes.of(node));
+    return runInsertionFor(node, element_data.Attributes.of(node), null);
 }
 
-/// `runInsertion` for `node`, whose attributes the caller has read (`attributes`).
-pub inline fn runInsertionFor(node: *NodeBase, attributes: element_data.Attributes) bool {
+/// `runInsertion` for `node`, whose attributes the caller has read (`attributes`), and its
+/// document's bits (`seen`).
+pub inline fn runInsertionFor(node: *NodeBase, attributes: element_data.Attributes, seen: Seen) bool {
     // Nearly every node: no step is for it.
-    var due: Due(.insertion) = .init(node, node.is_connected, false, node.parent_node);
-    if (due.hasStepFor(node, attributes)) return runInsertionSteps(node);
+    if (hasStepAlone(.insertion, node, node.is_connected, false, node.parent_node, attributes, seen)) return runInsertionSteps(node);
     if (auditingNow()) invariant.assert(!runInsertionSteps(node), @src());
     return false;
 }
@@ -753,7 +880,7 @@ fn runInsertionSteps(node: *NodeBase) bool {
         acted = acted or did;
     };
     if (runInsertionPhase(lists, .after_kind, node, &facts)) acted = true;
-    if (auditingNow()) auditInsertion(node, lists, facts);
+    if (auditingNow()) auditInsertion(node);
     return acted or due or genericPostConnection(node, facts);
 }
 
@@ -768,6 +895,7 @@ inline fn genericPostConnection(node: *const NodeBase, facts: Facts.Set) bool {
 /// `runPhase` for the insertion steps, whose facts a step can change (`askAgain`): the steps after
 /// it that the new facts let through run too, in registration order. Whether any acted.
 inline fn runInsertionPhase(lists: *const Lists(Insertion), comptime phase: Phase, node: *NodeBase, facts: *Facts.Set) bool {
+    if (auditingNow()) return auditedInsertionPhase(lists, phase, node, facts);
     var acted = false;
     const list = if (phase == .before_kind) &lists.before else &lists.after;
     var bits = phaseOf(lists.steps(facts.*), phase);
@@ -810,15 +938,15 @@ inline fn insertionStep(node: *NodeBase, facts: Facts.Set, asks: *const Facts.As
 /// descendant too; remove steps 13-14). Whether any acted: one that did may have changed the
 /// tree, so a list of the subtree's descendants taken before is taken again.
 pub fn runRemoving(node: *NodeBase, old_parent: ?*NodeBase) bool {
-    return runRemovingFor(node, old_parent, element_data.Attributes.of(node));
+    return runRemovingFor(node, old_parent, element_data.Attributes.of(node), null);
 }
 
-/// `runRemoving` for `node`, whose attributes the caller has read (`attributes`).
-pub inline fn runRemovingFor(node: *NodeBase, old_parent: ?*NodeBase, attributes: element_data.Attributes) bool {
+/// `runRemoving` for `node`, whose attributes the caller has read (`attributes`), and its
+/// document's bits (`seen`).
+pub inline fn runRemovingFor(node: *NodeBase, old_parent: ?*NodeBase, attributes: element_data.Attributes, seen: Seen) bool {
     // Nearly every node: no step is for it.
     const root = node.parent_node == null;
-    var due: Due(.removing) = .init(node, if (old_parent) |p| connectedNode(p) else false, root, if (root) old_parent else null);
-    if (due.hasStepFor(node, attributes)) return runRemovingSteps(node, old_parent);
+    if (hasStepAlone(.removing, node, if (old_parent) |p| connectedNode(p) else false, root, if (root) old_parent else null, attributes, seen)) return runRemovingSteps(node, old_parent);
     if (auditingNow()) invariant.assert(!runRemovingSteps(node, old_parent), @src());
     return false;
 }
@@ -828,7 +956,7 @@ fn runRemovingSteps(node: *NodeBase, old_parent: ?*NodeBase) bool {
     const lists = generic_removing.read();
     const facts = Facts.of(node, if (old_parent) |p| connectedNode(p) else false, root, &lists.asks);
     const generic = lists.steps(facts);
-    var acted = runPhase(&lists.before, generic.before, .{ node, old_parent });
+    var acted = runPhase(&lists.before, generic.before, facts, .{ node, old_parent }, "generic removing");
     if (of(node)) |steps| if (steps.removing) |run| {
         if (run(node, old_parent)) acted = true;
     };
@@ -837,22 +965,29 @@ fn runRemovingSteps(node: *NodeBase, old_parent: ?*NodeBase) bool {
     if (parent_steps) |steps| if (steps.child_removing) |run| {
         if (run(node, old_parent.?)) acted = true;
     };
-    if (runPhase(&lists.after, generic.after, .{ node, old_parent })) acted = true;
-    if (auditingNow()) auditRemoving(node, old_parent, lists, facts, root);
+    if (runPhase(&lists.after, generic.after, facts, .{ node, old_parent }, "generic removing")) acted = true;
+    if (auditingNow()) auditRemoving(node, old_parent, root);
     return acted;
 }
 
 /// DOM children changed steps for `parent`. Whether any acted.
 pub fn runChildrenChanged(parent: *NodeBase, change: ChildrenChange) bool {
+    return runChildrenChangedIn(parent, change, null);
+}
+
+/// `runChildrenChanged` for a parent whose document's bits are `seen`.
+pub inline fn runChildrenChangedIn(parent: *NodeBase, change: ChildrenChange, seen: Seen) bool {
     const lists = generic_children_changed.read();
-    const facts = Facts.of(parent, connectedNode(parent), false, &lists.asks);
-    const generic = lists.steps(facts);
-    var acted = runPhase(&lists.before, generic.before, .{ parent, change });
-    if (of(parent)) |steps| if (steps.children_changed) |run| {
-        if (run(parent, change)) acted = true;
+    var facts = Facts.ofSeen(parent, connectedNode(parent), false, &lists.asks, seen);
+    var acted = runPhase(&lists.before, lists.steps(facts).before, facts, .{ parent, change }, "generic children changed");
+    if (of(parent)) |steps| if (steps.children_changed) |run| if (run(parent, change)) {
+        acted = true;
+        // The kind's step may have given the document what a step after it is for: a script element's runs the page's
+        // script, a style element's brings its first resource.
+        facts = Facts.of(parent, connectedNode(parent), false, &lists.asks);
     };
-    if (runPhase(&lists.after, generic.after, .{ parent, change })) acted = true;
-    if (auditingNow()) auditChildrenChanged(parent, change, lists, facts);
+    if (runPhase(&lists.after, lists.steps(facts).after, facts, .{ parent, change }, "generic children changed")) acted = true;
+    if (auditingNow()) auditChildrenChanged(parent, change);
     return acted;
 }
 
@@ -871,12 +1006,12 @@ pub fn runPostConnection(node: *NodeBase) void {
     const lists = generic_post_connection.read();
     const facts = Facts.of(node, connectedNode(node), false, &lists.asks);
     const generic = lists.steps(facts);
-    _ = runPhase(&lists.before, generic.before, .{node});
+    _ = runPhase(&lists.before, generic.before, facts, .{node}, "generic post-connection");
     if (of(node)) |steps| if (steps.post_connection) |run| {
         _ = run(node);
     };
-    _ = runPhase(&lists.after, generic.after, .{node});
-    if (auditingNow()) auditPostConnection(node, lists, facts);
+    _ = runPhase(&lists.after, generic.after, facts, .{node}, "generic post-connection");
+    if (auditingNow()) auditPostConnection(node);
 }
 
 /// DOM moving steps for `node`; `old_parent` is non-null for the subtree root alone.
@@ -885,7 +1020,7 @@ pub fn runMoving(node: *NodeBase, old_parent: ?*NodeBase) void {
     const lists = generic_moving.read();
     const facts = Facts.of(node, node.is_connected, root, &lists.asks);
     const generic = lists.steps(facts);
-    _ = runPhase(&lists.before, generic.before, .{ node, old_parent });
+    _ = runPhase(&lists.before, generic.before, facts, .{ node, old_parent }, "generic moving");
     if (of(node)) |steps| if (steps.moving) |run| {
         _ = run(node, old_parent);
     };
@@ -897,8 +1032,8 @@ pub fn runMoving(node: *NodeBase, old_parent: ?*NodeBase) void {
     if (old_steps) |steps| if (steps.child_moving) |run| {
         if (new_run == null or new_run.? != run) _ = run(node, old_parent);
     };
-    _ = runPhase(&lists.after, generic.after, .{ node, old_parent });
-    if (auditingNow()) auditMoving(node, old_parent, lists, facts);
+    _ = runPhase(&lists.after, generic.after, facts, .{ node, old_parent }, "generic moving");
+    if (auditingNow()) auditMoving(node, old_parent);
 }
 
 /// DOM cloning steps for `node` and its `copy` ("clone a node" step 3), both live nodes: the clone
@@ -911,16 +1046,33 @@ pub fn runCloning(node: *runtime.Instance, copy: *runtime.Instance, subtree: boo
     var facts = Facts.of(base, connectedNode(base), false, &lists.asks);
     if (node_rare_data.has(copy_base.rare, .nonce)) facts |= Facts.nonce;
     const generic = lists.steps(facts);
-    try runPhaseTry(&lists.before, generic.before, .{ node, copy, subtree });
+    try runPhaseTry(&lists.before, generic.before, facts, .{ node, copy, subtree }, "generic cloning");
     if (ofInstance(node)) |steps| if (steps.cloning) |run| {
         _ = try run(node, copy, subtree);
     };
-    try runPhaseTry(&lists.after, generic.after, .{ node, copy, subtree });
-    if (auditingNow()) try auditCloning(node, copy, subtree, base, lists, facts);
+    try runPhaseTry(&lists.after, generic.after, facts, .{ node, copy, subtree }, "generic cloning");
+    if (auditingNow()) try auditCloning(node, copy, subtree, base);
+}
+
+/// Whether a generic children changed step may be for some element or fragment that no document
+/// holds, in the document `node` is in: what a clone asks once, to run step 9 of its copies'
+/// insertions for the kinds that declare such steps alone (dom.mutation DetachedCopies).
+pub fn childrenChangedMayActDetached(node: *const NodeBase) bool {
+    const most = ofDocument(node) | Facts.element | Facts.nonce | Facts.attributes | Facts.named;
+    return !generic_children_changed.read().steps(most).none();
+}
+
+/// Whether a generic cloning step may be for some element or Text with no rare data in the document
+/// `node` is, or is in: what a clone asks once, to run step 3 for its other sources alone
+/// (dom.node_copy).
+pub fn cloningMayActOnPlain(node: *const NodeBase) bool {
+    const most = ofDocument(node) | Facts.element | Facts.connected | Facts.attributes | Facts.named;
+    return !generic_cloning.read().steps(most).none();
 }
 
 // ============================================================================
-// The Debug audit ([ruling ins653-2]): every step the dispatch skipped is called, and none may act
+// The Debug audit ([ruling ins653-2]): every step the dispatch skipped is called, and none may act.
+// A generic step is called in its turn (`auditedPhase`), a kind's after the whole dispatch
 // ============================================================================
 
 /// Whether this build audits the dispatch: Debug, the unit tests and the bug-finding runner.
@@ -1011,48 +1163,74 @@ fn skippedActed(comptime what: []const u8, name: []const u8) noreturn {
     invariant.fail(@src(), "a DOM step the dispatch by kind or a generic step's filter skipped would have acted");
 }
 
-/// The steps of `list`, one phase of a kind's, that `facts` pass, by asking each filter: what the
-/// tables must have named (`named`). A table that missed a step would skip it; one that named
-/// another would run it.
-fn auditTable(list: anytype, named: Mask, facts: Facts.Set) Mask {
+/// The steps of `list`, one phase of a kind's, that `facts` pass, by asking each filter, are the ones the
+/// tables named (`named`). A table that missed a step would skip it; one that named another would run it.
+fn auditTable(list: anytype, named: Mask, facts: Facts.Set) void {
     var expected: Mask = 0;
     for (list.slice(), 0..) |*entry, i| {
         if (entry.passes(facts)) expected |= @as(Mask, 1) << @intCast(i);
     }
     if (expected != named) invariant.fail(@src(), "a generic step's tables miss or add a step its filter decides");
-    return expected;
 }
 
-/// One phase list's audit: its table (`auditTable`), and every step it skipped does nothing.
-fn auditPhase(list: anytype, named: Mask, facts: Facts.Set, args: anytype, comptime what: []const u8) void {
-    const ran = auditTable(list, named, facts);
+inline fn has(steps: Mask, index: usize) bool {
+    return steps & (@as(Mask, 1) << @intCast(index)) != 0;
+}
+
+/// `runPhase` with its audit: each step the tables left out is called too, and does nothing. It is
+/// called IN ITS TURN, among the ones that run: what a step is skipped for is true when its turn
+/// comes, and a step after it may change that. A style element's own children changed step gives its
+/// document the first style resource, and the step for the documents that have one is before it, when
+/// it had nothing to do; called after the whole dispatch, it acted.
+fn auditedPhase(list: anytype, steps: Mask, facts: Facts.Set, args: anytype, comptime what: []const u8) bool {
+    auditTable(list, steps, facts);
+    var acted = false;
     for (list.slice(), 0..) |*entry, i| {
-        if (ran & (@as(Mask, 1) << @intCast(i)) != 0) continue;
-        if (@call(.auto, entry.run, args)) skippedActed(what, "a generic step");
+        if (!@call(.auto, entry.run, args)) continue;
+        if (!has(steps, i)) skippedActed(what, "a generic step");
+        acted = true;
+    }
+    return acted;
+}
+
+/// `auditedPhase` for steps that can fail (cloning).
+fn auditedPhaseTry(list: anytype, steps: Mask, facts: Facts.Set, args: anytype, comptime what: []const u8) !void {
+    auditTable(list, steps, facts);
+    for (list.slice(), 0..) |*entry, i| {
+        if (try @call(.auto, entry.run, args) and !has(steps, i)) skippedActed(what, "a generic step");
     }
 }
 
-/// `auditPhase` for steps that can fail (cloning).
-fn auditPhaseTry(list: anytype, named: Mask, facts: Facts.Set, args: anytype, comptime what: []const u8) !void {
-    const ran = auditTable(list, named, facts);
+/// `auditedPhase` for the insertion steps, whose facts a step can change (`runInsertionPhase`).
+fn auditedInsertionPhase(lists: *const Lists(Insertion), comptime phase: Phase, node: *NodeBase, facts: *Facts.Set) bool {
+    const list = if (phase == .before_kind) &lists.before else &lists.after;
+    var steps = phaseOf(lists.steps(facts.*), phase);
+    auditTable(list, steps, facts.*);
+    var acted = false;
     for (list.slice(), 0..) |*entry, i| {
-        if (ran & (@as(Mask, 1) << @intCast(i)) != 0) continue;
-        if (try @call(.auto, entry.run, args)) skippedActed(what, "a generic step");
+        if (!has(steps, i)) {
+            if (entry.run(node)) skippedActed("generic insertion", "a generic step");
+            continue;
+        }
+        const before = facts.*;
+        const did = insertionStep(node, facts.*, &lists.asks, entry.run, .{node});
+        askAgain(node, facts, &lists.asks, did);
+        acted = acted or did;
+        if (facts.* == before) continue;
+        steps = phaseOf(lists.steps(facts.*), phase);
+        auditTable(list, steps, facts.*);
     }
+    return acted;
 }
 
-fn auditInsertion(node: *NodeBase, lists: *const Lists(Insertion), facts: Facts.Set) void {
-    auditPhase(&lists.before, lists.steps(facts).before, facts, .{node}, "generic insertion");
-    auditPhase(&lists.after, lists.steps(facts).after, facts, .{node}, "generic insertion");
+fn auditInsertion(node: *NodeBase) void {
     for (declared.get()) |d| {
         if (d.steps.insertion) |run| if (!dispatchedFor(node, "insertion", run) and run(node)) skippedActed("insertion", d.name);
         if (d.steps.child_insertion) |run| if (node.parent_node) |p| if (!dispatchedFor(p, "child_insertion", run) and run(node, p)) skippedActed("child insertion", d.name);
     }
 }
 
-fn auditRemoving(node: *NodeBase, old_parent: ?*NodeBase, lists: *const Lists(Removing), facts: Facts.Set, root: bool) void {
-    auditPhase(&lists.before, lists.steps(facts).before, facts, .{ node, old_parent }, "generic removing");
-    auditPhase(&lists.after, lists.steps(facts).after, facts, .{ node, old_parent }, "generic removing");
+fn auditRemoving(node: *NodeBase, old_parent: ?*NodeBase, root: bool) void {
     for (declared.get()) |d| {
         if (d.steps.removing) |run| if (!dispatchedFor(node, "removing", run) and run(node, old_parent)) skippedActed("removing", d.name);
         if (d.steps.child_removing) |run| if (old_parent) |p| {
@@ -1062,25 +1240,19 @@ fn auditRemoving(node: *NodeBase, old_parent: ?*NodeBase, lists: *const Lists(Re
     }
 }
 
-fn auditChildrenChanged(parent: *NodeBase, change: ChildrenChange, lists: *const Lists(ChildrenChanged), facts: Facts.Set) void {
-    auditPhase(&lists.before, lists.steps(facts).before, facts, .{ parent, change }, "generic children changed");
-    auditPhase(&lists.after, lists.steps(facts).after, facts, .{ parent, change }, "generic children changed");
+fn auditChildrenChanged(parent: *NodeBase, change: ChildrenChange) void {
     for (declared.get()) |d| {
         if (d.steps.children_changed) |run| if (!dispatchedFor(parent, "children_changed", run) and run(parent, change)) skippedActed("children changed", d.name);
     }
 }
 
-fn auditPostConnection(node: *NodeBase, lists: *const Lists(PostConnection), facts: Facts.Set) void {
-    auditPhase(&lists.before, lists.steps(facts).before, facts, .{node}, "generic post-connection");
-    auditPhase(&lists.after, lists.steps(facts).after, facts, .{node}, "generic post-connection");
+fn auditPostConnection(node: *NodeBase) void {
     for (declared.get()) |d| {
         if (d.steps.post_connection) |run| if (!dispatchedFor(node, "post_connection", run) and run(node)) skippedActed("post-connection", d.name);
     }
 }
 
-fn auditMoving(node: *NodeBase, old_parent: ?*NodeBase, lists: *const Lists(Moving), facts: Facts.Set) void {
-    auditPhase(&lists.before, lists.steps(facts).before, facts, .{ node, old_parent }, "generic moving");
-    auditPhase(&lists.after, lists.steps(facts).after, facts, .{ node, old_parent }, "generic moving");
+fn auditMoving(node: *NodeBase, old_parent: ?*NodeBase) void {
     for (declared.get()) |d| {
         if (d.steps.moving) |run| if (!dispatchedFor(node, "moving", run) and run(node, old_parent)) skippedActed("moving", d.name);
         if (d.steps.child_moving) |run| {
@@ -1090,9 +1262,7 @@ fn auditMoving(node: *NodeBase, old_parent: ?*NodeBase, lists: *const Lists(Movi
     }
 }
 
-fn auditCloning(node: *runtime.Instance, copy: *runtime.Instance, subtree: bool, base: *NodeBase, lists: *const Lists(Cloning), facts: Facts.Set) !void {
-    try auditPhaseTry(&lists.before, lists.steps(facts).before, facts, .{ node, copy, subtree }, "generic cloning");
-    try auditPhaseTry(&lists.after, lists.steps(facts).after, facts, .{ node, copy, subtree }, "generic cloning");
+fn auditCloning(node: *runtime.Instance, copy: *runtime.Instance, subtree: bool, base: *NodeBase) !void {
     for (declared.get()) |d| {
         if (d.steps.cloning) |run| if (!dispatchedFor(base, "cloning", run) and try run(node, copy, subtree)) skippedActed("cloning", d.name);
     }

@@ -122,10 +122,13 @@ fn setReadiness(track: *runtime.Instance, value: hooks.Readiness) void {
 fn readiness(track: *runtime.Instance) hooks.Readiness {
     return internal(track).readiness;
 }
+/// The member a track element's text track keeps the element in.
+// traced-edges: to-node: a track element owns its text track, before script has asked for either: a count back is a cycle
+const element_slot: engine.TracedSlot = .{ .name = "trackElement", .to_node = .kept_by_the_node };
 fn linkElement(track: *runtime.Instance, element: *runtime.Instance) void {
     internal(track).element = same_object.Link.to(element);
     // traced-edges: leak-shape: the element is a generation Link (same_object.Link answers gone once freed), so a lost edge never reads a freed element
-    engine.traceChild(track, element, .{ .name = "trackElement" });
+    engine.traceChild(track, element, element_slot);
 }
 fn elementDestroyed(track: *runtime.Instance) void {
     // GC-safe sever: no engine operation, exactly the shadow-host precedent.

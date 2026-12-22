@@ -15,6 +15,7 @@
 //!
 //! Spec: https://www.w3.org/TR/2001/REC-smil-animation-20010904/#TimingAttrValGrammars
 const std = @import("std");
+const sorting = @import("sorting");
 const Time = @import("time.zig").Time;
 
 /// Whether a value list is a begin or an end list.
@@ -293,6 +294,6 @@ pub fn parseValueList(allocator: std.mem.Allocator, text: ?[]const u8, which: Be
         list.has_values = true;
         if (condition.kind == .event or condition.kind == .never or condition.repeat != null) list.has_event_conditions = true;
     }
-    std.mem.sort(Time, list.times.items, {}, Time.sortLessThan);
+    sorting.stable(Time, list.times.items, {}, Time.sortLessThan);
     return list;
 }

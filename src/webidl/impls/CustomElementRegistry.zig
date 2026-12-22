@@ -169,6 +169,7 @@ pub fn installHooks() void {
         .cancel_element = html.custom_elements.cancelElement,
         .is_scoped = &isScoped,
         .associate_document = &associateDocument,
+        .copy_makers = &html.custom_element_copying.interfaces_by_key,
     });
     dom.unloading_cleanup.install(html.custom_elements.clearRealm);
 }

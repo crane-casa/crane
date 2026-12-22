@@ -75,7 +75,7 @@ pub fn enter(realm: runtime.Context) EngineError!Entered {
 pub fn enterContext(isolate: *ffi.Isolate, context: *ffi.Context) EngineError!Entered {
     const entered_isolate = ffi.v8_Isolate_GetCurrent() != isolate;
     if (entered_isolate) ffi.v8_Isolate_Enter(isolate);
-    const scope = js_scope.JsScope.initFromV8Context(context) orelse {
+    const scope = js_scope.JsScope.enter(isolate, context) orelse {
         if (entered_isolate) ffi.v8_Isolate_Exit(isolate);
         return EngineError.OperationFailed;
     };

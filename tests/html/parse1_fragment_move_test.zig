@@ -99,8 +99,9 @@ fn markSetForInsertionAndCleared(page: Page) !void {
     const box = try page.element("div");
     const box_base = dom.instance_bridge.getNodeBase(box).?;
 
-    // The sinks' parse marks the fast parser's fragment...
-    const fragment = try html.html_insertion.legacyParse(box, "<p>a <b>b</b></p>", null);
+    // The sinks' parse marks the fast parser's fragment (of two children: one alone is inserted
+    // with no fragment)...
+    const fragment = try html.html_insertion.legacyParse(box, "<p>a <b>b</b></p>c", null);
     defer dom.node_creation.destroyUninserted(fragment);
     const fragment_base = dom.instance_bridge.getNodeBase(fragment).?;
     try testing.expect(holdsUnnotified(fragment));
@@ -108,7 +109,7 @@ fn markSetForInsertionAndCleared(page: Page) !void {
     try dom.mutation.replaceAll(@as(?*dom.NodeBase, fragment_base), box_base);
     try testing.expect(!holdsUnnotified(fragment));
     try testing.expect(fragment_base.firstChild() == null);
-    try testing.expectEqual(@as(usize, 1), box_base.childCount());
+    try testing.expectEqual(@as(usize, 2), box_base.childCount());
 
     // The full parser's fragment (a comment is not the fast parser's) is never marked.
     const full = try html.html_insertion.legacyParse(box, "<p>a<!--c--></p>", null);

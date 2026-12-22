@@ -32,24 +32,16 @@ pub const ImplError = error{
 };
 
 /// HTMLLabelElement keeps nothing beyond its attributes.
-pub const InternalState = struct {};
+pub const InternalState = struct {
+    /// Nothing to end (dom.plain_teardown).
+    pub const plain_teardown: @import("dom").plain_teardown.Level = .nothing;
+};
 
 /// The hooks this type owns (src/dom), installed once, at process start,
 /// by crane.Process through the generated interface (docs/instances.md).
 pub fn installHooks() void {
     // Installed before any label exists (idempotent).
     dom.activation.install(.{ .has = &hasActivationBehavior, .run = &runActivationBehavior });
-}
-
-/// Initialize instance (creates the instance)
-/// Chains to parent class: HTMLElement -> Element -> Node -> EventTarget
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    return interfaces.HTMLElement.initWithState(allocator, StateType, vtable, ctx);
 }
 
 /// Deinitialize instance

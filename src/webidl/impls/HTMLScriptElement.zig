@@ -59,6 +59,7 @@ pub const InternalState = struct {
     pub const node_steps: dom_module.node_steps.Steps = .{
         .post_connection = &scriptPostConnectionStepsCallback,
         .children_changed = &scriptChildrenChangedCallback,
+        .children_changed_in_clone = .once,
         .removing = &scriptRemovingStepsCallback,
         .cloning = &cloningSteps,
         .attribute_changed = &attributeChangeSteps,

@@ -186,12 +186,27 @@ test "the agent's end takes back what it reported, and releases the figure" {
     try testing.expectEqual(start, page.external());
 }
 
+/// The garbage trees the agent of `queue` found so far: those queued for their
+/// teardown, and the lone nodes freed at the safe point where their dead
+/// wrapper's reference went (dom.refcount_teardown.releaseDead), which never
+/// see the queue.
+fn foundDead(queue: *const DeferredTeardown) u64 {
+    return @as(u64, queue.queued_total) + queue.books.freed_lone;
+}
+
+const Found = struct {
+    /// How many divs a collection V8 made of its own accord found dropped.
+    unasked: u64,
+    /// With a collection asked for after them.
+    in_all: u64,
+};
+
 // 600 detached divs, made one task each and dropped, each standing for
 // 1 MB of native memory the way a node's wrapper stands for its tree: told
 // about it, V8 collects - nothing forces a collection - and each dropped
-// div's wrapper dies, its deref queueing the div as a garbage tree (refcount
-// step 7). Without the report V8's heap barely grows (600 small wrappers),
-// it never collects, and every div waits with its wrapper.
+// div's wrapper dies, and the div with the reference its wrapper held
+// (refcount step 7). Without the report V8's heap barely grows (600 small
+// wrappers), it never collects, and every div waits with its wrapper.
 //
 // Each iteration is one turn of the event loop: a task (the script), then
 // the tasks V8 posted to the platform (src/browser/event_loop.zig step 2b,
@@ -208,7 +223,7 @@ test "the agent's end takes back what it reported, and releases the figure" {
 // at i = 173, 302, 515 for 302 queued at 1635a5f250a; the GlobalAnchor
 // commit cd92f70a04d moved them to 169, 296, 506 for 296 - the same objects,
 // the same cycles, ~2% earlier).
-test "reported memory makes V8 collect dropped wrappers with no forced collection" {
+fn dropDivs(told: bool) !Found {
     var queue = DeferredTeardown.init(testing.allocator);
     defer queue.deinit();
     var memory: ExternalMemory = .{};
@@ -216,21 +231,31 @@ test "reported memory makes V8 collect dropped wrappers with no forced collectio
     defer page.close();
 
     try page.run("globalThis.doc = new Document();");
-    const queued_before = queue.queued_total;
-    var i: usize = 0;
-    while (i < 600) : (i += 1) {
+    const before = foundDead(&queue);
+    for (0..600) |_| {
         // The host's DOM grows with each node; the script's binding exit
         // reports it.
-        memory.add(1 << 20);
+        if (told) memory.add(1 << 20);
         try page.run("void doc.createElement('div');");
         _ = protocol.runEngineTasks(page.agent);
     }
-    const queued = queue.queued_total - queued_before;
-    if (queued < 300) std.debug.print("600 dropped wrappers beside 600 MB reported: {d} queued by their collection\n", .{queued});
-    try testing.expect(queued >= 300);
-
-    // None is lost: a collection now finds every wrapper still uncollected,
-    // and each div is queued once.
+    const unasked = foundDead(&queue) - before;
     protocol.notifyMemoryPressure(page.agent, .critical);
-    try testing.expectEqual(@as(usize, 600), queue.queued_total - queued_before);
+    return .{ .unasked = unasked, .in_all = foundDead(&queue) - before };
+}
+
+test "reported memory makes V8 collect dropped wrappers with no forced collection" {
+    const told = try dropDivs(true);
+    if (told.unasked < 300) std.debug.print("600 dropped wrappers beside 600 MB reported: {d} found by V8's own collections\n", .{told.unasked});
+    try testing.expect(told.unasked >= 300);
+    // None is lost: a collection now finds every wrapper still uncollected,
+    // and each div is counted once.
+    try testing.expectEqual(@as(u64, 600), told.in_all);
+
+    // It is the report that does it: with the same divs and nothing said of
+    // their memory, V8 leaves them.
+    const untold = try dropDivs(false);
+    if (untold.unasked >= 300) std.debug.print("600 dropped wrappers and nothing reported: {d} found by V8's own collections\n", .{untold.unasked});
+    try testing.expect(untold.unasked < 300);
+    try testing.expectEqual(@as(u64, 600), untold.in_all);
 }

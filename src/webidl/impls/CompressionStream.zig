@@ -14,6 +14,8 @@ pub const State = Interface.State;
 pub const ImplError = error{ TypeError, InvalidState, OutOfMemory };
 
 pub const InternalState = struct {
+    /// Its transform.
+    pub const traced_fields = js.fieldsOf(&.{js.slot.transform_stream});
     allocator: std.mem.Allocator,
     transform: ?*runtime.Instance = null,
 };
@@ -69,7 +71,7 @@ pub fn call_constructor(instance: *runtime.Instance, format: enums.CompressionFo
     try engine.traceChildChecked(instance, transform_stream, js.slot.transform_stream);
 }
 
-fn transform(raw: ?*anyopaque, realm: js.Realm, controller: *runtime.Instance, chunk: js.Value) js.Error!js.Value {
+fn transform(raw: ?*anyopaque, realm: js.Realm, controller: *runtime.Instance, chunk: js.Value) js.Error!js.Promised {
     const codec: *Codec = @ptrCast(@alignCast(raw.?));
     const Copy = struct {
         realm: runtime.Context,
@@ -89,25 +91,25 @@ fn transform(raw: ?*anyopaque, realm: js.Realm, controller: *runtime.Instance, c
     var copy: Copy = .{ .realm = realm.ctx, .chunk = chunk.value };
     if (engine.completionOf(realm.ctx, Copy.run, &copy) catch |err| return js.fromEngineError(err)) |thrown| {
         defer thrown.release();
-        return realm.promiseRejectedWith(.{ .realm = realm.ctx, .value = thrown.value });
+        return .{ .promise = try realm.promiseRejectedWith(.{ .realm = realm.ctx, .value = thrown.value }) };
     }
     // Step 1 rejects both non-buffer values and shared buffer views. An
     // actual thrown value above remains unchanged (Streams §9.3 step 5.1).
-    const bytes = copy.bytes orelse return realm.promiseRejectedWithTypeError("CompressionStream chunk must be a BufferSource backed by a non-shared ArrayBuffer");
+    const bytes = copy.bytes orelse return .{ .promise = try realm.promiseRejectedWithTypeError("CompressionStream chunk must be a BufferSource backed by a non-shared ArrayBuffer") };
     defer realm.ctx.allocator.free(bytes);
     return push(codec, realm, controller, bytes, false);
 }
 
-fn flush(raw: ?*anyopaque, realm: js.Realm, controller: *runtime.Instance) js.Error!js.Value {
+fn flush(raw: ?*anyopaque, realm: js.Realm, controller: *runtime.Instance) js.Error!js.Promised {
     const codec: *Codec = @ptrCast(@alignCast(raw.?));
     return push(codec, realm, controller, &.{}, true);
 }
 
-fn push(codec: *Codec, realm: js.Realm, controller: *runtime.Instance, input: []const u8, final: bool) js.Error!js.Value {
+fn push(codec: *Codec, realm: js.Realm, controller: *runtime.Instance, input: []const u8, final: bool) js.Error!js.Promised {
     const allocator = codec.allocator;
     const bytes = codec.push(input, final) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        error.InvalidData => return realm.promiseRejectedWithTypeError("Invalid or incomplete compressed data"),
+        error.InvalidData => return .{ .promise = try realm.promiseRejectedWithTypeError("Invalid or incomplete compressed data") },
     };
     defer allocator.free(bytes);
     // Finish reading the input before enqueue can run author code. The
@@ -119,14 +121,14 @@ fn push(codec: *Codec, realm: js.Realm, controller: *runtime.Instance, input: []
         defer view.release();
         if (try st.controllerEnqueueCompletion(realm, controller, .{ .realm = realm.ctx, .value = view.value })) |thrown| {
             defer js.dispose(thrown);
-            return realm.promiseRejectedWith(thrown);
+            return .{ .promise = try realm.promiseRejectedWith(thrown) };
         }
     }
-    return realm.promiseResolvedWithUndefined();
+    return .resolved;
 }
 
-fn cancel(_: ?*anyopaque, realm: js.Realm, _: *runtime.Instance, _: js.Value) js.Error!js.Value {
-    return realm.promiseResolvedWithUndefined();
+fn cancel(_: ?*anyopaque, _: js.Realm, _: *runtime.Instance, _: js.Value) js.Error!js.Promised {
+    return .resolved;
 }
 
 fn destroyCodec(raw: ?*anyopaque, _: std.mem.Allocator) void {

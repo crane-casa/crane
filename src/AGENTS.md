@@ -45,14 +45,27 @@ read it before adding state.
 
 **Crane's DOM is moving to reference counting** (WebKit's model; the user, 2026-10-09): one model
 under V8 and JavaScriptCore. Design: docs/refcount-design.md; the user's decisions:
-docs/refcount-decisions.md. Until the switch (design step 7), an object that keeps a node for
-script holds it through `src/dom/node_holds.zig` or a traced edge, never a bare pointer; a
-generation check is only a teardown net. Collected trees are freed in slices from the event loop
+docs/refcount-decisions.md. An object that keeps a node for script holds it through
+`src/dom/node_holds.zig`, a counted hold that its state's `traceHeldNodes` names to the collector,
+never a bare pointer; a generation check is only a teardown net. A traced edge (`engine.traceChild`)
+is for what is no node: to a node it makes a wrapper script never asked for and writes a property
+each time, 4,500 instructions (GitHub #785). A holder that the node itself keeps - natively, or by
+its own edge, which is a strong hold while the node has no wrapper - keeps the node by an edge
+still: a counted hold back is a cycle. Those are an Attr, a control's ValidityState, a text track, a
+canvas's 2D context, an element's style map and a media element's source children. The slot of such
+an edge says so (`engine.TracedSlot.to_node`): Debug panics at one that does not, and `zig build
+lint-traced-edges` counts the ones that do. Collected trees are freed in slices from the event loop
 (`runtime.gc.DeferredTeardown`), never inside the collector.
 
 - **Checked by `zig build lint-refcount`** (part of `zig build test`; tools/lint_refcount.zig):
   no direct `.parent_node =` writes outside NodeBase's setter, and no counted reference stored in
   node state (back links stay raw). Its baseline only goes down.
+- **A State level that comes to own something says so.** `pub const plain_teardown` on an impl's
+  InternalState declares what the level's own teardown does (src/dom/plain_teardown.zig, GitHub
+  #680). A new field that owns memory, a handle or an entry elsewhere takes the declaration away or
+  adds its release there, and a fact that gives a node more to end leaves a mark in a word
+  `refusedBy` reads. No declaration is the safe answer: the full chain. The Debug audit stops the
+  first test that frees such a node wrongly.
 
 ## Checks name their site
 

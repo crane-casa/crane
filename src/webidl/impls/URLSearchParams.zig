@@ -4,6 +4,7 @@
 //! Spec: https://url.spec.whatwg.org/#interface-urlsearchparams
 
 const std = @import("std");
+const sorting = @import("sorting");
 const runtime = @import("runtime");
 const webidl = @import("webidl");
 const engine = @import("engine");
@@ -431,13 +432,13 @@ pub fn call_sort(instance: *runtime.Instance) anyerror!void {
 
     // Step 1: "Sort all tuples in this's list, if any, by their names.
     // Sorting must be done by comparison of code units. The relative order
-    // between tuples with equal names must be preserved." std.mem.sort is
-    // stable; the names are UTF-8, so they are compared as the UTF-16 code
-    // units they encode - a name outside the BMP starts with a high surrogate
-    // and sorts before one at or above U+E000, where comparing the UTF-8
-    // bytes (code point order) put it after.
+    // between tuples with equal names must be preserved." The names are
+    // UTF-8, so they are compared as the UTF-16 code units they encode - a
+    // name outside the BMP starts with a high surrogate and sorts before one
+    // at or above U+E000, where comparing the UTF-8 bytes (code point order)
+    // put it after.
     const items = internal.list.toSliceMut();
-    std.mem.sort(Tuple, items, {}, struct {
+    sorting.stable(Tuple, items, {}, struct {
         fn lessThan(_: void, a: Tuple, b: Tuple) bool {
             return orderByCodeUnits(a.name, b.name) == .lt;
         }

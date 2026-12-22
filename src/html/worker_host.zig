@@ -1825,6 +1825,7 @@ pub const WorkerHost = struct {
             .lineno = info.lineno,
             .colno = info.colno,
             .error_value = info.error_value,
+            .muted = info.muted,
         };
         reportException(self, &runtime_info);
     }
@@ -1864,6 +1865,7 @@ pub const WorkerHost = struct {
             .lineno = info.lineno,
             .colno = info.colno,
             .error_value = info.error_value,
+            .muted = info.muted,
         };
         reportException(host, &runtime_info);
     }
@@ -1871,11 +1873,13 @@ pub const WorkerHost = struct {
     fn reportException(host: ?*anyopaque, info: *const runtime.ErrorInfo) void {
         const self: *Self = @ptrCast(@alignCast(host orelse return));
         log.debug("worker script error: {s}", .{info.message});
+        // Step 4: what this scope's script and the owner's are shown.
+        const shown = @import("report_exception.zig").shownToScript(info);
         var not_handled = true;
         if (!self.reporting_error) {
             self.reporting_error = true;
             defer self.reporting_error = false;
-            not_handled = self.fireErrorAtGlobalScope(info);
+            not_handled = self.fireErrorAtGlobalScope(&shown);
         }
         if (!not_handled) return;
         // HTML 10.2.5 "runtime script errors": a dedicated worker's error
@@ -1883,12 +1887,13 @@ pub const WorkerHost = struct {
         // reports it - to the developer console, at its step 7. "For shared
         // and service workers, if the error is still not handled afterwards,
         // the error may be reported to a developer console": the Browser's,
-        // when its host shows one (dom.developer_console).
+        // when its host shows one (dom.developer_console) - the exception's
+        // own message and place, muted or not.
         if (self.shared != null or self.service != null) {
             self.reportToDeveloperConsole(info);
             return;
         }
-        self.sendErrorToParent(info.message, info.filename, info.lineno, info.colno);
+        self.sendErrorToParent(&shown);
     }
 
     /// A shared or service worker's unhandled error, to its Browser's
@@ -1921,7 +1926,7 @@ pub const WorkerHost = struct {
             .filename = info.filename,
             .lineno = info.lineno,
             .colno = info.colno,
-            .@"error" = info.error_value,
+            .@"error" = info.error_value orelse runtime.JSValue.jsNull,
         };
         const event = interfaces.ErrorEvent.call_constructor(
             realm,
@@ -1941,23 +1946,18 @@ pub const WorkerHost = struct {
     /// message, filename, line and column, and `error` null - the value stays
     /// in this realm. The task goes to the Worker's own loop (the link's
     /// owner sink); a shared worker has no Worker object to tell.
-    fn sendErrorToParent(
-        self: *Self,
-        message: []const u8,
-        filename: []const u8,
-        lineno: u32,
-        colno: u32,
-    ) void {
+    fn sendErrorToParent(self: *Self, shown: *const runtime.ErrorInfo) void {
         // Step 7 is a DedicatedWorkerGlobalScope's: a shared worker's errors
         // stay in it, whatever SharedWorker ran it.
         if (self.shared != null) return;
         const owner = self.owner_worker orelse return;
         const link = self.link;
         const report = ErrorReport.create(self.allocator, owner, .{
-            .message = message,
-            .filename = if (filename.len > 0) filename else self.script_url,
-            .lineno = lineno,
-            .colno = colno,
+            .message = shown.message,
+            // A muted error names no script (step 4).
+            .filename = if (shown.filename.len > 0 or shown.muted) shown.filename else self.script_url,
+            .lineno = shown.lineno,
+            .colno = shown.colno,
         }) catch {
             log.debug("out of memory reporting a worker's error to its owner; dropped", .{});
             return;
@@ -2133,6 +2133,9 @@ pub const WorkerHost = struct {
         // be neither cleared nor freed with its global.
         try self.timers.ensureUnusedCapacity(self.allocator, 1);
 
+        // Step 3: 0 for a timer that a microtask sets, whatever task its
+        // checkpoint follows (GitHub #778).
+        const nesting = self.agent_host.currentTimerNestingLevel(engine, self.agent);
         const timer_ctx = try self.allocator.create(WorkerTimerContext);
         errdefer self.allocator.destroy(timer_ctx);
         timer_ctx.* = .{
@@ -2141,7 +2144,8 @@ pub const WorkerHost = struct {
             .current_timer_id = 0, // Updated after scheduling
             .is_interval = repeat,
             .interval_delay_ms = 0,
-            .nesting_level = self.agent_host.timer_nesting_level +| 1,
+            // Steps 9-10.
+            .nesting_level = nesting +| 1,
             .allocator = self.allocator,
             .cancelled = false,
             .worker_host = self,
@@ -2174,7 +2178,7 @@ pub const WorkerHost = struct {
         // against the CURRENT nesting level: the spec reads it in step 4,
         // clamps in step 6, and only then increments for the timer it is
         // creating (steps 11-12).
-        const clamped_ms = runtime.timer.clampTimeout(@max(timeout, 0), self.agent_host.timer_nesting_level);
+        const clamped_ms = runtime.timer.clampTimeout(@max(timeout, 0), nesting);
         const delay_u64: u64 = if (clamped_ms >= 0) @intCast(clamped_ms) else 0;
         timer_ctx.interval_delay_ms = delay_u64;
 
@@ -3662,6 +3666,8 @@ const worker_hooks: engine.HostHooks = .{
     // ever heard one.
     .promiseRejectionTracker = rejected_promises.hooks.promiseRejectionTracker,
     .afterMicrotaskCheckpoint = @import("microtask_checkpoint.zig").afterMicrotaskCheckpoint,
+    // HTML HostEnqueuePromiseJob step 2.4.
+    .reportPromiseJobException = @import("report_exception.zig").promiseJobHook,
     // HTML 8.1.6.2 HostEnsureCanCompileStrings, 8.1.6.3 HostGetCodeForEval
     // and the WebAssembly JS API's HostEnsureCanCompileWasmBytes, as a
     // window agent's (browser/Browser.zig window_agent_hooks): eval,

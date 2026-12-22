@@ -8,6 +8,7 @@ const std = @import("std");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const webidl = @import("webidl");
+const engine = @import("engine");
 const js = @import("dom").streams_js;
 const srd = @import("dom").streams_readable;
 const sw = @import("dom").streams_writable;
@@ -25,21 +26,21 @@ pub fn init(
 }
 
 pub fn deinit(instance: *runtime.Instance) void {
-    const state = instance.getState(State);
-    if (state.own._internal) |slots| {
-        state.own._internal = null;
-        slots.deinit();
-    }
+    const slots = srd.default_reader_slots.get(instance) orelse return;
+    srd.default_reader_slots.remove(instance);
+    slots.deinit();
 }
 
 /// `new ReadableStreamDefaultReader(stream)` - § 4.4.3:
 /// Perform ? SetUpReadableStreamDefaultReader(this, stream).
 pub fn call_constructor(ctx: runtime.Context, stream: *runtime.Instance) !*runtime.Instance {
-    _ = srd.streamOf(stream) orelse return error.TypeError;
-    const realm = try js.Realm.ofContext(ctx);
+    const slots = srd.streamOf(stream) orelse return error.TypeError;
+    if (srd.refusesReader(slots, .default)) return error.TypeError;
     const reader = try srd.newReader(ctx, .default);
-    errdefer runtime.Instance.deinit(reader);
-    try srd.setUpDefaultReader(realm, reader, stream);
+    const generation = runtime.SlabAllocator.generationOf(reader);
+    errdefer reader.releaseIfUnwrapped(generation);
+    try engine.bindConstructed(reader);
+    try srd.setUpDefaultReader(reader, stream);
     return reader;
 }
 

@@ -262,6 +262,12 @@ pub const ItemList = struct {
         self.complete = false;
     }
 
+    /// The bytes this list keeps outside itself: its buffer, which `drop`
+    /// keeps.
+    pub fn outsideBytes(self: *const ItemList) usize {
+        return self.items.capacity * @sizeOf(Link);
+    }
+
     /// The number of items, keeping each one walked; `cache` is the index
     /// cache it was counted under. Out of memory, the count is the index
     /// cache's alone, as before.

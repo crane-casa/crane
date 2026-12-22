@@ -15,6 +15,7 @@ const engine = @import("engine");
 const ffi = @import("ffi.zig");
 const support = @import("protocol_support.zig");
 const conversions = @import("conversions.zig");
+const interface = @import("interface.zig");
 const realm_entry = @import("realm_entry.zig");
 const value_operations = @import("value_operations.zig");
 const protocol_agents = @import("protocol_agents.zig");
@@ -82,6 +83,44 @@ const BorrowedObject = struct {
         if (self.owned) ffi.v8_Global_Dispose(self.object);
     }
 };
+
+/// WebIDL 3.2, `value` converted to `T`, by the binding's own conversion
+/// (conversions.zig). A `.handle` is BORROWED as it is, as BorrowedObject
+/// borrows one: `T`'s value keeps nothing of it, and each read of it makes a
+/// Local before a getter runs.
+pub fn convertFromJS(comptime T: type, realm: Context, value: JSValue, allocator: std.mem.Allocator) Error!T {
+    comptime {
+        if (!interface.argHandleIsCopied(T)) @compileError("the converted value would keep the caller's handle: " ++ @typeName(T));
+    }
+    const entered = try support.enter(realm);
+    defer entered.leave();
+    const borrowed = support.handleOf(value);
+    const given = borrowed orelse try support.ownGlobal(entered, value);
+    defer if (borrowed == null) ffi.v8_Global_Dispose(given);
+    // An emptied handle (a weak one whose object was collected) has no value.
+    if (ffi.v8_Global_IsEmpty(given)) return error.OperationFailed;
+    return conversions.fromV8Value(T, allocator, entered.isolate, entered.context(), given) catch |err| switch (err) {
+        error.ExceptionPending => error.ExceptionPending,
+        error.OutOfMemory => error.OutOfMemory,
+        error.NullContext, error.GlobalHandleCreationFailed => error.OperationFailed,
+        // Every failure of a conversion's own is a TypeError.
+        error.TypeError, error.RangeError, error.StringError => {
+            // Nothing is thrown over the host's abort (GitHub #612).
+            if (!ffi.v8_Isolate_IsExecutionTerminating(entered.isolate))
+                conversions.throwTypeErrorFromContext(entered.isolate, entered.context(), comptime "The value is not a valid " ++ idlName(T));
+            return error.ExceptionPending;
+        },
+    };
+}
+
+/// `T`'s IDL identifier, as its generated declaration names it.
+fn idlName(comptime T: type) []const u8 {
+    comptime {
+        const name = @typeName(T);
+        const dot = std.mem.lastIndexOfScalar(u8, name, '.') orelse return name;
+        return name[dot + 1 ..];
+    }
+}
 
 /// ECMAScript Get(O, P).
 pub fn getProperty(realm: Context, object: JSValue, property: []const u8) Error!Owned {
@@ -185,7 +224,7 @@ pub fn hasProperty(realm: Context, object: JSValue, property: []const u8) Error!
 }
 
 /// ECMAScript Type(V). A value that is no handle is read from its IDL arm; a
-/// handle is asked in `realm`'s agent (undefined when it cannot be entered).
+/// handle is asked in `realm`'s agent (undefined when the realm has ended).
 pub fn typeOf(realm: Context, value: JSValue) engine.ValueType {
     return switch (value) {
         .undefined => .undefined,
@@ -195,8 +234,8 @@ pub fn typeOf(realm: Context, value: JSValue) engine.ValueType {
         .string => .string,
         .instance => .object,
         .handle => |h| blk: {
-            const entered = support.enter(realm) catch break :blk .undefined;
-            defer entered.leave();
+            const agent = support.InAgent.of(realm) orelse break :blk .undefined;
+            defer agent.leave();
             break :blk support.typeOfValue(@ptrCast(@alignCast(h.ptr)));
         },
     };

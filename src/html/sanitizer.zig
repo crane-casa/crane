@@ -5,6 +5,7 @@
 //! retain neither engine handles nor DOM objects. Replacing the transaction's
 //! arena also reclaims strings removed by modifiers before instance teardown.
 const std = @import("std");
+const sorting = @import("sorting");
 const invariant = @import("invariant");
 const infra = @import("infra");
 const runtime = @import("runtime");
@@ -218,17 +219,17 @@ pub const Config = struct {
     pub fn toData(self: *const Config, allocator: Allocator) !Data {
         const copy = try self.data.clone(allocator);
         inline for (.{ "attributes", "remove_attributes", "remove_elements", "replace_elements" }) |field| {
-            if (@field(copy, field)) |names| std.mem.sort(Name, names, {}, nameLess);
+            if (@field(copy, field)) |names| sorting.stable(Name, names, {}, nameLess);
         }
         if (copy.elements) |elements| {
-            std.mem.sort(Element, elements, {}, elementLess);
+            sorting.stable(Element, elements, {}, elementLess);
             for (elements) |element| {
-                if (element.attributes) |names| std.mem.sort(Name, names, {}, nameLess);
-                if (element.remove_attributes) |names| std.mem.sort(Name, names, {}, nameLess);
+                if (element.attributes) |names| sorting.stable(Name, names, {}, nameLess);
+                if (element.remove_attributes) |names| sorting.stable(Name, names, {}, nameLess);
             }
         }
         inline for (.{ "processing_instructions", "remove_processing_instructions" }) |field| {
-            if (@field(copy, field)) |items| std.mem.sort([]const u8, items, {}, stringLess);
+            if (@field(copy, field)) |items| sorting.stable([]const u8, items, {}, stringLess);
         }
         return copy;
     }

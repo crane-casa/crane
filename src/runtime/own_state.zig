@@ -26,7 +26,8 @@
 //!   batch 6 - it was a pointer per level, `own._internal` - or, for a chain
 //!   whose root level keeps the bits itself, that state's `liveBits`: a
 //!   node's are a byte of its NodeBase, lane nm3) and allocates
-//!   nothing, `remove` clears it. So a node's every level lives in its ONE State block, made
+//!   nothing, `remove` clears it; `createFor` is `create` where the type being made is
+//!   known at compile time, an impl's own `initOwn`. So a node's every level lives in its ONE State block, made
 //!   zeroed by `Instance.init` and returned whole by `gc.releaseStorage`
 //!   after the destruction chain. An InternalState kept here says so with
 //!   `pub const embedded_in_state = true` - a compile error otherwise.
@@ -136,6 +137,23 @@ pub fn OwnState(comptime State: type, comptime T: type) type {
             return &state._embedded;
         }
 
+        /// `create` for the level's own construction step (`initOwn`), which the generated chain
+        /// gives `Made`, the type it is making: its level is a comptime place in that type's State
+        /// (`levelIn`), so nothing is looked up - no slot stamp, no ancestry entry, none of which
+        /// can differ for an instance this chain is still making. Blink, WebKit and Gecko do the
+        /// same by construction: a base class's constructor writes its members at offsets of its
+        /// own. A `Made` this State is no level of does not compile. A Debug build holds the place
+        /// to the one `create` finds.
+        pub inline fn createFor(comptime Made: type, instance: *const Instance) *T {
+            const made: *Made = @ptrCast(@alignCast(instance.state));
+            const state = levelIn(Made, State, made);
+            if (@import("builtin").mode == .debug) invariant.assert(stateOf(instance) == state, @src());
+            const live = liveOf(State, state);
+            invariant.assert(live.* & bit == 0, @src());
+            live.* |= bit;
+            return &state._embedded;
+        }
+
         /// The internal state's teardown is done: clear its bit, so `get`
         /// answers null from here on. The caller has released what the state
         /// owns (its deinit). Its bytes stay in the State block until the
@@ -211,6 +229,13 @@ fn levelsBelow(comptime State: type) usize {
 inline fn rootOf(comptime State: type, state: *State) *Root(State) {
     if (comptime @FieldType(State, "base") == void) return state;
     return rootOf(@FieldType(State, "base"), &state.base);
+}
+
+/// `State`, a level of `made`'s chain: a comptime path through the `base` fields.
+inline fn levelIn(comptime Made: type, comptime State: type, made: *Made) *State {
+    if (comptime Made == State) return made;
+    if (comptime @FieldType(Made, "base") == void) @compileError(@typeName(State) ++ " is no level of the type being made");
+    return levelIn(@FieldType(Made, "base"), State, &made.base);
 }
 
 /// The type of the live bits of `State`'s chain: the root State's own live

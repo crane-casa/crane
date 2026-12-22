@@ -60,7 +60,7 @@ const Host = struct {
             self.early_wrapper = try protocol.retainValue(realm, .{ .instance = element });
             const child = interfaces.HTMLElement.call_constructor(realm) catch return error.OperationFailed;
             self.child = child;
-            protocol.traceChild(element, child, .{ .name = "lf1 early child" });
+            protocol.traceChild(element, child, .{ .name = "lf1 early child", .to_node = .written_once });
         }
         return .{ .created = element };
     }

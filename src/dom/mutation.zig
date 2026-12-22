@@ -42,6 +42,7 @@ const engine = @import("engine");
 const node_document = @import("node_document.zig");
 const element_attributes = @import("element_attributes.zig");
 const range_boundaries = @import("range_boundaries.zig");
+const child_index = @import("child_index.zig");
 const custom_elements = @import("custom_elements.zig");
 const tree_ordered_map = @import("tree_ordered_map.zig");
 const heading_offsets = @import("heading_offsets.zig");
@@ -131,7 +132,7 @@ fn nextLightInTree(node: *NodeBase, root: *NodeBase) ?*NodeBase {
 /// steps answered it node by node as they ran (node_steps.runInsertion), and a step that acted
 /// since, the parent's children changed steps among them, answers yes. A batch with none is not
 /// walked again (lane ins653 D18): a Debug build walks it all the same and checks that.
-inline fn runPostConnectionStepsForTrees(allocator: std.mem.Allocator, roots: []const *NodeBase, due: bool) !void {
+inline fn runPostConnectionStepsForTrees(parent: *NodeBase, roots: []const *NodeBase, due: bool) !void {
     if (!due and !node_steps.auditingNow()) return;
     // Step 11 runs a node's post-connection steps "if node is connected". The
     // batch's nodes were just inserted under one parent, so each is
@@ -142,7 +143,7 @@ inline fn runPostConnectionStepsForTrees(allocator: std.mem.Allocator, roots: []
     // (Range's subfragments) was walked here on every move, its steps all
     // skipped (lane crash1 batch 3).
     for (roots) |root| {
-        if (root.is_connected) return runPostConnectionStepsForConnectedTrees(allocator, roots, due);
+        if (root.is_connected) return runPostConnectionStepsForConnectedTrees(parent.allocator(), roots, due);
     }
 }
 
@@ -229,21 +230,71 @@ fn runRemovingStepsForSnapshot(
 /// insertion/removing/moving steps") - a form-associated custom element's form owner reset, part
 /// of its HTML element removing steps, first (resetRemovedFormControl). Whether a step acted.
 fn runRemovingStepsOn(node: *NodeBase, old_parent: *NodeBase, parent_connected: bool) bool {
-    return runRemovingStepsFor(node, element_data.Attributes.of(node), old_parent, parent_connected);
+    return runRemovingStepsFor(node, element_data.Attributes.of(node), old_parent, parent_connected, null);
 }
 
-/// `runRemovingStepsOn` for `node`, whose attributes the caller has read (`attributes`).
-inline fn runRemovingStepsFor(node: *NodeBase, attributes: element_data.Attributes, old_parent: *NodeBase, parent_connected: bool) bool {
+/// `runRemovingStepsOn` for `node`, whose attributes the caller has read (`attributes`), and its
+/// document's bits (`seen`).
+inline fn runRemovingStepsFor(node: *NodeBase, attributes: element_data.Attributes, old_parent: *NodeBase, parent_connected: bool, seen: node_steps.Seen) bool {
     if (isCustom(node)) {
         if (parent_connected) enqueueCustomElementCallback(node, .disconnected, .none);
         resetRemovedFormControl(node);
     }
-    return node_steps.runRemovingFor(node, old_parent, attributes);
+    return node_steps.runRemovingFor(node, old_parent, attributes, seen);
 }
 
 inline fn isCustom(node: *const NodeBase) bool {
     return node.node_type == ELEMENT_NODE and node.element.customElementState() == .custom;
 }
+
+/// What "insert" and "remove" ask of the node document round them, read once: its bits
+/// (NodeBase.DocumentBits) and its counts (dom.refcount).
+///
+/// Nearly every step of the two begins with a question to it: whether it ever had a live range, a
+/// shadow tree, an observer, a kept form owner; which steps its facts leave; where its counts are.
+/// Each asked for itself, ten times an insertion and eight times a removal, because a step before
+/// it can run script, which can change any of the answers. While no step has acted none has
+/// changed, and in nearly every change none acts at all: so the two take the answers along and
+/// read them again after a step that acted. A Debug build compares them with the document's own at
+/// the end (`stands`).
+///
+/// Blink, WebKit and Gecko answer most of these questions from flags of the node and its parent,
+/// and read the document through a pointer the node holds; Crane's node names its document by a
+/// word and a generation, which is what makes a read worth keeping. Passed by its address: it is
+/// three words.
+const Around = struct {
+    /// Null where `parent` names no document that is alive: then every bit is set, and each step
+    /// finds out for itself.
+    document: ?*NodeBase,
+    seen: NodeBase.DocumentBits,
+    counts: ?*refcount.DocumentCounts,
+
+    /// For a change of `parent`'s children: the node document of every node of its tree.
+    inline fn of(parent: *NodeBase) Around {
+        const document = parent.getNodeDocument() orelse return .{ .document = null, .seen = @bitCast(@as(u64, std.math.maxInt(u64))), .counts = null };
+        return .{ .document = document, .seen = document.documentBits().*, .counts = refcount.countsOfDocumentNode(document) };
+    }
+
+    /// The document, for the counted links; null where they ask for themselves.
+    inline fn shared(self: *const Around) ?refcount.SharedDocument {
+        return .{ .node = self.document orelse return null, .counts = self.counts orelse return null };
+    }
+
+    /// Whether this is the node document of `node`, which is no Document: what `documentBase` answers,
+    /// with the document known.
+    inline fn isNamedBy(self: *const Around, node: *const NodeBase) bool {
+        const document = (self.document orelse return false).registeredInstance() orelse return false;
+        return node.document_word == @intFromPtr(document) and node.document_generation == runtime.SlabAllocator.generationOf(document);
+    }
+
+    /// Debug: no step changed what this says and returned that it did not act.
+    fn stands(self: *const Around) void {
+        if (!node_steps.auditingNow()) return;
+        const document = self.document orelse return;
+        if (@as(u64, @bitCast(document.documentBits().*)) != @as(u64, @bitCast(self.seen)))
+            invariant.fail(@src(), "a step gave the document a fact it had not (NodeBase.DocumentBits) and returned that it did not act: the steps after it were not asked for it");
+    }
+};
 
 /// "Insert" step 7 for `node`, just linked under `parent`, from the link to step 7.7: `node` and
 /// its shadow-including descendants are connected when `connected` (whether `parent` is, or is a
@@ -259,7 +310,7 @@ inline fn isCustom(node: *const NodeBase) bool {
 ///   customized built-ins).
 ///
 /// Returns whether a node of the subtree may have post-connection steps (insert steps 10-12;
-/// node_steps.runInsertion).
+/// node_steps.runInsertion): false says too that no step acted, so what `around` says still stands.
 ///
 /// ONE walk of the subtree (lane ins653 D18, GitHub #653): it sets the flags, hands the light
 /// nodes to the maps and finds the nodes the steps are for. Each was a walk of its own, and steps
@@ -280,15 +331,15 @@ inline fn isCustom(node: *const NodeBase) bool {
 /// The fast fragment parser's build (`.parser_detached`, appendParserBuilt) walks nothing: no
 /// document holds the tree, so no node is connected, no tree scope's maps take one - its
 /// DocumentFragment is no shadow root - and no step of 7.7 runs.
-fn insertedInto(allocator: std.mem.Allocator, node: *NodeBase, parent: *NodeBase, connected: bool, comptime steps: InsertSteps) bool {
+fn insertedInto(node: *NodeBase, parent: *NodeBase, connected: bool, comptime steps: InsertSteps, around: *const Around) bool {
     if (steps == .parser_detached) {
         invariant.assert(!connected, @src());
         if (node_steps.auditingNow()) invariant.assert(!tree_ordered_map.inScope(parent), @src());
-        stepsBeforeInsertion(allocator, node, parent);
+        stepsBeforeInsertion(node, parent, around);
         return false;
     }
-    if (isShadowIncludingLeaf(node)) return insertedLeaf(allocator, node, parent, connected);
-    return insertedSubtree(allocator, node, parent, connected);
+    if (isShadowIncludingLeaf(node)) return insertedLeaf(node, parent, connected, around);
+    return insertedSubtree(node, parent, connected, around);
 }
 
 /// `insertedInto` for a node with a subtree. This function declares the list's buffer and nothing
@@ -297,32 +348,34 @@ fn insertedInto(allocator: std.mem.Allocator, node: *NodeBase, parent: *NodeBase
 /// UTC: "ok to turn off ReleaseSafe's safety around the buffer"). insertedSubtreeWith, which uses
 /// it, keeps every check. No byte is read before it is written: DescendantSnapshot reads its first
 /// `len` entries alone, and `append` writes an entry before it counts it.
-fn insertedSubtree(allocator: std.mem.Allocator, node: *NodeBase, parent: *NodeBase, connected: bool) bool {
+fn insertedSubtree(node: *NodeBase, parent: *NodeBase, connected: bool, around: *const Around) bool {
     @setRuntimeSafety(false);
     var inline_nodes: [tree_helpers.snapshot_inline_capacity]*NodeBase = undefined;
-    return insertedSubtreeWith(allocator, node, parent, connected, &inline_nodes);
+    return insertedSubtreeWith(node, parent, connected, around, &inline_nodes);
 }
 
 /// `insertedInto` for a node with no child and no shadow root - its own only shadow-including
 /// inclusive descendant, and most of what is inserted: no walk and no list.
-inline fn insertedLeaf(allocator: std.mem.Allocator, node: *NodeBase, parent: *NodeBase, connected: bool) bool {
+inline fn insertedLeaf(node: *NodeBase, parent: *NodeBase, connected: bool, around: *const Around) bool {
     var maps: tree_ordered_map.Subtree = .of(parent);
     if (connected) node.is_connected = true;
     const attributes: element_data.Attributes = .of(node);
     maps.joins(node, attributes);
     // They change no tree and no attribute.
-    stepsBeforeInsertion(allocator, node, parent);
+    stepsBeforeInsertion(node, parent, around);
     runCustomElementInsertionSteps(node);
-    return node_steps.runInsertionFor(node, attributes);
+    return node_steps.runInsertionFor(node, attributes, around.seen);
 }
 
 fn insertedSubtreeWith(
-    allocator: std.mem.Allocator,
     node: *NodeBase,
     parent: *NodeBase,
     connected: bool,
+    around: *const Around,
     inline_nodes: *[tree_helpers.snapshot_inline_capacity]*NodeBase,
 ) bool {
+    // The parent's Browser's allocator, looked up once for the list.
+    const allocator = parent.allocator();
     var maps: tree_ordered_map.Subtree = .of(parent);
     var descendants: tree_helpers.DescendantSnapshot = .init(inline_nodes);
     defer descendants.deinit(allocator);
@@ -331,7 +384,7 @@ fn insertedSubtreeWith(
     const audit = node_steps.auditingNow();
     // The nodes before the first that a step is for, which only a Debug build lists.
     var passed_over: usize = 0;
-    var due: node_steps.Due(.insertion) = .init(node, connected, false, parent);
+    var due: node_steps.Due(.insertion) = .init(node, connected, false, parent, around.seen);
     var walk = tree_helpers.ShadowIncludingWalk.init(node);
     while (walk.next()) |descendant| {
         if (connected) descendant.is_connected = true;
@@ -345,7 +398,7 @@ fn insertedSubtreeWith(
             listed = false;
         };
     }
-    stepsBeforeInsertion(allocator, node, parent);
+    stepsBeforeInsertion(node, parent, around);
     if (!listed) {
         // No list past the buffer: the insertion steps over the light tree, in tree order.
         runInsertionStepsRecursive(node);
@@ -355,7 +408,8 @@ fn insertedSubtreeWith(
     var post_connection_due = false;
     for (descendants.nodes(), 0..) |descendant, i| {
         runCustomElementInsertionSteps(descendant);
-        if (!node_steps.runInsertion(descendant)) continue;
+        // What is `around` them stands until a step acts.
+        if (!node_steps.runInsertionFor(descendant, .of(descendant), if (post_connection_due) null else around.seen)) continue;
         if (audit and i < passed_over) invariant.fail(@src(), "an insertion step was for a node that the walk of the subtree passed over: a release build runs none for it");
         post_connection_due = true;
     }
@@ -363,11 +417,11 @@ fn insertedSubtreeWith(
 }
 
 /// What "insert" does between a node's place in its new tree and step 7.7: it changes no tree.
-inline fn stepsBeforeInsertion(allocator: std.mem.Allocator, node: *NodeBase, parent: *NodeBase) void {
+inline fn stepsBeforeInsertion(node: *NodeBase, parent: *NodeBase, around: *const Around) void {
     // Steps 7.4-7.6: assign a slot for node if parent is a shadow host, signal a slot change for
     // an empty slot parent in a shadow tree, and assign slottables for node's tree when it is a
     // shadow tree that node brings a slot into.
-    insertionSlotSteps(allocator, node, parent);
+    insertionSlotSteps(node, parent, around);
 
     // CDP's DOM agents (dom.inspector_probes; one load while none is enabled): Blink's
     // probe::DidInsertDOMNode, after the link and the slot check, before the insertion steps
@@ -386,37 +440,41 @@ inline fn stepsBeforeInsertion(allocator: std.mem.Allocator, node: *NodeBase, pa
 /// runs over, from the first that a step is for. The spec reads them after step 13, `node`'s
 /// own steps, so when one of those acted - a removing step that changes the tree says it did - the
 /// list is taken again.
-fn removedFrom(allocator: std.mem.Allocator, node: *NodeBase, parent: *NodeBase, parent_connected: bool) void {
+///
+/// Returns whether a step may have acted: what `around` says stands only when none did.
+fn removedFrom(node: *NodeBase, parent: *NodeBase, parent_connected: bool, around: *const Around) bool {
     if (isShadowIncludingLeaf(node)) {
         var maps: tree_ordered_map.Subtree = .of(parent);
         node.is_connected = false;
         const attributes: element_data.Attributes = .of(node);
         maps.leaves(node, attributes);
         // They change no tree and no attribute.
-        stepsBeforeRemoving(allocator, node, parent);
+        stepsBeforeRemoving(node, parent, around);
+        if (!runRemovingStepsFor(node, attributes, parent, parent_connected, around.seen)) return false;
         // Its own steps acted: they may have given it a child.
-        if (runRemovingStepsFor(node, attributes, parent, parent_connected)) runRemovingStepsForDescendants(allocator, node, parent, parent_connected);
-        return;
+        runRemovingStepsForDescendants(parent.allocator(), node, parent, parent_connected);
+        return true;
     }
-    removedSubtree(allocator, node, parent, parent_connected);
+    return removedSubtree(node, parent, parent_connected, around);
 }
 
 /// `removedFrom` for a node with a subtree. This function declares the list's buffer and nothing
 /// else, unfilled as insertedSubtree's is, with its approval and for its reason; removedSubtreeWith,
 /// which uses it, keeps every check.
-fn removedSubtree(allocator: std.mem.Allocator, node: *NodeBase, parent: *NodeBase, parent_connected: bool) void {
+fn removedSubtree(node: *NodeBase, parent: *NodeBase, parent_connected: bool, around: *const Around) bool {
     @setRuntimeSafety(false);
     var inline_nodes: [tree_helpers.snapshot_inline_capacity]*NodeBase = undefined;
-    removedSubtreeWith(allocator, node, parent, parent_connected, &inline_nodes);
+    return removedSubtreeWith(node, parent, parent_connected, around, &inline_nodes);
 }
 
 fn removedSubtreeWith(
-    allocator: std.mem.Allocator,
     node: *NodeBase,
     parent: *NodeBase,
     parent_connected: bool,
+    around: *const Around,
     inline_nodes: *[tree_helpers.snapshot_inline_capacity]*NodeBase,
-) void {
+) bool {
+    const allocator = parent.allocator();
     var maps: tree_ordered_map.Subtree = .of(parent);
     var descendants: tree_helpers.DescendantSnapshot = .init(inline_nodes);
     defer descendants.deinit(allocator);
@@ -426,7 +484,7 @@ fn removedSubtreeWith(
     const audit = node_steps.auditingNow();
     // As insertedSubtreeWith's.
     var passed_over: usize = 0;
-    var due: node_steps.Due(.removing) = .init(node, parent.is_connected or parent.node_type == DOCUMENT_NODE, false, null);
+    var due: node_steps.Due(.removing) = .init(node, parent.is_connected or parent.node_type == DOCUMENT_NODE, false, null, around.seen);
     var walk = tree_helpers.ShadowIncludingWalk.init(node);
     while (walk.next()) |descendant| {
         descendant.is_connected = false;
@@ -441,27 +499,37 @@ fn removedSubtreeWith(
             listed = false;
         };
     }
-    stepsBeforeRemoving(allocator, node, parent);
-    if (runRemovingStepsOn(node, parent, parent_connected)) return runRemovingStepsForDescendants(allocator, node, parent, parent_connected);
-    if (!listed) return runRemovingStepsUnlisted(node, parent, parent_connected);
+    stepsBeforeRemoving(node, parent, around);
+    if (runRemovingStepsFor(node, .of(node), parent, parent_connected, around.seen)) {
+        runRemovingStepsForDescendants(allocator, node, parent, parent_connected);
+        return true;
+    }
+    if (!listed) {
+        runRemovingStepsUnlisted(node, parent, parent_connected);
+        return true;
+    }
     if (audit and !descendants.stands(node, .exclusive))
         invariant.fail(@src(), "a removing step changed the subtree of the node it ran for and returned that it did not act: remove step 14 would run over nodes that left it");
+    var acted = false;
     for (descendants.nodes(), 0..) |descendant, i| {
-        if (runRemovingStepsOn(descendant, parent, parent_connected) and audit and i < passed_over)
-            invariant.fail(@src(), "a removing step was for a node that the walk of the subtree passed over: a release build runs none for it");
+        // What is `around` them stands until a step acts.
+        if (!runRemovingStepsFor(descendant, .of(descendant), parent, parent_connected, if (acted) null else around.seen)) continue;
+        if (audit and i < passed_over) invariant.fail(@src(), "a removing step was for a node that the walk of the subtree passed over: a release build runs none for it");
+        acted = true;
     }
+    return acted;
 }
 
 /// What "remove" does between a node's leaving its old tree and its removing steps: it changes no
 /// tree.
-inline fn stepsBeforeRemoving(allocator: std.mem.Allocator, node: *NodeBase, parent: *NodeBase) void {
+inline fn stepsBeforeRemoving(node: *NodeBase, parent: *NodeBase, around: *const Around) void {
     // HTML element removing steps: reset the form owner of the removed subtree, and of the
     // elements whose form attribute named an ID that left the tree (CE2-S1).
-    formSubtreeMoved(node, parent, null);
+    formSubtreeMovedIn(around.seen.form_owners_seen, node, parent, null);
 
     // Steps 8-10: re-assign node's assigned slot, signal a slot change for an empty slot parent in
     // a shadow tree, and re-assign both trees when node takes a slot out of a shadow tree.
-    removingSlotSteps(allocator, node, parent);
+    removingSlotSteps(node, parent, around);
 }
 
 /// HTML's element removing steps for a removed form-associated custom
@@ -605,29 +673,17 @@ fn isText(node: anytype) bool {
     return kind == TEXT_NODE or kind == CDATA_SECTION_NODE;
 }
 
-/// Queue a tree mutation record for MutationObserver notifications
-///
-/// This function bridges the NodeBase-based mutation algorithms with the
-/// WebIDL MutationObserver system: the target and siblings as platform
-/// objects, and the added and removed nodes as they are - each record holds
-/// them itself and makes its NodeLists only when script reads one
-/// (MutationRecord.create; lane nodeholds). Two NodeLists used to be built
+/// DOM "queue a tree mutation record" for `target`: each record holds the
+/// nodes itself and makes its NodeLists only when script reads one
+/// (impls/MutationRecord.zig; lane nodeholds). Two NodeLists used to be built
 /// here per mutation, shared by every observer's record and never freed
 /// unless script read them.
 ///
 /// Spec: https://dom.spec.whatwg.org/#queue-a-tree-mutation-record
 ///
-/// @param allocator - Allocator for the record's scratch
-/// @param target - The parent node that was mutated (NodeBase)
-/// @param added_nodes - Array of NodeBase pointers that were added
-/// @param removed_nodes - Array of NodeBase pointers that were removed
-/// @param previous_sibling - The sibling before the mutation (or null)
-/// @param next_sibling - The sibling after the mutation (or null)
-///
 /// A target whose document never had an observer registered on one of its nodes makes no call at
 /// all (DocumentBits.mutation_observers_seen).
 inline fn queueTreeMutationRecord(
-    allocator: std.mem.Allocator,
     target: anytype,
     added_nodes: []const *NodeBase,
     removed_nodes: []const *NodeBase,
@@ -635,53 +691,10 @@ inline fn queueTreeMutationRecord(
     next_sibling: ?*NodeBase,
 ) void {
     if (!mutation_observer.observersPossible(@ptrCast(target))) return;
-    queueTreeMutationRecordForObservers(allocator, target, added_nodes, removed_nodes, previous_sibling, next_sibling);
-}
-
-fn queueTreeMutationRecordForObservers(
-    allocator: std.mem.Allocator,
-    target: anytype,
-    added_nodes: []const *NodeBase,
-    removed_nodes: []const *NodeBase,
-    previous_sibling: ?*NodeBase,
-    next_sibling: ?*NodeBase,
-) void {
-    // Early return if both arrays are empty (spec step 1 assertion would fail)
+    // What step 1 asserts, answered instead: a mutation of no node is none.
     if (added_nodes.len == 0 and removed_nodes.len == 0) return;
-
-    // Get the target as a runtime.Instance via the instance bridge
-    const target_nodebase: *NodeBase = @ptrCast(target);
-
-    // Nothing is built unless an observer wants the record.
-    if (!mutation_observer.hasInterestedObservers(target_nodebase, .child_list, null, null)) return;
-    const target_instance_ptr = instance_bridge.getInstance(target_nodebase) orelse {
-        // Target is not a registered runtime.Instance - cannot queue mutation record
-        // This can happen for nodes created purely through NodeBase (e.g., during parsing)
-        return;
-    };
-    const target_instance: *runtime.Instance = @ptrCast(@alignCast(target_instance_ptr));
-
-    // Convert previous_sibling and next_sibling to runtime.Instance
-    const prev_instance: ?*runtime.Instance = if (previous_sibling) |prev| blk: {
-        const prev_inst_ptr = instance_bridge.getInstance(prev) orelse break :blk null;
-        break :blk @ptrCast(@alignCast(prev_inst_ptr));
-    } else null;
-
-    const next_instance: ?*runtime.Instance = if (next_sibling) |next| blk: {
-        const next_inst_ptr = instance_bridge.getInstance(next) orelse break :blk null;
-        break :blk @ptrCast(@alignCast(next_inst_ptr));
-    } else null;
-
-    // Call the mutation observer algorithm. A record that cannot be made is
-    // skipped, as before.
-    mutation_observer.queueTreeMutationRecord(
-        allocator,
-        target_instance,
-        added_nodes,
-        removed_nodes,
-        prev_instance,
-        next_instance,
-    ) catch {};
+    // Out of memory: a record that cannot be made is skipped.
+    mutation_observer.queueTreeMutationRecord(@ptrCast(target), added_nodes, removed_nodes, previous_sibling, next_sibling) catch {};
 }
 
 /// Helper to check if node is a CharacterData node
@@ -691,23 +704,6 @@ fn isCharacterData(node: anytype) bool {
         node_type == COMMENT_NODE or
         node_type == CDATA_SECTION_NODE or
         node_type == PROCESSING_INSTRUCTION_NODE;
-}
-
-/// DOM 4.2.1: the index of `child` in its parent - its number of preceding
-/// siblings (a walk: NodeBase.index) - or null when it has no parent.
-fn getChildIndex(child: anytype) ?usize {
-    if (child.parent_node == null) return null;
-    const child_node: *const NodeBase = @ptrCast(child);
-    return child_node.index();
-}
-
-/// Whether `doc` has live ranges: an index is counted for them only
-/// (DOM insert step 5, remove steps 4-7), as Blink does.
-fn hasLiveRanges(doc: anytype) bool {
-    const doc_instance: *runtime.Instance = @ptrCast(@alignCast(doc));
-    if (!documentBitsOf(doc_instance).live_ranges_seen) return false;
-    const ranges = document_internals.liveRanges(doc_instance) orelse return false;
-    return !ranges.isEmpty();
 }
 
 /// The flags of `document`, a node document `nodeDocument` answered (NodeBase.DocumentBits):
@@ -973,10 +969,18 @@ const InsertSteps = enum {
     /// step but adopt (7.1) and the tree mutation record (8), which do nothing there - see
     /// appendClonedChild.
     cloned_child,
+    /// `cloned_child` in a tree no document holds, whose clone runs the parent's children changed
+    /// steps itself, once for all the children it gives the parent - see DetachedCopies.
+    cloned_detached,
     /// The fast fragment parser's build of a tree no document holds ([rulings parse1-8,
     /// parse1-9]): every step but 7.7's custom element and insertion steps, which do nothing
     /// for the nodes it makes there - see appendParserBuilt.
     parser_detached,
+
+    /// "Clone a node" step 4 for a copy and a parent the clone made.
+    inline fn cloned(comptime self: InsertSteps) bool {
+        return self == .cloned_child or self == .cloned_detached;
+    }
 };
 
 /// DOM "append" (pre-insert before null, which cannot throw here) of `node` - an HTML
@@ -1070,6 +1074,111 @@ pub fn appendClonedChild(copy: *NodeBase, parent: *NodeBase) DOMException!void {
     return insertWithBuffer(&nodes_buf, copy, parent, null, false, .cloned_child);
 }
 
+/// The clone's own append, for copies in a tree no document holds and no tree scope's maps cover:
+/// what a clone reads once for all of them, and what is left of "insert" for each - the link, and
+/// the steps `copy`'s kind declares for its insertion or its parent's for a child's
+/// (`appendWithSteps`). Every other step of 7.4-7.7 and 10-12 is for a node in a document or a
+/// shadow tree. Step 9 is run after the parent's last child (`childrenCopied`), and the tree
+/// version moves once, at the clone's end (`end`). Blink's ContainerNode::CloneChildNodesFrom
+/// appends each copy with the whole of AppendChild; WebKit's ContainerNode::cloneChildNodesImpl
+/// links it and runs notifyChildNodeInserted, whose work is for a connected parent too, and tells
+/// the parent of its children once.
+///
+/// A Debug build runs the insertion steps' dispatch for a copy that skips them, and fails if one
+/// acts; the links are checked once, after the clone (dom.node_copy.linksAgree).
+pub const DetachedCopies = struct {
+    counts: *refcount.DocumentCounts,
+    /// Whether the document has ever kept a form owner (NodeBase.DocumentBits.form_owners_seen):
+    /// a clone keeps none.
+    form_owners_seen: bool,
+    /// Whether some generic children changed step may be for a parent in a detached tree.
+    generic_children_changed: bool,
+    /// Whether a copy was linked with steps, which may have changed the copied tree.
+    steps_ran: bool = false,
+
+    const Traits = node_steps.CopyTraits;
+
+    /// For the copies of the descendants of `root`'s source, made in `document`, whose copy is
+    /// `root`; or null where appendClonedChild links them: a copy with a place in a document or in
+    /// a tree scope (a document's own copy, a root given a connected parent), a DOM agent that
+    /// is told of each node, an insertion step that may be for any detached node.
+    pub fn of(root: *NodeBase, document: *runtime.Instance) ?DetachedCopies {
+        if (root.is_connected or root.node_type == DOCUMENT_NODE or inspector_probes.active()) return null;
+        const named = root.documentBase() orelse return null;
+        if (named.registeredInstance() != document or tree_ordered_map.inScope(root)) return null;
+        const due: node_steps.Due(.insertion) = .init(root, false, false, null, null);
+        if (due.generic) return null;
+        return .{
+            .counts = refcount.documentCounts(document) orelse return null,
+            .form_owners_seen = named.documentBits().form_owners_seen,
+            .generic_children_changed = node_steps.childrenChangedMayActDetached(root),
+        };
+    }
+
+    /// What `parent`, a copy whose children are linked next, has steps for: a shadow host's
+    /// children are assigned to slots, which is `appendWithSteps`'s too.
+    pub inline fn traitsOf(parent: *const NodeBase) Traits {
+        var traits: Traits = .of(node_steps.ofInstance(parent.instance()));
+        if (parent.is_shadow_host) traits.child_insertion = true;
+        return traits;
+    }
+
+    /// Whether `append` links a copy whose kind has `copy` under a parent that has `parent`.
+    pub inline fn appendsPlain(copy: Traits, parent: Traits) bool {
+        return !copy.insertion and !parent.child_insertion;
+    }
+
+    /// Link `copy`, a copy no step is for (`appendsPlain`), after `parent`'s other children.
+    pub inline fn append(self: *const DetachedCopies, copy: *NodeBase, parent: *NodeBase) void {
+        if (builtin.is_test) cloned_appends.ran();
+        parent.linkChildBefore(copy, null);
+        refcount.linkCopy(copy, parent, self.counts);
+        joinedTree(copy, parent);
+        if (node_steps.auditingNow()) {
+            invariant.assert(!parent.is_connected and copy.documentWordEquals(parent), @src());
+            insertionSlotSteps(copy, parent, &.of(parent));
+            // It answers for a post-connection step too, which runs for a connected node alone.
+            const post = if (node_steps.of(copy)) |steps| steps.post_connection != null else false;
+            invariant.assert(!node_steps.runInsertion(copy) or post, @src());
+        }
+        if (self.form_owners_seen or node_steps.auditingNow()) formSubtreeMoved(copy, null, parent);
+    }
+
+    /// `append` for a copy that a step of its kind, or of its parent's, is for.
+    pub noinline fn appendWithSteps(self: *DetachedCopies, copy: *NodeBase, parent: *NodeBase) DOMException!void {
+        if (builtin.is_test) cloned_appends.ran();
+        self.steps_ran = true;
+        const each = if (node_steps.of(parent)) |steps| steps.children_changed_in_clone == .each_insertion else false;
+        var nodes_buf: [1]*NodeBase = undefined;
+        if (each) return insertWithBuffer(&nodes_buf, copy, parent, null, false, .cloned_child);
+        return insertWithBuffer(&nodes_buf, copy, parent, null, false, .cloned_detached);
+    }
+
+    /// DOM "insert" step 9 for `parent`, a copy that has its last child: the children changed
+    /// steps, once for all of them (node_steps.InClone says why that is the same). Nothing where
+    /// they ran after each child, and nothing is called where no step can be for `parent` - which
+    /// a Debug build holds them to.
+    pub inline fn childrenCopied(self: *const DetachedCopies, parent: *NodeBase, traits: Traits) void {
+        if (self.generic_children_changed or traits.children_changed or node_steps.auditingNow()) childrenChangedOnce(self, parent, traits);
+    }
+
+    noinline fn childrenChangedOnce(self: *const DetachedCopies, parent: *NodeBase, traits: Traits) void {
+        if (node_steps.of(parent)) |steps| if (steps.children_changed_in_clone == .each_insertion) return;
+        const acted = node_steps.runChildrenChanged(parent, .inserted);
+        if (builtin.mode == .debug) invariant.assert(!acted or self.generic_children_changed or traits.children_changed, @src());
+    }
+
+    /// The clone is done, or failed, with `root` its copy: the tree version's move for its links
+    /// (refcount.copiesLinked).
+    pub fn end(self: *const DetachedCopies, root: *NodeBase) void {
+        const last = root.lastChild() orelse return;
+        refcount.copiesLinked(root, self.counts);
+        // A document whose styles were read counts the version moves that cannot reach them.
+        const document = root.documentBase() orelse return;
+        if (document.documentBits().styles_read) style_engine.childListChanged(root, last, last.previousSibling(), null, true);
+    }
+};
+
 /// Whether "clone a node" may append the copies of `root`'s descendants with appendClonedChild:
 /// `parent` is the parent the clone's caller gave its root's copy (null for none). The copies
 /// below the root are appended to copies, so the only tree a record of theirs could reach beyond
@@ -1135,16 +1244,14 @@ fn insertWithBuffer(
     // children out (it was once a slice into a child list step 4.1 shrank:
     // `el.append("A","B","C","D","E")` read freed memory). The copy goes to
     // `nodes_buf` (insert's) or, past 256, to the heap.
-    // The parent's Browser's allocator, looked up once (each lookup walks owner -> Browser scope ->
-    // heap; this algorithm asked four times; lane ins653).
-    const allocator = parent.allocator();
+    const parent_node: *NodeBase = @ptrCast(parent);
     var nodes_heap: ?[]*NodeBase = null;
-    defer if (nodes_heap) |heap| allocator.free(heap);
+    defer if (nodes_heap) |heap| parent_node.allocator().free(heap);
     var nodes: []*NodeBase = undefined;
     var nodes_count: usize = 0;
 
     if (isDocumentFragment(node)) {
-        nodes = copyChildren(allocator, node, nodes_buf) catch return error.OutOfMemory;
+        nodes = copyChildren(parent_node.allocator(), node, nodes_buf) catch return error.OutOfMemory;
         nodes_count = nodes.len;
         if (nodes_count > nodes_buf.len) nodes_heap = nodes;
     } else {
@@ -1185,13 +1292,12 @@ fn insertWithBuffer(
         if (fragment.fragmentBits().holds_unnotified_children) {
             forgetUnnotifiedChildren(fragment, nodes[0..nodes_count]);
         } else for (nodes[0..nodes_count]) |child_node| {
-            try removeHeldMoving(child_node, true);
+            try removeHeldMoving(child_node, true, .kept);
         }
 
         // Step 4.2: Queue a tree mutation record for node
         // addedNodes is empty, removedNodes is the children that were removed
         queueTreeMutationRecord(
-            allocator,
             node,
             &[_]*NodeBase{},
             nodes[0..nodes_count],
@@ -1200,14 +1306,13 @@ fn insertWithBuffer(
         );
     }
 
+    // What the steps below ask of parent's node document, read once (Around).
+    var around: Around = .of(parent_node);
+
     // Step 5: If child is non-null, update live ranges: for each live range
     // whose start/end node is parent and offset > child's index, increase
-    // the offset by count. The index is counted only when there are any.
-    if (child) |c| {
-        if (nodeDocument(parent)) |doc| {
-            if (hasLiveRanges(doc)) updateRangesForInsertionWithCount(doc, parent, getChildIndex(c) orelse 0, count);
-        }
-    }
+    // the offset by count.
+    if (child) |c| if (around.seen.live_ranges_seen) runLiveRangeInsertSteps(parent_node, @ptrCast(c), count);
 
     // Step 6: Let previousSibling be child's previous sibling or parent's last child if child is null
     const previousSibling: ?*NodeBase = if (child) |c| c.previousSibling() else parent.lastChild();
@@ -1231,15 +1336,17 @@ fn insertWithBuffer(
         // at a time (jQuery's append) never terminated.
         //
         // A clone's copy appended to its parent's copy has no parent and is in that document
-        // already (appendClonedChild): adopt does nothing.
-        if (steps != .cloned_child) {
-            const parent_base: *NodeBase = @ptrCast(parent);
-            if (parent_base.getNodeDocument()) |doc| {
+        // already (appendClonedChild): adopt does nothing. Nor does it to any other node with no
+        // parent that names the document already, and most nodes inserted are such.
+        if (!steps.cloned() and (n.parent_node != null or !around.isNamedBy(n))) {
+            if (around.document) |doc| {
                 try adoptHeld(n, doc);
             } else if (n.parent_node != null) {
                 // No document to adopt into: still honour adopt's step 2.
                 try removeHeld(n, false);
             }
+            // A removal, and steps, that may have changed any of it.
+            around = .of(parent_node);
         }
 
         // Step 7.2-3: Insert node into parent's children: the links are the
@@ -1251,10 +1358,11 @@ fn insertWithBuffer(
         // The parent write, and the holds it moves (refcount, step 3) - its
         // remover's hold ends here; a wrapped root joins its new tree's
         // opaque root (step 4).
-        refcount.linkChild(n, @ptrCast(parent));
+        if (around.shared()) |document| refcount.linkChildIn(n, parent_node, document) else refcount.linkChild(n, parent_node);
         // The style invalidation's decision for this tree version move
-        // (style/invalidation.zig childListChanged), its siblings linked.
-        style_engine.childListChanged(@ptrCast(parent), n, n.previousSibling(), n.next_sibling, true);
+        // (style/invalidation.zig childListChanged), its siblings linked: for a document whose style
+        // was ever read.
+        if (around.seen.styles_read) style_engine.childListChanged(parent_node, n, n.previousSibling(), n.next_sibling, true);
         linked += 1;
         joinedTree(n, @ptrCast(parent));
         // A node is connected if its shadow-including root is a Document:
@@ -1270,14 +1378,17 @@ fn insertWithBuffer(
         // Step 7.7 is skipped only for the fast fragment parser's detached build
         // (appendParserBuilt), whose nodes' steps do nothing until the fragment is inserted in
         // its target.
-        if (insertedInto(allocator, n, @ptrCast(parent), parent_is_connected, steps)) post_connection_due = true;
+        if (insertedInto(n, parent_node, parent_is_connected, steps, &around)) {
+            post_connection_due = true;
+            // A step may have acted.
+            around = .of(parent_node);
+        }
     }
 
     // Step 8: If suppress observers flag is unset, queue a tree mutation record - one no observer
     // takes for a clone's copy in its parent's copy (appendClonedChild).
-    if (!suppress_observers and steps != .cloned_child) {
+    if (!suppress_observers and !steps.cloned() and around.seen.mutation_observers_seen) {
         queueTreeMutationRecord(
-            allocator,
             parent,
             nodes[0..nodes_count],
             &[_]*NodeBase{},
@@ -1288,16 +1399,19 @@ fn insertWithBuffer(
 
     // HTML element insertion steps: reset the form owner of what the
     // inserted nodes carry in (CE2-S1: their subtrees, not the whole tree).
-    for (nodes[0..nodes_count]) |n| formSubtreeMoved(n, null, @ptrCast(parent));
+    for (nodes[0..nodes_count]) |n| formSubtreeMovedIn(around.seen.form_owners_seen, n, null, parent_node);
 
-    // Step 9: Run the children changed steps for parent
-    if (node_steps.runChildrenChanged(@ptrCast(parent), .inserted)) post_connection_due = true;
+    // Step 9: Run the children changed steps for parent - for a clone's detached copies the clone's
+    // own, after the parent's last child (childrenCopied).
+    if (steps != .cloned_detached) {
+        if (node_steps.runChildrenChangedIn(parent_node, .inserted, around.seen)) post_connection_due = true else around.stands();
+    }
 
     // Steps 10-12: Post-connection steps
     // Spec: The post-connection steps are run after a batch of nodes is inserted
     // This allows specifications to execute JavaScript or perform connection-related
     // operations after all tree mutations are complete
-    try runPostConnectionStepsForTrees(allocator, nodes, post_connection_due);
+    try runPostConnectionStepsForTrees(parent_node, nodes, post_connection_due);
 
     if (refcount.treeChecksOn()) {
         refcount.checkAround(@ptrCast(parent));
@@ -1453,9 +1567,7 @@ fn replaceChildWith(
     try insert(node, parent, referenceChild, true);
 
     // Step 14: Queue a tree mutation record
-    // TODO: Phase 6 (whatwg-9wkz8) - MutationObserver integration
     queueTreeMutationRecord(
-        parent.allocator(),
         parent,
         added_nodes[0..added_count],
         removedNodes[0..removed_count],
@@ -1535,7 +1647,7 @@ fn replaceAllWith(
     // a tree mutation record for parent with addedNodes, removedNodes, null,
     // and null."
     if (added_nodes.len > 0 or removed_nodes.len > 0) {
-        queueTreeMutationRecord(allocator, parent, added_nodes, removed_nodes, null, null);
+        queueTreeMutationRecord(parent, added_nodes, removed_nodes, null, null);
     }
 }
 
@@ -1651,8 +1763,7 @@ pub fn remove(
     node: anytype,
     suppress_observers: bool,
 ) (DOMException || error{OutOfMemory})!void {
-    try removeHeld(node, suppress_observers);
-    refcount.endRemovalHold(@ptrCast(node));
+    try removeHeldMoving(node, suppress_observers, .ended);
 }
 
 /// `remove`, leaving the remover's hold on `node` (refcount.unlinkChildHeld)
@@ -1663,7 +1774,7 @@ fn removeHeld(
     node: anytype,
     suppress_observers: bool,
 ) (DOMException || error{OutOfMemory})!void {
-    try removeHeldMoving(node, suppress_observers);
+    try removeHeldMoving(node, suppress_observers, .kept);
 }
 
 /// DOM insert step 4.1, "remove its children with the suppress observers flag set", for a
@@ -1754,9 +1865,12 @@ fn inTreeOf(node: ?*runtime.Instance, root: *NodeBase) bool {
 /// Blink and WebKit move a fragment's children with no bookkeeping beyond
 /// the removal itself (ContainerNode::InsertBefore -> CollectChildrenAnd
 /// RemoveFromOldParent, a NodeVector of the held children).
+///
+/// `hold` is the remover's: kept for the caller, or ended here with the removal (`remove`).
 fn removeHeldMoving(
     node: anytype,
     suppress_observers: bool,
+    comptime hold: enum { kept, ended },
 ) (DOMException || error{OutOfMemory})!void {
     // Step 1: Let parent be node's parent
     const parent = node.parent_node orelse {
@@ -1771,20 +1885,16 @@ fn removeHeldMoving(
     // the removal and before any frame in it is disconnected).
     if (inspector_probes.active()) inspector_probes.willRemoveDOMNode(node);
 
-    // The parent's Browser's allocator, looked up once (lane ins653).
-    const allocator = parent.allocator();
+    // What the steps below ask of node's node document, which is parent's too, read once (Around).
+    const removed: *NodeBase = @ptrCast(node);
+    const parent_node: *NodeBase = @ptrCast(parent);
+    var around: Around = .of(parent_node);
 
-    // Steps 3-4 walk the live ranges and NodeIterators of node's document: one read of the
-    // document's bits says whether it ever had either (NodeBase.DocumentBits; both are null
-    // for a node that names no live document, whose steps find none).
-    if (@as(*NodeBase, @ptrCast(node)).getNodeDocument()) |document| {
-        const seen = document.documentBits().*;
-        // Step 3: Run the live range pre-remove steps
-        if (seen.live_ranges_seen) runLiveRangePreRemoveSteps(node);
+    // Step 3: Run the live range pre-remove steps
+    if (around.seen.live_ranges_seen) runLiveRangePreRemoveSteps(removed);
 
-        // Step 4: For each NodeIterator, run pre-remove steps
-        if (seen.node_iterators_seen) runNodeIteratorPreRemoveSteps(node);
-    }
+    // Step 4: For each NodeIterator, run pre-remove steps
+    if (around.seen.node_iterators_seen) runNodeIteratorPreRemoveSteps(node);
 
     // Step 5: Let oldPreviousSibling be node's previous sibling
     const oldPreviousSibling: ?*NodeBase = node.previousSibling();
@@ -1799,13 +1909,13 @@ fn removeHeldMoving(
     // The parent write, and the holds it moves (refcount, step 3), with the
     // remover's hold (removeHeld); a wrapped root leaves its old tree's
     // opaque root (step 4).
-    refcount.unlinkChildHeld(@ptrCast(node));
-    errdefer refcount.endRemovalHold(@ptrCast(node));
+    if (around.shared()) |document| refcount.unlinkChildHeldIn(removed, document) else refcount.unlinkChildHeld(removed);
+    errdefer refcount.endRemovalHold(removed);
     // The style invalidation's decision for this tree version move
     // (style/invalidation.zig childListChanged), with the siblings the node
-    // had.
-    style_engine.childListChanged(@ptrCast(parent), @ptrCast(node), oldPreviousSibling, oldNextSibling, false);
-    leftTree(@ptrCast(node), @ptrCast(parent));
+    // had: for a document whose style was ever read.
+    if (around.seen.styles_read) style_engine.childListChanged(parent_node, removed, oldPreviousSibling, oldNextSibling, false);
+    leftTree(removed, parent_node);
 
     // Step 11: "Let isParentConnected be parent's connected" - read before
     // any removing step runs.
@@ -1813,37 +1923,41 @@ fn removeHeldMoving(
 
     // The subtree leaves its old tree - its flags, its tree scope's maps, the form owners it
     // carried out, steps 8-10's slots - and then steps 12-14, the removing steps of node and of
-    // each shadow-including descendant.
-    removedFrom(allocator, @ptrCast(node), @ptrCast(parent), parent_connected);
+    // each shadow-including descendant. A step that acted may have changed what is around.
+    if (removedFrom(removed, parent_node, parent_connected, &around)) around = .of(parent_node);
 
     // Step 15: transient registered observers on node, for every observer
     // of an inclusive ancestor of parent that observes its subtree.
     // Steps 15 and 16 ask the document's bit once: no observer was ever
     // registered on one of its nodes, and neither step has anything to do.
-    const observed = mutation_observer.observersPossible(@ptrCast(parent));
-    if (observed) try createTransientObserversForRemovedNode(node, parent);
+    if (around.seen.mutation_observers_seen) {
+        try createTransientObserversForRemovedNode(node, parent);
 
-    // Step 16: If suppress observers flag is unset, queue a tree mutation record
-    if (observed and !suppress_observers) {
-        var removed_nodes_buf: [1]*NodeBase = undefined;
-        removed_nodes_buf[0] = node;
-        // TODO: Phase 6 (whatwg-9wkz8) - MutationObserver integration
-        queueTreeMutationRecordForObservers(
-            allocator,
-            parent,
-            &[_]*NodeBase{},
-            removed_nodes_buf[0..1],
-            oldPreviousSibling,
-            oldNextSibling,
-        );
+        // Step 16: If suppress observers flag is unset, queue a tree mutation record
+        if (!suppress_observers) {
+            var removed_nodes_buf: [1]*NodeBase = undefined;
+            removed_nodes_buf[0] = node;
+            queueTreeMutationRecord(
+                parent,
+                &[_]*NodeBase{},
+                removed_nodes_buf[0..1],
+                oldPreviousSibling,
+                oldNextSibling,
+            );
+        }
     }
 
     // Step 17: Run the children changed steps for parent
-    runChildrenChangedSteps(parent, .removed);
+    if (node_steps.runChildrenChangedIn(parent_node, .removed, around.seen)) around = .of(parent_node) else around.stands();
 
     if (refcount.treeChecksOn()) {
         refcount.checkAround(@ptrCast(parent));
         refcount.checkAround(@ptrCast(node));
+    }
+
+    // `remove`'s end.
+    if (hold == .ended) {
+        if (around.shared()) |document| refcount.endRemovalHoldIn(removed, document) else refcount.endRemovalHold(removed);
     }
 }
 
@@ -2030,7 +2144,6 @@ pub fn move(node: *NodeBase, new_parent: *NodeBase, child: ?*NodeBase) DOMExcept
     // non-null." Step 1 holds it: a parentless node is its own
     // shadow-including root, which step 2 keeps from being newParent's.
     const old_parent = node.parent_node orelse return error.HierarchyRequestError;
-    const allocator = new_parent.allocator();
 
     // CDP's DOM agents: a move is Blink's removal and insertion
     // (ContainerNode::moveBefore runs WillRemoveChild, then
@@ -2072,7 +2185,7 @@ pub fn move(node: *NodeBase, new_parent: *NodeBase, child: ?*NodeBase) DOMExcept
     // slot change for oldParent." 16. "If node has an inclusive descendant
     // that is a slot": assign slottables for a tree with oldParent's root,
     // then with node. (The remove steps 8-10.)
-    removingSlotSteps(allocator, node, old_parent);
+    removingSlotSteps(node, old_parent, &.of(old_parent));
 
     // 17. "Add transient registered observers given node and oldParent."
     // An allocation failure leaves those observers out, not the move half
@@ -2087,11 +2200,7 @@ pub fn move(node: *NodeBase, new_parent: *NodeBase, child: ?*NodeBase) DOMExcept
     // 18. "If child is non-null": "For each live range whose start node is
     // newParent and start offset is greater than child's index: increase its
     // start offset by 1", and the same for end nodes and end offsets.
-    if (child) |c| {
-        // The index is counted only when there are live ranges (insert's
-        // step 5 does the same).
-        if (nodeDocument(new_parent)) |doc| if (hasLiveRanges(doc)) updateRangesForInsertion(doc, new_parent, getChildIndex(c) orelse 0);
-    }
+    if (child) |c| runLiveRangeInsertSteps(new_parent, c, 1);
 
     // 19. "Let newPreviousSibling be child's previous sibling if child is
     // non-null, and newParent's last child otherwise."
@@ -2117,7 +2226,7 @@ pub fn move(node: *NodeBase, new_parent: *NodeBase, child: ?*NodeBase) DOMExcept
     // whose assigned nodes is empty, then run signal a slot change for
     // newParent." 24. "Run assign slottables for a tree with node's root."
     // (The insert steps 7.4-7.6.)
-    insertionSlotSteps(allocator, node, new_parent);
+    insertionSlotSteps(node, new_parent, &.of(new_parent));
 
     // CDP's DOM agents: the move's insertion (DidInsertDOMNode).
     if (inspector_probes.active()) inspector_probes.didInsertDOMNode(node);
@@ -2134,10 +2243,10 @@ pub fn move(node: *NodeBase, new_parent: *NodeBase, child: ?*NodeBase) DOMExcept
     // 26. "Queue a tree mutation record for oldParent with « », « node »,
     // oldPreviousSibling, and oldNextSibling."
     const moved_nodes = [_]*NodeBase{node};
-    queueTreeMutationRecord(allocator, old_parent, &[_]*NodeBase{}, &moved_nodes, old_previous_sibling, old_next_sibling);
+    queueTreeMutationRecord(old_parent, &[_]*NodeBase{}, &moved_nodes, old_previous_sibling, old_next_sibling);
     // 27. "Queue a tree mutation record for newParent with « node », « »,
     // newPreviousSibling, and child."
-    queueTreeMutationRecord(allocator, new_parent, &moved_nodes, &[_]*NodeBase{}, new_previous_sibling, child);
+    queueTreeMutationRecord(new_parent, &moved_nodes, &[_]*NodeBase{}, new_previous_sibling, child);
 
     if (refcount.treeChecksOn()) {
         refcount.checkAround(old_parent);
@@ -2161,23 +2270,23 @@ inline fn documentMayHave(node: *NodeBase, comptime field: []const u8) bool {
 /// [ruling ins653-30]; Blink's Node::CheckSlotChange tests the node's own IsInShadowTree and its
 /// parent's shadow root, Gecko's MaybeSlotHostChild and WebKit's hostChildElementDidChange the
 /// same). A Debug build asks the steps anyway.
-fn insertionSlotSteps(allocator: std.mem.Allocator, node: *NodeBase, parent: *NodeBase) void {
-    if (!documentMayHave(parent, "shadow_trees_seen")) {
+fn insertionSlotSteps(node: *NodeBase, parent: *NodeBase, around: *const Around) void {
+    if (!around.seen.shadow_trees_seen) {
         if (node_steps.auditingNow() and shadow_dom_algorithms.slotStepsApply(node, parent)) invariant.fail(@src(), "an insertion's slot steps were skipped (NodeBase.DocumentBits.shadow_trees_seen) and would have acted");
         return;
     }
-    shadow_dom_algorithms.runInsertionSlotSteps(allocator, node, parent) catch |err| {
+    shadow_dom_algorithms.runInsertionSlotSteps(parent.allocator(), node, parent) catch |err| {
         std.log.scoped(.mutation).warn("slot assignment after insertion failed: {}", .{err});
     };
 }
 
 /// The slot steps of remove (8-10) and move (14-16); see insertionSlotSteps.
-fn removingSlotSteps(allocator: std.mem.Allocator, node: *NodeBase, parent: *NodeBase) void {
-    if (!documentMayHave(parent, "shadow_trees_seen")) {
+fn removingSlotSteps(node: *NodeBase, parent: *NodeBase, around: *const Around) void {
+    if (!around.seen.shadow_trees_seen) {
         if (node_steps.auditingNow() and shadow_dom_algorithms.slotStepsApply(node, parent)) invariant.fail(@src(), "a removal's slot steps were skipped (NodeBase.DocumentBits.shadow_trees_seen) and would have acted");
         return;
     }
-    shadow_dom_algorithms.runRemovingSlotSteps(allocator, node, parent) catch |err| {
+    shadow_dom_algorithms.runRemovingSlotSteps(parent.allocator(), node, parent) catch |err| {
         std.log.scoped(.mutation).warn("slot assignment after removal failed: {}", .{err});
     };
 }
@@ -2252,14 +2361,6 @@ fn hostsTemplateContents(node: *const NodeBase) bool {
     return @import("template_contents.zig").contentOf(instance) != null;
 }
 
-// Stub: Queue tree mutation record for NodeBase nodes
-//
-// TODO: MutationObserver integration is stubbed out during unified DOM tree refactoring.
-// The mutation_observer_algorithms.queueTreeMutationRecord function expects:
-//   - target: *Node (WebIDL interface)
-//   - added_nodes: *NodeList (WebIDL interface)
-//   - removed_nodes: *NodeList (WebIDL interface)
-
 /// `node`'s node document, which the live-range and NodeIterator steps key
 /// their lists on, read through the Node interface. A document is its own node
 /// document.
@@ -2298,90 +2399,144 @@ fn holdTeardownsFor(document: *runtime.Instance) engine.TeardownHold {
     return engine.holdTeardowns(document.ctx);
 }
 
-/// Helper: Run live range pre-remove steps
-/// Spec: https://dom.spec.whatwg.org/#concept-node-remove steps 4-7
+/// One pass over a document's live ranges for the steps of "insert" and
+/// "remove", which find a boundary point to move in few of them, or in none.
+///
+/// Moving one is Range's (dom.range_boundaries): it redraws the edge that
+/// keeps the boundary's node, and tells the selection the range is of - engine
+/// calls, which can start a collection whose prologue tears down the ranges
+/// collected before it, each leaving this list under the pass
+/// (live_range_list.zig; lane rangeuaf). So before the first one the pass joins
+/// the list's walks and holds teardowns (`moving`). Until then it only reads,
+/// and a pass that moves nothing does neither (lane ins653).
+const RangePass = struct {
+    document: *runtime.Instance,
+    ranges: *document_internals.LiveObjects,
+    live: *const range_boundaries.LiveRange,
+    walk: document_internals.LiveObjects.Walk,
+    hold: ?engine.TeardownHold = null,
+
+    /// Null for a document with no live range.
+    inline fn of(document: *runtime.Instance) ?RangePass {
+        if (!documentBitsOf(document).live_ranges_seen) return null;
+        const ranges = document_internals.liveRanges(document) orelse return null;
+        if (ranges.isEmpty()) return null;
+        return .{ .document = document, .ranges = ranges, .live = range_boundaries.liveRange() orelse return null, .walk = ranges.unlistedWalk() };
+    }
+
+    /// Before each boundary point that is moved.
+    inline fn moving(self: *RangePass) void {
+        if (self.hold == null) self.join();
+    }
+
+    noinline fn join(self: *RangePass) void {
+        self.hold = holdTeardownsFor(self.document);
+        self.ranges.joinWalk(&self.walk);
+    }
+
+    inline fn end(self: *RangePass) void {
+        const hold = self.hold orelse return;
+        self.ranges.endWalk(&self.walk);
+        hold.release();
+    }
+};
+
+/// The index of a child, looked for when a step first needs it: a pass over
+/// ranges whose boundaries are all in other nodes needs none (Blink's
+/// RangeBoundaryPoint keeps the child before a boundary and counts its offset
+/// when script asks for it, so its steps never do).
+const AskedIndex = struct {
+    parent: *NodeBase,
+    child: *NodeBase,
+    found: ?u32 = null,
+
+    inline fn get(self: *AskedIndex) u32 {
+        return self.found orelse self.find();
+    }
+
+    noinline fn find(self: *AskedIndex) u32 {
+        const index = child_index.indexOf(self.parent, self.child);
+        self.found = index;
+        return index;
+    }
+};
+
+/// DOM "remove" steps 4 to 7 for `node`, which is still its parent's child: a
+/// boundary point inside node goes to node's place in its parent, and one after
+/// that place in the parent moves down by one.
+///
+/// Spec: https://dom.spec.whatwg.org/#live-range-pre-remove-steps
 ///
 /// Each live range's boundary points are read once, through Range's
-/// dom.range_boundaries steps, and kept current here as steps 4 and 5 move
-/// them: Range's setters change nothing else, so steps 6 and 7 read what the
-/// range now holds.
-///
-/// The ranges are walked through a cursor, never a slice: setting a
-/// boundary redraws the range's edge to its node, an engine call that can
-/// start a collection, and the collection's prologue tears down the ranges
-/// collected before it - each leaving this list mid-walk
-/// (live_range_list.zig; lane rangeuaf).
-fn runLiveRangePreRemoveSteps(node: anytype) void {
-    // Get the node's document to access the list of live ranges
-    const doc_instance = nodeDocument(node) orelse return;
-    if (!documentBitsOf(doc_instance).live_ranges_seen) return;
-
-    // The document's live ranges
-    const ranges = document_internals.liveRanges(doc_instance) orelse return;
-    if (ranges.isEmpty()) return;
-
-    // Get the parent and index for updating boundary points (a walk: only
-    // when there are live ranges)
+/// dom.range_boundaries steps. Steps 4 and 6 are alternatives for its start, and
+/// 5 and 7 for its end: a boundary that step 4 sets to (parent, index) is not
+/// after index.
+fn runLiveRangePreRemoveSteps(node: *NodeBase) void {
+    // Steps 1 and 2: "Let parent be node's parent."
     const parent = node.parent_node orelse return;
-    const index = getChildIndex(node) orelse return;
-    const live = range_boundaries.liveRange() orelse return;
-    const node_ptr: *const NodeBase = @ptrCast(node);
+    const container = parent.registeredInstance() orelse return;
+    var pass = RangePass.of(nodeDocument(node) orelse return) orelse return;
+    defer pass.end();
+    // Step 3: "Let index be node's index."
+    var index: AskedIndex = .{ .parent = parent, .child = node };
+    const itself = node.registeredInstance();
+    const leaf = node.firstChild() == null;
+    while (pass.walk.nextEntry()) |range| {
+        const points = pass.live.points(range) orelse continue;
 
-    // Iterate through all live ranges registered with this document
-    const hold = holdTeardownsFor(doc_instance);
-    defer hold.release();
-    var walk: document_internals.LiveObjects.Walk = undefined;
-    ranges.beginWalk(&walk);
-    defer ranges.endWalk(&walk);
-    while (walk.nextEntry()) |range| {
-        var points = live.points(range) orelse continue;
-
-        // Each boundary node is looked up once - the instance bridge is a
-        // pure lookup, which nothing in these steps changes - and once for
-        // both when the range starts and ends in one node (a collapsed range,
-        // a selection's caret), which also asks step 5's question of step 4.
-        const one_node = points.end_container != null and points.end_container == points.start_container;
-        var start_base: ?*NodeBase = if (points.start_container) |start_node| instance_bridge.getNodeBase(start_node) else null;
-        var end_base: ?*NodeBase = if (one_node) start_base else if (points.end_container) |end_node| instance_bridge.getNodeBase(end_node) else null;
-
-        // Step 4: For each live range whose start node is an inclusive descendant of node,
-        // set its start to (parent, index)
-        const start_inside = if (start_base) |base| tree_helpers.isInclusiveDescendant(node_ptr, base) else false;
+        // Step 4: "For each live range whose start node is an inclusive descendant of node, set its start to (parent, index)."
+        const start_inside = boundaryInside(node, itself, leaf, points.start_container);
         if (start_inside) {
-            // Cast parent to runtime.Instance
-            if (instance_bridge.getInstance(parent)) |parent_instance| {
-                const container: *runtime.Instance = @ptrCast(@alignCast(parent_instance));
-                live.set_start(range, container, @intCast(index));
-                points.start_container = container;
-                points.start_offset = @intCast(index);
-                start_base = instance_bridge.getNodeBase(container);
-            }
+            pass.moving();
+            pass.live.set_start(range, container, index.get());
+        } else if (points.start_container == container and points.start_offset > index.get()) {
+            // Step 6: "For each live range whose start node is parent and start offset is greater than index, decrease its
+            // start offset by 1."
+            pass.moving();
+            pass.live.set_start_offset(range, points.start_offset - 1);
         }
 
-        // Step 5: For each live range whose end node is an inclusive descendant of node,
-        // set its end to (parent, index)
-        const end_inside = if (one_node) start_inside else if (end_base) |base| tree_helpers.isInclusiveDescendant(node_ptr, base) else false;
-        if (end_inside) {
-            // Cast parent to runtime.Instance
-            if (instance_bridge.getInstance(parent)) |parent_instance| {
-                const container: *runtime.Instance = @ptrCast(@alignCast(parent_instance));
-                live.set_end(range, container, @intCast(index));
-                points.end_container = container;
-                points.end_offset = @intCast(index);
-                end_base = instance_bridge.getNodeBase(container);
-            }
+        // Step 5: "For each live range whose end node is an inclusive descendant of node, set its end to (parent, index)."
+        // A range that starts and ends in one node (a collapsed range, a selection's caret) has step 4's answer.
+        if (if (points.end_container == points.start_container) start_inside else boundaryInside(node, itself, leaf, points.end_container)) {
+            pass.moving();
+            pass.live.set_end(range, container, index.get());
+        } else if (points.end_container == container and points.end_offset > index.get()) {
+            // Step 7: "For each live range whose end node is parent and end offset is greater than index, decrease its end
+            // offset by 1."
+            pass.moving();
+            pass.live.set_end_offset(range, points.end_offset - 1);
         }
+    }
+}
 
-        // Step 6: For each live range whose start node is parent and start offset is greater than index,
-        // decrease its start offset by 1
-        if (start_base == parent and points.start_offset > index) {
-            live.set_start_offset(range, @intCast(points.start_offset - 1));
+/// Whether `container`, a boundary's node, is an inclusive descendant of `node`: `itself`, or for a node that is no
+/// `leaf` one under it.
+inline fn boundaryInside(node: *const NodeBase, itself: ?*runtime.Instance, leaf: bool, container: ?*runtime.Instance) bool {
+    const boundary = container orelse return false;
+    if (boundary == itself) return true;
+    if (leaf) return false;
+    return tree_helpers.isDescendant(node, instance_bridge.getNodeBase(boundary) orelse return false);
+}
+
+/// DOM "insert" step 5, for `count` nodes about to be linked before `child`: "For each live range whose start node is
+/// parent and start offset is greater than child's index, increase its start offset by count", and the same for its end.
+///
+/// Spec: https://dom.spec.whatwg.org/#concept-node-insert
+fn runLiveRangeInsertSteps(parent: *NodeBase, child: *NodeBase, count: usize) void {
+    const container = parent.registeredInstance() orelse return;
+    var pass = RangePass.of(nodeDocument(parent) orelse return) orelse return;
+    defer pass.end();
+    var index: AskedIndex = .{ .parent = parent, .child = child };
+    while (pass.walk.nextEntry()) |range| {
+        const points = pass.live.points(range) orelse continue;
+        if (points.start_container == container and points.start_offset > index.get()) {
+            pass.moving();
+            pass.live.set_start_offset(range, @intCast(points.start_offset + count));
         }
-
-        // Step 7: For each live range whose end node is parent and end offset is greater than index,
-        // decrease its end offset by 1
-        if (end_base == parent and points.end_offset > index) {
-            live.set_end_offset(range, @intCast(points.end_offset - 1));
+        if (points.end_container == container and points.end_offset > index.get()) {
+            pass.moving();
+            pass.live.set_end_offset(range, @intCast(points.end_offset + count));
         }
     }
 }
@@ -2619,60 +2774,6 @@ fn runNodeIteratorPreRemoveSteps(node: anytype) void {
     }
 }
 
-/// Helper: Update ranges when inserting before child
-fn updateRangesForInsertion(doc: anytype, parent: anytype, child_index: usize) void {
-    updateRangesForInsertionWithCount(doc, parent, child_index, 1);
-}
-
-/// Helper: Update ranges when inserting multiple nodes before child
-/// Spec: https://dom.spec.whatwg.org/#concept-node-insert step 5
-/// For each live range whose start/end node is parent and offset > child_index,
-/// increase offset by count
-fn updateRangesForInsertionWithCount(doc: anytype, parent: anytype, child_index: usize, count: usize) void {
-    // Cast document to runtime.Instance
-    const doc_instance: *runtime.Instance = @ptrCast(@alignCast(doc));
-
-    // The document's live ranges
-    const ranges = document_internals.liveRanges(doc_instance) orelse return;
-
-    // Get parent as a pointer for comparison
-    const parent_base: *const NodeBase = @ptrCast(parent);
-
-    if (ranges.isEmpty()) return;
-    const live = range_boundaries.liveRange() orelse return;
-
-    // For each live range, update offsets if necessary - through a cursor,
-    // like every walk of the list (runLiveRangePreRemoveSteps).
-    const hold = holdTeardownsFor(doc_instance);
-    defer hold.release();
-    var walk: document_internals.LiveObjects.Walk = undefined;
-    ranges.beginWalk(&walk);
-    defer ranges.endWalk(&walk);
-    while (walk.nextEntry()) |range| {
-        // Get range boundary points (an offset change moves no container),
-        // and their nodes - one lookup when the range starts and ends in one
-        // node, as in the pre-remove steps.
-        const points = live.points(range) orelse continue;
-        const start_base: ?*NodeBase = if (points.start_container) |start_node| instance_bridge.getNodeBase(start_node) else null;
-        const end_base: ?*NodeBase = if (points.end_container) |end_node|
-            (if (points.start_container == end_node) start_base else instance_bridge.getNodeBase(end_node))
-        else
-            null;
-
-        // For each live range whose start node is parent and start offset is greater than child's index,
-        // increase its start offset by count.
-        if (start_base == parent_base and points.start_offset > child_index) {
-            live.set_start_offset(range, @intCast(points.start_offset + count));
-        }
-
-        // For each live range whose end node is parent and end offset is greater than child's index,
-        // increase its end offset by count.
-        if (end_base == parent_base and points.end_offset > child_index) {
-            live.set_end_offset(range, @intCast(points.end_offset + count));
-        }
-    }
-}
-
 /// Move step 13: `node` leaves `old_parent`'s children - the sibling links
 /// and both ends (the links are the children: NodeBase.children), as
 /// removeHeld's step 7. Its parent link stays until linkForMove
@@ -2820,7 +2921,12 @@ fn instanceOfNode(node: ?*NodeBase) ?*runtime.Instance {
 /// ins653-30]). `node`'s own document: a removed node keeps it, and an inserted one is its
 /// parent's. A Debug build asks whether there was one all the same.
 fn formSubtreeMoved(node: *NodeBase, old_parent: ?*NodeBase, new_parent: ?*NodeBase) void {
-    if (!documentMayHave(node, "form_owners_seen")) {
+    formSubtreeMovedIn(documentMayHave(node, "form_owners_seen"), node, old_parent, new_parent);
+}
+
+/// `formSubtreeMoved`, where `seen` is whether `node`'s document may have a kept form owner.
+inline fn formSubtreeMovedIn(seen: bool, node: *NodeBase, old_parent: ?*NodeBase, new_parent: ?*NodeBase) void {
+    if (!seen) {
         if (node_steps.auditingNow()) if (instanceOfNode(node)) |instance| if (custom_elements.formOwnersKept(instance)) invariant.fail(@src(), "a form owner reset was skipped (NodeBase.DocumentBits.form_owners_seen) and had an owner to reset");
         return;
     }

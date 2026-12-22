@@ -29,11 +29,9 @@ pub fn init(
 }
 
 pub fn deinit(instance: *runtime.Instance) void {
-    const state = instance.getState(State);
-    if (state.own._internal) |slots| {
-        state.own._internal = null;
-        slots.deinit();
-    }
+    const slots = sw.stream_slots.get(instance) orelse return;
+    sw.stream_slots.remove(instance);
+    slots.deinit();
 }
 
 /// `new WritableStream(underlyingSink, strategy)` - § 5.2.4.
@@ -47,7 +45,6 @@ pub fn call_constructor(ctx: runtime.Context, underlyingSink: webidl.Opt(runtime
     // Step 1: If underlyingSink is missing, set it to null. It is typed
     // `object`, so undefined is "missing" and every other non-object throws.
     var sink_object: ?js.Value = null;
-    defer js.disposeOptional(&sink_object);
     if (underlyingSink.was_passed) switch (underlyingSink.value) {
         .undefined => {},
         .handle => {
@@ -77,26 +74,23 @@ pub fn call_constructor(ctx: runtime.Context, underlyingSink: webidl.Opt(runtime
 
     // Step 4: Perform ! InitializeWritableStream(this).
     const instance = try sw.newStream(ctx);
+    const generation = runtime.SlabAllocator.generationOf(instance);
+    errdefer instance.releaseIfUnwrapped(generation);
+    try engine.bindConstructed(instance);
 
     // Step 7: Perform ? SetUpWritableStreamDefaultControllerFromUnderlyingSink(
     // this, underlyingSink, underlyingSinkDict, highWaterMark, sizeAlgorithm).
-    const controller = sw.newController(ctx, instance, sink.?, high_water_mark, size) catch |err| {
-        runtime.Instance.deinit(instance);
-        return err;
-    };
+    const controller = try sw.newController(ctx, instance, sink.?, high_water_mark, size);
     // The controller owns the algorithms from here.
     sink = null;
     size = .one;
     // start() may throw after the controller was handed to script: both are
-    // the wrapper cache's then - the setup traced the stream from its
-    // controller (which made the stream's wrapper) before start ran. One the
+    // the wrapper cache's then - the setup traced the controller from its
+    // stream (which made the controller's wrapper) before start ran. One the
     // engine could not wrap is nobody's, and freed here.
-    const generations = .{ runtime.SlabAllocator.generationOf(instance), runtime.SlabAllocator.generationOf(controller) };
-    sw.setUpController(realm, instance, controller) catch |err| {
-        controller.releaseIfUnwrapped(generations[1]);
-        instance.releaseIfUnwrapped(generations[0]);
-        return err;
-    };
+    const controller_generation = runtime.SlabAllocator.generationOf(controller);
+    errdefer controller.releaseIfUnwrapped(controller_generation);
+    try sw.setUpController(realm, instance, controller);
     return instance;
 }
 
@@ -136,8 +130,7 @@ pub fn call_close(instance: *runtime.Instance) anyerror!runtime.JSValue {
 /// `getWriter()` - § 5.2.4: Return ? AcquireWritableStreamDefaultWriter(this).
 pub fn call_getWriter(instance: *runtime.Instance) anyerror!*runtime.Instance {
     _ = sw.streamOf(instance) orelse return error.TypeError;
-    const realm = try js.Realm.of(instance);
-    return sw.acquireWriter(realm, instance);
+    return sw.acquireWriter(instance);
 }
 
 /// Post-construction hook the V8 binding calls for every WritableStream.

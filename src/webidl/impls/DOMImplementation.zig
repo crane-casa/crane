@@ -207,14 +207,13 @@ pub fn call_createDocument(instance: *runtime.Instance, namespace: ?runtime.DOMS
         element = try interfaces.Document.call_createElementNS(document, namespace, qualifiedName, .notPassed());
     }
 
-    // Step 4: If doctype is non-null, append doctype to document
-    if (doctype.was_passed) {
-        if (doctype.value) |dt| {
-            try node_document.set(dt, document);
-            // Use interface instead of impl (per Golden Rule #13)
-            _ = try interfaces.Node.call_appendChild(document, dt);
-        }
-    }
+    // Step 4: "If doctype is non-null, append doctype to document": and "insert" adopts it, which takes it out of its old
+    // parent and only then gives it its new node document (DOM "adopt" steps 2 and 3). Named the new one here, before it left,
+    // it was counted out of the wrong document's tree (dom.refcount SharedDocument; createDocument(null, null,
+    // document.doctype)).
+    if (doctype.was_passed) if (doctype.value) |given| {
+        _ = try interfaces.Node.call_appendChild(document, given);
+    };
 
     // Step 5: If element is non-null, append element to document
     if (element) |elem| {

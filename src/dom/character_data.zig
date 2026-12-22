@@ -204,6 +204,15 @@ pub const Data = struct {
         self.word.* = .zero;
     }
 
+    /// The data of a copy "clone a node" makes from its source (dom.node_copy), just claimed: the
+    /// source's two words, with a block of the copy's own where the bytes are in one.
+    pub inline fn copyFrom(self: Data, allocator: std.mem.Allocator, source: Data) error{OutOfMemory}!void {
+        var word = source.word.*;
+        if (source.storage() == .heap) word = .{ .ptr = (try allocator.dupe(u8, source.getData())).ptr };
+        self.word.* = word;
+        self.head.* = source.head.*;
+    }
+
     /// Every call below that can allocate or free takes the allocator the
     /// data's block lives in: the same one, every time.
     pub fn deinit(self: Data, allocator: std.mem.Allocator) void {
@@ -400,6 +409,10 @@ pub const Head = extern struct {
     /// of page text in its leaf word are only ever read as another
     /// CharacterData's leaf word, never as an element's link.
     pub const heap_kind: runtime.heap.NodeKind = .character_data;
+
+    /// The text in the leaf word is all a CharacterData node has to end
+    /// (dom.plain_teardown).
+    pub const plain_teardown: @import("plain_teardown.zig").Level = .text;
 
     /// The data's length in bytes, and whether its bytes are the shared blob's.
     size: Data.Size,

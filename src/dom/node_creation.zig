@@ -49,7 +49,11 @@ pub const ElementSteps = struct {
     /// filter reads them for every element it visits, so not through the
     /// IDL getters, which copy each one).
     names: ?*const fn (*runtime.Instance) ?ElementNames = null,
+    /// Run the change steps of the attributes `element`, a copy made from its source, was born with.
+    run_copied_attribute_steps: ?*const fn (element: *runtime.Instance, copies: *Copies) void = null,
 };
+
+const Copies = @import("attribute_change_steps.zig").Copies;
 
 /// What DocumentType supplies.
 pub const DocumentTypeSteps = struct {
@@ -117,6 +121,13 @@ pub fn elementNames(element: *runtime.Instance) ?ElementNames {
     return read(element);
 }
 
+/// DOM "clone a single node" step 3 for `element`, a copy born with its source's attribute list
+/// (dom.node_copy): the attribute change steps that can act on it. Element's.
+pub fn runCopiedAttributeSteps(element: *runtime.Instance, copies: *Copies) void {
+    const steps = node_steps.read().element orelse return;
+    if (steps.run_copied_attribute_steps) |run| run(element, copies);
+}
+
 pub fn elementIsValue(element: *runtime.Instance) ?[]const u8 {
     const steps = node_steps.read().element orelse return null;
     const read = steps.is_value orelse return null;
@@ -135,6 +146,17 @@ pub fn setDoctypeIds(doctype: *runtime.Instance, name: ?[]const u8, public_id: ?
 pub fn destroyUninserted(node: *runtime.Instance) void {
     const steps = node_steps.read().node orelse return;
     steps.destroy_uninserted(node);
+}
+
+/// `node`, of the slab generation `generation`, is what a sink's parse gave it to insert
+/// (html.html_insertion.legacyParse), and the sink is done with it: the fragment, whose children
+/// have moved, or the only child the fragment would have had. A node that was inserted is its
+/// tree's from then on, or whoever took it out again, and may be gone; one its maker still has - the
+/// reference it was born with says so (NodeBase.RcFlags.creator) - goes.
+pub fn destroyUnlessInserted(node: *runtime.Instance, generation: u64) void {
+    if (runtime.SlabAllocator.generationOf(node) != generation) return;
+    const base = @import("node_base.zig").ofLiveNode(node) orelse return;
+    if (base.rc_flags.creator) destroyUninserted(node);
 }
 
 /// A node a native creator made for its own use and is done with - a

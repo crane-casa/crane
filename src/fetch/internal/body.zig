@@ -110,6 +110,16 @@ pub const Body = struct {
     /// entries). Materialized when the body's stream or upload reads it.
     lazy: ?BodyLazySource = null,
 
+    /// The method reading the whole body with no stream made for it
+    /// (fetch_body.FullRead), which has `pipe` and borrows `data`: told when
+    /// the body is freed under it.
+    reading: ?Reading = null,
+
+    pub const Reading = struct {
+        context: *anyopaque,
+        gone: *const fn (context: *anyopaque) void,
+    };
+
     const Self = @This();
     pub const LazySource = BodyLazySource;
 
@@ -296,6 +306,10 @@ pub const Body = struct {
 
     /// Deinitialize the body, freeing all resources.
     pub fn deinit(self: *Self) void {
+        if (self.reading) |reading| {
+            self.reading = null;
+            reading.gone(reading.context);
+        }
         if (self.pipe) |pipe| pipe.release();
         if (self.lazy) |lazy| lazy.release();
         if (self.upload_relay) |relay| {

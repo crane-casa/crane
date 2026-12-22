@@ -24,6 +24,7 @@
 //! them).
 
 const std = @import("std");
+const sorting = @import("sorting");
 const Allocator = std.mem.Allocator;
 const reflection = @import("dom").reflection;
 
@@ -574,12 +575,12 @@ fn formatArrayItems(arena: Allocator, preview: std.json.ObjectMap) !std.ArrayLis
         if (p != .object) continue;
         if (arrayIndex(str(p.object.get("name")), length)) |i| try indexed.append(arena, .{ .index = i, .property = p.object }) else try others.append(arena, p.object);
     }
-    std.mem.sort(Indexed, indexed.items, {}, struct {
+    sorting.stable(Indexed, indexed.items, {}, struct {
         fn less(_: void, a: Indexed, b: Indexed) bool {
             return a.index < b.index;
         }
     }.less);
-    std.mem.sort(std.json.ObjectMap, others.items, {}, struct {
+    sorting.stable(std.json.ObjectMap, others.items, {}, struct {
         fn less(_: void, a: std.json.ObjectMap, b: std.json.ObjectMap) bool {
             return sortValue(a) < sortValue(b);
         }
@@ -614,7 +615,7 @@ fn formatObjectItems(arena: Allocator, preview: std.json.ObjectMap) !std.ArrayLi
     for (properties(preview)) |p| {
         if (p == .object and !std.mem.eql(u8, str(p.object.get("type")), "accessor")) try props.append(arena, p.object);
     }
-    std.mem.sort(std.json.ObjectMap, props.items, {}, struct {
+    sorting.stable(std.json.ObjectMap, props.items, {}, struct {
         fn less(_: void, a: std.json.ObjectMap, b: std.json.ObjectMap) bool {
             return sortValue(a) < sortValue(b);
         }

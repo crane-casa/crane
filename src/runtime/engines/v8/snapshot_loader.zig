@@ -50,6 +50,8 @@ const interface_bindings = @import("interface_bindings.zig");
 const interface_mod = @import("interface.zig");
 /// The generated interfaces, whose member tables the templates digest folds.
 const interfaces = @import("interfaces");
+/// The fields an interface's wrappers have for their edges, folded too.
+const lifetime = @import("runtime").lifetime;
 const host = @import("host");
 const memory_pool = @import("memory_pool.zig");
 /// The platform protocol: its preferred languages, for ICU's default locale.
@@ -575,7 +577,8 @@ pub fn constructsDigest(comptime table: anytype) u64 {
 
 /// The digest of the templates attached to the isolate snapshot, named in
 /// AddData order: each name and its interface's generated member tables
-/// (`Meta`, folded by `foldValue`), then the global's internal field count.
+/// (`Meta`, folded by `foldValue`) and the fields its wrappers have for
+/// their traced edges, then the global's internal field count.
 pub fn templatesDigest(comptime names: anytype) u64 {
     comptime {
         @setEvalBranchQuota(50_000_000);
@@ -584,6 +587,7 @@ pub fn templatesDigest(comptime names: anytype) u64 {
             h = foldBytes(h, name);
             const Meta = @field(interfaces, name).Meta;
             for (@typeInfo(Meta).@"struct".decl_names) |decl| h = foldValue(foldBytes(h, decl), @field(Meta, decl));
+            h = foldInt(h, lifetime.tracedFieldsOf(@field(interfaces, name).State));
         }
         var out = foldInt(h, @intCast(interface_mod.GLOBAL_INTERNAL_FIELD_COUNT));
         return out.final();

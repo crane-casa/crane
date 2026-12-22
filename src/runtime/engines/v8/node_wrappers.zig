@@ -25,8 +25,10 @@
 //!   processing hands each dead anchor's slot here (`collected`): the slot
 //!   written empty (raw: V8 frees the TracedNode in the same pause), the
 //!   release recorded - no V8 call, no count change, no free. A
-//!   young-generation collection that drops an unmodified wrapper does the
-//!   same from its roots handler (v8_wrapper.cpp NodeWrapperRootsHandler).
+//!   young-generation collection that drops an unmodified wrapper lets the
+//!   reference go itself, from its roots handler (v8_wrapper.cpp
+//!   NodeWrapperRootsHandler, plain_node_wrap.zig `dropped`), and records only
+//!   what may be the last hold of its node's tree.
 //!   After the collection, at the agent's safe point (v8_wrapper.cpp
 //!   `runQueuedFinalizers`, never inside the collector: lane v8up's
 //!   finalizer queue, which the releases join where the collection records
@@ -218,6 +220,9 @@ pub const Registry = struct {
     allocator: std.mem.Allocator,
     /// Wrappers whose anchor holds their slot now.
     live: usize = 0,
+    /// Wrappers a young collection dropped whose reference went there and then
+    /// (plain_node_wrap.zig `dropped`), cumulative (diagnostics, tests).
+    left_in_place: u64 = 0,
     released: std.ArrayListUnmanaged(Released) = .empty,
     /// Inside a full collection's atomic pause, from its marking (the
     /// anchors' registry's Trace, `traceKeeps`) to the end of its weak
@@ -257,10 +262,10 @@ pub const Registry = struct {
     /// (engine.traceVisitOnce): filled in a collection's atomic pause, emptied
     /// at the end of its marking (`markedCallback`), its capacity kept.
     visited: std.AutoHashMapUnmanaged(usize, void) = .empty,
-    /// The key `visited` answered last - in front of its hash: every
-    /// detached node of a document asks for that document's tree in turn
-    /// (design R4c). Zero when `visited` is empty.
-    last_visited: usize = 0,
+    /// The two keys `visited` was asked about last - in front of its hash.
+    /// Two, because a node's walk asks about two trees in turn: its own and
+    /// its document's (design R4c). Zero when `visited` is empty.
+    last_visited: [2]usize = .{ 0, 0 },
     /// -Dv8-wrapper-trace-check: the slots the walk named in this collection.
     traced: std.AutoHashMapUnmanaged(usize, void) = .empty,
     /// No walk was installed for a trace this collection (a test's override
@@ -268,6 +273,8 @@ pub const Registry = struct {
     walk_absent: bool = false,
     /// Anchors and keeps whose walk ran, cumulative (diagnostics, tests).
     walks: u64 = 0,
+    /// Look-ups in `visited`, cumulative (diagnostics, tests).
+    visit_lookups: u64 = 0,
     /// Holder anchors whose holder's nodes were traced, cumulative
     /// (diagnostics, tests; the redesign's P6).
     holder_traces: u64 = 0,
@@ -282,13 +289,26 @@ pub const Registry = struct {
     worlds: ?*const @import("protocol_worlds.zig").AgentWorlds = null,
 
     /// Release what the collections recorded - unless a walk holds the
-    /// agent's teardowns: its last resume drains (`drainOf`).
-    pub fn drain(self: *Registry) void {
+    /// agent's teardowns: its last resume drains (`drainOf`). `at` says
+    /// whether a node nothing holds any more may be freed on the way
+    /// (runtime.lifetime.releaseDead): at the agent's own safe point, where
+    /// its queue of dead trees frees too; never where a walk just ended, whose
+    /// caller may still use what the walk found.
+    fn drain(self: *Registry, at: enum { safe_point, walks_end }) void {
         if (self.ended) return;
         if (self.holds) |holds| if (holds.count != 0) return;
-        // One at a time, the next taken afresh: a release can run what wraps
-        // and collects, whose weak processing appends here.
-        while (self.released.pop()) |released| releaseOne(released);
+        const queue = switch (at) {
+            .safe_point => if (@import("isolate_templates.zig").getTemplateStorage(self.isolate)) |storage| storage.deferred_teardown else null,
+            .walks_end => null,
+        };
+        while (self.released.items.len != 0) {
+            // Those that only count, together, by the owner of the counts.
+            const let_go = runtime.lifetime.releaseDead(self.released.items, queue);
+            self.released.shrinkRetainingCapacity(self.released.items.len - let_go);
+            // One by itself, the next taken afresh: its release can run what
+            // wraps and collects, whose weak processing appends here.
+            if (self.released.pop()) |released| releaseOne(released);
+        }
         self.judged_old = 0;
         self.shrinkReleased();
         // Every recorded reference is released: what a collection's end of
@@ -441,7 +461,7 @@ fn ensureRegistry(isolate: *ffi.Isolate) error{ OutOfMemory, NoIsolateRecord }!*
     const registry = try alloc.create(Registry);
     errdefer alloc.destroy(registry);
     registry.* = .{ .isolate = isolate, .allocator = alloc, .holds = protocol_agents.teardownHoldsOf(isolate) };
-    if (!ffi.v8_Isolate_SetNodeWrappers(isolate, registry, &collected, &drainCallback, &endCallback, &instanceOfSlotC)) return error.NoIsolateRecord;
+    if (!ffi.v8_Isolate_SetNodeWrappers(isolate, registry, &collected, &@import("plain_node_wrap.zig").dropped, &drainCallback, &endCallback, &instanceOfSlotC)) return error.NoIsolateRecord;
     _ = ffi.v8_Isolate_SetNodeWrapperTracing(isolate, &traceAnchor, &traceKeeps, &markedCallback, if (wrapper_trace_check) &checkWalk else null, &traceHolder);
     return registry;
 }
@@ -487,7 +507,7 @@ fn endedCallback(raw_registry: ?*anyopaque, raw_slot: ?*anyopaque) callconv(.c) 
 /// `runQueuedFinalizers` -> `drainNodeWrappers`): the agent's drain.
 fn drainCallback(raw_registry: ?*anyopaque) callconv(.c) void {
     const registry: *Registry = @ptrCast(@alignCast(raw_registry.?));
-    registry.drain();
+    registry.drain(.safe_point);
 }
 
 /// The registry's end, at the start of v8_Isolate_Dispose (the isolate and
@@ -505,7 +525,7 @@ fn endCallback(raw_registry: ?*anyopaque) callconv(.c) void {
 /// `isolate`'s drain, after a walk's last resume (engine.resumeTeardowns).
 pub fn drainOf(isolate: *ffi.Isolate) void {
     const registry = registryOf(isolate) orelse return;
-    registry.drain();
+    registry.drain(.walks_end);
 }
 
 /// A wrap `adopt` made, held strongly by the binding's box until `arm`.
@@ -600,6 +620,28 @@ pub fn keepInYoungCollections(instance: *runtime.Instance) void {
     if (registry.worlds) |worlds| @import("protocol_worlds.zig").keepNodeWrappersInYoungCollections(worlds, isolate, instance);
 }
 
+/// `instance` is about to have something wait for its wrapper - a keep, an
+/// edge or a traced value taken before script saw it: a node says so itself,
+/// so that no wrap of it takes the short way past what waits
+/// (plain_node_wrap.zig). Every source calls it, before it records; for an
+/// instance that is no node there is nothing to say.
+pub fn noteWrapWaits(instance: *runtime.Instance) void {
+    const dom = @import("dom");
+    const node = targetOf(instance) orelse return;
+    dom.wrapper_tracing.noteWrapWaits(@ptrCast(@alignCast(node)));
+}
+
+/// What waits for the wrapper of `instance`, a node, or null: every source
+/// `noteWrapWaits` speaks for, asked itself (plain_node_wrap.zig `audit`).
+pub fn waitsForWrapper(cache: *@import("wrapper_cache.zig").WrapperCache, registry: *Registry, instance: *runtime.Instance) ?[]const u8 {
+    if (registry.liveKeep(instance) != null) return "a pending-activity keep";
+    if (cache.hasDeferredEdges(instance)) return "an edge";
+    if (cache.unwrapped_traced_owners.get(instance)) |generation| {
+        if (generation == runtime.SlabAllocator.generationOf(instance)) return "a traced value";
+    }
+    return null;
+}
+
 /// engine.keepPlatformObjectAliveChecked for a node: one more counted keep.
 /// The first holds the wrapper, if the node has one, and a wrap made while a
 /// keep remains (`arm`). `error.OutOfMemory` when the agent's keep table (or
@@ -614,6 +656,7 @@ pub fn keepChecked(instance: *runtime.Instance) error{OutOfMemory}!void {
         error.OutOfMemory => return error.OutOfMemory,
         error.NoIsolateRecord => return,
     };
+    noteWrapWaits(instance);
     const generation = runtime.SlabAllocator.generationOf(instance);
     registry.keeps_guard.beforeInsert(&registry.keeps);
     const gop = try registry.keeps.getOrPut(registry.allocator, instance);
@@ -803,9 +846,12 @@ pub fn noteWorlds(isolate: *ffi.Isolate, worlds: ?*const @import("protocol_world
 /// wrapper.
 pub fn traceVisitOnce(tracer: *Tracer, key: *const anyopaque) bool {
     const registry = tracer.registry;
-    if (registry.last_visited == @intFromPtr(key)) return false;
-    const entry = registry.visited.getOrPut(registry.allocator, @intFromPtr(key)) catch return true;
-    registry.last_visited = @intFromPtr(key);
+    const at = @intFromPtr(key);
+    if (registry.last_visited[0] == at or registry.last_visited[1] == at) return false;
+    registry.visit_lookups += 1;
+    const entry = registry.visited.getOrPut(registry.allocator, at) catch return true;
+    registry.last_visited[1] = registry.last_visited[0];
+    registry.last_visited[0] = at;
     return !entry.found_existing;
 }
 
@@ -945,7 +991,7 @@ fn markedCallback(raw_registry: ?*anyopaque) callconv(.c) void {
         @import("external_memory.zig").endOfMarking(registry.isolate, recorded[from..], &tracer);
     }
     endSet(&registry.visited, registry.allocator);
-    registry.last_visited = 0;
+    registry.last_visited = .{ 0, 0 };
     endSet(&registry.traced, registry.allocator);
     registry.walk_absent = false;
 }
@@ -1043,10 +1089,10 @@ fn nodeTypeOfSlot(slot: *NodeWrapperSlot) u16 {
 /// anchors' traces and the oracle's findings (diagnosticCounters'
 /// `node_wrapper_walks`, `node_wrapper_holder_traces` and
 /// `wrapper_trace_check_failures`).
-pub fn walkCountsOfCurrent() struct { walks: u64, holder_traces: u64, check_failures: u64 } {
-    const isolate = ffi.v8_Isolate_GetCurrent() orelse return .{ .walks = 0, .holder_traces = 0, .check_failures = 0 };
-    const registry = registryOf(isolate) orelse return .{ .walks = 0, .holder_traces = 0, .check_failures = 0 };
-    return .{ .walks = registry.walks, .holder_traces = registry.holder_traces, .check_failures = registry.trace_check_failures };
+pub fn walkCountsOfCurrent() struct { walks: u64 = 0, visit_lookups: u64 = 0, holder_traces: u64 = 0, check_failures: u64 = 0 } {
+    const isolate = ffi.v8_Isolate_GetCurrent() orelse return .{};
+    const registry = registryOf(isolate) orelse return .{};
+    return .{ .walks = registry.walks, .visit_lookups = registry.visit_lookups, .holder_traces = registry.holder_traces, .check_failures = registry.trace_check_failures };
 }
 
 /// engine.releaseNodeWrappers: `isolate`'s agent will run no more script.

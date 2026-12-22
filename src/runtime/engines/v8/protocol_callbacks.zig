@@ -268,6 +268,13 @@ fn ArgumentsWith(comptime capacity: usize) type {
             return self.pointers[0..self.count];
         }
 
+        /// The next argument is one the call makes itself (`SequenceArguments`):
+        /// its place, which the call does not read.
+        fn leaveToCall(self: *Self) void {
+            self.values[self.count] = .{ .ptr = undefined, .made = false };
+            self.count += 1;
+        }
+
         /// The Global the call roots already keep of `instance`'s wrapper, for
         /// an argument converted in the main world: the call passes it, BORROWED
         /// (dom_algorithm.handedOffHandle). Null across worlds, where the
@@ -394,6 +401,11 @@ fn ArgumentsWith(comptime capacity: usize) type {
                 self.count += 1;
                 return;
             }
+            // A union of interface types is the platform object it holds
+            // (WebIDL 3.2.25): converted as one.
+            if (comptime isPlatformObjectUnion(T)) switch (val) {
+                inline else => |instance| return self.appendTyped(isolate, context, instance),
+            };
             if (comptime T == []const *runtime.Instance) {
                 const array = try sequenceOfPlatformObjects(isolate, context, val);
                 self.values[self.count] = .{ .ptr = array, .made = true };
@@ -437,8 +449,136 @@ const Arguments = ArgumentsWith(max_arguments);
 /// on every declaration: three 32-entry arrays were a 1,280-byte fill per
 /// listener call, and three 8-entry ones still 320 bytes (lane evt657 round
 /// 3); a listener's one argument is 40.
+///
+/// A slice of values, a timer's `any...`: the handles the caller keeps, passed
+/// BORROWED (`directValues` said they all are handles). A sequence of platform
+/// objects among them, an observer's records: `SequenceArguments`.
 fn DirectArguments(comptime Args: type) type {
-    return ArgumentsWith(@typeInfo(Args).@"struct".field_types.len);
+    if (Args == []const JSValue) return struct {
+        const Self = @This();
+
+        pointers: [max_direct_arguments]*ffi.Value = undefined,
+        count: usize = 0,
+
+        fn convertTuple(self: *Self, _: *ffi.Isolate, _: *ffi.Context, args: []const JSValue) Error!void {
+            for (args) |value| {
+                self.pointers[self.count] = support.handleOf(value) orelse return error.OperationFailed;
+                self.count += 1;
+            }
+        }
+
+        fn slice(self: *const Self) []const *ffi.Value {
+            return self.pointers[0..self.count];
+        }
+
+        fn release(_: *Self) void {}
+    };
+    return if (sequenceAt(Args)) |at| SequenceArguments(Args, at) else ArgumentsWith(@typeInfo(Args).@"struct".field_types.len);
+}
+
+/// Which of `Args`, the tuple or the slice of values the one call takes, is a
+/// sequence of platform objects; null for none, and for more than one
+/// (`appendTyped` makes each its Array before the call).
+fn sequenceAt(comptime Args: type) ?usize {
+    if (Args == []const JSValue) return null;
+    var found: ?usize = null;
+    for (@typeInfo(Args).@"struct".field_types, 0..) |T, i| if (T == []const *runtime.Instance) {
+        if (found != null) return null;
+        found = i;
+    };
+    return found;
+}
+
+/// The arguments of a call that hands a callback a sequence of platform
+/// objects - an observer's records or entries, and the observer: the wrappers
+/// of the sequence's objects, of which the call makes the Array itself, in the
+/// callback's realm it has entered (ffi.CallbackCall.sequence_at; WebIDL
+/// 3.2.27, and what a wrap that fails does: `sequenceOfPlatformObjects`).
+fn SequenceArguments(comptime Args: type, comptime at: usize) type {
+    const names = @typeInfo(Args).@"struct".field_names;
+    return struct {
+        const Self = @This();
+
+        others: ArgumentsWith(names.len) = .{},
+        /// Each wrapper's Global, OWNED, until the call takes them.
+        wrappers: []*ffi.Value = &.{},
+        made: usize = 0,
+        /// One change at a time is what an observer hears most.
+        few: [4]*ffi.Value = undefined,
+        /// Whose memory `wrappers` is past `few`.
+        allocator: ?std.mem.Allocator = null,
+
+        fn convertTuple(self: *Self, isolate: *ffi.Isolate, context: *ffi.Context, args: Args) Error!void {
+            inline for (names, 0..) |name, i| {
+                if (i == at) {
+                    try self.wrap(isolate, @field(args, name));
+                    self.others.leaveToCall();
+                } else try self.others.appendTyped(isolate, context, @field(args, name));
+            }
+        }
+
+        fn wrap(self: *Self, isolate: *ffi.Isolate, instances: []const *runtime.Instance) Error!void {
+            if (instances.len <= self.few.len) {
+                self.wrappers = self.few[0..instances.len];
+            } else {
+                self.allocator = instances[0].ctx.allocator;
+                self.wrappers = self.allocator.?.alloc(*ffi.Value, instances.len) catch return error.OutOfMemory;
+            }
+            for (instances, self.wrappers) |instance, *wrapper| {
+                wrapper.* = try support.relevantWrapper(isolate, instance);
+                self.made += 1;
+            }
+        }
+
+        fn slice(self: *const Self) []const *ffi.Value {
+            return self.others.slice();
+        }
+
+        /// Give the sequence to `call`.
+        fn give(self: *const Self, call: *ffi.CallbackCall) void {
+            call.sequence_at = at;
+            call.sequence_len = @intCast(self.wrappers.len);
+            call.sequence = self.wrappers.ptr;
+        }
+
+        /// The call has ended: it took the wrappers, or ended before its
+        /// arguments.
+        fn took(self: *Self, call: *const ffi.CallbackCall) void {
+            if (call.sequence_len == 0) self.made = 0;
+        }
+
+        fn release(self: *Self) void {
+            for (self.wrappers[0..self.made]) |wrapper| ffi.v8_Global_Dispose(wrapper);
+            if (self.allocator) |allocator| allocator.free(self.wrappers);
+            self.others.release();
+        }
+    };
+}
+
+/// A generated invoker's Args as `invokeDirect` takes them: the slice itself
+/// where a callback's only argument is its `any...` (a timer's handler).
+fn directTuple(args: anytype) DirectTuple(@TypeOf(args)) {
+    if (comptime DirectTuple(@TypeOf(args)) == @TypeOf(args)) return args;
+    return @field(args, @typeInfo(@TypeOf(args)).@"struct".field_names[0]);
+}
+
+fn DirectTuple(comptime Args: type) type {
+    const info = @typeInfo(Args);
+    if (info != .@"struct") return Args;
+    const types = info.@"struct".field_types;
+    return if (types.len == 1 and types[0] == []const JSValue) types[0] else Args;
+}
+
+/// v8_Callback_Call reads the arguments into as many locals.
+const max_direct_arguments = 8;
+
+/// Whether the one call can pass `values` as they are: handles, and no more
+/// than it has room for. A number or a string would be made in the callback's
+/// realm, which the generic path enters for it.
+fn directValues(values: []const JSValue) bool {
+    if (values.len > max_direct_arguments) return false;
+    for (values) |value| if (support.handleOf(value) == null) return false;
+    return true;
 }
 
 /// WebIDL 3.2.27 for a typed `sequence<T>` argument whose T is an interface
@@ -470,6 +610,15 @@ fn sequenceOfPlatformObjects(isolate: *ffi.Isolate, context: *ffi.Context, insta
 
 fn isWebIdlOpt(comptime T: type) bool {
     return @typeInfo(T) == .@"struct" and @hasField(T, "was_passed") and @hasField(T, "value");
+}
+
+/// Whether `T` is a generated union whose members are interface types only
+/// (`(ReadableStreamDefaultController or ReadableByteStreamController)`).
+fn isPlatformObjectUnion(comptime T: type) bool {
+    const info = @typeInfo(T);
+    if (info != .@"union" or T == JSValue) return false;
+    inline for (info.@"union".field_types) |Field| if (Field != *runtime.Instance) return false;
+    return info.@"union".field_types.len > 0;
 }
 
 fn normalizedArgType(comptime T: type) type {
@@ -591,24 +740,18 @@ pub const DeferredReport = struct {
         const value = self.value orelse return;
         const details = self.details;
         const reporter = self.reporter;
-        var info: engine.ErrorInfo = .{
+        var info: engine.ErrorInfo = if (details) |d| protocol_scripts.protocolErrorInfo(d, self.realm) else .{
             .message = "Uncaught exception",
             .filename = "",
             .lineno = 0,
             .colno = 0,
-            .error_value = support.borrowed(value),
+            .error_value = JSValue.jsUndefined,
             .realm = self.realm,
         };
+        info.error_value = support.borrowed(value);
         self.* = .{};
         defer ffi.v8_Global_Dispose(value);
         defer ffi.v8_FreeErrorInfo(details);
-        if (details) |d| {
-            if (d.getMessage()) |message| info.message = message;
-            if (d.getResourceName()) |resource| info.filename = resource;
-            if (d.line_number > 0) info.lineno = @intCast(d.line_number);
-            // V8 counts columns from 0; ErrorEvent.colno from 1.
-            if (d.column_number >= 0) info.colno = @intCast(d.column_number + 1);
-        }
         reporter.report(reporter.host, &info);
     }
 };
@@ -1142,10 +1285,9 @@ fn finishTyped(
 }
 
 /// Convert an OWNED `raw_value` to IDL type `R` inside `context` (F's
-/// associated realm for callbacks, or the entered realm for `convertFromJS`),
-/// catching any JS exception with its original throw site. Always consumes
-/// `raw_value`: either moves it into `Held(R).js` or disposes it on throw,
-/// error, or `void`.
+/// associated realm), catching any JS exception with its original throw site.
+/// Always consumes `raw_value`: either moves it into `Held(R).js` or disposes
+/// it on throw, error, or `void`.
 fn convertRawAs(
     comptime R: type,
     comptime return_options: engine.ReturnOptions,
@@ -1275,7 +1417,9 @@ fn settledPromiseInContext(context: *ffi.Context, value: *ffi.Value, fulfilled: 
         ffi.v8_PromiseResolver_Resolve(resolver, context, value)
     else
         ffi.v8_PromiseResolver_Reject(resolver, context, value);
-    if (!ok) return error.OperationFailed;
+    // V8 settles a new resolver or it is terminating: the host's abort ended
+    // the script that reading `value`'s `then` ran.
+    if (!ok) return terminated();
     return support.owned(@ptrCast(promise));
 }
 
@@ -1296,7 +1440,17 @@ pub fn invokeCallbackFunctionAs(
 ) Error!engine.Returned(R) {
     // The callback by one call into V8, where it covers the call (lane evt657).
     if (support.handleOf(callback.function.value)) |handle| {
-        if (invokeDirect(R, return_options.identifier, realm, handle, callback.context, .{}, null, this_arg, args, behavior, deferred)) |answer| return answer;
+        const hint: DirectHint = .{ .realm = callback.realm, .timing_recorded = callback.timing_recorded };
+        const direct_args = directTuple(args);
+        if (comptime R != JSValue) {
+            if (invokeDirect(R, return_options.identifier, realm, handle, callback.context, hint, null, this_arg, direct_args, behavior, deferred)) |answer| return answer;
+        } else if (callback.return_unread) {
+            // An `any` nobody reads: as a callback that returns nothing.
+            if (invokeDirect(void, return_options.identifier, realm, handle, callback.context, hint, null, this_arg, direct_args, behavior, deferred)) |answer| return switch (try answer) {
+                .normal => .{ .normal = .{ .value = JSValue.jsUndefined, .js = .{ .value = JSValue.jsUndefined } } },
+                .throw => |thrown| .{ .throw = thrown },
+            };
+        }
     }
     const entered = try support.enter(realm);
     defer entered.leave();
@@ -1391,15 +1545,55 @@ pub fn invokeCallbackFunctionToPromise(
     this_arg: engine.CallbackThis,
     args: anytype,
 ) Error!engine.Owned {
+    const promise = try invokeToPromise(switch (resolution) {
+        .webidl => .webidl,
+        .promise_resolve => .promise_resolve,
+    }, identifier, realm, callback, this_arg, args);
+    return promise orelse error.OperationFailed;
+}
+
+/// `invokeCallbackFunctionToPromise(.webidl, ...)`, or null where the promise
+/// would be one resolved with a value that is no object, never made (the
+/// contract: engine_protocol.zig): by the one call where it covers the
+/// callback, else as that one is run.
+pub fn invokeCallbackFunctionToResult(
+    comptime identifier: []const u8,
+    realm: Context,
+    callback: *const engine.CallbackFunction,
+    this_arg: engine.CallbackThis,
+    args: anytype,
+) Error!?engine.Owned {
+    if (support.handleOf(callback.function.value)) |handle| {
+        // Never used: what the callback throws rejects the promise.
+        var deferred: DeferredReport = .{};
+        if (invokeDirect(PromiseResult, identifier, realm, handle, callback.context, .{}, null, this_arg, args, .rethrow, &deferred)) |answer| return answer;
+    }
+    return invokeToPromise(.webidl_or_null, identifier, realm, callback, this_arg, args);
+}
+
+/// What `invokeToPromise` makes of a normal result: `engine.PromiseResolution`,
+/// or `.webidl` with null for a result that is no object
+/// (`invokeCallbackFunctionToResult`).
+const ToPromise = enum { webidl, promise_resolve, webidl_or_null };
+
+fn invokeToPromise(
+    comptime resolution: ToPromise,
+    comptime identifier: []const u8,
+    realm: Context,
+    callback: *const engine.CallbackFunction,
+    this_arg: engine.CallbackThis,
+    args: anytype,
+) Error!?engine.Owned {
     const entered = try support.enter(realm);
     defer entered.leave();
 
     // 3-4. If IsCallable(F) is false, return a promise resolved with undefined.
     const function = support.handleOf(callback.function.value);
     if (function == null or ffi.v8_Global_IsEmpty(function.?) or !ffi.v8_Value_IsFunction(function.?)) {
+        if (resolution == .webidl_or_null) return null;
         const undef = ffi.v8_Undefined(entered.isolate) orelse return error.OperationFailed;
         defer ffi.v8_Global_Dispose(undef);
-        return settledPromiseInContext(entered.context(), undef, true);
+        return try settledPromiseInContext(entered.context(), undef, true);
     }
 
     // 5-8. Prepare to run script with F's associated realm's settings object.
@@ -1419,7 +1613,7 @@ pub fn invokeCallbackFunctionToPromise(
     defer js_args.release();
 
     const PromiseOutcome = union(enum) {
-        resolved: engine.Owned,
+        resolved: ?engine.Owned,
         thrown: Thrown,
     };
 
@@ -1458,7 +1652,11 @@ pub fn invokeCallbackFunctionToPromise(
                 .normal => |v| {
                     defer ffi.v8_Global_Dispose(v);
                     switch (resolution) {
-                        .webidl => {
+                        .webidl, .webidl_or_null => {
+                            if (resolution == .webidl_or_null and !ffi.v8_Value_IsObject(v)) {
+                                self.result = .{ .resolved = null };
+                                return;
+                            }
                             const promise = settledPromiseInContext(self.context, v, true) catch |err| {
                                 self.result = err;
                                 return;
@@ -1514,7 +1712,7 @@ pub fn invokeCallbackFunctionToPromise(
             // in F's associated realm.
             ffi.v8_Context_Enter(callback_realm.context);
             defer ffi.v8_Context_Exit(callback_realm.context);
-            break :blk settledPromiseInContext(callback_realm.context, thrown.value, false);
+            break :blk try settledPromiseInContext(callback_realm.context, thrown.value, false);
         },
     };
 }
@@ -1731,24 +1929,6 @@ pub fn callUserObjectOperationAs(
     return finishTyped(R, try body.result, entered.context(), callback_realm.realm, behavior, deferred);
 }
 
-/// Convert a JavaScript value to WebIDL type `T` in `realm` (for spec prose
-/// dictionary / value conversions), catching any thrown exception.
-pub fn convertFromJS(
-    comptime T: type,
-    comptime options: engine.ReturnOptions,
-    realm: Context,
-    value: JSValue,
-    allocator: std.mem.Allocator,
-) Error!engine.Returned(T) {
-    const entered = try support.enter(realm);
-    defer entered.leave();
-
-    const raw = try support.ownGlobal(entered, value);
-    const converted = try convertRawAs(T, options, allocator, entered.isolate, entered.context(), raw);
-    var no_report: DeferredReport = .{};
-    return finishTyped(T, converted, entered.context(), realm, .rethrow, &no_report);
-}
-
 /// Release what a `Held(R)` owns: the converted value's allocations/handles
 /// (allocated with `allocator`) and the underlying `js` handle.
 pub fn releaseReturned(comptime R: type, allocator: std.mem.Allocator, held: engine.Held(R)) void {
@@ -1847,30 +2027,71 @@ fn tagWithCurrentRealm(isolate: *ffi.Isolate, value: JSValue) void {
 // Lane evt657 (GitHub #665, #657): a callback invoked by one call into V8
 // ============================================================================
 
+/// `invokeDirect`'s `R` for a callback whose return type is a promise
+/// (`invokeCallbackFunctionToResult`).
+const PromiseResult = struct {};
+
+/// What an invocation with result type `R` answers.
+fn DirectOutcome(comptime R: type) type {
+    return if (R == PromiseResult) ?engine.Owned else engine.Returned(R);
+}
+
 /// `invokeDirect`'s answer: the invocation's, or null - the generic path
 /// runs it, nothing of it done yet.
+///
+/// NULL IS FOR A CALL THAT RAN NOTHING, always: once v8_Callback_Call or
+/// v8_Callback_CallScriptFunction has run anything, the generic path would
+/// call the callback a second time. So whether a result TYPE is covered is
+/// decided before the call (`directResult`), and a result that cannot be
+/// converted after it is an error.
 fn DirectAnswer(comptime R: type) type {
-    return ?(Error!engine.Returned(R));
+    return ?(Error!DirectOutcome(R));
+}
+
+/// Whether `invokeDirectIn` has the return type `R`: nothing to convert, or a
+/// promise the call itself makes in the callback's realm.
+fn directResult(comptime R: type) bool {
+    return R == void or R == PromiseResult;
 }
 
 /// Whether a typed argument tuple converts with no realm entered: platform
-/// objects only (each its wrapper in its own relevant realm,
-/// `support.relevantWrapper`, which enters that realm itself), and sequences
-/// of them (a new Array of the callback's realm, made in it:
-/// `sequenceOfPlatformObjects`) - an event, an observer's records and the
-/// observer, nothing at all. Anything else (a string, a number, `any`) the
-/// generic path converts in the entered callback realm.
+/// objects (each its wrapper in its own relevant realm,
+/// `support.relevantWrapper`, which enters that realm itself), sequences
+/// of them (a new Array of the callback's realm, made in it by the call:
+/// `SequenceArguments`), and `any`: a value of the engine's, lent as
+/// the handle it is, or a primitive, which has no realm - an event, an
+/// observer's records and the observer, a stream's chunk and controller,
+/// nothing at all - or a slice of values, whose elements decide at the call
+/// (`directValues`). Anything else (a string type, a dictionary, a number
+/// type) the generic path converts in the entered callback realm.
 fn directArgs(comptime Args: type) bool {
-    if (Args == []const JSValue) return false;
+    if (Args == []const JSValue) return true;
     const info = @typeInfo(Args);
     if (info != .@"struct") return false;
-    // At most eight: v8_Callback_Call reads them into eight locals.
-    if (info.@"struct".field_types.len > 8) return false;
-    inline for (info.@"struct".field_types) |T| {
-        if (T != *runtime.Instance and T != ?*runtime.Instance and T != []const *runtime.Instance) return false;
-    }
+    if (info.@"struct".field_types.len > max_direct_arguments) return false;
+    inline for (info.@"struct".field_types) |T| if (!directArg(T)) return false;
     return true;
 }
+
+fn directArg(comptime T: type) bool {
+    if (T == *runtime.Instance or T == ?*runtime.Instance or T == []const *runtime.Instance or T == JSValue) return true;
+    if (isWebIdlOpt(T)) return @FieldType(T, "value") == JSValue;
+    return isPlatformObjectUnion(T);
+}
+
+/// The `this` of a direct call: undefined when it is none of the three.
+const DirectThis = struct {
+    /// A platform object: its wrapper, found or made (`directReceiver`).
+    instance: ?*runtime.Instance = null,
+    /// Any other object, by the caller's handle: BORROWED. It goes into
+    /// `Receiver.value` only - never `.made`, which `Receiver.release`
+    /// disposes, nor `.handed`, which gives it to the call roots - as a lent
+    /// argument goes into `ArgumentsWith.pointers` with a value not `made`.
+    lent: ?*ffi.Value = null,
+    /// The global of the callback's own realm, a WindowProxy for a Window's:
+    /// the call takes it from the context it confirmed (a timer's handler).
+    global: bool = false,
+};
 
 /// The clean up `v8_Callback_Call` runs after the Get of the operation and
 /// after the call: `cleanUpAfterCallbackCall` in the callback's realm, as the
@@ -1936,8 +2157,10 @@ const DirectHint = struct {
 /// the invocation (`deferred`).
 ///
 /// Null - the generic path runs everything - for what it does not cover: a
-/// return to convert, an argument that is no platform object, a `this` that
-/// is neither undefined nor a platform object, another thread, a realm the
+/// return to convert (`directResult`), an argument that needs the callback's
+/// realm entered (`directArgs`, `directValues`), a `this` that is a primitive,
+/// or the global of a realm the callback is not known to be of, another
+/// thread, a realm the
 /// context manager does not host, a Browser that made an isolated world
 /// (whose conversions read the converting world from the entered context),
 /// an agent with a stale cached `document` (realm_entry.enter points it
@@ -1956,20 +2179,22 @@ fn invokeDirect(
     behavior: engine.ExceptionBehavior,
     deferred: *DeferredReport,
 ) DirectAnswer(R) {
-    if (comptime R != void or !directArgs(@TypeOf(args))) return null;
-    const this_instance: ?*runtime.Instance = switch (this_arg) {
-        .undefined => null,
+    if (comptime !directResult(R) or !directArgs(@TypeOf(args))) return null;
+    if (comptime @TypeOf(args) == []const JSValue) if (!directValues(args)) return null;
+    const this: DirectThis = switch (this_arg) {
+        .undefined => .{},
+        .global_this => .{ .global = true },
         .value => |v| switch (v) {
-            .instance => |instance| instance,
+            .instance => |instance| .{ .instance = instance },
+            .handle => .{ .lent = support.handleOf(v) },
             else => return null,
         },
-        .global_this => return null,
     };
     const isolate = realm_entry.agentOf(realm) orelse return null;
     const record = protocol_agents.fastRecordOf(isolate) orelse return null;
     if (record.stale_document_caches != 0) return null;
     const caller_context: *ffi.Context = @ptrCast(@alignCast(realm.engine_ctx orelse return null));
-    if (this_instance) |instance| if (protocol_worlds.realmMayHaveWorlds(instance.ctx)) return null;
+    if (this.instance) |instance| if (protocol_worlds.realmMayHaveWorlds(instance.ctx)) return null;
     if (protocol_worlds.realmMayHaveWorlds(realm)) return null;
     // 3-5 by the caller's hint (lane evt657 round 3, [ruling evt657-10]):
     // the realm DOM inner invoke found for the listener, with no realm id
@@ -1982,13 +2207,19 @@ fn invokeDirect(
         const hinted_context: *ffi.Context = @ptrCast(@alignCast(hinted.engine_ctx orelse break :hinted));
         if (protocol_worlds.realmMayHaveWorlds(hinted)) break :hinted;
         if (refusalOf(record, hinted) != null) break :hinted;
-        if (comptime R == void and directArgs(@TypeOf(args))) {
+        // `this` is `realm`'s global, which the call takes from the context it
+        // confirmed: a timer's window's WindowProxy (lane evt657 round 5).
+        if (this.global and hinted != realm) break :hinted;
+        if (comptime directResult(R) and directArgs(@TypeOf(args))) {
             const recorded = hint.timing_recorded;
-            const how: DirectRealm = if (hint.script_function) .{ .script_function = .{ .timing_recorded = recorded, .this_rooted = hint.this_rooted } } else .{ .confirm = .{ .timing_recorded = recorded } };
-            const confirmed = invokeDirectIn(R, identifier, isolate, record, caller_context, callable, how, hinted, hinted_context, callback_context, op, this_instance, args, behavior, deferred) catch |err| return err;
-            if (confirmed) |answer| return answer;
+            const how: DirectRealm = if (hint.script_function and !this.global) .{ .script_function = .{ .timing_recorded = recorded, .this_rooted = hint.this_rooted } } else .{ .confirm = .{ .timing_recorded = recorded } };
+            const confirmed = invokeDirectIn(R, identifier, isolate, record, caller_context, callable, how, hinted, hinted_context, callback_context, op, this, args, behavior, deferred) catch |err| return err;
+            // An outcome that is itself null (`PromiseResult`) is an answer.
+            if (confirmed) |answer| return @as(Error!DirectOutcome(R), answer);
         }
     }
+    // The callback is of another realm than the global that is its `this`.
+    if (this.global) return null;
     // 3-5. The callback's object, and its associated realm.
     var is_function = false;
     const id = ffi.v8_Callback_RealmId(isolate, callable, &is_function);
@@ -2004,10 +2235,10 @@ fn invokeDirect(
     if (refusalOf(record, callback_realm)) |refused| return refused;
     // Instantiated for what the one call covers only (checked above, at
     // comptime): the generic path's types never reach invokeDirectIn.
-    if (comptime R == void and directArgs(@TypeOf(args))) {
+    if (comptime directResult(R) and directArgs(@TypeOf(args))) {
         // With no hint to confirm, v8_Callback_Call never answers status 3.
-        const found = invokeDirectIn(R, identifier, isolate, record, caller_context, callable, .{ .is_function = is_function }, callback_realm, context, callback_context, op, this_instance, args, behavior, deferred) catch |err| return err;
-        if (found) |answer| return answer;
+        const found = invokeDirectIn(R, identifier, isolate, record, caller_context, callable, .{ .is_function = is_function }, callback_realm, context, callback_context, op, this, args, behavior, deferred) catch |err| return err;
+        if (found) |answer| return @as(Error!DirectOutcome(R), answer);
         return error.OperationFailed;
     }
     return null;
@@ -2038,7 +2269,8 @@ fn directReceiver(isolate: *ffi.Isolate, instance: *runtime.Instance) Error!Rece
 }
 
 /// The one call in `callback_realm` (its context `context`), known as `how`
-/// says. Null - nothing ran - when `how` is a hint the call did not confirm.
+/// says. Null - nothing ran - when `how` is a hint the call did not confirm,
+/// and for nothing else (`DirectAnswer`).
 fn invokeDirectIn(
     comptime R: type,
     comptime identifier: []const u8,
@@ -2051,11 +2283,11 @@ fn invokeDirectIn(
     context: *ffi.Context,
     callback_context: ?Context,
     op: ?[]const u8,
-    this_instance: ?*runtime.Instance,
+    this: DirectThis,
     args: anytype,
     behavior: engine.ExceptionBehavior,
     deferred: *DeferredReport,
-) Error!?engine.Returned(R) {
+) Error!?DirectOutcome(R) {
     const records = record.hooks.recordTimingInfoForUserCallback != null;
     const timing_recorded = switch (how) {
         .is_function => false,
@@ -2070,16 +2302,16 @@ fn invokeDirectIn(
         .script_function => |s| s.this_rooted and (timing_recorded or !records),
         else => false,
     };
-    var receiver: Receiver = .{};
+    var receiver: Receiver = .{ .value = this.lent };
     defer receiver.release();
-    if (!lend_this) if (this_instance) |instance| {
+    if (!lend_this) if (this.instance) |instance| {
         receiver = try directReceiver(isolate, instance);
     };
-    // 11 (3.11) / 10 (3.12). The arguments: platform objects.
+    // 11 (3.11) / 10 (3.12). The arguments (`directArgs`).
     var js_args: DirectArguments(@TypeOf(args)) = .{};
     defer js_args.release();
     try js_args.convertTuple(isolate, context, args);
-    if (lend_this) if (this_instance) |instance| {
+    if (lend_this) if (this.instance) |instance| {
         receiver = if (support.lentWrapper(instance)) |wrapper| .{ .value = wrapper } else try directReceiver(isolate, instance);
     };
     var recording: DirectRecord = .{
@@ -2120,9 +2352,14 @@ fn invokeDirectIn(
         .data = &recording.clean_up,
         .record_function = if (records and !timing_recorded) &DirectRecord.record else null,
         .clean_up = if (nested) null else &DirectCleanUp.run,
+        .want_result = if (R == PromiseResult) 2 else 0,
         .expected_context = if (how == .is_function) null else context,
         .record_callable = @intFromBool(how == .confirm and records and !timing_recorded),
+        .receiver_is_global = @intFromBool(this.global),
     };
+    const has_sequence = comptime sequenceAt(@TypeOf(args)) != null;
+    if (has_sequence) js_args.give(&call);
+    defer if (has_sequence) js_args.took(&call);
     if (how == .script_function) {
         // The backup incumbent is seen while no script function newer than it
         // is on the stack (HTML "incumbent settings object"; V8's
@@ -2147,10 +2384,13 @@ fn invokeDirectIn(
     }
     switch (call.status) {
         0 => {
+            // The promise, made in the callback's realm by the call, or none.
+            if (R == PromiseResult) return @as(DirectOutcome(R), if (call.value) |promise| support.owned(promise) else null);
             if (call.value) |value| ffi.v8_Global_Dispose(value);
             return .{ .normal = .{ .value = {}, .js = .{ .value = JSValue.jsUndefined } } };
         },
-        1 => return try finishTyped(R, .{ .thrown = .{ .value = call.value.?, .site = call.site } }, caller_context, callback_realm, behavior, deferred),
+        // Never a promise's: what is thrown rejects it, with status 0.
+        1 => return if (R == PromiseResult) error.OperationFailed else try finishTyped(R, .{ .thrown = .{ .value = call.value.?, .site = call.site } }, caller_context, callback_realm, behavior, deferred),
         2 => return terminated(),
         else => return error.OperationFailed,
     }

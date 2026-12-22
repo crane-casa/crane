@@ -51,6 +51,10 @@ pub const InternalState = struct {
     /// State's `_embedded`; lane perf2 batch 5, Z7): a node is one block.
     pub const embedded_in_state = true;
 
+    /// Nothing of its own to end: what an HTML element has more is in the
+    /// node's rare block (dom.plain_teardown).
+    pub const plain_teardown: dom.plain_teardown.Level = .nothing;
+
     // Nothing here (lane perf3 D2): every field it kept - the nonce, the
     // ElementInternals and element.style objects with their edges, the
     // internals flags, 88 bytes on every HTML element - is in the element's
@@ -102,7 +106,6 @@ pub fn getInternalState(instance: *runtime.Instance) ?*InternalState {
 
 /// HTMLElement's own construction steps: the generated chain runs Element's first.
 pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, comptime StateType: type, args: anytype) !void {
-    _ = StateType;
     _ = args;
     // What it frees goes through its Browser's allocator (runtime.allocatorOf),
     // which Element's init, run first by the generated chain, asserts it was
@@ -112,7 +115,7 @@ pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, compti
     // The block is the arena's, and `Registry.remove` returns it to the
     // arena. With `set` it was dropped from the map and held to process
     // exit - 904 bytes per discarded element, measured.
-    const internal = try Registry.create(instance);
+    const internal = Registry.createFor(StateType, instance);
     internal.* = .{};
 }
 

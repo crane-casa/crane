@@ -28,6 +28,7 @@
 
 const std = @import("std");
 const types = @import("types.zig");
+const same_object_children = @import("same_object_children.zig");
 
 pub const Entry = struct {
     /// The interface or mixin that declares the member.
@@ -89,6 +90,13 @@ pub const entries = [_]Entry{
     .{ .definer = "Event", .member = "returnValue" },
     .{ .definer = "Event", .member = "defaultPrevented" },
     .{ .definer = "Event", .member = "composed" },
+    .{ .definer = "MutationRecord", .member = "type" },
+    .{ .definer = "MutationRecord", .member = "target" },
+    .{ .definer = "TreeWalker", .member = "root" },
+    .{ .definer = "TreeWalker", .member = "currentNode" },
+    .{ .definer = "NodeIterator", .member = "root" },
+    .{ .definer = "NodeIterator", .member = "referenceNode" },
+    .{ .definer = "NodeIterator", .member = "pointerBeforeReferenceNode" },
 };
 
 pub const CheckError = error{DirectMember};
@@ -125,6 +133,10 @@ fn refusedAttribute(ext_attrs: []const types.ExtendedAttribute) ?[]const u8 {
 pub fn refusal(attr: types.Attribute, return_type: []const u8) ?[]const u8 {
     if (attr.static) return "it is static";
     if (refusedAttribute(attr.extAttrs) != null) return "its extended attribute asks for a step the direct path does not run";
+    return typeRefusal(return_type);
+}
+
+fn typeRefusal(return_type: []const u8) ?[]const u8 {
     for (result_types) |name| if (std.mem.eql(u8, name, return_type)) return null;
     return "its type is not a boolean, an integer, a node or a DOMString";
 }
@@ -159,15 +171,18 @@ pub fn check(
 ) CheckError!void {
     for (list) |entry| {
         if (!std.mem.eql(u8, entry.definer, definer)) continue;
-        const why = refusalOf(entry.member, own_attributes, every_operation, types_of) orelse continue;
+        const why = refusalOf(definer, entry.member, own_attributes, every_operation, types_of) orelse continue;
         std.debug.print("codegen: direct_members.zig: {s}.{s} cannot be a direct member: {s}\n", .{ definer, entry.member, why });
         return error.DirectMember;
     }
 }
 
-fn refusalOf(member: []const u8, own_attributes: []const types.Attribute, every_operation: []const types.Operation, types_of: anytype) ?[]const u8 {
+fn refusalOf(definer: []const u8, member: []const u8, own_attributes: []const types.Attribute, every_operation: []const types.Operation, types_of: anytype) ?[]const u8 {
     for (own_attributes) |attr| {
-        if (attr.mixin == null and std.mem.eql(u8, attr.name, member)) return refusal(attr, types_of.returnType(attr));
+        if (attr.mixin != null or !std.mem.eql(u8, attr.name, member)) continue;
+        // [SameObject] asks for a step where codegen caches the child. A node the object holds is cached nowhere.
+        if (same_object_children.isHeldNode(definer, member)) return typeRefusal(types_of.returnType(attr));
+        return refusal(attr, types_of.returnType(attr));
     }
     var found: ?types.Operation = null;
     var overloads: usize = 0;
@@ -206,6 +221,15 @@ test "an attribute that is a boolean, an integer, a node or a string can be a di
     try testing.expectEqual(@as(?[]const u8, null), refusal(.{ .name = "a", .idlType = .{ .type = "DOMString" }, .extAttrs = &reflect }, "runtime.DOMString"));
     // A getter enqueues no reaction.
     try testing.expectEqual(@as(?[]const u8, null), refusal(.{ .name = "a", .idlType = .{ .type = "Node" }, .extAttrs = &reactions }, "*runtime.Instance"));
+}
+
+test "a [SameObject] attribute can be a direct member where its value is a node the object holds, and nowhere else" {
+    var same_object = [_]types.ExtendedAttribute{.{ .name = "SameObject" }};
+    const attributes = [_]types.Attribute{.{ .name = "target", .idlType = .{ .type = "Node" }, .readonly = true, .extAttrs = &same_object }};
+    const node: Typed = .{ .answer = "*runtime.Instance" };
+    try check("MutationRecord", &attributes, &.{}, &.{.{ .definer = "MutationRecord", .member = "target" }}, node);
+    try testing.expectError(error.DirectMember, check("MutationRecord", &attributes, &.{}, &.{.{ .definer = "MutationRecord", .member = "target" }}, Typed{ .answer = "runtime.JSValue" }));
+    try testing.expectError(error.DirectMember, check("Box", &attributes, &.{}, &.{.{ .definer = "Box", .member = "target" }}, node));
 }
 
 test "an operation can be a direct member with no argument or one required `Node?`, `DOMString` or `unsigned long`" {

@@ -102,7 +102,7 @@ pub const InternalState = struct {
     /// count walked (`Named`). Out of line: a list with no name - every
     /// childNodes list, whose count and cursor its parent keeps
     /// (dom.child_index), and every static list - pays one pointer.
-    named: ?*Named = null,
+    named: NamedPart = .{},
 
     /// Type of live collection (determines what nodes match)
     live_type: LiveCollectionType = .children,
@@ -136,13 +136,27 @@ pub const InternalState = struct {
     pub fn deinit(self: *InternalState, list: *runtime.Instance) void {
         self.held.release();
         self.root_hold.release(list, live_collections.root_slot);
-        if (self.named) |named| {
+        if (self.named.block) |named| {
             named.items.deinit(self.allocator);
             self.allocator.free(named.name);
             self.allocator.destroy(named);
         }
         // Note: filter_name and filter_namespace are slices into
         // other owned memory, don't free them here
+    }
+};
+
+/// The list's own pointer to its out-of-line state (`InternalState.named`),
+/// freed with it. Its type says what that state keeps, so the collector is
+/// told it with the list's wrapper (the V8 adapter's interface_bindings
+/// `StateBlock.outside`), and again when the array of the items grew
+/// (`getLiveLength`).
+const NamedPart = struct {
+    block: ?*Named = null,
+
+    pub fn outsideBytes(self: *const NamedPart) usize {
+        const named = self.block orelse return 0;
+        return @sizeOf(Named) + named.name.len + named.items.outsideBytes();
     }
 };
 
@@ -177,7 +191,7 @@ pub fn installHooks() void {
 
 fn makeElementsByName(list: *runtime.Instance, document: *runtime.Instance, name: []const u8) !void {
     const internal = getInternal(list) orelse return error.InvalidState;
-    internal.named = try Named.make(internal.allocator, name);
+    internal.named.block = try Named.make(internal.allocator, name);
     internal.is_live = true;
     internal.root = document;
     internal.root_generation = runtime.SlabAllocator.generationOf(document);
@@ -187,7 +201,7 @@ fn makeElementsByName(list: *runtime.Instance, document: *runtime.Instance, name
 
 fn makeNamedControls(list: *runtime.Instance, collection: *runtime.Instance, name: []const u8) !void {
     const internal = getInternal(list) orelse return error.InvalidState;
-    internal.named = try Named.make(internal.allocator, name);
+    internal.named.block = try Named.make(internal.allocator, name);
     // The same retained root mechanism serves a collection as a labels target.
     try makeLabels(list, collection);
     internal.live_type = .named_controls;
@@ -196,7 +210,7 @@ fn makeNamedControls(list: *runtime.Instance, collection: *runtime.Instance, nam
 fn namedControlAt(internal: *InternalState, wanted: ?u32, count: *u32) ?*runtime.Instance {
     const collection = internal.root orelse return null;
     if (runtime.SlabAllocator.generationOf(collection) != internal.root_generation or runtime.instance_lifecycle.isCleanedUp(collection)) return null;
-    const name = (internal.named orelse return null).name;
+    const name = (internal.named.block orelse return null).name;
     const length = interfaces.HTMLCollection.get_length(collection) catch return null;
     var index: u32 = 0;
     while (index < length) : (index += 1) {
@@ -210,7 +224,7 @@ fn namedControlAt(internal: *InternalState, wanted: ?u32, count: *u32) ?*runtime
 
 fn makeNamedFormImages(list: *runtime.Instance, form: *runtime.Instance, name: []const u8) !void {
     const internal = getInternal(list) orelse return error.InvalidState;
-    internal.named = try Named.make(internal.allocator, name);
+    internal.named.block = try Named.make(internal.allocator, name);
     // Hold the form directly: a temporary backing HTMLCollection would have
     // no native owner (MemberHold only counts nodes), codex-lpo Q6.
     try makeLabels(list, form);
@@ -220,7 +234,7 @@ fn makeNamedFormImages(list: *runtime.Instance, form: *runtime.Instance, name: [
 fn namedFormImageAt(internal: *InternalState, wanted: ?u32, count: *u32) ?*runtime.Instance {
     const form = internal.root orelse return null;
     if (runtime.SlabAllocator.generationOf(form) != internal.root_generation or runtime.instance_lifecycle.isCleanedUp(form)) return null;
-    const name = (internal.named orelse return null).name;
+    const name = (internal.named.block orelse return null).name;
     const forms = @import("html").form_associated;
     const root = forms.rootOf(form);
     var node: ?*runtime.Instance = root;
@@ -317,7 +331,7 @@ pub fn get_length(instance: *runtime.Instance) anyerror!u32 {
 
     // For live collections, query on-demand
     if (internal.is_live) {
-        return getLiveLength(internal);
+        return getLiveLength(instance, internal);
     }
 
     // For static collections, the held nodes
@@ -356,7 +370,7 @@ pub fn direct_item(state: *const State, index: u32) error{AskGeneric}!?*const ru
 /// test, `getLiveItem`'s kept list. Null: the generic callback walks.
 inline fn countedItems(internal: *const InternalState) ?*const live_collections.ItemList {
     if (internal.live_type != .elements_by_name) return null;
-    const named = internal.named orelse return null;
+    const named = internal.named.block orelse return null;
     const root = internal.root_hold.liveBase() orelse return null;
     return if (named.items.complete and named.cache.fresh(root)) &named.items else null;
 }
@@ -412,15 +426,20 @@ fn makeChildNodes(instance: *runtime.Instance, root: *runtime.Instance) !void {
 
 /// Get the length of a live collection by querying the root node
 /// For .children type, counts direct children of root
-fn getLiveLength(internal: *InternalState) u32 {
+fn getLiveLength(list: *runtime.Instance, internal: *InternalState) u32 {
     const root = internal.root orelse return 0;
 
     switch (internal.live_type) {
         .elements_by_name => {
-            const named = internal.named orelse return 0;
+            const named = internal.named.block orelse return 0;
             if (!prepareCache(internal, named)) return 0;
             var walk = NameWalk.init(root, named.name);
-            return named.items.count(&named.cache, internal.allocator, &walk);
+            const kept = named.items.outsideBytes();
+            const length = named.items.count(&named.cache, internal.allocator, &walk);
+            // The array the count filled grew: the engine counts what this
+            // list's wrapper keeps alive again (GitHub #321).
+            if (named.items.outsideBytes() != kept) engine.instanceStorageChanged(list);
+            return length;
         },
         .named_controls => {
             // Form-owner association needs invalidation beyond tree versions.
@@ -454,7 +473,7 @@ fn getLiveItem(internal: *InternalState, index: u32) ?*runtime.Instance {
 
     switch (internal.live_type) {
         .elements_by_name => {
-            const named = internal.named orelse return null;
+            const named = internal.named.block orelse return null;
             if (!prepareCache(internal, named)) return null;
             var walk = NameWalk.init(root, named.name);
             return named.items.item(&named.cache, &walk, index);

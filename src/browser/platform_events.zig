@@ -372,9 +372,9 @@ pub const PlatformEvents = struct {
         const loop: *EventLoop = @ptrCast(@alignCast(data.?));
         if (loop.scope) |scope| dom.query_index.releaseAll(scope);
         if (loop.heap) |heap| _ = heap.relievePressure();
-        // Refused while a release runs or the hold-off after the last one
-        // has not passed: memory returned seconds ago is not asked for
-        // again.
+        // Refused only while the last critical notice's release runs or holds
+        // the next one off: an idle loop's release a moment ago returned
+        // nothing of what this notice's collection freed (GH #781).
         _ = loop.memory_gate.release(.pressure);
     }
 

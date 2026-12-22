@@ -272,6 +272,8 @@ pub const attribute_block_cache = @import("attribute_block_cache.zig");
 /// reached through the hook Element installs.
 pub const node_rare_data = @import("node_rare_data.zig");
 pub const child_index = @import("child_index.zig");
+/// What "clone a node" gives a copy made from its source (#758).
+pub const node_copy = @import("node_copy.zig");
 /// HTML's algorithms for reflecting content attributes in IDL attributes.
 pub const reflection = @import("reflection.zig");
 /// The generated [SameObject] caches' edges: an owner keeps the child it
@@ -354,6 +356,8 @@ pub const node_creation = @import("node_creation.zig");
 /// Freeing a detached tree a bounded number of nodes at a time, leaves first
 /// (the agent's deferred teardown queue, runtime.gc.DeferredTeardown).
 pub const tree_teardown = @import("tree_teardown.zig");
+/// Freeing a node whose destruction chain has nothing to do (GitHub #680).
+pub const plain_teardown = @import("plain_teardown.zig");
 pub const custom_elements = @import("custom_elements.zig");
 /// HTML's user activation timestamps, the focused area of a document and a
 /// document's visibility state: the hooks the user input algorithms reach

@@ -183,7 +183,7 @@ fn newPage(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Res
     session.select(new);
     session.snapshot();
     response.page = new;
-    const timeout = timeoutArg(args);
+    const timeout = registry.timeoutArg(args);
     const Goto = struct {
         page: *Page,
         url: []const u8,
@@ -270,7 +270,7 @@ fn navigatePage(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response:
     if (kind == null and url == null) return ctx.fail("Either URL or a type is required.", .{});
     if (kind == null) kind = "url";
     if (url) |u| if (try url_check.validate(ctx.arena, u, ctx.url_options)) |message| return ctx.fail("{s}", .{message});
-    const timeout = timeoutArg(args);
+    const timeout = registry.timeoutArg(args);
     var init_script_id: ?[]const u8 = null;
     if (registry.stringArg(args, "initScript")) |source| {
         const params = try std.fmt.allocPrint(ctx.arena, "{{\"source\":{f}}}", .{std.json.fmt(source, .{})});
@@ -343,13 +343,6 @@ fn navigatePage(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response:
     response.include_pages = true;
     // src/tools/pages.ts: response.setListThirdPartyDeveloperTools().
     response.list_third_party_tools = true;
-}
-
-/// timeoutSchema: 0 or less means the default (null).
-fn timeoutArg(args: std.json.ObjectMap) ?u32 {
-    const t = registry.numberArg(args, "timeout") orelse return null;
-    if (t <= 0) return null;
-    return @intFromFloat(@min(t, 3_600_000));
 }
 
 /// A command on `page`'s session; its error fails the tool.

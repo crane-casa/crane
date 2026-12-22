@@ -227,6 +227,55 @@ pub fn resurrect(root: *NodeBase) void {
         log.warn("a garbage tree was held again before its teardown (root node type {d}): a holder the counts do not see", .{root.node_type});
 }
 
+/// runtime.lifetime's `release_dead` hook: the wrappers of `dead`, which
+/// collections of the agent's engine took, let their references go, from the
+/// last to the first, at the agent's safe point. How many did: it stops before
+/// a Document's, whose release can end its parser (`documentDereffed`) and so
+/// run anything; every other only counts, and may queue a tree.
+///
+/// THE LONE NODE. An element script made, looked at and dropped is a tree of
+/// one node that its dead wrapper alone holds. Where the queue would be let
+/// free it (`DeferredTeardown.freesHere`: this safe point is the one its
+/// slices run at too) it is freed here, the plain way (dom.plain_teardown), and
+/// never queued: an item, a walk to weigh the tree and two more to free it were
+/// 3,400 of the 13,200 instructions of such an element (GitHub #650). Blink
+/// sweeps such a node with its page; WebKit frees it at its last deref, which
+/// is its wrapper's destructor's. The time is bounded as the releases
+/// themselves are, by what one collection found dead, and less than they took.
+pub fn releaseDead(dead: []const runtime.lifetime.DeadWrapper, queue: ?*DeferredTeardown) usize {
+    if (dead.len == 0) return 0;
+    const refcount = @import("refcount.zig");
+    const plain_teardown = @import("plain_teardown.zig");
+    const frees = if (queue) |q| q.freesHere() else false;
+    var slice: plain_teardown.Slice = if (frees) .beginLone(dead[dead.len - 1].instance) else undefined;
+    var left = dead.len;
+    while (left != 0) : (left -= 1) {
+        const wrapper = dead[left - 1];
+        // Freed, or its teardown begun, since the collection: that teardown
+        // let the reference go.
+        if (runtime.SlabAllocator.generationOf(wrapper.instance) != wrapper.generation or runtime.instance_lifecycle.isCleanupStarted(wrapper.instance)) {
+            runtime.lifetime.wrapperForgotten();
+            continue;
+        }
+        const node: *NodeBase = @ptrCast(@alignCast(wrapper.target));
+        if (frees and slice.freeLone(node, wrapper.instance)) continue;
+        if (node.node_type == NodeBase.DOCUMENT_NODE) break;
+        // No wrapper since ([wrap_tracking]): nothing in script reaches the
+        // node now, so its teardown may return its storage.
+        if (node.wrapper.isEmpty()) runtime.instance_lifecycle.markWrapperGone(wrapper.instance);
+        refcount.wrapperRelease(node);
+    }
+    if (frees and slice.plain != 0) {
+        const books = &queue.?.books;
+        books.freed_trees += slice.plain;
+        books.freed_nodes += slice.plain;
+        books.freed_plain += slice.plain;
+        books.freed_lone += slice.plain;
+        slice.settle();
+    }
+    return dead.len - left;
+}
+
 const garbage_tree_steps: DeferredTeardown.Steps = .{ .run = runGarbageTree };
 
 /// The refcount steps (design 1.4 steps 2-3): re-check, then free a budget
@@ -270,19 +319,25 @@ fn runGarbageTree(item: *DeferredTeardown.Item, budget: usize) DeferredTeardown.
         root.rc_flags.garbage = false;
         runtime.gc.onObjectFreed(instance);
         if (books) |b| b.freed_trees += 1;
-        return .{ .freed = 1, .done = true };
+        return .{ .freed = 1, .done = true, .work = item.weight + DeferredTeardown.chain_cost };
     }
     const freed = tree_teardown.freeDescendants(root, &item.position, budget);
-    if (books) |b| b.freed_nodes += freed;
+    if (books) |b| {
+        b.freed_nodes += freed.nodes;
+        b.freed_plain += freed.plain;
+    }
+    const work = freed.plain + (freed.nodes - freed.plain) * DeferredTeardown.chain_cost;
     // Children left, or the budget spent on them: the root next slice.
-    if (root.firstChild() != null or freed >= budget) return .{ .freed = freed, .done = false };
+    if (root.firstChild() != null or freed.nodes >= budget) return .{ .freed = freed.nodes, .done = false, .work = work };
     root.rc_flags.garbage = false;
-    runtime.gc.onObjectFreed(instance);
+    const plain = @import("plain_teardown.zig").freeRoot(root);
+    if (!plain) runtime.gc.onObjectFreed(instance);
     if (books) |b| {
         b.freed_trees += 1;
         b.freed_nodes += 1;
+        b.freed_plain += @intFromBool(plain);
     }
-    return .{ .freed = freed + 1, .done = true };
+    return .{ .freed = freed.nodes + 1, .done = true, .work = work + if (plain) 1 else DeferredTeardown.chain_cost };
 }
 
 /// The references on `document` that are its own pending work: one per

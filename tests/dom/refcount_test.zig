@@ -165,7 +165,8 @@ test "D1: a held descendant keeps its whole tree, and the tree goes when the las
     fixture.link(b.get(), a.get());
     fixture.link(c.get(), b.get());
     fixture.link(sibling.get(), a.get());
-    try testing.expectEqual(@as(u32, 4), a.get().subtree_holds);
+    // Itself, b's subtree and the sibling's: c is b's to count.
+    try testing.expectEqual(@as(u32, 3), a.get().subtree_holds);
     try testing.expectEqual(@as(u32, 2), b.get().subtree_holds);
 
     // Everyone but the deepest node lets go: the ancestors have no hold of
@@ -231,7 +232,7 @@ test "a held subtree moved between trees takes its holds with it" {
     const moved = moved_ref.get();
     fixture.link(moved, old_root);
     fixture.link(inner_ref.get(), moved);
-    try testing.expectEqual(@as(u32, 3), old_root.subtree_holds);
+    try testing.expectEqual(@as(u32, 2), old_root.subtree_holds);
     old_ref.release(&fixture.ledger);
     moved_ref.release(&fixture.ledger);
     // Only inner holds the old tree now.
@@ -280,7 +281,7 @@ test "the chain is host-including: a hold in a shadow tree keeps its host's tree
     try testing.expectEqual(@as(u32, 2), host_ref.get().subtree_holds);
     fixture.link(inner_ref.get(), shadow_ref.get());
     try testing.expectEqual(@as(u32, 2), shadow_ref.get().subtree_holds);
-    try testing.expectEqual(@as(u32, 3), host_ref.get().subtree_holds);
+    try testing.expectEqual(@as(u32, 2), host_ref.get().subtree_holds);
     shadow_ref.release(&fixture.ledger);
     // The shadow root's own hold went; inner still holds the shadow tree and
     // so its host's.
@@ -346,6 +347,9 @@ test "references outstanding at the end of the agent are leaks" {
 
 test "leaks report their acquisition stack when tracing" {
     if (!refcount.tracking) return error.SkipZigTest;
+    // The standard library captures no stack in an executable built without debug information, as a whole run's are
+    // (-Dstrip-tests, GitHub #817): CI's run and a run of this file have it.
+    if (@import("builtin").strip_debug_info) return error.SkipZigTest;
     var fixture: Fixture = undefined;
     try fixture.init(.log);
     fixture.ledger.options.trace = true;

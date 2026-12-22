@@ -294,7 +294,14 @@ pub const Site = struct {
             while (!self.stopping.load(.acquire)) std.Io.sleep(std.testing.io, .fromMilliseconds(5), .awake) catch {};
             return;
         }
-        const Page = struct { status: u16 = 200, reason: []const u8 = "OK", content_type: []const u8 = "text/javascript", body: []const u8 };
+        // `/redirect?<path>`: a 302 to that path.
+        if (std.mem.eql(u8, path, "/redirect") and path.len < target.len) {
+            var redirect_output: [1024]u8 = undefined;
+            var redirect_writer = stream.writer(std.testing.io, &redirect_output);
+            try redirect_writer.interface.print("HTTP/1.1 302 Found\r\nLocation: {s}\r\nContent-Length: 0\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", .{target[path.len + 1 ..]});
+            return redirect_writer.interface.flush();
+        }
+        const Page = struct { status: u16 = 200, reason: []const u8 = "OK", content_type: []const u8 = "text/javascript", cache_control: []const u8 = "no-store", body: []const u8 };
         const page: Page = if (std.mem.eql(u8, path, "/page.html") or std.mem.eql(u8, path, "/other/page.html"))
             .{ .content_type = "text/html", .body = page_html }
         else if (std.mem.eql(u8, path, "/idle.html"))
@@ -321,13 +328,15 @@ pub const Site = struct {
             .{ .body = import_js }
         else if (std.mem.eql(u8, path, "/data.json") or std.mem.eql(u8, path, "/blocked.json"))
             .{ .content_type = "application/json", .body = json_body }
+        else if (std.mem.eql(u8, path, "/cached.txt")) // the one the HTTP cache may keep
+            .{ .content_type = "text/plain", .cache_control = "max-age=1000", .body = "kept" }
         else
             .{ .status = 404, .reason = "Not Found", .content_type = "text/plain", .body = "not found" };
         var output: [8192]u8 = undefined;
         var writer = stream.writer(std.testing.io, &output);
         const out = &writer.interface;
-        try out.print("HTTP/1.1 {d} {s}\r\nContent-Type: {s}\r\nContent-Length: {d}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", .{
-            page.status, page.reason, page.content_type, page.body.len,
+        try out.print("HTTP/1.1 {d} {s}\r\nContent-Type: {s}\r\nContent-Length: {d}\r\nCache-Control: {s}\r\nConnection: close\r\n\r\n", .{
+            page.status, page.reason, page.content_type, page.body.len, page.cache_control,
         });
         try out.writeAll(page.body);
         try out.flush();

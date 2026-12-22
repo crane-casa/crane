@@ -727,6 +727,7 @@ const ErrorFire = struct {
             .lineno = self.info.lineno,
             .colno = self.info.colno,
             .error_value = null,
+            .muted = false, // the worker's host muted it already
         };
         _ = html.report_exception.reportErrorInfo(global, &info, .{ .omit_error = true });
     }

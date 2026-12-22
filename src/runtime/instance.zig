@@ -449,6 +449,10 @@ pub const VTable = struct {
     /// anchor, and the walk for a node that holds nodes.
     trace_held_nodes: ?*const fn (*Instance, *@import("engine").Tracer) void = null,
 
+    /// How many of its traced edges a wrapper of this type has a place for
+    /// (engine.TracedSlot.field, `lifetime.tracedFieldsOf`).
+    traced_fields: u8 = 0,
+
     /// This type's DOM steps - insertion, removing, children changed,
     /// post-connection, moving and cloning (dom.node_steps.Steps) - composed
     /// at comptime, base first, from every level of its State chain whose
@@ -460,6 +464,13 @@ pub const VTable = struct {
     /// #676; lane ins653). Opaque here: runtime names no DOM type, and
     /// dom.node_steps casts it.
     node_steps: ?*const anyopaque = null,
+
+    /// How a node of this type is freed without its destruction chain, when
+    /// the node's own words allow it (dom.plain_teardown.Plain): composed at
+    /// comptime from what every level of its State chain declares, and null -
+    /// the default - when one level declares nothing (`plainTeardownOf`: an
+    /// allowlist; GitHub #680, lane parse2). Opaque here, as `node_steps` is.
+    plain_teardown: ?*const anyopaque = null,
 
     /// Cleanup function (called by GC finalizer)
     /// Points directly to the interface's deinit function

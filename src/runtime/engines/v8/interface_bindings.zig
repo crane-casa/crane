@@ -1506,6 +1506,12 @@ pub const StateBlock = struct {
     /// such field. Each is a cell of the agent's hold slab the block owns
     /// (`tracedHoldBytes`; node650, GitHub #650).
     traced_holds: ?*const fn (block: *const anyopaque) u32 = null,
+    /// The bytes the fields of a block of this type keep NOW in storage of
+    /// their own (`outsideCounter`), or null for a type with no field that
+    /// says so: a static NodeList's holds, three words for each node it lists
+    /// (GitHub #784); a live collection's array of the elements it found, two
+    /// words for each (GitHub #321).
+    outside: ?*const fn (block: *const anyopaque) usize = null,
 
     /// The internal state in `state`, or null when there is none now: a
     /// block's pointer that is not set. A state kept by value is made zeroed
@@ -1601,13 +1607,52 @@ fn tracedHoldCounter(comptime Target: type) ?*const fn (block: *const anyopaque)
     }
 }
 
+/// The bytes the fields of a block of type `Target` keep in storage of their
+/// own, as a function of the block, or null when no field says. A field says
+/// by its type's `pub fn outsideBytes(*const Self) usize`
+/// (dom.node_holds.Holder's: the nodes a list, a result or a record keeps;
+/// infra.List's: the block its items moved to). Storage made after the wrap
+/// is counted when the instance says so (engine.instanceStorageChanged).
+/// Read from `Target`'s own field types: no impl is named, and a state that
+/// keeps such a field is counted with nothing added here. WebKit has each
+/// type say it (`memoryCost`, and [ReportExtraMemoryCost] in its IDL:
+/// StaticNodeList, Source/WebCore/dom/StaticNodeList.h).
+fn outsideCounter(comptime Target: type) ?*const fn (block: *const anyopaque) usize {
+    comptime {
+        if (@typeInfo(Target) != .@"struct") return null;
+        var any = false;
+        for (@typeInfo(Target).@"struct".field_types) |FieldType| {
+            if (saysOutsideBytes(FieldType)) any = true;
+        }
+        if (!any) return null;
+        const Counter = struct {
+            fn count(block: *const anyopaque) usize {
+                const target: *const Target = @ptrCast(@alignCast(block));
+                const fields = @typeInfo(Target).@"struct";
+                var total: usize = 0;
+                inline for (fields.field_names, fields.field_types) |name, FieldType| {
+                    if (comptime saysOutsideBytes(FieldType)) total += @field(target, name).outsideBytes();
+                }
+                return total;
+            }
+        };
+        return &Counter.count;
+    }
+}
+
+fn saysOutsideBytes(comptime T: type) bool {
+    // hasdecl: a field type of an impl's internal state; those that say what
+    // they keep (dom.node_holds.Holder, infra.List) declare it pub.
+    return @typeInfo(T) == .@"struct" and @hasDecl(T, "outsideBytes");
+}
+
 /// The internal state blocks `State` - an interface's generated State - can
 /// name: one for each level of its inheritance chain that keeps its impl's
 /// internal state in a block of its own (runtime `InternalKind.pointer`: an
 /// Event's dispatch state was one) - and each level that keeps it by value
 /// (it is inside the State block, whose size counts it) and can keep a
-/// traced hold, for the hold's sake: an observer's callback. A level with
-/// neither names nothing. Read from the State's own types, so no impl is
+/// traced hold, or storage of a field's own, for their sake: an observer's
+/// callback. A level with neither names nothing. Read from the State's own types, so no impl is
 /// named and nobody keeps a list. A hand-written State (no `internal_kind`)
 /// ends the walk: it names no block the adapter can know.
 pub fn stateBlocksOf(comptime State: type) []const StateBlock {
@@ -1626,15 +1671,19 @@ pub fn stateBlocksOf(comptime State: type) []const StateBlock {
                         .offset = offset + @offsetOf(Level, "own") + @offsetOf(Own, "_internal"),
                         .bytes = @sizeOf(Target),
                         .traced_holds = tracedHoldCounter(Target),
+                        .outside = outsideCounter(Target),
                     }};
                 }
             } else if (Level.internal_kind == .embedded) {
-                if (tracedHoldCounter(@FieldType(Level, "_embedded"))) |counter| {
+                const counter = tracedHoldCounter(@FieldType(Level, "_embedded"));
+                const outside = outsideCounter(@FieldType(Level, "_embedded"));
+                if (counter != null or outside != null) {
                     blocks = blocks ++ [_]StateBlock{.{
                         .kept = .by_value,
                         .offset = offset + @offsetOf(Level, "_embedded"),
                         .bytes = 0,
                         .traced_holds = counter,
+                        .outside = outside,
                     }};
                 }
             }
@@ -1649,12 +1698,15 @@ pub fn stateBlocksOf(comptime State: type) []const StateBlock {
 }
 
 /// The bytes of the internal state blocks `state` names NOW: each of
-/// `blocks` whose pointer is set. `state` is the State `blocks` was read
+/// `blocks` whose pointer is set, and what its fields keep in storage of
+/// their own (`StateBlock.outside`). `state` is the State `blocks` was read
 /// from (an instance's `state`).
 pub fn stateBlockBytes(blocks: []const StateBlock, state: *const anyopaque) usize {
     var total: usize = 0;
     for (blocks) |block| {
-        if (block.in(state) != null) total += block.bytes;
+        const target = block.in(state) orelse continue;
+        total += block.bytes;
+        if (block.outside) |outside| total += outside(target);
     }
     return total;
 }
@@ -1773,14 +1825,10 @@ pub fn wrapperIsBornChanged(interface_name: []const u8) bool {
     return wrapperFactsOf(interface_name).born_changed;
 }
 
-/// Create a template on-demand by interface name.
-///
-/// This is called when wrapInstanceAsV8Object() needs a template that doesn't
-/// exist in the template registry. Instead of failing, we create the template
-/// fresh with all accessors correctly installed.
-///
-/// Uses inline for to match interface name at runtime and create the appropriate template.
-pub inline fn installConditionalUnforgeablesByName(interface_name: []const u8, isolate: *v8.Isolate, context: *v8.Context, object: *v8.Object) void {
+/// Give `object`, a new wrapper of the interface named `interface_name`, the
+/// unforgeable members whose exposure the realm decides (they cannot be on
+/// the isolate's shared template). Whether the interface has any.
+pub inline fn installConditionalUnforgeablesByName(interface_name: []const u8, isolate: *v8.Isolate, context: *v8.Context, object: *v8.Object) bool {
     @setEvalBranchQuota(10_000_000);
     inline for (@typeInfo(interfaces).@"struct".decl_names) |decl_name| {
         const InterfaceType = @field(interfaces, decl_name);
@@ -1788,12 +1836,20 @@ pub inline fn installConditionalUnforgeablesByName(interface_name: []const u8, i
         if (comptime interface_mod.hasConditionalUnforgeables(InterfaceType)) {
             if (std.mem.eql(u8, decl_name, interface_name)) {
                 V8Interface(InterfaceType).installConditionalUnforgeables(isolate, context, object);
-                return;
+                return true;
             }
         }
     }
+    return false;
 }
 
+/// Create a template on-demand by interface name.
+///
+/// This is called when wrapInstanceAsV8Object() needs a template that doesn't
+/// exist in the template registry. Instead of failing, we create the template
+/// fresh with all accessors correctly installed.
+///
+/// Uses inline for to match interface name at runtime and create the appropriate template.
 pub fn createTemplateOnDemandByName(
     interface_name: []const u8,
     isolate: *v8.Isolate,

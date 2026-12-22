@@ -30,6 +30,10 @@ pub const InternalState = struct {
 
     pub const embedded_in_state = true;
 
+    /// Made by the first read of a collection; nothing to end until then
+    /// (dom.plain_teardown).
+    pub const plain_teardown: dom.plain_teardown.Level = .nothing_until_made;
+
     /// What the state owns, with no element, realm or engine call: the
     /// final sweep's (`sweepRemaining`).
     pub fn deinit(self: *InternalState) void {
@@ -56,20 +60,6 @@ fn internalState(instance: *runtime.Instance) !*InternalState {
     const internal = try Own.create(instance);
     internal.* = .{};
     return internal;
-}
-
-/// Initialize instance (creates the instance)
-/// Chains to parent class: HTMLElement -> Element -> Node -> EventTarget
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    // Chain to parent class (HTMLElement)
-    const instance = try interfaces.HTMLElement.initWithState(allocator, StateType, vtable, ctx);
-    // HTMLTableSectionElement has no additional initialization
-    return instance;
 }
 
 /// Deinitialize instance

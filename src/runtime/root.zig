@@ -171,6 +171,10 @@ pub const buildVTableWithDeinit = @import("vtable_builder.zig").buildVTableWithD
 /// The levels of a State chain that declare DOM steps (VTable.node_steps), most derived first:
 /// what a test pins a kind's step order by (lane ins653).
 pub const nodeStepsLevels = @import("node_steps_of.zig").declaringLevels;
+/// A State chain's plain teardown (VTable.plain_teardown): what its declarations are composed with,
+/// and its levels, for a test (lane parse2).
+pub const PlainTeardownShape = @import("plain_teardown_of.zig").Shape;
+pub const plainTeardownLevels = @import("plain_teardown_of.zig").declaringLevels;
 pub const FlattenedState = @import("field_merger.zig").FlattenedState;
 
 // GC integration
@@ -178,6 +182,11 @@ pub const gc = @import("gc_integration.zig");
 /// The holds native frames take on what script must not see change (a
 /// held computed style), counted and checked in Debug (lane cs1).
 pub const native_holds = @import("native_holds.zig");
+/// The keep pending work has on an object it will touch (lane str652).
+pub const ObjectHold = @import("object_hold.zig").ObjectHold;
+/// A promise of a specification's own that script can never reach (lane
+/// str652).
+pub const InternalPromise = @import("internal_promise.zig").InternalPromise;
 /// The wrapper's counted reference (refcount design 2.1): which types count
 /// (`VTable.counted`) and how the adapter takes and releases the reference.
 pub const lifetime = @import("lifetime.zig");
@@ -447,13 +456,16 @@ pub fn setPropertyOnJSValue(ctx_instance: *Instance, target: JSValue, property_n
     try @import("engine").setProperty(ctx_instance.ctx, target, property_name, JSValue.fromStringRef(value.asSlice()));
 }
 
-/// Define an own property on a runtime.Instance using JavaScript [[DefineOwnProperty]] semantics
+/// The setter steps of a [Replaceable] attribute (WebIDL 3.7.6, the attribute setter, step 4.5.5), and HTML's `opener` setter's
+/// second step: ? CreateDataPropertyOrThrow(jsValue, id, V), a data property of `this` that hides the attribute -
+/// PropertyDescriptor{[[Value]]: V, [[Writable]]: true, [[Enumerable]]: true, [[Configurable]]: true}.
 ///
-/// This is used by [Replaceable] extended attribute to create own properties that shadow
-/// the inherited getter. Per WebIDL spec §4.3.10: the setter steps are to perform
-/// ? [[DefineOwnProperty]] on this with the attribute's identifier as the property name
-/// and PropertyDescriptor{[[Value]]: V, [[Writable]]: true, [[Enumerable]]: true,
-/// [[Configurable]]: true}.
+/// jsValue is `target` as the script that runs the setter has it. An isolated world's script has a wrapper of its own of every
+/// object, its window among them, so the property is made on that one: in the realm the running setter is of, a world's own. In
+/// `target.ctx`, the page's, the world read its old value back and the page got the world's object, by which it could run code
+/// in the world. The three browsers define it on the receiver of the call: Blink bind_gen/interface.py make_steps_of_replaceable
+/// (`${v8_receiver}->CreateDataProperty(${current_context}, ...)`), WebKit CodeGeneratorJS.pm (`createDataProperty(&thisObject,
+/// &lexicalGlobalObject, ...)`), Gecko Codegen.py CGSpecializedReplaceableSetter (`JS_DefineProperty(cx, obj, ...)`).
 ///
 /// Arguments:
 ///   - target: The target runtime.Instance (e.g., Window)
@@ -462,7 +474,11 @@ pub fn setPropertyOnJSValue(ctx_instance: *Instance, target: JSValue, property_n
 ///
 /// Errors: the engine protocol's.
 pub fn defineOwnProperty(target: *Instance, property_name: []const u8, value: JSValue) !void {
-    try @import("engine").defineOwnProperty(target.ctx, .{ .instance = target }, property_name, value, .{
+    const engine = @import("engine");
+    const running = engine.currentRealm() orelse target.ctx;
+    // No world's realm is its own main realm.
+    const in_world = engine.mainRealmOf(running) != running;
+    try engine.defineOwnProperty(if (in_world) running else target.ctx, .{ .instance = target }, property_name, value, .{
         .writable = true,
         .enumerable = true,
         .configurable = true,

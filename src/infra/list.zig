@@ -28,6 +28,7 @@
 //! ```
 
 const std = @import("std");
+const sorting = @import("sorting");
 const invariant = @import("invariant");
 const Allocator = std.mem.Allocator;
 
@@ -271,6 +272,17 @@ pub fn ListWithCapacity(comptime T: type, comptime inline_capacity: usize) type 
             return self.len == 0;
         }
 
+        /// The bytes this list keeps outside itself: the heap block its items
+        /// moved to when they outgrew the inline storage - its capacity, which
+        /// `clear` keeps - and 0 before they did. What an item keeps of its own
+        /// is not counted. An internal state that has a list for a field is
+        /// told to the collector with it (src/runtime/engines/v8/
+        /// interface_bindings.zig `StateBlock.outside`).
+        pub fn outsideBytes(self: *const Self) usize {
+            const heap = self.heap_storage orelse return 0;
+            return heap.capacity * @sizeOf(T);
+        }
+
         /// Get a const slice view of all items in the list.
         /// This is a temporary slice that is valid until the list is modified.
         /// Useful for iteration when you need to access items by index.
@@ -361,13 +373,13 @@ pub fn ListWithCapacity(comptime T: type, comptime inline_capacity: usize) type 
 
         pub fn sort(self: *Self, comptime lessThan: fn (T, T) bool) void {
             if (self.heap_storage) |*heap| {
-                std.mem.sort(T, heap.items, {}, struct {
+                sorting.stable(T, heap.items, {}, struct {
                     fn inner(_: void, a: T, b: T) bool {
                         return lessThan(a, b);
                     }
                 }.inner);
             } else if (comptime inline_capacity > 0) {
-                std.mem.sort(T, self.inline_storage[0..self.len], {}, struct {
+                sorting.stable(T, self.inline_storage[0..self.len], {}, struct {
                     fn inner(_: void, a: T, b: T) bool {
                         return lessThan(a, b);
                     }
@@ -377,13 +389,13 @@ pub fn ListWithCapacity(comptime T: type, comptime inline_capacity: usize) type 
 
         pub fn sortDescending(self: *Self, comptime lessThan: fn (T, T) bool) void {
             if (self.heap_storage) |*heap| {
-                std.mem.sort(T, heap.items, {}, struct {
+                sorting.stable(T, heap.items, {}, struct {
                     fn inner(_: void, a: T, b: T) bool {
                         return lessThan(b, a);
                     }
                 }.inner);
             } else if (comptime inline_capacity > 0) {
-                std.mem.sort(T, self.inline_storage[0..self.len], {}, struct {
+                sorting.stable(T, self.inline_storage[0..self.len], {}, struct {
                     fn inner(_: void, a: T, b: T) bool {
                         return lessThan(b, a);
                     }
@@ -507,7 +519,7 @@ pub fn ListWithCapacity(comptime T: type, comptime inline_capacity: usize) type 
         }
 
         /// Get a mutable slice of items for sorting or other operations
-        /// Returns a slice that can be passed to std.mem.sort
+        /// Returns a slice that can be sorted (src/base/sorting.zig)
         /// Useful when you need to sort with custom context
         pub fn sortableSlice(self: *Self) []T {
             if (self.heap_storage) |*heap| {
@@ -622,6 +634,19 @@ test "ensureCapacity with no errdefer yet leaks nothing on any failure" {
         }
     };
     try std.testing.checkAllAllocationFailures(std.testing.allocator, Build.run, .{});
+}
+
+test "outsideBytes is the heap block's capacity, which clear keeps, and nothing while the items are inline" {
+    var list = List(u64).init(std.testing.allocator);
+    defer list.deinit();
+    for (0..4) |i| try list.append(i);
+    try std.testing.expectEqual(@as(usize, 0), list.outsideBytes());
+    try list.append(4);
+    const block = list.outsideBytes();
+    try std.testing.expectEqual(list.heap_storage.?.capacity * @sizeOf(u64), block);
+    try std.testing.expect(block >= 5 * @sizeOf(u64));
+    list.clear();
+    try std.testing.expectEqual(block, list.outsideBytes());
 }
 
 test "ensureCapacity keeps the inline items when it moves to the heap" {

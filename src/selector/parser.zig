@@ -20,6 +20,7 @@
 //! lives no longer than the input and the list.
 
 const std = @import("std");
+const sorting = @import("sorting");
 const invariant = @import("invariant");
 const infra = @import("infra");
 const Allocator = std.mem.Allocator;
@@ -992,7 +993,7 @@ pub fn parseCssomOwned(allocator: Allocator, source: []u8, options: ParseOptions
     errdefer list.deinit();
     if (rewrites.items.len == 0) return .{ .text = source, .selectors = list };
     // Recursive pseudo-classes can add inner spans before their outer An+B.
-    std.mem.sort(AnBRewrite, rewrites.items, {}, struct {
+    sorting.stable(AnBRewrite, rewrites.items, {}, struct {
         fn less(_: void, a: AnBRewrite, b: AnBRewrite) bool {
             // An insertion (start == end) goes before a replacement that
             // starts where it is.

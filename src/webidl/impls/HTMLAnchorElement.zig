@@ -40,6 +40,9 @@ pub const InternalState = struct {
     /// State's `_embedded`; lane perf2 batch 5, Z7): a node is one block.
     pub const embedded_in_state = true;
 
+    /// Nothing to end (dom.plain_teardown).
+    pub const plain_teardown: @import("dom").plain_teardown.Level = .nothing;
+
     pub fn deinit(self: *InternalState) void {
         _ = self;
     }
@@ -55,13 +58,12 @@ pub fn installHooks() void {
 /// HTMLAnchorElement's own construction steps: the generated chain runs HTMLElement's first.
 pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, comptime StateType: type, args: anytype) !void {
     _ = allocator;
-    _ = StateType;
     _ = args;
     // Initialize HTMLAnchorElement's own internal state in its own State (runtime.OwnState)
     // The block is the arena's, and `Registry.remove` returns it to the
     // arena. With `set` it was dropped from the map and held to process
     // exit - 904 bytes per discarded element, measured.
-    const internal = try Registry.create(instance);
+    const internal = Registry.createFor(StateType, instance);
     internal.* = .{};
 }
 

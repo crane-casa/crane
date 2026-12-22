@@ -28,8 +28,18 @@ const objects =
     \\globalThis.classes = el.classList;
     \\globalThis.event = new CustomEvent('hello', { bubbles: true });
     \\el.dispatchEvent(event);
-    \\// The text an event's type is given back as is kept the second time it is asked for.
-    \\event.type + event.type;
+    \\globalThis.walker = document.createTreeWalker(el);
+    \\globalThis.iterator = document.createNodeIterator(el);
+    \\{
+    \\  const observer = new MutationObserver(() => {});
+    \\  observer.observe(el, { attributes: true });
+    \\  el.setAttribute('data-seen', '');
+    \\  globalThis.record = observer.takeRecords()[0];
+    \\  observer.disconnect();
+    \\  el.removeAttribute('data-seen');
+    \\}
+    \\// The text an event's or a record's type is given back as is kept the second time it is asked for.
+    \\event.type + event.type + record.type + record.type;
     \\'ok'
 ;
 
@@ -64,6 +74,14 @@ const direct_members = [_][]const u8{
     "if (event.returnValue) k++;",
     "if (!event.defaultPrevented) k++;",
     "if (!event.composed) k++;",
+    // A node the object holds: [SameObject] and cached nowhere (GitHub #785).
+    "if (record.target === el) k++;",
+    "if (record.type === 'attributes') k++;",
+    "if (walker.root === el) k++;",
+    "if (walker.currentNode === el) k++;",
+    "if (iterator.root === el) k++;",
+    "if (iterator.referenceNode === el) k++;",
+    "if (iterator.pointerBeforeReferenceNode) k++;",
     // [SameObject], kept by a node, an element and an object that is neither.
     "if (el.childNodes === kids) k++;",
     "if (el.classList === classes) k++;",
@@ -101,6 +119,9 @@ const generic_calls = [_][]const u8{
     "try { get(NodeList.prototype, 'length').call(classes); } catch (e) { k++; }",
     "try { get(DOMTokenList.prototype, 'length').call(kids); } catch (e) { k++; }",
     "try { get(Event.prototype, 'type').call(signal); } catch (e) { k++; }",
+    "try { get(MutationRecord.prototype, 'target').call(event); } catch (e) { k++; }",
+    "try { get(TreeWalker.prototype, 'root').call(iterator); } catch (e) { k++; }",
+    "try { get(NodeIterator.prototype, 'root').call(el); } catch (e) { k++; }",
     "try { kids.item(); } catch (e) { k++; }",
     "if (kids.item('0') === span) k++;",
     "if (kids.item(4294967296) === span) k++;",

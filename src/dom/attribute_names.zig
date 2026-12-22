@@ -782,6 +782,15 @@ pub const Table = struct {
         name.references += 1;
     }
 
+    /// `retain` for a caller that kept dynamic `id` without a reference (module `retainIf`).
+    fn retainIf(self: *Table, id: NameId, local_name: []const u8) bool {
+        const slot = id.slot();
+        if (!self.ids.isLive(slot) or (debug_checks and self.ids.generation(slot) & 0x7F != id.generation())) return false;
+        if (!self.ids.get(slot).eql(null, null, local_name)) return false;
+        self.retain(id);
+        return true;
+    }
+
     /// Drop one reference to dynamic `id`'s record; the last removes it from
     /// the table, frees it and frees its slot, now.
     pub fn release(self: *Table, id: NameId) void {
@@ -922,6 +931,17 @@ pub fn retain(scope: *runtime.BrowserScope, id: NameId) void {
     if (id.isStatic()) return;
     element_name.checkOwnerThread(scope);
     scope.existingTable(.attribute_names, Table).?.retain(id);
+}
+
+/// `retain` for a caller that kept `id` and no reference to it, so that its record may have been let
+/// go of since: takes one only when the record `id` names is still that of `local_name` in no
+/// namespace and with no prefix (the caller knows a static id's name). False, and nothing taken,
+/// otherwise: the slot is free, or another name's by now, which an id does not show outside Debug.
+pub fn retainIf(scope: *runtime.BrowserScope, id: NameId, local_name: []const u8) bool {
+    if (id.isStatic()) return true;
+    element_name.checkOwnerThread(scope);
+    const table = scope.existingTable(.attribute_names, Table) orelse return false;
+    return table.retainIf(id, local_name);
 }
 
 /// Drop a reference `intern` or `retain` gave - nothing for a static id. A

@@ -1,5 +1,6 @@
 //! CSS Typed OM numeric graphs through generated interfaces and existing CSS trees.
 const std = @import("std");
+const sorting = @import("sorting");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const css = @import("css");
@@ -326,7 +327,7 @@ pub fn numericToSum(instance: *runtime.Instance, names: []const runtime.USVStrin
                 return std.mem.order(u8, @tagName(a.unit), @tagName(b.unit)) == .lt;
             }
         };
-        std.mem.sort(math.Numeric, values.items, {}, Order.less);
+        sorting.stable(math.Numeric, values.items, {}, Order.less);
         for (values.items) |value| try appendProduced(&result, try unitObject(ctx, value));
     } else {
         for (units) |unit| {
@@ -817,7 +818,8 @@ const inline_style = @import("inline_style.zig");
 const element_style = @import("element_style.zig");
 const Rule = @import("rules.zig").Rule;
 const Block = css.declarations.DeclarationBlock;
-const map_source_slot: engine.TracedSlot = .{ .name = "TypedOM:mapSource" };
+// traced-edges: to-node: an element keeps its style maps, each by an edge that is a strong hold while it has no wrapper: a count back is a cycle
+const map_source_slot: engine.TracedSlot = .{ .name = "TypedOM:mapSource", .to_node = .kept_by_the_node };
 const computed_map_slot: engine.TracedSlot = .{ .name = "TypedOM:computedStyleMap" };
 
 pub const PropertyMap = struct {
@@ -872,8 +874,7 @@ pub const PropertyMap = struct {
     pub fn heldStyle(self: *const PropertyMap) !?style_engine.HeldStyle {
         if (self.kind != .computed) return null;
         const owner = self.owner.get() orelse return null;
-        if (!try style_engine.hasComputedStyle(owner)) return null;
-        return style_engine.computedStyle(owner, null);
+        return style_engine.scriptStyle(owner, null);
     }
 
     pub fn parseContext(self: *const PropertyMap, instance: *runtime.Instance, text: []const u8) !style_engine.resource_loading.ParseContext {
@@ -1432,7 +1433,7 @@ pub fn mapEntries(instance: *runtime.Instance) !IterableSnapshot {
         }
     };
     // §3.1: standardized, vendor-prefixed, custom; then code-point order.
-    std.mem.sort([]const u8, names.items, {}, Order.less);
+    sorting.stable([]const u8, names.items, {}, Order.less);
     for (names.items) |name| try result.append(instance, name);
     return result;
 }

@@ -1,6 +1,7 @@
 //! CSS Fonts4 §§6.12–13, 8.2: owned OpenType feature/variation maps.
 //! Specified order is preserved; computed tags are last-wins and sorted.
 const std = @import("std");
+const sorting = @import("sorting");
 const invariant = @import("invariant");
 const properties = @import("properties.zig");
 const values = @import("style_values.zig");
@@ -80,7 +81,7 @@ pub const Settings = struct {
             errdefer computed.release();
             try entries.append(allocator, .{ .tag = entry.tag, .value = computed });
         }
-        std.mem.sort(Entry, entries.items, {}, struct {
+        sorting.stable(Entry, entries.items, {}, struct {
             fn less(_: void, a: Entry, b: Entry) bool {
                 return std.mem.order(u8, &a.tag, &b.tag) == .lt;
             }

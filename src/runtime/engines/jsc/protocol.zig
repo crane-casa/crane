@@ -381,6 +381,9 @@ pub fn runTaskInRealm(_: Context, _: engine.RealmSteps, _: ?*anyopaque) Error!vo
     return error.NotSupported;
 }
 pub fn performMicrotaskCheckpoint(_: *Agent) Error!void {}
+pub fn performingMicrotaskCheckpoint(_: *Agent) bool {
+    return false;
+}
 pub fn queueMicrotask(_: *Agent, _: engine.RealmSteps, _: ?*anyopaque) Error!void {
     return error.NotSupported;
 }
@@ -466,13 +469,16 @@ pub fn invokeCallbackFunctionAs(comptime R: type, comptime _: engine.ReturnOptio
 pub fn invokeCallbackFunctionToPromise(comptime _: engine.PromiseResolution, comptime _: []const u8, _: Context, _: *const engine.CallbackFunction, _: engine.CallbackThis, _: anytype) Error!Owned {
     return error.NotSupported;
 }
+pub fn invokeCallbackFunctionToResult(comptime _: []const u8, _: Context, _: *const engine.CallbackFunction, _: engine.CallbackThis, _: anytype) Error!?Owned {
+    return error.NotSupported;
+}
 pub fn constructCallbackFunctionAs(comptime R: type, comptime _: engine.ReturnOptions, _: Context, _: *const engine.CallbackFunction, _: anytype, _: std.mem.Allocator) Error!engine.Returned(R) {
     return error.NotSupported;
 }
 pub fn callUserObjectOperationAs(comptime R: type, comptime _: engine.ReturnOptions, _: Context, _: *const engine.CallbackInterface, _: []const u8, _: engine.CallbackThis, _: anytype, _: engine.ExceptionBehavior, _: std.mem.Allocator) Error!engine.Returned(R) {
     return error.NotSupported;
 }
-pub fn convertFromJS(comptime T: type, comptime _: engine.ReturnOptions, _: Context, _: JSValue, _: std.mem.Allocator) Error!engine.Returned(T) {
+pub fn convertFromJS(comptime T: type, _: Context, _: JSValue, _: std.mem.Allocator) Error!T {
     return error.NotSupported;
 }
 pub fn releaseReturned(comptime R: type, _: std.mem.Allocator, held: engine.Held(R)) void {
@@ -778,6 +784,9 @@ pub fn createPromise(_: Context) Error!engine.PromiseCapability {
 pub fn resolvePromise(_: *engine.PromiseCapability, _: JSValue) Error!void {
     return error.NotSupported;
 }
+pub fn resolvePromiseWithDictionary(_: Context, _: *engine.PromiseCapability, _: []const engine.DictionaryMember) Error!void {
+    return error.NotSupported;
+}
 pub fn rejectPromise(_: *engine.PromiseCapability, _: JSValue) Error!void {
     return error.NotSupported;
 }
@@ -809,6 +818,9 @@ pub fn reactToPromise(_: Context, _: JSValue, _: *const engine.PromiseReactionSt
 
 pub fn queueRealmMicrotask(_: Context, _: *const engine.PromiseReactionSteps, _: ?*anyopaque) Error!void {
     return error.NotSupported;
+}
+pub fn queueFunctionMicrotask(_: Context, comptime _: engine.FunctionMicrotask, _: engine.BorrowedCallbackFunction) Error!bool {
+    return false;
 }
 pub fn markPromiseAsHandled(_: Context, _: JSValue) void {}
 pub fn promiseIsHandled(_: Context, _: JSValue) bool {
@@ -884,9 +896,15 @@ pub fn finishWebAssemblyResponse(_: *engine.WebAssemblyResponseCompilation, _: [
 pub fn abortWebAssemblyResponse(_: *engine.WebAssemblyResponseCompilation, _: ?JSValue) void {}
 
 // 4.12 Platform objects
+/// Nothing is wrapped: there is no receiver to bind.
+pub fn bindConstructed(_: *Instance) Error!void {}
 pub fn hasWrapper(_: *Instance) bool {
     return false;
 }
+/// Nothing is wrapped, so nothing was told. (Once the adapter wraps platform
+/// objects: JSReportExtraMemoryCost would tell the collector, and it is not
+/// public API - the `external_memory` line of docs/engine-protocol.md.)
+pub fn instanceStorageChanged(_: *Instance) void {}
 /// Nothing is wrapped, so there is no wrapper to keep. Once the adapter wraps
 /// platform objects, a keep is a `JSValueProtect` of the wrapper, which is
 /// counted as the protocol is ("must be unprotected an equal number of times",
@@ -913,6 +931,7 @@ pub fn endNativeFrame(_: *Agent, _: usize) void {}
 /// reachable).
 /// Nothing to record, so nothing can fail (engine.traceChildChecked).
 pub fn traceChildChecked(_: *Instance, _: *Instance, _: engine.TracedSlot) Error!void {}
+pub fn traceEachOther(_: *Instance, _: engine.TracedSlot, _: *Instance, _: engine.TracedSlot) Error!void {}
 pub fn forgetTracedChild(_: *Instance, _: engine.TracedSlot) void {}
 /// No wrappers to hang an edge on (engine.traceChildFromWrappers): none.
 pub fn traceChildFromWrappers(_: *Instance, _: *Instance, _: engine.TracedSlot) Error!engine.TracedFrom {

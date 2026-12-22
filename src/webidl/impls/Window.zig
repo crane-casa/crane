@@ -2619,11 +2619,7 @@ pub fn set_opener(instance: *runtime.Instance, value: runtime.JSValue) anyerror!
     // Step 2: DefinePropertyOrThrow. The engine owns the data property's
     // value; the native opener relationship stays unchanged. WebKit's
     // JSDOMWindowCustom::setOpener likewise uses createDataProperty here.
-    try engine.defineOwnProperty(instance.ctx, .{ .instance = instance }, "opener", value, .{
-        .writable = true,
-        .enumerable = true,
-        .configurable = true,
-    });
+    try runtime.defineOwnProperty(instance, "opener", value);
 }
 
 // ============================================================================
@@ -3884,6 +3880,7 @@ fn reportIdleCallbackException(host: ?*anyopaque, info: *const engine.ErrorInfo)
         .lineno = info.lineno,
         .colno = info.colno,
         .error_value = if (info.error_value == .undefined) null else info.error_value,
+        .muted = info.muted,
     };
     _ = @import("html").report_exception.reportErrorInfo(global, &extracted, .{});
 }

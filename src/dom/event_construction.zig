@@ -92,8 +92,8 @@ pub fn ownedTypeIn(allocator: std.mem.Allocator, event_type: runtime.DOMString, 
 }
 
 /// Make the Event part's internal state of `event`, a new object of an
-/// interface that inherits from Event, and set its initialized flag - the
-/// state Event's own constructor makes.
+/// interface that inherits from Event, set its initialized flag and its
+/// timeStamp - what Event's own constructor does.
 ///
 /// https://dom.spec.whatwg.org/#concept-event-constructor: every Event
 /// subclass constructor runs Event's constructing steps, which set the
@@ -101,7 +101,9 @@ pub fn ownedTypeIn(allocator: std.mem.Allocator, event_type: runtime.DOMString, 
 /// while it is unset. Nine subclass constructors once filled in the
 /// inherited attributes by hand and never made Event's state, so those
 /// events could be made but never dispatched; one shared step keeps them
-/// alike (it was webidl.utils' initEventBase). The state is kept in the
+/// alike (it was webidl.utils' initEventBase). Eight took their timeStamp from
+/// the host's own clock, not from their global's time origin: a popstate's was
+/// the milliseconds since the machine started. The state is kept in the
 /// event's State (runtime.OwnState, node650), so only Event's impl makes it:
 /// this hook.
 pub fn initializeEventState(event: *runtime.Instance) !void {
@@ -114,8 +116,8 @@ pub const EventSteps = struct {
     /// DOM "inner event creation steps" for `event`, then "initialize
     /// event's type attribute to type". `event_type` is copied.
     inner_event_creation_steps: *const fn (event: *runtime.Instance, event_type: runtime.DOMString, init: EventInit) anyerror!void,
-    /// Make `event`'s Event internal state, its initialized flag set
-    /// (`initializeEventState`).
+    /// Make `event`'s Event internal state, its initialized flag set and
+    /// its timeStamp taken (`initializeEventState`).
     initialize_state: *const fn (event: *runtime.Instance) anyerror!void,
     /// Whether `event`'s dispatch flag is set.
     dispatch_flag: *const fn (event: *runtime.Instance) bool,
