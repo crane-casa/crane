@@ -19,6 +19,7 @@ const engine = @import("engine");
 const IntersectionObserver = interfaces.IntersectionObserver;
 const same_object = @import("dom").same_object;
 const dom = @import("dom");
+const infra = @import("infra");
 const margin = dom.intersection_margin;
 const clock = @import("clock");
 const browser_object_lists = @import("dom").browser_object_lists;
@@ -44,9 +45,17 @@ const Observation = struct {
     previous_is_intersecting: bool = false,
 };
 
-/// Internal state for IntersectionObserver
+/// Internal state for IntersectionObserver. What it keeps allocated is in
+/// `runtime.allocatorOf` its instance, and its realm is the instance's `ctx`:
+/// every observer a page makes keeps these bytes until a collection, so it
+/// keeps no copy of either (node650, GitHub #650).
+///
+/// Kept by value in the observer's own State (runtime.OwnState; node650,
+/// GitHub #650): no block of its own, as Blink and WebKit keep these in the
+/// IntersectionObserver object itself.
 pub const InternalState = struct {
-    allocator: std.mem.Allocator,
+    /// runtime.FlattenedState's `_embedded`: the observer's State holds it.
+    pub const embedded_in_state = true;
 
     /// [[callback]]: the IntersectionObserverCallback value, OWNED -
     /// released in deinit - a TRACED hold (engine.TracedHold; refcount step
@@ -59,19 +68,23 @@ pub const InternalState = struct {
     /// no traced values.
     callback: ?engine.TracedCallback = null,
 
-    /// List of observed targets with their state
-    observations: std.ArrayListUnmanaged(Observation),
+    /// [[ObservationTargets]], each with its registration's state. The first
+    /// one is in place: an observer that observes one element, as most do,
+    /// allocates nothing for it. No step keeps a pointer to an entry past a
+    /// change of the list.
+    observations: infra.FirstInPlaceList(Observation) = .{},
 
     /// Queue of pending IntersectionObserverEntry instances
-    queued_entries: std.ArrayListUnmanaged(*runtime.Instance),
+    queued_entries: std.ArrayListUnmanaged(*runtime.Instance) = .empty,
 
     /// Entries taken out of the queue that are being wrapped for script
     /// (takeRecords(), the callback's queue): traced from here until the
     /// sequence holds them (`traceHeldNodes`). Empty outside that step.
     delivering: []const *runtime.Instance = &.{},
 
-    /// Parsed threshold values (sorted)
-    thresholds: std.ArrayListUnmanaged(f64),
+    /// Parsed threshold values (sorted). One is in place: the default list,
+    /// a single 0, is no allocation.
+    thresholds: infra.FirstInPlaceList(f64) = .{},
 
     /// The `thresholds` attribute's frozen array was made (on the first
     /// read) and is kept, so every read returns the same array: the list
@@ -140,12 +153,6 @@ pub const InternalState = struct {
     root: ?*runtime.Instance = null,
     root_generation: u64 = 0,
 
-    /// The observer instance (for callback invocation)
-    self_instance: ?*runtime.Instance = null,
-
-    /// Context for creating entries
-    ctx: runtime.Context = undefined,
-
     pub const MarginPair = struct {
         root: margin.Margins,
         scroll: margin.Margins,
@@ -159,32 +166,23 @@ pub const InternalState = struct {
         return if (self.margins) |pair| pair.scroll else margin.zero;
     }
 
-    pub fn init(allocator: std.mem.Allocator) InternalState {
-        return .{
-            .allocator = allocator,
-            .observations = .empty,
-            .queued_entries = .empty,
-            .thresholds = .empty,
-        };
-    }
-
-    pub fn deinit(self: *InternalState) void {
+    pub fn deinit(self: *InternalState, allocator: std.mem.Allocator) void {
         if (self.callback) |callback| callback.release();
         self.callback = null;
 
         // Clear observations (don't free targets, we don't own them)
-        self.observations.deinit(self.allocator);
+        self.observations.deinit(allocator);
 
         // Free queued entries we own
         for (self.queued_entries.items) |entry| {
             runtime.Instance.deinit(entry);
         }
-        self.queued_entries.deinit(self.allocator);
+        self.queued_entries.deinit(allocator);
 
         // Free thresholds
-        self.thresholds.deinit(self.allocator);
+        self.thresholds.deinit(allocator);
 
-        if (self.margins) |pair| self.allocator.destroy(pair);
+        if (self.margins) |pair| allocator.destroy(pair);
         self.margins = null;
     }
 
@@ -197,7 +195,7 @@ pub const InternalState = struct {
     /// (core/intersection_observer/intersection_observation.cc, Chromium
     /// 131.0.6778.0). In the collector's atomic pause; reads only.
     pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
-        const self = Accessor.get(instance) orelse return;
+        const self = Registry.get(instance) orelse return;
         // The callback (refcount step 8).
         if (self.callback) |callback| engine.traceHeld(tracer, callback.hold);
         for (self.queued_entries.items) |entry| traceEntry(entry, tracer);
@@ -210,12 +208,11 @@ pub const InternalState = struct {
     }
 };
 
-/// Helper to access internal state from instance
-const InternalStateAccessor = @import("webidl").utils.InternalStateAccessor;
-const Accessor = InternalStateAccessor(InternalState, State, *runtime.Instance);
+const Registry = runtime.OwnState(State, InternalState);
 
+/// A live observer's: made in init, there until deinit.
 fn getInternal(instance: *runtime.Instance) *InternalState {
-    return Accessor.getCast(instance);
+    return Registry.get(instance).?;
 }
 
 /// The hooks this type owns (src/dom), installed once, at process start,
@@ -241,32 +238,19 @@ pub fn init(
     const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
     errdefer runtime.Instance.deinit(instance);
 
-    // Initialize internal state using ArenaAllocator
-    const internal = try runtime.arenaOf(instance).create(InternalState);
-    internal.* = InternalState.init(allocator);
-    internal.ctx = ctx;
-
-    // Store internal state in instance
-    const state = instance.getState(State);
-    state.own._internal = internal;
-
+    const internal = try Registry.create(instance);
+    internal.* = .{};
     return instance;
 }
 
 /// Deinitialize instance
 pub fn deinit(instance: *runtime.Instance) void {
     leaveObserving(instance);
-    const state = instance.getState(State);
-    if (state.own._internal) |internal_ptr| {
-        const internal: *InternalState = @ptrCast(@alignCast(internal_ptr));
+    if (Registry.get(instance)) |internal| {
         if (internal.has_thresholds_array) engine.forgetTracedChild(instance, thresholds_slot);
         internal.has_thresholds_array = false;
-        internal.deinit();
-        // Return the block itself, not just what it points to. The comment this
-        // replaces said the arena manages it; the arena had no way to, so the
-        // struct stayed allocated for the life of the process.
-        runtime.arenaOf(instance).destroy(InternalState, internal);
-        state.own._internal = null;
+        internal.deinit(runtime.allocatorOf(instance));
+        Registry.remove(instance);
     }
     // NOTE: Do NOT call runtime.Instance.deinit() - GC layer handles slab freeing
 }
@@ -311,7 +295,7 @@ pub fn call_constructor(instance: *runtime.Instance, callback: callbacks.Interse
     for (given) |value| if (value < 0.0 or value > 1.0) return error.RangeError;
 
     const internal = getInternal(instance);
-    internal.self_instance = instance;
+    const allocator = runtime.allocatorOf(instance);
 
     // 2. "Set this's internal [[callback]] slot to callback": the binding
     //    hands the converted function over, and the observer keeps it
@@ -326,10 +310,10 @@ pub fn call_constructor(instance: *runtime.Instance, callback: callbacks.Interse
     //    of every construction's time for the default single [0] - a
     //    sampled profile of perf_bench observers.intersection-construct
     //    (lane bind1 B5 3a, 2026-11-25).
-    try internal.thresholds.appendSlice(internal.allocator, given);
-    if (internal.thresholds.items.len > 1) std.mem.sortUnstable(f64, internal.thresholds.items, {}, std.sort.asc(f64));
+    try internal.thresholds.appendSlice(allocator, given);
+    if (internal.thresholds.len > 1) std.mem.sortUnstable(f64, internal.thresholds.items(), {}, std.sort.asc(f64));
     // 8. "If thresholds is empty, append 0 to thresholds."
-    if (internal.thresholds.items.len == 0) try internal.thresholds.append(internal.allocator, 0.0);
+    if (internal.thresholds.len == 0) try internal.thresholds.append(allocator, 0.0);
     // 9. "The thresholds attribute getter will return this sorted
     //    thresholds list."
 
@@ -361,7 +345,7 @@ pub fn call_constructor(instance: *runtime.Instance, callback: callbacks.Interse
     // margin other than "0px" (InternalState.margins). The last step that
     // can fail; if a later one could, the errdefer's deinit frees it.
     if (!std.meta.eql(root_margin, margin.zero) or !std.meta.eql(scroll_margin, margin.zero)) {
-        const pair = try internal.allocator.create(InternalState.MarginPair);
+        const pair = try allocator.create(InternalState.MarginPair);
         pair.* = .{ .root = root_margin, .scroll = scroll_margin };
         internal.margins = pair;
     }
@@ -404,9 +388,10 @@ pub fn get_thresholds(instance: *runtime.Instance) anyerror!runtime.JSValue {
     if (internal.has_thresholds_array) {
         if (engine.tracedValue(instance, thresholds_slot)) |array| return array.take();
     }
-    const values = try internal.allocator.alloc(runtime.JSValue, internal.thresholds.items.len);
-    defer internal.allocator.free(values);
-    for (internal.thresholds.items, values) |threshold, *value| value.* = runtime.JSValue.fromNumber(threshold);
+    const allocator = runtime.allocatorOf(instance);
+    const values = try allocator.alloc(runtime.JSValue, internal.thresholds.len);
+    defer allocator.free(values);
+    for (internal.thresholds.constItems(), values) |threshold, *value| value.* = runtime.JSValue.fromNumber(threshold);
     const array = try engine.createFrozenArray(instance.ctx, values);
     errdefer array.release();
     try engine.traceValueChecked(instance, array.value, thresholds_slot);
@@ -442,7 +427,7 @@ pub fn call_observe(instance: *runtime.Instance, target: *runtime.Instance) anye
     // "Observe a target Element":
     // 1. If target is in observer's internal [[ObservationTargets]] slot,
     //    return.
-    for (internal.observations.items) |obs| {
+    for (internal.observations.items()) |obs| {
         if (obs.target.instance == target) return;
     }
 
@@ -450,7 +435,7 @@ pub fn call_observe(instance: *runtime.Instance, target: *runtime.Instance) anye
     //    previousIsIntersecting false, and target added to
     //    [[ObservationTargets]]. (The registration's state lives here, with
     //    the target, not on the element.)
-    try internal.observations.append(internal.allocator, .{
+    try internal.observations.append(runtime.allocatorOf(instance), .{
         .target = same_object.Link.to(target),
         .previous_threshold_index = -1,
         .previous_is_intersecting = false,
@@ -458,7 +443,7 @@ pub fn call_observe(instance: *runtime.Instance, target: *runtime.Instance) anye
     // An observer that could not be kept observes nothing (lane traceerr1):
     // its registrations would outlive its wrapper's collection.
     keepWhileObserving(instance, internal) catch |err| {
-        _ = internal.observations.pop();
+        _ = internal.observations.orderedRemove(internal.observations.len - 1);
         holdWhileObserving(instance, internal);
         return err;
     };
@@ -471,7 +456,7 @@ pub fn call_observe(instance: *runtime.Instance, target: *runtime.Instance) anye
     // this observer asks for that rendering opportunity, as Blink's
     // IntersectionObserver::observe schedules an animation frame
     // (core/intersection_observer/intersection_observer.cc).
-    if (observingDocument(internal)) |document| @import("dom").update_the_rendering.requestFrame(document);
+    if (observingDocument(instance, internal)) |document| @import("dom").update_the_rendering.requestFrame(document);
 }
 
 /// Operation: unobserve
@@ -486,7 +471,7 @@ pub fn call_unobserve(instance: *runtime.Instance, target: *runtime.Instance) an
     //    present.
     // 2. Remove target from this's internal [[ObservationTargets]] slot, if
     //    present.
-    for (internal.observations.items, 0..) |obs, i| {
+    for (internal.observations.items(), 0..) |obs, i| {
         if (obs.target.instance == target) {
             _ = internal.observations.orderedRemove(i);
             break;
@@ -504,13 +489,13 @@ pub fn call_disconnect(instance: *runtime.Instance) anyerror!void {
 
     // For each target in this's [[ObservationTargets]]: 1. remove the
     // registration from target; 2. remove target from [[ObservationTargets]].
-    internal.observations.clearRetainingCapacity();
+    internal.observations.len = 0;
 
     // Clear queued entries
     for (internal.queued_entries.items) |entry| {
         runtime.Instance.deinit(entry);
     }
-    internal.queued_entries.clearRetainingCapacity();
+    internal.queued_entries.clearAndFree(runtime.allocatorOf(instance));
     holdWhileObserving(instance, internal);
 }
 
@@ -523,8 +508,9 @@ pub fn call_takeRecords(instance: *runtime.Instance) anyerror!runtime.JSValue {
 
     // 1. Let queue be a copy of this's internal [[QueuedEntries]] slot.
     // 2. Clear this's internal [[QueuedEntries]] slot.
-    const entries = try internal.queued_entries.toOwnedSlice(internal.allocator);
-    defer internal.allocator.free(entries);
+    const allocator = runtime.allocatorOf(instance);
+    const entries = try internal.queued_entries.toOwnedSlice(allocator);
+    defer allocator.free(entries);
     // No entries wait now: an observer that observes nothing leaves the list.
     listWhileActive(instance, internal);
 
@@ -562,9 +548,14 @@ pub fn call_takeRecords(instance: *runtime.Instance) anyerror!runtime.JSValue {
 /// `keepWhileObserving` takes the hold when observing begins (observe), and
 /// fails - taking none - when the engine could not record it (lane
 /// traceerr1); `holdWhileObserving` lets it go when the observer observes
-/// nothing, after any step that only removed observations.
+/// nothing, after any step that only removed observations - and with it the
+/// observations' storage, which would otherwise wait for a collection with
+/// every observer a page disconnected and dropped (node650, GitHub #650:
+/// ResizeObserver's `holdWhileObserving` says how much). No script runs while
+/// the update steps walk the list, and what waits in [[QueuedEntries]] stays
+/// until it is delivered or taken.
 fn keepWhileObserving(instance: *runtime.Instance, internal: *InternalState) engine.Error!void {
-    if (internal.observations.items.len > 0 and !internal.kept_alive) {
+    if (internal.observations.len > 0 and !internal.kept_alive) {
         try engine.keepPlatformObjectAliveChecked(instance);
         internal.kept_alive = true;
     }
@@ -572,9 +563,10 @@ fn keepWhileObserving(instance: *runtime.Instance, internal: *InternalState) eng
 }
 
 fn holdWhileObserving(instance: *runtime.Instance, internal: *InternalState) void {
-    if (internal.observations.items.len == 0) {
+    if (internal.observations.len == 0) {
         if (internal.kept_alive) engine.releasePlatformObject(instance);
         internal.kept_alive = false;
+        internal.observations.clearAndFree(runtime.allocatorOf(instance));
     }
     listWhileActive(instance, internal);
 }
@@ -586,7 +578,7 @@ fn holdWhileObserving(instance: *runtime.Instance, internal: *InternalState) voi
 /// it observes nothing now). Membership is not the keep: an observer that
 /// observes nothing may be collected, entries and all.
 fn listWhileActive(instance: *runtime.Instance, internal: *InternalState) void {
-    if (internal.observations.items.len > 0 or internal.queued_entries.items.len > 0) joinObserving(instance) else leaveObserving(instance);
+    if (internal.observations.len > 0 or internal.queued_entries.items.len > 0) joinObserving(instance) else leaveObserving(instance);
 }
 
 /// The observers that observe something are their Browser's list
@@ -615,8 +607,8 @@ fn targetDestroyed(node: *runtime.Instance) void {
         const internal = getInternal(observer);
         var j: usize = 0;
         var forgot = false;
-        while (j < internal.observations.items.len) {
-            if (internal.observations.items[j].target.instance == node) {
+        while (j < internal.observations.len) {
+            if (internal.observations.items()[j].target.instance == node) {
                 _ = internal.observations.orderedRemove(j);
                 forgot = true;
             } else j += 1;
@@ -635,8 +627,8 @@ fn targetDestroyed(node: *runtime.Instance) void {
 fn forgetCollectedTargets(instance: *runtime.Instance, internal: *InternalState) void {
     var i: usize = 0;
     var forgot = false;
-    while (i < internal.observations.items.len) {
-        if (internal.observations.items[i].target.isLive()) {
+    while (i < internal.observations.len) {
+        if (internal.observations.items()[i].target.isLive()) {
             i += 1;
             continue;
         }
@@ -656,7 +648,7 @@ const Held = struct {
     /// The observer's state, if it is still the observer that was taken.
     fn live(self: Held) ?*InternalState {
         if (runtime.SlabAllocator.generationOf(self.observer) != self.generation) return null;
-        return Accessor.get(self.observer);
+        return Registry.get(self.observer);
     }
 };
 
@@ -669,9 +661,9 @@ const Held = struct {
 /// this includes implicit root observers" - the active document of the
 /// top-level traversable the observer's Window's document is in. Null for
 /// an observer of a realm with no Window (nothing renders there).
-fn observingDocument(internal: *InternalState) ?*runtime.Instance {
+fn observingDocument(observer: *runtime.Instance, internal: *const InternalState) ?*runtime.Instance {
     if (rootOf(internal)) |root| return (interfaces.Node.get_ownerDocument(root) catch null) orelse root;
-    const record = internal.ctx.realm orelse return null;
+    const record = observer.ctx.realm orelse return null;
     const global: *runtime.Instance = @ptrCast(@alignCast(record.global_object orelse return null));
     if (global.vtable != &interfaces.Window.vtable) return null;
     const document = (interfaces.Window.get_document(global) catch null) orelse return null;
@@ -688,8 +680,8 @@ fn observersOf(document: *runtime.Instance, allocator: std.mem.Allocator) ?[]Hel
     const observing = browser_object_lists.existing(document, .intersection_observers) orelse return null;
     var list: std.ArrayListUnmanaged(Held) = .empty;
     for (observing.slice()) |observer| {
-        const internal = Accessor.get(observer) orelse continue;
-        if (observingDocument(internal) != document) continue;
+        const internal = Registry.get(observer) orelse continue;
+        if (observingDocument(observer, internal) != document) continue;
         list.append(allocator, .{ .observer = observer, .generation = runtime.SlabAllocator.generationOf(observer) }) catch {
             list.deinit(allocator);
             return null;
@@ -723,7 +715,7 @@ fn updateIntersectionObservationsStep(document: *runtime.Instance, frame: @impor
     for (observers) |held| {
         const internal = held.live() orelse continue;
         forgetCollectedTargets(held.observer, internal);
-        computeIntersections(internal) catch |err| {
+        computeIntersections(held.observer, internal) catch |err| {
             // An observer whose update ran out of memory queues nothing this
             // time: a warning, as MutationObserver's notify logs its failed
             // invocations (lane leaks6), never an error report - nothing in
@@ -824,7 +816,7 @@ fn notifyIntersectionObservers(data: ?*anyopaque) void {
     //    callback may end another observer, which `live` sees.
     for (observers) |held| {
         const internal = held.live() orelse continue;
-        invokeCallback(internal) catch |err| {
+        invokeCallback(held.observer, internal) catch |err| {
             // The host's abort ended the callback (a navigation away,
             // Runtime.terminateExecution, the Browser's stop): no failure
             // (engine.Error.ScriptAborted; GitHub #612).
@@ -841,11 +833,12 @@ fn notifyIntersectionObservers(data: ?*anyopaque) void {
 }
 
 /// Compute intersections for all observed targets
-fn computeIntersections(internal: *InternalState) !void {
-    std.log.debug("[IntersectionObserver] computeIntersections: {} observations", .{internal.observations.items.len});
+fn computeIntersections(observer: *runtime.Instance, internal: *InternalState) !void {
+    std.log.debug("[IntersectionObserver] computeIntersections: {} observations", .{internal.observations.len});
+    const realm = observer.ctx;
     const time: typedefs.DOMHighResTimeStamp = @as(f64, @floatFromInt(clock.monotonicMillis()));
 
-    for (internal.observations.items, 0..) |*obs, idx| {
+    for (internal.observations.items(), 0..) |*obs, idx| {
         std.log.debug("[IntersectionObserver] Processing observation {}", .{idx});
         // A target collected since the observer last looked: not observed.
         if (!obs.target.isLive()) continue;
@@ -860,7 +853,7 @@ fn computeIntersections(internal: *InternalState) !void {
         // (dom.client_rects.boundingRect) over the renderer's client rects for
         // it (html.layout_reads, the read Element.getBoundingClientRect
         // takes) - or step 4's zero rect for a skipped target.
-        const rects_allocator = internal.ctx.allocator;
+        const rects_allocator = realm.allocator;
         const rects: []const @import("platform").Rect = if (skipped) &.{} else try @import("html").layout_reads.clientRects(target, rects_allocator);
         defer rects_allocator.free(rects);
         // A target with NO BOX - display:none on it or an ancestor,
@@ -895,7 +888,7 @@ fn computeIntersections(internal: *InternalState) !void {
             rects.len != 0;
         const no_box = !skipped and !has_box;
         const box = dom.client_rects.boundingRect(rects);
-        const bounding_rect = try interfaces.DOMRectReadOnly.call_constructor(internal.ctx, webidl.Opt(f64).passed(box.x), webidl.Opt(f64).passed(box.y), webidl.Opt(f64).passed(box.width), webidl.Opt(f64).passed(box.height));
+        const bounding_rect = try interfaces.DOMRectReadOnly.call_constructor(realm, webidl.Opt(f64).passed(box.x), webidl.Opt(f64).passed(box.y), webidl.Opt(f64).passed(box.width), webidl.Opt(f64).passed(box.height));
         // The entry made below takes the rect; an observation that queues
         // none lets it go (nothing else ever names it).
         const bounding_generation = runtime.SlabAllocator.generationOf(bounding_rect);
@@ -994,7 +987,7 @@ fn computeIntersections(internal: *InternalState) !void {
 
         // Find threshold index
         var threshold_index: i32 = 0;
-        for (internal.thresholds.items) |threshold| {
+        for (internal.thresholds.constItems()) |threshold| {
             if (intersection_ratio >= threshold) {
                 threshold_index += 1;
             } else {
@@ -1010,7 +1003,7 @@ fn computeIntersections(internal: *InternalState) !void {
             // Create root bounds rect
             // A target with no box reports a zero rootBounds (`no_box`).
             const root_bounds = try interfaces.DOMRectReadOnly.call_constructor(
-                internal.ctx,
+                realm,
                 webidl.Opt(f64).passed(if (no_box) 0 else root_x),
                 webidl.Opt(f64).passed(if (no_box) 0 else root_y),
                 webidl.Opt(f64).passed(if (no_box) 0 else root_width),
@@ -1022,7 +1015,7 @@ fn computeIntersections(internal: *InternalState) !void {
 
             // Create intersection rect
             const intersection_rect = try interfaces.DOMRectReadOnly.call_constructor(
-                internal.ctx,
+                realm,
                 webidl.Opt(f64).passed(if (is_intersecting) intersect_left else 0),
                 webidl.Opt(f64).passed(if (is_intersecting) intersect_top else 0),
                 webidl.Opt(f64).passed(intersect_width),
@@ -1032,7 +1025,7 @@ fn computeIntersections(internal: *InternalState) !void {
             defer if (!rects_taken) intersection_rect.releaseIfUnwrapped(intersection_generation);
 
             // Create the entry: it takes the three rects and holds the target.
-            const entry = try interfaces.IntersectionObserverEntry.initWith(internal.ctx.allocator, internal.ctx, .{
+            const entry = try interfaces.IntersectionObserverEntry.initWith(realm.allocator, realm, .{
                 .time = time,
                 .root_bounds = @as(?*runtime.Instance, root_bounds),
                 .bounding_client_rect = bounding_rect,
@@ -1046,7 +1039,7 @@ fn computeIntersections(internal: *InternalState) !void {
             bounding_taken = true;
 
             // Queue the entry
-            internal.queued_entries.append(internal.allocator, entry) catch |err| {
+            internal.queued_entries.append(runtime.allocatorOf(observer), entry) catch |err| {
                 runtime.Instance.deinit(entry);
                 return err;
             };
@@ -1123,16 +1116,16 @@ fn skipsToStep11(internal: *const InternalState, target: *runtime.Instance) bool
 /// Notify intersection observers, step 3 for this observer.
 ///
 /// Spec: https://w3c.github.io/IntersectionObserver/#notify-intersection-observers
-fn invokeCallback(internal: *InternalState) !void {
-    const observer = internal.self_instance orelse return;
-    const realm = internal.ctx;
+fn invokeCallback(observer: *runtime.Instance, internal: *InternalState) !void {
+    const realm = observer.ctx;
+    const allocator = runtime.allocatorOf(observer);
 
     // 1. If observer's internal [[QueuedEntries]] slot is empty, continue.
     if (internal.queued_entries.items.len == 0) return;
     // 2. Let queue be a copy of observer's internal [[QueuedEntries]] slot.
     // 3. Clear observer's internal [[QueuedEntries]] slot.
-    const queue = try internal.queued_entries.toOwnedSlice(internal.allocator);
-    defer internal.allocator.free(queue);
+    const queue = try internal.queued_entries.toOwnedSlice(allocator);
+    defer allocator.free(queue);
 
     // 4. Let callback be the value of observer's internal [[callback]] slot.
     const traced = internal.callback orelse {
@@ -1153,7 +1146,7 @@ fn invokeCallback(internal: *InternalState) !void {
     // wrapped are freed (dom.callback_sequences.HandedObjects): freeing all
     // of them when the sequence failed part-way freed the wrapped ones twice.
     var handed: dom.callback_sequences.HandedObjects = undefined;
-    handed.init(internal.allocator, queue) catch |err| {
+    handed.init(allocator, queue) catch |err| {
         dom.callback_sequences.HandedObjects.freeAllUnhanded(queue);
         return err;
     };
@@ -1169,9 +1162,9 @@ fn invokeCallback(internal: *InternalState) !void {
     const returned = try callbacks.call.IntersectionObserverCallback.invoke(realm, &callback, .{ .value = .{ .instance = observer } }, .{
         .entries = queue,
         .observer = observer,
-    }, .{ .report = .{ .report = reportException, .host = realm } }, internal.allocator);
+    }, .{ .report = .{ .report = reportException, .host = realm } }, allocator);
     switch (returned) {
-        .normal => |held| held.release(internal.allocator),
+        .normal => |held| held.release(allocator),
         .throw => |thrown| thrown.release(),
     }
 }

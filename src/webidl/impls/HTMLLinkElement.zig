@@ -143,7 +143,9 @@ pub fn installHooks() void {
     // the attribute change steps that keep expect links current with id and
     // name changes - on every element an expect link can indicate.
     dom_module.document_rendering.installInternalResourceLinks(.{ .process = &processFromSet });
-    dom_module.node_steps.registerInsertion(.{ .run = &htmlInsertionSteps, .filter = .{ .elements = true, .connected = true }, .phase = .after_kind });
+    // For an element with an attribute: one that can be indicated has an ID or, an HTML `a`, a name
+    // (document_rendering.canBeIndicated), and the step does nothing for any other.
+    dom_module.node_steps.registerInsertion(.{ .run = &htmlInsertionSteps, .filter = .{ .elements = true, .connected = true, .attributes = true }, .phase = .after_kind });
     dom_module.attribute_change_steps.installForAttribute(html_namespace, "id", .{ .change = &indicatorAttributeChanged });
     dom_module.attribute_change_steps.installForAttribute(svg_namespace, "id", .{ .change = &indicatorAttributeChanged });
     dom_module.attribute_change_steps.installForAttribute(html_namespace, "name", .{ .change = &indicatorAttributeChanged });
@@ -744,7 +746,12 @@ fn htmlInsertionSteps(node: *NodeBase) bool {
     if (node.node_type != 1 or !node.is_connected) return false;
     const ptr = instance_bridge.getInstance(node) orelse return false;
     const element: *runtime.Instance = @ptrCast(@alignCast(ptr));
-    const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return false;
+    // Every connected element with an attribute passes here: its node document from its own
+    // word, not the ownerDocument getter through the generated interface
+    // (about 150 instructions an insertion; lane ins653 D7). A document freed
+    // under the element reads as none, as the getter's error did.
+    const document = node.documentInstance() orelse return false;
+    if (!node.documentIsLive()) return false;
     if (!dom_module.document_rendering.hasExpectLinks(document)) return false;
     if (!dom_module.document_rendering.canBeIndicated(element)) return false;
     if (dom_module.document_rendering.onParserStack(document, element)) return false;

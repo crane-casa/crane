@@ -1497,6 +1497,23 @@ fn checkOfNode(instance: *runtime.Instance, view: View) void {
         invariant.fail(@src(), "a NodeReader read an element of another Browser than its own");
 }
 
+/// Whether `node` is an element that may have a content attribute: false only for a node that is
+/// no element and for an element with no attribute list - which has none, since the list is where
+/// every attribute is (its ID, class and style included, whoever set them) and it is made with the
+/// first (lane ins653 D14, [ruling ins653-20]). True for an element whose last attribute went and
+/// whose list stayed, and for one whose data cannot be read (no owner installed; a fixture's
+/// element with no Instance): the asker's own guard decides. Read as `ofNode` reads, one load at
+/// the offset the owners install, and only for a node `ofNode` may read: one reached through the
+/// tree. A Debug build checks it against the checked hook.
+pub inline fn mayHaveAttributes(node: *const NodeBase) bool {
+    if (node.node_type != NodeBase.ELEMENT_NODE) return false;
+    const instance = node.registeredInstance() orelse return true;
+    const layout = implementation.get() orelse return true;
+    const data: *const ElementData = @ptrFromInt(@intFromPtr(node) + layout.data_offset - layout.node_state_offset - instance_bridge.nodeBaseOffset());
+    if (debug_checks) checkOfNode(instance, .{ .data = data, .name = data.name, .scope = runtime.BrowserScope.ofInstance(instance) });
+    return data.attrs != null;
+}
+
 const NodeBase = @import("node_base.zig").NodeBase;
 const instance_bridge = @import("instance_bridge.zig");
 

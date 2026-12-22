@@ -4840,6 +4840,18 @@ struct IsolateData {
     /// The String arguments v8_FunctionCallbackInfo_ReadArgument read by
     /// UTF-8 encoding (String::WriteUtf8; v8_Isolate_GetArgumentUtf8Writes).
     uint64_t argument_utf8_writes = 0;
+    /// The dictionary member keys made in this isolate
+    /// (v8_Object_GetMember and its typed forms; v8_Debug_DictionaryKeysMade):
+    /// the tests' proof that a key is made once (node650, GitHub #650).
+    uint64_t dictionary_keys_made = 0;
+    /// The dictionary member keys made so far, each once (node650, GitHub
+    /// #650), by the address of the member's comptime name: Blink's
+    /// V8PerIsolateData::FindOrCreateEternalNameCache keys its per-dictionary
+    /// v8::Eternal<v8::Name> vectors by the static name array's address the
+    /// same way. A key is an internalized String, Eternal for the isolate's
+    /// life - one per member name the binding converts, a bounded set. The
+    /// isolate's thread only.
+    std::unordered_map<const char*, Eternal<String>> dictionary_keys;
     void (*platform_wrappers_weak)(void* data) = nullptr;
     void (*platform_wrapper_dropped)(void* data, CraneWrapperCell* cell) = nullptr;
     /// The binding changed a wrapper an anchored record holds by a traced
@@ -6828,6 +6840,7 @@ static void freeDroppedAnchors(IsolateData* record) {
 /// object itself).
 #ifdef V8_COMPRESS_POINTERS
 static constexpr size_t kWrapperTableEntryBytes = static_cast<size_t>(internal::kCppHeapPointerTableEntrySize);
+static_assert(kWrapperTableEntryBytes == 8, "interface_bindings.zig pointer_table_entry_bytes is this size");
 #else
 static constexpr size_t kWrapperTableEntryBytes = 0;
 #endif
@@ -6894,15 +6907,24 @@ static void tableEntriesPrologue(Isolate* isolate, GCType, GCCallbackFlags, void
 //   record's instance held when the cache took the wrapper.
 //
 // WHAT a record adds: its instance's slab slot, its generated State block,
-// the cache's record, and the internal state block its impl keeps for it
-// when its State names one (wrapper_cache.zig `instanceHeldBytes`: ONE
-// function of the instance) - for a wrapper of every shape. The record keeps
-// the amount in a byte of its own (wrapper_cache.zig `Cell.Stamp.held`), so
-// what leaves the figure for it is exactly what entered, and nothing of the
-// instance is read when it leaves. NOT COUNTED - so the figure is a floor:
-// the cache's map slot (about 22 bytes), and whatever the state allocates
-// beyond its block (a URLSearchParams' or Headers' list once it spills, a
-// Response's body, a stream's queue).
+// the cache's record and its slot in the realm's map, the internal state
+// block its impl keeps for it when its State names one, the hold slab's cell
+// of each traced value an internal state keeps, and what V8 keeps for all of
+// it in memory V8 counts nowhere - the node behind each traced reference, the
+// wrapper's own and each hold's, and the wrapper's CppHeapPointerTable entry
+// (wrapper_cache.zig `instanceHeldBytes`: ONE function of the instance) - for
+// a wrapper of every shape. The map slot, the holds and what V8 keeps joined
+// with node650 (GitHub #650): a MutationObserver held about 420 bytes and V8
+// was told 360. The table entry is told while the wrapper lives and, like all
+// of a record's share, until the full collection that takes the entry back;
+// a node wrapper's has the account above. The record keeps the amount in a
+// byte of its own (wrapper_cache.zig `Cell.Stamp.held`), so what leaves the
+// figure for it is exactly what entered, and nothing of the instance is read
+// when it leaves. NOT COUNTED - so the figure is a floor: what V8's handle
+// blocks and its pointer table hold unused, and whatever the state allocates
+// beyond its block after the wrap (a URLSearchParams' or Headers' list once
+// it spills, a Response's body, a stream's queue); a state frees the storage
+// of what it empties (MutationObserver's disconnect()).
 //
 // WHEN it grows: at the wrap (v8_Isolate_NoteWrappedInstance: an add, no V8
 // call). WHEN it falls: where a collection FINDS THE WRAPPER DEAD
@@ -11564,6 +11586,98 @@ Global<Value>* v8_Object_Get(Global<Object>* object, Global<Context>* context, G
 
     Local<Value> val = maybe_val.ToLocalChecked();
     return trackHandle(new Global<Value>(isolate, val));
+}
+
+/// WebIDL 3.2.18 step 4.1.4.1, "Let jsMemberValue be ? Get(jsDict, key)",
+/// for the member whose key is `name` (`length` bytes of UTF-8, the
+/// member's comptime name: its address is stable for the process), into
+/// `*out`: false when the Get threw (the exception pending).
+///
+/// The key is made ONCE per isolate (node650, GitHub #650): internalized and
+/// kept Eternal in IsolateData.dictionary_keys. Made for every read, it was
+/// about 1.4 k of the 2-3 k instructions a member cost (the UTF-8 decode,
+/// the hash, the string table's lookup, MakeThin) - Blink makes its keys
+/// once per isolate (GetV8OwnMemberNames -> FindOrCreateEternalNameCache),
+/// Gecko pins an atom per member per JSContext (<Dict>Atoms::InitIds).
+static bool getDictionaryMember(Isolate* isolate, Local<Context> ctx, Local<Object> obj, const char* name, int length, Local<Value>* out) {
+    Local<String> key;
+    IsolateData* record = isolateData(isolate);
+    if (record) {
+        auto found = record->dictionary_keys.find(name);
+        if (found != record->dictionary_keys.end()) key = found->second.Get(isolate);
+    }
+    if (key.IsEmpty()) {
+        if (!String::NewFromUtf8(isolate, name, NewStringType::kInternalized, length).ToLocal(&key)) return false;
+        if (record) {
+            record->dictionary_keys_made++;
+            record->dictionary_keys[name].Set(isolate, key);
+        }
+    }
+    return obj->Get(ctx, key).ToLocal(out);
+}
+
+/// `object`'s dictionary member `name`, as v8_Object_Get answers it - an
+/// OWNED handle, or null when the Get threw (the exception pending).
+Global<Value>* v8_Object_GetMember(Isolate* isolate, Global<Object>* object, Global<Context>* context, const char* name, int length) {
+    HandleScope handle_scope(isolate);
+    Local<Value> value;
+    if (!getDictionaryMember(isolate, context->Get(isolate), object->Get(isolate), name, length, &value)) return nullptr;
+    return trackHandle(new Global<Value>(isolate, value));
+}
+
+/// ffi.MemberRead: how a typed member read ended.
+enum MemberRead : int {
+    kMemberThrew = -1,
+    kMemberUndefined = 0,
+    kMemberValue = 1,
+    kMemberNull = 2,
+    kMemberRefused = 3,
+};
+
+/// A boolean dictionary member (WebIDL 3.2.2: ToBoolean, which runs no
+/// script): the Get and ToBoolean of its value, with no handle. Undefined is
+/// reported as itself (not present), null as null with ToBoolean(null).
+int v8_Object_GetMemberBoolean(Isolate* isolate, Global<Object>* object, Global<Context>* context, const char* name, int length, bool* out) {
+    HandleScope handle_scope(isolate);
+    Local<Value> value;
+    if (!getDictionaryMember(isolate, context->Get(isolate), object->Get(isolate), name, length, &value)) return kMemberThrew;
+    if (value->IsUndefined()) return kMemberUndefined;
+    *out = value->BooleanValue(isolate);
+    return value->IsNull() ? kMemberNull : kMemberValue;
+}
+
+/// A numeric dictionary member: the Get and ToNumber of its value, with no
+/// handle - as conversions.zig's toNumber reads one: a Number is its own
+/// value; a Symbol or a BigInt is refused before anything runs (the caller's
+/// TypeError); any other primitive's ToNumber runs no script; an object's
+/// runs its @@toPrimitive / valueOf / toString, and what they throw is left
+/// pending with its own throw site (no TryCatch here). Undefined is reported
+/// as itself, null as null with ToNumber(null), 0.
+int v8_Object_GetMemberNumber(Isolate* isolate, Global<Object>* object, Global<Context>* context, const char* name, int length, double* out) {
+    HandleScope handle_scope(isolate);
+    Local<Context> ctx = context->Get(isolate);
+    Local<Value> value;
+    if (!getDictionaryMember(isolate, ctx, object->Get(isolate), name, length, &value)) return kMemberThrew;
+    if (value->IsUndefined()) return kMemberUndefined;
+    if (value->IsNumber()) {
+        *out = value.As<Number>()->Value();
+        return kMemberValue;
+    }
+    if (value->IsNull()) {
+        *out = 0;
+        return kMemberNull;
+    }
+    if (value->IsSymbol() || value->IsBigInt()) return kMemberRefused;
+    double number = 0;
+    if (!value->NumberValue(ctx).To(&number)) return kMemberThrew;
+    *out = number;
+    return kMemberValue;
+}
+
+/// The dictionary member keys this isolate made (IsolateData.dictionary_keys_made).
+uint64_t v8_Debug_DictionaryKeysMade(Isolate* isolate) {
+    IsolateData* record = isolateData(isolate);
+    return record ? record->dictionary_keys_made : 0;
 }
 
 // Check if an object has an own property (not inherited)
@@ -22424,16 +22538,48 @@ struct CraneCallbackCall {
     int32_t want_result;
     /// 0 a normal return (`value` its Global when want_result), 1 thrown
     /// (`value` and `site`, which may be null), 2 ended by the host's abort,
-    /// -1 nothing ran.
+    /// 3 `expected_context` is not the callback's creation context (nothing
+    /// ran: the caller finds the realm itself), -1 nothing ran.
     int32_t status;
     Global<Value>* value;
     V8ErrorInfo* site;
+    /// The caller's realm hint (protocol_callbacks, engine.CallbackInterface.
+    /// realm; lane evt657 round 3): the context the callback's creation
+    /// context must be. BORROWED; null for none.
+    Global<Context>* expected_context;
+    /// Record a callable callback through `record_function` just before the
+    /// call (a caller with a hint does not know whether it is callable).
+    int32_t record_callable;
+    /// Out: 1 when the callback's context was already the entered and the
+    /// current context, and was not entered again.
+    int32_t context_was_entered;
+};
+
+/// Enter `context` unless `skip` - it is the entered and the current context
+/// already - and leave it at the end of the scope (v8_Callback_Call).
+class MaybeContextScope {
+public:
+    MaybeContextScope(Local<Context> context, bool skip) : context_(context), entered_(!skip) {
+        if (entered_) context_->Enter();
+    }
+    ~MaybeContextScope() {
+        if (entered_) context_->Exit();
+    }
+    MaybeContextScope(const MaybeContextScope&) = delete;
+    MaybeContextScope& operator=(const MaybeContextScope&) = delete;
+
+private:
+    Local<Context> context_;
+    bool entered_;
 };
 
 /// Steps 9-12 of the one call, in the callback's realm with the backup
 /// incumbent pushed (v8_Callback_Call).
 static void callbackCallIn(CraneCallbackCall* call, Local<Context> context, Local<Object> object) {
     Isolate* isolate = call->isolate;
+    // Long Animation Frames 4.1 for a callable callback, just before the
+    // call, when the caller left it here (it had only a realm hint).
+    if (call->record_callable && call->record_function && object->IsFunction()) call->record_function(call->data, call->callable);
     Local<Value> this_value = call->receiver ? call->receiver->Get(isolate) : Undefined(isolate).As<Value>();
     // 9. X is O.
     Local<Value> function = object;
@@ -22534,15 +22680,34 @@ void v8_Callback_Call(CraneCallbackCall* call) {
     call->status = -1;
     call->value = nullptr;
     call->site = nullptr;
+    call->context_was_entered = 0;
     if (!isolate || !call->callable || call->callable->IsEmpty() || call->argc < 0 || call->argc > 8) return;
     HandleScope handle_scope(isolate);
     Local<Value> callable = call->callable->Get(isolate);
     if (!callable->IsObject()) return;
     Local<Object> object = callable.As<Object>();
     Local<Context> context;
-    if (!object->GetCreationContext(isolate).ToLocal(&context)) return;
-    // 7. Prepare to run script: the callback's realm entered.
-    Context::Scope context_scope(context);
+    if (!object->GetCreationContext(isolate).ToLocal(&context)) {
+        // A hint the caller cannot have right: it finds the realm itself.
+        if (call->expected_context) call->status = 3;
+        return;
+    }
+    // 3-5. The caller's realm hint is only a hint: the callback's associated
+    // realm is its creation context, which a bound function's or a proxy's
+    // function realm need not be. Not it: nothing has run, and the caller
+    // finds the realm itself ([ruling evt657-10]).
+    if (call->expected_context && (call->expected_context->IsEmpty() || call->expected_context->Get(isolate) != context)) {
+        call->status = 3;
+        return;
+    }
+    // 7. Prepare to run script: the callback's realm entered - unless it is
+    // already both the entered context (the entry realm) and the current
+    // one, where entering it again changes neither (lane evt657 round 3,
+    // [ruling evt657-12]: a callback of the entered realm called while
+    // another realm's function runs is still entered).
+    const bool already = isolate->GetEnteredOrMicrotaskContext() == context && isolate->GetCurrentContext() == context;
+    call->context_was_entered = already ? 1 : 0;
+    MaybeContextScope context_scope(context, already);
     // 8. Prepare to run a callback with the stored settings.
     if (call->incumbent && !call->incumbent->IsEmpty()) {
         Context::BackupIncumbentScope incumbent(call->incumbent->Get(isolate));

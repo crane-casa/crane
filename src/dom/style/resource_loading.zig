@@ -517,8 +517,17 @@ pub fn canCarryResource(local_name: []const u8) bool {
     return names.has(local_name);
 }
 
+/// `node`'s node document (a Document is its own), read from the node's own
+/// document word - not the ownerDocument getter through the generated
+/// interface, which the children changed step paid on every mutation of a
+/// connected parent, about 150 instructions (lane ins653, [ruling
+/// ins653-10]). A document freed under the node reads as none, as the
+/// getter's InvalidStateError did through `catch null`.
 fn nodeDocument(node: *NodeBase, instance: *runtime.Instance) ?*runtime.Instance {
-    return if (node.node_type == NodeBase.DOCUMENT_NODE) instance else interfaces.Node.get_ownerDocument(instance) catch null;
+    if (node.node_type == NodeBase.DOCUMENT_NODE) return instance;
+    const document = node.documentInstance() orelse return null;
+    if (!node.documentIsLive()) return null;
+    return document;
 }
 
 fn attributeMayIntroduce(local_name: []const u8, value: ?[]const u8) bool {
@@ -547,24 +556,26 @@ pub fn attributeChanged(element: *runtime.Instance, local_name: []const u8, valu
 }
 
 /// An inserted subtree can bring resource-bearing inline/presentation
-/// attributes that were set while detached. Existing mutation traversal
-/// calls this once per inserted element.
-pub fn insertionSteps(node: *NodeBase) void {
-    if (node.node_type != NodeBase.ELEMENT_NODE or !node.is_connected) return;
-    const element: *runtime.Instance = @ptrCast(@alignCast(instance_bridge.getInstance(node) orelse return));
-    const data = element_data.of(element) orelse return;
-    // An inserted feImage fetches the image its href names (Blink's
-    // SVGFEImageElement::InsertedInto). Here, in the one insertion step
-    // every element already takes, rather than in a step of its own.
-    if (std.mem.eql(u8, data.localName(), "feImage") and std.mem.eql(u8, data.namespaceSlice() orelse "", svg_resources.svg_namespace)) fetchFeImageReference(element);
+/// attributes that were set while detached: called once per inserted
+/// connected element that has an attribute (dom.node_steps
+/// `Filter.attributes`, set by Element's installHooks). It acts on the
+/// attributes `canCarryResource` names and reads nothing else of the
+/// element, so one without an attribute has nothing here: what a sheet's
+/// rule names for it is noted when the sheet comes (`sheetChanged`) and
+/// looked for again after the insertion (`childrenChanged`).
+pub fn insertionSteps(node: *NodeBase) bool {
+    if (node.node_type != NodeBase.ELEMENT_NODE or !node.is_connected) return false;
+    const element: *runtime.Instance = @ptrCast(@alignCast(instance_bridge.getInstance(node) orelse return false));
+    const data = element_data.of(element) orelse return false;
     var attributes = data.attributeIterator();
     while (attributes.next()) |attribute| {
         if (attribute.namespace_uri != null) continue;
         if (!attributeMayIntroduce(attribute.local_name, attribute.value)) continue;
         if (std.mem.eql(u8, attribute.local_name, "background") and !isBackgroundHintElement(element)) continue;
         attributeChanged(element, attribute.local_name, attribute.value, null);
-        return;
+        return true;
     }
+    return false;
 }
 
 /// Sheet creation/CSSOM changes only mark interest. The actual rules and
@@ -624,12 +635,15 @@ pub fn sheetChanged(record: *@import("sheet.zig").SheetRecord) void {
 
 /// DOM children-changed covers insertion/removal/move and text mutations.
 /// A previously discovered resource can start applying after any of them.
-pub fn childrenChanged(parent: *NodeBase, _: @import("../mutation.zig").ChildrenChange) void {
-    if (!parent.is_connected and parent.node_type != NodeBase.DOCUMENT_NODE) return;
-    const instance: *runtime.Instance = @ptrCast(@alignCast(instance_bridge.getInstance(parent) orelse return));
-    const document = nodeDocument(parent, instance) orelse return;
-    const engine = hooks.engineOf(document) orelse return;
-    if (engine.resourceState()) |state| state.invalidate();
+/// A generic step for a connected parent (dom.node_steps).
+pub fn childrenChanged(parent: *NodeBase, _: @import("../mutation.zig").ChildrenChange) bool {
+    if (!parent.is_connected and parent.node_type != NodeBase.DOCUMENT_NODE) return false;
+    const instance: *runtime.Instance = @ptrCast(@alignCast(instance_bridge.getInstance(parent) orelse return false));
+    const document = nodeDocument(parent, instance) orelse return false;
+    const engine = hooks.engineOf(document) orelse return false;
+    const state = engine.resourceState() orelse return false;
+    state.invalidate();
+    return true;
 }
 
 /// Tests: the styles the last rendering step's resource selection of

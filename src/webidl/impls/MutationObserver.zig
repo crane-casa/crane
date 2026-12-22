@@ -18,7 +18,8 @@ const dictionaries = @import("dictionaries");
 const callbacks = @import("callbacks");
 const webidl = @import("webidl");
 const engine = @import("engine");
-const InternalStateAccessor = @import("webidl").utils.InternalStateAccessor;
+const invariant = @import("invariant");
+const infra = @import("infra");
 const MutationObserver = interfaces.MutationObserver;
 
 // DOM imports for registered observer integration
@@ -50,8 +51,19 @@ pub const ImplError = error{
 
 /// Internal state for MutationObserver
 /// Spec: https://dom.spec.whatwg.org/#mutationobserver
+///
+/// What every observer keeps, observing or not, by value in its own State
+/// (runtime.OwnState): a constructed observer is its slot and ONE block, as
+/// an Event is; this one's is 48 bytes. In a block of its own it cost every
+/// observer a second allocation, zeroed on free and verified on reissue, and
+/// 32 bytes more that wait for a collection with it (node650, GitHub #650).
+/// Blink and WebKit keep these in the MutationObserver object itself
+/// (mutation_observer.h delegate_, priority_; MutationObserver.h m_callback,
+/// m_priority). What it uses only while it is registered on a node or holds
+/// records is a block of its own (`Observing`).
 pub const InternalState = struct {
-    allocator: std.mem.Allocator,
+    /// runtime.FlattenedState's `_embedded`: the observer's State holds it.
+    pub const embedded_in_state = true;
 
     /// The observer's callback, a MutationCallback value: OWNED, released in
     /// deinit - a TRACED hold (engine.TracedHold; refcount step 8, decision
@@ -62,17 +74,93 @@ pub const InternalState = struct {
     /// (MutationObserver::Trace); WebKit marks the callback from the
     /// observer's wrapper (JSMutationObserver::
     /// visitAdditionalChildrenInGCThread). Strong on an engine with no
-    /// traced values.
-    callback: ?engine.TracedCallback = null,
+    /// traced values. An empty hold (`no_callback`) before the constructor's
+    /// step 1 and after deinit.
+    callback: engine.TracedCallback = no_callback,
 
+    /// The node list, the transient node set, the record queue and the
+    /// filters: made by the first observe(), freed when all of them are empty
+    /// (`endObservingIfIdle`), null meanwhile.
+    observing: ?*Observing = null,
+
+    /// DOM 4.3: "a creation index (a number) set on creation" - its
+    /// relevant agent's mutation observer counter when it was constructed.
+    creation_index: u64 = 0,
+
+    /// Records taken out of the queue that are being wrapped for script
+    /// (takeRecords(), notify step 6.4) - unwrapped until the sequence holds
+    /// them, so traced from here meanwhile, as the queue is (`traceHeldNodes`).
+    /// BORROWED from the step's own frame, which clears it before the list
+    /// goes (as an event's path is, dom.event_dispatch EventState.path); null
+    /// outside that step. Here and not in `Observing`: script runs while it
+    /// is set, and script can free that block.
+    delivering: ?*const []const *runtime.Instance = null,
+
+    const no_callback: engine.TracedCallback = .{ .hold = .{}, .context = null };
+
+    /// runtime.VTable.trace_held_nodes (the wrapper redesign's P6, design
+    /// 4.4 "Holders"): the records waiting in this observer's queue, or being
+    /// wrapped for delivery, are unwrapped - reached only through the
+    /// observer - so the nodes they hold are traced from here, each record
+    /// through its own VTable (no impl reaches another). Blink's
+    /// MutationObserver::Trace visits records_ (core/dom/
+    /// mutation_observer.cc, Chromium 131.0.6778.0). In the collector's
+    /// atomic pause; reads only. A record already wrapped is traced from its
+    /// own wrapper too - the walk's dedupe makes that cheap.
+    pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
+        const self = Registry.get(instance) orelse return;
+        // The callback (refcount step 8).
+        engine.traceHeld(tracer, self.callback.hold);
+        if (self.observing) |observing| {
+            for (observing.record_queue.records.items) |record| traceRecord(record, tracer);
+        }
+        if (self.delivering) |records| {
+            for (records.*) |record| traceRecord(record, tracer);
+        }
+    }
+
+    fn traceRecord(record: *runtime.Instance, tracer: *engine.Tracer) void {
+        const trace = record.vtable.trace_held_nodes orelse return;
+        trace(record, tracer);
+    }
+};
+
+/// What an observer keeps while it is registered on a node or holds records:
+/// a block made by the first observe() (`ensureObserving`) and freed once
+/// everything in it is empty (`endObservingIfIdle`) - disconnect(), the last
+/// node going away, the records delivered or taken (node650, GitHub #650).
+///
+/// Why a block of its own. An observer that observes nothing is, almost
+/// always, one its page has finished with: while it observes, its nodes keep
+/// it, so script drops it after disconnecting it, and it waits for a
+/// collection. With all of this inline it waited with 397 bytes of Crane's
+/// heap against a ResizeObserver's 249, and until node650's first fix with
+/// the emptied node list's storage as well (about 200 bytes more). How many
+/// wait is the collector's clock, which runs on what script allocates: a
+/// change that makes less garbage makes every one of them cost longer
+/// (docs/lessons/debugging-a-kept-page-per-object-split-tells-holding-from-
+/// pacing-in-one-console.md). Gecko frees the same storage in disconnect
+/// (nsDOMMutationObserver::Disconnect: mReceivers.Clear(), whose array gives
+/// its buffer back, xpcom/ds/nsTArray.h); Blink and WebKit erase each
+/// registration from a hash set that shrinks to its least table.
+///
+/// V8 is told of it: its bytes join the Browser's DOM memory when it is made
+/// and leave it when it is freed, once each, as the registrations on the
+/// nodes do (runtime.BrowserScope.dom_memory) - what a wrapper was said to
+/// hold when it was made is never asked again.
+///
+/// Script runs in none of the steps that read it: the notify step takes the
+/// records out of the queue before it calls the callback, and takeRecords()
+/// before it makes the sequence. So disconnect(), takeRecords() and observe()
+/// inside the callback find nobody reading it.
+const Observing = struct {
     /// The nodes this observer is registered on - "a list of weak references
     /// to nodes". A node going away removes itself (through
     /// `dom.observer_registrations`); the slab generation in each reference
     /// covers the teardown sweep, which frees nodes and observers in no order.
     ///
     /// Spec: https://dom.spec.whatwg.org/#mutationobserver-node-list
-    node_list: std.ArrayListUnmanaged(WeakNode),
-
+    ///
     // What keeps an observer script no longer names (refcount step 8, the
     // cycle breakers): a node's registered observers are strong references
     // in the spec, and here they are EDGES - every node that lists this
@@ -91,6 +179,7 @@ pub const InternalState = struct {
     // HasPendingActivity (`!records_.empty()`) does: the agent's pending
     // mutation observers each hold a keep until notified
     // (dom.mutation_observer_algorithms).
+    node_list: NodeList = .{},
 
     /// The observer's transient node set: the nodes that list a transient
     /// registered observer of this observer (DOM "remove" step 15), "a set
@@ -105,119 +194,77 @@ pub const InternalState = struct {
     /// held (refcount decision D1) and takes itself off the set when it goes.
     transient_nodes: std.ArrayListUnmanaged(WeakNode) = .empty,
 
-    /// Its wrapper is kept by young-generation collections
-    /// (engine.keepWrapperInYoungCollections; lane worlds2, queue 180, GitHub
-    /// #112) while a node lists it: set when it is registered on a node
-    /// (observe() step 8, a transient registration), cleared once its node
-    /// list and its transient node set are both empty (disconnect(), a node
-    /// it was registered on going away, the notify step taking its transient
-    /// registrations off) - `setYoungKeep`. The walk keeps a registered
-    /// observer only in a FULL collection's marking (the node's edge above),
-    /// so an observer script no longer names - its wrapper unmodified, a
-    /// reference V8 may drop in a scavenge - was freed by a scavenge while a
-    /// node still listed it, and its records were never delivered. While a
-    /// node lists it, its wrapper is a root in every scavenge; a full
-    /// collection still decides by the walk alone. The keep ends with the
-    /// spec's: DOM 4.3 keeps an observer while a node's registered observer
-    /// list names it, and a keep that outlived disconnect() kept every
-    /// dropped observer through every scavenge until a full collection
-    /// (perf_bench observers.mutation-construct: 4.3 times its base's peak
-    /// memory). Records waiting for delivery keep the observer by the
-    /// agent's pending mutation observers (above), not by this. Blink has no
-    /// such step: MutationObserverRegistration's observer_ is a traced
-    /// Member of the node, whatever the wrapper does.
-    wrapper_kept_in_young_collections: bool = false,
-
     /// Queue of pending mutation records. Its type is the mutation observer
     /// algorithms' (dom.observer_registrations), which reach it through
     /// `recordQueueOf`; the state is this observer's.
     record_queue: RecordQueue,
-
-    /// DOM 4.3: "a creation index (a number) set on creation" - its
-    /// relevant agent's mutation observer counter when it was constructed.
-    creation_index: u64 = 0,
-
-    /// Records taken out of the queue that are being wrapped for script
-    /// (takeRecords(), notify step 6.4) - unwrapped until the sequence holds
-    /// them, so traced from here meanwhile, as the queue is (`traceHeldNodes`).
-    /// Empty outside that step.
-    delivering: []const *runtime.Instance = &.{},
 
     /// Every attributeFilter this observer has registered and not yet
     /// replaced or disconnected. The registrations on the observed nodes
     /// borrow these lists; the observer owns them.
     attribute_filters: std.ArrayListUnmanaged([]const []const u8) = .empty,
 
-    pub fn init(allocator: std.mem.Allocator) InternalState {
-        _ = allocator;
-        return .{
-            .allocator = undefined,
-            .callback = null,
-            .node_list = .empty,
-            .record_queue = .{ .allocator = undefined },
-        };
+    /// The observer's wrapper is kept by young-generation collections
+    /// (engine.keepWrapperInYoungCollections; lane worlds2, queue 180, GitHub
+    /// #112) while a node lists it: set when it is registered on a node
+    /// (observe() step 8, a transient registration), cleared once its node
+    /// list and its transient node set are both empty (disconnect(), a node
+    /// it was registered on going away, the notify step taking its transient
+    /// registrations off) - `setYoungKeep`. The walk keeps a registered
+    /// observer only in a FULL collection's marking (the node's edge,
+    /// `node_list`), so an observer script no longer names - its wrapper
+    /// unmodified, a reference V8 may drop in a scavenge - was freed by a
+    /// scavenge while a node still listed it, and its records were never
+    /// delivered. While a node lists it, its wrapper is a root in every
+    /// scavenge; a full collection still decides by the walk alone. The keep
+    /// ends with the spec's: DOM 4.3 keeps an observer while a node's
+    /// registered observer list names it, and a keep that outlived
+    /// disconnect() kept every dropped observer through every scavenge until
+    /// a full collection (perf_bench observers.mutation-construct: 4.3 times
+    /// its base's peak memory). Records waiting for delivery keep the
+    /// observer by the agent's pending mutation observers, not by this. Blink
+    /// has no such step: MutationObserverRegistration's observer_ is a traced
+    /// Member of the node, whatever the wrapper does.
+    wrapper_kept_in_young_collections: bool = false,
+
+    /// What V8 is told of the block (`Observing`'s comment).
+    const told_bytes = runtime.ArenaAllocator.heldBytes(@sizeOf(Observing), @alignOf(Observing));
+
+    /// Whether no node lists the observer.
+    fn isUnlisted(self: *const Observing) bool {
+        return self.node_list.len == 0 and self.transient_nodes.items.len == 0;
     }
 
-    /// runtime.VTable.trace_held_nodes (the wrapper redesign's P6, design
-    /// 4.4 "Holders"): the records waiting in this observer's queue, or being
-    /// wrapped for delivery, are unwrapped - reached only through the
-    /// observer - so the nodes they hold are traced from here, each record
-    /// through its own VTable (no impl reaches another). Blink's
-    /// MutationObserver::Trace visits records_ (core/dom/
-    /// mutation_observer.cc, Chromium 131.0.6778.0). In the collector's
-    /// atomic pause; reads only. A record already wrapped is traced from its
-    /// own wrapper too - the walk's dedupe makes that cheap.
-    pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
-        const self = Accessor.get(instance) orelse return;
-        // The callback (refcount step 8).
-        if (self.callback) |callback| engine.traceHeld(tracer, callback.hold);
-        for (self.record_queue.records.items) |record| traceRecord(record, tracer);
-        for (self.delivering) |record| traceRecord(record, tracer);
-    }
-
-    fn traceRecord(record: *runtime.Instance, tracer: *engine.Tracer) void {
-        const trace = record.vtable.trace_held_nodes orelse return;
-        trace(record, tracer);
-    }
-
-    pub fn initWithAllocator(allocator: std.mem.Allocator) InternalState {
-        return .{
-            .allocator = allocator,
-            .callback = null,
-            .node_list = .empty,
-            .record_queue = .{ .allocator = allocator },
-        };
+    /// Whether everything in it is empty but the filters, which only a
+    /// registration uses.
+    fn isIdle(self: *const Observing) bool {
+        return self.isUnlisted() and self.record_queue.records.items.len == 0 and self.record_queue.pending_targets.count == 0;
     }
 
     /// An owned copy of an `attributeFilter` sequence, kept until released.
-    fn keepFilter(self: *InternalState, filter: []const runtime.DOMString) ![]const []const u8 {
-        const names = try self.allocator.alloc([]const u8, filter.len);
+    fn keepFilter(self: *Observing, allocator: std.mem.Allocator, filter: []const runtime.DOMString) ![]const []const u8 {
+        const names = try allocator.alloc([]const u8, filter.len);
         var copied: usize = 0;
         errdefer {
-            for (names[0..copied]) |name| self.allocator.free(name);
-            self.allocator.free(names);
+            for (names[0..copied]) |name| allocator.free(name);
+            allocator.free(names);
         }
         for (filter) |name| {
-            names[copied] = try self.allocator.dupe(u8, name.asSlice());
+            names[copied] = try allocator.dupe(u8, name.asSlice());
             copied += 1;
         }
-        try self.attribute_filters.append(self.allocator, names);
+        try self.attribute_filters.append(allocator, names);
         return names;
     }
 
     /// Free one filter `keepFilter` returned, once no registration uses it.
-    fn releaseFilter(self: *InternalState, filter: []const []const u8) void {
+    fn releaseFilter(self: *Observing, allocator: std.mem.Allocator, filter: []const []const u8) void {
         for (self.attribute_filters.items, 0..) |kept, i| {
             if (kept.ptr != filter.ptr) continue;
-            freeFilter(self.allocator, kept);
+            freeFilter(allocator, kept);
             _ = self.attribute_filters.swapRemove(i);
             return;
         }
-    }
-
-    fn releaseAllFilters(self: *InternalState) void {
-        for (self.attribute_filters.items) |kept| freeFilter(self.allocator, kept);
-        self.attribute_filters.clearAndFree(self.allocator);
     }
 
     fn freeFilter(allocator: std.mem.Allocator, filter: []const []const u8) void {
@@ -225,27 +272,39 @@ pub const InternalState = struct {
         allocator.free(filter);
     }
 
-    pub fn deinit(self: *InternalState) void {
-        if (self.callback) |callback| callback.release();
-        self.callback = null;
-
-        // Clear node list (don't free nodes, we don't own them)
-        self.node_list.deinit(self.allocator);
-        self.transient_nodes.deinit(self.allocator);
-
-        // Free MutationRecord instances we own
+    /// Free what it holds: the lists (not their nodes, which it never
+    /// owned), the records still queued, and the filters.
+    fn deinit(self: *Observing, allocator: std.mem.Allocator) void {
+        self.node_list.deinit(allocator);
+        self.transient_nodes.deinit(allocator);
         self.record_queue.deinit();
-
-        self.releaseAllFilters();
+        for (self.attribute_filters.items) |kept| freeFilter(allocator, kept);
+        self.attribute_filters.deinit(allocator);
     }
 };
 
-/// Helper to access internal state from instance
-/// Get internal state from instance using shared accessor (pointer cast variant)
-const Accessor = InternalStateAccessor(InternalState, State, *runtime.Instance);
+/// An observer's node list. Its first node is in the block itself: an
+/// observer is registered on one node far more often than on more, and that
+/// one costs no allocation of its own. In no order (the spec's list is walked
+/// whole, each node on its own). No step keeps a pointer to an entry past a
+/// change of the list.
+const NodeList = infra.FirstInPlaceList(WeakNode);
 
+/// Take every entry that names `node` off `list`.
+fn forgetNode(list: *NodeList, node: *const runtime.Instance) void {
+    var i: usize = 0;
+    while (i < list.len) {
+        if (list.items()[i].instance == node) _ = list.swapRemove(i) else i += 1;
+    }
+}
+
+/// The observer's internal state, by value in its own State
+/// (runtime.OwnState; node650, GitHub #650).
+const Registry = runtime.OwnState(State, InternalState);
+
+/// A live observer's: made in init, there until deinit.
 fn getInternal(instance: *runtime.Instance) *InternalState {
-    return Accessor.getCast(instance);
+    return Registry.get(instance).?;
 }
 
 /// The hooks this type owns (src/dom), installed once, at process start,
@@ -273,35 +332,25 @@ pub fn init(
     const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
     errdefer runtime.Instance.deinit(instance);
 
-    // Initialize internal state using ArenaAllocator
-    const internal = try runtime.arenaOf(instance).create(InternalState);
-    internal.* = InternalState.initWithAllocator(allocator);
-
-    // Store internal state in instance
-    const state = instance.getState(State);
-    state.own._internal = internal;
-
+    const internal = try Registry.create(instance);
+    internal.* = .{};
     return instance;
 }
 
 /// Deinitialize instance
 pub fn deinit(instance: *runtime.Instance) void {
-    const state = instance.getState(State);
-    if (state.own._internal) |internal_ptr| {
-        const internal: *InternalState = @ptrCast(@alignCast(internal_ptr));
+    if (Registry.get(instance)) |internal| {
         // Nothing may name this observer once it is gone: not a node it is
         // registered on, not the agent's pending mutation observers.
-        unregisterFromNodes(instance, internal);
+        if (internal.observing) |observing| unregisterFromNodes(instance, observing);
         // Off the agent's pending mutation observers, and the keep that
         // membership held, if any (dom.mutation_observer_algorithms).
         dom_module.mutation_observer_algorithms.forgetObserver(instance);
-        internal.deinit();
-        // Note: Internal state memory is managed by arena allocator - do NOT destroy
-        // Return the block itself, not just what it points to. The comment this
-        // replaces said the arena manages it; the arena had no way to, so the
-        // struct stayed allocated for the life of the process.
-        runtime.arenaOf(instance).destroy(InternalState, internal);
-        state.own._internal = null;
+        endObserving(instance, internal);
+        internal.callback.release();
+        internal.callback = InternalState.no_callback;
+        // Its bytes go back with the State block, after this chain.
+        Registry.remove(instance);
     }
     // NOTE: Do NOT call runtime.Instance.deinit() - GC layer handles slab freeing
 }
@@ -392,16 +441,25 @@ pub fn call_observe(instance: *runtime.Instance, target: *runtime.Instance, opti
         return error.TypeError;
     }
 
-    // Get the target node's NodeBase via instance_bridge for registering the observer
-    const target_nodebase = instance_bridge.getNodeBase(@ptrCast(target));
-    log.debug("[MO_OBSERVE] target_nodebase={?*}\n", .{target_nodebase});
+    // Get the target node's NodeBase via instance_bridge for registering the
+    // observer. Not a node with a tree position: there is nothing to register
+    // on. (Every node made through the WebIDL layer has its Instance beside
+    // its NodeBase; a WeakRef has nothing else to compare.)
+    const nodebase = instance_bridge.getNodeBase(@ptrCast(target)) orelse return;
+    const weak_target = WeakNode.of(nodebase) orelse return;
+    const observer_handle = handles.anyopaqueToMutationObserver(@ptrCast(instance)) orelse return;
+
+    const allocator = runtime.allocatorOf(instance);
+    const observing = try ensureObserving(instance, internal);
+    // An observe() that failed registered nothing.
+    errdefer endObservingIfIdle(instance, internal);
 
     // The filter's strings belong to the binding and die with this call; the
     // registration keeps the observer's own copy. The observer tracks every
     // copy, so one a failed registration never used is still freed by
     // disconnect() or the observer's teardown.
     const attribute_filter: ?[]const []const u8 = if (opts.attributeFilter) |filter|
-        try internal.keepFilter(filter)
+        try observing.keepFilter(allocator, filter)
     else
         null;
 
@@ -417,77 +475,95 @@ pub fn call_observe(instance: *runtime.Instance, target: *runtime.Instance, opti
 
     // Step 7: For each registered of target's registered observer list,
     // if registered's observer is this, update its options
-    if (target_nodebase) |nodebase| {
-        var found_existing = false;
-        const observer_handle = handles.anyopaqueToMutationObserver(@ptrCast(instance));
-        const instance_ptr: *anyopaque = @ptrCast(instance);
-
-        var entries = nodebase.registeredObservers();
-        while (entries.next()) |registered| {
-            // Check if this registered observer belongs to this
-            // MutationObserver. A transient one is not "registered" in
-            // this sense: it is a copy that lasts until the next notify,
-            // and Blink and Gecko keep them out of this lookup too, so
-            // re-observing a removed node registers it for good.
-            if (registered.transient_source != null) continue;
-            if (handles.mutationObserverToAnyopaque(registered.observer) != instance_ptr) continue;
-            // Step 7.1: "For each node of this's node list, remove all
-            // transient registered observers whose source is registered
-            // from node's registered observer list." They sit on the nodes
-            // removed from under target, never on target's own list.
-            removeTransientsWhere(instance, internal, nodebase);
-            // Step 7.2: "Set registered's options to options" - in place:
-            // the registration keeps its place in the list (WebKit's
-            // MutationObserverRegistration::resetObservation).
-            const replaced_filter = registered.options.attribute_filter;
-            registered.observer_generation = runtime.SlabAllocator.generationOf(instance);
-            registered.options = reg_options;
-            if (replaced_filter) |filter| internal.releaseFilter(filter);
-            found_existing = true;
-            break;
-        }
-
-        // Step 8: If not found, append a new registered observer
-        if (!found_existing) {
-            if (observer_handle) |obs_handle| {
-                _ = nodebase.appendRegisteredObserver(.{
-                    .observer = obs_handle,
-                    .observer_generation = runtime.SlabAllocator.generationOf(instance),
-                    .options = reg_options,
-                }) catch return error.OutOfMemory;
-                // Registered: the walk keeps this observer from the target
-                // (dom.wrapper_tracing.traceNodeValues) in a full
-                // collection, and its wrapper is kept by young ones from its
-                // first registration (`wrapper_kept_in_young_collections`).
-                dom_module.wrapper_tracing.noteNodeHoldsValues(target, nodebase);
-                setYoungKeep(instance, internal, true);
-            }
-        }
-    } else {
-        // Not a node with a tree position: there is nothing to register on.
+    const instance_ptr: *anyopaque = @ptrCast(instance);
+    var entries = nodebase.registeredObservers();
+    while (entries.next()) |registered| {
+        // Check if this registered observer belongs to this
+        // MutationObserver. A transient one is not "registered" in
+        // this sense: it is a copy that lasts until the next notify,
+        // and Blink and Gecko keep them out of this lookup too, so
+        // re-observing a removed node registers it for good.
+        if (registered.transient_source != null) continue;
+        if (handles.mutationObserverToAnyopaque(registered.observer) != instance_ptr) continue;
+        // Step 7.1: "For each node of this's node list, remove all
+        // transient registered observers whose source is registered
+        // from node's registered observer list." They sit on the nodes
+        // removed from under target, never on target's own list.
+        removeTransientsWhere(instance, observing, nodebase);
+        // Step 7.2: "Set registered's options to options" - in place:
+        // the registration keeps its place in the list (WebKit's
+        // MutationObserverRegistration::resetObservation). The target is on
+        // the node list since the registration was made.
+        const replaced_filter = registered.options.attribute_filter;
+        registered.observer_generation = runtime.SlabAllocator.generationOf(instance);
+        registered.options = reg_options;
+        if (replaced_filter) |filter| observing.releaseFilter(allocator, filter);
         return;
     }
 
-    // Step 8's other half: "Append a weak reference to target to this's node
-    // list", once per node.
-    const target_in_list = for (internal.node_list.items) |weak| {
-        if (namesNode(weak, target)) break true;
-    } else false;
-    if (!target_in_list) {
-        // Every node made through the WebIDL layer has its Instance beside
-        // its NodeBase; a WeakRef has nothing else to compare.
-        if (WeakNode.of(target_nodebase.?)) |weak| {
-            internal.node_list.append(internal.allocator, weak) catch return error.OutOfMemory;
-        }
+    // Step 8: If not found, append a new registered observer, and "append a
+    // weak reference to target to this's node list" - whose room is made
+    // first, so a registration no list names is never left behind: it would
+    // borrow a filter this observer frees without it. The list does not name
+    // target yet: a node is on it exactly while it lists a registration that
+    // is not transient.
+    try observing.node_list.ensureUnusedCapacity(allocator, 1);
+    _ = try nodebase.appendRegisteredObserver(.{
+        .observer = observer_handle,
+        .observer_generation = runtime.SlabAllocator.generationOf(instance),
+        .options = reg_options,
+    });
+    // Checked where Crane is built in Debug (its tests, the bug-finding WPT
+    // run), since observe() asks the node's registrations, not this list.
+    if (comptime @import("builtin").mode == std.builtin.OptimizeMode.Debug) {
+        for (observing.node_list.items()) |listed| invariant.assert(!namesNode(listed, target), @src());
     }
+    observing.node_list.appendAssumeCapacity(weak_target);
+    // Registered: the walk keeps this observer from the target
+    // (dom.wrapper_tracing.traceNodeValues) in a full
+    // collection, and its wrapper is kept by young ones from its
+    // first registration (`wrapper_kept_in_young_collections`).
+    dom_module.wrapper_tracing.noteNodeHoldsValues(target, nodebase);
+    setYoungKeep(instance, observing, true);
+}
+
+/// The observer's block (`Observing`), made if it has none; V8 is told of it.
+fn ensureObserving(instance: *runtime.Instance, internal: *InternalState) error{OutOfMemory}!*Observing {
+    if (internal.observing) |observing| return observing;
+    const scope = runtime.BrowserScope.ofInstance(instance);
+    const observing = try scope.arena.create(Observing);
+    observing.* = .{ .record_queue = .{ .allocator = scope.allocator } };
+    scope.dom_memory.add(Observing.told_bytes);
+    internal.observing = observing;
+    return observing;
+}
+
+/// Free the observer's block, if it has one, with whatever it still holds,
+/// and tell V8. No node may list the observer (`unregisterFromNodes`): its
+/// registrations borrow the block's filters. Taken off the observer first:
+/// letting the queued records and their targets go frees other objects.
+fn endObserving(instance: *runtime.Instance, internal: *InternalState) void {
+    const observing = internal.observing orelse return;
+    internal.observing = null;
+    const scope = runtime.BrowserScope.ofInstance(instance);
+    observing.deinit(scope.allocator);
+    scope.arena.destroy(Observing, observing);
+    scope.dom_memory.sub(Observing.told_bytes);
+}
+
+/// `endObserving` once nothing is left to observe or to deliver: after every
+/// step that empties a list or the queue.
+fn endObservingIfIdle(instance: *runtime.Instance, internal: *InternalState) void {
+    const observing = internal.observing orelse return;
+    if (observing.isIdle()) endObserving(instance, internal);
 }
 
 /// Remove every registration whose observer is `instance` from the nodes in
 /// its node list that are still alive, and empty the list. The first step of
 /// disconnect(), and the observer's own teardown.
-fn unregisterFromNodes(instance: *runtime.Instance, internal: *InternalState) void {
+fn unregisterFromNodes(instance: *runtime.Instance, observing: *Observing) void {
     const instance_ptr: *anyopaque = @ptrCast(instance);
-    for (internal.node_list.items) |weak| {
+    for (observing.node_list.items()) |weak| {
         const nodebase = liveNode(weak) orelse continue;
         var entries = nodebase.registeredObservers();
         while (entries.next()) |registered| {
@@ -496,73 +572,92 @@ fn unregisterFromNodes(instance: *runtime.Instance, internal: *InternalState) vo
             }
         }
     }
-    internal.node_list.clearRetainingCapacity();
+    observing.node_list.len = 0;
     // And the transient copies, which borrow this observer's attribute
     // filters: Blink's disconnect clears them with the registrations.
-    removeTransientsWhere(instance, internal, null);
+    removeTransientsWhere(instance, observing, null);
 }
 
 /// Take this observer's transient registered observers - those whose source
 /// is `source`, or all of them when it is null - off the nodes that list
 /// them.
-fn removeTransientsWhere(instance: *runtime.Instance, internal: *InternalState, source: ?*const anyopaque) void {
-    const instance_ptr: *anyopaque = @ptrCast(instance);
+fn removeTransientsWhere(instance: *runtime.Instance, observing: *Observing, source: ?*const anyopaque) void {
     var kept: usize = 0;
-    for (internal.transient_nodes.items) |weak| {
-        var still_listed = false;
-        if (liveNode(weak)) |nodebase| {
-            var entries = nodebase.registeredObservers();
-            while (entries.next()) |registered| {
-                const mine = registered.transient_source != null and
-                    handles.mutationObserverToAnyopaque(registered.observer) == instance_ptr;
-                if (mine and (source == null or registered.transient_source == source)) {
-                    nodebase.removeRegisteredObserver(registered);
-                    continue;
-                }
-                if (mine) still_listed = true;
-            }
-        }
-        if (still_listed) {
-            internal.transient_nodes.items[kept] = weak;
+    for (observing.transient_nodes.items) |weak| {
+        const nodebase = liveNode(weak) orelse continue;
+        if (removeTransientsOf(instance, nodebase, source)) {
+            observing.transient_nodes.items[kept] = weak;
             kept += 1;
         }
     }
-    internal.transient_nodes.shrinkRetainingCapacity(kept);
+    observing.transient_nodes.shrinkRetainingCapacity(kept);
+}
+
+/// `removeTransientsWhere` for the one node `nodebase`; whether it still
+/// lists a transient registered observer of this observer.
+fn removeTransientsOf(instance: *runtime.Instance, nodebase: *NodeBase, source: ?*const anyopaque) bool {
+    const instance_ptr: *anyopaque = @ptrCast(instance);
+    var still_listed = false;
+    var entries = nodebase.registeredObservers();
+    while (entries.next()) |registered| {
+        if (registered.transient_source == null) continue;
+        if (handles.mutationObserverToAnyopaque(registered.observer) != instance_ptr) continue;
+        if (source == null or registered.transient_source == source) {
+            nodebase.removeRegisteredObserver(registered);
+        } else still_listed = true;
+    }
+    return still_listed;
 }
 
 /// `dom.observer_registrations`: DOM "remove" step 15 appended a transient
 /// registered observer of this observer to `node`'s list.
 fn transientAddedHook(observer: *runtime.Instance, generation: u64, node: *runtime.Instance) void {
     if (runtime.SlabAllocator.generationOf(observer) != generation) return;
-    const state = observer.getState(State);
-    const internal_ptr = state.own._internal orelse return;
-    const internal: *InternalState = @ptrCast(@alignCast(internal_ptr));
-    for (internal.transient_nodes.items) |weak| {
-        if (namesNode(weak, node)) return;
-    }
+    const internal = Registry.get(observer) orelse return;
     const nodebase = instance_bridge.getNodeBase(@ptrCast(node)) orelse return;
+    // It copies a registration of this observer, so the observer has a block.
+    const remembering: ?*Observing = if (internal.observing) |observing|
+        (if (rememberTransient(runtime.allocatorOf(observer), observing, nodebase, node)) observing else null)
+    else
+        null;
+    const observing = remembering orelse {
+        // Out of memory: a transient registration the observer does not know
+        // would outlive the filter it borrows, so there is none.
+        _ = removeTransientsOf(observer, nodebase, null);
+        return;
+    };
     // The node keeps the observer it lists now (the walk's
     // traceNodeValues).
     dom_module.wrapper_tracing.noteNodeHoldsValues(node, nodebase);
-    setYoungKeep(observer, internal, true);
-    const weak = WeakNode.of(nodebase) orelse return;
-    internal.transient_nodes.append(internal.allocator, weak) catch {};
+    setYoungKeep(observer, observing, true);
+}
+
+/// Put `node` in the transient node set, once; false when it cannot be.
+fn rememberTransient(allocator: std.mem.Allocator, observing: *Observing, nodebase: *NodeBase, node: *const runtime.Instance) bool {
+    for (observing.transient_nodes.items) |weak| {
+        if (namesNode(weak, node)) return true;
+    }
+    const weak = WeakNode.of(nodebase) orelse return false;
+    observing.transient_nodes.append(allocator, weak) catch return false;
+    return true;
 }
 
 /// Keep, or stop keeping, the observer's wrapper through young-generation
-/// collections (`InternalState.wrapper_kept_in_young_collections`): one
-/// engine call per change, none when it is already so.
-fn setYoungKeep(instance: *runtime.Instance, internal: *InternalState, keep: bool) void {
-    if (internal.wrapper_kept_in_young_collections == keep) return;
+/// collections (`Observing.wrapper_kept_in_young_collections`): one engine
+/// call per change, none when it is already so.
+fn setYoungKeep(instance: *runtime.Instance, observing: *Observing, keep: bool) void {
+    if (observing.wrapper_kept_in_young_collections == keep) return;
     engine.keepWrapperInYoungCollections(instance, keep);
-    internal.wrapper_kept_in_young_collections = keep;
+    observing.wrapper_kept_in_young_collections = keep;
 }
 
-/// The keep ends once no node lists the observer: its node list and its
-/// transient node set are both empty.
-fn releaseYoungKeepIfUnlisted(instance: *runtime.Instance, internal: *InternalState) void {
-    if (internal.node_list.items.len != 0 or internal.transient_nodes.items.len != 0) return;
-    setYoungKeep(instance, internal, false);
+/// After a step that took registrations of the observer away: the keep ends
+/// once no node lists it, and its block goes once no record waits either.
+fn settleRegistrations(instance: *runtime.Instance, internal: *InternalState) void {
+    const observing = internal.observing orelse return;
+    if (!observing.isUnlisted()) return;
+    setYoungKeep(instance, observing, false);
+    endObservingIfIdle(instance, internal);
 }
 
 /// Whether `weak` still names `instance`: the same Instance, at the slab
@@ -585,11 +680,11 @@ fn liveNode(weak: WeakNode) ?*NodeBase {
 /// each node of mo's node list, remove all transient registered observers
 /// whose observer is mo from node's registered observer list."
 fn removeTransientsHook(observer: *runtime.Instance) void {
-    const state = observer.getState(State);
-    const internal_ptr = state.own._internal orelse return;
-    const internal: *InternalState = @ptrCast(@alignCast(internal_ptr));
-    removeTransientsWhere(observer, internal, null);
-    releaseYoungKeepIfUnlisted(observer, internal);
+    const internal = Registry.get(observer) orelse return;
+    // None: it was disconnected after it joined the pending observers.
+    const observing = internal.observing orelse return;
+    removeTransientsWhere(observer, observing, null);
+    settleRegistrations(observer, internal);
 }
 
 /// `dom.observer_registrations`: `node` is going away while this observer is
@@ -597,22 +692,14 @@ fn removeTransientsHook(observer: *runtime.Instance) void {
 fn nodeReleasedHook(observer: *runtime.Instance, generation: u64, node: *runtime.Instance) void {
     // The teardown sweep may have freed the observer first.
     if (runtime.SlabAllocator.generationOf(observer) != generation) return;
-    const state = observer.getState(State);
-    const internal_ptr = state.own._internal orelse return;
-    const internal: *InternalState = @ptrCast(@alignCast(internal_ptr));
+    const internal = Registry.get(observer) orelse return;
 
+    const observing = internal.observing orelse return;
+    forgetNode(&observing.node_list, node);
     var i: usize = 0;
-    while (i < internal.node_list.items.len) {
-        if (internal.node_list.items[i].instance == node) {
-            _ = internal.node_list.swapRemove(i);
-            continue;
-        }
-        i += 1;
-    }
-    i = 0;
-    while (i < internal.transient_nodes.items.len) {
-        if (internal.transient_nodes.items[i].instance == node) {
-            _ = internal.transient_nodes.swapRemove(i);
+    while (i < observing.transient_nodes.items.len) {
+        if (observing.transient_nodes.items[i].instance == node) {
+            _ = observing.transient_nodes.swapRemove(i);
             continue;
         }
         i += 1;
@@ -621,8 +708,10 @@ fn nodeReleasedHook(observer: *runtime.Instance, generation: u64, node: *runtime
     // dom.observer_registrations.releaseList): a deferred teardown slice or
     // a collected wrapper's finalizer at the agent's safe point - never
     // inside the collector - or the Browser's final sweep, after the engine
-    // is gone, where the engine operation does nothing.
-    releaseYoungKeepIfUnlisted(observer, internal);
+    // is gone, where the engine operation does nothing. The registration the
+    // node is about to free may borrow a filter that goes here: freeing one
+    // reads none (NodeBase.removeRegisteredObserver).
+    settleRegistrations(observer, internal);
 }
 
 /// DOM §7.1 - MutationObserver.disconnect()
@@ -634,19 +723,22 @@ fn nodeReleasedHook(observer: *runtime.Instance, generation: u64, node: *runtime
 pub fn call_disconnect(instance: *runtime.Instance) anyerror!void {
     const internal = getInternal(instance);
 
+    // It observes nothing and holds no record: there is nothing to end.
+    const observing = internal.observing orelse return;
+
     // Step 1: "For each node of this's node list, remove any registered
     // observer from node's registered observer list for which this is the
     // observer."
-    unregisterFromNodes(instance, internal);
+    unregisterFromNodes(instance, observing);
 
-    // Step 2: Empty this's record queue after freeing records we own.
-    internal.record_queue.freeRecords();
+    // No node lists it.
+    setYoungKeep(instance, observing, false);
 
-    // No registration is left to use a filter.
-    internal.releaseAllFilters();
-
-    // No node lists it now but a transient registration's.
-    releaseYoungKeepIfUnlisted(instance, internal);
+    // Step 2: "Empty this's record queue" - with the block (`Observing`),
+    // which nothing uses now: no registration is left, not a transient one
+    // either, to use a filter, and the records still queued are this
+    // observer's to free.
+    endObserving(instance, internal);
 }
 
 /// DOM §7.1 - MutationObserver.takeRecords()
@@ -663,12 +755,14 @@ pub fn call_takeRecords(instance: *runtime.Instance) anyerror!runtime.JSValue {
     // go once the records are the script's - after the sequence is made, as
     // WebKit's takeRecords hands its `m_pendingTargets` out with the records
     // (TakenRecords) until the binding has converted them.
-    var taken = internal.record_queue.take();
+    var taken: RecordQueue.Taken = if (internal.observing) |observing| observing.record_queue.take() else .{ .allocator = runtime.allocatorOf(instance) };
     defer taken.deinit();
+    // An observer no node lists needs its block no more.
+    endObservingIfIdle(instance, internal);
     const records = taken.records.items;
     // Traced from the observer until the sequence holds them (P6).
-    internal.delivering = records;
-    defer internal.delivering = &.{};
+    internal.delivering = &records;
+    defer internal.delivering = null;
 
     // Step 3: Return records - as a sequence<MutationRecord>, an Array of the
     // current realm. Wrapping hands each record to the engine, exactly as
@@ -694,8 +788,10 @@ fn creationIndexOf(instance: *runtime.Instance) u64 {
 
 /// dom.observer_registrations: this observer's record queue, which "queue a
 /// mutation record" enqueues to and "notify mutation observers" empties.
-fn recordQueueOf(instance: *runtime.Instance) *RecordQueue {
-    return &getInternal(instance).record_queue;
+/// Null for an observer that observes nothing and holds no record.
+fn recordQueueOf(instance: *runtime.Instance) ?*RecordQueue {
+    const observing = getInternal(instance).observing orelse return null;
+    return &observing.record_queue;
 }
 
 /// Invoke the observer's callback with the given mutation records
@@ -712,13 +808,11 @@ fn invokeCallback(instance: *runtime.Instance, records: []const *runtime.Instanc
 
     const internal = getInternal(instance);
     const realm = instance.ctx;
+    const allocator = runtime.allocatorOf(instance);
 
     // No callback - clean up records.
     // A collected callback (no trace reached its observer) delivers nothing.
-    const traced = internal.callback orelse {
-        for (records) |record| runtime.Instance.deinit(record);
-        return;
-    };
+    const traced = internal.callback;
     if (traced.hold.isEmpty()) {
         for (records) |record| runtime.Instance.deinit(record);
         return;
@@ -733,7 +827,7 @@ fn invokeCallback(instance: *runtime.Instance, records: []const *runtime.Instanc
     // After the call, on every path, the records nothing wrapped are freed
     // (dom.callback_sequences.HandedObjects); a failed wrap fails the call.
     var handed: dom_module.callback_sequences.HandedObjects = undefined;
-    handed.init(internal.allocator, records) catch |err| {
+    handed.init(allocator, records) catch |err| {
         dom_module.callback_sequences.HandedObjects.freeAllUnhanded(records);
         return err;
     };
@@ -741,8 +835,9 @@ fn invokeCallback(instance: *runtime.Instance, records: []const *runtime.Instanc
     // Traced from the observer while the invoker converts them (P6): a
     // collection a wrap starts finds them nowhere else. Cleared before
     // `handed.end()` frees what is left.
-    internal.delivering = records;
-    defer internal.delivering = &.{};
+    const delivered = records;
+    internal.delivering = &delivered;
+    defer internal.delivering = null;
 
     // Step 6.4: "invoke mo's callback with « records, mo », "report", and
     // mo" - the observer is the callback this value as well as its second
@@ -751,9 +846,9 @@ fn invokeCallback(instance: *runtime.Instance, records: []const *runtime.Instanc
     const returned = try callbacks.call.MutationCallback.invoke(realm, &callback, .{ .value = .{ .instance = instance } }, .{
         .mutations = records,
         .observer = instance,
-    }, .{ .report = .{ .report = reportException, .host = realm } }, internal.allocator);
+    }, .{ .report = .{ .report = reportException, .host = realm } }, allocator);
     switch (returned) {
-        .normal => |held| held.release(internal.allocator),
+        .normal => |held| held.release(allocator),
         .throw => |thrown| thrown.release(),
     }
 }

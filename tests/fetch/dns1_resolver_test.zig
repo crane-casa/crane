@@ -23,11 +23,13 @@
 //! cancelled"; chromium 441df8442626); Firefox resolves on nsHostResolver's
 //! thread pool; Safari through CFNetwork.
 //!
-//! THE RESOLVER STUB is a symbol: this file exports `getaddrinfo` for the
-//! tests/fetch executable, which links libcurl statically, so curl's call
-//! binds to it. It is not a testing-adapter control because no platform code
-//! of Crane's resolves the name: curl calls getaddrinfo itself, from inside
-//! the transfer. Chrome's tests replace the system resolver at the same point:
+//! THE RESOLVER STUB stands where curl's call lands: curl calls getaddrinfo
+//! itself, from inside the transfer, and the executable links libcurl
+//! statically, so the executable's `getaddrinfo` answers it. On the testing
+//! platform that symbol is the platform's (src/platform/adapters/testing/
+//! host_lookup.c, GH #734), and each test here puts the stub in front of it
+//! (`Stub.begin`, `Stub.end`); on any other platform this file exports the
+//! symbol itself. Chrome's tests replace the system resolver at the same point:
 //! net/dns/host_resolver_proc.h HostResolverProc is "a getaddrinfo()-like
 //! procedure ... used by tests to control the underlying resolutions", whose
 //! chain ends in the system resolver as "the final fallback"
@@ -63,6 +65,7 @@ const NetworkResponse = network.NetworkResponse;
 const NetworkError = network.NetworkError;
 const LoopbackListener = @import("loopback_listener").LoopbackListener;
 const kit = @import("kit_curl_share");
+const platform = @import("platform");
 const log = std.log.scoped(.dns1_resolver_test);
 
 const quick_name = "quick.dns1.test";
@@ -111,6 +114,7 @@ const Stub = struct {
         self.capped.store(0, .release);
         self.cap_ms.store(cap_ms, .release);
         self.open.store(false, .release);
+        if (comptime on_testing_platform) platform.adapter.setResolver(&stubGetaddrinfo);
     }
 
     /// Let every held lookup answer.
@@ -129,6 +133,7 @@ const Stub = struct {
             clock.sleep(std.time.ns_per_ms);
         }
         self.waitForLookupThreads(70_000) catch std.debug.panic("a lookup thread never ended", .{});
+        if (comptime on_testing_platform) platform.adapter.setResolver(null);
         self.cap_ms.store(default_cap_ms, .release);
     }
 
@@ -202,7 +207,7 @@ const Stub = struct {
             const rtld_next: *anyopaque = @ptrFromInt(std.math.maxInt(usize));
             break :sanitizer std.c.dlsym(rtld_next, "getaddrinfo") orelse std.debug.panic("dlsym(RTLD_NEXT, getaddrinfo) found nothing", .{});
         };
-        if (@intFromPtr(found) == @intFromPtr(&getaddrinfo)) std.debug.panic("the next getaddrinfo is the stub itself", .{});
+        if (@intFromPtr(found) == @intFromPtr(&std.c.getaddrinfo)) std.debug.panic("the next getaddrinfo is the stub itself", .{});
         self.next.store(@intFromPtr(found), .release);
         return @ptrCast(@alignCast(found));
     }
@@ -224,8 +229,16 @@ fn lookupThreadEnded(_: *anyopaque) callconv(.c) void {
     _ = stub.threads_ended.fetchAdd(1, .acq_rel);
 }
 
-/// The tests/fetch executable's getaddrinfo (see the file's doc comment).
-export fn getaddrinfo(
+/// Whether the executable's getaddrinfo is the testing platform's.
+const on_testing_platform = std.mem.eql(u8, platform.name, "testing");
+
+comptime {
+    if (!on_testing_platform) @export(&stubGetaddrinfo, .{ .name = "getaddrinfo" });
+}
+
+/// Every lookup of the executable while a test here runs (see the file's doc
+/// comment).
+fn stubGetaddrinfo(
     noalias node: ?[*:0]const u8,
     noalias service: ?[*:0]const u8,
     noalias hints: ?*const std.c.addrinfo,

@@ -59,7 +59,7 @@ fn fastTree(allocator: std.mem.Allocator, fast_parser: *fast.Parser, input: []co
     for (fast_parser.nodes.items, made) |node, *out| {
         const tree_node = switch (node.kind) {
             .element => blk: {
-                const element = try TreeNode.initElement(allocator, node.name, .html);
+                const element = try TreeNode.initElement(allocator, node.name(), .html);
                 for (fast_parser.attributes.items[node.first_attribute..][0..node.attribute_count]) |attribute| try element.addAttribute(attribute.name, attribute.value, null);
                 break :blk element;
             },

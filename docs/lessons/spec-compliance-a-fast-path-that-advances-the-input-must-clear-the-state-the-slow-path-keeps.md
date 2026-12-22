@@ -1,6 +1,7 @@
 # Spec Compliance: A fast path that advances the input must clear the state the slow path keeps
 
 **Date**: 2026-11-19
+**Status** (2026-12-21, lane parse2): the state is gone. The input stream no longer keeps `last_was_cr`, a line or a column: it reads the CR from the input before its position (`InputStream.afterCr`) and counts lines when someone asks (`InputStream.location`), so a fast path moves the position and nothing else. Better still than updating each piece of state is to derive it from the one thing every path updates.
 **Lesson**: A batch that moves the tokenizer's input position past characters itself must also do what consuming those characters one by one would have done to the input stream's state - here, forget a preceding CR.
 
 **Why**: HTML 13.2.3.5 normalizes newlines in the input stream: a CR becomes an LF, and an LF right after a CR is dropped. Crane's InputStream keeps that pairing in `last_was_cr`, which `consume` sets on a CR and clears on every other character. The tokenizer's attribute-value batch (`batchAppendAttributeValue`) appends a run of plain ASCII and writes `input.position` directly - so `last_was_cr` survived the run, and the next LF was taken for the second half of a CR LF pair.
