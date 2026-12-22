@@ -84,6 +84,15 @@ pub const InternalState = struct {
     /// State's `_embedded`; lane perf2 batch 5, Z7): a node is one block.
     pub const embedded_in_state = true;
 
+    /// The name, the attributes and the style state are all `end` releases of
+    /// an element with no rare block, and `deinitOwn` does nothing more for one
+    /// no reaction was enqueued for: how such an element is freed without
+    /// either (dom.plain_teardown).
+    pub const plain_teardown: dom.plain_teardown.Level = .{ .element = .{
+        .data = @offsetOf(State, "_embedded") + @offsetOf(InternalState, "data") - dom.node_base.offset_in_state,
+        .style = @offsetOf(State, "_embedded") + @offsetOf(InternalState, "style") - dom.node_base.offset_in_state,
+    } };
+
     /// An element's State block lives in the heap's node partition with
     /// elements only (runtime.ArenaAllocator.targetOf; allocator-hardening
     /// design 3.2 step 4): a freed element block is never reissued as a

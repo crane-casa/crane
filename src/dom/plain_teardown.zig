@@ -1,31 +1,481 @@
-//! Freeing a node whose teardown has nothing to do (lane parse2, GitHub #680). NOT BUILT YET: every
-//! node is refused for its type, and goes through its destruction chain.
+//! Freeing a node whose teardown has nothing to do (lane parse2, GitHub #680): what a tree's
+//! teardown (dom.tree_teardown) runs for a node in place of its destruction chain, when the
+//! node's type AND the node itself say that every step of that chain would change nothing but
+//! what every node of the type holds.
+//!
+//! A cloned list, a parsed fragment, a replaced innerHTML: nearly every node script drops was
+//! never wrapped, never listened to and never observed. Its chain ran all the same - a deinit per
+//! interface level, each finding its own State in the ancestry to see that it holds nothing, the
+//! engine asked about a wrapper that never was, four counters moved by one - about 1,260
+//! instructions of a node that owns a name and a handful of attributes.
+//!
+//! TWO QUESTIONS, both answered "no" unless something says "yes":
+//!
+//! - THE TYPE (`Plain`, VTable.plain_teardown): every level of its State chain declares what its
+//!   own teardown does (`Level`). One level that says nothing, and the type has none.
+//! - THE NODE (`refusedBy`), by its own words, never by a table outside it. Each fact that gives
+//!   a node something more to end leaves a mark in one of five words, and a node with any mark
+//!   goes through its chain:
+//!     `slot`   - its slab slot's lifecycle flags. An engine object was bound to it in some realm
+//!                or world (sticky: a wrapper long collected counts), or its teardown has begun.
+//!                What only a wrapped node can have - an intersection or a resize observer's
+//!                target - is here too.
+//!     `rare`   - its rare block: event listeners, registered and transient observers, an Attr
+//!                node, a shadow root, a custom element definition, an inline style object.
+//!     `counts` - its references and its subtree's: a live range's boundary, an undelivered
+//!                mutation record, any native holder.
+//!     `flags`  - its eight flag bytes: a custom element state other than "uncustomized", a
+//!                shadow host, a level's state made on first use (a table's `rows`), its place in
+//!                the reference counting.
+//!     `object` - on a type that keeps one in its State, the object a [SameObject] attribute
+//!                answers (an a's relList), once something read it.
+//!
+//! What such a node does hold is released here as its chain releases it - an element's name,
+//! attributes and style state, a CharacterData node's text - and its storage goes back at once,
+//! for no engine object ever reached its slot. Its document's count of referencing nodes, the
+//! Browser's count of live nodes and its DOM memory move once a `Slice`, not once a node.
+//!
+//! The browsers: WebKit's Node::~Node and Gecko's nsINode::LastRelease test the same kind of
+//! flags in place of a call per feature (`hasRareData`, `hasEventTargetData`,
+//! `isUncustomizedCustomElement`; NODE_HAS_LISTENERMANAGER, HasProperties), and Blink's collector
+//! runs no destructor at all for a type that declares no need of one. Crane asks once for the
+//! whole chain, because its levels are asked at compile time.
+//!
+//! A DEBUG BUILD CHECKS EVERY PLAIN FREE (`audit`): once the node's own content is released it
+//! runs the whole destruction chain, compares everything the chain can reach with what a plain
+//! free assumes, puts it back and frees the node the plain way. A level that comes to own
+//! something, or a fact with no mark in those words, stops the first test that frees such a node.
 
 const std = @import("std");
 const builtin = @import("builtin");
+const invariant = @import("invariant");
 const runtime = @import("runtime");
-const NodeBase = @import("node_base.zig").NodeBase;
+const engine = @import("engine");
+const node_base = @import("node_base.zig");
+const NodeBase = node_base.NodeBase;
+const character_data = @import("character_data.zig");
+const custom_elements = @import("custom_elements.zig");
+const ElementData = @import("element_data.zig").ElementData;
+const ElementStyle = @import("style/root.zig").ElementStyle;
+const instance_bridge = @import("instance_bridge.zig");
+const refcount = @import("refcount.zig");
+const refcount_audit = @import("refcount_audit.zig");
+
+const SlabAllocator = runtime.SlabAllocator;
+
+/// What one level of a node type's State chain does in its own teardown: its impl's InternalState
+/// declares it (`pub const plain_teardown`, runtime.plainTeardownOf). A level whose teardown does
+/// anything not named here declares nothing, and no type with that level is plain.
+pub const Level = union(enum) {
+    /// Nothing: no field of the level's state owns anything, whatever the node went through.
+    nothing,
+    /// Nothing while its state is not made. The level makes it on first use (a table's `rows`),
+    /// so its live bit is clear on every other node.
+    nothing_until_made,
+    /// Node's: what `Slice` and the node's words cover.
+    node,
+    /// CharacterData's: the text in the leaf word goes.
+    text,
+    /// Element's: its name record, its attribute list and its style state go.
+    element: ElementFields,
+
+    pub const Composed = Plain;
+
+    /// `runtime.plainTeardownOf`'s: the teardown of a State chain whose levels declare `levels`,
+    /// base first. Null for a chain that is no node's, for a node that is neither an element nor
+    /// character data, and for one with two [SameObject] objects of its own (no type here has).
+    pub fn compose(comptime levels: []const Level, comptime shape: runtime.PlainTeardownShape) ?Plain {
+        comptime {
+            var node_level: ?usize = null;
+            var content: ?Plain.Content = null;
+            // The live bits a node of the type has from its construction to its teardown.
+            var live: u8 = 0;
+            for (levels, 0..) |level, i| {
+                switch (level) {
+                    .nothing, .nothing_until_made => {},
+                    .node => node_level = i,
+                    .text => content = .text,
+                    .element => |fields| content = .{ .element = fields },
+                }
+                const above = i - (node_level orelse continue);
+                if (shape.kept[i] and level != .nothing_until_made) live |= @as(u8, 1) << @intCast(above);
+            }
+            if (node_level == null) return null;
+            const what = content orelse return null;
+            if (shape.objects.len > 1) return null;
+            // The audit keeps a copy of the State on its stack.
+            if (shape.size > max_state_bytes) @compileError(std.fmt.comptimePrint("a plain node type's State is {d} bytes: raise dom.plain_teardown.max_state_bytes", .{shape.size}));
+            return .{
+                .content = what,
+                .state_size = shape.size,
+                .state_align = shape.alignment,
+                .storage_bytes = SlabAllocator.slot_bytes + runtime.ArenaAllocator.heldBytes(shape.size, shape.alignment),
+                .object = if (shape.objects.len == 0) 0 else shape.objects[0] - node_base.offset_in_state,
+                .flags = @bitCast(Flags{ .live = live, .leaf = @intFromBool(what == .text), .element = if (what == .text) 0 else uncustomized }),
+            };
+        }
+    }
+};
+
+/// Where an element keeps what its teardown releases, in bytes from its NodeBase: Element's own
+/// offsets, which its impl computes from its own types.
+pub const ElementFields = struct {
+    /// Its ElementData: the name record and the attribute list.
+    data: usize,
+    /// Its `?*ElementStyle`.
+    style: usize,
+};
+
+/// A node type's plain teardown (VTable.plain_teardown).
+pub const Plain = struct {
+    content: Content,
+    /// The State block, and what the node's storage counts for in its Browser's DOM memory
+    /// (instance_bridge.storageBytes).
+    state_size: usize,
+    state_align: usize,
+    storage_bytes: usize,
+    /// Where the type keeps the object its [SameObject] attribute answers, in bytes from the
+    /// NodeBase; 0 for a type that keeps none.
+    object: usize,
+    /// What the node's flag bytes read, under `flags_mask`.
+    flags: u64,
+
+    pub const Content = union(enum) { text, element: ElementFields };
+
+    /// `instance`'s type's, or null.
+    pub inline fn of(instance: *const runtime.Instance) ?*const Plain {
+        return @ptrCast(@alignCast(instance.vtable.plain_teardown orelse return null));
+    }
+
+    /// Whether `node`, of the type, keeps the object of its [SameObject] attribute.
+    inline fn keepsObject(self: *const Plain, node: *const NodeBase) bool {
+        if (self.object == 0) return false;
+        return @as(*const ?*runtime.Instance, @ptrFromInt(@intFromPtr(node) + self.object)).* != null;
+    }
+};
+
+const max_state_bytes = 512;
+
+/// The eight flag bytes of a NodeBase, read as one word.
+const Flags = packed struct(u64) {
+    node_type: u8 = 0,
+    live: u8 = 0,
+    is_connected: u8 = 0,
+    is_shadow_host: u8 = 0,
+    traces_held: u8 = 0,
+    rc_flags: u8 = 0,
+    element: u8 = 0,
+    leaf: u8 = 0,
+
+    comptime {
+        isWordOf(Flags, "node_type");
+    }
+};
+
+/// `Packed` is the word of a NodeBase that starts with its field `first`: each of
+/// its fields is the NodeBase's of that name, at the same place.
+fn isWordOf(comptime Packed: type, comptime first: []const u8) void {
+    if (builtin.cpu.arch.endian() != .little) @compileError("dom.plain_teardown reads a NodeBase's fields as the bits of one little-endian word");
+    const start = @offsetOf(NodeBase, first);
+    if (start % @alignOf(u64) != 0) @compileError("NodeBase." ++ first ++ " starts no aligned word");
+    for (@typeInfo(Packed).@"struct".field_names) |name| {
+        if (@offsetOf(NodeBase, name) * 8 != start * 8 + @bitOffsetOf(Packed, name) or @sizeOf(@FieldType(NodeBase, name)) != @sizeOf(@FieldType(Packed, name)))
+            @compileError("NodeBase." ++ name ++ " is not where dom.plain_teardown reads it");
+    }
+}
+
+/// An element that is no custom element, its registry its node document's or none.
+const uncustomized: u8 = @bitCast(NodeBase.ElementBits{ .custom_element_state = @backingInt(custom_elements.State.uncustomized) });
+
+/// The bits of the flag bytes that say how a node is freed. Not asked: its node type (its type
+/// answers), whether it was connected (nothing in a teardown reads it), and what the wrapper walk
+/// asks it (`traces_held`: the values behind that bit are in the rare block). And which of the two
+/// unremarkable places an element's registry is in.
+const flags_mask: u64 = @bitCast(Flags{
+    .live = 0xff,
+    .is_shadow_host = 0xff,
+    .rc_flags = 0xff,
+    .element = ~@as(u8, @bitCast(NodeBase.ElementBits{ .registry_place = .node_document })),
+    .leaf = 0xff,
+});
+
+/// The mark a detached tree's root carries (its document counts it): its own to lose.
+const root_mask: u64 = flags_mask & ~@as(u64, @bitCast(Flags{ .rc_flags = @bitCast(NodeBase.RcFlags{ .foreign = true, .creator = false }) }));
+
+comptime {
+    // The one bit of `registry_place` left out of the mask is node_document's alone.
+    if (@backingInt(custom_elements.RegistryPlace.none) != 0 or @backingInt(custom_elements.RegistryPlace.node_document) != 1 or @backingInt(custom_elements.RegistryPlace.rare) != 2)
+        @compileError("dom.custom_elements.RegistryPlace moved: dom.plain_teardown leaves one of its bits out");
+}
+
+/// `rc` and `subtree_holds`, read as one word.
+const Counts = packed struct(u64) {
+    rc: u32,
+    subtree_holds: u32,
+
+    comptime {
+        isWordOf(Counts, "rc");
+    }
+};
+
+/// Everything of the counts but the parent bit: no reference on the node, no held node below it.
+const counts_mask: u64 = @bitCast(Counts{ .rc = ~@as(u32, NodeBase.rc_parent_bit), .subtree_holds = std.math.maxInt(u32) });
+
+inline fn flagsOf(node: *const NodeBase) u64 {
+    return @as(*const u64, @ptrCast(@alignCast(&node.node_type))).*;
+}
+
+inline fn countsOf(node: *const NodeBase) u64 {
+    return @as(*const u64, @ptrCast(@alignCast(&node.rc))).*;
+}
 
 /// What decides how a node is freed: its type and its own words.
 pub const Word = enum { type, slot, rare, counts, flags, object };
 pub const Words = std.EnumSet(Word);
 
 /// The words that send `node` through its destruction chain: none for a node freed the plain way.
+/// The one check, spelled out - `plainOf` is it, run together - for the tests and the Debug check
+/// of every free.
 pub fn refusedBy(node: *const NodeBase) Words {
-    _ = node;
-    return .initOne(.type);
+    var words: Words = .empty;
+    const instance = node.registeredInstance() orelse return .initOne(.type);
+    if (Plain.of(instance)) |plain| {
+        const mask = if (node.parent_node == null) root_mask else flags_mask;
+        if (flagsOf(node) & mask != plain.flags) words.insert(.flags);
+        if (plain.keepsObject(node)) words.insert(.object);
+    } else words.insert(.type);
+    if (SlabAllocator.lifecycleBitsOf(instance) != 0) words.insert(.slot);
+    if (node.rare.block != null) words.insert(.rare);
+    if (countsOf(node) & counts_mask != 0) words.insert(.counts);
+    return words;
 }
+
+/// `refusedBy` in one: how `node` is freed when nothing refuses it.
+inline fn plainOf(node: *const NodeBase, instance: *const runtime.Instance, comptime mask: u64) ?*const Plain {
+    const plain = Plain.of(instance) orelse return null;
+    if (flagsOf(node) & mask != plain.flags) return null;
+    if (plain.keepsObject(node)) return null;
+    if (node.rare.block != null) return null;
+    if (countsOf(node) & counts_mask != 0) return null;
+    if (SlabAllocator.lifecycleBitsOf(instance) != 0) return null;
+    return plain;
+}
+
+/// Whether a node may be freed the plain way at all, now: an engine that marks every object it
+/// binds to an instance ([wrap_tracking]: without the mark, "never wrapped" is not known); no
+/// realm's coordinated teardown under way, whose later phases still read the storage; and no audit
+/// of the counts, which looks at each node as it goes.
+fn allowed() bool {
+    if (comptime engine.capabilities.wrap_tracking == .unsupported) return false;
+    return !runtime.cleanup_coordinator.isContextTearingDown() and !refcount_audit.on();
+}
+
+/// The plain frees of one walk over a tree (dom.tree_teardown): what they owe the books outside
+/// their nodes, settled together.
+pub const Slice = struct {
+    scope: *runtime.BrowserScope,
+    allowed: bool,
+    /// Nodes freed the plain way.
+    plain: usize = 0,
+    /// Of those, the ones - and the bytes of their storage - the Browser still counts.
+    unsettled: usize = 0,
+    bytes: usize = 0,
+    /// The node document of the last one, by its slab generation (0 for none), its counts while
+    /// it lives, and how many of the nodes just freed it still counts.
+    document: u64 = 0,
+    counts: ?*refcount.DocumentCounts = null,
+    referencing: u32 = 0,
+
+    /// For a walk below `root`, a node that stands.
+    pub fn begin(root: *const NodeBase) Slice {
+        return .{ .scope = runtime.BrowserScope.ofInstance(root.instance()), .allowed = allowed() };
+    }
+
+    /// Free `node` - of the walk's tree, out of its parent's links, with no children left - the
+    /// plain way; false, and nothing changed, when it has to go through its chain.
+    pub inline fn free(self: *Slice, node: *NodeBase, instance: *runtime.Instance) bool {
+        if (!self.allowed) return false;
+        const plain = plainOf(node, instance, flags_mask) orelse {
+            if (builtin.mode == .debug) invariant.assert(refusedBy(node).count() != 0, @src());
+            return false;
+        };
+        if (builtin.mode == .debug) invariant.assert(refusedBy(node).count() == 0, @src());
+        if (node.document_generation != self.document) self.changeDocument(node);
+        self.referencing += 1;
+        self.unsettled += 1;
+        self.bytes += plain.storage_bytes;
+        self.plain += 1;
+        releaseContent(node, plain, self.scope);
+        SlabAllocator.freeTornDown(instance, plain.state_size, plain.state_align);
+        return true;
+    }
+
+    /// Of a node of another document than the last one's.
+    noinline fn changeDocument(self: *Slice, node: *const NodeBase) void {
+        self.leaveDocument();
+        self.document = node.document_generation;
+        self.counts = documentCountsOf(node);
+    }
+
+    fn leaveDocument(self: *Slice) void {
+        // A document freed before its nodes took its counts with it.
+        if (self.counts) |counts| refcount.nodesFreed(counts, self.referencing);
+        self.referencing = 0;
+    }
+
+    /// Bring the books up to date with every node freed so far. Before anything reads them: a
+    /// node freed through its own chain, the root's teardown, the walk's end.
+    pub fn settle(self: *Slice) void {
+        if (self.unsettled == 0) return;
+        self.leaveDocument();
+        instance_bridge.nodesFreed(self.scope, self.unsettled, self.bytes);
+        self.unsettled = 0;
+        self.bytes = 0;
+    }
+
+    /// A node went through its own chain, which may have ended a document or begun a realm's
+    /// teardown: what the walk knew of either is asked again.
+    pub fn chainRan(self: *Slice) void {
+        self.document = 0;
+        self.counts = null;
+        self.allowed = allowed();
+    }
+};
+
+/// Free `root`, a garbage tree's root with no children left, the plain way; false, and nothing
+/// changed, when it has to go through its chain. Its document may have waited for this tree
+/// (refcount.nodeFreed).
+pub fn freeRoot(root: *NodeBase) bool {
+    if (!allowed()) return false;
+    const instance = root.registeredInstance() orelse return false;
+    const plain = plainOf(root, instance, root_mask) orelse return false;
+    if (builtin.mode == .debug) invariant.assert(root.parent_node == null and refusedBy(root).count() == 0, @src());
+    const scope = runtime.BrowserScope.ofInstance(instance);
+    releaseContent(root, plain, scope);
+    refcount.nodeFreed(root, documentCountsOf(root));
+    instance_bridge.nodesFreed(scope, 1, plain.storage_bytes);
+    SlabAllocator.freeTornDown(instance, plain.state_size, plain.state_align);
+    return true;
+}
+
+/// The counts of `node`'s node document, null when it names none or one freed under it.
+fn documentCountsOf(node: *const NodeBase) ?*refcount.DocumentCounts {
+    const document = node.documentInstance() orelse return null;
+    if (!node.documentIsLive()) return null;
+    return refcount.documentCounts(document);
+}
+
+/// Release what a plain node holds beside its storage, as its levels' teardowns do.
+inline fn releaseContent(node: *NodeBase, plain: *const Plain, scope: *runtime.BrowserScope) void {
+    switch (plain.content) {
+        .text => {
+            const text = character_data.Data.ofLeaf(node);
+            const held = text.countedBytes();
+            if (held != 0) {
+                text.deinit(scope.allocator);
+                scope.dom_memory.sub(held);
+            }
+            // The words that say so go with the node's storage.
+            if (audits) text.reset();
+        },
+        .element => |fields| {
+            const style: *?*ElementStyle = @ptrFromInt(@intFromPtr(node) + fields.style);
+            if (style.*) |state| {
+                state.destroy();
+                style.* = null;
+            }
+            const data: *ElementData = @ptrFromInt(@intFromPtr(node) + fields.data);
+            data.deinit(scope);
+        },
+    }
+    if (audits) audit(node);
+}
+
+// ----------------------------------------------------------------------------
+// The audit
+// ----------------------------------------------------------------------------
 
 /// Whether every plain free is checked against its node's destruction chain.
 pub const audits = builtin.mode == .debug;
 
 /// What a node's destruction chain did that a plain free, its content released, does not do.
-pub const Difference = enum { state, level, cleanup, dom_memory, document_counts, live_nodes, freed_block };
+pub const Difference = enum {
+    /// A byte of the State outside the NodeBase, which the chain poisons.
+    state,
+    /// A level's teardown did not run to its end: its live bit is still set.
+    level,
+    /// The chain left the node's teardown unfinished.
+    cleanup,
+    /// The Browser's DOM memory moved by something other than the node's storage.
+    dom_memory,
+    /// The node document's counts moved by something other than its one node.
+    document_counts,
+    /// The Browser's live nodes are not one fewer.
+    live_nodes,
+    /// A block of the Browser's heap was freed.
+    freed_block,
+};
 pub const Differences = std.EnumSet(Difference);
 
-/// Run `node`'s whole destruction chain, say what it changed that a plain free would not have, and
-/// put everything back.
-pub fn chainDifferences(node: *NodeBase) Differences {
-    _ = node;
-    return .empty;
+fn audit(node: *NodeBase) void {
+    const differences = chainDifferences(node);
+    if (differences.count() == 0) return;
+    var names: [256]u8 = undefined;
+    var writer = std.Io.Writer.fixed(&names);
+    var it = differences.iterator();
+    while (it.next()) |difference| writer.print(" {s}", .{@tagName(difference)}) catch break;
+    std.debug.panic("dom.plain_teardown: a {s} was to be freed the plain way, and its own teardown would have changed:{s} - a level of its State chain declares a plain_teardown it no longer has, or a node is marked in none of its words", .{ node.instance().vtable.name, writer.buffered() });
 }
+
+/// Run `node`'s whole destruction chain, say what it changed that a plain free would not have, and
+/// put everything back. For a node that stands, whose content is released: what the chain frees
+/// stays freed. Debug builds only.
+pub fn chainDifferences(node: *NodeBase) Differences {
+    if (!audits) @compileError("the audit is a Debug build's");
+    var differences: Differences = .empty;
+    const instance = node.instance();
+    const scope = runtime.BrowserScope.ofInstance(instance);
+    const counts = documentCountsOf(node);
+
+    const state = @as([*]u8, @ptrCast(instance.state))[0..instance.vtable.state_size];
+    var kept_state: [max_state_bytes]u8 = undefined;
+    @memcpy(kept_state[0..state.len], state);
+    const kept_bits = SlabAllocator.lifecycleBitsOf(instance);
+    const kept_memory = scope.dom_memory;
+    const kept_counts: ?refcount.DocumentCounts = if (counts) |c| c.* else null;
+    const kept_live = instance_bridge.entryCount(scope);
+    const heap = scope.existingHeapEngine();
+
+    // A detached root's leaving its document can queue the document's own teardown: `freeRoot`
+    // tells it, once.
+    node.rc_flags.foreign = false;
+    if (heap) |h| h.watchFrees();
+    _ = runtime.instance_lifecycle.markCleanupStarted(instance);
+    if (instance.vtable.deinit) |deinit| deinit(instance);
+    const freed = if (heap) |h| h.endFreeWatch() else 0;
+
+    const base_at = node_base.offset_in_state;
+    const base_end = base_at + @sizeOf(NodeBase);
+    if (!std.mem.eql(u8, state[0..base_at], kept_state[0..base_at]) or !std.mem.eql(u8, state[base_end..], kept_state[base_end..state.len])) differences.insert(.state);
+    if (node.live != 0) differences.insert(.level);
+    if (!runtime.instance_lifecycle.isCleanedUp(instance)) differences.insert(.cleanup);
+    if (scope.dom_memory.held() + instance_bridge.storageBytes(instance) != kept_memory.held()) differences.insert(.dom_memory);
+    if (counts) |c| {
+        var expected = kept_counts.?;
+        expected.referencing_nodes -|= 1;
+        if (!std.meta.eql(c.*, expected)) differences.insert(.document_counts);
+        c.* = kept_counts.?;
+    }
+    const live = instance_bridge.entryCount(scope);
+    if (live + 1 != kept_live) differences.insert(.live_nodes);
+    if (freed != 0) differences.insert(.freed_block);
+
+    @memcpy(state, kept_state[0..state.len]);
+    SlabAllocator.setLifecycleBits(instance, kept_bits);
+    scope.dom_memory = kept_memory;
+    if (scope.existingTable(.node_bases, instance_bridge.Bridge)) |bridge| _ = bridge.live.fetchAdd(kept_live -| live, .monotonic);
+    return differences;
+}
+
+// Tests: tests/dom/parse2_plain_teardown_test.zig, tests/html/parse2_plain_words_test.zig,
+// tests/runtime/parse2_plain_teardown_of_test.zig.

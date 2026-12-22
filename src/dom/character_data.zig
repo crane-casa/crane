@@ -391,6 +391,10 @@ pub const Head = extern struct {
     /// CharacterData's leaf word, never as an element's link.
     pub const heap_kind: runtime.heap.NodeKind = .character_data;
 
+    /// The text in the leaf word is all a CharacterData node has to end
+    /// (dom.plain_teardown).
+    pub const plain_teardown: @import("plain_teardown.zig").Level = .text;
+
     /// The data's length in bytes, and whether its bytes are the shared blob's.
     size: Data.Size,
 

@@ -1501,6 +1501,14 @@ pub fn nodeFreed(node: *NodeBase, counts: ?*DocumentCounts) void {
     if (lowers) documentLowered(node);
 }
 
+/// `n` nodes of a document's trees, whose counts these are, were freed the
+/// plain way (dom.plain_teardown), none of them a root: `nodeFreed`'s part for
+/// all of them at once. No node of them was held, hosted or a detached root,
+/// so nothing but the reference each had on its node document ends.
+pub fn nodesFreed(counts: *DocumentCounts, n: u32) void {
+    addTo(&counts.referencing_nodes, -@as(i64, n), "referencing_nodes");
+}
+
 /// Whether `tree_root` is `node`'s node document (a key compare: no read
 /// through the node's document word).
 fn isNodeDocumentOf(node: *const NodeBase, tree_root: *const NodeBase) bool {
