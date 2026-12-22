@@ -112,7 +112,6 @@ pub const NavigateEvent = struct {
             downloadRequest: ?runtime.DOMString = null,
             info: runtime.JSValue = undefined,
             hasUAVisualTransition: bool = undefined,
-            sourceElement: ?*runtime.Instance = null,
             _internal: ?*NavigateEventImpl.InternalState = null,
         },
     );

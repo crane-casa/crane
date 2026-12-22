@@ -60,7 +60,8 @@ const html_core = @import("html_core");
 /// The slot an Attr node is kept in: one per node, named by its address - an
 /// element keeps a node for each attribute script asked one for.
 fn attrSlot(buffer: []u8, attr: *runtime.Instance) engine.TracedSlot {
-    return .{ .name = std.fmt.bufPrint(buffer, "attr:{x}", .{@intFromPtr(attr)}) catch "attr" };
+    // traced-edges: to-node: drawn once for each Attr node script asks an element for, which keeps the element by an edge of its own
+    return .{ .name = std.fmt.bufPrint(buffer, "attr:{x}", .{@intFromPtr(attr)}) catch "attr", .to_node = .written_once };
 }
 
 /// `element` keeps `attr`, its node for one of its attributes. Fails when
@@ -558,7 +559,7 @@ fn runCopiedAttributeSteps(element: *runtime.Instance, copies: *dom.attribute_ch
         defer ElementData.releaseEntry(scope, entry);
         internal.bits().appending_clone = record.namespace_uri == null and std.mem.eql(u8, record.local_name, "style");
         defer internal.bits().appending_clone = false;
-        handleAttributeChanges(element, internal, entry.name, record, null, tables.value(entry.value));
+        handleAttributeChanges(element, internal, entry.name, record, null, null, tables.value(entry.value));
     }
 }
 
@@ -586,14 +587,8 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
         // a node its tree's teardown frees, or at the realm's end - and the
         // shadow root must go on working as a DocumentFragment. Its `host`
         // then answers InvalidStateError (ShadowRoot.get_host).
-        //
-        // Every hand-out's owner ends its edge (rare_data.keptEndHandOut,
-        // lane mem1). Today this finds nothing: attachShadow's second edge,
-        // the shadow root's to its host, wraps a host script never wrapped
-        // (a declarative shadow root's), which draws the waiting edge at
-        // once (tests/html/mem1_kept_edge_teardown_test.zig pins that the
-        // shadow root goes with such a host).
-        rare_data.keptEndHandOut(internal.rareHolder().*, .shadow_root, instance);
+        // (tests/html/mem1_kept_edge_teardown_test.zig pins that the shadow
+        // root goes with a host script never wrapped.)
         rare_data.keptRelease(internal.rareHolder(), .shadow_root, forgetHost);
         if (rare_data.get(internal.rareHolder().*, .references) != null) dom.element_references.State.releaseUnwrapped(instance);
         // The NamedNodeMap's edge (`get_attributes`), here and not in
@@ -1161,7 +1156,8 @@ fn lookupName(instance: *runtime.Instance, internal: *const InternalState, name:
 }
 
 /// DOM "handle attribute changes" for the attribute whose name is `id` and
-/// whose name record is `name`, with this element, oldValue and newValue.
+/// whose name record is `name`, with this element, oldValue - its id
+/// `old_id` too, null with it - and newValue.
 ///
 /// Every attribute the parser, a clone or script gives an element comes
 /// through here, and most have no step but the first: so what the steps ask
@@ -1175,6 +1171,7 @@ fn handleAttributeChanges(
     internal: *InternalState,
     id: dom.element_data.NameId,
     name: *const dom.attribute_names.QualifiedName,
+    old_id: ?dom.attribute_values.ValueId,
     old_value: ?[]const u8,
     new_value: ?[]const u8,
 ) void {
@@ -1211,12 +1208,12 @@ fn handleAttributeChanges(
 
     // Step 1: "Queue a mutation record of "attributes" for element with
     // attribute's local name, attribute's namespace, oldValue, « », « »,
-    // null, and null." The record copies what it keeps. A failure to queue
+    // null, and null." The record counts what it keeps. A failure to queue
     // one must not skip the change steps below - the attribute has already
     // changed, and its caches must follow. A document none of whose nodes
     // was ever observed queues none (mutation_observer_algorithms.
     // observersPossible).
-    if (if (seen) |bits| bits.mutation_observers_seen else true) dom.mutation_observer_algorithms.queueAttributeMutationRecord(instance, local_name, namespace, old_value) catch |err| {
+    if (if (seen) |bits| bits.mutation_observers_seen else true) dom.mutation_observer_algorithms.queueAttributeMutationRecord(node, id, name, old_id) catch |err| {
         std.log.scoped(.element).warn("attributes mutation record not queued: {}", .{err});
     };
 
@@ -1427,7 +1424,7 @@ fn changeAttribute(instance: *runtime.Instance, internal: *InternalState, index:
 
     // Step 3: "Handle attribute changes for attribute with attribute's
     // element, oldValue, and value."
-    handleAttributeChanges(instance, internal, held.entry.name, name, tables.value(old_value), tables.value(new_value));
+    handleAttributeChanges(instance, internal, held.entry.name, name, old_value, tables.value(old_value), tables.value(new_value));
 }
 
 fn optionalEql(a: ?[]const u8, b: ?[]const u8) bool {
@@ -1477,7 +1474,7 @@ fn appendAttribute(
 
     // Step 4: "Handle attribute changes for attribute with element, null, and
     // attribute's value."
-    handleAttributeChanges(instance, internal, name, record, null, tables.value(id));
+    handleAttributeChanges(instance, internal, name, record, null, null, tables.value(id));
 }
 
 /// DOM "remove an attribute" - the one at `index`.
@@ -1502,7 +1499,7 @@ fn removeAttributeAt(instance: *runtime.Instance, internal: *InternalState, inde
 
     // Step 4: "Handle attribute changes for attribute with element,
     // attribute's value, and null."
-    handleAttributeChanges(instance, internal, entry.name, name, value, null);
+    handleAttributeChanges(instance, internal, entry.name, name, entry.value, value, null);
 }
 
 /// DOM "set an attribute value": the setter steps of every reflected string
@@ -1599,7 +1596,7 @@ fn handleSetAttributes(instance: *runtime.Instance, internal: *InternalState, sc
         // styleAttributeChangeSteps).
         internal.bits().appending_clone = by_cloning and record.namespace_uri == null and std.mem.eql(u8, record.local_name, "style");
         defer internal.bits().appending_clone = false;
-        handleAttributeChanges(instance, internal, entry.name, record, null, tables.value(entry.value));
+        handleAttributeChanges(instance, internal, entry.name, record, null, null, tables.value(entry.value));
     }
 }
 
@@ -2391,7 +2388,7 @@ fn replaceAttributeAt(instance: *runtime.Instance, internal: *InternalState, ind
 
     // Step 6: "Handle attribute changes for oldAttribute with element,
     // oldAttribute's value, and newAttribute's value."
-    handleAttributeChanges(instance, internal, new_name, record, tables.value(old_value), tables.value(new_value));
+    handleAttributeChanges(instance, internal, new_name, record, old_value, tables.value(old_value), tables.value(new_value));
 }
 
 /// Operation: scrollTo(options) - "When the scrollTo() method is invoked,
@@ -3434,9 +3431,8 @@ fn attachShadowRootSteps(instance: *runtime.Instance, internal: *InternalState, 
     const shadow_root = try dom.custom_elements.createShadow(instance, init_data, registry);
 
     // Step 13: "Set element's shadow root to shadow." The element keeps it
-    // for its whole life - nothing else does - by an edge from its wrapper,
-    // which script holds: it is calling this. In place, through the holder
-    // read now (making the shadow root may have grown the block).
+    // for its whole life, natively. In place, through the holder read now
+    // (making the shadow root may have grown the block).
     rare_data.keptSet(internal.rareHolder(), .shadow_root, shadow_root);
     // The node's shadow host bit, the slot steps' fast-path guard
     // (NodeBase.is_shadow_host), and its document's, which every mutation in
@@ -3448,18 +3444,15 @@ fn attachShadowRootSteps(instance: *runtime.Instance, internal: *InternalState, 
     // Here, in the step itself, so every attach - scripted and declarative -
     // runs it.
     dom.shadow_hosts.attached(instance, shadow_root);
-    // Fails with the attach done (lane traceerr1): the shadow root is the
-    // element's, and the walk keeps its wrapper with its host's tree.
-    try rare_data.keptHandOut(internal.rareHolder(), .shadow_root, instance, shadow_root);
-    // And the shadow root keeps its host, whose `host` it answers for its
-    // whole life: script routinely holds only the shadow root
-    // (`document.createElement("div").attachShadow(...)`). Blink traces it
-    // (Node::Trace visits parent_or_shadow_host_node_), WebKit's shadow root
-    // keeps its host. An edge each way, so the pair keep each other while
-    // script holds either and go together once it holds neither. Drawn
-    // second: until the host's edge above, nothing kept the shadow root's
-    // new wrapper.
-    try engine.traceChildChecked(shadow_root, instance, .{ .name = "host" });
+    // The two keep each other from here on: script routinely holds only the
+    // shadow root (`document.createElement("div").attachShadow(...)`), whose
+    // `host` answers for its whole life. They are one host-including tree,
+    // which a hold on any node of it keeps (docs/refcount-design.md 1.4), and
+    // whose wrappers the collector's walk names from any of them
+    // (dom.wrapper_tracing) - Blink traces it (Node::Trace visits
+    // parent_or_shadow_host_node_), WebKit's shadow root keeps its host. An
+    // edge each way between their wrappers did it before the walk (GitHub
+    // #785), and wrapped both for a declarative shadow root nobody had seen.
 
     return shadow_root;
 }
