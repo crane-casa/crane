@@ -28,9 +28,8 @@ const replacements = 1500;
 /// The current isolate's full collections so far (the adapter's diagnostic
 /// counters).
 fn fullCollections() i64 {
-    var bytes: [64 * @sizeOf(engine.Counter)]u8 align(@alignOf(engine.Counter)) = undefined;
-    var fixed = std.heap.FixedBufferAllocator.init(&bytes);
-    const read = engine.diagnosticCounters(fixed.allocator()) catch return -1;
+    const read = engine.diagnosticCounters(testing.allocator) catch return -1;
+    defer testing.allocator.free(read);
     for (read) |c| if (std.mem.eql(u8, c.name, "full_gc_count")) return c.value;
     return -1;
 }

@@ -44,6 +44,7 @@ const template_registry = @import("template_registry.zig");
 const window_properties = @import("window_properties.zig");
 const value_operations = @import("value_operations.zig");
 const binding_plumbing = @import("binding_plumbing.zig");
+const direct_members = @import("direct_members.zig");
 const protocol_agents = @import("protocol_agents.zig");
 /// What the binding does with a fresh result whose wrap failed - for
 /// tests/v8/leak2_fresh_result_wrap_failure_test.zig to pin its guards.
@@ -848,12 +849,11 @@ pub fn primitiveGetterResult(comptime T: type) bool {
 /// to (`@floatFromInt`, `@floatCast`, as conv.toV8* do), a boolean as itself.
 pub fn setPrimitiveReturn(info: *const v8.FunctionCallbackInfo, comptime T: type, value: T) void {
     switch (T) {
-        u8, u16, u32 => v8.FunctionCallbackInfo.v8_FunctionCallbackInfo_SetReturnValueUint32(info, value),
-        i8, i16, i32 => v8.FunctionCallbackInfo.v8_FunctionCallbackInfo_SetReturnValueInt32(info, value),
+        u8, u16, u32, i8, i16, i32 => v8.v8_layout.returnInteger(info, value),
         u64, i64 => v8.FunctionCallbackInfo.v8_FunctionCallbackInfo_SetReturnValueDouble(info, @floatFromInt(value)),
         f32 => v8.FunctionCallbackInfo.v8_FunctionCallbackInfo_SetReturnValueDouble(info, @floatCast(value)),
         f64 => v8.FunctionCallbackInfo.v8_FunctionCallbackInfo_SetReturnValueDouble(info, value),
-        bool => v8.FunctionCallbackInfo.v8_FunctionCallbackInfo_SetReturnValueBool(info, value),
+        bool => v8.v8_layout.returnBool(v8.v8_layout.isolateOf(info), info, value),
         else => @compileError("setPrimitiveReturn: not a primitive getter result: " ++ @typeName(T)),
     }
 }
@@ -4359,9 +4359,22 @@ pub fn V8Interface(comptime Interface: type) type {
                     // node's own wrapper, its steps without the generic
                     // callback's plumbing (binding_plumbing, "The lean member
                     // path"); any other receiver runs the generic callback.
+                    // Lane bind621: a member that only reads its node is
+                    // answered from the node (direct_members.zig); what that
+                    // cannot answer, the paths below do, from their first step.
+                    if (comptime direct) if (direct_members.answer(Interface, @field(Interface, direct_members.declarationName(prop_name)), info)) return;
                     if (comptime lean) return binding_plumbing.leanAttributeGetter(LeanPayload, info, &lean_plumbing);
                     binding_plumbing.attributeGetter(info, &plumbing);
                 }
+
+                /// The attribute is a direct member (codegen's direct_members.zig):
+                /// everything that keeps an attribute off the lean path keeps it
+                /// off this one.
+                const direct = blk: {
+                    if (!@hasDecl(Interface, direct_members.declarationName(prop_name))) break :blk false;
+                    if (!lean) @compileError(interface_name ++ "." ++ prop_name ++ ": a direct member must be one the lean path could take");
+                    break :blk true;
+                };
 
                 /// The attribute's type is a promise: codegen lists its getter
                 /// in `promise_returning`.
@@ -4692,9 +4705,21 @@ pub fn V8Interface(comptime Interface: type) type {
                     // Lane lean1 (GitHub #621): a simple node operation on a
                     // node's own wrapper (binding_plumbing, "The lean member
                     // path"); any other receiver runs the generic callback.
+                    // Lane bind621: an operation that only reads its node, and
+                    // the node it was passed, first (direct_members.zig).
+                    if (comptime direct) if (direct_members.answer(Interface, @field(Interface, direct_members.declarationName(operation_name)), info)) return;
                     if (comptime lean) return binding_plumbing.leanOperation(info, &plumbing);
                     binding_plumbing.operation(info, &plumbing);
                 }
+
+                const operation_name = if (std.mem.startsWith(u8, zig_name, "call_")) zig_name["call_".len..] else zig_name;
+
+                /// The operation is a direct member (codegen's direct_members.zig).
+                const direct = blk: {
+                    if (!@hasDecl(Interface, direct_members.declarationName(operation_name))) break :blk false;
+                    if (!lean) @compileError(interface_name ++ "." ++ operation_name ++ ": a direct member must be one the lean path could take");
+                    break :blk true;
+                };
 
                 /// Whether the operation takes the lean member path (lane
                 /// lean1): an instance operation of a node interface, none of

@@ -168,8 +168,10 @@ fn nodeOf(realm: runtime.Context, source: []const u8) !Made {
     return .{ .instance = instance, .generation = SlabAllocator.generationOf(instance), .node = node };
 }
 
-/// A binding returns into the callback's script: the fresh safe point.
-const binding_return = "void globalThis.d.documentElement";
+/// A binding returns into the callback's script: the fresh safe point. A
+/// member with a DOM algorithm: documentElement and the other direct members
+/// (engines/v8 direct_members.zig) end none, and are no safe point.
+const binding_return = "void globalThis.d.isEqualNode(null)";
 
 /// The common opening: a Document; an OLD detached element made before the
 /// callback; then, inside it, a FRESH one; both dropped by script and their

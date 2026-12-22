@@ -28,8 +28,9 @@ const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const dom = @import("dom");
 
-/// CSSStyleDeclaration's InternalState, as its generated State keeps it.
-const DeclarationState = std.meta.Child(std.meta.Child(@FieldType(@FieldType(interfaces.CSSStyleDeclaration.State, "own"), "_internal")));
+/// CSSStyleDeclaration's InternalState, as its generated State keeps it: by
+/// value since GitHub #598 round 2 (runtime.OwnState).
+const DeclarationState = @FieldType(interfaces.CSSStyleDeclaration.State, "_embedded");
 
 fn str(text: []const u8) runtime.DOMString {
     return runtime.DOMString.initInterned(text);

@@ -667,6 +667,10 @@ pub const Contents = struct {
     function_rules: std.ArrayList(FunctionRuleData) = .empty,
     function_bodies: std.ArrayList(FunctionBodyEntry) = .empty,
     rules: std.ArrayList(RuleData) = .empty,
+    /// The `rules` whose selector names an attribute or an ID, anywhere in
+    /// it (`eachNamed`): what a style walk's paths read
+    /// (match_sharing.Mentions).
+    naming: std.ArrayList(u32) = .empty,
     conditions: std.ArrayList(Condition) = .empty,
     /// The sheet's layer names, as dotted paths (anonymous layers get a
     /// name no author can write), in order of first declaration.
@@ -843,6 +847,7 @@ pub const Contents = struct {
         self.function_rules.deinit(a);
         self.function_bodies.deinit(a);
         self.rules.deinit(a);
+        self.naming.deinit(a);
         for (self.conditions.items) |c| if (c.container) |compiled| {
             compiled.deinit();
             a.destroy(compiled);
@@ -1402,6 +1407,7 @@ const Compiler = struct {
                 .ancestor_hashes = .ofComplex(complex),
             });
             if (self.starting) self.contents.starting_rules = true;
+            if (namesAny(complex)) try self.contents.naming.append(a, index);
             try self.bucket(index, complex);
         }
     }
@@ -1639,6 +1645,61 @@ fn compoundKeys(compound: *const selector.CompoundSelector, depth: u8, out: *Key
         },
         else => {},
     };
+}
+
+/// What `eachNamed` finds: an attribute's lowercased local name, an ID.
+pub const Named = union(enum) { attribute: []const u8, id: []const u8 };
+
+/// `take(context, named)` for every attribute name and ID `complex` names,
+/// in any of its compounds and in their arguments' selectors, until one call
+/// returns false. False when one did.
+pub fn eachNamed(complex: *const selector.ComplexSelector, context: anytype, comptime take: fn (@TypeOf(context), Named) Allocator.Error!bool) Allocator.Error!bool {
+    if (!try eachNamedIn(&complex.compound, context, take)) return false;
+    for (complex.combinators) |*pair| if (!try eachNamedIn(&pair.compound, context, take)) return false;
+    return true;
+}
+
+fn eachNamedIn(compound: *const selector.CompoundSelector, context: anytype, comptime take: fn (@TypeOf(context), Named) Allocator.Error!bool) Allocator.Error!bool {
+    for (compound.simple_selectors) |*simple| {
+        const list: ?*const selector.SelectorList = switch (simple.*) {
+            .Id => |id| {
+                if (!try take(context, .{ .id = id.id })) return false;
+                continue;
+            },
+            .Attribute => |attribute| {
+                if (!try take(context, .{ .attribute = attribute.lower_name })) return false;
+                continue;
+            },
+            .NamespacedAttribute => |namespaced| {
+                if (!try take(context, .{ .attribute = namespaced.attribute.lower_name })) return false;
+                continue;
+            },
+            .PseudoClass => |pseudo| switch (pseudo.kind) {
+                .Not, .Is, .Where, .Has => |list| list,
+                .NthChild, .NthLastChild, .NthOfType, .NthLastOfType => |pattern| pattern.of,
+                .Host => |list| list,
+                inline else => |payload| other: {
+                    // A new pseudo-class that takes selectors is named above.
+                    comptime std.debug.assert(@typeInfo(@TypeOf(payload)) != .pointer or @TypeOf(payload) == []const u8 or @TypeOf(payload) == []const []const u8);
+                    comptime std.debug.assert(@typeInfo(@TypeOf(payload)) != .optional);
+                    break :other null;
+                },
+            },
+            .PseudoElement => |pseudo| pseudo.argument,
+            .Class, .Type, .Universal, .NamespaceURI, .Nesting => null,
+        };
+        if (list) |selectors| for (selectors.selectors) |*complex| if (!try eachNamed(complex, context, take)) return false;
+    }
+    return true;
+}
+
+fn namesAny(complex: *const selector.ComplexSelector) bool {
+    const stop = struct {
+        fn stop(_: void, _: Named) Allocator.Error!bool {
+            return false;
+        }
+    }.stop;
+    return !(eachNamed(complex, {}, stop) catch |err| invariant.unexpected(err, @src()));
 }
 
 /// ::before, ::after and ::marker: the pseudo-elements that make a box of
@@ -1952,4 +2013,44 @@ test "a sheet's key filter holds every key of its map and turns most others away
         if (!filter.mayHold(keyHash(other))) turned += 1;
     }
     try std.testing.expect(turned >= 900);
+}
+
+test "a sheet keeps the rules that name an attribute or an ID, and eachNamed finds each name (GitHub #667)" {
+    const contents = try Contents.parse(testing.allocator,
+        \\.plain > p:hover { color: red }
+        \\[Data-A] { color: red }
+        \\.a:not(.b > #one) em { color: red }
+        \\p:is(.a, :where([data-b="1"])) + i { color: red }
+        \\li:nth-child(2 of [data-c]) { color: red }
+        \\li:nth-last-child(2 of #two) { color: red }
+        \\div:has(> [data-d]) { color: red }
+        \\:host([data-e]) { color: red }
+        \\::slotted(#three) { color: red }
+        \\[*|data-f] { color: red }
+        \\#four { & [data-g] { color: red } }
+        \\@scope (#not-a-rules) { .c { color: red } }
+        \\[data-h] i::before { color: red }
+    , .{});
+    defer contents.destroy();
+    const Found = struct {
+        text: std.ArrayList(u8) = .empty,
+
+        fn take(self: *@This(), named: Named) Allocator.Error!bool {
+            switch (named) {
+                .attribute => |name| try self.text.print(testing.allocator, "[{s}] ", .{name}),
+                .id => |id| try self.text.print(testing.allocator, "#{s} ", .{id}),
+            }
+            return true;
+        }
+    };
+    var found: Found = .{};
+    defer found.text.deinit(testing.allocator);
+    // The nested rule names its own attribute, then what its `&` stands for.
+    for (contents.naming.items) |index| try testing.expect(try eachNamed(contents.rules.items[index].complex, &found, Found.take));
+    try testing.expectEqualStrings("[data-a] #one [data-b] [data-c] #two [data-d] [data-e] #three [data-f] #four [data-g] #four [data-h] ", found.text.items);
+    // Every other rule names none.
+    for (contents.rules.items, 0..) |*rule, index| {
+        const kept = std.mem.indexOfScalar(u32, contents.naming.items, @intCast(index)) != null;
+        try testing.expectEqual(kept, namesAny(rule.complex));
+    }
 }

@@ -15,8 +15,11 @@
 //!   (M8-1: the block held by the window agent's cache, recycled into its
 //!   stack on the purge or an eviction, verified when the cache issues it).
 //! - R2: a released State block went straight back to its span instead of
-//!   its bucket's magazine (production's release past the quarantine, and the
-//!   magazine's verified reissue).
+//!   its bucket's magazine, production's release past the quarantine then. The
+//!   magazine is gone (lane parse2, GitHub #735): both go back to the span,
+//!   and the bucket claims a word of its slots for its next blocks
+//!   (tests/runtime/parse2_claim_test.zig). What stays pinned is that the
+//!   reissue checks them.
 //!
 //! R3 pins what retire_freed_spans keeps detecting with both paths live: a
 //! span that empties above its bucket's current span is made inaccessible,
@@ -127,41 +130,41 @@ test "R1: an eviction past the bug-finding cap recycles into the window cache to
     try testing.expect(cache.counts[0][class] > 0);
 }
 
-test "R2: in the bug-finding heap a released State block goes to its bucket's magazine, as in production" {
+test "R2: in the bug-finding heap, as in production, a State block goes back to its span at once outside a task and at its task's end inside one, and the reissue of both is checked" {
     var scope = BrowserScope.init(testing.allocator);
     defer scope.deinit();
     const engine = try bugFindingEngine(&scope);
 
-    // Outside a task: released at once, into the magazine.
+    // Outside a task: released at once.
     const low = try scope.arena.create(EventState);
     const high = try scope.arena.create(EventState);
     scope.arena.destroy(EventState, low);
-    try testing.expect(engine.inMagazine(low));
+    try testing.expect(!engine.isQuarantined(low));
 
-    // Inside a task: held, then the purge releases it into the magazine.
+    // Inside a task: held, then the purge releases it to its span, with the
+    // rest of the span's held blocks (lane parse2, GitHub #679).
     engine.beginTask();
     scope.arena.destroy(EventState, high);
     try testing.expect(engine.isQuarantined(high));
-    try testing.expect(!engine.inMagazine(high));
     engine.endTask();
-    try testing.expect(engine.inMagazine(high));
+    try testing.expect(!engine.isQuarantined(high));
 
-    // The magazine's reissue checks the poison: last in is first out, and a
-    // write after its free is caught.
-    const stale: [*]u8 = @ptrCast(high);
-    stale[3] = 0x55;
+    // The reissue checks the poison: a write after either's free is caught.
+    engine.returnClaims();
     engine.checks = .report;
-    const again = try scope.arena.create(EventState);
-    try testing.expectEqual(@intFromPtr(high), @intFromPtr(again));
-    try testing.expectEqual(@as(?heap.Violation, .write_after_free), engine.takeViolation());
+    for ([2]*EventState{ low, high }) |freed| {
+        const stale: [*]u8 = @ptrCast(freed);
+        stale[3] = 0x55;
+        const again = try scope.arena.create(EventState);
+        try testing.expectEqual(@intFromPtr(freed), @intFromPtr(again));
+        try testing.expectEqual(@as(?heap.Violation, .write_after_free), engine.takeViolation());
+    }
     engine.checks = .panic;
-    const other = try scope.arena.create(EventState);
-    try testing.expectEqual(@intFromPtr(low), @intFromPtr(other));
-    scope.arena.destroy(EventState, other);
-    scope.arena.destroy(EventState, again);
+    scope.arena.destroy(EventState, low);
+    scope.arena.destroy(EventState, high);
 }
 
-test "R3: with the magazine live, a State span that empties above its bucket's current span is still made inaccessible" {
+test "R3: a State span that empties above its bucket's current span is still made inaccessible" {
     var scope = BrowserScope.init(testing.allocator);
     defer scope.deinit();
     const engine = try bugFindingEngine(&scope);
@@ -170,12 +173,11 @@ test "R3: with the magazine live, a State span that empties above its bucket's c
     var blocks: [48]*BigState = undefined;
     for (&blocks) |*b| b.* = try scope.arena.create(BigState);
     const retired_before = engine.stats().objects.spans_retired;
-    // The first `magazine_depth` releases fill the magazine; the next makes
-    // its span the bucket's current; every one after it empties a span above
-    // that and retires it.
+    // The first release makes its span the bucket's current; every one after
+    // it empties a span above that and retires it.
     for (blocks) |b| scope.arena.destroy(BigState, b);
     const retired = engine.stats().objects.spans_retired - retired_before;
-    try testing.expectEqual(blocks.len - heap.magazine_depth - 1, retired);
+    try testing.expectEqual(blocks.len - 1, retired);
 }
 
 test "R3: general objects blocks that leave the quarantine through the window cache still let their spans retire" {

@@ -778,8 +778,12 @@ pub fn wrapperKeepsValues(target: *anyopaque) bool {
 /// is - `wrapperSlotOf`'s inverse (the wrapper redesign's P4: V8's node
 /// anchor holds the slot, tmp/redesign/wrapper-redesign-design.md 4.1).
 pub fn wrapperTargetOfSlot(slot: *engine.NodeWrapperSlot) *anyopaque {
-    const node: *NodeBase = @fieldParentPtr("wrapper", slot);
-    return node;
+    return nodeOfWrapperSlot(slot);
+}
+
+/// `wrapperTargetOfSlot`, typed: for the binding's direct members (engines/v8 direct_members.zig, lane bind621).
+pub inline fn nodeOfWrapperSlot(slot: *engine.NodeWrapperSlot) *NodeBase {
+    return @fieldParentPtr("wrapper", slot);
 }
 
 /// A wrapper's reference on `node` (`ref` without a ledger): a count going

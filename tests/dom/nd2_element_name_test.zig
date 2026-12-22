@@ -515,16 +515,20 @@ test "a name record never takes a freed node block" {
     try page.open();
     defer page.close();
 
-    // Two divs' blocks go back to the state arena's class list, and the
-    // next two divs take them at once (the premise: the arena reuses them).
+    // Two divs' blocks go back to the state arena, and the next two divs take
+    // them (the premise: the arena reuses them) once the blocks its bucket
+    // had claimed are given back.
+    const heap = try page.scope.heapEngine();
     const first = try page.element("div");
     const second = try page.element("div");
     const blocks = [2]usize{ @intFromPtr(first.state), @intFromPtr(second.state) };
     dom.node_creation.destroyUninserted(first);
     dom.node_creation.destroyUninserted(second);
+    heap.returnClaims();
     const again = [2]*runtime.Instance{ try page.element("div"), try page.element("div") };
     for (again) |div| try testing.expect(@intFromPtr(div.state) == blocks[0] or @intFromPtr(div.state) == blocks[1]);
     for (again) |div| dom.node_creation.destroyUninserted(div);
+    heap.returnClaims();
     // An element whose record is the size of a div's block (the record, its
     // local name and that name's uppercase: 264 bytes, the div's 272-byte
     // class) - page-chosen bytes. Its own block takes one freed div block;

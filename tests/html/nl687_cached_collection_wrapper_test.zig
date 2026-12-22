@@ -35,17 +35,16 @@
 const std = @import("std");
 const testing = std.testing;
 const browser_mod = @import("browser");
-const runtime = @import("runtime");
-const engine = @import("engine");
 const loop_settle = @import("loop_settle.zig");
+const natural_collection = @import("natural_collection.zig");
 
 const page_url = "http://nl687-cached-collections.test/page.html";
 
-/// The page: elements every case's collection finds; `collectFully()`,
-/// which allocates until the engine has run two full collections of its own
-/// and answers how many it saw, and `collectYoung()`, which allocates small
-/// objects until it has run two young-generation collections - calling only
-/// the probes, builtins that are no binding (they run no finalizer).
+/// The page: elements every case's collection finds; `collectYoung()`, which
+/// allocates small objects until the engine has run two young-generation
+/// collections - calling only the probes, builtins that are no binding (they
+/// run no finalizer) - and natural_collection.zig's `collectByAllocating()`
+/// for full ones.
 const page_html =
     \\<!doctype html><body>
     \\<form id=f name=f><input id=i1 name=a class=c><input id=i2 name=a class=c>
@@ -54,13 +53,6 @@ const page_html =
     \\<img name=dup><img name=dup><p id=twin></p><p id=twin></p>
     \\<table id=t><tr><td>1</td></tr><tr><td>2</td></tr></table>
     \\<script>
-    \\globalThis.collectFully = function () {
-    \\  const start = fullCollections();
-    \\  let junk = null;
-    \\  for (let i = 0; i < 100000 && fullCollections() < start + 2; i++) junk = [new ArrayBuffer(1 << 20), { i }];
-    \\  junk = null;
-    \\  return fullCollections() - start;
-    \\};
     \\globalThis.collectYoung = function () {
     \\  const start = minorCollections();
     \\  let junk = null;
@@ -71,35 +63,13 @@ const page_html =
     \\  junk = null;
     \\  return minorCollections() - start;
     \\};
-    \\</script>
-;
-
-/// The engine's counter `name` now, for the page.
-fn counterValue(name: []const u8) runtime.EngineError!runtime.JSValue {
-    const counters = engine.diagnosticCounters(testing.allocator) catch return error.OutOfMemory;
-    defer testing.allocator.free(counters);
-    for (counters) |counter| {
-        if (std.mem.eql(u8, counter.name, name)) return runtime.JSValue.fromNumber(@floatFromInt(counter.value));
-    }
-    return error.OperationFailed;
-}
-
-/// The engine's full collections so far, for the page (`fullCollections()`).
-fn fullCollections(_: ?*anyopaque, _: []const runtime.JSValue) runtime.EngineError!runtime.JSValue {
-    return counterValue("full_gc_count");
-}
-
-/// The engine's young-generation collections so far (`minorCollections()`).
-fn minorCollections(_: ?*anyopaque, _: []const runtime.JSValue) runtime.EngineError!runtime.JSValue {
-    return counterValue("minor_gc_count");
-}
+++ natural_collection.script ++ "</script>";
 
 /// A page with the probes: they are BORROWED by the realm until the Browser
 /// ends, so the Page outlives `browser.deinit()`.
 const Page = struct {
     browser: *browser_mod.Browser,
-    probe: engine.BuiltinFunction = .{ .steps = fullCollections, .data = null },
-    minor_probe: engine.BuiltinFunction = .{ .steps = minorCollections, .data = null },
+    probes: natural_collection.Probes = .{},
 
     fn open(self: *Page) !void {
         try self.browser.navigateWithOptions(page_url, .window, .{ .skip_load = true });
@@ -107,8 +77,7 @@ const Page = struct {
         try context.loadHTML(page_html, .{ .base_url = page_url });
         try loop_settle.settle(self.browser);
         const realm = self.browser.getRealm() orelse return error.NoRealm;
-        try engine.defineBuiltinFunction(realm, "fullCollections", 0, &self.probe);
-        try engine.defineBuiltinFunction(realm, "minorCollections", 0, &self.minor_probe);
+        try self.probes.define(realm);
     }
 
     fn expect(self: *Page, source: []const u8, expected: []const u8) !void {
@@ -122,8 +91,8 @@ const Page = struct {
 
 /// How the collection is taken between the two reads.
 const Collection = enum {
-    /// The engine's own full collections (`collectFully()`), with no binding
-    /// call before the next read: the dropped collection's finalizer is owed.
+    /// The engine's own full collections (`collectByAllocating()`), with no
+    /// binding call before the next read: the dropped collection's finalizer is owed.
     natural,
     /// TestUtils.gc(): every finalizer runs before it returns.
     forced,
@@ -158,7 +127,7 @@ fn droppedAcrossCollection(comptime root: []const u8, comptime read: []const u8,
     defer browser.deinit();
     try page.open();
     const collect = switch (collection) {
-        .natural => "collectFully()",
+        .natural => "collectByAllocating()",
         .forced => "(TestUtils.gc(), 2)",
         .young => "collectYoung()",
     };
@@ -243,7 +212,7 @@ fn heldAcrossCollection() !void {
         \\(() => {
         \\  globalThis.heldList = document.getElementsByName('a');
         \\  heldList.mark = 'kept';
-        \\  const collected = collectFully();
+        \\  const collected = collectByAllocating();
         \\  const l = document.getElementsByName('a');
         \\  return (collected >= 2) + ':' + (l === heldList) + ':' + l.mark + ':' + l.length;
         \\})()

@@ -1103,6 +1103,8 @@ pub fn call_clone(instance: *runtime.Instance) anyerror!*runtime.Instance {
     if (fetch_body.isUnusable(bodyOwner(instance).?)) return error.TypeError;
 
     // Step 2: Clone the internal request
+    // (its body is copied below its stream: fetch_body.takeBackStream).
+    try fetch_body.takeBackStream(bodyOwner(instance).?);
     const cloned_request = try internal.request.clone();
     errdefer cloned_request.deinit();
 
@@ -1127,9 +1129,9 @@ pub fn call_clone(instance: *runtime.Instance) anyerror!*runtime.Instance {
     };
     cloned_state.own.signal = cloned_signal;
 
-    // "Clone a request" step 2 - "clone a body": a body already in its
+    // "Clone a request" step 2 - "clone a body": a body that is script's own
     // stream is teed, this request reading one branch and the clone the
-    // other. (The request clone above teed a body still arriving.)
+    // other. (The request clone above copied any other body.)
     try fetch_body.cloneStream(bodyOwner(instance).?, bodyOwner(cloned_instance).?);
 
     return cloned_instance;

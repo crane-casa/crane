@@ -2234,11 +2234,17 @@ typedef void (*ZigReactionCallback)(void* data, Global<Value>* value, bool rejec
 static constexpr int kReactionRecordField = 0;
 static constexpr int kReactionCallbackField = 1;
 static constexpr int kReactionPromiseField = 2;
-static constexpr int kReactionFieldCount = 3;
+/// The reaction's function itself, so that a realm's pool can re-arm it from
+/// its holder (v8_Promise_ReactAgain, batch B1b).
+static constexpr int kReactionFunctionField = 3;
+static constexpr int kReactionFieldCount = 4;
 
 extern "C++" {
 static Local<ObjectTemplate> reactionHolderTemplate(Isolate* isolate);
 static void countReaction(Isolate* isolate);
+static void countReactionRearmed(Isolate* isolate);
+static void countReactionPoolReleased(Isolate* isolate);
+static void countReactionPooled(Isolate* isolate);
 }
 
 static void zigReactionTrampoline(const FunctionCallbackInfo<Value>& info) {
@@ -2300,6 +2306,7 @@ bool v8_Promise_React(
     holder->SetInternalField(kReactionPromiseField, value);
     Local<Function> handler;
     if (!Function::New(ctx, zigReactionTrampoline, holder, 1, ConstructorBehavior::kThrow).ToLocal(&handler)) return false;
+    holder->SetInternalField(kReactionFunctionField, handler);
     Local<Promise> derived;
     if (!value.As<Promise>()->Then(ctx, handler, handler).ToLocal(&derived)) {
         return false;
@@ -2307,6 +2314,53 @@ bool v8_Promise_React(
     derived->MarkAsHandled();
     countReaction(isolate);
     *holder_out = trackHandle(new Global<Value>(isolate, holder));
+    return true;
+}
+
+/// v8_Promise_React with a function a realm's pool kept (batch B1b, lane
+/// str652): `holder` - a reaction holder of `context`'s realm whose reaction
+/// ended by its own settlement (its record field cleared), BORROWED - is
+/// re-armed with `callback(data)` and the new promise, and its function
+/// reacts to `promise` as both handlers. V8 calls a reaction's handler once,
+/// when its promise settles, so a settled reaction's function is free; one
+/// whose reaction ended any other way is never pooled. Returns false - the
+/// holder disarmed, `callback` never run - when `holder` is empty (the
+/// collector took it), still armed, or not a reaction holder, or the
+/// reaction could not be attached; the caller then makes a new function.
+/// Blink reuses a ThenCallable per stream controller the same way
+/// (readable_stream_default_controller.cc CallPullIfNeeded).
+bool v8_Promise_ReactAgain(
+    Global<Context>* context,
+    Global<Value>* promise,
+    Global<Value>* holder,
+    ZigReactionCallback callback,
+    void* data
+) {
+    if (!context || !promise || promise->IsEmpty() || !holder || holder->IsEmpty() || !callback) return false;
+    Isolate* isolate = Isolate::GetCurrent();
+    HandleScope handle_scope(isolate);
+    Local<Context> ctx = context->Get(isolate);
+    Context::Scope context_scope(ctx);
+    Local<Value> value = promise->Get(isolate);
+    if (!value->IsPromise()) return false;
+    Local<Value> holder_value = holder->Get(isolate);
+    if (!holder_value->IsObject()) return false;
+    Local<Object> h = holder_value.As<Object>();
+    if (h->InternalFieldCount() != kReactionFieldCount) return false;
+    if (h->GetAlignedPointerFromInternalField(isolate, kReactionRecordField, kCraneEmbedderDataTag) != nullptr) return false;
+    Local<Value> function_value = h->GetInternalField(kReactionFunctionField).As<Value>();
+    if (!function_value->IsFunction()) return false;
+    Local<Function> handler = function_value.As<Function>();
+    h->SetAlignedPointerInInternalField(kReactionRecordField, data, kCraneEmbedderDataTag);
+    h->SetAlignedPointerInInternalField(kReactionCallbackField, reinterpret_cast<void*>(callback), kCraneEmbedderDataTag);
+    h->SetInternalField(kReactionPromiseField, value);
+    Local<Promise> derived;
+    if (!value.As<Promise>()->Then(ctx, handler, handler).ToLocal(&derived)) {
+        h->SetAlignedPointerInInternalField(kReactionRecordField, nullptr, kCraneEmbedderDataTag);
+        return false;
+    }
+    derived->MarkAsHandled();
+    countReactionRearmed(isolate);
     return true;
 }
 
@@ -2349,6 +2403,43 @@ void v8_Reaction_Disarm(Global<Value>* holder) {
     Local<Object> holder_object = value.As<Object>();
     if (holder_object->InternalFieldCount() != kReactionFieldCount) return;
     holder_object->SetAlignedPointerInInternalField(kReactionRecordField, nullptr, kCraneEmbedderDataTag);
+}
+
+/// A settled reaction's holder goes to its realm's pool (batch B1b): its
+/// weak handle loses the reaction's finalizer and stays weak without one - a
+/// pooled function roots nothing, and one the collector takes leaves the
+/// handle empty (the pool then lets it go) - and it lets go of the settled
+/// promise. `holder` BORROWED.
+void v8_Reaction_Pool(Global<Value>* holder) {
+    if (!holder) return;
+    // Counted as pooled whatever follows: the caller gives every holder made
+    // ready here to its realm's pool, which keeps it or lets it go
+    // (v8_Reaction_PoolRelease), an emptied one included.
+    if (Isolate* isolate = Isolate::GetCurrent()) countReactionPooled(isolate);
+    releaseWeakArm(holder, WeakArmEnd::handle_survives);
+    if (holder->IsEmpty()) return;
+    // The settled promise - and with it its value, a stream's chunk say -
+    // is the pooled holder's no longer.
+    Isolate* isolate = Isolate::GetCurrent();
+    if (isolate) {
+        HandleScope handle_scope(isolate);
+        Local<Value> value = holder->Get(isolate);
+        if (value->IsObject() && value.As<Object>()->InternalFieldCount() == kReactionFieldCount) {
+            value.As<Object>()->SetInternalField(kReactionPromiseField, Undefined(isolate));
+        }
+    }
+    holder->SetWeak();
+}
+
+void v8_Global_Dispose(Global<Value>* global);
+
+/// A pooled holder let go - the pool full, the collector took it, its realm
+/// ended: disposed, and counted (v8_Debug_ReactionPoolReleased). `holder`
+/// OWNED.
+void v8_Reaction_PoolRelease(Global<Value>* holder) {
+    if (!holder) return;
+    if (Isolate* isolate = Isolate::GetCurrent()) countReactionPoolReleased(isolate);
+    v8_Global_Dispose(holder);
 }
 
 /// Compile an ES module with TryCatch error handling
@@ -3778,6 +3869,90 @@ class NodeAnchor final : public CraneWrappable {
 static_assert(sizeof(NodeAnchor) == 3 * sizeof(void*), "a node anchor is the vptr, its slot, its registry index and its roots: 24 bytes");
 static_assert(sizeof(TracedReference<Object>) == sizeof(void*), "a node's wrapper slot holds exactly one TracedReference<Object>");
 
+// ----------------------------------------------------------------------------
+// v8_layout.h: what v8_layout.zig reads and writes of a binding call without
+// calling here (lane bind621, GitHub #621). This block is that file's C++
+// half: every constant it uses checked against V8's headers, the build
+// configuration its reads assume, and - for builds whose Zig is Debug - the
+// API's own answers, which each read is compared with.
+// ----------------------------------------------------------------------------
+
+#if !defined(V8_COMPRESS_POINTERS) || !defined(V8_COMPRESS_POINTERS_IN_SHARED_CAGE)
+#error "v8_layout.zig reads compressed tagged fields in one shared cage"
+#endif
+#if !defined(V8_ENABLE_SANDBOX)
+#error "v8_layout.zig reads an API object's CppHeap pointer through the sandbox's pointer table"
+#endif
+#if V8_STATIC_ROOTS_BOOL
+#error "v8_layout.zig reads undefined, null, true and false from the isolate's roots, and a return slot whole"
+#endif
+#if defined(V8_MAP_PACKING)
+#error "v8_layout.zig reads a map word as the map's address"
+#endif
+#if defined(V8_ENABLE_DIRECT_HANDLE)
+#error "v8_layout.zig reads a TracedReference as the address of its handle"
+#endif
+
+/// Where a NodeAnchor keeps its node's slot. The class is not standard-layout
+/// (it has a vptr), so the language only conditionally supports offsetof on
+/// it; clang does, for a class with no virtual base.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Winvalid-offsetof"
+static constexpr size_t kNodeAnchorSlotOffset = offsetof(NodeAnchor, slot_);
+#pragma clang diagnostic pop
+
+/// FunctionCallbackInfo's frame indexes are a private enum. The names in an
+/// explicit instantiation's arguments are not access-checked ([temp.spec.general]),
+/// so each is checked by one: `Name` only keeps the instantiations apart.
+extern "C++" {
+template <typename Name, int kActual, int kExpected>
+struct V8FrameConstant {
+    static_assert(kActual == kExpected, "v8_layout.h: a FunctionCallbackInfo frame index moved; v8_layout.zig reads the call's frame with it");
+};
+#define CRANE_V8_FRAME(name, value, constant) \
+    template struct V8FrameConstant<struct v8_layout_##name, static_cast<int>(FunctionCallbackInfo<Value>::constant), value>;
+#define CRANE_V8_LAYOUT(name, value, expression) \
+    static_assert(static_cast<uint64_t>(expression) == static_cast<uint64_t>(value), \
+                  "v8_layout.h: " #name " is not what V8's headers say; v8_layout.zig reads with it");
+#include "v8_layout.h"
+#undef CRANE_V8_FRAME
+#undef CRANE_V8_LAYOUT
+}  // extern "C++"
+
+/// The tagged value of argument `index`, as `(*info)[index]` reads it. Debug
+/// comparisons only.
+uintptr_t v8_FunctionCallbackInfo_DebugArgument(const FunctionCallbackInfo<Value>* info, int index) {
+    return *reinterpret_cast<const uintptr_t*>(*(*info)[index]);
+}
+
+/// The tagged value in the call's return slot, as GetReturnValue reads it.
+/// Debug comparisons only.
+uintptr_t v8_FunctionCallbackInfo_DebugReturnValue(const FunctionCallbackInfo<Value>* info) {
+    return *reinterpret_cast<const uintptr_t*>(*info->GetReturnValue().Get());
+}
+
+/// Argument `index` when V8 calls it an Int32. Debug comparisons only.
+bool v8_FunctionCallbackInfo_DebugArgumentInt32(const FunctionCallbackInfo<Value>* info, int index, int32_t* out) {
+    Local<Value> value = (*info)[index];
+    if (!value->IsInt32()) return false;
+    *out = value.As<Int32>()->Value();
+    return true;
+}
+
+/// Whether the call's return value is what a v8_layout.zig setter just put
+/// there (its ReturnKind). Debug comparisons only.
+bool v8_FunctionCallbackInfo_DebugReturnIs(const FunctionCallbackInfo<Value>* info, int kind, int64_t integer) {
+    Local<Value> value = info->GetReturnValue().Get();
+    switch (kind) {
+        case 0: return value->IsUndefined();
+        case 1: return value->IsNull();
+        case 2: return value->IsTrue();
+        case 3: return value->IsFalse();
+        case 4: return value->IsNumber() && value.As<Number>()->Value() == static_cast<double>(integer);
+        default: return false;
+    }
+}
+
 /// The CppHeapPointerTags a non-node platform object's wrapper is Wrapped
 /// with: a holder of nodes' (crane_tags::kHolderAnchor) and every other's
 /// (crane_tags::kPlatformAnchor); the binding unwraps under both
@@ -4881,6 +5056,18 @@ struct IsolateData {
     /// The reactions made with one function over a holder of it: the tests'
     /// engaged count (v8_Debug_ReactionCallables). Isolate's thread only.
     uint64_t reaction_callables = 0;
+    /// B1b's counts (lane str652): reaction functions made, reactions that
+    /// re-armed a pooled function, pooled holders let go - the tests'
+    /// engaged counts (v8_Debug_ReactionFunctionsMade, ...). Isolate's
+    /// thread only.
+    uint64_t reaction_functions_made = 0;
+    uint64_t reactions_rearmed = 0;
+    uint64_t reaction_pool_released = 0;
+    /// The holders the isolate's realms' pools keep now
+    /// (v8_Debug_ReactionPoolLive): +1 for each v8_Reaction_Pool, -1 for each
+    /// let go (v8_Reaction_PoolRelease) or re-armed (v8_Promise_ReactAgain).
+    /// A plain count: the pools are the isolate's thread's alone.
+    uint64_t reaction_pool_live = 0;
     /// GitHub #652: the dictionary templates (v8_Object_NewDictionary), one
     /// per name list, keyed by the names length-prefixed; at most
     /// kDictionaryTemplateCap, released at v8_Isolate_Dispose.
@@ -4933,7 +5120,29 @@ static Local<ObjectTemplate> reactionHolderTemplate(Isolate* isolate) {
 }
 
 static void countReaction(Isolate* isolate) {
-    if (IsolateData* record = isolateData(isolate)) record->reaction_callables += 1;
+    if (IsolateData* record = isolateData(isolate)) {
+        record->reaction_callables += 1;
+        record->reaction_functions_made += 1;
+    }
+}
+
+// A re-armed holder and a let-go one have both left their pool.
+static void countReactionRearmed(Isolate* isolate) {
+    if (IsolateData* record = isolateData(isolate)) {
+        record->reactions_rearmed += 1;
+        record->reaction_pool_live -= 1;
+    }
+}
+
+static void countReactionPoolReleased(Isolate* isolate) {
+    if (IsolateData* record = isolateData(isolate)) {
+        record->reaction_pool_released += 1;
+        record->reaction_pool_live -= 1;
+    }
+}
+
+static void countReactionPooled(Isolate* isolate) {
+    if (IsolateData* record = isolateData(isolate)) record->reaction_pool_live += 1;
 }
 }
 
@@ -5205,6 +5414,36 @@ extern "C" uint64_t v8_Debug_MinorGCCount(Isolate* isolate) {
 extern "C" uint64_t v8_Debug_ReactionCallables(Isolate* isolate) {
     IsolateData* record = isolateData(isolate);
     return record ? record->reaction_callables : 0;
+}
+
+/// B1b's engaged counts (lane str652): the reaction functions `isolate`
+/// made, the reactions that re-armed a pooled one, the pooled holders let go.
+/// 0 for a null isolate or one this file did not make. On the isolate's
+/// thread.
+extern "C" uint64_t v8_Debug_ReactionFunctionsMade(Isolate* isolate) {
+    IsolateData* record = isolateData(isolate);
+    return record ? record->reaction_functions_made : 0;
+}
+
+extern "C" uint64_t v8_Debug_ReactionsRearmed(Isolate* isolate) {
+    IsolateData* record = isolateData(isolate);
+    return record ? record->reactions_rearmed : 0;
+}
+
+extern "C" uint64_t v8_Debug_ReactionPoolReleased(Isolate* isolate) {
+    IsolateData* record = isolateData(isolate);
+    return record ? record->reaction_pool_released : 0;
+}
+
+/// The pooled holders `isolate`'s realms keep now (B1b, lane str652): the
+/// holders v8_Reaction_Pool readied for a pool, less those let go
+/// (v8_Reaction_PoolRelease) and those re-armed (v8_Promise_ReactAgain) - at
+/// most realm_finalizers.ReactionPool.cap a live realm, none of an ended
+/// realm's. 0 for a null isolate or one this file did not make. On the
+/// isolate's thread.
+extern "C" uint64_t v8_Debug_ReactionPoolLive(Isolate* isolate) {
+    IsolateData* record = isolateData(isolate);
+    return record ? record->reaction_pool_live : 0;
 }
 
 /// The dictionaries `isolate` made from a cached template
@@ -9757,10 +9996,14 @@ enum CraneContextSlot : int {
     /// and the one for those with one.
     kLegacyProxyHandlerIndex,
     kLegacyProxyNamedSetterHandlerIndex,
+    /// The context's realm in Crane's realm registry (v8_Context_SetRealmEntry,
+    /// lane bind621), an aligned pointer.
+    kRealmEntryIndex,
 };
 static_assert(kCrossOriginFunctionsIndex == 2 && kAsyncIteratorPrototypeIndex == 3 &&
-                  kLegacyProxyHandlerIndex == 4 && kLegacyProxyNamedSetterHandlerIndex == 5,
-              "a context's embedder-data slots are 1..5, one user each");
+                  kLegacyProxyHandlerIndex == 4 && kLegacyProxyNamedSetterHandlerIndex == 5 &&
+                  kRealmEntryIndex == 6,
+              "a context's embedder-data slots are 1..6, one user each");
 
 // Get the raw internal address of a context (for stable identity)
 // Returns a unique identifier for the context that stays constant across Global/Local conversions
@@ -9796,6 +10039,19 @@ void* v8_Context_GetRawAddress(Global<Context>* context_handle) {
     Isolate* isolate = Isolate::GetCurrent();
     HandleScope handle_scope(isolate);
     return CraneContextIdOf(context_handle->Get(isolate));
+}
+
+/// Record `entry` as `context_handle`'s realm in Crane's registry
+/// (context_manager.ContextEntry), for v8_FunctionCallbackInfo_CurrentGlobalEntry
+/// to read with no lookup. BORROWED: the registry owns it, keeps it until its
+/// agent's end - after the last script of the context - and marks it when the
+/// realm ends. Nothing while a snapshot is being built: a snapshot must not
+/// carry pointer embedder data.
+void v8_Context_SetRealmEntry(Global<Context>* context_handle, void* entry) {
+    if (g_snapshot_mode) return;
+    Isolate* isolate = Isolate::GetCurrent();
+    HandleScope handle_scope(isolate);
+    context_handle->Get(isolate)->SetAlignedPointerInEmbedderData(kRealmEntryIndex, entry, kCraneEmbedderDataTag);
 }
 
 void v8_Isolate_ThrowException(Isolate* isolate, Global<Value>* exception) {
@@ -13552,19 +13808,22 @@ uintptr_t v8_FunctionCallbackInfo_ReturnThisIfCurrentGlobal(const FunctionCallba
     return reinterpret_cast<uintptr_t>(CraneContextIdOf(context));
 }
 
-// FunctionCallbackInfo - when This() is the current context's global, the
-// context's Crane id (CraneContextIdOf: the key of Crane's realm registry,
-// context_manager.getByKey); 0 for any other receiver. A natively bound Window
-// operation's commonest receiver (page_realm's timers, called contextually or
-// as `frame.setTimeout`: V8 enters the function's creation context, whose
-// global that frame's WindowProxy is). An ID, NOT AN ALLOCATION, as the getter
-// fast path above: Locals only, in the callback's own HandleScope.
-uintptr_t v8_FunctionCallbackInfo_ContextIdIfThisIsCurrentGlobal(const FunctionCallbackInfo<Value>* info) {
+// FunctionCallbackInfo - when This() is the current context's global, that
+// context's realm (v8_Context_SetRealmEntry's `entry`); null for any other
+// receiver, and in a context no realm was registered for. A Window member's
+// commonest receiver: V8 enters the function's creation context, whose global
+// a contextual call's and `frame.setTimeout`'s WindowProxy is (lane bind621,
+// GitHub #621; context_manager.currentGlobal, step 1 of realm_global.
+// receiverRealm's rule). Blink reads its realm the same way, ScriptState from
+// the context's embedder data. Not an allocation: the registry's own pointer.
+// Locals only, in the callback's own HandleScope. `==` of two Locals is
+// identity: the same object.
+void* v8_FunctionCallbackInfo_CurrentGlobalEntry(const FunctionCallbackInfo<Value>* info) {
     Isolate* isolate = info->GetIsolate();
     Local<Context> context = isolate->GetCurrentContext();
-    if (context.IsEmpty()) return 0;
-    if (!info->This()->StrictEquals(context->Global())) return 0;
-    return reinterpret_cast<uintptr_t>(CraneContextIdOf(context));
+    if (context.IsEmpty() || info->This() != context->Global()) return nullptr;
+    if (context->GetNumberOfEmbedderDataFields() <= static_cast<uint32_t>(kRealmEntryIndex)) return nullptr;
+    return context->GetAlignedPointerFromEmbedderData(isolate, kRealmEntryIndex, kCraneEmbedderDataTag);
 }
 
 // FunctionCallbackInfo - set a primitive return value straight into the

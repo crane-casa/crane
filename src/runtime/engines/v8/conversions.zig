@@ -4577,16 +4577,12 @@ pub fn setReturnValue(
 /// null case is V8's ReturnValue::SetUndefined. Made through toV8Undefined,
 /// the Global was never released - one per void namespace call.
 pub fn setReturnUndefined(info: *const v8.FunctionCallbackInfo) void {
-    v8.FunctionCallbackInfo.v8_FunctionCallbackInfo_SetReturnValueGlobal(info, null);
+    v8.v8_layout.returnUndefined(v8.v8_layout.isolateOf(info), info);
 }
 
-/// Set null as return value. setReturnValue copies the handle into the
-/// call's return slot, so the one made here is released after it.
+/// Set null as return value: V8's ReturnValue::SetNull. No handle.
 pub fn setReturnNull(info: *const v8.FunctionCallbackInfo) void {
-    const isolate = info.getIsolate();
-    const v8_value = toV8Null(isolate);
-    info.setReturnValue(v8_value);
-    v8.v8_Value_Dispose(v8_value);
+    v8.v8_layout.returnNull(v8.v8_layout.isolateOf(info), info);
 }
 
 // ============================================================================

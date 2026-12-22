@@ -1943,6 +1943,14 @@ pub const Element = struct {
         } },
     };
 
+    /// Direct members (codegen direct_members.zig): each reads its node and
+    /// nothing else, as a function of the node, which the binding answers with.
+    pub const direct_firstElementChild = mixins.ParentNode.direct_firstElementChild;
+    pub const direct_lastElementChild = mixins.ParentNode.direct_lastElementChild;
+    pub const direct_childElementCount = mixins.ParentNode.direct_childElementCount;
+    pub const direct_previousElementSibling = mixins.NonDocumentTypeChildNode.direct_previousElementSibling;
+    pub const direct_nextElementSibling = mixins.NonDocumentTypeChildNode.direct_nextElementSibling;
+
     /// WebIDL [LegacyNullToEmptyString]: the values null converts to "" for
     /// (bit i = argument i; an attribute setter's value is bit 0).
     pub const legacy_null_to_empty = .{
