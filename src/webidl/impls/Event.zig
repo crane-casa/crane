@@ -48,10 +48,13 @@ fn createInternal(instance: *runtime.Instance) !*InternalState {
 }
 
 /// dom.event_construction.initializeEventState: an inheriting interface's
-/// constructor makes the Event part's state, its initialized flag set.
+/// constructor makes the Event part's state, its initialized flag set and its
+/// timeStamp taken (DOM inner event creation steps, 2 and 3).
 fn initializeStateHook(instance: *runtime.Instance) anyerror!void {
+    const state = instance.stateAs(State) orelse return error.InvalidStateError;
     const internal = getInternal(instance) orelse try createInternal(instance);
     internal.initialized_flag = true;
+    state.own.timeStamp = performance_timeline.now(instance.ctx) orelse 0;
 }
 
 /// The hooks this type owns (src/dom), installed once, at process start,

@@ -220,7 +220,7 @@ fn getInternal(instance: *runtime.Instance) *InternalState {
 /// by crane.Process through the generated interface (docs/instances.md).
 pub fn installHooks() void {
     // A node torn down stops being observed (dom.intersection_targets).
-    @import("dom").intersection_targets.install(.{ .target_destroyed = &targetDestroyed });
+    @import("dom").intersection_targets.install(.{ .target_destroyed = &targetDestroyed, .observes = &observesTarget });
     // HTML "update the rendering" step 19: "For each doc of docs, run the
     // update intersection observations steps for doc, passing in the
     // relative high resolution time given now and doc's relevant global
@@ -437,6 +437,7 @@ pub fn call_observe(instance: *runtime.Instance, target: *runtime.Instance) anye
         .previous_threshold_index = -1,
         .previous_is_intersecting = false,
     });
+    @import("dom").intersection_targets.noteObserved(target);
     // An observer that could not be kept observes nothing (lane traceerr1):
     // its registrations would outlive its wrapper's collection.
     keepWhileObserving(instance, internal) catch |err| {
@@ -615,6 +616,15 @@ fn targetDestroyed(node: *runtime.Instance) void {
         if (forgot) holdWhileObserving(observer, internal);
         if (observing.slice().len == before) i += 1;
     }
+}
+
+/// dom.intersection_targets: whether some observer observes `node`.
+fn observesTarget(node: *runtime.Instance) bool {
+    const observing = browser_object_lists.existing(node, .intersection_observers) orelse return false;
+    for (observing.slice()) |observer| for (getInternal(observer).observations.items()) |observation| {
+        if (observation.target.instance == node) return true;
+    };
+    return false;
 }
 
 /// Drop the observations of targets that have been collected: a collected

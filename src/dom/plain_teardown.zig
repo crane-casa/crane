@@ -3,11 +3,11 @@
 //! node's type AND the node itself say that every step of that chain would change nothing but
 //! what every node of the type holds.
 //!
-//! A cloned list, a parsed fragment, a replaced innerHTML: nearly every node script drops was
-//! never wrapped, never listened to and never observed. Its chain ran all the same - a deinit per
-//! interface level, each finding its own State in the ancestry to see that it holds nothing, the
-//! engine asked about a wrapper that never was, four counters moved by one - about 1,260
-//! instructions of a node that owns a name and a handful of attributes.
+//! A cloned list, a parsed fragment, a replaced innerHTML, an element made and looked at once:
+//! nearly every node script drops was never listened to and never observed. Its chain ran all the
+//! same - a deinit per interface level, each finding its own State in the ancestry to see that it
+//! holds nothing, the engine asked about a wrapper that never was, four counters moved by one -
+//! about 1,260 instructions of a node that owns a name and a handful of attributes.
 //!
 //! TWO QUESTIONS, both answered "no" unless something says "yes":
 //!
@@ -16,23 +16,44 @@
 //! - THE NODE (`refusedBy`), by its own words, never by a table outside it. Each fact that gives
 //!   a node something more to end leaves a mark in one of five words, and a node with any mark
 //!   goes through its chain:
-//!     `slot`   - its slab slot's lifecycle flags. An engine object was bound to it in some realm
-//!                or world (sticky: a wrapper long collected counts), or its teardown has begun.
-//!                What only a wrapped node can have - an intersection or a resize observer's
-//!                target - is here too.
+//!     `slot`   - its slab slot's lifecycle flags. An engine object is bound to it in some realm
+//!                or world, or its teardown has begun. One that was bound and is gone left
+//!                nothing (below).
 //!     `rare`   - its rare block: event listeners, registered and transient observers, an Attr
 //!                node, a shadow root, a custom element definition, an inline style object.
 //!     `counts` - its references and its subtree's: a live range's boundary, an undelivered
 //!                mutation record, any native holder.
 //!     `flags`  - its eight flag bytes: a custom element state other than "uncustomized", a
 //!                shadow host, a level's state made on first use (a table's `rows`), its place in
-//!                the reference counting.
+//!                the reference counting, an intersection or a resize observer's target.
 //!     `object` - on a type that keeps one in its State, the object a [SameObject] attribute
 //!                answers (an a's relList), once something read it.
 //!
+//! A NODE THAT HAD A WRAPPER (GitHub #650) goes this way like any other once the wrapper is gone:
+//! no more can be true of it than of a node script never reached, or a word says so. What the full
+//! teardown does for a node, step by step, and what makes a step matter for one that was wrapped:
+//!     its wrapper is severed (engine.platformObjectDestroyed): a wrapper holds a counted reference,
+//!       the main world's in the node's slot and every other world's alike - `counts`; and the flags
+//!       of `slot` say that none is bound now;
+//!     a pending-activity keep's root goes: the keep holds the wrapper, so again `counts`;
+//!     intersection and resize observers are told their target went (dom.intersection_targets):
+//!       they hold it weakly, and only script gives them one - `flags`, a mark its own
+//!       (NodeBase.TracesHeld.observed), never cleared;
+//!     mutation observers registered on it, and transient ones: in the rare block - `rare`;
+//!     its event listeners and event handlers: `rare`;
+//!     its custom element reactions are cancelled: its flags say one was ever enqueued - `flags`;
+//!     its scoped registry, its shadow root's back link, its element references, the edges of its
+//!       NamedNodeMap, inline style and ElementInternals objects: `rare`;
+//!     the object of a [SameObject] attribute in its State: `object`;
+//!     its document's counts, the Browser's nodes and bytes, its content, its storage: here.
+//! Nothing else is told. A live range, a node iterator's reference, the top layer, a mutation
+//! record, a computed style hold the node by a count (`counts`), and what names it weakly - an
+//! animation's target, the focused area, a slot's manual assignment, DevTools' node ids - compares
+//! its slab generation, for either way of freeing it.
+//!
 //! What such a node does hold is released here as its chain releases it - an element's name,
 //! attributes and style state, a CharacterData node's text - and its storage goes back at once,
-//! for no engine object ever reached its slot. Its document's count of referencing nodes, the
+//! for no engine object reaches its slot. Its document's count of referencing nodes, the
 //! Browser's count of live nodes and its DOM memory move once a `Slice`, not once a node.
 //!
 //! The browsers: WebKit's Node::~Node and Gecko's nsINode::LastRelease test the same kind of
@@ -109,7 +130,7 @@ pub const Level = union(enum) {
                 .content = what,
                 .storage_bytes = SlabAllocator.slot_bytes + runtime.ArenaAllocator.heldBytes(shape.size, shape.alignment),
                 .object = if (shape.objects.len == 0) 0 else shape.objects[0] - node_base.offset_in_state,
-                .flags = @bitCast(Flags{ .live = live, .child_facts = @bitCast(NodeBase.ChildFacts{ .leaf = what == .text }), .element = if (what == .text) 0 else uncustomized }),
+                .flags = @bitCast(Flags{ .live = live, .child_facts = if (what == .text) a_leaf else 0, .element = if (what == .text) 0 else uncustomized }),
             };
         }
     }
@@ -183,17 +204,21 @@ fn isWordOf(comptime Packed: type, comptime first: []const u8) void {
 /// An element that is no custom element, its registry its node document's or none.
 const uncustomized: u8 = @bitCast(NodeBase.ElementBits{ .custom_element_state = @backingInt(custom_elements.State.uncustomized) });
 
+/// A node whose first-child word is its own data's.
+const a_leaf: u8 = @bitCast(NodeBase.ChildFacts{ .leaf = true });
+
 /// The bits of the flag bytes that say how a node is freed. Not asked: its node type (its type
-/// answers), whether it was connected (nothing in a teardown reads it), what the wrapper walk
-/// asks it (`traces_held`: the values behind that bit are in the rare block), and what is known of
-/// its children (`child_facts`, but for its leaf bit). And which of the two unremarkable places an
-/// element's registry is in.
+/// answers), whether it was connected (nothing in a teardown reads it), and what the wrapper walk
+/// and the engine's wrap ask it (`traces_held`: the values behind those bits are in the rare
+/// block) - but whether an observer observes it is asked. Nor what is known of its children beside
+/// that it can have any, or which of the two unremarkable places an element's registry is in.
 const flags_mask: u64 = @bitCast(Flags{
     .live = 0xff,
+    .traces_held = @bitCast(NodeBase.TracesHeld{ .observed = true }),
     .is_shadow_host = 0xff,
     .rc_flags = 0xff,
     .element = ~@as(u8, @bitCast(NodeBase.ElementBits{ .registry_place = .node_document })),
-    .child_facts = @bitCast(NodeBase.ChildFacts{ .leaf = true }),
+    .child_facts = a_leaf,
 });
 
 /// The mark a detached tree's root carries (its document counts it): its own to lose.
@@ -215,6 +240,10 @@ const Counts = packed struct(u64) {
     }
 };
 
+/// The counts of a node that is a whole tree and that one reference holds: no parent, nothing held
+/// below it.
+const lone_counts: u64 = @bitCast(Counts{ .rc = NodeBase.rc_one, .subtree_holds = 1 });
+
 /// Everything of the counts but the parent bit: no reference on the node, no held node below it.
 const counts_mask: u64 = @bitCast(Counts{ .rc = ~@as(u32, NodeBase.rc_parent_bit), .subtree_holds = std.math.maxInt(u32) });
 
@@ -224,6 +253,19 @@ inline fn flagsOf(node: *const NodeBase) u64 {
 
 inline fn countsOf(node: *const NodeBase) u64 {
     return @as(*const u64, @ptrCast(@alignCast(&node.rc))).*;
+}
+
+inline fn setCounts(node: *NodeBase, counts: u64) void {
+    @as(*u64, @ptrCast(@alignCast(&node.rc))).* = counts;
+}
+
+/// The lifecycle flags of a slot whose node had a wrapper, in whatever realm or world, and has none
+/// now (runtime.instance_lifecycle.markWrapperGone).
+const wrapper_gone: u8 = @bitCast(runtime.instance_lifecycle.LifecycleFlags{ .wrapped = true, .wrapper_gone = true });
+
+/// Whether the lifecycle flags of a node's slot leave its teardown nothing to do.
+inline fn nothingBound(flags: u8) bool {
+    return flags == 0 or flags == wrapper_gone;
 }
 
 /// What decides how a node is freed: its type and its own words.
@@ -241,7 +283,7 @@ pub fn refusedBy(node: *const NodeBase) Words {
         if (flagsOf(node) & mask != plain.flags) words.insert(.flags);
         if (plain.keepsObject(node)) words.insert(.object);
     } else words.insert(.type);
-    if (SlabAllocator.lifecycleBitsOf(instance) != 0) words.insert(.slot);
+    if (!nothingBound(SlabAllocator.lifecycleBitsOf(instance))) words.insert(.slot);
     if (node.rare.block != null) words.insert(.rare);
     if (countsOf(node) & counts_mask != 0) words.insert(.counts);
     return words;
@@ -254,12 +296,12 @@ inline fn plainOf(node: *const NodeBase, instance: *const runtime.Instance, comp
     if (plain.keepsObject(node)) return null;
     if (node.rare.block != null) return null;
     if (countsOf(node) & counts_mask != 0) return null;
-    if (SlabAllocator.lifecycleBitsOf(instance) != 0) return null;
+    if (!nothingBound(SlabAllocator.lifecycleBitsOf(instance))) return null;
     return plain;
 }
 
 /// Whether a node may be freed the plain way at all, now: an engine that marks every object it
-/// binds to an instance ([wrap_tracking]: without the mark, "never wrapped" is not known); no
+/// binds to an instance ([wrap_tracking]: without the mark, "nothing is bound" is not known); no
 /// realm's coordinated teardown under way, whose later phases still read the storage; and no audit
 /// of the counts, which looks at each node as it goes.
 fn allowed() bool {
@@ -267,8 +309,9 @@ fn allowed() bool {
     return !runtime.cleanup_coordinator.isContextTearingDown() and !refcount_audit.on();
 }
 
-/// The plain frees of one walk over a tree (dom.tree_teardown): what they owe the books outside
-/// their nodes, settled together.
+/// The plain frees of one walk over a tree (dom.tree_teardown), or of the lone nodes a collection
+/// let go of (dom.refcount_teardown.releaseDead): what they owe the books outside their nodes,
+/// settled together.
 pub const Slice = struct {
     scope: *runtime.BrowserScope,
     allowed: bool,
@@ -282,6 +325,12 @@ pub const Slice = struct {
     document: u64 = 0,
     counts: ?*refcount.DocumentCounts = null,
     referencing: u32 = 0,
+    /// Of those, the ones that were detached trees of it, held until now (`freeLone`), and its own
+    /// node, which may have waited for them.
+    lone: u32 = 0,
+    document_node: ?*NodeBase = null,
+    /// Whether each node freed was a tree no queue ever had (`beginLone`).
+    whole_trees: bool = false,
     /// The nodes freed whose storage is still to go back to the heap, `waiting` of them.
     storage: [16]*runtime.Instance = undefined,
     waiting: usize = 0,
@@ -289,6 +338,11 @@ pub const Slice = struct {
     /// For a walk below `root`, a node that stands.
     pub fn begin(root: *const NodeBase) Slice {
         return .{ .scope = runtime.BrowserScope.ofInstance(root.instance()), .allowed = allowed() };
+    }
+
+    /// For the lone nodes (`freeLone`) of `instance`'s Browser.
+    pub fn beginLone(instance: *const runtime.Instance) Slice {
+        return .{ .scope = runtime.BrowserScope.ofInstance(instance), .allowed = allowed(), .whole_trees = true };
     }
 
     /// Free `node`, `parent`'s last child, of the walk's tree, with no children left, the plain
@@ -300,19 +354,50 @@ pub const Slice = struct {
             return false;
         };
         if (builtin.mode == .debug) invariant.assert(refusedBy(node).count() == 0, @src());
+        self.owe(node, plain);
+        parent.unlinkChild(node);
+        if (audits) refcount.unlinkForTeardown(node);
+        releaseContent(node, plain, self.scope);
+        self.freeNode(instance);
+        return true;
+    }
+
+    /// Free `node`, `instance`'s, a detached tree of its own that one reference holds and that
+    /// reference is the caller's to end - a dead wrapper's - the plain way; false, and nothing
+    /// changed, when there is more of it, or more to it. Where the queue of dead trees would be let
+    /// free it (DeferredTeardown.freesHere).
+    pub inline fn freeLone(self: *Slice, node: *NodeBase, instance: *runtime.Instance) bool {
+        if (!self.allowed or countsOf(node) != lone_counts or node.firstChild() != null) return false;
+        // The rest is asked of the node with that reference gone.
+        const holds = countsOf(node);
+        setCounts(node, 0);
+        const plain = plainOf(node, instance, root_mask) orelse {
+            setCounts(node, holds);
+            return false;
+        };
+        if (builtin.mode == .debug) invariant.assert(node.wrapper.isEmpty() and node.parent_node == null and refusedBy(node).count() == 0, @src());
+        self.owe(node, plain);
+        self.lone += @intFromBool(node.rc_flags.foreign);
+        releaseContent(node, plain, self.scope);
+        self.freeNode(instance);
+        return true;
+    }
+
+    /// What the free of `node`, about to be made, owes the books.
+    inline fn owe(self: *Slice, node: *const NodeBase, plain: *const Plain) void {
         if (node.document_generation != self.document) self.changeDocument(node);
         self.referencing += 1;
         self.unsettled += 1;
         self.bytes += plain.storage_bytes;
         self.plain += 1;
-        parent.unlinkChild(node);
-        if (audits) refcount.unlinkForTeardown(node);
-        releaseContent(node, plain, self.scope);
+    }
+
+    /// The storage of a node whose content is released.
+    inline fn freeNode(self: *Slice, instance: *runtime.Instance) void {
         SlabAllocator.markTornDown(instance);
         self.storage[self.waiting] = instance;
         self.waiting += 1;
         if (self.waiting == self.storage.len) self.freeStorage();
-        return true;
     }
 
     fn freeStorage(self: *Slice) void {
@@ -325,12 +410,17 @@ pub const Slice = struct {
         self.leaveDocument();
         self.document = node.document_generation;
         self.counts = documentCountsOf(node);
+        self.document_node = node.documentBase();
     }
 
     fn leaveDocument(self: *Slice) void {
         // A document freed before its nodes took its counts with it.
-        if (self.counts) |counts| refcount.nodesFreed(counts, self.referencing);
+        if (self.counts) |counts| {
+            refcount.nodesFreed(counts, self.referencing);
+            if (self.lone != 0) refcount.loneTreesFreed(counts, self.document_node, self.lone);
+        }
         self.referencing = 0;
+        self.lone = 0;
     }
 
     /// Bring the books up to date with every node freed so far. Before anything reads them: a
@@ -338,8 +428,9 @@ pub const Slice = struct {
     pub fn settle(self: *Slice) void {
         if (self.unsettled == 0) return;
         self.freeStorage();
+        // The figure before the document, whose own tree may be dead with these.
+        if (self.whole_trees) instance_bridge.loneNodesFreed(self.scope, self.unsettled, self.bytes) else instance_bridge.nodesFreed(self.scope, self.unsettled, self.bytes);
         self.leaveDocument();
-        instance_bridge.nodesFreed(self.scope, self.unsettled, self.bytes);
         self.unsettled = 0;
         self.bytes = 0;
     }
@@ -426,6 +517,10 @@ pub const Difference = enum {
     live_nodes,
     /// A block of the Browser's heap was freed.
     freed_block,
+    /// An engine object is bound to the node in some world: the chain would sever it.
+    wrapper,
+    /// An observer observes the node, which the chain would tell it.
+    observers,
 };
 pub const Differences = std.EnumSet(Difference);
 
@@ -457,6 +552,10 @@ pub fn chainDifferences(node: *NodeBase) Differences {
     const kept_counts: ?refcount.DocumentCounts = if (counts) |c| c.* else null;
     const kept_live = instance_bridge.entryCount(scope);
     const heap = scope.existingHeapEngine();
+
+    // What the chain tells others of, and leaves no trace of here.
+    if (engine.hasWrapper(instance)) differences.insert(.wrapper);
+    if (@import("intersection_targets.zig").isObserved(instance)) differences.insert(.observers);
 
     // A detached root's leaving its document can queue the document's own teardown: `freeRoot`
     // tells it, once.

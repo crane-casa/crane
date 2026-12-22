@@ -4,10 +4,13 @@
 //! (lane mem1, the wrapped-node step of follow-up A).
 //!
 //! A collection that finds a node wrapper dead records its release
-//! (node_wrappers.zig `collected`); until now only the agent's depth-zero
-//! safe point or the pump released them (`Registry.drain`), so a garbage
-//! tree whose nodes script had wrapped stayed whole until the callback
-//! returned: 3,000 delete-joins in one timer callback peaked at 1.9x the
+//! (node_wrappers.zig `collected`): a full one every release, a young one
+//! the release that is a tree's last hold - it lets the others go itself
+//! (GitHub #650, dom.refcount.wrapperLeaves). Until now only the agent's
+//! depth-zero safe point or the pump released what was recorded
+//! (`Registry.drain`), so a garbage tree whose nodes script had wrapped
+//! stayed whole until the callback returned: 3,000 delete-joins in one timer
+//! callback peaked at 1.9x the
 //! same joins spread over callbacks (tests/html/perf1_garbage_weight_test).
 //! The frames below the innermost callback were suspended before such a
 //! node existed, so none holds it: the argument by which that callback's
@@ -141,8 +144,8 @@ fn run(realm: runtime.Context, source: []const u8) !void {
     try testing.expectEqual(@as(usize, 0), reports.count);
 }
 
-/// A node `source` evaluates to, and its slab generation: whether it is
-/// still there. No wrapper of it is kept here.
+/// The root of a tree `source` evaluates to, and its slab generation: whether
+/// it is still there. No wrapper of it is kept here.
 const Made = struct {
     instance: *runtime.Instance,
     generation: u64,
@@ -152,9 +155,12 @@ const Made = struct {
         return SlabAllocator.generationOf(self.instance) == self.generation;
     }
 
-    /// Its wrapper's reference is still counted: the release waits.
+    /// A dead wrapper's reference still holds the tree: its release waits.
+    /// Which node's it is, the root's or its child's, is the collector's
+    /// order: each but the tree's last goes inside the collection (GitHub
+    /// #650, dom.refcount.wrapperLeaves).
     fn held(self: Made) bool {
-        return dom.refcount.count(self.node) != 0;
+        return self.node.subtree_holds != 0;
     }
 };
 

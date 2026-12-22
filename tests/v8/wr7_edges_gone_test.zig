@@ -176,13 +176,18 @@ fn counter(page: Page, name: []const u8) !i64 {
     return error.CounterMissing;
 }
 
-/// The wrappers `source` makes: the engine's wrapper creations (gc_bench's
-/// `wrappers_per_cycle` reads the same counter).
+/// The wrappers `source` makes (gc_bench's `wrappers_per_cycle` reads the
+/// same counters).
 fn wrappersMadeBy(page: Page, source: []const u8) !i64 {
-    const name = "object_globals_from.ObjectTemplate_NewInstance";
-    const before = try counter(page, name);
+    const before = try wrappersMade(page);
     try page.run(source);
-    return try counter(page, name) - before;
+    return try wrappersMade(page) - before;
+}
+
+/// The engine's wrapper creations so far: from an interface's template, and a
+/// plain node's in one entry, a copy of its realm's prepared object.
+fn wrappersMade(page: Page) !i64 {
+    return try counter(page, "object_globals_from.ObjectTemplate_NewInstance") + try counter(page, "plain_node_wraps");
 }
 
 /// gc_bench `qsa-deep`'s tree (tools/gc_bench_options.zig): 1,000 `b`

@@ -1,7 +1,9 @@
 //! The wrapper link, V8 side (refcount design 2.1, section 7 step 4): a node's
 //! wrapper owns one reference. The wrap takes it (through runtime.lifetime,
-//! which reaches dom.refcount) and lets it go exactly once: at the drain after
-//! the collection that took the wrapper, at its agent's end
+//! which reaches dom.refcount, or straight from dom.refcount where a plain
+//! node is wrapped in one entry: GitHub #650) and lets it go exactly once: in
+//! the young collection that dropped the wrapper, at the drain after
+//! the collection that took it, at its agent's end
 //! (engine.releaseNodeWrappers) - or when the node's own teardown begins under
 //! a live wrapper. Since the wrapper redesign's P2 a node's wrapper is in its
 //! own slot, never in a wrapper cache, and its realm's end lets it go no more;
@@ -135,7 +137,9 @@ fn releaseChain(nodes: [3]*runtime.Instance) void {
 }
 
 /// runtime.lifetime's hooks, counted: dom.refcount's own, with a tally of
-/// every reference taken and let go.
+/// every reference taken and let go. The adapter takes a plain node's straight
+/// from dom.refcount, and lets one go in a young collection the same way: it
+/// counts those itself (`Straight`).
 const Tally = struct {
     var acquired: usize = 0;
     var released: usize = 0;
@@ -171,6 +175,20 @@ const Tally = struct {
     }
 };
 
+/// What `page`'s agent took and let go without the hooks.
+const Straight = struct {
+    acquired: usize = 0,
+    released: usize = 0,
+
+    fn of(page: Page) !Straight {
+        const counters = try protocol.diagnosticCounters(testing.allocator);
+        defer testing.allocator.free(counters);
+        const registry = v8.node_wrappers.registryOf(@ptrCast(@alignCast(page.agent))) orelse return error.NoRegistry;
+        for (counters) |counter| if (std.mem.eql(u8, counter.name, "plain_node_wraps")) return .{ .acquired = @intCast(counter.value), .released = @intCast(registry.left_in_place) };
+        return error.CounterMissing;
+    }
+};
+
 test "a node's wrapper holds one reference, made with the wrapper" {
     const page = try Page.open();
     defer page.close();
@@ -190,7 +208,8 @@ test "a node's wrapper holds one reference, made with the wrapper" {
     again.release();
     try testing.expectEqual(@as(u32, 2), dom.refcount.count(nodeBase(nodes[2])));
     // Holds did not move: every node was held already (its born reference).
-    try testing.expectEqual(@as(u32, 3), nodeBase(nodes[0]).subtree_holds);
+    // The root's word: itself, and its one child's subtree.
+    try testing.expectEqual(@as(u32, 2), nodeBase(nodes[0]).subtree_holds);
 }
 
 test "a node's first wrapper adopts the reference its creator offers, and takes none of its own" {
@@ -265,6 +284,7 @@ test "a node's wrapper is in no wrapper cache: there is no entry to remove, and 
 test "every reference a wrapper takes is let go: collections, the realm's end" {
     const override = Tally.begin();
     defer override.restore();
+    var straight: Straight = .{};
     {
         const page = try Page.open();
         defer page.close();
@@ -283,12 +303,14 @@ test "every reference a wrapper takes is let go: collections, the realm's end" {
             \\'ok'
         );
         try page.collect();
-        try testing.expect(Tally.acquired > 0);
+        // No node is wrapped after this, and no young collection runs.
+        straight = try .of(page);
+        try testing.expect(Tally.acquired > 0 and straight.acquired > 0);
         try testing.expect(Tally.released > 0);
-        try testing.expect(Tally.released < Tally.acquired);
+        try testing.expect(Tally.released + straight.released < Tally.acquired + straight.acquired);
     }
-    // Each one released - at a collection's drain or at the agent's end - or
-    // forgotten with a node a forced teardown freed under its waiting
-    // release.
-    try testing.expectEqual(Tally.acquired, Tally.released + Tally.forgotten);
+    // Each one released - in the young collection that dropped its wrapper, at
+    // a collection's drain or at the agent's end - or forgotten with a node a
+    // forced teardown freed under its waiting release.
+    try testing.expectEqual(Tally.acquired + straight.acquired, Tally.released + Tally.forgotten + straight.released);
 }

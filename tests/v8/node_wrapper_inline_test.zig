@@ -150,9 +150,11 @@ const Watched = struct {
 
 /// A detached <div> of a Document script keeps (`globalThis.d`), wrapped
 /// once (`globalThis.x`), the creator's reference adopted by that wrapper:
-/// count 1. Whatever making it queued is drained.
+/// count 1. Whatever making it queued is drained. It has a text in it: a
+/// tree of more than one node is queued when its last reference goes, where
+/// a lone node is freed there and then (GitHub #650).
 fn detachedDiv(page: Page) !struct { div: Watched, node: *NodeBase } {
-    const div = try page.instance("globalThis.d = new Document(); globalThis.x = d.createElement('div'); x");
+    const div = try page.instance("globalThis.d = new Document(); globalThis.x = d.createElement('div'); x.textContent = 't'; x");
     const node = dom.instance_bridge.getNodeBase(div) orelse return error.NotANode;
     if (page.queue) |queue| queue.drainAll();
     try testing.expectEqual(@as(u32, 1), dom.refcount.count(node));
@@ -249,6 +251,31 @@ test "the first collection that finds a node wrapper unreachable empties the slo
     try testing.expectEqual(@as(usize, 1), queue.len());
     queue.drainAll();
     try testing.expect(!made.div.alive());
+}
+
+test "a lone node goes where the drain lets its wrapper's reference go: not in the collection, and by no queue" {
+    var queue = DeferredTeardown.init(testing.allocator);
+    defer queue.deinit();
+    const page = try Page.open(&queue);
+    defer page.close();
+    const instance = try page.instance("globalThis.d = new Document(); globalThis.x = d.createElement('div'); x");
+    const div = Watched.of(instance);
+    const node = dom.instance_bridge.getNodeBase(instance) orelse return error.NotANode;
+    try page.run("globalThis.x = null;");
+    queue.drainAll();
+
+    const isolate: *v8.ffi.Isolate = @ptrCast(@alignCast(page.agent));
+    v8.ffi.v8_Isolate_Enter(isolate);
+    defer v8.ffi.v8_Isolate_Exit(isolate);
+    // As V8 collects by itself in the middle of a script: no safe point after it.
+    v8.ffi.v8_test_Isolate_CollectWithoutDrain(isolate);
+    try testing.expect(div.alive());
+    try testing.expect(runtime.lifetime.slotOf(node).isEmpty());
+    try testing.expectEqual(@as(u32, 1), dom.refcount.count(node));
+    const queued = queue.queued_total;
+    _ = v8.ffi.v8_Isolate_RunQueuedFinalizers(isolate);
+    try testing.expect(!div.alive());
+    try testing.expectEqual(queued, queue.queued_total);
 }
 
 test "an agent made without a deferred teardown queue: a holder's count keeps the node past its wrapper too" {

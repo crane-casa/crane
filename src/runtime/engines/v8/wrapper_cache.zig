@@ -1282,6 +1282,7 @@ pub fn noteUnwrappedTracedOwner(owner: *runtime.Instance) error{OutOfMemory}!voi
         if (v8.v8_Isolate_GetCurrent()) |isolate| cache.register(isolate);
         if (!cache.registered) return error.OutOfMemory;
     }
+    node_wrappers.noteWrapWaits(owner);
     cache.pruneDeadUnwrappedTracedOwners();
     if (cache.walks == 0) cache.unwrapped_guard.beforeInsert(&cache.unwrapped_traced_owners);
     const generation = runtime.SlabAllocator.generationOf(owner);
@@ -1681,6 +1682,10 @@ pub const WrapperCache = struct {
     /// object's realm (`in_realm_map`), for the test that the path engaged
     /// (tests/v8/gebn1_wrap_realm_test.zig). No byte of a release build.
     direct_reads_for_test: if (builtin.is_test) u64 else void = if (builtin.is_test) 0 else {},
+    /// The realm's node interfaces whose next wrapper is one entry into the
+    /// engine (plain_node_wrap.zig): open from the first one wrapped here
+    /// until the realm leaves its agent's map or is detached.
+    plain: @import("plain_node_wrap.zig").Table = .{},
     /// Its agent's live caches (`Caches`, on the agent's record), which it
     /// joined at its first `set`; null until then, and once its agent ended.
     peers: ?*Caches = null,
@@ -2505,6 +2510,9 @@ pub const WrapperCache = struct {
     /// later.
     pub fn detach(self: *Self, global: *v8.Value) void {
         if (self.detached_holder != null) return;
+        // From here the collector may take the realm, its prepared objects
+        // with it.
+        self.plain.close(self.allocator);
         const holder = v8.v8_Global_Clone(global) orelse return;
         v8.v8_Global_SetWeak(@ptrCast(holder), null, detachedHolderCollected);
         self.detached_holder = holder;
@@ -2569,6 +2577,7 @@ pub const WrapperCache = struct {
     /// `owner`'s deferred edge under `key`, made - with no child - when it
     /// has none; OutOfMemory with nothing made.
     fn edgeOf(self: *Self, owner: *runtime.Instance, key: []const u8) error{OutOfMemory}!*DeferredEdge {
+        node_wrappers.noteWrapWaits(owner);
         const owners = self.edges_before_wrap.count();
         if (owners < small_deferred_map or owners >= self.prune_watermark) {
             self.pruneDeferredEdges();
@@ -2935,6 +2944,7 @@ pub const WrapperCache = struct {
         if (self.document_cache_stale) |count| count.* -|= 1;
         self.document_cache_stale = null;
         self.unregister();
+        self.plain.close(self.allocator);
         invariant.assert(self.listed == 0, @src());
         self.world_records.deinit(self.allocator);
         self.pending_before_wrap.deinit(self.allocator);
