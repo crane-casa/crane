@@ -49,7 +49,7 @@ fn receiverIsNode(info: *const ffi.FunctionCallbackInfo) callconv(.c) void {
     agree(layout.argumentCount(info) == ffi.FunctionCallbackInfo.v8_FunctionCallbackInfo_Length(info));
     inline for (0..4) |slot| agree(layout.isolateData(isolate, slot) == ffi.v8_Isolate_GetData(isolate, slot));
     const slot = layout.receiverNodeSlot(isolate, info);
-    agree(slot == ffi.FunctionCallbackInfo.v8_FunctionCallbackInfo_ThisNodeSlot(info));
+    agree(@as(?*anyopaque, @ptrCast(slot)) == ffi.FunctionCallbackInfo.v8_FunctionCallbackInfo_ThisNodeSlot(info));
     layout.returnBool(isolate, info, slot != null);
 }
 
