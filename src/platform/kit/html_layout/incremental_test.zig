@@ -830,6 +830,51 @@ test "an absolutely positioned box follows its containing block; a fixed one sta
     try testing.expectEqual(full, f.layout.full_passes);
 }
 
+test "an absolutely positioned box moved under a box that clips and does not contain it reaches its containing block's extent and no other's (CSS Overflow 3 2; GitHub #797)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    const html, const body = try test_tree.page(&f.tree);
+    var outer_style = sized(test_tree.block(), 300, 100);
+    outer_style.position = .relative;
+    const outer = try f.tree.element(body, "div", outer_style);
+    var clipping_style = sized(test_tree.block(), 200, 20);
+    clipping_style.overflow_x = .hidden;
+    clipping_style.overflow_y = .hidden;
+    const clipping = try f.tree.element(outer, "div", clipping_style);
+    const in_flow = try f.tree.element(clipping, "div", sized(test_tree.block(), 10, 30));
+    var abs_style = sized(test_tree.block(), 10, 10);
+    abs_style.position = .absolute;
+    abs_style.inset[0] = LayoutLength.fixed(50);
+    const abs = try f.tree.element(clipping, "div", abs_style);
+    try f.start();
+    const height = struct {
+        fn of(fixture: *Fixture, node: u64) f64 {
+            return fixture.layout.layoutBox(TestTree.document, .{ .id = node }).?.scroll_height;
+        }
+    }.of;
+    try testing.expectEqual(@as(f64, 100), height(&f, outer));
+    try testing.expectEqual(@as(f64, 30), height(&f, clipping));
+    f.tree.at(abs).style.inset[0] = LayoutLength.fixed(150);
+    f.restyled(abs);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 160), height(&f, outer));
+    try testing.expectEqual(@as(f64, 30), height(&f, clipping));
+    // No longer its containing block: the document is.
+    f.tree.at(outer).style.position = .static;
+    f.restyled(outer);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 100), height(&f, outer));
+    f.tree.at(abs).style.inset[0] = LayoutLength.fixed(3000);
+    f.restyled(abs);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 3010), height(&f, html));
+    f.tree.at(in_flow).style.height = LayoutLength.fixed(70);
+    f.restyled(in_flow);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 70), height(&f, clipping));
+    try testing.expectEqual(@as(f64, 100), height(&f, outer));
+}
+
 test "an inline-block's text change reaches its shrink-to-fit width, and the line it sits on" {
     var f = try Fixture.init();
     defer f.deinit();

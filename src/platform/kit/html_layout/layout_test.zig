@@ -1426,3 +1426,97 @@ test "a body whose overflow is the viewport's clips no hit: a point on what over
         try testing.expectEqual(@as(?u64, if (case.clips) html else tall), try f.hit(5, 300));
     }
 }
+
+/// A 200x20 box that clips, `position`ed.
+fn bar(position: platform.LayoutStyle.Position) platform.LayoutStyle {
+    var s = sized(test_tree.block(), 200, 20);
+    s.position = position;
+    s.overflow_x = .hidden;
+    s.overflow_y = .hidden;
+    return s;
+}
+
+/// An 80x20 box out of the flow, `y` below its containing block's top.
+fn menu(position: platform.LayoutStyle.Position, y: f64) platform.LayoutStyle {
+    var s = sized(test_tree.block(), 80, 20);
+    s.position = position;
+    s.inset = .{ fixed(y), .{}, .{}, fixed(0) };
+    return s;
+}
+
+test "a box out of the flow is clipped by the boxes of its containing block chain alone, as Chrome, Firefox and Safari hit it (CSS Overflow 3 2, CSS 2 10.1; GitHub #797)" {
+    const Position = platform.LayoutStyle.Position;
+    const Case = struct { bar: Position, menu: Position, clips: bool };
+    for ([_]Case{
+        .{ .bar = .static, .menu = .absolute, .clips = false },
+        .{ .bar = .relative, .menu = .absolute, .clips = true },
+        .{ .bar = .static, .menu = .fixed, .clips = false },
+        .{ .bar = .relative, .menu = .fixed, .clips = false },
+        .{ .bar = .static, .menu = .relative, .clips = true },
+    }) |case| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        const html, const body = try test_tree.page(&f.tree);
+        const clipping = try f.tree.element(body, "div", bar(case.bar));
+        const item = try f.tree.element(clipping, "div", menu(case.menu, 40));
+        const label = try f.tree.text(item, "XX");
+        _ = label;
+        f.start();
+        // The menu's text and its box, and nothing beside it.
+        try testing.expectEqual(@as(?u64, if (case.clips) html else item), try f.hit(5, 45));
+        try testing.expectEqual(@as(?u64, if (case.clips) html else item), try f.hit(70, 55));
+        try testing.expectEqual(@as(?u64, html), try f.hit(90, 45));
+        // What reaches out of a box counts in its scroll size when it is of
+        // its containing block chain.
+        const box = f.layout.layoutBox(TestTree.document, .{ .id = clipping }).?;
+        try testing.expectEqual(@as(f64, if (case.clips) 60 else 20), box.scroll_height);
+    }
+}
+
+test "a menu under a bar that is not positioned is clipped by a positioned box around both, and counts there; under a positioned inline box, by that box's block (CSS Overflow 3 2; GitHub #797)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    const html, const body = try test_tree.page(&f.tree);
+    var outer_style = bar(.relative);
+    outer_style.height = fixed(60);
+    const outer = try f.tree.element(body, "div", outer_style);
+    const inner = try f.tree.element(outer, "div", bar(.static));
+    const near = try f.tree.element(inner, "div", menu(.absolute, 30));
+    _ = try f.tree.element(inner, "div", menu(.absolute, 65));
+    // The inline box contains the menu, and its own container clips both.
+    const line = try f.tree.element(body, "div", bar(.static));
+    var inline_style = test_tree.inlineBox();
+    inline_style.position = .relative;
+    const span = try f.tree.element(line, "span", inline_style);
+    _ = try f.tree.text(span, "X");
+    const under = try f.tree.element(span, "div", menu(.absolute, 100));
+    f.start();
+    try testing.expectEqual(@as(?u64, near), try f.hit(10, 35));
+    try testing.expectEqual(@as(?u64, line), try f.hit(10, 75));
+    const outer_box = f.layout.layoutBox(TestTree.document, .{ .id = outer }).?;
+    try testing.expectEqual(@as(f64, 85), outer_box.scroll_height);
+    const inner_box = f.layout.layoutBox(TestTree.document, .{ .id = inner }).?;
+    try testing.expectEqual(@as(f64, 20), inner_box.scroll_height);
+    // (Placed against the initial containing block: an inline box is no
+    // containing block for the geometry yet.)
+    const at = try f.rect(under);
+    try testing.expectEqual(@as(?u64, html), try f.hit(at.x + 10, at.y + 10));
+}
+
+test "an absolutely positioned box counts in the scroll size of its containing block, the document's when it has none, through boxes that are not (CSS Overflow 3 3.3; GitHub #797)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    const html, const body = try test_tree.page(&f.tree);
+    const wrapper = try f.tree.element(body, "div", sized(test_tree.block(), 200, 20));
+    const clipping = try f.tree.element(wrapper, "div", bar(.static));
+    const far = try f.tree.element(clipping, "div", menu(.absolute, 2000));
+    // In a box out of the flow itself, which contains it.
+    _ = try f.tree.element(far, "div", menu(.absolute, 100));
+    // A fixed box is in no box's.
+    _ = try f.tree.element(clipping, "div", menu(.fixed, 5000));
+    f.start();
+    for ([_]struct { u64, f64 }{ .{ clipping, 20 }, .{ wrapper, 20 }, .{ far, 120 }, .{ html, 2120 } }) |case| {
+        const box = f.layout.layoutBox(TestTree.document, .{ .id = case[0] }).?;
+        try testing.expectEqual(case[1], box.scroll_height);
+    }
+}
