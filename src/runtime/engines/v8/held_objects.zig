@@ -124,9 +124,13 @@ const kinds: []const Kind = kinds: {
     for (@typeInfo(interfaces).@"struct".decl_names) |decl| {
         const Interface = @field(interfaces, decl);
         if (@TypeOf(Interface) != type or @typeInfo(Interface) != .@"struct") continue;
+        // hasdecl: codegen writes both tables pub, into the generated
+        // interfaces alone (codegen/writer.zig writeHeldResults,
+        // writeKeptObjects).
         if (@hasDecl(Interface, "held_results")) for (Interface.held_results) |row| {
             if (placeIn(all, row[2], false) == null) all = all ++ .{Kind{ .interface = row[2], .kept = false }};
         };
+        // hasdecl: as above.
         if (@hasDecl(Interface, "kept_objects")) for (Interface.kept_objects) |row| {
             if (placeIn(all, row[1], true) == null) all = all ++ .{Kind{ .interface = row[1], .kept = true }};
         };
@@ -375,6 +379,7 @@ fn ownObjectIn(comptime interface: []const u8, isolate: *ffi.Isolate, of: *runti
     @setEvalBranchQuota(400_000);
     inline for (comptime @typeInfo(interfaces).@"struct".decl_names) |decl| {
         const Owner = @field(interfaces, decl);
+        // hasdecl: a generated interface's table is pub (`kinds`).
         if (comptime @TypeOf(Owner) != type or @typeInfo(Owner) != .@"struct" or !@hasDecl(Owner, "kept_objects")) continue;
         inline for (Owner.kept_objects) |row| if (comptime std.mem.eql(u8, row[1], interface)) if (of.implements(Owner.State)) {
             const object = @field(Owner, row[0])(of) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else null;

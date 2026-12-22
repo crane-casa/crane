@@ -1864,6 +1864,8 @@ pub fn argumentInterface(comptime Interface: type, comptime fn_name: []const u8,
 /// interface it is an object of. Null for every other operation.
 fn heldResultOf(comptime Interface: type, comptime fn_name: []const u8) ?struct { argument: c_int, Result: type } {
     comptime {
+        // hasdecl: codegen writes the table pub into every interface that has
+        // such an operation (codegen/writer.zig writeHeldResults).
         if (!@hasDecl(Interface, "held_results")) return null;
         for (Interface.held_results) |row| {
             if (std.mem.eql(u8, row[0], fn_name)) return .{ .argument = row[1], .Result = conv.interfaceNamed(row[2]) };
