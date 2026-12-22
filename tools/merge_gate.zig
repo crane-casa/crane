@@ -9088,6 +9088,40 @@ const ab_compare_text =
     \\
 ;
 
+test "wpt_ab's comparison: a subtest whose name has line breaks is one subtest, its breaks written \\n (GitHub #809)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    // Train 7's own lines: two HTML files write their test's name over several lines.
+    const text =
+        \\==== THE A/B 9:47 AM ET: base 2fca3bcd78 against tip 0aa3b533f5
+        \\  files whose record changed: 2 (2 lost subtests, 2 newly blocking, 0 new crashes); tests and subtests that differ: 3; changed files: 2
+        \\  LOST NEWLY-BLOCKING html/a.html: OK 1 -> TIMEOUT 0
+        \\  LOST NEWLY-BLOCKING html/b.html: OK 1 -> TIMEOUT 0
+        \\    /html/a.html ::\x20
+        \\      HTML5 Sandbox: an iframe with same-origin and no allow-scripts does not
+        \\      run scripts from a contextual fragment.
+        \\      PASS -> MISSING
+        \\    /html/a.html :: <test>  OK -> TIMEOUT
+        \\    /html/b.html :: Check that popups escape the sandbox if
+        \\       allow-popups-to-escape-sandbox is used  PASS -> MISSING
+        \\-- bug-tip START
+        \\
+    ;
+    const plain = try mem.replaceOwned(u8, ar, text, "\\x20", " ");
+    const c = try parseCompare(ar, plain, 1);
+    try testing.expect(c.reconciled());
+    try testing.expectEqualStrings("\\n      HTML5 Sandbox: an iframe with same-origin and no allow-scripts does not\\n      run scripts from a contextual fragment.\\n", c.subs[0].subtest);
+    try testing.expectEqualStrings("/html/a.html", c.subs[0].test_id);
+    try testing.expectEqualStrings("PASS", c.subs[0].base);
+    try testing.expectEqualStrings("MISSING", c.subs[0].tip);
+    try testing.expectEqual(@as(usize, 5), c.subs[0].line.line_no);
+    try testing.expectEqualStrings("Check that popups escape the sandbox if\\n       allow-popups-to-escape-sandbox is used", c.subs[2].subtest);
+    // A name that never ends its line is no subtest, and the block does not add up.
+    const cut = try parseCompare(ar, plain[0..mem.indexOf(u8, plain, "      run scripts").?], 1);
+    try testing.expect(!cut.reconciled());
+}
+
 test "wpt_ab's comparison: file lines, subtest lines, and losses the per-file count hides" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
