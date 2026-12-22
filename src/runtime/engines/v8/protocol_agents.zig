@@ -1260,7 +1260,8 @@ pub fn createAgentWithYoungGeneration(options: engine.AgentOptions, young_genera
         // The dispatcher is the process's (initializeEngine).
         ffi.v8_Isolate_SetProtocolPromiseRejectCallback(isolate);
     }
-    if (options.hooks.reportPromiseJobException != null) ffi.v8_Isolate_AddProtocolPromiseJobExceptionListener(isolate);
+    // A worker's agent - made from no snapshot - may end with nothing to hear.
+    if (options.hooks.reportPromiseJobException != null) ffi.v8_Isolate_AddProtocolPromiseJobExceptionListener(isolate, !options.from_snapshot);
     // Every agent's, hook or none: a checkpoint that termination ended
     // marks the host microtasks it discarded (`onMicrotasksCompleted`).
     ffi.v8_Isolate_AddMicrotasksCompletedCallback(isolate, onMicrotasksCompleted, &record.default_queue);
