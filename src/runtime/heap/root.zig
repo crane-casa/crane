@@ -1440,6 +1440,32 @@ pub const Engine = struct {
     /// Allocation/free observer (Batch C item 5, `[V2] D8`), only invoked when
     /// `alloc_log_compiled` is true (Debug or `-Dheap-alloc-log=true`).
     alloc_observer: ?AllocObserver = null,
+    /// What one thread frees while it asks (`watchFrees`), in the builds that
+    /// have the observer.
+    free_watch: if (alloc_log_compiled) FreeWatch else void = if (alloc_log_compiled) .{} else {},
+
+    const FreeWatch = struct {
+        /// The token of the thread that asked, 0 for none. Every thread that
+        /// frees reads it; only that thread counts.
+        thread: std.atomic.Value(usize) = .init(0),
+        frees: usize = 0,
+    };
+
+    /// Count the blocks the calling thread frees from here until
+    /// `endFreeWatch`: dom.plain_teardown's Debug check that a node's
+    /// destruction chain frees nothing. One watch at a time.
+    pub fn watchFrees(self: *Engine) void {
+        if (comptime !alloc_log_compiled) return;
+        self.free_watch.frees = 0;
+        self.free_watch.thread.store(platform.currentThreadToken(), .monotonic);
+    }
+
+    /// How many it freed.
+    pub fn endFreeWatch(self: *Engine) usize {
+        if (comptime !alloc_log_compiled) return 0;
+        self.free_watch.thread.store(0, .monotonic);
+        return self.free_watch.frees;
+    }
 
     pub fn setAllocObserver(self: *Engine, observer: ?AllocObserver) void {
         self.alloc_observer = observer;
@@ -1450,8 +1476,10 @@ pub const Engine = struct {
         if (self.alloc_observer) |obs| obs.on_alloc(obs.context, pid, size, address);
     }
 
-    inline fn noteFree(self: *const Engine, pid: PartitionId, address: usize) void {
+    inline fn noteFree(self: *Engine, pid: PartitionId, address: usize) void {
         if (comptime !alloc_log_compiled) return;
+        const watching = self.free_watch.thread.load(.monotonic);
+        if (watching != 0 and watching == platform.currentThreadToken()) self.free_watch.frees += 1;
         if (self.alloc_observer) |obs| obs.on_free(obs.context, pid, address);
     }
 

@@ -171,6 +171,17 @@ pub const SlabAllocator = struct {
         heap.Engine.of(browser_heap.heapOf(inst)).freeInstanceWith(@ptrCast(slot), state, size, alignment);
     }
 
+    /// `freeWithState` of an Instance torn down without its destruction chain
+    /// (dom.plain_teardown): its slot's lifecycle flags say, as after the
+    /// chain, that its teardown ran (runtime.instance_lifecycle).
+    pub fn freeTornDown(inst: *Instance, size: usize, alignment: usize) void {
+        const slot: *Slot = @ptrCast(inst);
+        slot.storeStamp((@as(u64, torn_down) << generation_bits) | dead_generation);
+        heap.Engine.of(browser_heap.heapOf(inst)).freeInstanceWith(@ptrCast(slot), @ptrCast(inst.state), size, alignment);
+    }
+
+    const torn_down: u8 = @bitCast(@import("instance_lifecycle.zig").LifecycleFlags{ .cleanup_started = true, .cleanup_complete = true });
+
     /// Raise the generation counter to at least `seed` (never back).
     pub fn seedGenerations(self: *SlabAllocator, seed: u64) void {
         _ = @atomicRmw(u64, &self.next_generation, .Max, seed, .monotonic);
