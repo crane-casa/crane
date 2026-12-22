@@ -439,6 +439,13 @@ pub const VTable = struct {
     /// dom.node_steps casts it.
     node_steps: ?*const anyopaque = null,
 
+    /// How a node of this type is freed without its destruction chain, when
+    /// the node's own words allow it (dom.plain_teardown.Plain): composed at
+    /// comptime from what every level of its State chain declares, and null -
+    /// the default - when one level declares nothing (`plainTeardownOf`: an
+    /// allowlist; GitHub #680, lane parse2). Opaque here, as `node_steps` is.
+    plain_teardown: ?*const anyopaque = null,
+
     /// Cleanup function (called by GC finalizer)
     /// Points directly to the interface's deinit function
     /// Signature: fn(instance: *Instance) void

@@ -273,16 +273,16 @@ fn runGarbageTree(item: *DeferredTeardown.Item, budget: usize) DeferredTeardown.
         return .{ .freed = 1, .done = true };
     }
     const freed = tree_teardown.freeDescendants(root, &item.position, budget);
-    if (books) |b| b.freed_nodes += freed;
+    if (books) |b| b.freed_nodes += freed.nodes;
     // Children left, or the budget spent on them: the root next slice.
-    if (root.firstChild() != null or freed >= budget) return .{ .freed = freed, .done = false };
+    if (root.firstChild() != null or freed.nodes >= budget) return .{ .freed = freed.nodes, .done = false };
     root.rc_flags.garbage = false;
     runtime.gc.onObjectFreed(instance);
     if (books) |b| {
         b.freed_trees += 1;
         b.freed_nodes += 1;
     }
-    return .{ .freed = freed + 1, .done = true };
+    return .{ .freed = freed.nodes + 1, .done = true };
 }
 
 /// The references on `document` that are its own pending work: one per

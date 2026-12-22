@@ -387,6 +387,9 @@ pub const DeferredTeardown = struct {
         /// Trees freed, and their nodes.
         freed_trees: u64 = 0,
         freed_nodes: u64 = 0,
+        /// Of `freed_nodes`, those freed without their destruction chain
+        /// (dom.plain_teardown).
+        freed_plain: u64 = 0,
         /// Garbage trees held again before their slice (a raw holder the
         /// counts did not see).
         resurrections: u64 = 0,

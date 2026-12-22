@@ -51,11 +51,20 @@ pub const DeferredTeardown = runtime.gc.DeferredTeardown;
 /// of everything freed so far, or the root), by slab generation.
 pub const Position = DeferredTeardown.Position;
 
+/// What a walk freed.
+pub const Freed = struct {
+    /// How many nodes left the tree.
+    nodes: usize = 0,
+    /// Of those, how many went without their destruction chain
+    /// (dom.plain_teardown). None does yet.
+    plain: usize = 0,
+};
+
 /// Free at most `budget` of `root`'s descendants, leaves first, never `root`
 /// itself; `position` carries the place between calls (start it empty).
 /// Returns how many were freed. `root` has no children left when
 /// `root.first_child == null` afterwards.
-pub fn freeDescendants(root: *NodeBase, position: *Position, budget: usize) usize {
+pub fn freeDescendants(root: *NodeBase, position: *Position, budget: usize) Freed {
     // Node's own teardown of a node that has no children now: its type's
     // deinit, its registries, its storage when no wrapper holds it - and the
     // end of its creator's reference, should it still have one (a collected
@@ -91,13 +100,12 @@ pub fn freeDescendants(root: *NodeBase, position: *Position, budget: usize) usiz
 /// 11c11fd3c856). Blink's Oilpan finalizes each node on its own, so no
 /// destructor walks a subtree. Here the tree's links are the queue: the walk
 /// descends to the last leaf, frees it, and climbs - no list, no allocation.
-pub fn freeAllDescendants(root: *NodeBase, free: *const fn (*runtime.Instance) void) usize {
+pub fn freeAllDescendants(root: *NodeBase, free: *const fn (*runtime.Instance) void) Freed {
     return freeLeavesFirst(root, root, std.math.maxInt(usize), free).freed;
 }
 
 const Walk = struct {
-    /// How many nodes left the tree.
-    freed: usize,
+    freed: Freed = .{},
     /// Where the walk stopped: an ancestor of everything freed, or `root`.
     at: *NodeBase,
 };
@@ -116,7 +124,7 @@ fn freeLeavesFirst(root: *NodeBase, start: *NodeBase, budget: usize, free: *cons
         freed += 1;
         at = parent;
     }
-    return .{ .freed = freed, .at = at };
+    return .{ .freed = .{ .nodes = freed }, .at = at };
 }
 
 /// How many nodes `root`'s tree holds, counting at most `cap` - an estimate
