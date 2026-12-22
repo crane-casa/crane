@@ -343,6 +343,7 @@ pub fn heldNodesOf(comptime State: type) ?*const fn (*Instance, *engine.Tracer) 
 fn tracerOf(comptime Field: type) ?type {
     comptime {
         const T = internalStateOf(Field) orelse return null;
+        // hasdecl: every level's InternalState; the ones whose objects hold nodes or values declare it pub
         return if (@hasDecl(T, "traceHeldNodes")) T else null;
     }
 }
@@ -374,6 +375,7 @@ pub fn tracedFieldsOf(comptime State: type) u8 {
             }
             for (fields) |Field| {
                 const T = internalStateOf(Field) orelse continue;
+                // hasdecl: every level's InternalState; the Streams objects' (dom.streams_*) and the four that hold a TransformStream declare it pub
                 if (@hasDecl(T, "traced_fields")) return T.traced_fields;
             }
             if (!@hasField(Level, "base")) break;

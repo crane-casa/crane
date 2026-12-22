@@ -432,6 +432,9 @@ test "a platform object converts to its Instance; nothing else does" {
     const ctx = try realm();
     const template = ffi.v8_ObjectTemplate_New(test_isolate.?);
     defer ffi.v8_ObjectTemplate_Dispose(template);
+    // A field gives the template a constructor, and its objects V8's API type,
+    // as an interface's objects have.
+    ffi.v8_ObjectTemplate_SetInternalFieldCount(template, 1);
     mock_blob = .{ .vtable = &mock_vtable, .state = undefined, .ctx = ctx };
     const object = ffi.v8_ObjectTemplate_NewInstance(template, test_context.?) orelse return error.InstanceFailed;
     defer ffi.v8_Object_Dispose(object);

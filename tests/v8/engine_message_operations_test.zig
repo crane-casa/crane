@@ -92,6 +92,9 @@ fn installPorts() !void {
     const context = contexts[0];
     const template = ffi.v8_ObjectTemplate_New(test_isolate.?);
     defer ffi.v8_ObjectTemplate_Dispose(template);
+    // A field gives the template a constructor, and its objects V8's API type,
+    // as an interface's objects have.
+    ffi.v8_ObjectTemplate_SetInternalFieldCount(template, 1);
     for (&mock_ports, [_][]const u8{ "p", "q" }) |*instance, name| {
         instance.* = .{ .vtable = &mock_vtable, .state = undefined, .ctx = realms[0] };
         const object = ffi.v8_ObjectTemplate_NewInstance(template, context) orelse return error.InstanceFailed;
