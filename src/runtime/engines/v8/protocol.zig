@@ -1776,8 +1776,9 @@ pub fn writeHeapSnapshot(agent: *Agent, path: [:0]const u8) bool {
 /// - `node_anchors_made`, `node_anchors_reused`: the current isolate's
 ///   anchors made on the C++ heap so far, of nodes and of other platform
 ///   objects, and the wraps that took a dropped wrapper's instead;
-/// - `plain_node_wraps`: the current isolate's node wrappers made in one
-///   entry so far (plain_node_wrap.zig), of the ones made - this one,
+/// - `plain_node_wraps`, `plain_object_wraps`: the current isolate's node
+///   wrappers made in one entry so far (plain_node_wrap.zig), of the ones
+///   made, and other platform objects' (plain_object_wrap.zig) - these two,
 ///   `node_anchors_reused` and `node_anchors_dropped_waiting` are counted in
 ///   the builds that test alone, and are 0 in Crane as it ships
 ///   (engine_build_protocol.zig `LinkRequest.for_tests`);
@@ -1866,6 +1867,7 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         .{ .name = "node_anchors_made", .value = @intCast(anchors.made) },
         .{ .name = "node_anchors_reused", .value = @intCast(anchors.reused) },
         .{ .name = "plain_node_wraps", .value = @intCast(anchors.plain_node_wraps) },
+        .{ .name = "plain_object_wraps", .value = @intCast(anchors.plain_object_wraps) },
         .{ .name = "node_anchor_weak_ns_max", .value = @intCast(anchors.weak_ns_max) },
         .{ .name = "node_anchor_weak_slots_max", .value = @intCast(anchors.weak_slots_max) },
         .{ .name = "gc_atomic_us_max", .value = anchors.atomic_us_max },

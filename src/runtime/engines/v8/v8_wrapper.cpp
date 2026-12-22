@@ -5613,9 +5613,11 @@ struct IsolateData {
     /// (COUNT_FOR_TESTS).
     uint64_t node_anchors_made = 0;
     uint64_t node_anchors_reused = 0;
-    /// Node wrappers made in one entry (v8_NodeWrapper_MakePlain):
-    /// diagnostics and tests/v8 (engine.diagnosticCounters; COUNT_FOR_TESTS).
+    /// Node wrappers made in one entry (v8_NodeWrapper_MakePlain), and other
+    /// platform objects' (v8_PlatformWrapper_MakePlain): diagnostics and
+    /// tests/v8 (engine.diagnosticCounters; COUNT_FOR_TESTS).
     uint64_t plain_node_wraps = 0;
+    uint64_t plain_object_wraps = 0;
     /// What V8 was told of the pointer-table entries dropped wrappers left
     /// behind (`reportDroppedTableEntries`): the accounter, the bytes it
     /// holds now, and `node_wrappers_dropped` as it stood at the last full
@@ -7092,6 +7094,7 @@ struct CraneNodeAnchorStats {
     uint64_t made;
     uint64_t reused;
     uint64_t plain_node_wraps;
+    uint64_t plain_object_wraps;
     uint64_t weak_ns_max;
     uint64_t weak_slots_max;
     int64_t atomic_us_max;
@@ -7120,6 +7123,7 @@ extern "C" void v8_Debug_NodeAnchorStats(Isolate* isolate, CraneNodeAnchorStats*
     out->made = record->node_anchors_made;
     out->reused = record->node_anchors_reused;
     out->plain_node_wraps = record->plain_node_wraps;
+    out->plain_object_wraps = record->plain_object_wraps;
     const GCPhaseStats& phases = record->gc_phases;
     out->weak_ns_max = phases.anchor_weak_ns_max;
     out->weak_slots_max = phases.anchor_weak_slots_max;

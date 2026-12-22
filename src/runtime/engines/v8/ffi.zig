@@ -1282,8 +1282,10 @@ pub const NodeAnchorStats = extern struct {
     /// wrapper a scavenge had dropped instead.
     made: u64 = 0,
     reused: u64 = 0,
-    /// Node wrappers made in one entry (v8_NodeWrapper_MakePlain) so far.
+    /// Node wrappers made in one entry (v8_NodeWrapper_MakePlain) so far,
+    /// and other platform objects' (v8_PlatformWrapper_MakePlain).
     plain_node_wraps: u64 = 0,
+    plain_object_wraps: u64 = 0,
     /// The anchors' weak processing (NodeWrapperRegistry::ProcessWeak): its
     /// walk over the slots, and the slots.
     weak_ns_max: u64 = 0,
