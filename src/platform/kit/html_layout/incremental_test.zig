@@ -850,6 +850,37 @@ test "an inline-block's text change reaches its shrink-to-fit width, and the lin
     try testing.expectEqual(full, f.layout.full_passes);
 }
 
+test "a relatively positioned box's inset changed moves it and its subtree, and lays out no sibling; the ancestors' extents follow (GitHub #647)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var style = sized(test_tree.block(), 50, 10);
+    style.position = .relative;
+    style.inset[0] = LayoutLength.fixed(5);
+    const moved = try f.tree.element(body, "div", style);
+    const inside = try f.tree.element(moved, "div", sized(test_tree.block(), 10, 5));
+    const after = try f.tree.element(body, "div", sized(test_tree.block(), null, 10));
+    try f.start();
+    const full = f.layout.full_passes;
+    try testing.expectEqual(@as(f64, 5), (try f.rect(inside)).y);
+    f.tree.at(moved).style.inset[0] = LayoutLength.fixed(300);
+    f.restyled(moved);
+    const layouts = f.doc().tree.layouts;
+    try f.expectWhole();
+    try testing.expectEqual(full, f.layout.full_passes);
+    // The box and its child, which reads its parent's style.
+    try testing.expect(f.doc().tree.layouts - layouts <= 2);
+    try testing.expectEqual(@as(f64, 300), (try f.rect(inside)).y);
+    try testing.expectEqual(@as(f64, 10), (try f.rect(after)).y);
+    try testing.expectEqual(@as(f64, 310), f.layout.layoutBox(TestTree.document, .{ .id = body }).?.scroll_height);
+    // Back to where the flow puts it.
+    f.tree.at(moved).style.inset[0] = .{};
+    f.restyled(moved);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 0), (try f.rect(inside)).y);
+    try testing.expectEqual(@as(f64, 20), f.layout.layoutBox(TestTree.document, .{ .id = body }).?.scroll_height);
+}
+
 test "a change nothing reported (the tree's version moved alone) lays out the whole document; a document-wide one too" {
     var f = try Fixture.init();
     defer f.deinit();

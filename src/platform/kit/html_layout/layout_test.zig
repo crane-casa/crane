@@ -1037,3 +1037,103 @@ test "an inline formatting context forty inline-blocks deep lays out, each depth
     try testing.expectEqual(@as(f64, 20), (try f.rect(parent)).width);
     try testing.expectEqual(@as(f64, 20), (try f.rect(outermost)).width);
 }
+
+/// `style`, relatively positioned with `insets` (top, right, bottom, left;
+/// null: auto).
+fn relative(style: platform.LayoutStyle, insets: [4]?LayoutLength) platform.LayoutStyle {
+    var s = style;
+    s.position = .relative;
+    for (insets, 0..) |inset, side| if (inset) |value| {
+        s.inset[side] = value;
+    };
+    return s;
+}
+
+const fixed = LayoutLength.fixed;
+
+test "position: relative moves a block and its subtree, and no sibling; its offset metrics and its ancestors' scrollable overflow move with it (CSS 2 9.4.3, CSS Position 3 3.3, CSS Overflow 3 2.2; GitHub #647)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var clipping = sized(test_tree.block(), 100, 30);
+    clipping.overflow_x = .hidden;
+    clipping.overflow_y = .hidden;
+    const root_box = try f.tree.element(body, "div", clipping);
+    const before = try f.tree.element(root_box, "div", sized(test_tree.block(), null, 10));
+    const moved = try f.tree.element(root_box, "div", relative(sized(test_tree.block(), 50, 10), .{ fixed(15), null, null, fixed(60) }));
+    const inside = try f.tree.element(moved, "div", withMargins(sized(test_tree.block(), 20, 5), .{ 0, 0, 0, 3 }));
+    const after = try f.tree.element(root_box, "div", sized(test_tree.block(), null, 10));
+    f.start();
+    try expectRect(.{ .x = 0, .y = 0, .width = 100, .height = 10 }, try f.rect(before));
+    try expectRect(.{ .x = 60, .y = 25, .width = 50, .height = 10 }, try f.rect(moved));
+    try expectRect(.{ .x = 63, .y = 25, .width = 20, .height = 5 }, try f.rect(inside));
+    try expectRect(.{ .x = 0, .y = 20, .width = 100, .height = 10 }, try f.rect(after));
+    const moved_box = f.layout.layoutBox(TestTree.document, .{ .id = moved }).?;
+    try testing.expectEqual(@as(f64, 60), moved_box.offset.x);
+    try testing.expectEqual(@as(f64, 25), moved_box.offset.y);
+    const inside_box = f.layout.layoutBox(TestTree.document, .{ .id = inside }).?;
+    try testing.expectEqual(moved, inside_box.offset_parent.id);
+    try testing.expectEqual(@as(f64, 3), inside_box.offset.x);
+    try testing.expectEqual(@as(f64, 0), inside_box.offset.y);
+    const scrolled = f.layout.layoutBox(TestTree.document, .{ .id = root_box }).?;
+    try testing.expectEqual(@as(f64, 110), scrolled.scroll_width);
+    try testing.expectEqual(@as(f64, 35), scrolled.scroll_height);
+    // A point is hit where the box is, not where the flow put it.
+    try testing.expectEqual(@as(?u64, moved), try f.hit(90, 28));
+    try testing.expectEqual(@as(?u64, root_box), try f.hit(30, 15));
+}
+
+test "position: relative over-constrained: the containing block's start side and the top win; the end side and the bottom move the other way (CSS 2 9.4.3; GitHub #647)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const ltr = try f.tree.element(body, "div", sized(test_tree.block(), 100, 20));
+    const both = try f.tree.element(ltr, "div", relative(sized(test_tree.block(), 10, 10), .{ fixed(3), fixed(5), fixed(7), fixed(9) }));
+    const ends = try f.tree.element(ltr, "div", relative(sized(test_tree.block(), 10, 10), .{ null, fixed(-5), fixed(7), null }));
+    var rtl_style = sized(test_tree.block(), 100, 20);
+    rtl_style.direction = .rtl;
+    const rtl = try f.tree.element(body, "div", rtl_style);
+    const mirrored = try f.tree.element(rtl, "div", relative(sized(test_tree.block(), 10, 10), .{ null, fixed(5), null, fixed(9) }));
+    f.start();
+    try expectRect(.{ .x = 9, .y = 3, .width = 10, .height = 10 }, try f.rect(both));
+    try expectRect(.{ .x = 5, .y = 3, .width = 10, .height = 10 }, try f.rect(ends));
+    try expectRect(.{ .x = 85, .y = 20, .width = 10, .height = 10 }, try f.rect(mirrored));
+}
+
+test "position: relative percentages are of the containing block; of an auto height they are auto (CSS Position 3 3.3; GitHub #647)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const definite = try f.tree.element(body, "div", sized(test_tree.block(), 200, 50));
+    const half = try f.tree.element(definite, "div", relative(sized(test_tree.block(), 10, 10), .{ LayoutLength.percentage(50), null, null, LayoutLength.percentage(10) }));
+    const auto_height = try f.tree.element(body, "div", sized(test_tree.block(), 200, null));
+    const unmoved = try f.tree.element(auto_height, "div", relative(sized(test_tree.block(), 10, 10), .{ LayoutLength.percentage(50), null, null, LayoutLength.percentage(10) }));
+    f.start();
+    try expectRect(.{ .x = 20, .y = 25, .width = 10, .height = 10 }, try f.rect(half));
+    try expectRect(.{ .x = 20, .y = 50, .width = 10, .height = 10 }, try f.rect(unmoved));
+}
+
+test "position: relative on an inline box moves its fragments and what is in it: text, an inline-block, a nested relative span, an absolutely positioned box at its static position (GitHub #647)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const p = try f.tree.element(body, "p", sized(test_tree.block(), 200, null));
+    _ = try f.tree.text(p, "XX");
+    const span = try f.tree.element(p, "span", relative(test_tree.inlineBox(), .{ fixed(4), null, null, fixed(7) }));
+    const text = try f.tree.text(span, "XX");
+    const atomic = try f.tree.element(span, "b", sized(test_tree.inlineBlock(), 10, 10));
+    const nested = try f.tree.element(span, "i", relative(test_tree.inlineBox(), .{ fixed(1), null, null, fixed(2) }));
+    const deep = try f.tree.text(nested, "X");
+    var out_of_flow = sized(test_tree.block(), 5, 5);
+    out_of_flow.position = .absolute;
+    const absolute = try f.tree.element(nested, "u", out_of_flow);
+    const tail = try f.tree.text(p, "X");
+    f.start();
+    try expectRect(.{ .x = 27, .y = 4, .width = 40, .height = 10 }, try f.rect(span));
+    try expectRect(.{ .x = 27, .y = 4, .width = 20, .height = 10 }, try f.rect(text));
+    try expectRect(.{ .x = 47, .y = 4, .width = 10, .height = 10 }, try f.rect(atomic));
+    try expectRect(.{ .x = 59, .y = 5, .width = 10, .height = 10 }, try f.rect(nested));
+    try expectRect(.{ .x = 59, .y = 5, .width = 10, .height = 10 }, try f.rect(deep));
+    try expectRect(.{ .x = 69, .y = 5, .width = 5, .height = 5 }, try f.rect(absolute));
+    try expectRect(.{ .x = 60, .y = 0, .width = 10, .height = 10 }, try f.rect(tail));
+}
