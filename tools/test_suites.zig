@@ -388,6 +388,37 @@ pub fn isMemberOf(prefix: []const u8, dir_path: []const u8) bool {
     return true;
 }
 
+/// Whether the suite of the directory at `dir_path` holds `file`, a path from
+/// the repository's root (-Dtest-file=tests/dom/foo_test.zig): one below it.
+pub fn holdsFile(dir_path: []const u8, file: []const u8) bool {
+    const dir = trimSlash(dir_path);
+    return std.mem.startsWith(u8, file, dir) and file.len > dir.len + 1 and file[dir.len] == '/';
+}
+
+/// The step a suite belongs to, seen from a step that runs suites.
+pub const Holder = struct {
+    /// The name of the step whose suite holds the file.
+    step: []const u8,
+    /// Whether the step asked about runs that suite: it is that step, or it
+    /// depends on it (`test-browser` on `test-c-abi`).
+    runs: bool,
+};
+
+/// Why `zig build <step> -Dtest-file=<file>` must fail, or null when it may
+/// go on: a step whose suites do not hold the file runs no test of it, and
+/// the steps the option does not select still pass, so the summary reads as
+/// a pass (GitHub #761). `holder`: the suite that holds the file, null when
+/// no suite of this configuration does; `spec` is -Dspec's value, which
+/// leaves suites out. The text is the caller's to free.
+pub fn testFileProblem(allocator: std.mem.Allocator, file: []const u8, spec: ?[]const u8, step: []const u8, holder: ?Holder) !?[]u8 {
+    _ = allocator;
+    _ = file;
+    _ = spec;
+    _ = step;
+    _ = holder;
+    return null;
+}
+
 // ============================================================================
 // Tests
 // ============================================================================
@@ -692,4 +723,48 @@ test "a member's prefix belongs to its directory alone: memberPrefix's answer, a
     // A directory that is no tests/<dir>/ has no prefix.
     try testing.expect(!isMemberOf("dom.", "src/dom"));
     try testing.expect(!isMemberOf(".", "tests/"));
+}
+
+test "a suite holds the files below its directory, not one beside it, not the directory" {
+    try testing.expect(holdsFile("tests/dom", "tests/dom/foo_test.zig"));
+    try testing.expect(holdsFile("tests/dom/", "tests/dom/sub/foo_test.zig"));
+    try testing.expect(!holdsFile("tests/dom", "tests/dom_extra/foo_test.zig"));
+    try testing.expect(!holdsFile("tests/dom", "tests/dom"));
+    try testing.expect(!holdsFile("tests/dom", "tests/dom/"));
+    try testing.expect(!holdsFile("tests/dom", "foo_test"));
+}
+
+test "-Dtest-file with a value no suite holds fails the step, and says how the path is written (GitHub #761)" {
+    const text = (try testFileProblem(testing.allocator, "foo_test", null, "test", null)) orelse return error.PassedHavingRunNothing;
+    defer testing.allocator.free(text);
+    try testing.expect(std.mem.indexOf(u8, text, "-Dtest-file=foo_test") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "no suite holds it") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "tests/<dir>/<name>_test.zig") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "-Dspec") == null);
+}
+
+test "-Dtest-file with a file -Dspec leaves out fails the step, and names -Dspec's value (GitHub #761)" {
+    const text = (try testFileProblem(testing.allocator, "tests/html/foo_test.zig", "dom", "test", null)) orelse return error.PassedHavingRunNothing;
+    defer testing.allocator.free(text);
+    try testing.expect(std.mem.indexOf(u8, text, "-Dspec=dom") != null);
+}
+
+test "-Dtest-file with a file of another step's suite fails the step, and names that step (GitHub #761)" {
+    const holder: Holder = .{ .step = "test-browser", .runs = false };
+    const text = (try testFileProblem(testing.allocator, "tests/browser/foo_test.zig", null, "test", holder)) orelse return error.PassedHavingRunNothing;
+    defer testing.allocator.free(text);
+    try testing.expect(std.mem.indexOf(u8, text, "zig build test-browser") != null);
+}
+
+test "-Dtest-file with a file the step's own suites hold is no problem, nor is one of a step it runs" {
+    try testing.expectEqual(@as(?[]u8, null), try testFileProblem(testing.allocator, "tests/dom/foo_test.zig", "dom", "test", .{ .step = "test", .runs = true }));
+    try testing.expectEqual(@as(?[]u8, null), try testFileProblem(testing.allocator, "tests/c_abi/foo_test.zig", null, "test-browser", .{ .step = "test-c-abi", .runs = true }));
+}
+
+test "testFileProblem frees what it made when an allocation fails" {
+    try testing.checkAllAllocationFailures(testing.allocator, struct {
+        fn run(allocator: std.mem.Allocator) !void {
+            if (try testFileProblem(allocator, "foo_test", "dom", "test", null)) |text| allocator.free(text);
+        }
+    }.run, .{});
 }
