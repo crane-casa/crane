@@ -472,6 +472,16 @@ pub const VTable = struct {
     /// allowlist; GitHub #680, lane parse2). Opaque here, as `node_steps` is.
     plain_teardown: ?*const anyopaque = null,
 
+    /// Whether an instance of this type - no node - has nothing to end, for
+    /// the one that lets its storage go: then its destruction chain would
+    /// give nothing back and tell nobody anything, and it is freed without
+    /// it (engines/v8 wrapper_cache.zig `endPlainly`). Composed at comptime
+    /// from what every level of its State chain answers, and null - the
+    /// default - when one level answers nothing (`endsPlainlyOf`: an
+    /// allowlist; GitHub #650). Read-only: it calls no engine, and allocates
+    /// nothing.
+    ends_plainly: ?*const fn (*const Instance) bool = null,
+
     /// Cleanup function (called by GC finalizer)
     /// Points directly to the interface's deinit function
     /// Signature: fn(instance: *Instance) void
