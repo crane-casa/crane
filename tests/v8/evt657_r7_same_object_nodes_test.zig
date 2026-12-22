@@ -11,6 +11,7 @@
 //! removed, for as long as the page kept the element they were removed from.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const testing = std.testing;
 const engine = @import("engine");
 const runtime = @import("runtime");
@@ -23,6 +24,13 @@ fn collect(page: *fixture.Page) void {
     ffi.v8_test_Isolate_MinorGC(isolate, 4);
     ffi.v8_Isolate_RequestGarbageCollection(isolate);
     ffi.v8_Isolate_RequestGarbageCollection(isolate);
+}
+
+/// How often the binding has drawn or checked a [SameObject] child's tie to its
+/// owner so far (a Debug count).
+fn ties(page: *fixture.Page) !u64 {
+    if (comptime builtin.mode != .debug) return 0;
+    return (try page.record()).read_path_counts.same_object_links;
 }
 
 const setup =
@@ -55,12 +63,11 @@ const cases = [_]Case{
     .{ .make = "document.createNodeIterator(NODE)", .attribute = "root" },
 };
 
-/// `case`'s object, made of the node the script `node` answers.
+/// `case`'s object, made of the node the script `node` answers. Called at
+/// comptime.
 fn make(comptime case: Case, comptime node: []const u8) []const u8 {
-    comptime {
-        const at = std.mem.indexOf(u8, case.make, "NODE").?;
-        return case.make[0..at] ++ node ++ case.make[at + "NODE".len ..];
-    }
+    const at = comptime std.mem.indexOf(u8, case.make, "NODE").?;
+    return case.make[0..at] ++ node ++ case.make[at + "NODE".len ..];
 }
 
 test "evt657 r7: the node a record, a walker and an iterator were made for comes back from them, kept by the hold alone" {
@@ -70,10 +77,11 @@ test "evt657 r7: the node a record, a walker and an iterator were made for comes
     inline for (cases) |case| {
         errdefer std.debug.print("of {s}\n", .{case.make});
         const read = "holder." ++ case.attribute;
-        try fixture.ok(page.realm, "globalThis.holder = " ++ make(case, "made('" ++ case.attribute ++ "')") ++ "; 'ok'");
-        const links = (try page.record()).read_path_counts.same_object_links;
+        const holder = comptime make(case, "made('" ++ case.attribute ++ "')");
+        try fixture.ok(page.realm, "globalThis.holder = " ++ holder ++ "; 'ok'");
+        const before = try ties(&page);
         try fixture.expect(page.realm, "[" ++ read ++ ".page, " ++ read ++ " === " ++ read ++ "].join(' ')", case.attribute ++ " true");
-        try testing.expectEqual(links, (try page.record()).read_path_counts.same_object_links);
+        try testing.expectEqual(before, try ties(&page));
         if (engine.tracedValue(try fixture.platformObject(page.realm, "holder"), .{ .name = "SameObject:" ++ case.attribute })) |edge| {
             edge.release();
             std.debug.print("{s} is kept by a private property\n", .{read});
@@ -94,7 +102,8 @@ test "evt657 r7: a node does not keep the record, the walker or the iterator it 
     inline for (cases) |case| {
         errdefer std.debug.print("of {s}\n", .{case.make});
         try fixture.ok(page.realm, "globalThis.node = made('kept'); 'ok'");
-        try fixture.ok(page.realm, "{ const holder = " ++ make(case, "node") ++ "; weak.holder = new WeakRef(holder); weak.same = holder." ++ case.attribute ++ " === node; } 'ok'");
+        const holder = comptime make(case, "node");
+        try fixture.ok(page.realm, "{ const holder = " ++ holder ++ "; weak.holder = new WeakRef(holder); weak.same = holder." ++ case.attribute ++ " === node; } 'ok'");
         collect(&page);
         try fixture.expect(page.realm, "[weak.same, node.page, String(weak.holder.deref())].join(' ')", "true kept undefined");
     }
