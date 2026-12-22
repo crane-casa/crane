@@ -265,6 +265,15 @@ pub const Body = struct {
         pipe.release();
     }
 
+    /// The object that owns this body was garbage collected, and nothing had
+    /// taken the body: a body still arriving goes on arriving with no reader
+    /// (BodyPipe.releaseCollected). Call it before `deinit`.
+    pub fn ownerCollected(self: *Self) void {
+        const pipe = self.pipe orelse return;
+        self.pipe = null;
+        pipe.releaseCollected();
+    }
+
     /// Materialize a lazy body into `data` and release `lazy`. No-op if the
     /// body is already in-memory. Used by fire-and-forget senders
     /// (`dom.keepalive_fetch`) that hand the request directly to `AsyncFetch`:

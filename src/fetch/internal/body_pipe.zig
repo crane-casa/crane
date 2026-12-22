@@ -10,7 +10,8 @@
 //! A clone tees the body, so one network end (`PipeSource`) can feed several
 //! readers (`BodyPipe`s, one per body). Each reader has its own copy of what
 //! it has not taken yet. The transfer is cancelled when the last reader goes;
-//! a reader that goes early takes nothing with it.
+//! a reader that goes early takes nothing with it. One exception: a reader
+//! that goes because its owner was garbage collected (`releaseCollected`).
 //!
 //! Blink's equivalent is the BytesConsumer a FetchDataLoader reads, and
 //! WebKit's is FetchBodyOwner's ReadableStreamSource: a native producer, a
@@ -306,6 +307,12 @@ pub const BodyPipe = struct {
         return other;
     }
 
+    /// The owner of this reader was garbage collected without anything having
+    /// read it, stopped it or cancelled it.
+    pub fn releaseCollected(self: *BodyPipe) void {
+        self.release();
+    }
+
     /// This reader is done - read to the end, cancelled, or its body freed.
     /// The last reader to go stops the network.
     pub fn release(self: *BodyPipe) void {
@@ -498,4 +505,122 @@ test "an observer's end is incomplete on a failure and when the last reader goes
         try testing.expectEqual(@as(?bool, false), watcher.ended);
         try testing.expectEqual(@as(usize, 1), watcher.ends);
     }
+}
+
+/// What the producer of the collected-reader tests was told.
+const Told = struct { paused: bool, cancelled: usize };
+
+fn told(producer: *const PausingProducer) Told {
+    return .{ .paused = producer.paused, .cancelled = producer.cancelled };
+}
+
+test "a reader whose owner was collected leaves the producer running: the observer sees the whole body and its complete end" {
+    const source = try PipeSource.create(testing.allocator);
+    var producer: PausingProducer = .{};
+    source.producer = .{ .context = &producer, .cancel = PausingProducer.cancel, .pause = PausingProducer.pause, .unpause = PausingProducer.unpause };
+    var watcher: RecordingObserver = .{};
+    defer watcher.seen.deinit(testing.allocator);
+    source.observer = watcher.observer();
+    const pipe = try source.branch();
+    source.push("ab");
+    pipe.releaseCollected();
+    try testing.expectEqual(Told{ .paused = false, .cancelled = 0 }, told(&producer));
+    // The producer still has the source to deliver into, and to end.
+    source.push("cd");
+    try testing.expectEqualStrings("abcd", watcher.seen.items);
+    try testing.expectEqual(@as(?bool, null), watcher.ended);
+    source.finish();
+    try testing.expectEqual(@as(?bool, true), watcher.ended);
+    try testing.expectEqual(@as(usize, 1), watcher.ends);
+    try testing.expectEqual(@as(usize, 0), producer.cancelled);
+}
+
+test "a body nobody is left to read pauses its producer at the high-water mark, counting what the collected reader had not taken" {
+    const source = try PipeSource.create(testing.allocator);
+    var producer: PausingProducer = .{};
+    source.producer = .{ .context = &producer, .cancel = PausingProducer.cancel, .pause = PausingProducer.pause, .unpause = PausingProducer.unpause };
+    const pipe = try source.branch();
+    const chunk = @as([(64 * 1024)]u8, @splat('z'));
+    var pushed: usize = 0;
+    while (pushed < high_water_mark / 2) : (pushed += chunk.len) source.push(&chunk);
+    pipe.releaseCollected();
+    try testing.expectEqual(Told{ .paused = false, .cancelled = 0 }, told(&producer));
+    while (!producer.paused and pushed < 2 * high_water_mark) : (pushed += chunk.len) source.push(&chunk);
+    // Where it pauses for a reader that takes nothing.
+    try testing.expectEqual(high_water_mark, pushed);
+    try testing.expectEqual(Told{ .paused = true, .cancelled = 0 }, told(&producer));
+    // Paused with nobody to go on for: it stays so until its end.
+    source.fail(.{ .kind = .aborted });
+    try testing.expectEqual(Told{ .paused = true, .cancelled = 0 }, told(&producer));
+}
+
+test "a paused producer stays paused when its reader is collected" {
+    const source = try PipeSource.create(testing.allocator);
+    var producer: PausingProducer = .{};
+    source.producer = .{ .context = &producer, .cancel = PausingProducer.cancel, .pause = PausingProducer.pause, .unpause = PausingProducer.unpause };
+    const pipe = try source.branch();
+    const chunk = @as([(64 * 1024)]u8, @splat('z'));
+    while (!producer.paused) source.push(&chunk);
+    pipe.releaseCollected();
+    try testing.expectEqual(Told{ .paused = true, .cancelled = 0 }, told(&producer));
+    source.finish();
+}
+
+test "a reader that cancels ends the producer once no reader is left, whichever of it and a collected one went first" {
+    for ([_]bool{ true, false }) |collected_first| {
+        const source = try PipeSource.create(testing.allocator);
+        var producer: PausingProducer = .{};
+        source.producer = .{ .context = &producer, .cancel = PausingProducer.cancel };
+        const a = try source.branch();
+        source.push("ab");
+        const b = try a.tee();
+        if (collected_first) a.releaseCollected() else b.release();
+        try testing.expectEqual(@as(usize, 0), producer.cancelled);
+        if (collected_first) b.release() else a.releaseCollected();
+        try testing.expectEqual(@as(usize, 1), producer.cancelled);
+    }
+}
+
+test "two readers both collected leave the producer running" {
+    const source = try PipeSource.create(testing.allocator);
+    var producer: PausingProducer = .{};
+    source.producer = .{ .context = &producer, .cancel = PausingProducer.cancel };
+    const a = try source.branch();
+    const b = try a.tee();
+    a.releaseCollected();
+    b.releaseCollected();
+    try testing.expectEqual(@as(usize, 0), producer.cancelled);
+    source.push("ab");
+    source.finish();
+}
+
+test "a failure after the reader was collected ends the source with its reason" {
+    const Reason = struct {
+        var released: usize = 0;
+        fn release(_: *anyopaque) void {
+            released += 1;
+        }
+    };
+    Reason.released = 0;
+    const source = try PipeSource.create(testing.allocator);
+    var producer: PausingProducer = .{};
+    source.producer = .{ .context = &producer, .cancel = PausingProducer.cancel };
+    const pipe = try source.branch();
+    pipe.releaseCollected();
+    try testing.expectEqual(@as(usize, 0), producer.cancelled);
+    var token: u8 = 0;
+    source.fail(.{ .kind = .aborted, .reason = &token, .release_reason = Reason.release });
+    try testing.expectEqual(@as(usize, 1), Reason.released);
+    try testing.expectEqual(@as(usize, 0), producer.cancelled);
+}
+
+test "a collected reader of a body that has ended frees its source" {
+    const source = try PipeSource.create(testing.allocator);
+    var producer: PausingProducer = .{};
+    source.producer = .{ .context = &producer, .cancel = PausingProducer.cancel };
+    const pipe = try source.branch();
+    source.push("ab");
+    source.finish();
+    pipe.releaseCollected();
+    try testing.expectEqual(@as(usize, 0), producer.cancelled);
 }

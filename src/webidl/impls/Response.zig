@@ -204,6 +204,15 @@ pub fn deinit(instance: *runtime.Instance) void {
         internal.signal = null;
         internal.signal_pin.release(instance);
 
+        // A body still arriving that script never asked for: its transfer
+        // goes on without the Response (GitHub #739). A stream made for it
+        // took the pipe, and keeps itself while the network can deliver
+        // (fetch_body.PipeStream `network_hold`). An opaque response's body
+        // is its internal response's. The end of the realm comes here too:
+        // its fetches are terminated by their agent (AgentFetches.
+        // terminateGroup, sweep), whatever became of their readers.
+        if (internal.response.body) |body| body.ownerCollected();
+        if (internal.response.internal) |inner| if (inner.body) |body| body.ownerCollected();
         internal.response.deinit();
         allocator.destroy(internal);
     }

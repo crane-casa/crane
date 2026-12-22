@@ -1,0 +1,423 @@
+//! A Response nobody keeps is collected while its body is still arriving
+//! (GitHub #739). The transfer goes on without it: the server sees the
+//! connection open until the body ends, Resource Timing reports the whole
+//! body, and the HTTP cache stores it - as with a Response the page keeps.
+//! Before, freeing the Response stopped the transfer, at a moment only the
+//! collector chose. An abort, the end of the document or of the worker, and
+//! the Browser's end still stop it.
+//!
+//! Chrome 159, Firefox 161 and Safari 27.3 keep the connection open; src/
+//! fetch/internal/body_pipe.zig names what holds the transfer in each.
+//!
+//! Deterministic: the server sends half of the body and holds the rest until
+//! the test lets it go, and it counts the connections the client closed on
+//! it meanwhile. The page watches the Response with a WeakRef and allocates
+//! until it is gone, so every check comes after the collection.
+const std = @import("std");
+const testing = std.testing;
+const runtime = @import("runtime");
+const engine = @import("engine");
+const dom = @import("dom");
+const html = @import("html");
+const browser_mod = @import("browser");
+const clock = @import("clock");
+const LoopbackListener = @import("loopback_listener").LoopbackListener;
+
+const Browser = browser_mod.Browser;
+const BackForwardCache = browser_mod.back_forward_cache.BackForwardCache;
+
+const half_len = 20_000;
+const body_len = 2 * half_len;
+
+const Server = struct {
+    listener: LoopbackListener,
+    thread: ?std.Thread = null,
+    active: std.atomic.Value(u32) = .init(0),
+    released: std.atomic.Value(bool) = .init(false),
+    /// Requests for /drip.
+    drips: std.atomic.Value(u32) = .init(0),
+    /// Those whose connection the client closed before the body's end.
+    closed: std.atomic.Value(u32) = .init(0),
+
+    fn start() !*Server {
+        const self = try testing.allocator.create(Server);
+        errdefer testing.allocator.destroy(self);
+        self.* = .{ .listener = try LoopbackListener.open(.{}) };
+        errdefer self.listener.close();
+        self.thread = try std.Thread.spawn(.{}, serve, .{self});
+        return self;
+    }
+
+    fn stop(self: *Server) void {
+        self.release();
+        self.listener.stop();
+        self.thread.?.join();
+        self.listener.close();
+        while (self.active.load(.acquire) != 0) clock.sleep(std.time.ns_per_ms);
+        testing.allocator.destroy(self);
+    }
+
+    /// The second half of every body goes, now and from now on.
+    fn release(self: *Server) void {
+        self.released.store(true, .release);
+    }
+
+    fn serve(self: *Server) void {
+        while (self.listener.accept()) |stream| {
+            _ = self.active.fetchAdd(1, .acq_rel);
+            const thread = std.Thread.spawn(.{}, answerAndClose, .{ self, stream }) catch {
+                stream.close(testing.io);
+                _ = self.active.fetchSub(1, .acq_rel);
+                continue;
+            };
+            thread.detach();
+        }
+    }
+
+    fn answerAndClose(self: *Server, stream: std.Io.net.Stream) void {
+        defer _ = self.active.fetchSub(1, .acq_rel);
+        defer stream.close(testing.io);
+        self.answer(stream) catch {};
+    }
+
+    fn answer(self: *Server, stream: std.Io.net.Stream) !void {
+        var input: [8192]u8 = undefined;
+        var reader = stream.reader(testing.io, &input);
+        while (std.mem.indexOf(u8, reader.interface.buffered(), "\r\n\r\n") == null) try reader.interface.fillMore();
+        const request = reader.interface.buffered();
+        var output: [0]u8 = .{};
+        var writer = stream.writer(testing.io, &output);
+        const out = &writer.interface;
+        if (!std.mem.startsWith(u8, request, "GET /drip")) {
+            const doc = "<!doctype html><link rel=\"icon\" href=\"data:,\"><title>page</title>";
+            try out.print("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n{s}", .{ doc.len, doc });
+            return out.flush();
+        }
+        _ = self.drips.fetchAdd(1, .acq_rel);
+        try out.print("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {d}\r\nCache-Control: max-age=600\r\nConnection: close\r\n\r\n", .{body_len});
+        const half = @as([half_len]u8, @splat('a'));
+        try out.writeAll(&half);
+        try out.flush();
+        while (!self.released.load(.acquire)) {
+            // The client sends nothing more, so anything to read is its end
+            // of the connection closing.
+            var ready: [1]std.posix.pollfd = .{.{ .fd = stream.socket.handle, .events = std.posix.POLL.IN, .revents = 0 }};
+            if ((std.posix.poll(&ready, 2) catch 0) != 0) {
+                _ = self.closed.fetchAdd(1, .acq_rel);
+                return;
+            }
+        }
+        try out.writeAll(&half);
+        try out.flush();
+    }
+};
+
+/// In the page and in its worker: `drop(url, init)` fetches and keeps only a
+/// WeakRef, and answers once the Response is collected.
+const library =
+    \\async function collected(ref) {
+    \\  // Only a full collection clears a WeakRef, and only old objects bring
+    \\  // one: garbage lives eight rounds.
+    \\  const garbage = [];
+    \\  for (let i = 0; i < 1000 && ref.deref(); i++) {
+    \\    garbage[i % 8] = Array.from({ length: 50000 }, (_, j) => ({ j, s: 'x' + j }));
+    \\    await new Promise(r => setTimeout(r, 0));
+    \\  }
+    \\  return ref.deref() ? 'not collected' : 'collected';
+    \\}
+    \\async function drop(url, init) {
+    \\  let ref;
+    \\  await fetch(url, init).then(r => { ref = new WeakRef(r); });
+    \\  return collected(ref);
+    \\}
+    \\async function entry(url) {
+    \\  for (let i = 0; i < 500; i++) {
+    \\    const [e] = performance.getEntriesByName(url);
+    \\    if (e) return e.encodedBodySize + ',' + e.decodedBodySize;
+    \\    await new Promise(r => setTimeout(r, 10));
+    \\  }
+    \\  return 'no entry';
+    \\}
+    \\const AsyncFunction = (async () => {}).constructor;
+    \\const run = source => new AsyncFunction(source)().then(String, e => 'threw ' + e);
+;
+
+const Where = enum { window, worker };
+
+const Fixture = struct {
+    server: *Server,
+    browser: *Browser,
+    base_buf: [64]u8 = undefined,
+    base: []const u8 = "",
+    drip: [80]u8 = undefined,
+
+    fn start() !*Fixture {
+        const self = try testing.allocator.create(Fixture);
+        errdefer testing.allocator.destroy(self);
+        self.* = .{ .server = try Server.start(), .browser = undefined };
+        errdefer self.server.stop();
+        self.base = try std.fmt.bufPrint(&self.base_buf, "http://127.0.0.1:{d}/", .{self.server.listener.port()});
+        self.browser = try Browser.init(testing.allocator, .{ .snapshot_path = "" });
+        errdefer self.browser.deinit();
+        try self.browser.navigateWithOptions(self.base, .window, .{ .skip_load = true });
+        const page = self.browser.current_context orelse return error.NoPage;
+        try page.loadHTML("<!doctype html><link rel=\"icon\" href=\"data:,\"><body>", .{ .base_url = self.base });
+        try page.runScript(library ++
+            \\
+            \\globalThis.answer = '';
+            \\const libraryText = [collected, drop, entry].map(String).join('\n') +
+            \\  '\nconst AsyncFunction = (async () => {}).constructor; const run = ' + run + ';' +
+            \\  "onmessage = async e => postMessage(await run('const base = ' + JSON.stringify(e.data[0]) + ';' + e.data[1]));";
+            \\const worker = new Worker(URL.createObjectURL(new Blob([libraryText], { type: 'text/javascript' })));
+            \\worker.onmessage = e => { answer = e.data; };
+            \\worker.onerror = () => { answer = 'worker error'; };
+        );
+        return self;
+    }
+
+    fn stop(self: *Fixture) void {
+        self.browser.deinit();
+        self.server.stop();
+        testing.allocator.destroy(self);
+    }
+
+    /// What `source`, an async function's body, returns in the page or in
+    /// its worker. `base` is the server's URL there.
+    fn run(self: *Fixture, where: Where, comptime source: []const u8) ![]u8 {
+        const page = self.browser.current_context orelse return error.NoPage;
+        const quoted = "String.raw`" ++ source ++ "`";
+        const script = try std.fmt.allocPrint(testing.allocator, "answer = ''; {s}", .{switch (where) {
+            .window => "run('const base = ' + JSON.stringify(location.href) + ';' + " ++ quoted ++ ").then(a => { answer = a; });",
+            .worker => "worker.postMessage([location.href, " ++ quoted ++ "]);",
+        }});
+        defer testing.allocator.free(script);
+        try page.runScript(script);
+        for (0..3000) |_| {
+            const answer = try page.evaluateScriptToString("answer", testing.allocator);
+            if (answer.len != 0) return answer;
+            testing.allocator.free(answer);
+            _ = try self.browser.runEventLoopBlocking(10);
+        }
+        return error.NoAnswer;
+    }
+
+    fn expect(self: *Fixture, where: Where, comptime source: []const u8, want: []const u8) !void {
+        const got = try self.run(where, source);
+        defer testing.allocator.free(got);
+        try testing.expectEqualStrings(want, got);
+    }
+
+    /// Turn the loop until the server has seen `n` connections closed on it.
+    fn awaitClosed(self: *Fixture, n: u32) !void {
+        for (0..1000) |_| {
+            if (self.server.closed.load(.acquire) == n) return;
+            _ = try self.browser.runEventLoopBlocking(5);
+        }
+        try testing.expectEqual(n, self.server.closed.load(.acquire));
+    }
+
+    /// No connection was closed on the server, some turns later.
+    fn expectStillOpen(self: *Fixture) !void {
+        for (0..20) |_| _ = try self.browser.runEventLoopBlocking(5);
+        try testing.expectEqual(@as(u32, 0), self.server.closed.load(.acquire));
+    }
+};
+
+fn eachPlace(comptime check: fn (*Fixture, Where) anyerror!void) !void {
+    for ([_]Where{ .window, .worker }) |where| {
+        const fixture = try Fixture.start();
+        defer fixture.stop();
+        errdefer std.debug.print("in the {t}\n", .{where});
+        try check(fixture, where);
+    }
+}
+
+test "fetch739: the connection of a collected Response stays open until its body ends, with and without a signal" {
+    try eachPlace(struct {
+        fn check(fixture: *Fixture, where: Where) !void {
+            try fixture.expect(where, "return drop(base + 'drip?plain');", "collected");
+            try fixture.expectStillOpen();
+            try fixture.expect(where, "self.controller = new AbortController(); return drop(base + 'drip?signal', { signal: controller.signal });", "collected");
+            try fixture.expectStillOpen();
+            try fixture.expect(where, "return drop((base + 'drip?opaque').replace('127.0.0.1', 'localhost'), { mode: 'no-cors' });", "collected");
+            try fixture.expectStillOpen();
+            try testing.expectEqual(@as(u32, 3), fixture.server.drips.load(.acquire));
+        }
+    }.check);
+}
+
+test "fetch739: a collected Response's Resource Timing entry has the whole body" {
+    try eachPlace(struct {
+        fn check(fixture: *Fixture, where: Where) !void {
+            try fixture.expect(where, "return drop(base + 'drip');", "collected");
+            fixture.server.release();
+            try fixture.expect(where, "return entry(base + 'drip');", std.fmt.comptimePrint("{d},{d}", .{ body_len, body_len }));
+        }
+    }.check);
+}
+
+test "fetch739: a collected Response's body is stored in the HTTP cache" {
+    try eachPlace(struct {
+        fn check(fixture: *Fixture, where: Where) !void {
+            try fixture.expect(where, "return drop(base + 'drip');", "collected");
+            fixture.server.release();
+            const answer = try fixture.run(where, "await entry(base + 'drip'); return (await (await fetch(base + 'drip')).text()).length;");
+            defer testing.allocator.free(answer);
+            try testing.expectEqualStrings(std.fmt.comptimePrint("{d}", .{body_len}), answer);
+            // Answered from the first response.
+            try testing.expectEqual(@as(u32, 1), fixture.server.drips.load(.acquire));
+        }
+    }.check);
+}
+
+test "fetch739: abort() after the Response was collected ends the transfer" {
+    try eachPlace(struct {
+        fn check(fixture: *Fixture, where: Where) !void {
+            try fixture.expect(where, "self.controller = new AbortController(); return drop(base + 'drip', { signal: controller.signal });", "collected");
+            try fixture.expectStillOpen();
+            try fixture.expect(where, "controller.abort(); return 'aborted';", "aborted");
+            try fixture.awaitClosed(1);
+        }
+    }.check);
+}
+
+test "fetch739: a clone that cancels its body ends the transfer once the other Response is collected" {
+    try eachPlace(struct {
+        fn check(fixture: *Fixture, where: Where) !void {
+            try fixture.expect(where,
+                \\let ref;
+                \\await fetch(base + 'drip').then(r => { ref = new WeakRef(r); self.copy = r.clone(); });
+                \\return collected(ref);
+            , "collected");
+            try fixture.expectStillOpen();
+            try fixture.expect(where, "await copy.body.cancel(); return 'cancelled';", "cancelled");
+            try fixture.awaitClosed(1);
+        }
+    }.check);
+}
+
+test "fetch739: the end of a document, and of a worker, ends the transfer of its collected Response" {
+    const fixture = try Fixture.start();
+    defer fixture.stop();
+    try fixture.expect(.window,
+        \\const frame = self.frame = document.createElement('iframe');
+        \\frame.src = base + 'framed.html';
+        \\await new Promise(r => { frame.onload = r; document.body.append(frame); });
+        \\let ref;
+        \\await frame.contentWindow.fetch(base + 'drip?frame').then(r => { ref = new WeakRef(r); });
+        \\return collected(ref);
+    , "collected");
+    try fixture.expectStillOpen();
+    try fixture.expect(.window, "frame.remove(); return 'removed';", "removed");
+    try fixture.awaitClosed(1);
+
+    try fixture.expect(.worker, "return drop(base + 'drip?worker');", "collected");
+    for (0..20) |_| _ = try fixture.browser.runEventLoopBlocking(5);
+    try testing.expectEqual(@as(u32, 1), fixture.server.closed.load(.acquire));
+    try fixture.expect(.window, "worker.terminate(); return 'terminated';", "terminated");
+    try fixture.awaitClosed(2);
+}
+
+test "fetch739: a Browser that ends with the transfers of collected Responses under way ends them, and leaves nothing" {
+    const server = blk: {
+        const fixture = try Fixture.start();
+        defer testing.allocator.destroy(fixture);
+        const server = fixture.server;
+        errdefer server.stop();
+        {
+            defer fixture.browser.deinit();
+            try fixture.expect(.window, "self.controller = new AbortController(); return drop(base + 'drip?window', { signal: controller.signal });", "collected");
+            try fixture.expect(.worker, "return drop(base + 'drip?worker');", "collected");
+            try fixture.expectStillOpen();
+        }
+        break :blk server;
+    };
+    defer server.stop();
+    for (0..5000) |_| {
+        if (server.closed.load(.acquire) == 2) return;
+        clock.sleep(std.time.ns_per_ms);
+    }
+    try testing.expectEqual(@as(u32, 2), server.closed.load(.acquire));
+}
+
+// ---------------------------------------------------------------------------
+// The back/forward cache
+// ---------------------------------------------------------------------------
+
+fn logReporter(_: ?*anyopaque, _: *const engine.ErrorInfo) void {}
+
+fn evaluateIn(realm: runtime.Context, source: []const u8) ![]u8 {
+    return engine.evaluateClassicScriptToString(realm, .{ .utf8 = source }, "", null, testing.allocator, .{ .report = logReporter });
+}
+
+fn activeRealm(bc: *html.BrowsingContext) ?runtime.Context {
+    const window: *runtime.Instance = @ptrCast(@alignCast(bc.getActiveWindow() orelse return null));
+    return window.ctx;
+}
+
+/// The one top-level browsing context besides the host page's.
+fn popup(browser: *Browser) ?*html.BrowsingContext {
+    const realm = browser.getRealm() orelse return null;
+    const navigables = dom.browser_state.navigablesOf(realm) orelse return null;
+    const record = realm.getRealm() orelse return null;
+    const host: *runtime.Instance = @ptrCast(@alignCast(record.global_object orelse return null));
+    const host_bc = dom.browser_state.browsingContextOf(host);
+    for (navigables.contexts()) |bc| {
+        if (bc.parent != null or bc.orphaned or bc.is_closed) continue;
+        if (host_bc != null and bc == host_bc.?) continue;
+        return bc;
+    }
+    return null;
+}
+
+/// Turn the loop until `source` is true in the popup's active document.
+fn awaitInPopup(browser: *Browser, source: []const u8) !runtime.Context {
+    for (0..2000) |_| {
+        if (popup(browser)) |bc| if (activeRealm(bc)) |realm| {
+            const answer = try evaluateIn(realm, source);
+            defer testing.allocator.free(answer);
+            if (std.mem.eql(u8, answer, "true")) return realm;
+        };
+        _ = try browser.runEventLoopBlocking(5);
+    }
+    return error.TimedOut;
+}
+
+/// What a page that leaves with a body still arriving, and comes back, does:
+/// whether the cache kept it, the connections closed by then, and what the
+/// page saw.
+fn leaveAndReturn(comptime keep: bool) ![]u8 {
+    const fixture = try Fixture.start();
+    defer fixture.stop();
+    const browser = fixture.browser;
+    const opened = try browser.evaluateScript("window.open(location.href + 'a.html', '_blank', 'noopener')");
+    opened.release();
+    const first = try awaitInPopup(browser, "document.readyState === 'complete' && location.pathname === '/a.html'");
+    const started = try evaluateIn(first, library ++ "\nvar state = ''; var log = [];" ++
+        "for (const t of ['pageshow', 'pagehide', 'error', 'unhandledrejection']) addEventListener(t, e => log.push(t + ':' + e.persisted));" ++
+        (if (keep) "fetch('/drip').then(r => { self.kept = r; state = 'ready'; });" else "drop('/drip').then(a => { state = a === 'collected' ? 'ready' : a; });") ++ "''");
+    testing.allocator.free(started);
+    _ = try awaitInPopup(browser, "state === 'ready'");
+    try fixture.expectStillOpen();
+    testing.allocator.free(try evaluateIn(first, "location.href = '/b.html'; ''"));
+    _ = try awaitInPopup(browser, "document.readyState === 'complete' && location.pathname === '/b.html'");
+    for (0..20) |_| _ = try browser.runEventLoopBlocking(5);
+    const cache = browser.scope.existing(BackForwardCache);
+    const cached = if (cache) |c| c.count() else 0;
+    const closed = fixture.server.closed.load(.acquire);
+    testing.allocator.free(try evaluateIn(activeRealm(popup(browser).?).?, "history.back(); ''"));
+    const back = try awaitInPopup(browser, "document.readyState === 'complete' && location.pathname === '/a.html'");
+    for (0..20) |_| _ = try browser.runEventLoopBlocking(5);
+    const log = try evaluateIn(back, "typeof log === 'undefined' ? 'a new page' : log.join()");
+    defer testing.allocator.free(log);
+    return std.fmt.allocPrint(testing.allocator, "cached {d}, closed {d}, same page {}, {s}", .{ cached, closed, back == first, log });
+}
+
+test "fetch739: a page left with a collected Response's body still arriving fares as one that kept the Response" {
+    const kept = try leaveAndReturn(true);
+    defer testing.allocator.free(kept);
+    const dropped = try leaveAndReturn(false);
+    defer testing.allocator.free(dropped);
+    try testing.expectEqualStrings("cached 1, closed 1, same page true, pagehide:true,pageshow:true", kept);
+    try testing.expectEqualStrings(kept, dropped);
+}
