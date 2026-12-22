@@ -76,11 +76,12 @@ pub const Table = struct {
     /// Open addressing by the vtable's address, a power of two of them, at
     /// most half used, none ever taken out. OWNED: the realm's allocator's.
     entries: [*]Entry = undefined,
-    capacity: u32 = 0,
+    /// One less than how many there are; 0 for none.
+    mask: u32 = 0,
     count: u32 = 0,
-    /// 64 less the bits of `capacity`: an address's place is its product's
-    /// high bits.
-    shift: u6 = 0,
+    /// The agent's next open table, or null for its last
+    /// (node_wrappers.Registry `open_tables`).
+    next_open: ?*Table = null,
 
     const Entry = struct {
         vtable: ?*const runtime.VTable,
@@ -91,48 +92,55 @@ pub const Table = struct {
 
     const first_capacity = 16;
 
-    inline fn placeOf(vtable: *const runtime.VTable, shift: u6) usize {
-        return (@intFromPtr(vtable) *% 0x9E3779B97F4A7C15) >> shift;
+    /// A vtable's place: its address, without the bits that two of them - one
+    /// static table each, longer than 64 bytes - may share.
+    inline fn placeOf(vtable: *const runtime.VTable, mask: u32) usize {
+        comptime std.debug.assert(@sizeOf(runtime.VTable) > 64);
+        return (@intFromPtr(vtable) >> 6) & mask;
+    }
+
+    fn all(self: *const Table) []Entry {
+        return if (self.mask == 0) &.{} else self.entries[0 .. self.mask + 1];
     }
 
     /// The prepared object of the interface whose vtable is `vtable`, or
     /// null. Only of an open table, which has an entry.
     inline fn find(self: *const Table, vtable: *const runtime.VTable) ?*ffi.Object {
-        var at = placeOf(vtable, self.shift);
-        while (true) {
-            const entry = &self.entries[at];
-            if (entry.vtable == vtable) return entry.prepared;
-            if (entry.vtable == null) return null;
-            at = (at + 1) & (self.capacity - 1);
+        const at = placeOf(vtable, self.mask);
+        const entry = &self.entries[at];
+        return if (entry.vtable == vtable) entry.prepared else self.findPast(vtable, at);
+    }
+
+    /// Another interface has its place.
+    noinline fn findPast(self: *const Table, vtable: *const runtime.VTable, place_of: usize) ?*ffi.Object {
+        var at = place_of;
+        while (self.entries[at].vtable != null) {
+            at = (at + 1) & self.mask;
+            if (self.entries[at].vtable == vtable) return self.entries[at].prepared;
         }
+        return null;
     }
 
     fn put(self: *Table, allocator: std.mem.Allocator, vtable: *const runtime.VTable, prepared: *ffi.Object) error{OutOfMemory}!void {
-        if ((self.count + 1) * 2 > self.capacity) try self.grow(allocator);
+        if ((self.count + 1) * 2 > self.all().len) try self.grow(allocator);
         self.count += 1;
-        place(self.entries, self.capacity, self.shift, .{ .vtable = vtable, .prepared = prepared });
+        place(self.entries, self.mask, .{ .vtable = vtable, .prepared = prepared });
     }
 
     fn grow(self: *Table, allocator: std.mem.Allocator) error{OutOfMemory}!void {
-        const capacity: u32 = if (self.capacity == 0) first_capacity else self.capacity * 2;
-        const shift: u6 = @intCast(@as(u32, 64) - @ctz(capacity));
-        const entries = try allocator.alloc(Entry, capacity);
+        const entries = try allocator.alloc(Entry, @max(first_capacity, self.all().len * 2));
+        const mask: u32 = @intCast(entries.len - 1);
         for (entries) |*entry| entry.vtable = null;
-        for (self.entries[0..self.capacity]) |entry| if (entry.vtable != null) place(entries.ptr, capacity, shift, entry);
-        self.free(allocator);
+        for (self.all()) |entry| if (entry.vtable != null) place(entries.ptr, mask, entry);
+        allocator.free(self.all());
         self.entries = entries.ptr;
-        self.capacity = capacity;
-        self.shift = shift;
+        self.mask = mask;
     }
 
-    fn place(entries: [*]Entry, capacity: u32, shift: u6, entry: Entry) void {
-        var at = placeOf(entry.vtable.?, shift);
-        while (entries[at].vtable != null) at = (at + 1) & (capacity - 1);
+    fn place(entries: [*]Entry, mask: u32, entry: Entry) void {
+        var at = placeOf(entry.vtable.?, mask);
+        while (entries[at].vtable != null) at = (at + 1) & mask;
         entries[at] = entry;
-    }
-
-    fn free(self: *Table, allocator: std.mem.Allocator) void {
-        if (self.capacity != 0) allocator.free(self.entries[0..self.capacity]);
     }
 
     /// The realm leaves its agent's map or is detached, or its cache ends:
@@ -140,18 +148,38 @@ pub const Table = struct {
     /// go. Nothing opens the table again (`learn` asks for an attached
     /// realm). On the agent's thread, its isolate alive.
     pub fn close(self: *Table, allocator: std.mem.Allocator) void {
-        self.isolate = null;
-        for (self.entries[0..self.capacity]) |entry| if (entry.vtable != null) ffi.v8_Object_Dispose(entry.prepared);
-        self.free(allocator);
-        self.capacity = 0;
+        if (self.isolate != null) self.leave();
+        for (self.all()) |entry| if (entry.vtable != null) ffi.v8_Object_Dispose(entry.prepared);
+        allocator.free(self.all());
+        self.mask = 0;
         self.count = 0;
+    }
+
+    /// Asked no more: out of its agent's list. Its handles stay until `close`.
+    fn leave(self: *Table) void {
+        self.isolate = null;
+        var link = &self.registry.open_tables;
+        while (link.*) |table| : (link = &table.next_open) if (table == self) {
+            link.* = self.next_open;
+            break;
+        };
+        self.next_open = null;
+    }
+
+    /// `registry`'s agent will run no more script: no realm of its wraps a
+    /// node the short way from here on (node_wrappers `ended`).
+    pub fn closeAllOf(registry: *node_wrappers.Registry) void {
+        while (registry.open_tables) |table| table.leave();
     }
 };
 
 /// `realm`'s table while it is open: the realm is attached, in its agent's map
 /// and `isolate`'s, and some interface's wrapper is a copy in it.
 pub inline fn openTable(isolate: *ffi.Isolate, realm: runtime.Context) ?*Table {
-    const cache: *WrapperCache = @ptrCast(@alignCast(realm.getV8WrapperCacheStorage() orelse return null));
+    // The word read as what it is (wrapper_cache.zig sets it): a cast of its
+    // value would test its alignment at every wrap.
+    const word: ?*anyopaque = realm.getV8WrapperCacheStorage();
+    const cache = @as(*const ?*WrapperCache, @ptrCast(&word)).* orelse return null;
     return if (cache.plain.isolate == isolate) &cache.plain else null;
 }
 
@@ -162,21 +190,24 @@ pub inline fn openTable(isolate: *ffi.Isolate, realm: runtime.Context) ?*Table {
 /// `instance` lives, as for every conversion. A node's teardown severs its
 /// wrapper first and says so in its own words, which are asked last.
 pub inline fn wrap(isolate: *ffi.Isolate, instance: *runtime.Instance, comptime where: Where) ?*ffi.Object {
-    return wrapIn(openTable(isolate, instance.ctx) orelse return null, isolate, instance, where);
+    const table = openTable(isolate, instance.ctx) orelse return null;
+    const prepared = table.find(instance.vtable) orelse return null;
+    return wrapWith(table, isolate, prepared, dom.node_base.ofState(instance.state), instance, where);
 }
 
 /// Whether V8 has a handle scope open for what is done here and closes it after: a binding's callback has one of its own
 /// (call_frame.zig). Anywhere else the wrap opens one.
 pub const Where = enum { in_a_callback, anywhere };
 
-/// `wrap` of an object of the realm whose open table `table` is.
-pub inline fn wrapIn(table: *Table, isolate: *ffi.Isolate, instance: *runtime.Instance, comptime where: Where) ?*ffi.Object {
-    const prepared = table.find(instance.vtable) orelse return null;
-    const registry = table.registry;
-    if (registry.ended) return null;
-    const node = dom.node_base.ofState(instance.state);
+/// `wrap` of the node `node`, whose instance `instance` is, of the realm whose
+/// open table `table` is.
+pub inline fn wrapIn(table: *Table, isolate: *ffi.Isolate, node: *dom.NodeBase, instance: *runtime.Instance, comptime where: Where) ?*ffi.Object {
+    return wrapWith(table, isolate, table.find(instance.vtable) orelse return null, node, instance, where);
+}
+
+inline fn wrapWith(table: *Table, isolate: *ffi.Isolate, prepared: *ffi.Object, node: *dom.NodeBase, instance: *runtime.Instance, comptime where: Where) ?*ffi.Object {
     if (!node.wrapsPlainly()) return null;
-    if (comptime builtin.mode == .debug) audit(isolate, @fieldParentPtr("plain", table), registry, instance, node);
+    if (comptime builtin.mode == .debug) audit(isolate, @fieldParentPtr("plain", table), table.registry, instance, node);
     // The wrapper's reference first, before anything can see the wrapper
     // (node_wrappers.adopt, design 4.2 step 1).
     dom.refcount.wrapperTakes(node);
@@ -186,7 +217,7 @@ pub inline fn wrapIn(table: *Table, isolate: *ffi.Isolate, instance: *runtime.In
         .anywhere => ffi.v8_NodeWrapper_MakePlain(isolate, prepared, @ptrCast(slot)),
     }
     runtime.instance_lifecycle.markWrapped(instance);
-    registry.live += 1;
+    if (comptime node_wrappers.counts_live) table.registry.live += 1;
     return @ptrCast(slot);
 }
 
@@ -200,7 +231,7 @@ pub fn dropped(raw_registry: ?*anyopaque, raw_slot: ?*anyopaque) callconv(.c) bo
     const registry: *node_wrappers.Registry = @ptrCast(@alignCast(raw_registry.?));
     const slot: *node_wrappers.NodeWrapperSlot = @ptrCast(@alignCast(raw_slot.?));
     const node = dom.refcount.nodeOfWrapperSlot(slot);
-    registry.live -= 1;
+    if (comptime node_wrappers.counts_live) registry.live -= 1;
     // The node stands: its wrapper's reference held it until now.
     const instance = node.registeredInstance() orelse return recorded(registry, node, null);
     // No engine object reaches the node from here ([wrap_tracking]).
@@ -220,7 +251,7 @@ noinline fn recorded(registry: *node_wrappers.Registry, node: *dom.NodeBase, ins
 /// wrap is plain.
 fn audit(isolate: *ffi.Isolate, cache: *WrapperCache, registry: *node_wrappers.Registry, instance: *runtime.Instance, node: *dom.NodeBase) void {
     invariant.assert(ffi.v8_Isolate_GetCurrent() == isolate, @src());
-    invariant.assert(!registry.in_walk, @src());
+    invariant.assert(!registry.in_walk and !registry.ended, @src());
     invariant.assert(dom.instance_bridge.getNodeBaseUnaudited(@ptrCast(instance)) == node, @src());
     invariant.assert(cache.in_realm_map and !cache.is_tearing_down and !cache.world and cache.detached_holder == null, @src());
     // Everything that waits for a node's wrapper sets the node's bit
@@ -243,13 +274,17 @@ pub fn learn(cache: *WrapperCache, instance: *runtime.Instance, index: u16, isol
     // has ended.
     if (instance.ctx.engine_ctx != @as(?*anyopaque, @ptrCast(context))) return;
     const table = &cache.plain;
-    if (table.capacity != 0 and table.find(instance.vtable) != null) return;
+    if (table.mask != 0 and table.find(instance.vtable) != null) return;
     const registry = node_wrappers.registryOf(isolate) orelse return;
+    if (registry.ended) return;
     const prepared = ffi.v8_Context_PreparedObject(context, index) orelse return;
     table.put(cache.allocator, instance.vtable, prepared) catch {
         ffi.v8_Object_Dispose(prepared);
         return;
     };
+    if (table.isolate != null) return;
     table.registry = registry;
     table.isolate = isolate;
+    table.next_open = registry.open_tables;
+    registry.open_tables = table;
 }

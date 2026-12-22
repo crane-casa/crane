@@ -125,7 +125,7 @@ inline fn tryAnswerMade(comptime Interface: type, comptime make: anytype, info: 
     if (dom_algorithm.owesAtReturn(isolate)) return error.AskGeneric;
     const node = try make(receiver, string_caches.textArgument(isolate, info, 0) orelse return error.AskGeneric);
     // Its interface's first wrapper in this realm takes the long way, as the first of any node's does.
-    if (plain_node_wrap.wrapIn(table, isolate, node.instance(), .in_a_callback) != null) {
+    if (plain_node_wrap.wrapIn(table, isolate, node, node.instance(), .in_a_callback) != null) {
         invariant.assert(layout.returnNodeWrapper(info, &node.wrapper), @src());
     } else if (!binding_plumbing.returnNewWrapper(info, node.instance())) {
         dom.node_creation.destroyUninserted(node.instance());

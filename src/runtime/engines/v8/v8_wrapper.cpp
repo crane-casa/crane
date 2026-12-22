@@ -7276,14 +7276,20 @@ class NodeWrapperRootsHandler final : public EmbedderRootsHandler {
 
     /// Runs on V8's worker threads (15.7: the comment above). It reads
     /// nothing of the handle and touches no node, anchor, registry or
-    /// record: it counts the call on the handler's own atomic and answers
-    /// false, so the handle goes to ResetRoot on the isolate's thread.
+    /// record: it answers false, so the handle goes to ResetRoot on the
+    /// isolate's thread. The builds that test count the call (CRANE_FOR_TESTS)
+    /// on an atomic of the handler's; in Crane as it ships a worker writes
+    /// nothing here, for that word is on the cache line the isolate's thread
+    /// reads at every wrapper it drops meanwhile.
     bool TryResetRoot(const TracedReference<Value>&) final {
+#if CRANE_FOR_TESTS
         try_reset_root_calls_.fetch_add(1, std::memory_order_relaxed);
+#endif
         return false;
     }
 
-    /// TryResetRoot's calls so far (v8_test_NodeWrappers_TryResetRootCalls).
+    /// TryResetRoot's calls so far, where they are counted
+    /// (v8_test_NodeWrappers_TryResetRootCalls).
     uint64_t tryResetRootCalls() const { return try_reset_root_calls_.load(std::memory_order_relaxed); }
 
  private:
