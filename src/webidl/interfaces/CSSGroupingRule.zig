@@ -75,6 +75,7 @@ pub const CSSGroupingRule = struct {
         Meta.MixinTypes,
         struct {
             cached_cssRules: ?*runtime.Instance = null,
+            cached_cssRules_generation: u64 = 0,
             _internal: ?*CSSGroupingRuleImpl.InternalState = null,
         },
     );
@@ -182,11 +183,12 @@ pub const CSSGroupingRule = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_cssRules) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_cssRules_generation)) return cached;
         }
         const value = try CSSGroupingRuleImpl.get_cssRules(instance);
         try @import("dom").same_object_cache.made(instance, value, "cssRules", .per_miss);
         state.own.cached_cssRules = value;
+        state.own.cached_cssRules_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

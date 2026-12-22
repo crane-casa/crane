@@ -68,7 +68,9 @@ pub const SVGAnimatedAngle = struct {
         Meta.MixinTypes,
         struct {
             cached_baseVal: ?*runtime.Instance = null,
+            cached_baseVal_generation: u64 = 0,
             cached_animVal: ?*runtime.Instance = null,
+            cached_animVal_generation: u64 = 0,
             _internal: ?*SVGAnimatedAngleImpl.InternalState = null,
         },
     );
@@ -172,11 +174,12 @@ pub const SVGAnimatedAngle = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_baseVal) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_baseVal_generation)) return cached;
         }
         const value = try SVGAnimatedAngleImpl.get_baseVal(instance);
         try @import("dom").same_object_cache.made(instance, value, "baseVal", .per_miss);
         state.own.cached_baseVal = value;
+        state.own.cached_baseVal_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -186,11 +189,12 @@ pub const SVGAnimatedAngle = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_animVal) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_animVal_generation)) return cached;
         }
         const value = try SVGAnimatedAngleImpl.get_animVal(instance);
         try @import("dom").same_object_cache.made(instance, value, "animVal", .per_miss);
         state.own.cached_animVal = value;
+        state.own.cached_animVal_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

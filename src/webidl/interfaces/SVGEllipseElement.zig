@@ -268,9 +268,13 @@ pub const SVGEllipseElement = struct {
         Meta.MixinTypes,
         struct {
             cached_cx: ?*runtime.Instance = null,
+            cached_cx_generation: u64 = 0,
             cached_cy: ?*runtime.Instance = null,
+            cached_cy_generation: u64 = 0,
             cached_rx: ?*runtime.Instance = null,
+            cached_rx_generation: u64 = 0,
             cached_ry: ?*runtime.Instance = null,
+            cached_ry_generation: u64 = 0,
             _internal: ?*SVGEllipseElementImpl.InternalState = null,
         },
     );
@@ -378,11 +382,12 @@ pub const SVGEllipseElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_cx) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_cx_generation)) return cached;
         }
         const value = try SVGEllipseElementImpl.get_cx(instance);
         try @import("dom").same_object_cache.made(instance, value, "cx", .per_miss);
         state.own.cached_cx = value;
+        state.own.cached_cx_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -392,11 +397,12 @@ pub const SVGEllipseElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_cy) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_cy_generation)) return cached;
         }
         const value = try SVGEllipseElementImpl.get_cy(instance);
         try @import("dom").same_object_cache.made(instance, value, "cy", .per_miss);
         state.own.cached_cy = value;
+        state.own.cached_cy_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -406,11 +412,12 @@ pub const SVGEllipseElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_rx) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_rx_generation)) return cached;
         }
         const value = try SVGEllipseElementImpl.get_rx(instance);
         try @import("dom").same_object_cache.made(instance, value, "rx", .per_miss);
         state.own.cached_rx = value;
+        state.own.cached_rx_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -420,11 +427,12 @@ pub const SVGEllipseElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_ry) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_ry_generation)) return cached;
         }
         const value = try SVGEllipseElementImpl.get_ry(instance);
         try @import("dom").same_object_cache.made(instance, value, "ry", .per_miss);
         state.own.cached_ry = value;
+        state.own.cached_ry_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

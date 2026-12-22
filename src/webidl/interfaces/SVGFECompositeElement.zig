@@ -294,17 +294,29 @@ pub const SVGFECompositeElement = struct {
         Meta.MixinTypes,
         struct {
             cached_in1: ?*runtime.Instance = null,
+            cached_in1_generation: u64 = 0,
             cached_in2: ?*runtime.Instance = null,
+            cached_in2_generation: u64 = 0,
             cached_operator: ?*runtime.Instance = null,
+            cached_operator_generation: u64 = 0,
             cached_k1: ?*runtime.Instance = null,
+            cached_k1_generation: u64 = 0,
             cached_k2: ?*runtime.Instance = null,
+            cached_k2_generation: u64 = 0,
             cached_k3: ?*runtime.Instance = null,
+            cached_k3_generation: u64 = 0,
             cached_k4: ?*runtime.Instance = null,
+            cached_k4_generation: u64 = 0,
             cached_x: ?*runtime.Instance = null,
+            cached_x_generation: u64 = 0,
             cached_y: ?*runtime.Instance = null,
+            cached_y_generation: u64 = 0,
             cached_width: ?*runtime.Instance = null,
+            cached_width_generation: u64 = 0,
             cached_height: ?*runtime.Instance = null,
+            cached_height_generation: u64 = 0,
             cached_result: ?*runtime.Instance = null,
+            cached_result_generation: u64 = 0,
             _internal: ?*SVGFECompositeElementImpl.InternalState = null,
         },
     );
@@ -472,11 +484,12 @@ pub const SVGFECompositeElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_in1) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_in1_generation)) return cached;
         }
         const value = try SVGFECompositeElementImpl.get_in1(instance);
         try @import("dom").same_object_cache.made(instance, value, "in1", .per_miss);
         state.own.cached_in1 = value;
+        state.own.cached_in1_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -486,11 +499,12 @@ pub const SVGFECompositeElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_in2) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_in2_generation)) return cached;
         }
         const value = try SVGFECompositeElementImpl.get_in2(instance);
         try @import("dom").same_object_cache.made(instance, value, "in2", .per_miss);
         state.own.cached_in2 = value;
+        state.own.cached_in2_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -500,11 +514,12 @@ pub const SVGFECompositeElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_operator) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_operator_generation)) return cached;
         }
         const value = try SVGFECompositeElementImpl.get_operator(instance);
         try @import("dom").same_object_cache.made(instance, value, "operator", .per_miss);
         state.own.cached_operator = value;
+        state.own.cached_operator_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -514,11 +529,12 @@ pub const SVGFECompositeElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_k1) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_k1_generation)) return cached;
         }
         const value = try SVGFECompositeElementImpl.get_k1(instance);
         try @import("dom").same_object_cache.made(instance, value, "k1", .per_miss);
         state.own.cached_k1 = value;
+        state.own.cached_k1_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -528,11 +544,12 @@ pub const SVGFECompositeElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_k2) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_k2_generation)) return cached;
         }
         const value = try SVGFECompositeElementImpl.get_k2(instance);
         try @import("dom").same_object_cache.made(instance, value, "k2", .per_miss);
         state.own.cached_k2 = value;
+        state.own.cached_k2_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -542,11 +559,12 @@ pub const SVGFECompositeElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_k3) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_k3_generation)) return cached;
         }
         const value = try SVGFECompositeElementImpl.get_k3(instance);
         try @import("dom").same_object_cache.made(instance, value, "k3", .per_miss);
         state.own.cached_k3 = value;
+        state.own.cached_k3_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -556,11 +574,12 @@ pub const SVGFECompositeElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_k4) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_k4_generation)) return cached;
         }
         const value = try SVGFECompositeElementImpl.get_k4(instance);
         try @import("dom").same_object_cache.made(instance, value, "k4", .per_miss);
         state.own.cached_k4 = value;
+        state.own.cached_k4_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -569,11 +588,12 @@ pub const SVGFECompositeElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_x) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_x_generation)) return cached;
         }
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_x(instance);
         try @import("dom").same_object_cache.made(instance, value, "x", .per_miss);
         state.own.cached_x = value;
+        state.own.cached_x_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -582,11 +602,12 @@ pub const SVGFECompositeElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_y) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_y_generation)) return cached;
         }
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_y(instance);
         try @import("dom").same_object_cache.made(instance, value, "y", .per_miss);
         state.own.cached_y = value;
+        state.own.cached_y_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -595,11 +616,12 @@ pub const SVGFECompositeElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_width) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_width_generation)) return cached;
         }
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_width(instance);
         try @import("dom").same_object_cache.made(instance, value, "width", .per_miss);
         state.own.cached_width = value;
+        state.own.cached_width_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -608,11 +630,12 @@ pub const SVGFECompositeElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_height) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_height_generation)) return cached;
         }
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_height(instance);
         try @import("dom").same_object_cache.made(instance, value, "height", .per_miss);
         state.own.cached_height = value;
+        state.own.cached_height_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -621,11 +644,12 @@ pub const SVGFECompositeElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_result) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_result_generation)) return cached;
         }
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_result(instance);
         try @import("dom").same_object_cache.made(instance, value, "result", .per_miss);
         state.own.cached_result = value;
+        state.own.cached_result_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

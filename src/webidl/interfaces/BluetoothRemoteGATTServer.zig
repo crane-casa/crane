@@ -80,6 +80,7 @@ pub const BluetoothRemoteGATTServer = struct {
         Meta.MixinTypes,
         struct {
             cached_device: ?*runtime.Instance = null,
+            cached_device_generation: u64 = 0,
             _internal: ?*BluetoothRemoteGATTServerImpl.InternalState = null,
         },
     );
@@ -188,11 +189,12 @@ pub const BluetoothRemoteGATTServer = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_device) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_device_generation)) return cached;
         }
         const value = try BluetoothRemoteGATTServerImpl.get_device(instance);
         try @import("dom").same_object_cache.made(instance, value, "device", .impl_keeps);
         state.own.cached_device = value;
+        state.own.cached_device_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

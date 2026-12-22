@@ -278,10 +278,15 @@ pub const SVGTextPositioningElement = struct {
         Meta.MixinTypes,
         struct {
             cached_x: ?*runtime.Instance = null,
+            cached_x_generation: u64 = 0,
             cached_y: ?*runtime.Instance = null,
+            cached_y_generation: u64 = 0,
             cached_dx: ?*runtime.Instance = null,
+            cached_dx_generation: u64 = 0,
             cached_dy: ?*runtime.Instance = null,
+            cached_dy_generation: u64 = 0,
             cached_rotate: ?*runtime.Instance = null,
+            cached_rotate_generation: u64 = 0,
             _internal: ?*SVGTextPositioningElementImpl.InternalState = null,
         },
     );
@@ -390,11 +395,12 @@ pub const SVGTextPositioningElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_x) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_x_generation)) return cached;
         }
         const value = try SVGTextPositioningElementImpl.get_x(instance);
         try @import("dom").same_object_cache.made(instance, value, "x", .per_miss);
         state.own.cached_x = value;
+        state.own.cached_x_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -404,11 +410,12 @@ pub const SVGTextPositioningElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_y) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_y_generation)) return cached;
         }
         const value = try SVGTextPositioningElementImpl.get_y(instance);
         try @import("dom").same_object_cache.made(instance, value, "y", .per_miss);
         state.own.cached_y = value;
+        state.own.cached_y_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -418,11 +425,12 @@ pub const SVGTextPositioningElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_dx) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_dx_generation)) return cached;
         }
         const value = try SVGTextPositioningElementImpl.get_dx(instance);
         try @import("dom").same_object_cache.made(instance, value, "dx", .per_miss);
         state.own.cached_dx = value;
+        state.own.cached_dx_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -432,11 +440,12 @@ pub const SVGTextPositioningElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_dy) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_dy_generation)) return cached;
         }
         const value = try SVGTextPositioningElementImpl.get_dy(instance);
         try @import("dom").same_object_cache.made(instance, value, "dy", .per_miss);
         state.own.cached_dy = value;
+        state.own.cached_dy_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -446,11 +455,12 @@ pub const SVGTextPositioningElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_rotate) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_rotate_generation)) return cached;
         }
         const value = try SVGTextPositioningElementImpl.get_rotate(instance);
         try @import("dom").same_object_cache.made(instance, value, "rotate", .per_miss);
         state.own.cached_rotate = value;
+        state.own.cached_rotate_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

@@ -717,15 +717,25 @@ pub const Window = struct {
         Meta.MixinTypes,
         struct {
             cached_cookieStore: ?*runtime.Instance = null,
+            cached_cookieStore_generation: u64 = 0,
             cached_viewport: ?*runtime.Instance = null,
+            cached_viewport_generation: u64 = 0,
             cached_screen: ?*runtime.Instance = null,
+            cached_screen_generation: u64 = 0,
             cached_visualViewport: ?*runtime.Instance = null,
+            cached_visualViewport_generation: u64 = 0,
             cached_documentPictureInPicture: ?*runtime.Instance = null,
+            cached_documentPictureInPicture_generation: u64 = 0,
             cached_external: ?*runtime.Instance = null,
+            cached_external_generation: u64 = 0,
             cached_speechSynthesis: ?*runtime.Instance = null,
+            cached_speechSynthesis_generation: u64 = 0,
             cached_indexedDB: ?*runtime.Instance = null,
+            cached_indexedDB_generation: u64 = 0,
             cached_caches: ?*runtime.Instance = null,
+            cached_caches_generation: u64 = 0,
             cached_crypto: ?*runtime.Instance = null,
+            cached_crypto_generation: u64 = 0,
             _internal: ?*WindowImpl.InternalState = null,
         },
     );
@@ -1534,11 +1544,12 @@ pub const Window = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_cookieStore) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_cookieStore_generation)) return cached;
         }
         const value = try WindowImpl.get_cookieStore(instance);
         try @import("dom").same_object_cache.made(instance, value, "cookieStore", .per_miss);
         state.own.cached_cookieStore = value;
+        state.own.cached_cookieStore_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -1553,11 +1564,12 @@ pub const Window = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_viewport) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_viewport_generation)) return cached;
         }
         const value = try WindowImpl.get_viewport(instance);
         try @import("dom").same_object_cache.made(instance, value, "viewport", .impl_keeps);
         state.own.cached_viewport = value;
+        state.own.cached_viewport_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -1575,11 +1587,12 @@ pub const Window = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_screen) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_screen_generation)) return cached;
         }
         const value = try WindowImpl.get_screen(instance);
         try @import("dom").same_object_cache.made(instance, value, "screen", .per_miss);
         state.own.cached_screen = value;
+        state.own.cached_screen_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -1597,11 +1610,12 @@ pub const Window = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_visualViewport) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_visualViewport_generation)) return cached;
         }
         const value = try WindowImpl.get_visualViewport(instance);
         if (value) |child| try @import("dom").same_object_cache.made(instance, child, "visualViewport", .impl_keeps);
         state.own.cached_visualViewport = value;
+        state.own.cached_visualViewport_generation = if (value) |child| runtime.SlabAllocator.generationOf(child) else 0;
         return value;
     }
 
@@ -1801,11 +1815,12 @@ pub const Window = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_documentPictureInPicture) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_documentPictureInPicture_generation)) return cached;
         }
         const value = try WindowImpl.get_documentPictureInPicture(instance);
         try @import("dom").same_object_cache.made(instance, value, "documentPictureInPicture", .impl_keeps);
         state.own.cached_documentPictureInPicture = value;
+        state.own.cached_documentPictureInPicture_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -1834,11 +1849,12 @@ pub const Window = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_external) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_external_generation)) return cached;
         }
         const value = try WindowImpl.get_external(instance);
         try @import("dom").same_object_cache.made(instance, value, "external", .per_miss);
         state.own.cached_external = value;
+        state.own.cached_external_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -1917,11 +1933,12 @@ pub const Window = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_speechSynthesis) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_speechSynthesis_generation)) return cached;
         }
         const value = try WindowImpl.get_speechSynthesis(instance);
         try @import("dom").same_object_cache.made(instance, value, "speechSynthesis", .impl_keeps);
         state.own.cached_speechSynthesis = value;
+        state.own.cached_speechSynthesis_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -2327,11 +2344,12 @@ pub const Window = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_indexedDB) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_indexedDB_generation)) return cached;
         }
         const value = try mixins.WindowOrWorkerGlobalScope.get_indexedDB(instance);
         try @import("dom").same_object_cache.made(instance, value, "indexedDB", .impl_keeps);
         state.own.cached_indexedDB = value;
+        state.own.cached_indexedDB_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -2348,11 +2366,12 @@ pub const Window = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_caches) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_caches_generation)) return cached;
         }
         const value = try mixins.WindowOrWorkerGlobalScope.get_caches(instance);
         try @import("dom").same_object_cache.made(instance, value, "caches", .impl_keeps);
         state.own.cached_caches = value;
+        state.own.cached_caches_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -2363,11 +2382,12 @@ pub const Window = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_crypto) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_crypto_generation)) return cached;
         }
         const value = try mixins.WindowOrWorkerGlobalScope.get_crypto(instance);
         try @import("dom").same_object_cache.made(instance, value, "crypto", .impl_keeps);
         state.own.cached_crypto = value;
+        state.own.cached_crypto_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

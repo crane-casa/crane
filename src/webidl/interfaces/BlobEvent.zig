@@ -80,6 +80,7 @@ pub const BlobEvent = struct {
         Meta.MixinTypes,
         struct {
             cached_data: ?*runtime.Instance = null,
+            cached_data_generation: u64 = 0,
             _internal: ?*BlobEventImpl.InternalState = null,
         },
     );
@@ -208,11 +209,12 @@ pub const BlobEvent = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_data) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_data_generation)) return cached;
         }
         const value = try BlobEventImpl.get_data(instance);
         try @import("dom").same_object_cache.made(instance, value, "data", .impl_keeps);
         state.own.cached_data = value;
+        state.own.cached_data_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

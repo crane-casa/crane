@@ -1,6 +1,7 @@
 # Debugging: An abort through panicExtra inside V8 code is UBSan, not a V8 CHECK
 
 **Date**: 2026-09-30
+**Status**: 2026-12-21 (GitHub #748): what follows is the build with the full sanitizer - Debug, the unit tests, the bug-finding runner - and holds there as written, for V8's inline headers too. The shipped build never had these handlers (its checks are traps), and since this date it has no check at all inside V8's own headers: the same empty handle shows there as a memory fault at address 0, in the function that read the slot (docs/building.md, "What the shipped build checks").
 **Lesson**: When a crash report shows `debug.panicExtra <- <deduplicated_symbol> <- v8_Something`, the abort is Zig's UBSan runtime trapping undefined behaviour in C++ code (the wrapper or V8's inline headers). It is not a V8 CHECK. The handler's static data tells you which load failed and where, and you can read that data out of the binary.
 
 **Why**: Zig builds the C++ it compiles (v8_wrapper.cpp, and V8's inline header code expanded into it) with `-fsanitize=undefined`, and its UBSan runtime (`___ubsan_handle_*`, written in Zig) reports through `std.debug.panicExtra`. The linker folds the handlers into one symbol, so the report names none of them. A real V8 CHECK looks different: it fails inside `v8::internal` frames, prints `# Fatal error in ...` and raises SIGTRAP (see the `v8::Module` lesson).

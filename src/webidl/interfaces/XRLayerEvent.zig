@@ -79,6 +79,7 @@ pub const XRLayerEvent = struct {
         Meta.MixinTypes,
         struct {
             cached_layer: ?*runtime.Instance = null,
+            cached_layer_generation: u64 = 0,
             _internal: ?*XRLayerEventImpl.InternalState = null,
         },
     );
@@ -206,11 +207,12 @@ pub const XRLayerEvent = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_layer) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_layer_generation)) return cached;
         }
         const value = try XRLayerEventImpl.get_layer(instance);
         try @import("dom").same_object_cache.made(instance, value, "layer", .impl_keeps);
         state.own.cached_layer = value;
+        state.own.cached_layer_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

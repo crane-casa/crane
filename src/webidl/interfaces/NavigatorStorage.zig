@@ -56,6 +56,7 @@ pub const NavigatorStorage = struct {
         Meta.MixinTypes,
         struct {
             cached_storage: ?*runtime.Instance = null,
+            cached_storage_generation: u64 = 0,
             _internal: ?*NavigatorStorageImpl.InternalState = null,
         },
     );
@@ -75,11 +76,12 @@ pub const NavigatorStorage = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_storage) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_storage_generation)) return cached;
         }
         const value = try NavigatorStorageImpl.get_storage(instance);
         try @import("dom").same_object_cache.made(instance, value, "storage", .per_miss);
         state.own.cached_storage = value;
+        state.own.cached_storage_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

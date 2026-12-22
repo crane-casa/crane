@@ -173,9 +173,13 @@ pub const GPUDevice = struct {
         Meta.MixinTypes,
         struct {
             cached_features: ?*runtime.Instance = null,
+            cached_features_generation: u64 = 0,
             cached_limits: ?*runtime.Instance = null,
+            cached_limits_generation: u64 = 0,
             cached_adapterInfo: ?*runtime.Instance = null,
+            cached_adapterInfo_generation: u64 = 0,
             cached_queue: ?*runtime.Instance = null,
+            cached_queue_generation: u64 = 0,
             _internal: ?*GPUDeviceImpl.InternalState = null,
         },
     );
@@ -308,11 +312,12 @@ pub const GPUDevice = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_features) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_features_generation)) return cached;
         }
         const value = try GPUDeviceImpl.get_features(instance);
         try @import("dom").same_object_cache.made(instance, value, "features", .impl_keeps);
         state.own.cached_features = value;
+        state.own.cached_features_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -322,11 +327,12 @@ pub const GPUDevice = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_limits) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_limits_generation)) return cached;
         }
         const value = try GPUDeviceImpl.get_limits(instance);
         try @import("dom").same_object_cache.made(instance, value, "limits", .impl_keeps);
         state.own.cached_limits = value;
+        state.own.cached_limits_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -336,11 +342,12 @@ pub const GPUDevice = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_adapterInfo) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_adapterInfo_generation)) return cached;
         }
         const value = try GPUDeviceImpl.get_adapterInfo(instance);
         try @import("dom").same_object_cache.made(instance, value, "adapterInfo", .impl_keeps);
         state.own.cached_adapterInfo = value;
+        state.own.cached_adapterInfo_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -350,11 +357,12 @@ pub const GPUDevice = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_queue) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_queue_generation)) return cached;
         }
         const value = try GPUDeviceImpl.get_queue(instance);
         try @import("dom").same_object_cache.made(instance, value, "queue", .impl_keeps);
         state.own.cached_queue = value;
+        state.own.cached_queue_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

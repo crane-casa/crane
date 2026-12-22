@@ -45,14 +45,19 @@ pub const InternalState = struct {
     pub const node_steps: dom.node_steps.Steps = .{ .attribute_changed = &attributeChangeSteps };
 
     mode: ContextMode = .none,
-    /// The 2D context, made once and handed out by every getContext("2d").
-    context: ?*runtime.Instance = null,
-    /// The canvas keeps its context for as long as its wrapper lives (a
-    /// traced edge: same_object.KeptChild), as Blink's
-    /// HTMLCanvasElement::Trace visits context_.
+    /// The 2D context, made once and handed out by every getContext("2d"),
+    /// which the canvas keeps for as long as its wrapper lives (a traced edge:
+    /// same_object.KeptChild), as Blink's HTMLCanvasElement::Trace visits
+    /// context_. Read through `context`.
     context_kept: same_object.KeptChild = .{},
 
     pub const embedded_in_state = true;
+
+    /// The 2D context, while it lives: the end of the realm it was wrapped in
+    /// frees it, bitmap and all, and the canvas can outlive that.
+    fn context(self: *const InternalState) ?*runtime.Instance {
+        return self.context_kept.get();
+    }
 
     /// What the state owns, with no canvas, realm or engine call: the final
     /// sweep's (`sweepRemaining`). The context, if it is still the one this
@@ -60,8 +65,7 @@ pub const InternalState = struct {
     /// bitmap with it (GH #411: an orphan's 2D context kept its bitmap past
     /// its Browser's end).
     pub fn deinit(self: *InternalState) void {
-        if (self.context) |context| self.context_kept.releaseOwned(context);
-        self.context = null;
+        if (self.context()) |made| self.context_kept.releaseOwned(made);
     }
 };
 
@@ -130,7 +134,7 @@ fn attributeChangeSteps(element: *runtime.Instance, local_name: []const u8, old_
     if (!std.mem.eql(u8, local_name, "width") and !std.mem.eql(u8, local_name, "height")) return;
     const internal = internalOf(element) orelse return;
     if (internal.mode != .@"2d") return;
-    const context = internal.context orelse return;
+    const context = internal.context() orelse return;
     const width, const height = bitmapSize(element);
     dom.image_sources.setBitmapDimensions(context, width, height) catch {};
 }
@@ -141,7 +145,7 @@ fn canvasUsability(instance: *runtime.Instance) dom.image_sources.Usability {
     const width, const height = bitmapSize(instance);
     if (width == 0 or height == 0) return .invalid_state;
     const internal = internalOf(instance) orelse return .invalid_state;
-    if (internal.mode == .@"2d") if (internal.context) |context| if (dom.image_sources.outputBitmap(context)) |bitmap| {
+    if (internal.mode == .@"2d") if (internal.context()) |context| if (dom.image_sources.outputBitmap(context)) |bitmap| {
         return .{ .good = .{
             .width = bitmap.width,
             .height = bitmap.height,
@@ -203,31 +207,31 @@ pub fn call_captureStream(instance: *runtime.Instance, frameRequestRate: webidl.
 pub fn call_getContext(instance: *runtime.Instance, contextId: runtime.DOMString, options: webidl.Opt(runtime.JSValue)) anyerror!?typedefs.RenderingContext {
     const internal = internalOf(instance) orelse return error.InvalidStateError;
     if (!std.mem.eql(u8, contextId.asSlice(), "2d")) return null;
-    switch (internal.mode) {
+    const kept = switch (internal.mode) {
         // "2d" in the none mode: the 2D context creation algorithm, then the
         // mode is 2d.
-        .none => {
-            // 1. Let settings be the result of converting options to the
-            //    dictionary type CanvasRenderingContext2DSettings. (This can
-            //    throw an exception.) Absent, options is null: every member
-            //    its default.
-            const settings: dom.canvas_2d.Settings = if (options.wasPassed())
-                try dom.canvas_2d.convertSettings(engine.currentRealm() orelse instance.ctx, options.getValue(), instance.ctx.allocator)
-            else
-                .{};
-            const context = try interfaces.CanvasRenderingContext2D.init(instance.ctx.allocator, instance.ctx);
-            errdefer interfaces.CanvasRenderingContext2D.deinit(context);
-            const width, const height = bitmapSize(instance);
-            try dom.image_sources.attachContext(context, instance, width, height, settings);
-            internal.context = context;
-            internal.context_kept.made(context);
-            internal.mode = .@"2d";
-        },
+        .none => null,
         // "Return the same object as was returned the last time the method
         // was invoked with this same first argument."
-        .@"2d" => {},
-    }
-    const context = internal.context orelse return null;
+        .@"2d" => internal.context(),
+    };
+    const context = kept orelse made: {
+        // 1. Let settings be the result of converting options to the
+        //    dictionary type CanvasRenderingContext2DSettings. (This can
+        //    throw an exception.) Absent, options is null: every member
+        //    its default.
+        const settings: dom.canvas_2d.Settings = if (options.wasPassed())
+            try dom.canvas_2d.convertSettings(engine.currentRealm() orelse instance.ctx, options.getValue(), instance.ctx.allocator)
+        else
+            .{};
+        const context = try interfaces.CanvasRenderingContext2D.init(instance.ctx.allocator, instance.ctx);
+        errdefer interfaces.CanvasRenderingContext2D.deinit(context);
+        const width, const height = bitmapSize(instance);
+        try dom.image_sources.attachContext(context, instance, width, height, settings);
+        internal.context_kept.made(context);
+        internal.mode = .@"2d";
+        break :made context;
+    };
     try internal.context_kept.handOut(instance, context, context_slot);
     return typedefs.RenderingContext{ .canvas_rendering_context2d = context };
 }
@@ -244,7 +248,7 @@ const CanvasBitmap = struct {
     origin_clean: bool,
 
     fn of(instance: *runtime.Instance) CanvasBitmap {
-        if (internalOf(instance)) |internal| if (internal.mode == .@"2d") if (internal.context) |context| {
+        if (internalOf(instance)) |internal| if (internal.mode == .@"2d") if (internal.context()) |context| {
             if (dom.image_sources.outputBitmap(context)) |bitmap| return .{
                 .width = bitmap.width,
                 .height = bitmap.height,
