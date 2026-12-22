@@ -285,9 +285,10 @@ pub const NodeMemberHold = struct {
 /// the refcount design's `Ref(T)` / `?Ref(T)` (section 1.6). A holder whose
 /// member may be no node (an event's target) keeps such a member some other
 /// way, an edge from its wrapper (engine.traceChild), and a node for script
-/// by its `traceHeldNodes` (`trace`; `keepsForScript` says which); the ones
-/// that still draw an edge for a node too are GitHub #785's. WebKit's holders keep these as plain
-/// members: RangeBoundaryPoint `Ref<Node> m_container`
+/// by its `traceHeldNodes` (`trace`; `keepsForScript` says which). A holder
+/// the node itself keeps draws an edge still (GitHub #785, src/AGENTS.md "DOM
+/// lifetime"). WebKit's holders keep these as plain members:
+/// RangeBoundaryPoint `Ref<Node> m_container`
 /// (Source/WebCore/dom/RangeBoundaryPoint.h), NodeIteratorBase `const
 /// Ref<Node> m_root` (dom/Traversal.h), TreeWalker `Ref<Node> m_current`
 /// (dom/TreeWalker.h), Event `RefPtr<EventTarget> m_target` (dom/Event.h),

@@ -49,9 +49,9 @@ const Own = runtime.OwnState(State, InternalState);
 /// record's wrapper is kept (`traceHeldNodes`; the wrapper redesign's P6) -
 /// or, while the record waits unwrapped in a record queue, while its
 /// observer's is (MutationObserver's own `traceHeldNodes`, as Blink's
-/// MutationObserver::Trace visits records_). Held as bare pointers, a removed node script let go was freed by the next
-/// collection and the record answered from its freed or reissued slot
-/// (crane/ed-mutation-record-nodes-gc.html).
+/// MutationObserver::Trace visits records_). Held as bare pointers, a removed
+/// node script let go was freed by the next collection and the record answered
+/// from its freed or reissued slot (crane/ed-mutation-record-nodes-gc.html).
 ///
 /// Its NodeLists are made when script first reads one - Blink's
 /// RecordWithEmptyNodeLists makes its empty ones lazily; here every record
