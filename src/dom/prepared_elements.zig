@@ -131,12 +131,15 @@ const Storage = struct {
     next: ?*Storage,
 };
 
-/// What the elements of one tag are made from: the head of a `Like(Interface).Image`, whose State follows.
+/// What the elements of one tag are made from: a field of a `Like(Interface).Image`, which has the State beside it.
 pub const Prepared = struct {
-    /// THE COPY ALONE: another element with the State kept, its own word for its Instance, in `document`, the live Document
-    /// that keeps it. As "create an element" leaves it: the root of a detached tree, held by its creator's reference - and in
-    /// no figure yet, which is the caller's to do, once for as many as it makes (`make`). Null without memory.
-    copy: *const fn (elements: *const PreparedElements, prepared: *const Prepared, document: *const NodeBase) ?*NodeBase,
+    /// The State of an element as "create an element" left it, naming no Instance: its first byte, and how many there are.
+    state: *const anyopaque,
+    state_bytes: usize,
+    /// `another` for the interface: called for the elements whose State is not as large as most are (`make`).
+    copy: *const fn (prepared: *const Prepared, document: *const NodeBase) ?*NodeBase,
+    /// An Instance of the interface in storage of the heap's, its State zero; null without memory.
+    fresh: *const fn (slab: *runtime.SlabAllocator) ?*runtime.Instance,
     destroy: *const fn (allocator: std.mem.Allocator, prepared: *const Prepared) void,
     /// Where dead ones of its interface leave their storage: the document's (PreparedElements.storage).
     storage: *runtime.DeadStorage,
@@ -243,7 +246,6 @@ fn Like(comptime Interface: type) type {
     return struct {
         const Image = struct {
             prepared: Prepared,
-            /// The State of an element as "create an element" left it, naming no Instance.
             state: State,
         };
 
@@ -251,7 +253,15 @@ fn Like(comptime Interface: type) type {
             const storage = elements.makeStorage(&Interface.vtable) orelse return null;
             const image = elements.allocator.create(Image) catch return null;
             image.* = .{
-                .prepared = .{ .copy = &another, .destroy = &destroy, .storage = storage, .bytes = instance_bridge.bytesOfState(@sizeOf(State), @alignOf(State)) },
+                .prepared = .{
+                    .state = &image.state,
+                    .state_bytes = @sizeOf(State),
+                    .copy = &copy,
+                    .fresh = &fresh,
+                    .destroy = &destroy,
+                    .storage = storage,
+                    .bytes = instance_bridge.bytesOfState(@sizeOf(State), @alignOf(State)),
+                },
                 .state = @as(*const State, @ptrCast(@alignCast(element.state))).*,
             };
             node_base.ofState(&image.state).setOwnerInstance(null);
@@ -263,19 +273,33 @@ fn Like(comptime Interface: type) type {
             allocator.destroy(image);
         }
 
-        fn another(elements: *const PreparedElements, prepared: *const Prepared, document: *const NodeBase) ?*NodeBase {
-            const image: *const Image = @alignCast(@fieldParentPtr("prepared", prepared));
-            const instance = prepared.storage.take(State) orelse elements.scope.slab.allocWithState(&Interface.vtable, State) catch return null;
-            instance.ctx = document.instance().ctx;
-            const state: *State = @ptrCast(@alignCast(instance.state));
-            state.* = image.state;
-            const node = node_base.ofState(state);
-            node.setOwnerInstance(instance);
-            if (comptime builtin.mode == .debug) audit(node, document);
-            return node;
+        fn copy(prepared: *const Prepared, document: *const NodeBase) ?*NodeBase {
+            return another(State, prepared, document);
+        }
+
+        fn fresh(slab: *runtime.SlabAllocator) ?*runtime.Instance {
+            return slab.allocWithState(&Interface.vtable, State) catch null;
         }
     };
 }
+
+/// THE COPY ALONE: another element with the State kept, its own word for its Instance, in `document`, the live Document that
+/// keeps it. As "create an element" leaves it: the root of a detached tree, held by its creator's reference - and in no
+/// figure yet, which is the caller's to do, once for as many as it makes (`make`). Null without memory. `State` is the
+/// interface's, or another of its size: it is copied as bytes, and a node's NodeBase is at one place in every State.
+inline fn another(comptime State: type, prepared: *const Prepared, document: *const NodeBase) ?*NodeBase {
+    const instance = prepared.storage.take(State) orelse prepared.fresh(prepared.storage.slab) orelse return null;
+    instance.ctx = document.instance().ctx;
+    const Bytes = [@sizeOf(State)]u8;
+    @as(*Bytes, @ptrCast(instance.state)).* = @as(*const Bytes, @ptrCast(prepared.state)).*;
+    const node = node_base.ofState(instance.state);
+    node.setOwnerInstance(instance);
+    if (comptime builtin.mode == .debug) audit(node, document);
+    return node;
+}
+
+/// The State of most elements a page makes: a div, a span, a p, an li, a section. Theirs is copied in line.
+const MostStates = interfaces.HTMLDivElement.State;
 
 /// Where a Document's prepared elements are from its own NodeBase: both are in its State block (as its counts are:
 /// refcount.countsOfDocumentNode).
@@ -307,7 +331,7 @@ pub inline fn forTag(elements: *const PreparedElements, tag: u8) ?*const Prepare
 pub inline fn make(document: *const NodeBase, tag: u8) ?*NodeBase {
     const elements = of(document) orelse return null;
     const prepared = forTag(elements, tag) orelse return null;
-    const node = prepared.copy(elements, prepared, document) orelse return null;
+    const node = (if (prepared.state_bytes == @sizeOf(MostStates)) another(MostStates, prepared, document) else prepared.copy(prepared, document)) orelse return null;
     instance_bridge.registerCopies(elements.bridge, elements.scope, 1, prepared.bytes);
     refcount.detachedNodeMade(elements.counts);
     return node;

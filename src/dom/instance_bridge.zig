@@ -234,7 +234,7 @@ pub inline fn registerCopy(bridge: *Bridge, scope: *runtime.BrowserScope, instan
 /// The counts of `registerCopy`: `copies` nodes that hold `bytes`. A clone gives them before it
 /// returns, whole or failed (dom.node_copy Destination.settle), so `entryCount` is exact wherever
 /// one is not running - at the agent's end too.
-pub fn registerCopies(bridge: *Bridge, scope: *runtime.BrowserScope, copies: usize, bytes: usize) void {
+pub inline fn registerCopies(bridge: *Bridge, scope: *runtime.BrowserScope, copies: usize, bytes: usize) void {
     bridge.nodesMade(scope, copies, bytes);
 }
 
