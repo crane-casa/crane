@@ -1193,6 +1193,24 @@ within the bar, 1 over it, 2 an input check, 3 a STOP file, 4 a pass incomplete,
 went quiet; `crane-pool.sh queue-wait` returns it. `--dry-run` makes every check, including the
 check launches, and keeps nothing.
 
+**The memory pass takes several pages at once** (GitHub #752, 2026-12-22): `--memory-at-once=<n>` on a window
+(`--at-once=<n>` on `perf_bench run`, up to 16) gives the memory and pressure passes n workers. Each has its own
+profile, page server and launches; the journal they write together is the one a single worker writes, launch for
+launch, so the count of records, `perf_bench cost` and merge_gate read it as before (WINDOW says `memory_at_once=`).
+It is for footprints alone: the default pass stays one page at a time, because a page beside it changes a time and a
+cycle count, and `run` refuses `--at-once` without `--collected` or `--pressure`.
+- **What it costs.** One pair's M and C on macos-2 (18 cores, 64 GB): 13 minutes at 8 pages at once, 91 one at a time.
+- **What it changes, measured there on 2026-12-22, each beside one release compile.** The base against a byte copy of
+  itself at 8: within the bar, mean |tip / base - 1| steady .0030, peak .0025, collected .0023 (medians .0011, .0011,
+  .0017); one page at a time, macos-1.local's reference for two files of one commit is .0043 and .0029. A pair already
+  known to be over (138572f0f against b4b45a4aa0) at 8: the same verdict, 31 figures above the bar against 30, 14 not
+  cleared against 16, and a row's ratio moved by .0014 (steady), .0012 (peak) and .0019 (collected) at the median. The
+  figures that changed sides are rows with several levels (`streams.*`, `query.agent-by-text-small`) or within .01 of
+  the bar; a single such row is read again alone (`--only=<page> --memory-runs=15`) before it decides anything.
+- **The quiet gate.** Eight pages are a load of 4 to 9 of their own, so the passes after the first wait for it to fall
+  under the default 3, and never start beside a build. `--load-max=14` lets the window run beside one or two compiles
+  on an 18-core host; leave cores and memory free for the pages themselves.
+
 **Lanes waiting with one base share one window** ([ruling tools3-1], lane tools3, 2026-11-30; queue
 102). macos-1.local runs one cost window at a time, and every pair window measures main's console again: on
 2026-11-30 flakes4, icon2 and netthread1 each measured main 0d3ce3b39 in a window of its own. A cost window
