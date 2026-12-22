@@ -5042,6 +5042,9 @@ struct IsolateData {
     /// holder's Persistent: the host's checkpoint gate asks them all in one
     /// call (v8_Isolate_HostCheckpointAllowed). Isolate's thread only.
     std::vector<MicrotaskQueue*> window_agent_queues;
+    /// Whether V8 has this agent's message listener
+    /// (v8_Isolate_AddProtocolPromiseJobExceptionListener).
+    bool has_message_listener = false;
     /// The isolate's own queue, V8's default, which its API gives nobody:
     /// read off the first context made with no other queue (noteOwnQueue),
     /// null until then. V8 keeps it for the isolate's life. Isolate's thread
@@ -22642,6 +22645,13 @@ static void ProtocolMessageListener(Local<Message> message, Local<Value> excepti
 void v8_Isolate_AddProtocolPromiseJobExceptionListener(Isolate* isolate) {
     Isolate::Scope isolate_scope(isolate);
     isolate->AddMessageListener(ProtocolMessageListener);
+    if (IsolateData* record = isolateData(isolate)) record->has_message_listener = true;
+}
+
+/// Whether V8 has `isolate`'s message listener now - for tests.
+bool v8_Debug_HasMessageListener(Isolate* isolate) {
+    const IsolateData* record = isolateData(isolate);
+    return record && record->has_message_listener;
 }
 
 /// Take that listener off, with the isolate entered as above. What a promise
@@ -22660,6 +22670,7 @@ void v8_Isolate_AddProtocolPromiseJobExceptionListener(Isolate* isolate) {
 void v8_Isolate_RemoveProtocolPromiseJobExceptionListener(Isolate* isolate) {
     Isolate::Scope isolate_scope(isolate);
     isolate->RemoveMessageListeners(ProtocolMessageListener);
+    if (IsolateData* record = isolateData(isolate)) record->has_message_listener = false;
 }
 
 /// V8's IsJSApiWrapperNativeErrorCallback, asked by Error.isError for an API

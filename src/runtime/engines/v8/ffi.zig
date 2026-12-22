@@ -4814,6 +4814,8 @@ pub extern fn v8_Isolate_AddProtocolPromiseJobExceptionListener(isolate: *Isolat
 /// Take that listener off: what a promise job ends with from here on is
 /// dropped, and V8 prints nothing of it. The isolate is entered.
 pub extern fn v8_Isolate_RemoveProtocolPromiseJobExceptionListener(isolate: *Isolate) void;
+/// Whether V8 has `isolate`'s message listener now: for tests.
+pub extern fn v8_Debug_HasMessageListener(isolate: *Isolate) bool;
 
 /// ECMAScript ParseModule: compile `source` as a module whose ScriptOrigin
 /// names `resource_name` (null: ""), puts it at the 0-based `line_offset` /
