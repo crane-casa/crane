@@ -208,9 +208,14 @@ const ForcedVisited = struct {
     const vtable: dom.inspector_probes.VTable = blk: {
         var v: dom.inspector_probes.VTable = undefined;
         v.force_pseudo_state = force;
+        v.force_starting_style = noStartingStyle;
         v.flush_slot_distribution = noFlush;
         break :blk v;
     };
+
+    fn noStartingStyle(_: *anyopaque, _: *runtime.Instance) bool {
+        return false;
+    }
 
     fn noFlush(_: *anyopaque, _: *runtime.Instance, _: bool) void {}
 };
