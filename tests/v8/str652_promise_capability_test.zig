@@ -89,7 +89,7 @@ fn expose(realm: runtime.Context, capability: *const protocol.PromiseCapability,
     try run(realm, try std.fmt.bufPrint(&buf, "{s}.then(v => {{ globalThis.{s}Seen = 'fulfilled ' + String(v); }}, e => {{ globalThis.{s}Seen = 'rejected ' + String(e); }});", .{ name, name, name }));
 }
 
-test "a pending capability is one realm-tagged handle, and releasing it leaves none" {
+test "a pending capability is one handle, in no table of the process's, and releasing it leaves none" {
     defer test_agent.close();
     _ = try agent();
     const w = try windowRealm();
@@ -97,7 +97,7 @@ test "a pending capability is one realm-tagged handle, and releasing it leaves n
     const tags0 = ffi.v8_Debug_RealmTaggedHandleCount();
     var capabilities: [10]protocol.PromiseCapability = undefined;
     for (&capabilities) |*c| c.* = try protocol.createPromise(w);
-    try std.testing.expectEqual(tags0 + capabilities.len, ffi.v8_Debug_RealmTaggedHandleCount());
+    try std.testing.expectEqual(tags0, ffi.v8_Debug_RealmTaggedHandleCount());
     for (&capabilities) |*c| protocol.releasePromiseCapability(c);
     try std.testing.expectEqual(tags0, ffi.v8_Debug_RealmTaggedHandleCount());
 }
