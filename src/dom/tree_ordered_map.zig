@@ -1467,6 +1467,10 @@ pub const QueryStats = struct {
     /// ancestor's remembered answer decided.
     chained: usize = 0,
     remembered: usize = 0,
+    /// Candidates tested by their own compound alone, the one element with
+    /// the selector's ID having decided its combinators
+    /// (selector_matching.forEachBelowId).
+    below_id: usize = 0,
     /// The elements their walks visited, and those the making of the query
     /// index's lists did (dom.query_index).
     visited: usize = 0,
