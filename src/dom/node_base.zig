@@ -307,7 +307,10 @@ pub const NodeBase = extern struct {
         /// script gave a wrapper of it a property of its own, which may hide
         /// a name (the engine adapter's, at each write; never cleared).
         own_names: bool = false,
-        _: u3 = 0,
+        /// On a form: a control of its own can be elsewhere in its tree than below it - one that named it, or one the parser
+        /// gave it - so what it holds is looked for in the whole tree (html.forms.held_elements; never cleared).
+        holds_outside: bool = false,
+        _: u2 = 0,
 
         inline fn childrenChanged(self: *ChildFacts) void {
             self.elements_known = false;
