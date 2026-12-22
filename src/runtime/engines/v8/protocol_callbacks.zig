@@ -1624,7 +1624,7 @@ pub fn callUserObjectOperationAs(
 ) Error!engine.Returned(R) {
     // The callback by one call into V8, where it covers the call (lane evt657).
     if (support.handleOf(callback.object.value)) |handle| {
-        if (invokeDirect(R, return_options.identifier, realm, handle, callback.context, .{ .realm = callback.realm, .timing_recorded = callback.timing_recorded, .script_function = callback.script_function }, operation, this_arg, args, behavior, deferred)) |answer| return answer;
+        if (invokeDirect(R, return_options.identifier, realm, handle, callback.context, .{ .realm = callback.realm, .timing_recorded = callback.timing_recorded, .script_function = callback.script_function, .this_rooted = callback.this_rooted }, operation, this_arg, args, behavior, deferred)) |answer| return answer;
     }
     const entered = try support.enter(realm);
     defer entered.leave();
@@ -1908,6 +1908,9 @@ const DirectHint = struct {
     timing_recorded: bool = false,
     /// Not a hint: the callback is a script function of `realm`.
     script_function: bool = false,
+    /// Not a hint: the caller keeps the wrapper of `this`
+    /// (engine.CallbackInterface.this_rooted).
+    this_rooted: bool = false,
 };
 
 /// WebIDL "call a user object's operation" (3.11, `op` its name) or "invoke
@@ -1981,7 +1984,7 @@ fn invokeDirect(
         if (refusalOf(record, hinted) != null) break :hinted;
         if (comptime R == void and directArgs(@TypeOf(args))) {
             const recorded = hint.timing_recorded;
-            const how: DirectRealm = if (hint.script_function) .{ .script_function = .{ .timing_recorded = recorded } } else .{ .confirm = .{ .timing_recorded = recorded } };
+            const how: DirectRealm = if (hint.script_function) .{ .script_function = .{ .timing_recorded = recorded, .this_rooted = hint.this_rooted } } else .{ .confirm = .{ .timing_recorded = recorded } };
             const confirmed = invokeDirectIn(R, identifier, isolate, record, caller_context, callable, how, hinted, hinted_context, callback_context, op, this_instance, args, behavior, deferred) catch |err| return err;
             if (confirmed) |answer| return answer;
         }
@@ -2016,7 +2019,7 @@ fn invokeDirect(
 /// known by the caller: the callback is a script function made in it.
 const DirectRealm = union(enum) {
     is_function: bool,
-    script_function: struct { timing_recorded: bool },
+    script_function: struct { timing_recorded: bool, this_rooted: bool },
     confirm: struct {
         /// The caller recorded the event listener entry point in this realm:
         /// the user callback one is left out (create script entry point

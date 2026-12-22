@@ -247,6 +247,10 @@ pub const ReadPathCounts = struct {
     /// Lane evt657 round 4: one-call invokes made below other script, whose
     /// clean up after running script was left out.
     callback_clean_ups_skipped: DebugCount = debug_zero,
+    /// Lane evt657 round 4: one-call invokes that passed `this` as the
+    /// wrapper its node has, with no hold of the call's (engine.
+    /// CallbackInterface.this_rooted).
+    callback_receivers_lent: DebugCount = debug_zero,
 
     /// Round 3's and 4's counters are nothing outside Debug ([ruling evt657-11]):
     /// every count of them is under a comptime `builtin.mode == .debug`.

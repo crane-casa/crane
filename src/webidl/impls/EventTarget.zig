@@ -2304,6 +2304,10 @@ fn callListener(callback: engine.CallbackInterface, found_realm: ListenerRealm, 
     held.realm = found_realm.realm;
     held.timing_recorded = found_realm.realm != null and listener_window != null;
     held.script_function = found_realm.script_function;
+    // The dispatch keeps its path's nodes with their wrappers through every
+    // collection (dom.event_dispatch.ActiveDispatch), and a Window's wrapper
+    // is its realm's global object: nothing more to keep for the walk.
+    held.this_rooted = nodeOf(current_target) != null or windowOfRealm(realm) == current_target;
 
     // Step 2.11: call a user object's operation with the listener's callback,
     // "handleEvent", « event », and event's currentTarget attribute value -

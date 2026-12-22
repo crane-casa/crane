@@ -318,6 +318,13 @@ pub const CallbackInterface = struct {
     /// neither again. While such a function runs it is its own incumbent, so
     /// the callback context has nothing to say in a call made from script.
     script_function: bool = false,
+    /// For one call whose `this` is a platform object: the caller keeps the
+    /// object's wrapper, through every collection, for as long as it goes on
+    /// using the object after the call - DOM dispatch, whose path is a root
+    /// of the agent's collector (dom.event_dispatch.ActiveDispatch). The
+    /// engine then passes the wrapper the object has, and keeps none itself
+    /// for the algorithm that made the call (V8: dom_algorithm.keepHandedOff).
+    this_rooted: bool = false,
 
     pub fn release(self: CallbackInterface) void {
         self.object.release();
