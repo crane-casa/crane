@@ -1962,16 +1962,78 @@ pub extern fn v8_Debug_WrappedInstanceDeadBytes(isolate: ?*Isolate) u64;
 pub extern fn v8_Object_Dispose(obj: *Object) void;
 pub extern fn v8_Object_DefineProperty(object: *Object, context: *Context, key: *Value, value: *Value, writable: bool, enumerable: bool, configurable: bool) bool;
 
-/// Set an accessor property (getter/setter) on an existing V8 Object
-/// This creates an own property with getter/setter functions, visible to Object.getOwnPropertyDescriptor
-/// Used to make Window properties own properties of the global object for cross-realm compliance
-pub extern fn v8_Object_SetAccessorProperty(
-    object: *Object,
-    context: *Context,
-    name: *String,
-    getter: ?FunctionCallback,
-    setter: ?FunctionCallback,
-) bool;
+/// A function the binding installs on each realm's objects - a [Global]
+/// interface's members, a namespace's, a static one, an iterator's - as WebIDL
+/// 3.7.6 makes it: a built-in function with its name and length that is no
+/// constructor. The C++ side's MemberFunction, field for field. Its address,
+/// constant for the process, names it: the isolate makes its template once
+/// and every realm its function from that (`v8_Context_MemberFunction`), so
+/// nothing here may say which realms have it.
+pub const MemberFunction = extern struct {
+    callback: FunctionCallback,
+    /// The property's identifier: the function's name, after "get " or "set "
+    /// for an attribute's.
+    name: [*]const u8,
+    /// A getter's: the private property of the holder V8 reads instead of
+    /// calling it (`v8_Object_DefineAccessor`).
+    cache_key: ?[*]const u8,
+    name_length: i32,
+    cache_key_length: i32,
+    length: i32,
+    kind: Kind,
+    /// False: V8 runs WebIDL's security check on the receiver first
+    /// (cross_origin.zig).
+    accepts_any_receiver: bool,
+
+    pub const Kind = enum(u8) {
+        operation = 0,
+        getter = 1,
+        setter = 2,
+        /// A legacy factory function: a constructor, with a `prototype`.
+        constructor = 3,
+    };
+
+    pub const Description = struct {
+        kind: Kind,
+        name: []const u8,
+        callback: FunctionCallback,
+        length: i32 = 0,
+        accepts_any_receiver: bool = true,
+        cache_key: ?[]const u8 = null,
+    };
+
+    /// The process's one constant for `description`.
+    pub fn of(comptime description: Description) *const MemberFunction {
+        return &struct {
+            const member: MemberFunction = .{
+                .callback = description.callback,
+                .name = description.name.ptr,
+                .cache_key = if (description.cache_key) |key| key.ptr else null,
+                .name_length = description.name.len,
+                .cache_key_length = if (description.cache_key) |key| key.len else 0,
+                .length = description.length,
+                .kind = description.kind,
+                .accepts_any_receiver = description.accepts_any_receiver,
+            };
+        }.member;
+    }
+};
+/// `context`'s function for `member`: one a context. OWNED; null on failure.
+pub extern fn v8_Context_MemberFunction(context: *Context, member: *const MemberFunction) ?*Function;
+/// Define operation `member` on `object`: a data property holding `context`'s
+/// function for it, with `attributes` (PropertyAttribute).
+pub extern fn v8_Object_DefineOperation(object: *Object, context: *Context, member: *const MemberFunction, attributes: c_int) bool;
+/// Define an attribute on `object`: an accessor property of `getter`'s name
+/// whose functions are `context`'s for `getter` and `setter` (null:
+/// undefined), visible to Object.getOwnPropertyDescriptor, with `attributes`.
+pub extern fn v8_Object_DefineAccessor(object: *Object, context: *Context, getter: *const MemberFunction, setter: ?*const MemberFunction, attributes: c_int) bool;
+/// sizeof and offsets of the C++ side's MemberFunction, for the test that
+/// pins this file's against them.
+pub extern fn v8_MemberFunction_Layout(out: *[8]usize) void;
+/// The FunctionTemplates the binding asked `isolate` for, those of
+/// `v8_FunctionTemplate_New` and of member functions (tests: a second realm
+/// asks for none).
+pub extern fn v8_Debug_FunctionTemplatesMade(isolate: *Isolate) u64;
 
 pub extern fn v8_Object_SetPrototype(object: *Object, context: *Context, prototype: *Value) bool;
 /// Set the prototype using the newer V2 API that works properly with global objects
@@ -4945,17 +5007,6 @@ pub extern fn v8_ObjectTemplate_SetAccessorPropertyChecked(
 pub extern fn v8_CreateLocationObject(context: *Context, target: *Object) ?*Object;
 
 pub extern fn v8_ObjectTemplate_SetLocationValueOfAndToPrimitive(tpl: *ObjectTemplate) void;
-/// v8_Object_SetAccessorProperty with each function's receiver check.
-pub extern fn v8_Object_SetAccessorPropertyChecked(
-    object: *Object,
-    context: *Context,
-    name: *String,
-    getter: ?FunctionCallback,
-    setter: ?FunctionCallback,
-    getter_accepts_any_receiver: bool,
-    setter_accepts_any_receiver: bool,
-    attributes: c_int,
-) bool;
 /// The cross-origin template callbacks, for the snapshot's external
 /// references: writes up to `capacity`, answers the count.
 pub extern fn v8_CrossOrigin_ExternalReferences(out: [*]usize, capacity: usize) usize;
@@ -5197,21 +5248,6 @@ pub extern fn v8_ObservableArray_DefineProperty(info: *const FunctionCallbackInf
 // Cached Window accessors and Document named shadows (GitHub #556, #559;
 // v8_wrapper.cpp's lane docfast1 block).
 
-/// v8_Object_SetAccessorPropertyChecked with a getter V8 never calls for a
-/// property read (FunctionTemplate::NewWithCache): the holder's private
-/// `cache_key` answers it, and must be set before any script runs.
-pub extern fn v8_Object_SetCachedAccessorPropertyChecked(
-    object: *Object,
-    context: *Context,
-    name: *String,
-    getter: FunctionCallback,
-    setter: ?FunctionCallback,
-    getter_accepts_any_receiver: bool,
-    setter_accepts_any_receiver: bool,
-    attributes: c_int,
-    cache_key: [*]const u8,
-    cache_key_len: c_int,
-) bool;
 /// Whether `context`'s global proxy is attached to `context`'s own global
 /// object: false once a navigation handed it on, or detached it.
 pub extern fn v8_Context_GlobalIsAttached(context: *Context) bool;

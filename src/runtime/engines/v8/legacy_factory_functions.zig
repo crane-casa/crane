@@ -99,14 +99,11 @@ pub fn make(comptime name: []const u8, isolate: *v8.Isolate, context: *v8.Contex
     const proto = v8.v8_Object_Get(@ptrCast(interface_object), context, @ptrCast(proto_key)) orelse return null;
     defer v8.v8_Value_Dispose(proto);
 
-    const template = v8.v8_FunctionTemplate_New(isolate, Callback(factory).callback, null) orelse return null;
-    defer v8.v8_FunctionTemplate_Dispose(template);
-    const name_v8 = v8.v8_String_NewFromUtf8(isolate, factory.name.ptr, @intCast(factory.name.len)) orelse return null;
-    defer v8.v8_String_Dispose(name_v8);
-    v8.v8_FunctionTemplate_SetClassName(template, name_v8);
-    v8.v8_FunctionTemplate_SetLength(template, 0);
-
-    const function = v8.v8_FunctionTemplate_GetFunction(template, context) orelse return null;
+    const function = v8.v8_Context_MemberFunction(context, v8.MemberFunction.of(.{
+        .kind = .constructor,
+        .name = factory.name,
+        .callback = Callback(factory).callback,
+    })) orelse return null;
     _ = v8.v8_Object_DefineProperty(@ptrCast(function), context, @ptrCast(proto_key), proto, false, false, false);
     return function;
 }

@@ -1893,52 +1893,6 @@ fn legacyWindowAliasMatches(comptime Interface: type, name: []const u8) bool {
     return false;
 }
 
-/// Register accessor properties directly on a prototype object by interface name.
-///
-/// This is needed because V8's ObjectTemplate::SetAccessorProperty() does not transfer
-/// accessors to objects created via InstanceTemplate->NewInstance() when the prototype
-/// is manually set via SetPrototype(). The accessors are registered on the template
-/// but never appear on the materialized prototype.
-///
-/// This function looks up the interface by name and calls registerPropertiesAsOwnOnObject
-/// to install accessors directly on the prototype object.
-///
-/// @param isolate The V8 isolate
-/// @param context The V8 context
-/// @param interface_name The name of the interface (e.g., "MessageEvent")
-/// @param prototype_object The prototype object to install accessors on
-/// @return true if the interface was found and accessors were registered
-pub fn registerPropertiesOnPrototypeByName(
-    isolate: *v8.Isolate,
-    context: *v8.Context,
-    interface_name: []const u8,
-    prototype_object: *v8.Object,
-) bool {
-    @setEvalBranchQuota(200000);
-
-    const decls = zig017DeclsOf(@typeInfo(interfaces).@"struct".decl_names);
-
-    inline for (decls) |decl| {
-        const T = @field(interfaces, decl.name);
-        if (@typeInfo(@TypeOf(T)) == .type) {
-            if (@hasDecl(T, "Meta")) {
-                const meta = T.Meta;
-                const is_mixin = if (@hasDecl(meta, "is_mixin")) meta.is_mixin else false;
-                if (!is_mixin) {
-                    if (std.mem.eql(u8, meta.name, interface_name)) {
-                        // Found the interface - register its properties on the prototype
-                        const Binding = V8Interface(T);
-                        Binding.registerPropertiesAsOwnOnObject(isolate, context, prototype_object);
-                        return true;
-                    }
-                }
-            }
-        }
-    }
-
-    return false;
-}
-
 // Zig 0.17 compat: Zig 0.17's @typeInfo is struct-of-arrays. These rebuild 0.16's lists
 // (comptime-only element types, so every call is evaluated at comptime).
 const Zig017Param = struct { type: ?type, is_generic: bool, is_noalias: bool };
