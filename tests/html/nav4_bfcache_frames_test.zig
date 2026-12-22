@@ -275,6 +275,65 @@ test "evt657 r4: a kept answer about a page and its frame ends as the cache take
     try testing.expectEqual(.gone, dom.document_activity.activity(frame_window, generations[1]));
 }
 
+test "evt657 r4: a page the cache takes while its navigables still show it is fully active no more, nor is its frame" {
+    // A navigation stores the page it leaves after its navigable shows the
+    // next one; its frame's navigable shows the frame's document throughout,
+    // so the cache alone ends an answer kept about it in between. Here the
+    // page is stored with no navigation, and nothing else can end either.
+    const activityOf = struct {
+        fn of(window: *runtime.Instance) dom.document_activity.Activity {
+            return dom.document_activity.activity(window, runtime.SlabAllocator.generationOf(window));
+        }
+    }.of;
+    const Steps = struct {
+        fn evict(_: *const dom.bfcache.KeptPage) void {}
+        const steps: dom.bfcache.PageSteps = .{ .evict = evict };
+    };
+    const fixture = try Fixture.start(.{});
+    defer fixture.stop();
+    const bc = try fixture.openTop();
+    const cache = fixture.browser.scope.existing(BackForwardCache) orelse return error.NoCache;
+    const frame_bc = bc.children.items[0];
+    const top_window: *runtime.Instance = @ptrCast(@alignCast(bc.getActiveWindow().?));
+    const top_document: *runtime.Instance = @ptrCast(@alignCast(bc.getActiveDocument().?));
+    const frame_window: *runtime.Instance = @ptrCast(@alignCast(frame_bc.getActiveWindow().?));
+    const frame_document: *runtime.Instance = @ptrCast(@alignCast(frame_bc.getActiveDocument().?));
+    const generationOf = runtime.SlabAllocator.generationOf;
+    const frames = [_]dom.bfcache.KeptFrame{.{
+        .document = frame_document,
+        .document_generation = generationOf(frame_document),
+        .window = frame_window,
+        .window_generation = generationOf(frame_window),
+        .realm = frame_window.ctx,
+    }};
+    var data: u8 = 0;
+    for ([_]*runtime.Instance{ top_window, frame_window }) |window| {
+        try testing.expectEqual(.fully_active, activityOf(window));
+        try testing.expect(dom.document_activity.knownActiveWindow(window.ctx) != null);
+    }
+    try testing.expect(cache.store(.{
+        .traversable = bc,
+        .document_state = 0,
+        .document = top_document,
+        .document_generation = generationOf(top_document),
+        .window = top_window,
+        .window_generation = generationOf(top_window),
+        .realm = top_window.ctx,
+        .data = &data,
+        .steps = &Steps.steps,
+        .frames = &frames,
+    }));
+    for ([_]*runtime.Instance{ top_window, frame_window }) |window| {
+        try testing.expect(dom.document_activity.knownActiveWindow(window.ctx) == null);
+        try testing.expectEqual(.inactive, activityOf(window));
+    }
+    const page = cache.take(bc, top_document) orelse return error.NotTaken;
+    cache.resumePage(&page);
+    for ([_]*runtime.Instance{ top_window, frame_window }) |window| {
+        try testing.expectEqual(.fully_active, activityOf(window));
+    }
+}
+
 test "a kept page with a frame leaves the cache with its frame: by time to live, and with the Browser's end" {
     {
         const fixture = try Fixture.start(.{ .back_forward_cache_ttl_seconds = 1 });

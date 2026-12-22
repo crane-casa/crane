@@ -5,12 +5,11 @@
 //! realm is found once.
 //!
 //! The danger of a kept answer is a write that does not end it, so every
-//! write site has a case here (or, for the ones only a real Browser reaches -
-//! a removed frame, the back/forward cache - in tests/html/
-//! evt657_r4_activity_test.zig and nav4_bfcache_frames_test.zig): the answer
-//! is found and kept, the write is made through the path the engine makes it
-//! by, and the next answer must be the new one. A Debug build also finds
-//! every kept answer again where it is used.
+//! write site has a case here (the back/forward cache's is in tests/html/
+//! nav4_bfcache_frames_test.zig): the answer is found and kept, the write is
+//! made through the path the engine makes it by, and the next answer must be
+//! the new one. Each fails with its one write's `activityChanged` left out.
+//! A Debug build also finds every kept answer again where it is used.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -39,6 +38,46 @@ fn activityOf(instance: *runtime.Instance) Activity {
 fn runnableKept(page: *fixture.Page) !u64 {
     if (comptime builtin.mode == .debug) return (try page.record()).read_path_counts.callback_runnable_kept;
     return 0;
+}
+
+/// `source`'s function, of `realm`: the caller releases it.
+fn functionOf(realm: runtime.Context, source: []const u8) !engine.CallbackFunction {
+    var reports: usize = 0;
+    const ignored = struct {
+        fn report(host: ?*anyopaque, _: *const engine.ErrorInfo) void {
+            const count: *usize = @ptrCast(@alignCast(host.?));
+            count.* += 1;
+        }
+    };
+    const value = try engine.evaluateClassicScript(realm, .{ .utf8 = source }, "", null, .{ .report = ignored.report, .host = &reports });
+    errdefer value.release();
+    try testing.expectEqual(@as(usize, 0), reports);
+    return .{ .function = value, .context = null };
+}
+
+/// WebIDL "invoke a callback function", from native code: OperationFailed
+/// when its realm may not run one.
+fn invoke(realm: runtime.Context, callback: *const engine.CallbackFunction) !void {
+    switch (try engine.invokeCallbackFunction(realm, "", callback, .undefined, &.{}, .rethrow)) {
+        .normal => |value| value.release(),
+        .throw => |thrown| {
+            thrown.release();
+            return error.Threw;
+        },
+    }
+}
+
+/// `callback` runs in `realm`, the second time on a kept answer.
+fn runsKept(page: *fixture.Page, realm: runtime.Context, callback: *const engine.CallbackFunction) !void {
+    try invoke(realm, callback);
+    const before = try runnableKept(page);
+    try invoke(realm, callback);
+    if (comptime builtin.mode == .debug) try testing.expect(try runnableKept(page) > before);
+}
+
+fn windowOf(realm: runtime.Context) !*runtime.Instance {
+    const record = realm.getRealm() orelse return error.NoWindow;
+    return @ptrCast(@alignCast(record.global_object orelse return error.NoWindow));
 }
 
 /// The page's Window and Document, both found fully active and kept.
@@ -156,6 +195,61 @@ test "evt657 r4: a destroyed document, and one its window let go, are not fully 
         dom.document_browsing_context.setWindow(kept.document, kept.window);
         try testing.expectEqual(Activity.fully_active, activityOf(kept.document));
     }
+    {
+        // Given to a window no navigable shows.
+        var page = try fixture.Page.make();
+        defer page.end();
+        const kept = try Kept.of(&page);
+        const frame = try page.frameRealm();
+        dom.document_browsing_context.setWindow(kept.document, try windowOf(frame));
+        try testing.expectEqual(Activity.gone, activityOf(kept.document));
+        dom.document_browsing_context.setWindow(kept.document, kept.window);
+        try testing.expectEqual(Activity.fully_active, activityOf(kept.document));
+    }
+}
+
+test "evt657 r4: a page's realm that another replaces after its document ended runs no callback more" {
+    var page = try fixture.Page.make();
+    defer page.end();
+    const callback = try functionOf(page.realm, "(() => () => {})()");
+    defer callback.function.release();
+    // A page's own realm is stopped by its end or its detaching, not by its
+    // document's state: it still runs one, and that answer is kept.
+    page.context.close();
+    try runsKept(&page, page.realm, &callback);
+    // The realm a navigation makes: this one is its child from now on, and a
+    // child's callbacks end with its document.
+    const next = try page.replace();
+    try testing.expectError(error.OperationFailed, invoke(next, &callback));
+}
+
+test "evt657 r4: a frame's realm that is detached runs no callback more, and one the collector takes has no active document" {
+    var page = try fixture.Page.make();
+    defer page.end();
+    const frame = try page.childRealm();
+    const navigables = dom.browser_state.navigablesOf(page.realm) orelse return error.NoNavigables;
+    const context = try dom.browser_state.BrowsingContext.initTopLevel(testing.allocator, navigables);
+    defer context.releaseByOwner();
+    const window = try windowOf(frame);
+    context.setActiveWindow(window);
+    {
+        const callback = try functionOf(frame, "(() => () => {})()");
+        defer callback.function.release();
+        try runsKept(&page, frame, &callback);
+        engine.destroyWindowRealm(frame, .navigable_destroyed);
+        try testing.expect(frame.hasEngine());
+        try testing.expectError(error.OperationFailed, invoke(page.realm, &callback));
+    }
+    // Detached, and its navigable - which this test leaves as it is - still
+    // shows its Window: fully active, and kept.
+    try testing.expectEqual(Activity.fully_active, activityOf(window));
+    try testing.expectEqual(@as(?*runtime.Instance, window), document_activity.knownActiveWindow(frame));
+    const isolate: *ffi.Isolate = @ptrCast(@alignCast(page.agent));
+    var rounds: usize = 0;
+    while (frame.hasEngine() and rounds < 8) : (rounds += 1) ffi.v8_Isolate_RequestGarbageCollection(isolate);
+    try testing.expect(!frame.hasEngine());
+    try testing.expect(document_activity.knownActiveWindow(frame) == null);
+    try testing.expectEqual(Activity.gone, activityOf(window));
 }
 
 test "evt657 r4: a page's dispatches find its activity and its listeners' realms once, whatever their number" {
