@@ -3,6 +3,7 @@ const std = @import("std");
 const browser_mod = @import("browser");
 const engine = @import("engine");
 const dom = @import("dom");
+const give_up = @import("give_up");
 
 fn fresh(comptime exercise: fn () anyerror!void) !void {
     const Run = struct {
@@ -16,6 +17,37 @@ fn fresh(comptime exercise: fn () anyerror!void) !void {
     const thread = try std.Thread.spawn(.{}, Run.run, .{&failure});
     thread.join();
     if (failure) |err| return err;
+}
+
+/// Runs the event loop until `met` says that what the test waits for has
+/// happened: the event itself, not a time by which a busy host may not have
+/// reached it (GitHub #793). The limit is only for giving up.
+fn until(browser: *browser_mod.Browser, context: anytype, comptime met: fn (@TypeOf(context)) bool) !void {
+    const Goal = struct {
+        context: @TypeOf(context),
+
+        fn asked(erased: *anyopaque) bool {
+            const self: *@This() = @ptrCast(@alignCast(erased));
+            return met(self.context);
+        }
+    };
+    var goal: Goal = .{ .context = context };
+    const outcome = try browser.spinEventLoopUntil(.{ .context = &goal, .met = Goal.asked }, give_up.default_ms);
+    try std.testing.expectEqual(browser_mod.Browser.SpinOutcome.met, outcome);
+}
+
+/// Runs the event loop until a rendering turn has taken the resources that the
+/// styles of `document`, changed just now, are due to ask for. The turn is what
+/// ends their being due.
+fn resourceRendering(browser: *browser_mod.Browser, document: *@import("runtime").Instance) !void {
+    const resource_loading = dom.style.engine.resource_loading;
+    const Turn = struct {
+        fn taken(of: *@import("runtime").Instance) bool {
+            return !resource_loading.hasPending(of);
+        }
+    };
+    try std.testing.expect(resource_loading.hasPending(document));
+    try until(browser, document, Turn.taken);
 }
 
 fn inputAbort() !void {
@@ -305,15 +337,12 @@ fn resourceRenderingTurn() !void {
     // Computed-style getters only resolve values. The event loop's next
     // rendering opportunity is the first place that may issue the request.
     try std.testing.expectEqual(@as(usize, 0), state.cache.count());
-    // Red (GitHub #793): what a busy host leaves of the 80 ms this test gave the
-    // loop, once the thread has lost them before its first turn.
-    _ = try browser.runEventLoopBlocking(0);
+    try resourceRendering(browser, document);
     try std.testing.expectEqual(@as(usize, 1), state.cache.count());
-    try std.testing.expect(!state.pending);
     // A second invalidation must reuse the pending/completed request.
     const mutated = try browser.evaluateScript("cr1Rendered.className='changed'; true");
     mutated.release();
-    _ = try browser.runEventLoopBlocking(40);
+    try resourceRendering(browser, document);
     try std.testing.expectEqual(@as(usize, 1), state.cache.count());
 }
 
@@ -410,6 +439,10 @@ test "empty href replaces a native SVG image pending request before its queued e
     try fresh(nativeEmptySvgReplacement);
 }
 
+fn sheetModifiable(record: *dom.style.SheetRecord) bool {
+    return !record.disallow_modification;
+}
+
 fn cssomSheetSources() !void {
     const interfaces = @import("interfaces");
     const runtime = @import("runtime");
@@ -430,9 +463,11 @@ fn cssomSheetSources() !void {
         defer std.testing.allocator.free(script);
         const result = try browser.evaluateScript(script);
         defer result.release();
-        _ = try browser.runEventLoopBlocking(30);
         const object = engine.convertToPlatformObject(realm, result.borrow()) orelse return error.NoSheet;
         const record = dom.style.hooks.sheetRecordOf(object) orelse return error.NoRecord;
+        // replace() gives the sheet its rules in a task, which ends by letting
+        // it be modified again; the other changes are made already.
+        try until(browser, record, sheetModifiable);
         const rules = try record.rulesOf(object);
         try std.testing.expectEqual(@as(usize, 1), rules.items.len);
         const value = (rules.items[0].block().?.get(.background_image) orelse return error.NoValue).value.value;
@@ -513,6 +548,10 @@ test "HTML background hint is lazy document-sourced and invalidated by base and 
     try fresh(backgroundHintCache);
 }
 
+fn firstImportArrived(record: *dom.style.SheetRecord) bool {
+    return record.importAt(&.{0}) != null;
+}
+
 fn fontRuleDiscovery() !void {
     const runtime = @import("runtime");
     const browser = try browser_mod.Browser.init(std.testing.allocator, .{ .snapshot_path = "" });
@@ -526,7 +565,14 @@ fn fontRuleDiscovery() !void {
             "</style></head><body><div id=cr1Host></div></body>",
         .{ .base_url = "about:blank" },
     );
-    _ = try browser.runEventLoopBlocking(30);
+    const realm = browser.getRealm() orelse return error.NoRealm;
+    const owner_value = try browser.evaluateScript("cr1Style");
+    defer owner_value.release();
+    const owner = engine.convertToPlatformObject(realm, owner_value.borrow()) orelse return error.NoOwner;
+    const record = dom.style.hooks.sheetOf(owner) orelse return error.NoRecord;
+    // The sheet the @import names has arrived, so it cannot come later, over
+    // the one this test gives that rule below.
+    try until(browser, record, firstImportArrived);
     const setup = try browser.evaluateScript(
         \\globalThis.cr1Adopted = new CSSStyleSheet();
         \\cr1Adopted.replaceSync('@font-face {font-family: adopted-face; src: local(cr1)}');
@@ -537,12 +583,7 @@ fn fontRuleDiscovery() !void {
         \\document
     );
     defer setup.release();
-    const realm = browser.getRealm() orelse return error.NoRealm;
     const document = engine.convertToPlatformObject(realm, setup.borrow()) orelse return error.NoDocument;
-    const owner_value = try browser.evaluateScript("cr1Style");
-    defer owner_value.release();
-    const owner = engine.convertToPlatformObject(realm, owner_value.borrow()) orelse return error.NoOwner;
-    const record = dom.style.hooks.sheetOf(owner) orelse return error.NoRecord;
     // Supply an already fetched import through the stylesheet's public
     // record API, so this ordering check needs no network or timer race.
     const imported = try dom.style.SheetRecord.create(std.testing.allocator, "@font-face {font-family: imported-face; src: local(cr1)}", .{});
