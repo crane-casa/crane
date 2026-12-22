@@ -6488,7 +6488,8 @@ fn judgeAb(ctx: *Context, opts: Options, ev: Evidence, run: AbRun, ab_train: ?*c
                 var lost_here: usize = 0;
                 var known_here: usize = 0;
                 var last_why: ?[]const u8 = null;
-                for (run.compare.subs) |s| if (s.lost() and mem.eql(u8, testPathBody(s.test_id), testPathBody(f.path))) {
+                // The file line names the source, a subtest line the page.
+                for (run.compare.subs) |s| if (s.lost() and mem.eql(u8, try findingPath(arena, s.test_id), testPathBody(f.path))) {
                     lost_here += 1;
                     if (try tb.explain(arena, s.test_id, s.subtest) orelse try bugLoss(arena, tb, run, s)) |w| {
                         known_here += 1;
