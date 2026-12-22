@@ -37,7 +37,7 @@ pub const Instance = struct {
     /// node's is in its NodeBase (dom node_base.zig). Only the adapter reads
     /// or writes it, on the object's own thread.
     pub inline fn engineWord(self: *const Instance) *?*anyopaque {
-        std.debug.assert(self.vtable.counted == null);
+        invariant.assert(self.vtable.counted == null, @src());
         return @ptrFromInt(@intFromPtr(self.state) - @sizeOf(usize));
     }
 

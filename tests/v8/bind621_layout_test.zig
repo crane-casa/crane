@@ -49,7 +49,7 @@ fn receiverIsNode(info: *const ffi.FunctionCallbackInfo) callconv(.c) void {
     agree(layout.argumentCount(info) == ffi.FunctionCallbackInfo.v8_FunctionCallbackInfo_Length(info));
     inline for (0..4) |slot| agree(layout.isolateData(isolate, slot) == ffi.v8_Isolate_GetData(isolate, slot));
     const slot = layout.receiverNodeSlot(isolate, info);
-    agree(slot == ffi.FunctionCallbackInfo.v8_FunctionCallbackInfo_ThisNodeSlot(info));
+    agree(@as(?*anyopaque, @ptrCast(slot)) == ffi.FunctionCallbackInfo.v8_FunctionCallbackInfo_ThisNodeSlot(info));
     layout.returnBool(isolate, info, slot != null);
 }
 
@@ -106,7 +106,7 @@ fn movedReads(info: *const ffi.FunctionCallbackInfo) callconv(.c) void {
         Moved.returnBool(isolate, info, true);
         if (comptime !std.mem.eql(u8, name, "receiver_index")) {
             const object = frame[9];
-            _ = Moved.returnLinkedChild(isolate, info, &@as(*const usize, &object), isolate);
+            _ = Moved.returnLinkedChild(isolate, info, @ptrCast(&@as(*const usize, &object)), isolate);
         }
         frame[0..11].* = kept;
     }

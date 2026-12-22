@@ -40,7 +40,8 @@ pub const Fixture = struct {
             \\for (const n of held) held.push(...n.childNodes);
             \\globalThis.loose = document.createDocumentFragment();
             \\loose.append(Object.assign(document.createElement('i'), { id: 'in' }));
-            \\held.push(loose, loose.firstChild);
+            \\globalThis.inner = loose.firstChild;
+            \\held.push(loose, inner);
             \\globalThis.get = (proto, name) => Object.getOwnPropertyDescriptor(proto, name).get;
             \\globalThis.throwsIn = (type, f) => { try { f(); return 'no throw'; } catch (e) { return e instanceof type ? '' : 'threw ' + e; } };
             \\'ok'

@@ -131,7 +131,7 @@ const generic_calls = [_][]const u8{
     "try { Element.prototype.getAttribute.call(doc, 'id'); } catch (e) { k++; }",
     "try { Document.prototype.getElementById.call(el, 'a'); } catch (e) { k++; }",
     // A plain DocumentFragment keeps no ID map.
-    "if (loose.getElementById('in') === loose.firstChild) k++;",
+    "if (loose.getElementById('in') === inner) k++;",
 };
 
 test "a call the direct path does not know never counts, and a direct member's own error is a TypeError" {
