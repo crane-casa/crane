@@ -253,7 +253,7 @@ test "F5: with nodes freed whole, what is held never passes the cap and the node
     for (0..3 * cap / (@sizeOf(Element) + heap.instance_slot_bytes)) |i| {
         const instance = if (i % 3 == 0) try Event.make(&scope) else try Element.make(&scope);
         const state = if (i % 3 == 0) Event.blockOf(instance.state) else Element.blockOf(instance.state);
-        Element.free(instance);
+        if (i % 3 == 0) Event.free(instance) else Element.free(instance);
         const held = engine.stats().quarantine_bytes;
         most = @max(most, held);
         if (held > cap or !engine.isQuarantined(instance) or !engine.isQuarantined(state)) return error.NotHeld;
