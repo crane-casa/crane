@@ -3811,7 +3811,7 @@ pub extern fn v8_Isolate_SetNodeWrappers(
     isolate: *Isolate,
     registry: *anyopaque,
     collected: *const fn (registry: ?*anyopaque, slot: ?*anyopaque) callconv(.c) void,
-    dropped: *const fn (registry: ?*anyopaque, slot: ?*anyopaque) callconv(.c) bool,
+    dropped: *const fn (registry: ?*anyopaque, slot: ?*anyopaque) callconv(.c) void,
     drain: *const fn (registry: ?*anyopaque) callconv(.c) void,
     end: *const fn (registry: ?*anyopaque) callconv(.c) void,
     instance_of: *const fn (slot: ?*anyopaque) callconv(.c) ?*anyopaque,

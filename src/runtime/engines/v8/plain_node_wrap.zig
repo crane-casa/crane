@@ -223,11 +223,11 @@ inline fn wrapWith(table: *Table, isolate: *ffi.Isolate, prepared: *ffi.Object, 
 
 /// A young collection dropped the wrapper of the node whose slot `raw_slot` is,
 /// and the caller has emptied it. The wrapper's reference goes with it, in place,
-/// unless it is the agent's safe point's to let go: then it is recorded, and the
-/// answer is true. Inside the collection, on the agent's thread (v8_wrapper.cpp
+/// unless it is the agent's safe point's to let go: then it is recorded. Inside
+/// the collection, on the agent's thread (v8_wrapper.cpp
 /// NodeWrapperRootsHandler::ResetRoot): counts and one byte, or the record; no V8
 /// call, no free.
-pub fn dropped(raw_registry: ?*anyopaque, raw_slot: ?*anyopaque) callconv(.c) bool {
+pub fn dropped(raw_registry: ?*anyopaque, raw_slot: ?*anyopaque) callconv(.c) void {
     const registry: *node_wrappers.Registry = @ptrCast(@alignCast(raw_registry.?));
     const slot: *node_wrappers.NodeWrapperSlot = @ptrCast(@alignCast(raw_slot.?));
     const node = dom.refcount.nodeOfWrapperSlot(slot);
@@ -236,15 +236,26 @@ pub fn dropped(raw_registry: ?*anyopaque, raw_slot: ?*anyopaque) callconv(.c) bo
     const instance = node.registeredInstance() orelse return recorded(registry, node, null);
     // No engine object reaches the node from here ([wrap_tracking]).
     runtime.instance_lifecycle.markLastWrapperGone(instance);
-    if (!dom.refcount.wrapperLeaves(node)) return recorded(registry, node, instance);
-    if (comptime builtin.mode == .debug) registry.left_in_place += 1;
-    return false;
+    if (dom.refcount.wrapperLeavesHere(node)) |left| {
+        if (left) {
+            if (comptime builtin.mode == .debug) registry.left_in_place += 1;
+            return;
+        }
+        if (registry.recordInRoom(node, instance)) return;
+        return recorded(registry, node, instance);
+    }
+    return droppedAny(registry, node, instance);
 }
 
-/// The reference is the safe point's to let go. Apart: the counts a dropped wrapper leaves in place are nearly every one.
-noinline fn recorded(registry: *node_wrappers.Registry, node: *dom.NodeBase, instance: ?*runtime.Instance) bool {
+/// `dropped` for a node its own two counts do not decide.
+noinline fn droppedAny(registry: *node_wrappers.Registry, node: *dom.NodeBase, instance: *runtime.Instance) callconv(.c) void {
+    if (!dom.refcount.wrapperLeavesAny(node)) return recorded(registry, node, instance);
+    if (comptime builtin.mode == .debug) registry.left_in_place += 1;
+}
+
+/// The reference is the safe point's to let go, and the list of them may have to grow for it.
+noinline fn recorded(registry: *node_wrappers.Registry, node: *dom.NodeBase, instance: ?*runtime.Instance) callconv(.c) void {
     if (instance) |of| registry.record(node, of) else registry.lost_releases += 1;
-    return true;
 }
 
 /// Debug builds: what the long way would have found for a node that says its

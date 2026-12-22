@@ -253,6 +253,10 @@ pub fn releaseDead(dead: []const runtime.lifetime.DeadWrapper, queue: ?*Deferred
     if (frees) prepared_elements.openStorage(slice.scope, dead.len);
     var left = dead.len;
     while (left != 0) : (left -= 1) {
+        if (frees and slice.alike) {
+            left -= slice.freeAlike(dead[0..left]);
+            if (left == 0) break;
+        }
         const wrapper = dead[left - 1];
         // Freed, or its teardown begun, since the collection: that teardown
         // let the reference go.
@@ -275,6 +279,7 @@ pub fn releaseDead(dead: []const runtime.lifetime.DeadWrapper, queue: ?*Deferred
         books.freed_nodes += slice.plain;
         books.freed_plain += slice.plain;
         books.freed_lone += slice.plain;
+        books.freed_alike += slice.in_a_loop;
         slice.settle();
     }
     return dead.len - left;

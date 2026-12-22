@@ -164,6 +164,39 @@ pub const DeadStorage = struct {
         return true;
     }
 
+    /// `keep`, for one after another with nothing else done to the storage meanwhile: what does not change is held by the
+    /// caller, until `kept` is told.
+    pub const Keeper = struct {
+        next: [*]Pair,
+        room: u32,
+        size: usize,
+        engine: *@import("heap/root.zig").Engine,
+
+        /// `inst`, a node of this type and torn down, whose State is at `state`.
+        pub inline fn keepNode(self: *Keeper, inst: *Instance, state: [*]align(16) u8) void {
+            SlabAllocator.restWith(inst, self.engine, state[0..self.size]);
+            self.next[0] = .{ .instance = inst, .block = state };
+            self.next += 1;
+            self.room -= 1;
+        }
+    };
+
+    /// For nodes: their State's block has no head.
+    pub fn keeper(self: *DeadStorage) Keeper {
+        invariant.assert(self.vtable.counted != null, @src());
+        return .{
+            .next = self.pairs.items.ptr + self.pairs.items.len,
+            .room = self.room,
+            .size = self.vtable.state_size,
+            .engine = self.slab.standingHeap(),
+        };
+    }
+
+    pub fn kept(self: *DeadStorage, by: Keeper) void {
+        self.pairs.items.len += self.room - by.room;
+        self.room = by.room;
+    }
+
     /// The objects are freed: all but the newest may be issued from here.
     pub fn close(self: *DeadStorage) void {
         self.room = 0;

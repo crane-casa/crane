@@ -313,6 +313,19 @@ pub const Registry = struct {
         };
     }
 
+    /// `record`, when the list has room for one more; false, and nothing done, when it has none.
+    pub inline fn recordInRoom(self: *Registry, target: *anyopaque, instance: *runtime.Instance) bool {
+        const at = self.released.items.len;
+        if (at == self.released.capacity) return false;
+        self.released.items.len = at + 1;
+        self.released.items.ptr[at] = .{
+            .target = target,
+            .instance = instance,
+            .generation = runtime.SlabAllocator.generationOf(instance),
+        };
+        return true;
+    }
+
     /// Release what the collections recorded - unless a walk holds the
     /// agent's teardowns: its last resume drains (`drainOf`). `at` says
     /// whether a node nothing holds any more may be freed on the way

@@ -419,7 +419,7 @@ pub const DeferredTeardown = struct {
         freed_lone: u64 = 0,
         /// Of those, the ones freed in one loop as the same element of the
         /// same name as the one before them (dom.plain_teardown.Slice.
-        /// freeAlike). (Stubbed: none is.)
+        /// freeAlike).
         freed_alike: u64 = 0,
         /// Of `freed_nodes`, those freed without their destruction chain
         /// (dom.plain_teardown).

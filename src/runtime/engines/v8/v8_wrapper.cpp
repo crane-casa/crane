@@ -5193,9 +5193,9 @@ struct IsolateData {
     /// slot, emptied by now, `slot` is (NodeWrapperRootsHandler::ResetRoot).
     /// The wrapper's reference on the node goes there and then, by counting -
     /// or is recorded, as a full collection's are, when it may be the last
-    /// hold of the node's tree or is a document's: true then. On the agent's
-    /// thread: no V8 call, no free, nothing allocated on V8's heaps.
-    bool (*node_wrapper_dropped)(void* registry, void* slot) = nullptr;
+    /// hold of the node's tree or is a document's. On the agent's thread: no
+    /// V8 call, no free, nothing allocated on V8's heaps.
+    void (*node_wrapper_dropped)(void* registry, void* slot) = nullptr;
     /// The agent's safe point (`runQueuedFinalizers`), once
     /// `node_wrappers_collected` is set: the agent's released references go
     /// (its drain).
@@ -5239,6 +5239,9 @@ struct IsolateData {
     /// begins, a young one too.
     CraneArgumentKeys* argument_keys = nullptr;
     uint32_t last_full_epoch = 0;
+    /// The last collection that dropped a wrapper and owed the agent's safe
+    /// point for it (`oweForDropped`).
+    uint32_t dropped_owed_in = 0;
     /// The collection that queued the newest record: what a slice calls
     /// "the newest batch". Every record of an earlier collection runs at the
     /// first safe point after it (the bound).
@@ -6106,6 +6109,7 @@ extern "C" uint8_t v8_PromiseResolver_ResolveWithDictionary(Global<Promise::Reso
 
 static void drainNodeWrappers(IsolateData* record);
 static void noteNodeWrappersCollected(IsolateData* record);
+static inline void oweForDropped(IsolateData* record);
 static void forgetDeadWrappedInstances(IsolateData* record, Isolate* isolate);
 
 /// The first pass queued a finalizer, or a collection recorded a node
@@ -7301,12 +7305,11 @@ class NodeWrapperRootsHandler final : public EmbedderRootsHandler {
         record->node_wrappers_dropped += 1;
         if (!record->node_wrappers) return;
         // The wrapper's reference: in place, or recorded for the agent's next
-        // safe point (one flag and one byte: no V8 call, no allocation). That
-        // safe point has V8 told of what the dropped wrappers left
-        // (reportDroppedTableEntries), so a collection that dropped any owes
-        // it, once.
-        const bool recorded = record->node_wrapper_dropped(record->node_wrappers, slot);
-        if (recorded || !record->node_wrappers_collected) noteNodeWrappersCollected(record);
+        // safe point (no V8 call, no allocation). That safe point has V8 told
+        // of what the dropped wrappers left (reportDroppedTableEntries) too, so
+        // a collection that dropped any owes it: one flag and one byte, once.
+        record->node_wrapper_dropped(record->node_wrappers, slot);
+        oweForDropped(record);
     }
 
     /// Which kind of anchor a droppable reference's wrapper points at, by its
@@ -7764,6 +7767,14 @@ static void drainNodeWrappers(IsolateData* record) {
 /// chat.local, 2026-11-13, x7). Nothing here depends on V8's second pass -
 /// not on its being a task either (Isolate::SetMemorySaverMode makes it
 /// synchronous, global-handles.cc:881-889).
+/// `noteNodeWrappersCollected` for a wrapper a young collection dropped: once a
+/// collection, however many it drops.
+static inline void oweForDropped(IsolateData* record) {
+    if (record->dropped_owed_in == record->collection_serial) return;
+    record->dropped_owed_in = record->collection_serial;
+    noteNodeWrappersCollected(record);
+}
+
 static void noteNodeWrappersCollected(IsolateData* record) {
     record->node_wrappers_collected = true;
     // A new batch: the next binding exit asks whatever the slices' pacing
@@ -7788,7 +7799,7 @@ extern "C" void* v8_Isolate_NodeWrappers(Isolate* isolate) {
 /// False for an isolate with no record or no C++ heap (the snapshot
 /// creator's): no node is wrapped there.
 extern "C" bool v8_Isolate_SetNodeWrappers(Isolate* isolate, void* registry, void (*collected)(void*, void*),
-                                           bool (*dropped)(void*, void*), void (*drain)(void*), void (*end)(void*),
+                                           void (*dropped)(void*, void*), void (*drain)(void*), void (*end)(void*),
                                            void* (*instance_of)(void*)) {
     IsolateData* record = isolateData(isolate);
     if (!record) return false;

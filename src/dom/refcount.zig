@@ -813,19 +813,30 @@ pub inline fn wrapperTakes(node: *NodeBase) void {
 /// a document's foreign holds - is about a root whose word this leaves as it
 /// was.
 pub inline fn wrapperLeaves(node: *NodeBase) bool {
-    // Its only reference, nothing held below it, and a parent something else
-    // keeps: a child of a tree script walked (`takeReference`'s one step).
-    // Nearly every wrapper a page drops is one's, and a Document has no parent.
-    if (node.rc == NodeBase.rc_one | NodeBase.rc_parent_bit and node.subtree_holds == 1) if (node.parent_node) |parent| if (parent.subtree_holds > 1) {
+    return wrapperLeavesHere(node) orelse wrapperLeavesAny(node);
+}
+
+/// `wrapperLeaves` for the two kinds of node nearly every wrapper a page drops
+/// is one's; null, with nothing changed, for any other (`wrapperLeavesAny`).
+/// Each has its wrapper's reference alone, and nothing held below it.
+pub inline fn wrapperLeavesHere(node: *NodeBase) ?bool {
+    if (node.subtree_holds != 1) return null;
+    // The root of its tree, which that reference is the last hold of: an
+    // element made, looked at and dropped. (Of a shadow root whose host
+    // something keeps it is not the last; the safe point finds that.)
+    if (node.rc == NodeBase.rc_one) return false;
+    // With a parent something else keeps: a child of a tree script walked
+    // (`takeReference`'s one step).
+    if (node.rc == NodeBase.rc_one | NodeBase.rc_parent_bit) if (node.parent_node) |parent| if (parent.subtree_holds > 1) {
         node.rc = NodeBase.rc_parent_bit;
         node.subtree_holds = 0;
         parent.subtree_holds -= 1;
         return true;
     };
-    return wrapperLeavesAny(node);
+    return null;
 }
 
-noinline fn wrapperLeavesAny(node: *NodeBase) bool {
+pub noinline fn wrapperLeavesAny(node: *NodeBase) bool {
     const count_before = node.rc;
     if (node.node_type == NodeBase.DOCUMENT_NODE) return false;
     if (count_before >= 2 * NodeBase.rc_one) {

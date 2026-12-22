@@ -219,6 +219,35 @@ test "node650: what is left of each run when the storage goes, the one under way
     };
 }
 
+test "node650: one after another with a keeper, dead objects stay as one by one" {
+    for ([_]heap.Config{ heap.Config.production, heap.Config.debug_default }) |config| {
+        var case: Case = undefined;
+        try case.start(config);
+        defer case.end();
+        var made: [plenty]*runtime.Instance = undefined;
+        _ = try case.make(&made);
+        case.dead.open(made.len);
+        var keeper = case.dead.keeper();
+        try testing.expectEqual(@as(u32, plenty), keeper.room);
+        for (made[0..3000]) |inst| {
+            SlabAllocator.markTornDown(inst);
+            keeper.keepNode(inst, @ptrCast(@alignCast(inst.state)));
+        }
+        case.dead.kept(keeper);
+        for (made[3000..]) |inst| {
+            SlabAllocator.markTornDown(inst);
+            try testing.expect(case.dead.keep(inst));
+        }
+        case.dead.close();
+        try testing.expectEqual(@as(usize, plenty), case.dead.waiting());
+        for (made) |inst| try testing.expect(SlabAllocator.isResting(inst));
+        var more: [plenty]*runtime.Instance = undefined;
+        try testing.expect(try case.make(&more) >= plenty - case.dead.leastAge() - DeadStorage.run_pairs);
+        try testing.expectEqual(null, case.engine.takeViolation());
+        _ = case.free(&more);
+    }
+}
+
 test "node650: no more stay than were made, none that would all be too young, and what nobody took goes at the next safe point" {
     var case: Case = undefined;
     try case.start(heap.Config.production);

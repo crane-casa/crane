@@ -232,10 +232,28 @@ pub const SlabAllocator = struct {
         const vtable = inst.vtable;
         const head = headOf(vtable, vtable.state_align);
         const block: [*]align(16) u8 = @alignCast(@as([*]u8, @ptrCast(inst.state)) - head);
+        restWith(inst, heap.Engine.of(browser_heap.heapOf(inst)), block[0 .. head + vtable.state_size]);
+        return block;
+    }
+
+    /// `rest` for who has `inst`'s heap and its State's block.
+    pub inline fn restWith(inst: *Instance, engine_of_it: *heap.Engine, block: []align(16) u8) void {
         const slot: *Slot = @ptrCast(inst);
         slot.storeStamp((@as(u64, resting) << generation_bits) | dead_generation);
-        heap.Engine.of(browser_heap.heapOf(inst)).restPair(@ptrCast(slot), block[0 .. head + vtable.state_size]);
-        return block;
+        engine_of_it.restPair(@ptrCast(slot), block);
+    }
+
+    /// Whether `inst` stands under `generation`, with the lifecycle flags `flags` and no other: one read of its stamp.
+    pub inline fn standsWith(inst: *const Instance, generation: u64, flags: u8) bool {
+        const slot: *const Slot = @ptrCast(inst);
+        return slot.loadStamp() == (@as(u64, flags) << generation_bits) | generation;
+    }
+
+    /// The heap of a Browser that has issued an object.
+    pub fn standingHeap(self: *SlabAllocator) *heap.Engine {
+        const BrowserScope = @import("browser_scope.zig").BrowserScope;
+        const scope: *BrowserScope = @fieldParentPtr("slab", self);
+        return scope.existingHeapEngine().?;
     }
 
     /// `inst`, which rested with `block`, is an object of `vtable` from here,
