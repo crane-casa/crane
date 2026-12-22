@@ -15,8 +15,8 @@
 //!
 //!     fn (state: *const State) T              and with an argument, as above
 //!
-//! - with no isolate and no realm in reach, so it can make no handle, run no script, start no collection, free nothing
-//! and throw nothing. That is what makes it safe outside the DOM-algorithm bracket
+//! - which is given no isolate and no realm: it makes no handle, runs no script, starts no collection, frees nothing
+//! and throws nothing. That is what makes it safe outside the DOM-algorithm bracket
 //! (dom_algorithm.zig): the bracket keeps what an algorithm holds from being freed under it, and nothing can be freed
 //! under a read that returns before anything else runs. The impl's own `get_`/`call_` function reads through the same
 //! function, so there is one implementation of each.
@@ -194,6 +194,8 @@ fn returnsWrapper(comptime Result: type) bool {
 /// The result as the call's return value. Nothing is set for a node or another object with no wrapper yet.
 inline fn setResult(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, value: anytype) AskGeneric!void {
     switch (@TypeOf(value)) {
+        // V8 starts the return slot at undefined (builtins, Generate_CallApiCallbackImpl).
+        void => {},
         bool => layout.returnBool(isolate, info, value),
         u8, u16, i16, i32, u32 => layout.returnInteger(info, value),
         ?*const NodeBase, ?*NodeBase => {

@@ -719,6 +719,23 @@ pub fn direct_hasAttribute(element: *const dom.NodeBase, qualifiedName: dom.Call
     return (try dataOfNode(element)).indexOfQualifiedName(qualifiedName.bytes) != null;
 }
 
+/// `removeAttribute` of a name the element has no attribute of: step 2's "if attr is non-null" ends it. An attribute that
+/// is there is the generic call's to remove.
+pub fn direct_removeAttribute(element: *const dom.NodeBase, qualifiedName: dom.CallText) error{AskGeneric}!void {
+    if (try direct_hasAttribute(element, qualifiedName)) return error.AskGeneric;
+}
+
+// Matching runs no script and makes no object: it reads the tree, and may keep a parse or an index with the document. A text
+// that is no selector is the generic call's to throw for.
+
+pub fn direct_matches(element: *const dom.NodeBase, selectors: dom.CallText) error{AskGeneric}!bool {
+    return dom.selector_matching.matches(element.instance(), selectors.bytes) catch error.AskGeneric;
+}
+
+pub fn direct_closest(element: *const dom.NodeBase, selectors: dom.CallText) error{AskGeneric}!?*const runtime.Instance {
+    return dom.selector_matching.closest(element.instance(), selectors.bytes) catch error.AskGeneric;
+}
+
 /// Getter for classList
 /// DOM §4.8 - Returns a DOMTokenList for the class attribute
 /// Spec: https://dom.spec.whatwg.org/#dom-element-classlist

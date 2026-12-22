@@ -4715,12 +4715,13 @@ pub fn V8Interface(comptime Interface: type) type {
                 /// dispatch runs (their binding catch scope), not
                 /// promise-typed (the rejection), no overload set and no
                 /// variadic argument, not a [Default] toJSON.
-                const lean = node_interface and plain;
+                const lean = node_interface and plain and !plumbing.ce_reactions;
 
                 /// An instance operation with none of the generic callback's
-                /// own steps, of any interface.
+                /// own steps, of any interface - but [CEReactions], which the
+                /// lean path has not and a direct member needs not.
                 const plain = !is_global_interface and !std.mem.startsWith(u8, zig_name, "call_static_") and
-                    !plumbing.returns_promise and !plumbing.ce_reactions and !plumbing.checks_receiver and
+                    !plumbing.returns_promise and !plumbing.checks_receiver and
                     plumbing.forward_overload == null and plumbing.window_access == null and !runs_default_to_json and
                     !has_variadic_param;
 

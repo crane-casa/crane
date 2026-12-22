@@ -3,7 +3,8 @@
 //! Gecko and WebKit do for the same members).
 //!
 //! An entry is a promise about the member's algorithm: it reads its object, or two nodes, and changes nothing a program
-//! can see - no object made, no script run, no exception thrown. IDL has no word for that - Gecko adds its own, [Pure] and
+//! can see - no object made, no script run, no exception thrown. A member that does more in some states is one for the
+//! rest: `removeAttribute` with no such attribute, `matches` with a selector that parses. IDL has no word for that - Gecko adds its own, [Pure] and
 //! [Affects=Nothing] - so it is declared here, a member at a time. The promise is kept by the TYPE of what the impl
 //! declares, `direct_<member>`:
 //!
@@ -14,10 +15,10 @@
 //!
 //! - or, for an interface whose objects are no nodes, the same with `state: *const State`, its generated State, first.
 //!
-//! T is a boolean, an integer, `?*const NodeBase`, `?*const runtime.Instance` or `[]const u8` (or null for `DOMString?`),
-//! or an error union of one with `error.AskGeneric` for a state the generic callback should answer. A text is BORROWED: an argument's for the
-//! call, a result's from the node, whose bytes the binding hands to script before anything else runs. Nothing it could
-//! make an object or run script with is in reach. A member with an
+//! T is a boolean, an integer, `?*const NodeBase`, `?*const runtime.Instance`, `[]const u8` (or null for `DOMString?`) or
+//! nothing, or an error union of one with `error.AskGeneric` for a state the generic callback should answer. A text is BORROWED: an argument's for the
+//! call, a result's from the node, whose bytes the binding hands to script before anything else runs. It is given
+//! nothing to make an object or run script with. A member with an
 //! entry and no such function does not compile.
 //!
 //! Codegen writes each entry beside the member's other delegates - in its definer's own module, and by alias in every
@@ -59,6 +60,9 @@ pub const entries = [_]Entry{
     .{ .definer = "Element", .member = "tagName" },
     .{ .definer = "Element", .member = "getAttribute" },
     .{ .definer = "Element", .member = "hasAttribute" },
+    .{ .definer = "Element", .member = "removeAttribute" },
+    .{ .definer = "Element", .member = "matches" },
+    .{ .definer = "Element", .member = "closest" },
     .{ .definer = "Document", .member = "documentElement" },
     .{ .definer = "Document", .member = "head" },
     .{ .definer = "Document", .member = "body" },
@@ -93,10 +97,12 @@ pub fn has(list: []const Entry, definer: []const u8, member: []const u8) bool {
 const result_types = [_][]const u8{ "bool", "u8", "u16", "i16", "i32", "u32", "*runtime.Instance", "runtime.DOMString" };
 
 /// An operation's.
-const operation_result_types = [_][]const u8{ "boolean", "DOMString", "Node", "Element" };
+const operation_result_types = [_][]const u8{ "boolean", "DOMString", "Node", "Element", "undefined" };
 
-/// The extended attributes whose steps the direct path does not run.
-const refused_attributes = [_][]const u8{ "SameObject", "NewObject", "CEReactions", "LegacyLenientThis" };
+/// The extended attributes whose steps the direct path does not run. [CEReactions] is none of them: its steps (HTML
+/// 4.13.6) run the reactions the member enqueued, a direct member changes nothing that enqueues one, and a state in
+/// which the member would is `error.AskGeneric`'s.
+const refused_attributes = [_][]const u8{ "SameObject", "NewObject", "LegacyLenientThis" };
 
 fn refusedAttribute(ext_attrs: []const types.ExtendedAttribute) ?[]const u8 {
     for (ext_attrs) |ext| {
@@ -106,14 +112,11 @@ fn refusedAttribute(ext_attrs: []const types.ExtendedAttribute) ?[]const u8 {
 }
 
 /// Why `attr`, whose getter returns `return_type`, cannot be a direct member, or null when it can. A writable
-/// attribute's getter can, its setter keeping its own path: [CEReactions] on an attribute is its setter's, so it is no
-/// refusal here (document.body, HTML 3.1.3). Nor is [Reflect]: the getter reads a content attribute, and an impl that
-/// declares it does so (Element.id).
+/// attribute's getter can, its setter keeping its own path. [Reflect] is no refusal: the getter reads a content
+/// attribute, and an impl that declares it does so (Element.id).
 pub fn refusal(attr: types.Attribute, return_type: []const u8) ?[]const u8 {
     if (attr.static) return "it is static";
-    if (refusedAttribute(attr.extAttrs)) |name| {
-        if (!std.mem.eql(u8, name, "CEReactions")) return "its extended attribute asks for a step the direct path does not run";
-    }
+    if (refusedAttribute(attr.extAttrs) != null) return "its extended attribute asks for a step the direct path does not run";
     for (result_types) |name| if (std.mem.eql(u8, name, return_type)) return null;
     return "its type is not a boolean, an integer, a node or a DOMString";
 }
@@ -134,7 +137,7 @@ pub fn operationRefusal(op: types.Operation, overloads: usize) ?[]const u8 {
         if (argument.optional or argument.variadic or !(node or string or index)) return "its argument is not a required `Node?`, `DOMString` or `unsigned long`";
     }
     for (operation_result_types) |name| if (std.mem.eql(u8, name, op.idlType.type)) return null;
-    return "its result is not a boolean, a string or a node";
+    return "its result is not a boolean, a string, a node or nothing";
 }
 
 /// Every entry of `definer`, checked against its own members: each that names one names one `refusal` or
@@ -193,7 +196,7 @@ test "an attribute that is a boolean, an integer, a node or a string can be a di
     try testing.expect(refusal(.{ .name = "a", .idlType = .{ .type = "Node" }, .static = true }, "bool") != null);
     try testing.expect(refusal(.{ .name = "a", .idlType = .{ .type = "Node" }, .extAttrs = &same_object }, "*runtime.Instance") != null);
     try testing.expectEqual(@as(?[]const u8, null), refusal(.{ .name = "a", .idlType = .{ .type = "DOMString" }, .extAttrs = &reflect }, "runtime.DOMString"));
-    // [CEReactions] on an attribute is its setter's.
+    // A getter enqueues no reaction.
     try testing.expectEqual(@as(?[]const u8, null), refusal(.{ .name = "a", .idlType = .{ .type = "Node" }, .extAttrs = &reactions }, "*runtime.Instance"));
 }
 
@@ -222,7 +225,10 @@ test "an operation can be a direct member with no argument or one required `Node
     try testing.expect(operationRefusal(.{ .name = "o", .idlType = boolean, .arguments = &marked_string }, 1) != null);
     try testing.expect(operationRefusal(.{ .name = "o", .idlType = boolean, .arguments = &optional }, 1) != null);
     try testing.expect(operationRefusal(.{ .name = "o", .idlType = boolean }, 2) != null);
-    try testing.expect(operationRefusal(.{ .name = "o", .idlType = boolean, .extAttrs = &reactions }, 1) != null);
+    // A direct member enqueues no reaction, so it has none to run.
+    try testing.expectEqual(@as(?[]const u8, null), operationRefusal(.{ .name = "o", .idlType = .{ .type = "undefined" }, .extAttrs = &reactions }, 1));
+    var new_object = [_]types.ExtendedAttribute{.{ .name = "NewObject" }};
+    try testing.expect(operationRefusal(.{ .name = "o", .idlType = .{ .type = "Element" }, .extAttrs = &new_object }, 1) != null);
     try testing.expectEqual(@as(?[]const u8, null), operationRefusal(.{ .name = "o", .idlType = .{ .type = "Element", .nullable = true } }, 1));
     try testing.expect(operationRefusal(.{ .name = "o", .idlType = .{ .type = "NodeList" } }, 1) != null);
 }
