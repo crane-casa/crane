@@ -10642,6 +10642,22 @@ Global<String>* v8_String_Empty(Isolate* isolate) {
 // Value Functions
 // ============================================================================
 
+/// ECMAScript Type(`value`), as engine.ValueType numbers it (protocol_support.
+/// typeOfValue names each number): one call in place of one per type. No
+/// context: nothing here runs script. The isolate is current.
+int32_t v8_Value_TypeOf(Global<Value>* value) {
+    Isolate* isolate = Isolate::GetCurrent();
+    HandleScope handle_scope(isolate);
+    const Local<Value> v = value->Get(isolate);
+    if (v->IsUndefined()) return 0;
+    if (v->IsNull()) return 1;
+    if (v->IsObject()) return 7;
+    if (v->IsString()) return 3;
+    if (v->IsNumber()) return 5;
+    if (v->IsBoolean()) return 2;
+    return v->IsSymbol() ? 4 : 6;
+}
+
 bool v8_Value_IsUndefined(Global<Value>* value) {
     Isolate* isolate = Isolate::GetCurrent();
     HandleScope handle_scope(isolate);

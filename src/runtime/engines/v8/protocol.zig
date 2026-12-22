@@ -785,8 +785,8 @@ pub fn releaseReturned(comptime R: type, allocator: std.mem.Allocator, held: eng
 
 /// In `realm`'s agent: a realm that cannot be entered reads nothing.
 pub fn isCallable(realm: Context, value: JSValue) bool {
-    const entered = enter(realm) catch return false;
-    defer entered.leave();
+    const agent = support.InAgent.of(realm) orelse return false;
+    defer agent.leave();
     return worker_realm.isCallable(value);
 }
 

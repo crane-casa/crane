@@ -363,15 +363,37 @@ pub fn toBoolean(at: anytype, value: *ffi.Value) bool {
 
 /// ECMAScript Type(V) of an engine value.
 pub fn typeOfValue(value: *ffi.Value) engine.ValueType {
-    if (ffi.v8_Value_IsUndefined(value)) return .undefined;
-    if (ffi.v8_Value_IsNull(value)) return .null;
-    if (ffi.v8_Value_IsBoolean(value)) return .boolean;
-    if (ffi.v8_Value_IsNumber(value)) return .number;
-    if (ffi.v8_Value_IsString(value)) return .string;
-    if (ffi.v8_Value_IsSymbol(value)) return .symbol;
-    if (ffi.v8_Value_IsBigInt(value)) return .bigint;
-    return .object;
+    return switch (ffi.v8_Value_TypeOf(value)) {
+        0 => .undefined,
+        1 => .null,
+        2 => .boolean,
+        3 => .string,
+        4 => .symbol,
+        5 => .number,
+        6 => .bigint,
+        else => .object,
+    };
 }
+
+/// `realm`'s agent, its isolate current until `leave`, with no realm entered:
+/// all a question about a value needs that runs no script (lane str652,
+/// GitHub #652). Null when the realm has ended.
+pub const InAgent = struct {
+    isolate: *ffi.Isolate,
+    entered_isolate: bool,
+
+    pub fn of(realm: engine.Context) ?InAgent {
+        if (realm.engine_ctx == null) return null;
+        const isolate = realm_entry.agentOf(realm) orelse return null;
+        const entered_isolate = ffi.v8_Isolate_GetCurrent() != isolate;
+        if (entered_isolate) ffi.v8_Isolate_Enter(isolate);
+        return .{ .isolate = isolate, .entered_isolate = entered_isolate };
+    }
+
+    pub fn leave(self: InAgent) void {
+        if (self.entered_isolate) ffi.v8_Isolate_Exit(self.isolate);
+    }
+};
 
 /// CreateIteratorResultObject(value, done) in the entered realm: an ordinary
 /// object with `value` and `done` data properties. OWNED.

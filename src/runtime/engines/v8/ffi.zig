@@ -1438,6 +1438,9 @@ pub extern fn v8_Symbol_Dispose(symbol: *Symbol) void;
 // in Zig's perspective). The C++ implementations dereference the Global to get
 // a Local<Value> and then perform type checking.
 
+/// ECMAScript Type(`value`) as the integer of engine.ValueType. No context
+/// needed; the isolate is current.
+pub extern fn v8_Value_TypeOf(value: *Value) i32;
 pub extern fn v8_Value_IsObject(value: *Value) bool;
 pub extern fn v8_Value_IsFunction(value: *Value) bool;
 /// ECMAScript IsConstructor: an object with [[Construct]]; false otherwise.
