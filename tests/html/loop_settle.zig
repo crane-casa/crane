@@ -20,15 +20,37 @@
 //! quiet one returns at once - and a loop already idle runs one turn that
 //! waits for nothing (`runEventLoopBlocking`, the wait-for-work entry, slept
 //! up to the whole bound there: GH #630).
+//!
+//! A loop that still has work at the bound is an error (GH #782): whatever a
+//! test leaves running - a worker, an interval - keeps its loop from ever
+//! going idle, and the test waited the whole 120 seconds and passed. A test
+//! ends what it started, then settles.
 const browser_mod = @import("browser");
 
-/// The most a settle waits for the loop to go idle: a net for a loop that
-/// never does, far past any work a test queues even on a starved host (the
-/// launcher's per-test timeout is 300 s).
+/// The most one run until idle takes, and a settle makes two at most: a net
+/// for a loop that never goes idle (`error.LoopNeverIdle`), far past any work
+/// a test queues even on a starved host (the launcher's per-test timeout is
+/// 300 s).
 pub const bound_ms: u64 = 120_000;
 
-/// Turn `browser`'s event loop until it has no pending work - every task
-/// queued, and what those tasks queued, has run - `bound_ms` at most.
+/// Turn `browser`'s event loop until it has no pending work: every task
+/// queued, and what those tasks queued, has run.
 pub fn settle(browser: *browser_mod.Browser) !void {
-    _ = try browser.runEventLoopUntilIdle(bound_ms);
+    return settleWithin(browser, bound_ms);
+}
+
+/// `settle` with a limit of its own for a run.
+///
+/// A run ends with work left at its limit - or when another thread posted
+/// after its last look, which the next run takes: so work left after two runs
+/// in a row is a loop that never goes idle (no clock is read to tell the two
+/// apart). A crashed Browser's loop runs nothing more, whatever waits in it:
+/// it is as settled as it will be.
+pub fn settleWithin(browser: *browser_mod.Browser, limit_ms: u64) !void {
+    for (0..2) |_| {
+        _ = try browser.runEventLoopUntilIdle(limit_ms);
+        const loop = browser.event_loop orelse return;
+        if (browser.crashed() != null or !loop.hasPendingWork()) return;
+    }
+    return error.LoopNeverIdle;
 }
