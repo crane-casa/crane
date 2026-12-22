@@ -271,6 +271,17 @@ pub fn ListWithCapacity(comptime T: type, comptime inline_capacity: usize) type 
             return self.len == 0;
         }
 
+        /// The bytes this list keeps outside itself: the heap block its items
+        /// moved to when they outgrew the inline storage - its capacity, which
+        /// `clear` keeps - and 0 before they did. What an item keeps of its own
+        /// is not counted. An internal state that has a list for a field is
+        /// told to the collector with it (src/runtime/engines/v8/
+        /// interface_bindings.zig `StateBlock.outside`).
+        pub fn outsideBytes(self: *const Self) usize {
+            const heap = self.heap_storage orelse return 0;
+            return heap.capacity * @sizeOf(T);
+        }
+
         /// Get a const slice view of all items in the list.
         /// This is a temporary slice that is valid until the list is modified.
         /// Useful for iteration when you need to access items by index.
@@ -622,6 +633,19 @@ test "ensureCapacity with no errdefer yet leaks nothing on any failure" {
         }
     };
     try std.testing.checkAllAllocationFailures(std.testing.allocator, Build.run, .{});
+}
+
+test "outsideBytes is the heap block's capacity, which clear keeps, and nothing while the items are inline" {
+    var list = List(u64).init(std.testing.allocator);
+    defer list.deinit();
+    for (0..4) |i| try list.append(i);
+    try std.testing.expectEqual(@as(usize, 0), list.outsideBytes());
+    try list.append(4);
+    const block = list.outsideBytes();
+    try std.testing.expectEqual(list.heap_storage.?.capacity * @sizeOf(u64), block);
+    try std.testing.expect(block >= 5 * @sizeOf(u64));
+    list.clear();
+    try std.testing.expectEqual(block, list.outsideBytes());
 }
 
 test "ensureCapacity keeps the inline items when it moves to the heap" {

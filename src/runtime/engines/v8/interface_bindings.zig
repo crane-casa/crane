@@ -1509,7 +1509,8 @@ pub const StateBlock = struct {
     /// The bytes the fields of a block of this type keep NOW in storage of
     /// their own (`outsideCounter`), or null for a type with no field that
     /// says so: a static NodeList's holds, three words for each node it lists
-    /// (GitHub #784).
+    /// (GitHub #784); a live collection's array of the elements it found, two
+    /// words for each (GitHub #321).
     outside: ?*const fn (block: *const anyopaque) usize = null,
 
     /// The internal state in `state`, or null when there is none now: a
@@ -1609,7 +1610,9 @@ fn tracedHoldCounter(comptime Target: type) ?*const fn (block: *const anyopaque)
 /// The bytes the fields of a block of type `Target` keep in storage of their
 /// own, as a function of the block, or null when no field says. A field says
 /// by its type's `pub fn outsideBytes(*const Self) usize`
-/// (dom.node_holds.Holder's: the nodes a list, a result or a record keeps).
+/// (dom.node_holds.Holder's: the nodes a list, a result or a record keeps;
+/// infra.List's: the block its items moved to). Storage made after the wrap
+/// is counted when the instance says so (engine.instanceStorageChanged).
 /// Read from `Target`'s own field types: no impl is named, and a state that
 /// keeps such a field is counted with nothing added here. WebKit has each
 /// type say it (`memoryCost`, and [ReportExtraMemoryCost] in its IDL:
@@ -1638,8 +1641,8 @@ fn outsideCounter(comptime Target: type) ?*const fn (block: *const anyopaque) us
 }
 
 fn saysOutsideBytes(comptime T: type) bool {
-    // hasdecl: a field type of an impl's internal state; the one that keeps
-    // storage of its own, dom.node_holds.Holder, declares it pub.
+    // hasdecl: a field type of an impl's internal state; those that say what
+    // they keep (dom.node_holds.Holder, infra.List) declare it pub.
     return @typeInfo(T) == .@"struct" and @hasDecl(T, "outsideBytes");
 }
 

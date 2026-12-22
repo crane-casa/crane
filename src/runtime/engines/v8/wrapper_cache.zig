@@ -522,8 +522,9 @@ fn slotReissued(entry: *const Cell) bool {
 /// object is on the C++ heap, whose growth V8 counts.
 ///
 /// It is still a FLOOR: what a state allocates beyond its block and no field
-/// type says, or allocates after the wrap (a list's spilled storage, a body,
-/// a queue), is not known here - so a
+/// type says, or allocates after the wrap and does not tell
+/// (`storageChanged`; a live collection's array is told: GitHub #321) - a
+/// body, a queue - is not known here, so a
 /// state frees the storage of what it empties, as MutationObserver's
 /// disconnect() frees its node list's since node650.
 pub fn instanceHeldBytes(instance: *const runtime.Instance) usize {
@@ -586,13 +587,45 @@ pub fn countedBytes(bytes: usize) usize {
 /// `entry`'s realm's cache took its wrapper: what its instance holds joins
 /// its agent's figure of the instances behind LIVE non-node wrappers
 /// (v8_wrapper.cpp, "What the instances behind non-node wrappers hold"), and
-/// the record keeps the amount (`Cell.Stamp.held`). The one place the figure
-/// grows; `takeHeld` is the one place it falls.
+/// the record keeps the amount (`Cell.Stamp.held`). A record joins the figure
+/// here and leaves it in `takeHeld`; in between its share moves only where
+/// its instance says that its storage did (`storageChanged`).
 fn noteWrapped(isolate: *v8.Isolate, entry: *Cell, facts: WrapperFacts) void {
     invariant.assert(entry.stamp.held == 0, @src());
     const code = heldCode(heldBytes(entry.instance, facts));
     entry.stamp.held = code;
     v8.v8_Isolate_NoteWrappedInstance(isolate, heldOf(code));
+}
+
+/// `instance` keeps more, or less, in storage of its own than it did when the
+/// cache took its wrapper (engine.instanceStorageChanged): its record's share
+/// of the agent's figure becomes what it holds NOW, and the DIFFERENCE joins
+/// or leaves the figure. Told of the same storage twice, the second finds the
+/// share as it is and adds nothing.
+///
+/// It only adds and stores: V8 is told by the agent's next safe point, once a
+/// step's worth waits (v8_wrapper.cpp, "What the instances behind non-node
+/// wrappers hold", WHEN V8 is told), so no collection and no script runs
+/// inside the call.
+///
+/// Nothing for an instance with no wrapper in the main world - one read: its
+/// wrap counts what it holds then - and nothing for one whose wrapper a
+/// collection found dead, whose share has left the figure (`takeHeld`: 0; a
+/// live record's is never 0). Another world's record has no share
+/// (`WrapperCache.set`). On the agent's thread, outside the collector.
+pub fn storageChanged(instance: *const runtime.Instance) void {
+    const entry = mainRecordOf(instance) orelse return;
+    const had = entry.stamp.held;
+    if (had == 0) return;
+    const has = heldCode(instanceHeldBytes(instance));
+    if (has == had) return;
+    const cache = entry.cache();
+    const isolate = cache.isolate orelse return;
+    entry.stamp.held = has;
+    cache.told_again += 1;
+    const before = heldOf(had);
+    const now = heldOf(has);
+    if (now > before) v8.v8_Isolate_NoteWrappedInstance(isolate, now - before) else v8.v8_Isolate_NoteInstanceGone(isolate, before - now);
 }
 
 /// How a record's share leaves its agent's figure (`takeHeld`).
@@ -1098,6 +1131,17 @@ pub fn liveMispredictionCount() usize {
     const caches = currentCaches() orelse return 0;
     var total: usize = 0;
     for (caches.items) |cache| total += cache.mispredicted;
+    return total;
+}
+
+/// How many times an instance of the current agent's live caches told the
+/// figure that its storage had changed and it had (`storageChanged`), for
+/// tests: a list that is asked again and again and does not change tells
+/// nothing (GitHub #321).
+pub fn liveToldAgainCount() usize {
+    const caches = currentCaches() orelse return 0;
+    var total: usize = 0;
+    for (caches.items) |cache| total += cache.told_again;
     return total;
 }
 
@@ -1766,6 +1810,9 @@ pub const WrapperCache = struct {
     /// (`liveMispredictionCount`).
     mispredicted: usize = 0,
     deaths_taken: usize = 0,
+    /// Shares of the figure that moved after the wrap (`storageChanged`,
+    /// `liveToldAgainCount`).
+    told_again: usize = 0,
 
     /// The realm's isolate, from the first `set`; null before.
     isolate: ?*v8.Isolate = null,

@@ -20,6 +20,9 @@
 const std = @import("std");
 const testing = std.testing;
 const runtime = @import("runtime");
+const engine = @import("engine");
+const interfaces = @import("interfaces");
+const dom = @import("dom");
 const fixture = @import("evt657_page.zig");
 const v8 = @import("v8");
 const ffi = v8.ffi;
@@ -84,6 +87,60 @@ test "GH321: V8 is told the array of a live list that was empty when script firs
 
     try fixture.ok(page.realm, "keep(document.getElementsByName('n'))");
     try grows(&page, "getElementsByName", make("a", "e.setAttribute('name', 'n')"));
+}
+
+test "GH321: a live list asked again and again tells V8 nothing, nor does one walked again with room for what it found" {
+    var page = try fixture.Page.make();
+    defer page.end();
+    try fixture.ok(page.realm, make("b", "e.className = 'c'; e.setAttribute('name', 'n')"));
+    try fixture.ok(page.realm,
+        \\globalThis.lists = [document.getElementsByTagName('b'), document.getElementsByClassName('c'), document.getElementsByName('n')];
+        \\globalThis.ask = (length) => { for (const list of lists) if (list.length !== length || list[length] !== undefined || !list[length - 1]) throw new Error('not ' + length); return 'ok'; };
+        \\ask(1000)
+    );
+    const told = wrapper_cache.liveToldAgainCount();
+    const held = try figure();
+
+    try fixture.ok(page.realm, "for (let i = 0; i < 1000; i++) ask(1000); 'ok'");
+    try testing.expectEqual(told, wrapper_cache.liveToldAgainCount());
+
+    // The tree moves and each list is walked again, into the array it has.
+    try fixture.ok(page.realm, "for (let i = 0; i < 20; i++) { const e = document.body.lastChild; e.remove(); ask(999); document.body.appendChild(e); ask(1000); } 'ok'");
+    try testing.expectEqual(told, wrapper_cache.liveToldAgainCount());
+    try testing.expectEqual(held, try figure());
+
+    // The page grows and so does each array: told once each.
+    try fixture.ok(page.realm, make("b", "e.className = 'c'; e.setAttribute('name', 'n')"));
+    try fixture.ok(page.realm, "ask(2000)");
+    try testing.expectEqual(told + 3, wrapper_cache.liveToldAgainCount());
+    try testing.expect(try figure() > held);
+}
+
+test "GH321: telling the engine the same storage twice adds nothing, and an object with no wrapper is not told of" {
+    var page = try fixture.Page.make();
+    defer page.end();
+    try fixture.ok(page.realm, make("b", ""));
+    try fixture.ok(page.realm, "globalThis.kept = document.getElementsByTagName('b'); kept.length === 1000 ? 'ok' : 'not 1000'");
+    const list = try fixture.platformObject(page.realm, "kept");
+    const told = wrapper_cache.liveToldAgainCount();
+    const held = try figure();
+    for (0..3) |_| engine.instanceStorageChanged(list);
+    try testing.expectEqual(held, try figure());
+    try testing.expectEqual(told, wrapper_cache.liveToldAgainCount());
+
+    // A list only native code has, filled before any wrapper is made.
+    const document = try fixture.platformObject(page.realm, "document");
+    const bare = try interfaces.HTMLCollection.init(runtime.allocatorOf(document), page.realm);
+    try dom.live_collections.elementsWithQualifiedName(bare, document, "b");
+    try testing.expectEqual(@as(u32, nodes), try interfaces.HTMLCollection.get_length(bare));
+    engine.instanceStorageChanged(bare);
+    try testing.expectEqual(held, try figure());
+    try testing.expectEqual(told, wrapper_cache.liveToldAgainCount());
+    // Its wrap counts what it holds then.
+    const wrapped = try engine.retainValue(page.realm, runtime.JSValue.fromInstance(bare));
+    defer wrapped.release();
+    try testing.expectEqual(held + wrapper_cache.countedBytes(wrapper_cache.instanceHeldBytes(bare)), try figure());
+    try testing.expect(wrapper_cache.instanceHeldBytes(bare) > nodes * link_bytes);
 }
 
 test "GH321: dropping large live lists makes the engine collect" {
