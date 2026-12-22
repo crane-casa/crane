@@ -8,7 +8,7 @@
 //! It extends AbstractRange.
 //!
 //! NOTE: StaticRange has no OWN attributes in WebIDL (inherits all from AbstractRange).
-//! It keeps its boundary points itself, in its own State.
+//! It keeps its boundary points itself, in a block its State points at.
 //!
 //! Migrated from: webidl/src/dom/StaticRange.zig
 
@@ -46,9 +46,6 @@ pub const ImplError = error{
 /// collector (`traceHeldNodes`; GitHub #785): it was an edge from the range's
 /// wrapper.
 pub const InternalState = struct {
-    /// Kept by value in the range's own State (runtime.OwnState).
-    pub const embedded_in_state = true;
-
     /// Start boundary point - node
     start_container: ?*runtime.Instance,
     /// Start boundary point - offset
@@ -86,17 +83,15 @@ pub const InternalState = struct {
 const start_slot: engine.TracedSlot = .{ .name = "startContainer" };
 const end_slot: engine.TracedSlot = .{ .name = "endContainer" };
 
-/// StaticRange's state, by value in its own State.
-const Registry = runtime.OwnState(State, InternalState);
-
-/// Get the internal state for an instance
+/// This StaticRange's state, or null when `instance` is none: the brand check,
+/// as Range's (`boundariesOf` answers for every AbstractRange).
 fn getInternal(instance: *runtime.Instance) ?*InternalState {
-    return Registry.get(instance);
+    const state = instance.stateAs(State) orelse return null;
+    return state.own._internal;
 }
 
 /// This kind of range's answer to AbstractRange's boundary-point getters.
 fn boundariesOf(range: *runtime.Instance) ?range_boundaries.Boundaries {
-    if (range.stateAs(State) == null) return null;
     const internal = getInternal(range) orelse return null;
     return .{
         .start_container = internal.start_container orelse return null,
@@ -106,13 +101,14 @@ fn boundariesOf(range: *runtime.Instance) ?range_boundaries.Boundaries {
     };
 }
 
-/// Let go of the containers, and of the state.
+/// Let go of the containers, and give the state's block back to the arena.
 fn removeInternal(instance: *runtime.Instance) void {
-    if (Registry.get(instance)) |internal| {
-        internal.start_hold.release(instance, start_slot);
-        internal.end_hold.release(instance, end_slot);
-    }
-    Registry.remove(instance);
+    const state = instance.getState(State);
+    const internal = state.own._internal orelse return;
+    internal.start_hold.release(instance, start_slot);
+    internal.end_hold.release(instance, end_slot);
+    runtime.arenaOf(instance).destroy(InternalState, internal);
+    state.own._internal = null;
 }
 
 /// The hooks this type owns (src/dom), installed once, at process start,
@@ -131,8 +127,9 @@ pub fn init(
     const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
     errdefer runtime.Instance.deinit(instance);
 
-    const internal = try Registry.create(instance);
+    const internal = try runtime.arenaOf(instance).create(InternalState);
     internal.* = InternalState.init();
+    instance.getState(State).own._internal = internal;
 
     return instance;
 }
