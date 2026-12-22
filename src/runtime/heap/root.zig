@@ -4767,7 +4767,7 @@ pub const Engine = struct {
         const q = &self.quarantine;
         const over = q.held_bytes - heldBlockMax(self.config.quarantine_cap);
         const wanted = over + over / 16;
-        const sixteenths: u5 = @intCast(@min(16, std.math.divCeil(usize, wanted * 16, q.old_span_bytes) catch unreachable));
+        const sixteenths: u5 = @intCast(@min(16, (wanted * 16 + q.old_span_bytes - 1) / q.old_span_bytes));
         // The two of a task that frees small blocks have their draws' steps
         // known where they are made.
         switch (sixteenths) {
