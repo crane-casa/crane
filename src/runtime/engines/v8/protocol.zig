@@ -1781,6 +1781,9 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         // (protocol_callbacks.invokeDirect) and the native microtasks queued.
         .{ .name = "callback_one_call_invokes", .value = @intCast(protocol_agents.readPathCountsOfCurrent().callback_one_call_invokes) },
         .{ .name = "native_microtasks", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().native_microtasks) },
+        // Round 6: the host's microtasks of every kind, and those V8 was given.
+        .{ .name = "host_microtasks", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().host_microtasks) },
+        .{ .name = "host_microtask_runs", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().host_microtask_runs) },
         .{ .name = "cpp_heap_used_bytes", .value = if (ffi.v8_Isolate_GetCurrent()) |isolate| @intCast(ffi.v8_Isolate_CppHeapUsedBytes(isolate)) else 0 },
         .{ .name = "flag_writes", .value = ffi.v8_Platform_FlagWrites() },
         // [memory_limit] The process's cage budget (cage_budget.zig; GH

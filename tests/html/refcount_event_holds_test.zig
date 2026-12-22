@@ -213,3 +213,38 @@ fn navigateEventCountsItsSourceElement() !void {
 test "a NavigateEvent takes one counted reference on its sourceElement, and releases it" {
     try onFreshThread(navigateEventCountsItsSourceElement);
 }
+
+/// GitHub #785: the event's hold keeps the element for script as well, with
+/// what the page put on it, and no private property of the event names it.
+fn navigateEventKeepsItsSourceElementForScript() !void {
+    const page = try openNavigablePage();
+    defer page.close();
+    try page.run(
+        \\globalThis.link = document.body.appendChild(document.createElement('a'));
+        \\link.href = '#s';
+        \\link.page = 'link';
+        \\globalThis.weak = new WeakRef(link);
+        \\navigation.addEventListener('navigate', e => { globalThis.ne = e; }, { once: true });
+    );
+    try page.run("link.click();");
+    for (0..10) |_| _ = try page.browser.runEventLoopBlocking(10);
+    try page.run("if (!globalThis.ne || ne.sourceElement !== link) throw new Error('no navigate event from the link'); link.remove(); link = null;");
+    {
+        const held = try page.browser.evaluateScript("ne");
+        defer held.release();
+        const event = engine.convertToPlatformObject(page.browser.getRealm() orelse return error.NoRealm, held.borrow()) orelse return error.NoEvent;
+        if (engine.tracedValue(event, .{ .name = "sourceElement" })) |edge| {
+            edge.release();
+            return error.EdgeDrawn;
+        }
+    }
+    try page.collect();
+    try page.run("if (ne.sourceElement.page !== 'link' || ne.sourceElement !== weak.deref()) throw new Error('not the link the page knew');");
+    try page.run("ne = null;");
+    try page.collect();
+    try page.run("if (weak.deref()) throw new Error('the link outlives the event');");
+}
+
+test "a NavigateEvent keeps its sourceElement for script, with the page's property on it, and draws no edge" {
+    try onFreshThread(navigateEventKeepsItsSourceElementForScript);
+}

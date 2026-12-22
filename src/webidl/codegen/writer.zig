@@ -702,7 +702,7 @@ pub fn writeMetadata(
     try writer.writeAll("        });\n");
 
     // [SameObject]: the binding ties these children to their owner.
-    if (!is_mixin) try writeSameObjectAttributes(writer, own_attributes, type_registry);
+    if (!is_mixin) try writeSameObjectAttributes(writer, interface_name, own_attributes, type_registry);
     // FrozenArray<T>: the binding knows the getter's array as one.
     if (!is_mixin) try writeFrozenArrayAttributes(writer, own_attributes, type_registry);
     // Fresh results: the binding frees what such a getter made when it
@@ -1836,7 +1836,7 @@ const state_storage_slots = [_]StateSlots{
     .{ .interface = "MessageEvent", .attributes = &.{ "data", "origin", "lastEventId", "source", "ports" } },
     .{ .interface = "MouseEvent", .attributes = &.{ "screenX", "screenY", "clientX", "clientY", "layerX", "layerY", "ctrlKey", "shiftKey", "altKey", "metaKey", "button", "buttons", "pageX", "pageY", "x", "y", "offsetX", "offsetY", "movementX", "movementY" } },
     .{ .interface = "NamedNodeMap", .attributes = &.{"length"} },
-    .{ .interface = "NavigateEvent", .attributes = &.{ "navigationType", "destination", "canIntercept", "userInitiated", "hashChange", "signal", "formData", "downloadRequest", "info", "hasUAVisualTransition", "sourceElement" } },
+    .{ .interface = "NavigateEvent", .attributes = &.{ "navigationType", "destination", "canIntercept", "userInitiated", "hashChange", "signal", "formData", "downloadRequest", "info", "hasUAVisualTransition" } },
     .{ .interface = "NavigationCurrentEntryChangeEvent", .attributes = &.{ "navigationType", "from" } },
     .{ .interface = "NavigationTransition", .attributes = &.{ "navigationType", "from", "to", "committed", "finished" } },
     .{ .interface = "NodeList", .attributes = &.{"length"} },
@@ -1954,6 +1954,10 @@ pub const SameObjectPlace = union(enum) {
     /// The impl keeps the object itself, and its edge from the owner: no
     /// generated cache, the getter calls the impl.
     impl,
+    /// The value is a node the owner holds and names to the collector
+    /// (same_object_children.held_nodes): no generated cache and no edge, and
+    /// the binding does not tie the two wrappers. The getter calls the impl.
+    held_node,
 };
 
 /// The [SameObject] caches of a node of ANY kind that go to the node's rare
@@ -2014,6 +2018,7 @@ const impl_kept_same_object = [_]struct { interface: []const u8, attribute: []co
 
 /// Where `owner`'s [SameObject] attribute `attr` is cached.
 pub fn sameObjectPlace(owner: SameObjectOwner, attr: types.Attribute) SameObjectPlace {
+    if (same_object_children.isHeldNode(owner.interface_name, attr.name)) return .held_node;
     if (attr.mixin == null) for (node_rare_caches) |cache| {
         if (std.mem.eql(u8, cache.interface, owner.interface_name) and std.mem.eql(u8, cache.attribute, attr.name)) return .{ .node_rare = cache.field };
     };
@@ -2048,7 +2053,7 @@ pub fn elementRareCaches(allocator: std.mem.Allocator, attributes: []const types
         switch (sameObjectPlace(owner, attr)) {
             .element_rare => |field| try list.append(allocator, .{ .field = field, .attribute = attr.name }),
             .node_rare => |field| try list.append(allocator, .{ .field = field, .attribute = attr.name, .node = true }),
-            .state, .impl => {},
+            .state, .impl, .held_node => {},
         }
     }
     return list.toOwnedSlice(allocator);
@@ -2233,7 +2238,7 @@ pub fn writeGeneratedState(
             if (!has_same_object) continue;
 
             // An element's family-wide cache is in its rare data, and one
-            // its impl keeps is nowhere here (sameObjectPlace).
+            // its impl keeps or holds is nowhere here (sameObjectPlace).
             if (sameObjectPlace(options.owner, attr) != .state) continue;
 
             // Sanitize attribute name for field name (convert hyphens to underscores)
@@ -5513,11 +5518,12 @@ pub fn sameObjectCacheable(attr: types.Attribute, type_registry: ?*const @import
 /// back to the owner that keeps `el.attributes` from outliving `el`). It was
 /// read from the State's `cached_<name>` field until N1 moved an element's
 /// caches out of the State (lane cg1); the [SameObject] attribute is the
-/// source, wherever its cache lives.
-pub fn writeSameObjectAttributes(writer: anytype, own_attributes: []const types.Attribute, type_registry: ?*const @import("ir.zig").TypeRegistry) !void {
+/// source, wherever its cache lives. A node the owner holds is no such child:
+/// the owner names it to the collector (same_object_children.held_nodes).
+pub fn writeSameObjectAttributes(writer: anytype, interface_name: []const u8, own_attributes: []const types.Attribute, type_registry: ?*const @import("ir.zig").TypeRegistry) !void {
     var any = false;
     for (own_attributes) |attr| {
-        if (sameObjectCacheable(attr, type_registry)) {
+        if (sameObjectCacheable(attr, type_registry) and !same_object_children.isHeldNode(interface_name, attr.name)) {
             any = true;
             break;
         }
@@ -5528,7 +5534,7 @@ pub fn writeSameObjectAttributes(writer: anytype, own_attributes: []const types.
     try writer.writeAll("        /// data or its impl): the binding ties the child's wrapper to the owner's.\n");
     try writer.writeAll("        pub const same_object_attributes = .{\n");
     for (own_attributes) |attr| {
-        if (!sameObjectCacheable(attr, type_registry)) continue;
+        if (!sameObjectCacheable(attr, type_registry) or same_object_children.isHeldNode(interface_name, attr.name)) continue;
         // The getter's name less `get_`, as the binding derives it.
         try writer.writeAll("            \"");
         try writeSanitizedName(writer, attr.name);
@@ -5600,6 +5606,7 @@ pub fn checkSameObjectChildren(definer: []const u8, own_attributes: []const type
         }
     };
     try same_object_children.check(definer, own_attributes, &same_object_children.entries, ReturnTypes{ .registry = type_registry });
+    try same_object_children.checkHeldNodes(definer, own_attributes, &same_object_children.held_nodes, ReturnTypes{ .registry = type_registry });
 }
 
 /// What a [SameObject] getter's child is to its owner when its keep fails
@@ -6092,12 +6099,13 @@ pub fn writeDelegateFunctions(
         const cacheable = has_same_object and !attr.static and options.same_object_cache and
             !std.mem.eql(u8, return_type, "runtime.JSValue");
         // Where the cache lives (sameObjectPlace): an element's family-wide
-        // caches in its rare data; none where the impl keeps the object.
+        // caches in its rare data; none where the impl keeps the object, or
+        // holds the node.
         const place: SameObjectPlace = if (cacheable) sameObjectPlace(options.owner, attr) else .state;
-        const caches = cacheable and place != .impl;
+        const caches = cacheable and place != .impl and place != .held_node;
         const rare_field: ?[]const u8 = if (caches) switch (place) {
             .element_rare, .node_rare => |field| field,
-            .state, .impl => null,
+            .state, .impl, .held_node => null,
         } else null;
         // The accessors' prefix: the element's hook, or the node's own holder.
         const rare_prefix: []const u8 = if (place == .node_rare) "node" else "element";
@@ -7209,6 +7217,30 @@ test "writeDirectMembers names the impl's function for a member of its own, and 
     try testing.expectEqualStrings("", none.written());
     try writeDirectMembers(&none.writer, "BoxImpl", "Box", &attributes, &ops, &ops, null, &.{.{ .definer = "Box", .member = "nodeName" }});
     try testing.expect(std.mem.indexOf(u8, none.written(), "pub const direct_nodeName = BoxImpl.direct_nodeName;") != null);
+}
+
+test "a [SameObject] node its object holds is cached nowhere, and the binding ties it to nothing" {
+    var reg = ir.TypeRegistry.init(testing.allocator);
+    defer reg.deinit();
+    try reg.registerInterface("Node", "dom.idl", null);
+    var same_object = [_]types.ExtendedAttribute{.{ .name = "SameObject" }};
+    const attributes = [_]types.Attribute{
+        .{ .name = "target", .idlType = .{ .type = "Node" }, .readonly = true, .extAttrs = &same_object },
+    };
+    try testing.expect(sameObjectPlace(.{ .interface_name = "MutationRecord" }, attributes[0]) == .held_node);
+    try testing.expect(!cachesSameObject(&attributes, .{ .interface_name = "MutationRecord" }));
+    var held: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer held.deinit();
+    try writeSameObjectAttributes(&held.writer, "MutationRecord", &attributes, &reg);
+    try testing.expectEqualStrings("", held.written());
+
+    // The same attribute of any other interface is a child its owner keeps.
+    try testing.expect(sameObjectPlace(.{ .interface_name = "Box" }, attributes[0]) == .state);
+    try testing.expect(cachesSameObject(&attributes, .{ .interface_name = "Box" }));
+    var kept: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer kept.deinit();
+    try writeSameObjectAttributes(&kept.writer, "Box", &attributes, &reg);
+    try testing.expect(std.mem.indexOf(u8, kept.written(), "\"target\",") != null);
 }
 
 test "writeFreshResultAttributes writes the interface's entries and refuses one that is not a fresh platform object of its own" {

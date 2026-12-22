@@ -7,7 +7,6 @@
 //! `:state()` pseudo-class reads them natively (the custom states hook).
 const std = @import("std");
 const runtime = @import("runtime");
-const engine = @import("engine");
 const interfaces = @import("interfaces");
 const webidl = @import("webidl");
 const ce = @import("dom").custom_elements;
@@ -24,13 +23,13 @@ pub const InternalState = struct {
     /// `Member<Element> element_`); WebKit's names it weakly (WebKit
     /// c5a00e68aeab Source/WebCore/dom/CustomStateSet.h `WeakPtr<Element,
     /// WeakPtrImplWithEventTargetData> m_element`). Crane takes Blink's shape, as TreeWalker
-    /// does: the traced edge below keeps the element for script, this hold
-    /// keeps it natively, and `hold.get()` reads an element freed under it
-    /// whatever the counts say (the Browser's final sweep) as gone - its slab
-    /// generation AND its teardown-begun flag, where the generation alone,
-    /// which this was, passed such a node.
+    /// does: this hold keeps it, and `hold.get()` reads an element freed
+    /// under it whatever the counts say (the Browser's final sweep) as gone -
+    /// its slab generation AND its teardown-begun flag, where the generation
+    /// alone, which this was, passed such a node. Script cannot read the
+    /// element back from the set, so its wrapper is nothing to keep, and the
+    /// edge there was for it went (GitHub #785).
     target: @import("dom").node_holds.RefHold = .{},
-    target_traced: bool = false,
 };
 
 fn internalOf(instance: *runtime.Instance) !*InternalState {
@@ -49,13 +48,6 @@ fn statesChanged(context: *anyopaque) void {
 
 fn setTarget(instance: *runtime.Instance, target: *runtime.Instance) !void {
     const internal = try internalOf(instance);
-    // Blink's CustomStateSet traces its element. This edge keeps the target
-    // reachable only while script can reach the set, without a persistent
-    // root. The edge first (lane traceerr1): a failed one changes nothing.
-    if (instance.ctx.hasEngine()) {
-        try engine.traceChildChecked(instance, target, .{ .name = "targetElement" });
-        internal.target_traced = true;
-    }
     internal.target.set(target);
     internal.values.on_change = .{ .context = internal, .callback = &statesChanged };
 }
@@ -77,7 +69,6 @@ pub fn init(allocator: std.mem.Allocator, comptime StateType: type, vtable: *con
 pub fn deinit(instance: *runtime.Instance) void {
     const state = instance.getState(State);
     const internal = state.own._internal orelse return;
-    if (internal.target_traced) engine.forgetTracedChild(instance, .{ .name = "targetElement" });
     // Forgotten, not released, when the element went first.
     internal.target.release();
     const allocator = internal.values.allocator;

@@ -38,12 +38,6 @@ pub const NodeIterator = struct {
             .{ "filter", "get_filter", null },
         });
 
-        /// [SameObject] attributes whose child the owner keeps (in its State, its rare
-        /// data or its impl): the binding ties the child's wrapper to the owner's.
-        pub const same_object_attributes = .{
-            "root",
-        };
-
         /// Method binding hints for V8Interface (JS name, Zig function name, arity) - ONLY own instance methods,
         /// and only those implemented (GH #216: webidl.exposure)
         pub const methods = webidl.exposure.operations(implemented, .{
@@ -81,8 +75,6 @@ pub const NodeIterator = struct {
         Meta.BaseType,
         Meta.MixinTypes,
         struct {
-            cached_root: ?*runtime.Instance = null,
-            cached_root_generation: u64 = 0,
             _internal: ?*NodeIteratorImpl.InternalState = null,
         },
     );
@@ -173,7 +165,6 @@ pub const NodeIterator = struct {
     /// defines `deinit` chains by hand.
     pub inline fn deinitChain(instance: *runtime.Instance) void {
         if (comptime @hasDecl(NodeIteratorImpl, "deinit") and @hasDecl(NodeIteratorImpl, "deinitOwn")) @compileError("NodeIteratorImpl defines both deinit and deinitOwn");
-        @import("dom").same_object_cache.end(State, instance);
         if (comptime @hasDecl(NodeIteratorImpl, "deinit")) return NodeIteratorImpl.deinit(instance);
         if (comptime @hasDecl(NodeIteratorImpl, "deinitOwn")) NodeIteratorImpl.deinitOwn(instance);
     }
@@ -188,21 +179,9 @@ pub const NodeIterator = struct {
     }
 
     /// Extended attributes: [SameObject]
-    pub inline fn kept_root(state: *const State) ?*runtime.Instance {
-        const cached = state.own.cached_root orelse return null;
-        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_root_generation)) cached else null;
-    }
-
     pub fn get_root(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_root) @compileError("NodeIteratorImpl declares no get_root: NodeIterator.root is not implemented");
-        const state = instance.getState(State);
-        // [SameObject] - Return cached instance
-        if (kept_root(state)) |cached| return cached;
-        const value = try NodeIteratorImpl.get_root(instance);
-        try @import("dom").same_object_cache.made(instance, value, "root", .impl_keeps);
-        state.own.cached_root = value;
-        state.own.cached_root_generation = runtime.SlabAllocator.generationOf(value);
-        return value;
+        return try NodeIteratorImpl.get_root(instance);
     }
 
     pub fn get_referenceNode(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -239,6 +218,12 @@ pub const NodeIterator = struct {
         if (comptime !implemented.call_nextNode) @compileError("NodeIteratorImpl declares no call_nextNode: NodeIterator.nextNode is not implemented");
         return try NodeIteratorImpl.call_nextNode(instance);
     }
+
+    /// Direct members (codegen direct_members.zig): each reads its object and
+    /// nothing else, a function the binding answers with.
+    pub const direct_root = NodeIteratorImpl.direct_root;
+    pub const direct_referenceNode = NodeIteratorImpl.direct_referenceNode;
+    pub const direct_pointerBeforeReferenceNode = NodeIteratorImpl.direct_pointerBeforeReferenceNode;
 
     /// GH #216 (src/webidl/AGENTS.md, "Names are the binding map"): whether
     /// each member function has steps - the impl's function, or steps this file
