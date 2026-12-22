@@ -8,7 +8,7 @@
 //! and once the realm that had read first had ended.
 //!
 //! What script sees: a node of an ended realm answers its attributes, with one object for every realm that reads it
-//! and a new one once the realm that object was wrapped in is gone.
+//! and a new one once the realm that object was wrapped in is gone. And so does such an object, for its own children.
 //!
 //! Real V8, a real agent and Window realms of it, as tests/v8/sop673_same_object_keys_test.zig.
 
@@ -268,4 +268,26 @@ test "a media element's text tracks, which its impl keeps, past the end of the r
 
 test "a dead realm's shadow root's styleSheets, which its impl keeps, past the end of the realm it was wrapped in" {
     try (Attribute{ .make = "el = doc.createElement('div').attachShadow({ mode: 'open' });", .interface = "ShadowRoot", .name = "styleSheets", .use = "v.length", .value = "0" }).everyOrder();
+}
+
+test "an SVG shape's animated length keeps its baseVal past the end of the realm that one was wrapped in" {
+    // The owner need be no node: an object made for a node of an ended realm is wrapped by the realm that reads it first,
+    // and its own child by the realm that reads that one first - another, whose end took the child from under its owner.
+    const page = try Page.open();
+    defer page.close();
+    var own = try Frame.open(page);
+    defer own.end();
+    var first = try Frame.open(page);
+    defer first.end();
+    try expectOk(own.realm, "globalThis.el = null; { const doc = new Document().implementation.createHTMLDocument(''); " ++ leaf.rect ++ " } 'ok'");
+    try share(own.realm, "el", page.realm, "el");
+    own.end();
+    const get = "Object.getOwnPropertyDescriptor(";
+    try expectOk(page.realm, "globalThis.width = " ++ get ++ "SVGRectElement.prototype, 'width').get.call(el); 'ok'");
+    try share(page.realm, "width", first.realm, "width");
+    try expectIn(first.realm, get ++ "SVGAnimatedLength.prototype, 'baseVal').get.call(width).value", "5");
+    first.end();
+    try expectIn(page.realm, "[width.baseVal === width.baseVal, width.baseVal.value].join()", "true,5");
+    try page.collect();
+    try expectIn(page.realm, "[width.baseVal === width.baseVal, width.baseVal.value].join()", "true,5");
 }
