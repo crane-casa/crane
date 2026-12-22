@@ -38,6 +38,7 @@
 //! `/favicon.ico`, icon2-12 and icon2-13).
 
 const std = @import("std");
+const sorting = @import("sorting");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const webidl = @import("webidl");
@@ -693,7 +694,7 @@ fn collectLinkCandidates(document: *runtime.Instance, load: *IconLoad) bool {
     }
 
     if (load.candidates.items.len > 1) {
-        std.mem.sort(Candidate, load.candidates.items, {}, Candidate.lessThan);
+        sorting.stable(Candidate, load.candidates.items, {}, Candidate.lessThan);
         dedupCandidates(load);
     }
     return collector.has_declared;

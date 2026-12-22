@@ -32,6 +32,7 @@
 //! Spec: https://drafts.csswg.org/cssom-1/#serializing-css-values
 
 const std = @import("std");
+const sorting = @import("sorting");
 const invariant = @import("invariant");
 const Allocator = std.mem.Allocator;
 const tokenizer_mod = @import("tokenizer.zig");
@@ -614,7 +615,7 @@ pub const lexicographic: [Longhand.count]Longhand = blk: {
     @setEvalBranchQuota(1_000_000);
     var out: [Longhand.count]Longhand = undefined;
     for (0..Longhand.count) |i| out[i] = @fromBackingInt(@intCast(i));
-    std.mem.sort(Longhand, &out, {}, struct {
+    sorting.stable(Longhand, &out, {}, struct {
         fn lessThan(_: void, a: Longhand, b: Longhand) bool {
             // CSSOM §7.2 / Q36: all three browsers enumerate standard
             // names before prefixed names, bytewise within each group.

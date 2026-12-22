@@ -14,6 +14,7 @@
 //! - HTML Standard: Creating a new realm https://html.spec.whatwg.org/multipage/webappapis.html#creating-a-new-javascript-realm
 
 const std = @import("std");
+const sorting = @import("sorting");
 const log = std.log.scoped(.browser_context);
 const engine = @import("engine");
 const runtime = @import("runtime");
@@ -185,7 +186,7 @@ test "a held timer stays in its window's map until cleared, and clearing it free
     // them for this window.
     const handles = try activeTimerHandles(&realm, allocator);
     defer allocator.free(handles);
-    std.mem.sort(TimerId, handles, {}, std.sort.asc(TimerId));
+    sorting.stable(TimerId, handles, {}, std.sort.asc(TimerId));
     try std.testing.expectEqualSlices(TimerId, &.{ id, interval }, handles);
 
     // clearTimeout frees a held timer at once - no native timer is armed to

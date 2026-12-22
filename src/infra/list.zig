@@ -28,6 +28,7 @@
 //! ```
 
 const std = @import("std");
+const sorting = @import("sorting");
 const invariant = @import("invariant");
 const Allocator = std.mem.Allocator;
 
@@ -361,13 +362,13 @@ pub fn ListWithCapacity(comptime T: type, comptime inline_capacity: usize) type 
 
         pub fn sort(self: *Self, comptime lessThan: fn (T, T) bool) void {
             if (self.heap_storage) |*heap| {
-                std.mem.sort(T, heap.items, {}, struct {
+                sorting.stable(T, heap.items, {}, struct {
                     fn inner(_: void, a: T, b: T) bool {
                         return lessThan(a, b);
                     }
                 }.inner);
             } else if (comptime inline_capacity > 0) {
-                std.mem.sort(T, self.inline_storage[0..self.len], {}, struct {
+                sorting.stable(T, self.inline_storage[0..self.len], {}, struct {
                     fn inner(_: void, a: T, b: T) bool {
                         return lessThan(a, b);
                     }
@@ -377,13 +378,13 @@ pub fn ListWithCapacity(comptime T: type, comptime inline_capacity: usize) type 
 
         pub fn sortDescending(self: *Self, comptime lessThan: fn (T, T) bool) void {
             if (self.heap_storage) |*heap| {
-                std.mem.sort(T, heap.items, {}, struct {
+                sorting.stable(T, heap.items, {}, struct {
                     fn inner(_: void, a: T, b: T) bool {
                         return lessThan(b, a);
                     }
                 }.inner);
             } else if (comptime inline_capacity > 0) {
-                std.mem.sort(T, self.inline_storage[0..self.len], {}, struct {
+                sorting.stable(T, self.inline_storage[0..self.len], {}, struct {
                     fn inner(_: void, a: T, b: T) bool {
                         return lessThan(b, a);
                     }
@@ -507,7 +508,7 @@ pub fn ListWithCapacity(comptime T: type, comptime inline_capacity: usize) type 
         }
 
         /// Get a mutable slice of items for sorting or other operations
-        /// Returns a slice that can be passed to std.mem.sort
+        /// Returns a slice that can be sorted (src/base/sorting.zig)
         /// Useful when you need to sort with custom context
         pub fn sortableSlice(self: *Self) []T {
             if (self.heap_storage) |*heap| {

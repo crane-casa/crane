@@ -18,6 +18,7 @@
 //! a discard pass for classes of 4 KiB and over is a follow-up").
 
 const std = @import("std");
+const sorting = @import("sorting");
 const runtime = @import("runtime");
 const dom = @import("dom");
 
@@ -112,7 +113,7 @@ pub fn collect(scope: *runtime.BrowserScope, allocator: std.mem.Allocator) !Repo
     var it = walk.map.valueIterator();
     while (it.next()) |row| rows.appendAssumeCapacity(row.*);
 
-    std.mem.sort(Row, rows.items, {}, struct {
+    sorting.stable(Row, rows.items, {}, struct {
         fn more(_: void, a: Row, b: Row) bool {
             const ta = a.totalBytes();
             const tb = b.totalBytes();
@@ -156,7 +157,7 @@ fn slackClasses(engine: *runtime.heap.Engine, allocator: std.mem.Allocator) ![]r
     errdefer gather.list.deinit(allocator);
     inline for (.{ .node, .satellite, .objects, .bytes }) |pid| engine.classStats(pid, &gather, Gather.visit);
     if (gather.failed) return error.OutOfMemory;
-    std.mem.sort(runtime.heap.ClassStats, gather.list.items, {}, struct {
+    sorting.stable(runtime.heap.ClassStats, gather.list.items, {}, struct {
         fn more(_: void, a: runtime.heap.ClassStats, b: runtime.heap.ClassStats) bool {
             if (a.free_bytes_in_active_spans != b.free_bytes_in_active_spans) return a.free_bytes_in_active_spans > b.free_bytes_in_active_spans;
             return a.block_bytes > b.block_bytes;

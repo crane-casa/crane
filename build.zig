@@ -2658,7 +2658,8 @@ fn graphModule(b: *std.Build, public: bool, name: []const u8, options: std.Build
 }
 
 /// Give every module reachable from `roots` through imports the import
-/// `name` of `module` (queue 273: every Crane module imports `invariant`).
+/// `name` of `module` (queue 273: every Crane module imports `invariant`, and
+/// `sorting` since GitHub #302).
 /// Only modules rooted at a file of this build under src/ - never an
 /// options module, a translate-c output, a dependency's module or `module`
 /// itself - and only those not already importing it, as the engine
@@ -3683,6 +3684,7 @@ pub fn build(b: *std.Build) void {
         const infra_imports = [_]std.Build.Module.Import{
             .{ .name = "infra", .module = testing_graph.infra },
             .{ .name = "invariant", .module = testing_graph.invariant },
+            .{ .name = "sorting", .module = testing_graph.sorting },
             .{ .name = "invariant_fixtures", .module = invariant_fixtures.createModule() },
         };
         addTestFilesFromDir(b, test_step, "tests/infra", target, &infra_imports, false, test_selection) catch |err| {
@@ -4608,8 +4610,9 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "host", .module = testing_graph.host },
             },
         });
-        // Its files import `invariant` as the graph's do (#180): the testing
-        // graph's, which its clock and host already import.
+        // Its files import `invariant` and `sorting` as the graph's do (#180):
+        // the testing graph's, which its clock and host already import.
+        importInEveryModule(b, &.{old_platform}, "sorting", testing_graph.sorting);
         importInEveryModule(b, &.{old_platform}, "invariant", testing_graph.invariant);
         const retained_old_platform = b.addTest(.{
             .name = "retained_old_platform",
@@ -4638,11 +4641,15 @@ pub fn build(b: *std.Build) void {
                 .memory = testing_graph.memory,
                 .mimesniff = testing_graph.mimesniff,
             });
-            // Every module of this binding imports `invariant`, as the
-            // graph's do (queue 273): the testing graph's own, which its
-            // clock, host and mimesniff already import.
+            // Every module of this binding imports `invariant` and `sorting`,
+            // as the graph's do (queue 273, GitHub #302): the testing graph's
+            // own, which its clock, host and mimesniff already import.
+            importInEveryModule(b, &.{bound.facade}, "sorting", testing_graph.sorting);
             importInEveryModule(b, &.{bound.facade}, "invariant", testing_graph.invariant);
-            for (bound.kit_tested) |part| importInEveryModule(b, &.{part.module}, "invariant", testing_graph.invariant);
+            for (bound.kit_tested) |part| {
+                importInEveryModule(b, &.{part.module}, "sorting", testing_graph.sorting);
+                importInEveryModule(b, &.{part.module}, "invariant", testing_graph.invariant);
+            }
             const conformance = b.addTest(.{
                 .name = b.fmt("platform_protocol_{s}", .{binding.name}),
                 .root_module = b.createModule(.{
@@ -8834,6 +8841,14 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
         .target = target,
     });
 
+    // Crane's sorts (src/base/sorting.zig, GitHub #302): the standard
+    // library's answers, with no buffer filled for a short list. Every module
+    // of the graph imports it, as `invariant`, its one import.
+    const sorting_mod = graphModule(b, public, "sorting", .{
+        .root_source_file = b.path("src/base/sorting.zig"),
+        .target = target,
+    });
+
     const infra_mod = graphModule(b, public, "infra", .{
         .root_source_file = b.path("src/infra/root.zig"),
         .target = target,
@@ -10287,9 +10302,10 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
         std.debug.panic("the engine adapter's module imports \"{s}\" (its build file's facts.imports), which is no module this graph offers an adapter: add it to addCraneModules' offered_to_engine", .{name});
     }
 
-    // Every Crane module imports `invariant` (queue 273). After the engine
-    // adapter's own list, which names it, and before the impls share their
-    // imports, so each impl has it too.
+    // Every Crane module imports `invariant` (queue 273) and `sorting` (GitHub
+    // #302). After the engine adapter's own list, which names the first, and
+    // before the impls share their imports, so each impl has them too.
+    importInEveryModule(b, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, "sorting", sorting_mod);
     importInEveryModule(b, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, "invariant", invariant_mod);
 
     // Last: every import the impls share is known, so each impl becomes a
@@ -10303,6 +10319,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
         .memory = memory_mod,
         .process = process_mod,
         .invariant = invariant_mod,
+        .sorting = sorting_mod,
         .infra = infra_mod,
         .webidl = webidl_mod,
         .storage = storage_mod,
@@ -10368,6 +10385,9 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     // And every other module of the graph (webdriver, devtools and the rest
     // no root above reaches), with each impl already given it through the
     // table the impls share.
-    inline for (@typeInfo(CraneModules).@"struct".field_names) |name| importInEveryModule(b, &.{@field(result, name)}, "invariant", invariant_mod);
+    inline for (@typeInfo(CraneModules).@"struct".field_names) |name| {
+        importInEveryModule(b, &.{@field(result, name)}, "sorting", sorting_mod);
+        importInEveryModule(b, &.{@field(result, name)}, "invariant", invariant_mod);
+    }
     return result;
 }

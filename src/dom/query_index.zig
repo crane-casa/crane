@@ -88,6 +88,7 @@
 //! Document::cachedFirstElementWithAttribute), a one-entry form of these
 //! lists. Crane's ids make a list cheap to make and exact to read.
 const std = @import("std");
+const sorting = @import("sorting");
 const runtime = @import("runtime");
 const NodeBase = @import("node_base.zig").NodeBase;
 const element_data = @import("element_data.zig");
@@ -519,7 +520,7 @@ fn valuesOf(allocator: std.mem.Allocator, nodes: []const *NodeBase, name: attrib
         const value = data.valueIdAt(index) orelse continue;
         refs.appendAssumeCapacity(.{ .value = @backingInt(value), .position = @intCast(position) });
     }
-    std.sort.pdq(ValueRef, refs.items, {}, ValueRef.lessThan);
+    sorting.unstable(ValueRef, refs.items, {}, ValueRef.lessThan);
     return refs.toOwnedSlice(allocator);
 }
 

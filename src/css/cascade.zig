@@ -37,6 +37,7 @@
 //! Spec: https://drafts.csswg.org/css-cascade-5/#defaulting
 
 const std = @import("std");
+const sorting = @import("sorting");
 const builtin = @import("builtin");
 const invariant = @import("invariant");
 const Allocator = std.mem.Allocator;
@@ -626,8 +627,7 @@ pub fn collectCandidates(allocator: Allocator, matched: []const Matched, applies
     // Source in Matched, and Declaration in its block's Entry array (typed()
     // iterates forwards). They give the original insertion order without an
     // extra field, keeping Candidate at 32 bytes. No address escapes cascade.
-    // This total order also avoids block sort's 512-candidate stack buffer.
-    std.mem.sortUnstable(Candidate, candidates.items, {}, struct {
+    sorting.unstable(Candidate, candidates.items, {}, struct {
         fn lessThan(_: void, a: Candidate, b: Candidate) bool {
             // Cascade 5 §6.1: the last declaration wins, including two
             // declarations in one block that map to the same physical slot.
@@ -662,7 +662,7 @@ fn collectCustomCandidates(allocator: Allocator, matched: []const Matched) Alloc
     // By (name hash, name): equal names together, most compares settled by
     // an integer (GH #426); resolveCustomProperties puts its changes back in
     // code-point order for the records.
-    std.mem.sortUnstable(CustomCandidate, candidates.items, {}, struct {
+    sorting.unstable(CustomCandidate, candidates.items, {}, struct {
         fn lessThan(_: void, a: CustomCandidate, b: CustomCandidate) bool {
             if (a.decl.name.hash != b.decl.name.hash) return a.decl.name.hash < b.decl.name.hash;
             switch (std.mem.order(u8, a.decl.name.bytes, b.decl.name.bytes)) {
@@ -1260,8 +1260,8 @@ const Builder = struct {
         }
         // The states are in hash order (collectCustomCandidates); a record's
         // entries are in code-point order.
-        std.mem.sortUnstable(custom_mod.CustomProperties.Entry, own.items, {}, byName);
-        std.mem.sortUnstable(custom_mod.CustomProperties.Entry, changes.items, {}, byName);
+        sorting.unstable(custom_mod.CustomProperties.Entry, own.items, {}, byName);
+        sorting.unstable(custom_mod.CustomProperties.Entry, changes.items, {}, byName);
         if (own.items.len != 0) self.style.custom_own = try custom_mod.CustomProperties.create(allocator, null, own.items);
         if (changes.items.len == 0) {
             if (parent_record) |r| {
