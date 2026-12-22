@@ -841,7 +841,7 @@ pub fn AlgorithmValues(comptime Member: type) type {
             const value = switch (self.values.get(member)) {
                 .absent => return null,
                 .owned => |value| value,
-                .traced => unreachable,
+                .traced => invariant.fail(@src(), "an algorithm's value is taken before the controller keeps it"),
             };
             self.values.set(member, .absent);
             return value;
@@ -1274,7 +1274,7 @@ pub const LazyPromise = struct {
                 engine.markPromiseAsHandled(realm.ctx, rejected.value);
                 break :blk rejected;
             },
-            .following => unreachable, // only ever resolved with undefined
+            .following => invariant.fail(@src(), "closed and ready are only ever resolved with undefined"),
         };
         errdefer dispose(promise);
         self.made = .{ .settled = try TracedValue.keep(owner, promise) };
