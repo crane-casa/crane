@@ -52,8 +52,7 @@ const Recorder = struct {
             .pressure => self.pressure += 1,
             else => self.idle += 1,
         }
-        memory_release.ended(hold, 0, 0, 0);
-        return true;
+        return !memory_release.ended(hold, 0, 0, 0);
     }
 };
 
