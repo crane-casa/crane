@@ -1196,7 +1196,7 @@ test "a box with no area adds nothing to the scrollable overflow where positioni
     };
 }
 
-test "a scroll container's own in-flow children count where the flow put them, their area or not and wherever they were moved; a visible box's do where they are, and one with no area that nothing moved too; a deeper one's do where they have area (CSS Overflow 3 3.3; GitHub #647)" {
+test "a scroll container's own in-flow children count where the flow put them, their area or not and wherever they were moved; a visible box's do where they are, and those with no area where the flow put them too; a deeper one's do where they have area (CSS Overflow 3 3.3; GitHub #647)" {
     var f = try Fixture.init();
     defer f.deinit();
     _, const body = try test_tree.page(&f.tree);
@@ -1219,6 +1219,9 @@ test "a scroll container's own in-flow children count where the flow put them, t
         .{ .child = relative(sized(test_tree.block(), 10, 500), up), .hidden = .{ 200, 500 }, .visible = .{ 200, 200 }, .deeper = .{ 200, 200 } },
         .{ .child = relative(sized(test_tree.block(), 500, 10), .{ null, null, null, fixed(-450) }), .hidden = .{ 500, 100 }, .visible = .{ 200, 100 }, .deeper = .{ 200, 100 } },
         .{ .child = floated(relative(sized(test_tree.block(), 10, 500), up), .left), .hidden = .{ 200, 500 }, .visible = .{ 200, 200 }, .deeper = .{ 200, 200 } },
+        // Moved, with no area.
+        .{ .child = relative(sized(test_tree.block(), 0, 500), up), .hidden = .{ 200, 500 }, .visible = .{ 200, 500 }, .deeper = .{ 200, 100 } },
+        .{ .child = relative(withMargins(sized(test_tree.block(), 0, 40), .{ 0, 0, 0, 500 }), .{ null, null, null, fixed(-450) }), .hidden = .{ 500, 100 }, .visible = .{ 500, 100 }, .deeper = .{ 200, 100 } },
     };
     var boxes: [cases.len][3]u64 = undefined;
     for (cases, 0..) |case, i| {
