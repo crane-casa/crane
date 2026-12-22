@@ -26,30 +26,31 @@
 //! going idle, and the test waited the whole 120 seconds and passed. A test
 //! ends what it started, then settles.
 const browser_mod = @import("browser");
-const clock = @import("clock");
 
-/// The most a settle waits for the loop to go idle: a net for a loop that
-/// never does (`error.LoopNeverIdle`), far past any work a test queues even
-/// on a starved host (the launcher's per-test timeout is 300 s).
+/// The most one run until idle takes, and a settle makes two at most: a net
+/// for a loop that never goes idle (`error.LoopNeverIdle`), far past any work
+/// a test queues even on a starved host (the launcher's per-test timeout is
+/// 300 s).
 pub const bound_ms: u64 = 120_000;
 
-/// Turn `browser`'s event loop until it has no pending work - every task
-/// queued, and what those tasks queued, has run - `bound_ms` at most.
+/// Turn `browser`'s event loop until it has no pending work: every task
+/// queued, and what those tasks queued, has run.
 pub fn settle(browser: *browser_mod.Browser) !void {
     return settleWithin(browser, bound_ms);
 }
 
-/// `settle` with a limit of its own.
+/// `settle` with a limit of its own for a run.
 ///
-/// A crashed Browser's loop runs nothing more, whatever waits in it: it is
-/// as settled as it will be. Work another thread posts between the loop's
-/// last look and this one's is run too, within the same limit.
+/// A run ends with work left at its limit - or when another thread posted
+/// after its last look, which the next run takes: so work left after two runs
+/// in a row is a loop that never goes idle (no clock is read to tell the two
+/// apart). A crashed Browser's loop runs nothing more, whatever waits in it:
+/// it is as settled as it will be.
 pub fn settleWithin(browser: *browser_mod.Browser, limit_ms: u64) !void {
-    const start = clock.monotonicMillis();
-    while (true) {
+    for (0..2) |_| {
         _ = try browser.runEventLoopUntilIdle(limit_ms);
         const loop = browser.event_loop orelse return;
         if (browser.crashed() != null or !loop.hasPendingWork()) return;
-        if (clock.monotonicMillis() - start >= limit_ms) return error.LoopNeverIdle;
     }
+    return error.LoopNeverIdle;
 }
