@@ -36,6 +36,7 @@ const enums = @import("enums");
 const dictionaries = @import("dictionaries");
 const callbacks = @import("callbacks");
 const infra = @import("infra");
+const invariant = @import("invariant");
 const InternalStateAccessor = @import("webidl").utils.InternalStateAccessor;
 const engine = @import("engine");
 const NodeList = interfaces.NodeList;
@@ -332,13 +333,13 @@ fn directList(state: *const State) error{AskGeneric}!*InternalState {
 /// `get_length`, a direct member.
 pub fn direct_length(state: *const State) error{AskGeneric}!u32 {
     const internal = try directList(state);
-    return if (internal.is_live) getLiveLength(internal) else @intCast(internal.held.holds.len);
+    return if (internal.is_live) childrenLength(internal) else @intCast(internal.held.holds.len);
 }
 
 /// `call_item`, a direct member.
 pub fn direct_item(state: *const State, index: u32) error{AskGeneric}!?*const runtime.Instance {
     const internal = try directList(state);
-    return if (internal.is_live) getLiveItem(internal, index) else internal.held.get(index);
+    return if (internal.is_live) childAt(internal, index) else internal.held.get(index);
 }
 
 /// Operation: item(index)
@@ -388,6 +389,8 @@ fn makeChildNodes(instance: *runtime.Instance, root: *runtime.Instance) !void {
     internal.root_generation = runtime.SlabAllocator.generationOf(root);
     internal.root_hold.take(instance, root, live_collections.root_slot);
     internal.live_type = .children;
+    // What an earlier list of this node knew is not this one's.
+    if (internal.root_hold.liveBase()) |node| node.child_facts.nodes_known = false;
 }
 
 /// Get the length of a live collection by querying the root node
@@ -421,33 +424,56 @@ fn getLiveLength(internal: *InternalState) u32 {
             return @intCast(labels.len);
         },
         .children => {
-            if (!prepareCache(internal)) return 0;
-            if (internal.cache.version != null) {
-                var walk = ChildrenWalk{ .root = root };
-                return internal.cache.count(&walk);
-            }
-            // Keep the existing null-version traversal until the counter is wired:
-            // count the root's direct children along the tree's links.
-            return childCount(root);
+            return childrenLength(internal);
         },
         // Other live collection types can be added here
         else => return 0,
     }
 }
 
-/// The number of `root`'s children, along its NodeBase's sibling links: the
-/// count Node's own helper made. A safety limit stops a corrupted tree's cycle
-/// from hanging the count.
-fn childCount(root: *runtime.Instance) u32 {
-    const base = @import("dom").instance_bridge.getNodeBase(@ptrCast(root)) orelse return 0;
-    const max_iterations: u32 = 1_000_000;
-    var count: u32 = 0;
-    var child = base.firstChild();
+/// A childNodes list's node, with `cache` holding nothing that is no longer true of its children; null once the node is
+/// gone.
+///
+/// What the list remembers - its length, and one child's place - is good until a child is linked or unlinked, and the two
+/// functions that do so say it on the node (NodeBase.ChildFacts.nodes_known). It was good until the document's tree
+/// version moved, so a change anywhere - an attribute of another element - had the next read walk from the first child
+/// again, and every read paid for finding the document's version (lane bind621, GitHub #621: 104 instructions of
+/// `list.length`'s 321). Blink and WebKit forget from the same place, ContainerNode::ChildrenChanged.
+///
+/// A node has one childNodes list at a time ([SameObject]; a list freed says so, `deinit`), so the mark is this list's.
+inline fn childrenRoot(internal: *InternalState) ?*dom.NodeBase {
+    const root = internal.root_hold.liveBase() orelse return null;
+    if (!root.child_facts.nodes_known) internal.cache = .{};
+    if (comptime @import("builtin").mode == .debug) checkChildren(internal, root);
+    return root;
+}
+
+/// A childNodes list's length.
+inline fn childrenLength(internal: *InternalState) u32 {
+    const root = childrenRoot(internal) orelse return 0;
+    return internal.cache.length orelse countChildren(internal, root);
+}
+
+noinline fn countChildren(internal: *InternalState, root: *dom.NodeBase) u32 {
+    const length: u32 = @intCast(root.childCount());
+    internal.cache.length = length;
+    root.child_facts.nodes_known = true;
+    return length;
+}
+
+/// Debug: a remembered length and a remembered child are the tree's. A long list's are looked at up to a bound, so that
+/// a test's loop over it stays one walk.
+fn checkChildren(internal: *const InternalState, root: *const dom.NodeBase) void {
+    const bound = 64;
+    var at: u32 = 0;
+    var child = root.firstChild();
     while (child) |c| : (child = c.next_sibling) {
-        count += 1;
-        if (count >= max_iterations) return count;
+        if (at == bound) return;
+        if (internal.cache.last) |last| if (at == internal.cache.last_index) invariant.assert(last.instance == c.registeredInstance(), @src());
+        at += 1;
     }
-    return count;
+    if (internal.cache.length) |length| invariant.assert(length == at, @src());
+    if (internal.cache.last != null) invariant.assert(internal.cache.last_index < at, @src());
 }
 
 /// Get the nth item from a live collection by querying the root node
@@ -479,21 +505,7 @@ fn getLiveItem(internal: *InternalState, index: u32) ?*runtime.Instance {
             return if (index < labels.len) labels[index] else null;
         },
         .children => {
-            if (!prepareCache(internal)) return null;
-            if (internal.cache.version != null) return childAt(&internal.cache, root, index);
-            // Keep the existing null-version traversal until the counter is wired.
-            // Walk children to find the nth one
-            var child = interfaces.Node.get_firstChild(root) catch null;
-            var current_index: u32 = 0;
-
-            while (child) |c| {
-                if (current_index == index) {
-                    return c;
-                }
-                current_index += 1;
-                child = interfaces.Node.get_nextSibling(c) catch null;
-            }
-            return null;
+            return childAt(internal, index);
         },
         // Other live collection types can be added here
         else => return null,
@@ -529,23 +541,32 @@ fn dropItems(internal: *InternalState) void {
 /// are the generic walk's, read and written the same way, and only the node
 /// it stops at is made an Instance. The generic walk turned every child into
 /// an Instance and back - about 20 instructions a step, and childNodes[i]
-/// walks from the first child after every change to the tree (lane ins653
-/// D3, measure/r2b-split-77e0ec0ae.log).
-fn childAt(cache: *live_collections.IndexCache, root: *runtime.Instance, index: u32) ?*runtime.Instance {
+/// walks from the first child after every change to the node's children (lane
+/// ins653 D3, measure/r2b-split-77e0ec0ae.log).
+inline fn childAt(internal: *InternalState, index: u32) ?*runtime.Instance {
+    const root = childrenRoot(internal) orelse return null;
+    const cache = &internal.cache;
+    // The child the list was last asked for: a loop asks for each twice, `list[i]` and `list.item(i)` alike.
+    if (cache.last) |last| if (cache.last_index == index) if (last.get()) |instance| return instance;
+    return walkToChild(cache, root, index);
+}
+
+noinline fn walkToChild(cache: *live_collections.IndexCache, root: *dom.NodeBase, index: u32) ?*runtime.Instance {
     if (cache.length) |length| if (index >= length) return null;
     var offset: u32 = 0;
     var node: ?*dom.NodeBase = null;
     if (cache.last) |link| {
         if (index >= cache.last_index) {
-            // A cursor `begin` or `fresh` validated against an unmoved tree
-            // version for this read; its Link checks the slot.
+            // The cursor is a child still (`childrenRoot`); its Link checks
+            // the slot.
             if (link.get()) |kept| if (dom.node_base.ofLiveNode(kept)) |base| {
                 node = base;
                 offset = cache.last_index;
             };
         }
     }
-    if (node == null) node = (dom.instance_bridge.getNodeBase(root) orelse return null).firstChild();
+    if (node == null) node = root.firstChild();
+    root.child_facts.nodes_known = true;
     var previous: ?*dom.NodeBase = null;
     while (node) |current| : (offset += 1) {
         if (offset == index) {
@@ -560,33 +581,6 @@ fn childAt(cache: *live_collections.IndexCache, root: *runtime.Instance, index: 
     cache.length = offset;
     return null;
 }
-
-/// A childNodes list's walk: the root's children, over the tree's own links (NodeBase
-/// firstChild / next_sibling) - a load a step, where a call through Node's generated getters
-/// cost about 45 instructions a child, and childNodes[i] walks from the first child after every
-/// change to the tree (lane ins653, GitHub #653: 2,700 of dom.insert-remove's 17,000). Blink's
-/// ChildNodeList and WebKit's walk the links the same way (NodeTraversal::NextSibling).
-const ChildrenWalk = struct {
-    root: *runtime.Instance,
-
-    pub fn first(self: *@This()) ?*runtime.Instance {
-        const base = dom.instance_bridge.getNodeBase(self.root) orelse return null;
-        return instanceOf(base.firstChild());
-    }
-    /// A child the walk returned (or the cursor kept, its slot checked by its
-    /// Link) is a node in a live slot: its NodeBase is read at its State's
-    /// fixed offset (dom.node_base.ofLiveNode), not through Node's hook and its
-    /// brand check - which cost about 50 instructions a step, more than the
-    /// generated getter it replaced (lane ins653 D3, measure/r2-split).
-    pub fn next(_: *@This(), node: *runtime.Instance) ?*runtime.Instance {
-        const base = dom.node_base.ofLiveNode(node) orelse return null;
-        return instanceOf(base.next_sibling);
-    }
-
-    fn instanceOf(base: ?*dom.NodeBase) ?*runtime.Instance {
-        return (base orelse return null).registeredInstance();
-    }
-};
 
 /// HTML 3.1.3 getElementsByName: "all the HTML elements in that document
 /// that have a name attribute whose value is identical to the elementName

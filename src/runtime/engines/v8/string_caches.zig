@@ -218,39 +218,64 @@ pub const Results = struct {
     seen: [entry_count]u32 = @splat(0),
 };
 
-/// A text of 1 to `longest` bytes as two words that, with its length, are equal for equal texts alone: the bytes at its
-/// start and the bytes at its end, which overlap when it is shorter than both.
-const Text = [2]u128;
+/// A text of 1 to `longest` bytes as four words that, with its length, are equal for equal texts alone: the bytes at its
+/// start and the bytes at its end, which overlap when it is shorter than both. The most common texts - a tag name, an id, a
+/// class - are eight bytes or fewer and have one word that is not 0 (`Words.used`).
+const Text = [4]u64;
 
-inline fn textOf(bytes: []const u8) Text {
-    const n = bytes.len;
-    if (n >= 16) return .{ word(u128, bytes, 0), word(u128, bytes, n - 16) };
-    if (n >= 8) return .{ word(u64, bytes, 0), word(u64, bytes, n - 8) };
-    if (n >= 4) return .{ word(u32, bytes, 0), word(u32, bytes, n - 4) };
-    return .{ @as(u128, bytes[0]) | @as(u128, bytes[n / 2]) << 8 | @as(u128, bytes[n - 1]) << 16, 0 };
-}
+/// A text's words, how many of them its length uses, and their hash.
+const Words = struct {
+    text: Text,
+    hash: u32,
+
+    inline fn of(bytes: []const u8) Words {
+        const n = bytes.len;
+        if (n <= 8) return made(.{ short(bytes), 0, 0, 0 }, n, 1);
+        if (n <= 16) return made(.{ word(u64, bytes, 0), word(u64, bytes, n - 8), 0, 0 }, n, 2);
+        return made(.{ word(u64, bytes, 0), word(u64, bytes, 8), word(u64, bytes, n - 16), word(u64, bytes, n - 8) }, n, 4);
+    }
+
+    inline fn short(bytes: []const u8) u64 {
+        const n = bytes.len;
+        if (n >= 4) return word(u32, bytes, 0) | @as(u64, word(u32, bytes, n - 4)) << 32;
+        return bytes[0] | @as(u64, bytes[n / 2]) << 8 | @as(u64, bytes[n - 1]) << 16;
+    }
+
+    /// A multiplication a word: the product's high half has every bit of the word in it, and the slot is its top byte.
+    inline fn made(text: Text, length: usize, comptime used: usize) Words {
+        var mixed: u64 = length;
+        inline for (0..used) |i| {
+            mixed = (mixed ^ text[i]) *% 0x9E37_79B9_7F4A_7C15;
+            if (comptime i + 1 < used) mixed ^= mixed >> 32;
+        }
+        return .{ .text = text, .hash = @truncate(mixed >> 32) };
+    }
+
+    inline fn slot(self: Words) Index {
+        return @truncate(self.hash >> 24);
+    }
+
+    /// The words a text of `length` bytes uses are `other`'s.
+    inline fn same(self: *const Words, other: *const Text, length: usize) bool {
+        if (self.text[0] != other[0]) return false;
+        if (length <= 8) return true;
+        if (self.text[1] != other[1]) return false;
+        return length <= 16 or (self.text[2] == other[2] and self.text[3] == other[3]);
+    }
+};
 
 inline fn word(comptime T: type, bytes: []const u8, at: usize) T {
     return @bitCast(bytes[at..][0..@sizeOf(T)].*);
 }
 
-inline fn hashOf(text: Text, length: usize) u32 {
-    const head = @as(u64, @truncate(text[0])) ^ std.math.rotl(u64, @truncate(text[0] >> 64), 23);
-    const tail = @as(u64, @truncate(text[1])) ^ std.math.rotl(u64, @truncate(text[1] >> 64), 23);
-    const product = std.math.mulWide(u64, head ^ 0x9E37_79B9_7F4A_7C15, tail +% length ^ 0xD6E8_FEB8_6659_FD93);
-    return @truncate((product ^ (product >> 64)) ^ (product >> 32));
-}
-
 /// `bytes`, WTF-8, as the call's result, when the agent has a String for it. False, and nothing set, when it has none:
 /// the caller makes one (`keepResult`).
-pub inline fn returnKept(info: *const FunctionCallbackInfo, bytes: []const u8) bool {
-    if (bytes.len == 0 or bytes.len > longest) return false;
-    const isolate = layout.isolateOf(info);
+pub inline fn returnKept(isolate: *Isolate, info: *const FunctionCallbackInfo, bytes: []const u8) bool {
+    if (bytes.len -% 1 >= longest) return false;
     const results = &(existing(isolate) orelse return false).results;
-    const text = textOf(bytes);
-    const slot: Index = @truncate(hashOf(text, bytes.len));
-    if (results.lengths[slot] != bytes.len) return false;
-    if (results.texts[slot][0] != text[0] or results.texts[slot][1] != text[1]) return false;
+    const words = Words.of(bytes);
+    const slot = words.slot();
+    if (results.lengths[slot] != bytes.len or !words.same(&results.texts[slot], bytes.len)) return false;
     layout.returnKeptString(info, results.strings, slot);
     if (comptime layout.compared) invariant.assert(ffi.v8_FunctionCallbackInfo_DebugReturnIsText(info, bytes.ptr, @intCast(bytes.len)), @src());
     protocol_agents.countReadPath(isolate, "result_string_hits");
@@ -262,17 +287,16 @@ pub fn keepResult(info: *const FunctionCallbackInfo, bytes: []const u8) void {
     if (bytes.len == 0 or bytes.len > longest) return;
     const isolate = layout.isolateOf(info);
     const results = &(existing(isolate) orelse make(isolate) orelse return).results;
-    const text = textOf(bytes);
-    const hash = hashOf(text, bytes.len);
-    const slot: Index = @truncate(hash);
-    if (results.seen[slot] != hash or hash == 0) {
-        results.seen[slot] = hash;
+    const words = Words.of(bytes);
+    const slot = words.slot();
+    if (results.seen[slot] != words.hash or words.hash == 0) {
+        results.seen[slot] = words.hash;
         return;
     }
     // Emptied first: a slot that says it has a text has that text's String.
     results.lengths[slot] = 0;
     if (!ffi.v8_ResultStrings_Keep(results.strings, slot, info)) return;
-    results.texts[slot] = text;
+    results.texts[slot] = words.text;
     results.lengths[slot] = @intCast(bytes.len);
 }
 
@@ -291,22 +315,37 @@ test "two texts have equal words and lengths only when they are equal" {
     for (1..10) |length| {
         for (0..@as(usize, 1) << @intCast(length)) |bits| {
             for (buffer[0..length], 0..) |*byte, i| byte.* = if (bits >> @intCast(i) & 1 != 0) 'a' else 'b';
-            try made.put(testing.allocator, .{ textOf(buffer[0..length]), length }, {});
+            try made.put(testing.allocator, .{ Words.of(buffer[0..length]).text, length }, {});
             count += 1;
         }
     }
     for (10..longest + 1) |length| {
         @memset(buffer[0..length], 'a');
-        try made.put(testing.allocator, .{ textOf(buffer[0..length]), length }, {});
+        try made.put(testing.allocator, .{ Words.of(buffer[0..length]).text, length }, {});
         count += 1;
         for (0..length) |at| {
             buffer[at] = 'z';
-            try made.put(testing.allocator, .{ textOf(buffer[0..length]), length }, {});
+            try made.put(testing.allocator, .{ Words.of(buffer[0..length]).text, length }, {});
             buffer[at] = 'a';
             count += 1;
         }
     }
     try testing.expectEqual(count, made.count());
+}
+
+test "a text's words are compared as far as its length uses them" {
+    // One changed byte at every place of every length: never the same.
+    var buffer: [longest]u8 = undefined;
+    for (1..longest + 1) |length| {
+        @memset(buffer[0..length], 'a');
+        const kept = Words.of(buffer[0..length]).text;
+        try testing.expect(Words.of(buffer[0..length]).same(&kept, length));
+        for (0..length) |at| {
+            buffer[at] = 'z';
+            try testing.expect(!Words.of(buffer[0..length]).same(&kept, length));
+            buffer[at] = 'a';
+        }
+    }
 }
 
 test "the names of a page's attributes spread over the slots" {
@@ -315,10 +354,21 @@ test "the names of a page's attributes spread over the slots" {
     var slots: usize = 0;
     for (0..entry_count) |i| {
         const name = try std.fmt.bufPrint(&buffer, "data-item-{d}", .{i});
-        const slot: Index = @truncate(hashOf(textOf(name), name.len));
+        const slot = Words.of(name).slot();
         if (!used[slot]) slots += 1;
         used[slot] = true;
     }
     // 256 names at random take about 162 of 256 slots (1 - 1/e).
+    try testing.expect(slots > 140);
+
+    // Short texts, whose one word differs in a byte or two: ids as pages count them, and tag names.
+    used = @splat(false);
+    slots = 0;
+    for (0..entry_count) |i| {
+        const name = try std.fmt.bufPrint(&buffer, "x{d}", .{i});
+        const slot = Words.of(name).slot();
+        if (!used[slot]) slots += 1;
+        used[slot] = true;
+    }
     try testing.expect(slots > 140);
 }

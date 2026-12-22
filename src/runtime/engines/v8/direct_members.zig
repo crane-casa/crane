@@ -119,8 +119,11 @@ inline fn tryAnswerKept(comptime Interface: type, comptime node_interface: bool,
             owner = node.instance();
             break :child if (comptime Reads == *const NodeBase) kept(node) else kept(owner.stateAs(Interface.State) orelse return error.AskGeneric);
         }
-        owner = try mainWorldObject(isolate, info);
-        break :child kept(owner.stateAs(Interface.State) orelse return error.AskGeneric);
+        const link = layout.receiverPlatformLink(isolate, info);
+        const object = try stateOfLink(Interface, link);
+        owner = object.instance;
+        if (!isMainWorlds(link, owner)) return error.AskGeneric;
+        break :child kept(object.state);
     } orelse return error.AskGeneric;
     const record = wrapper_cache.mainRecordOf(child) orelse return error.AskGeneric;
     if (record.bits.boxed or !layout.returnLinkedChild(isolate, info, @ptrCast(&record.wrapper), owner)) return error.AskGeneric;
@@ -139,9 +142,9 @@ pub inline fn answerIndexed(comptime Interface: type, comptime read: anytype, in
         .object => |link| link,
         .none, .node => return .ask_generic,
     };
-    const list = mainWorldObjectOf(link) catch return .ask_generic;
-    const state = list.stateAs(Interface.State) orelse return .ask_generic;
-    const item = (read(state, index) catch return .ask_generic) orelse return .no_such_index;
+    const list = stateOfLink(Interface, link) catch return .ask_generic;
+    if (!isMainWorlds(link, list.instance)) return .ask_generic;
+    const item = (read(list.state, index) catch return .ask_generic) orelse return .no_such_index;
     // A node, by its own slot; no other list's getter is a direct member's.
     comptime std.debug.assert(@TypeOf(item) == *const runtime.Instance);
     if (item.vtable.counted == null) return .ask_generic;
@@ -165,20 +168,32 @@ inline fn nodeReceiver(comptime Interface: type, isolate: *ffi.Isolate, info: *c
 /// `Interface`'s State of the object `this` is, when it is a non-node platform object's own wrapper and the object
 /// implements `Interface`; with `main_world`, only when the wrapper is the main world's.
 inline fn objectReceiver(comptime Interface: type, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, comptime main_world: bool) AskGeneric!*const Interface.State {
-    const instance = if (comptime main_world) try mainWorldObject(isolate, info) else try instanceOfLink(layout.receiverPlatformLink(isolate, info));
-    return instance.stateAs(Interface.State) orelse error.AskGeneric;
+    const link = layout.receiverPlatformLink(isolate, info);
+    const object = try stateOfLink(Interface, link);
+    if (comptime main_world) if (!isMainWorlds(link, object.instance)) return error.AskGeneric;
+    return object.state;
 }
 
-/// The object `this` is, when it is its own main-world wrapper.
-inline fn mainWorldObject(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo) AskGeneric!*const runtime.Instance {
-    return mainWorldObjectOf(layout.receiverPlatformLink(isolate, info));
-}
-
-/// The object whose main-world wrapper names `link`.
-inline fn mainWorldObjectOf(link: layout.PlatformLink) AskGeneric!*const runtime.Instance {
+/// The object `link` reaches, and its `Interface` State.
+///
+/// Most objects of an interface are its own and no heir's, and say so by the one word that is read first: their vtable is
+/// `Interface.vtable` - which nothing freed and nothing of another type has, so the net and the brand check are this one
+/// comparison - and their State starts with `Interface.State`. An heir's object (a RadioNodeList, for NodeList) is found
+/// in its ancestry (runtime.Instance.stateAs).
+inline fn stateOfLink(comptime Interface: type, link: layout.PlatformLink) AskGeneric!struct { instance: *const runtime.Instance, state: *const Interface.State } {
+    const linked: *const runtime.Instance = @ptrCast(link.instance() orelse return error.AskGeneric);
+    if (linked.vtable == &Interface.vtable) {
+        const state: *const Interface.State = @ptrCast(@alignCast(linked.state));
+        if (comptime checks) invariant.assert(state == linked.stateAs(Interface.State), @src());
+        return .{ .instance = linked, .state = state };
+    }
     const instance = try instanceOfLink(link);
-    if (!link.isRecord(wrapper_cache.mainRecordOf(instance) orelse return error.AskGeneric)) return error.AskGeneric;
-    return instance;
+    return .{ .instance = instance, .state = instance.stateAs(Interface.State) orelse return error.AskGeneric };
+}
+
+/// Whether `link` is what the object's main-world wrapper names.
+inline fn isMainWorlds(link: layout.PlatformLink, instance: *const runtime.Instance) bool {
+    return link.isRecord(wrapper_cache.mainRecordOf(instance) orelse return false);
 }
 
 /// The instance `link` reaches: null for no wrapper and for a severed one.
@@ -242,8 +257,8 @@ inline fn setResult(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo
             const record = wrapper_cache.mainRecordOf(instance) orelse return error.AskGeneric;
             if (record.bits.boxed or !layout.returnNodeWrapper(info, @ptrCast(&record.wrapper))) return error.AskGeneric;
         },
-        []const u8 => binding_plumbing.setReturnWtf8(info, value),
-        ?[]const u8 => if (value) |text| binding_plumbing.setReturnWtf8(info, text) else layout.returnNull(isolate, info),
+        []const u8 => binding_plumbing.returnText(isolate, info, value),
+        ?[]const u8 => if (value) |text| binding_plumbing.returnText(isolate, info, text) else layout.returnNull(isolate, info),
         else => |T| @compileError("a direct member cannot return " ++ @typeName(T)),
     }
 }

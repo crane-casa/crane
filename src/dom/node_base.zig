@@ -145,13 +145,11 @@ pub const NodeBase = extern struct {
     /// WebKit an element's state flags in Node (Node::ElementStateFlag).
     element: ElementBits = .{},
 
-    /// Whether this node is a LEAF: its first-child word (`child_or_leaf`)
-    /// holds a word of the node's own data, not a child. Set once, by the
-    /// node type that takes the word (`claimLeafWord`: CharacterData, at its
-    /// construction), and never cleared - a node's type is fixed. False on
-    /// every node that can have children. It took the spare byte: the struct
-    /// still has no padding (tests/dom/nm1_node_layout_pins_test.zig).
-    leaf: bool = false,
+    /// What is known of this node's first-child word and of the children it
+    /// starts (`ChildFacts`), and a Document's one fact that `DocumentBits`
+    /// has no room for. It took the spare byte: the struct still has no
+    /// padding (tests/dom/nm1_node_layout_pins_test.zig).
+    child_facts: ChildFacts = .{},
 
     // ========================================================================
     // +32: links, document, rare data, wrapper
@@ -270,12 +268,46 @@ pub const NodeBase = extern struct {
         leaf_word: usize,
     };
 
+    /// The facts of `child_facts`.
+    pub const ChildFacts = packed struct(u8) {
+        /// This node is a LEAF: its first-child word (`child_or_leaf`) holds
+        /// a word of the node's own data, not a child. Set once, by the node
+        /// type that takes the word (`claimLeafWord`: CharacterData, at its
+        /// construction), and never cleared - a node's type is fixed. False
+        /// on every node that can have children.
+        leaf: bool = false,
+        /// This node's childNodes list remembers how many children it has, or
+        /// where one of them is, and none was linked or unlinked since
+        /// (NodeList's `childrenRoot`). The two writers of the links clear
+        /// it, so a change anywhere else in the document leaves the list what
+        /// it knows. Blink and WebKit invalidate a childNodes list from the
+        /// same place and for the same changes (ContainerNode::
+        /// ChildrenChanged, NodeListsNodeData::GetChildNodeList;
+        /// ContainerNode::childrenChanged); Gecko keeps the count itself
+        /// (nsINode::mChildCount).
+        nodes_known: bool = false,
+        /// The same of this node's `children` collection
+        /// (HTMLCollection's element children).
+        elements_known: bool = false,
+        /// On a Document: it is an HTML document (DOM 4.5 "type"), what the
+        /// Document's state says (document_state doc_type), kept here for a
+        /// read of an element's node document (Element.tagName). False on
+        /// every other node.
+        html_document: bool = false,
+        _: u4 = 0,
+
+        inline fn childrenChanged(self: *ChildFacts) void {
+            self.nodes_known = false;
+            self.elements_known = false;
+        }
+    };
+
     /// DOM: the node's first child, or null - for a node with no children,
     /// and for a leaf, whose word is its own data. The one read of the word
     /// as a child (Blink's Node::firstChild(): "DynamicTo<ContainerNode>",
     /// else nullptr; WebKit's the same).
     pub inline fn firstChild(self: *const NodeBase) ?*NodeBase {
-        if (self.leaf) return null;
+        if (self.child_facts.leaf) return null;
         return self.child_or_leaf.first_child;
     }
 
@@ -285,8 +317,8 @@ pub const NodeBase = extern struct {
     /// word is the caller's (CharacterData keeps its data's word in it:
     /// dom.character_data.Data). Zeroed.
     pub fn claimLeafWord(self: *NodeBase) *usize {
-        invariant.assert(!self.leaf and self.child_or_leaf.first_child == null, @src());
-        self.leaf = true;
+        invariant.assert(!self.child_facts.leaf and self.child_or_leaf.first_child == null, @src());
+        self.child_facts.leaf = true;
         self.child_or_leaf = .{ .leaf_word = 0 };
         return &self.child_or_leaf.leaf_word;
     }
@@ -296,7 +328,7 @@ pub const NodeBase = extern struct {
     /// keeps: the deep review's Z3): every read of a text node's data
     /// passes here.
     pub inline fn leafWord(self: *NodeBase) *usize {
-        if (builtin.mode == .debug and !self.leaf) @panic("NodeBase.leafWord on a node that claimed no leaf word");
+        if (builtin.mode == .debug and !self.child_facts.leaf) @panic("NodeBase.leafWord on a node that claimed no leaf word");
         return &self.child_or_leaf.leaf_word;
     }
 
@@ -930,8 +962,9 @@ pub const NodeBase = extern struct {
         // In every build: a link written under a leaf would overwrite its
         // data's word. DOM refuses the insert long before (4.2.3 "ensure
         // pre-insert validity" step 1), so this is one predictable test.
-        if (self.leaf) @panic("a child linked under a leaf node (a CharacterData node has no children)");
+        if (self.child_facts.leaf) @panic("a child linked under a leaf node (a CharacterData node has no children)");
         invariant.assert(child.previous_or_last == null and child.next_sibling == null, @src());
+        self.child_facts.childrenChanged();
         if (before) |next| {
             invariant.assert(next.parent_node == self, @src());
             child.next_sibling = next;
@@ -964,6 +997,7 @@ pub const NodeBase = extern struct {
     pub fn unlinkChild(self: *NodeBase, child: *NodeBase) void {
         // A leaf has no child to unlink (`linkChildBefore` refuses one).
         const first = self.firstChild().?;
+        self.child_facts.childrenChanged();
         const next = child.next_sibling;
         if (child == first) {
             self.child_or_leaf.first_child = next;

@@ -680,35 +680,33 @@ pub fn get_className(instance: *runtime.Instance) anyerror!runtime.DOMString {
 // of the element alone and BORROWED from it.
 // ----------------------------------------------------------------------------
 
-fn dataOfNode(element: *const dom.NodeBase) error{AskGeneric}!dom.element_data.View {
-    return dom.element_data.ofNode(element) orelse error.AskGeneric;
+pub fn direct_id(element: *const dom.NodeBase) []const u8 {
+    return dom.element_data.ofElement(element).idValue();
 }
 
-pub fn direct_id(element: *const dom.NodeBase) error{AskGeneric}![]const u8 {
-    return (try dataOfNode(element)).idValue();
+pub fn direct_className(element: *const dom.NodeBase) []const u8 {
+    return dom.element_data.ofElement(element).classValue();
 }
 
-pub fn direct_className(element: *const dom.NodeBase) error{AskGeneric}![]const u8 {
-    return (try dataOfNode(element)).classValue();
-}
-
-pub fn direct_localName(element: *const dom.NodeBase) error{AskGeneric}![]const u8 {
-    return (try dataOfNode(element)).name.local_name;
+pub fn direct_localName(element: *const dom.NodeBase) []const u8 {
+    return dom.element_data.ofElement(element).name.local_name;
 }
 
 /// DOM 4.9 "HTML-uppercased qualified name" (get_tagName).
 pub fn direct_tagName(element: *const dom.NodeBase) error{AskGeneric}![]const u8 {
-    const name = (try dataOfNode(element)).name;
+    const name = dom.element_data.ofElement(element).name;
     if (!name.isHtml()) return name.tagName(false);
-    const document = (element.documentBase() orelse return error.AskGeneric).registeredInstance() orelse return error.AskGeneric;
-    return name.tagName(dom.document_internals.getDocumentType(document) != .xml);
+    const document = element.documentBase() orelse return error.AskGeneric;
+    const html = document.child_facts.html_document;
+    if (comptime @import("builtin").mode == .debug) invariant.assert(html == (dom.document_internals.getDocumentType(document.instance()) == .html), @src());
+    return name.tagName(html);
 }
 
 /// DOM 4.9 getAttribute(qualifiedName). A name with an upper case letter is lowercased for some elements and not for
 /// others: call_getAttribute's.
 pub fn direct_getAttribute(element: *const dom.NodeBase, qualifiedName: dom.CallText) error{AskGeneric}!?[]const u8 {
     if (!qualifiedName.isLowercase()) return error.AskGeneric;
-    const attributes = try dataOfNode(element);
+    const attributes = dom.element_data.ofElement(element);
     const index = attributes.indexOfQualifiedName(qualifiedName.bytes) orelse return null;
     return attributes.valueAt(index).?;
 }
@@ -716,7 +714,7 @@ pub fn direct_getAttribute(element: *const dom.NodeBase, qualifiedName: dom.Call
 /// DOM 4.9 hasAttribute(qualifiedName).
 pub fn direct_hasAttribute(element: *const dom.NodeBase, qualifiedName: dom.CallText) error{AskGeneric}!bool {
     if (!qualifiedName.isLowercase()) return error.AskGeneric;
-    return (try dataOfNode(element)).indexOfQualifiedName(qualifiedName.bytes) != null;
+    return dom.element_data.ofElement(element).indexOfQualifiedName(qualifiedName.bytes) != null;
 }
 
 /// `removeAttribute` of a name the element has no attribute of: step 2's "if attr is non-null" ends it. An attribute that

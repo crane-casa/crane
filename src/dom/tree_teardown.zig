@@ -218,7 +218,7 @@ fn isLastInTree(at: *NodeBase, root: *NodeBase) bool {
 fn countedBytes(node: *const NodeBase) usize {
     const instance: *const runtime.Instance = node.registeredInstance() orelse return 0;
     var bytes = instance_bridge.storageBytes(instance);
-    if (node.leaf) bytes += character_data.Data.ofLeaf(node).countedBytes();
+    if (node.child_facts.leaf) bytes += character_data.Data.ofLeaf(node).countedBytes();
     if (node.rare.block != null) {
         bytes += node_rare_data.nodeFieldsOwnBytes(node.rare);
         var observers = node.registeredObservers();

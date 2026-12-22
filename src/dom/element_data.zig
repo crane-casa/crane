@@ -1052,7 +1052,7 @@ pub const View = struct {
     /// the list through the header's index (lane nd2 N3), BORROWED: the
     /// value record's bytes - valid until that attribute next changes.
     /// Blink's Element::GetIdAttribute reads the attribute the same way.
-    pub fn idValue(self: View) []const u8 {
+    pub inline fn idValue(self: View) []const u8 {
         const list = self.data.attrs orelse return "";
         return list.valueAt(self, self.valuesTable(), list.id_index, id_name);
     }
@@ -1067,7 +1067,7 @@ pub const View = struct {
     /// The class attribute's value in no namespace, or "": what the class
     /// selector, classList and getElementsByClassName read. Borrowed, like
     /// `idValue`.
-    pub fn classValue(self: View) []const u8 {
+    pub inline fn classValue(self: View) []const u8 {
         const list = self.data.attrs orelse return "";
         return list.valueAt(self, self.valuesTable(), list.class_index, class_name);
     }
@@ -1440,6 +1440,19 @@ pub inline fn ofNode(node: *const NodeBase) ?View {
     const instance = node.registeredInstance() orelse return null;
     const layout = implementation.get() orelse return null;
     const data: *const ElementData = @ptrFromInt(@intFromPtr(node) + layout.data_offset - layout.node_state_offset - instance_bridge.nodeBaseOffset());
+    const view: View = .{ .data = data, .name = data.name, .scope = runtime.BrowserScope.ofInstance(instance) };
+    if (debug_checks) checkOfNode(instance, view);
+    return view;
+}
+
+/// `ofNode` of a node its caller KNOWS is an element: a direct member's receiver, whose interface elements alone
+/// implement (engines/v8 direct_members.zig). No type to test again, and no optional to build, which put the view in
+/// memory and read it back (`NodeReader.viewOf`): 53 instructions of `el.id` (lane bind621, GitHub #621).
+pub inline fn ofElement(node: *const NodeBase) View {
+    if (debug_checks) invariant.assert(node.node_type == NodeBase.ELEMENT_NODE, @src());
+    const instance = node.instance();
+    const layout = &implementation.read().*.?;
+    const data: *const ElementData = @ptrFromInt(@intFromPtr(node) +% layout.data_offset -% layout.node_state_offset -% instance_bridge.nodeBaseOffset());
     const view: View = .{ .data = data, .name = data.name, .scope = runtime.BrowserScope.ofInstance(instance) };
     if (debug_checks) checkOfNode(instance, view);
     return view;
