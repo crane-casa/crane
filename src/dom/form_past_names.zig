@@ -57,6 +57,12 @@ pub const Registry = struct {
         try self.forms.append(self.allocator, .{ .link = Link.to(form), .base = base });
     }
 
+    /// Whether a live form with a past names entry has the node document `document`.
+    pub fn hasFormIn(self: *const Registry, document: usize) bool {
+        for (self.forms.items) |entry| if (entry.link.get() != null and documentOf(entry.base) == document) return true;
+        return false;
+    }
+
     /// Whether any form of the agent has a past names entry.
     pub fn isEmpty(self: *const Registry) bool {
         return self.forms.items.len == 0;

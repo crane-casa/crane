@@ -269,7 +269,7 @@ pub fn installHooks() void {
     // autofocus on an `autofocus` attribute.
     dom.node_steps.registerInsertion(.{ .run = &dom.style.engine.resource_loading.insertionSteps, .filter = .{ .elements = true, .connected = true, .attributes = true }, .phase = .before_kind });
     dom.node_steps.registerInsertion(.{ .run = &autofocusInsertionSteps, .filter = .{ .elements = true, .connected = true, .attributes = true }, .phase = .before_kind });
-    dom.node_steps.registerChildrenChanged(.{ .run = &dom.style.engine.resource_loading.childrenChanged, .filter = .{ .connected = true }, .phase = .before_kind });
+    dom.node_steps.registerChildrenChanged(.{ .run = &dom.style.engine.resource_loading.childrenChanged, .filter = .{ .connected = true, .style_resources_seen = true }, .phase = .before_kind });
     // A moved style sheet owner takes its new place in the sheets' tree order.
     dom.node_steps.registerMoving(.{ .run = &dom.style.engine.movingSteps, .phase = .before_kind });
     // Its states left at its Browser's end (Browser.deinit).
@@ -1126,11 +1126,19 @@ fn handleAttributeChanges(
     // HTML 4.10.18.3 / 4.10.3 / 4.10.19.5: form, id and disabled can change
     // a control's form owner, a form's past names, and a form-associated
     // custom element's owner or disabled state.
+    // Each resets an owner that is KEPT, which one bit of the document says
+    // it has none of (NodeBase.DocumentBits.form_owners_seen; dom.mutation's
+    // formSubtreeMoved asks the same one).
     if (own.anyForm()) {
         if (own.form_association) audit.ran(.form_association, null);
         if (own.form_past_names) audit.ran(.form_past_names, null);
         if (own.form_owner) audit.ran(.form_owner, null);
-        dom.custom_elements.formAttributeChanged(instance, own, local_name, old_value, new_value);
+        const kept = if (node.getNodeDocument()) |now| now.documentBits().form_owners_seen else true;
+        if (kept) {
+            dom.custom_elements.formAttributeChanged(instance, own, local_name, old_value, new_value);
+        } else if (dom.node_steps.auditingNow() and dom.custom_elements.formOwnersKept(instance)) {
+            invariant.fail(@src(), "an attribute change's form owner reset was skipped (NodeBase.DocumentBits.form_owners_seen) and had an owner to reset");
+        }
     }
 
     // CDP's DOM agents (dom.inspector_probes; one load while none is

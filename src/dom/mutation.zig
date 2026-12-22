@@ -2210,10 +2210,27 @@ pub fn move(node: *NodeBase, new_parent: *NodeBase, child: ?*NodeBase) DOMExcept
     }
 }
 
+/// Whether a document's fact - `field` of NodeBase.DocumentBits - may hold for `node`: its node
+/// document's bit, and true for a node that names no live document.
+inline fn documentMayHave(node: *NodeBase, comptime field: []const u8) bool {
+    const document = node.getNodeDocument() orelse return true;
+    return @field(document.documentBits().*, field);
+}
+
 /// The slot steps of insert (7.4-7.6) and move (21-23). They cannot fail in
 /// the standard; running out of memory here leaves an assignment stale
 /// rather than abandoning an insertion halfway through its steps.
+///
+/// Every one of them concerns a shadow host's child or a node in a shadow tree: a document no
+/// shadow root was ever attached in has neither, and its one bit answers (lane ins653 D17,
+/// [ruling ins653-30]; Blink's Node::CheckSlotChange tests the node's own IsInShadowTree and its
+/// parent's shadow root, Gecko's MaybeSlotHostChild and WebKit's hostChildElementDidChange the
+/// same). A Debug build asks the steps anyway.
 fn insertionSlotSteps(allocator: std.mem.Allocator, node: *NodeBase, parent: *NodeBase) void {
+    if (!documentMayHave(parent, "shadow_trees_seen")) {
+        if (node_steps.auditingNow() and shadow_dom_algorithms.slotStepsApply(node, parent)) invariant.fail(@src(), "an insertion's slot steps were skipped (NodeBase.DocumentBits.shadow_trees_seen) and would have acted");
+        return;
+    }
     shadow_dom_algorithms.runInsertionSlotSteps(allocator, node, parent) catch |err| {
         std.log.scoped(.mutation).warn("slot assignment after insertion failed: {}", .{err});
     };
@@ -2221,6 +2238,10 @@ fn insertionSlotSteps(allocator: std.mem.Allocator, node: *NodeBase, parent: *No
 
 /// The slot steps of remove (8-10) and move (14-16); see insertionSlotSteps.
 fn removingSlotSteps(allocator: std.mem.Allocator, node: *NodeBase, parent: *NodeBase) void {
+    if (!documentMayHave(parent, "shadow_trees_seen")) {
+        if (node_steps.auditingNow() and shadow_dom_algorithms.slotStepsApply(node, parent)) invariant.fail(@src(), "a removal's slot steps were skipped (NodeBase.DocumentBits.shadow_trees_seen) and would have acted");
+        return;
+    }
     shadow_dom_algorithms.runRemovingSlotSteps(allocator, node, parent) catch |err| {
         std.log.scoped(.mutation).warn("slot assignment after removal failed: {}", .{err});
     };
@@ -2839,16 +2860,14 @@ fn runMovingStepsOn(descendant: *NodeBase, old_parent: ?*NodeBase, new_parent_co
 }
 
 /// Adopt's share of the sticky document bits (NodeBase.DocumentBits): what the old document has
-/// seen, the new one has from now on. Never cleared.
-fn carryDocumentBits(old: *NodeBase, new: *NodeBase) void {
-    if (old.node_type != DOCUMENT_NODE or new.node_type != DOCUMENT_NODE) return;
-    const from = old.documentBits().*;
-    const to = new.documentBits();
-    if (from.mutation_observers_seen) to.mutation_observers_seen = true;
-    if (from.live_ranges_seen) to.live_ranges_seen = true;
-    if (from.node_iterators_seen) to.node_iterators_seen = true;
-    if (from.top_layer_seen) to.top_layer_seen = true;
-    if (from.designations_seen) to.designations_seen = true;
+/// seen, the new one has from now on, but for the facts about the old document's own style engine.
+/// Never cleared. A node that names no live document (`old` null: it was given none, or its
+/// document was freed under it) has nothing to say what it carries: the new document takes every
+/// fact as seen, so each step asks for itself.
+fn carryDocumentBits(old: ?*NodeBase, new: *NodeBase) void {
+    if (new.node_type != DOCUMENT_NODE) return;
+    const seen: NodeBase.DocumentBits = if (old) |document| (if (document.node_type == DOCUMENT_NODE) document.documentBits().* else return) else NodeBase.DocumentBits.carried_by_adoption;
+    new.documentBits().adopt(seen);
 }
 
 fn instanceOfNode(node: ?*NodeBase) ?*runtime.Instance {
@@ -2859,7 +2878,17 @@ fn instanceOfNode(node: ?*NodeBase) ?*runtime.Instance {
 /// HTML's element insertion, removing and moving steps reset the form owner
 /// (4.10.18.3); for form-associated custom elements that reset is kept
 /// (formAssociatedCallback), and runs only over what the mutation reached.
+///
+/// A kept owner is one of three rare things - an association the parser made, a form's past names,
+/// a form-associated custom element - and each marks the document it is made in, so nearly every
+/// document answers with one bit (NodeBase.DocumentBits.form_owners_seen; lane ins653 D17, [ruling
+/// ins653-30]). `node`'s own document: a removed node keeps it, and an inserted one is its
+/// parent's. A Debug build asks whether there was one all the same.
 fn formSubtreeMoved(node: *NodeBase, old_parent: ?*NodeBase, new_parent: ?*NodeBase) void {
+    if (!documentMayHave(node, "form_owners_seen")) {
+        if (node_steps.auditingNow()) if (instanceOfNode(node)) |instance| if (custom_elements.formOwnersKept(instance)) invariant.fail(@src(), "a form owner reset was skipped (NodeBase.DocumentBits.form_owners_seen) and had an owner to reset");
+        return;
+    }
     custom_elements.formSubtreeMoved(instanceOfNode(node) orelse return, instanceOfNode(old_parent), instanceOfNode(new_parent));
 }
 
@@ -2989,17 +3018,11 @@ fn adoptHeld(
         else
             null;
 
-        // dom.heading_offsets: the moved elements may have a headingoffset
-        // or headingreset attribute - the new document has seen them if the
-        // old one had (once per adoption, not per descendant).
-        if (oldDocument) |old_base| heading_offsets.adopted(old_base, document);
-        // dom.svg_use_shadow: likewise a moved <use> element or referenced
-        // subtree - the new document checks its mutations if the old did.
-        if (oldDocument) |old_base| @import("svg_use_shadow.zig").adopted(old_base, document);
-        // And the old document's observer, live range and NodeIterator bits (lane ins653 D6): the
-        // moved nodes may carry a registered or transient observer, and a range or iterator may
-        // point into them.
-        if (oldDocument) |old_base| carryDocumentBits(old_base, document);
+        // What the old document has seen, the new one has from now on (once per adoption, not per
+        // descendant): the moved nodes may have a headingoffset attribute, be a <use> element or
+        // what one references, carry a registered or transient observer, a shadow root, a style
+        // state or a kept form owner, and a range or iterator may point into them.
+        carryDocumentBits(oldDocument, document);
 
         // Step 3.1: For each shadow-including inclusive descendant in tree order
         for (0..descendants.len) |idx| {

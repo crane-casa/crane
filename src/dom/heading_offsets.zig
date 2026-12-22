@@ -5,7 +5,7 @@
 //! walk would add 0, so it is skipped (src/html/pseudo_classes.zig).
 //!
 //! A sticky bit of the Document's own (NodeBase.DocumentBits, in its
-//! NodeBase's `element` byte: read with a pointer load, no lookup of the
+//! NodeBase: read with a pointer load, no lookup of the
 //! Document's state): set by every path that gives an element one of the two
 //! attributes - append (setAttribute and its kin), the parser's token
 //! attributes, a clone's copied list (src/webidl/impls/Element.zig) - and
@@ -46,13 +46,6 @@ pub fn note(document: *NodeBase) void {
 pub inline fn seen(document: *NodeBase) bool {
     if (document.node_type != NodeBase.DOCUMENT_NODE) return true;
     return document.documentBits().heading_offsets_seen;
-}
-
-/// DOM "adopt" step 3: nodes moved from `old` to `new` may have the
-/// attributes; `new` has seen them if `old` had.
-pub fn adopted(old: *NodeBase, new: *NodeBase) void {
-    if (old == new) return;
-    if (seen(old)) note(new);
 }
 
 test "headingoffset and headingreset are found by one compare, no other name" {

@@ -518,6 +518,16 @@ pub fn signalSlotChange(slot: *NodeBase) void {
 // The steps that run the algorithms
 // ============================================================================
 
+/// Whether the slot steps below have anything to look at for `node`, a child `parent` gained or
+/// lost: `parent` is a shadow host, or the tree it is in is a shadow tree and `parent` is a slot or
+/// `node` may bring or take one. What dom.mutation's Debug check asks where a document's bit
+/// (NodeBase.DocumentBits.shadow_trees_seen) let it skip them.
+pub fn slotStepsApply(node: *NodeBase, parent: *NodeBase) bool {
+    if (parent.is_shadow_host) return true;
+    if (!slot_helpers.isSlot(parent) and node.firstChild() == null and !slot_helpers.isSlot(node)) return false;
+    return isShadowRoot(rootOf(parent));
+}
+
 /// DOM insert steps 7.4-7.6 (and move steps 21-23, which are the same) for
 /// `node`, just inserted into `parent`.
 ///
