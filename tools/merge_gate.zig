@@ -13478,7 +13478,7 @@ test "the check: a member's macOS native gate, its macOS plain verify and the sm
     try testing.expect(reportHas(&r5, "MISSING release smoke on macos", "train-3333333333/smoke.log: the job exited 1"));
 }
 
-test "the check: a train counts for a member only when git shows it is main plus exactly its members, disjoint, a pair at most, holding this tip (lane gate2)" {
+test "the check: a train counts for a member only when git shows it is main plus exactly its members, disjoint, five at most, holding this tip (lane gate2)" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const ar = arena.allocator();
@@ -13486,7 +13486,7 @@ test "the check: a train counts for a member only when git shows it is main plus
     const cases = [_]Case{
         .{ .train = "train " ++ sha_t ++ "\nmember lane2 " ++ sha_c ++ "\n", .needle = "lane1 is not a member" },
         .{ .train = "train " ++ sha_t ++ "\nmember lane1 " ++ sha_a ++ "\nmember lane2 " ++ sha_c ++ "\n", .needle = "names aaaaaaaaaa for lane1, not the tip bbbbbbbbbb" },
-        .{ .train = train_text ++ "member lane3 " ++ sha_m ++ "\nmember lane4 " ++ sha_a ++ "\n", .needle = "4 members: a train holds at most 3" },
+        .{ .train = train_text ++ "member lane3 " ++ sha_m ++ "\nmember lane4 " ++ sha_a ++ "\nmember lane5 " ++ sha_t ++ "\nmember lane6 " ++ sha_n ++ "\n", .needle = "6 members: a train holds at most 5" },
         .{ .drop = "merge-base --is-ancestor main " ++ sha_t, .needle = "main is not an ancestor of the train tree" },
         .{ .drop = "merge-base --is-ancestor " ++ sha_c ++ " " ++ sha_t, .needle = "lane2's tip cccccccccc is not in the train tree" },
         .{ .put = &.{.{ "diff --name-only --no-renames -z main " ++ sha_t, train_paths ++ "src/x/evil.zig\x00" }}, .needle = "src/x/evil.zig differs between main and the train tree, and no member changes it" },
@@ -13819,14 +13819,90 @@ test "train2: a train of three whose tree is main plus exactly its members: its 
     }
 }
 
-test "train2: a train A/B refuses exactly as a train does - a member is not a member, files overlap, the tree is not main plus its members, main moved past it, four members" {
+const sha_l4 = "8888888888888888888888888888888888888888";
+const sha_l5 = "9999999999999999999999999999999999999999";
+const sha_t5 = "7777777777777777777777777777777777777777";
+const lane4_paths = "src/html/i.zig\x00tests/html/i_test.zig\x00";
+const lane5_paths = "src/html/j.zig\x00tests/html/j_test.zig\x00";
+const train5_text = "train " ++ sha_t5 ++ "\nmember lane1 " ++ sha_b ++ "\nmember lane2 " ++ sha_c ++ "\nmember lane3 " ++ sha_d ++ "\nmember lane4 " ++ sha_l4 ++ "\nmember lane5 " ++ sha_l5 ++ "\n";
+
+/// train3Repo with two lanes more and a train of five (GitHub #755): sha_l4
+/// and sha_l5 (merge base sha_n) each change one file of src/html/ and its
+/// test; the train tree sha_t5 is main (sha_n) with all five tips merged.
+fn train5Repo(ar: Allocator, g: *FakeGit) !void {
+    try train3Repo(ar, g);
+    for ([_][]const u8{ sha_l4, sha_l5, sha_t5 }) |s| {
+        try g.put(ar, try std.fmt.allocPrint(ar, "rev-parse --verify --quiet {s}^{{commit}}", .{s}), s);
+        try g.put(ar, try std.fmt.allocPrint(ar, "rev-parse --verify --quiet {s}^{{commit}}", .{s[0..10]}), s);
+        try g.put(ar, try std.fmt.allocPrint(ar, "merge-base {s} main", .{s}), sha_n);
+        try g.put(ar, try std.fmt.allocPrint(ar, "show {s}:tests/wpt_0_1_worklist.txt", .{s}), "");
+    }
+    for ([_][2][]const u8{ .{ sha_l4, lane4_paths }, .{ sha_l5, lane5_paths } }) |m| {
+        try g.put(ar, try std.fmt.allocPrint(ar, "diff --name-only --no-renames -z " ++ sha_n ++ " {s}", .{m[0]}), m[1]);
+        try g.put(ar, try std.fmt.allocPrint(ar, "diff --name-only --no-renames -z --diff-filter=AMR " ++ sha_n ++ " {s}", .{m[0]}), m[1]);
+        try g.put(ar, try std.fmt.allocPrint(ar, "diff -U0 --no-color --no-ext-diff --no-renames --src-prefix=a/ --dst-prefix=b/ " ++ sha_n ++ " {s}", .{m[0]}), gate2_neutral_diff);
+    }
+    const all = train_paths ++ lane3_paths ++ lane4_paths ++ lane5_paths;
+    try g.put(ar, "diff --name-only --no-renames -z " ++ sha_n ++ " " ++ sha_t5, all);
+    try g.put(ar, "diff --name-only --no-renames -z main " ++ sha_t5, all);
+    try g.put(ar, "merge-base --is-ancestor main " ++ sha_t5, "");
+    try g.put(ar, "show " ++ sha_t5 ++ ":tools/merge_gate_ab_dirs.txt", "");
+    // What the others brought: what differs between a member's tip and the train.
+    for ([_][2][]const u8{
+        .{ sha_b, "src/css/c.zig\x00tests/css/c_test.zig\x00" ++ lane3_paths ++ lane4_paths ++ lane5_paths },
+        .{ sha_c, "docs/lessons/l.md\x00src/dom/a.zig\x00tests/dom/a_test.zig\x00" ++ lane3_paths ++ lane4_paths ++ lane5_paths },
+        .{ sha_d, train_paths ++ lane4_paths ++ lane5_paths },
+        .{ sha_l4, train_paths ++ lane3_paths ++ lane5_paths },
+        .{ sha_l5, train_paths ++ lane3_paths ++ lane4_paths },
+    }) |m| {
+        try g.put(ar, try std.fmt.allocPrint(ar, "merge-base --is-ancestor {s} " ++ sha_t5, .{m[0]}), "");
+        try g.put(ar, try std.fmt.allocPrint(ar, "diff --name-only --no-renames -z {s} " ++ sha_t5, .{m[0]}), m[1]);
+    }
+}
+
+test "train5: a train of five stands for each of its members, as a train of three does (GitHub #755)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    var g: FakeGit = .{};
+    try train5Repo(ar, &g);
+    var policy = train_policy;
+    policy.ab_dirs = train2_map;
+    const files = try withOwnCost(ar, try trainShared(ar, "train-7777777777", sha_t5, "tests/dom/a_test.zig,tests/css/c_test.zig,tests/html/h_test.zig,tests/html/i_test.zig,tests/html/j_test.zig", train5_text, abCompareAt(sha_n, sha_t5), bug_text));
+    const how = "the train 7777777777 (members lane1 bbbbbbbbbb, lane2 cccccccccc, lane3 dddddddddd, lane4 8888888888, lane5 9999999999): the tree that merges";
+    for ([_]Options{
+        train_opts,
+        train2_lane2_opts,
+        .{ .lane = "lane3", .tip = sha_d, .evidence = ".", .held = "" },
+        .{ .lane = "lane4", .tip = sha_l4, .evidence = ".", .held = "" },
+        .{ .lane = "lane5", .tip = sha_l5, .evidence = ".", .held = "" },
+    }) |opts| {
+        const r = try check(ar, g.git(), opts, try readEvidence(ar, files), held_text, policy);
+        if (r.problems != 0) {
+            reportPrint(&r);
+            std.debug.print("lane {s}\n", .{opts.lane});
+            return error.TestUnexpectedResult;
+        }
+        for ([_][]const u8{
+            "OK zig build test on linux: train-7777777777/gate-linux.log",
+            "OK release smoke on macos: train-7777777777/smoke.log",
+            "OK A/B: train-7777777777/ab/ab.log, tip the train 7777777777",
+        }) |line| if (!reportHas(&r, line, how)) {
+            reportPrint(&r);
+            std.debug.print("{s}: no line {s}\n", .{ opts.lane, line });
+            return error.TestUnexpectedResult;
+        };
+    }
+}
+
+test "train2: a train A/B refuses exactly as a train does - a member is not a member, files overlap, the tree is not main plus its members, main moved past it, six members" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const ar = arena.allocator();
     const Case = struct { train: []const u8 = train_text, put: []const [2][]const u8 = &.{}, drop: ?[]const u8 = null, map: ?[]const u8 = null, needle: []const u8 };
     const cases = [_]Case{
         .{ .train = "train " ++ sha_t ++ "\nmember lane2 " ++ sha_c ++ "\n", .needle = "lane1 is not a member" },
-        .{ .train = train_text ++ "member lane3 " ++ sha_m ++ "\nmember lane4 " ++ sha_a ++ "\n", .needle = "4 members: a train holds at most 3" },
+        .{ .train = train_text ++ "member lane3 " ++ sha_m ++ "\nmember lane4 " ++ sha_a ++ "\nmember lane5 " ++ sha_t ++ "\nmember lane6 " ++ sha_n ++ "\n", .needle = "6 members: a train holds at most 5" },
         .{ .drop = "merge-base --is-ancestor main " ++ sha_t, .needle = "main is not an ancestor of the train tree" },
         .{ .put = &.{.{ "diff --name-only --no-renames -z main " ++ sha_t, train_paths ++ "src/x/evil.zig\x00" }}, .needle = "src/x/evil.zig differs between main and the train tree, and no member changes it" },
         .{ .put = &.{.{ "diff --name-only --no-renames -z " ++ sha_n ++ " " ++ sha_c, "src/css/c.zig\x00src/dom/a.zig\x00tests/css/c_test.zig\x00" }}, .needle = "src/dom/a.zig is changed by both lane1 and lane2" },
