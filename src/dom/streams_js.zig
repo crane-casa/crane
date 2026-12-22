@@ -1599,7 +1599,9 @@ pub const Deferred = struct {
     /// member, traced from it (engine.keepPromiseCapabilityTraced), and no
     /// longer as a root: `owner`'s InternalState traces it in its
     /// `traceHeldNodes` (`traceCapability`) for as long as it keeps this
-    /// Deferred, and settles it there. Blink: ScriptPromiseResolverBase::Trace
+    /// Deferred, and settles it there, or makes it strong
+    /// (`holdCapabilityStrongly`) before it lets it go unsettled - a tee's
+    /// cancelPromise, whose branches are closed first. Blink: ScriptPromiseResolverBase::Trace
     /// visits resolver_, and the resolver is a Member of the writer, the
     /// stream (lane leak2, ruling leak2-2). Out of memory, or an engine without it,
     /// the capability stays strong - a root while its realm is attached, as
@@ -1616,6 +1618,19 @@ pub const Deferred = struct {
     pub fn traceCapability(self: *const Deferred, tracer: *engine.Tracer) void {
         if (self.settled.released) return;
         engine.tracePromiseCapability(tracer, &self.capability);
+    }
+
+    /// The Deferred leaves its owner's traced set before it settles: its
+    /// capability holds its promise strongly again
+    /// (engine.keepPromiseCapabilityStrong), before anything that could
+    /// collect runs - a traced hold no trace reached is emptied by the next
+    /// full collection, even while script holds the promise, and its settle
+    /// would then do nothing. Out of memory, it stays traced: if a
+    /// collection then comes before its settle, the promise never settles -
+    /// an OUT-OF-MEMORY-ONLY outcome (ruling traceerr1-2's policy).
+    pub fn holdCapabilityStrongly(self: *Deferred) void {
+        if (self.settled.settled) return;
+        engine.keepPromiseCapabilityStrong(&self.capability) catch {};
     }
 
     /// The promise, OWNED (dispose it): a second hold for an untraced

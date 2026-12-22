@@ -3078,12 +3078,11 @@ const DefaultTee = struct {
     branch1: ?*runtime.Instance = null,
     branch2: ?*runtime.Instance = null,
     cancel_promise: Deferred,
-    /// The reaction to the reader's [[closedPromise]] holds the source
-    /// stream (and through its edges the reader and both branches) until it
-    /// ends: it errors the branches when the source errors, and the source
-    /// may be reached by nothing else then.
-    closed_hold: ?js.Hold = null,
-    /// That reaction: a part of this state, which it keeps while it waits.
+    /// The reaction to the reader's [[closedPromise]], which errors the
+    /// branches when the source errors: a part of this state, which it keeps
+    /// while it waits. It holds nothing else: what can error the source reaches
+    /// the reader and both branches by edges (`teeBranches`), and a source
+    /// nobody can reach goes with them.
     closed_wait: runtime.InternalPromise.Reaction = undefined,
     /// Holders of this state, each letting go once: each branch's source
     /// (until its algorithms are cleared - closed, errored or cancelled), the
@@ -3157,7 +3156,18 @@ const TeeBranch = struct {
         engine.traceChildChecked(controller, source, js.slot.source) catch return error.OutOfMemory;
     }
 
-    const vtable = Source.VTable{ .start = start, .pull = pull, .cancel = cancelBranch, .deinit = deinitBranch, .attach = attach };
+    /// While a branch has its algorithms it keeps the tee's cancelPromise,
+    /// which either branch's cancel() may return: pending until both are
+    /// canceled, it is no root for as long as the other is read (Blink's
+    /// TeeEngine traces cancel_promise_).
+    fn traceBranch(ctx: ?*anyopaque, tracer: *engine.Tracer) void {
+        const self: *TeeBranch = @ptrCast(@alignCast(ctx.?));
+        if (self.byte) {
+            @as(*ByteTee, @ptrCast(@alignCast(self.tee))).cancel_promise.traceCapability(tracer);
+        } else @as(*DefaultTee, @ptrCast(@alignCast(self.tee))).cancel_promise.traceCapability(tracer);
+    }
+
+    const vtable = Source.VTable{ .start = start, .pull = pull, .cancel = cancelBranch, .deinit = deinitBranch, .attach = attach, .trace = traceBranch };
 };
 
 /// ReadableStreamTee(stream, cloneForBranch2).
@@ -3189,8 +3199,8 @@ fn defaultTee(realm: Realm, stream_instance: *runtime.Instance, clone_for_branch
     state.branch1 = try createReadableStream(realm, stream_instance.ctx, try teeSource(allocator, state, false, false), 1, .one);
     state.branch2 = try createReadableStream(realm, stream_instance.ctx, try teeSource(allocator, state, true, false), 1, .one);
     try teeBranches(stream_instance, state.branch1.?, state.branch2.?);
+    state.cancel_promise.keepCapabilityTraced(streamSlots(state.branch2.?).controller.?);
     // Step 19: upon rejection of reader.[[closedPromise]], error both branches.
-    state.closed_hold = try js.Hold.take(stream_instance);
     state.retain().closed_wait = .init(realm.ctx, reader, &default_tee_closed_steps);
     readerSlots(reader).closed_promise.react(&state.closed_wait);
     // Step 20
@@ -3207,11 +3217,11 @@ fn teeBranches(source: *runtime.Instance, branch1: *runtime.Instance, branch2: *
     engine.traceChildChecked(source, branch2, js.slot.tee_branch2) catch return error.OutOfMemory;
 }
 
-/// End the closed reaction's hold on the source, once.
-fn giveClosedHold(state: *DefaultTee) void {
-    const hold = state.closed_hold orelse return;
-    state.closed_hold = null;
-    hold.give();
+/// The branches are about to be closed or errored, which clears the algorithms
+/// that trace the tee's cancelPromise (`TeeBranch.traceBranch`): it is held
+/// until the same steps have settled it.
+fn holdCancelPromise(state: anytype) void {
+    state.cancel_promise.holdCapabilityStrongly();
 }
 
 /// A branch's source, holding the tee's state until the branch's algorithms
@@ -3228,7 +3238,6 @@ const default_tee_closed_steps: runtime.InternalPromise.Reaction.Steps = .{ .ful
 /// its reference goes.
 fn defaultTeeClosedEnded(reaction: *runtime.InternalPromise.Reaction) void {
     const state: *DefaultTee = @fieldParentPtr("closed_wait", reaction);
-    giveClosedHold(state);
     state.release();
 }
 
@@ -3237,6 +3246,7 @@ fn defaultTeeClosedRejected(reaction: *runtime.InternalPromise.Reaction, reason:
     const state: *DefaultTee = @fieldParentPtr("closed_wait", reaction);
     const realm = Realm.of(state.stream) catch return;
     const r: Value = .{ .value = reason, .realm = reaction.realm };
+    holdCancelPromise(state);
     // 19.1-19.3
     defaultControllerError(realm, streamSlots(state.branch1.?).controller.?, r);
     defaultControllerError(realm, streamSlots(state.branch2.?).controller.?, r);
@@ -3333,6 +3343,7 @@ fn defaultTeeChunkMicrotask(task: *TeeChunk) void {
         if (failure) |exception| {
             defer exception.release();
             const reason = Value{ .value = exception.value, .realm = realm.ctx };
+            holdCancelPromise(state);
             defaultControllerError(realm, streamSlots(state.branch1.?).controller.?, reason);
             defaultControllerError(realm, streamSlots(state.branch2.?).controller.?, reason);
             const canceled = cancel(realm, state.stream, reason) catch return;
@@ -3377,6 +3388,7 @@ const TeeClone = struct {
 fn defaultTeeClose(ctx: *anyopaque, realm: Realm) void {
     const state: *DefaultTee = @ptrCast(@alignCast(ctx));
     defer state.release();
+    holdCancelPromise(state);
     // Close steps 1-4
     state.reading = false;
     if (!state.canceled1) defaultControllerClose(realm, streamSlots(state.branch1.?).controller.?);
@@ -3472,6 +3484,7 @@ fn byteTee(realm: Realm, stream_instance: *runtime.Instance) ![2]*runtime.Instan
     state.branch1 = try createReadableByteStream(realm, stream_instance.ctx, try teeSource(allocator, state, false, true));
     state.branch2 = try createReadableByteStream(realm, stream_instance.ctx, try teeSource(allocator, state, true, true));
     try teeBranches(stream_instance, state.branch1.?, state.branch2.?);
+    state.cancel_promise.keepCapabilityTraced(streamSlots(state.branch2.?).controller.?);
     // Step 24: Perform forwardReaderError, given reader.
     byteTeeForwardReaderError(realm, state, reader);
     // Step 25
@@ -3480,35 +3493,26 @@ fn byteTee(realm: Realm, stream_instance: *runtime.Instance) ![2]*runtime.Instan
 
 const ForwardError = struct {
     state: *ByteTee,
+    /// Alive while the reaction's steps run, as their object: a freed reader's
+    /// address reissued to the next one never passes step 14.1.1's identity
+    /// test. While the reaction waits it holds nothing (`DefaultTee.closed_wait`);
+    /// a reader the tee released and nobody kept ends it, unrun.
     this_reader: *runtime.Instance,
-    /// The source stream (and through its edges the branches), and
-    /// thisReader - a reader the tee released may have no other keeper, and
-    /// a freed one's address reissued to the next reader would pass step
-    /// 14.1.1's identity test - until the reaction ends.
-    holds: [2]js.Hold,
     /// The reaction, whose memory this record is.
     reaction: runtime.InternalPromise.Reaction,
 
-    /// The record, its holds and its reference on the tee go.
+    /// The record and its reference on the tee go.
     fn finish(ctx: *ForwardError) void {
         const state = ctx.state;
-        const holds = ctx.holds;
         state.allocator.destroy(ctx);
         state.release();
-        for (holds) |hold| hold.give();
     }
 };
 
 /// Step 14: forwardReaderError(thisReader).
 fn byteTeeForwardReaderError(realm: Realm, state: *ByteTee, this_reader: *runtime.Instance) void {
     const ctx = state.allocator.create(ForwardError) catch return;
-    // Not forwarded when its objects could not be held (lane traceerr1), as
-    // with no memory for its record.
-    const holds = js.Hold.takeAll(2, .{ state.stream, this_reader }) catch {
-        state.allocator.destroy(ctx);
-        return;
-    };
-    ctx.* = .{ .state = state.retain(), .this_reader = this_reader, .holds = holds, .reaction = .init(realm.ctx, this_reader, &forward_error_steps) };
+    ctx.* = .{ .state = state.retain(), .this_reader = this_reader, .reaction = .init(realm.ctx, this_reader, &forward_error_steps) };
     readerSlots(this_reader).closed_promise.react(&ctx.reaction);
 }
 
@@ -3526,10 +3530,11 @@ fn forwardErrorRejected(reaction: *runtime.InternalPromise.Reaction, reason: run
     const state = ctx.state;
     const r: Value = .{ .value = reason, .realm = reaction.realm };
     defer ctx.finish();
-    if (!ctx.holds[0].alive()) return;
     // 14.1.1 If thisReader is not reader, return.
     if (ctx.this_reader != state.reader) return;
+    // (The tee's own reader keeps its stream, and that both branches.)
     const realm = Realm.of(state.stream) catch return;
+    holdCancelPromise(state);
     // 14.1.2-14.1.4
     byteControllerError(realm, streamSlots(state.branch1.?).controller.?, r);
     byteControllerError(realm, streamSlots(state.branch2.?).controller.?, r);
@@ -3680,6 +3685,7 @@ fn byteTeeDefaultChunkMicrotask(task: *ByteTeeChunk) void {
 fn byteTeeDefaultClose(ctx: *anyopaque, realm: Realm) void {
     const state: *ByteTee = @ptrCast(@alignCast(ctx));
     defer state.release();
+    holdCancelPromise(state);
     // Close steps 1-6
     state.reading = false;
     const c1 = streamSlots(state.branch1.?).controller.?;
@@ -3801,6 +3807,7 @@ fn byobTeeClose(ctx: *anyopaque, realm: Realm, chunk: ?Value) void {
     const for_branch2 = read.for_branch2;
     state.allocator.destroy(read);
     defer state.release();
+    holdCancelPromise(state);
     // Close steps 1-7
     state.reading = false;
     const byob_branch = if (for_branch2) state.branch2.? else state.branch1.?;
