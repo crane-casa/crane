@@ -72,6 +72,15 @@ pub fn addStartupData(b: *std.Build, options: Options, request: engine_build.Sta
     return null;
 }
 
+/// No program for tests of the C sanitizer: QuickJS is C, compiled as a library of its own
+/// (`facts.sanitizer_test_import` is null, so the protocol never asks).
+pub fn addSanitizerTestPrograms(b: *std.Build, resolved: *const Resolved, builds: []const engine_build.SanitizedBuild, programs: *std.Build.Step.Options) void {
+    _ = b;
+    _ = resolved;
+    _ = builds;
+    _ = programs;
+}
+
 /// What the neutral build asks about this adapter.
 pub const facts: engine_build.Facts = .{
     .words = &.{"quickjs"},

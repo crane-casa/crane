@@ -191,6 +191,14 @@ pub const Navigables = struct {
     /// sets to its own dispatcher (src/html/navigation/observer.zig): told
     /// each navigation milestone of these navigables, on the window thread.
     observer: ?@import("../navigation/observer.zig").Observer = null,
+    /// The Browser's activity epoch (runtime.BrowserScope.activity_epoch),
+    /// which moves when something a document's activity is read from changes
+    /// here (`activityChanged`): set as the scope makes the table
+    /// (BrowserScope.makeTable, `joinActivityEpoch`), which outlives it - the
+    /// counter alone, as this module knows nothing of the runtime's. Null for
+    /// a table made outside any scope (a unit test's), whose contexts no
+    /// realm's memo is of.
+    activity_epoch: ?*std.atomic.Value(u64) = null,
     /// The Browser's document-start host script hook - its one slot, which
     /// the Browser sets to its own dispatcher (src/html/navigation/
     /// document_start.zig): run as each new document's Window realm is set
@@ -331,6 +339,22 @@ pub const Navigables = struct {
         for (released.items) |ctx| ctx.deinit();
     }
 
+    /// BrowserScope.makeTable's: this table is of the Browser whose activity
+    /// epoch is `epoch`.
+    pub fn joinActivityEpoch(self: *Navigables, epoch: *std.atomic.Value(u64)) void {
+        self.activity_epoch = epoch;
+    }
+
+    /// A Window or a document these browsing contexts made fully active may
+    /// not be any more - another active window or document, or a closed
+    /// context: the Browser's activity epoch moves (runtime.BrowserScope.
+    /// activity_epoch, the duty of every such write). An orphaned context is
+    /// closed first, and one that leaves the list of the live ones has no
+    /// active window left, so neither of those writes owes it again.
+    pub fn activityChanged(self: *Navigables) void {
+        if (self.activity_epoch) |epoch| _ = epoch.fetchAdd(1, .monotonic);
+    }
+
     /// The browsing context whose active window is `window`, if one is live.
     /// A Window a navigation replaced is no browsing context's active window:
     /// its document is not fully active.
@@ -373,6 +397,7 @@ pub const Navigables = struct {
                 if (ctx.active_document == d) ctx.active_document = null;
             }
         }
+        self.activityChanged();
     }
 
     /// The live browsing context with this id, if any.
@@ -911,6 +936,11 @@ pub const BrowsingContext = struct {
         return false;
     }
 
+    /// `Navigables.activityChanged` for a write of this context.
+    fn activityChanged(self: *const BrowsingContext) void {
+        if (self.navigables) |navigables| navigables.activityChanged();
+    }
+
     /// A Window shows this context and reads it from now on, until its end.
     pub fn holdForWindow(self: *BrowsingContext) void {
         self.window_holds += 1;
@@ -983,6 +1013,7 @@ pub const BrowsingContext = struct {
         // we just clear our references to them to avoid dangling pointers.
         self.active_document = null;
         self.active_window = null;
+        self.activityChanged();
 
         // The tab's end, when this is its record: its state ends in its
         // order (runtime.TabScope.Slot) - the traversal queue's items first
@@ -1286,6 +1317,7 @@ pub const BrowsingContext = struct {
         // be made at the address the old one was freed from.
         self.kept_media = null;
         self.active_window = window;
+        self.activityChanged();
     }
 
     /// Get the active document for this browsing context
@@ -1424,6 +1456,7 @@ pub const BrowsingContext = struct {
             @import("../navigation/observer.zig").notify(self.navigables, .{ .navigable_id = self.id, .event = .navigable_destroyed });
         }
         self.is_closed = true;
+        self.activityChanged();
 
         // Disown the opener relationship
         self.disowned = true;

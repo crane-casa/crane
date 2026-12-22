@@ -94,10 +94,14 @@ pub const XRInputSource = struct {
         Meta.MixinTypes,
         struct {
             cached_targetRaySpace: ?*runtime.Instance = null,
+            cached_targetRaySpace_generation: u64 = 0,
             cached_gripSpace: ?*runtime.Instance = null,
+            cached_gripSpace_generation: u64 = 0,
             cached_profiles: ?runtime.JSValue = null,
             cached_gamepad: ?*runtime.Instance = null,
+            cached_gamepad_generation: u64 = 0,
             cached_hand: ?*runtime.Instance = null,
+            cached_hand_generation: u64 = 0,
             _internal: ?*XRInputSourceImpl.InternalState = null,
         },
     );
@@ -217,11 +221,12 @@ pub const XRInputSource = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_targetRaySpace) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_targetRaySpace_generation)) return cached;
         }
         const value = try XRInputSourceImpl.get_targetRaySpace(instance);
         try @import("dom").same_object_cache.made(instance, value, "targetRaySpace", .impl_keeps);
         state.own.cached_targetRaySpace = value;
+        state.own.cached_targetRaySpace_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -231,11 +236,12 @@ pub const XRInputSource = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_gripSpace) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_gripSpace_generation)) return cached;
         }
         const value = try XRInputSourceImpl.get_gripSpace(instance);
         if (value) |child| try @import("dom").same_object_cache.made(instance, child, "gripSpace", .impl_keeps);
         state.own.cached_gripSpace = value;
+        state.own.cached_gripSpace_generation = if (value) |child| runtime.SlabAllocator.generationOf(child) else 0;
         return value;
     }
 
@@ -256,11 +262,12 @@ pub const XRInputSource = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_gamepad) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_gamepad_generation)) return cached;
         }
         const value = try XRInputSourceImpl.get_gamepad(instance);
         if (value) |child| try @import("dom").same_object_cache.made(instance, child, "gamepad", .impl_keeps);
         state.own.cached_gamepad = value;
+        state.own.cached_gamepad_generation = if (value) |child| runtime.SlabAllocator.generationOf(child) else 0;
         return value;
     }
 
@@ -270,11 +277,12 @@ pub const XRInputSource = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_hand) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_hand_generation)) return cached;
         }
         const value = try XRInputSourceImpl.get_hand(instance);
         if (value) |child| try @import("dom").same_object_cache.made(instance, child, "hand", .impl_keeps);
         state.own.cached_hand = value;
+        state.own.cached_hand_generation = if (value) |child| runtime.SlabAllocator.generationOf(child) else 0;
         return value;
     }
 

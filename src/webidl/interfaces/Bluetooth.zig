@@ -128,6 +128,7 @@ pub const Bluetooth = struct {
         Meta.MixinTypes,
         struct {
             cached_referringDevice: ?*runtime.Instance = null,
+            cached_referringDevice_generation: u64 = 0,
             _internal: ?*BluetoothImpl.InternalState = null,
         },
     );
@@ -264,11 +265,12 @@ pub const Bluetooth = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_referringDevice) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_referringDevice_generation)) return cached;
         }
         const value = try BluetoothImpl.get_referringDevice(instance);
         if (value) |child| try @import("dom").same_object_cache.made(instance, child, "referringDevice", .impl_keeps);
         state.own.cached_referringDevice = value;
+        state.own.cached_referringDevice_generation = if (value) |child| runtime.SlabAllocator.generationOf(child) else 0;
         return value;
     }
 

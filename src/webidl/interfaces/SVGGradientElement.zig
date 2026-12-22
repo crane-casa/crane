@@ -265,9 +265,13 @@ pub const SVGGradientElement = struct {
         Meta.MixinTypes,
         struct {
             cached_gradientUnits: ?*runtime.Instance = null,
+            cached_gradientUnits_generation: u64 = 0,
             cached_gradientTransform: ?*runtime.Instance = null,
+            cached_gradientTransform_generation: u64 = 0,
             cached_spreadMethod: ?*runtime.Instance = null,
+            cached_spreadMethod_generation: u64 = 0,
             cached_href: ?*runtime.Instance = null,
+            cached_href_generation: u64 = 0,
             _internal: ?*SVGGradientElementImpl.InternalState = null,
         },
     );
@@ -403,11 +407,12 @@ pub const SVGGradientElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_gradientUnits) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_gradientUnits_generation)) return cached;
         }
         const value = try SVGGradientElementImpl.get_gradientUnits(instance);
         try @import("dom").same_object_cache.made(instance, value, "gradientUnits", .per_miss);
         state.own.cached_gradientUnits = value;
+        state.own.cached_gradientUnits_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -417,11 +422,12 @@ pub const SVGGradientElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_gradientTransform) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_gradientTransform_generation)) return cached;
         }
         const value = try SVGGradientElementImpl.get_gradientTransform(instance);
         try @import("dom").same_object_cache.made(instance, value, "gradientTransform", .per_miss);
         state.own.cached_gradientTransform = value;
+        state.own.cached_gradientTransform_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -431,11 +437,12 @@ pub const SVGGradientElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_spreadMethod) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_spreadMethod_generation)) return cached;
         }
         const value = try SVGGradientElementImpl.get_spreadMethod(instance);
         try @import("dom").same_object_cache.made(instance, value, "spreadMethod", .per_miss);
         state.own.cached_spreadMethod = value;
+        state.own.cached_spreadMethod_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -444,11 +451,12 @@ pub const SVGGradientElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_href) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_href_generation)) return cached;
         }
         const value = try mixins.SVGURIReference.get_href(instance);
         try @import("dom").same_object_cache.made(instance, value, "href", .per_miss);
         state.own.cached_href = value;
+        state.own.cached_href_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

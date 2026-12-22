@@ -78,6 +78,7 @@ pub const BluetoothRemoteGATTDescriptor = struct {
         Meta.MixinTypes,
         struct {
             cached_characteristic: ?*runtime.Instance = null,
+            cached_characteristic_generation: u64 = 0,
             _internal: ?*BluetoothRemoteGATTDescriptorImpl.InternalState = null,
         },
     );
@@ -185,11 +186,12 @@ pub const BluetoothRemoteGATTDescriptor = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_characteristic) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_characteristic_generation)) return cached;
         }
         const value = try BluetoothRemoteGATTDescriptorImpl.get_characteristic(instance);
         try @import("dom").same_object_cache.made(instance, value, "characteristic", .impl_keeps);
         state.own.cached_characteristic = value;
+        state.own.cached_characteristic_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

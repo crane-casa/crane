@@ -95,6 +95,7 @@ pub const SVGTransform = struct {
         Meta.MixinTypes,
         struct {
             cached_matrix: ?*runtime.Instance = null,
+            cached_matrix_generation: u64 = 0,
             _internal: ?*SVGTransformImpl.InternalState = null,
         },
     );
@@ -257,11 +258,12 @@ pub const SVGTransform = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_matrix) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_matrix_generation)) return cached;
         }
         const value = try SVGTransformImpl.get_matrix(instance);
         try @import("dom").same_object_cache.made(instance, value, "matrix", .per_miss);
         state.own.cached_matrix = value;
+        state.own.cached_matrix_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

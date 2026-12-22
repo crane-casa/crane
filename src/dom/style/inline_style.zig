@@ -75,6 +75,38 @@ pub fn updateStyleAttribute(element: *runtime.Instance) (Allocator.Error || elem
     if (state.inline_state == .blocked) state.inline_state = .parsed;
 }
 
+/// Set property `name` to `value` in the element's inline block (CSSOM
+/// 6.6.1 setProperty, from its step 2; `priority` is "" or "important"),
+/// and, when that changed it, "update style attribute for" it. What
+/// `element.style.setProperty` does, and what native code that writes an
+/// inline style calls: the CSSOM object is script's, never made for a
+/// native write (GitHub #764; Blink's Element::SetInlineStyleProperty).
+pub fn setProperty(element: *runtime.Instance, name: []const u8, value: []const u8, priority: []const u8) (Allocator.Error || element_attributes.Error)!void {
+    if (try editProperty(element, name, value, priority)) try updateStyleAttribute(element);
+}
+
+/// `setProperty` without the attribute: true when the block changed, and the
+/// caller, after its last edit, owes one `updateStyleAttribute`.
+pub fn editProperty(element: *runtime.Instance, name: []const u8, value: []const u8, priority: []const u8) Allocator.Error!bool {
+    const block = (try blockOf(element)) orelse return false;
+    var context = try parseOptions(element, value);
+    defer context.deinit();
+    return block.setProperty(context.options(), name, value, priority);
+}
+
+/// Remove property `name` from the element's inline block (CSSOM 6.6.1
+/// removeProperty, from its step 2) and, when that changed it, "update style
+/// attribute for" it. The old value, owned by `allocator`; "" (nothing
+/// allocated) when the block had none.
+pub fn removeProperty(element: *runtime.Instance, name: []const u8, allocator: Allocator) (Allocator.Error || element_attributes.Error)![]u8 {
+    const block = (try blockOf(element)) orelse return &.{};
+    var old: std.ArrayList(u8) = .empty;
+    defer old.deinit(block.allocator);
+    if (try block.removeProperty(name, &old)) try updateStyleAttribute(element);
+    if (old.items.len == 0) return &.{};
+    return allocator.dupe(u8, old.items);
+}
+
 /// Whether `element`'s style attribute is being set by its own declaration
 /// block now (CSSOM "update style attribute for", the block's updating
 /// flag): CDP's DOM agents then see an inline style change, not an

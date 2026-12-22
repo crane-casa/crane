@@ -253,6 +253,9 @@ pub fn incumbentRealm() ?Context {
 pub fn functionRealm(_: JSValue) ?Context {
     return null;
 }
+pub fn isScriptFunction(_: JSValue) bool {
+    return false;
+}
 pub fn installWindowOperations(_: Context, _: *const engine.WindowOperations) Error!void {
     return error.NotSupported;
 }

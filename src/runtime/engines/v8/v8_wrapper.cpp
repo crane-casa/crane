@@ -23096,6 +23096,19 @@ uintptr_t v8_Value_FunctionRealmId(Isolate* isolate, Global<Value>* value, bool*
     return reinterpret_cast<uintptr_t>(CraneContextIdOf(context));
 }
 
+/// Whether `value` is a function whose code is a script's. V8 answers a
+/// script id for such a function (Function::ScriptId reads the function's
+/// SharedFunctionInfo's Script) and kNoScriptId for a function with no
+/// Script: a built-in's, one made from a FunctionTemplate (a platform
+/// object's operation), a WebAssembly export's; a bound function and a
+/// callable proxy are no JSFunction, and answer it too.
+bool v8_Value_IsScriptFunction(Isolate* isolate, Global<Value>* value) {
+    if (!isolate || !value || value->IsEmpty()) return false;
+    HandleScope handle_scope(isolate);
+    Local<Value> held = value->Get(isolate);
+    return held->IsFunction() && held.As<Function>()->ScriptId() != UnboundScript::kNoScriptId;
+}
+
 /// The one call's inputs and outputs (protocol_callbacks.DirectCall, an
 /// extern struct of the same fields in this order).
 struct CraneCallbackCall {
@@ -23300,6 +23313,75 @@ void v8_Callback_Call(CraneCallbackCall* call) {
         return;
     }
     callbackCallIn(call, context, object);
+}
+
+/// Steps 11-12 of the one call for a script function, in its realm
+/// (v8_Callback_CallScriptFunction).
+static void scriptFunctionCallIn(CraneCallbackCall* call, Local<Context> context, Local<Function> function) {
+    Isolate* isolate = call->isolate;
+    Local<Value> this_value = call->receiver ? call->receiver->Get(isolate) : Undefined(isolate).As<Value>();
+    // 11. The arguments the caller converted (eight at most).
+    Local<Value> argv[8];
+    for (int32_t i = 0; i < call->argc; i++) {
+        argv[i] = call->argv[i] ? call->argv[i]->Get(isolate) : Undefined(isolate).As<Value>();
+    }
+    // 12. Call(X, thisArg, jsArgs), as callbackCallIn makes it.
+    {
+        TryCatch try_catch(isolate);
+        MaybeLocal<Value> result;
+        const IsolateData* record = isolateData(isolate);
+        if (record && record->host_microtask_suppressions != 0) {
+            // A scope is open further out on this stack - another callback's
+            // call, or a step of the adapter's - so V8's call depth and the
+            // record's count are above 0 already, and stay so past this
+            // call. One more of each, taken back at its end, says nothing.
+            result = function->Call(isolate, context, this_value, call->argc, argv);
+        } else {
+            SuppressHostMicrotasks hold_call_depth(isolate);
+            result = function->Call(isolate, context, this_value, call->argc, argv);
+        }
+        if (V8_LIKELY(!try_catch.HasCaught() && !result.IsEmpty())) {
+            call->status = 0;
+            if (call->want_result) call->value = trackHandle(new Global<Value>(isolate, result.ToLocalChecked()));
+        } else if (try_catch.HasCaught() && try_catch.CanContinue()) {
+            call->status = 1;
+            call->value = trackHandle(new Global<Value>(isolate, try_catch.Exception()));
+            call->site = errorInfoAtThrowSite(isolate, context, try_catch);
+        } else {
+            call->status = 2;
+        }
+    }
+    if (call->clean_up) call->clean_up(call->data);
+}
+
+/// v8_Callback_Call for a callback the caller knows to be a function whose
+/// code is script's, made in `expected_context` (v8_Value_IsScriptFunction
+/// and v8_Value_FunctionRealmId said so once; a function's [[Realm]] and its
+/// code never change; lane evt657 round 4, GitHub #657). A listener call
+/// asked V8 five times what the callback is - an object, whose creation
+/// context, callable, and so on - and always got the same answers.
+void v8_Callback_CallScriptFunction(CraneCallbackCall* call) {
+    Isolate* isolate = call->isolate;
+    call->status = -1;
+    call->value = nullptr;
+    call->site = nullptr;
+    if (call->callable->IsEmpty() || call->expected_context->IsEmpty() || call->argc < 0 || call->argc > 8) return;
+    HandleScope handle_scope(isolate);
+    Local<Function> function = call->callable->Get(isolate).As<Function>();
+    // 3-7. Prepare to run script in the function's realm, entered unless it
+    // is the entered and the current one already (v8_Callback_Call).
+    Local<Context> context = call->expected_context->Get(isolate);
+    const bool already = isolate->GetEnteredOrMicrotaskContext() == context && isolate->GetCurrentContext() == context;
+    call->context_was_entered = already ? 1 : 0;
+    MaybeContextScope context_scope(context, already);
+    // 8. Prepare to run a callback with the stored settings, where they can
+    // be seen (protocol_callbacks.invokeDirectIn).
+    if (call->incumbent && !call->incumbent->IsEmpty()) {
+        Context::BackupIncumbentScope incumbent(call->incumbent->Get(isolate));
+        scriptFunctionCallIn(call, context, function);
+        return;
+    }
+    scriptFunctionCallIn(call, context, function);
 }
 
 /// Run `body(data)` in `context` under a TryCatch capturing the throw site

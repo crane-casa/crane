@@ -127,8 +127,31 @@ const CallbackRealm = struct {
         return realmRunnable(self.realm orelse return true);
     }
 
-    /// `runnable` for `realm` (`invokeDirect`'s refusal too).
+    /// `runnable` for `realm` (`invokeDirect`'s refusal too): one compare
+    /// while the realm's Browser's activity epoch stands where it was found
+    /// (runtime.ActivityMemo.callbacks_run; lane evt657 round 4, GitHub
+    /// #657: finding it looked the realm up in its agent's and, for a
+    /// frame's, walked the Browser's navigables, on every callback). Only
+    /// "it may run" is kept. The epoch moves with a realm's parent and its
+    /// detached record (protocol_realms.activityChanged) and with its
+    /// document's activity.
     fn realmRunnable(realm: Context) bool {
+        const scope = realm.browser_scope orelse return findRunnable(realm);
+        const epoch = scope.activityEpoch();
+        if (realm.activity.epoch == epoch and realm.activity.callbacks_run) {
+            if (comptime builtin.mode == .debug) {
+                invariant.assert(findRunnable(realm), @src());
+                if (protocol_agents.fastRecordOf(@ptrCast(@alignCast(realm.agent orelse return true)))) |record| record.read_path_counts.callback_runnable_kept += 1;
+            }
+            return true;
+        }
+        if (!findRunnable(realm)) return false;
+        realm.activity.at(epoch).callbacks_run = true;
+        return true;
+    }
+
+    /// `realmRunnable`, found.
+    fn findRunnable(realm: Context) bool {
         switch (protocol_realms.frameRunState(realm)) {
             .detached => return false,
             // Only a frame's realm stays attached after its document is
@@ -744,6 +767,15 @@ fn outermostCallbackCall(isolate: *ffi.Isolate) bool {
     const storage = isolate_templates.getTemplateStorage(isolate) orelse return !ffi.v8_Isolate_HasJavaScriptOnStack(isolate);
     const queue = storage.deferred_teardown orelse return !ffi.v8_Isolate_HasJavaScriptOnStack(isolate);
     return queue.algorithm_depth <= 1;
+}
+
+/// Not `outermostCallbackCall`, its commonest reason first: a DOM algorithm
+/// is below this call - a listener called by a dispatch script asked for.
+fn nestedCallbackCall(isolate: *ffi.Isolate) bool {
+    if (isolate_templates.getTemplateStorage(isolate)) |storage| {
+        if (storage.deferred_teardown) |queue| if (queue.algorithm_depth > 1) return true;
+    }
+    return !outermostCallbackCall(isolate);
 }
 
 /// HTML "prepare to run a callback" with `callback_context`, then `body.run()`,
@@ -1592,7 +1624,7 @@ pub fn callUserObjectOperationAs(
 ) Error!engine.Returned(R) {
     // The callback by one call into V8, where it covers the call (lane evt657).
     if (support.handleOf(callback.object.value)) |handle| {
-        if (invokeDirect(R, return_options.identifier, realm, handle, callback.context, .{ .realm = callback.realm, .timing_recorded = callback.timing_recorded }, operation, this_arg, args, behavior, deferred)) |answer| return answer;
+        if (invokeDirect(R, return_options.identifier, realm, handle, callback.context, .{ .realm = callback.realm, .timing_recorded = callback.timing_recorded, .script_function = callback.script_function, .this_rooted = callback.this_rooted }, operation, this_arg, args, behavior, deferred)) |answer| return answer;
     }
     const entered = try support.enter(realm);
     defer entered.leave();
@@ -1874,6 +1906,11 @@ const DirectRecord = struct {
 const DirectHint = struct {
     realm: ?Context = null,
     timing_recorded: bool = false,
+    /// Not a hint: the callback is a script function of `realm`.
+    script_function: bool = false,
+    /// Not a hint: the caller keeps the wrapper of `this`
+    /// (engine.CallbackInterface.this_rooted).
+    this_rooted: bool = false,
 };
 
 /// WebIDL "call a user object's operation" (3.11, `op` its name) or "invoke
@@ -1947,7 +1984,8 @@ fn invokeDirect(
         if (refusalOf(record, hinted) != null) break :hinted;
         if (comptime R == void and directArgs(@TypeOf(args))) {
             const recorded = hint.timing_recorded;
-            const confirmed = invokeDirectIn(R, identifier, isolate, record, caller_context, callable, .{ .confirm = .{ .timing_recorded = recorded } }, hinted, hinted_context, callback_context, op, this_instance, args, behavior, deferred) catch |err| return err;
+            const how: DirectRealm = if (hint.script_function) .{ .script_function = .{ .timing_recorded = recorded, .this_rooted = hint.this_rooted } } else .{ .confirm = .{ .timing_recorded = recorded } };
+            const confirmed = invokeDirectIn(R, identifier, isolate, record, caller_context, callable, how, hinted, hinted_context, callback_context, op, this_instance, args, behavior, deferred) catch |err| return err;
             if (confirmed) |answer| return answer;
         }
     }
@@ -1977,9 +2015,11 @@ fn invokeDirect(
 
 /// How `invokeDirectIn` knows the callback's realm: found by its id, whether
 /// it is callable known with it (Long Animation Frames records a callable
-/// one before the call), or the caller's hint, for the call to confirm.
+/// one before the call), or the caller's hint, for the call to confirm, or
+/// known by the caller: the callback is a script function made in it.
 const DirectRealm = union(enum) {
     is_function: bool,
+    script_function: struct { timing_recorded: bool, this_rooted: bool },
     confirm: struct {
         /// The caller recorded the event listener entry point in this realm:
         /// the user callback one is left out (create script entry point
@@ -1987,6 +2027,15 @@ const DirectRealm = union(enum) {
         timing_recorded: bool,
     },
 };
+
+/// A direct call's `this`, a platform object: its wrapper, from the call
+/// roots when a recent hand-off kept it (Receiver.of's), else held for the
+/// call and then kept there for the algorithm that made the call.
+fn directReceiver(isolate: *ffi.Isolate, instance: *runtime.Instance) Error!Receiver {
+    if (dom_algorithm.handedOffHandle(isolate, instance)) |kept| return .{ .value = kept };
+    const held = try support.relevantWrapper(isolate, instance);
+    return .{ .value = held, .made = held, .handed = instance, .isolate = isolate };
+}
 
 /// The one call in `callback_realm` (its context `context`), known as `how`
 /// says. Null - nothing ran - when `how` is a hint the call did not confirm.
@@ -2007,22 +2056,32 @@ fn invokeDirectIn(
     behavior: engine.ExceptionBehavior,
     deferred: *DeferredReport,
 ) Error!?engine.Returned(R) {
-    // `this`: a platform object's wrapper, from the call roots when a recent
-    // hand-off kept it (Receiver.of's).
+    const records = record.hooks.recordTimingInfoForUserCallback != null;
+    const timing_recorded = switch (how) {
+        .is_function => false,
+        .confirm => |c| c.timing_recorded,
+        .script_function => |s| s.timing_recorded,
+    };
+    // `this`, whose wrapper the caller keeps, is passed as the wrapper it has
+    // (`support.lentWrapper`): read once the arguments are made, with nothing
+    // that allocates between here and the call's own locals - an entry point
+    // recorded for this call would.
+    const lend_this = switch (how) {
+        .script_function => |s| s.this_rooted and (timing_recorded or !records),
+        else => false,
+    };
     var receiver: Receiver = .{};
-    if (this_instance) |instance| {
-        if (dom_algorithm.handedOffHandle(isolate, instance)) |kept| {
-            receiver = .{ .value = kept };
-        } else {
-            const held = try support.relevantWrapper(isolate, instance);
-            receiver = .{ .value = held, .made = held, .handed = instance, .isolate = isolate };
-        }
-    }
     defer receiver.release();
+    if (!lend_this) if (this_instance) |instance| {
+        receiver = try directReceiver(isolate, instance);
+    };
     // 11 (3.11) / 10 (3.12). The arguments: platform objects.
     var js_args: DirectArguments(@TypeOf(args)) = .{};
     defer js_args.release();
     try js_args.convertTuple(isolate, context, args);
+    if (lend_this) if (this_instance) |instance| {
+        receiver = if (support.lentWrapper(instance)) |wrapper| .{ .value = wrapper } else try directReceiver(isolate, instance);
+    };
     var recording: DirectRecord = .{
         .clean_up = .{ .isolate = isolate, .context = context },
         .isolate = isolate,
@@ -2036,15 +2095,17 @@ fn invokeDirectIn(
     // function the Get returned, by v8_Callback_Call once it has it. Left
     // out entirely where the caller recorded the event listener entry point
     // for this realm, which the call has confirmed (lane evt657 round 3).
-    const records = record.hooks.recordTimingInfoForUserCallback != null;
-    const timing_recorded = switch (how) {
-        .is_function => false,
-        .confirm => |c| c.timing_recorded,
-    };
     switch (how) {
         .is_function => |is_function| if (is_function) protocol_agents.recordTimingInfoForUserCallback(isolate, callback_realm, identifier, callable),
+        .script_function => if (records and !timing_recorded) protocol_agents.recordTimingInfoForUserCallback(isolate, callback_realm, identifier, callable),
         .confirm => {},
     }
+    // A call made below other script, or inside a microtask checkpoint, has
+    // nothing to clean up (`cleanUpAfterCallbackCall`), and whether it is one
+    // is asked once, before the call: every count it is read from is a depth
+    // of this stack, back to what it is now when the call returns, whatever
+    // the callback did.
+    const nested = nestedCallbackCall(isolate);
     const operation = op orelse "";
     const argv = js_args.slice();
     var call: ffi.CallbackCall = .{
@@ -2058,16 +2119,29 @@ fn invokeDirectIn(
         .op = operation.ptr,
         .data = &recording.clean_up,
         .record_function = if (records and !timing_recorded) &DirectRecord.record else null,
-        .clean_up = &DirectCleanUp.run,
-        .expected_context = if (how == .confirm) context else null,
+        .clean_up = if (nested) null else &DirectCleanUp.run,
+        .expected_context = if (how == .is_function) null else context,
         .record_callable = @intFromBool(how == .confirm and records and !timing_recorded),
     };
-    ffi.v8_Callback_Call(&call);
+    if (how == .script_function) {
+        // The backup incumbent is seen while no script function newer than it
+        // is on the stack (HTML "incumbent settings object"; V8's
+        // Isolate::GetIncumbentContextSlow compares the topmost script frame
+        // with the scope's place on the stack). Here the callback is that
+        // function for as long as the entry is there, and a nested call's
+        // clean up runs nothing: no one can see it. The outermost call keeps
+        // it - its microtask checkpoint runs with it, as it did.
+        if (nested) call.incumbent = null;
+        ffi.v8_Callback_CallScriptFunction(&call);
+    } else ffi.v8_Callback_Call(&call);
     // 3: the hint was not the callback's realm - nothing ran.
     if (call.status == 3) return null;
     if (builtin.mode == .debug) {
         record.read_path_counts.callback_one_call_invokes += 1;
         if (how == .confirm) record.read_path_counts.callback_realm_hints += 1;
+        if (how == .script_function) record.read_path_counts.callback_script_functions += 1;
+        if (nested) record.read_path_counts.callback_clean_ups_skipped += 1;
+        if (lend_this and receiver.value != null and receiver.made == null) record.read_path_counts.callback_receivers_lent += 1;
         if (timing_recorded) record.read_path_counts.callback_timing_skips += 1;
         if (call.context_was_entered != 0) record.read_path_counts.callback_context_reentries_skipped += 1;
     }

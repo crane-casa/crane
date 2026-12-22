@@ -91,6 +91,7 @@ pub const RTCDtlsTransport = struct {
         Meta.MixinTypes,
         struct {
             cached_iceTransport: ?*runtime.Instance = null,
+            cached_iceTransport_generation: u64 = 0,
             _internal: ?*RTCDtlsTransportImpl.InternalState = null,
         },
     );
@@ -203,11 +204,12 @@ pub const RTCDtlsTransport = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_iceTransport) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_iceTransport_generation)) return cached;
         }
         const value = try RTCDtlsTransportImpl.get_iceTransport(instance);
         try @import("dom").same_object_cache.made(instance, value, "iceTransport", .impl_keeps);
         state.own.cached_iceTransport = value;
+        state.own.cached_iceTransport_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

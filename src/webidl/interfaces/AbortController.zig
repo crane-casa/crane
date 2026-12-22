@@ -69,6 +69,7 @@ pub const AbortController = struct {
         Meta.MixinTypes,
         struct {
             cached_signal: ?*runtime.Instance = null,
+            cached_signal_generation: u64 = 0,
             _internal: ?*AbortControllerImpl.InternalState = null,
         },
     );
@@ -196,11 +197,12 @@ pub const AbortController = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_signal) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_signal_generation)) return cached;
         }
         const value = try AbortControllerImpl.get_signal(instance);
         try @import("dom").same_object_cache.made(instance, value, "signal", .impl_keeps);
         state.own.cached_signal = value;
+        state.own.cached_signal_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

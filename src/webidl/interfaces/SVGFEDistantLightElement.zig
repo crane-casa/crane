@@ -247,7 +247,9 @@ pub const SVGFEDistantLightElement = struct {
         Meta.MixinTypes,
         struct {
             cached_azimuth: ?*runtime.Instance = null,
+            cached_azimuth_generation: u64 = 0,
             cached_elevation: ?*runtime.Instance = null,
+            cached_elevation_generation: u64 = 0,
             _internal: ?*SVGFEDistantLightElementImpl.InternalState = null,
         },
     );
@@ -353,11 +355,12 @@ pub const SVGFEDistantLightElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_azimuth) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_azimuth_generation)) return cached;
         }
         const value = try SVGFEDistantLightElementImpl.get_azimuth(instance);
         try @import("dom").same_object_cache.made(instance, value, "azimuth", .per_miss);
         state.own.cached_azimuth = value;
+        state.own.cached_azimuth_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -367,11 +370,12 @@ pub const SVGFEDistantLightElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_elevation) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_elevation_generation)) return cached;
         }
         const value = try SVGFEDistantLightElementImpl.get_elevation(instance);
         try @import("dom").same_object_cache.made(instance, value, "elevation", .per_miss);
         state.own.cached_elevation = value;
+        state.own.cached_elevation_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
