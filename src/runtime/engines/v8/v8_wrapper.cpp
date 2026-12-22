@@ -13852,6 +13852,13 @@ void v8_FunctionCallbackInfo_ReadArgument(const FunctionCallbackInfo<Value>* inf
     }
 }
 
+/// Argument `index`'s length in code units when it is a String, else -1.
+int v8_FunctionCallbackInfo_ArgumentStringLength(const FunctionCallbackInfo<Value>* info, int index) {
+    if (index < 0 || index >= info->Length()) return -1;
+    Local<Value> value = (*info)[index];
+    return value->IsString() ? value.As<String>()->Length() : -1;
+}
+
 /// The String arguments v8_FunctionCallbackInfo_ReadArgument read by UTF-8
 /// encoding in `isolate` (IsolateData::argument_utf8_writes); 0 for an
 /// isolate with no record. For tests.

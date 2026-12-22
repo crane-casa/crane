@@ -50,6 +50,9 @@ const Fixture = struct {
             \\globalThis.text = span.firstChild;
             \\globalThis.held = [document];
             \\for (const n of held) held.push(...n.childNodes);
+            \\globalThis.loose = document.createDocumentFragment();
+            \\loose.append(Object.assign(document.createElement('i'), { id: 'in' }));
+            \\held.push(loose, loose.firstChild);
             \\globalThis.get = (proto, name) => Object.getOwnPropertyDescriptor(proto, name).get;
             \\globalThis.throwsIn = (type, f) => { try { f(); return 'no throw'; } catch (e) { return e instanceof type ? '' : 'threw ' + e; } };
             \\'ok'
@@ -127,7 +130,7 @@ fn loopOf(comptime body: []const u8) []const u8 {
 }
 
 /// Every direct member, one call each: each is one count. codegen's list has
-/// the same twenty (a test below reads the interfaces).
+/// the same twenty-seven (a test below reads the interfaces).
 const direct_members = [_][]const u8{
     "if (el.nodeType === 1) k++;",
     "if (el.isConnected) k++;",
@@ -154,6 +157,22 @@ const direct_members = [_][]const u8{
     "if (doc.documentElement !== null) k++;",
     "if (doc.head !== null) k++;",
     "if (doc.body !== null) k++;",
+    // Those that take or return a text (string_caches.zig).
+    "if (el.id === 'a') k++;",
+    "if (el.className === 'x') k++;",
+    "if (span.id === '') k++;",
+    "if (el.localName === 'div') k++;",
+    "if (el.tagName === 'DIV') k++;",
+    "if (el.getAttribute('id') === 'a') k++;",
+    "if (el.getAttribute('none') === null) k++;",
+    "if (el.getAttribute('') === null) k++;",
+    "if (el.hasAttribute('class')) k++;",
+    "if (!el.hasAttribute('none')) k++;",
+    "if (doc.getElementById('a') === el) k++;",
+    "if (doc.getElementById('none') === null) k++;",
+    "if (doc.getElementById('') === null) k++;",
+    // A new String each time, and its text is found or read each time.
+    "if (el.getAttribute('i' + 'd'.slice(0, 1 + i % 1)) === 'a') k++;",
 };
 
 test "each read or call of a direct member is answered from the node, once, outside the DOM-algorithm bracket" {
@@ -190,8 +209,22 @@ const generic_calls = [_][]const u8{
     "try { el.contains(7); } catch (e) { k++; }",
     "try { el.contains(new Proxy(span, {})); } catch (e) { k++; }",
     "try { el.isSameNode('x'); } catch (e) { k++; }",
-    "if (el.id === 'a') k++;",
     "if (el.childNodes.length === 3) k++;",
+    // A name to lowercase, a text the table does not keep, an argument to convert, one that is missing.
+    "if (el.getAttribute('ID') === 'a') k++;",
+    "if (el.hasAttribute('CLASS')) k++;",
+    "if (el.getAttribute('a-name-of-more-than-thirty-two-bytes') === null) k++;",
+    "if (doc.getElementById('an-id-of-more-than-thirty-two-bytes-in-all') === null) k++;",
+    "if (el.getAttribute(7) === null) k++;",
+    "if (el.getAttribute(null) === null) k++;",
+    "if (el.getAttribute({ toString() { return 'id'; } }) === 'a') k++;",
+    "try { el.getAttribute(); } catch (e) { k++; }",
+    "try { el.hasAttribute(Symbol()); } catch (e) { k++; }",
+    "try { get(Element.prototype, 'id').call(text); } catch (e) { k++; }",
+    "try { Element.prototype.getAttribute.call(doc, 'id'); } catch (e) { k++; }",
+    "try { Document.prototype.getElementById.call(el, 'a'); } catch (e) { k++; }",
+    // A plain DocumentFragment keeps no ID map.
+    "if (loose.getElementById('in') === loose.firstChild) k++;",
 };
 
 test "a call the direct path does not know never counts, and a direct member's own error is a TypeError" {
@@ -219,7 +252,7 @@ test "a result with no wrapper yet is wrapped by the generic callback, once, and
         \\'ok'
     );
     const before = try fixture.counter("direct_member_calls");
-    try fixture.expectOk("globalThis.kept = fresh.firstChild; kept.localName === 'i' ? 'ok' : 'wrong'");
+    try fixture.expectOk("globalThis.kept = fresh.firstChild; kept.nodeName === 'I' ? 'ok' : 'wrong'");
     try testing.expectEqual(before, try fixture.counter("direct_member_calls"));
     try fixture.expectOk("fresh.firstChild === kept ? 'ok' : 'another wrapper'");
     try testing.expectEqual(before + 1, try fixture.counter("direct_member_calls"));
@@ -300,6 +333,94 @@ test "every direct member's answer is the tree's, for every kind of node" {
         \\host.remove();
         \\same('a shadow node of a removed host', shadow.firstChild.isConnected, false);
         \\if (seen < 40) bad.push('only ' + seen + ' nodes');
+        \\bad.length === 0 ? 'ok' : bad.slice(0, 12).join('; ')
+    );
+}
+
+test "a text member's answer is the attribute list's, and a name record's, whatever changed" {
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    // The oracle is `attributes`, `getAttributeNS`, `nodeName` and `prefix`: none is a direct member. Every loop runs
+    // twice, so the second answer comes from what the tables kept of the first.
+    try fixture.expectOk(
+        \\const bad = [];
+        \\const same = (what, got, want) => { if (got !== want) bad.push(what + ': ' + String(got) + ' for ' + String(want)); };
+        \\const xml = new DOMParser().parseFromString('<r id="root" a="1" b=""><p:q xmlns:p="urn:p" p:a="2" a="3" ID="up" id="low" class="c d"/><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"/></r>', 'application/xml');
+        \\const box = doc.createElement('div');
+        \\doc.body.append(box);
+        \\box.innerHTML = '<svg viewBox="0 0 2 2" id=s class="v w"><foreignObject id=f><b title=""></b></foreignObject></svg><math id="m"></math><input TYPE=text id="i-1">';
+        \\const long = 'x'.repeat(33), edge = 'y'.repeat(32);
+        \\const wide = box.appendChild(doc.createElement('u'));
+        \\for (const [name, value] of [['id', '\\u00e9t\\u00e9'], ['class', '\\ud83d\\ude00 \\ud800'], ['long', long], ['edge', edge], ['data-\\u00e9', 'e'], [edge, 'by a name of 32'], ['empty', '']]) wide.setAttribute(name, value);
+        \\const twice = box.appendChild(doc.createElement('b'));
+        \\twice.setAttributeNS('urn:1', 'k:n', 'first'); twice.setAttributeNS('urn:2', 'k:n', 'second');
+        \\const elements = () => [...xml.querySelectorAll('*'), ...doc.querySelectorAll('*')];
+        \\const check = (when) => {
+        \\  for (const element of elements()) {
+        \\    const list = [...element.attributes], at = when + ' ' + element.nodeName + ' ';
+        \\    const html = element.namespaceURI === 'http://www.w3.org/1999/xhtml' && element.ownerDocument === doc;
+        \\    const lower = (name) => html ? name.replace(/[A-Z]/g, (c) => c.toLowerCase()) : name;
+        \\    same(at + 'id', element.id, element.getAttributeNS(null, 'id') ?? '');
+        \\    same(at + 'className', element.className.baseVal ?? element.className, element.getAttributeNS(null, 'class') ?? '');
+        \\    same(at + 'tagName', element.tagName, element.nodeName);
+        \\    same(at + 'localName', (element.prefix ? element.prefix + ':' : '') + (html ? element.localName.toUpperCase() : element.localName), element.nodeName);
+        \\    for (const name of ['id', 'ID', 'a', 'p:a', 'class', 'viewBox', 'viewbox', 'title', 'none', '', 'k:n', 'long', edge, 'data-\\u00e9', 'empty', ...list.map((a) => a.name)]) {
+        \\      const found = list.find((a) => a.name === lower(name));
+        \\      same(at + 'getAttribute ' + name, element.getAttribute(name), found ? found.value : null);
+        \\      same(at + 'hasAttribute ' + name, element.hasAttribute(name), found !== undefined);
+        \\    }
+        \\  }
+        \\};
+        \\check('first'); check('again');
+        \\for (const element of elements()) { element.setAttribute('a', 'changed'); element.id = element.id + '\\u00e9'; element.setAttribute('class', 'x'); }
+        \\check('changed');
+        \\for (const element of elements()) { element.removeAttribute('id'); element.removeAttribute('class'); element.toggleAttribute('title'); element.toggleAttribute('a'); }
+        \\check('removed');
+        \\// An HTML element moved to an XML document is uppercased no more, and back.
+        \\const moved = doc.createElement('em');
+        \\same('made', moved.tagName, 'EM');
+        \\xml.documentElement.append(moved);
+        \\same('in XML', moved.tagName, 'em');
+        \\doc.body.append(moved);
+        \\same('back', moved.tagName, 'EM');
+        \\bad.length === 0 ? 'ok' : bad.slice(0, 12).join('; ')
+    );
+}
+
+test "getElementById is the first element in tree order with the ID, through every change" {
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    // The oracle walks `querySelectorAll('*')`, a static list.
+    try fixture.expectOk(
+        \\const bad = [];
+        \\const box = doc.body.appendChild(doc.createElement('div'));
+        \\const host = box.appendChild(doc.createElement('div'));
+        \\const shadow = host.attachShadow({ mode: 'open' });
+        \\const ids = ['a', 'b', 'c', 'in', '\\u00e9', 'an-id-of-more-than-thirty-two-bytes-in-all', ' ', 'A'];
+        \\const check = (when) => {
+        \\  for (let again = 0; again < 3; again++) for (const root of [doc, shadow, loose]) for (const id of ids) {
+        \\    const want = [...root.querySelectorAll('*')].find((e) => e.getAttributeNS(null, 'id') === id) ?? null;
+        \\    const got = root.getElementById(id);
+        \\    if (got !== want) bad.push(when + ': ' + root.nodeName + ' ' + id);
+        \\  }
+        \\  for (const root of [doc, shadow, loose]) if (root.getElementById('') !== null) bad.push(when + ': the empty string');
+        \\};
+        \\const make = (id, name = 'i') => { const e = doc.createElement(name); e.setAttribute('id', id); return e; };
+        \\check('at first');
+        \\for (const id of ids) { box.append(make(id)); shadow.append(make(id)); }
+        \\check('appended');
+        \\for (const id of ids) { box.prepend(make(id, 'b')); shadow.prepend(make(id, 'b')); }
+        \\check('another before');
+        \\for (const e of [...box.querySelectorAll('b')]) e.remove();
+        \\check('the first removed');
+        \\for (const e of [...box.querySelectorAll('i')]) e.id = 'b';
+        \\check('renamed');
+        \\shadow.innerHTML = '<p id=c></p><p id=c></p>';
+        \\check('replaced');
+        \\loose.append(make('c')); loose.firstChild.id = 'a';
+        \\check('a fragment');
+        \\box.setAttribute('id', ''); box.remove();
+        \\check('gone');
         \\bad.length === 0 ? 'ok' : bad.slice(0, 12).join('; ')
     );
 }

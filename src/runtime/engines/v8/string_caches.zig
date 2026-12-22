@@ -13,7 +13,8 @@
 //! would tie a V8 finalizer to every DOM string. Two small tables of short strings do instead, one each way, each its
 //! agent's, made when the agent first passes or is given a short string:
 //!
-//! - `Arguments`: the address of a String argument, and its text. While no collection has begun, an address names one
+//! - `Arguments`: the address of a String argument, and its text, with what members computed from the text alone (its
+//!   hash: dom.CallText). While no collection has begun, an address names one
 //!   String and a String's text never changes. So the table is emptied at the START of every collection, a young one's
 //!   too - v8_wrapper.cpp noteCollectionBegins, the collector's own prologue - before anything can move or be freed and
 //!   long before script runs again. Nothing here is a handle and nothing is kept alive. A hit copies the text to the
@@ -32,6 +33,7 @@ const ffi = @import("ffi.zig");
 const layout = @import("v8_layout.zig");
 const isolate_templates = @import("isolate_templates.zig");
 const protocol_agents = @import("protocol_agents.zig");
+const CallText = @import("dom").CallText;
 
 const FunctionCallbackInfo = ffi.FunctionCallbackInfo;
 const Isolate = ffi.Isolate;
@@ -104,10 +106,30 @@ pub const Arguments = struct {
     keys: ffi.ArgumentKeys = .{},
     lengths: [entry_count]u8 = undefined,
     texts: [entry_count][longest]u8 = undefined,
+    /// What direct members computed from each slot's text (dom.CallText).
+    known: [entry_count]CallText.Known = undefined,
 
     /// A String's slot: its address without the bits every address shares.
     inline fn slotOf(key: u32) Index {
         return @truncate((key >> 2) ^ (key >> 10));
+    }
+
+    /// Keep the text of the String argument `index` is now: `text`'s first `length` bytes.
+    fn keep(self: *Arguments, info: *const FunctionCallbackInfo, index: c_int, text: *const [longest]u8, length: usize) ?Index {
+        // Read again: reading a concatenation flattens it, which allocates, and a collection moves the String. The
+        // frame's slot is what the collector updates.
+        const key: u32 = @truncate(layout.heapObjectArgument(info, index) orelse return null);
+        const slot = slotOf(key);
+        self.texts[slot] = text.*;
+        self.lengths[slot] = @intCast(length);
+        self.known[slot] = .{};
+        self.keys.keys[slot] = key;
+        self.keys.used = 1;
+        return slot;
+    }
+
+    inline fn textAt(self: *Arguments, slot: Index) CallText {
+        return .{ .bytes = self.texts[slot][0..self.lengths[slot]], .known = &self.known[slot] };
     }
 };
 
@@ -138,15 +160,39 @@ noinline fn readAndKeep(isolate: *Isolate, info: *const FunctionCallbackInfo, in
     FunctionCallbackInfo.v8_FunctionCallbackInfo_ReadArgument(info, index, read, buffer.ptr, @intCast(buffer.len));
     if (read.kind != .string or !read.fits or read.length > longest) return;
     const caches = existing(isolate) orelse make(isolate) orelse return;
-    const arguments = &caches.arguments;
-    // Read again: reading a concatenation flattens it, which allocates, and a collection moves the String. The frame's
-    // slot is what the collector updates.
-    const key: u32 = @truncate(layout.heapObjectArgument(info, index) orelse return);
-    const slot = Arguments.slotOf(key);
-    arguments.texts[slot] = buffer[0..longest].*;
-    arguments.lengths[slot] = @intCast(read.length);
-    arguments.keys.keys[slot] = key;
-    arguments.keys.used = 1;
+    _ = caches.arguments.keep(info, index, buffer[0..longest], @intCast(read.length));
+}
+
+/// Argument `index` as a direct member takes it (direct_members.zig): its text in the table, read into it first when it
+/// is not there. BORROWED for the call. Null for an argument that is no String of at most `longest` bytes: the generic
+/// callback's.
+pub inline fn textArgument(isolate: *Isolate, info: *const FunctionCallbackInfo, index: c_int) ?CallText {
+    const object = layout.heapObjectArgument(info, index) orelse return null;
+    if (existing(isolate)) |caches| {
+        const arguments = &caches.arguments;
+        const key: u32 = @truncate(object);
+        const slot = Arguments.slotOf(key);
+        if (arguments.keys.keys[slot] == key) {
+            const text = arguments.textAt(slot);
+            if (comptime layout.compared) compareArgument(info, index, text.bytes);
+            protocol_agents.countReadPath(isolate, "argument_string_hits");
+            return text;
+        }
+    }
+    return readText(isolate, info, index);
+}
+
+noinline fn readText(isolate: *Isolate, info: *const FunctionCallbackInfo, index: c_int) ?CallText {
+    // Its length first: a long text is read once, by the generic callback.
+    const units = FunctionCallbackInfo.v8_FunctionCallbackInfo_ArgumentStringLength(info, index);
+    if (units < 0 or units > longest) return null;
+    var read: ffi.ArgumentRead = undefined;
+    var buffer: [longest]u8 = undefined;
+    FunctionCallbackInfo.v8_FunctionCallbackInfo_ReadArgument(info, index, &read, &buffer, buffer.len);
+    if (read.kind != .string or !read.fits) return null;
+    const caches = existing(isolate) orelse make(isolate) orelse return null;
+    const slot = caches.arguments.keep(info, index, &buffer, @intCast(read.length)) orelse return null;
+    return caches.arguments.textAt(slot);
 }
 
 fn compareArgument(info: *const FunctionCallbackInfo, index: c_int, text: []const u8) void {

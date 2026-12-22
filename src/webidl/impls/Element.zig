@@ -674,6 +674,51 @@ pub fn get_className(instance: *runtime.Instance) anyerror!runtime.DOMString {
     return runtime.DOMString.initDupe(instance.ctx.allocator, attrsOf(instance, internal).classValue());
 }
 
+// ----------------------------------------------------------------------------
+// Direct members (src/webidl/codegen/direct_members.zig; lane bind621, GitHub
+// #621): the same answers as the get_ and call_ functions of their names, read
+// of the element alone and BORROWED from it.
+// ----------------------------------------------------------------------------
+
+fn dataOfNode(element: *const dom.NodeBase) error{AskGeneric}!element_data.View {
+    return element_data.ofNode(element) orelse error.AskGeneric;
+}
+
+pub fn direct_id(element: *const dom.NodeBase) error{AskGeneric}![]const u8 {
+    return (try dataOfNode(element)).idValue();
+}
+
+pub fn direct_className(element: *const dom.NodeBase) error{AskGeneric}![]const u8 {
+    return (try dataOfNode(element)).classValue();
+}
+
+pub fn direct_localName(element: *const dom.NodeBase) error{AskGeneric}![]const u8 {
+    return (try dataOfNode(element)).name.local_name;
+}
+
+/// DOM 4.9 "HTML-uppercased qualified name" (get_tagName).
+pub fn direct_tagName(element: *const dom.NodeBase) error{AskGeneric}![]const u8 {
+    const name = (try dataOfNode(element)).name;
+    if (!name.isHtml()) return name.tagName(false);
+    const document = (element.documentBase() orelse return error.AskGeneric).registeredInstance() orelse return error.AskGeneric;
+    return name.tagName(dom.document_internals.getDocumentType(document) != .xml);
+}
+
+/// DOM 4.9 getAttribute(qualifiedName). A name with an upper case letter is lowercased for some elements and not for
+/// others: call_getAttribute's.
+pub fn direct_getAttribute(element: *const dom.NodeBase, qualifiedName: dom.CallText) error{AskGeneric}!?[]const u8 {
+    if (!qualifiedName.isLowercase()) return error.AskGeneric;
+    const attributes = try dataOfNode(element);
+    const index = attributes.indexOfQualifiedName(qualifiedName.bytes) orelse return null;
+    return attributes.valueAt(index).?;
+}
+
+/// DOM 4.9 hasAttribute(qualifiedName).
+pub fn direct_hasAttribute(element: *const dom.NodeBase, qualifiedName: dom.CallText) error{AskGeneric}!bool {
+    if (!qualifiedName.isLowercase()) return error.AskGeneric;
+    return (try dataOfNode(element)).indexOfQualifiedName(qualifiedName.bytes) != null;
+}
+
 /// Getter for classList
 /// DOM §4.8 - Returns a DOMTokenList for the class attribute
 /// Spec: https://dom.spec.whatwg.org/#dom-element-classlist

@@ -8,6 +8,7 @@
 //!
 //!     fn (node: *const NodeBase) T            an attribute, an operation with no argument
 //!     fn (node: *const NodeBase, other: ?*const NodeBase) T     an operation with one `Node?` argument
+//!     fn (node: *const NodeBase, text: dom.CallText) T          an operation with one `DOMString` argument
 //!
 //! - with no Instance, no allocator, no isolate and no realm in reach, so it can make no handle, run no script, start
 //! no collection, free nothing and throw nothing. That is what makes it safe outside the DOM-algorithm bracket
@@ -28,6 +29,12 @@
 //! wrapper yet, `error.AskGeneric` - has it answer false with nothing done, and the caller runs today's callback from
 //! its first step. So every TypeError, realm and wrap is made by the same code as before.
 //!
+//! A string argument is what the argument table keeps of it (string_caches.zig), or is read into the table first; a
+//! longer one is the generic callback's. A string result is found among the kept Strings by its text, or made: the one
+//! thing on this path that allocates in V8's heap, and the last thing the call does. The text is the node's own, and
+//! the node outlives the collection that allocation may start: its wrapper is the call's receiver, on the frame, and no
+//! collection frees a node (the adapter tears nothing down inside one: isolate_templates.CallRoots, gc_integration).
+//!
 //! No isolated-world check: the receiver's anchor is a NodeAnchor, which only the main world's wrapper of a node has
 //! (platform_anchor.bindInWorld), and the wrapper returned is its node's own, the main world's too. Blink answers so
 //! where the receiver is the main world's (V8SetReturnValue with the receiver, DOMDataStore::SetReturnValueFast).
@@ -40,6 +47,8 @@ const dom = @import("dom");
 const ffi = @import("ffi.zig");
 const layout = @import("v8_layout.zig");
 const protocol_agents = @import("protocol_agents.zig");
+const string_caches = @import("string_caches.zig");
+const binding_plumbing = @import("binding_plumbing.zig");
 
 const NodeBase = dom.NodeBase;
 const checks = builtin.mode == .debug;
@@ -59,6 +68,8 @@ pub inline fn answer(comptime Interface: type, comptime read: anytype, info: *co
     const function = @typeInfo(@TypeOf(read)).@"fn";
     const result = if (comptime function.param_types.len == 1)
         read(node)
+    else if (comptime function.param_types[1].? == dom.CallText)
+        read(node, string_caches.textArgument(isolate, info, 0) orelse return false)
     else
         read(node, argument(isolate, info) catch return false);
     const value = if (comptime @typeInfo(@TypeOf(result)) == .error_union) result catch return false else result;
@@ -109,6 +120,8 @@ inline fn setResult(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo
             };
             return layout.returnNodeWrapper(info, dom.refcount.wrapperSlotOf(@constCast(node)));
         },
+        []const u8 => binding_plumbing.setReturnWtf8(info, value),
+        ?[]const u8 => if (value) |text| binding_plumbing.setReturnWtf8(info, text) else layout.returnNull(isolate, info),
         else => |T| @compileError("a direct member cannot return " ++ @typeName(T)),
     }
     return true;

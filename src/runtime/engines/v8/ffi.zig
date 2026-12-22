@@ -325,6 +325,9 @@ pub const FunctionCallbackInfo = opaque {
     /// WTF-8 into `buffer` when it fits.
     pub extern fn v8_FunctionCallbackInfo_ReadArgument(self: *const FunctionCallbackInfo, index: c_int, out: *ArgumentRead, buffer: [*]u8, capacity: c_int) void;
 
+    /// Argument `index`'s length in code units when it is a String, else -1.
+    pub extern fn v8_FunctionCallbackInfo_ArgumentStringLength(self: *const FunctionCallbackInfo, index: c_int) c_int;
+
     /// A String argument too long for ReadArgument's buffer, whole, into
     /// `buffer` of `length` bytes; the bytes written, or -1.
     pub extern fn v8_FunctionCallbackInfo_ReadArgumentString(self: *const FunctionCallbackInfo, index: c_int, buffer: [*]u8, length: c_int) c_int;
