@@ -264,11 +264,15 @@ test "a removed frame's realm lives while script holds it: its functions are cal
     if (counts) try testing.expectEqual(before + 4, try fixture.counter("current_global_calls"));
 }
 
-test "a realm that ended: its functions are callable, throw nothing, and find no window" {
+test "a realm that ended: its functions make no timer, and are not answered from its record" {
     var fixture = try Fixture.start();
     defer fixture.stop();
     // A popup keeps its opener's functions; the opener's page is then navigated away. No realm is that page's
     // parent, so its realm ends with the navigation and its Window is freed, while the popup's script can still call.
+    //
+    // V8 refuses each call before the binding sees it: a function called with no receiver gets its realm's global proxy, which
+    // the navigation detached, and the access check of a detached one is a TypeError, "no access" (Isolate::ReportFailedAccessCheck,
+    // V8 15.7). GitHub #749 is that check where no browser makes it, so what is asked here holds with the check and without it.
     try fixture.expectOk(
         \\const popup = open('about:blank');
         \\popup.goneSet = setTimeout;
@@ -292,16 +296,20 @@ test "a realm that ended: its functions are callable, throw nothing, and find no
     const popup_realm = fixture.browser.traversableRealm(popup) orelse return error.NoRealm;
     const before = if (counts) try Fixture.counterIn(popup_realm, "current_global_calls") else 0;
     try Fixture.expectOkIn(popup_realm,
-        \\let threw = '';
+        \\let wrong = '';
         \\for (const [what, call] of [
         \\  ['set', () => goneCall(goneSet, goneNop, 0)],
         \\  ['clear', () => goneCall(goneClear, 1)],
         \\  ['clear, no receiver', () => goneClear(1)],
-        \\]) { try { call(); } catch (e) { threw += what + ' threw ' + e + '; '; } }
+        \\]) {
+        \\  let got;
+        \\  try { got = call(); } catch (e) { if (e.message !== 'no access') wrong += what + ' threw ' + e + '; '; }
+        \\  if (got) wrong += what + ' gave ' + got + '; ';
+        \\}
         \\const id = setTimeout(() => {}, 1000);
-        \\if (!(Number.isInteger(id) && id > 0)) threw += 'no id in the popup: ' + id;
+        \\if (!(Number.isInteger(id) && id > 0)) wrong += 'no id in the popup: ' + id;
         \\clearTimeout(id);
-        \\threw || 'ok'
+        \\wrong || 'ok'
     );
     // Not one of them was answered from the ended realm's record; the popup's own two calls were, from its own. They are
     // its own functions': goneSet.call(window) is stopped before the binding, by the engine's access check, with a
