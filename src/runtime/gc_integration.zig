@@ -1659,6 +1659,24 @@ pub const ExternalMemory = struct {
         if (!self.due and self.live > self.high) self.becomeDue();
     }
 
+    /// The most of what script made since the last collection that the engine is not told of (`addMade`).
+    pub const untold_most: usize = 32 * 1024 * 1024;
+
+    /// `add` for a node script makes by itself, which has its wrapper at once. (Stubbed: as any other.)
+    pub inline fn addMade(self: *ExternalMemory, bytes: usize) void {
+        self.add(bytes);
+    }
+
+    /// What the engine is told is alive. (Stubbed: all of it.)
+    pub fn told(self: *const ExternalMemory) usize {
+        return self.live;
+    }
+
+    /// A collection has run, and the references of the wrappers it found dead are released. (Stubbed: nothing.)
+    pub fn collected(self: *ExternalMemory) void {
+        _ = self;
+    }
+
     pub fn sub(self: *ExternalMemory, bytes: usize) void {
         self.checkThread();
         // A free inside a queued tree's teardown, or one of more than the
