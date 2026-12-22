@@ -199,7 +199,7 @@ test "a document that ever had an observer, a range or an iterator gets a new te
     defer runtime.Instance.deinit(range);
     try interfaces.Range.call_setStart(range, p, 1);
     try write(p, "two");
-    try testing.expectEqual(@as(u32, 0), try interfaces.Range.get_startOffset(range));
+    try testing.expectEqual(@as(u32, 0), try interfaces.AbstractRange.get_startOffset(range));
 }
 
 test "a parent whose kind reads its children's change gets a new text" {
