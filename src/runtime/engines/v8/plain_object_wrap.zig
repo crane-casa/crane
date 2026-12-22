@@ -1,0 +1,100 @@
+//! The wrapper of an object that is no node, made in one entry into V8 (GitHub #650): what plain_node_wrap.zig does for
+//! nodes.
+//!
+//! Native code makes an object - a DOMRect, a NodeList, a MutationRecord, the event of a click - and script is handed it.
+//! What the wrapper is made from is known by then: its realm's prepared object of the interface (v8_wrapper.cpp
+//! `preparedObject`), a record of its realm's cache (wrapper_cache.zig `Cell`). The binding found each again for every
+//! wrap: the realm by its context's id, the cache through the realm, the interface by its name's key, the object's record
+//! three times; and it held the new object by a strong handle until the record had it. The first wrap of an interface in a
+//! realm, made that long way (template_registry.wrapInstanceAsV8Object), leaves a note in the realm's `Table`; every later
+//! one takes the path below: a few tests, a record, and one call that copies the prepared object and links it
+//! (v8_PlatformWrapper_MakePlain).
+//!
+//! Blink's V8DOMWrapper::CreateWrapper is the same: the realm's boilerplate object of the interface, cloned
+//! (V8PerContextData::CreateWrapperFromCache), its native pointer set, and one traced reference in the object itself
+//! (DOMDataStore::SetWrapper). WebKit's createWrapper takes the realm's Structure of the interface and allocates the
+//! wrapper with its Ref inside (bindings/js/JSDOMWrapperCache.h); Gecko's Wrap finds the prototype by the interface's slot
+//! on the global object (dom/bindings/BindingUtils.h).
+//!
+//! ## What takes the long way
+//!
+//! The table names no interface whose wrapper is more than a copy: a Window's is its realm's global, a Location's a proxy,
+//! an interface with members added per realm gets them there. An object whose realm has ended, is detached or belongs to
+//! another agent finds no open table. An isolated world's wrapper is its world cache's record and never asks here
+//! (conversions.instanceToV8InWorld asks for the main world alone). And an object something waits for asks its cache
+//! (`WrapperCache.wrapWaits`): a keep or an edge from before script saw it, a value it holds for script, a wrapper it has in
+//! another world - `setConstructed` sees to each.
+//!
+//! ## The death
+//!
+//! As any other record's: its finalizer, at the agent's next safe point (wrapper_cache.zig `died`).
+
+const std = @import("std");
+const builtin = @import("builtin");
+const invariant = @import("invariant");
+const runtime = @import("runtime");
+const ffi = @import("ffi.zig");
+const wrapper_cache = @import("wrapper_cache.zig");
+const WrapperCache = wrapper_cache.WrapperCache;
+
+/// What a wrap needs to know of an interface beside the realm's prepared object of it (wrapper_cache.plainFactsOf).
+pub const Facts = struct {
+    /// What an object of it puts into its agent's figure (`Cell.Stamp.held`); 0 when its State decides.
+    held: u8,
+    /// Its wrapper is held by a weak handle: V8 would keep it through a young collection.
+    weak: bool,
+    /// Its anchor traces the nodes it holds (VTable.trace_held_nodes).
+    holds_nodes: bool,
+};
+
+/// A realm's interfaces whose objects are no nodes and whose wrapper is a copy: a field of the realm's WrapperCache.
+pub const Table = @import("prepared_table.zig").PreparedTable(Facts);
+
+/// The wrapper of `instance`, which is no node, BORROWED (`Cell.handle`): the one it has, or a new one. Null for the long
+/// way. For the main world; `isolate` is current, and `instance` lives.
+pub inline fn wrap(isolate: *ffi.Isolate, instance: *runtime.Instance) ?*ffi.Object {
+    const cache: *WrapperCache = @ptrCast(@alignCast(instance.ctx.getV8WrapperCacheStorage() orelse return null));
+    if (cache.plain_objects.isolate != isolate) return null;
+    const known = cache.plain_objects.find(instance.vtable) orelse return null;
+    if (wrapper_cache.mainRecordOf(instance)) |record| return record.handle();
+    return wrapNew(cache, isolate, known, instance);
+}
+
+fn wrapNew(cache: *WrapperCache, isolate: *ffi.Isolate, known: *const Table.Entry, instance: *runtime.Instance) ?*ffi.Object {
+    if (cache.wrapWaits(instance)) return null;
+    const facts = known.facts;
+    if (comptime builtin.mode == .debug) audit(isolate, cache, instance, facts);
+    const held = if (facts.held != 0) facts.held else wrapper_cache.heldNow(instance);
+    // Its cache's weak processing passes the record by until it has the wrapper: the copy may collect.
+    const record = cache.allocCell(instance, 0) catch return null;
+    ffi.v8_PlatformWrapper_MakePlain(isolate, known.prepared, @ptrCast(record), facts.holds_nodes, facts.weak, wrapper_cache.heldOf(held));
+    cache.takePlain(record, facts.weak, held);
+    runtime.instance_lifecycle.markWrapped(instance);
+    return record.handle();
+}
+
+/// Debug builds: what the long way would have found.
+fn audit(isolate: *ffi.Isolate, cache: *WrapperCache, instance: *runtime.Instance, facts: Facts) void {
+    invariant.assert(ffi.v8_Isolate_GetCurrent() == isolate, @src());
+    invariant.assert(cache.in_realm_map and !cache.is_tearing_down and !cache.world and cache.detached_holder == null and cache.registered and cache.anchors, @src());
+    invariant.assert(!cache.hasDeferredEdges(instance), @src());
+    invariant.assert(std.meta.eql(facts, wrapper_cache.plainFactsOf(instance)), @src());
+    @import("isolate_templates.zig").checkNotWrappedAgain(isolate, instance);
+}
+
+/// The long way made `instance` a wrapper in `context`, the main world's of the realm whose cache `cache` is, from the
+/// template of the interface with registration index `index` and with no step after V8 made it: if it is an object of that
+/// realm, the next of its interface needs no more than a copy. Without memory the interface is learned another time.
+pub fn learn(cache: *WrapperCache, instance: *runtime.Instance, index: u16, isolate: *ffi.Isolate, context: *ffi.Context) void {
+    if (!cache.in_realm_map or cache.world or cache.detached_holder != null or !cache.registered or !cache.anchors) return;
+    // Wrapped in its own realm, not in the one that read it because its own has ended.
+    if (instance.ctx.engine_ctx != @as(?*anyopaque, @ptrCast(context))) return;
+    const table = &cache.plain_objects;
+    if (table.knows(instance.vtable)) return;
+    const prepared = ffi.v8_Context_PreparedObject(context, index) orelse return;
+    table.put(cache.allocator, instance.vtable, prepared, wrapper_cache.plainFactsOf(instance)) catch {
+        ffi.v8_Object_Dispose(prepared);
+        return;
+    };
+    table.isolate = isolate;
+}

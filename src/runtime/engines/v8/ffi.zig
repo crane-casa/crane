@@ -2083,6 +2083,14 @@ pub extern fn v8_Isolate_SetUnwrappedTracedHook(
 /// wrapper), and the wrapper's anchor names `cell`. False, with nothing
 /// changed, as v8_WrapperCell_Attach.
 pub extern fn v8_WrapperCell_AttachWeak(isolate: *Isolate, box: *Object, cell: *WrapperCell, main_world: bool) bool;
+/// A copy of `prepared`'s object (v8_Context_PreparedObject) becomes the
+/// wrapper of the object `cell`, a record just issued, is for: anchored
+/// (`holds_nodes`: by an anchor that traces the nodes it holds), held by the
+/// record alone - by a weak handle when `weak`, by a droppable traced
+/// reference otherwise - and `held` bytes told of what the object holds. The
+/// copy may collect, before the record names anything. It cannot fail: the
+/// isolate wrapped one of the interface before.
+pub extern fn v8_PlatformWrapper_MakePlain(isolate: *Isolate, prepared: *const Object, cell: *WrapperCell, holds_nodes: bool, weak: bool, held: usize) void;
 /// `cell`'s traced reference becomes a v8::Global of the same wrapper, in
 /// place: the binding changed the wrapper. Armed weak at once when `arm`,
 /// strong otherwise. False for an empty reference.

@@ -531,6 +531,22 @@ pub fn instanceHeldBytes(instance: *const runtime.Instance) usize {
     return heldBytes(instance, wrapperFactsOf(instance));
 }
 
+/// What a plain wrap of `instance`'s interface needs to know of it (plain_object_wrap.zig): an object whose State names no
+/// block of its own holds what every other one of its interface holds.
+pub fn plainFactsOf(instance: *const runtime.Instance) @import("plain_object_wrap.zig").Facts {
+    const facts = wrapperFactsOf(instance);
+    return .{
+        .held = if (facts.state_blocks.len == 0) heldCode(heldBytes(instance, facts)) else 0,
+        .weak = heldByWeakHandle(facts),
+        .holds_nodes = instance.vtable.trace_held_nodes != null,
+    };
+}
+
+/// `Cell.Stamp.held` of a wrapper made for `instance` now.
+pub fn heldNow(instance: *const runtime.Instance) u8 {
+    return heldCode(heldBytes(instance, wrapperFactsOf(instance)));
+}
+
 fn heldBytes(instance: *const runtime.Instance, facts: WrapperFacts) usize {
     const bindings = @import("interface_bindings.zig");
     return runtime.SlabAllocator.slot_bytes + runtime.SlabAllocator.stateBlockBytes(instance.vtable) + @sizeOf(Cell) +
@@ -571,7 +587,7 @@ fn heldCode(bytes: usize) u8 {
 }
 
 /// The bytes `code` stands for (`heldCode`).
-fn heldOf(code: u8) usize {
+pub fn heldOf(code: u8) usize {
     if (code <= exact_units) return @as(usize, code) * held_unit;
     const digits: usize = (1 << held_digits) | (code & ((1 << held_digits) - 1));
     const power: std.math.Log2Int(usize) = @intCast((code & 127) >> held_digits);
@@ -1689,6 +1705,9 @@ pub const WrapperCache = struct {
     /// engine (plain_node_wrap.zig): open from the first one wrapped here
     /// until the realm leaves its agent's map or is detached.
     plain: @import("plain_node_wrap.zig").Table = .{},
+    /// The same of its interfaces whose objects are no nodes
+    /// (plain_object_wrap.zig).
+    plain_objects: @import("plain_object_wrap.zig").Table = .{},
     /// Its agent's live caches (`Caches`, on the agent's record), which it
     /// joined at its first `set`; null until then, and once its agent ended.
     peers: ?*Caches = null,
@@ -1972,6 +1991,26 @@ pub const WrapperCache = struct {
         self.listed += 1;
     }
 
+    /// `entry`, a record `allocCell` just issued for an object with no wrapper, holds one now, made with its anchor and told
+    /// to the collector's schedule in one entry (plain_object_wrap.zig): by a weak handle when `weak`, by a traced reference
+    /// otherwise, and with the share `held` of the figure.
+    pub fn takePlain(self: *Self, entry: *Cell, weak: bool, held: u8) void {
+        entry.stamp.held = held;
+        entry.bits.boxed = false;
+        entry.bits.weak_handle = weak;
+        self.list(entry);
+    }
+
+    /// Whether the first wrapper of `instance`, an object of this realm, has more to do than hold it: something waited for it -
+    /// a keep, an edge, a value held for script - or it is to be tied to the wrapper the object has in another world.
+    /// `setConstructed` does each.
+    pub fn wrapWaits(self: *const Self, instance: *runtime.Instance) bool {
+        if (self.pending_before_wrap.count() != 0 and self.pending_before_wrap.contains(instance)) return true;
+        if (self.edges_before_wrap.count() != 0 and self.edges_before_wrap.contains(instance)) return true;
+        if (self.unwrapped_traced_owners.count() != 0 and self.unwrapped_traced_owners.contains(instance)) return true;
+        return protocol_worlds_mod.realmMayHaveWorlds(instance.ctx) and protocol_worlds_mod.hasWrapperInOtherWorld(instance);
+    }
+
     /// `entry` is its instance's record no more. It calls nothing and
     /// allocates nothing: a collection does this (`died`). An instance whose
     /// storage went back took its word with it.
@@ -2118,7 +2157,7 @@ pub const WrapperCache = struct {
     /// A record of the pool, issued: every field but `wrapper` and the kind
     /// is the caller's to fill (`bits.in_use` and `bits.boxed` are set: a
     /// record is no anchored one until it is attached).
-    fn allocCell(self: *Self, instance: *runtime.Instance, stamp: u32) error{OutOfMemory}!*Cell {
+    pub fn allocCell(self: *Self, instance: *runtime.Instance, stamp: u32) error{OutOfMemory}!*Cell {
         const chunk = if (self.pool_grows_for_test) try self.addChunk() else self.partial orelse try self.addChunk();
         const cell = chunk.free.?;
         const free: *FreeCell = @ptrCast(cell);
@@ -2516,6 +2555,7 @@ pub const WrapperCache = struct {
         // From here the collector may take the realm, its prepared objects
         // with it.
         self.plain.close(self.allocator);
+        self.plain_objects.close(self.allocator);
         const holder = v8.v8_Global_Clone(global) orelse return;
         v8.v8_Global_SetWeak(@ptrCast(holder), null, detachedHolderCollected);
         self.detached_holder = holder;
@@ -2954,6 +2994,7 @@ pub const WrapperCache = struct {
         self.document_cache_stale = null;
         self.unregister();
         self.plain.close(self.allocator);
+        self.plain_objects.close(self.allocator);
         invariant.assert(self.listed == 0, @src());
         self.world_records.deinit(self.allocator);
         self.pending_before_wrap.deinit(self.allocator);

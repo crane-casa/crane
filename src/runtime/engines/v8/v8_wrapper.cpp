@@ -7917,11 +7917,13 @@ static size_t wrappedInstancesTold(const IsolateData* record) {
 /// The realm's cache took a wrapper whose instance holds `bytes`: they join
 /// the figure, and the report is owed to the agent's next safe point once a
 /// step's worth waits. One add and a compare; no V8 call.
-extern "C" void v8_Isolate_NoteWrappedInstance(Isolate* isolate, size_t bytes) {
-    IsolateData* record = isolateData(isolate);
-    if (!record) return;
+V8_INLINE static void noteWrappedInstance(IsolateData* record, size_t bytes) {
     record->instance_bytes_live += bytes;
     if (wrappedInstancesTold(record) >= record->instance_bytes_reported + kWrappedInstanceReportStep) noteNodeWrappersCollected(record);
+}
+extern "C" void v8_Isolate_NoteWrappedInstance(Isolate* isolate, size_t bytes) {
+    IsolateData* record = isolateData(isolate);
+    if (record) noteWrappedInstance(record, bytes);
 }
 
 /// V8 is told what it should hold where that is LOWER than what it holds:
@@ -8147,6 +8149,30 @@ static Local<Object> anchorHolderOf(Local<Object> object) {
     return object;
 }
 
+/// `wrappable`, an API object, points at an anchor of `instance`'s from here: a
+/// spare one (SpareAnchors) or a new one, whose allocation may collect before
+/// it exists.
+V8_INLINE static PlatformAnchor* linkPlatformWrapper(Isolate* isolate, IsolateData* record, Local<Object> wrappable, void* instance, bool holds_nodes) {
+    PlatformAnchor* anchor = record ? record->spare_anchors.takePlatform(instance, holds_nodes) : nullptr;
+    if (anchor) [[likely]] {
+        COUNT_FOR_TESTS(record->node_anchors_reused, 1);
+    } else {
+        CppHeap* heap = isolate->GetCppHeap();
+        if (holds_nodes) {
+            anchor = cppgc::MakeGarbageCollected<HolderAnchor>(heap->GetAllocationHandle(), instance);
+        } else {
+            anchor = cppgc::MakeGarbageCollected<PlatformAnchor>(heap->GetAllocationHandle(), instance);
+        }
+        if (record) record->node_anchors_made += 1;
+    }
+    if (holds_nodes) {
+        Object::Wrap<kHolderAnchorTag>(isolate, wrappable, anchor);
+    } else {
+        Object::Wrap<kPlatformAnchorTag>(isolate, wrappable, anchor);
+    }
+    return anchor;
+}
+
 /// THE LINK (lane wrap1 b2; Blink's V8DOMWrapper::SetNativeInfo): `box`'s
 /// object - a wrapper the binding made from an interface's instance template,
 /// or the receiver V8 made for a constructor's NewTarget; the Location
@@ -8172,25 +8198,8 @@ extern "C" bool v8_PlatformObject_Bind(Isolate* isolate, Global<Object>* box, vo
         wrappable->SetAlignedPointerInInternalField(0, instance, kCraneEmbedderDataTag);
         return true;
     }
-    CppHeap* heap = isolate->GetCppHeap();
-    if (!heap || !wrappable->IsApiWrapper()) return false;
-    IsolateData* record = isolateData(isolate);
-    PlatformAnchor* anchor = record ? record->spare_anchors.takePlatform(instance, holds_nodes) : nullptr;
-    if (anchor) {
-        COUNT_FOR_TESTS(record->node_anchors_reused, 1);
-    } else {
-        if (holds_nodes) {
-            anchor = cppgc::MakeGarbageCollected<HolderAnchor>(heap->GetAllocationHandle(), instance);
-        } else {
-            anchor = cppgc::MakeGarbageCollected<PlatformAnchor>(heap->GetAllocationHandle(), instance);
-        }
-        if (record) record->node_anchors_made += 1;
-    }
-    if (holds_nodes) {
-        Object::Wrap<kHolderAnchorTag>(isolate, wrappable, anchor);
-    } else {
-        Object::Wrap<kPlatformAnchorTag>(isolate, wrappable, anchor);
-    }
+    if (!isolate->GetCppHeap() || !wrappable->IsApiWrapper()) return false;
+    linkPlatformWrapper(isolate, isolateData(isolate), wrappable, instance, holds_nodes);
     return true;
 }
 
@@ -8521,6 +8530,41 @@ extern "C" bool v8_WrapperCell_AttachWeak(Isolate* isolate, Global<Object>* box,
     anchor->attach(cell, main_world);
     armWeakCell(cell, anchor);
     return true;
+}
+
+/// The wrapper of an object that is no node, made in one entry
+/// (plain_object_wrap.zig; GitHub #650): a copy of `prepared`'s object - its
+/// realm's prepared object of its interface (preparedObject), by the weak
+/// handle v8_Context_PreparedObject made - linked with the object `cell`, a
+/// record its cache just issued, is for. The record holds the wrapper from
+/// here: by a weak handle when `weak`, by a droppable traced reference
+/// otherwise. `held`: what the object holds (v8_Isolate_NoteWrappedInstance).
+///
+/// The object is a Local until the record has it: the copy may collect, and so
+/// may a new anchor's allocation. The record names no wrapper then, and its
+/// cache's weak processing passes it by (`Bits.boxed`, the caller's to clear
+/// when this returns; nothing after the anchor allocates on either heap). No
+/// strong handle is made: the caller hands the record's to script before
+/// anything else allocates. The realm wrapped one of the interface the long way
+/// before, so the isolate has its record, its caches' hooks and its holders'
+/// walk.
+extern "C" void v8_PlatformWrapper_MakePlain(Isolate* isolate, const Global<Object>* prepared, CraneWrapperCell* cell, bool holds_nodes, bool weak, size_t held) {
+    IsolateData* record = isolateData(isolate);
+    HandleScope scope(isolate);
+    const Local<Object>& pattern = *reinterpret_cast<const Local<Object>*>(prepared);
+    Local<Object> object = pattern->Clone(isolate);
+    PlatformAnchor* anchor = linkPlatformWrapper(isolate, record, object, cell->instance, holds_nodes);
+    // An isolated world's cache makes none this way.
+    anchor->attach(cell, true);
+    if (weak) {
+        new (static_cast<void*>(&cell->wrapper)) Global<Object>(isolate, object);
+        armWeakCell(cell, anchor);
+    } else {
+        TracedReference<Object>* traced = new (&cell->wrapper) TracedReference<Object>();
+        traced->Reset(isolate, object, TracedReference<Object>::IsDroppable{});
+    }
+    COUNT_FOR_TESTS(record->plain_object_wraps, 1);
+    noteWrappedInstance(record, held);
 }
 
 /// `cell` holds its wrapper by a traced reference, and the binding has just
