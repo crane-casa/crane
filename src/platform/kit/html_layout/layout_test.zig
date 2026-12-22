@@ -1208,3 +1208,29 @@ test "a <br clear> that ends its block makes the block contain the floats; one b
     try testing.expectEqual(@as(f64, 250), (try f.rect(second_gap)).y);
     try expectRect(.{ .x = 0, .y = 430, .width = 20, .height = 10 }, try f.rect(below));
 }
+
+test "the body's overflow stays on the body when the root or the body has any containment (CSS Contain 2 2, CSS Overflow 3 3.1.4; GitHub #648)" {
+    for ([_][2]bool{ .{ false, false }, .{ true, false }, .{ false, true }, .{ true, true } }) |contained| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        var root_style = test_tree.block();
+        root_style.contained = contained[0];
+        var body_style = sized(test_tree.block(), null, 100);
+        body_style.overflow_x = .hidden;
+        body_style.overflow_y = .hidden;
+        body_style.contained = contained[1];
+        const html = try f.tree.element(TestTree.document.id, "html", root_style);
+        const body = try f.tree.element(html, "body", body_style);
+        _ = try f.tree.element(body, "div", sized(test_tree.block(), 900, 2000));
+        f.start();
+        const propagates = !contained[0] and !contained[1];
+        // What overflows the body is the viewport's to scroll, or the body's
+        // (the viewport is 800x600).
+        const root_box = f.layout.layoutBox(TestTree.document, .{ .id = html }).?;
+        try testing.expectEqual(@as(f64, if (propagates) 2000 else 600), root_box.scroll_height);
+        try testing.expectEqual(@as(f64, if (propagates) 900 else 800), root_box.scroll_width);
+        const body_box = f.layout.layoutBox(TestTree.document, .{ .id = body }).?;
+        try testing.expectEqual(@as(f64, 2000), body_box.scroll_height);
+        try testing.expectEqual(!propagates, body_box.flags.scroll_container);
+    }
+}

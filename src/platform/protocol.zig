@@ -1932,6 +1932,11 @@ pub const LayoutStyle = extern struct {
     /// matches :open (its picker shows its options).
     base_select: bool = false,
     picker_open: bool = false,
+    /// Any containment is active on the box (CSS Contain 2 2: layout, paint,
+    /// style, size or inline-size - from `contain`, `content-visibility` or
+    /// `container-type`). An `html` or `body` box with one keeps the body's
+    /// overflow on the body: it does not propagate to the viewport.
+    contained: bool = false,
 
     pub const current_version: u32 = 1;
 
