@@ -1234,3 +1234,35 @@ test "the body's overflow stays on the body when the root or the body has any co
         try testing.expectEqual(!propagates, body_box.flags.scroll_container);
     }
 }
+
+test "a body whose overflow is the viewport's clips no hit: a point on what overflows it hits it; a body whose overflow is its own clips (CSS Overflow 3 3.1.4; GitHub #788)" {
+    const Overflow = platform.LayoutStyle.Overflow;
+    const Case = struct { root: [2]Overflow = .{ .visible, .visible }, body: [2]Overflow, contained: bool = false, clips: bool };
+    for ([_]Case{
+        // overflow: hidden, overflow-x: hidden (its overflow-y computes to
+        // auto), overflow: clip: each is the viewport's.
+        .{ .body = .{ .hidden, .hidden }, .clips = false },
+        .{ .body = .{ .hidden, .auto }, .clips = false },
+        .{ .body = .{ .clip, .clip }, .clips = false },
+        // The root's own overflow is the viewport's: the body keeps its own.
+        .{ .root = .{ .hidden, .hidden }, .body = .{ .hidden, .hidden }, .clips = true },
+        .{ .root = .{ .clip, .clip }, .body = .{ .hidden, .hidden }, .clips = true },
+        .{ .body = .{ .hidden, .hidden }, .contained = true, .clips = true },
+    }) |case| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        var root_style = test_tree.block();
+        root_style.overflow_x = case.root[0];
+        root_style.overflow_y = case.root[1];
+        var body_style = sized(test_tree.block(), null, 100);
+        body_style.overflow_x = case.body[0];
+        body_style.overflow_y = case.body[1];
+        body_style.contained = case.contained;
+        const html = try f.tree.element(TestTree.document.id, "html", root_style);
+        const body = try f.tree.element(html, "body", body_style);
+        const tall = try f.tree.element(body, "div", sized(test_tree.block(), 200, 2000));
+        f.start();
+        try testing.expectEqual(@as(?u64, tall), try f.hit(5, 50));
+        try testing.expectEqual(@as(?u64, if (case.clips) html else tall), try f.hit(5, 300));
+    }
+}
