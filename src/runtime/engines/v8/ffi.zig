@@ -1254,6 +1254,45 @@ pub extern fn v8_Isolate_GetExternalMemory(isolate: *Isolate) usize;
 pub extern fn v8_Isolate_SetData(isolate: *Isolate, slot: c_int, data: ?*anyopaque) void;
 pub extern fn v8_Isolate_GetData(isolate: *Isolate, slot: c_int) ?*anyopaque;
 
+/// Where an isolate's data slots begin (v8_wrapper.cpp, V8's own constant).
+extern const crane_v8_isolate_data_offset: u32;
+
+/// How many data slots an isolate has that the adapter uses: its allocator's
+/// (isolate_allocator.zig), its storage's (isolate_templates.zig) and
+/// v8_wrapper.cpp's two.
+pub const isolate_slot_count = 4;
+
+/// `v8_Isolate_GetData`, read in place: two loads and no call, as V8's own
+/// inline Isolate::GetData reads it. Every member call, callback and agent
+/// look-up starts here.
+pub inline fn isolateSlot(isolate: *const Isolate, comptime slot: u32) ?*anyopaque {
+    comptime std.debug.assert(slot < isolate_slot_count);
+    return isolateSlotAt(isolate, crane_v8_isolate_data_offset, slot);
+}
+
+/// The offset `isolateSlot` reads at (tests).
+pub fn isolateDataOffset() u32 {
+    return crane_v8_isolate_data_offset;
+}
+
+inline fn isolateSlotAt(isolate: *const Isolate, offset: usize, slot: usize) ?*anyopaque {
+    const base: [*]const u8 = @ptrCast(isolate);
+    const at: *const ?*anyopaque = @ptrCast(@alignCast(base + offset + slot * @sizeOf(usize)));
+    return at.*;
+}
+
+/// The start-up check of `isolateSlot`: whether reading in place at `offset`
+/// (null: the compiled-in one) answers what V8's Isolate::GetData does, for
+/// every slot. protocol_agents.createAgent asks it once its slots are set:
+/// an isolate whose slots are all empty would show little.
+pub fn isolateSlotsAgree(isolate: *Isolate, offset: ?u32) bool {
+    for (0..isolate_slot_count) |slot| {
+        const told = v8_Isolate_GetData(isolate, @intCast(slot));
+        if (isolateSlotAt(isolate, offset orelse crane_v8_isolate_data_offset, slot) != told) return false;
+    }
+    return true;
+}
+
 // Garbage collection (for WHATWG TestUtils Standard)
 // NOTE: Only for testing, not for production use
 pub extern fn v8_Isolate_RequestGarbageCollection(isolate: *Isolate) void;
@@ -1708,6 +1747,32 @@ pub extern fn v8_Object_Set(object: *Object, context: *Context, key: *Value, val
 pub extern fn v8_Object_Delete(object: *Object, context: *Context, key: *Value) bool;
 pub extern fn v8_Object_CreateDataProperty(object: *Object, context: *Context, key: *String, value: *Value) bool;
 pub extern fn v8_Object_Get(object: *Object, context: *Context, key: *Value) ?*Value;
+/// WebIDL 3.2.18: `object`'s dictionary member `name` (`length` bytes of
+/// UTF-8), as v8_Object_Get answers - OWNED, or null when the Get threw
+/// (the exception pending). `name` is the member's comptime name: the key
+/// made for it is the isolate's (node650, GitHub #650).
+pub extern fn v8_Object_GetMember(isolate: *Isolate, object: *Object, context: *Context, name: [*]const u8, length: c_int) ?*Value;
+/// How v8_Object_GetMemberBoolean / v8_Object_GetMemberNumber read a member.
+pub const MemberRead = enum(c_int) {
+    /// The Get or the ToNumber threw: the exception is pending.
+    threw = -1,
+    /// The member is undefined (not present); `out` is not written.
+    undefined = 0,
+    /// A present value; `out` is its ToBoolean or ToNumber.
+    value = 1,
+    /// The member is null; `out` is ToBoolean(null) or ToNumber(null).
+    null = 2,
+    /// A Symbol or a BigInt where a number is read: nothing ran, nothing is
+    /// pending (the caller's TypeError, as `conversions.toNumber`'s).
+    refused = 3,
+    _,
+};
+/// `object`'s dictionary member `name` and ToBoolean of it, with no handle.
+pub extern fn v8_Object_GetMemberBoolean(isolate: *Isolate, object: *Object, context: *Context, name: [*]const u8, length: c_int, out: *bool) MemberRead;
+/// `object`'s dictionary member `name` and ToNumber of it, with no handle.
+pub extern fn v8_Object_GetMemberNumber(isolate: *Isolate, object: *Object, context: *Context, name: [*]const u8, length: c_int, out: *f64) MemberRead;
+/// The dictionary member keys `isolate` made (tests: a key is made once).
+pub extern fn v8_Debug_DictionaryKeysMade(isolate: *Isolate) u64;
 pub extern fn v8_Object_HasOwnProperty(object: *Object, context: *Context, key: *Value) bool;
 /// ECMAScript HasOwnProperty(O, P) with its throw reported: 1 or 0, or -1 when
 /// [[GetOwnProperty]] threw (the exception left pending) or the key is no Name.
@@ -4545,6 +4610,7 @@ pub extern fn v8_Callback_RealmId(isolate: *Isolate, value: *Value, is_function:
 /// functions and proxies), with no handle made; 0 for none, `revoked_proxy`
 /// for a revoked proxy on the way. `isolate` must be current.
 pub extern fn v8_Value_FunctionRealmId(isolate: *Isolate, value: *Value, revoked_proxy: *bool) usize;
+pub extern fn v8_Value_IsScriptFunction(isolate: *Isolate, value: *Value) bool;
 /// v8_wrapper.cpp's CraneCallbackCall: the same fields, in its order.
 pub const CallbackCall = extern struct {
     isolate: *Isolate,
@@ -4562,11 +4628,28 @@ pub const CallbackCall = extern struct {
     status: i32 = -1,
     value: ?*Value = null,
     site: ?*V8ErrorInfo = null,
+    /// The caller's realm hint (lane evt657 round 3): the context the
+    /// callback's creation context must be, or status 3 with nothing run;
+    /// null for none.
+    expected_context: ?*Context = null,
+    /// Record a callable callback (`record_function`) just before the call:
+    /// a caller with a hint does not know whether it is callable.
+    record_callable: i32 = 0,
+    /// Out: 1 when the callback's context was already the entered and the
+    /// current one, and was not entered again.
+    context_was_entered: i32 = 0,
 };
 /// WebIDL 3.11 / 3.12 steps 7-12 in one call (v8_wrapper.cpp): the callback's
-/// realm entered, `incumbent` the backup incumbent, Get of `op` for an object
-/// that is not callable, Call - `clean_up` after the Get and after the call.
+/// realm entered (unless it is the entered and current one already),
+/// `incumbent` the backup incumbent, Get of `op` for an object that is not
+/// callable, Call - `clean_up` after the Get and after the call. Status 3:
+/// `expected_context` is not the callback's creation context; nothing ran.
 pub extern fn v8_Callback_Call(call: *CallbackCall) void;
+/// `v8_Callback_Call` for a callback known to be a function whose code is a
+/// script's, made in `expected_context`: neither is asked, there is no
+/// operation to Get, and Long Animation Frames is the caller's. `clean_up`
+/// runs when it is given.
+pub extern fn v8_Callback_CallScriptFunction(call: *CallbackCall) void;
 
 pub extern fn v8_RunCatchingWithSite(
     isolate: *Isolate,

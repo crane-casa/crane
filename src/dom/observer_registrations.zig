@@ -39,8 +39,9 @@ pub const Implementation = struct {
     /// "Notify mutation observers" step 6.3 for `observer`: remove all its
     /// transient registered observers from the nodes that list them.
     remove_transients: *const fn (observer: *runtime.Instance) void,
-    /// `observer`'s record queue, in its state.
-    record_queue: *const fn (observer: *runtime.Instance) *RecordQueue,
+    /// `observer`'s record queue, in its state; null for one that observes
+    /// nothing and holds no record.
+    record_queue: *const fn (observer: *runtime.Instance) ?*RecordQueue,
     /// `observer`'s creation index (DOM 4.3), which "notify mutation
     /// observers" step 2 sorts by.
     creation_index: *const fn (observer: *runtime.Instance) u64,
@@ -291,8 +292,10 @@ pub fn removeTransients(observer: *runtime.Instance) void {
     impl.remove_transients(observer);
 }
 
-/// `observer`'s record queue; null before MutationObserver has installed its
-/// steps, when no observer can exist.
+/// `observer`'s record queue; null when it has none now (it observes nothing
+/// and holds no record), and before MutationObserver has installed its steps,
+/// when no observer can exist. Good until script runs: a disconnect() frees
+/// it.
 pub fn recordQueueOf(observer: *runtime.Instance) ?*RecordQueue {
     const impl = implementation.get() orelse return null;
     return impl.record_queue(observer);

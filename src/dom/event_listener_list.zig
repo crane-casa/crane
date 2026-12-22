@@ -129,20 +129,82 @@ const static_types = [_][]const u8{
     "dispose",
 };
 
-const static_ids = std.StaticStringMap(u16).initComptime(kvs: {
-    @setEvalBranchQuota(100_000);
-    var list: [static_types.len]struct { []const u8, u16 } = undefined;
-    for (static_types, 0..) |name, i| list[i] = .{ name, i };
-    break :kvs list;
-});
+/// `static_types` by what tells most of them apart - the length, the first
+/// word and the last - in an open-addressed table made at compile time: a
+/// look-up reads one slot, one entry and compares two words. It is made by
+/// every addEventListener, removeEventListener and dispatch, twice for an
+/// added listener; std.StaticStringMap, which walks the strings of the
+/// asked length and compares each byte by byte, took about 230 instructions
+/// (lane evt657 round 4, GitHub #657). (Blink and Gecko compare atoms, made
+/// once from the script's string.)
+///
+/// The hash only says where to start: a look-up answers an entry when it is
+/// the whole string - its length and both words, and past 16 bytes the bytes
+/// between - and goes on to the next slot when it is not, until a free one.
+/// So two types of one hash cost a look-up another slot and are never taken
+/// for each other. A page can make any number of strings that share a slot
+/// with a listed type: each reads that slot's short run and is a type of its
+/// own (`EventType.Custom`), and no page's string is ever put in the table,
+/// so none can make the run longer.
+const static_ids = struct {
+    const slot_bits = 10;
+    const slot_count = 1 << slot_bits;
 
-comptime {
-    // An id is the name's index: a name listed twice would have two.
-    @setEvalBranchQuota(1_000_000);
-    for (static_types, 0..) |name, i| {
-        if (static_ids.get(name).? != i) @compileError("event type listed twice: " ++ name);
+    const Entry = struct { first: u64, last: u64, name: []const u8 };
+
+    const entries: [static_types.len]Entry = made: {
+        @setEvalBranchQuota(100_000);
+        var list: [static_types.len]Entry = undefined;
+        for (static_types, 0..) |name, i| list[i] = .{ .first = firstWord(name), .last = lastWord(name), .name = name };
+        break :made list;
+    };
+
+    const Table = struct {
+        /// An entry's index plus one, at its hash or the first free slot
+        /// after it; 0 for a free slot.
+        slots: [slot_count]u8,
+        /// The most slots any listed type's look-up reads.
+        longest: usize,
+    };
+
+    const table: Table = made: {
+        @setEvalBranchQuota(1_000_000);
+        var slots: [slot_count]u8 = @splat(0);
+        var longest: usize = 0;
+        for (entries, 0..) |entry, i| {
+            var at = slotOf(entry.name.len, entry.first, entry.last);
+            var read: usize = 1;
+            while (slots[at] != 0) : (read += 1) {
+                // An id is the name's index: a name listed twice has two.
+                if (std.mem.eql(u8, entries[slots[at] - 1].name, entry.name)) @compileError("event type listed twice: " ++ entry.name);
+                at = (at + 1) % slot_count;
+            }
+            slots[at] = @intCast(i + 1);
+            longest = @max(longest, read);
+        }
+        break :made .{ .slots = slots, .longest = longest };
+    };
+
+    inline fn slotOf(len: usize, first: u64, last: u64) usize {
+        const mixed = (first ^ std.math.rotl(u64, last, 23) ^ len) *% 0x9E37_79B9_7F4A_7C15;
+        return @intCast(mixed >> (64 - slot_bits));
     }
-}
+
+    /// The listed type `bytes` is, whose first word is `first`; null for any
+    /// other string.
+    inline fn get(bytes: []const u8, first: u64) ?u16 {
+        const last = lastWord(bytes);
+        var at = slotOf(bytes.len, first, last);
+        while (true) : (at = (at + 1) % slot_count) {
+            const slot = table.slots[at];
+            if (slot == 0) return null;
+            const entry = &entries[slot - 1];
+            if (entry.first != first or entry.last != last or entry.name.len != bytes.len) continue;
+            // The two words are the whole string up to 16 bytes.
+            if (bytes.len <= 2 * @sizeOf(u64) or std.mem.eql(u8, entry.name[@sizeOf(u64)..], bytes[@sizeOf(u64)..])) return slot - 1;
+        }
+    }
+};
 
 /// A listener's type (DOM 2.7 "type (a string)"), 8 bytes: an id for a
 /// type in `static_types` (the low bit set), else the address of an owned
@@ -152,25 +214,46 @@ comptime {
 pub const EventType = struct {
     bits: usize,
 
-    /// An owned copy of a type the table does not list: its length, then
-    /// its bytes.
+    /// An owned copy of a type the table does not list: its length and its
+    /// first word (`firstWord`), then its bytes. The word tells a listener's
+    /// type from the event's with one compare where the length agrees, and
+    /// is the whole comparison for a type of 8 bytes or fewer (lane evt657
+    /// round 3: a byte compare a listener, on every dispatch of a type the
+    /// table does not list).
+    ///
+    /// 4-byte aligned, the word too: a page chooses these bytes, so the
+    /// block belongs in the heap's bytes range, apart from every object. The
+    /// general heap puts a block there when its alignment is below a
+    /// pointer's and with the objects when it is not (runtime/heap/general.zig
+    /// `partitionFor`; tests/html/hard1b2_satellite_placement_test.zig B1).
     const Custom = extern struct {
         len: u32,
+        word: u64 align(4),
 
         fn bytes(self: *const Custom) []const u8 {
             const base: [*]const u8 = @ptrCast(self);
             return base[@sizeOf(Custom)..][0..self.len];
+        }
+
+        comptime {
+            if (@alignOf(Custom) != 4 or @sizeOf(Custom) != 12) @compileError("a custom type's block is page bytes: 4-byte aligned");
         }
     };
 
     /// `bytes` as a listener keeps it: a listed type costs nothing, any
     /// other is copied (`deinit` frees the copy).
     pub fn init(allocator: std.mem.Allocator, bytes: []const u8) error{OutOfMemory}!EventType {
-        if (static_ids.get(bytes)) |id| return .{ .bits = (@as(usize, id) << 1) | 1 };
+        return initKeyed(allocator, .of(bytes));
+    }
+
+    /// `init` for a type looked up already.
+    pub fn initKeyed(allocator: std.mem.Allocator, key: Key) error{OutOfMemory}!EventType {
+        if (key.static_bits != 0) return .{ .bits = key.static_bits };
+        const bytes = key.bytes;
         const len = std.math.cast(u32, bytes.len) orelse return error.OutOfMemory;
         const block = try allocator.alignedAlloc(u8, .of(Custom), @sizeOf(Custom) + bytes.len);
         const copy: *Custom = @ptrCast(block.ptr);
-        copy.len = len;
+        copy.* = .{ .len = len, .word = key.word };
         @memcpy(block[@sizeOf(Custom)..], bytes);
         return .{ .bits = @intFromPtr(copy) };
     }
@@ -198,7 +281,19 @@ pub const EventType = struct {
     pub fn matches(self: EventType, key: Key) bool {
         if (key.static_bits != 0) return self.bits == key.static_bits;
         const owned = self.ownedCopy() orelse return false;
-        return std.mem.eql(u8, owned.bytes(), key.bytes);
+        // The length and the first word, then - past 8 bytes - the rest.
+        if (owned.len != key.bytes.len or owned.word != key.word) return false;
+        if (owned.len <= @sizeOf(u64)) return true;
+        return std.mem.eql(u8, owned.bytes()[@sizeOf(u64)..], key.bytes[@sizeOf(u64)..]);
+    }
+
+    /// Whether `matches` tells this from `key` by length or first word
+    /// alone: an owned type and a key the table does not list. Debug
+    /// counting (DispatchCounts.type_word_rejects).
+    pub fn rejectedByWord(self: EventType, key: Key) bool {
+        if (key.static_bits != 0) return false;
+        const owned = self.ownedCopy() orelse return false;
+        return owned.len != key.bytes.len or owned.word != key.word;
     }
 
     /// Whether two kept types are the same string.
@@ -217,12 +312,40 @@ pub const Key = struct {
     /// The listed type's bits, or 0 for a type the table does not list.
     static_bits: usize,
     bytes: []const u8,
+    /// For a type the table does not list, its first word (`firstWord`),
+    /// which an owned copy keeps too; 0 otherwise.
+    word: u64 = 0,
 
     pub fn of(bytes: []const u8) Key {
-        const id = static_ids.get(bytes) orelse return .{ .static_bits = 0, .bytes = bytes };
+        const first = firstWord(bytes);
+        const id = static_ids.get(bytes, first) orelse return .{ .static_bits = 0, .bytes = bytes, .word = first };
         return .{ .static_bits = (@as(usize, id) << 1) | 1, .bytes = bytes };
     }
 };
+
+/// A type's first 8 bytes as one little-endian word, zero past its end: two
+/// strings of one length up to 8 bytes are equal exactly when their words
+/// are.
+fn firstWord(bytes: []const u8) u64 {
+    const len = bytes.len;
+    if (len >= 8) return std.mem.readInt(u64, bytes[0..8], .little);
+    // Two loads that overlap where the length is between: a byte in both is
+    // the same byte at the same place.
+    if (len >= 4) {
+        const low: u64 = std.mem.readInt(u32, bytes[0..4], .little);
+        const high: u64 = std.mem.readInt(u32, bytes[len - 4 ..][0..4], .little);
+        return low | high << @intCast((len - 4) * 8);
+    }
+    if (len == 0) return 0;
+    return @as(u64, bytes[0]) | @as(u64, bytes[len >> 1]) << @intCast((len >> 1) * 8) | @as(u64, bytes[len - 1]) << @intCast((len - 1) * 8);
+}
+
+/// A type's last 8 bytes as one little-endian word, 0 for one of fewer than
+/// 8, whose first word is all of it.
+inline fn lastWord(bytes: []const u8) u64 {
+    if (bytes.len < 8) return 0;
+    return std.mem.readInt(u64, bytes[bytes.len - 8 ..][0..8], .little);
+}
 
 // ============================================================================
 // Listeners
@@ -239,9 +362,32 @@ pub const Kind = enum(u1) { listener, handler };
 /// ("This does not deactivate the event handler").
 pub const HandlerValue = enum(u2) { none, compiled, raw };
 
-/// The highest id a listener can have: ids come from EventTarget's
-/// process-wide counter, from 1.
-pub const max_id = std.math.maxInt(u56);
+/// A listener's id: from EventTarget's process-wide counter, from 1.
+pub const Id = u54;
+
+/// The highest id a listener can have.
+pub const max_id = std.math.maxInt(Id);
+
+/// Whether a listener's callback is a script function of its callback
+/// context's realm: then the function's realm - which DOM inner invoke asks
+/// before every call - is `Listener.context`, with nothing looked up (lane
+/// evt657 round 4, GitHub #657). Found once, before the listener's first
+/// call. It cannot change: the callback is this one object for the
+/// listener's life (an event handler's new value starts at `unknown`
+/// again), and a function's [[Realm]] and its code are fixed when it is
+/// made (ECMA-262 OrdinaryFunctionCreate).
+pub const ScriptCallback = enum(u2) {
+    /// Not asked yet.
+    unknown,
+    /// A function whose code is a script's (engine.isScriptFunction: not a
+    /// bound function, a proxy, a built-in function or a platform object's
+    /// operation - another window's postMessage), made in the realm
+    /// `Listener.context` names.
+    of_context,
+    /// Anything else: an object with a handleEvent, a function of another
+    /// realm, the kinds above. Its realm is looked up at each call.
+    other,
+};
 
 pub const Bits = packed struct(u64) {
     /// Unique in the process, and increasing along a list: a listener is
@@ -249,7 +395,7 @@ pub const Bits = packed struct(u64) {
     /// another. An event handler's listener keeps its id while its value is
     /// replaced; a handler deactivated and activated again is a new listener
     /// with a new id.
-    id: u56,
+    id: Id,
     /// capture (a boolean, initially false)
     capture: bool = false,
     /// passive, resolved when the listener is added ("add an event
@@ -271,6 +417,8 @@ pub const Bits = packed struct(u64) {
     /// walk's trace_held_nodes) - not a strong hold. A realm's global and a
     /// lazily made entry keep strong holds (EventTarget's `Kept`).
     traced: bool = false,
+    /// A listener's callback (`kind` listener only).
+    script: ScriptCallback = .unknown,
 };
 
 /// One event listener (DOM 2.7), 32 bytes, BY VALUE: what the list hands
@@ -494,6 +642,15 @@ pub const List = struct {
         return old;
     }
 
+    /// Record what the callback of the listener visited last - `next`'s last
+    /// answer, with nothing run since - is (`Bits.script`).
+    pub fn setScriptCallback(self: List, cursor: Cursor, id: Id, script: ScriptCallback) void {
+        const header = self.header orelse return;
+        if (cursor.index == 0 or cursor.index > header.len) return;
+        const listener = &entries(header)[cursor.index - 1];
+        if (listener.bits.id == id) listener.bits.script = script;
+    }
+
     /// Forget every listener, keeping the block (its owner has released
     /// what they owned).
     pub fn clearRetainingCapacity(self: *List) void {
@@ -510,14 +667,14 @@ pub const List = struct {
 
     /// The index of the listener whose id is `id`, if it is still in the
     /// list: ids increase along it, so a binary search.
-    pub fn indexOfId(self: List, id: u56) ?usize {
+    pub fn indexOfId(self: List, id: Id) ?usize {
         if (id == 0) return null;
         return firstAfter(self.view(), id - 1, id);
     }
 
     /// The index of the first listener whose id is greater than `after`,
     /// if that id is at most `limit`.
-    fn firstAfter(items: []const Listener, after: u56, limit: u56) ?usize {
+    fn firstAfter(items: []const Listener, after: Id, limit: Id) ?usize {
         var low: usize = 0;
         var high: usize = items.len;
         while (low < high) {
@@ -568,36 +725,104 @@ pub const List = struct {
         return .{ .limit = items[items.len - 1].bits.id };
     }
 
-    /// The next listener of the clone `cursor` walks, BY VALUE, or null at
-    /// its end. Reads the list as it is now: the caller may have run script
-    /// since the last call.
-    pub fn next(self: List, cursor: *Cursor) ?Listener {
+    /// The next listener of the clone `cursor` walks, or null at its end.
+    /// Reads the list as it is now: the caller may have run script since the
+    /// last call. BORROWED: in place, valid until the list next changes - the
+    /// caller tells a listener's type and phase through it, and copies one it
+    /// calls before anything can run.
+    pub inline fn next(self: List, cursor: *Cursor) ?*const Listener {
         const items = self.view();
-        var index: usize = cursor.index;
-        // The list shifted under the walk - a listener at or before the last
-        // one visited was removed - or nothing was visited yet: find the
-        // place again by id.
-        if (index == 0 or index > items.len or items[index - 1].bits.id != cursor.last) {
-            index = firstAfter(items, cursor.last, cursor.limit) orelse return null;
-        } else if (index == items.len or items[index].bits.id > cursor.limit) {
-            return null;
-        }
-        const listener = items[index];
-        cursor.index = index + 1;
-        cursor.last = listener.bits.id;
-        return listener;
+        const index = cursor.index;
+        // Nothing visited yet is the list's first listener (its id is above
+        // 0). Otherwise the list may have shifted under the walk - a listener
+        // at or before the last one visited was removed: the place is found
+        // again by id.
+        if (index != 0 and (index > items.len or items[index - 1].bits.id != cursor.last)) return nextById(items, cursor);
+        if (index == items.len or items[index].bits.id > cursor.limit) return null;
+        return cursor.visit(items, index);
+    }
+
+    fn nextById(items: []const Listener, cursor: *Cursor) ?*const Listener {
+        @branchHint(.cold);
+        return cursor.visit(items, firstAfter(items, cursor.last, cursor.limit) orelse return null);
     }
 };
+
+/// Debug builds: what dispatch's fast paths did, per Browser (lane evt657,
+/// GitHub #657, round 3) - a BrowserScope supplement the tests read
+/// (`BrowserScope.existing`) to see that a fast path engaged. Outside Debug
+/// it has no fields, and `count` compiles to nothing: no build but Debug
+/// makes the supplement, reads the scope or touches a counter.
+pub const DispatchCounts = struct {
+    counts: if (builtin.mode == .debug) Fields else void = if (builtin.mode == .debug) .{} else {},
+
+    pub const Fields = struct {
+        /// Path items invoke visited with no listener and no local step:
+        /// returned from before currentTarget and inner invoke.
+        listless_visits: std.atomic.Value(u64) = .init(0),
+        /// A listener's callback realm asked of the engine: once per
+        /// listener for a script function of its callback context's realm
+        /// (`ScriptCallback`), at every call for any other.
+        listener_realm_lookups: std.atomic.Value(u64) = .init(0),
+        /// Listeners whose owned type was told apart from the event's by its
+        /// length and first word, with no byte compare.
+        type_word_rejects: std.atomic.Value(u64) = .init(0),
+    };
+
+    pub const Counter = enum { listless_visits, listener_realm_lookups, type_word_rejects };
+
+    pub fn init(_: std.mem.Allocator) DispatchCounts {
+        return .{};
+    }
+
+    pub fn deinit(_: *DispatchCounts) void {}
+
+    /// Count one `counter` for `instance`'s Browser. Debug builds only.
+    pub inline fn count(instance: *const runtime.Instance, comptime counter: Counter) void {
+        if (comptime builtin.mode == .debug) countIn(instance.ctx, counter);
+    }
+
+    /// `count` for `realm`'s Browser (none for a null realm).
+    pub inline fn countIn(realm: ?runtime.Context, comptime counter: Counter) void {
+        if (comptime builtin.mode == .debug) {
+            const scope = (realm orelse return).browser_scope orelse return;
+            const self = scope.of(DispatchCounts) catch return;
+            _ = @field(self.counts, @tagName(counter)).fetchAdd(1, .monotonic);
+        }
+    }
+
+    /// `scope`'s count of `counter` (0 when none was made). Debug builds only.
+    pub fn read(scope: *runtime.BrowserScope, comptime counter: Counter) u64 {
+        if (comptime builtin.mode == .debug) {
+            const self = scope.existing(DispatchCounts) orelse return 0;
+            return @field(self.counts, @tagName(counter)).load(.monotonic);
+        }
+        return 0;
+    }
+};
+
+comptime {
+    // Outside Debug the counters are nothing ([ruling evt657-11]).
+    if (builtin.mode != .debug and @sizeOf(DispatchCounts) != 0) @compileError("DispatchCounts must be empty outside Debug");
+}
 
 /// A walk over a list's clone (`List.clone`): where it is, and where the
 /// clone ends.
 pub const Cursor = struct {
     /// One past the listener visited last, when the list has not shifted.
     index: usize = 0,
-    /// The id of the listener visited last; 0 before the first.
-    last: u56 = 0,
+    /// The id of the listener visited last; 0 (and `index` 0) before the
+    /// first.
+    last: Id = 0,
     /// The clone's last listener's id.
-    limit: u56,
+    limit: Id,
+
+    inline fn visit(self: *Cursor, items: []const Listener, index: usize) *const Listener {
+        const listener = &items[index];
+        self.index = index + 1;
+        self.last = listener.bits.id;
+        return listener;
+    }
 };
 
 comptime {
@@ -610,11 +835,11 @@ comptime {
 
 const testing = std.testing;
 
-fn testListener(id: u56, @"type": EventType) Listener {
+fn testListener(id: Id, @"type": EventType) Listener {
     return .{ .type = @"type", .object = @ptrFromInt(id * 16), .context = null, .bits = .{ .id = id } };
 }
 
-fn ids(list: List, buffer: []u56) []u56 {
+fn ids(list: List, buffer: []Id) []Id {
     for (list.view(), 0..) |listener, i| buffer[i] = listener.bits.id;
     return buffer[0..list.len()];
 }
@@ -654,6 +879,90 @@ test "the legacy mixed-case types are listed as they are spelled" {
     try testing.expect(Key.of("webkitanimationend").static_bits == 0);
 }
 
+test "the type table answers every listed type by its index, and nothing one byte away from one" {
+    // A look-up reads a slot or two; a table grown crowded is made larger.
+    try testing.expect(static_ids.table.longest <= 4);
+    var buffer: [64]u8 = undefined;
+    for (static_types, 0..) |name, i| {
+        const key = Key.of(name);
+        try testing.expectEqual((i << 1) | 1, key.static_bits);
+        try testing.expectEqualStrings(name, (EventType{ .bits = key.static_bits }).slice());
+        @memcpy(buffer[0..name.len], name);
+        // Each byte changed, one more, one fewer.
+        for (0..name.len) |at| {
+            buffer[at] ^= 0x80;
+            defer buffer[at] ^= 0x80;
+            try testing.expectEqual(@as(usize, 0), Key.of(buffer[0..name.len]).static_bits);
+        }
+        buffer[name.len] = 0;
+        try testing.expectEqual(@as(usize, 0), Key.of(buffer[0 .. name.len + 1]).static_bits);
+        const shorter = Key.of(name[0 .. name.len - 1]);
+        if (shorter.static_bits != 0) try testing.expectEqualStrings(name[0 .. name.len - 1], (EventType{ .bits = shorter.static_bits }).slice());
+    }
+    try testing.expectEqual(@as(usize, 0), Key.of("").static_bits);
+}
+
+test "two types of one hash are two types: the whole string is compared, not its hash" {
+    const allocator = testing.allocator;
+    const slotFor = struct {
+        fn of(name: []const u8) usize {
+            return static_ids.slotOf(name.len, firstWord(name), lastWord(name));
+        }
+    }.of;
+    // One length, one first word and one last word - so one hash - and only
+    // the bytes between them differ: 9 to 15 of 23.
+    const listed = "securitypolicyviolation";
+    const other = "securityPOLICYviolation";
+    try testing.expectEqual(listed.len, other.len);
+    try testing.expectEqual(firstWord(listed), firstWord(other));
+    try testing.expectEqual(lastWord(listed), lastWord(other));
+    try testing.expectEqual(slotFor(listed), slotFor(other));
+    const listed_key = Key.of(listed);
+    const other_key = Key.of(other);
+    try testing.expect(listed_key.static_bits != 0);
+    try testing.expectEqual(@as(usize, 0), other_key.static_bits);
+
+    // Listeners of the two, one more of the second's hash that is neither,
+    // and an event of each: a listener hears its own type alone.
+    const third = "securityPolicYviolation";
+    try testing.expectEqual(slotFor(listed), slotFor(third));
+    const names = [_][]const u8{ listed, other, third };
+    for (names, 0..) |kept, i| {
+        const kept_type = try EventType.init(allocator, kept);
+        defer kept_type.deinit(allocator);
+        try testing.expectEqualStrings(kept, kept_type.slice());
+        for (names, 0..) |fired, j| {
+            try testing.expectEqual(i == j, kept_type.matches(.of(fired)));
+            const fired_type = try EventType.init(allocator, fired);
+            defer fired_type.deinit(allocator);
+            try testing.expectEqual(i == j, kept_type.eql(fired_type));
+        }
+    }
+
+    // Listed types that start at one slot with different words: each is
+    // found, past the other.
+    var shared: usize = 0;
+    for (static_types, 0..) |name, i| {
+        for (static_types[0..i], 0..) |earlier, j| {
+            if (slotFor(earlier) != slotFor(name)) continue;
+            shared += 1;
+            try testing.expectEqual((i << 1) | 1, Key.of(name).static_bits);
+            try testing.expectEqual((j << 1) | 1, Key.of(earlier).static_bits);
+        }
+    }
+    try testing.expect(shared > 0);
+}
+
+test "a type's first word is its first 8 bytes, zero past its end, at every length" {
+    const text = "abcdefghij";
+    for (0..text.len + 1) |len| {
+        var word: [8]u8 = @splat(0);
+        const n = @min(len, 8);
+        @memcpy(word[0..n], text[0..n]);
+        try testing.expectEqual(std.mem.readInt(u64, &word, .little), firstWord(text[0..len]));
+    }
+}
+
 test "a list is one pointer; an empty list has no block; the first listener's block holds exactly one" {
     try testing.expectEqual(@as(usize, 8), @sizeOf(List));
     try testing.expectEqual(@as(usize, 32), @sizeOf(Listener));
@@ -687,9 +996,9 @@ test "removeAt keeps the order of the rest; indexOfId finds by id" {
     var list: List = .{};
     defer list.deinit(testing.allocator);
     for (1..7) |id| try list.append(testing.allocator, testListener(@intCast(id * 10), try EventType.init(testing.allocator, "click")));
-    var buffer: [8]u56 = undefined;
+    var buffer: [8]Id = undefined;
     _ = list.removeAt(2);
-    try testing.expectEqualSlices(u56, &.{ 10, 20, 40, 50, 60 }, ids(list, &buffer));
+    try testing.expectEqualSlices(Id, &.{ 10, 20, 40, 50, 60 }, ids(list, &buffer));
     try testing.expectEqual(@as(?usize, 2), list.indexOfId(40));
     try testing.expectEqual(@as(?usize, null), list.indexOfId(30));
     try testing.expectEqual(@as(?usize, 4), list.indexOfId(60));
@@ -702,11 +1011,11 @@ test "the clone visits the listeners present when it was taken, in order, and no
     defer list.deinit(testing.allocator);
     for (1..4) |id| try list.append(testing.allocator, testListener(@intCast(id), try EventType.init(testing.allocator, "click")));
     var cursor = list.clone().?;
-    try testing.expectEqual(@as(u56, 1), list.next(&cursor).?.bits.id);
+    try testing.expectEqual(@as(Id, 1), list.next(&cursor).?.bits.id);
     // Appended during the walk - the list reallocates and moves.
     for (4..20) |id| try list.append(testing.allocator, testListener(@intCast(id), try EventType.init(testing.allocator, "click")));
-    try testing.expectEqual(@as(u56, 2), list.next(&cursor).?.bits.id);
-    try testing.expectEqual(@as(u56, 3), list.next(&cursor).?.bits.id);
+    try testing.expectEqual(@as(Id, 2), list.next(&cursor).?.bits.id);
+    try testing.expectEqual(@as(Id, 3), list.next(&cursor).?.bits.id);
     try testing.expect(list.next(&cursor) == null);
     try testing.expect(list.next(&cursor) == null);
 }
@@ -716,15 +1025,15 @@ test "the clone skips a listener removed before it is reached, and survives the 
     defer list.deinit(testing.allocator);
     for (1..7) |id| try list.append(testing.allocator, testListener(@intCast(id), try EventType.init(testing.allocator, "click")));
     var cursor = list.clone().?;
-    try testing.expectEqual(@as(u56, 1), list.next(&cursor).?.bits.id);
-    try testing.expectEqual(@as(u56, 2), list.next(&cursor).?.bits.id);
+    try testing.expectEqual(@as(Id, 1), list.next(&cursor).?.bits.id);
+    try testing.expectEqual(@as(Id, 2), list.next(&cursor).?.bits.id);
     // The current one (a once listener, or one removing itself) and one ahead.
     _ = list.removeAt(list.indexOfId(2).?);
     _ = list.removeAt(list.indexOfId(4).?);
-    try testing.expectEqual(@as(u56, 3), list.next(&cursor).?.bits.id);
+    try testing.expectEqual(@as(Id, 3), list.next(&cursor).?.bits.id);
     // One behind: the list shifts left under the walk.
     _ = list.removeAt(list.indexOfId(1).?);
-    try testing.expectEqual(@as(u56, 5), list.next(&cursor).?.bits.id);
+    try testing.expectEqual(@as(Id, 5), list.next(&cursor).?.bits.id);
     // Removed and appended again: a new listener, past the clone.
     _ = list.removeAt(list.indexOfId(6).?);
     try list.append(testing.allocator, testListener(7, try EventType.init(testing.allocator, "click")));
@@ -762,7 +1071,7 @@ test "an event handler's listener keeps its place and id when its value is repla
     const old = list.replaceAt(index, replacement);
     try testing.expectEqual(handler.object, old.object);
     const reached = list.next(&cursor).?;
-    try testing.expectEqual(@as(u56, 2), reached.bits.id);
+    try testing.expectEqual(@as(Id, 2), reached.bits.id);
     try testing.expectEqual(replacement.object, reached.object);
 }
 

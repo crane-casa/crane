@@ -1320,6 +1320,8 @@ fn retireEntry(state: *Realms, entry: *ContextEntry) void {
     entry.runtime_ctx.clearV8WrapperCacheStorage();
     entry.runtime_ctx.engine_ctx = null;
     entry.runtime_ctx.engine_gone = true;
+    // No move of the activity epoch (runtime.BrowserScope.activity_epoch): the
+    // realm's Window was torn down first (removeContextByKey), which moved it.
     entry.runtime_ctx.realm = null;
     entry.runtime_ctx.event_loop = null;
     entry.runtime_ctx.timer = null;

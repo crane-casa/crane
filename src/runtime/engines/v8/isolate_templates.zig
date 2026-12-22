@@ -36,7 +36,7 @@ const log = std.log.scoped(.call_roots);
 /// V8 allows storing arbitrary data per-isolate using slot indices
 /// Slot 0 is used by isolate_allocator.zig for allocator storage
 // All four of V8's isolate data slots are taken: 0 isolate_allocator.zig, 1 this storage (which also carries the agent's deferred teardown queue for dom_algorithm.zig), 2 v8_wrapper.cpp kIsolateDataSlot, 3 v8_wrapper.cpp kBindingCatchScopeSlot - add a field here, never a slot.
-pub const TEMPLATE_SLOT: c_int = 1;
+pub const TEMPLATE_SLOT = 1;
 
 /// A registered interface: the template its objects are made from, and its
 /// place in the isolate's registration order - 0 for the first interface
@@ -212,8 +212,12 @@ pub const CallRoots = struct {
     /// a call that converts in the main world (no isolated world active):
     /// the Global is the relevant realm's wrapper.
     pub fn handedOff(self: *const CallRoots, instance: *const anyopaque) ?*v8.Value {
-        for (self.recent[0..self.recent_count]) |entry| {
-            if (entry.instance == instance) return self.handles.items[entry.index];
+        // The newest first: a dispatch asks for its event before each
+        // listener, and what its caller handed out before it is older.
+        var i: usize = self.recent_count;
+        while (i > 0) {
+            i -= 1;
+            if (self.recent[i].instance == instance) return self.handles.items[self.recent[i].index];
         }
         return null;
     }
@@ -441,7 +445,7 @@ pub fn storageFor(isolate: *v8.Isolate) ?*IsolateTemplates {
 
 /// Get template storage for an isolate (returns null if not initialized)
 pub fn getTemplateStorage(isolate: *v8.Isolate) ?*IsolateTemplates {
-    const data_ptr = v8.v8_Isolate_GetData(isolate, TEMPLATE_SLOT) orelse return null;
+    const data_ptr = v8.isolateSlot(isolate, TEMPLATE_SLOT) orelse return null;
     return @ptrCast(@alignCast(data_ptr));
 }
 

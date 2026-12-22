@@ -295,6 +295,36 @@ pub const BorrowedCallbackInterface = runtime.BorrowedCallbackInterface;
 pub const CallbackInterface = struct {
     object: Owned,
     context: ?Context,
+    /// For one call (callUserObjectOperationAs), optional: the realm the
+    /// caller found for the object this call - its function realm
+    /// (`functionRealm`), as DOM inner invoke finds the listener's global
+    /// ([ruling evt657-10]). A hint, never trusted: the engine uses it only
+    /// when it is the object's associated realm (V8: its creation context,
+    /// which a bound function's or a proxy's function realm need not be),
+    /// confirmed before anything runs, and decides a refused or ended hint
+    /// the way it decides with none. Null: the engine finds the realm itself.
+    realm: ?Context = null,
+    /// For one call, with `realm`: the caller ran Long Animation Frames'
+    /// "record timing info for event listener" for this call in `realm`, so
+    /// "record timing info for user callback" in the same realm - nested in
+    /// it, a no-op (create script entry point step 7) - is left out. Honoured
+    /// only when the hint was confirmed: an entry point of another realm is
+    /// still recorded.
+    timing_recorded: bool = false,
+    /// For one call, with `realm`: the caller knows the object to be a
+    /// function whose code is a script's, made in `realm` (`isScriptFunction`
+    /// and `functionRealm` said so once, and neither can change for a
+    /// function: lane evt657 round 4). Not a hint: the engine confirms
+    /// neither again. While such a function runs it is its own incumbent, so
+    /// the callback context has nothing to say in a call made from script.
+    script_function: bool = false,
+    /// For one call whose `this` is a platform object: the caller keeps the
+    /// object's wrapper, through every collection, for as long as it goes on
+    /// using the object after the call - DOM dispatch, whose path is a root
+    /// of the agent's collector (dom.event_dispatch.ActiveDispatch). The
+    /// engine then passes the wrapper the object has, and keeps none itself
+    /// for the algorithm that made the call (V8: dom_algorithm.keepHandedOff).
+    this_rooted: bool = false,
 
     pub fn release(self: CallbackInterface) void {
         self.object.release();
@@ -1860,6 +1890,19 @@ pub inline fn incumbentRealm() ?Context {
 pub inline fn functionRealm(value: JSValue) ?Context {
     comptime gate(.exact_function_realm, "functionRealm");
     return impl.functionRealm(value);
+}
+
+/// Whether `value` is a function whose code is a script's: an ECMAScript
+/// function object script made, whose [[Realm]] is `functionRealm(value)`
+/// for as long as it lives. False for every other callable - a bound
+/// function, a Proxy, a built-in function, a platform object's operation
+/// (another window's postMessage) - whose code is not script, so that a
+/// caller who keeps "yes" keeps it only for a function that runs in its own
+/// realm and is its own incumbent (lane evt657 round 4, GitHub #657).
+/// BORROWED; runs no script.
+pub inline fn isScriptFunction(value: JSValue) bool {
+    comptime gate(.exact_function_realm, "isScriptFunction");
+    return impl.isScriptFunction(value);
 }
 
 /// Bind a Window's timers and animation frames on `realm`'s global (and on

@@ -425,6 +425,10 @@ pub fn functionRealm(value: JSValue) ?Context {
     return protocol_realms.functionRealm(value);
 }
 
+pub fn isScriptFunction(value: JSValue) bool {
+    return protocol_realms.isScriptFunction(value);
+}
+
 pub fn installWindowOperations(realm: Context, operations: *const engine.WindowOperations) Error!void {
     return page_realm.installWindowOperations(realm, operations) catch |err| protocolError(err);
 }

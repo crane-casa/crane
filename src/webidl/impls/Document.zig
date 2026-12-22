@@ -368,10 +368,10 @@ pub fn installHooks() void {
     // The elements :hover and :active rest on (user input sets them), and
     // the removing steps that pass them on when their element leaves.
     @import("dom").pointer_states.install(.{ .get = &pointerState, .set = &setPointerState, .get_all = &pointerStates });
-    @import("dom").node_steps.registerRemoving(.{ .run = &@import("dom").pointer_states.removingSteps, .filter = .{ .elements = true, .connected = true, .subtree_root = true }, .phase = .before_kind });
+    @import("dom").node_steps.registerRemoving(.{ .run = &@import("dom").pointer_states.removingSteps, .filter = .{ .elements = true, .connected = true, .subtree_root = true, .designations_seen = true }, .phase = .before_kind });
     // A moved element under the pointer loses :hover as the browsers' next
     // hit test makes it (dom.pointer_states.movingSteps).
-    @import("dom").node_steps.registerMoving(.{ .run = &@import("dom").pointer_states.movingSteps, .filter = .{ .elements = true, .subtree_root = true }, .phase = .before_kind });
+    @import("dom").node_steps.registerMoving(.{ .run = &@import("dom").pointer_states.movingSteps, .filter = .{ .elements = true, .subtree_root = true, .designations_seen = true }, .phase = .before_kind });
     // User input (testdriver lane): the focusing steps designate a document's
     // focused area (src/html/focus.zig), and a top-level traversable's system
     // visibility state updates its documents' visibility state, through these
@@ -379,7 +379,7 @@ pub fn installHooks() void {
     @import("dom").focused_area.install(.{ .get = &focusedArea, .set = &setFocusedArea, .start_range = &sequentialStartRange, .select_start = &selectSequentialStart, .clear_start = &clearSequentialStart });
     // HTML removing steps step 2: a removed focused area becomes the
     // viewport at the removal (html.focus.removingSteps).
-    @import("dom").node_steps.registerRemoving(.{ .run = &@import("html").focus.removingSteps, .filter = .{ .connected = true, .subtree_root = true }, .phase = .before_kind });
+    @import("dom").node_steps.registerRemoving(.{ .run = &@import("html").focus.removingSteps, .filter = .{ .connected = true, .subtree_root = true, .designations_seen = true }, .phase = .before_kind });
     // HTML "update the rendering" step 6: reveal (dom.update_the_rendering).
     @import("dom").update_the_rendering.installStep(.reveal, &revealStep);
     // Step 12: Fullscreen "run the fullscreen steps"; the fullscreen
@@ -387,7 +387,7 @@ pub fn installHooks() void {
     // fullscreen") - html.fullscreen's. A document's alone: a worker's end
     // never runs it (dom.unloading_cleanup, lane crash1).
     @import("dom").update_the_rendering.installStep(.fullscreen, &fullscreenStep);
-    @import("dom").node_steps.registerRemoving(.{ .run = &@import("html").fullscreen.removingSteps, .filter = .{ .elements = true, .connected = true }, .phase = .before_kind });
+    @import("dom").node_steps.registerRemoving(.{ .run = &@import("html").fullscreen.removingSteps, .filter = .{ .elements = true, .connected = true, .top_layer_seen = true }, .phase = .before_kind });
     @import("dom").unloading_cleanup.installDocumentOnly(&@import("html").fullscreen.unloadingCleanup);
     // The platform's layout of a document ends with it (protocol 6.9
     // discardLayout; html.platform_state).
@@ -1779,6 +1779,7 @@ pub fn get_defaultView(instance: *runtime.Instance) anyerror!?typedefs.WindowPro
 pub fn setDefaultView(instance: *runtime.Instance, window: *runtime.Instance) void {
     const internal = getInternal(instance) orelse return;
     internal.default_view = window;
+    @import("dom").document_activity.changed(instance.ctx);
     // traced-edges: leak-shape: a document with a default view is never freed by its wrapper (wrapper_cache engineHoldsWrapper, document_internals.hasDefaultView), and the default-view rule holds the wrapper, so a lost edge frees nothing
     engine.traceChild(window, instance, .{ .name = "document" });
     // The window keeps the document's wrapper for as long as it is the
@@ -1811,6 +1812,7 @@ fn clearDefaultView(instance: *runtime.Instance) void {
     // HTML 3.1.6: the tree becomes browsing-context disconnected.
     internal.render_blocking_elements.clear();
     internal.default_view = null;
+    @import("dom").document_activity.changed(instance.ctx);
     // The window's keep ends here (refcount step 5i), and the release makes
     // the wrapper cache read the wrapper's strength again; a document that
     // never had the keep re-reads it with a keep and its release.
@@ -2739,13 +2741,32 @@ pub fn call_createElement(instance: *runtime.Instance, localName: runtime.DOMStr
     const realm = instance.ctx;
     const allocator = realm.allocator;
 
+    // Steps 1-5 for an already-lowercase known HTML element name, in an HTML
+    // document, with no options (node650, GitHub #650): the name is valid
+    // and lowering leaves it as it is (steps 1-2), flattening gives the
+    // document's registry and no `is` (3), the namespace is HTML's (4), and
+    // no custom element definition can match it (5:
+    // custom_element_creation.knownHtmlTag says why). The same element the
+    // steps below make, with no lowered copy and no definition lookup.
+    if (internal.doc_type == .html and !options.was_passed) {
+        const custom_element_creation = @import("html").custom_element_creation;
+        if (custom_element_creation.knownHtmlTag(localName.asSlice())) |which| {
+            return custom_element_creation.createKnownHtml(instance, which, localName.asSlice());
+        }
+    }
+
     // DOM 4.5 createElement step 1: "If localName is not a valid element local
     // name, then throw an "InvalidCharacterError" DOMException."
     if (!names.isValidElementLocalName(localName.asSlice())) return error.InvalidCharacterError;
 
     // Step 2: "If this is an HTML document, then set localName to localName in
     // ASCII lowercase."
-    const lowered: ?[]u8 = if (internal.doc_type == .html) try std.ascii.allocLowerString(allocator, localName.asSlice()) else null;
+    // A name with no ASCII upper alpha is its own lowercase: no copy
+    // (Gecko's Document::CreateElement lowers only when !IsLowercaseASCII).
+    const needs_lowering = internal.doc_type == .html and for (localName.asSlice()) |c| {
+        if (std.ascii.isUpper(c)) break true;
+    } else false;
+    const lowered: ?[]u8 = if (needs_lowering) try std.ascii.allocLowerString(allocator, localName.asSlice()) else null;
     defer if (lowered) |l| allocator.free(l);
     const local_name_slice: []const u8 = lowered orelse localName.asSlice();
 
@@ -5459,6 +5480,7 @@ fn lifecycleDestroy(document: *runtime.Instance) void {
     if (@import("dom").document_resources.of(document)) |resources| resources.clear();
     internal.salvageable = false;
     internal.destroyed = true;
+    @import("dom").document_activity.changed(document.ctx);
     internal.kept_in_bfcache = false;
     @import("html").script_execution.discardDocumentScripts(document);
     discardDocumentParser(internal);
