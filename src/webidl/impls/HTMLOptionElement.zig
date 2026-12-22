@@ -141,7 +141,8 @@ pub fn installHooks() void {
     dom.attribute_change_steps.install("select", &selectAttributeChanged);
     dom.attribute_change_steps.install("optgroup", &optgroupAttributeChanged);
     dom.finish_parsing_children.install("option", .{ .finished = &finishedParsingChildren });
-    dom.mutation.registerMovingStepsCallback(&movingSteps) catch {};
+    // A moved SUBTREE may hold options, whatever its root is: not the option's own kind's step.
+    dom.node_steps.registerMoving(.{ .run = &movingSteps, .filter = .{ .elements = true, .subtree_root = true }, .phase = .before_kind });
 }
 
 /// HTML option children parsed steps, given option.
@@ -648,16 +649,24 @@ fn removingSteps(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) bool {
     return true;
 }
 
-fn movedOptions(node: *dom.NodeBase, root: *dom.NodeBase, old_parent: *dom.NodeBase) void {
-    if (optionInstance(node)) |option| changedOwner(option, ownerBeforeChange(option, root, old_parent));
+/// Whether any option was in `node`'s subtree.
+fn movedOptions(node: *dom.NodeBase, root: *dom.NodeBase, old_parent: *dom.NodeBase) bool {
+    var any = false;
+    if (optionInstance(node)) |option| {
+        changedOwner(option, ownerBeforeChange(option, root, old_parent));
+        any = true;
+    }
     var children = node.children();
-    while (children.next()) |child| movedOptions(child, root, old_parent);
+    while (children.next()) |child| {
+        if (movedOptions(child, root, old_parent)) any = true;
+    }
+    return any;
 }
 
-fn movingSteps(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) void {
+fn movingSteps(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) bool {
     // Only the root receives the old parent. Walk its own subtree once;
     // descendant callbacks carry null and must not reset the same select again.
-    movedOptions(node, node, old_parent orelse return);
+    return movedOptions(node, node, old_parent orelse return false);
 }
 
 /// Read-only diagnostic for native tests, never a production write-path

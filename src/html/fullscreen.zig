@@ -130,9 +130,11 @@ pub fn removingSteps(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) bool {
     // Removed from a connected tree (the step's filter, dom.node_steps).
     const parent = old_parent orelse return false;
     if (!parent.is_connected and parent.node_type != dom.NodeBase.DOCUMENT_NODE) return false;
-    // A document with no top-layer state has no fullscreen element: the
-    // common case reads one pointer.
     const document_node = node.documentBase() orelse return false;
+    // A document whose top layer was never used has no fullscreen element
+    // (NodeBase.DocumentBits.top_layer_seen; [ruling ins653-10]): one bit,
+    // where the top-layer state's lookup cost about 170 instructions a removal.
+    if (!document_node.documentBits().top_layer_seen) return false;
     const document: *Instance = @ptrCast(@alignCast(dom.instance_bridge.getInstance(document_node) orelse return false));
     const state = (layer.ofDocument(document, false) catch null) orelse return false;
     const element: *Instance = @ptrCast(@alignCast(dom.instance_bridge.getInstance(node) orelse return false));
