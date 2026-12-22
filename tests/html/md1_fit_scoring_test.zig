@@ -79,3 +79,23 @@ test "fit mode scoring never drops the block that holds most of the page's text,
         \\
     , fit);
 }
+
+test "fit mode scoring counts the text of an element its page's CSS shows, hidden or inert as it is by attribute: the sidebar beside it goes (GitHub #724)" {
+    for ([_][]const u8{ "hidden", "inert" }) |attribute| {
+        const browser = try Browser.init(testing.allocator, .{ .snapshot_path = "" });
+        defer browser.deinit();
+        try browser.navigateWithOptions(base_url, .window, .{ .skip_load = true });
+        const markup = try std.fmt.allocPrint(testing.allocator,
+            \\<!doctype html><style>[hidden] {{ display: block }}</style><body>
+            \\<div class="site-sidebar"><p>Sidebar intro</p><a href="/1">One</a> <a href="/2">Two</a> <a href="/3">Three</a></div>
+            \\<div class="article-body" {s}><p>The one paragraph of the article carries the story itself, and it runs on for long enough that no reader mistakes it for a menu, a banner or a widget: several sentences of plain prose, the way an article opens.</p></div></body>
+        , .{attribute});
+        defer testing.allocator.free(markup);
+        const fit = try markdownOf(browser, markup, .fit);
+        defer testing.allocator.free(fit);
+        try testing.expectEqualStrings(
+            \\The one paragraph of the article carries the story itself, and it runs on for long enough that no reader mistakes it for a menu, a banner or a widget: several sentences of plain prose, the way an article opens.
+            \\
+        , fit);
+    }
+}

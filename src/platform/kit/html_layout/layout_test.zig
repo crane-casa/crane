@@ -1037,3 +1037,426 @@ test "an inline formatting context forty inline-blocks deep lays out, each depth
     try testing.expectEqual(@as(f64, 20), (try f.rect(parent)).width);
     try testing.expectEqual(@as(f64, 20), (try f.rect(outermost)).width);
 }
+
+/// `style`, relatively positioned with `insets` (top, right, bottom, left;
+/// null: auto).
+fn relative(style: platform.LayoutStyle, insets: [4]?LayoutLength) platform.LayoutStyle {
+    var s = style;
+    s.position = .relative;
+    for (insets, 0..) |inset, side| if (inset) |value| {
+        s.inset[side] = value;
+    };
+    return s;
+}
+
+const fixed = LayoutLength.fixed;
+
+test "position: relative moves a block and its subtree, and no sibling; its offset metrics and its ancestors' scrollable overflow move with it (CSS 2 9.4.3, CSS Position 3 3.3, CSS Overflow 3 2.2; GitHub #647)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var clipping = sized(test_tree.block(), 100, 30);
+    clipping.overflow_x = .hidden;
+    clipping.overflow_y = .hidden;
+    const root_box = try f.tree.element(body, "div", clipping);
+    const before = try f.tree.element(root_box, "div", sized(test_tree.block(), null, 10));
+    const moved = try f.tree.element(root_box, "div", relative(sized(test_tree.block(), 50, 10), .{ fixed(15), null, null, fixed(60) }));
+    const inside = try f.tree.element(moved, "div", withMargins(sized(test_tree.block(), 20, 5), .{ 0, 0, 0, 3 }));
+    const after = try f.tree.element(root_box, "div", sized(test_tree.block(), null, 10));
+    f.start();
+    try expectRect(.{ .x = 0, .y = 0, .width = 100, .height = 10 }, try f.rect(before));
+    try expectRect(.{ .x = 60, .y = 25, .width = 50, .height = 10 }, try f.rect(moved));
+    try expectRect(.{ .x = 63, .y = 25, .width = 20, .height = 5 }, try f.rect(inside));
+    try expectRect(.{ .x = 0, .y = 20, .width = 100, .height = 10 }, try f.rect(after));
+    const moved_box = f.layout.layoutBox(TestTree.document, .{ .id = moved }).?;
+    try testing.expectEqual(@as(f64, 60), moved_box.offset.x);
+    try testing.expectEqual(@as(f64, 25), moved_box.offset.y);
+    const inside_box = f.layout.layoutBox(TestTree.document, .{ .id = inside }).?;
+    try testing.expectEqual(moved, inside_box.offset_parent.id);
+    try testing.expectEqual(@as(f64, 3), inside_box.offset.x);
+    try testing.expectEqual(@as(f64, 0), inside_box.offset.y);
+    const scrolled = f.layout.layoutBox(TestTree.document, .{ .id = root_box }).?;
+    try testing.expectEqual(@as(f64, 110), scrolled.scroll_width);
+    try testing.expectEqual(@as(f64, 35), scrolled.scroll_height);
+    // A point is hit where the box is, not where the flow put it.
+    try testing.expectEqual(@as(?u64, moved), try f.hit(90, 28));
+    try testing.expectEqual(@as(?u64, root_box), try f.hit(30, 15));
+}
+
+test "position: relative over-constrained: the containing block's start side and the top win; the end side and the bottom move the other way (CSS 2 9.4.3; GitHub #647)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const ltr = try f.tree.element(body, "div", sized(test_tree.block(), 100, 20));
+    const both = try f.tree.element(ltr, "div", relative(sized(test_tree.block(), 10, 10), .{ fixed(3), fixed(5), fixed(7), fixed(9) }));
+    const ends = try f.tree.element(ltr, "div", relative(sized(test_tree.block(), 10, 10), .{ null, fixed(-5), fixed(7), null }));
+    var rtl_style = sized(test_tree.block(), 100, 20);
+    rtl_style.direction = .rtl;
+    const rtl = try f.tree.element(body, "div", rtl_style);
+    const mirrored = try f.tree.element(rtl, "div", relative(sized(test_tree.block(), 10, 10), .{ null, fixed(5), null, fixed(9) }));
+    f.start();
+    try expectRect(.{ .x = 9, .y = 3, .width = 10, .height = 10 }, try f.rect(both));
+    try expectRect(.{ .x = 5, .y = 3, .width = 10, .height = 10 }, try f.rect(ends));
+    try expectRect(.{ .x = 85, .y = 20, .width = 10, .height = 10 }, try f.rect(mirrored));
+}
+
+test "position: relative percentages are of the containing block; of an auto height they are auto (CSS Position 3 3.3; GitHub #647)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const definite = try f.tree.element(body, "div", sized(test_tree.block(), 200, 50));
+    const half = try f.tree.element(definite, "div", relative(sized(test_tree.block(), 10, 10), .{ LayoutLength.percentage(50), null, null, LayoutLength.percentage(10) }));
+    const auto_height = try f.tree.element(body, "div", sized(test_tree.block(), 200, null));
+    const unmoved = try f.tree.element(auto_height, "div", relative(sized(test_tree.block(), 10, 10), .{ LayoutLength.percentage(50), null, null, LayoutLength.percentage(10) }));
+    f.start();
+    try expectRect(.{ .x = 20, .y = 25, .width = 10, .height = 10 }, try f.rect(half));
+    try expectRect(.{ .x = 20, .y = 50, .width = 10, .height = 10 }, try f.rect(unmoved));
+}
+
+test "position: relative on an inline box moves its fragments and what is in it: text, an inline-block, a nested relative span, an absolutely positioned box at its static position (GitHub #647)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const p = try f.tree.element(body, "p", sized(test_tree.block(), 200, null));
+    _ = try f.tree.text(p, "XX");
+    const span = try f.tree.element(p, "span", relative(test_tree.inlineBox(), .{ fixed(4), null, null, fixed(7) }));
+    const text = try f.tree.text(span, "XX");
+    const atomic = try f.tree.element(span, "b", sized(test_tree.inlineBlock(), 10, 10));
+    const nested = try f.tree.element(span, "i", relative(test_tree.inlineBox(), .{ fixed(1), null, null, fixed(2) }));
+    const deep = try f.tree.text(nested, "X");
+    var out_of_flow = sized(test_tree.block(), 5, 5);
+    out_of_flow.position = .absolute;
+    const absolute = try f.tree.element(nested, "u", out_of_flow);
+    const tail = try f.tree.text(p, "X");
+    f.start();
+    // The inline-block stands on the baseline, 10 below the line's top: the
+    // text beside it, 8 above the baseline, starts at 2.
+    try expectRect(.{ .x = 27, .y = 6, .width = 40, .height = 10 }, try f.rect(span));
+    try expectRect(.{ .x = 27, .y = 6, .width = 20, .height = 10 }, try f.rect(text));
+    try expectRect(.{ .x = 47, .y = 4, .width = 10, .height = 10 }, try f.rect(atomic));
+    try expectRect(.{ .x = 59, .y = 7, .width = 10, .height = 10 }, try f.rect(nested));
+    try expectRect(.{ .x = 59, .y = 7, .width = 10, .height = 10 }, try f.rect(deep));
+    // Its static position is the line's top.
+    try expectRect(.{ .x = 69, .y = 5, .width = 5, .height = 5 }, try f.rect(absolute));
+    try expectRect(.{ .x = 60, .y = 2, .width = 10, .height = 10 }, try f.rect(tail));
+}
+
+/// A 200x100 block that contains what is in it, `overflow` on both axes.
+fn scrollBox(f: *Fixture, body: u64, overflow: platform.LayoutStyle.Overflow) !u64 {
+    var style = relative(sized(test_tree.block(), 200, 100), .{ null, null, null, null });
+    style.overflow_x = overflow;
+    style.overflow_y = overflow;
+    return f.tree.element(body, "div", style);
+}
+
+fn expectScrollSize(f: *Fixture, node: u64, width: f64, height: f64) !void {
+    const box = f.layout.layoutBox(TestTree.document, .{ .id = node }).?;
+    errdefer std.debug.print("scroll size {d}x{d}, {d}x{d} expected\n", .{ box.scroll_width, box.scroll_height, width, height });
+    try testing.expectApproxEqAbs(width, box.scroll_width, 0.01);
+    try testing.expectApproxEqAbs(height, box.scroll_height, 0.01);
+}
+
+test "a box with no area adds nothing to the scrollable overflow where positioning puts it; what is in it does (CSS Overflow 3 3.3, as Chrome, Firefox and Safari; WPT css-overflow/overflow-empty-child-box.html; GitHub #647)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const Position = @FieldType(platform.LayoutStyle, "position");
+    const Case = struct { size: [2]f64, position: Position, inside: ?[2]f64 = null, clips: bool = false, expected: [2]f64 };
+    const cases = [_]Case{
+        .{ .size = .{ 0, 0 }, .position = .relative, .expected = .{ 200, 100 } },
+        .{ .size = .{ 0, 40 }, .position = .relative, .expected = .{ 200, 100 } },
+        .{ .size = .{ 40, 0 }, .position = .relative, .expected = .{ 200, 100 } },
+        .{ .size = .{ 0, 0 }, .position = .absolute, .expected = .{ 200, 100 } },
+        .{ .size = .{ 0, 40 }, .position = .absolute, .expected = .{ 200, 100 } },
+        .{ .size = .{ 40, 0 }, .position = .absolute, .expected = .{ 200, 100 } },
+        .{ .size = .{ 40, 20 }, .position = .relative, .expected = .{ 540, 320 } },
+        .{ .size = .{ 40, 20 }, .position = .absolute, .expected = .{ 540, 320 } },
+        .{ .size = .{ 0, 0 }, .position = .relative, .inside = .{ 10, 10 }, .expected = .{ 510, 310 } },
+        .{ .size = .{ 0, 0 }, .position = .absolute, .inside = .{ 10, 10 }, .expected = .{ 510, 310 } },
+        .{ .size = .{ 0, 0 }, .position = .relative, .inside = .{ 100, 100 }, .clips = true, .expected = .{ 200, 100 } },
+        .{ .size = .{ 0, 40 }, .position = .relative, .inside = .{ 100, 100 }, .clips = true, .expected = .{ 200, 100 } },
+    };
+    const overflows = [_]platform.LayoutStyle.Overflow{ .hidden, .auto, .clip, .visible };
+    var boxes: [overflows.len][cases.len]u64 = undefined;
+    for (overflows, 0..) |overflow, o| for (cases, 0..) |case, i| {
+        boxes[o][i] = try scrollBox(&f, body, overflow);
+        var style = relative(sized(test_tree.block(), case.size[0], case.size[1]), .{ fixed(300), null, null, fixed(500) });
+        style.position = case.position;
+        if (case.clips) {
+            style.overflow_x = .hidden;
+            style.overflow_y = .hidden;
+        }
+        const box = try f.tree.element(boxes[o][i], "div", style);
+        if (case.inside) |inside| _ = try f.tree.element(box, "div", sized(test_tree.block(), inside[0], inside[1]));
+    };
+    f.start();
+    for (overflows, 0..) |overflow, o| for (cases, 0..) |case, i| {
+        errdefer std.debug.print("overflow {t}, case {d}: ", .{ overflow, i });
+        try expectScrollSize(&f, boxes[o][i], case.expected[0], case.expected[1]);
+    };
+}
+
+test "a scroll container's own in-flow children count where the flow put them, their area or not and wherever they were moved; a visible box's do where they are, and those with no area where the flow put them too; a deeper one's do where they have area (CSS Overflow 3 3.3; GitHub #647)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const Case = struct {
+        /// The child, after a 10 wide block `before` high.
+        child: platform.LayoutStyle,
+        before: f64 = 0,
+        /// The scroll size of a hidden container and of a visible one that
+        /// hold it, and of a hidden one that holds it in a 100x20 block: what
+        /// the block adds, which is not what its own scroll size says.
+        hidden: [2]f64,
+        visible: [2]f64,
+        deeper: [2]f64,
+    };
+    const up: [4]?LayoutLength = .{ fixed(-300), null, null, null };
+    const cases = [_]Case{
+        .{ .child = withMargins(sized(test_tree.block(), 0, 40), .{ 0, 0, 0, 500 }), .hidden = .{ 500, 100 }, .visible = .{ 500, 100 }, .deeper = .{ 200, 100 } },
+        .{ .child = withMargins(sized(test_tree.block(), 0, 0), .{ 0, 0, 0, 500 }), .before = 150, .hidden = .{ 500, 150 }, .visible = .{ 500, 150 }, .deeper = .{ 200, 150 } },
+        .{ .child = sized(test_tree.block(), 400, 0), .before = 300, .hidden = .{ 400, 300 }, .visible = .{ 400, 300 }, .deeper = .{ 200, 300 } },
+        .{ .child = relative(sized(test_tree.block(), 10, 500), up), .hidden = .{ 200, 500 }, .visible = .{ 200, 200 }, .deeper = .{ 200, 200 } },
+        .{ .child = relative(sized(test_tree.block(), 500, 10), .{ null, null, null, fixed(-450) }), .hidden = .{ 500, 100 }, .visible = .{ 200, 100 }, .deeper = .{ 200, 100 } },
+        .{ .child = floated(relative(sized(test_tree.block(), 10, 500), up), .left), .hidden = .{ 200, 500 }, .visible = .{ 200, 200 }, .deeper = .{ 200, 200 } },
+        // Moved, with no area.
+        .{ .child = relative(sized(test_tree.block(), 0, 500), up), .hidden = .{ 200, 500 }, .visible = .{ 200, 500 }, .deeper = .{ 200, 100 } },
+        .{ .child = relative(withMargins(sized(test_tree.block(), 0, 40), .{ 0, 0, 0, 500 }), .{ null, null, null, fixed(-450) }), .hidden = .{ 500, 100 }, .visible = .{ 500, 100 }, .deeper = .{ 200, 100 } },
+    };
+    var boxes: [cases.len][3]u64 = undefined;
+    for (cases, 0..) |case, i| {
+        for (&boxes[i], 0..) |*box, k| {
+            box.* = try scrollBox(&f, body, if (k == 1) .visible else .hidden);
+            const holder = if (k == 2) try f.tree.element(box.*, "div", sized(test_tree.block(), 100, 20)) else box.*;
+            if (case.before > 0) _ = try f.tree.element(holder, "div", sized(test_tree.block(), 10, case.before));
+            _ = try f.tree.element(holder, "div", case.child);
+        }
+    }
+    f.start();
+    for (cases, 0..) |case, i| for ([_][2]f64{ case.hidden, case.visible, case.deeper }, boxes[i], [_][]const u8{ "hidden", "visible", "deeper" }) |expected, box, which| {
+        errdefer std.debug.print("case {d}, {s}: ", .{ i, which });
+        try expectScrollSize(&f, box, expected[0], expected[1]);
+    };
+}
+
+test "a box's scroll size is the same whatever its overflow says, when its content has no area too: a child as wide as its 0 wide container (WPT css/cssom-view/scrollWidthHeight-contain-layout.html; GitHub #647)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const overflows = [_]platform.LayoutStyle.Overflow{ .visible, .hidden, .auto, .scroll, .clip };
+    const displays = [_]platform.LayoutStyle{ test_tree.block(), test_tree.inlineBlock() };
+    var boxes: [overflows.len][displays.len][2]u64 = undefined;
+    for (overflows, 0..) |overflow, o| for (displays, 0..) |display, d| for ([_]f64{ 0, 2 }, 0..) |padding, p| {
+        var style = sized(display, 0, 0);
+        style.overflow_x = overflow;
+        style.overflow_y = overflow;
+        style.padding = @splat(fixed(padding));
+        style.border = .{ 3, 3, 3, 3 };
+        boxes[o][d][p] = try f.tree.element(body, "div", style);
+        _ = try f.tree.element(boxes[o][d][p], "div", sized(test_tree.block(), null, 2000));
+    };
+    // What a box around it scrolls to is what has area.
+    const around = try scrollBox(&f, body, .hidden);
+    const inside = try f.tree.element(around, "div", sized(test_tree.block(), 0, 0));
+    _ = try f.tree.element(inside, "div", sized(test_tree.block(), null, 2000));
+    f.start();
+    for (overflows, 0..) |overflow, o| for (0..displays.len) |d| {
+        errdefer std.debug.print("overflow {t}, display {d}: ", .{ overflow, d });
+        try expectScrollSize(&f, boxes[o][d][0], 0, 2000);
+        try expectScrollSize(&f, boxes[o][d][1], 4, 2002);
+    };
+    try expectScrollSize(&f, inside, 0, 2000);
+    try expectScrollSize(&f, around, 200, 100);
+}
+
+test "a line box counts in the scrollable overflow where the flow put it, whatever moves what is on it (CSS Overflow 3 3.3, as Chrome, Firefox and Safari; GitHub #647)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const overflows = [_]platform.LayoutStyle.Overflow{ .hidden, .visible };
+    var text_boxes: [2]u64 = undefined;
+    var atomic_boxes: [2]u64 = undefined;
+    for (overflows, 0..) |overflow, o| {
+        // 300 of block, then a line whose text is moved out of it.
+        text_boxes[o] = try scrollBox(&f, body, overflow);
+        _ = try f.tree.element(text_boxes[o], "div", sized(test_tree.block(), null, 300));
+        const span = try f.tree.element(text_boxes[o], "span", relative(test_tree.inlineBox(), .{ fixed(-1000), null, null, fixed(-50) }));
+        _ = try f.tree.text(span, "XX");
+        // A line of one tall inline-block, moved up.
+        atomic_boxes[o] = try scrollBox(&f, body, overflow);
+        var atomic = relative(sized(test_tree.inlineBlock(), 10, 500), .{ fixed(-300), null, null, null });
+        atomic.vertical_align = .{ .kind = .top };
+        _ = try f.tree.element(atomic_boxes[o], "b", atomic);
+    }
+    f.start();
+    for (0..overflows.len) |o| {
+        try expectScrollSize(&f, text_boxes[o], 200, 310);
+        try expectScrollSize(&f, atomic_boxes[o], 200, 500);
+    }
+}
+
+test "a block in an inline box adds to the scrollable overflow what it adds beside it: the inline box itself has no box there (CSS 2 9.2.1.1, CSS Overflow 3 3.3; WPT css-overflow/scrollable-overflow-relative-positioned-block-in-inline.html; GitHub #647)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    // The line of the inline-block is 202 high (the baseline's descent).
+    // Moved in the span or moved with it: with it, the span's own place on
+    // the line counts too, as an inline box's always does.
+    const Holder = enum { container, span, moved_span };
+    const Case = struct { overflow: platform.LayoutStyle.Overflow, holder: Holder, height: f64 };
+    const cases = [_]Case{
+        .{ .overflow = .visible, .holder = .span, .height = 402 },
+        .{ .overflow = .visible, .holder = .container, .height = 402 },
+        .{ .overflow = .visible, .holder = .moved_span, .height = 702 },
+        .{ .overflow = .hidden, .holder = .span, .height = 702 },
+        .{ .overflow = .hidden, .holder = .container, .height = 702 },
+        .{ .overflow = .hidden, .holder = .moved_span, .height = 702 },
+    };
+    const up: [4]?LayoutLength = .{ null, null, fixed(300), null };
+    var boxes: [cases.len]u64 = undefined;
+    for (cases, &boxes) |case, *box| {
+        box.* = try scrollBox(&f, body, case.overflow);
+        _ = try f.tree.element(box.*, "b", sized(test_tree.inlineBlock(), 10, 200));
+        const holder = switch (case.holder) {
+            .container => box.*,
+            .span => try f.tree.element(box.*, "span", test_tree.inlineBox()),
+            .moved_span => try f.tree.element(box.*, "span", relative(test_tree.inlineBox(), up)),
+        };
+        const plain = sized(test_tree.block(), 10, 500);
+        _ = try f.tree.element(holder, "div", if (case.holder == .moved_span) plain else relative(plain, up));
+    }
+    f.start();
+    for (cases, boxes) |case, box| {
+        errdefer std.debug.print("{t}, in the {t}: ", .{ case.overflow, case.holder });
+        try expectScrollSize(&f, box, 200, case.height);
+    }
+}
+
+/// A 300px wide block with a 50x80 left float and a 60x110 right one, then
+/// "XXX" and a <br> with `clear`: the block and what ends it.
+fn floatsThenBreak(f: *Fixture, body: u64, clear: platform.LayoutStyle.Clear) !struct { u64, u64 } {
+    const p = try f.tree.element(body, "div", sized(test_tree.block(), 300, null));
+    _ = try f.tree.element(p, "div", floated(sized(test_tree.block(), 50, 80), .left));
+    _ = try f.tree.element(p, "div", floated(sized(test_tree.block(), 60, 110), .right));
+    _ = try f.tree.text(p, "XXX");
+    var br = test_tree.inlineBox();
+    br.clear = clear;
+    return .{ p, try f.tree.element(p, "br", br) };
+}
+
+test "a <br>'s clear puts the next line below the floats it names - left, right, both, none - where Chrome, Firefox and Safari put it (HTML 15.3.4 <br clear>, CSS 2 9.5.2; GitHub #709)" {
+    const Case = struct { clear: platform.LayoutStyle.Clear, x: f64, y: f64 };
+    for ([_]Case{
+        .{ .clear = .none, .x = 50, .y = 10 },
+        .{ .clear = .left, .x = 0, .y = 80 },
+        .{ .clear = .right, .x = 0, .y = 110 },
+        .{ .clear = .both, .x = 0, .y = 110 },
+    }) |case| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        const p, _ = try floatsThenBreak(&f, body, case.clear);
+        const after = try f.tree.text(p, "XX");
+        f.start();
+        try expectRect(.{ .x = case.x, .y = case.y, .width = 20, .height = 10 }, try f.rect(after));
+        try testing.expectEqual(case.y + 10, (try f.rect(p)).height);
+    }
+}
+
+test "a <br clear> that ends its block makes the block contain the floats; one before a float leaves it, one of the other side clears nothing, one in an inline box clears too (GitHub #709)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const last, _ = try floatsThenBreak(&f, body, .both);
+    var both = test_tree.inlineBox();
+    both.clear = .both;
+    var other = test_tree.inlineBox();
+    other.clear = .right;
+    const float = floated(sized(test_tree.block(), 50, 80), .left);
+    // Met after the <br>: not above its line, and not cleared by it.
+    const early = try f.tree.element(body, "div", sized(test_tree.block(), 300, null));
+    _ = try f.tree.text(early, "XXX");
+    _ = try f.tree.element(early, "br", both);
+    const later_float = try f.tree.element(early, "div", float);
+    const beside = try f.tree.text(early, "XX");
+    const gap = try f.tree.element(body, "div", sized(test_tree.block(), null, 100));
+    // Only a left float: clear: right names none.
+    const one_side = try f.tree.element(body, "div", sized(test_tree.block(), 300, null));
+    _ = try f.tree.element(one_side, "div", float);
+    _ = try f.tree.text(one_side, "XXX");
+    _ = try f.tree.element(one_side, "br", other);
+    const wrapped = try f.tree.text(one_side, "XX");
+    const second_gap = try f.tree.element(body, "div", sized(test_tree.block(), null, 100));
+    const nested = try f.tree.element(body, "div", sized(test_tree.block(), 300, null));
+    _ = try f.tree.element(nested, "div", float);
+    const bold = try f.tree.element(nested, "b", test_tree.inlineBox());
+    _ = try f.tree.text(bold, "XXX");
+    _ = try f.tree.element(bold, "br", both);
+    const below = try f.tree.text(nested, "XX");
+    f.start();
+    try testing.expectEqual(@as(f64, 110), (try f.rect(last)).height);
+    try expectRect(.{ .x = 0, .y = 120, .width = 50, .height = 80 }, try f.rect(later_float));
+    try expectRect(.{ .x = 50, .y = 120, .width = 20, .height = 10 }, try f.rect(beside));
+    try testing.expectEqual(@as(f64, 130), (try f.rect(gap)).y);
+    try expectRect(.{ .x = 50, .y = 240, .width = 20, .height = 10 }, try f.rect(wrapped));
+    try testing.expectEqual(@as(f64, 250), (try f.rect(second_gap)).y);
+    try expectRect(.{ .x = 0, .y = 430, .width = 20, .height = 10 }, try f.rect(below));
+}
+
+test "the body's overflow stays on the body when the root or the body has any containment (CSS Contain 2 2, CSS Overflow 3 3.1.4; GitHub #648)" {
+    for ([_][2]bool{ .{ false, false }, .{ true, false }, .{ false, true }, .{ true, true } }) |contained| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        var root_style = test_tree.block();
+        root_style.contained = contained[0];
+        var body_style = sized(test_tree.block(), null, 100);
+        body_style.overflow_x = .hidden;
+        body_style.overflow_y = .hidden;
+        body_style.contained = contained[1];
+        const html = try f.tree.element(TestTree.document.id, "html", root_style);
+        const body = try f.tree.element(html, "body", body_style);
+        _ = try f.tree.element(body, "div", sized(test_tree.block(), 900, 2000));
+        f.start();
+        const propagates = !contained[0] and !contained[1];
+        // What overflows the body is the viewport's to scroll, or the body's
+        // (the viewport is 800x600).
+        const root_box = f.layout.layoutBox(TestTree.document, .{ .id = html }).?;
+        try testing.expectEqual(@as(f64, if (propagates) 2000 else 600), root_box.scroll_height);
+        try testing.expectEqual(@as(f64, if (propagates) 900 else 800), root_box.scroll_width);
+        const body_box = f.layout.layoutBox(TestTree.document, .{ .id = body }).?;
+        try testing.expectEqual(@as(f64, 2000), body_box.scroll_height);
+        try testing.expectEqual(!propagates, body_box.flags.scroll_container);
+    }
+}
+
+test "a body whose overflow is the viewport's clips no hit: a point on what overflows it hits it; a body whose overflow is its own clips (CSS Overflow 3 3.1.4; GitHub #788)" {
+    const Overflow = platform.LayoutStyle.Overflow;
+    const Case = struct { root: [2]Overflow = .{ .visible, .visible }, body: [2]Overflow, contained: bool = false, clips: bool };
+    for ([_]Case{
+        // overflow: hidden, overflow-x: hidden (its overflow-y computes to
+        // auto), overflow: clip: each is the viewport's.
+        .{ .body = .{ .hidden, .hidden }, .clips = false },
+        .{ .body = .{ .hidden, .auto }, .clips = false },
+        .{ .body = .{ .clip, .clip }, .clips = false },
+        // The root's own overflow is the viewport's: the body keeps its own.
+        .{ .root = .{ .hidden, .hidden }, .body = .{ .hidden, .hidden }, .clips = true },
+        .{ .root = .{ .clip, .clip }, .body = .{ .hidden, .hidden }, .clips = true },
+        .{ .body = .{ .hidden, .hidden }, .contained = true, .clips = true },
+    }) |case| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        var root_style = test_tree.block();
+        root_style.overflow_x = case.root[0];
+        root_style.overflow_y = case.root[1];
+        var body_style = sized(test_tree.block(), null, 100);
+        body_style.overflow_x = case.body[0];
+        body_style.overflow_y = case.body[1];
+        body_style.contained = case.contained;
+        const html = try f.tree.element(TestTree.document.id, "html", root_style);
+        const body = try f.tree.element(html, "body", body_style);
+        const tall = try f.tree.element(body, "div", sized(test_tree.block(), 200, 2000));
+        f.start();
+        try testing.expectEqual(@as(?u64, tall), try f.hit(5, 50));
+        try testing.expectEqual(@as(?u64, if (case.clips) html else tall), try f.hit(5, 300));
+    }
+}

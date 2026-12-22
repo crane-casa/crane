@@ -1017,6 +1017,94 @@ test "an inline-block's text change reaches its shrink-to-fit width, and the lin
     try testing.expectEqual(full, f.layout.full_passes);
 }
 
+test "a relatively positioned box's inset changed moves it and its subtree, and lays out no sibling; the ancestors' extents follow (GitHub #647)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var style = sized(test_tree.block(), 50, 10);
+    style.position = .relative;
+    style.inset[0] = LayoutLength.fixed(5);
+    const moved = try f.tree.element(body, "div", style);
+    const inside = try f.tree.element(moved, "div", sized(test_tree.block(), 10, 5));
+    const after = try f.tree.element(body, "div", sized(test_tree.block(), null, 10));
+    try f.start();
+    const full = f.layout.full_passes;
+    try testing.expectEqual(@as(f64, 5), (try f.rect(inside)).y);
+    f.tree.at(moved).style.inset[0] = LayoutLength.fixed(300);
+    f.restyled(moved);
+    const layouts = f.doc().tree.layouts;
+    try f.expectWhole();
+    try testing.expectEqual(full, f.layout.full_passes);
+    // The box and its child, which reads its parent's style.
+    try testing.expect(f.doc().tree.layouts - layouts <= 2);
+    try testing.expectEqual(@as(f64, 300), (try f.rect(inside)).y);
+    try testing.expectEqual(@as(f64, 10), (try f.rect(after)).y);
+    try testing.expectEqual(@as(f64, 310), f.layout.layoutBox(TestTree.document, .{ .id = body }).?.scroll_height);
+    // Back to where the flow puts it.
+    f.tree.at(moved).style.inset[0] = .{};
+    f.restyled(moved);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 0), (try f.rect(inside)).y);
+    try testing.expectEqual(@as(f64, 20), f.layout.layoutBox(TestTree.document, .{ .id = body }).?.scroll_height);
+}
+
+test "a body put before the first one: the other's overflow is its own from then on, and its in-flow children count in its scroll size where the flow put them (CSS Overflow 3 3.1.4 and 3.3; GitHub #647)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    const html, const body = try test_tree.page(&f.tree);
+    var style = sized(test_tree.block(), 200, 100);
+    style.overflow_x = .hidden;
+    style.overflow_y = .hidden;
+    f.tree.at(body).style = style;
+    // Moved from 490 back to 40: a scroll container's own size counts it at
+    // 490, any other box's at 40.
+    var wide = sized(test_tree.block(), 10, 40);
+    wide.margin[3] = LayoutLength.fixed(490);
+    wide.position = .relative;
+    wide.inset[3] = LayoutLength.fixed(-450);
+    _ = try f.tree.element(body, "div", wide);
+    try f.start();
+    // The viewport's overflow: the body is no scroll container.
+    try testing.expectEqual(@as(f64, 200), f.layout.layoutBox(TestTree.document, .{ .id = body }).?.scroll_width);
+    const first = try f.tree.create(.{ .kind = .element, .name = "body", .style = sized(test_tree.block(), null, 10) });
+    try f.tree.insertBefore(html, first, body);
+    f.inserted(html, first);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 500), f.layout.layoutBox(TestTree.document, .{ .id = body }).?.scroll_width);
+    f.tree.remove(first);
+    f.removed(html, first);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 200), f.layout.layoutBox(TestTree.document, .{ .id = body }).?.scroll_width);
+}
+
+test "a <br>'s clear changed moves the lines after it, and its block's height, in place (GitHub #709)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const p = try f.tree.element(body, "div", sized(test_tree.block(), 300, null));
+    var float = sized(test_tree.block(), 50, 80);
+    float.float = .left;
+    _ = try f.tree.element(p, "div", float);
+    _ = try f.tree.text(p, "XXX");
+    const br = try f.tree.element(p, "br", test_tree.inlineBox());
+    const line = try f.tree.text(p, "XX");
+    const after = try f.tree.element(body, "div", sized(test_tree.block(), null, 10));
+    try f.start();
+    const full = f.layout.full_passes;
+    try testing.expectEqual(@as(f64, 10), (try f.rect(line)).y);
+    f.tree.at(br).style.clear = .both;
+    f.restyled(br);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 80), (try f.rect(line)).y);
+    try testing.expectEqual(@as(f64, 90), (try f.rect(after)).y);
+    f.tree.at(br).style.clear = .right;
+    f.restyled(br);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 10), (try f.rect(line)).y);
+    try testing.expectEqual(@as(f64, 20), (try f.rect(after)).y);
+    try testing.expectEqual(full, f.layout.full_passes);
+}
+
 test "a change nothing reported (the tree's version moved alone) lays out the whole document; a document-wide one too" {
     var f = try Fixture.init();
     defer f.deinit();
@@ -1109,7 +1197,8 @@ const Fuzz = struct {
     /// as Crane's style invalidation reports it - style/invalidation.zig
     /// markInserted: its new place may restyle it, which nothing else
     /// reports when it moved out of the element whose `.inherited` change
-    /// reached it).
+    /// reached it; 5: relatively positioned boxes are moved, by lengths and
+    /// percentages, both sides of an axis at once now and then).
     version: u8 = 2,
     /// An element inserted or moved under a connected parent is also
     /// reported `.style` (`insertedStyle`), whatever the version: the random
@@ -1173,6 +1262,16 @@ const Fuzz = struct {
         if (r.uintLessThan(u8, 16) == 0) s.clear = .both;
         if (r.uintLessThan(u8, 16) == 0) s.direction = .rtl;
         if (r.uintLessThan(u8, 20) == 0) s.size_containment = .size;
+        if (self.version < 5) return s;
+        if (s.position == .static and r.uintLessThan(u8, 5) == 0) s.position = .relative;
+        if (s.position == .relative) for (&s.inset) |*inset| {
+            const value: f64 = @floatFromInt(@as(i32, @intCast(r.uintLessThan(u32, 80))) - 30);
+            switch (r.uintLessThan(u8, 5)) {
+                0, 1 => {},
+                2, 3 => inset.* = LayoutLength.fixed(value),
+                else => inset.* = LayoutLength.percentage(value),
+            }
+        };
         return s;
     }
 
@@ -1447,6 +1546,68 @@ test "fuzz: random mutations, each reported, then reads: every incremental layou
 test "fuzz (version 4): insertions and removals reported with the child - every kind at every position, comments, subtrees built before their insertion, removed nodes freed before the read, an inserted element restyled" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x584);
     for (0..60) |_| try fuzzRound(prng.random().int(u64), 4);
+}
+
+test "fuzz (version 5): relatively positioned boxes moved, in flow, inline, floated and around positioned ones, their insets changed (GitHub #647)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x647);
+    for (0..60) |_| try fuzzRound(prng.random().int(u64), 5);
+}
+
+/// A relatively positioned box of `style` whose left and right insets are both
+/// set: the containing block's direction says which one moves it (CSS 2 9.4.3) -
+/// 10px to the right in an ltr one, 30px to the left in an rtl one.
+fn movedBySide(style: LayoutStyle) LayoutStyle {
+    var s = sized(style, 20, 10);
+    s.position = .relative;
+    s.inset[3] = LayoutLength.fixed(10);
+    s.inset[1] = LayoutLength.fixed(30);
+    return s;
+}
+
+test "a relatively positioned inline-block with both sides set, in an inline box, is moved by the other one when its block's direction changes (GitHub #647)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const p = try f.tree.element(body, "p", sized(test_tree.block(), 100, null));
+    const span = try f.tree.element(p, "span", test_tree.inlineBox());
+    const moved = try f.tree.element(span, "b", movedBySide(test_tree.inlineBlock()));
+    try f.start();
+    const full = f.layout.full_passes;
+    try testing.expectEqual(@as(f64, 10), (try f.rect(moved)).x);
+    // Its own style and what it is offered are as they were.
+    f.tree.at(p).style.direction = .rtl;
+    f.restyled(p);
+    try f.expectWhole();
+    try testing.expectEqual(full, f.layout.full_passes);
+    // The line starts at the right edge: at 80, then 30 to the left.
+    try testing.expectEqual(@as(f64, 50), (try f.rect(moved)).x);
+}
+
+test "a relatively positioned float with both sides set is moved by the other one when a new box with another direction holds it (GitHub #647)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const level = try f.tree.element(body, "div", sized(test_tree.block(), 300, null));
+    const holder = try f.tree.element(level, "div", test_tree.contents());
+    _ = try f.tree.text(holder, "XX");
+    var style = movedBySide(test_tree.block());
+    style.float = .left;
+    const moved = try f.tree.element(holder, "b", style);
+    // A block beside them: the text and the float are in an anonymous block.
+    _ = try f.tree.element(level, "div", sized(test_tree.block(), null, 10));
+    try f.start();
+    const full = f.layout.full_passes;
+    try testing.expectEqual(@as(f64, 10), (try f.rect(moved)).x);
+    f.tree.at(holder).style = test_tree.block();
+    f.tree.at(holder).style.direction = .rtl;
+    f.restyled(holder);
+    try f.expectWhole();
+    try testing.expectEqual(full, f.layout.full_passes);
+    try testing.expectEqual(@as(f64, -30), (try f.rect(moved)).x);
+}
+
+test "a fuzz round that once differed (version 5): relatively positioned boxes under an element that is a block with its own direction now (GitHub #647; launch seed 0xe938f34f3cad8a86)" {
+    try fuzzRound(0x2d2a698f3dc8e73e, 5);
 }
 
 test "fuzz rounds that once differed: a float that is a block now, display: contents to none, a chain under a float's context root" {

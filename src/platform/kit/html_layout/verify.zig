@@ -40,6 +40,7 @@ pub fn differsAt(incremental: *Tree, whole: *Tree, buffer: []u8, at: *At) ?[]con
     if (incremental.liveCount() != whole.liveCount()) return check.say("{d} live boxes, the whole layout {d} (a box left unlinked or unfreed)", .{ incremental.liveCount(), whole.liveCount() });
     if (incremental.by_node.count() != whole.by_node.count()) return check.say("{d} nodes with a box, the whole layout {d}", .{ incremental.by_node.count(), whole.by_node.count() });
     if (incremental.styles.count() != whole.styles.count()) return check.say("{d} distinct styles kept, the whole layout {d} (a style reference not released)", .{ incremental.styles.count(), whole.styles.count() });
+    if (incremental.offsets.count() != whole.offsets.count()) return check.say("{d} boxes moved by relative positioning, the whole layout {d}", .{ incremental.offsets.count(), whole.offsets.count() });
     if (incremental.positioned.count() != whole.positioned.count()) return check.say("{d} positioned boxes, the whole layout {d}", .{ incremental.positioned.count(), whole.positioned.count() });
     return null;
 }
@@ -93,8 +94,8 @@ const Check = struct {
         const frags_b = self.b.fragmentsOf(b);
         if (frags_a.len != frags_b.len) return self.say("node {d}: {d} fragments, the whole layout {d}", .{ node, frags_a.len, frags_b.len });
         if (frags_a.len > 0) {
-            const oax, const oay = self.a.contentOrigin(self.a.frameOf(ia));
-            const obx, const oby = self.b.contentOrigin(self.b.frameOf(ib));
+            const oax, const oay = self.a.flowOrigin(ia);
+            const obx, const oby = self.b.flowOrigin(ib);
             for (frags_a, frags_b, 0..) |ra, rb, i| {
                 if (!near(oax + ra.x, obx + rb.x) or !near(oay + ra.y, oby + rb.y) or !near(ra.width, rb.width) or !near(ra.height, rb.height))
                     return self.say("node {d}: fragment {d} at {d},{d} {d}x{d}, the whole layout {d},{d} {d}x{d}", .{ node, i, oax + ra.x, oay + ra.y, ra.width, ra.height, obx + rb.x, oby + rb.y, rb.width, rb.height });

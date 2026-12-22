@@ -128,12 +128,20 @@ const vtable: inspector_probes.VTable = .{
     .control_value_changed = controlValueChanged,
     .style_element_created = styleElementCreated,
     .force_pseudo_state = forcePseudoState,
+    .force_starting_style = forceStartingStyle,
 };
 
 /// Whether a CSS agent of the Browser forces `which` on `element`.
 fn forcePseudoState(context: *anyopaque, element: *runtime.Instance, which: inspector_probes.ForcedPseudo) bool {
     var buffer: [max_agents]*PageSession = undefined;
     for (agentsOf(context, &buffer)) |session| if (css_domain.forcesPseudoState(session, element, which)) return true;
+    return false;
+}
+
+/// Whether a CSS agent of the Browser keeps `element` in its starting style.
+fn forceStartingStyle(context: *anyopaque, element: *runtime.Instance) bool {
+    var buffer: [max_agents]*PageSession = undefined;
+    for (agentsOf(context, &buffer)) |session| if (css_domain.forcesStartingStyle(session, element)) return true;
     return false;
 }
 

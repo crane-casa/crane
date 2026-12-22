@@ -68,6 +68,7 @@ const view_transition_tree = @import("../view_transitions.zig");
 const selector_matching = @import("../selector_matching.zig");
 const attribute_values = @import("../attribute_values.zig");
 const html_pseudo_classes = @import("../html_pseudo_classes.zig");
+const inspector_probes = @import("../inspector_probes.zig");
 const hooks = @import("hooks.zig");
 const sheet_mod = @import("sheet.zig");
 const style_rules = @import("rules.zig");
@@ -2241,7 +2242,9 @@ const Resolution = struct {
     smil_source: css.cascade.Source = .{ .origin = .author },
     candidates: std.ArrayList(u32) = .empty,
     /// collectMatched matches the rules inside @starting-style too: the
-    /// starting style's cascade (CSS Transitions 2 3.3).
+    /// starting style's cascade (CSS Transitions 2 3.3), and any cascade of
+    /// an element DevTools keeps in its starting style
+    /// (`forcedStartingStyle`).
     starting: bool = false,
     /// A rule inside @starting-style matched since `starting` was set.
     starting_matched: bool = false,
@@ -4757,6 +4760,7 @@ fn startingStyle(res: *Resolution, element: *runtime.Instance, node: *NodeBase, 
     // (resolveAnimated reads it): this one is the starting style's alone.
     const after_matched = res.matched;
     const after_own_blocks = res.own_blocks;
+    const after_generated = res.generated;
     res.matched = .empty;
     res.starting = true;
     res.starting_matched = false;
@@ -4764,6 +4768,7 @@ fn startingStyle(res: *Resolution, element: *runtime.Instance, node: *NodeBase, 
         res.matched.deinit(res.allocator);
         res.matched = after_matched;
         res.own_blocks = after_own_blocks;
+        res.generated = after_generated;
         res.starting = false;
     }
     // Its state reads mark nothing: the starting style is never cached.
@@ -6137,6 +6142,15 @@ fn rootOf(element: *runtime.Instance) ?*NodeBase {
 /// Cascade 5 section 5: every declaration block that applies to the
 /// element, with where it enters the cascade.
 fn collectMatched(res: *Resolution, element: *runtime.Instance, node: *NodeBase, state: *ElementStyle, pseudo: ?[]const u8, reads: *selector_matching.StateReads) Error!void {
+    if (!forcedStartingStyle(element)) return collectMatchedKeyed(res, element, node, state, pseudo, reads);
+    const starting = res.starting;
+    res.starting = true;
+    defer res.starting = starting;
+    return collectMatchedKeyed(res, element, node, state, pseudo, reads);
+}
+
+/// `collectMatched`, with the storage its keys are collected in.
+fn collectMatchedKeyed(res: *Resolution, element: *runtime.Instance, node: *NodeBase, state: *ElementStyle, pseudo: ?[]const u8, reads: *selector_matching.StateReads) Error!void {
     // The keys' buffers, and nothing else: ReleaseSafe writes 0xAA over an
     // `undefined` buffer where it is declared - 3 KB on every resolution,
     // 2.3 M instructions of a documentation page's restyle (lane sel667,
@@ -6154,6 +6168,15 @@ fn collectMatched(res: *Resolution, element: *runtime.Instance, node: *NodeBase,
     var scratch: KeyScratch = undefined;
     if (sharing) |s| return recordMatched(&scratch, s, res, element, node, state, reads);
     return collectMatchedWith(false, &scratch, res, element, node, state, pseudo, reads);
+}
+
+/// Whether DevTools keeps `element` in its starting style (CSS.
+/// forceStartingStyle; GitHub #769): the rules inside @starting-style join
+/// its cascade and its pseudo-elements', as Blink's ElementRuleCollector asks
+/// probe::ForceStartingStyle for the pseudo-element and for its originating
+/// element. One load and a branch while no DOM agent is enabled anywhere.
+inline fn forcedStartingStyle(element: *runtime.Instance) bool {
+    return inspector_probes.active() and inspector_probes.forceStartingStyle(element);
 }
 
 /// collectMatched of an element whose answers its path keeps
@@ -6649,7 +6672,7 @@ fn generatedIn(comptime recording: bool, res: *Resolution, matcher: *selector_ma
     for (res.candidates.items) |index| {
         const rule = &contents.rules.items[index];
         const name = rule.pseudo orelse continue;
-        if (rule.starting) continue;
+        if (rule.starting and !res.starting) continue;
         if (found.has(name)) {
             // Not matched here: another element of the path may need it.
             if (recording and (std.mem.eql(u8, name, "marker") or declaresContent(rule.block))) try noteGeneratedStep(res, rule, rule.scope == null);
