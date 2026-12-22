@@ -293,6 +293,16 @@ const Implementation = struct { form: ?FormSteps = null, element: ?ElementSteps 
 // process-wide: immutable function pointers installed at process start; all mutable data belongs to elements or agents, so many Browsers and threads share no reaction state
 var implementation: Hook(Implementation) = .init(.{});
 
+/// The installed implementation, for a test that wraps some of its steps (`overrideForTest`).
+pub fn installedForTest() Implementation {
+    if (!@import("builtin").is_test) @compileError("installedForTest is for tests");
+    return implementation.get();
+}
+/// A test's own implementation - the installed one with steps that count, say - until `restore()`.
+pub fn overrideForTest(value: Implementation) @TypeOf(implementation).Override {
+    return implementation.overrideForTest(value);
+}
+
 pub fn installElement(steps: ElementSteps) void {
     implementation.installField("element", steps);
 }

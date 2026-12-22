@@ -11,6 +11,7 @@
 1. A step for one kind: `pub const node_steps: dom.node_steps.Steps = .{ .insertion = &inserted, ... }` as the first decl of the impl's InternalState. Keep the step's own brand check: a Debug build calls every skipped step and fails if one acts.
 2. A step every element shares: `dom.node_steps.registerInsertion(.{ .run = &f, .filter = .{ .elements = true, .connected = true }, .phase = .after_kind })` from installHooks, with the filter's condition as the function's first test.
 3. A step keyed on the PARENT's kind (a media element's source children, its cursor): `child_insertion` / `child_removing` / `child_moving` on the parent's kind.
-4. An impl whose InternalState is a type shared outside it (html's StyleBlock, the script element state) registers a generic step filtered to its own kind (`.kinds`).
+4. An impl whose InternalState is a type shared outside it (html's StyleBlock, the script element state) wraps it in an InternalState of its own that holds it and declares `node_steps` (keep `embedded_in_state` when the shared type had it), never a generic step filtered by kind: a kind test per node per generic step was about 40% of what the generic dispatch still cost (lane ins653 D5).
+5. The generic steps' dispatch reads a table built at registration: for each value of the node's facts (element, connected, subtree root, rare data, document), the steps whose filter those facts pass, as a bit per step - no test per step.
 
 **Takeaway**: **Never add a DOM step to a global list that every node walks: declare it on the type it belongs to (`node_steps`), and keep the global list for the steps every element shares, each behind a filter tested before the call.**
