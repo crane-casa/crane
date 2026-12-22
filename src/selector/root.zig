@@ -43,6 +43,7 @@ pub const Combinator = parser.Combinator;
 pub const AttributeSelector = parser.AttributeSelector;
 pub const ClassSelector = parser.ClassSelector;
 pub const ClassOperand = parser.ClassOperand;
+pub const AttributeOperand = parser.AttributeOperand;
 pub const AttributeMatcher = parser.AttributeMatcher;
 pub const PseudoClassSelector = parser.PseudoClassSelector;
 pub const PseudoClassKind = parser.PseudoClassKind;
@@ -58,7 +59,6 @@ pub const AncestorBloomFilter = infra.AncestorBloomFilter;
 
 pub const cache = @import("cache.zig");
 pub const SelectorQueryCache = cache.SelectorQueryCache;
-pub const AttributeName = cache.AttributeName;
 pub const NthIndexCache = cache.NthIndexCache;
 pub const HasSelectorCache = cache.HasSelectorCache;
 

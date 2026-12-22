@@ -1629,9 +1629,12 @@ pub const QueryStats = struct {
     fast_filtered: usize = 0,
     general: usize = 0,
     /// The matchers made for matches() and closest() (selector_matching.DomCall), and the reads of an attribute selector's
-    /// name as an id for them (selector.AttributeName).
+    /// name as an id for them (selector.AttributeOperand).
     matchers: usize = 0,
     name_reads: usize = 0,
+    /// The selectors of a list a walk matched at an element, past what its
+    /// name, attributes and class said of them (selector_matching.ListFilter).
+    list_matches: usize = 0,
     /// querySelector and querySelectorAll candidates whose combinators the
     /// query's chain walked (selector_matching.QueryChain), and those an
     /// ancestor's remembered answer decided.

@@ -574,6 +574,32 @@ pub const AttributeSelector = struct {
     /// in an HTML document matches ASCII case-insensitively (without `s`).
     /// Decided once, here, so matching plain selectors never looks it up.
     html_case_insensitive_value: bool = false,
+    operand: AttributeOperand = .{},
+};
+
+/// An attribute selector's name, in no namespace, as the ids elements'
+/// attributes have (dom.attribute_names; lane sel667, GitHub #689): kept in
+/// the selector as a class's token is (`ClassOperand`), written and read by
+/// the DOM's query matcher alone, and a weak one too - right while no name's
+/// record was made or freed since it was read (`changes`). Blink's selector
+/// holds the name as a QualifiedName, whose record it keeps alive
+/// (core/css/css_selector.h, Attribute()).
+pub const AttributeOperand = struct {
+    /// dom.attribute_names' `changesOf` when `names` were read; no count is
+    /// `unread`.
+    changes: u64 = unread,
+    names: Names = .{},
+
+    pub const unread = std.math.maxInt(u64);
+
+    /// The ids of the name as written and of its ASCII lowercase, in one word;
+    /// `none` where no attribute has it.
+    pub const Names = packed struct(u64) {
+        written: u32 = none,
+        lower: u32 = none,
+
+        pub const none = std.math.maxInt(u32);
+    };
 };
 
 /// Attribute matching operators

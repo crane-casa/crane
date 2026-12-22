@@ -1,5 +1,5 @@
 //! matches() and closest() test a selector's type, ID, classes and attributes against an element with no matcher made, and an
-//! attribute's name as the id it was read as (dom.selector_matching `DomCall.restIs`, `attributeIs`; lane sel667 round 6,
+//! attribute's name as the id it was read as (dom.selector_matching `DomCall.compoundIs`, `attributeIs`; lane sel667 round 6,
 //! GitHub #689). A matcher's twenty stores were a fifth of `el.closest('article.card')`.
 //!
 //! In a build with Debug modules each answer is compared with the general matcher's, and an attribute's with its bytes'.

@@ -116,7 +116,7 @@ inline fn findFirst(operands: *AttributeOperands, in_quirks: *Narrowing, call: *
     defer nth_cache.deinit();
     matcher.nth_cache = &nth_cache;
     if (plan.attribute_operands) {
-        operands.begin(call.browser, plan);
+        operands.begin(call.browser);
         matcher.attribute_operands = operands;
     }
     QueryHas.begin(&matcher, plan.keeps_has);
@@ -179,7 +179,7 @@ inline fn querySelectorAllWith(operands: *AttributeOperands, in_quirks: *Narrowi
     defer nth_cache.deinit();
     matcher.nth_cache = &nth_cache;
     if (plan.attribute_operands) {
-        operands.begin(call.browser, plan);
+        operands.begin(call.browser);
         matcher.attribute_operands = operands;
     }
     QueryHas.begin(&matcher, plan.keeps_has);
@@ -353,13 +353,16 @@ fn testEach(matcher: *const Matcher, walk: anytype, list: *const SelectorList, f
         return;
     }
     switch (fast) {
-        .none => while (walk.next()) |node| {
-            const ok = switch (combinators) {
-                .open => matcher.matchesList(.{ .node = node }, list),
-                .decided => matcher.matchesCompound(.{ .node = node }, &list.selectors[0].compound),
-            };
-            if (debug_checks and combinators == .decided) checkTestedInline(matcher, node, list, ok);
-            if (ok) if (!try take(context, node)) return;
+        .none => {
+            if (combinators == .open and list.selectors.len > 1 and list.selectors.len <= ListFilter.most) return testEachOfList(matcher, walk, list, context, take);
+            while (walk.next()) |node| {
+                const ok = switch (combinators) {
+                    .open => matcher.matchesList(.{ .node = node }, list),
+                    .decided => matcher.matchesCompound(.{ .node = node }, &list.selectors[0].compound),
+                };
+                if (debug_checks and combinators == .decided) checkTestedInline(matcher, node, list, ok);
+                if (ok) if (!try take(context, node)) return;
+            }
         },
         .all => while (walk.next()) |node| {
             if (!try take(context, node)) return;
@@ -466,13 +469,13 @@ fn WalkFilter(comptime kind: std.meta.Tag(SubjectFilter)) type {
 /// sel667, GitHub #743): its attributes' names compared with one number and, for an exact value, that one's value with
 /// another. The matcher asked an element's questions of the selector again at each: 105 instructions an element.
 const AttributeTest = packed struct(u64) {
-    /// The name's id; `AttributeName.none`: ask the matcher (`Matcher.matchesAttribute`) at each element.
+    /// The name's id; `Names.none`: ask the matcher (`Matcher.matchesAttribute`) at each element.
     name: u32,
     /// The value's id; `.none`'s for a selector of the name alone.
     value: u32,
 
     const Kind = enum { matcher, presence, exact };
-    const by_matcher: AttributeTest = .{ .name = selector.AttributeName.none, .value = @backingInt(attribute_values.ValueId.none) };
+    const by_matcher: AttributeTest = .{ .name = selector.AttributeOperand.Names.none, .value = @backingInt(attribute_values.ValueId.none) };
 
     inline fn of(matcher: *const Matcher, attribute: *const AttributeSelector, scope: *runtime.BrowserScope) AttributeTest {
         if (attribute.namespace != .none) return by_matcher;
@@ -495,6 +498,275 @@ const AttributeTest = packed struct(u64) {
         if (as == .matcher) return matcher.matchesAttribute(data, attribute);
         const index = data.indexOfNameId(@fromBackingInt(self.name)) orelse return false;
         return as == .presence or data.valueIdAt(index) == @as(attribute_values.ValueId, @fromBackingInt(self.value));
+    }
+};
+
+/// `testEach` for a selector list (`ListFilter`). It declares the filter and nothing else, so that ReleaseSafe does not
+/// write 0xAA over its 2 KB for each query: the user's approval, 2026-11-06, as at `DomCall.first`.
+noinline fn testEachOfList(matcher: *const Matcher, walk: anytype, list: *const SelectorList, context: anytype, comptime take: anytype) error{OutOfMemory}!void {
+    @setRuntimeSafety(false);
+    var filter: ListFilter = undefined;
+    return testEachOfListWith(&filter, matcher, walk, list, context, take);
+}
+
+inline fn testEachOfListWith(filter: *ListFilter, matcher: *const Matcher, walk: anytype, list: *const SelectorList, context: anytype, comptime take: anytype) error{OutOfMemory}!void {
+    filter.read(matcher, list);
+    const reader = matcher.reader;
+    // A copy: a walk whose address went to another function is loaded and
+    // stored for every element.
+    var own = walk.*;
+    defer walk.* = own;
+    while (own.next()) |node| {
+        const left = filter.of(reader.viewOf(node));
+        const ok = left & filter.whole != 0 or (left != 0 and filter.matchesOneOf(left, node));
+        if (debug_checks) checkTestedInline(matcher, node, list, ok);
+        if (ok) if (!try take(context, node)) return;
+    }
+}
+
+/// What a walk for a selector LIST asks of an element before it matches one of the selectors with it: which of them the
+/// element's name, its attributes and its class leave (lane sel667, GitHub #667, #664). A list has no one subject to filter
+/// by, so every selector was matched at every element: `a[href], button:not([disabled]), select, [tabindex]` - what a script
+/// asks for what a user can act on - was some 2,000 instructions an element, and most elements are none of them. Here a
+/// name's selectors are worked out once for the walk, an element's attributes are read once for all of the list, and a
+/// selector that asks nothing more is not matched at all.
+///
+/// The engines match a list's selectors one after another at each element: Blink (core/css/selector_query.cc,
+/// SelectorQuery::Execute: more than one selector is ExecuteSlow's, SelectorListMatches), WebKit (dom/SelectorQuery.cpp,
+/// executeSingleMultiSelectorData, and executeCompiledSingleMultiSelectorData over its compiled selectors), Stylo
+/// (dom_apis.rs, query_selector_slow: matches_selector_list). Rules by ID, class, attribute and name are what Blink's
+/// RuleSet keeps for its style engine; this is that, for one query.
+const ListFilter = struct {
+    /// Some of the list's selectors: bit i is its i-th.
+    const Set = u32;
+    const most = @bitSizeOf(Set);
+
+    matcher: *const Matcher,
+    list: *const SelectorList,
+    /// Those an element can match by what its Browser's records say; of them, those with a type selector, an attribute or
+    /// ID that is asked for here, and a class.
+    possible: Set,
+    typed: Set,
+    keyed: Set,
+    classed: Set,
+    /// Those that ask nothing more: one that is left is a match.
+    whole: Set,
+    /// A bit for the low six of each wanted name's id: most of an element's attributes are none of them.
+    bloom: u64,
+    key_count: usize,
+    keys: [2 * most]AttributeKey,
+    class_count: usize,
+    classes: [most]ClassKey,
+    table: ?*attribute_values.Table,
+    /// The table's `operand_frees` when `classes` were read (parser.ClassOperand).
+    frees: u64,
+    /// For the names met, by address, and the class values met, by id, the selectors they leave: the last met of those
+    /// that share a place.
+    names: [name_places]usize,
+    of_names: [name_places]Set,
+    values: [value_places]u32,
+    of_values: [value_places]Set,
+
+    const AttributeKey = struct {
+        name: u32,
+        /// The value it must have; `any_value` for one with any.
+        value: u32,
+        set: Set,
+    };
+    const ClassKey = struct { token: attribute_values.ValueId, set: Set };
+
+    /// No attribute's value is `.none`.
+    const any_value: u32 = @backingInt(attribute_values.ValueId.none);
+    const name_bits = 6;
+    const name_places = 1 << name_bits;
+    const value_places = 16;
+
+    /// Reads `list`, for a query of `matcher`.
+    fn read(self: *ListFilter, matcher: *const Matcher, list: *const SelectorList) void {
+        self.matcher = matcher;
+        self.list = list;
+        self.table = if (matcher.quirks) null else attribute_values.classTable(matcher.reader.scope);
+        // Twice when reading one class's id freed another's record, and
+        // then without them.
+        for (0..3) |round| {
+            self.frees = if (self.table) |table| table.operand_frees else 0;
+            self.possible = 0;
+            self.typed = 0;
+            self.keyed = 0;
+            self.classed = 0;
+            self.whole = 0;
+            self.bloom = 0;
+            self.key_count = 0;
+            self.class_count = 0;
+            for (list.selectors, 0..) |*complex, i| self.readSelector(complex, @as(Set, 1) << @intCast(i), round < 2);
+            if (self.classed == 0 or self.table.?.operand_frees == self.frees) break;
+        }
+        if (self.typed != 0) self.names = @splat(0);
+        if (self.classed != 0) self.values = @splat(0);
+    }
+
+    fn readSelector(self: *ListFilter, complex: *const ComplexSelector, one: Set, classes: bool) void {
+        const scope = self.matcher.reader.scope;
+        const compound = &complex.compound;
+        var whole = complex.combinators.len == 0 and !complex.is_relative and !compound.active_hover_quirk;
+        var typed = false;
+        var keyed = false;
+        var classed = false;
+        for (compound.simple_selectors) |*simple| switch (simple.*) {
+            .Universal => |universal| if (universal.namespace != .any) {
+                whole = false;
+            },
+            .Type => typed = true,
+            .Class => |*class| {
+                if (self.matcher.quirks or !classes or classed) {
+                    whole = false;
+                    continue;
+                }
+                // No table, or no token: no element has the class.
+                const token = classOperand(false, self.table orelse return, class);
+                if (token == .empty) return;
+                if (token == by_bytes) {
+                    whole = false;
+                    continue;
+                }
+                self.classes[self.class_count] = .{ .token = token, .set = one };
+                self.class_count += 1;
+                classed = true;
+            },
+            .Id => |*id| {
+                if (self.matcher.quirks or keyed) {
+                    whole = false;
+                    continue;
+                }
+                const value = IndexPlan.valueIdOf(scope, id.id) orelse return;
+                self.addKey(@backingInt(comptime attribute_names.comptimeLocalId("id")), @backingInt(value), one);
+                keyed = true;
+            },
+            .Attribute => |*attribute| {
+                if (attribute.namespace != .none or keyed) {
+                    whole = false;
+                    continue;
+                }
+                const names = namesOf(attribute, scope);
+                const none = selector.AttributeOperand.Names.none;
+                // In an HTML document an HTML element's name is compared in
+                // lowercase and any other's as written: either will do here.
+                const cased = attribute.lower_name.ptr != attribute.name.ptr and self.matcher.html_document;
+                if (names.written == none and (!cased or names.lower == none)) return;
+                var value = any_value;
+                if (IndexPlan.exactValue(attribute, self.matcher)) |bytes| {
+                    value = @backingInt(IndexPlan.valueIdOf(scope, bytes) orelse return);
+                } else if (attribute.matcher != .Presence) whole = false;
+                if (names.written != none) self.addKey(names.written, value, one);
+                if (cased) {
+                    if (names.lower != none) self.addKey(names.lower, value, one);
+                    whole = false;
+                }
+                keyed = true;
+            },
+            else => whole = false,
+        };
+        self.possible |= one;
+        if (typed) self.typed |= one;
+        if (keyed) self.keyed |= one;
+        if (classed) self.classed |= one;
+        if (whole) self.whole |= one;
+    }
+
+    fn addKey(self: *ListFilter, name: u32, value: u32, one: Set) void {
+        self.keys[self.key_count] = .{ .name = name, .value = value, .set = one };
+        self.key_count += 1;
+        self.bloom |= @as(u64, 1) << @truncate(name);
+    }
+
+    /// The selectors the element of `data` may match.
+    inline fn of(self: *ListFilter, data: ElementData) Set {
+        var left = if (self.typed == 0) self.possible else self.ofName(data);
+        if (left & self.keyed != 0) left &= ~self.keyed | self.byAttributes(data);
+        if (left & self.classed != 0) left &= self.byClass(data);
+        return left;
+    }
+
+    inline fn ofName(self: *ListFilter, data: ElementData) Set {
+        const address = @intFromPtr(data.name);
+        const place: usize = @intCast((@as(u64, address) *% 0x9E3779B97F4A7C15) >> (64 - name_bits));
+        return if (self.names[place] == address) self.of_names[place] else self.askName(place, data);
+    }
+
+    noinline fn askName(self: *ListFilter, place: usize, data: ElementData) Set {
+        var left = self.possible;
+        var rest = self.possible & self.typed;
+        while (rest != 0) : (rest &= rest - 1) {
+            // First, where a compound has one: before it only a parser's
+            // namespace constraint.
+            const simples = self.list.selectors[@ctz(rest)].compound.simple_selectors;
+            for (simples) |*simple| switch (simple.*) {
+                .Type => |*tag| if (!self.matcher.matchesType(data, tag.tag_name, tag.lower_name, tag.namespace)) {
+                    left &= ~(rest & (~rest + 1));
+                },
+                else => {},
+            };
+        }
+        self.names[place] = @intFromPtr(data.name);
+        self.of_names[place] = left;
+        return left;
+    }
+
+    /// Those whose attribute or ID the element has.
+    inline fn byAttributes(self: *const ListFilter, data: ElementData) Set {
+        var found: Set = 0;
+        for (data.data.stored()) |entry| {
+            const name = @backingInt(entry.name);
+            if (self.bloom >> @truncate(name) & 1 == 0) continue;
+            for (self.keys[0..self.key_count]) |*key| {
+                if (key.name == name and (key.value == any_value or key.value == @backingInt(entry.value))) found |= key.set;
+            }
+        }
+        return found;
+    }
+
+    /// Those with no class, and those whose class the element has.
+    inline fn byClass(self: *ListFilter, data: ElementData) Set {
+        const id = data.classId();
+        if (id == .empty) return ~self.classed;
+        const place = @backingInt(id) % value_places;
+        // Matching a selector may read another class's id, and free the
+        // record of one of these.
+        if (self.values[place] == @backingInt(id) and self.table.?.operand_frees == self.frees) return self.of_values[place];
+        return self.askClass(place, id);
+    }
+
+    noinline fn askClass(self: *ListFilter, place: usize, id: attribute_values.ValueId) Set {
+        const table = self.table.?;
+        // What the ids name now is not known: the matcher reads them afresh.
+        if (table.operand_frees != self.frees) return self.leaveClasses();
+        var found = ~self.classed;
+        for (self.classes[0..self.class_count]) |*class| {
+            // No memory for the value's tokens: the matcher compares bytes.
+            if (hasOperand(table, id, class.token) catch return self.leaveClasses()) found |= class.set;
+        }
+        self.values[place] = @backingInt(id);
+        self.of_values[place] = found;
+        return found;
+    }
+
+    /// The rest of the walk leaves its classes to the matcher.
+    fn leaveClasses(self: *ListFilter) Set {
+        self.whole &= ~self.classed;
+        self.classed = 0;
+        return ~@as(Set, 0);
+    }
+
+    /// Whether the element `node` matches one of `left`.
+    noinline fn matchesOneOf(self: *const ListFilter, left: Set, node: *NodeBase) bool {
+        var rest = left;
+        while (rest != 0) : (rest &= rest - 1) {
+            if (debug_checks) if (self.matcher.query_stats) |stats| {
+                stats.list_matches += 1;
+            };
+            if (self.matcher.matchesComplex(.{ .node = node }, &self.list.selectors[@ctz(rest)])) return true;
+        }
+        return false;
     }
 };
 
@@ -838,7 +1110,7 @@ inline fn closestFromWith(operands: *AttributeOperands, call: DomCall, scope: *N
     call.count("matchers");
     var matcher = call.matcher(scope);
     if (plan.attribute_operands) {
-        operands.begin(call.browser, plan);
+        operands.begin(call.browser);
         matcher.attribute_operands = operands;
     }
     QueryHas.begin(&matcher, plan.keeps_has);
@@ -965,13 +1237,17 @@ const DomCall = struct {
         if (node.node_type != ELEMENT_NODE) return false;
         const data = self.viewOf(node);
         const answer = switch (plan.fast) {
-            .none => matchesWhole(node, list, self.document, self.browser, self.context, self.delta),
+            .none => switch (listIs(node, list, self.browser, self.context, self.delta)) {
+                .no => false,
+                .yes => true,
+                .ask => matchesWhole(node, list, self.document, self.browser, self.context, self.delta),
+            },
             .all => true,
             .tag => |*tag| typeIs(self.context.html_document, data, tag.name, tag.lower_name),
             .class => |class| classIs(self.context.quirks, data, class),
             .id => |id| idIs(self.context.quirks, data, id),
-            .attribute => |attribute| if (plan.attribute.selector == attribute) attributeIs(self, &plan.attribute, data) else matchesAttribute(node, attribute, self.document, self.browser, self.context, self.delta),
-            .filtered => |*filter| self.passes(data, filter) and switch (self.restIs(plan, &list.selectors[0], data)) {
+            .attribute => |attribute| if (attribute.namespace == .none) attributeIs(self, attribute, data) else matchesAttribute(node, attribute, self.document, self.browser, self.context, self.delta),
+            .filtered => |*filter| self.passes(data, filter) and switch (self.compoundIs(&list.selectors[0], 1, data)) {
                 .no => false,
                 .yes => true,
                 .ask => matchesRest(node, list, self.document, self.browser, self.context, self.delta),
@@ -1001,7 +1277,7 @@ const DomCall = struct {
                     var from = node;
                     while (true) {
                         const found = self.nextPassing(node, from, by, payload, list, .filtered) orelse return null;
-                        const answer = self.restIs(plan, &list.selectors[0], self.viewOf(found));
+                        const answer = self.compoundIs(&list.selectors[0], 1, self.viewOf(found));
                         if (answer == .ask) return closestFrom(node, found, list, plan, self.document, self.browser, self.context, self.delta);
                         if (debug_checks) self.check(node, found, list, .filtered, answer == .yes);
                         if (answer == .yes) return found;
@@ -1009,7 +1285,18 @@ const DomCall = struct {
                     }
                 },
             },
-            .none, .all, .id, .attribute => return closestFrom(node, node, list, plan, self.document, self.browser, self.context, self.delta),
+            .none => {
+                var current: ?*NodeBase = node;
+                while (current) |candidate| : (current = candidate.parent_node) {
+                    if (candidate.node_type != ELEMENT_NODE) continue;
+                    const answer = listIs(candidate, list, self.browser, self.context, self.delta);
+                    if (answer == .ask) return closestFrom(node, candidate, list, plan, self.document, self.browser, self.context, self.delta);
+                    if (debug_checks) self.check(node, candidate, list, .none, answer == .yes);
+                    if (answer == .yes) return candidate;
+                }
+                return null;
+            },
+            .all, .id, .attribute => return closestFrom(node, node, list, plan, self.document, self.browser, self.context, self.delta),
         }
     }
 
@@ -1096,24 +1383,45 @@ const DomCall = struct {
         }
     }
 
-    /// Whether the element of `data`, which passed the subject filter of `complex`, matches it, where its other simple
-    /// selectors are classes and attributes, or one of those it has rules it out: with no matcher (lane sel667 round 6,
-    /// GitHub #689; a matcher for `.card.featured` was 100 instructions before it read the element). `.ask` for the rest,
-    /// `matchesRest`'s.
-    inline fn restIs(self: *const DomCall, plan: *QueryPlan, complex: *const ComplexSelector, data: ElementData) Answer {
+    /// Whether the element of `data` matches `complex`, the first `known` of whose subject's simple selectors it does, where
+    /// the others are a type, classes, IDs and attributes or one of those they have rules it out: with no matcher (lane
+    /// sel667 round 6, GitHub #689; a matcher for `.card.featured` was 100 instructions before it read the element). `.ask`
+    /// for the rest, the matcher's.
+    inline fn compoundIs(self: *const DomCall, complex: *const ComplexSelector, comptime known: usize, data: ElementData) Answer {
         const compound = &complex.compound;
-        for (compound.simple_selectors[1..]) |*simple| switch (simple.*) {
+        for (compound.simple_selectors[known..]) |*simple| switch (simple.*) {
             .Class => |*class| if (!classIs(self.context.quirks, data, class)) return .no,
             .Attribute => |*attribute| {
                 if (attribute.namespace != .none) return .ask;
-                const has = if (plan.attribute.selector == attribute) attributeIs(self, &plan.attribute, data) else attributeHas(self.context.html_document, data, attribute);
-                if (!has) return .no;
+                if (!attributeIs(self, attribute, data)) return .no;
+            },
+            .Id => |*id| if (!idIs(self.context.quirks, data, id.id)) return .no,
+            // First, where a compound has one.
+            .Type => |*tag| {
+                if (known != 0 or tag.namespace != .any) return .ask;
+                if (!typeIs(self.context.html_document, data, tag.tag_name, tag.lower_name)) return .no;
             },
             else => return .ask,
         };
         if (complex.combinators.len != 0 or complex.is_relative) return .ask;
         if (compound.active_hover_quirk and self.context.quirks) return .ask;
         return .yes;
+    }
+
+    /// `compoundIs` for `matches('a, button')` and any other selector with no subject filter: whether the element `node`
+    /// matches one of `list`'s. `.ask`: none of those that can be told so, and some that cannot.
+    ///
+    /// Of its own: the call's one selector is what matches() is most often asked, and stays in the registers it has.
+    noinline fn listIs(node: *NodeBase, list: *const SelectorList, browser: *runtime.BrowserScope, context: tree_ordered_map.QueryContext, delta: usize) Answer {
+        const call: DomCall = .{ .document = null, .browser = browser, .context = context, .delta = delta };
+        const data = call.viewOf(node);
+        var answer: Answer = .no;
+        for (list.selectors) |*complex| switch (call.compoundIs(complex, 0, data)) {
+            .no => {},
+            .yes => return .yes,
+            .ask => answer = .ask,
+        };
+        return answer;
     }
 
     /// `node` against the one selector of `list`, whose subject filter it
@@ -1874,9 +2182,9 @@ const IndexPlan = struct {
                 .Attribute => |*attribute| blk: {
                     if (attribute.namespace != .none) continue;
                     const cased = attribute.lower_name.ptr != attribute.name.ptr;
-                    const names = matcher.namesOf(attribute, scope);
-                    const written = names.of(false);
-                    const lower = names.of(true);
+                    const names = namesOf(attribute, scope);
+                    const written = nameIn(names, false);
+                    const lower = nameIn(names, true);
                     if (!cased or !matcher.html_document) {
                         // One name for every element.
                         const name = (if (cased and matcher.html_document) lower else written) orelse return .nothing;
@@ -3025,9 +3333,6 @@ const AttributeOperands = struct {
     /// The Browser of the query's scope: an element of another Browser (none
     /// in one tree) is matched by bytes.
     scope: *runtime.BrowserScope,
-    /// The plan's one attribute selector, whose name's ids it keeps from query
-    /// to query.
-    kept: *selector.AttributeName,
     len: usize,
     entries: [capacity]Entry,
 
@@ -3037,41 +3342,17 @@ const AttributeOperands = struct {
 
     const Entry = struct {
         selector: *const AttributeSelector,
-        names: Names,
+        names: selector.AttributeOperand.Names,
         /// An exact value's id; `.none` when no attribute of the Browser has
         /// that value. Read only when `exact`.
         value: attribute_values.ValueId,
         exact: bool,
     };
 
-    /// An attribute selector's name in no namespace as elements' attributes
-    /// have it: as written, and in ASCII lowercase.
-    const Names = packed struct(u64) {
-        written: u32,
-        lower: u32,
-
-        inline fn of(self: Names, lower: bool) ?attribute_names.NameId {
-            const raw = if (lower) self.lower else self.written;
-            return if (raw == selector.AttributeName.none) null else @fromBackingInt(raw);
-        }
-    };
-
-    /// None looked up yet, for a query of `plan` in `scope`.
-    inline fn begin(self: *AttributeOperands, scope: *runtime.BrowserScope, plan: *QueryPlan) void {
+    /// None looked up yet, for a query in `scope`.
+    inline fn begin(self: *AttributeOperands, scope: *runtime.BrowserScope) void {
         self.scope = scope;
-        self.kept = &plan.attribute;
         self.len = 0;
-    }
-
-    /// `attribute`'s names: looked up by their bytes, a table's look-up or two,
-    /// but for the plan's own, which are looked up again only when a name's
-    /// record was made or freed since.
-    fn namesOf(self: *const AttributeOperands, attribute: *const AttributeSelector) Names {
-        var read: selector.AttributeName = .{ .selector = attribute };
-        const names = if (self.kept.selector == attribute) self.kept else &read;
-        const changes = attribute_names.changesOf(self.scope);
-        if (names.changes != changes) readAttributeName(names, self.scope, changes);
-        return .{ .written = names.ids[0], .lower = names.ids[1] };
     }
 
     /// `attribute`'s operands in `scope`, looked up on first use; null when
@@ -3088,7 +3369,7 @@ const AttributeOperands = struct {
             else if (attribute_values.tableOf(self.scope)) |table| table.find(m.value) orelse .none else .none,
             else => .none,
         };
-        self.entries[self.len] = .{ .selector = attribute, .names = self.namesOf(attribute), .value = value, .exact = attribute.matcher == .Exact };
+        self.entries[self.len] = .{ .selector = attribute, .names = namesOf(attribute, self.scope), .value = value, .exact = attribute.matcher == .Exact };
         self.len += 1;
         return &self.entries[self.len - 1];
     }
@@ -3326,20 +3607,15 @@ inline fn classIs(quirks: bool, data: ElementData, class: *const selector.ClassS
     return found catch classBytesHave(quirks, data, class.class_name);
 }
 
-/// `attributeHas` for the attribute selector a query's plan keeps the name's id of (selector.cache.AttributeName): the
-/// element's attributes compared by id, a load and a compare each.
-inline fn attributeIs(call: *const DomCall, name: *selector.AttributeName, data: ElementData) bool {
-    const attribute = name.selector.?;
+/// `attributeHas` by the ids of the selector's name (`namesOf`), for a DOM query's own test of one element: the element's
+/// attributes compared by id, a load and a compare each.
+inline fn attributeIs(call: *const DomCall, attribute: *const AttributeSelector, data: ElementData) bool {
     const answer = answer: {
+        if (debug_checks and attribute.operand.changes != attribute_names.changesOf(call.browser)) call.count("name_reads");
         const html = call.context.html_document and isHtml(data);
-        const changes = attribute_names.changesOf(call.browser);
-        if (name.changes != changes) {
-            call.count("name_reads");
-            readAttributeName(name, call.browser, changes);
-        }
-        const id = name.ids[@intFromBool(html and attribute.lower_name.ptr != attribute.name.ptr)];
-        if (id == selector.AttributeName.none) break :answer false;
-        const index = data.indexOfNameId(@fromBackingInt(id)) orelse break :answer false;
+        const names = namesOf(attribute, call.browser);
+        const name = nameIn(names, html and attribute.lower_name.ptr != attribute.name.ptr) orelse break :answer false;
+        const index = data.indexOfNameId(name) orelse break :answer false;
         if (attribute.matcher == .Presence) break :answer true;
         const value = data.valueAt(index) orelse break :answer false;
         break :answer matchesValue(attribute, &.{ .namespace_uri = null, .prefix = null, .local_name = attribute.name, .value = value }, html);
@@ -3348,17 +3624,33 @@ inline fn attributeIs(call: *const DomCall, name: *selector.AttributeName, data:
     return answer;
 }
 
-noinline fn readAttributeName(name: *selector.AttributeName, scope: *runtime.BrowserScope, changes: u64) void {
-    const attribute = name.selector.?;
+/// The ids of `attribute`'s name, in no namespace, in `scope`: the selector's own while they stand (parser
+/// .AttributeOperand), else looked up by the name's bytes.
+inline fn namesOf(attribute: *const AttributeSelector, scope: *runtime.BrowserScope) selector.AttributeOperand.Names {
+    const changes = attribute_names.changesOf(scope);
+    return if (attribute.operand.changes == changes) attribute.operand.names else readNames(attribute, scope, changes);
+}
+
+noinline fn readNames(attribute: *const AttributeSelector, scope: *runtime.BrowserScope, changes: u64) selector.AttributeOperand.Names {
     const written = attribute_names.find(scope, null, null, attribute.name);
     const lower = if (attribute.lower_name.ptr == attribute.name.ptr) written else attribute_names.find(scope, null, null, attribute.lower_name);
-    name.ids = .{ rawName(written), rawName(lower) };
-    name.changes = changes;
+    // The cell is the compiled selector's own, written on this thread only
+    // (the document's selector cache, or this query's parse).
+    const cell: *selector.AttributeOperand = @constCast(&attribute.operand);
+    cell.* = .{ .changes = changes, .names = .{ .written = rawName(written), .lower = rawName(lower) } };
+    return cell.names;
+}
+
+/// The name an attribute has where the selector's is compared as written, or in ASCII `lower`case; null: no attribute's.
+inline fn nameIn(names: selector.AttributeOperand.Names, lower: bool) ?attribute_names.NameId {
+    const raw = if (lower) names.lower else names.written;
+    return if (raw == selector.AttributeOperand.Names.none) null else @fromBackingInt(raw);
 }
 
 fn rawName(id: ?attribute_names.NameId) u32 {
-    const raw = @backingInt(id orelse return selector.AttributeName.none);
-    invariant.assert(raw != selector.AttributeName.none, @src());
+    const none = selector.AttributeOperand.Names.none;
+    const raw = @backingInt(id orelse return none);
+    invariant.assert(raw != none, @src());
     return raw;
 }
 
@@ -3597,14 +3889,6 @@ const Matcher = struct {
         };
     }
 
-    /// The ids of `attribute`'s name, in no namespace, in `scope`.
-    fn namesOf(self: *const Matcher, attribute: *const AttributeSelector, scope: *runtime.BrowserScope) AttributeOperands.Names {
-        if (self.attribute_operands) |operands| if (operands.scope == scope) return operands.namesOf(attribute);
-        var read: selector.AttributeName = .{ .selector = attribute };
-        readAttributeName(&read, scope, 0);
-        return .{ .written = read.ids[0], .lower = read.ids[1] };
-    }
-
     /// `node`'s element data, by this call's reader (`reader`): its node
     /// plus a constant. Null for a node that is no element.
     inline fn dataOfIn(self: *const Matcher, node: *NodeBase) ?ElementData {
@@ -3737,7 +4021,7 @@ const Matcher = struct {
             .id => stats.fast_id += 1,
             .attribute => stats.fast_attribute += 1,
         };
-        if (kind != .none) invariant.assert(answer == self.matchesList(.{ .node = node }, list), @src());
+        invariant.assert(answer == self.matchesList(.{ .node = node }, list), @src());
     }
 
     const FastKind = std.meta.Tag(FastPath);
@@ -4312,7 +4596,7 @@ const Matcher = struct {
     /// Browser, so equal ids are equal bytes - and any other value test over
     /// the value's bytes, as `matchesValue` tests them.
     fn matchesAttributeByIds(self: *const Matcher, data: ElementData, attribute: *const AttributeSelector, operands: *const AttributeOperands.Entry, name_html: bool) bool {
-        const name = operands.names.of(name_html) orelse return false;
+        const name = nameIn(operands.names, name_html) orelse return false;
         const index = data.indexOfNameId(name) orelse return false;
         const value_html = name_html or (attribute.html_case_insensitive_value and attribute.case == .default and
             self.html_document and isHtml(data));
