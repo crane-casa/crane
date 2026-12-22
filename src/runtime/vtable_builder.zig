@@ -88,6 +88,8 @@ pub fn buildVTable(comptime delegates_ptr: anytype, comptime name: []const u8, c
         .trace_held_nodes = @import("lifetime.zig").heldNodesOf(State),
         // Its DOM steps by kind (dom.node_steps; lane ins653).
         .node_steps = @import("node_steps_of.zig").nodeStepsOf(State),
+        // What its nodes are freed by when every level says so (dom.plain_teardown; lane parse2).
+        .plain_teardown = @import("plain_teardown_of.zig").plainTeardownOf(State),
         .deinit = deinit_fn,
         .methods_ptr = @ptrCast(delegates_ptr),
     };

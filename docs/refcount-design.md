@@ -166,7 +166,13 @@ owns it. It frees in slices of `slice_budget` = 512 nodes between tasks, with `h
    still 0, and (for a Document, §1.5) it has no outside holds. A failed re-check clears the flag and drops
    the item. That is a resurrection, which is a bug in Debug unless it is on an allowlist (§7, step 2).
 3. **Free leaves-first.** The steps then free with `dom.tree_teardown.freeDescendants`
-   (lane/defertd src/dom/tree_teardown.zig).
+   (lane/defertd src/dom/tree_teardown.zig). A node whose teardown has nothing to do is freed without its
+   destruction chain (`dom.plain_teardown`, GitHub #680): every level of its State chain declares what its own
+   teardown does (`plain_teardown`; no declaration means the chain), and the node's own words say that no engine
+   object was ever bound to it, that it has no rare block, no hold, no custom element state and no kept
+   [SameObject] object. What such a node moves outside itself (its document's `referencing_nodes`, the Browser's
+   live nodes and DOM memory) is settled once a slice. A Debug build runs the chain of such a node too, and stops
+   where the two differ.
 4. **Drains.** The queue drains at realm end (`drainOwner`), at agent end (`drainAll` then `close`), and
    under memory pressure, all as built.
 5. **The item.** Today each item is a heap `Item`. For nodes it can be intrusive: a root's
