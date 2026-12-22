@@ -285,7 +285,9 @@ pub const SVGTextContentElement = struct {
         Meta.MixinTypes,
         struct {
             cached_textLength: ?*runtime.Instance = null,
+            cached_textLength_generation: u64 = 0,
             cached_lengthAdjust: ?*runtime.Instance = null,
+            cached_lengthAdjust_generation: u64 = 0,
             _internal: ?*SVGTextContentElementImpl.InternalState = null,
         },
     );
@@ -423,11 +425,12 @@ pub const SVGTextContentElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_textLength) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_textLength_generation)) return cached;
         }
         const value = try SVGTextContentElementImpl.get_textLength(instance);
         try @import("dom").same_object_cache.made(instance, value, "textLength", .per_miss);
         state.own.cached_textLength = value;
+        state.own.cached_textLength_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -437,11 +440,12 @@ pub const SVGTextContentElement = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_lengthAdjust) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_lengthAdjust_generation)) return cached;
         }
         const value = try SVGTextContentElementImpl.get_lengthAdjust(instance);
         try @import("dom").same_object_cache.made(instance, value, "lengthAdjust", .per_miss);
         state.own.cached_lengthAdjust = value;
+        state.own.cached_lengthAdjust_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

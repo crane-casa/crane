@@ -73,8 +73,8 @@ test "the sparse block's header is an 8-byte extern struct, its slots 8 bytes" {
     // The fields' order is their use (Z8, framework-pages.md note 3): classList
     // at bit 0 (reserved: N1 moves the generated cache there), style at bit 1,
     // so the two hot reads need no popcount.
-    try testing.expectEqual(@as(u5, 0), @backingInt(rare_data.Field.class_list));
-    try testing.expectEqual(@as(u5, 1), @backingInt(rare_data.Field.style));
+    try testing.expectEqual(@as(u6, 0), @backingInt(rare_data.Field.class_list));
+    try testing.expectEqual(@as(u6, 1), @backingInt(rare_data.Field.style));
 }
 
 test "the block for n fields holds 1, 3, 7 or 15 slots: 16, 32, 64, 128 bytes" {

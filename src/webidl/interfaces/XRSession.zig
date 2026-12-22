@@ -205,8 +205,11 @@ pub const XRSession = struct {
         Meta.MixinTypes,
         struct {
             cached_renderState: ?*runtime.Instance = null,
+            cached_renderState_generation: u64 = 0,
             cached_inputSources: ?*runtime.Instance = null,
+            cached_inputSources_generation: u64 = 0,
             cached_trackedSources: ?*runtime.Instance = null,
+            cached_trackedSources_generation: u64 = 0,
             _internal: ?*XRSessionImpl.InternalState = null,
         },
     );
@@ -379,11 +382,12 @@ pub const XRSession = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_renderState) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_renderState_generation)) return cached;
         }
         const value = try XRSessionImpl.get_renderState(instance);
         try @import("dom").same_object_cache.made(instance, value, "renderState", .impl_keeps);
         state.own.cached_renderState = value;
+        state.own.cached_renderState_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -393,11 +397,12 @@ pub const XRSession = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_inputSources) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_inputSources_generation)) return cached;
         }
         const value = try XRSessionImpl.get_inputSources(instance);
         try @import("dom").same_object_cache.made(instance, value, "inputSources", .impl_keeps);
         state.own.cached_inputSources = value;
+        state.own.cached_inputSources_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -407,11 +412,12 @@ pub const XRSession = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_trackedSources) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_trackedSources_generation)) return cached;
         }
         const value = try XRSessionImpl.get_trackedSources(instance);
         try @import("dom").same_object_cache.made(instance, value, "trackedSources", .impl_keeps);
         state.own.cached_trackedSources = value;
+        state.own.cached_trackedSources_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

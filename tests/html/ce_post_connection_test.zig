@@ -4,6 +4,7 @@ const testing = std.testing;
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const dom = @import("dom");
+const freed_slot = @import("freed_slot.zig");
 
 fn makeElement(document: *runtime.Instance, name: []const u8) !*runtime.Instance {
     const element = try interfaces.Element.init(testing.allocator, document.ctx);
@@ -28,11 +29,11 @@ const Fixture = struct {
         const address = @intFromPtr(self.doomed);
         const generation = runtime.SlabAllocator.generationOf(self.doomed);
         _ = try interfaces.Node.call_removeChild(self.host, self.doomed);
-        const heap = try runtime.BrowserScope.ofInstance(self.doomed).heapEngine();
+        const scope = runtime.BrowserScope.ofInstance(self.doomed);
         runtime.Instance.deinit(self.doomed);
-        // The slots the bucket had claimed go back, so that the next element
-        // takes the lowest free one: the slot just freed.
-        heap.returnClaims();
+        // The next element takes the slot just freed.
+        var next = try freed_slot.next(scope, self.doomed);
+        defer next.release();
         const fresh = try makeElement(self.document, "u");
         errdefer runtime.Instance.deinit(fresh);
         try testing.expectEqual(address, @intFromPtr(fresh));

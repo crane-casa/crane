@@ -63,7 +63,9 @@ pub const NavigatorPlugins = struct {
         Meta.MixinTypes,
         struct {
             cached_plugins: ?*runtime.Instance = null,
+            cached_plugins_generation: u64 = 0,
             cached_mimeTypes: ?*runtime.Instance = null,
+            cached_mimeTypes_generation: u64 = 0,
             _internal: ?*NavigatorPluginsImpl.InternalState = null,
         },
     );
@@ -83,11 +85,12 @@ pub const NavigatorPlugins = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_plugins) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_plugins_generation)) return cached;
         }
         const value = try NavigatorPluginsImpl.get_plugins(instance);
         try @import("dom").same_object_cache.made(instance, value, "plugins", .per_miss);
         state.own.cached_plugins = value;
+        state.own.cached_plugins_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -97,11 +100,12 @@ pub const NavigatorPlugins = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_mimeTypes) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_mimeTypes_generation)) return cached;
         }
         const value = try NavigatorPluginsImpl.get_mimeTypes(instance);
         try @import("dom").same_object_cache.made(instance, value, "mimeTypes", .per_miss);
         state.own.cached_mimeTypes = value;
+        state.own.cached_mimeTypes_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

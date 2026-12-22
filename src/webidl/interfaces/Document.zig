@@ -729,11 +729,13 @@ pub const Document = struct {
         Meta.MixinTypes,
         struct {
             cached_implementation: ?*runtime.Instance = null,
+            cached_implementation_generation: u64 = 0,
             cached_images: ?*runtime.Instance = null,
             cached_images_generation: u64 = 0,
             cached_embeds: ?*runtime.Instance = null,
             cached_embeds_generation: u64 = 0,
             cached_plugins: ?*runtime.Instance = null,
+            cached_plugins_generation: u64 = 0,
             cached_links: ?*runtime.Instance = null,
             cached_links_generation: u64 = 0,
             cached_forms: ?*runtime.Instance = null,
@@ -743,11 +745,17 @@ pub const Document = struct {
             cached_anchors: ?*runtime.Instance = null,
             cached_anchors_generation: u64 = 0,
             cached_applets: ?*runtime.Instance = null,
+            cached_applets_generation: u64 = 0,
             cached_all: ?*runtime.Instance = null,
+            cached_all_generation: u64 = 0,
             cached_permissionsPolicy: ?*runtime.Instance = null,
+            cached_permissionsPolicy_generation: u64 = 0,
             cached_fragmentDirective: ?*runtime.Instance = null,
+            cached_fragmentDirective_generation: u64 = 0,
             cached_modelContext: ?*runtime.Instance = null,
+            cached_modelContext_generation: u64 = 0,
             cached_styleSheets: ?*runtime.Instance = null,
+            cached_styleSheets_generation: u64 = 0,
             cached_children: ?*runtime.Instance = null,
             cached_children_generation: u64 = 0,
             _internal: ?*DocumentImpl.InternalState = null,
@@ -1252,11 +1260,12 @@ pub const Document = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_implementation) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_implementation_generation)) return cached;
         }
         const value = try DocumentImpl.get_implementation(instance);
         try @import("dom").same_object_cache.made(instance, value, "implementation", .per_miss);
         state.own.cached_implementation = value;
+        state.own.cached_implementation_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -1518,11 +1527,12 @@ pub const Document = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_plugins) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_plugins_generation)) return cached;
         }
         const value = try DocumentImpl.get_plugins(instance);
         try @import("dom").same_object_cache.made(instance, value, "plugins", .impl_keeps);
         state.own.cached_plugins = value;
+        state.own.cached_plugins_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -1730,11 +1740,12 @@ pub const Document = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_applets) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_applets_generation)) return cached;
         }
         const value = try DocumentImpl.get_applets(instance);
         try @import("dom").same_object_cache.made(instance, value, "applets", .per_miss);
         state.own.cached_applets = value;
+        state.own.cached_applets_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -1744,11 +1755,12 @@ pub const Document = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_all) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_all_generation)) return cached;
         }
         const value = try DocumentImpl.get_all(instance);
         try @import("dom").same_object_cache.made(instance, value, "all", .impl_keeps);
         state.own.cached_all = value;
+        state.own.cached_all_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -1783,11 +1795,12 @@ pub const Document = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_permissionsPolicy) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_permissionsPolicy_generation)) return cached;
         }
         const value = try DocumentImpl.get_permissionsPolicy(instance);
         try @import("dom").same_object_cache.made(instance, value, "permissionsPolicy", .impl_keeps);
         state.own.cached_permissionsPolicy = value;
+        state.own.cached_permissionsPolicy_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -1837,11 +1850,12 @@ pub const Document = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_fragmentDirective) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_fragmentDirective_generation)) return cached;
         }
         const value = try DocumentImpl.get_fragmentDirective(instance);
         try @import("dom").same_object_cache.made(instance, value, "fragmentDirective", .impl_keeps);
         state.own.cached_fragmentDirective = value;
+        state.own.cached_fragmentDirective_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -1856,11 +1870,12 @@ pub const Document = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_modelContext) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_modelContext_generation)) return cached;
         }
         const value = try DocumentImpl.get_modelContext(instance);
         try @import("dom").same_object_cache.made(instance, value, "modelContext", .impl_keeps);
         state.own.cached_modelContext = value;
+        state.own.cached_modelContext_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 
@@ -1873,11 +1888,12 @@ pub const Document = struct {
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (state.own.cached_styleSheets) |cached| {
-            return cached;
+            if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_styleSheets_generation)) return cached;
         }
         const value = try mixins.DocumentOrShadowRoot.get_styleSheets(instance);
         try @import("dom").same_object_cache.made(instance, value, "styleSheets", .impl_keeps);
         state.own.cached_styleSheets = value;
+        state.own.cached_styleSheets_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
 

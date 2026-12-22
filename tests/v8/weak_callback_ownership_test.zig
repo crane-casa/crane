@@ -332,8 +332,9 @@ test "disposing a handle before its finalizer runs cancels the finalizer and fre
 // (src/heap/heap.cc:1470-1477, src/handles/global-handles.cc:890-900) - and a
 // write to a JS object there is fatal: "Check failed:
 // AllowJSObjectModification::IsAllowed(isolate)". A finalizer is an
-// instance's teardown and may write (a dropped Response cancels its open body
-// transfer, which reports a resource-timing entry to its page), so the first
+// instance's teardown and may write (a Response whose clone script cancelled
+// ends its open body transfer, which reports a resource-timing entry to its
+// page: tests/html/v8up_finalizer_open_fetch_body_test.zig), so the first
 // pass only queues it on its agent - the adapter sets no second pass - and it
 // runs at the agent's safe point: the pump, after the task; a forced
 // collection, before it returns; a binding's return into script (v8_wrapper.cpp
