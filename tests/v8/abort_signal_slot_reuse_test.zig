@@ -11,17 +11,18 @@
 //! first pass takes both out of the cache, and the controller's teardown runs
 //! before the signal's - or a walk holds the agent's teardowns and they run
 //! in its release's order. The controller then finds the signal with no
-//! wrapper, frees it, and the slot goes back to the slab, whose free list is
-//! LIFO: the next allocation of any type lands there. The signal's finalizer
+//! wrapper, frees it, and the slot goes back to the slab, which may hand it to
+//! an object of any type before the finalizer runs. The signal's finalizer
 //! must recognise the slot as no longer the one it was made for (the slot's
 //! generation: wrapper_cache.slotReissued) and touch nothing of the newcomer.
 //!
 //! The order is forced: a hold (engine.holdTeardowns) keeps every collected
 //! entry waiting, and the test arranges the list its release pops - the
-//! controller first, then a mock whose teardown fills the slots freed after
-//! the signal's and allocates an impostor AbortSignal, then the signal's own
-//! entry. The impostor takes the signal's slot AND its state block (both
-//! free lists are LIFO), so the vtable and state comparisons see the object
+//! controller first, then a mock whose teardown gives the slots the slab had
+//! claimed back to it, fills the free slots below the signal's and allocates
+//! an impostor AbortSignal, then the signal's own entry. The impostor takes
+//! the signal's slot AND its state block (each the lowest free one of its
+//! bucket by then), so the vtable and state comparisons see the object
 //! the finalizer was made for, and only the slot's generation does not. It
 //! announces itself (docs/lessons/debugging-give-the-objects-that-reissue-a-
 //! freed-slot-a-voice.md): it holds an abort algorithm whose drop step
@@ -167,7 +168,7 @@ var voice_ctx: u8 = 0;
 
 fn fillerDeinit(_: *runtime.Instance) void {}
 const filler_methods: u8 = 0;
-/// A slot with no state, to take the slots freed after the signal's.
+/// A slot with no state, to take the free slots below the signal's.
 const filler_vtable = runtime.VTable{
     .name = "MockSlotFiller",
     .deinit = fillerDeinit,
@@ -175,26 +176,34 @@ const filler_vtable = runtime.VTable{
 };
 
 /// The mock's teardown: runs after the controller's and before the signal's
-/// finalizer. The slab's free list is LIFO, and the controller's own slot -
-/// freed after its teardown freed the signal - is on top: stateless fillers
-/// take the slots ahead of the signal's, then a new AbortSignal - speaking -
-/// takes the signal's slot and, the arena's free list being LIFO too, its
-/// state block.
+/// finalizer. A bucket issues the lowest free slot of the word it claims, and
+/// slots freed since are in no claim (runtime/heap/root.zig `Claim`), so the
+/// claims are given back first: then stateless fillers take the free slots
+/// below the signal's, and a new AbortSignal - speaking - takes the signal's
+/// slot and its state block, each the first its bucket issues.
 fn impostorDeinit(_: *runtime.Instance) void {
     const target = seen.target.?;
     const page = seen.page.?;
-    const slab = &runtime.BrowserScope.standalone().?.slab;
+    const scope = runtime.BrowserScope.standalone().?;
+    const slab = &scope.slab;
+    const heap = scope.heapEngine() catch {
+        seen.allocation_failed = true;
+        return;
+    };
     seen.slot_free_before_finalizer = runtime.SlabAllocator.generationOf(target.instance) == runtime.SlabAllocator.dead_generation;
     // The slot was never given back: no impostor can take it.
     if (!seen.slot_free_before_finalizer) return;
+    heap.returnClaims();
     while (seen.filler_count < seen.fillers.len) {
         const filler = slab.alloc(&filler_vtable) catch {
             seen.allocation_failed = true;
             return;
         };
         if (filler == target.instance) {
-            // The signal's slot is next: give it back, on top.
+            // The signal's slot is the lowest free one: give it back, and
+            // the slots claimed with it, so that the next is it again.
             slab.free(filler);
+            heap.returnClaims();
             break;
         }
         filler.state = @ptrCast(&mock_state);

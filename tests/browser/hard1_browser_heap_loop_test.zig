@@ -35,7 +35,7 @@ test "a Browser's window loop holds what a task frees until the task ends" {
 
         fn run(context: ?*anyopaque) void {
             const self: *@This() = @ptrCast(@alignCast(context.?));
-            self.active = self.engine.quarantine.active.load(.monotonic);
+            self.active = self.engine.quarantine.holder.load(.monotonic) != 0;
             const block = self.scope.arena.createRaw(112, 8) catch return;
             self.scope.arena.destroyRaw(block, 112, 8);
             self.held = self.engine.isQuarantined(block);
@@ -50,7 +50,7 @@ test "a Browser's window loop holds what a task frees until the task ends" {
     // The task ended: nothing is held, and nothing is held between turns.
     try testing.expect(!engine.isQuarantined(probe.block.?));
     try testing.expectEqual(@as(usize, 0), engine.stats().quarantine_bytes);
-    try testing.expect(!engine.quarantine.active.load(.monotonic));
+    try testing.expectEqual(@as(usize, 0), engine.quarantine.holder.load(.monotonic));
 }
 
 test "an idle Browser gives its heap's empty spans back" {
