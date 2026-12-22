@@ -1919,7 +1919,8 @@ pub fn set_innerHTML(instance: *runtime.Instance, value: typedefs.TrustedHTMLOrD
     };
 
     // The fragment is empty once its children have moved.
-    defer dom.node_creation.destroyUninserted(fragment);
+    const fragment_generation = runtime.SlabAllocator.generationOf(fragment);
+    defer dom.node_creation.destroyUnlessInserted(fragment, fragment_generation);
     const fragment_base = dom.instance_bridge.getNodeBase(@ptrCast(fragment)) orelse return error.InvalidStateError;
 
     // Step 2: "If context is a template element, then set context to the
@@ -1976,7 +1977,8 @@ pub fn set_outerHTML(instance: *runtime.Instance, value: typedefs.TrustedHTMLOrD
         error.SyntaxError => return error.SyntaxError,
         else => return error.NotSupportedError,
     };
-    defer dom.node_creation.destroyUninserted(fragment);
+    const fragment_generation = runtime.SlabAllocator.generationOf(fragment);
+    defer dom.node_creation.destroyUnlessInserted(fragment, fragment_generation);
 
     // Step 7: one replacement, including its single child-list mutation
     // record. Use this's actual parent after parsing, not the fictional body.
@@ -3290,7 +3292,8 @@ pub fn call_insertAdjacentHTML(instance: *runtime.Instance, position: runtime.DO
 
     // Step 5: the existing fragment parser owns parsing and upgrades.
     const fragment = try @import("html").html_insertion.legacyParse(context, compliant.html, if (compliant.options) |*options| options else null);
-    defer dom.node_creation.destroyUninserted(fragment);
+    const fragment_generation = runtime.SlabAllocator.generationOf(fragment);
+    defer dom.node_creation.destroyUnlessInserted(fragment, fragment_generation);
     const fragment_base = dom.instance_bridge.getNodeBase(@ptrCast(fragment)) orelse return error.InvalidStateError;
 
     // Step 6: insert the whole fragment within the calling IDL member's
