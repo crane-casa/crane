@@ -126,13 +126,14 @@ inline fn agentScriptsOf(realm: runtime.Context) ?*AgentScripts {
 /// Whether an entry point of `realm` now is a nested one - a listener a
 /// script's dispatchEvent calls, a promise it resolves, a callback it runs -
 /// in the realm whose entry point made its root's pending script: "create
-/// script entry point" then returns at step 7 having done nothing. A few
+/// script entry point" then returns at step 7 having done nothing. So it does
+/// in an agent made with no host state, which keeps no pending script. A few
 /// loads, in line at the entry points of a hot path, before anything is
 /// prepared for one. (Blink: AnimationFrameTimingMonitor::
 /// PushScriptEntryPoint's entry_point_depth_ check, before anything else.)
 /// Another realm's entry point takes the steps.
 pub inline fn isNested(realm: runtime.Context) bool {
-    const scripts = agentScriptsOf(realm) orelse return false;
+    const scripts = agentScriptsOf(realm) orelse return true;
     return scripts.hasRealm(realm);
 }
 
