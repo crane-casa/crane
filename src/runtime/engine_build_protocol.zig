@@ -95,8 +95,9 @@ pub const LinkRequest = struct {
     /// Whether the engine's OWN header code - what its public headers define
     /// inline and the adapter's C++ compiles - carries the C sanitizer's
     /// checks, as the rest of that C++ does. True, every check everywhere,
-    /// unless a build says otherwise. False in the builds of Crane as it ships
-    /// and in no other: the user's ruling of 2026-12-21 (GitHub #748), which
+    /// unless a build says otherwise. False in the builds of Crane as it ships,
+    /// the embeddable library's among them, and in no other: the user's rulings
+    /// of 2026-12-21 and 2026-12-22 (GitHub #748), which
     /// the build's mode table states (tests/wpt_runner/build_mode.zig
     /// `RunnerModes.engine_headers_checked`). It is never about the adapter's
     /// own C++, which keeps its checks in every build: leaving those out, or

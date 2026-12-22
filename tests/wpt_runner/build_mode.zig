@@ -60,7 +60,8 @@ pub const RunnerModes = struct {
     /// C++ (engine_build_protocol.zig `LinkRequest.engine_headers_checked`).
     /// The release builds leave them out, and nothing else does: the user's
     /// decision of 2026-12-21 (GitHub #748), for the release crane - which the
-    /// performance suite times too - and the production WPT runner. It covers
+    /// performance suite times too - and the production WPT runner, and of
+    /// 2026-12-22 for the library that ships (`releaseLibrary`). It covers
     /// the engine's header code alone. Crane's own C and C++ keeps every check
     /// in every build, and any other library built without its checks is a new
     /// decision for the user, as the one C library's was (`kit_as_shipped`). In a release
@@ -349,12 +350,14 @@ pub fn releaseRunner(release: Release) RunnerModes {
 /// `-Dwpt-runner-release`'s build.
 pub const release_runner: RunnerModes = releaseRunner(.safe);
 
-/// The library as it ships (`crane-lib-release`'s libcrane.a), beside the
-/// release crane whose modes are `shipped`.
+/// The library as it ships (`crane-lib-release`'s libcrane.a): the release
+/// crane's modes, `shipped`, the engine's own header code among them (the
+/// user, 2026-12-22) - but never optimized at link time. An archive is linked
+/// by the embedder's linker, which reads objects, not what a compiler leaves
+/// for a link-time optimizer of its own version.
 pub fn releaseLibrary(shipped: RunnerModes) RunnerModes {
     var modes = shipped;
     modes.link_time_optimized = false;
-    modes.engine_headers_checked = true;
     return modes;
 }
 

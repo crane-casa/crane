@@ -884,14 +884,16 @@ live handles, one of the many test executables, a build of Crane as it ships -
 and what each means for an engine is its adapter's business (the V8 adapter
 compiles its wrapper apart, uninstrumented, for a thread-sanitized artifact).
 `engine_headers_checked` false is the user's decision of 2026-12-21 (GitHub
-#748) for the shipped build alone: the engine's OWN header code, compiled into
-the adapter's C++, carries none of the C sanitizer's checks, and the adapter's
-code keeps them all. The V8 adapter gives clang the list
+#748), and of 2026-12-22 for the embeddable library, for what ships and nothing
+else - the release crane, the production WPT runner, `crane-lib-release`'s
+libcrane.a: the engine's OWN header code, compiled into the adapter's C++,
+carries none of the C sanitizer's checks, and the adapter's code keeps them all. The V8 adapter gives clang the list
 `build/unchecked_headers.txt`, which names V8's headers by path;
 `engine.linkRequest(module)` is what each artifact asked, which the root
 build.zig's `checkLinkedC` compares with the build's modes; and
-`addSanitizerTestPrograms` gives the adapter's tests one program per runner
-build (`facts.sanitizer_test_import`), compiled as that build compiles the
+`addSanitizerTestPrograms` gives the adapter's tests one program for the
+shipped build, one for the library and one for the bug-finding runner
+(`facts.sanitizer_test_import`), each compiled as that build compiles the
 adapter's C++, with the same undefined behaviour on each side of the line
 (tests/v8/header_checks_test.zig). `facts` names the
 adapter's Zig module - `module_root`, `module_name`, and `imports`, the

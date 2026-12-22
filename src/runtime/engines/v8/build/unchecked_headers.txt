@@ -6,12 +6,14 @@
 # read by Local, Global, ReturnValue or the callback info classes, mostly.
 #
 # Where: the builds of Crane as it ships - the release crane, which the
-# performance suite times too, and the production WPT runner - by one setting
+# performance suite times too, the production WPT runner and the embeddable
+# library (crane-lib-release's libcrane.a) - by one setting
 # (tests/wpt_runner/build_mode.zig, RunnerModes.engine_headers_checked). The
-# Debug, test and bug-finding builds never pass this list: they check V8's
-# headers as they check everything else.
+# Debug, test and bug-finding builds never pass this list, the library's own
+# Debug build included: they check V8's headers as they check everything else.
 #
-# Whose decision: the user's, 2026-12-21 (GitHub #748), on this measurement:
+# Whose decision: the user's, 2026-12-21, and 2026-12-22 for the library
+# (GitHub #748), on this measurement:
 # 1.7% fewer instructions over the performance suite, against an empty handle
 # that stops at a fault at address 0 instead of at a named check.
 #
@@ -22,7 +24,7 @@
 #
 # clang's format (Sanitizer special case list): a function is matched by the
 # path of the file that defines it. tests/v8/header_checks_test.zig runs both
-# sides of the line in both builds.
+# sides of the line in each build.
 [undefined]
 src:*/include/v8.h
 src:*/include/v8-*.h
