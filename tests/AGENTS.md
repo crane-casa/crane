@@ -216,7 +216,7 @@ by starving the test ([lesson](../docs/lessons/testing-starve-a-test-of-cpu-to-r
 **src/ inline tests run too, and a check holds that** (lane core1, 2026-11-24). Every src/ module with test blocks is the root of a test executable (`src-<module>`, through `addSuiteRun`). `zig build check-src-tests`, part of `test`, fails on any src/ test block that no executable lists (tools/AGENTS.md). Test-verify takes a src/ file too (`-Dverify-files=src/html/structured_clone/transfer.zig`): every src/ root whose directory holds the file verifies its own tests of that file, and says so when the file belongs to another module there (`--verify-may-miss`).
 
 One file alone, for a quick red/green:
-`zig build test -Dspec=<dir> -Dtest-file=tests/<dir>/foo_test.zig -j2`.
+`zig build test -Dspec=<dir> -Dtest-file=tests/<dir>/foo_test.zig -j2`. The value is the path from the repository's root; a value no suite of the step holds fails the step (GitHub #761: it used to pass, having run none of the file's tests).
 
 **Some tests, from the cached binaries: `-Dtest-filter=PATTERN`** (lane
 onebin2, 2026-11-04; the user: "rely on zig's own build cache ... then run

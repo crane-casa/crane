@@ -215,6 +215,10 @@ Before 2026-12-21, each member's Linux gates, TSan verify, check-cross-links and
      - Red again: the two members interact. Merge one; the other merges main and gates again on its own.
      - Green: the first red was a flake. File it as a bug with an owner (flakes are bugs), and the train merges on its green run.
 4. A known flake in a train's run clears only when each member's rulings.txt has the `flaky` ruling, and only when no member changes the test's file.
+5. **Repair a staged train on its own history, never on a rebuilt branch** (train 3, 2026-12-21). The lanes that merged the train's tree then keep one history with main, and go on.
+   - A member that needs a fix: merge its new tip on top.
+   - A member that leaves: `git revert -m 1 <its merge>`. To come back later, that lane merges the train, reverts that revert first, and then adds its fix: a plain merge of its branch would bring only the commits after the old tip.
+   - The tree is a new one, so every shared job runs again on it.
 
 **Measure it.** Count gate jobs and A/B windows per merge, and red trains. If red trains pass 15%, go back to pairs and fix the flakes first (the research's rule).
 

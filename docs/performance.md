@@ -2039,6 +2039,15 @@ drained Mac: it runs as a `job` beside the builds.
   the same layout, and a count is what is judged;
 - **D and C only** (`--steps=D,C`): memory verdicts stay on the Macs until the Linux memory pass is
   calibrated; **seven launches a side** by default (`--launches=full`, as approved);
+- **`--instructions-at-once=16` runs the default pass sixteen pages at a time** (GitHub #756, lane mempar1,
+  2026-12-22): a console process still runs one page, so a count is still that page's own. Measured on a known
+  pair, 232 rows, against one page at a time: 6 minutes in place of 83; a row's two ratios differ by .0004 in
+  the median, .0174 in the mean and .0651 at the 95th percentile, and the rows that move are the ones with two
+  levels, which move between two ordinary runs too. A base against its own copy: 4 minutes, 231 rows, none
+  over (`dom.clone-node` 1.326, cleared by rule (a)), instructions 0.9979, the median spread .0001, cycles
+  1.0023. **Run it on the server with few builds.** Cycles share the caches with fifteen neighbours: on the
+  quiet server the speed tripwire named one page of that base-against-itself run, at load 40 to 90 it names 47,
+  and each named page needs its own confirm in a drained window;
 - `perf_bench cost --judge=instructions`: instructions are judged by the same rule as a Mac pair's - levels
   against levels (rule (a)) and the near-bar second read, which reads instruction rows alone; time rows above
   the bar are printed in `TIME ABOVE THE BAR, REPORTED - NOT JUDGED` and never fail the verdict; the
