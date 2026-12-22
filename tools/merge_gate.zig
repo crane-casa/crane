@@ -14838,6 +14838,49 @@ test "the red: a flake's red is verify mode's repeat count, passed at the tip by
     try testing.expect(reportQuoted(&r, "red at 25cb6b1fd5 (fails 15 of 15 repeat runs (verify mode))"));
 }
 
+/// lane1's red: a commit of its branch with the new test and without the fix.
+const sha_red = "5555555555555555555555555555555555555555";
+
+test "train750: a red's test that passes by name in a run at its train's tree passes at the tip, for every member (GitHub #750)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    const name = "a_test.test.dom: a box keeps its lid";
+    const red = remoteLog("tree " ++ sha_red ++ " clean", "linux", "zig build test -Dspec=dom --summary line", "test_launcher: tests-dom: seed 0x1, batch 10: PASS 3 SKIP 0 FAIL 1 ORDER-DEPENDENT 0 FLAKY 0 NOT-RUN 0 LAUNCHER-ERROR 0; wall 1 s\n" ++
+        "error: '" ++ name ++ "' failed:\n       FAIL " ++ name ++ " (first run: fail, batch 1 position 1, seed 0x1; alone: fail fail)\n" ++
+        "Build Summary: 2/3 steps succeeded (1 failed); 3/4 tests passed (1 failed)\n", "1");
+    const verified = remoteLog("tree " ++ sha_t ++ " clean", "linux", "zig build test-verify -Dverify-files=tests/dom/a_test.zig,tests/css/c_test.zig --summary line", "VERIFY PASS " ++ name ++ ": batched 10/10 in one process, alone 5/5\n" ++
+        "test_launcher: tests-dom: verify: 4 of 4 tests PASS, 0 FAIL; 21 processes\nBuild Summary: 60/60 steps succeeded\n", "0");
+    var policy = train_policy;
+    policy.red = red_policy;
+    var g: FakeGit = .{};
+    try trainRepo(ar, &g);
+    for ([_][]const u8{ sha_red, sha_red[0..10] }) |s| try g.put(ar, try std.fmt.allocPrint(ar, "rev-parse --verify --quiet {s}^{{commit}}", .{s}), sha_red);
+    try g.put(ar, "merge-base --is-ancestor " ++ sha_red ++ " " ++ sha_b, "");
+    try g.put(ar, "diff --name-only --no-renames -z " ++ sha_red ++ " " ++ sha_b, "src/dom/a.zig\x00");
+    const how = "the train 3333333333 (members lane1 bbbbbbbbbb, lane2 cccccccccc): the tree that merges";
+
+    const by_name = [_]EvidenceFile{ .{ .path = "red-dom.log", .text = red }, .{ .path = "train-3333333333/verify-linux.log", .text = verified } };
+    const r = try check(ar, g.git(), train_opts, try trainEvidence(ar, train_text, &by_name), held_text, policy);
+    reportPrint(&r);
+    try testing.expect(reportHas(&r, "OK red: red-dom.log", "at 5555555555 (clean), before the fix"));
+    try testing.expect(reportHas(&r, "OK   passes at the tip, verify mode passed it by name", how));
+    try testing.expect(!reportHas(&r, "REFUSED red", ""));
+
+    // The whole suite's line at the train's tree, the declaration still in
+    // the tip, shows the pass as it does at the tip's own tree.
+    try g.put(ar, "grep -h --no-color -F -e test \" " ++ sha_b ++ " -- *.zig", "test \"dom: a box keeps its lid\" {\n");
+    const by_suite = [_]EvidenceFile{.{ .path = "red-dom.log", .text = red }};
+    const r2 = try check(ar, g.git(), train_opts, try trainEvidence(ar, train_text, &by_suite), held_text, policy);
+    try testing.expect(reportHas(&r2, "OK   passes at the tip, its suite tests-dom ran it whole", how));
+
+    // A train that does not stand for the lane shows nothing for it.
+    const others = "train " ++ sha_t ++ "\nmember lane2 " ++ sha_c ++ "\nmember lane3 " ++ sha_m ++ "\n";
+    _ = g.answers.remove("grep -h --no-color -F -e test \" " ++ sha_b ++ " -- *.zig");
+    const r3 = try check(ar, g.git(), train_opts, try trainEvidence(ar, others, &by_name), held_text, policy);
+    try testing.expect(reportHas(&r3, "REFUSED red: red-dom.log", "lane1 is not a member"));
+}
+
 test "the red: test-only and docs-only branches need none; a merge base without the policy reads no rule" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
